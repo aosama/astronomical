@@ -91,6 +91,8 @@ pub fn resident_sparse_moe_model_id() -> &'static str {
     model_id_for_role(RESIDENT_SPARSE_MOE_ROLE)
 }
 
+/// The small chat model the deployment journeys load. It is also the
+/// catalog's Get started chat pick: Ternary Bonsai 2 2B.
 pub fn small_dense_model_id() -> &'static str {
     model_id_for_role(SMALL_DENSE_ROLE)
 }
@@ -106,15 +108,17 @@ pub fn largest_sparse_moe_streaming_model_id() -> &'static str {
     model_id_for_role(LARGEST_SPARSE_MOE_STREAMING_ROLE)
 }
 
-/// The dense model whose artifact carries a vision tower, for image-chat contracts.
+/// The dense model whose artifact carries a vision tower, for image-chat
+/// contracts: Ternary Bonsai 2 9B, a folded 2-bit pack whose text weights
+/// are about 2.37 GB. Contracts that need a 4-bit dense layout name the
+/// Ornith 1.5 9B 4-bit build themselves instead of this role.
 pub fn dense_vision_model_id() -> &'static str {
     model_id_for_role(DENSE_VISION_ROLE)
 }
 
-/// The dense model placed on the engine when its text weights do
-/// not fit under the MLX limit (issue #1985): the public text-only Ornith 1.5
-/// 9B MLX 6-bit build from the ornith-ai Hugging Face organization, discovered
-/// from the Hugging Face hub cache rather than the download catalog.
+/// The dense model placed on the engine when its text weights do not fit
+/// under the MLX limit (issue #1985). The leaf carries a vision tower and is
+/// listed in the download catalog.
 pub fn streamed_dense_model_id() -> &'static str {
     model_id_for_role(STREAMED_DENSE_ROLE)
 }

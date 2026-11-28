@@ -73,6 +73,21 @@ fn should_offer_only_the_four_bonsai_packs() {
     );
 }
 
+/// The Get started chat pick is Ternary Bonsai 2 2B. The Library and the
+/// first-run journey recommend that one model for chat.
+#[test]
+fn should_recommend_the_bonsai_2b_as_the_chat_get_started_pick() {
+    let download_catalog =
+        DownloadCatalog::load_bundled().expect("the shipped bundled catalog should parse");
+    let mut chat_pick_id = None;
+    for catalog_entry in download_catalog.entries() {
+        if catalog_entry.get_started() && catalog_entry.role().as_str() == "chat" {
+            chat_pick_id = Some(catalog_entry.huggingface_id());
+        }
+    }
+    assert_eq!(chat_pick_id, Some("prism-ml/Ternary-Bonsai-2-2B-mlx-2bit"));
+}
+
 /// Ternary Bonsai 2's 2B, 4B and 9B packs are the small Bonsai builds, and the
 /// shared core serves them with their vision tower.
 #[test]

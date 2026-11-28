@@ -23,7 +23,7 @@ test("should_pick_the_get_started_chat_and_image_models", () => {
     ],
   });
   const starterPicks = parseLibraryStarterPicks(catalogText);
-  assert.deepEqual(starterPicks?.chatModel, { huggingfaceID: "example-org/starter-chat", approximateSizeBytes: 5_970_332_199, reason: null });
+  assert.deepEqual(starterPicks?.chatModel, { huggingfaceID: "example-org/starter-chat", approximateSizeBytes: 5_970_332_199 });
   assert.equal(starterPicks?.imageModel?.huggingfaceID, "example-org/starter-image");
 });
 
@@ -65,34 +65,24 @@ const SIZED_ENTRIES = [
   catalogEntry({ huggingface_id: "example-org/large-draft", role: "chat", approximate_size_bytes: 24_590_000_000 }),
 ];
 
-test("should_pick_the_engines_best_fit_for_this_mac_with_its_reason", () => {
-  const starterPicks = parseLibraryStarterPicks(JSON.stringify({
-    suggestions: [suggestion("best_fit", "example-org/large-draft", "The strongest suggested model that runs entirely in this Mac's memory.")],
-    entries: SIZED_ENTRIES,
-  }));
-  assert.deepEqual(starterPicks?.chatModel, {
-    huggingfaceID: "example-org/large-draft",
-    approximateSizeBytes: 24_590_000_000,
-    reason: "The strongest suggested model that runs entirely in this Mac's memory.",
-  });
-});
-
-test("should_skip_suggestions_that_are_not_a_first_chat_model_or_not_listed", () => {
+test("should_keep_the_get_started_chat_pick_when_the_engine_suggests_a_larger_model", () => {
   const starterPicks = parseLibraryStarterPicks(JSON.stringify({
     suggestions: [
       suggestion("pictures", "example-org/large-draft", "Makes pictures."),
-      suggestion("best_fit", "example-org/unlisted", "Not in this catalog."),
+      suggestion("best_fit", "example-org/large-draft", "The strongest suggested model that runs entirely in this Mac's memory."),
       suggestion("stronger", "example-org/large-draft", "Better than what you have."),
     ],
     entries: SIZED_ENTRIES,
   }));
-  assert.equal(starterPicks?.chatModel?.huggingfaceID, "example-org/large-draft");
-  assert.equal(starterPicks?.chatModel?.reason, "Better than what you have.");
+  assert.deepEqual(starterPicks?.chatModel, {
+    huggingfaceID: "example-org/starter-chat",
+    approximateSizeBytes: 5_970_332_199,
+  });
 });
 
-test("should_fall_back_to_the_get_started_pick_while_the_engine_suggests_nothing", () => {
+test("should_keep_the_get_started_chat_pick_when_the_engine_suggests_nothing", () => {
   for (const suggestions of [[], undefined, "not a list"]) {
     const starterPicks = parseLibraryStarterPicks(JSON.stringify({ suggestions, entries: SIZED_ENTRIES }));
-    assert.deepEqual(starterPicks?.chatModel, { huggingfaceID: "example-org/starter-chat", approximateSizeBytes: 5_970_332_199, reason: null });
+    assert.deepEqual(starterPicks?.chatModel, { huggingfaceID: "example-org/starter-chat", approximateSizeBytes: 5_970_332_199 });
   }
 });

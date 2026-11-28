@@ -152,9 +152,7 @@ fn should_prepare_a_validated_structured_chat_command_for_prefill() {
 #[test]
 #[ignore = "requires model_directories to discover the dense vision artifact"]
 fn should_prepare_image_chat_with_processed_visual_images_for_engine_prefill() {
-    // Image preparation needs an artifact with a vision tower. The large sparse
-    // model this file otherwise uses ships text-only, so this contract reads the
-    // dense vision model (the default model) instead of failing on that one.
+    // Image preparation uses the dense vision role, the image-chat fixture.
     let model_directory = crate::common::configured_dense_vision_model_directory();
     let validated_artifact = Qwen3_5ArtifactValidator::new()
         .validate(&model_directory, 20_480)

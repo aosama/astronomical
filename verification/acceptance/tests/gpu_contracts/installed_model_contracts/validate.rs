@@ -248,32 +248,35 @@ fn should_validate_the_large_sparse_moe_streaming_artifact() {
 
 #[test]
 #[ignore = "requires model_directories to discover the streamed dense Ornith build"]
-fn should_count_dense_text_weights_as_the_whole_text_only_payload() {
+fn should_split_streamed_dense_text_weights_from_its_vision_tower() {
     let model_directory = crate::common::configured_streamed_dense_model_directory();
 
     let validated_artifact = Qwen3_5ArtifactValidator::new()
         .validate(&model_directory, 20_480)
         .expect("the streamed dense artifact should validate");
 
-    // Preconditions: a text-only build with no tower and no auxiliary
-    // tensors, so its text weights are its whole payload.
-    assert!(!validated_artifact.supports_image_input());
-    assert_eq!(
-        validated_artifact.payload_bytes_for_semantic_role(TensorSemanticRole::Auxiliary),
-        Some(0)
-    );
+    // The tower is resident only while an image is encoded, so streaming
+    // placement compares the text weights with the limit on their own.
+    assert!(validated_artifact.supports_image_input());
     let text_weight_payload_bytes = validated_artifact
         .text_weight_payload_bytes()
         .expect("the text weight sizes should be readable");
+    let vision_payload_bytes = validated_artifact
+        .payload_bytes_for_semantic_role(TensorSemanticRole::Vision)
+        .expect("the vision tower sizes should be readable");
+    let auxiliary_payload_bytes = validated_artifact
+        .payload_bytes_for_semantic_role(TensorSemanticRole::Auxiliary)
+        .expect("the auxiliary sizes should be readable");
     assert!(text_weight_payload_bytes > 0);
+    assert!(vision_payload_bytes > 0);
     assert_eq!(
-        text_weight_payload_bytes,
+        text_weight_payload_bytes + vision_payload_bytes + auxiliary_payload_bytes,
         validated_artifact.total_payload_bytes()
     );
 }
 
 #[test]
-#[ignore = "requires model_directories to discover the dense vision Ornith build"]
+#[ignore = "requires model_directories to discover the dense vision Bonsai 9B pack"]
 fn should_split_dense_text_weights_from_vision_and_auxiliary_bytes() {
     let model_directory = crate::common::configured_dense_vision_model_directory();
 
@@ -282,7 +285,9 @@ fn should_split_dense_text_weights_from_vision_and_auxiliary_bytes() {
         .expect("the dense vision artifact should validate");
 
     // The tower holds memory only while an image request encodes, so the
-    // startup placement compares the text weights alone with the limit.
+    // startup placement compares the text weights alone with the limit. A
+    // folded pack's total counts only its indexed tensors: the sign copies
+    // and the `mtp/` head's file sit outside both sides of the sum.
     assert!(validated_artifact.supports_image_input());
     let text_weight_payload_bytes = validated_artifact
         .text_weight_payload_bytes()

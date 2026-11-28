@@ -2,9 +2,6 @@
 export interface LibraryStarterPick {
   readonly huggingfaceID: string;
   readonly approximateSizeBytes: number;
-  /** Why this model suits this Mac, in the engine's words; null for the
-   * catalog's fixed Get started pick, which carries no reason. */
-  readonly reason: string | null;
 }
 
 /** The Library's get-started recommendations Astro offers: a chat model and
@@ -16,47 +13,31 @@ export interface LibraryStarterPicks {
 
 const CHAT_ROLE = "chat";
 const IMAGE_GENERATION_ROLE = "image_generation";
-/** The engine's suggestions that answer "which chat model should this Mac
- * start with": the best fit for its memory, or a stronger one than a model it
- * has. The engine words the reason; Astro shows it as sent. */
-const FIRST_CHAT_SUGGESTION_KINDS: readonly string[] = ["best_fit", "stronger"];
 
 /**
  * Reads the get-started chat and image models out of a `/v1/library/catalog`
- * document. Astro never chooses a model itself: the chat model is the engine's
- * suggestion for this Mac's memory, the same one the Observatory's Models page
- * shows, so both doors lead to the same download. Before the engine knows the
- * Mac's memory it suggests nothing, and the catalog's fixed Get started chat
- * pick stands in. Returns null when the text is not a catalog.
+ * document. The first-run journey offers the catalog's Get started picks, the
+ * same models the Models page marks on a first visit, with Chat as "Start
+ * here". The engine's suggestions for a stronger model stay on that page once
+ * a model is already here: a roomy Mac would otherwise be offered the largest
+ * ladder model on the very first download. Returns null when the text is not
+ * a catalog.
  */
 export function parseLibraryStarterPicks(catalogBodyText: string): LibraryStarterPicks | null {
-  let catalogDocument: unknown;
-  try {
-    catalogDocument = JSON.parse(catalogBodyText);
-  } catch {
+  const rawEntries = catalogEntries(catalogBodyText);
+  if (rawEntries === null) {
     return null;
   }
-  const rawEntries = typeof catalogDocument === "object" && catalogDocument !== null ? (catalogDocument as Record<string, unknown>)["entries"] : null;
-  if (!Array.isArray(rawEntries)) {
-    return null;
-  }
-  const rawSuggestions = (catalogDocument as Record<string, unknown>)["suggestions"];
   return {
-    chatModel: suggestedChatPick(rawSuggestions, rawEntries) ?? firstStarterPick(rawEntries, CHAT_ROLE),
+    chatModel: firstStarterPick(rawEntries, CHAT_ROLE),
     imageModel: firstStarterPick(rawEntries, IMAGE_GENERATION_ROLE),
   };
 }
 
 /** Whether the catalog marks this model as installed and ready on this Mac. */
 export function isLibraryModelReady(catalogBodyText: string, huggingfaceID: string): boolean {
-  let catalogDocument: unknown;
-  try {
-    catalogDocument = JSON.parse(catalogBodyText);
-  } catch {
-    return false;
-  }
-  const rawEntries = typeof catalogDocument === "object" && catalogDocument !== null ? (catalogDocument as Record<string, unknown>)["entries"] : null;
-  if (!Array.isArray(rawEntries)) {
+  const rawEntries = catalogEntries(catalogBodyText);
+  if (rawEntries === null) {
     return false;
   }
   return rawEntries.some(
@@ -67,41 +48,17 @@ export function isLibraryModelReady(catalogBodyText: string, huggingfaceID: stri
   );
 }
 
-/** The first best-fit or stronger suggestion whose model the catalog lists
- * with a size; null when the engine suggested none. */
-function suggestedChatPick(rawSuggestions: unknown, rawEntries: readonly unknown[]): LibraryStarterPick | null {
-  if (!Array.isArray(rawSuggestions)) {
+/** The `entries` list of a `/v1/library/catalog` document, or null when the
+ * text is not one. */
+function catalogEntries(catalogBodyText: string): readonly unknown[] | null {
+  let catalogDocument: unknown;
+  try {
+    catalogDocument = JSON.parse(catalogBodyText);
+  } catch {
     return null;
   }
-  for (const rawSuggestion of rawSuggestions) {
-    if (typeof rawSuggestion !== "object" || rawSuggestion === null) {
-      continue;
-    }
-    const suggestionRecord = rawSuggestion as Record<string, unknown>;
-    const huggingfaceID = suggestionRecord["huggingface_id"];
-    const reason = suggestionRecord["reason"];
-    if (!FIRST_CHAT_SUGGESTION_KINDS.includes(String(suggestionRecord["kind"])) || typeof huggingfaceID !== "string") {
-      continue;
-    }
-    const approximateSizeBytes = catalogSizeBytes(rawEntries, huggingfaceID);
-    if (approximateSizeBytes !== null) {
-      return { huggingfaceID, approximateSizeBytes, reason: typeof reason === "string" ? reason : null };
-    }
-  }
-  return null;
-}
-
-function catalogSizeBytes(rawEntries: readonly unknown[], huggingfaceID: string): number | null {
-  for (const rawEntry of rawEntries) {
-    if (typeof rawEntry !== "object" || rawEntry === null) {
-      continue;
-    }
-    const entryRecord = rawEntry as Record<string, unknown>;
-    if (entryRecord["huggingface_id"] === huggingfaceID && typeof entryRecord["approximate_size_bytes"] === "number") {
-      return entryRecord["approximate_size_bytes"];
-    }
-  }
-  return null;
+  const rawEntries = typeof catalogDocument === "object" && catalogDocument !== null ? (catalogDocument as Record<string, unknown>)["entries"] : null;
+  return Array.isArray(rawEntries) ? rawEntries : null;
 }
 
 function firstStarterPick(rawEntries: readonly unknown[], role: string): LibraryStarterPick | null {
@@ -118,7 +75,7 @@ function firstStarterPick(rawEntries: readonly unknown[], role: string): Library
     if (typeof huggingfaceID !== "string" || typeof approximateSizeBytes !== "number") {
       continue;
     }
-    return { huggingfaceID, approximateSizeBytes, reason: null };
+    return { huggingfaceID, approximateSizeBytes };
   }
   return null;
 }

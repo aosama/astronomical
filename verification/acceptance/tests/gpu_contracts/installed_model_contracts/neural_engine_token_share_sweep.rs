@@ -66,14 +66,6 @@ fn sweep_shares(dense_model_id: &str, neural_engine_token_counts: &[u32]) {
 }
 
 #[tokio::test]
-#[ignore = "loads a real 0.8B model and compiles several program sets"]
-#[serial]
-async fn should_sweep_the_token_share_of_the_smallest_model() {
-    let _gpu_exclusive = crate::common::direct_mlx_test_guard().await;
-    sweep_shares("Qwen3.5-0.8B-MLX-4bit", &[128, 256, 448, 704, 960, 1216]);
-}
-
-#[tokio::test]
 #[ignore = "loads a real 2B model and compiles several program sets"]
 #[serial]
 async fn should_sweep_the_token_share_of_the_two_billion_parameter_model() {

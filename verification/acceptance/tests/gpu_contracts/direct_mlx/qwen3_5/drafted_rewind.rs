@@ -1,8 +1,10 @@
 //! A drafted block rewound to its kept rows must leave the target exactly
 //! where forwarding only those rows would.
 //!
-//! On the small dense Qwen3.5 (the same DeltaNet and attention mix as the
-//! 27B), loaded on the streaming model: for every kept count n from 1 to 7,
+//! On the remaining small dense Qwen3.5, `Qwen3.5-2B-4bit` (the same DeltaNet
+//! and attention mix as the 27B), loaded on the streaming model. The
+//! `small_dense` role is Ternary Bonsai 2 2B, a folded pack, so this contract
+//! does not follow it. For every kept count n from 1 to 7,
 //! verify 8 rows and keep n, then compare the next token's logits with a
 //! request that forwarded just the n rows. A control that skips the rewind
 //! must differ, so the test cannot pass by comparing two states that never
@@ -16,7 +18,11 @@ use model_serving::{
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::serial;
 
-use crate::common::{configured_installed_model_directory_by_id, small_dense_model_id};
+use crate::common::configured_installed_model_directory_by_id;
+
+/// The small dense Qwen this rewind contract loads. The `small_dense` role is
+/// the folded Bonsai 2B, which is not this architecture.
+const DENSE_QWEN_REWIND_MODEL_ID: &str = "Qwen3.5-2B-4bit";
 
 pub(super) const PROMPT: &str =
     "Two households, both alike in dignity, In fair Verona, where we lay our scene,";
@@ -43,7 +49,7 @@ pub(super) struct SmallTargetSources {
 
 pub(super) fn small_target_sources() -> SmallTargetSources {
     target_sources(
-        configured_installed_model_directory_by_id(small_dense_model_id()),
+        configured_installed_model_directory_by_id(DENSE_QWEN_REWIND_MODEL_ID),
         6,
     )
 }
