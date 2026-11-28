@@ -128,7 +128,7 @@ The daemon and worker serve chat models on Linux with MLX's CPU backend. Build t
 
     cargo build --release -p astronomical-daemon -p astronomical-inference-worker
 
-Put a model in its own folder under a models directory, named as the model is (for example `Qwen3.5-0.8B-MLX-4bit`, the smallest chat model in `registry/download_catalog.json`), and point an instance at that directory. A state directory holds the instance's `config.json`:
+Put a model in its own folder under a models directory, named as the model is (for example `Ternary-Bonsai-2-2B-mlx-2bit`, the Get started chat model in `registry/download_catalog.json`), and point an instance at that directory. A state directory holds the instance's `config.json`:
 
     {"$schema":"./astronomical-config.schema.json","schema_version":1,"runtime":{"model_directories":["/path/to/models"],"maximum_mlx_memory_gb":6}}
 
@@ -136,11 +136,11 @@ Start the daemon, and send a chat request to the address it prints:
 
     target/release/astronomicald --instance development --state-directory /path/to/state
     curl http://127.0.0.1:PORT/v1/chat/completions -H 'content-type: application/json' \
-      -d '{"model":"Qwen3.5-0.8B-MLX-4bit","messages":[{"role":"user","content":"Who wrote the play Romeo and Juliet?"}],"max_tokens":60,"reasoning_effort":"none"}'
+      -d '{"model":"Ternary-Bonsai-2-2B-mlx-2bit","messages":[{"role":"user","content":"Who wrote the play Romeo and Juliet?"}],"max_tokens":60,"reasoning_effort":"none"}'
 
 What to expect:
 
-- **It is slow.** On MLX's CPU backend the 0.8B model reads and writes on the order of one token a second, so even a one-sentence answer takes minutes, most of them spent reading the chat template. `"reasoning_effort":"none"` keeps the model from spending its token budget thinking.
+- **It is slow.** On MLX's CPU backend a small chat model reads and writes on the order of one token a second, so even a one-sentence answer takes minutes, most of them spent reading the chat template. `"reasoning_effort":"none"` keeps the model from spending its token budget thinking.
 - **Prompts are read 64 tokens at a time by default** on Linux, against Automatic's 2,048 (4,096 for models with experts on an M5 or newer, and 4,096 for SSD-paged models) on macOS. The engine reads one chunk at load to measure its working buffers, and a larger chunk would keep a CPU loading for many minutes. `chunking.prompt_processing_chunk_size_tokens` in `config.json` sets another size (`null` is Automatic), and a size an earlier build wrote there as its own default becomes Automatic.
 - **The daemon gives a model ten minutes to load** on Linux, against one minute on macOS, for the same reason.
 - **Other models still compute in half precision on the CPU,** including their quantized projections, which MLX's CPU backend runs about ten times slower in BF16 and float16 than in float32 on CPUs without native half-precision arithmetic.

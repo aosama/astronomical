@@ -2,7 +2,7 @@ use super::DownloadQueueStore;
 use crate::library::DownloadJobPublicErrorCode;
 use crate::library::download::queue::download_queue::DownloadQueue;
 
-const SMALL_MODEL: &str = "mlx-community/Qwen3.5-0.8B-MLX-4bit";
+const SMALL_MODEL: &str = "prism-ml/Ternary-Bonsai-2-2B-mlx-2bit";
 const IMAGE_MODEL: &str = "mlx-community/flux2-klein-4b-4bit";
 
 fn models_folder() -> tempfile::TempDir {

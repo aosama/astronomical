@@ -11,7 +11,7 @@ use crate::support::http;
 #[ignore = "loads the dense vision e2e fixture through REST and checks the synthetic-red fixture"]
 async fn should_name_the_red_fixture_through_chat_completions() {
     let (model_directory, validated_artifact) = configured_dense_qwen3_5_vision_artifact()
-        .expect("configured model roots should contain a dense vision artifact");
+        .expect("configured model roots should contain the dense_vision role's model");
     assert_eq!(
         validated_artifact.config().feed_forward_architecture(),
         Qwen3_5FeedForwardArchitecture::Dense
@@ -47,11 +47,18 @@ fn assert_streamed_model_text_mentions_red(streamed_model_text: &str) -> &'stati
     panic!("model output did not identify the synthetic image as red: {streamed_model_text:?}");
 }
 
+/// The `dense_vision` role's model, Ternary Bonsai 2 9B. Taking the first
+/// dense vision model discovery found made the journey's model depend on
+/// which models a Mac had installed and in what order.
 fn configured_dense_qwen3_5_vision_artifact()
 -> Option<(std::path::PathBuf, model_serving::ValidatedQwen3_5Artifact)> {
+    let dense_vision_model_id = crate::support::dense_vision_model_id();
     crate::support::configured_discovered_models()
         .into_iter()
         .find_map(|discovered_model| {
+            if discovered_model.model_id != dense_vision_model_id {
+                return None;
+            }
             let maximum_output_tokens =
                 crate::support::chat_capabilities(&discovered_model)?.max_output_tokens;
             let validated_artifact = Qwen3_5ArtifactValidator::new()

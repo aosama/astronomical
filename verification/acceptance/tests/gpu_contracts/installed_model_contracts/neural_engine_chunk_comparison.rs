@@ -91,14 +91,6 @@ fn compare_chunks(dense_model_id: &str) {
 }
 
 #[tokio::test]
-#[ignore = "loads a real 0.8B model and its programs"]
-#[serial]
-async fn should_compare_real_chunks_on_the_smallest_model() {
-    let _gpu_exclusive = crate::common::direct_mlx_test_guard().await;
-    compare_chunks("Qwen3.5-0.8B-MLX-4bit");
-}
-
-#[tokio::test]
 #[ignore = "loads a real 2B model and its programs"]
 #[serial]
 async fn should_compare_real_chunks_on_the_two_billion_parameter_model() {

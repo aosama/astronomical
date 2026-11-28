@@ -97,25 +97,6 @@
             "upstream_license": "Apache-2.0"
         },
         {
-            "huggingface_id": "mlx-community/Qwen3.5-0.8B-MLX-4bit",
-            "revision": "5d894f8cc4ef3e6c88537bf3746ed262f549da6a",
-            "summary": "A very small, fast model for simple tasks.",
-            "family": "qwen3_5",
-            "approximate_size_bytes": 652031020,
-            "approximate_memory_bytes": 1825361094,
-            "role": "chat",
-            "public": true,
-            "description": "A small, fast, all-around model for daily tasks - chatting, solving problems, using tools, and looking at pictures. It fits comfortably on most Macs, answers quickly, and keeps a large memory window for long conversations. Doubles as a lightweight assistant that helps bigger models respond faster.",
-            "capabilities": {
-                "supports_reasoning": true,
-                "supports_vision": true,
-                "supports_tool_calls": true,
-                "context_window": 262144
-            },
-            "quantization_label": "4-bit affine (group 64), bf16 vision tower",
-            "upstream_license": "Apache-2.0"
-        },
-        {
             "huggingface_id": "mlx-community/Qwen3.5-2B-4bit",
             "revision": "674aaa7240b91e8012fcad5d791b7dfe5ba90207",
             "summary": "A small model that balances speed and ability.",
@@ -162,7 +143,6 @@
             "approximate_memory_bytes": 7086696012,
             "minimum_memory_bytes": 1817963776,
             "role": "chat",
-            "get_started": true,
             "public": true,
             "description": "A capable everyday model that sees pictures and text, reasons before answering, and needs little memory. A strong all-rounder for common work - writing, coding, and understanding images. Ornith's own 4-bit weights with its original vision tower, at a lean size that runs comfortably on most Macs.",
             "capabilities": {
@@ -622,6 +602,7 @@
             "approximate_size_bytes": 1213282532,
             "approximate_memory_bytes": 1379218815,
             "role": "chat",
+            "get_started": true,
             "public": true,
             "description": "Prism ML's Ternary Bonsai 2 2B, a Qwen 3.5 2B trained to work with three values in each weight, folded into a 2-bit pack with its vision tower. It reads pictures and text, reasons before answering, and calls tools. It fits on any Mac and answers very quickly; as a very small model it suits simple tasks, and on harder questions it can go back and forth before it answers.",
             "capabilities": {

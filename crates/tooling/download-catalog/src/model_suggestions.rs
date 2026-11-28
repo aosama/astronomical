@@ -1,15 +1,16 @@
 //! Which catalog models to suggest to this Mac, relative to what the person
 //! already has.
 //!
-//! The Models page and the chat app's first run show the same suggestions, so
-//! the rules live here once. A suggestion answers "what would be better on this
-//! Mac?": the strongest model on the ladder that runs entirely in memory, a
-//! build that keeps more detail, the strongest
-//! model that still runs by streaming from the SSD, and a picture model when
-//! there is none. The ladder is the catalog's Get started picks for chat and
-//! coding, the models the release authors chose to steer people to, ordered by
-//! the memory they need. The words people read are made in
-//! `model_suggestion_wording`; this module only decides.
+//! The Models page shows these once a model is already here. The chat app's
+//! first run does not read them: it offers the catalog's Get started chat
+//! pick, the same model that page marks "Start here" on a first visit. A
+//! suggestion answers "what would be better on this Mac?": the strongest model
+//! on the ladder that runs entirely in memory, a build that keeps more detail,
+//! the strongest model that still runs by streaming from the SSD, and a
+//! picture model when there is none. The ladder is the catalog's Get started
+//! picks for chat and coding, the models the release authors chose to steer
+//! people to, ordered by the memory they need. The words people read are made
+//! in `model_suggestion_wording`; this module only decides.
 
 use std::collections::BTreeSet;
 

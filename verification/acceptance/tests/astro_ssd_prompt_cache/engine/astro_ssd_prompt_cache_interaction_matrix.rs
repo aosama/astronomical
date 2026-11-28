@@ -97,6 +97,9 @@ async fn run_acceptance_cell(storage_transition: StorageTransition) {
             FIXED_PREFILL_CHUNK_TOKENS,
         )
         .await;
+    // The cold reply captures the drafter's taps and the restored one has
+    // none, so a drafting package would write the two differently.
+    super::keep_the_hosted_drafter_silent(&qwen3_5_engine).await;
     let prompt_token_ids = romeo_and_juliet_prompt_token_ids(
         &model_directory,
         astro_ssd_prompt_cache_block_token_count * 2 + 16,

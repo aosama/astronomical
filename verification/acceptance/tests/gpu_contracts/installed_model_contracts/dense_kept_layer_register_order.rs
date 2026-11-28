@@ -3,8 +3,8 @@
 //! through, which the engine already converts to when a drafter
 //! binds.
 //!
-//! One load of the dense_vision model (4-bit, the packing that converts),
-//! half its layers kept, answers the
+//! One load of the Ornith 1.5 9B 4-bit build (4-bit, the packing that
+//! converts), half its layers kept, answers the
 //! Shakespeare prompt greedily before and after the kept layers convert. The
 //! two layouts hold the same codes, and the kernels differ only in the order
 //! they add a row's products, so logits move by rounding: the converted
@@ -24,6 +24,10 @@ use super::greedy_answer::{
     shakespeare_prompt_token_ids,
 };
 
+/// Named here rather than through the `dense_vision` role: that role is the
+/// folded 2-bit Ternary Bonsai 2 9B, whose Hadamard-rotated layers do not take
+/// the 4-bit register-ordered layout this contract converts to.
+const REGISTER_ORDER_DENSE_MODEL_ID: &str = "Ornith-1.5-9B-MLX-4bit-vision";
 const CONVERSION_BUDGET: Duration = Duration::from_secs(120);
 /// Half of the 9B model's 32 layers, so converted and streamed layers run in
 /// one forward.
@@ -36,7 +40,7 @@ const KEPT_LAYER_COUNT: usize = 16;
 const LARGEST_LOGIT_DIFFERENCE: f32 = 2.0;
 
 #[tokio::test]
-#[ignore = "loads the dense_vision model and converts its kept layers to register order"]
+#[ignore = "loads the Ornith 9B 4-bit model and converts its kept layers to register order"]
 #[serial]
 async fn should_begin_the_same_reply_with_kept_layers_in_register_order() {
     timeout(CONVERSION_BUDGET, assert_kept_layers_convert())
@@ -46,7 +50,8 @@ async fn should_begin_the_same_reply_with_kept_layers_in_register_order() {
 
 async fn assert_kept_layers_convert() {
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let model_directory = crate::common::configured_dense_vision_model_directory();
+    let model_directory =
+        crate::common::configured_installed_model_directory_by_id(REGISTER_ORDER_DENSE_MODEL_ID);
     let prompt_token_ids = shakespeare_prompt_token_ids(&model_directory);
     let (mut streaming_model, qwen3_5_config) =
         load_materialized_streaming_model(&model_directory).await;

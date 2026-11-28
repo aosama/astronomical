@@ -132,8 +132,8 @@ test-vision-tower-hub = "test -p vision-tower --test integration_tests -- --igno
 
 # Dense placement contracts on installed models (issue #1985): the text
 # weights startup placement compares with the MLX limit, on the streamed_dense
-# build (text only) and the dense_vision build (tower and auxiliary tensors
-# left out). They read headers only, so they take under a second, but need
+# build and the dense_vision Bonsai 9B pack (each with its vision tower and
+# auxiliary tensors left out). They read headers only, so they take under a second, but need
 # both roles discoverable from the Development model_directories.
 test-dense-text-weights = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter dense_text_weights"
 
@@ -146,7 +146,7 @@ test-dense-text-weights = "run -p xtask -- test-run --package astronomical-accep
 # streamed_dense and dense_drafting roles; about forty seconds for all four.
 test-live-memory-limit-during-reply = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 240 --filter should_keep_the_greedy_reply_when_the_limit_moves"
 # Kept dense layers in register order (issues #2568, #2585): one load of the
-# 4-bit dense_vision model with half its layers kept answers a Shakespeare prompt
+# Ornith 1.5 9B 4-bit model with half its layers kept answers a Shakespeare prompt
 # before and after the kept layers convert; the replies must begin alike, a layer a
 # forward holds must be left alone, and converting twice must find nothing.
 # About fifteen seconds.

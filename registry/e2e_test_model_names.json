@@ -1,13 +1,13 @@
 {
   "dense_drafting": "Qwen3.8-27B-MLX-4bit-vision-DFLASH2",
-  "dense_vision": "Ornith-1.5-9B-MLX-4bit-vision",
+  "dense_vision": "Ternary-Bonsai-2-9B-mlx-2bit",
   "flux2_klein": "FLUX.2-klein-4B",
   "flux2_klein_4bit": "flux2-klein-4b-4bit",
   "lane_mixing_sparse_moe_streaming": "Qwen3.8-Flash-Next-4bit-mtp",
   "large_sparse_moe_streaming": "Ornith-1.5-35B-A3B-MLX-8bit-vision",
   "largest_sparse_moe_streaming": "Ornith-1.5-122B-MLX-mixed-2bit",
   "resident_sparse_moe": "Ornith-1.5-35B-A3B-MLX-6bit-vision",
-  "small_dense": "Qwen3.5-0.8B-MLX-4bit",
+  "small_dense": "Ternary-Bonsai-2-2B-mlx-2bit",
   "small_sparse_moe_streaming": "Ornith-1.5-35B-A3B-OptiQ-4bit",
   "streamed_dense": "Ornith-1.5-9B-MLX-6bit-vision"
 }

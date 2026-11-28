@@ -297,18 +297,6 @@ async fn should_measure_peak_program_memory_of_the_nine_billion_parameter_model(
 }
 
 #[tokio::test]
-#[ignore = "loads a real 0.8B model and its Neural Engine programs"]
-#[serial]
-async fn should_measure_peak_program_memory_of_the_smallest_model() {
-    timeout(
-        JOURNEY_TIMEOUT,
-        measure_program_memory("Qwen3.5-0.8B-MLX-4bit"),
-    )
-    .await
-    .expect("the journey must finish inside its bound");
-}
-
-#[tokio::test]
 #[ignore = "loads a real 2B model and its Neural Engine programs"]
 #[serial]
 async fn should_measure_peak_program_memory_of_the_two_billion_parameter_model() {

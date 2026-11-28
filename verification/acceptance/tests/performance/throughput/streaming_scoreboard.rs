@@ -99,9 +99,18 @@ streaming_scoreboard_cell!(
 );
 streaming_scoreboard_cell!(
     should_record_the_dense_model_scoreboard_row_at_a_3_gib_limit,
-    support::dense_vision_model_id,
+    dense_scoreboard_model_id,
     3
 );
+
+/// The dense row stays on the Ornith 1.5 9B 4-bit build rather than the
+/// `dense_vision` role. Its text weights (about 4.69 GB) must stream at
+/// 3 GiB, and its earlier rows were taken on this model, so new rows still
+/// compare with them. The role's Ternary Bonsai 2 9B holds about 2.37 GB of
+/// text weights and would sit wholly in memory at 3 GiB, streaming nothing.
+fn dense_scoreboard_model_id() -> &'static str {
+    "Ornith-1.5-9B-MLX-4bit-vision"
+}
 
 /// One model under one limit, as one line of the scoreboard.
 #[derive(Clone, Debug, PartialEq, Serialize)]

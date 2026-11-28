@@ -12,9 +12,9 @@ const DOWNLOAD_MODELS_MAXIMUM_SUGGESTION_COUNT = 3;
 
 // The engine's suggestions for this Mac, joined to their catalog rows:
 // [{ kind, tag, reason, catalogRow }]. The engine decides and words them (the
-// rules live in the download-catalog crate, shared with the chat app's first
-// run); a suggestion naming a model this catalog does not list is dropped
-// rather than shown without its row.
+// rules live in the download-catalog crate). The chat app's first run offers
+// the catalog's Get started chat pick instead. A suggestion naming a model
+// this catalog does not list is dropped rather than shown without its row.
 function downloadModelsSuggestionCards(catalogDocument, catalogRows) {
     const suggestions = Array.isArray(catalogDocument?.suggestions) ? catalogDocument.suggestions : [];
     const suggestionCards = [];

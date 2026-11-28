@@ -1,7 +1,8 @@
 //! The suggestions the catalog response carries: the rules in
 //! `download_catalog::suggest_models`, fed with what this engine knows about
-//! the Mac. The Models page and the chat app's first run both read them from
-//! here, so the two can never suggest different models.
+//! the Mac. The Models page reads them once a model is already here. The chat
+//! app's first run offers the catalog's Get started chat pick instead, so a
+//! new Mac is not steered to the largest ladder model that fits.
 
 use std::collections::BTreeSet;
 

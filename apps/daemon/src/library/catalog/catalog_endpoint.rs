@@ -107,8 +107,9 @@ struct LibraryCatalogResponse {
     /// download is admitted against. Absent when the disk cannot be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     models_directory_free_bytes: Option<u64>,
-    /// What would be better on this Mac, most useful first; the Models page
-    /// and the chat app's first run both show these.
+    /// What would be better on this Mac, most useful first. The Models page
+    /// shows these once a model is already here. The first-run journey offers
+    /// the Get started chat pick instead.
     suggestions: Vec<LibrarySuggestionResponse>,
     entries: Vec<LibraryCatalogEntryResponse>,
 }

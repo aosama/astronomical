@@ -2,18 +2,22 @@
 //!
 //! A dense model has no experts to choose between: under a small limit the
 //! engine keeps the leading decoder layers there is room for and reads the
-//! others from the SSD on every pass. A person who gives a 9B model 3 GiB is
-//! owed three things. The model is served and not refused. Memory in use
-//! stays inside the limit while a long prompt is read. And once the long
-//! prompt is over, as many layers are kept again as before it, so the next
-//! request is not slower than the first.
+//! others from the SSD on every pass. The model is the `dense_vision` role,
+//! Ternary Bonsai 2 9B, whose text weights are about 2.37 GB. A person who
+//! gives it 1.5 GiB, about two thirds of those weights, is owed three
+//! things. The model is served and not refused. Memory in use stays inside
+//! the limit while a long prompt is read. And once the long prompt is over,
+//! as many layers are kept again as before it, so the next request is not
+//! slower than the first.
 //!
-//! A limit just above the model's size is its own case. The whole model fits,
-//! so it is loaded into memory, and then a prompt's MLX working buffers do not.
-//! On 2026-11-14 a 9B model at 5 GiB answered every chat with an error
+//! A limit just above the model's text weights is its own case. The whole
+//! model fits, so it is loaded into memory, and then a prompt's MLX working
+//! buffers do not. On 2026-11-14 the Ornith 1.5 9B 4-bit build at 5 GiB,
+//! about 0.31 GB above its text weights, answered every chat with an error
 //! there, because only a model with experts was moved to the streaming
 //! engine when a step did not fit. The second journey sends a short and a
-//! long prompt at that limit and asserts both are served.
+//! long prompt at 2.5 GiB, about 0.13 GB above the Bonsai 9B's text
+//! weights, and asserts both are served.
 
 use std::net::SocketAddr;
 
@@ -31,14 +35,16 @@ use crate::support::{
 
 const JOURNEY_LOG_LABEL: &str = "dense-small-limit";
 const JOURNEY_BUDGET: Duration = Duration::from_secs(115);
-/// The limit this acceptance cell runs under. Production code must not
-/// assume it.
-const MEMORY_LIMIT_BYTES: u64 = 3 * (1 << 30);
+/// The limit this acceptance cell runs under: 1.5 GiB, about two thirds of
+/// the Bonsai 9B's 2.37 GB of text weights, so some decoder layers must
+/// stream. 3 GiB would hold all of them. Production code must not assume it.
+const MEMORY_LIMIT_BYTES: u64 = 3 * (1 << 29);
 /// MLX may run one percent past the limit it is given.
 const ALLOWED_ACTIVE_MEMORY_BYTES: u64 = MEMORY_LIMIT_BYTES + MEMORY_LIMIT_BYTES / 100;
-/// A limit the model's weights fit under with almost nothing to spare. It
-/// defines this acceptance cell only.
-const BARELY_FITTING_MEMORY_LIMIT_BYTES: u64 = 5 * (1 << 30);
+/// A limit the model's text weights fit under with almost nothing to spare:
+/// 2.5 GiB leaves about 0.13 GB above the Bonsai 9B's 2.37 GB. It defines
+/// this acceptance cell only.
+const BARELY_FITTING_MEMORY_LIMIT_BYTES: u64 = 5 * (1 << 29);
 const SHORT_PROMPT_TOKENS: usize = 450;
 const LONG_PROMPT_TOKENS: usize = 6_000;
 const MAXIMUM_OUTPUT_TOKENS: u64 = 16;
@@ -54,7 +60,7 @@ struct KeptDenseLayers {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "loads a dense model under a 3 GiB limit and reads a long prompt after a short one"]
+#[ignore = "loads a dense model under a 1.5 GiB limit and reads a long prompt after a short one"]
 #[serial]
 async fn should_serve_a_dense_model_inside_a_small_limit_and_keep_its_layers_afterwards() {
     timeout(JOURNEY_BUDGET, serve_a_dense_model_under_a_small_limit())
@@ -63,7 +69,7 @@ async fn should_serve_a_dense_model_inside_a_small_limit_and_keep_its_layers_aft
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "loads a dense model under a 5 GiB limit its weights barely fit and sends a short and a long prompt"]
+#[ignore = "loads a dense model under a 2.5 GiB limit its weights barely fit and sends a short and a long prompt"]
 #[serial]
 async fn should_serve_a_dense_model_at_a_limit_its_weights_barely_fit() {
     timeout(
