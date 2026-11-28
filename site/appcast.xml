@@ -4,40 +4,45 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.138</title>
-            <pubDate>Sat, 28 Nov 2026 00:20:26 -0500</pubDate>
-            <sparkle:version>2658</sparkle:version>
-            <sparkle:shortVersionString>0.2.138</sparkle:shortVersionString>
+            <title>0.2.139</title>
+            <pubDate>Sat, 28 Nov 2026 16:33:11 -0500</pubDate>
+            <sparkle:version>2678</sparkle:version>
+            <sparkle:shortVersionString>0.2.139</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.138).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.139).
 
-## What's new
+## Models
 
-- **Faster prompt reading for models with experts held in memory.**
-  - Saved prompt blocks are written in the background, so the first token no longer waits for the SSD.
-  - On M5 and newer Macs, the routed experts of 4-bit and 6-bit models run through new kernels with the same results as before, read more of a prompt at a time, and skip a copy of every token row.
-  - Prompt blocks line up with prompt chunks, and a fused kernel prepares whole prompt spans.
-- **Automatic prompt chunk.** The prompt chunk size is Automatic by default: 4,096 tokens for models with experts on an M5 or newer, 2,048 elsewhere. Observatory shows the size in use and why, and status reports it as `prompt_processing_chunk`.
-- **Kev** installs from the download catalog as its published MLX build.
-- **Status:** the custom kernel probe results and the kernels in use appear in status. Session speed averages include the running request and stay live while a prompt is read layer by layer.
+- **Ternary Bonsai 2 runs in Astronomical.** Prism ML's folded 2-bit packs of Ternary Bonsai 2 2B, 4B and 9B are served and listed in the catalog. The 9B reads pictures and fits on a Mac with 8 GB of memory.
+- **New Macs start small.** Ternary Bonsai 2 2B is now the catalog's Get started chat model, and the first run of the chat app offers it rather than the largest model your Mac could hold. Qwen3.5 0.8B leaves the catalog; a copy you already have keeps working.
+- **One 27B Bonsai:** Ternary Bonsai 2.5 is the only 27B Bonsai in the catalog.
+- **Ternary Bonsai 2 9B's own prediction head** ships downloaded and off, because it does not speed that model up. Setting `chunking.multi_token_prediction_draft_tokens` turns it on.
+- The catalog no longer shows speed figures beside its models.
+
+## Fixes
+
+- Replies no longer end early at an 8 GB memory limit on a streamed model with a draft model.
+
+## Chat app and Observatory
+
+- A quieter chat home: the message field sits in the middle with everyday ideas, and the skill cards are gone.
+- Observatory says one plain sentence on Home and has one Under the hood page, without the per-token chart.
 
 ## Compatibility
 
-- The prompt chunk setting moves to `chunking.prompt_processing_chunk_size_tokens` the first time this version loads your settings. A 2,048 or 4,096 that an earlier version wrote there by default becomes Automatic. A size you chose yourself, and every per-model size, is kept.
-- Conversations, models and other settings are kept.
-- macOS 14.0 or later on Apple silicon.
+- Your settings, conversations and installed models are kept. No setting was removed since 0.2.138.
 
 ## Distribution
 
-The app is signed with a Developer ID certificate and Hardened Runtime, notarized by Apple and stapled. The Sparkle update feed is signed.
+Astronomical is signed with a Developer ID, notarized by Apple and stapled, and the update is signed for Sparkle. Existing installs update through Check for Updates….
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.138/Astronomical-0.2.138-macOS-arm64.dmg" length="27508606" type="application/octet-stream" sparkle:edSignature="aCRU3ovS2l9T0sYM588TemshBrtsM7GwjeVond+mE4ZBWXzmxvSwtCunF1BZ5Fb/oSul0SjbRqNCcCuy4zAbCg=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.139/Astronomical-0.2.139-macOS-arm64.dmg" length="27498201" type="application/octet-stream" sparkle:edSignature="xoJkHkZd87wehwvlNJaE39SXN1H8pKlXiqLLMTSU6CfAc3o+Jb9eJrwOdt1fw4bDQQLkz9KgQrjMi7S3/mEjCA=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: j/UJURm4GYPV8PKOp67G6dNYqbD7jD+6fLAmYn3j5TpvBcxTFMFtM4aLDWFAgTViB+SISKLvKWbozilmYpahDw==
-length: 2941
+edSignature: 2ZiidK8JB5KOuaMVw6Rq+4AnQCGTpuGKYNRF7e/6Kt4+aWha9KKybntCJfKeciOv1UjMxwVq23LYlzcxMfbjBw==
+length: 2874
 -->
