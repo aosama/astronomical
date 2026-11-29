@@ -121,7 +121,7 @@ fn attention_streams(
             for raw_stream in &raw_streams {
                 normed_streams.push(normed_stream(context, raw_stream, norm, activation_dtype)?);
             }
-            streams_from(normed_streams)
+            query_key_value_streams(normed_streams)
         }
         AttentionInputNorms::PerStream { query, key, value } => Ok(AttentionStreams {
             query: normed_stream(context, &raw_streams[0], query, activation_dtype)?,
@@ -218,7 +218,9 @@ fn normed_stream(
 }
 
 /// One normed stream serves query, key and value; three serve one each.
-fn streams_from(mut normed_streams: Vec<MlxArray>) -> Result<AttentionStreams, MlxRuntimeError> {
+fn query_key_value_streams(
+    mut normed_streams: Vec<MlxArray>,
+) -> Result<AttentionStreams, MlxRuntimeError> {
     if normed_streams.len() == 1 {
         let shared = normed_streams.remove(0);
         return Ok(AttentionStreams {

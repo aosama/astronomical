@@ -32,5 +32,7 @@ text-generation = { path = "../text-generation" }
 thiserror.workspace = true
 
 [dev-dependencies]
+# The shared small MLX runtime the text crates' GPU unit tests start.
+model-primitives = { path = "../../../engine/model-primitives", features = ["test-support"] }
 # The GPU tests share the process-global MLX allocator, so they serialize.
 serial_test.workspace = true

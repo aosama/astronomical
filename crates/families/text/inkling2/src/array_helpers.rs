@@ -58,6 +58,16 @@ pub(crate) fn stride_last_axis(
     Ok(runtime.slice(rows, &starts, &shape, &strides)?)
 }
 
+/// `cap * tanh(rows / cap)`: the identity near zero, bounded by `cap`.
+pub(crate) fn softcap(
+    runtime: &MlxRuntime,
+    rows: &MlxArray,
+    cap: f32,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let cap = float32_scalar(runtime, cap)?;
+    Ok(runtime.multiply(&runtime.tanh(&runtime.divide(rows, &cap)?)?, &cap)?)
+}
+
 pub(crate) fn forward_error(description: &str) -> MlxRuntimeError {
     MlxRuntimeError::RuntimeOperation {
         operation: "run the Inkling 2 forward",

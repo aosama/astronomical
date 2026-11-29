@@ -48,14 +48,21 @@ impl RequestDecoderStateStack {
                 }
                 // A rotated window has already overwritten the rows a rewind
                 // would need, and no family with visit state hosts a drafter.
-                Some(AstroDecoderStateCacheState::FixedRingAttention { .. }) | None => {
-                    return Err(rewind_error(
-                        "a decoder layer is missing or holds visit state, which cannot be rewound",
-                    ));
+                Some(AstroDecoderStateCacheState::ConvolvedAttention { .. }) | None => {
+                    return Err(unrewindable_layer(self.layer(layer_index).is_some()));
                 }
             }
         }
         Ok(())
+    }
+}
+
+/// Why a layer cannot be rewound: it is absent, or it holds visit state.
+fn unrewindable_layer(layer_is_present: bool) -> MlxRuntimeError {
+    if layer_is_present {
+        rewind_error("a decoder layer holds visit state, which cannot be rewound to a drafted row")
+    } else {
+        rewind_error("a decoder layer is missing from the state stack")
     }
 }
 

@@ -154,7 +154,7 @@ async fn should_restore_request_decoder_state_from_kv_blocks_and_recurrent_snaps
             );
         }
         AstroDecoderStateCacheState::Composite { .. }
-        | AstroDecoderStateCacheState::FixedRingAttention { .. } => {
+        | AstroDecoderStateCacheState::ConvolvedAttention { .. } => {
             panic!("layer 3 should be full attention")
         }
     }
@@ -185,7 +185,7 @@ async fn should_restore_request_decoder_state_from_kv_blocks_and_recurrent_snaps
             );
         }
         AstroDecoderStateCacheState::AppendOnlyAttention { .. }
-        | AstroDecoderStateCacheState::FixedRingAttention { .. } => {
+        | AstroDecoderStateCacheState::ConvolvedAttention { .. } => {
             panic!("layer 0 should be linear")
         }
     }
@@ -235,7 +235,7 @@ async fn should_restore_three_kv_blocks_in_sequence_order_at_final_length() {
             );
         }
         AstroDecoderStateCacheState::Composite { .. }
-        | AstroDecoderStateCacheState::FixedRingAttention { .. } => {
+        | AstroDecoderStateCacheState::ConvolvedAttention { .. } => {
             panic!("layer 3 should be full attention")
         }
     }

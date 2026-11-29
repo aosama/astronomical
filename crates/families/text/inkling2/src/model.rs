@@ -15,12 +15,12 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 use serde_json::Value;
 use text_generation::RequestDecoderStateStack;
 
-use crate::array_helpers::{float32, forward_error};
+use crate::array_helpers::{float32, forward_error, softcap};
 use crate::decoder_state_layout::{VisitStateShape, visit_decoder_state_layout};
 use crate::layer_weights::LanguageModelWeights;
 use crate::loop_forward::{LoopForward, VisitEvaluation};
-use crate::routed_experts::softcap;
 use crate::text_configuration::InklingTextConfiguration;
+use crate::visit_state::written_arrays_of_layer;
 use crate::weight_loading::PackTensors;
 
 /// What a forward may record beside its output.
@@ -110,6 +110,11 @@ impl Inkling2Model {
         observations: &mut ForwardObservations,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, MlxRuntimeError> {
+        if embeddings.shape() != [1, embeddings.shape()[1], self.configuration.hidden_size] {
+            return Err(forward_error(
+                "a chunk must be one sequence of hidden-size rows",
+            ));
+        }
         if decoder_state.layer_count() != self.visits.len() {
             return Err(forward_error(
                 "the decoder state does not hold one layer per visit",
@@ -125,6 +130,20 @@ impl Inkling2Model {
             performance_attribution,
         };
         loop_forward.run(&self.visits, embeddings)
+    }
+
+    /// Every array the request's visits hold. A caller that defers
+    /// evaluation evaluates these with the rows it reads; the convolution
+    /// rows are on no output's path and would otherwise stay lazy.
+    pub fn decoder_state_arrays<'state>(
+        &self,
+        decoder_state: &'state RequestDecoderStateStack,
+    ) -> Vec<&'state MlxArray> {
+        let mut state_arrays = Vec::new();
+        for layer_state in decoder_state.layers() {
+            state_arrays.extend(written_arrays_of_layer(layer_state));
+        }
+        state_arrays
     }
 
     /// Scores of the vocabulary the model was trained to emit,

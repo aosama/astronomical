@@ -8,7 +8,7 @@ use runtime_integration::MlxRuntimeError;
 
 use crate::decoder_state::family_decoder_state::FamilyDecoderState;
 
-use super::fixed_ring_state::fixed_ring_growth_bytes;
+use super::convolved_attention_state::convolved_attention_growth_bytes;
 use super::state_stack_layout::{
     astro_decoder_state_cache_layout_projection_error, request_decoder_layer_state_from_layout,
     request_decoder_state_error,
@@ -235,8 +235,8 @@ impl RequestDecoderStateStack {
                         AstroDecoderStateCacheState::Composite { .. },
                         AstroDecoderStateCacheStateCheckpoint::Composite { .. }
                     ) | (
-                        AstroDecoderStateCacheState::FixedRingAttention { .. },
-                        AstroDecoderStateCacheStateCheckpoint::FixedRingAttention { .. }
+                        AstroDecoderStateCacheState::ConvolvedAttention { .. },
+                        AstroDecoderStateCacheStateCheckpoint::ConvolvedAttention { .. }
                     )
                 )
             },
@@ -295,8 +295,8 @@ impl RequestDecoderStateStack {
                         AstroDecoderStateCacheState::Composite { .. },
                         AstroDecoderStateCacheStateAllocationCheckpoint::Composite { .. }
                     ) | (
-                        AstroDecoderStateCacheState::FixedRingAttention { .. },
-                        AstroDecoderStateCacheStateAllocationCheckpoint::FixedRingAttention { .. }
+                        AstroDecoderStateCacheState::ConvolvedAttention { .. },
+                        AstroDecoderStateCacheStateAllocationCheckpoint::ConvolvedAttention { .. }
                     )
                 )
             },
@@ -376,9 +376,17 @@ fn layer_growth_bytes(
             AstroDecoderStateCacheLayerLayout::Composite { components },
         ) => composite_first_use_bytes(convolution, recurrent, components),
         (
-            AstroDecoderStateCacheState::FixedRingAttention { attention, rings },
+            AstroDecoderStateCacheState::ConvolvedAttention {
+                attention,
+                convolution_windows,
+            },
             AstroDecoderStateCacheLayerLayout::Composite { components },
-        ) => fixed_ring_growth_bytes(attention, rings, components, update_token_count),
+        ) => convolved_attention_growth_bytes(
+            attention,
+            convolution_windows,
+            components,
+            update_token_count,
+        ),
         _ => Err(request_decoder_state_error(
             "decoder state family does not match the validated astro-decoder-state-cache layout",
         )),

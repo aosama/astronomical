@@ -16,6 +16,9 @@ use crate::short_convolution::{dynamic_short_convolution, static_short_convoluti
 use crate::text_configuration::InklingTextConfiguration;
 use crate::visit_state::{ConvolutionWindow, VisitState};
 
+/// Keeps the clip's division finite for a zero vector.
+const CLIP_LENGTH_EPSILON: f32 = 1e-6;
+
 /// The normed inputs of attention, each `[1, tokens, hidden]`. A sliding
 /// layer feeds one stream to all three.
 pub(crate) struct AttentionStreams {
@@ -252,7 +255,7 @@ fn l2_clip(
     let shrink = runtime.minimum(
         &runtime.divide(
             &float32_scalar(runtime, threshold)?,
-            &runtime.add(&length, &float32_scalar(runtime, 1e-6)?)?,
+            &runtime.add(&length, &float32_scalar(runtime, CLIP_LENGTH_EPSILON)?)?,
         )?,
         &float32_scalar(runtime, 1.0)?,
     )?;

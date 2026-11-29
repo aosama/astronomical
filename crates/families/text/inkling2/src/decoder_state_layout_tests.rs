@@ -85,16 +85,16 @@ fn should_build_live_state_for_each_of_the_forty_eight_visits() {
     assert_eq!(stack.layer_count(), 48);
     assert!(matches!(
         stack.layer(0),
-        Some(engine_core::AstroDecoderStateCacheState::FixedRingAttention {
-            attention: engine_core::FixedRingAttentionOwner::Rotating(_),
-            rings,
-        }) if rings.len() == 4
+        Some(engine_core::AstroDecoderStateCacheState::ConvolvedAttention {
+            attention: engine_core::ConvolvedAttentionOwner::Rotating(_),
+            convolution_windows,
+        }) if convolution_windows.len() == 4
     ));
     assert!(matches!(
         stack.layer(5),
-        Some(engine_core::AstroDecoderStateCacheState::FixedRingAttention {
-            attention: engine_core::FixedRingAttentionOwner::AppendOnly(_),
-            rings,
-        }) if rings.len() == 4
+        Some(engine_core::AstroDecoderStateCacheState::ConvolvedAttention {
+            attention: engine_core::ConvolvedAttentionOwner::AppendOnly(_),
+            convolution_windows,
+        }) if convolution_windows.len() == 4
     ));
 }

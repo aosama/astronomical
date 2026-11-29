@@ -5,6 +5,7 @@
     "target_layer_ids": [5, 23, 41, 48]
   },
   "text_config": {
+    "model_max_length": 1048576,
     "num_hidden_layers": 24,
     "unpadded_vocab_size": 200058,
     "loop_config": {

@@ -162,6 +162,54 @@ async fn assert_parts_match_one_forward() {
         );
     }
     assert_a_missing_prefix_is_noticed(&loaded, &token_ids, &whole_rows);
+    assert_a_deferred_forward_matches(&loaded, &token_ids, &whole_rows);
+}
+
+/// A forward that leaves evaluation to its caller builds one graph over all
+/// 48 visits. Evaluated together with the decoder state, it must give the
+/// rows the visit-by-visit forward gave.
+fn assert_a_deferred_forward_matches(
+    loaded: &LoadedInkling2,
+    token_ids: &[i32],
+    whole_rows: &[f32],
+) {
+    let mut decoder_state = empty_decoder_state(loaded);
+    let embeddings = loaded
+        .model
+        .embed_tokens(&loaded.runtime, token_ids)
+        .expect("the tokens embed");
+    let final_rows = loaded
+        .model
+        .forward_chunk(
+            &loaded.runtime,
+            &embeddings,
+            &mut decoder_state,
+            VisitEvaluation::Deferred,
+            &mut ForwardObservations::default(),
+            &mut PerformanceAttribution::disabled(),
+        )
+        .expect("the deferred forward builds");
+    let mut arrays_to_evaluate = loaded.model.decoder_state_arrays(&decoder_state);
+    // Six arrays a visit: keys, values and four convolution windows.
+    assert_eq!(
+        arrays_to_evaluate.len(),
+        48 * 6,
+        "every visit wrote its state"
+    );
+    arrays_to_evaluate.push(&final_rows);
+    loaded
+        .runtime
+        .evaluate_arrays(&arrays_to_evaluate)
+        .expect("the deferred forward evaluates");
+    let distance = row_distance(&float32_values(loaded, &final_rows), whole_rows);
+    eprintln!(
+        "[inkling2-parts] deferred evaluation: {}",
+        distance.summary()
+    );
+    assert!(
+        distance.is_within_rounding_spread(),
+        "a deferred forward must match the visit-by-visit forward"
+    );
 }
 
 /// The negative: a suffix read without its prefix must not pass for the

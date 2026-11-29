@@ -498,7 +498,7 @@ async fn should_report_inconsistent_linear_layer_tensor_allocation() {
             );
         }
         AstroDecoderStateCacheState::AppendOnlyAttention { .. }
-        | AstroDecoderStateCacheState::FixedRingAttention { .. } => {
+        | AstroDecoderStateCacheState::ConvolvedAttention { .. } => {
             panic!("layer 0 should be linear-attention")
         }
     }

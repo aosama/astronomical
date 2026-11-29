@@ -120,10 +120,12 @@ fn sliding_layers(text: &Value) -> Result<Vec<usize>, InklingConfigurationError>
         .ok_or(InklingConfigurationError::Missing("local_layer_ids"))?;
     let mut sliding_physical_layers = Vec::with_capacity(listed_layers.len());
     for listed_layer in listed_layers {
-        let physical_layer = listed_layer
-            .as_u64()
-            .and_then(|layer| usize::try_from(layer).ok())
-            .ok_or(InklingConfigurationError::OutOfRange("local_layer_ids"))?;
+        let Some(physical_layer) = listed_layer.as_u64() else {
+            return Err(InklingConfigurationError::OutOfRange("local_layer_ids"));
+        };
+        let Ok(physical_layer) = usize::try_from(physical_layer) else {
+            return Err(InklingConfigurationError::OutOfRange("local_layer_ids"));
+        };
         sliding_physical_layers.push(physical_layer);
     }
     Ok(sliding_physical_layers)

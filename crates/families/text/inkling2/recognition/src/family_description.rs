@@ -45,7 +45,12 @@ pub fn discover_inkling2_model(model_directory: &Path, model_id: &str) -> Option
     }
     let (provider_model_id, revision) =
         provenance_or_config_revision(model_directory, &config_bytes);
-    let context_window = 1_048_576_u32;
+    let context_window = config_value
+        .get("text_config")
+        .and_then(|text_config| text_config.get("model_max_length"))
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|model_max_length| u32::try_from(model_max_length).ok())
+        .filter(|model_max_length| *model_max_length > 1)?;
     Some(DiscoveredModel {
         model_id: model_id.to_owned(),
         provider_model_id,

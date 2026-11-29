@@ -36,8 +36,8 @@ mod memory_policy_tests;
 mod metallib;
 mod quantized_projection;
 pub use quantized_projection::mlx_computes_on_cpu;
-mod scaled_quantized_gather;
-pub use scaled_quantized_gather::{
+mod packed_expert_gather;
+pub use packed_expert_gather::{
     PackedExpertFormat, PackedExpertStack, gather_packed_expert_matmul,
 };
 mod safetensors_io;

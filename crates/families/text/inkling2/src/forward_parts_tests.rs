@@ -4,7 +4,7 @@
 
 use engine_core::{AstroDecoderStateCacheState, ConvolutionState, FullAttentionKeyValueState};
 use mlx_bridge::MlxArray;
-use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use model_primitives::synthetic_weights_test_support::initialize_test_runtime as test_runtime;
 use serial_test::file_serial;
 
 use super::depth_attention::depth_attention;
@@ -12,15 +12,6 @@ use super::self_attention::log_position_scale;
 use super::short_convolution::static_short_convolution;
 use super::text_configuration::InklingTextConfiguration;
 use super::visit_state::{VisitState, key_positions};
-
-/// Small limits suffice: every array here has a few dozen elements.
-fn test_runtime() -> MlxRuntime {
-    MlxRuntime::initialize(
-        MlxMemoryLimits::new(512 * 1024 * 1024, 512 * 1024 * 1024)
-            .expect("the test memory limits are valid"),
-    )
-    .expect("the MLX runtime initializes")
-}
 
 fn pack_configuration() -> InklingTextConfiguration {
     let config: serde_json::Value = serde_json::from_str(include_str!("fixtures/pack_config.json"))

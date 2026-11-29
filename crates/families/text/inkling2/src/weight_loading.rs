@@ -1,6 +1,7 @@
 //! Reads the pack's tensors into [`LanguageModelWeights`], once, by the
 //! names the pack's weight index lists.
 
+use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
 use std::path::Path;
 
@@ -21,6 +22,10 @@ const LANGUAGE_MODEL: &str = "model.language_model";
 pub(crate) struct PackTensors<'runtime> {
     runtime: &'runtime MlxRuntime,
     shards: Vec<MlxSafetensors>,
+    /// Every tensor the pack's weight index lists. Whether a layer has an
+    /// optional tensor is read from here, never from a failed lookup, so a
+    /// read error cannot pass for an absent tensor.
+    indexed_tensor_names: HashSet<String>,
     configuration: &'runtime InklingTextConfiguration,
 }
 
@@ -30,28 +35,47 @@ impl<'runtime> PackTensors<'runtime> {
         model_directory: &Path,
         configuration: &'runtime InklingTextConfiguration,
     ) -> Result<Self, MlxRuntimeError> {
-        let mut shards = Vec::new();
-        for shard_file_name in shard_file_names(model_directory)? {
-            let shard_file = File::open(model_directory.join(&shard_file_name))
+        let weight_index = WeightIndex::read(model_directory)?;
+        let mut shards = Vec::with_capacity(weight_index.shard_file_names.len());
+        for shard_file_name in &weight_index.shard_file_names {
+            let shard_file = File::open(model_directory.join(shard_file_name))
                 .map_err(|_| loading_error(format!("cannot open weight file {shard_file_name}")))?;
             shards.push(runtime.load_safetensors(shard_file, None)?);
         }
         Ok(Self {
             runtime,
             shards,
+            indexed_tensor_names: weight_index.tensor_names,
             configuration,
         })
     }
 
-    fn optional(&self, tensor_name: &str) -> Option<MlxArray> {
-        self.shards
-            .iter()
-            .find_map(|shard| shard.tensor(tensor_name).ok())
+    fn is_indexed(&self, tensor_name: &str) -> bool {
+        self.indexed_tensor_names.contains(tensor_name)
     }
 
     fn required(&self, tensor_name: &str) -> Result<MlxArray, MlxRuntimeError> {
-        self.optional(tensor_name)
-            .ok_or_else(|| loading_error(format!("the pack has no tensor {tensor_name}")))
+        if !self.is_indexed(tensor_name) {
+            return Err(loading_error(format!(
+                "the pack has no tensor {tensor_name}"
+            )));
+        }
+        for shard in &self.shards {
+            if let Ok(tensor) = shard.tensor(tensor_name) {
+                return Ok(tensor);
+            }
+        }
+        Err(loading_error(format!(
+            "the pack indexes tensor {tensor_name} but no weight file holds it"
+        )))
+    }
+
+    fn optional(&self, tensor_name: &str) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        if self.is_indexed(tensor_name) {
+            self.required(tensor_name).map(Some)
+        } else {
+            Ok(None)
+        }
     }
 
     fn affine(&self, tensor_prefix: &str) -> Result<AffineProjection, MlxRuntimeError> {
@@ -84,7 +108,7 @@ impl<'runtime> PackTensors<'runtime> {
     /// NVFP4 layers carry one scale per expert; MXFP8 layers carry none, and
     /// that difference is how the pack states the format.
     fn packed_experts(&self, tensor_prefix: &str) -> Result<PackedExperts, MlxRuntimeError> {
-        let per_expert_scale = self.optional(&format!("{tensor_prefix}.global_scale"));
+        let per_expert_scale = self.optional(&format!("{tensor_prefix}.global_scale"))?;
         let format = if per_expert_scale.is_some() {
             PackedExpertFormat::NVFP4
         } else {
@@ -112,7 +136,7 @@ impl<'runtime> PackTensors<'runtime> {
         layer_prefix: &str,
     ) -> Result<Option<LoopMessageGates>, MlxRuntimeError> {
         let first_gate_tensor = format!("{layer_prefix}.q_message_gate.down_proj.weight");
-        if self.optional(&first_gate_tensor).is_none() {
+        if !self.is_indexed(&first_gate_tensor) {
             return Ok(None);
         }
         Ok(Some(LoopMessageGates {
@@ -190,9 +214,10 @@ impl<'runtime> PackTensors<'runtime> {
         let layer_prefix = format!("{LANGUAGE_MODEL}.layers.{physical_layer}");
         let layer_slides = self.configuration.layer_slides(physical_layer);
         let attention_query_tensor = format!("{layer_prefix}.attention_input.query");
-        let attention_input_queries = match self.optional(&attention_query_tensor) {
-            Some(_) => Some(self.queries(&attention_query_tensor)?),
-            None => None,
+        let attention_input_queries = if self.is_indexed(&attention_query_tensor) {
+            Some(self.queries(&attention_query_tensor)?)
+        } else {
+            None
         };
         Ok(LayerWeights {
             attention: self.attention(&layer_prefix, layer_slides)?,
@@ -228,7 +253,8 @@ impl<'runtime> PackTensors<'runtime> {
             token_embedding: self.affine(&format!("{LANGUAGE_MODEL}.embed_tokens"))?,
             embedding_norm: self.required(&format!("{LANGUAGE_MODEL}.embed_norm.weight"))?,
             layers,
-            loop_message_queries: self.optional(&format!("{LANGUAGE_MODEL}.message_input.query")),
+            loop_message_queries: self
+                .optional(&format!("{LANGUAGE_MODEL}.message_input.query"))?,
             final_input_query: self.queries(&format!("{LANGUAGE_MODEL}.final_input.query"))?,
             final_norm: self.required(&format!("{LANGUAGE_MODEL}.norm.weight"))?,
             output_head: self.affine("lm_head")?,
@@ -236,23 +262,37 @@ impl<'runtime> PackTensors<'runtime> {
     }
 }
 
-/// The weight files the pack's index names, each once, in index order.
-fn shard_file_names(model_directory: &Path) -> Result<Vec<String>, MlxRuntimeError> {
-    let index_text = std::fs::read_to_string(model_directory.join("model.safetensors.index.json"))
-        .map_err(|_| loading_error("the pack has no weight index".to_owned()))?;
-    let index: Value = serde_json::from_str(&index_text)
-        .map_err(|_| loading_error("the pack's weight index is not JSON".to_owned()))?;
-    let tensor_to_shard = index
-        .get("weight_map")
-        .and_then(Value::as_object)
-        .ok_or_else(|| loading_error("the pack's weight index has no weight map".to_owned()))?;
-    let mut shard_file_names: Vec<String> = Vec::new();
-    for shard_file_name in tensor_to_shard.values().filter_map(Value::as_str) {
-        if !shard_file_names.iter().any(|seen| seen == shard_file_name) {
-            shard_file_names.push(shard_file_name.to_owned());
+/// What the pack's `model.safetensors.index.json` lists.
+struct WeightIndex {
+    tensor_names: HashSet<String>,
+    /// Each weight file once, in name order.
+    shard_file_names: Vec<String>,
+}
+
+impl WeightIndex {
+    fn read(model_directory: &Path) -> Result<Self, MlxRuntimeError> {
+        let index_text =
+            std::fs::read_to_string(model_directory.join("model.safetensors.index.json"))
+                .map_err(|_| loading_error("the pack has no weight index".to_owned()))?;
+        let index: Value = serde_json::from_str(&index_text)
+            .map_err(|_| loading_error("the pack's weight index is not JSON".to_owned()))?;
+        let tensor_to_shard = index
+            .get("weight_map")
+            .and_then(Value::as_object)
+            .ok_or_else(|| loading_error("the pack's weight index has no weight map".to_owned()))?;
+        let mut tensor_names = HashSet::with_capacity(tensor_to_shard.len());
+        let mut shard_file_names = BTreeSet::new();
+        for (tensor_name, shard_file_name) in tensor_to_shard {
+            tensor_names.insert(tensor_name.clone());
+            if let Some(shard_file_name) = shard_file_name.as_str() {
+                shard_file_names.insert(shard_file_name.to_owned());
+            }
         }
+        Ok(Self {
+            tensor_names,
+            shard_file_names: shard_file_names.into_iter().collect(),
+        })
     }
-    Ok(shard_file_names)
 }
 
 fn loading_error(description: String) -> MlxRuntimeError {

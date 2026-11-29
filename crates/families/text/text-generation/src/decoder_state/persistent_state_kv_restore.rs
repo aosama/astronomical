@@ -100,7 +100,7 @@ impl RequestDecoderStateStack {
                         })?;
                 }
                 Some(AstroDecoderStateCacheState::Composite { .. }) => {}
-                Some(AstroDecoderStateCacheState::FixedRingAttention { .. }) | None => {
+                Some(AstroDecoderStateCacheState::ConvolvedAttention { .. }) | None => {
                     return Err(super::persistent_state_bridge::uncarried_layer(
                         self.layer(layer_index).is_some(),
                         layer_index,
@@ -181,7 +181,7 @@ fn materialize_restored_full_attention_tensors(
                 )?);
             }
             Some(AstroDecoderStateCacheState::Composite { .. }) => {}
-            Some(AstroDecoderStateCacheState::FixedRingAttention { .. }) | None => {
+            Some(AstroDecoderStateCacheState::ConvolvedAttention { .. }) | None => {
                 return Err(super::persistent_state_bridge::uncarried_layer(
                     request_decoder_state.layer(layer_index).is_some(),
                     layer_index,

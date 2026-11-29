@@ -1,4 +1,5 @@
-//! Inkling 2 Mini: a looped sparse text model with a vision tower.
+//! Inkling 2 Mini: a looped sparse text model. Its vision tower is not
+//! served yet (issue #2772).
 //!
 //! The schedule (which physical layer runs on which of the 48 visits) is
 //! the recognition crate's. This crate holds the forward and the layout of

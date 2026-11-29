@@ -10,7 +10,7 @@
 use mlx_bridge::MlxArray;
 use runtime_integration::{MlxRuntime, MlxRuntimeError, gather_packed_expert_matmul};
 
-use crate::array_helpers::{float32, float32_scalar, stride_last_axis};
+use crate::array_helpers::{float32, float32_scalar, softcap, stride_last_axis};
 use crate::layer_weights::LayerWeights;
 use crate::text_configuration::InklingTextConfiguration;
 
@@ -183,14 +183,4 @@ fn softcapped_swiglu(
         &capped_up,
     )?;
     Ok(runtime.astype(&activated, gate_and_up.dtype())?)
-}
-
-/// `cap * tanh(rows / cap)`: the identity near zero, bounded by `cap`.
-pub(crate) fn softcap(
-    runtime: &MlxRuntime,
-    rows: &MlxArray,
-    cap: f32,
-) -> Result<MlxArray, MlxRuntimeError> {
-    let cap = float32_scalar(runtime, cap)?;
-    Ok(runtime.multiply(&runtime.tanh(&runtime.divide(rows, &cap)?)?, &cap)?)
 }

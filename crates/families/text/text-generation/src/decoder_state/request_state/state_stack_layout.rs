@@ -3,7 +3,7 @@ use crate::astro_decoder_state_cache::{
     FullAttentionKeyValueState, GatedDeltaRecurrentState,
 };
 
-use super::fixed_ring_state::fixed_ring_attention_state;
+use super::convolved_attention_state::convolved_attention_state;
 use runtime_integration::MlxRuntimeError;
 
 pub(super) fn astro_decoder_state_cache_layout_projection_error(
@@ -45,7 +45,7 @@ pub(super) fn request_decoder_layer_state_from_layout(
 /// A composite of two recurrent tensors is a linear-attention layer's
 /// convolution and recurrent state. Any other composite must be a visit:
 /// attention followed by its convolution windows, which
-/// `fixed_ring_attention_state` checks.
+/// `convolved_attention_state` checks.
 fn composite_layer_state(
     components: &[AstroDecoderStateCacheLayerLayout],
     full_attention_kv_state_growth_tokens_override: Option<i32>,
@@ -55,7 +55,7 @@ fn composite_layer_state(
             AstroDecoderStateCacheLayerLayout::RecurrentTensor { .. },
             AstroDecoderStateCacheLayerLayout::RecurrentTensor { .. },
         ] => qwen_composite_state(components),
-        _ => fixed_ring_attention_state(components, full_attention_kv_state_growth_tokens_override),
+        _ => convolved_attention_state(components, full_attention_kv_state_growth_tokens_override),
     }
 }
 

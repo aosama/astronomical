@@ -199,7 +199,7 @@ test-flash-next-parity = "run -p xtask -- test-run --package astronomical-accept
 test-inkling2-reference = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter inkling2_loop_reference"
 # The NVFP4 gather with one weight scale per expert, which Inkling 2's
 # experts need (issue #2772): synthetic experts, no model. Under a second.
-test-packed-expert-gather = "test -p astronomical-acceptance --features mlx --test runtime_direct_mlx inkling_gather_scale"
+test-packed-expert-gather = "test -p astronomical-acceptance --features mlx --test runtime_direct_mlx packed_expert_gather"
 
 # Qwen3.8-Flash-Next forward speed at the lowest layer (issue #2533): the
 # streaming model's own forwards in the engine's memory state at a 34 GiB

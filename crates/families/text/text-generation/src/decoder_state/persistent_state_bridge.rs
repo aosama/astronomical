@@ -63,7 +63,7 @@ impl RequestDecoderStateStack {
                     );
                 }
                 Some(AstroDecoderStateCacheState::Composite { .. }) => {}
-                Some(AstroDecoderStateCacheState::FixedRingAttention { .. }) | None => {
+                Some(AstroDecoderStateCacheState::ConvolvedAttention { .. }) | None => {
                     return Err(uncarried_layer(
                         self.layer(layer_index).is_some(),
                         layer_index,
@@ -107,7 +107,7 @@ impl RequestDecoderStateStack {
                         retain_layer_tensor(layer_index, "recurrent", recurrent)?,
                     );
                 }
-                Some(AstroDecoderStateCacheState::FixedRingAttention { .. }) | None => {
+                Some(AstroDecoderStateCacheState::ConvolvedAttention { .. }) | None => {
                     return Err(uncarried_layer(
                         self.layer(layer_index).is_some(),
                         layer_index,
@@ -155,7 +155,7 @@ impl RequestDecoderStateStack {
                         "recurrent",
                     )?;
                 }
-                Some(AstroDecoderStateCacheState::FixedRingAttention { .. }) | None => {
+                Some(AstroDecoderStateCacheState::ConvolvedAttention { .. }) | None => {
                     return Err(uncarried_layer(
                         self.layer(layer_index).is_some(),
                         layer_index,
@@ -205,7 +205,7 @@ impl RequestDecoderStateStack {
                         },
                     )?);
                 }
-                Some(AstroDecoderStateCacheState::FixedRingAttention { .. }) | None => {
+                Some(AstroDecoderStateCacheState::ConvolvedAttention { .. }) | None => {
                     return Err(uncarried_layer(
                         self.layer(layer_index).is_some(),
                         layer_index,

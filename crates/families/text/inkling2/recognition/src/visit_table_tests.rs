@@ -80,3 +80,50 @@ fn should_not_recognize_a_folder_that_is_not_this_model() {
         Err(InklingLoopConfigError::NotThisModel)
     );
 }
+
+/// A folder holding the pack fixture's config and stand-ins for the files
+/// discovery looks for. The caller removes it.
+fn pack_folder(folder_name: &str, with_tokenizer: bool) -> std::path::PathBuf {
+    let pack_directory = std::env::temp_dir().join(format!(
+        "inkling2-recognition-{folder_name}-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&pack_directory).expect("the pack folder is created");
+    std::fs::write(pack_directory.join("config.json"), PACK_LOOP).expect("config is written");
+    std::fs::write(pack_directory.join("model.safetensors.index.json"), "{}")
+        .expect("the weight index is written");
+    std::fs::write(
+        pack_directory.join("model-00001-of-00001.safetensors"),
+        [0_u8; 5],
+    )
+    .expect("a weight file is written");
+    if with_tokenizer {
+        std::fs::write(pack_directory.join("tokenizer.json"), "{}")
+            .expect("the tokenizer is written");
+    }
+    pack_directory
+}
+
+#[test]
+fn should_discover_a_text_model_with_the_packs_own_context_and_size() {
+    let pack_directory = pack_folder("complete", true);
+    let discovered = crate::discover_inkling2_model(&pack_directory, "publisher/pack");
+    std::fs::remove_dir_all(&pack_directory).expect("the pack folder is removed");
+    let discovered = discovered.expect("a complete folder is discovered");
+    assert_eq!(discovered.model_size_bytes, 5);
+    let model_discovery::ModelCapabilities::Chat(chat) = discovered.capabilities else {
+        panic!("Inkling 2 is a chat model");
+    };
+    assert_eq!(chat.context_window, 1_048_576);
+    assert_eq!(chat.max_input_tokens, 1_048_575);
+    // Nothing is advertised before the engine serves it (issue #2772).
+    assert!(!chat.supports_vision && !chat.supports_reasoning && !chat.supports_tool_calls);
+}
+
+#[test]
+fn should_not_discover_a_folder_without_its_tokenizer() {
+    let pack_directory = pack_folder("no-tokenizer", false);
+    let discovered = crate::discover_inkling2_model(&pack_directory, "publisher/pack");
+    std::fs::remove_dir_all(&pack_directory).expect("the pack folder is removed");
+    assert!(discovered.is_none());
+}
