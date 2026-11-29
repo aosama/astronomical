@@ -74,10 +74,11 @@ pub fn macos_link_directive_lines(
     cargo_directive_lines
 }
 
-/// The Linux line: the two static archives, then the libraries MLX's
-/// configure chose (as its installed `MLXTargets.cmake` records them), then
-/// the GNU C++ runtime, which must come last because the archives reference
-/// it.
+/// The Linux line: the two static archives as whole archives, so a
+/// single-pass linker still resolves the symbols the Rust rlibs reference,
+/// then the libraries MLX's configure chose (as its installed
+/// `MLXTargets.cmake` records them), then the GNU C++ runtime, which must
+/// come last because the archives reference it.
 pub fn linux_link_directives(
     native_library_directory: &Path,
     mlx_targets_text: &str,
@@ -114,8 +115,11 @@ fn linux_link_directives_with_cuda(
                 "cargo:rustc-link-search=native={}",
                 native_library_directory.display()
             ),
-            "cargo:rustc-link-lib=static=mlxc".to_owned(),
-            "cargo:rustc-link-lib=static=mlx".to_owned(),
+            // whole-archive: GNU ld on aarch64 scans a static archive once.
+            // The Rust rlibs that reference MLX can be later on the link line,
+            // and a single pass then leaves every mlx_* symbol undefined.
+            "cargo:rustc-link-lib=static:+whole-archive=mlxc".to_owned(),
+            "cargo:rustc-link-lib=static:+whole-archive=mlx".to_owned(),
         ],
         warning_messages: Vec::new(),
         linked_library_files: Vec::new(),

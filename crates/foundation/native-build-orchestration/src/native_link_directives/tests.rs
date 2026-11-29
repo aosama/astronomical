@@ -69,8 +69,8 @@ fn should_link_the_archives_then_mlx_libraries_then_the_gnu_cxx_runtime_on_linux
         link_directives.cargo_directive_lines,
         [
             "cargo:rustc-link-search=native=/store/entries/identity/lib",
-            "cargo:rustc-link-lib=static=mlxc",
-            "cargo:rustc-link-lib=static=mlx",
+            "cargo:rustc-link-lib=static:+whole-archive=mlxc",
+            "cargo:rustc-link-lib=static:+whole-archive=mlx",
             "cargo:rustc-link-lib=dylib=dl",
             "cargo:rustc-link-lib=dylib=pthread",
             "cargo:rustc-link-search=native=/opt/openblas/lib",
@@ -138,8 +138,8 @@ fn should_link_only_the_archives_and_runtime_when_mlx_records_no_libraries() {
         link_directives.cargo_directive_lines,
         [
             "cargo:rustc-link-search=native=/store/entries/identity/lib",
-            "cargo:rustc-link-lib=static=mlxc",
-            "cargo:rustc-link-lib=static=mlx",
+            "cargo:rustc-link-lib=static:+whole-archive=mlxc",
+            "cargo:rustc-link-lib=static:+whole-archive=mlx",
             "cargo:rustc-link-lib=dylib=stdc++",
         ]
     );
