@@ -187,6 +187,20 @@ test-dense-prompt-forward-memory = "run -p xtask -- test-run --package astronomi
 # (fixture flash_next_greedy_reference.json). About thirty seconds.
 test-flash-next-parity = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter should_choose_the_reference_greedy_tokens"
 
+# Inkling 2 Mini against its pinned reference (issue #2772): the installed
+# mlx-community/Inkling-2-Mini-4bit pack, found under the Development
+# model_directories, at a 34 GB limit. Three journeys: all 48 visits of a
+# short Shakespeare line reproduce the reference's rows; the line read in
+# parts and token by token agrees with it read whole; and a 1,300-token
+# Romeo and Juliet prompt read in two chunks is followed by the reference's
+# 24-token greedy reply. Fixtures inkling2_loop_reference.json and
+# inkling2_loop_reference_rows.safetensors are written by
+# generate_inkling2_loop_reference.py beside them. About fifteen seconds.
+test-inkling2-reference = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter inkling2_loop_reference"
+# The NVFP4 gather with one weight scale per expert, which Inkling 2's
+# experts need (issue #2772): synthetic experts, no model. Under a second.
+test-packed-expert-gather = "test -p astronomical-acceptance --features mlx --test runtime_direct_mlx packed_expert_gather"
+
 # Qwen3.8-Flash-Next forward speed at the lowest layer (issue #2533): the
 # streaming model's own forwards in the engine's memory state at a 34 GiB
 # limit, a 500/50 warmup, then a 10,000-token Romeo and Juliet prompt read

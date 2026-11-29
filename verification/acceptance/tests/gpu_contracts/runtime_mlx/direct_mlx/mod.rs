@@ -12,6 +12,7 @@ mod metal_kernel_wrapper_parity;
 mod mlx_runtime;
 mod moe_gather_stage_benchmark;
 mod nvfp4_quantized_operations;
+mod packed_expert_gather;
 mod qmm_nax_tile_selection;
 mod quantized_operations;
 mod safetensors_reader;

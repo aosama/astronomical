@@ -1,6 +1,10 @@
 {
   "admitted_functions": [
     {
+      "function": "crates/families/text/inkling2/src/text_configuration.rs:InklingTextConfiguration::from_config",
+      "reason": "A flat read of the pack's text_config: one fallible field read per line and no other branching. Splitting it would scatter one struct's fields over several functions."
+    },
+    {
       "function": "crates/engine/engine-core/src/astro_ssd_prompt_cache/disk_store_write.rs:AstroSsdPromptCacheDiskStore::publish_block_with_performance_attribution",
       "reason": "Renamed from PersistentPromptCacheDiskStore::publish_block_with_performance_attribution when the cache got its formal name; the body is unchanged and the baseline already holds it at cyclomatic 21."
     },

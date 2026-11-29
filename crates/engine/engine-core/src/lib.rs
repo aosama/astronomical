@@ -62,7 +62,7 @@ pub use astro_ssd_prompt_cache::{
 #[cfg(feature = "direct-mlx")]
 pub use astro_decoder_state_cache::{
     AstroDecoderStateCacheState, AstroDecoderStateCacheStateAllocationCheckpoint, ConvolutionState,
-    ConvolutionStateBoundaryCheckpointUpdate, FullAttentionKeyValueState,
+    ConvolutionStateBoundaryCheckpointUpdate, ConvolvedAttentionOwner, FullAttentionKeyValueState,
     FullAttentionKeyValueStateAllocationCheckpoint, GatedDeltaRecurrentState,
     RotatingKeyValueState, RotatingKeyValueStateAllocationCheckpoint,
 };

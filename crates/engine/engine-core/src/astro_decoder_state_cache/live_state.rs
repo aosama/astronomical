@@ -3,8 +3,33 @@ use runtime_integration::MlxRuntimeError;
 use super::{
     ConvolutionState, ConvolutionStateCheckpoint, FullAttentionKeyValueState,
     FullAttentionKeyValueStateAllocationCheckpoint, GatedDeltaRecurrentState,
-    GatedDeltaRecurrentStateCheckpoint,
+    GatedDeltaRecurrentStateCheckpoint, RotatingKeyValueState,
+    RotatingKeyValueStateAllocationCheckpoint,
 };
+
+/// Attention for one visit that also keeps convolution windows.
+pub enum ConvolvedAttentionOwner {
+    /// Keys and values grow with the context.
+    AppendOnly(FullAttentionKeyValueState),
+    /// Keys and values stay inside a window.
+    Rotating(RotatingKeyValueState),
+}
+
+/// Logical rollback for the attention half of a visit.
+pub enum ConvolvedAttentionCheckpoint {
+    /// Token offset of an append-only slab.
+    AppendOnly { offset_tokens: i32 },
+    /// Counters and slabs of a rotating window.
+    Rotating(RotatingKeyValueStateAllocationCheckpoint),
+}
+
+/// Physical rollback for the attention half of a visit.
+pub enum ConvolvedAttentionAllocationCheckpoint {
+    /// Retained append-only slabs.
+    AppendOnly(FullAttentionKeyValueStateAllocationCheckpoint),
+    /// Retained rotating slabs and counters.
+    Rotating(RotatingKeyValueStateAllocationCheckpoint),
+}
 
 /// One architecture-neutral in-memory astro decoder state cache state family.
 pub enum AstroDecoderStateCacheState {
@@ -17,6 +42,11 @@ pub enum AstroDecoderStateCacheState {
         convolution: ConvolutionState,
         recurrent: GatedDeltaRecurrentState,
     },
+    /// Attention plus the fixed convolution windows that visit keeps between tokens.
+    ConvolvedAttention {
+        attention: ConvolvedAttentionOwner,
+        convolution_windows: Vec<ConvolutionState>,
+    },
 }
 
 /// Logical rollback point for one architecture-neutral astro decoder state cache state entry.
@@ -27,6 +57,10 @@ pub enum AstroDecoderStateCacheStateCheckpoint {
     Composite {
         convolution: ConvolutionStateCheckpoint,
         recurrent: GatedDeltaRecurrentStateCheckpoint,
+    },
+    ConvolvedAttention {
+        attention: ConvolvedAttentionCheckpoint,
+        convolution_windows: Vec<ConvolutionStateCheckpoint>,
     },
 }
 
@@ -39,6 +73,10 @@ pub enum AstroDecoderStateCacheStateAllocationCheckpoint {
         convolution: ConvolutionStateCheckpoint,
         recurrent: GatedDeltaRecurrentStateCheckpoint,
     },
+    ConvolvedAttention {
+        attention: ConvolvedAttentionAllocationCheckpoint,
+        convolution_windows: Vec<ConvolutionStateCheckpoint>,
+    },
 }
 
 impl AstroDecoderStateCacheState {
@@ -49,10 +87,27 @@ impl AstroDecoderStateCacheState {
             Self::AppendOnlyAttention { attention } => {
                 attention.keys_state().is_some() == attention.values_state().is_some()
             }
+            Self::Composite { .. } | Self::ConvolvedAttention { .. } => {
+                self.fixed_tensors_are_allocated_consistently()
+            }
+        }
+    }
+
+    /// The same question for the layer kinds that hold fixed tensors.
+    fn fixed_tensors_are_allocated_consistently(&self) -> bool {
+        match self {
+            Self::AppendOnlyAttention { .. } => true,
             Self::Composite {
                 convolution,
                 recurrent,
             } => convolution.is_unallocated() == recurrent.is_unallocated(),
+            Self::ConvolvedAttention {
+                attention,
+                convolution_windows,
+            } => {
+                convolved_attention_is_consistent(attention)
+                    && windows_are_consistent(convolution_windows)
+            }
         }
     }
 
@@ -62,7 +117,7 @@ impl AstroDecoderStateCacheState {
     #[must_use]
     pub fn convolution_state_array(&self) -> Option<&mlx_bridge::MlxArray> {
         match self {
-            Self::AppendOnlyAttention { .. } => None,
+            Self::AppendOnlyAttention { .. } | Self::ConvolvedAttention { .. } => None,
             Self::Composite { convolution, .. } => convolution.state(),
         }
     }
@@ -72,12 +127,26 @@ impl AstroDecoderStateCacheState {
     pub fn payload_byte_count(&self) -> u64 {
         match self {
             Self::AppendOnlyAttention { attention } => attention.payload_byte_count(),
+            Self::Composite { .. } | Self::ConvolvedAttention { .. } => {
+                self.fixed_tensor_payload_byte_count()
+            }
+        }
+    }
+
+    /// The payload of the layer kinds that hold fixed tensors.
+    fn fixed_tensor_payload_byte_count(&self) -> u64 {
+        match self {
+            Self::AppendOnlyAttention { .. } => 0,
             Self::Composite {
                 convolution,
                 recurrent,
             } => convolution
                 .payload_byte_count()
                 .saturating_add(recurrent.payload_byte_count()),
+            Self::ConvolvedAttention {
+                attention,
+                convolution_windows,
+            } => convolved_attention_payload_byte_count(attention, convolution_windows),
         }
     }
 
@@ -92,10 +161,11 @@ impl AstroDecoderStateCacheState {
             Self::Composite {
                 convolution,
                 recurrent,
-            } => Ok(AstroDecoderStateCacheStateCheckpoint::Composite {
-                convolution: convolution.checkpoint()?,
-                recurrent: recurrent.checkpoint()?,
-            }),
+            } => composite_checkpoint(convolution, recurrent),
+            Self::ConvolvedAttention {
+                attention,
+                convolution_windows,
+            } => convolved_attention_checkpoint(attention, convolution_windows),
         }
     }
 
@@ -112,10 +182,11 @@ impl AstroDecoderStateCacheState {
             Self::Composite {
                 convolution,
                 recurrent,
-            } => Ok(AstroDecoderStateCacheStateAllocationCheckpoint::Composite {
-                convolution: convolution.checkpoint()?,
-                recurrent: recurrent.checkpoint()?,
-            }),
+            } => composite_allocation_checkpoint(convolution, recurrent),
+            Self::ConvolvedAttention {
+                attention,
+                convolution_windows,
+            } => convolved_attention_allocation_checkpoint(attention, convolution_windows),
         }
     }
 
@@ -129,6 +200,19 @@ impl AstroDecoderStateCacheState {
                 Self::AppendOnlyAttention { attention },
                 AstroDecoderStateCacheStateCheckpoint::AppendOnlyAttention { offset_tokens },
             ) => attention.truncate_to_offset(offset_tokens),
+            (fixed_tensor_state, checkpoint) => {
+                fixed_tensor_state.restore_fixed_tensor_checkpoint(checkpoint)
+            }
+        }
+    }
+
+    /// Restores the layer kinds that hold fixed tensors, and refuses a
+    /// checkpoint taken from another kind of layer.
+    fn restore_fixed_tensor_checkpoint(
+        &mut self,
+        checkpoint: AstroDecoderStateCacheStateCheckpoint,
+    ) -> Result<(), MlxRuntimeError> {
+        match (self, checkpoint) {
             (
                 Self::Composite {
                     convolution,
@@ -143,6 +227,21 @@ impl AstroDecoderStateCacheState {
                 recurrent.restore_checkpoint(recurrent_checkpoint);
                 Ok(())
             }
+            (
+                Self::ConvolvedAttention {
+                    attention,
+                    convolution_windows,
+                },
+                AstroDecoderStateCacheStateCheckpoint::ConvolvedAttention {
+                    attention: attention_checkpoint,
+                    convolution_windows: window_checkpoint,
+                },
+            ) => restore_convolved_attention_checkpoint(
+                attention,
+                convolution_windows,
+                attention_checkpoint,
+                window_checkpoint,
+            ),
             _ => Err(MlxRuntimeError::RuntimeOperation {
                 operation: "restore astro-decoder-state-cache state checkpoint",
                 description: "checkpoint layer type does not match the decoder state".to_owned(),
@@ -162,6 +261,19 @@ impl AstroDecoderStateCacheState {
                     attention: attention_allocation_checkpoint,
                 },
             ) => attention.restore_allocation_checkpoint(attention_allocation_checkpoint),
+            (fixed_tensor_state, allocation_checkpoint) => {
+                fixed_tensor_state.restore_fixed_tensor_allocation_checkpoint(allocation_checkpoint)
+            }
+        }
+    }
+
+    /// Replaces the owners of the layer kinds that hold fixed tensors, and
+    /// refuses a checkpoint taken from another kind of layer.
+    fn restore_fixed_tensor_allocation_checkpoint(
+        &mut self,
+        allocation_checkpoint: AstroDecoderStateCacheStateAllocationCheckpoint,
+    ) -> Result<(), MlxRuntimeError> {
+        match (self, allocation_checkpoint) {
             (
                 Self::Composite {
                     convolution,
@@ -176,10 +288,221 @@ impl AstroDecoderStateCacheState {
                 recurrent.restore_checkpoint(recurrent_checkpoint);
                 Ok(())
             }
+            (
+                Self::ConvolvedAttention {
+                    attention,
+                    convolution_windows,
+                },
+                AstroDecoderStateCacheStateAllocationCheckpoint::ConvolvedAttention {
+                    attention: attention_checkpoint,
+                    convolution_windows: window_checkpoint,
+                },
+            ) => restore_convolved_attention_allocation(
+                attention,
+                convolution_windows,
+                attention_checkpoint,
+                window_checkpoint,
+            ),
             _ => Err(MlxRuntimeError::RuntimeOperation {
                 operation: "restore astro-decoder-state-cache allocation checkpoint",
                 description: "checkpoint layer type does not match the decoder state".to_owned(),
             }),
         }
+    }
+}
+
+fn composite_checkpoint(
+    convolution: &ConvolutionState,
+    recurrent: &GatedDeltaRecurrentState,
+) -> Result<AstroDecoderStateCacheStateCheckpoint, MlxRuntimeError> {
+    Ok(AstroDecoderStateCacheStateCheckpoint::Composite {
+        convolution: convolution.checkpoint()?,
+        recurrent: recurrent.checkpoint()?,
+    })
+}
+
+fn composite_allocation_checkpoint(
+    convolution: &ConvolutionState,
+    recurrent: &GatedDeltaRecurrentState,
+) -> Result<AstroDecoderStateCacheStateAllocationCheckpoint, MlxRuntimeError> {
+    Ok(AstroDecoderStateCacheStateAllocationCheckpoint::Composite {
+        convolution: convolution.checkpoint()?,
+        recurrent: recurrent.checkpoint()?,
+    })
+}
+
+fn convolved_attention_checkpoint(
+    attention: &ConvolvedAttentionOwner,
+    convolution_windows: &[ConvolutionState],
+) -> Result<AstroDecoderStateCacheStateCheckpoint, MlxRuntimeError> {
+    Ok(AstroDecoderStateCacheStateCheckpoint::ConvolvedAttention {
+        attention: attention_owner_checkpoint(attention)?,
+        convolution_windows: window_checkpoints(convolution_windows)?,
+    })
+}
+
+fn convolved_attention_allocation_checkpoint(
+    attention: &ConvolvedAttentionOwner,
+    convolution_windows: &[ConvolutionState],
+) -> Result<AstroDecoderStateCacheStateAllocationCheckpoint, MlxRuntimeError> {
+    Ok(
+        AstroDecoderStateCacheStateAllocationCheckpoint::ConvolvedAttention {
+            attention: attention_owner_allocation_checkpoint(attention)?,
+            convolution_windows: window_checkpoints(convolution_windows)?,
+        },
+    )
+}
+
+/// The convolution windows of a visit are written together, so they are all present or
+/// all absent.
+fn windows_are_consistent(convolution_windows: &[ConvolutionState]) -> bool {
+    let mut unallocated_ring_count = 0;
+    for convolution_window in convolution_windows {
+        if convolution_window.is_unallocated() {
+            unallocated_ring_count += 1;
+        }
+    }
+    unallocated_ring_count == 0 || unallocated_ring_count == convolution_windows.len()
+}
+
+fn convolved_attention_payload_byte_count(
+    attention: &ConvolvedAttentionOwner,
+    convolution_windows: &[ConvolutionState],
+) -> u64 {
+    let mut payload_byte_count = convolved_attention_payload(attention);
+    for convolution_window in convolution_windows {
+        payload_byte_count =
+            payload_byte_count.saturating_add(convolution_window.payload_byte_count());
+    }
+    payload_byte_count
+}
+
+fn convolved_attention_is_consistent(attention: &ConvolvedAttentionOwner) -> bool {
+    match attention {
+        ConvolvedAttentionOwner::AppendOnly(attention) => {
+            attention.keys_state().is_some() == attention.values_state().is_some()
+        }
+        ConvolvedAttentionOwner::Rotating(attention) => {
+            attention.keys().is_some() == attention.values().is_some()
+        }
+    }
+}
+
+fn convolved_attention_payload(attention: &ConvolvedAttentionOwner) -> u64 {
+    match attention {
+        ConvolvedAttentionOwner::AppendOnly(attention) => attention.payload_byte_count(),
+        ConvolvedAttentionOwner::Rotating(attention) => attention.payload_byte_count(),
+    }
+}
+
+fn attention_owner_checkpoint(
+    attention: &ConvolvedAttentionOwner,
+) -> Result<ConvolvedAttentionCheckpoint, MlxRuntimeError> {
+    match attention {
+        ConvolvedAttentionOwner::AppendOnly(attention) => {
+            Ok(ConvolvedAttentionCheckpoint::AppendOnly {
+                offset_tokens: attention.offset_tokens(),
+            })
+        }
+        ConvolvedAttentionOwner::Rotating(attention) => Ok(ConvolvedAttentionCheckpoint::Rotating(
+            attention.allocation_checkpoint()?,
+        )),
+    }
+}
+
+fn attention_owner_allocation_checkpoint(
+    attention: &ConvolvedAttentionOwner,
+) -> Result<ConvolvedAttentionAllocationCheckpoint, MlxRuntimeError> {
+    match attention {
+        ConvolvedAttentionOwner::AppendOnly(attention) => Ok(
+            ConvolvedAttentionAllocationCheckpoint::AppendOnly(attention.allocation_checkpoint()?),
+        ),
+        ConvolvedAttentionOwner::Rotating(attention) => Ok(
+            ConvolvedAttentionAllocationCheckpoint::Rotating(attention.allocation_checkpoint()?),
+        ),
+    }
+}
+
+fn window_checkpoints(
+    convolution_windows: &[ConvolutionState],
+) -> Result<Vec<ConvolutionStateCheckpoint>, MlxRuntimeError> {
+    let mut checkpoints = Vec::with_capacity(convolution_windows.len());
+    for convolution_window in convolution_windows {
+        checkpoints.push(convolution_window.checkpoint()?);
+    }
+    Ok(checkpoints)
+}
+
+fn restore_convolved_attention_checkpoint(
+    attention: &mut ConvolvedAttentionOwner,
+    convolution_windows: &mut [ConvolutionState],
+    attention_checkpoint: ConvolvedAttentionCheckpoint,
+    window_checkpoint: Vec<ConvolutionStateCheckpoint>,
+) -> Result<(), MlxRuntimeError> {
+    restore_attention_checkpoint(attention, attention_checkpoint)?;
+    restore_window_checkpoints(convolution_windows, window_checkpoint)
+}
+
+fn restore_convolved_attention_allocation(
+    attention: &mut ConvolvedAttentionOwner,
+    convolution_windows: &mut [ConvolutionState],
+    attention_checkpoint: ConvolvedAttentionAllocationCheckpoint,
+    window_checkpoint: Vec<ConvolutionStateCheckpoint>,
+) -> Result<(), MlxRuntimeError> {
+    restore_attention_allocation(attention, attention_checkpoint)?;
+    restore_window_checkpoints(convolution_windows, window_checkpoint)
+}
+
+fn restore_attention_checkpoint(
+    attention: &mut ConvolvedAttentionOwner,
+    checkpoint: ConvolvedAttentionCheckpoint,
+) -> Result<(), MlxRuntimeError> {
+    match (attention, checkpoint) {
+        (
+            ConvolvedAttentionOwner::AppendOnly(attention),
+            ConvolvedAttentionCheckpoint::AppendOnly { offset_tokens },
+        ) => attention.truncate_to_offset(offset_tokens),
+        (
+            ConvolvedAttentionOwner::Rotating(attention),
+            ConvolvedAttentionCheckpoint::Rotating(checkpoint),
+        ) => attention.restore_allocation_checkpoint(checkpoint),
+        _ => Err(convolved_attention_checkpoint_mismatch()),
+    }
+}
+
+fn restore_attention_allocation(
+    attention: &mut ConvolvedAttentionOwner,
+    checkpoint: ConvolvedAttentionAllocationCheckpoint,
+) -> Result<(), MlxRuntimeError> {
+    match (attention, checkpoint) {
+        (
+            ConvolvedAttentionOwner::AppendOnly(attention),
+            ConvolvedAttentionAllocationCheckpoint::AppendOnly(checkpoint),
+        ) => attention.restore_allocation_checkpoint(checkpoint),
+        (
+            ConvolvedAttentionOwner::Rotating(attention),
+            ConvolvedAttentionAllocationCheckpoint::Rotating(checkpoint),
+        ) => attention.restore_allocation_checkpoint(checkpoint),
+        _ => Err(convolved_attention_checkpoint_mismatch()),
+    }
+}
+
+fn restore_window_checkpoints(
+    convolution_windows: &mut [ConvolutionState],
+    checkpoints: Vec<ConvolutionStateCheckpoint>,
+) -> Result<(), MlxRuntimeError> {
+    if convolution_windows.len() != checkpoints.len() {
+        return Err(convolved_attention_checkpoint_mismatch());
+    }
+    for (convolution_window, checkpoint) in convolution_windows.iter_mut().zip(checkpoints) {
+        convolution_window.restore_checkpoint(checkpoint);
+    }
+    Ok(())
+}
+
+fn convolved_attention_checkpoint_mismatch() -> MlxRuntimeError {
+    MlxRuntimeError::RuntimeOperation {
+        operation: "restore astro-decoder-state-cache state checkpoint",
+        description: "checkpoint layer type does not match the decoder state".to_owned(),
     }
 }

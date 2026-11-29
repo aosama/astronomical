@@ -83,7 +83,7 @@ The `astro_expert_cache` is always the remainder. Whatever the other accounts ne
 | Name | What it holds | Owner | Where it lives |
 |---|---|---|---|
 | `astro_ssd_prompt_cache` | Blocks of processed prompts saved on the SSD, so a later request that starts the same way skips that work | Astronomical | Storage (`~/.astronomical/cache`) |
-| `astro_decoder_state_cache` | One request's attention keys and values and recurrent state, carried from token to token | Astronomical | Memory |
+| `astro_decoder_state_cache` | One request's attention keys and values, recurrent state and convolution windows, carried from token to token | Astronomical | Memory |
 | `astro_neural_engine_program_cache` | Compiled Neural Engine programs kept between loads | Astronomical | Storage |
 | `astro_image_prefix_key_value_cache` | Qwen-Image's prefix keys and values reused across denoising steps | Astronomical | Memory |
 | `astro_native_build_cache` | Downloaded and built native sources such as MLX | Astronomical | Storage (`~/Library/Caches/Astronomical`) |

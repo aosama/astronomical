@@ -2,6 +2,8 @@ use crate::astro_decoder_state_cache::{
     AstroDecoderStateCacheLayerLayout, AstroDecoderStateCacheState, ConvolutionState,
     FullAttentionKeyValueState, GatedDeltaRecurrentState,
 };
+
+use super::convolved_attention_state::convolved_attention_state;
 use runtime_integration::MlxRuntimeError;
 
 pub(super) fn astro_decoder_state_cache_layout_projection_error(
@@ -25,7 +27,7 @@ pub(super) fn request_decoder_layer_state_from_layout(
             full_attention_kv_state_growth_tokens_override,
         ),
         AstroDecoderStateCacheLayerLayout::Composite { components } => {
-            qwen_composite_state(components)
+            composite_layer_state(components, full_attention_kv_state_growth_tokens_override)
         }
         AstroDecoderStateCacheLayerLayout::RecurrentTensor { .. } => {
             Err(request_decoder_state_error(
@@ -40,12 +42,29 @@ pub(super) fn request_decoder_layer_state_from_layout(
     }
 }
 
+/// A composite of two recurrent tensors is a linear-attention layer's
+/// convolution and recurrent state. Any other composite must be a visit:
+/// attention followed by its convolution windows, which
+/// `convolved_attention_state` checks.
+fn composite_layer_state(
+    components: &[AstroDecoderStateCacheLayerLayout],
+    full_attention_kv_state_growth_tokens_override: Option<i32>,
+) -> Result<AstroDecoderStateCacheState, MlxRuntimeError> {
+    match components {
+        [
+            AstroDecoderStateCacheLayerLayout::RecurrentTensor { .. },
+            AstroDecoderStateCacheLayerLayout::RecurrentTensor { .. },
+        ] => qwen_composite_state(components),
+        _ => convolved_attention_state(components, full_attention_kv_state_growth_tokens_override),
+    }
+}
+
 /// Builds one append-only full-attention layer's KV state. The growth step
 /// comes from the override when the operator pinned one, else from the
 /// artifact's validated capacity growth; either way it must fit i32 and be
 /// positive, because the KV owner grows storage in fixed steps of exactly
 /// this size.
-fn append_only_attention_state(
+pub(super) fn append_only_attention_state(
     capacity_growth_tokens: usize,
     full_attention_kv_state_growth_tokens_override: Option<i32>,
 ) -> Result<AstroDecoderStateCacheState, MlxRuntimeError> {

@@ -1,0 +1,22 @@
+[package]
+name = "inkling2-recognition"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+# The test lanes this package runs in. `cargo xtask lane-cargo` builds each
+# lane's command from these declarations, so no alias lists packages by hand.
+[package.metadata.astronomical]
+test-lanes = ["integration", "integration-and-rest", "nextest"]
+
+[lints]
+workspace = true
+
+# How discovery recognizes Inkling 2 Mini. It builds on the rules every
+# family shares in model-discovery and never links MLX.
+[dependencies]
+model-discovery = { path = "../../../../foundation/model-discovery" }
+serde_json.workspace = true

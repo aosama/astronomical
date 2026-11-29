@@ -1,0 +1,19 @@
+{
+  "model_type": "inkling2_loop",
+  "eos_token_id": 200006,
+  "mtp_config": {
+    "target_layer_ids": [5, 23, 41, 48]
+  },
+  "text_config": {
+    "model_max_length": 1048576,
+    "num_hidden_layers": 24,
+    "unpadded_vocab_size": 200058,
+    "loop_config": {
+      "core_start": 6,
+      "core_end": 18,
+      "num_passes": 3,
+      "gate_rank": 64,
+      "is_varloop": false
+    }
+  }
+}
