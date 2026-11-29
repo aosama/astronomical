@@ -1664,6 +1664,7 @@ version = "0.2.139"
 dependencies = [
  "cc",
  "mlx-bridge",
+ "mlx-c-fork",
  "native-build-orchestration",
  "runtime-integration",
  "serial_test",

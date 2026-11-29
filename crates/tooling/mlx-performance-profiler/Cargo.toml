@@ -43,6 +43,8 @@ native-build-orchestration = { path = "../../foundation/native-build-orchestrati
 sha2.workspace = true
 
 [dev-dependencies]
+# The TF32 verdict flips MLX's process-wide setting through the fork.
+mlx-c-fork = { path = "../../foundation/mlx-c-fork" }
 # Skips the GPU tests where there is no Metal.
 test-harness = { path = "../../foundation/test-harness" }
 # The GPU tests share the process-global MLX runtime, so they serialize.

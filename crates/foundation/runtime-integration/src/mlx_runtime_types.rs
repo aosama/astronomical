@@ -262,6 +262,8 @@ pub enum MlxRuntimeError {
     InvalidMetallibPath { description: String },
     #[error("failed to apply MLX's CUDA run-time settings: {description}")]
     CudaRuntimeSettings { description: String },
+    #[error("failed to keep float32 matrix products in float32: {description}")]
+    Float32MatrixPrecision { description: String },
     #[error("MLX runtime already uses AOT metallib {configured_path:?}")]
     MetallibAlreadyConfigured { configured_path: PathBuf },
     #[error("failed to {operation}: {description}")]

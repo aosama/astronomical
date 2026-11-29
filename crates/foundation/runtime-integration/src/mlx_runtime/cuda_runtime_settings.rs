@@ -1,19 +1,16 @@
-//! The two MLX settings a Linux CUDA build applies once, before the bindings
+//! The header folders a Linux CUDA build hands MLX once, before the bindings
 //! context exists (issue #2699).
 //!
-//! # Why they are needed
+//! MLX compiles some CUDA kernels at run time (its quantized matrix
+//! multiplies among them) and looks for their CUTLASS, CuTe and CCCL headers
+//! beside the binary MLX lives in. Astronomical links MLX statically, so that
+//! binary is the worker, and nothing is there. The native build publishes the
+//! headers into its store entry and hands their folder, with the CUDA
+//! toolkit's own headers, to this crate as compile-time values, which this
+//! module checks and passes to MLX.
 //!
-//! - **Header folders.** MLX compiles some CUDA kernels at run time (its
-//!   quantized matrix multiplies among them) and looks for their CUTLASS,
-//!   CuTe and CCCL headers beside the binary MLX lives in. Astronomical links
-//!   MLX statically, so that binary is the worker, and nothing is there. The
-//!   native build publishes the headers into its store entry and hands their
-//!   folder, with the CUDA toolkit's own headers, to this crate as
-//!   compile-time values, which this module checks and passes to MLX.
-//! - **TF32 off.** MLX's CUDA backend runs float32 matrix multiplies on TF32
-//!   tensor cores by default, which keep a 10-bit mantissa. Astronomical
-//!   never lowers a model's precision, and every float32 reference journey
-//!   assumes float32 arithmetic, so TF32 is forbidden.
+//! Float32 products are kept in float32 by `float32_matrix_precision`, on
+//! every backend, so this module does not touch that setting.
 //!
 //! On macOS and on a Linux CPU build the compile-time values are absent and
 //! nothing is changed.
@@ -66,8 +63,7 @@ fn apply_cuda_runtime_settings() -> Result<(), String> {
         &jit_header_directories.bundled_headers_directory,
         &jit_header_directories.cuda_toolkit_include_directory,
     )
-    .map_err(describe_mlx_error)?;
-    mlx_c_fork::set_tf32_enabled(false).map_err(describe_mlx_error)
+    .map_err(describe_mlx_error)
 }
 
 fn describe_mlx_error(mlx_error: mlx_bridge::MlxCError) -> String {

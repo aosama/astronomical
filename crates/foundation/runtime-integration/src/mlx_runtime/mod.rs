@@ -4,9 +4,12 @@
 //! # Module map
 //!
 //! - `initialization` — the one-time construction path: error handler,
-//!   Metallib path, CUDA run-time settings, memory policy, bindings context.
+//!   Metallib path, float32 matrix precision, CUDA run-time settings, memory
+//!   policy, bindings context.
+//! - `float32_matrix_precision` — forbids TF32 once per process, on every
+//!   backend, so a float32 matrix product stays float32 (issues #2723, #2776).
 //! - `cuda_runtime_settings` — on a Linux CUDA build, hands MLX's run-time
-//!   CUDA compiler its header folders and turns TF32 off (issue #2699).
+//!   CUDA compiler its header folders (issue #2699).
 //! - `cuda_device_memory` — on a Linux CUDA build, caps the limits MLX holds
 //!   at the GPU's own memory (issue #2699).
 //! - `memory_policy` — the live memory-limit surface: updates with rollback,
@@ -25,6 +28,7 @@
 mod cuda_device_memory;
 mod cuda_runtime_settings;
 mod error_classification;
+mod float32_matrix_precision;
 mod initialization;
 pub use initialization::platform_bindings_context;
 mod memory_policy;

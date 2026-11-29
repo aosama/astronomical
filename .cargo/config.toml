@@ -1023,6 +1023,11 @@ measure-row-exact-attention-verdict = "run -p xtask -- test-run --package astron
 # assignments, uneven routing): fails if any output bit differs from MLX's,
 # then prints the profiler's verdict a shape and writes its comparison page.
 # No model; about a minute.
+# Float32 matmul with TF32 forbidden against TF32 allowed (today's Mac
+# default): the largest error against a float64 product, then the profiler's
+# verdict at a 21-row router product, a prompt-sized router, and a square
+# product large enough to fill the GPU. No model; about a minute.
+measure-tf32-float32-matmul-verdict = "test -p mlx-performance-profiler --features direct-mlx --release --lib -- --ignored --nocapture should_report_the_float32_matmul_cost_of_forbidding_tf32"
 measure-sorted-expert-matmul-verdict = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 180 --filter sorted_expert_matmul_against_mlx_gather_qmm"
 # A 35B-A3B expert layer's gate and up over a prompt chunk read straight from
 # the token rows by Astronomical's sorted-expert matmul, against the engine's
