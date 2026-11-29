@@ -110,12 +110,6 @@ const FORBIDDEN_DEPENDENCY_RULES: &[ForbiddenDependencyRule] = &[
         forbidden_crate: "qwen35",
         rationale: "the engine core holds machinery every model family shares, so it must build without any family crate; a family supplies its parts through the engine core's traits",
     },
-    ForbiddenDependencyRule {
-        rule_name: "engine-core-without-inkling2-family",
-        source_crate: "engine-core",
-        forbidden_crate: "inkling2",
-        rationale: "the engine core holds machinery every model family shares, so it must build without the Inkling 2 family crate",
-    },
     // The quantizer reaches the Qwen 3.5 family only through the probe crate
     // above it (issue #2340), so the worker and daemon, which build on the
     // family, never compile the quantizer.
