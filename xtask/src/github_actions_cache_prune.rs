@@ -48,22 +48,45 @@ pub enum DeletionReason {
     Surplus,
 }
 
-/// The family is the token between the `astronomical-v2-` prefix and the
-/// runner platform segment. Keys from a macOS runner embed `-macOS-`; a key from
-/// any other runner falls back to its first token, which is enough to keep it apart
-/// from the macOS families.
+/// Runner platform and architecture, longest first so `-macOS-ARM64` is not
+/// cut at `-macOS`. A key that names only the operating system, with no
+/// architecture token, still matches the shorter marker.
+const PLATFORM_ARCH_MARKERS: [&str; 4] =
+    ["-macOS-ARM64", "-macOS-X64", "-Linux-ARM64", "-Linux-X64"];
+const PLATFORM_MARKERS: [&str; 2] = ["-macOS", "-Linux"];
+
+/// The family is the key's name plus the runner it was saved on.
+///
+/// `astronomical-v2-sccache-macOS-ARM64-…` and
+/// `astronomical-v2-sccache-Linux-X64-…` are different families, so the
+/// keep-one rule cannot delete one platform's entry to retain the other's.
+/// A key with no platform marker falls back to its first token.
 pub fn family_of_key(github_actions_cache_key: &str) -> &str {
     let stripped_key = github_actions_cache_key
         .strip_prefix(GITHUB_ACTIONS_CACHE_KEY_PREFIX)
         .unwrap_or(github_actions_cache_key);
-    match stripped_key.split_once("-macOS") {
-        Some((family_name, _)) => family_name,
-        None => stripped_key.split('-').next().unwrap_or(stripped_key),
+    for platform_marker in PLATFORM_ARCH_MARKERS.iter().chain(PLATFORM_MARKERS.iter()) {
+        if let Some((family_prefix, _)) = stripped_key.split_once(platform_marker) {
+            let family_end = family_prefix.len() + platform_marker.len();
+            return &stripped_key[..family_end];
+        }
     }
+    stripped_key.split('-').next().unwrap_or(stripped_key)
+}
+
+/// The policy name shared by every runner of one family: `sccache-Linux-X64`
+/// and `sccache-macOS-ARM64` both follow the `sccache` size and ref rules.
+fn policy_family_name(family_name: &str) -> &str {
+    for platform_marker in PLATFORM_ARCH_MARKERS.iter().chain(PLATFORM_MARKERS.iter()) {
+        if let Some(policy_name) = family_name.strip_suffix(platform_marker) {
+            return policy_name;
+        }
+    }
+    family_name
 }
 
 fn keep_count_for_family(family_name: &str) -> usize {
-    if family_name == "native-build" {
+    if policy_family_name(family_name) == "native-build" {
         NATIVE_BUILD_KEEP_COUNT
     } else {
         DEFAULT_KEEP_COUNT
@@ -71,7 +94,7 @@ fn keep_count_for_family(family_name: &str) -> usize {
 }
 
 fn max_entry_bytes_for_family(family_name: &str) -> u64 {
-    if family_name == "sccache" {
+    if policy_family_name(family_name) == "sccache" {
         SCCACHE_MAX_ENTRY_BYTES
     } else {
         DEFAULT_MAX_ENTRY_BYTES
@@ -79,7 +102,7 @@ fn max_entry_bytes_for_family(family_name: &str) -> u64 {
 }
 
 fn other_ref_keep_count_for_family(family_name: &str) -> usize {
-    if family_name == "sccache" {
+    if policy_family_name(family_name) == "sccache" {
         SCCACHE_OTHER_REF_KEEP_COUNT
     } else {
         DEFAULT_OTHER_REF_KEEP_COUNT

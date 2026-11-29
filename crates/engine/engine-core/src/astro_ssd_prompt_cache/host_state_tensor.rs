@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use mlx_bridge::{MlxArray, MlxDtype};
-use runtime_integration::{MlxRuntime, MlxRuntimeError};
+use runtime_integration::{MlxRuntime, MlxRuntimeError, copy_bfloat16_bits, copy_float16_bits};
 
 use super::disk_store_error::AstroSsdPromptCacheDiskStoreError;
 
@@ -120,13 +120,14 @@ pub fn copy_state_tensors_to_host(
     for (tensor_name, tensor) in tensors {
         host_tensors.insert(
             tensor_name.clone(),
-            copy_tensor_to_host(tensor_name, tensor)?,
+            copy_tensor_to_host(runtime, tensor_name, tensor)?,
         );
     }
     Ok(host_tensors)
 }
 
 fn copy_tensor_to_host(
+    runtime: &MlxRuntime,
     tensor_name: &str,
     tensor: &MlxArray,
 ) -> Result<AstroSsdPromptCacheHostTensor, AstroSsdPromptCacheDiskStoreError> {
@@ -138,14 +139,12 @@ fn copy_tensor_to_host(
     let (safetensors_dtype_name, copied_elements) = match tensor.dtype() {
         MlxDtype::Float16 => (
             "F16",
-            tensor
-                .to_vec_f16_bits()
+            copy_float16_bits(runtime, tensor)
                 .map(AstroSsdPromptCacheHostTensorElements::SixteenBit),
         ),
         MlxDtype::BFloat16 => (
             "BF16",
-            tensor
-                .to_vec_bf16_bits()
+            copy_bfloat16_bits(runtime, tensor)
                 .map(AstroSsdPromptCacheHostTensorElements::SixteenBit),
         ),
         MlxDtype::Float32 => (

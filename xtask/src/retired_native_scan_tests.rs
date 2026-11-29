@@ -397,26 +397,23 @@ mod should_measure_allocated_bytes {
     }
 
     #[test]
-    fn should_measure_an_empty_leaf_directory_as_zero_and_a_populated_one_as_positive() {
-        // APFS allocates no blocks for an empty directory, so a leaf with
-        // no content measures zero; adding one file must raise the count.
+    fn should_count_more_bytes_after_a_file_is_added_to_an_empty_directory() {
+        // An empty directory may already occupy blocks (APFS reports none;
+        // other filesystems report the directory itself). Adding a file must
+        // raise the count either way.
         let fixture_root = std::env::temp_dir().join("retired-scan-bytes-leaf");
         let retired_directory =
             generation_out_directory(&fixture_root, "bytes2").join("mlx-c-runtime-build");
         let _ = fs::remove_dir_all(&fixture_root);
         fs::create_dir_all(&retired_directory).expect("the fixture directory should be creatable");
-        assert_eq!(
-            allocated_bytes_under(&retired_directory),
-            0,
-            "an empty directory carries no allocated blocks on APFS"
-        );
+        let empty_directory_bytes = allocated_bytes_under(&retired_directory);
         fs::write(
             retired_directory.join("artifact.data"),
             "fixture contents\n",
         )
         .expect("the fixture file should be writable");
         assert!(
-            allocated_bytes_under(&retired_directory) > 0,
+            allocated_bytes_under(&retired_directory) > empty_directory_bytes,
             "one file should register allocated blocks"
         );
 

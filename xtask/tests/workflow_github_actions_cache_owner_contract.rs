@@ -254,6 +254,51 @@ fn github_actions_cache_owners_are_disjoint_composite_users() {
 }
 
 #[test]
+fn linux_mlx_github_actions_cache_owners_save_what_they_restore() {
+    let workflow = workflow_contract();
+    let linux_steps = steps_of(required_job(&workflow, "linux-mlx"), "linux-mlx");
+    let mut restored_paths = Vec::new();
+    assert_composite_github_actions_cache_owner(
+        &linux_steps,
+        "cargo-downloads-cache",
+        &["~/.cargo/registry", "~/.cargo/git"],
+        &mut restored_paths,
+    );
+    assert_composite_github_actions_cache_owner(
+        &linux_steps,
+        "native-archives-cache",
+        &["~/Library/Caches/Astronomical/native-dependencies"],
+        &mut restored_paths,
+    );
+    assert_composite_github_actions_cache_owner(
+        &linux_steps,
+        "native-build-cache",
+        &["env.NATIVE_BUILD_ENTRY_DIRECTORY"],
+        &mut restored_paths,
+    );
+    assert_composite_github_actions_cache_owner(
+        &linux_steps,
+        "sccache-cache",
+        &["~/Library/Caches/Astronomical/sccache"],
+        &mut restored_paths,
+    );
+    assert_composite_github_actions_cache_owner(
+        &linux_steps,
+        "verification-tools-cache",
+        &["~/Library/Caches/Astronomical/verification-tools"],
+        &mut restored_paths,
+    );
+    let mut deduplicated_paths = restored_paths.clone();
+    deduplicated_paths.sort();
+    deduplicated_paths.dedup();
+    assert_eq!(
+        restored_paths.len(),
+        deduplicated_paths.len(),
+        "linux-mlx github_actions_cache owners overlap paths"
+    );
+}
+
+#[test]
 fn native_and_sccache_keys_keep_their_identity_couplings() {
     let workflow = workflow_contract();
     let verification_steps = steps_of(required_job(&workflow, "rust-core"), "rust-core");
@@ -389,9 +434,10 @@ fn should_flag_only_sccache_key_lines_without_the_tool_pin_hash() {
 #[test]
 fn should_rotate_every_sccache_key_with_the_tool_pin_manifest() {
     let workflow = workflow_contract();
-    let build_steps = steps_of(required_job(&workflow, "rust-core"), "rust-core");
+    let mut inspected_steps = steps_of(required_job(&workflow, "rust-core"), "rust-core");
+    inspected_steps.extend(steps_of(required_job(&workflow, "linux-mlx"), "linux-mlx"));
     let mut inspected_key_line_count = 0;
-    for step in &build_steps {
+    for step in &inspected_steps {
         let mut step_texts: Vec<&str> = Vec::new();
         if let Some(run_text) = step.get("run").and_then(Value::as_str) {
             step_texts.push(run_text);
@@ -413,8 +459,8 @@ fn should_rotate_every_sccache_key_with_the_tool_pin_manifest() {
         }
     }
     assert_eq!(
-        inspected_key_line_count, 5,
-        "expected the restore key, two fallbacks, the budget key, and the save key"
+        inspected_key_line_count, 10,
+        "expected the restore key, two fallbacks, the budget key, and the save key on both the macOS build and the Linux MLX workspace"
     );
 }
 

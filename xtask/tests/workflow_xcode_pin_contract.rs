@@ -29,6 +29,40 @@ const MACOS_TOOLCHAIN_JOB_IDS: [&str; 3] = ["rust-core", "swift-node", "neural-e
 /// text means an inline copy of the shared action came back.
 const PINNED_XCODE_SCRIPT_MARKER: &str = "xcode_bundle_candidate";
 
+/// A macOS job names the pinned image. An Ubuntu job names `ubuntu-…` directly
+/// or through a matrix whose every runner does. A reusable workflow names none.
+fn runner_is_macos_or_ubuntu(job: &Value) -> bool {
+    let Some(runner_label) = job.get("runs-on").and_then(Value::as_str) else {
+        return true;
+    };
+    if runner_label == MACOS_RUNNER_LABEL || runner_label.starts_with("ubuntu-") {
+        return true;
+    }
+    if runner_label != "${{ matrix.runner }}" {
+        return false;
+    }
+    let Some(runners) = matrix_runners(job) else {
+        return false;
+    };
+    !runners.is_empty()
+        && runners
+            .iter()
+            .all(|runner| *runner == MACOS_RUNNER_LABEL || runner.starts_with("ubuntu-"))
+}
+
+fn matrix_runners(job: &Value) -> Option<Vec<&str>> {
+    let rows = job
+        .get("strategy")?
+        .get("matrix")?
+        .get("include")?
+        .as_sequence()?;
+    Some(
+        rows.iter()
+            .filter_map(|row| row.get("runner").and_then(Value::as_str))
+            .collect(),
+    )
+}
+
 #[test]
 fn macos_toolchain_identity_is_pinned_to_a_versioned_xcode() {
     let workflow = workflow_contract();
@@ -67,14 +101,13 @@ fn should_run_every_macos_job_on_the_image_that_ships_the_pinned_xcode() {
             .as_mapping()
             .expect("a workflow's jobs must be a mapping");
         for (job_id, job) in workflow_jobs {
-            // A job that calls a reusable workflow names no runner of its own.
-            let Some(runner_label) = job.get("runs-on").and_then(Value::as_str) else {
-                continue;
-            };
             assert!(
-                runner_label == MACOS_RUNNER_LABEL || runner_label.starts_with("ubuntu-"),
-                "{workflow_file_name}: job {job_id:?} runs on {runner_label}; macOS jobs must all \
-                 run on {MACOS_RUNNER_LABEL}"
+                runner_is_macos_or_ubuntu(job),
+                "{workflow_file_name}: job {job_id:?} runs on {}; macOS jobs must all \
+                 run on {MACOS_RUNNER_LABEL}",
+                job.get("runs-on")
+                    .and_then(Value::as_str)
+                    .unwrap_or("no runner")
             );
         }
     }

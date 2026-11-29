@@ -2,7 +2,9 @@ use ipc_protocol::worker_chunking_test_support::worker_chunking_with_prompt_chun
 use ipc_protocol::{
     PromptProcessingChunkReason, PromptProcessingChunkReport, WorkerChunkingConfiguration,
 };
-use text_generation::generation_loop::prompt_processing_chunk_choice::PromptChunkGpu;
+use text_generation::generation_loop::prompt_processing_chunk_choice::{
+    AUTOMATIC_PROMPT_PROCESSING_CHUNK_TOKENS, PromptChunkGpu,
+};
 
 use super::super::qwen3_5_engine_selection::EngineStart;
 use super::settle_prompt_chunk;
@@ -52,7 +54,7 @@ fn should_settle_automatic_even_when_the_model_streams_from_the_ssd() {
 
     assert_eq!(
         settled.chunking.prompt_processing_chunk_size_tokens,
-        Some(2_048)
+        Some(AUTOMATIC_PROMPT_PROCESSING_CHUNK_TOKENS)
     );
     assert_eq!(
         settled.report.reason,
