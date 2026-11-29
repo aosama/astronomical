@@ -13,9 +13,9 @@ use ipc_protocol::{
 };
 use model_serving::{ChatFamilyConstruction, ChatFamilySettings, ChatRuntimeParts, FactoryEngines};
 use model_serving::{
-    DecisionEngine, EmbeddingEngine, EmbeddingFamilyConstruction, EngineBackedWorker,
-    FamilyEngineSettings, ImageArtifactRefusal, ImageFamilyConstruction, ImageGenerationEngine,
-    ModelFactory, ModelFactoryRuntime, ModelFamilyInferenceEngine, Qwen3_5GenerationProcessor,
+    ChatGenerationProcessor, DecisionEngine, EmbeddingEngine, EmbeddingFamilyConstruction,
+    EngineBackedWorker, FamilyEngineSettings, ImageArtifactRefusal, ImageFamilyConstruction,
+    ImageGenerationEngine, ModelFactory, ModelFactoryRuntime, ModelFamilyInferenceEngine,
     RecordedTrainingEngine, SpeechEngine, image_engine_from_evidence, verified_image_artifact,
 };
 
@@ -52,7 +52,7 @@ pub struct ModelFamilyFactory {
 /// family: a chat engine, an image engine, the embedding engine, or a
 /// decision engine of whichever family the model belongs to.
 type ModelFamilyRuntime = ModelFactoryRuntime<
-    Qwen3_5GenerationProcessor,
+    ChatGenerationProcessor,
     ModelFamilyInferenceEngine,
     Box<dyn ImageGenerationEngine>,
     Box<dyn EmbeddingEngine>,
@@ -62,7 +62,7 @@ type ModelFamilyRuntime = ModelFactoryRuntime<
 
 pub(crate) type InferenceWorker = EngineBackedWorker<
     FactoryEngines<
-        Qwen3_5GenerationProcessor,
+        ChatGenerationProcessor,
         ModelFamilyInferenceEngine,
         ModelFamilyFactory,
         Box<dyn ImageGenerationEngine>,
@@ -151,7 +151,7 @@ impl ModelFamilyFactory {
 
 impl
     ModelFactory<
-        Qwen3_5GenerationProcessor,
+        ChatGenerationProcessor,
         ModelFamilyInferenceEngine,
         Box<dyn ImageGenerationEngine>,
         Box<dyn EmbeddingEngine>,

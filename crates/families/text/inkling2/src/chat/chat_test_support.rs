@@ -9,7 +9,7 @@ use ipc_protocol::{ChatGenerationCommand, ChatMessage};
 
 use super::chat_tokenizer::InklingChatTokenizer;
 
-pub(super) const BYTE_LEVEL_TOKENIZER_JSON: &[u8] =
+pub(crate) const BYTE_LEVEL_TOKENIZER_JSON: &[u8] =
     include_bytes!("fixtures/byte_level_chat_tokenizer.json");
 
 pub(super) const USER_MESSAGE_ID: u32 = 256;

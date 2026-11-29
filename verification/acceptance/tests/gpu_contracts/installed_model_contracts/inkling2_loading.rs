@@ -95,3 +95,38 @@ pub(super) fn highest_scoring_token(logits: &[f32]) -> i32 {
     }
     best_token_id as i32
 }
+
+/// The token ids one entry of the reference fixture lists.
+pub(super) fn reference_token_ids(token_id_list: &serde_json::Value) -> Vec<u32> {
+    let listed_token_ids = token_id_list.as_array().expect("a token id list");
+    let mut token_ids = Vec::with_capacity(listed_token_ids.len());
+    for listed_token_id in listed_token_ids {
+        let token_id = listed_token_id.as_u64().expect("a token id is a number");
+        token_ids.push(u32::try_from(token_id).expect("a token id fits u32"));
+    }
+    token_ids
+}
+
+/// One user question, decoded greedily, built from the JSON the daemon
+/// sends. A thinking budget of zero asks for a direct answer.
+pub(super) fn greedy_chat_command(
+    model_id: &str,
+    question: &str,
+    thinking_budget: Option<u16>,
+) -> ipc_protocol::ChatGenerationCommand {
+    serde_json::from_value(serde_json::json!({
+        "request_id": 1,
+        "model": model_id,
+        "messages": [{"role": "user", "content": question}],
+        "tools": [],
+        "tool_choice": {"kind": "auto"},
+        "settings": {
+            "max_output_tokens": 128,
+            "temperature_thousandths": 0,
+            "top_p_thousandths": null,
+            "seed": null,
+            "thinking_budget": thinking_budget,
+        },
+    }))
+    .expect("the chat command is well formed")
+}

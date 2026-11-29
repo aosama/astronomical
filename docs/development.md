@@ -179,7 +179,7 @@ The root `Cargo.toml` lists these folders by glob, so a new crate in any of them
 3. One line in the family list, `crates/families/registry/model-family-registry/src/model_families.list`. The line names the family's description, which discovery reads, and its builder, which the worker reads. Every kind's builder is the kind's own, built from the family's type (a chat family implements `ChatFamilyConstruction`, an image family `ImageFamilyConstruction`, and so on), so a family needs no worker code.
 4. Cargo needs every crate named once as a dependency, so the new crates also get a line each in the registry's and `model-serving`'s manifests.
 
-Its catalog entries go in `registry/download_catalog.json`. `check-architecture` holds the new crates to the family and recognition rules from their folders, with no edit. Every chat family today prepares the Qwen 3.5 request through the Qwen 3.5 processor; a chat family of another shape first needs the text shell crate issue #2533 plans.
+Its catalog entries go in `registry/download_catalog.json`. `check-architecture` holds the new crates to the family and recognition rules from their folders, with no edit. A chat family brings its own processor (how a conversation becomes prompt tokens and how reply tokens become text) and its own engine, which plugs into the text shell's generation loop through the loop's hook traits; `text/inkling2` is the example of a family that shares neither with Qwen 3.5. `model-serving` holds the chat construction contract and the enum of the families' processors, so a family adds a variant there and never depends on another family.
 
 ## Check your change
 

@@ -203,6 +203,13 @@ test-inkling2-reference = "run -p xtask -- test-run --package astronomical-accep
 # produce, and the forward must write the reference's greedy reply, which
 # the reply translator splits into reasoning and text. About ten seconds.
 test-inkling2-chat = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter inkling2_chat_reference"
+# Inkling 2 Mini served by its engine (issue #2772): the family started as
+# the worker starts it, loaded at a 34 GB limit, and asked for two greedy
+# replies through the generation loop. A chat question must come back as the
+# reference's 91 tokens, end token included, and a 1,300-token prompt must be
+# read as chunks of 1,024 and 276 and followed by the reference's 24 tokens.
+# About ten seconds.
+test-inkling2-engine = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter inkling2_engine_serving"
 # The NVFP4 gather with one weight scale per expert, which Inkling 2's
 # experts need (issue #2772): synthetic experts, no model. Under a second.
 test-packed-expert-gather = "test -p astronomical-acceptance --features mlx --test runtime_direct_mlx packed_expert_gather"

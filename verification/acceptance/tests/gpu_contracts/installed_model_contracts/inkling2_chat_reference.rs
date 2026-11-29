@@ -9,14 +9,15 @@
 use std::time::Duration;
 
 use inkling2::{ForwardObservations, Inkling2GenerationProcessor, InklingRequestLimits};
-use ipc_protocol::{ChatGenerationCommand, ChatGenerationOutput};
+use ipc_protocol::ChatGenerationOutput;
 use model_serving::ModelGenerationProcessor;
 use serial_test::file_serial;
 use tokio::time::timeout;
 
 use super::inkling2_loading::{
-    LoadedInkling2, empty_decoder_state, forward_tokens, highest_scoring_token,
-    inkling2_model_directory, last_token_logits, load_inkling2,
+    LoadedInkling2, empty_decoder_state, forward_tokens, greedy_chat_command,
+    highest_scoring_token, inkling2_model_directory, last_token_logits, load_inkling2,
+    reference_token_ids,
 };
 
 const REFERENCE_FIXTURE_JSON: &str = include_str!("../../fixtures/inkling2_loop_reference.json");
@@ -96,14 +97,18 @@ fn answered(
 ) -> TranslatedReply {
     let question = reference_chat["question"].as_str().expect("the question");
     let prepared = processor
-        .prepare_chat_generation(&chat_command(question, thinking_budget))
+        .prepare_chat_generation(&greedy_chat_command(
+            "mlx-community/Inkling-2-Mini-4bit",
+            question,
+            thinking_budget,
+        ))
         .expect("the question prepares");
     assert_eq!(
         prepared.inference_request.input_token_ids(),
-        token_ids(&reference_chat["prompt_token_ids"]),
+        reference_token_ids(&reference_chat["prompt_token_ids"]),
         "the prompt must tokenize as the pack's template and tokenizer do"
     );
-    let reference_reply = token_ids(&reference_chat["reply_token_ids"]);
+    let reference_reply = reference_token_ids(&reference_chat["reply_token_ids"]);
     let mut request_output = prepared.request_output;
     let reply = greedy_reply(
         loaded,
@@ -135,7 +140,7 @@ fn greedy_reply(
     prompt_token_ids: &serde_json::Value,
     reply_token_limit: usize,
 ) -> TranslatedReply {
-    let prompt_token_ids: Vec<i32> = token_ids(prompt_token_ids)
+    let prompt_token_ids: Vec<i32> = reference_token_ids(prompt_token_ids)
         .into_iter()
         .map(|token_id| token_id as i32)
         .collect();
@@ -212,34 +217,4 @@ fn pack_processor() -> Inkling2GenerationProcessor {
         false,
     )
     .expect("the pack's tokenizer holds the chat format's control tokens")
-}
-
-/// One user question, decoded greedily, built from the JSON the daemon
-/// sends.
-fn chat_command(question: &str, thinking_budget: Option<u16>) -> ChatGenerationCommand {
-    serde_json::from_value(serde_json::json!({
-        "request_id": 1,
-        "model": "mlx-community/Inkling-2-Mini-4bit",
-        "messages": [{"role": "user", "content": question}],
-        "tools": [],
-        "tool_choice": {"kind": "auto"},
-        "settings": {
-            "max_output_tokens": 128,
-            "temperature_thousandths": 0,
-            "top_p_thousandths": null,
-            "seed": null,
-            "thinking_budget": thinking_budget,
-        },
-    }))
-    .expect("the chat command is well formed")
-}
-
-fn token_ids(token_id_list: &serde_json::Value) -> Vec<u32> {
-    let listed_token_ids = token_id_list.as_array().expect("a token id list");
-    let mut token_ids = Vec::with_capacity(listed_token_ids.len());
-    for listed_token_id in listed_token_ids {
-        let token_id = listed_token_id.as_u64().expect("a token id is a number");
-        token_ids.push(u32::try_from(token_id).expect("a token id fits u32"));
-    }
-    token_ids
 }

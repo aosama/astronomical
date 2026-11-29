@@ -19,6 +19,8 @@ pub use reply_translator::InklingRequestOutput;
 #[cfg(test)]
 mod chat_test_support;
 #[cfg(test)]
+pub(crate) use chat_test_support::BYTE_LEVEL_TOKENIZER_JSON as BYTE_LEVEL_TOKENIZER_FIXTURE;
+#[cfg(test)]
 mod processor_tests;
 #[cfg(test)]
 mod prompt_tests;

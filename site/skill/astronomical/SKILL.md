@@ -42,6 +42,7 @@ Read them rather than relying on memory or on this skill for specifics.
 | Hear text read aloud, or save it as audio | `astronomical speak` | `references/speech.md` |
 | Classify, score or answer yes or no about texts, or fit a decision model to their own examples | `astronomical decide`, `astronomical decision` | `references/decision-models.md` |
 | Use local models in a coding tool or editor | `astronomical launch`, the local address | `references/coding-tools.md` |
+| Use Astronomical chat models in Grok CLI | `~/.grok/config.toml` | `references/grok-cli.md` |
 | Change the memory limit or another setting | Observatory | `references/settings.md` |
 | Call Astronomical from their own program | the local address | `references/local-api.md` |
 | Fix something slow or broken, or report a problem | `astronomical doctor` | `references/troubleshooting.md` |

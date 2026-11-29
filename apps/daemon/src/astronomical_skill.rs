@@ -34,12 +34,13 @@ macro_rules! skill_file {
 
 /// Every file of the skill, as (path inside the skill folder, text). A test
 /// fails when this list and the repository's skill folder differ.
-pub(crate) const EMBEDDED_SKILL_FILES: [(&str, &str); 11] = [
+pub(crate) const EMBEDDED_SKILL_FILES: [(&str, &str); 12] = [
     skill_file!("SKILL.md"),
     skill_file!("references/chat-and-pictures.md"),
     skill_file!("references/coding-tools.md"),
     skill_file!("references/decision-models.md"),
     skill_file!("references/getting-started.md"),
+    skill_file!("references/grok-cli.md"),
     skill_file!("references/images.md"),
     skill_file!("references/local-api.md"),
     skill_file!("references/models-and-memory.md"),

@@ -37,6 +37,8 @@ mod greedy_answer;
 #[cfg(feature = "direct-mlx")]
 mod inkling2_chat_reference;
 #[cfg(feature = "direct-mlx")]
+mod inkling2_engine_serving;
+#[cfg(feature = "direct-mlx")]
 mod inkling2_loading;
 #[cfg(feature = "direct-mlx")]
 mod inkling2_loop_reference;

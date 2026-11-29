@@ -123,7 +123,7 @@ decision-contract = { path = "../../crates/contracts/decision-contract" }
 decision-training = { path = "../../crates/tooling/decision-training" }
 astronomical-daemon = { path = "../../apps/daemon" }
 astronomical-inference-worker = { path = "../../apps/inference-worker" }
-ipc-protocol = { path = "../../crates/contracts/ipc-protocol" }
+ipc-protocol = { path = "../../crates/contracts/ipc-protocol", features = ["test-support"] }
 lowercase-hex = { path = "../../crates/foundation/lowercase-hex" }
 memory-policy = { path = "../../crates/foundation/memory-policy" }
 astronomical-neural-engine-research = { path = "../neural-engine" }

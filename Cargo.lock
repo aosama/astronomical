@@ -1266,6 +1266,7 @@ dependencies = [
  "engine-core",
  "inkling2-recognition",
  "ipc-protocol",
+ "memory-policy",
  "minijinja",
  "mlx-bridge",
  "model-primitives",
@@ -1679,6 +1680,7 @@ version = "0.2.139"
 dependencies = [
  "clef-recognition",
  "flux2-klein-recognition",
+ "inkling2-recognition",
  "kev-recognition",
  "kokoro-recognition",
  "laya-recognition",
@@ -1722,6 +1724,7 @@ dependencies = [
  "flux2-klein",
  "image",
  "image-generation",
+ "inkling2",
  "ipc-protocol",
  "kev",
  "kokoro",

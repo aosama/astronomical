@@ -26,6 +26,8 @@ mod routed_experts;
 #[cfg(feature = "direct-mlx")]
 mod self_attention;
 #[cfg(feature = "direct-mlx")]
+mod serving;
+#[cfg(feature = "direct-mlx")]
 mod short_convolution;
 mod text_configuration;
 #[cfg(feature = "direct-mlx")]
@@ -44,6 +46,11 @@ pub use decoder_state_layout::{VisitStateShape, visit_decoder_state_layout};
 pub use loop_forward::VisitEvaluation;
 #[cfg(feature = "direct-mlx")]
 pub use model::{ForwardObservations, Inkling2Model};
+#[cfg(feature = "direct-mlx")]
+pub use serving::{
+    Inkling2ChatStart, Inkling2ChatStartup, Inkling2InferenceExecution, Inkling2ServingModel,
+    Inkling2StartupError, Inkling2TextEngine, ValidatedInkling2Artifact, start_inkling2_chat,
+};
 pub use text_configuration::{InklingConfigurationError, InklingTextConfiguration};
 
 #[cfg(test)]

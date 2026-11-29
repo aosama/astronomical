@@ -35,6 +35,7 @@ pub struct Inkling2Model {
     visits: Vec<InklingVisit>,
     weights: LanguageModelWeights,
     decoder_state_layout: AstroDecoderStateCacheLayout,
+    maximum_position_count: u32,
 }
 
 impl Inkling2Model {
@@ -51,12 +52,48 @@ impl Inkling2Model {
                 .map_err(|refusal| loading_error(refusal.to_string()))?;
         let weights =
             PackTensors::open(runtime, model_directory, &configuration)?.language_model()?;
+        let maximum_position_count = inkling2_recognition::pack_context_length(&config)
+            .ok_or_else(|| loading_error("the pack states no context length".to_owned()))?;
         Ok(Self {
             configuration,
             visits,
             weights,
             decoder_state_layout,
+            maximum_position_count,
         })
+    }
+
+    /// The pack's own position range.
+    #[must_use]
+    pub fn maximum_position_count(&self) -> u32 {
+        self.maximum_position_count
+    }
+
+    /// How many experts each layer routes among.
+    #[must_use]
+    pub fn experts_per_layer(&self) -> u32 {
+        self.weights.experts_per_layer()
+    }
+
+    /// The bytes of every weight the forward reads.
+    #[must_use]
+    pub fn payload_bytes(&self) -> u64 {
+        self.weights.payload_bytes()
+    }
+
+    /// The bytes of the routed experts alone.
+    #[must_use]
+    pub fn expert_payload_bytes(&self) -> u64 {
+        self.weights.expert_payload_bytes()
+    }
+
+    /// Reads every weight into memory, a layer at a time, so the first
+    /// request does not pay for it and a pack that cannot fit fails here.
+    pub fn materialize(&self, runtime: &MlxRuntime) -> Result<(), MlxRuntimeError> {
+        for weight_group in self.weights.array_groups() {
+            runtime.evaluate_arrays(&weight_group)?;
+        }
+        Ok(())
     }
 
     #[must_use]

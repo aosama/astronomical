@@ -116,8 +116,9 @@ fn should_discover_a_text_model_with_the_packs_own_context_and_size() {
     };
     assert_eq!(chat.context_window, 1_048_576);
     assert_eq!(chat.max_input_tokens, 1_048_575);
-    // Nothing is advertised before the engine serves it (issue #2772).
-    assert!(!chat.supports_vision && !chat.supports_reasoning && !chat.supports_tool_calls);
+    // Only what the engine serves is advertised (issue #2772).
+    assert!(chat.supports_reasoning);
+    assert!(!chat.supports_vision && !chat.supports_tool_calls);
 }
 
 #[test]

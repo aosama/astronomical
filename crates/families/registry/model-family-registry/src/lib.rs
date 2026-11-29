@@ -26,6 +26,7 @@ pub use flux2_klein_recognition::{
     classify_mflux_transformer_index_bytes, discover_flux2_klein_model,
     verify_flux2_klein_model_directory,
 };
+pub use inkling2_recognition::{INKLING2_FAMILY_DESCRIPTION, INKLING2_MODEL_FAMILY};
 pub use kev_recognition::{KEV_FAMILY_DESCRIPTION, KEV_MODEL_FAMILY, discover_kev_model};
 pub use kokoro_recognition::{
     KOKORO_CONFIGURATION_FILE_NAME, KOKORO_FAMILY_DESCRIPTION, KOKORO_MODEL_FAMILY,

@@ -56,7 +56,13 @@ pub use ::qwen35::*;
 #[cfg(feature = "direct-mlx")]
 mod chat_family;
 #[cfg(feature = "direct-mlx")]
-pub use chat_family::{ChatFamilyConstruction, ChatRuntimeParts, Qwen3_5ChatFamily};
+pub use chat_family::{
+    ChatFamilyConstruction, ChatRuntimeParts, Inkling2ChatFamily, Qwen3_5ChatFamily,
+};
+#[cfg(feature = "direct-mlx")]
+mod chat_generation_processor;
+#[cfg(feature = "direct-mlx")]
+pub use chat_generation_processor::{ChatGenerationProcessor, ChatRequestOutput};
 
 // The decision shell (issues #2340, #2473): the decision and embedding seams
 // the worker drives and what the decision families share, re-exported whole.

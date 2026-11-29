@@ -1,0 +1,128 @@
+//! The processor of whichever chat family the worker loaded.
+//!
+//! Each chat family prepares requests and reads replies in its own format.
+//! The worker holds one processor type, so the families' processors and
+//! the reply state each keeps sit behind one enum apiece.
+
+use ipc_protocol::{
+    ChatGenerationCommand, ChatGenerationFailureReason, ChatGenerationOutput, WorkerEvent,
+};
+
+use crate::model_generation_processor::{
+    ModelGeneratedTokenTranslation, ModelGenerationOutputError, ModelGenerationProcessor,
+    PreparedModelGeneration,
+};
+use crate::{Qwen3_5GenerationProcessor, TextInferenceRequest};
+
+type Qwen3_5RequestOutput = <Qwen3_5GenerationProcessor as ModelGenerationProcessor>::RequestOutput;
+type Inkling2RequestOutput =
+    <::inkling2::Inkling2GenerationProcessor as ModelGenerationProcessor>::RequestOutput;
+
+/// A request ready for the engine, or why it was refused.
+type PreparedChatGeneration = Result<
+    PreparedModelGeneration<TextInferenceRequest, ChatRequestOutput>,
+    ChatGenerationFailureReason,
+>;
+
+/// What one reply token adds to the reply, or why the reply cannot go on.
+type TranslatedChatToken = Result<ModelGeneratedTokenTranslation, ModelGenerationOutputError>;
+
+pub enum ChatGenerationProcessor {
+    /// The Qwen 3.5 processor, which Prism Hadamard packs share.
+    Qwen3_5(Box<Qwen3_5GenerationProcessor>),
+    Inkling2(Box<::inkling2::Inkling2GenerationProcessor>),
+}
+
+/// One request's reply state, in the format of the family that prepared it.
+pub enum ChatRequestOutput {
+    /// Boxed: far larger than the other family's state.
+    Qwen3_5(Box<Qwen3_5RequestOutput>),
+    Inkling2(Inkling2RequestOutput),
+}
+
+impl ModelGenerationProcessor for ChatGenerationProcessor {
+    type InferenceRequest = TextInferenceRequest;
+    type RequestOutput = ChatRequestOutput;
+
+    fn ready_event(&self) -> WorkerEvent {
+        match self {
+            Self::Qwen3_5(processor) => processor.ready_event(),
+            Self::Inkling2(processor) => processor.ready_event(),
+        }
+    }
+
+    fn prepare_chat_generation(&self, command: &ChatGenerationCommand) -> PreparedChatGeneration {
+        match self {
+            Self::Qwen3_5(processor) => processor
+                .prepare_chat_generation(command)
+                .map(qwen3_5_prepared_generation),
+            Self::Inkling2(processor) => processor
+                .prepare_chat_generation(command)
+                .map(inkling2_prepared_generation),
+        }
+    }
+
+    fn is_end_of_sequence_token(&self, generated_token_id: u32) -> bool {
+        match self {
+            Self::Qwen3_5(processor) => processor.is_end_of_sequence_token(generated_token_id),
+            Self::Inkling2(processor) => processor.is_end_of_sequence_token(generated_token_id),
+        }
+    }
+
+    fn translate_generated_token(
+        &self,
+        request_output: &mut ChatRequestOutput,
+        generated_token_id: u32,
+    ) -> TranslatedChatToken {
+        match (self, request_output) {
+            (Self::Qwen3_5(processor), ChatRequestOutput::Qwen3_5(request_output)) => {
+                processor.translate_generated_token(request_output, generated_token_id)
+            }
+            (Self::Inkling2(processor), ChatRequestOutput::Inkling2(request_output)) => {
+                processor.translate_generated_token(request_output, generated_token_id)
+            }
+            _ => Err(reply_state_of_another_family()),
+        }
+    }
+
+    fn finish_request_output(
+        &self,
+        request_output: &mut ChatRequestOutput,
+    ) -> Result<Vec<ChatGenerationOutput>, ModelGenerationOutputError> {
+        match (self, request_output) {
+            (Self::Qwen3_5(processor), ChatRequestOutput::Qwen3_5(request_output)) => {
+                processor.finish_request_output(request_output)
+            }
+            (Self::Inkling2(processor), ChatRequestOutput::Inkling2(request_output)) => {
+                processor.finish_request_output(request_output)
+            }
+            _ => Err(reply_state_of_another_family()),
+        }
+    }
+}
+
+fn qwen3_5_prepared_generation(
+    prepared: PreparedModelGeneration<TextInferenceRequest, Qwen3_5RequestOutput>,
+) -> PreparedModelGeneration<TextInferenceRequest, ChatRequestOutput> {
+    PreparedModelGeneration::new(
+        prepared.inference_request,
+        ChatRequestOutput::Qwen3_5(Box::new(prepared.request_output)),
+    )
+}
+
+fn inkling2_prepared_generation(
+    prepared: PreparedModelGeneration<TextInferenceRequest, Inkling2RequestOutput>,
+) -> PreparedModelGeneration<TextInferenceRequest, ChatRequestOutput> {
+    PreparedModelGeneration::new(
+        prepared.inference_request,
+        ChatRequestOutput::Inkling2(prepared.request_output),
+    )
+}
+
+/// A worker serves one family at a time, so a reply state never meets
+/// another family's processor unless the worker itself is broken.
+fn reply_state_of_another_family() -> ModelGenerationOutputError {
+    ModelGenerationOutputError::Fatal {
+        reason: "a reply was read by another model family's processor".to_owned(),
+    }
+}

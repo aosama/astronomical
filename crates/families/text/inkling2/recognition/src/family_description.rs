@@ -1,5 +1,4 @@
-//! How discovery recognizes an Inkling 2 Mini folder. Registration in the
-//! family list waits until the text engine can serve the folder.
+//! How discovery recognizes an Inkling 2 Mini folder.
 
 use std::fs;
 use std::path::Path;
@@ -45,12 +44,7 @@ pub fn discover_inkling2_model(model_directory: &Path, model_id: &str) -> Option
     }
     let (provider_model_id, revision) =
         provenance_or_config_revision(model_directory, &config_bytes);
-    let context_window = config_value
-        .get("text_config")
-        .and_then(|text_config| text_config.get("model_max_length"))
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|model_max_length| u32::try_from(model_max_length).ok())
-        .filter(|model_max_length| *model_max_length > 1)?;
+    let context_window = pack_context_length(&config_value)?;
     Some(DiscoveredModel {
         model_id: model_id.to_owned(),
         provider_model_id,
@@ -62,9 +56,10 @@ pub fn discover_inkling2_model(model_directory: &Path, model_id: &str) -> Option
             max_input_tokens: context_window - 1,
             max_output_tokens: u32::from(u16::MAX),
             // Each capability is advertised when the engine serves it
-            // (issue #2772): text first, then images and tool calls.
+            // (issue #2772): text and reasoning now, then images and tool
+            // calls.
             supports_vision: false,
-            supports_reasoning: false,
+            supports_reasoning: true,
             supports_tool_calls: false,
         }),
         license: None,
@@ -75,21 +70,47 @@ pub fn discover_inkling2_model(model_directory: &Path, model_id: &str) -> Option
 /// The bytes of the pack's weight files, which is what a person waits for
 /// and what the model holds in memory.
 fn model_weight_bytes(model_directory: &Path) -> u64 {
+    weight_file_sizes(model_directory).iter().sum()
+}
+
+/// The size of each weight file in the pack's folder.
+#[must_use]
+pub fn weight_file_sizes(model_directory: &Path) -> Vec<u64> {
     let Ok(directory_entries) = fs::read_dir(model_directory) else {
-        return 0;
+        return Vec::new();
     };
-    let mut weight_bytes = 0_u64;
+    let mut weight_file_sizes = Vec::new();
     for directory_entry in directory_entries.flatten() {
-        let is_weight_file = directory_entry
-            .path()
+        let file_path = directory_entry.path();
+        if file_path
             .extension()
-            .is_some_and(|extension| extension == "safetensors");
-        if !is_weight_file {
+            .is_none_or(|extension| extension != "safetensors")
+        {
             continue;
         }
-        if let Ok(file_metadata) = fs::metadata(directory_entry.path()) {
-            weight_bytes = weight_bytes.saturating_add(file_metadata.len());
+        if let Ok(file_metadata) = fs::metadata(&file_path) {
+            weight_file_sizes.push(file_metadata.len());
         }
     }
-    weight_bytes
+    weight_file_sizes
+}
+
+/// The revision the pack records for itself, read the way discovery reads
+/// it, so the engine and the catalog name one revision.
+#[must_use]
+pub fn pack_revision(model_directory: &Path) -> String {
+    let config_bytes = fs::read(model_directory.join("config.json")).unwrap_or_default();
+    provenance_or_config_revision(model_directory, &config_bytes).1
+}
+
+/// The context length the pack states for itself, when it is one a request
+/// could use.
+#[must_use]
+pub fn pack_context_length(config_value: &serde_json::Value) -> Option<u32> {
+    config_value
+        .get("text_config")
+        .and_then(|text_config| text_config.get("model_max_length"))
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|model_max_length| u32::try_from(model_max_length).ok())
+        .filter(|model_max_length| *model_max_length > 1)
 }

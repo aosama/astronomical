@@ -26,6 +26,7 @@ engine-core = { path = "../../../engine/engine-core" }
 inkling2-recognition = { path = "recognition" }
 mlx-bridge = { workspace = true, optional = true }
 ipc-protocol = { path = "../../../contracts/ipc-protocol" }
+memory-policy = { path = "../../../foundation/memory-policy" }
 model-primitives = { path = "../../../engine/model-primitives" }
 runtime-integration = { path = "../../../foundation/runtime-integration", optional = true }
 serde_json.workspace = true
@@ -34,6 +35,7 @@ thiserror.workspace = true
 tokenizers.workspace = true
 
 [dev-dependencies]
+ipc-protocol = { path = "../../../contracts/ipc-protocol", features = ["test-support"] }
 # Renders the pack's own chat template, the oracle the prompt renderer is
 # tested against.
 minijinja.workspace = true
