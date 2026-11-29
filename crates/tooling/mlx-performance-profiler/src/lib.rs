@@ -73,6 +73,9 @@ mod measurement_tests;
 mod procedure_measurement_tests;
 
 #[cfg(all(test, feature = "direct-mlx"))]
+mod tf32_float32_matmul_verdict;
+
+#[cfg(all(test, feature = "direct-mlx"))]
 mod wired_memory_tests;
 
 #[cfg(all(test, feature = "direct-mlx", not(target_os = "macos")))]
