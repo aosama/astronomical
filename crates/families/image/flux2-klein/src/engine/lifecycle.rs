@@ -13,7 +13,7 @@ use ipc_protocol::{
 };
 
 #[cfg(feature = "direct-mlx")]
-use flux2_klein_recognition::verify_flux2_klein_model_directory;
+use flux2_klein_discovery::verify_flux2_klein_model_directory;
 use image_generation::ImageGenerationEngineStep;
 use image_generation::image_engine_shell::{ActiveImageRequest, ImageEngineShell, ImageFamily};
 #[cfg(feature = "direct-mlx")]
@@ -68,7 +68,7 @@ pub fn build_flux2_klein_image_engine(
 #[cfg(feature = "direct-mlx")]
 impl ImageFamilyConstruction for Flux2KleinImageFamily {
     type Provenance = Flux2KleinArtifactProvenance;
-    type DirectoryError = flux2_klein_recognition::Flux2KleinDirectoryVerificationError;
+    type DirectoryError = flux2_klein_discovery::Flux2KleinDirectoryVerificationError;
     const VERIFY_DIRECTORY: VerifyImageDirectory<Self> = verify_flux2_klein_model_directory;
     const PROVENANCE: ImageProvenanceFromEvidence<Self> = Self::Provenance::from_directory_evidence;
     const BUILD_ENGINE: BuildImageEngine<Self> = build_flux2_klein_image_engine;

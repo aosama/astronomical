@@ -1,6 +1,6 @@
 // The model families Astronomical serves, one line each (issue #2473,
 // Step 5). Discovery reads the first half of a line, the family's
-// description, from its recognition crate; the worker reads the second
+// description, from its discovery crate; the worker reads the second
 // half, how it builds the family's engine. Within each way of recognizing a
 // folder (pipeline index, marker file, `model_type`) the first family that
 // claims it wins, so this order is the classification order.
@@ -36,6 +36,10 @@
     model_family!(
         PRISM_HADAMARD_QWEN35_FAMILY_DESCRIPTION,
         Chat(build_chat_runtime::<model_serving::Qwen3_5ChatFamily>)
+    ),
+    model_family!(
+        INKLING2_FAMILY_DESCRIPTION,
+        Chat(build_chat_runtime::<model_serving::Inkling2ChatFamily>)
     ),
     model_family!(
         MODERNBERT_FAMILY_DESCRIPTION,

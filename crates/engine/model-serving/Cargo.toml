@@ -19,7 +19,7 @@ workspace = true
 
 [features]
 default = []
-direct-mlx = ["decision-models/direct-mlx", "qwen35/direct-mlx", "artifact-validation/direct-mlx", "engine-core/direct-mlx", "image-generation/direct-mlx", "flux2-klein/direct-mlx", "qwen-image-21/direct-mlx", "model-primitives/direct-mlx", "speech/direct-mlx", "kokoro/direct-mlx", "phonon/direct-mlx", "laya/direct-mlx", "kev/direct-mlx", "clef/direct-mlx", "modernbert/direct-mlx", "dep:runtime-integration"]
+direct-mlx = ["decision-models/direct-mlx", "qwen35/direct-mlx", "inkling2/direct-mlx", "artifact-validation/direct-mlx", "engine-core/direct-mlx", "image-generation/direct-mlx", "flux2-klein/direct-mlx", "qwen-image-21/direct-mlx", "model-primitives/direct-mlx", "speech/direct-mlx", "kokoro/direct-mlx", "phonon/direct-mlx", "laya/direct-mlx", "kev/direct-mlx", "clef/direct-mlx", "modernbert/direct-mlx", "dep:runtime-integration"]
 # The decision models' gradient check, for the acceptance journeys only.
 gradient-check = ["direct-mlx", "decision-models/gradient-check"]
 
@@ -35,6 +35,7 @@ engine-core = { path = "../engine-core" }
 # The Qwen 3.5 family, which the decision models score on and the worker
 # serves.
 qwen35 = { path = "../../families/text/qwen35" }
+inkling2 = { path = "../../families/text/inkling2" }
 # The decision and embedding seams, and the decision families.
 decision-models = { path = "../../families/decision/decision-models" }
 laya = { path = "../../families/decision/laya" }

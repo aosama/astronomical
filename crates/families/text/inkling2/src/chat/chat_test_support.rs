@@ -1,0 +1,93 @@
+//! What the chat tests share: a small tokenizer, the published pack's chat
+//! template and chat commands.
+//!
+//! The tokenizer fixture has one token per byte, so a test can name the
+//! tokens of any text by hand, and the control tokens the format uses at
+//! ids 256 and up. It is the pack's tokenizer in kind (byte-level BPE with
+//! added control tokens), not in size.
+
+use ipc_protocol::{ChatGenerationCommand, ChatMessage};
+
+use chat_template::ChatTemplate;
+
+use super::chat_format::Inkling2ChatFormat;
+
+const BYTE_LEVEL_TOKENIZER_JSON: &[u8] = include_bytes!("fixtures/byte_level_chat_tokenizer.json");
+/// The first published pack's chat template, as test input.
+const PUBLISHED_CHAT_TEMPLATE: &str = include_str!("fixtures/chat_template.jinja");
+
+pub(crate) const USER_MESSAGE_ID: u32 = 256;
+pub(crate) const MODEL_MESSAGE_ID: u32 = 257;
+pub(crate) const TEXT_CONTENT_ID: u32 = 260;
+pub(crate) const END_OF_SAMPLING_ID: u32 = 262;
+pub(crate) const THINKING_CONTENT_ID: u32 = 263;
+pub(crate) const END_OF_MESSAGE_ID: u32 = 264;
+pub(crate) const END_OF_TEXT_ID: u32 = 265;
+pub(crate) const INVOKE_TOOL_CONTENT_ID: u32 = 266;
+
+pub(crate) fn byte_level_chat_format() -> Inkling2ChatFormat {
+    let template = ChatTemplate::from_source(PUBLISHED_CHAT_TEMPLATE.to_owned(), Vec::new())
+        .expect("the published template parses");
+    Inkling2ChatFormat::from_parts(BYTE_LEVEL_TOKENIZER_JSON, template)
+        .expect("the tokenizer fixture loads")
+}
+
+/// One token per byte of `text`.
+pub(crate) fn byte_tokens(text: &str) -> Vec<u32> {
+    text.bytes().map(u32::from).collect()
+}
+
+pub(crate) fn user(content: &str) -> ChatMessage {
+    ChatMessage::User {
+        content: content.to_owned(),
+        images: Vec::new(),
+    }
+}
+
+pub(crate) fn system(content: &str) -> ChatMessage {
+    ChatMessage::System {
+        content: content.to_owned(),
+    }
+}
+
+pub(crate) fn assistant(content: Option<&str>, reasoning_content: Option<&str>) -> ChatMessage {
+    ChatMessage::Assistant {
+        content: content.map(str::to_owned),
+        reasoning_content: reasoning_content.map(str::to_owned),
+        tool_calls: Vec::new(),
+    }
+}
+
+/// A text request with the settings a client leaves at their defaults and
+/// room for 64 reply tokens, built from the JSON the daemon sends.
+pub(crate) fn chat_command(messages: Vec<ChatMessage>) -> ChatGenerationCommand {
+    serde_json::from_value(serde_json::json!({
+        "request_id": 7,
+        "model": "publisher/pack",
+        "messages": messages,
+        "tools": [],
+        "tool_choice": {"kind": "auto"},
+        "settings": {
+            "max_output_tokens": 64,
+            "temperature_thousandths": null,
+            "top_p_thousandths": null,
+            "seed": null,
+        },
+    }))
+    .expect("the chat command is well formed")
+}
+
+/// Writes the tokenizer and the chat template into a pack folder.
+#[cfg(feature = "direct-mlx")]
+pub(crate) fn write_chat_format_files(pack_directory: &std::path::Path) {
+    std::fs::write(
+        pack_directory.join("tokenizer.json"),
+        BYTE_LEVEL_TOKENIZER_JSON,
+    )
+    .expect("the tokenizer is written");
+    std::fs::write(
+        pack_directory.join("chat_template.jinja"),
+        PUBLISHED_CHAT_TEMPLATE,
+    )
+    .expect("the chat template is written");
+}

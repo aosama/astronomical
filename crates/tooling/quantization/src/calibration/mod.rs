@@ -14,7 +14,7 @@
 //!   tool definitions.
 //!
 //! OptiQ renders chat samples through the tokenizer's Jinja chat template,
-//! and so does this port ([`chat_template`]), so calibration sees the
+//! and so does this port (the `chat-template` crate), so calibration sees the
 //! model's own role markers, tool preamble and reasoning tags. A sample the
 //! template refuses, or any chat sample of a model without a template, is
 //! rendered by role-prefixed concatenation (`[role]: content` joined by
@@ -24,9 +24,7 @@
 //! stream is cut into fixed-length sequences whose starting offsets are
 //! shuffled by a seeded generator and truncated to the requested count.
 
-pub mod chat_template;
 pub mod mix;
-pub mod python_json;
 pub mod sample;
 pub mod seeded_shuffle;
 pub mod tokenizer;

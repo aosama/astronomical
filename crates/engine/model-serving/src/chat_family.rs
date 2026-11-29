@@ -8,16 +8,17 @@ use std::path::PathBuf;
 
 use ipc_protocol::WorkerAutoregressiveModelConfiguration;
 
+use crate::chat_generation_processor::ChatGenerationProcessor;
 use crate::{
     ChatFamilySettings, EnginePlacement, ModelFamilyInferenceEngine, Qwen3_5ChatStartup,
-    Qwen3_5GenerationProcessor, Qwen3_5ModelStartupError, initialize_qwen3_5_model,
+    Qwen3_5ModelStartupError, boxed_chat_engine, initialize_qwen3_5_model,
 };
 
 /// A chat family's unloaded runtime: its processor, its engine, and the
 /// startup placement, which says whether the MLX memory limit holds the
 /// whole model.
 pub struct ChatRuntimeParts {
-    pub generation_processor: Qwen3_5GenerationProcessor,
+    pub generation_processor: ChatGenerationProcessor,
     pub inference_engine: ModelFamilyInferenceEngine,
     pub engine_placement: EnginePlacement,
 }
@@ -61,7 +62,9 @@ impl ChatFamilyConstruction for Qwen3_5ChatFamily {
 
 fn chat_runtime_parts(startup: Qwen3_5ChatStartup) -> ChatRuntimeParts {
     ChatRuntimeParts {
-        generation_processor: startup.generation_processor,
+        generation_processor: ChatGenerationProcessor::Qwen3_5(Box::new(
+            startup.generation_processor,
+        )),
         inference_engine: startup.inference_engine,
         engine_placement: startup.engine_placement,
     }
@@ -70,4 +73,68 @@ fn chat_runtime_parts(startup: Qwen3_5ChatStartup) -> ChatRuntimeParts {
 /// The reason the worker reports. It names no local path.
 fn public_failure_reason(startup_error: Qwen3_5ModelStartupError) -> String {
     startup_error.public_model_load_failure_reason()
+}
+
+/// The Inkling 2 chat family: a looped sparse model served by its own
+/// engine through the same generation loop. Every weight is kept in
+/// memory, so the family loads only under a limit that holds the model.
+pub struct Inkling2ChatFamily;
+
+impl ChatFamilyConstruction for Inkling2ChatFamily {
+    const INITIALIZATION_TASK_FAILURE: &'static str = "Inkling 2 initialization task failed";
+
+    fn build_chat_runtime(
+        chat_family_settings: ChatFamilySettings,
+        model_directory_path: PathBuf,
+        model_configuration: WorkerAutoregressiveModelConfiguration,
+    ) -> Result<ChatRuntimeParts, String> {
+        // Every field is named, with no `..`, so a setting added to
+        // `ChatFamilySettings` fails to compile here until this family
+        // decides what it does with it.
+        let ChatFamilySettings {
+            effective_mlx_memory_ceiling_bytes,
+            mlx_buffer_cache_limit_bytes,
+            // Blocks do not carry this family's request memory yet, so nothing
+            // is saved to or restored from the `astro_ssd_prompt_cache`.
+            astro_ssd_prompt_cache_config: _,
+            astro_ssd_prompt_cache_enabled: _,
+            // No Neural Engine programs exist for this architecture.
+            neural_engine_program_directory: _,
+            performance_attribution_enabled,
+            // Every expert is kept in memory, so there is no decode policy
+            // for the `astro_expert_cache` to follow.
+            decode_astro_expert_cache_policy: _,
+            // The engine writes no attribution log yet (issue #2775).
+            performance_attribution_log_path: _,
+        } = chat_family_settings;
+        ::inkling2::start_inkling2_chat(::inkling2::Inkling2ChatStart {
+            model_directory: model_directory_path,
+            model_id: model_configuration.model_id,
+            active_memory_limit_bytes: effective_mlx_memory_ceiling_bytes,
+            mlx_buffer_cache_limit_bytes,
+            maximum_context_tokens: model_configuration.maximum_context_tokens,
+            maximum_output_tokens: model_configuration.maximum_output_tokens,
+            chunking: model_configuration.chunking,
+            performance_attribution_enabled,
+        })
+        .map(inkling2_runtime_parts)
+        .map_err(inkling2_failure_reason)
+    }
+}
+
+fn inkling2_runtime_parts(startup: ::inkling2::Inkling2ChatStartup) -> ChatRuntimeParts {
+    ChatRuntimeParts {
+        generation_processor: ChatGenerationProcessor::Inkling2(Box::new(
+            startup.generation_processor,
+        )),
+        inference_engine: boxed_chat_engine(startup.inference_engine),
+        // The family serves only with the whole model in memory; a limit
+        // too small for that fails the load with the size it needs.
+        engine_placement: EnginePlacement::CompleteResidencyFits,
+    }
+}
+
+/// The reason the worker reports. The startup error names no local path.
+fn inkling2_failure_reason(startup_error: ::inkling2::Inkling2StartupError) -> String {
+    startup_error.to_string()
 }

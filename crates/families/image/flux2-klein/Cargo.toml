@@ -29,7 +29,7 @@ direct-mlx = ["image-generation/direct-mlx", "dep:runtime-integration", "dep:mlx
 # The folder evidence discovery's check yields, and this family's own
 # check, which the worker repeats before building the engine.
 model-discovery = { path = "../../../foundation/model-discovery" }
-flux2-klein-recognition = { path = "recognition" }
+flux2-klein-discovery = { path = "discovery" }
 # The image engine seam and shell every image family shares.
 image-generation = { path = "../image-generation" }
 artifact-validation = { path = "../../../foundation/artifact-validation" }

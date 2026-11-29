@@ -1,5 +1,5 @@
 //! A gather over NVFP4 experts must apply each expert's own weight scale
-//! (issue #2772). Inkling 2 stores one scale per expert, and the forward
+//! (issue #2775). Inkling 2 stores one scale per expert, and the forward
 //! hands all of them to one gather, so a gather that ignored the scale, or
 //! applied one expert's to another, would be wrong for every token.
 

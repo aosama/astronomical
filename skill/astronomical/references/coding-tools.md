@@ -12,6 +12,8 @@ which tools it supports.
 For OpenCode there is also a plugin that keeps every local model in its model
 picker: `opencode plugin add opencode-astronomical`.
 
+Grok CLI keeps its own model list. See `references/grok-cli.md`.
+
 ## Any other tool or editor
 
 Editors such as Zed and Visual Studio Code, and tools `launch` does not

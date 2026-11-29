@@ -15,23 +15,30 @@ direct-mlx-lane-feature = "direct-mlx"
 [lints]
 workspace = true
 
-# Inkling 2 Mini. It plugs into the text shell and reads its schedule from
-# the recognition crate. It does not depend on qwen35 or on model-serving.
+# The Inkling 2 family. It plugs into the text shell and depends on neither
+# qwen35 nor model-serving.
 [features]
 default = []
-direct-mlx = ["dep:mlx-bridge", "dep:runtime-integration", "dep:model-primitives", "runtime-integration/mlx", "model-primitives/direct-mlx", "text-generation/direct-mlx", "engine-core/direct-mlx"]
+direct-mlx = ["dep:mlx-bridge", "dep:runtime-integration", "runtime-integration/mlx", "model-primitives/direct-mlx", "text-generation/direct-mlx", "engine-core/direct-mlx"]
 
 [dependencies]
+chat-template = { path = "../../../foundation/chat-template" }
 engine-core = { path = "../../../engine/engine-core" }
-inkling2-recognition = { path = "recognition" }
+inkling2-discovery = { path = "discovery" }
 mlx-bridge = { workspace = true, optional = true }
-model-primitives = { path = "../../../engine/model-primitives", optional = true }
+ipc-protocol = { path = "../../../contracts/ipc-protocol" }
+memory-policy = { path = "../../../foundation/memory-policy" }
+# The variables handed to the pack's chat template are its values.
+minijinja.workspace = true
+model-primitives = { path = "../../../engine/model-primitives" }
 runtime-integration = { path = "../../../foundation/runtime-integration", optional = true }
 serde_json.workspace = true
 text-generation = { path = "../text-generation" }
 thiserror.workspace = true
+tokenizers.workspace = true
 
 [dev-dependencies]
+ipc-protocol = { path = "../../../contracts/ipc-protocol", features = ["test-support"] }
 # The shared small MLX runtime the text crates' GPU unit tests start.
 model-primitives = { path = "../../../engine/model-primitives", features = ["test-support"] }
 # The GPU tests share the process-global MLX allocator, so they serialize.

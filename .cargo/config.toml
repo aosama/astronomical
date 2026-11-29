@@ -187,18 +187,23 @@ test-dense-prompt-forward-memory = "run -p xtask -- test-run --package astronomi
 # (fixture flash_next_greedy_reference.json). About thirty seconds.
 test-flash-next-parity = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter should_choose_the_reference_greedy_tokens"
 
-# Inkling 2 Mini against its pinned reference (issue #2772): the installed
-# mlx-community/Inkling-2-Mini-4bit pack, found under the Development
-# model_directories, at a 34 GB limit. Three journeys: all 48 visits of a
-# short Shakespeare line reproduce the reference's rows; the line read in
-# parts and token by token agrees with it read whole; and a 1,300-token
-# Romeo and Juliet prompt read in two chunks is followed by the reference's
-# 24-token greedy reply. Fixtures inkling2_loop_reference.json and
-# inkling2_loop_reference_rows.safetensors are written by
-# generate_inkling2_loop_reference.py beside them. About fifteen seconds.
-test-inkling2-reference = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter inkling2_loop_reference"
+# Inkling 2 Mini served by its engine (issue #2775): the family started as
+# the worker starts it, loaded at a 34 GB limit, and asked for two greedy
+# replies through the generation loop. A chat question must come back as the
+# reference's 91 tokens, end token included, and a 1,300-token prompt must be
+# read as chunks of 1,024 and 276 and followed by the reference's 24 tokens.
+# It then checks the memory limit: a higher one is granted, one below the
+# weights is refused, and a conversation too long to hold under the limit is
+# refused at its start while the engine keeps serving.
+# The fixture inkling2_loop_reference.json is written by
+# generate_inkling2_loop_reference.py beside it. About ten seconds.
+test-inkling2-engine = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter inkling2_engine_serving"
+# The Inkling 2 family's own tests, GPU ones included: tiny synthetic packs
+# of several loop shapes must give the same rows whole, in chunks and a
+# token at a time. No model download. A few seconds.
+test-inkling2 = "test -p inkling2 --features direct-mlx --lib"
 # The NVFP4 gather with one weight scale per expert, which Inkling 2's
-# experts need (issue #2772): synthetic experts, no model. Under a second.
+# experts need (issue #2775): synthetic experts, no model. Under a second.
 test-packed-expert-gather = "test -p astronomical-acceptance --features mlx --test runtime_direct_mlx packed_expert_gather"
 
 # Qwen3.8-Flash-Next forward speed at the lowest layer (issue #2533): the

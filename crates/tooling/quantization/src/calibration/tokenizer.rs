@@ -6,8 +6,8 @@ use std::path::Path;
 
 use crate::error::QuantizationError;
 
-use super::chat_template::ChatTemplate;
 use super::sample::CalibrationSample;
+use chat_template::ChatTemplate;
 
 /// What the loader needs from a tokenizer. The production implementation
 /// wraps the `tokenizers` crate; tests use a whitespace fake.

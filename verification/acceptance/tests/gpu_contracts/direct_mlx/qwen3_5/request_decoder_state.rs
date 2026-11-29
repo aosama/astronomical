@@ -497,8 +497,7 @@ async fn should_report_inconsistent_linear_layer_tensor_allocation() {
                 "the test fixture must leave recurrent state absent"
             );
         }
-        AstroDecoderStateCacheState::AppendOnlyAttention { .. }
-        | AstroDecoderStateCacheState::ConvolvedAttention { .. } => {
+        AstroDecoderStateCacheState::AppendOnlyAttention { .. } => {
             panic!("layer 0 should be linear-attention")
         }
     }

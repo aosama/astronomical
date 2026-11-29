@@ -56928,31 +56928,31 @@
       "crate": "model-serving"
     },
     {
-      "file": "crates/families/decision/clef/recognition/src/clef.rs",
+      "file": "crates/families/decision/clef/discovery/src/clef.rs",
       "function": "classifies_directory",
       "line": 25,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0,
-      "crate": "clef-recognition"
+      "crate": "clef-discovery"
     },
     {
-      "file": "crates/families/decision/clef/recognition/src/clef.rs",
+      "file": "crates/families/decision/clef/discovery/src/clef.rs",
       "function": "discover_model_metadata",
       "line": 46,
       "cyclomatic": 6.0,
       "coverage": null,
       "crap": 42.0,
-      "crate": "clef-recognition"
+      "crate": "clef-discovery"
     },
     {
-      "file": "crates/families/decision/clef/recognition/src/family_description.rs",
+      "file": "crates/families/decision/clef/discovery/src/family_description.rs",
       "function": "discover_clef_model",
       "line": 22,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0,
-      "crate": "clef-recognition"
+      "crate": "clef-discovery"
     },
     {
       "file": "crates/families/decision/clef/src/engine.rs",
@@ -60564,31 +60564,31 @@
       "crate": "decision-models"
     },
     {
-      "file": "crates/families/decision/kev/recognition/src/family_description.rs",
+      "file": "crates/families/decision/kev/discovery/src/family_description.rs",
       "function": "discover_kev_model",
       "line": 22,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0,
-      "crate": "kev-recognition"
+      "crate": "kev-discovery"
     },
     {
-      "file": "crates/families/decision/kev/recognition/src/kev.rs",
+      "file": "crates/families/decision/kev/discovery/src/kev.rs",
       "function": "classifies_directory",
       "line": 27,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "kev-recognition"
+      "crate": "kev-discovery"
     },
     {
-      "file": "crates/families/decision/kev/recognition/src/kev.rs",
+      "file": "crates/families/decision/kev/discovery/src/kev.rs",
       "function": "discover_model_metadata",
       "line": 44,
       "cyclomatic": 6.0,
       "coverage": null,
       "crap": 42.0,
-      "crate": "kev-recognition"
+      "crate": "kev-discovery"
     },
     {
       "file": "crates/families/decision/kev/src/engine.rs",
@@ -61149,67 +61149,67 @@
       "crate": "kev"
     },
     {
-      "file": "crates/families/decision/laya/recognition/src/family_description.rs",
+      "file": "crates/families/decision/laya/discovery/src/family_description.rs",
       "function": "discover_laya_bundled_checkpoints",
       "line": 46,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0,
-      "crate": "laya-recognition"
+      "crate": "laya-discovery"
     },
     {
-      "file": "crates/families/decision/laya/recognition/src/family_description.rs",
+      "file": "crates/families/decision/laya/discovery/src/family_description.rs",
       "function": "discover_laya_model",
       "line": 25,
       "cyclomatic": 4.0,
       "coverage": null,
       "crap": 20.0,
-      "crate": "laya-recognition"
+      "crate": "laya-discovery"
     },
     {
-      "file": "crates/families/decision/laya/recognition/src/laya.rs",
+      "file": "crates/families/decision/laya/discovery/src/laya.rs",
       "function": "bundled_checkpoint_model_id",
       "line": 117,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "laya-recognition"
+      "crate": "laya-discovery"
     },
     {
-      "file": "crates/families/decision/laya/recognition/src/laya.rs",
+      "file": "crates/families/decision/laya/discovery/src/laya.rs",
       "function": "bundled_checkpoints",
       "line": 88,
       "cyclomatic": 4.0,
       "coverage": null,
       "crap": 20.0,
-      "crate": "laya-recognition"
+      "crate": "laya-discovery"
     },
     {
-      "file": "crates/families/decision/laya/recognition/src/laya.rs",
+      "file": "crates/families/decision/laya/discovery/src/laya.rs",
       "function": "discover_model_metadata",
       "line": 39,
       "cyclomatic": 15.0,
       "coverage": null,
       "crap": 240.0,
-      "crate": "laya-recognition"
+      "crate": "laya-discovery"
     },
     {
-      "file": "crates/families/decision/laya/recognition/src/laya.rs",
+      "file": "crates/families/decision/laya/discovery/src/laya.rs",
       "function": "holds_a_laya_config",
       "line": 124,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0,
-      "crate": "laya-recognition"
+      "crate": "laya-discovery"
     },
     {
-      "file": "crates/families/decision/laya/recognition/src/laya.rs",
+      "file": "crates/families/decision/laya/discovery/src/laya.rs",
       "function": "recognizes_model_type",
       "line": 34,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "laya-recognition"
+      "crate": "laya-discovery"
     },
     {
       "file": "crates/families/decision/laya/src/adapter_targets.rs",
@@ -62058,40 +62058,40 @@
       "crate": "laya"
     },
     {
-      "file": "crates/families/decision/modernbert/recognition/src/family_description.rs",
+      "file": "crates/families/decision/modernbert/discovery/src/family_description.rs",
       "function": "discover_modernbert_model",
       "line": 24,
       "cyclomatic": 4.0,
       "coverage": null,
       "crap": 20.0,
-      "crate": "modernbert-recognition"
+      "crate": "modernbert-discovery"
     },
     {
-      "file": "crates/families/decision/modernbert/recognition/src/modernbert.rs",
+      "file": "crates/families/decision/modernbert/discovery/src/modernbert.rs",
       "function": "discover_model_metadata",
       "line": 25,
       "cyclomatic": 14.0,
       "coverage": null,
       "crap": 210.0,
-      "crate": "modernbert-recognition"
+      "crate": "modernbert-discovery"
     },
     {
-      "file": "crates/families/decision/modernbert/recognition/src/modernbert.rs",
+      "file": "crates/families/decision/modernbert/discovery/src/modernbert.rs",
       "function": "measure_model_safetensors_bytes",
       "line": 57,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0,
-      "crate": "modernbert-recognition"
+      "crate": "modernbert-discovery"
     },
     {
-      "file": "crates/families/decision/modernbert/recognition/src/modernbert.rs",
+      "file": "crates/families/decision/modernbert/discovery/src/modernbert.rs",
       "function": "recognizes_model_type",
       "line": 20,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "modernbert-recognition"
+      "crate": "modernbert-discovery"
     },
     {
       "file": "crates/families/decision/modernbert/src/artifact.rs",
@@ -62364,283 +62364,283 @@
       "crate": "modernbert"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/family_description.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/family_description.rs",
       "function": "discover_flux2_klein_model",
       "line": 25,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein.rs",
       "function": "build_verifier",
       "line": 103,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein.rs",
       "function": "classifies_pipeline_index",
       "line": 83,
       "cyclomatic": 4.0,
       "coverage": null,
       "crap": 20.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein.rs",
       "function": "flux2_klein_capabilities",
       "line": 112,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein.rs",
       "function": "is_exact_distilled_pipeline",
       "line": 192,
       "cyclomatic": 7.0,
       "coverage": null,
       "crap": 56.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein.rs",
       "function": "measure_modular_weight_bytes",
       "line": 312,
       "cyclomatic": 15.0,
       "coverage": null,
       "crap": 240.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein.rs",
       "function": "validate_apache_2_license",
       "line": 161,
       "cyclomatic": 6.0,
       "coverage": null,
       "crap": 42.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein.rs",
       "function": "validate_pipeline_index",
       "line": 179,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein.rs",
       "function": "validate_scheduler_geometry",
       "line": 300,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein.rs",
       "function": "validate_text_encoder_geometry",
       "line": 229,
       "cyclomatic": 25.0,
       "coverage": null,
       "crap": 650.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein.rs",
       "function": "validate_transformer_geometry",
       "line": 202,
       "cyclomatic": 16.0,
       "coverage": null,
       "crap": 272.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein.rs",
       "function": "validate_vae_geometry",
       "line": 268,
       "cyclomatic": 19.0,
       "coverage": null,
       "crap": 380.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein.rs",
       "function": "verify_model_directory",
       "line": 94,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein.rs",
       "function": "verify_model_directory_evidence",
       "line": 128,
       "cyclomatic": 11.0,
       "coverage": null,
       "crap": 132.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein_mlx_4bit.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein_mlx_4bit.rs",
       "function": "MfluxWeightIndex::block_indices",
       "line": 74,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein_mlx_4bit.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein_mlx_4bit.rs",
       "function": "MfluxWeightIndex::has_reviewed_quantization",
       "line": 64,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein_mlx_4bit.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein_mlx_4bit.rs",
       "function": "classifies_directory",
       "line": 120,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein_mlx_4bit.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein_mlx_4bit.rs",
       "function": "classifies_transformer_index",
       "line": 94,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein_mlx_4bit.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein_mlx_4bit.rs",
       "function": "classify_mflux_transformer_index_bytes",
       "line": 294,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein_mlx_4bit.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein_mlx_4bit.rs",
       "function": "has_build_marker",
       "line": 112,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein_mlx_4bit.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein_mlx_4bit.rs",
       "function": "is_klein_4b_transformer_index",
       "line": 99,
       "cyclomatic": 4.0,
       "coverage": null,
       "crap": 20.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein_mlx_4bit.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein_mlx_4bit.rs",
       "function": "measure_weight_bytes",
       "line": 239,
       "cyclomatic": 6.0,
       "coverage": null,
       "crap": 42.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein_mlx_4bit.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein_mlx_4bit.rs",
       "function": "names_this_build",
       "line": 285,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein_mlx_4bit.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein_mlx_4bit.rs",
       "function": "provenance",
       "line": 267,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein_mlx_4bit.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein_mlx_4bit.rs",
       "function": "read_index",
       "line": 181,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein_mlx_4bit.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein_mlx_4bit.rs",
       "function": "require_index",
       "line": 192,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein_mlx_4bit.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein_mlx_4bit.rs",
       "function": "validate_model_card",
       "line": 203,
       "cyclomatic": 4.0,
       "coverage": null,
       "crap": 20.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein_mlx_4bit.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein_mlx_4bit.rs",
       "function": "validate_tokenizer_files",
       "line": 221,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein_mlx_4bit.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein_mlx_4bit.rs",
       "function": "verify_model_directory_evidence",
       "line": 131,
       "cyclomatic": 13.0,
       "coverage": null,
       "crap": 182.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein_mlx_4bit_tests.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein_mlx_4bit_tests.rs",
       "function": "classifies",
       "line": 37,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
-      "file": "crates/families/image/flux2-klein/recognition/src/flux2_klein_mlx_4bit_tests.rs",
+      "file": "crates/families/image/flux2-klein/discovery/src/flux2_klein_mlx_4bit_tests.rs",
       "function": "transformer_index",
       "line": 5,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0,
-      "crate": "flux2-klein-recognition"
+      "crate": "flux2-klein-discovery"
     },
     {
       "file": "crates/families/image/flux2-klein/src/artifact.rs",
@@ -67872,121 +67872,121 @@
       "crate": "image-generation"
     },
     {
-      "file": "crates/families/image/qwen-image-21/recognition/src/family_description.rs",
+      "file": "crates/families/image/qwen-image-21/discovery/src/family_description.rs",
       "function": "discover_qwen_image_21_model",
       "line": 20,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0,
-      "crate": "qwen-image-21-recognition"
+      "crate": "qwen-image-21-discovery"
     },
     {
-      "file": "crates/families/image/qwen-image-21/recognition/src/qwen_image_21.rs",
+      "file": "crates/families/image/qwen-image-21/discovery/src/qwen_image_21.rs",
       "function": "classifies_pipeline_index",
       "line": 93,
       "cyclomatic": 4.0,
       "coverage": null,
       "crap": 20.0,
-      "crate": "qwen-image-21-recognition"
+      "crate": "qwen-image-21-discovery"
     },
     {
-      "file": "crates/families/image/qwen-image-21/recognition/src/qwen_image_21.rs",
+      "file": "crates/families/image/qwen-image-21/discovery/src/qwen_image_21.rs",
       "function": "is_reviewed_pipeline",
       "line": 138,
       "cyclomatic": 6.0,
       "coverage": null,
       "crap": 42.0,
-      "crate": "qwen-image-21-recognition"
+      "crate": "qwen-image-21-discovery"
     },
     {
-      "file": "crates/families/image/qwen-image-21/recognition/src/qwen_image_21.rs",
+      "file": "crates/families/image/qwen-image-21/discovery/src/qwen_image_21.rs",
       "function": "measure_component_weight_bytes",
       "line": 322,
       "cyclomatic": 12.0,
       "coverage": null,
       "crap": 156.0,
-      "crate": "qwen-image-21-recognition"
+      "crate": "qwen-image-21-discovery"
     },
     {
-      "file": "crates/families/image/qwen-image-21/recognition/src/qwen_image_21.rs",
+      "file": "crates/families/image/qwen-image-21/discovery/src/qwen_image_21.rs",
       "function": "measure_reviewed_weight_bytes",
       "line": 306,
       "cyclomatic": 4.0,
       "coverage": null,
       "crap": 20.0,
-      "crate": "qwen-image-21-recognition"
+      "crate": "qwen-image-21-discovery"
     },
     {
-      "file": "crates/families/image/qwen-image-21/recognition/src/qwen_image_21.rs",
+      "file": "crates/families/image/qwen-image-21/discovery/src/qwen_image_21.rs",
       "function": "validate_license_provenance",
       "line": 289,
       "cyclomatic": 5.0,
       "coverage": null,
       "crap": 30.0,
-      "crate": "qwen-image-21-recognition"
+      "crate": "qwen-image-21-discovery"
     },
     {
-      "file": "crates/families/image/qwen-image-21/recognition/src/qwen_image_21.rs",
+      "file": "crates/families/image/qwen-image-21/discovery/src/qwen_image_21.rs",
       "function": "validate_pipeline_index",
       "line": 147,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0,
-      "crate": "qwen-image-21-recognition"
+      "crate": "qwen-image-21-discovery"
     },
     {
-      "file": "crates/families/image/qwen-image-21/recognition/src/qwen_image_21.rs",
+      "file": "crates/families/image/qwen-image-21/discovery/src/qwen_image_21.rs",
       "function": "validate_processor_files",
       "line": 274,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0,
-      "crate": "qwen-image-21-recognition"
+      "crate": "qwen-image-21-discovery"
     },
     {
-      "file": "crates/families/image/qwen-image-21/recognition/src/qwen_image_21.rs",
+      "file": "crates/families/image/qwen-image-21/discovery/src/qwen_image_21.rs",
       "function": "validate_scheduler_geometry",
       "line": 262,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "qwen-image-21-recognition"
+      "crate": "qwen-image-21-discovery"
     },
     {
-      "file": "crates/families/image/qwen-image-21/recognition/src/qwen_image_21.rs",
+      "file": "crates/families/image/qwen-image-21/discovery/src/qwen_image_21.rs",
       "function": "validate_text_encoder_geometry",
       "line": 188,
       "cyclomatic": 28.0,
       "coverage": null,
       "crap": 812.0,
-      "crate": "qwen-image-21-recognition"
+      "crate": "qwen-image-21-discovery"
     },
     {
-      "file": "crates/families/image/qwen-image-21/recognition/src/qwen_image_21.rs",
+      "file": "crates/families/image/qwen-image-21/discovery/src/qwen_image_21.rs",
       "function": "validate_transformer_geometry",
       "line": 160,
       "cyclomatic": 17.0,
       "coverage": null,
       "crap": 306.0,
-      "crate": "qwen-image-21-recognition"
+      "crate": "qwen-image-21-discovery"
     },
     {
-      "file": "crates/families/image/qwen-image-21/recognition/src/qwen_image_21.rs",
+      "file": "crates/families/image/qwen-image-21/discovery/src/qwen_image_21.rs",
       "function": "validate_vae_geometry",
       "line": 228,
       "cyclomatic": 20.0,
       "coverage": null,
       "crap": 420.0,
-      "crate": "qwen-image-21-recognition"
+      "crate": "qwen-image-21-discovery"
     },
     {
-      "file": "crates/families/image/qwen-image-21/recognition/src/qwen_image_21.rs",
+      "file": "crates/families/image/qwen-image-21/discovery/src/qwen_image_21.rs",
       "function": "verify_model_directory",
       "line": 103,
       "cyclomatic": 10.0,
       "coverage": null,
       "crap": 110.0,
-      "crate": "qwen-image-21-recognition"
+      "crate": "qwen-image-21-discovery"
     },
     {
       "file": "crates/families/image/qwen-image-21/src/artifact/component_validation.rs",
@@ -71229,58 +71229,58 @@
       "crate": "model-family-registry"
     },
     {
-      "file": "crates/families/speech/kokoro/recognition/src/family_description.rs",
+      "file": "crates/families/speech/kokoro/discovery/src/family_description.rs",
       "function": "discover_kokoro_model",
       "line": 20,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0,
-      "crate": "kokoro-recognition"
+      "crate": "kokoro-discovery"
     },
     {
-      "file": "crates/families/speech/kokoro/recognition/src/kokoro.rs",
+      "file": "crates/families/speech/kokoro/discovery/src/kokoro.rs",
       "function": "classifies_directory",
       "line": 31,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0,
-      "crate": "kokoro-recognition"
+      "crate": "kokoro-discovery"
     },
     {
-      "file": "crates/families/speech/kokoro/recognition/src/kokoro.rs",
+      "file": "crates/families/speech/kokoro/discovery/src/kokoro.rs",
       "function": "is_american_english_voice",
       "line": 75,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "kokoro-recognition"
+      "crate": "kokoro-discovery"
     },
     {
-      "file": "crates/families/speech/kokoro/recognition/src/kokoro.rs",
+      "file": "crates/families/speech/kokoro/discovery/src/kokoro.rs",
       "function": "is_kokoro_configuration",
       "line": 45,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "kokoro-recognition"
+      "crate": "kokoro-discovery"
     },
     {
-      "file": "crates/families/speech/kokoro/recognition/src/kokoro.rs",
+      "file": "crates/families/speech/kokoro/discovery/src/kokoro.rs",
       "function": "kokoro_speech_capabilities",
       "line": 55,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0,
-      "crate": "kokoro-recognition"
+      "crate": "kokoro-discovery"
     },
     {
-      "file": "crates/families/speech/kokoro/recognition/src/kokoro_tests.rs",
+      "file": "crates/families/speech/kokoro/discovery/src/kokoro_tests.rs",
       "function": "kokoro_folder",
       "line": 7,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0,
-      "crate": "kokoro-recognition"
+      "crate": "kokoro-discovery"
     },
     {
       "file": "crates/families/speech/kokoro/src/acoustic_decoder.rs",
@@ -72273,67 +72273,67 @@
       "crate": "kokoro"
     },
     {
-      "file": "crates/families/speech/phonon/recognition/src/family_description.rs",
+      "file": "crates/families/speech/phonon/discovery/src/family_description.rs",
       "function": "discover_phonon_model",
       "line": 20,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0,
-      "crate": "phonon-recognition"
+      "crate": "phonon-discovery"
     },
     {
-      "file": "crates/families/speech/phonon/recognition/src/phonon.rs",
+      "file": "crates/families/speech/phonon/discovery/src/phonon.rs",
       "function": "classifies_directory",
       "line": 27,
       "cyclomatic": 3.0,
       "coverage": null,
       "crap": 12.0,
-      "crate": "phonon-recognition"
+      "crate": "phonon-discovery"
     },
     {
-      "file": "crates/families/speech/phonon/recognition/src/phonon.rs",
+      "file": "crates/families/speech/phonon/discovery/src/phonon.rs",
       "function": "configured_sample_rate_hertz",
       "line": 81,
       "cyclomatic": 6.0,
       "coverage": null,
       "crap": 42.0,
-      "crate": "phonon-recognition"
+      "crate": "phonon-discovery"
     },
     {
-      "file": "crates/families/speech/phonon/recognition/src/phonon.rs",
+      "file": "crates/families/speech/phonon/discovery/src/phonon.rs",
       "function": "is_phonon_configuration",
       "line": 77,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "phonon-recognition"
+      "crate": "phonon-discovery"
     },
     {
-      "file": "crates/families/speech/phonon/recognition/src/phonon.rs",
+      "file": "crates/families/speech/phonon/discovery/src/phonon.rs",
       "function": "phonon_sample_rate_hertz",
       "line": 65,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0,
-      "crate": "phonon-recognition"
+      "crate": "phonon-discovery"
     },
     {
-      "file": "crates/families/speech/phonon/recognition/src/phonon.rs",
+      "file": "crates/families/speech/phonon/discovery/src/phonon.rs",
       "function": "phonon_speech_capabilities",
       "line": 42,
       "cyclomatic": 4.0,
       "coverage": null,
       "crap": 20.0,
-      "crate": "phonon-recognition"
+      "crate": "phonon-discovery"
     },
     {
-      "file": "crates/families/speech/phonon/recognition/src/phonon_tests.rs",
+      "file": "crates/families/speech/phonon/discovery/src/phonon_tests.rs",
       "function": "phonon_folder",
       "line": 6,
       "cyclomatic": 4.0,
       "coverage": null,
       "crap": 20.0,
-      "crate": "phonon-recognition"
+      "crate": "phonon-discovery"
     },
     {
       "file": "crates/families/speech/phonon/src/artifact_files.rs",
@@ -73956,112 +73956,112 @@
       "crate": "speech"
     },
     {
-      "file": "crates/families/text/qwen35/recognition/src/family_description.rs",
+      "file": "crates/families/text/qwen35/discovery/src/family_description.rs",
       "function": "discover_prism_hadamard_qwen35_model",
       "line": 64,
       "cyclomatic": 4.0,
       "coverage": null,
       "crap": 20.0,
-      "crate": "qwen35-recognition"
+      "crate": "qwen35-discovery"
     },
     {
-      "file": "crates/families/text/qwen35/recognition/src/family_description.rs",
+      "file": "crates/families/text/qwen35/discovery/src/family_description.rs",
       "function": "discover_qwen3_5_model",
       "line": 35,
       "cyclomatic": 4.0,
       "coverage": null,
       "crap": 20.0,
-      "crate": "qwen35-recognition"
+      "crate": "qwen35-discovery"
     },
     {
-      "file": "crates/families/text/qwen35/recognition/src/prism_hadamard_qwen35.rs",
+      "file": "crates/families/text/qwen35/discovery/src/prism_hadamard_qwen35.rs",
       "function": "discover_model_metadata",
       "line": 29,
       "cyclomatic": 8.0,
       "coverage": null,
       "crap": 72.0,
-      "crate": "qwen35-recognition"
+      "crate": "qwen35-discovery"
     },
     {
-      "file": "crates/families/text/qwen35/recognition/src/prism_hadamard_qwen35.rs",
+      "file": "crates/families/text/qwen35/discovery/src/prism_hadamard_qwen35.rs",
       "function": "recognizes_model_type",
       "line": 22,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "qwen35-recognition"
+      "crate": "qwen35-discovery"
     },
     {
-      "file": "crates/families/text/qwen35/recognition/src/qwen3_5.rs",
+      "file": "crates/families/text/qwen35/discovery/src/qwen3_5.rs",
       "function": "all_shard_file_names",
       "line": 144,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "qwen35-recognition"
+      "crate": "qwen35-discovery"
     },
     {
-      "file": "crates/families/text/qwen35/recognition/src/qwen3_5.rs",
+      "file": "crates/families/text/qwen35/discovery/src/qwen3_5.rs",
       "function": "context_window_tokens",
       "line": 117,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "qwen35-recognition"
+      "crate": "qwen35-discovery"
     },
     {
-      "file": "crates/families/text/qwen35/recognition/src/qwen3_5.rs",
+      "file": "crates/families/text/qwen35/discovery/src/qwen3_5.rs",
       "function": "discover_atlas_model_metadata",
       "line": 159,
       "cyclomatic": 7.0,
       "coverage": null,
       "crap": 56.0,
-      "crate": "qwen35-recognition"
+      "crate": "qwen35-discovery"
     },
     {
-      "file": "crates/families/text/qwen35/recognition/src/qwen3_5.rs",
+      "file": "crates/families/text/qwen35/discovery/src/qwen3_5.rs",
       "function": "discover_model_metadata",
       "line": 52,
       "cyclomatic": 13.0,
       "coverage": null,
       "crap": 182.0,
-      "crate": "qwen35-recognition"
+      "crate": "qwen35-discovery"
     },
     {
-      "file": "crates/families/text/qwen35/recognition/src/qwen3_5.rs",
+      "file": "crates/families/text/qwen35/discovery/src/qwen3_5.rs",
       "function": "measure_model_weight_payload_bytes",
       "line": 196,
       "cyclomatic": 13.0,
       "coverage": null,
       "crap": 182.0,
-      "crate": "qwen35-recognition"
+      "crate": "qwen35-discovery"
     },
     {
-      "file": "crates/families/text/qwen35/recognition/src/qwen3_5.rs",
+      "file": "crates/families/text/qwen35/discovery/src/qwen3_5.rs",
       "function": "recognizes_model_type",
       "line": 27,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "qwen35-recognition"
+      "crate": "qwen35-discovery"
     },
     {
-      "file": "crates/families/text/qwen35/recognition/src/qwen3_5.rs",
+      "file": "crates/families/text/qwen35/discovery/src/qwen3_5.rs",
       "function": "required_shard_file_names",
       "line": 130,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
-      "crate": "qwen35-recognition"
+      "crate": "qwen35-discovery"
     },
     {
-      "file": "crates/families/text/qwen35/recognition/src/qwen3_5.rs",
+      "file": "crates/families/text/qwen35/discovery/src/qwen3_5.rs",
       "function": "serves_vision",
       "line": 44,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0,
-      "crate": "qwen35-recognition"
+      "crate": "qwen35-discovery"
     },
     {
       "file": "crates/families/text/qwen35/src/chat_family_construction/chat_engine.rs",
@@ -158124,8 +158124,8 @@
       "crate": "xtask"
     },
     {
-      "file": "xtask/src/check_architecture_recognition_crates.rs",
-      "function": "is_recognition_manifest",
+      "file": "xtask/src/check_architecture_discovery_crates.rs",
+      "function": "is_discovery_manifest",
       "line": 95,
       "cyclomatic": 3.0,
       "coverage": null,
@@ -158133,8 +158133,8 @@
       "crate": "xtask"
     },
     {
-      "file": "xtask/src/check_architecture_recognition_crates.rs",
-      "function": "recognition_crate_names",
+      "file": "xtask/src/check_architecture_discovery_crates.rs",
+      "function": "discovery_crate_names",
       "line": 85,
       "cyclomatic": 4.0,
       "coverage": null,
@@ -158142,8 +158142,8 @@
       "crate": "xtask"
     },
     {
-      "file": "xtask/src/check_architecture_recognition_crates.rs",
-      "function": "recognition_crate_violations",
+      "file": "xtask/src/check_architecture_discovery_crates.rs",
+      "function": "discovery_crate_violations",
       "line": 51,
       "cyclomatic": 8.0,
       "coverage": null,
@@ -158151,8 +158151,8 @@
       "crate": "xtask"
     },
     {
-      "file": "xtask/src/check_architecture_recognition_crates_tests.rs",
-      "function": "recognition_workspace_packages",
+      "file": "xtask/src/check_architecture_discovery_crates_tests.rs",
+      "function": "discovery_workspace_packages",
       "line": 8,
       "cyclomatic": 1.0,
       "coverage": null,
