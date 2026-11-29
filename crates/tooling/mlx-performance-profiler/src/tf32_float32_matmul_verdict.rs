@@ -152,14 +152,7 @@ fn print_router_accuracy(
         allow_tf32(tf32_allowed)?;
         let label = if tf32_allowed { "allowed" } else { "forbidden" };
         for row_count in [1, ROUTER_ROWS] {
-            let gap = gap_for_rows(
-                runtime,
-                left,
-                right,
-                &right_values,
-                &left_values,
-                row_count,
-            )?;
+            let gap = gap_for_rows(runtime, left, right, &right_values, &left_values, row_count)?;
             print_gap(label, row_count, gap);
         }
     }
