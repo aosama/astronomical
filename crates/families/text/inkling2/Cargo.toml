@@ -19,19 +19,24 @@ workspace = true
 # the recognition crate. It does not depend on qwen35 or on model-serving.
 [features]
 default = []
-direct-mlx = ["dep:mlx-bridge", "dep:runtime-integration", "dep:model-primitives", "runtime-integration/mlx", "model-primitives/direct-mlx", "text-generation/direct-mlx", "engine-core/direct-mlx"]
+direct-mlx = ["dep:mlx-bridge", "dep:runtime-integration", "runtime-integration/mlx", "model-primitives/direct-mlx", "text-generation/direct-mlx", "engine-core/direct-mlx"]
 
 [dependencies]
 engine-core = { path = "../../../engine/engine-core" }
 inkling2-recognition = { path = "recognition" }
 mlx-bridge = { workspace = true, optional = true }
-model-primitives = { path = "../../../engine/model-primitives", optional = true }
+ipc-protocol = { path = "../../../contracts/ipc-protocol" }
+model-primitives = { path = "../../../engine/model-primitives" }
 runtime-integration = { path = "../../../foundation/runtime-integration", optional = true }
 serde_json.workspace = true
 text-generation = { path = "../text-generation" }
 thiserror.workspace = true
+tokenizers.workspace = true
 
 [dev-dependencies]
+# Renders the pack's own chat template, the oracle the prompt renderer is
+# tested against.
+minijinja.workspace = true
 # The shared small MLX runtime the text crates' GPU unit tests start.
 model-primitives = { path = "../../../engine/model-primitives", features = ["test-support"] }
 # The GPU tests share the process-global MLX allocator, so they serialize.

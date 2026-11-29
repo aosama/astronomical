@@ -7,6 +7,7 @@
 
 #[cfg(feature = "direct-mlx")]
 mod array_helpers;
+mod chat;
 mod decoder_state_layout;
 #[cfg(feature = "direct-mlx")]
 mod depth_attention;
@@ -34,6 +35,10 @@ mod visit_state;
 #[cfg(feature = "direct-mlx")]
 mod weight_loading;
 
+pub use chat::{
+    Inkling2GenerationProcessor, InklingChatTokenizer, InklingChatTokenizerError,
+    InklingRequestLimits, InklingRequestOutput,
+};
 pub use decoder_state_layout::{VisitStateShape, visit_decoder_state_layout};
 #[cfg(feature = "direct-mlx")]
 pub use loop_forward::VisitEvaluation;

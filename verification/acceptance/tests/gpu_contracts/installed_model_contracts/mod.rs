@@ -35,6 +35,8 @@ mod flash_next_sampled_forward_speed;
 #[cfg(feature = "direct-mlx")]
 mod greedy_answer;
 #[cfg(feature = "direct-mlx")]
+mod inkling2_chat_reference;
+#[cfg(feature = "direct-mlx")]
 mod inkling2_loading;
 #[cfg(feature = "direct-mlx")]
 mod inkling2_loop_reference;

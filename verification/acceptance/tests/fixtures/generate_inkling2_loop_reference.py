@@ -32,6 +32,11 @@ SHORT_PROMPT = "Shall I compare thee to a summer's day?"
 LONG_PROMPT_TOKEN_COUNT = 1300
 PROMPT_CHUNK_TOKEN_COUNT = 1024
 REPLY_TOKEN_COUNT = 24
+CHAT_QUESTION = (
+    "Who wrote the line \"Shall I compare thee to a summer's day?\" "
+    "Answer in one sentence."
+)
+CHAT_REPLY_TOKEN_LIMIT = 96
 TOP_LOGIT_COUNT = 5
 
 
@@ -80,6 +85,23 @@ def greedy_reply(model, prompt_token_ids):
     ]
 
 
+def greedy_chat_reply(model, tokenizer, prompt_token_ids):
+    """Reads a chat prompt whole, then decodes greedily until the model ends
+    its reply or the limit is reached."""
+    cache = model.make_cache()
+    next_logits = model(mx.array([prompt_token_ids]), cache=cache)[0, -1]
+    mx.eval(next_logits)
+    reply_token_ids = []
+    for _ in range(CHAT_REPLY_TOKEN_LIMIT):
+        token_id = int(mx.argmax(next_logits).item())
+        reply_token_ids.append(token_id)
+        if token_id == tokenizer.eos_token_id:
+            break
+        next_logits = model(mx.array([[token_id]]), cache=cache)[0, -1]
+        mx.eval(next_logits)
+    return reply_token_ids
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model-directory", required=True)
@@ -104,6 +126,22 @@ def main():
         :LONG_PROMPT_TOKEN_COUNT
     ]
     reply_token_ids, top_logits_after_prompt = greedy_reply(model, long_token_ids)
+
+    chat_messages = [{"role": "user", "content": CHAT_QUESTION}]
+    chats = {}
+    # The template's default effort, and the effort a thinking budget of
+    # zero asks for.
+    for chat_name, reasoning_effort in (("chat", None), ("chat_without_thinking", "none")):
+        chat_prompt_token_ids = tokenizer.apply_chat_template(
+            chat_messages, tokenize=True, reasoning_effort=reasoning_effort
+        )
+        chat_reply_token_ids = greedy_chat_reply(model, tokenizer, chat_prompt_token_ids)
+        chats[chat_name] = {
+            "question": CHAT_QUESTION,
+            "prompt_token_ids": list(chat_prompt_token_ids),
+            "reply_token_ids": chat_reply_token_ids,
+            "reply_text": tokenizer.decode(chat_reply_token_ids),
+        }
 
     output_directory = Path(arguments.output_directory)
     save_file(
@@ -130,6 +168,7 @@ def main():
             "reply_token_ids": reply_token_ids,
             "top_logits_after_prompt": top_logits_after_prompt,
         },
+        **chats,
     }
     (output_directory / "inkling2_loop_reference.json").write_text(
         json.dumps(fixture, separators=(",", ":")) + "\n"

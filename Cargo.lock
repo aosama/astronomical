@@ -1265,6 +1265,8 @@ version = "0.2.139"
 dependencies = [
  "engine-core",
  "inkling2-recognition",
+ "ipc-protocol",
+ "minijinja",
  "mlx-bridge",
  "model-primitives",
  "runtime-integration",
@@ -1272,6 +1274,7 @@ dependencies = [
  "serial_test",
  "text-generation",
  "thiserror",
+ "tokenizers",
 ]
 
 [[package]]

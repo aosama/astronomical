@@ -197,6 +197,12 @@ test-flash-next-parity = "run -p xtask -- test-run --package astronomical-accept
 # inkling2_loop_reference_rows.safetensors are written by
 # generate_inkling2_loop_reference.py beside them. About fifteen seconds.
 test-inkling2-reference = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter inkling2_loop_reference"
+# Inkling 2 Mini's chat format against the same reference (issue #2772): one
+# question, asked at the default thinking effort and with a thinking budget
+# of zero, must tokenize to the prompt the pack's template and tokenizer
+# produce, and the forward must write the reference's greedy reply, which
+# the reply translator splits into reasoning and text. About ten seconds.
+test-inkling2-chat = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter inkling2_chat_reference"
 # The NVFP4 gather with one weight scale per expert, which Inkling 2's
 # experts need (issue #2772): synthetic experts, no model. Under a second.
 test-packed-expert-gather = "test -p astronomical-acceptance --features mlx --test runtime_direct_mlx packed_expert_gather"

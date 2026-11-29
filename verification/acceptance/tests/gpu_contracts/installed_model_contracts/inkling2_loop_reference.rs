@@ -22,11 +22,14 @@ use std::time::Duration;
 
 use inkling2::{ForwardObservations, VisitEvaluation};
 use mlx_bridge::{MlxArray, MlxDtype};
-use model_serving::{PerformanceAttribution, RequestDecoderStateStack};
+use model_serving::PerformanceAttribution;
 use serial_test::file_serial;
 use tokio::time::timeout;
 
-use super::inkling2_loading::{LoadedInkling2, load_inkling2};
+use super::inkling2_loading::{
+    LoadedInkling2, empty_decoder_state, forward_tokens, highest_scoring_token, last_token_logits,
+    load_inkling2,
+};
 
 const REFERENCE_FIXTURE_JSON: &str = include_str!("../../fixtures/inkling2_loop_reference.json");
 const REFERENCE_ROWS_FILE: &str = concat!(
@@ -317,37 +320,6 @@ fn reference_last_token_rows(loaded: &LoadedInkling2) -> Vec<f32> {
         .expect("the reference rows read back")
 }
 
-fn empty_decoder_state(loaded: &LoadedInkling2) -> RequestDecoderStateStack {
-    RequestDecoderStateStack::empty_from_astro_decoder_state_cache_layout(
-        loaded.model.decoder_state_layout(),
-    )
-    .expect("the visit layout builds a decoder state")
-}
-
-/// Reads `token_ids` as one chunk on top of whatever `decoder_state` holds.
-fn forward_tokens(
-    loaded: &LoadedInkling2,
-    token_ids: &[i32],
-    decoder_state: &mut RequestDecoderStateStack,
-    observations: &mut ForwardObservations,
-) -> MlxArray {
-    let embeddings = loaded
-        .model
-        .embed_tokens(&loaded.runtime, token_ids)
-        .expect("the tokens embed");
-    loaded
-        .model
-        .forward_chunk(
-            &loaded.runtime,
-            &embeddings,
-            decoder_state,
-            VisitEvaluation::AfterEachVisit,
-            observations,
-            &mut PerformanceAttribution::disabled(),
-        )
-        .expect("the forward runs")
-}
-
 /// Reads the prompt in consecutive parts of the given lengths and returns
 /// every part's final rows joined in token order.
 fn forward_in_parts(
@@ -411,28 +383,6 @@ fn greedy_tokens_of_values(loaded: &LoadedInkling2, final_row_values: &[f32]) ->
         .astype(&final_rows, MlxDtype::BFloat16)
         .expect("the rows narrow");
     greedy_tokens(loaded, &final_rows)
-}
-
-/// The scored logits of the chunk's last token.
-fn last_token_logits(loaded: &LoadedInkling2, chunk_rows: &MlxArray) -> Vec<f32> {
-    let logits = loaded
-        .model
-        .scored_logits(&loaded.runtime, chunk_rows)
-        .expect("the logits build")
-        .to_vec_f32()
-        .expect("the logits read back");
-    let vocabulary_size = loaded.model.configuration().scored_vocabulary_size as usize;
-    logits[logits.len() - vocabulary_size..].to_vec()
-}
-
-fn highest_scoring_token(logits: &[f32]) -> i32 {
-    let mut best_token_id = 0;
-    for (token_id, logit) in logits.iter().enumerate() {
-        if *logit > logits[best_token_id] {
-            best_token_id = token_id;
-        }
-    }
-    best_token_id as i32
 }
 
 fn row_distance(produced: &[f32], reference: &[f32]) -> RowDistance {
