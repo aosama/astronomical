@@ -25,7 +25,7 @@ use super::qwen3_5_startup_storage::{
     astro_ssd_prompt_cache_disk_store_config, astro_ssd_prompt_cache_serves_artifact,
     model_astro_neural_engine_program_cache_directory, open_model_loading_attribution,
 };
-use super::{ChatFamilySettings, ChatRuntimeParts};
+use super::{ChatFamilySettings, Qwen3_5ChatStartup};
 
 /// What the validated artifact says about itself, captured once so any later
 /// startup phase that fails can record its failed loading attribution with it.
@@ -56,11 +56,11 @@ struct StartupStorage {
 
 /// Validates the folder, selects and starts the engine, and builds the
 /// processor, from the worker's chat settings and the model's policy.
-pub(super) fn initialize_qwen3_5_model(
+pub fn initialize_qwen3_5_model(
     model_directory_path: PathBuf,
     chat_family_settings: ChatFamilySettings,
     model_configuration: WorkerAutoregressiveModelConfiguration,
-) -> Result<ChatRuntimeParts, Qwen3_5ModelStartupError> {
+) -> Result<Qwen3_5ChatStartup, Qwen3_5ModelStartupError> {
     // Every field is named, with no `..`, so a setting added to
     // `ChatFamilySettings` fails to compile here until startup decides what
     // it does with it.
@@ -136,7 +136,7 @@ pub(super) fn initialize_qwen3_5_model(
         decode_astro_expert_cache_policy,
         &artifact_metadata,
     )?;
-    Ok(ChatRuntimeParts {
+    Ok(Qwen3_5ChatStartup {
         generation_processor,
         inference_engine: qwen3_5_engine,
         engine_placement,

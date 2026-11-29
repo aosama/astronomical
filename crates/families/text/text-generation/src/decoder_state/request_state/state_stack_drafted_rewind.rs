@@ -46,9 +46,11 @@ impl RequestDecoderStateStack {
                         &format!("layer_{layer_index}_linear.gated_delta_recurrent"),
                     )?);
                 }
-                None => {
+                // A rotated window has already overwritten the rows a rewind
+                // would need, and no family with visit state hosts a drafter.
+                Some(AstroDecoderStateCacheState::FixedRingAttention { .. }) | None => {
                     return Err(rewind_error(
-                        "a decoder layer is missing from the state stack",
+                        "a decoder layer is missing or holds visit state, which cannot be rewound",
                     ));
                 }
             }

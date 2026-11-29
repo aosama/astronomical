@@ -46,7 +46,7 @@ pub use layout_error::AstroDecoderStateCacheLayoutError;
 #[cfg(feature = "direct-mlx")]
 pub use live_state::{
     AstroDecoderStateCacheState, AstroDecoderStateCacheStateAllocationCheckpoint,
-    AstroDecoderStateCacheStateCheckpoint,
+    AstroDecoderStateCacheStateCheckpoint, FixedRingAttentionOwner,
 };
 #[cfg(feature = "direct-mlx")]
 pub use rotating_attention_state::{

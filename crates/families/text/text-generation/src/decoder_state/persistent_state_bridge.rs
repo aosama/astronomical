@@ -63,8 +63,11 @@ impl RequestDecoderStateStack {
                     );
                 }
                 Some(AstroDecoderStateCacheState::Composite { .. }) => {}
-                None => {
-                    return Err(AstroSsdPromptCacheStateBridgeError::MissingLayer { layer_index });
+                Some(AstroDecoderStateCacheState::FixedRingAttention { .. }) | None => {
+                    return Err(uncarried_layer(
+                        self.layer(layer_index).is_some(),
+                        layer_index,
+                    ));
                 }
             }
         }
@@ -104,8 +107,11 @@ impl RequestDecoderStateStack {
                         retain_layer_tensor(layer_index, "recurrent", recurrent)?,
                     );
                 }
-                None => {
-                    return Err(AstroSsdPromptCacheStateBridgeError::MissingLayer { layer_index });
+                Some(AstroDecoderStateCacheState::FixedRingAttention { .. }) | None => {
+                    return Err(uncarried_layer(
+                        self.layer(layer_index).is_some(),
+                        layer_index,
+                    ));
                 }
             }
         }
@@ -149,8 +155,11 @@ impl RequestDecoderStateStack {
                         "recurrent",
                     )?;
                 }
-                None => {
-                    return Err(AstroSsdPromptCacheStateBridgeError::MissingLayer { layer_index });
+                Some(AstroDecoderStateCacheState::FixedRingAttention { .. }) | None => {
+                    return Err(uncarried_layer(
+                        self.layer(layer_index).is_some(),
+                        layer_index,
+                    ));
                 }
             }
         }
@@ -196,8 +205,11 @@ impl RequestDecoderStateStack {
                         },
                     )?);
                 }
-                None => {
-                    return Err(AstroSsdPromptCacheStateBridgeError::MissingLayer { layer_index });
+                Some(AstroDecoderStateCacheState::FixedRingAttention { .. }) | None => {
+                    return Err(uncarried_layer(
+                        self.layer(layer_index).is_some(),
+                        layer_index,
+                    ));
                 }
             }
         }
@@ -212,6 +224,22 @@ impl RequestDecoderStateStack {
                     MlxRuntimeError::from(captured_error),
                 )
             })
+    }
+}
+
+/// Why a layer cannot go into or come out of an `astro_ssd_prompt_cache`
+/// block: it is absent, or it holds visit state. A block that left out a
+/// visit's keys, values or convolution rows would restore a prefix the
+/// model never computed, so such state is refused until blocks carry it
+/// (issue #2772).
+pub(super) fn uncarried_layer(
+    layer_is_present: bool,
+    layer_index: usize,
+) -> AstroSsdPromptCacheStateBridgeError {
+    if layer_is_present {
+        AstroSsdPromptCacheStateBridgeError::VisitStateNotCarried { layer_index }
+    } else {
+        AstroSsdPromptCacheStateBridgeError::MissingLayer { layer_index }
     }
 }
 
@@ -361,6 +389,10 @@ pub enum AstroSsdPromptCacheStateBridgeError {
     },
     #[error("qwen3.5-moe request decoder state is missing layer {layer_index}")]
     MissingLayer { layer_index: usize },
+    #[error(
+        "request decoder layer {layer_index} holds visit state, which astro-ssd-prompt-cache blocks do not carry"
+    )]
+    VisitStateNotCarried { layer_index: usize },
     #[error("qwen3.5-moe request decoder layer {layer_index} is missing its {tensor_role} tensor")]
     MissingLayerTensor {
         layer_index: usize,

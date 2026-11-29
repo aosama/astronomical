@@ -6,6 +6,7 @@ mod compiled_elementwise_shape_polymorphism;
 mod compiled_multi_output_graph;
 mod compiled_swiglu;
 mod flux_operations;
+mod inkling_gather_scale;
 mod metal_kernel;
 mod metal_kernel_in_trace_probe;
 mod metal_kernel_wrapper_parity;

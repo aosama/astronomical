@@ -50,6 +50,14 @@ pub use ::model_primitives::*;
 // modules included, is re-exported whole.
 pub use ::qwen35::*;
 
+// The chat construction contract lives here, above every family, so
+// `qwen35` does not depend on this crate. Qwen's own startup bundle stays
+// in `qwen35`.
+#[cfg(feature = "direct-mlx")]
+mod chat_family;
+#[cfg(feature = "direct-mlx")]
+pub use chat_family::{ChatFamilyConstruction, ChatRuntimeParts, Qwen3_5ChatFamily};
+
 // The decision shell (issues #2340, #2473): the decision and embedding seams
 // the worker drives and what the decision families share, re-exported whole.
 // Each decision family is a crate of its own; the worker reaches its engine

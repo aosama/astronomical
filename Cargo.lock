@@ -69,6 +69,7 @@ dependencies = [
  "futures-util",
  "graph-host-step",
  "image",
+ "inkling2",
  "ipc-protocol",
  "libc",
  "lowercase-hex",
@@ -1256,6 +1257,29 @@ checksum = "d466e9454f08e4a911e14806c24e16fba1b4c121d1ea474396f396069cf949d9"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.1",
+]
+
+[[package]]
+name = "inkling2"
+version = "0.2.139"
+dependencies = [
+ "engine-core",
+ "inkling2-recognition",
+ "mlx-bridge",
+ "model-primitives",
+ "runtime-integration",
+ "serde_json",
+ "serial_test",
+ "text-generation",
+ "thiserror",
+]
+
+[[package]]
+name = "inkling2-recognition"
+version = "0.2.139"
+dependencies = [
+ "model-discovery",
+ "serde_json",
 ]
 
 [[package]]

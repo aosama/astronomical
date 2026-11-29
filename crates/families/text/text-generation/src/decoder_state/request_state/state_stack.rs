@@ -8,6 +8,7 @@ use runtime_integration::MlxRuntimeError;
 
 use crate::decoder_state::family_decoder_state::FamilyDecoderState;
 
+use super::fixed_ring_state::fixed_ring_growth_bytes;
 use super::state_stack_layout::{
     astro_decoder_state_cache_layout_projection_error, request_decoder_layer_state_from_layout,
     request_decoder_state_error,
@@ -233,6 +234,9 @@ impl RequestDecoderStateStack {
                     ) | (
                         AstroDecoderStateCacheState::Composite { .. },
                         AstroDecoderStateCacheStateCheckpoint::Composite { .. }
+                    ) | (
+                        AstroDecoderStateCacheState::FixedRingAttention { .. },
+                        AstroDecoderStateCacheStateCheckpoint::FixedRingAttention { .. }
                     )
                 )
             },
@@ -290,6 +294,9 @@ impl RequestDecoderStateStack {
                     ) | (
                         AstroDecoderStateCacheState::Composite { .. },
                         AstroDecoderStateCacheStateAllocationCheckpoint::Composite { .. }
+                    ) | (
+                        AstroDecoderStateCacheState::FixedRingAttention { .. },
+                        AstroDecoderStateCacheStateAllocationCheckpoint::FixedRingAttention { .. }
                     )
                 )
             },
@@ -333,27 +340,11 @@ impl RequestDecoderStateStack {
                         "validated astro-decoder-state-cache layout lost a declared decoder layer",
                     )
                 })?;
-            let layer_growth_bytes = match (
+            let layer_growth_bytes = layer_growth_bytes(
                 decoder_layer_state,
                 astro_decoder_state_cache_layer_layout,
-            ) {
-                (
-                    AstroDecoderStateCacheState::AppendOnlyAttention { attention },
-                    AstroDecoderStateCacheLayerLayout::AppendOnlyAttention { keys, values, .. },
-                ) => full_attention_growth_bytes(attention, keys, values, update_token_count)?,
-                (
-                    AstroDecoderStateCacheState::Composite {
-                        convolution,
-                        recurrent,
-                    },
-                    AstroDecoderStateCacheLayerLayout::Composite { components },
-                ) => composite_first_use_bytes(convolution, recurrent, components)?,
-                _ => {
-                    return Err(request_decoder_state_error(
-                        "decoder state family does not match the validated astro-decoder-state-cache layout",
-                    ));
-                }
-            };
+                update_token_count,
+            )?;
             persistent_growth_bytes = persistent_growth_bytes
                 .checked_add(layer_growth_bytes)
                 .ok_or_else(|| {
@@ -366,10 +357,38 @@ impl RequestDecoderStateStack {
     }
 }
 
+/// The bytes one update adds to one layer's stored state.
+fn layer_growth_bytes(
+    decoder_layer_state: &AstroDecoderStateCacheState,
+    astro_decoder_state_cache_layer_layout: &AstroDecoderStateCacheLayerLayout,
+    update_token_count: usize,
+) -> Result<usize, MlxRuntimeError> {
+    match (decoder_layer_state, astro_decoder_state_cache_layer_layout) {
+        (
+            AstroDecoderStateCacheState::AppendOnlyAttention { attention },
+            AstroDecoderStateCacheLayerLayout::AppendOnlyAttention { keys, values, .. },
+        ) => full_attention_growth_bytes(attention, keys, values, update_token_count),
+        (
+            AstroDecoderStateCacheState::Composite {
+                convolution,
+                recurrent,
+            },
+            AstroDecoderStateCacheLayerLayout::Composite { components },
+        ) => composite_first_use_bytes(convolution, recurrent, components),
+        (
+            AstroDecoderStateCacheState::FixedRingAttention { attention, rings },
+            AstroDecoderStateCacheLayerLayout::Composite { components },
+        ) => fixed_ring_growth_bytes(attention, rings, components, update_token_count),
+        _ => Err(request_decoder_state_error(
+            "decoder state family does not match the validated astro-decoder-state-cache layout",
+        )),
+    }
+}
+
 /// The key and value bytes of the slab capacity this update adds. Only
 /// whole growth slabs are allocated, so a short update inside the current
 /// slab adds nothing.
-fn full_attention_growth_bytes(
+pub(super) fn full_attention_growth_bytes(
     attention: &FullAttentionKeyValueState,
     keys: &AstroDecoderStateCacheTensorLayout,
     values: &AstroDecoderStateCacheTensorLayout,

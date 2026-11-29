@@ -1,0 +1,36 @@
+[package]
+name = "inkling2"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+# The test lanes this package runs in.
+[package.metadata.astronomical]
+test-lanes = ["integration", "integration-and-rest", "nextest", "direct-mlx"]
+direct-mlx-lane-feature = "direct-mlx"
+
+[lints]
+workspace = true
+
+# Inkling 2 Mini. It plugs into the text shell and reads its schedule from
+# the recognition crate. It does not depend on qwen35 or on model-serving.
+[features]
+default = []
+direct-mlx = ["dep:mlx-bridge", "dep:runtime-integration", "dep:model-primitives", "runtime-integration/mlx", "model-primitives/direct-mlx", "text-generation/direct-mlx", "engine-core/direct-mlx"]
+
+[dependencies]
+engine-core = { path = "../../../engine/engine-core" }
+inkling2-recognition = { path = "recognition" }
+mlx-bridge = { workspace = true, optional = true }
+model-primitives = { path = "../../../engine/model-primitives", optional = true }
+runtime-integration = { path = "../../../foundation/runtime-integration", optional = true }
+serde_json.workspace = true
+text-generation = { path = "../text-generation" }
+thiserror.workspace = true
+
+[dev-dependencies]
+# The GPU tests share the process-global MLX allocator, so they serialize.
+serial_test.workspace = true
