@@ -23,10 +23,11 @@ const SEQUENCE_TOKENS: usize = 21;
 const COMPACT_STEP: f32 = 1.0 / 64.0;
 /// How far two ways of feeding the same tokens may differ.
 ///
-/// They would agree exactly but for one thing: on the GPU, MLX's float32
+/// They would agree exactly but for how the GPU multiplies: MLX's float32
 /// matrix product is accurate to about one part in a thousand when it
 /// multiplies several rows and to float32 precision when it multiplies one
-/// (measured with MLX 0.32.5; the CPU product is exact both ways). The loop
+/// (measured with MLX 0.32.5, issue #2776; the CPU product is exact both
+/// ways), and on some GPUs the rounding also depends on how many rows. The loop
 /// messages pass through such products, so on a looped pack a reply token
 /// and a prompt chunk round a third of their channels one step apart.
 /// Measured: at most 1.5 steps on any channel and 0.2 of a step on
@@ -149,9 +150,11 @@ fn assert_feeding_does_not_matter(shape: &SyntheticShape, folder_name: &str) {
     // Two chunks split inside the first window, then a token at a time.
     let in_chunks = fresh_rows(&runtime, &model, &[5, SEQUENCE_TOKENS - 5]);
     let a_token_at_a_time = fresh_rows(&runtime, &model, &[1; SEQUENCE_TOKENS]);
-    // Chunks of several rows take the same products as the whole sequence,
-    // so they agree exactly.
-    assert_eq!(channel_gaps(&whole, &in_chunks).0, 0.0, "two chunks");
+    // On this development Mac chunks of several rows agree with the whole
+    // sequence exactly. On other GPUs MLX tiles products by row count, and
+    // the CI runner measured up to two steps apart, so chunks are held to
+    // the same bound as reply tokens.
+    assert_same_rows(&whole, &in_chunks, "two chunks");
     assert_same_rows(&whole, &a_token_at_a_time, "a token at a time");
     // A prompt chunk, then reply tokens that roll the window over.
     let mut prompt_then_reply = vec![SLIDING_WINDOW_TOKENS as usize - 1];
