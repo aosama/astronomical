@@ -1,0 +1,45 @@
+diff --git a/mlx/backend/metal/quantized.cpp b/mlx/backend/metal/quantized.cpp
+--- a/mlx/backend/metal/quantized.cpp
++++ b/mlx/backend/metal/quantized.cpp
+@@ -2229,12 +2229,35 @@
+     return;
+   }
+ 
+-  // For mid rows use NAX qmm when output is large enough.
+-  if (non_batched && (M >= 8) && (M < vector_limit) && (M * N >= 16384) &&
+-      use_qmm_nax_splitk(x, M, N, K, group_size)) {
+-    qmm_splitk_nax(
+-        x, w, scales, biases, out, group_size, bits, M, N, K, d, s, mode);
+-    return;
++  // Wide N below the small-row batch limit misses split-K NAX when the
++  // N-tile count exceeds the split-K cap, and then stays on qmv_wide. The
++  // prompt tile is the same qmm_nax path the batch limit already takes, and
++  // it is the faster schedule for those wide projections. Narrower N still
++  // takes split-K below.
++  if (non_batched && (M >= 8) && (M < vector_limit) && (M * N >= 16384)) {
++    if (use_qmm_nax_splitk(x, M, N, K, group_size)) {
++      qmm_splitk_nax(
++          x, w, scales, biases, out, group_size, bits, M, N, K, d, s, mode);
++      return;
++    }
++    if (metal::is_nax_available()) {
++      qmm(x,
++          w,
++          scales,
++          biases,
++          std::nullopt,
++          out,
++          true,
++          group_size,
++          bits,
++          M,
++          N,
++          K,
++          d,
++          s,
++          mode);
++      return;
++    }
+   }
+ 
+   // It is a matrix matrix product.

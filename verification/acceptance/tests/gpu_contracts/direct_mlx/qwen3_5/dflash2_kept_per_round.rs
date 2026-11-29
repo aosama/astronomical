@@ -1,8 +1,8 @@
 //! Gate 1 of speculative decoding: how many tokens a verify round keeps with
 //! Astronomical's DFlash2 drafter on a real pair. By default that is the
 //! installed dense Qwen3.8 27B package, which carries its DFlash2 drafter in
-//! its own `drafter` folder; a test run that configures another target with
-//! its own `drafter` folder measures that pair instead.
+//! a `drafter` or `dflash` folder; a test run that configures another target
+//! with one of those folders measures that pair instead.
 //!
 //! Kept per round = tokens emitted / verify rounds, the bonus token included,
 //! as the drafter's model card defines it. Every code journey decodes one
@@ -62,8 +62,7 @@ pub(crate) const TOP_K: u16 = 20;
 /// bf16 drafter, plus working room.
 const ACTIVE_MEMORY_LIMIT_BYTES: usize = 30 * 1024 * 1024 * 1024;
 /// The folder inside a configured target that holds its own drafter, as the
-/// engine's drafter discovery reads it.
-const BUNDLED_DRAFTER_DIRECTORY_NAME: &str = "drafter";
+/// engine's drafter discovery reads it. Community packs use `dflash`.
 const MLX_BUFFER_CACHE_LIMIT_BYTES: usize = 2 * 1024 * 1024 * 1024;
 
 /// One measured cell: the prompt, the temperature (0 = greedy diagnostic), and
@@ -197,13 +196,24 @@ pub(crate) fn pair_directories() -> (PathBuf, PathBuf, String) {
                 test_harness::fixtures::dense_drafting_model_id(),
             )
         });
-    let drafter_directory = target_directory.join(BUNDLED_DRAFTER_DIRECTORY_NAME);
+    let drafter_directory = bundled_drafter_directory(&target_directory);
     let target_model_id = target_directory
         .file_name()
         .expect("the target names a folder")
         .to_string_lossy()
         .into_owned();
     (target_directory, drafter_directory, target_model_id)
+}
+
+/// The target's own drafter: `drafter` when that folder has a config, otherwise
+/// `dflash`. Serving tries the same two names. A missing folder stays `drafter`
+/// so the load error names the folder the engine tries first.
+fn bundled_drafter_directory(target_directory: &std::path::Path) -> PathBuf {
+    ipc_protocol::BUNDLED_DRAFTER_FOLDER_NAMES
+        .iter()
+        .map(|folder_name| target_directory.join(folder_name))
+        .find(|candidate| candidate.join("config.json").is_file())
+        .unwrap_or_else(|| target_directory.join(ipc_protocol::BUNDLED_DRAFTER_FOLDER_NAMES[0]))
 }
 
 /// The pair with draft-tree verification and the row-exact tree attention
@@ -550,4 +560,66 @@ fn should_decode_the_code_cell_and_greedy_cells_once_and_sampled_stories_at_the_
     assert_eq!(sampled_story.seed_count(0), 0, "a zero count stays zero");
     assert_eq!(greedy_story.seed_count(3), 1);
     assert_eq!(super::dflash2_tree_oracle::CODE_CELL.seed_count(3), 1);
+}
+
+#[cfg(test)]
+mod bundled_drafter_directory_tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::bundled_drafter_directory;
+
+    struct RemovedOnDrop(PathBuf);
+
+    impl Drop for RemovedOnDrop {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn empty_target(label: &str) -> RemovedOnDrop {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("the clock is after the unix epoch")
+            .as_nanos();
+        let target_directory =
+            std::env::temp_dir().join(format!("astronomical-bundled-drafter-{label}-{nanos}"));
+        fs::create_dir_all(&target_directory).expect("the target directory is created");
+        RemovedOnDrop(target_directory)
+    }
+
+    fn write_config(folder: &Path) {
+        fs::create_dir_all(folder).expect("the drafter folder is created");
+        fs::write(folder.join("config.json"), b"{}\n").expect("the drafter config is written");
+    }
+
+    #[test]
+    fn should_prefer_the_drafter_folder_when_both_folders_have_a_config() {
+        let target = empty_target("both");
+        write_config(&target.0.join("drafter"));
+        write_config(&target.0.join("dflash"));
+        let chosen = bundled_drafter_directory(&target.0);
+        assert_eq!(chosen, target.0.join("drafter"));
+    }
+
+    #[test]
+    fn should_use_dflash_when_only_that_folder_has_a_config() {
+        let target = empty_target("dflash");
+        fs::create_dir_all(target.0.join("drafter")).expect("an empty drafter folder");
+        write_config(&target.0.join("dflash"));
+        let chosen = bundled_drafter_directory(&target.0);
+        assert_eq!(chosen, target.0.join("dflash"));
+    }
+
+    #[test]
+    fn should_name_drafter_when_no_bundled_folder_has_a_config() {
+        let target = empty_target("neither");
+        fs::write(&target.0.join("drafter"), b"not a folder")
+            .expect("a file where a folder could be");
+        fs::create_dir_all(target.0.join("dflash").join("config.json"))
+            .expect("a directory where the config file could be");
+        let chosen = bundled_drafter_directory(&target.0);
+        assert_eq!(chosen, target.0.join("drafter"));
+    }
 }

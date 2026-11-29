@@ -159,6 +159,11 @@ MLX patches (`mlx-0.32.5-*.patch`):
   split-K topology stable once row tiles already expose parallelism, so
   prefill numerics do not change with batch shape. Retires if upstream
   adopts an equivalent stability rule for the split-K heuristic.
+- `few-row-wide-nax` — serving performance. Sends a transposed quantized
+  product below the small-row batch limit, whose N is too wide for split-K
+  NAX, through the same prompt tile (`qmm` → `qmm_nax`) that larger row
+  counts already use. Split-K NAX is unchanged. Retires if upstream routes
+  those wide few-row products onto `qmm_nax` itself.
 - `nax-qmm-tile-variants` — retired at the v0.32.5 bump. It selected the
   transposed-prefill tile from the token count, a `(64, 64, 64, 4, 1)` tile
   in `(bm, bn, bk, wm, wn)` order above 32 rows. Upstream's staged
