@@ -37,6 +37,7 @@ direct-mlx = ["dep:mlx-bridge", "dep:runtime-integration"]
 [dependencies]
 mlx-bridge = { workspace = true, optional = true }
 runtime-integration = { path = "../../foundation/runtime-integration", features = ["mlx"], optional = true }
+chat-template = { path = "../../foundation/chat-template" }
 minijinja.workspace = true
 safetensors.workspace = true
 serde.workspace = true

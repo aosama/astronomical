@@ -32,7 +32,7 @@ fn should_refuse_a_folder_without_a_tokenizer() {
     std::fs::remove_dir_all(&folder).expect("the folder is removed");
     assert!(matches!(
         startup.err(),
-        Some(Inkling2StartupError::UnreadableTokenizer)
+        Some(Inkling2StartupError::ChatFormat(_))
     ));
 }
 
@@ -42,24 +42,21 @@ fn should_refuse_a_tokenizer_without_the_chat_formats_control_tokens() {
     // A valid tokenizer of another model: one ordinary token, no control
     // tokens.
     let foreign_tokenizer = r#"{"version":"1.0","truncation":null,"padding":null,"added_tokens":[],"normalizer":null,"pre_tokenizer":null,"post_processor":null,"decoder":null,"model":{"type":"BPE","dropout":null,"unk_token":null,"continuing_subword_prefix":null,"end_of_word_suffix":null,"fuse_unk":false,"byte_fallback":false,"ignore_merges":false,"vocab":{"a":0},"merges":[]}}"#;
+    crate::chat::chat_test_support::write_chat_format_files(&folder);
     std::fs::write(folder.join("tokenizer.json"), foreign_tokenizer)
         .expect("the tokenizer is written");
     let startup = start_inkling2_chat(chat_start(folder.clone()));
     std::fs::remove_dir_all(&folder).expect("the folder is removed");
-    assert!(matches!(
-        startup.err(),
-        Some(Inkling2StartupError::Tokenizer(_))
-    ));
+    let Some(Inkling2StartupError::ChatFormat(reason)) = startup.err() else {
+        panic!("a foreign tokenizer is refused as an unusable chat format");
+    };
+    assert!(reason.contains("token"), "{reason}");
 }
 
 #[test]
 fn should_refuse_a_folder_whose_config_is_not_this_model() {
     let folder = empty_folder("foreign-config");
-    std::fs::write(
-        folder.join("tokenizer.json"),
-        crate::chat::BYTE_LEVEL_TOKENIZER_FIXTURE,
-    )
-    .expect("the tokenizer is written");
+    crate::chat::chat_test_support::write_chat_format_files(&folder);
     std::fs::write(folder.join("config.json"), r#"{"model_type":"qwen3_5"}"#)
         .expect("the config is written");
     let startup = start_inkling2_chat(chat_start(folder.clone()));
@@ -68,4 +65,17 @@ fn should_refuse_a_folder_whose_config_is_not_this_model() {
         startup.err(),
         Some(Inkling2StartupError::Artifact(_))
     ));
+}
+
+#[test]
+fn should_refuse_a_folder_with_a_tokenizer_but_no_chat_template() {
+    let folder = empty_folder("no-template");
+    crate::chat::chat_test_support::write_chat_format_files(&folder);
+    std::fs::remove_file(folder.join("chat_template.jinja")).expect("the template is removed");
+    let startup = start_inkling2_chat(chat_start(folder.clone()));
+    std::fs::remove_dir_all(&folder).expect("the folder is removed");
+    let Some(Inkling2StartupError::ChatFormat(reason)) = startup.err() else {
+        panic!("a pack without a chat template is refused as an unusable chat format");
+    };
+    assert!(reason.contains("chat template"), "{reason}");
 }

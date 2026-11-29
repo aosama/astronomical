@@ -11,20 +11,22 @@ use ipc_protocol::{
 use model_primitives::PerformanceAttribution;
 use text_generation::TextInferenceRequest;
 
-use super::chat_tokenizer::{InklingChatTokenizer, InklingChatTokenizerError};
-use super::prompt::{ThinkingEffort, render_prompt};
-use super::reply_translator::InklingRequestOutput;
+use inkling2_discovery::INKLING2_CAPABILITIES;
 
-/// The reference samples at temperature 1 with no nucleus cut when a
-/// request names neither.
+use super::chat_format::{Inkling2ChatFormat, Inkling2ChatFormatError};
+use super::conversation::TemplateConversation;
+use super::reply_reader::Inkling2ReplyReader;
+
+/// The sampling this family is published with, used when a request names
+/// neither: temperature 1 and no nucleus cut.
 const DEFAULT_TEMPERATURE_THOUSANDTHS: u16 = 1_000;
 const DEFAULT_TOP_P_THOUSANDTHS: u16 = 1_000;
 const NEUTRAL_REPETITION_PENALTY_THOUSANDTHS: u16 = 1_000;
 
 /// A request ready for the engine with the state its reply is read into,
 /// or why the request was refused.
-type PreparedInklingGeneration = Result<
-    PreparedModelGeneration<TextInferenceRequest, InklingRequestOutput>,
+type PreparedInkling2Generation = Result<
+    PreparedModelGeneration<TextInferenceRequest, Inkling2ReplyReader>,
     ChatGenerationFailureReason,
 >;
 
@@ -33,38 +35,52 @@ type TranslatedReplyToken = Result<ModelGeneratedTokenTranslation, ModelGenerati
 
 /// What the loaded pack allows a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InklingRequestLimits {
+pub struct Inkling2RequestLimits {
     pub context_window: u32,
     pub max_output_tokens: u32,
 }
 
-#[derive(Clone, Debug)]
 pub struct Inkling2GenerationProcessor {
-    tokenizer: InklingChatTokenizer,
+    chat_format: Inkling2ChatFormat,
     model_id: String,
-    request_limits: InklingRequestLimits,
+    request_limits: Inkling2RequestLimits,
     performance_attribution_enabled: bool,
 }
 
 impl Inkling2GenerationProcessor {
-    pub fn new(
-        tokenizer_json: &[u8],
+    /// Reads the chat format from the pack's folder.
+    pub fn for_pack(
+        model_directory: &std::path::Path,
         model_id: &str,
-        request_limits: InklingRequestLimits,
+        request_limits: Inkling2RequestLimits,
         performance_attribution_enabled: bool,
-    ) -> Result<Self, InklingChatTokenizerError> {
-        Ok(Self {
-            tokenizer: InklingChatTokenizer::from_json_bytes(tokenizer_json)?,
+    ) -> Result<Self, Inkling2ChatFormatError> {
+        Ok(Self::with_chat_format(
+            Inkling2ChatFormat::read(model_directory)?,
+            model_id,
+            request_limits,
+            performance_attribution_enabled,
+        ))
+    }
+
+    pub(crate) fn with_chat_format(
+        chat_format: Inkling2ChatFormat,
+        model_id: &str,
+        request_limits: Inkling2RequestLimits,
+        performance_attribution_enabled: bool,
+    ) -> Self {
+        Self {
+            chat_format,
             model_id: model_id.to_owned(),
             request_limits,
             performance_attribution_enabled,
-        })
+        }
     }
 
     /// The tokens that end a reply.
     #[must_use]
     pub fn end_of_sequence_token_ids(&self) -> [u32; 2] {
-        let control_token_ids = self.tokenizer.control_token_ids();
+        let control_token_ids = self.chat_format.control_token_ids();
         [
             control_token_ids.end_of_sampling,
             control_token_ids.end_of_text,
@@ -74,7 +90,7 @@ impl Inkling2GenerationProcessor {
     /// The token that closes a reasoning message.
     #[must_use]
     pub fn end_of_message_token_id(&self) -> u32 {
-        self.tokenizer.control_token_ids().end_of_message
+        self.chat_format.control_token_ids().end_of_message
     }
 
     /// Each request gets its own record when the worker was started with
@@ -109,13 +125,15 @@ impl Inkling2GenerationProcessor {
         &self,
         chat_generation_command: &ChatGenerationCommand,
     ) -> Result<Vec<u32>, ChatGenerationFailureReason> {
-        let thinking_effort =
-            ThinkingEffort::for_thinking_budget(chat_generation_command.settings.thinking_budget);
-        let rendered_prompt = render_prompt(chat_generation_command, thinking_effort)
+        let conversation = TemplateConversation::of(chat_generation_command)
             .map_err(|refusal| ChatGenerationFailureReason::invalid_request(refusal.to_string()))?;
+        let rendered_prompt = self
+            .chat_format
+            .rendered_prompt(&conversation.messages, conversation.variables)
+            .map_err(|failure| ChatGenerationFailureReason::invalid_request(failure.to_string()))?;
         let prompt_token_ids = self
-            .tokenizer
-            .encode_prompt(&rendered_prompt)
+            .chat_format
+            .prompt_token_ids(&rendered_prompt)
             .map_err(|failure| ChatGenerationFailureReason::invalid_request(failure.to_string()))?;
         let total_context_tokens = prompt_token_ids.len().saturating_add(usize::from(
             chat_generation_command.settings.max_output_tokens,
@@ -133,15 +151,15 @@ impl Inkling2GenerationProcessor {
 
 impl ModelGenerationProcessor for Inkling2GenerationProcessor {
     type InferenceRequest = TextInferenceRequest;
-    type RequestOutput = InklingRequestOutput;
+    type RequestOutput = Inkling2ReplyReader;
 
     fn ready_event(&self) -> WorkerEvent {
         WorkerEvent::Ready {
             model_id: self.model_id.clone(),
             capabilities: ChatModelCapabilities {
-                supports_reasoning: true,
-                supports_tool_calls: false,
-                has_vision: false,
+                supports_reasoning: INKLING2_CAPABILITIES.reasoning,
+                supports_tool_calls: INKLING2_CAPABILITIES.tool_calls,
+                has_vision: INKLING2_CAPABILITIES.images,
                 max_input_tokens: self.request_limits.context_window.saturating_sub(1),
                 max_output_tokens: self.request_limits.max_output_tokens,
                 context_window: self.request_limits.context_window,
@@ -153,7 +171,7 @@ impl ModelGenerationProcessor for Inkling2GenerationProcessor {
     fn prepare_chat_generation(
         &self,
         chat_generation_command: &ChatGenerationCommand,
-    ) -> PreparedInklingGeneration {
+    ) -> PreparedInkling2Generation {
         self.check_request_shape(chat_generation_command)?;
         let prompt_token_ids = self.prompt_token_ids(chat_generation_command)?;
         let settings = &chat_generation_command.settings;
@@ -181,7 +199,7 @@ impl ModelGenerationProcessor for Inkling2GenerationProcessor {
         .with_performance_attribution(self.request_performance_attribution());
         Ok(PreparedModelGeneration::new(
             inference_request,
-            InklingRequestOutput::default(),
+            Inkling2ReplyReader::default(),
         ))
     }
 
@@ -196,7 +214,7 @@ impl ModelGenerationProcessor for Inkling2GenerationProcessor {
         generated_token_id: u32,
     ) -> TranslatedReplyToken {
         request_output
-            .push_token(&self.tokenizer, generated_token_id)
+            .push_token(&self.chat_format, generated_token_id)
             .map(ModelGeneratedTokenTranslation::from_outputs)
             .map_err(undecodable_reply)
     }
@@ -206,15 +224,19 @@ impl ModelGenerationProcessor for Inkling2GenerationProcessor {
         request_output: &mut Self::RequestOutput,
     ) -> Result<Vec<ChatGenerationOutput>, ModelGenerationOutputError> {
         request_output
-            .finish(&self.tokenizer)
+            .finish(&self.chat_format)
             .map_err(undecodable_reply)
     }
 }
 
 /// A token the tokenizer cannot decode means the engine produced an id
 /// outside the vocabulary, which no later request can be trusted after.
-fn undecodable_reply(tokenizer_failure: InklingChatTokenizerError) -> ModelGenerationOutputError {
+fn undecodable_reply(tokenizer_failure: Inkling2ChatFormatError) -> ModelGenerationOutputError {
     ModelGenerationOutputError::Fatal {
         reason: tokenizer_failure.to_string(),
     }
 }
+
+#[cfg(test)]
+#[path = "processor_tests.rs"]
+mod processor_tests;

@@ -11,10 +11,7 @@ fn members() -> Vec<WorkspaceMember> {
     vec![
         member("model-primitives", "crates/engine/model-primitives"),
         member("qwen35", "crates/families/text/qwen35"),
-        member(
-            "qwen35-recognition",
-            "crates/families/text/qwen35/recognition",
-        ),
+        member("qwen35-discovery", "crates/families/text/qwen35/discovery"),
         member("xtask", "xtask"),
     ]
 }
@@ -44,12 +41,12 @@ fn should_lint_only_the_packages_that_own_the_staged_rust_files() {
 #[test]
 fn should_give_a_nested_crate_its_own_files() {
     let scope = clippy_scope(
-        &paths(&["crates/families/text/qwen35/recognition/src/lib.rs"]),
+        &paths(&["crates/families/text/qwen35/discovery/src/lib.rs"]),
         &members(),
     );
     assert_eq!(
         scope,
-        ClippyScope::Packages(vec!["qwen35-recognition".to_owned()])
+        ClippyScope::Packages(vec!["qwen35-discovery".to_owned()])
     );
 }
 

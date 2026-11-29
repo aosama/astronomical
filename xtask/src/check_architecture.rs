@@ -10,10 +10,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::process::Command;
 
-use crate::check_architecture_family_layer::{FAMILY_LAYER_RULE_NAMES, family_layer_violations};
-use crate::check_architecture_recognition_crates::{
-    RECOGNITION_RULE_NAMES, recognition_crate_violations,
+use crate::check_architecture_discovery_crates::{
+    DISCOVERY_RULE_NAMES, discovery_crate_violations,
 };
+use crate::check_architecture_family_layer::{FAMILY_LAYER_RULE_NAMES, family_layer_violations};
 
 /// One forbidden-dependency rule: the dependency graph must hold no path
 /// from `source_crate` to `forbidden_crate`, following every dependency
@@ -136,7 +136,7 @@ pub fn run(repository_root: &Path) -> Result<(), String> {
     let metadata_json_text = workspace_metadata_json(repository_root)?;
     let mut violations = architecture_violations(&metadata_json_text)?;
     violations.extend(family_layer_violations(&metadata_json_text)?);
-    violations.extend(recognition_crate_violations(&metadata_json_text)?);
+    violations.extend(discovery_crate_violations(&metadata_json_text)?);
     report_verdict(&violations)
 }
 
@@ -181,7 +181,7 @@ fn report_verdict(violations: &[ArchitectureViolation]) -> Result<(), String> {
     }
     for family_rule_name in FAMILY_LAYER_RULE_NAMES
         .into_iter()
-        .chain(RECOGNITION_RULE_NAMES)
+        .chain(DISCOVERY_RULE_NAMES)
     {
         println!("[check-architecture] rule={family_rule_name} status=pass");
     }
@@ -189,7 +189,7 @@ fn report_verdict(violations: &[ArchitectureViolation]) -> Result<(), String> {
         "[check-architecture] status=success rules={}",
         FORBIDDEN_DEPENDENCY_RULES.len()
             + FAMILY_LAYER_RULE_NAMES.len()
-            + RECOGNITION_RULE_NAMES.len()
+            + DISCOVERY_RULE_NAMES.len()
     );
     Ok(())
 }

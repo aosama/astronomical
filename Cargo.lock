@@ -402,6 +402,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 
 [[package]]
+name = "chat-template"
+version = "0.2.139"
+dependencies = [
+ "minijinja",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "clang-sys"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -430,7 +441,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "clef-recognition"
+name = "clef-discovery"
 version = "0.2.139"
 dependencies = [
  "model-discovery",
@@ -850,7 +861,7 @@ name = "flux2-klein"
 version = "0.2.139"
 dependencies = [
  "artifact-validation",
- "flux2-klein-recognition",
+ "flux2-klein-discovery",
  "image",
  "image-generation",
  "ipc-protocol",
@@ -871,7 +882,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "flux2-klein-recognition"
+name = "flux2-klein-discovery"
 version = "0.2.139"
 dependencies = [
  "model-discovery",
@@ -1263,8 +1274,9 @@ dependencies = [
 name = "inkling2"
 version = "0.2.139"
 dependencies = [
+ "chat-template",
  "engine-core",
- "inkling2-recognition",
+ "inkling2-discovery",
  "ipc-protocol",
  "memory-policy",
  "minijinja",
@@ -1279,7 +1291,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "inkling2-recognition"
+name = "inkling2-discovery"
 version = "0.2.139"
 dependencies = [
  "model-discovery",
@@ -1420,7 +1432,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "kev-recognition"
+name = "kev-discovery"
 version = "0.2.139"
 dependencies = [
  "decision-contract",
@@ -1448,7 +1460,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "kokoro-recognition"
+name = "kokoro-discovery"
 version = "0.2.139"
 dependencies = [
  "model-discovery",
@@ -1475,7 +1487,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "laya-recognition"
+name = "laya-discovery"
 version = "0.2.139"
 dependencies = [
  "model-discovery",
@@ -1678,17 +1690,17 @@ dependencies = [
 name = "model-family-registry"
 version = "0.2.139"
 dependencies = [
- "clef-recognition",
- "flux2-klein-recognition",
- "inkling2-recognition",
- "kev-recognition",
- "kokoro-recognition",
- "laya-recognition",
+ "clef-discovery",
+ "flux2-klein-discovery",
+ "inkling2-discovery",
+ "kev-discovery",
+ "kokoro-discovery",
+ "laya-discovery",
  "model-discovery",
- "modernbert-recognition",
- "phonon-recognition",
- "qwen-image-21-recognition",
- "qwen35-recognition",
+ "modernbert-discovery",
+ "phonon-discovery",
+ "qwen-image-21-discovery",
+ "qwen35-discovery",
  "serde_json",
 ]
 
@@ -1766,7 +1778,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "modernbert-recognition"
+name = "modernbert-discovery"
 version = "0.2.139"
 dependencies = [
  "model-discovery",
@@ -1948,7 +1960,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "phonon-recognition"
+name = "phonon-discovery"
 version = "0.2.139"
 dependencies = [
  "model-discovery",
@@ -2025,6 +2037,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 name = "quantization"
 version = "0.2.139"
 dependencies = [
+ "chat-template",
  "minijinja",
  "mlx-bridge",
  "runtime-integration",
@@ -2065,7 +2078,7 @@ dependencies = [
  "mlx-bridge",
  "model-discovery",
  "model-primitives",
- "qwen-image-21-recognition",
+ "qwen-image-21-discovery",
  "runtime-integration",
  "safetensors",
  "serde",
@@ -2079,7 +2092,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "qwen-image-21-recognition"
+name = "qwen-image-21-discovery"
 version = "0.2.139"
 dependencies = [
  "model-discovery",
@@ -2125,6 +2138,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "qwen35-discovery"
+version = "0.2.139"
+dependencies = [
+ "expert-atlas",
+ "model-discovery",
+ "serde_json",
+]
+
+[[package]]
 name = "qwen35-quantization-probe"
 version = "0.2.139"
 dependencies = [
@@ -2134,15 +2156,6 @@ dependencies = [
  "runtime-integration",
  "tempfile",
  "tracing",
-]
-
-[[package]]
-name = "qwen35-recognition"
-version = "0.2.139"
-dependencies = [
- "expert-atlas",
- "model-discovery",
- "serde_json",
 ]
 
 [[package]]

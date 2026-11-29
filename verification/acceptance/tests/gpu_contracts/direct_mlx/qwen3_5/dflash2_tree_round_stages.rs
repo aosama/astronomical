@@ -324,8 +324,7 @@ fn evaluate_decoder_state(
                     state_arrays.push(array.retain().expect("the state retains"));
                 }
             }
-            // A Qwen 3.5 stack holds no visit state.
-            Some(AstroDecoderStateCacheState::ConvolvedAttention { .. }) | None => {}
+            None => {}
         }
     }
     let mut references: Vec<&MlxArray> = state_arrays.iter().collect();

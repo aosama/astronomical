@@ -10,16 +10,15 @@ use text_generation::generation_loop::execution_core::TextExecutionCoreSettings;
 use text_generation::generation_loop::prompt_processing_chunk_sizer::PromptProcessingChunkSizer;
 use text_generation::generation_loop::serving_artifact::TextServingArtifact;
 
-use crate::chat::{Inkling2GenerationProcessor, InklingRequestLimits};
+use crate::chat::{Inkling2GenerationProcessor, Inkling2RequestLimits};
 
-use super::artifact::ValidatedInkling2Artifact;
-use super::engine_state::{Inkling2EngineSettings, Inkling2TextEngine};
+use super::engine::Inkling2TextEngine;
+use super::pack_artifact::ValidatedInkling2Artifact;
 
-/// The prompt chunk when the configuration names none. Attention here
-/// builds a score for every query against every key, so memory grows with
-/// the square of the chunk; 1,024 tokens is the size the reference contract
-/// reads and needs about 1 GB of working buffers. The profile of issue
-/// #2772 decides whether a larger chunk pays.
+/// The prompt chunk when the configuration names none. A 1,024-token chunk
+/// needs about 1.7 GB of working memory at any context length (attention
+/// scores its queries in blocks); a larger chunk needs proportionally more.
+/// The speed profile of issue #2775 decides whether a larger chunk pays.
 const DEFAULT_PROMPT_CHUNK_TOKENS: u32 = 1_024;
 
 /// What the worker resolves before this family starts.
@@ -42,10 +41,8 @@ pub struct Inkling2ChatStartup {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Inkling2StartupError {
-    #[error("the model's tokenizer could not be read")]
-    UnreadableTokenizer,
-    #[error("the model's tokenizer is not this model's: {0}")]
-    Tokenizer(String),
+    #[error("the model's chat format cannot be used: {0}")]
+    ChatFormat(String),
     #[error("the model folder cannot be served: {0}")]
     Artifact(String),
     #[error("the prompt chunk size is not usable: {0}")]
@@ -57,18 +54,16 @@ pub enum Inkling2StartupError {
 pub fn start_inkling2_chat(
     chat_start: Inkling2ChatStart,
 ) -> Result<Inkling2ChatStartup, Inkling2StartupError> {
-    let tokenizer_json = std::fs::read(chat_start.model_directory.join("tokenizer.json"))
-        .map_err(|_| Inkling2StartupError::UnreadableTokenizer)?;
-    let generation_processor = Inkling2GenerationProcessor::new(
-        &tokenizer_json,
+    let generation_processor = Inkling2GenerationProcessor::for_pack(
+        &chat_start.model_directory,
         &chat_start.model_id,
-        InklingRequestLimits {
+        Inkling2RequestLimits {
             context_window: chat_start.maximum_context_tokens,
             max_output_tokens: chat_start.maximum_output_tokens,
         },
         chat_start.performance_attribution_enabled,
     )
-    .map_err(|failure| Inkling2StartupError::Tokenizer(failure.to_string()))?;
+    .map_err(|failure| Inkling2StartupError::ChatFormat(failure.to_string()))?;
     let validated_artifact = ValidatedInkling2Artifact::validate(
         &chat_start.model_directory,
         &chat_start.model_id,
@@ -101,7 +96,7 @@ pub fn start_inkling2_chat(
             model_loading_performance_attribution: PerformanceAttribution::disabled(),
             performance_attribution_log: PerformanceAttributionLog::disabled(),
         },
-        Inkling2EngineSettings,
+        (),
     )?;
     Ok(Inkling2ChatStartup {
         generation_processor,

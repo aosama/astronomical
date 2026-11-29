@@ -94,7 +94,7 @@ impl ChatFamilyConstruction for Inkling2ChatFamily {
         let ChatFamilySettings {
             effective_mlx_memory_ceiling_bytes,
             mlx_buffer_cache_limit_bytes,
-            // Blocks do not carry this family's visit state yet, so nothing
+            // Blocks do not carry this family's request memory yet, so nothing
             // is saved to or restored from the `astro_ssd_prompt_cache`.
             astro_ssd_prompt_cache_config: _,
             astro_ssd_prompt_cache_enabled: _,
@@ -104,7 +104,7 @@ impl ChatFamilyConstruction for Inkling2ChatFamily {
             // Every expert is kept in memory, so there is no decode policy
             // for the `astro_expert_cache` to follow.
             decode_astro_expert_cache_policy: _,
-            // The engine writes no attribution log yet (issue #2772).
+            // The engine writes no attribution log yet (issue #2775).
             performance_attribution_log_path: _,
         } = chat_family_settings;
         ::inkling2::start_inkling2_chat(::inkling2::Inkling2ChatStart {

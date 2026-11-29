@@ -141,7 +141,7 @@ runtime-integration = { path = "../../crates/foundation/runtime-integration", fe
 metal-kernel-declarations = { path = "../../crates/foundation/metal-kernel-declarations" }
 expert-record-reader = { path = "../../crates/engine/expert-record-reader" }
 # Inkling 2 is not in the family list yet, so its contracts reach the family
-# crate directly (issue #2772).
+# crate directly (issue #2775).
 inkling2 = { path = "../../crates/families/text/inkling2", features = ["direct-mlx"] }
 graph-host-step = { path = "../../crates/engine/graph-host-step", features = ["direct-mlx"] }
 # Interleaved, verdict-backed comparisons of two kernels for the measurement tests.

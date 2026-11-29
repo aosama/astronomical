@@ -2,7 +2,7 @@
 //!
 //! Neutral scan orchestration walks model roots (including Hugging Face hub cache entries) and asks
 //! this module to classify each candidate directory. The family's registered description then
-//! names its own projection, in the family's recognition crate, that turns its family-owned
+//! names its own projection, in the family's discovery crate, that turns its family-owned
 //! metadata into the neutral DiscoveredModel DTO. The kind-level projections every speech or
 //! marked decision family shares live here.
 

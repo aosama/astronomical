@@ -1,0 +1,292 @@
+//! Properties any Inkling 2 pack must have, checked on synthetic packs of
+//! several shapes: however a sequence is fed to the model, the rows it
+//! produces are the same.
+
+use mlx_bridge::MlxArray;
+use model_primitives::PerformanceAttribution;
+use model_primitives::synthetic_weights_test_support::initialize_test_runtime;
+use runtime_integration::MlxRuntime;
+use serial_test::file_serial;
+use text_generation::decoder_state::family_decoder_state::FamilyDecoderState;
+
+use super::synthetic_pack::{
+    HIDDEN_SIZE, SLIDING_WINDOW_TOKENS, SyntheticShape, VOCABULARY_SIZE, write_synthetic_pack,
+};
+use super::{GraphEvaluation, LanguageModel};
+use crate::request_memory::Inkling2RequestMemory;
+
+/// Longer than the window, the relative extent and the position-scaling
+/// floor of the synthetic packs.
+const SEQUENCE_TOKENS: usize = 21;
+/// One step of the compact activation type (bfloat16) at the size the
+/// synthetic packs' rows have, which is between two and four.
+const COMPACT_STEP: f32 = 1.0 / 64.0;
+/// How far two ways of feeding the same tokens may differ.
+///
+/// They would agree exactly but for one thing: on the GPU, MLX's float32
+/// matrix product is accurate to about one part in a thousand when it
+/// multiplies several rows and to float32 precision when it multiplies one
+/// (measured with MLX 0.32.5; the CPU product is exact both ways). The loop
+/// messages pass through such products, so on a looped pack a reply token
+/// and a prompt chunk round a third of their channels one step apart.
+/// Measured: at most 1.5 steps on any channel and 0.2 of a step on
+/// average, the same at every position. A wrong position, a lost window
+/// row or a stale key moves whole rows by many steps.
+const LARGEST_CHANNEL_GAP: f32 = 4.0 * COMPACT_STEP;
+const MEAN_CHANNEL_GAP: f32 = 0.5 * COMPACT_STEP;
+
+/// A core of two layers that opens a residual block, run twice between a
+/// layer before it and one after it.
+fn looped_shape() -> SyntheticShape {
+    SyntheticShape {
+        layer_count: 5,
+        core: Some((2, 4, 2)),
+        sliding_layers: vec![0, 2, 4],
+        layers_per_residual_block: 2,
+    }
+}
+
+fn loaded(runtime: &MlxRuntime, shape: &SyntheticShape, folder_name: &str) -> LanguageModel {
+    let pack_directory = write_synthetic_pack(runtime, shape, folder_name);
+    let model = LanguageModel::load(runtime, &pack_directory);
+    let model = model.and_then(|model| model.materialize(runtime).map(|()| model));
+    std::fs::remove_dir_all(&pack_directory).expect("the pack folder is removed");
+    model.expect("the synthetic pack loads")
+}
+
+fn sequence_token_ids() -> Vec<i32> {
+    let mut token_ids = Vec::with_capacity(SEQUENCE_TOKENS);
+    for token_index in 0..SEQUENCE_TOKENS {
+        token_ids.push(((token_index * 37 + 11) % (VOCABULARY_SIZE as usize - 6)) as i32);
+    }
+    token_ids
+}
+
+/// Feeds `token_ids` in pieces of the given sizes and returns every output
+/// row, flattened.
+fn output_rows(
+    runtime: &MlxRuntime,
+    model: &LanguageModel,
+    request_memory: &mut Inkling2RequestMemory,
+    token_ids: &[i32],
+    piece_sizes: &[usize],
+) -> Vec<f32> {
+    let mut rows = Vec::new();
+    let mut first_token = 0;
+    for piece_size in piece_sizes {
+        let piece = &token_ids[first_token..first_token + piece_size];
+        first_token += piece_size;
+        let graph_evaluation = if *piece_size == 1 {
+            GraphEvaluation::Deferred
+        } else {
+            GraphEvaluation::AfterEachLayer
+        };
+        let embeddings = model.embed_tokens(runtime, piece).expect("tokens embed");
+        let piece_rows = model
+            .forward_chunk(
+                runtime,
+                &embeddings,
+                request_memory,
+                graph_evaluation,
+                &mut PerformanceAttribution::disabled(),
+            )
+            .expect("the forward runs");
+        let mut arrays_to_evaluate: Vec<&MlxArray> = vec![&piece_rows];
+        request_memory.append_evaluation_arrays(&mut arrays_to_evaluate);
+        runtime
+            .evaluate_arrays(&arrays_to_evaluate)
+            .expect("the piece evaluates");
+        let wide_rows = runtime
+            .astype(&piece_rows, mlx_bridge::MlxDtype::Float32)
+            .expect("rows widen");
+        rows.extend(wide_rows.to_vec_f32().expect("rows are readable"));
+    }
+    assert_eq!(
+        first_token,
+        token_ids.len(),
+        "the pieces cover the sequence"
+    );
+    rows
+}
+
+fn fresh_rows(runtime: &MlxRuntime, model: &LanguageModel, piece_sizes: &[usize]) -> Vec<f32> {
+    let mut request_memory = model.empty_request_memory(8).expect("memory builds");
+    output_rows(
+        runtime,
+        model,
+        &mut request_memory,
+        &sequence_token_ids(),
+        piece_sizes,
+    )
+}
+
+/// The largest and the mean difference between two sets of rows.
+fn channel_gaps(left_rows: &[f32], right_rows: &[f32]) -> (f32, f32) {
+    assert_eq!(left_rows.len(), right_rows.len());
+    let mut largest_gap = 0.0_f32;
+    let mut gap_total = 0.0_f32;
+    for (left, right) in left_rows.iter().zip(right_rows) {
+        assert!(left.is_finite() && right.is_finite(), "rows must be finite");
+        largest_gap = largest_gap.max((left - right).abs());
+        gap_total += (left - right).abs();
+    }
+    (largest_gap, gap_total / left_rows.len() as f32)
+}
+
+fn assert_same_rows(left_rows: &[f32], right_rows: &[f32], feeding: &str) {
+    let (largest_gap, mean_gap) = channel_gaps(left_rows, right_rows);
+    assert!(
+        largest_gap < LARGEST_CHANNEL_GAP && mean_gap < MEAN_CHANNEL_GAP,
+        "{feeding}: largest gap {largest_gap}, mean gap {mean_gap}"
+    );
+}
+
+fn assert_feeding_does_not_matter(shape: &SyntheticShape, folder_name: &str) {
+    let runtime = initialize_test_runtime();
+    let model = loaded(&runtime, shape, folder_name);
+    let whole = fresh_rows(&runtime, &model, &[SEQUENCE_TOKENS]);
+    assert_eq!(whole.len(), SEQUENCE_TOKENS * HIDDEN_SIZE as usize);
+    // Two chunks split inside the first window, then a token at a time.
+    let in_chunks = fresh_rows(&runtime, &model, &[5, SEQUENCE_TOKENS - 5]);
+    let a_token_at_a_time = fresh_rows(&runtime, &model, &[1; SEQUENCE_TOKENS]);
+    // Chunks of several rows take the same products as the whole sequence,
+    // so they agree exactly.
+    assert_eq!(channel_gaps(&whole, &in_chunks).0, 0.0, "two chunks");
+    assert_same_rows(&whole, &a_token_at_a_time, "a token at a time");
+    // A prompt chunk, then reply tokens that roll the window over.
+    let mut prompt_then_reply = vec![SLIDING_WINDOW_TOKENS as usize - 1];
+    prompt_then_reply.resize(SEQUENCE_TOKENS - SLIDING_WINDOW_TOKENS as usize + 2, 1);
+    let mixed = fresh_rows(&runtime, &model, &prompt_then_reply);
+    assert_same_rows(&whole, &mixed, "a prompt chunk, then reply tokens");
+}
+
+#[test]
+#[file_serial]
+fn should_give_the_same_rows_however_a_looped_pack_is_fed() {
+    assert_feeding_does_not_matter(&looped_shape(), "looped");
+}
+
+#[test]
+#[file_serial]
+fn should_give_the_same_rows_however_a_pack_without_a_loop_is_fed() {
+    let shape = SyntheticShape {
+        layer_count: 3,
+        core: None,
+        sliding_layers: vec![1],
+        layers_per_residual_block: 3,
+    };
+    assert_feeding_does_not_matter(&shape, "unlooped");
+}
+
+#[test]
+#[file_serial]
+fn should_give_the_same_rows_when_the_core_is_every_layer_and_runs_three_times() {
+    let shape = SyntheticShape {
+        layer_count: 3,
+        core: Some((0, 3, 3)),
+        sliding_layers: vec![0, 1],
+        layers_per_residual_block: 1,
+    };
+    assert_feeding_does_not_matter(&shape, "core-only");
+}
+
+#[test]
+#[file_serial]
+fn should_depend_on_what_came_before() {
+    // Guards the tests above against passing for a model that ignores its
+    // memory: the same last tokens after a different start give other rows.
+    let runtime = initialize_test_runtime();
+    let model = loaded(&runtime, &looped_shape(), "history");
+    let token_ids = sequence_token_ids();
+    let mut other_start = token_ids.clone();
+    other_start[0] = (other_start[0] + 1) % 90;
+    let mut memory = model.empty_request_memory(8).expect("memory builds");
+    let rows = output_rows(
+        &runtime,
+        &model,
+        &mut memory,
+        &token_ids,
+        &[SEQUENCE_TOKENS],
+    );
+    let mut other_memory = model.empty_request_memory(8).expect("memory builds");
+    let other_rows = output_rows(
+        &runtime,
+        &model,
+        &mut other_memory,
+        &other_start,
+        &[SEQUENCE_TOKENS],
+    );
+    // The row after the changed token reads it through attention and the
+    // short convolutions, and moves by far more than rounding allows.
+    let next_row = HIDDEN_SIZE as usize..2 * HIDDEN_SIZE as usize;
+    let (largest_gap, mean_gap) = channel_gaps(&rows[next_row.clone()], &other_rows[next_row]);
+    assert!(
+        largest_gap > LARGEST_CHANNEL_GAP && mean_gap > MEAN_CHANNEL_GAP,
+        "largest gap {largest_gap}, mean gap {mean_gap}"
+    );
+}
+
+#[test]
+#[file_serial]
+fn should_continue_from_a_snapshot_as_from_the_memory_it_copied() {
+    let runtime = initialize_test_runtime();
+    let model = loaded(&runtime, &looped_shape(), "snapshot");
+    let token_ids = sequence_token_ids();
+    let (prefix, suffix) = token_ids.split_at(12);
+    let mut request_memory = model.empty_request_memory(8).expect("memory builds");
+    output_rows(
+        &runtime,
+        &model,
+        &mut request_memory,
+        prefix,
+        &[prefix.len()],
+    );
+    let mut snapshot = request_memory.snapshot().expect("the memory copies");
+    let continued = output_rows(
+        &runtime,
+        &model,
+        &mut request_memory,
+        suffix,
+        &[suffix.len()],
+    );
+    let restored_memory = snapshot
+        .as_any_mut()
+        .downcast_mut::<Inkling2RequestMemory>()
+        .expect("the snapshot is this family's");
+    let from_snapshot = output_rows(&runtime, &model, restored_memory, suffix, &[1; 9]);
+    assert_same_rows(&continued, &from_snapshot, "from a snapshot");
+}
+
+#[test]
+#[file_serial]
+fn should_refuse_a_chunk_of_the_wrong_width_and_a_pack_missing_a_tensor() {
+    let runtime = initialize_test_runtime();
+    let model = loaded(&runtime, &looped_shape(), "refusals");
+    let narrow_rows = runtime
+        .array_from_f32(&[0.0; 2 * 8], &[1, 2, 8])
+        .expect("rows build");
+    let mut request_memory = model.empty_request_memory(8).expect("memory builds");
+    let refused = model.forward_chunk(
+        &runtime,
+        &narrow_rows,
+        &mut request_memory,
+        GraphEvaluation::Deferred,
+        &mut PerformanceAttribution::disabled(),
+    );
+    assert!(refused.is_err());
+
+    let pack_directory = write_synthetic_pack(&runtime, &looped_shape(), "missing-tensor");
+    let index_path = pack_directory.join("model.safetensors.index.json");
+    let mut index: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&index_path).expect("the index reads"))
+            .expect("the index is JSON");
+    index["weight_map"]
+        .as_object_mut()
+        .expect("a weight map")
+        .remove("model.language_model.layers.3.q_message_gate.down_proj.weight");
+    std::fs::write(&index_path, index.to_string()).expect("the index is rewritten");
+    let failure = LanguageModel::load(&runtime, &pack_directory).err();
+    std::fs::remove_dir_all(&pack_directory).expect("the pack folder is removed");
+    let failure = failure.expect("a core layer without its message gate is refused");
+    assert!(failure.to_string().contains("q_message_gate"), "{failure}");
+}

@@ -1,25 +1,31 @@
-//! Serving Inkling 2 through the text shell's generation loop.
+//! The adapter between this family and the text shell's generation loop.
 //!
 //! The loop owns request checks, sampling, token emission, cancellation and
-//! finalization. This module supplies what is this family's own: the
-//! artifact it loads, the model the loop asks questions of, and the engine
-//! state with the loop's hooks. The whole model is kept in memory; a limit
-//! too small for that is refused at load until streaming lands (issue
-//! #2772).
+//! finalization, and asks an engine for the rest through hook traits. This
+//! module answers those hooks and holds no model logic:
+//!
+//! - `startup`: reads a pack's folder and builds the processor and engine.
+//! - `pack_artifact`: what the loop reads of a pack before it loads.
+//! - `memory_budget`: how much memory the family needs, and what it says
+//!   when a limit is too small.
+//! - `loaded_model`: the loaded model as the loop sees it.
+//! - `engine`: the engine's state on the MLX owner thread.
+//! - `model_loading`, `request_start`, `prompt_reading`, `reply_writing`:
+//!   the four things the loop asks an engine to do, in the order it asks.
+//! - `unused_loop_hooks`: the hooks this family has nothing to do in yet.
 
-mod artifact;
-mod engine_state;
-mod loop_hooks;
+mod engine;
+mod loaded_model;
+mod memory_budget;
 mod model_loading;
+mod pack_artifact;
 mod prompt_reading;
-mod reply_decoding;
-mod serving_model;
-mod start_generation;
+mod reply_writing;
+mod request_start;
 mod startup;
+mod unused_loop_hooks;
 
-pub use artifact::ValidatedInkling2Artifact;
-pub use engine_state::{Inkling2InferenceExecution, Inkling2TextEngine};
-pub use serving_model::Inkling2ServingModel;
+pub use engine::Inkling2TextEngine;
 pub use startup::{
     Inkling2ChatStart, Inkling2ChatStartup, Inkling2StartupError, start_inkling2_chat,
 };

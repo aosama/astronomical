@@ -153,10 +153,7 @@ async fn should_restore_request_decoder_state_from_kv_blocks_and_recurrent_snaps
                 vec![12.0, 13.0, 22.0, 23.0]
             );
         }
-        AstroDecoderStateCacheState::Composite { .. }
-        | AstroDecoderStateCacheState::ConvolvedAttention { .. } => {
-            panic!("layer 3 should be full attention")
-        }
+        AstroDecoderStateCacheState::Composite { .. } => panic!("layer 3 should be full attention"),
     }
 
     let linear_layer = restored_request_decoder_state
@@ -184,8 +181,7 @@ async fn should_restore_request_decoder_state_from_kv_blocks_and_recurrent_snaps
                 vec![35.0]
             );
         }
-        AstroDecoderStateCacheState::AppendOnlyAttention { .. }
-        | AstroDecoderStateCacheState::ConvolvedAttention { .. } => {
+        AstroDecoderStateCacheState::AppendOnlyAttention { .. } => {
             panic!("layer 0 should be linear")
         }
     }
@@ -234,10 +230,7 @@ async fn should_restore_three_kv_blocks_in_sequence_order_at_final_length() {
                 vec![10.0, 11.0, 20.0, 21.0, 30.0, 31.0]
             );
         }
-        AstroDecoderStateCacheState::Composite { .. }
-        | AstroDecoderStateCacheState::ConvolvedAttention { .. } => {
-            panic!("layer 3 should be full attention")
-        }
+        AstroDecoderStateCacheState::Composite { .. } => panic!("layer 3 should be full attention"),
     }
 }
 
@@ -400,28 +393,14 @@ fn populate_request_decoder_state_with_full_attention_tokens(
             AstroDecoderStateCacheState::AppendOnlyAttention { attention } => {
                 restore_zeroed_attention_state(runtime, attention, &zeroed_state_shapes);
             }
-            linear_layer_state => {
-                restore_zeroed_linear_layer(runtime, linear_layer_state, &zeroed_state_shapes);
+            AstroDecoderStateCacheState::Composite {
+                convolution,
+                recurrent,
+            } => {
+                restore_zeroed_linear_state(runtime, convolution, recurrent, &zeroed_state_shapes);
             }
         }
     }
-}
-
-/// Every Qwen 3.5 layer that is not full attention holds a convolution
-/// and a recurrent state.
-fn restore_zeroed_linear_layer(
-    runtime: &MlxRuntime,
-    linear_layer_state: &mut AstroDecoderStateCacheState,
-    zeroed_state_shapes: &ZeroedStateShapes,
-) {
-    let AstroDecoderStateCacheState::Composite {
-        convolution,
-        recurrent,
-    } = linear_layer_state
-    else {
-        panic!("a Qwen 3.5 layer is full attention or linear attention");
-    };
-    restore_zeroed_linear_state(runtime, convolution, recurrent, zeroed_state_shapes);
 }
 
 /// Dimensions of the zero-filled tensors restored into each kind of layer.

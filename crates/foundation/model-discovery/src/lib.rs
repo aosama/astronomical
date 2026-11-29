@@ -16,7 +16,7 @@ use thiserror::Error;
 
 const MAXIMUM_PUBLIC_DISCOVERY_DIAGNOSTICS: usize = 32;
 
-// The helpers below are public because every family's recognition crate,
+// The helpers below are public because every family's discovery crate,
 // in its own folder, builds its recognizers from them.
 pub mod artifact_discovery;
 pub mod bounded_artifact_file;

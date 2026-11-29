@@ -13,7 +13,7 @@ use image_generation::{
 #[cfg(feature = "direct-mlx")]
 use model_primitives::FamilyEngineSettings;
 #[cfg(feature = "direct-mlx")]
-use qwen_image_21_recognition::verify_qwen_image_21_model_directory;
+use qwen_image_21_discovery::verify_qwen_image_21_model_directory;
 use std::time::Instant;
 
 use ipc_protocol::{
@@ -68,7 +68,7 @@ pub fn build_qwen_image_21_image_engine(
 #[cfg(feature = "direct-mlx")]
 impl ImageFamilyConstruction for QwenImage21ImageFamily {
     type Provenance = crate::artifact::QwenImage21ArtifactProvenance;
-    type DirectoryError = qwen_image_21_recognition::QwenImage21DirectoryVerificationError;
+    type DirectoryError = qwen_image_21_discovery::QwenImage21DirectoryVerificationError;
     const VERIFY_DIRECTORY: VerifyImageDirectory<Self> = verify_qwen_image_21_model_directory;
     const PROVENANCE: ImageProvenanceFromEvidence<Self> = Self::Provenance::from_directory_evidence;
     const BUILD_ENGINE: BuildImageEngine<Self> = build_qwen_image_21_image_engine;

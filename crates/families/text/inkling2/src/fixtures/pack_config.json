@@ -72,13 +72,5 @@
       "gate_rank": 64,
       "is_varloop": false
     }
-  },
-  "mtp_config": {
-    "target_layer_ids": [
-      5,
-      23,
-      41,
-      48
-    ]
   }
 }

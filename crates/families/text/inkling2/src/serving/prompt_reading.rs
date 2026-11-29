@@ -10,9 +10,7 @@ use text_generation::generation_loop::prompt_reading_steps::{
 };
 use text_generation::model::text_model::TextModel;
 
-use super::engine_state::{
-    Inkling2EngineRequest, Inkling2InferenceExecution, forward_request_tokens,
-};
+use super::engine::{Inkling2EngineRequest, Inkling2InferenceExecution};
 
 impl Inkling2InferenceExecution {
     /// Reads the next chunk of the prompt and reports it; `None` once the
@@ -56,7 +54,7 @@ impl Inkling2InferenceExecution {
 
     /// Moves the request past a stretch it has read and gives back what the
     /// stretch left in the `mlx_buffer_cache`. No block is saved: the
-    /// `astro_ssd_prompt_cache` does not carry visit state yet.
+    /// `astro_ssd_prompt_cache` does not carry the request memory yet.
     fn settle_read_stretch(
         &self,
         request_id: RequestId,
@@ -95,7 +93,7 @@ impl Inkling2InferenceExecution {
                 )
                 .map_err(InferenceEngineError::from);
         }
-        let final_logits = forward_request_tokens(model, active_request, &stretch_token_ids)?;
+        let final_logits = model.next_token_logits(active_request, &stretch_token_ids)?;
         let first_reply_token = active_request.build_generated_token(model, &final_logits)?;
         model
             .async_evaluate_generation(&first_reply_token, &active_request.request_decoder_state)

@@ -1,23 +1,22 @@
 use engine_core::model_generation_processor::ModelGenerationProcessor;
 use ipc_protocol::{ChatGenerationFailureReason, ChatGenerationOutput, WorkerEvent};
 
-use super::chat_test_support::{
-    BYTE_LEVEL_TOKENIZER_JSON, END_OF_MESSAGE_ID, END_OF_SAMPLING_ID, END_OF_TEXT_ID,
-    MODEL_MESSAGE_ID, TEXT_CONTENT_ID, USER_MESSAGE_ID, byte_tokens, chat_command, user,
+use super::{Inkling2GenerationProcessor, Inkling2RequestLimits};
+use crate::chat::chat_test_support::{
+    END_OF_MESSAGE_ID, END_OF_SAMPLING_ID, END_OF_TEXT_ID, MODEL_MESSAGE_ID, TEXT_CONTENT_ID,
+    USER_MESSAGE_ID, byte_level_chat_format, byte_tokens, chat_command, user,
 };
-use super::processor::{Inkling2GenerationProcessor, InklingRequestLimits};
 
 fn processor(context_window: u32) -> Inkling2GenerationProcessor {
-    Inkling2GenerationProcessor::new(
-        BYTE_LEVEL_TOKENIZER_JSON,
+    Inkling2GenerationProcessor::with_chat_format(
+        byte_level_chat_format(),
         "publisher/pack",
-        InklingRequestLimits {
+        Inkling2RequestLimits {
             context_window,
             max_output_tokens: 128,
         },
         false,
     )
-    .expect("the processor builds")
 }
 
 #[test]

@@ -1,10 +1,11 @@
 //! Inkling 2 Mini served by its engine through the generation loop (issue
-//! #2772): the family started as the worker starts it, loaded, and asked
+//! #2775): the family started as the worker starts it, loaded, and asked
 //! for greedy replies whose tokens the pinned reference fixes.
 //!
-//! The forward contracts hold the model to the reference. This one holds
-//! the engine around it: prompt chunks, the first reply token sampled from
-//! the last chunk, one forward a reply token, and the end of the reply.
+//! This is the family's one real-model check. A wrong step anywhere in the
+//! looped forward, the stored state between chunks and tokens, the chat
+//! format or the engine's hooks changes the greedy tokens within a few
+//! steps, so matching the reference's replies covers all of them.
 
 use std::time::Duration;
 
@@ -17,7 +18,9 @@ use model_serving::{
 use serial_test::file_serial;
 use tokio::time::timeout;
 
-use super::inkling2_loading::{greedy_chat_command, inkling2_model_directory, reference_token_ids};
+use super::inkling2_installed_pack::{
+    greedy_chat_command, inkling2_model_directory, reference_token_ids,
+};
 
 const REFERENCE_FIXTURE_JSON: &str = include_str!("../../fixtures/inkling2_loop_reference.json");
 const JOURNEY_BUDGET: Duration = Duration::from_secs(240);
@@ -100,7 +103,48 @@ async fn assert_the_engine_serves_the_reference_replies() {
         long_reply.was_finalized,
         "the output limit ends the request"
     );
+    assert_a_prompt_too_long_for_the_limit_is_refused(&mut inference_engine).await;
     assert_the_memory_limit_keeps_the_model_whole(&mut inference_engine).await;
+}
+
+/// Every token of the context stores keys and values in the whole-context
+/// slots. A conversation whose context cannot be held under the limit must
+/// be refused when it starts, with the size it needs, and must leave the
+/// engine serving.
+async fn assert_a_prompt_too_long_for_the_limit_is_refused(
+    inference_engine: &mut inkling2::Inkling2TextEngine,
+) {
+    // At 32 KB a token, 600,000 tokens store about 18 GB, which with the
+    // weights is more than the journey's limit.
+    const PROMPT_TOKENS_BEYOND_THE_LIMIT: usize = 600_000;
+    let long_request = TextInferenceRequest::new_sampling(
+        RequestId::new(3),
+        vec![1_000; PROMPT_TOKENS_BEYOND_THE_LIMIT],
+        8,
+        0,
+        1_000,
+        None,
+    )
+    .with_thinking_configuration(false, None, Vec::new(), Vec::new());
+    let refusal = inference_engine
+        .start_generation_boxed(long_request)
+        .await
+        .expect_err("a prompt beyond the limit is refused at its start");
+    assert!(
+        refusal
+            .to_string()
+            .contains("this conversation needs about"),
+        "the refusal names the memory needed: {refusal}"
+    );
+    let short_request =
+        TextInferenceRequest::new_sampling(RequestId::new(4), vec![1_000; 4], 2, 0, 1_000, None)
+            .with_thinking_configuration(false, None, Vec::new(), Vec::new());
+    let short_reply = answered(inference_engine, short_request).await;
+    assert_eq!(
+        short_reply.reply_token_ids.len(),
+        2,
+        "the engine still serves"
+    );
 }
 
 /// Every weight stays in memory, so the limit may rise but cannot drop

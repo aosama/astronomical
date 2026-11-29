@@ -1,61 +1,37 @@
-//! Inkling 2 Mini: a looped sparse text model. Its vision tower is not
-//! served yet (issue #2772).
+//! Inkling 2: a family of sparse text models whose decoder may run a
+//! stretch of its layers several times per token (issue #2775). The vision
+//! tower is not served yet.
 //!
-//! The schedule (which physical layer runs on which of the 48 visits) is
-//! the recognition crate's. This crate holds the forward and the layout of
-//! the decoder state a request carries. It starts no drafter.
+//! - `pack`: one pack described, from its `config.json`, as a typed value.
+//! - `plan`: the order one token's layers run in, worked out at load.
+//! - `network`: the model's parts and the forward that walks the plan.
+//! - `request_memory`: what a request carries from token to token.
+//! - `chat`: the prompt format and the reading of replies.
+//! - `serving`: the adapter to the text shell's generation loop.
+//!
+//! Dependencies point one way: `pack`, then `plan`, then `network`, then
+//! `serving`. `chat` depends on none of the model code.
 
-#[cfg(feature = "direct-mlx")]
-mod array_helpers;
 mod chat;
-mod decoder_state_layout;
 #[cfg(feature = "direct-mlx")]
-mod depth_attention;
+mod network;
+// Pure data that needs no MLX. Only the MLX modules read them, so they
+// are compiled with those modules.
 #[cfg(feature = "direct-mlx")]
-mod layer_weights;
+mod pack;
 #[cfg(feature = "direct-mlx")]
-mod loop_forward;
+mod plan;
 #[cfg(feature = "direct-mlx")]
-mod message_gate;
-#[cfg(feature = "direct-mlx")]
-mod model;
-#[cfg(feature = "direct-mlx")]
-mod relative_attention;
-#[cfg(feature = "direct-mlx")]
-mod routed_experts;
-#[cfg(feature = "direct-mlx")]
-mod self_attention;
+mod request_memory;
 #[cfg(feature = "direct-mlx")]
 mod serving;
-#[cfg(feature = "direct-mlx")]
-mod short_convolution;
-mod text_configuration;
-#[cfg(feature = "direct-mlx")]
-mod visit;
-#[cfg(feature = "direct-mlx")]
-mod visit_state;
-#[cfg(feature = "direct-mlx")]
-mod weight_loading;
 
 pub use chat::{
-    Inkling2GenerationProcessor, InklingChatTokenizer, InklingChatTokenizerError,
-    InklingRequestLimits, InklingRequestOutput,
+    Inkling2ChatFormatError, Inkling2GenerationProcessor, Inkling2ReplyReader,
+    Inkling2RequestLimits,
 };
-pub use decoder_state_layout::{VisitStateShape, visit_decoder_state_layout};
-#[cfg(feature = "direct-mlx")]
-pub use loop_forward::VisitEvaluation;
-#[cfg(feature = "direct-mlx")]
-pub use model::{ForwardObservations, Inkling2Model};
 #[cfg(feature = "direct-mlx")]
 pub use serving::{
-    Inkling2ChatStart, Inkling2ChatStartup, Inkling2InferenceExecution, Inkling2ServingModel,
-    Inkling2StartupError, Inkling2TextEngine, ValidatedInkling2Artifact, start_inkling2_chat,
+    Inkling2ChatStart, Inkling2ChatStartup, Inkling2StartupError, Inkling2TextEngine,
+    start_inkling2_chat,
 };
-pub use text_configuration::{InklingConfigurationError, InklingTextConfiguration};
-
-#[cfg(test)]
-mod decoder_state_layout_tests;
-#[cfg(all(test, feature = "direct-mlx"))]
-mod forward_parts_tests;
-#[cfg(test)]
-mod text_configuration_tests;
