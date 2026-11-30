@@ -6,8 +6,8 @@
 mod contract_support;
 
 use contract_support::{
-    provision_xtask_action_contract, repository_root, required_field, required_text,
-    workflow_contract,
+    composite_action_steps, provision_xtask_action_contract, repository_root, required_field,
+    required_text, workflow_contract,
 };
 use serde_yaml::Value;
 use serial_test::serial;
@@ -165,18 +165,6 @@ fn github_actions_cache_key_of(github_actions_cache_step: &Value) -> &str {
     )
 }
 
-fn action_steps(action: &Value) -> Vec<&Value> {
-    required_field(
-        required_field(action, "runs", "the action"),
-        "steps",
-        "the action runs",
-    )
-    .as_sequence()
-    .expect("the action steps must be a sequence")
-    .iter()
-    .collect()
-}
-
 /// True for a line that runs the binary from PATH rather than through cargo.
 fn runs_xtask_directly(run_text: &str) -> bool {
     for run_line in run_text.lines() {
@@ -198,7 +186,7 @@ fn step_uses(job_step: &Value, action_prefix: &str) -> bool {
 #[test]
 fn should_key_the_binary_on_every_folder_it_links() {
     let action = provision_xtask_action_contract();
-    let steps = action_steps(&action);
+    let steps = composite_action_steps(&action);
     let restore_key =
         github_actions_cache_key_of(github_actions_cache_step_with_operation(&steps, "restore"));
     let linked_folders = folders_linked_into_xtask();
@@ -262,7 +250,7 @@ fn should_resolve_a_path_dependency_inherited_from_the_workspace() {
 #[test]
 fn should_restore_and_save_the_binary_under_one_key() {
     let action = provision_xtask_action_contract();
-    let steps = action_steps(&action);
+    let steps = composite_action_steps(&action);
     assert_eq!(
         github_actions_cache_key_of(github_actions_cache_step_with_operation(&steps, "restore")),
         github_actions_cache_key_of(github_actions_cache_step_with_operation(&steps, "save")),
@@ -275,7 +263,7 @@ fn should_restore_and_save_the_binary_under_one_key() {
 #[test]
 fn should_save_the_binary_only_when_built_on_the_default_branch() {
     let action = provision_xtask_action_contract();
-    let steps = action_steps(&action);
+    let steps = composite_action_steps(&action);
     let save_condition = required_text(
         github_actions_cache_step_with_operation(&steps, "save"),
         "if",
@@ -365,7 +353,7 @@ fn write_executable_script(script_path: &Path, script_body: &str) {
 
 fn provision_step_script() -> String {
     let action = provision_xtask_action_contract();
-    for action_step in action_steps(&action) {
+    for action_step in composite_action_steps(&action) {
         if action_step.get("id").and_then(Value::as_str) == Some(BUILD_STEP_ID) {
             return required_text(action_step, "run", "the build step").to_owned();
         }

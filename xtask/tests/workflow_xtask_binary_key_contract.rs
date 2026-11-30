@@ -6,7 +6,9 @@
 
 mod contract_support;
 
-use contract_support::{provision_xtask_action_contract, required_field, required_text};
+use contract_support::{
+    composite_action_steps, provision_xtask_action_contract, required_field, required_text,
+};
 use serde_yaml::Value;
 use std::process::Command;
 
@@ -22,19 +24,26 @@ const BASELINE_CONFIGURATION: &str = "# How to run things.\n\
 
 fn build_settings_script() -> String {
     let action = provision_xtask_action_contract();
-    let action_steps = required_field(
-        required_field(&action, "runs", "the action"),
-        "steps",
-        "the action runs",
-    )
-    .as_sequence()
-    .expect("the action steps must be a sequence");
-    for action_step in action_steps {
-        if action_step.get("id").and_then(Value::as_str) == Some(BUILD_SETTINGS_STEP_ID) {
-            return required_text(action_step, "run", "the build settings step").to_owned();
+    let build_settings_step = step_with_id(&action, BUILD_SETTINGS_STEP_ID);
+    required_text(build_settings_step, "run", "the build settings step").to_owned()
+}
+
+fn step_with_id<'action>(action: &'action Value, step_id: &str) -> &'action Value {
+    for action_step in composite_action_steps(action) {
+        if action_step.get("id").and_then(Value::as_str) == Some(step_id) {
+            return action_step;
         }
     }
-    panic!("the action has no step with id {BUILD_SETTINGS_STEP_ID}");
+    panic!("the action has no step with id {step_id}");
+}
+
+fn step_with_name<'action>(action: &'action Value, step_name: &str) -> &'action Value {
+    for action_step in composite_action_steps(action) {
+        if action_step.get("name").and_then(Value::as_str) == Some(step_name) {
+            return action_step;
+        }
+    }
+    panic!("the action has no step named {step_name}");
 }
 
 /// Runs the step under the shell GitHub uses for `shell: bash` and returns the id it
@@ -132,4 +141,79 @@ fn should_count_a_table_whose_name_only_starts_like_the_aliases() {
 #[test]
 fn should_fail_the_step_when_the_configuration_is_missing() {
     assert_eq!(build_settings_id_of(None), None);
+}
+
+/// A rebuild compiles through a store of xtask's dependency objects. The
+/// tool and the store are fetched only when the binary was not restored, so
+/// a run that restores it pays nothing for them.
+#[test]
+fn should_fetch_the_compiler_cache_only_when_the_binary_was_not_restored() {
+    let action = provision_xtask_action_contract();
+    for rebuild_only_step in [
+        "Provision pinned sccache for the rebuild",
+        "Restore xtask dependency objects",
+    ] {
+        assert_eq!(
+            required_text(
+                step_with_name(&action, rebuild_only_step),
+                "if",
+                rebuild_only_step
+            ),
+            "${{ steps.xtask-binary-cache.outputs.cache-hit != 'true' }}",
+            "{rebuild_only_step} must not run when the binary was restored"
+        );
+    }
+}
+
+/// An sccache release can change its storage format; the store's key rotates
+/// on the tool-pin manifest, so the installed release must be the pinned one.
+#[test]
+fn should_install_the_sccache_release_the_tool_pins_name() {
+    let tool_pins_text = std::fs::read_to_string(
+        contract_support::repository_root().join("third-party/tool-pins/Cargo.toml"),
+    )
+    .expect("the tool-pin manifest should be readable");
+    let mut pinned_version = None;
+    for manifest_line in tool_pins_text.lines() {
+        if let Some(after_name) = manifest_line.strip_prefix("sccache = { version = \"=") {
+            pinned_version = after_name.split('"').next();
+        }
+    }
+    let pinned_version = pinned_version.expect("the tool pins name an exact sccache version");
+    let action = provision_xtask_action_contract();
+    let provision_step = step_with_name(&action, "Provision pinned sccache for the rebuild");
+    let provision_inputs = required_field(provision_step, "with", "the sccache step");
+    assert_eq!(
+        required_text(provision_inputs, "tool", "the sccache step inputs"),
+        format!("sccache@{pinned_version}")
+    );
+    assert_eq!(
+        required_text(provision_inputs, "fallback", "the sccache step inputs"),
+        "none",
+        "a missing release must fail instead of compiling an unverified tool"
+    );
+}
+
+/// A pull request's objects come from unreviewed sources, and its store would
+/// only duplicate the default branch's inside the repository's budget.
+#[test]
+fn should_save_the_dependency_objects_only_from_the_default_branch_under_the_restored_key() {
+    let action = provision_xtask_action_contract();
+    let restore_step = step_with_name(&action, "Restore xtask dependency objects");
+    let save_step = step_with_name(&action, "Save xtask dependency objects");
+    let save_condition = required_text(save_step, "if", "the dependency save step");
+    assert!(save_condition.contains("github.ref_name == github.event.repository.default_branch"));
+    assert!(save_condition.contains("was_built == 'true'"));
+    let restore_inputs = required_field(restore_step, "with", "the dependency restore step");
+    let save_inputs = required_field(save_step, "with", "the dependency save step");
+    assert_eq!(
+        required_text(restore_inputs, "key", "the dependency restore inputs"),
+        required_text(save_inputs, "key", "the dependency save inputs")
+    );
+    let store_key = required_text(save_inputs, "key", "the dependency save inputs");
+    assert!(
+        store_key.starts_with("astronomical-v2-xtask-sccache-")
+            && store_key.contains("'third-party/tool-pins/Cargo.toml'"),
+        "the store is its own family and rotates with the sccache pin"
+    );
 }
