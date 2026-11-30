@@ -87,7 +87,7 @@ async fn run_selected_acceptance_cell(storage_transition: StorageTransition) {
 
 async fn run_acceptance_cell(storage_transition: StorageTransition) {
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let model_directory = crate::common::configured_resident_sparse_moe_model_directory();
+    let model_directory = crate::common::configured_optiq_ornith_dflash2_model_directory();
     let astro_ssd_prompt_cache_directory = tempfile::tempdir()
         .expect("the acceptance should create an isolated astro SSD prompt cache directory");
     let (mut qwen3_5_engine, _, _, astro_ssd_prompt_cache_block_token_count) =

@@ -43,18 +43,13 @@ pub fn compose_forward_pass_memory_ceiling_utilization(
     // A reserve larger than the headroom means the forward workspace overran
     // its promise; surfacing it keeps the overrun visible instead of silent.
     let owner_overrun_bytes = reserved_transient_bytes.saturating_sub(unused_headroom_bytes);
-    MemoryCeilingUtilization {
+    MemoryCeilingUtilization::activation_workspace_only(
         mlx_active_memory_ceiling_bytes,
         active_memory_bytes,
         unused_headroom_bytes,
-        reserved_model_core_slack_bytes: 0,
-        reserved_context_growth_bytes: 0,
-        reserved_activation_and_workspace_bytes: reserved_transient_bytes,
-        unseated_expert_entitlement_bytes: 0,
-        unneeded_headroom_bytes: 0,
-        unexplained_headroom_bytes: 0,
+        reserved_transient_bytes,
         owner_overrun_bytes,
-    }
+    )
 }
 
 #[cfg(test)]

@@ -139,11 +139,13 @@ async fn expected_block_aligned_restored_token_count(
         &cold_astro_ssd_prompt_cache_stats_document,
         "astro_ssd_prompt_cache_block_token_count",
     );
-    let expected_restored_token_count = cold_response
-        .prompt_token_count
-        .saturating_sub(1)
-        .saturating_div(block_token_count)
-        .saturating_mul(block_token_count);
+    // The restored prefix keeps every token except the last one, including
+    // the open tail. Stopping at the last complete block under-counts it.
+    let expected_restored_token_count = cold_response.prompt_token_count.saturating_sub(1);
+    assert!(
+        block_token_count > 0,
+        "the active model must expose its block geometry"
+    );
     assert!(
         expected_restored_token_count > 0,
         "the cold prompt must complete at least one astro SSD prompt cache block: block_token_count={block_token_count} prompt_tokens={}",
@@ -171,8 +173,8 @@ fn assert_warm_request_reported_exact_restored_prefix(
             .expect("the warm performance record should report astro_ssd_prompt_cache_restored_token_count");
     assert_eq!(
         warm_astro_ssd_prompt_cache_restored_token_count, expected_restored_token_count,
-        "issue #657 dense-path guard: the warm request must report exactly the block-aligned \
-         dense restored prefix (expected {expected_restored_token_count})",
+        "the warm request must report the restored prefix, every token except the last \
+         (expected {expected_restored_token_count})",
     );
     warm_astro_ssd_prompt_cache_restored_token_count
 }

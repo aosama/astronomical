@@ -106,18 +106,13 @@ pub fn compose_flux2_klein_memory_ceiling_utilization(
     // Everything below the promise is free by design, so the unexplained
     // term stays zero and the free bytes travel through the unused remainder.
     let owner_overrun_bytes = reserved_phase_transient_bytes.saturating_sub(unused_headroom_bytes);
-    MemoryCeilingUtilization {
+    MemoryCeilingUtilization::activation_workspace_only(
         mlx_active_memory_ceiling_bytes,
         active_memory_bytes,
         unused_headroom_bytes,
-        reserved_model_core_slack_bytes: 0,
-        reserved_context_growth_bytes: 0,
-        reserved_activation_and_workspace_bytes: reserved_phase_transient_bytes,
-        unseated_expert_entitlement_bytes: 0,
-        unneeded_headroom_bytes: 0,
-        unexplained_headroom_bytes: 0,
+        reserved_phase_transient_bytes,
         owner_overrun_bytes,
-    }
+    )
 }
 
 #[cfg(test)]

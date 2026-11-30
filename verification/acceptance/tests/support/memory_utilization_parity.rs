@@ -11,12 +11,14 @@ use tokio::time::{Duration, Instant, sleep};
 
 use super::serving_rest;
 
-const NAMED_HEADROOM_FIELDS: [&str; 5] = [
+const NAMED_HEADROOM_FIELDS: [&str; 7] = [
     "reserved_model_core_slack_bytes",
     "reserved_context_growth_bytes",
     "reserved_activation_and_workspace_bytes",
     "unseated_expert_entitlement_bytes",
     "unneeded_headroom_bytes",
+    "reserved_system_wired_ceiling_bytes",
+    "reserved_mlx_buffer_cache_bytes",
 ];
 
 /// Fails when the status snapshot is missing the split or the identity does

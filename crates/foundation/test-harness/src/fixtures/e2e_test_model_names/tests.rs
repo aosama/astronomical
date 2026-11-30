@@ -43,6 +43,7 @@ fn should_return_registry_model_ids_in_the_declared_role_order() {
         expected_model_ids[9]
     );
     assert_eq!(dense_drafting_model_id(), expected_model_ids[10]);
+    assert_eq!(optiq_ornith_dflash2_model_id(), expected_model_ids[11]);
     assert_eq!(e2e_test_model_ids(), expected_model_ids);
     assert_eq!(
         required_e2e_test_model_ids(),

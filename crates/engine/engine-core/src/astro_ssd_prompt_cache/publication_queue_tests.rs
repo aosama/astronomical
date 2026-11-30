@@ -130,6 +130,68 @@ fn should_write_a_child_after_its_parent_in_queue_order() {
 }
 
 #[test]
+fn should_drop_a_deleted_block_from_the_index_and_accept_it_again() {
+    let root_directory = tempfile::tempdir().expect("a root directory");
+    let store = opened_store(root_directory.path());
+    let (root_block_key, child_block_key) = root_and_child_keys(&store);
+    store
+        .publish_host_block_with_performance_attribution(
+            &root_block_key,
+            None,
+            &block_tensors(&store.model_contract),
+            &AstroSsdPromptCacheHostTensors::new(),
+            &mut model_primitives::performance_attribution::PerformanceAttribution::disabled(),
+        )
+        .expect("the root publishes");
+    store
+        .publish_host_block_with_performance_attribution(
+            &child_block_key,
+            Some(&root_block_key),
+            &block_tensors(&store.model_contract),
+            &AstroSsdPromptCacheHostTensors::new(),
+            &mut model_primitives::performance_attribution::PerformanceAttribution::disabled(),
+        )
+        .expect("the child publishes");
+    assert!(store.holds_complete_block(&child_block_key.block_hash()));
+    assert_eq!(store.sequence_state_block_count(), 2);
+
+    std::fs::remove_dir_all(root_directory.path()).expect("the directory is removed");
+
+    assert!(!store.holds_complete_block(&root_block_key.block_hash()));
+    assert!(!store.holds_complete_block(&child_block_key.block_hash()));
+    assert_eq!(store.sequence_state_block_count(), 0);
+
+    store
+        .publish_host_block_with_performance_attribution(
+            &root_block_key,
+            None,
+            &block_tensors(&store.model_contract),
+            &AstroSsdPromptCacheHostTensors::new(),
+            &mut model_primitives::performance_attribution::PerformanceAttribution::disabled(),
+        )
+        .expect("the root is written again");
+    store
+        .publish_host_block_with_performance_attribution(
+            &child_block_key,
+            Some(&root_block_key),
+            &block_tensors(&store.model_contract),
+            &AstroSsdPromptCacheHostTensors::new(),
+            &mut model_primitives::performance_attribution::PerformanceAttribution::disabled(),
+        )
+        .expect("the child is written again");
+    assert!(store.has_kv_block(&child_block_key.block_hash()));
+    assert_eq!(store.sequence_state_block_count(), 2);
+}
+
+#[test]
+fn should_refuse_a_block_the_index_has_never_held() {
+    let root_directory = tempfile::tempdir().expect("a root directory");
+    let store = opened_store(root_directory.path());
+    let (root_block_key, _) = root_and_child_keys(&store);
+    assert!(!store.holds_complete_block(&root_block_key.block_hash()));
+}
+
+#[test]
 fn should_drop_a_child_whose_parent_was_never_written_and_still_drain() {
     let root_directory = tempfile::tempdir().expect("a root directory");
     let store = opened_store(root_directory.path());

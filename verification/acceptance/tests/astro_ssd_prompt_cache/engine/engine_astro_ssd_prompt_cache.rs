@@ -1,7 +1,8 @@
-//! `astro_ssd_prompt_cache` acceptance journeys over the resident sparse MoE role.
+//! `astro_ssd_prompt_cache` acceptance journeys over the OptiQ Ornith DFlash2 pack.
 //!
-//! Every journey in this binary runs the resident sparse MoE role
-//! (`resident_sparse_moe`) because it measures `astro_ssd_prompt_cache` behaviour, not expert
+//! Every journey in this binary runs `optiq_ornith_dflash2`
+//! (`Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2`) because it measures
+//! `astro_ssd_prompt_cache` behaviour, not expert
 //! paging: the surfaces under test (`astro_ssd_prompt_cache` disabled, `astro_ssd_prompt_cache` miss memory, restore
 //! peak, parity, block reporting, partial tail reuse, startup cleanup
 //! attribution, and the vision journeys) are identical in resident mode. The
@@ -61,7 +62,7 @@ async fn should_restore_astro_ssd_prompt_cache_blocks_and_report_astro_ssd_promp
 
 async fn run_astro_ssd_prompt_cache_restore_acceptance() {
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let model_directory = crate::common::configured_resident_sparse_moe_model_directory();
+    let model_directory = crate::common::configured_optiq_ornith_dflash2_model_directory();
     let acceptance_outcome = run_astro_ssd_prompt_cache_parity_acceptance(
         &model_directory,
         astro_ssd_prompt_cache_eligible_prompt_token_ids(
@@ -89,7 +90,7 @@ async fn run_astro_ssd_prompt_cache_restore_acceptance() {
 async fn should_preserve_tokens_after_astro_ssd_prompt_cache_restore() {
     require_astro_ssd_prompt_cache_acceptance_completion(async {
         let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-        let model_directory = crate::common::configured_resident_sparse_moe_model_directory();
+        let model_directory = crate::common::configured_optiq_ornith_dflash2_model_directory();
         let acceptance_outcome = run_astro_ssd_prompt_cache_parity_acceptance(
             &model_directory,
             astro_ssd_prompt_cache_eligible_prompt_token_ids(
@@ -131,7 +132,7 @@ async fn should_restore_exact_astro_ssd_prompt_cache_parity_for_one_selected_lar
             [2_048, 4_096].contains(&configured_prefill_chunk_tokens),
             "the selected astro-ssd-prompt-cache prefill acceptance size must be 2048 or 4096"
         );
-        let model_directory = crate::common::configured_resident_sparse_moe_model_directory();
+        let model_directory = crate::common::configured_optiq_ornith_dflash2_model_directory();
         let prompt_artifact = Qwen3_5ArtifactValidator::new()
             .validate(&model_directory, 20_480)
             .expect("the selected acceptance artifact should validate for prompt preparation");
