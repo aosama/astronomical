@@ -109,9 +109,11 @@ const HOME_IDEA_CHOICES: Readonly<Record<HomeIdeaKind, readonly string[]>> = {
     "Plan a week of easy dinners",
     "Help me write a thank-you note to a neighbour",
   ],
+  // Scenes with nothing to spell. A poster or a card is mostly lettering,
+  // and the image model misspells the words.
   [HomeIdeaKind.PICTURES]: [
-    "Draw a birthday card for my mum",
-    "Draw a poster for a garage sale",
+    "Draw a cosy reading nook by a rainy window",
+    "Draw a bunch of spring flowers for my mum",
     "Draw a cosy cabin in the snow",
   ],
   [HomeIdeaKind.LOOK]: [
