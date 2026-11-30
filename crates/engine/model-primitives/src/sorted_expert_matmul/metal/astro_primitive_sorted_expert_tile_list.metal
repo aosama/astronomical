@@ -14,6 +14,8 @@
 // @template BM int
 // @template E int
 // @compile-with BM=96 E=256
+// @compile-with BM=128 E=256
+// @compile-with BM=64 E=256
 // @compile-with BM=64 E=4
 // @contract direct_mlx::sorted_expert_tiled_matmul
 // @probe sorted_expert_tiled_matmul

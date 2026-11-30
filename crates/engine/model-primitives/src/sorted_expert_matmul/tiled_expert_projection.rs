@@ -8,8 +8,8 @@
 //! (`astro_primitive_sorted_expert_tile_list`); the multiply then runs one
 //! threadgroup per (row tile, 64-column block).
 //!
-//! The kernels read 4-bit and 6-bit group-64 stacks with bf16 scales, one
-//! kernel pair a width. A stack's width is read from its own shape, and a
+//! The kernels read 2-bit, 4-bit and 6-bit group-64 stacks with bf16 scales,
+//! one kernel pair a width. A stack's width is read from its own shape, and a
 //! width whose kernels were not declared (its probe did not pass) is refused,
 //! so the chunk keeps MLX's route.
 
@@ -22,9 +22,11 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 use crate::metal_kernel_declaration::declare_metal_kernel;
 use crate::metal_kernel_template::integer;
 use crate::metal_kernels::{
+    ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_2BIT_TOKEN_ROWS,
     ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_4BIT_TOKEN_ROWS,
     ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_6BIT_TOKEN_ROWS,
-    ASTRO_PRIMITIVE_SORTED_EXPERT_TILE_LIST, ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_4BIT,
+    ASTRO_PRIMITIVE_SORTED_EXPERT_TILE_LIST, ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_2BIT,
+    ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_4BIT,
     ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_6BIT,
 };
 use metal_kernel_declarations::MetalKernelSource;
@@ -41,19 +43,26 @@ const TILE_LIST_THREADS: i32 = 1_024;
 /// Weight steps are one 64-value quantization group deep.
 const STEP_DEPTH: i32 = 64;
 /// The weight bit widths the tiled kernels read, each with its own kernels.
-/// Both widths run the same schedules below, which were raced at 4 bits;
-/// 6-bit stacks took 26.3% less GPU time than MLX's sorted route with them
-/// (2,048 tokens), but no other tile shape was raced at 6 bits.
-pub const TILED_WEIGHT_BITS: [i32; 2] = [4, 6];
+/// The schedules below were raced at 4 bits; 6-bit stacks took 26.3% less
+/// GPU time than MLX's sorted route with them (2,048 tokens), but no other
+/// tile shape was raced at 6 bits. 2-bit uses the same schedule and MLX's
+/// 2-bit dequantize. On Ornith 1.5 122B shapes at 4,096 tokens, four layers
+/// took 10.2% less GPU time than MLX's sorted route (12 of 12 rounds).
+pub const TILED_WEIGHT_BITS: [i32; 3] = [2, 4, 6];
 
 /// How a multiply's rows are tiled and its threadgroups laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TiledExpertSchedule {
-    /// Rows of one expert a tile holds: 64 or 96 (32 a simdgroup).
+    /// Rows of one expert a tile holds. A positive multiple of 32, one row
+    /// simdgroup. The served path uses 96 for gate and up and 64 for down.
+    /// At Ornith 1.5 122B shapes and 4,096 tokens, 128-row tiles on both
+    /// multiplies stayed within GPU spread and 64-row tiles on both were
+    /// slower, so those constants stay. 128-row tiles were also slower on a
+    /// 35B prompt.
     pub rows_per_tile: i32,
     /// 0: grid (column block, tile). Otherwise the tile on the grid's x
     /// axis in groups of this many tiles, so a row tile's column blocks run
-    /// next to each other and share its rows in the GPU's caches.
+    /// next to each other and reuse the rows they just read.
     pub tiles_per_grid_group: i32,
 }
 
@@ -74,6 +83,40 @@ pub const DOWN_SCHEDULE: TiledExpertSchedule = TiledExpertSchedule {
     rows_per_tile: 64,
     tiles_per_grid_group: 32,
 };
+
+/// Refuses a schedule the grid cannot cover. The row simdgroups are
+/// `rows_per_tile / 32`, so any other count leaves rows of a full tile with
+/// no simdgroup and would change bits.
+fn require_launchable_schedule(
+    schedule: TiledExpertSchedule,
+) -> Result<(), SortedExpertProjectionError> {
+    if schedule.rows_per_tile <= 0 || schedule.rows_per_tile % 32 != 0 {
+        return Err(unsupported(format!(
+            "{} rows a tile: the tiled kernels need a positive multiple of 32",
+            schedule.rows_per_tile
+        )));
+    }
+    if schedule.tiles_per_grid_group < 0 {
+        return Err(unsupported(format!(
+            "{} tiles a grid group: zero is the plain layout, and a group is positive",
+            schedule.tiles_per_grid_group
+        )));
+    }
+    Ok(())
+}
+
+/// The gate/up and down kernels of `width`, when `requested` asks for it.
+fn declared_width(
+    requested: &[i32],
+    width: i32,
+    gate_up_swiglu: &MetalKernelSource,
+    matmul: &MetalKernelSource,
+) -> Result<Option<TiledKernelPair>, MlxRuntimeError> {
+    if !requested.contains(&width) {
+        return Ok(None);
+    }
+    Ok(Some(TiledKernelPair::declare(gate_up_swiglu, matmul)?))
+}
 
 /// The gate/up and down kernels of one weight bit width.
 struct TiledKernelPair {
@@ -97,6 +140,7 @@ impl TiledKernelPair {
 /// declared once and shared by every expert layer.
 pub struct TiledExpertKernels {
     tile_list: MlxMetalKernel,
+    two_bit: Option<TiledKernelPair>,
     four_bit: Option<TiledKernelPair>,
     six_bit: Option<TiledKernelPair>,
     /// `[rows, max tiles]` int32 arrays already uploaded: a chunk makes the
@@ -123,26 +167,26 @@ impl TiledExpertKernels {
     /// any other width is refused. Widths outside `TILED_WEIGHT_BITS` are
     /// ignored.
     pub fn declare_for_weight_bits(weight_bits: &[i32]) -> Result<Self, MlxRuntimeError> {
-        let four_bit = if weight_bits.contains(&4) {
-            Some(TiledKernelPair::declare(
-                &ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_4BIT_TOKEN_ROWS,
-                &ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_4BIT,
-            )?)
-        } else {
-            None
-        };
-        let six_bit = if weight_bits.contains(&6) {
-            Some(TiledKernelPair::declare(
-                &ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_6BIT_TOKEN_ROWS,
-                &ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_6BIT,
-            )?)
-        } else {
-            None
-        };
         Ok(Self {
             tile_list: declare_metal_kernel(&ASTRO_PRIMITIVE_SORTED_EXPERT_TILE_LIST, &[])?,
-            four_bit,
-            six_bit,
+            two_bit: declared_width(
+                weight_bits,
+                2,
+                &ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_2BIT_TOKEN_ROWS,
+                &ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_2BIT,
+            )?,
+            four_bit: declared_width(
+                weight_bits,
+                4,
+                &ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_4BIT_TOKEN_ROWS,
+                &ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_4BIT,
+            )?,
+            six_bit: declared_width(
+                weight_bits,
+                6,
+                &ASTRO_PRIMITIVE_SORTED_EXPERT_GATE_UP_SWIGLU_6BIT_TOKEN_ROWS,
+                &ASTRO_PRIMITIVE_SORTED_EXPERT_TILED_MATMUL_6BIT,
+            )?,
             bounds_arrays: RefCell::default(),
         })
     }
@@ -151,6 +195,9 @@ impl TiledExpertKernels {
     #[must_use]
     pub fn weight_bits(&self) -> Vec<i32> {
         let mut weight_bits = Vec::new();
+        if self.two_bit.is_some() {
+            weight_bits.push(2);
+        }
         if self.four_bit.is_some() {
             weight_bits.push(4);
         }
@@ -167,6 +214,7 @@ impl TiledExpertKernels {
         weight_bits: i32,
     ) -> Result<&TiledKernelPair, SortedExpertProjectionError> {
         let kernel_pair = match weight_bits {
+            2 => self.two_bit.as_ref(),
             4 => self.four_bit.as_ref(),
             6 => self.six_bit.as_ref(),
             _ => None,
@@ -210,10 +258,32 @@ struct RowTiles {
 pub fn sorted_expert_swiglu_from_token_rows(
     runtime: &MlxRuntime,
     kernels: &TiledExpertKernels,
+    routing: (&MlxArray, &MlxArray, &MlxArray),
+    experts_per_token: i32,
+    stacks: (&ExpertStack<'_>, &ExpertStack<'_>),
+) -> Result<MlxArray, SortedExpertProjectionError> {
+    sorted_expert_swiglu_from_token_rows_with_schedule(
+        runtime,
+        kernels,
+        routing,
+        experts_per_token,
+        stacks,
+        GATE_UP_SCHEDULE,
+    )
+}
+
+/// The same multiply as [`sorted_expert_swiglu_from_token_rows`] on `schedule`.
+/// The served path passes [`GATE_UP_SCHEDULE`]. A race passes another row
+/// count so the served constants stay put until that race wins.
+pub fn sorted_expert_swiglu_from_token_rows_with_schedule(
+    runtime: &MlxRuntime,
+    kernels: &TiledExpertKernels,
     (token_rows, sorted_order, sorted_expert_ids): (&MlxArray, &MlxArray, &MlxArray),
     experts_per_token: i32,
     (gate, up): (&ExpertStack<'_>, &ExpertStack<'_>),
+    schedule: TiledExpertSchedule,
 ) -> Result<MlxArray, SortedExpertProjectionError> {
+    require_launchable_schedule(schedule)?;
     let gate_shape = tiled_stack_shape(gate)?;
     if tiled_stack_shape(up)? != gate_shape {
         return Err(unsupported(
@@ -236,7 +306,7 @@ pub fn sorted_expert_swiglu_from_token_rows(
         kernels,
         sorted_expert_ids,
         (row_count, expert_count),
-        GATE_UP_SCHEDULE,
+        schedule,
     )?;
     let activated = run_tiled_kernel(
         runtime,
@@ -254,7 +324,7 @@ pub fn sorted_expert_swiglu_from_token_rows(
             sorted_order,
         ],
         &TiledLaunch {
-            schedule: GATE_UP_SCHEDULE,
+            schedule,
             row_count,
             output_width,
             input_width,
@@ -276,6 +346,27 @@ pub fn tiled_sorted_expert_matmul(
     experts: &ExpertStack<'_>,
     sorted_expert_ids: &MlxArray,
 ) -> Result<MlxArray, SortedExpertProjectionError> {
+    tiled_sorted_expert_matmul_with_schedule(
+        runtime,
+        kernels,
+        rows,
+        experts,
+        sorted_expert_ids,
+        DOWN_SCHEDULE,
+    )
+}
+
+/// The same multiply as [`tiled_sorted_expert_matmul`] on `schedule`.
+/// The served path passes [`DOWN_SCHEDULE`].
+pub fn tiled_sorted_expert_matmul_with_schedule(
+    runtime: &MlxRuntime,
+    kernels: &TiledExpertKernels,
+    rows: &MlxArray,
+    experts: &ExpertStack<'_>,
+    sorted_expert_ids: &MlxArray,
+    schedule: TiledExpertSchedule,
+) -> Result<MlxArray, SortedExpertProjectionError> {
+    require_launchable_schedule(schedule)?;
     let TiledStackShape {
         expert_count,
         output_width,
@@ -291,7 +382,7 @@ pub fn tiled_sorted_expert_matmul(
         kernels,
         sorted_expert_ids,
         (row_count, expert_count),
-        DOWN_SCHEDULE,
+        schedule,
     )?;
     let down_inputs = [
         &flat_rows,
@@ -306,7 +397,7 @@ pub fn tiled_sorted_expert_matmul(
         &kernel_pair.matmul,
         &down_inputs,
         &TiledLaunch {
-            schedule: DOWN_SCHEDULE,
+            schedule,
             row_count,
             output_width,
             input_width,
@@ -495,4 +586,50 @@ fn run_tiled_kernel(
         &template_arguments,
     )?;
     last_output(&mut outputs)
+}
+
+#[cfg(test)]
+mod tiled_expert_schedule_tests {
+    use super::{
+        DOWN_SCHEDULE, GATE_UP_SCHEDULE, TiledExpertSchedule, require_launchable_schedule,
+    };
+
+    #[test]
+    fn should_refuse_a_row_tile_the_grid_cannot_cover() {
+        let off_multiple = TiledExpertSchedule {
+            rows_per_tile: 100,
+            tiles_per_grid_group: 32,
+        };
+        let negative_rows = TiledExpertSchedule {
+            rows_per_tile: -32,
+            tiles_per_grid_group: 32,
+        };
+        let negative_group = TiledExpertSchedule {
+            rows_per_tile: 64,
+            tiles_per_grid_group: -1,
+        };
+        assert!(require_launchable_schedule(off_multiple).is_err());
+        assert!(require_launchable_schedule(negative_rows).is_err());
+        assert!(require_launchable_schedule(negative_group).is_err());
+    }
+
+    #[test]
+    fn should_refuse_a_zero_row_tile() {
+        let zero_rows = TiledExpertSchedule {
+            rows_per_tile: 0,
+            tiles_per_grid_group: 0,
+        };
+        assert!(require_launchable_schedule(zero_rows).is_err());
+    }
+
+    #[test]
+    fn should_accept_the_served_schedules_and_one_simdgroup() {
+        let one_simdgroup = TiledExpertSchedule {
+            rows_per_tile: 32,
+            tiles_per_grid_group: 0,
+        };
+        assert!(require_launchable_schedule(GATE_UP_SCHEDULE).is_ok());
+        assert!(require_launchable_schedule(DOWN_SCHEDULE).is_ok());
+        assert!(require_launchable_schedule(one_simdgroup).is_ok());
+    }
 }

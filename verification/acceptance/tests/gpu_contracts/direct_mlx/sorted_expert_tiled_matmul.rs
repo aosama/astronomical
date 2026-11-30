@@ -1,5 +1,5 @@
 //! Component contract of the tiled sorted-expert multiplies against MLX, at
-//! 4-bit and at 6-bit:
+//! 2-bit, 4-bit and 6-bit:
 //! the gate/up kernel's SwiGLU against MLX's two sorted `gather_qmm`s on the
 //! sorted copy of the rows followed by MLX's compiled SwiGLU, and the plain
 //! kernel against MLX's sorted `gather_qmm`, bit for bit.
@@ -47,6 +47,17 @@ const ORNITH_35B_A3B_LAYER: LayerWidths = LayerWidths {
     expert_width: 512,
 };
 
+/// Ornith 1.5 122B mixed-2bit widths: hidden 3,072, expert width 1,024.
+/// Thirty-two experts, not the model's 256: one 256-expert bf16 source of
+/// these widths is 1.5 GB, and this contract's runtime allows 4 GB of active
+/// memory, most of it already in use when the source is drawn. The multiply's
+/// shape is the widths; the expert count only names weight rows.
+const ORNITH_122B_LAYER: LayerWidths = LayerWidths {
+    expert_count: 32,
+    hidden_width: 3_072,
+    expert_width: 1_024,
+};
+
 // --- positive ---
 
 #[test]
@@ -62,6 +73,14 @@ fn should_give_mlx_bits_for_gate_up_swiglu_and_down_on_uneven_routing() {
             2_716,
         );
     }
+}
+
+#[test]
+#[ignore = "runs custom Metal kernels on the GPU"]
+#[serial]
+fn should_give_mlx_bits_at_an_ornith_122b_mixed_2bit_layer_over_a_2048_token_chunk() {
+    let flat_expert_ids = skewed_flat_expert_ids(2_048, 8, ORNITH_122B_LAYER.expert_count);
+    assert_layer_matches_mlx((ORNITH_122B_LAYER, 2), &flat_expert_ids, 8, 2_726);
 }
 
 #[test]
@@ -131,6 +150,16 @@ fn should_refuse_an_eight_bit_stack_instead_of_misreading_it() {
 
 /// A width whose probe did not pass has no kernels, so its stacks are
 /// refused and keep MLX's route.
+#[test]
+#[ignore = "runs MLX on the GPU"]
+#[serial]
+fn should_refuse_a_two_bit_stack_when_only_the_four_bit_kernels_were_kept() {
+    assert!(matches!(
+        project_four_rows((8, 128, 128), 2, (2_727, &[4])),
+        Err(SortedExpertProjectionError::UnsupportedQuantization { .. })
+    ));
+}
+
 #[test]
 #[ignore = "runs MLX on the GPU"]
 #[serial]

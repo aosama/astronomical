@@ -1,7 +1,7 @@
-// Body shared by the tiled sorted-expert 4-bit and 6-bit matmuls, which
-// declare its inputs and template integers in their signature blocks and
-// define:
-// - WEIGHT_BITS: 4 or 6, the bits of every packed weight;
+// Body shared by the tiled sorted-expert 2-bit, 4-bit and 6-bit matmuls,
+// which declare its inputs and template integers in their signature blocks
+// and define:
+// - WEIGHT_BITS: 2, 4 or 6, the bits of every packed weight;
 // - SOURCE_ROW(sorted_row): the row of X a sorted row is read from;
 // - PAIRED: 1 when the 64-row weight tile pairs gate and up rows of the same
 //   32 output columns and the epilogue writes MLX's compiled SwiGLU of them,
