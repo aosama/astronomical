@@ -1208,10 +1208,11 @@ jobs:
   # lane leaves off), so it runs in parallel with the build job, which it
   # would only slow down, and finishes well inside that job's minutes. The
   # xtask unit tests and the standalone builds below join it for the same reason.
-  # It restores none of the build job's `github_actions_cache` entries: the shared registry archive
+  # It restores neither of the build job's large `github_actions_cache` entries: the shared registry archive
   # (~95 MB, ~4 s to restore) holds the whole workspace's downloads, and the
   # shared sccache archive (~186 MB) is almost entirely objects this crate
-  # never compiles. Its own small sccache directory, under its own prune
+  # never compiles. The one entry it shares is the small xtask binary, and
+  # only when the kernel check runs. Its own small sccache directory, under its own prune
   # family, holds the crate's Rust graph and the cc-compiled C file (cc routes
   # the compiler through an sccache RUSTC_WRAPPER); the Objective-C bridge
   # always recompiles because sccache refuses -fmodules, a sub-second cost.
@@ -1270,6 +1271,18 @@ jobs:
         with:
           tool: sccache@0.19.0
           fallback: none
+      # The kernel check is three xtask commands. Through `cargo xtask` they
+      # made this lane compile xtask itself: when a change opened only the
+      # kernel check, 37 of the step's 95 seconds went to rustup downloading
+      # the toolchain (10), cargo downloading 68 crates and compiling xtask
+      # (26), all to run a binary the classifier and the build already restore
+      # from the github_actions_cache. Restored here, the step needs neither a
+      # toolchain nor a registry. Before any cargo command of this lane, so a
+      # rebuild on a miss uses the action's own sccache store and server, not
+      # this lane's.
+      - name: Provision the xtask binary
+        if: ${{ needs.detect-changes.outputs.metal_kernel_check_required == 'true' }}
+        uses: ./.github/actions/provision-xtask
       - name: Restore Neural Engine sccache from the github_actions_cache
         id: neural-engine-sccache-cache
         uses: ./.github/actions/astronomical-cache
@@ -1329,9 +1342,9 @@ jobs:
       - name: Compile every Metal kernel offline
         if: ${{ needs.detect-changes.outputs.metal_kernel_check_required == 'true' }}
         run: |
-          cargo xtask bootstrap-native-dependencies
-          cargo xtask provision-bindgen-headers
-          cargo xtask check-metal-kernels --fresh
+          xtask bootstrap-native-dependencies
+          xtask provision-bindgen-headers
+          xtask check-metal-kernels --fresh
         timeout-minutes: 15
       - name: Run the shared test-fixture unit tests
         if: ${{ needs.detect-changes.outputs.test_fixture_tests_required == 'true' }}

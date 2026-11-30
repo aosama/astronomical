@@ -22,7 +22,7 @@ description: 'Restores the xtask binary for these exact sources, or builds it, a
 # cache: 33 seconds in the classifier and 55 in the macOS build, of which about
 # 7 install the toolchain and the rest compile dependencies; xtask's own code
 # compiles in under a second. Any pull request that changes xtask, a crate it
-# links or the lockfile pays that in both jobs. On a miss the action therefore
+# links or the lockfile pays that in every job that provisions it. On a miss the action therefore
 # installs the pinned sccache, restores a small store of xtask's dependency
 # objects that the default branch saved, and compiles through it, so only what
 # the pull request changed is compiled. The store is saved by the default

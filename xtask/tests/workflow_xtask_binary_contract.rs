@@ -6,8 +6,8 @@
 mod contract_support;
 
 use contract_support::{
-    composite_action_steps, provision_xtask_action_contract, repository_root, required_field,
-    required_text, workflow_contract,
+    composite_action_steps, find_step_by_name, provision_xtask_action_contract, repository_root,
+    required_field, required_job, required_text, steps_of, workflow_contract,
 };
 use serde_yaml::Value;
 use serial_test::serial;
@@ -308,8 +308,46 @@ fn should_provision_after_checkout_and_before_every_direct_xtask_command() {
         }
     }
     assert_eq!(
-        provisioning_job_count, 2,
-        "the classifier and the macOS build provision the binary"
+        provisioning_job_count, 3,
+        "the classifier, the macOS build and the changed-part lane provision the binary"
+    );
+}
+
+const CHANGED_PART_JOB_ID: &str = "neural-engine";
+const KERNEL_CHECK_STEP_NAME: &str = "Compile every Metal kernel offline";
+
+/// `cargo xtask` in the kernel check compiled xtask in a lane that otherwise needs no
+/// toolchain for it: rustup's download, the crate downloads and the compile were 37 of
+/// the step's 95 seconds. The provisioning is opened by the same classifier output as
+/// the check, so the lane never restores a binary no step runs, nor runs one it lacks.
+#[test]
+fn should_run_the_kernel_check_on_the_provisioned_binary() {
+    let workflow = workflow_contract();
+    let lane_steps = steps_of(
+        required_job(&workflow, CHANGED_PART_JOB_ID),
+        CHANGED_PART_JOB_ID,
+    );
+    let kernel_check_step = find_step_by_name(&lane_steps, KERNEL_CHECK_STEP_NAME);
+    let kernel_check_commands = required_text(kernel_check_step, "run", "the kernel check step");
+    assert!(runs_xtask_directly(kernel_check_commands));
+    assert!(
+        !kernel_check_commands.contains("cargo xtask"),
+        "cargo xtask compiles xtask in this lane instead of using the restored binary"
+    );
+    let mut provisioning_condition = None;
+    for lane_step in &lane_steps {
+        if step_uses(lane_step, PROVISION_ACTION_REFERENCE) {
+            provisioning_condition = Some(required_text(lane_step, "if", "the provision step"));
+        }
+    }
+    assert_eq!(
+        provisioning_condition,
+        Some(required_text(
+            kernel_check_step,
+            "if",
+            "the kernel check step"
+        )),
+        "the binary is provisioned exactly when the kernel check runs"
     );
 }
 
