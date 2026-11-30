@@ -54,6 +54,10 @@ name = "workflow_verified_work_contract"
 path = "tests/workflow_verified_work_contract.rs"
 
 [[test]]
+name = "workflow_unit_slices_contract"
+path = "tests/workflow_unit_slices_contract.rs"
+
+[[test]]
 name = "integration_classify_scope_journeys"
 path = "tests/integration_classify_scope_journeys.rs"
 
