@@ -124,7 +124,14 @@ jobs:
       contents: read
       actions: write
     concurrency:
-      group: macos-integration-${{ github.event_name }}-${{ github.ref }}
+      # A pull request keeps one group, so a newer push waits its turn behind
+      # the run in flight. Every other run has a group of its own: GitHub
+      # keeps only one waiting job a group and cancels the one it replaces,
+      # so three merges in quick succession used to cancel the middle
+      # default-branch run and leave a failed verdict on its commit (issue
+      # #2795). Two runs saving the same github_actions_cache key at once is
+      # harmless: the second save is refused and its step continues.
+      group: macos-integration-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
       # Never cancel an in-flight required check. A cancelled run with this job
       # name blocks merge even when a later run on the same SHA is green.
       cancel-in-progress: false
@@ -579,7 +586,9 @@ jobs:
     name: macOS Swift and Node contracts
     runs-on: xcode-27
     concurrency:
-      group: macos-swift-node-${{ github.event_name }}-${{ github.ref }}
+      # One group a pull request and one a run elsewhere, for the reason given
+      # beside the macOS build lane's group.
+      group: macos-swift-node-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
       # Never cancel an in-flight contract check. A cancelled run leaves the
       # check name in an unresolved state that blocks reading the PR.
       cancel-in-progress: false
