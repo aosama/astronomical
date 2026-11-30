@@ -586,6 +586,8 @@ jobs:
     name: macOS Swift and Node contracts
     runs-on: xcode-27
     concurrency:
+      # One group a pull request and one a run elsewhere, for the reason given
+      # beside the macOS build lane's group.
       group: macos-swift-node-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
       # Never cancel an in-flight contract check. A cancelled run leaves the
       # check name in an unresolved state that blocks reading the PR.
