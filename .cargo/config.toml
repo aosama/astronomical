@@ -574,7 +574,8 @@ test-quantization-mixture-of-experts = "run -p xtask -- test-run --package astro
 # clippy::too_many_lines (the 80-line budget, no exemptions) and
 # `cargo xtask crap-baseline` ratchets complexity against the
 # crap-baseline.json committed at HEAD as a hard failure: a baseline function
-# may not grow, and a function the baseline does not list yet may not exceed
+# may not grow past cyclomatic complexity 8 (below that it grows freely, so
+# small helpers can take an early return), and a function the baseline does not list yet may not exceed
 # cyclomatic complexity 15 unless crap-admissions.json names it with a
 # reason. `cargo xtask crap-baseline --write` regenerates the baseline from
 # the current tree only after that check passes, so a plain commit cannot

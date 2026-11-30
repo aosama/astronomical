@@ -5,7 +5,8 @@ use serde_json::json;
 
 use crate::crap_baseline::admissions::parse_admissions;
 use crate::crap_baseline::verdict::{
-    MAXIMUM_NEW_FUNCTION_CYCLOMATIC_COMPLEXITY, judge_delta_report,
+    MAXIMUM_FREE_GROWTH_CYCLOMATIC_COMPLEXITY, MAXIMUM_NEW_FUNCTION_CYCLOMATIC_COMPLEXITY,
+    judge_delta_report,
 };
 use crate::crap_baseline::{
     BASELINE_RELATIVE_PATH, CrapBaselineInvocation, CrapReportSource, run_with_source,
@@ -171,7 +172,60 @@ fn should_refuse_a_baseline_function_that_grew() {
     assert!(!verdict.passes());
     assert_eq!(
         verdict.grown_functions,
-        vec!["src/parse.rs:parse_command baseline_crap=342 crap=380".to_owned()]
+        vec!["src/parse.rs:parse_command baseline_crap=342 crap=380 cyclomatic=19".to_owned()]
+    );
+}
+
+#[test]
+fn should_let_a_small_baseline_function_grow_up_to_the_free_growth_limit() {
+    let report = delta_report(
+        vec![
+            delta_entry("src/parse.rs", "flag_value", "regressed", 2.0),
+            delta_entry(
+                "src/parse.rs",
+                "parse_at_limit",
+                "regressed",
+                MAXIMUM_FREE_GROWTH_CYCLOMATIC_COMPLEXITY,
+            ),
+        ],
+        0,
+    );
+    let verdict = judge_delta_report(&report, &no_admissions()).expect("the report parses");
+    assert!(verdict.passes());
+    assert!(verdict.grown_functions.is_empty());
+}
+
+#[test]
+fn should_refuse_a_fractional_growth_just_over_the_free_growth_limit() {
+    let report = delta_report(
+        vec![delta_entry(
+            "src/parse.rs",
+            "parse_fractional",
+            "regressed",
+            MAXIMUM_FREE_GROWTH_CYCLOMATIC_COMPLEXITY + 0.5,
+        )],
+        0,
+    );
+    let verdict = judge_delta_report(&report, &no_admissions()).expect("the report parses");
+    assert_eq!(verdict.grown_functions.len(), 1);
+}
+
+#[test]
+fn should_refuse_a_baseline_function_that_grew_one_step_past_the_free_growth_limit() {
+    let report = delta_report(
+        vec![delta_entry(
+            "src/parse.rs",
+            "parse_past_limit",
+            "regressed",
+            MAXIMUM_FREE_GROWTH_CYCLOMATIC_COMPLEXITY + 1.0,
+        )],
+        0,
+    );
+    let verdict = judge_delta_report(&report, &no_admissions()).expect("the report parses");
+    assert!(!verdict.passes());
+    assert_eq!(
+        verdict.grown_functions,
+        vec!["src/parse.rs:parse_past_limit baseline_crap=72 crap=90 cyclomatic=9".to_owned()]
     );
 }
 
