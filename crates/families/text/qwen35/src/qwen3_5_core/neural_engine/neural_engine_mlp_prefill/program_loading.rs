@@ -432,17 +432,7 @@ pub fn weight_as_fp16_bits(
     runtime
         .evaluate_arrays(&[&half_precision])
         .map_err(read_failure)?;
-    float16_bits(runtime, &half_precision)
-}
-
-/// The raw float16 bits of an evaluated array. On 64-bit ARM this is
-/// `to_vec_f16_bits`; elsewhere it is the uint16 reinterpret in
-/// `copy_float16_bits`.
-fn float16_bits(
-    runtime: &MlxRuntime,
-    half_precision: &mlx_bridge::MlxArray,
-) -> Result<Vec<u16>, &'static str> {
-    runtime_integration::copy_float16_bits(runtime, half_precision).map_err(read_failure)
+    half_precision.to_vec_f16_bits().map_err(read_failure)
 }
 
 fn runtime_read_failure(_runtime_error: runtime_integration::MlxRuntimeError) -> &'static str {

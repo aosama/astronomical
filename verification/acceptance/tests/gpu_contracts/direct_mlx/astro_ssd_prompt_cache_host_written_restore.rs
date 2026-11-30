@@ -46,12 +46,10 @@ async fn should_restore_every_published_element_bit_for_bit_from_host_written_fi
         );
         let loaded_block_state = load_published_block_state(&runtime, &store, &block_key);
         assert_elements_match_bit_for_bit(
-            &runtime,
             &loaded_block_state.sequence_state_tensors,
             &sequence_state_tensors,
         );
         assert_elements_match_bit_for_bit(
-            &runtime,
             &loaded_block_state.boundary_state_tensors,
             &boundary_state_tensors,
         );
@@ -123,14 +121,10 @@ fn replace_first_tensor_with_patterned_view(
     tensors.insert(tensor_name, strided_view);
 }
 
-fn element_bits(runtime: &MlxRuntime, tensor: &MlxArray) -> Vec<u32> {
+fn element_bits(tensor: &MlxArray) -> Vec<u32> {
     match tensor.dtype() {
-        MlxDtype::BFloat16 => widened_bits(
-            runtime_integration::copy_bfloat16_bits(runtime, tensor).expect("bfloat16 copies"),
-        ),
-        MlxDtype::Float16 => widened_bits(
-            runtime_integration::copy_float16_bits(runtime, tensor).expect("float16 copies"),
-        ),
+        MlxDtype::BFloat16 => widened_bits(tensor.to_vec_bf16_bits().expect("bfloat16 copies")),
+        MlxDtype::Float16 => widened_bits(tensor.to_vec_f16_bits().expect("float16 copies")),
         MlxDtype::Float32 => tensor
             .to_vec_f32()
             .expect("float32 copies")
@@ -146,7 +140,6 @@ fn widened_bits(sixteen_bit_elements: Vec<u16>) -> Vec<u32> {
 }
 
 fn assert_elements_match_bit_for_bit(
-    runtime: &MlxRuntime,
     loaded_tensors: &HashMap<String, MlxArray>,
     published_tensors: &HashMap<String, MlxArray>,
 ) {
@@ -159,7 +152,7 @@ fn assert_elements_match_bit_for_bit(
             "{tensor_name}"
         );
         assert!(
-            element_bits(runtime, loaded_tensor) == element_bits(runtime, published_tensor),
+            element_bits(loaded_tensor) == element_bits(published_tensor),
             "{tensor_name} should restore bit for bit"
         );
     }

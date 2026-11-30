@@ -1641,9 +1641,9 @@ dependencies = [
 
 [[package]]
 name = "mlx-bridge"
-version = "0.32.5-alpha.1"
+version = "0.32.5-alpha.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6232d821ba38047e76684aa834f876c8c7b38c92a01524593fd543eccfe801f"
+checksum = "cca15226da8f92f02d10f1dd89e42503fcc85d38bd9a5dda887cb0997e6ff504"
 dependencies = [
  "bindgen",
  "pkg-config",

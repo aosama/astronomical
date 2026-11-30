@@ -69,8 +69,6 @@ pub use array_storage::evaluated_array_storage_mut;
 #[cfg(target_os = "macos")]
 pub use device_info::{gpu_architecture_name, maximum_recommended_gpu_working_set_size_bytes};
 mod array_storage;
-mod half_precision_readback;
-pub use half_precision_readback::{copy_bfloat16_bits, copy_float16_bits};
 #[cfg(target_os = "macos")]
 mod device_info;
 
