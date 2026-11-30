@@ -17,12 +17,22 @@ use serde_json::Value;
 /// 80-line clippy budget bounds length; this bounds branching.
 pub(crate) const MAXIMUM_NEW_FUNCTION_CYCLOMATIC_COMPLEXITY: f64 = 15.0;
 
+/// A baseline function may grow freely while it stays at or below this
+/// cyclomatic complexity. Pinning every function to its recorded score made
+/// one early return in a straight-line helper fail the commit, which costs
+/// time on most edits and protects nothing: the ratchet earns its keep by
+/// holding functions that are already branchy. Eight frees about 95% of the
+/// 1,403 functions the 2026-11-29 baseline refresh brought under the ratchet
+/// while a function is still frozen well before the cap for new ones.
+pub(crate) const MAXIMUM_FREE_GROWTH_CYCLOMATIC_COMPLEXITY: f64 = 8.0;
+
 const KNOWN_ENTRY_STATUSES: &[&str] = &["unchanged", "improved", "regressed", "new", "moved"];
 
 /// The ratchet's verdict on one delta report.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct CrapBaselineVerdict {
-    /// Baseline functions whose score grew: `label baseline_crap=.. crap=..`.
+    /// Baseline functions whose score grew past the free-growth limit:
+    /// `label baseline_crap=.. crap=.. cyclomatic=..`.
     pub(crate) grown_functions: Vec<String>,
     /// New functions above the cap that no admission covers.
     pub(crate) over_cap_new_functions: Vec<String>,
@@ -92,19 +102,26 @@ pub(crate) fn judge_delta_report(
 }
 
 /// An admission only ever covers a new function above the cap: a function
-/// already in the baseline that grew is refused whatever is admitted.
+/// already in the baseline that grew past the free-growth limit is refused
+/// whatever is admitted.
 fn judge_scored_function(
     verdict: &mut CrapBaselineVerdict,
     scored_function: ScoredFunction<'_>,
     admitted_function_labels: &BTreeSet<String>,
 ) {
     match scored_function.status {
-        "regressed" => verdict.grown_functions.push(format!(
-            "{} baseline_crap={} crap={}",
-            scored_function.label,
-            scored_function.baseline_crap.unwrap_or_default(),
-            scored_function.crap
-        )),
+        "regressed" => {
+            if scored_function.cyclomatic <= MAXIMUM_FREE_GROWTH_CYCLOMATIC_COMPLEXITY {
+                return;
+            }
+            verdict.grown_functions.push(format!(
+                "{} baseline_crap={} crap={} cyclomatic={}",
+                scored_function.label,
+                scored_function.baseline_crap.unwrap_or_default(),
+                scored_function.crap,
+                scored_function.cyclomatic
+            ));
+        }
         "new" => {
             verdict.new_function_count += 1;
             if scored_function.cyclomatic <= MAXIMUM_NEW_FUNCTION_CYCLOMATIC_COMPLEXITY {

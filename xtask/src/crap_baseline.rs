@@ -5,7 +5,8 @@
 //! `cargo crap --fail-regression` only failed when a function already in the
 //! baseline grew, so a new function could be as complex as it liked, and
 //! nothing brought new functions under the ratchet when the baseline was
-//! refreshed. This command keeps the growth rule and adds two more:
+//! refreshed. This command keeps the growth rule, for functions that end
+//! above the free-growth limit in [`verdict`], and adds two more:
 //!
 //! - a function the committed baseline does not list may not exceed the
 //!   cyclomatic cap in [`verdict`] unless `crap-admissions.json` names it;
@@ -50,7 +51,8 @@ use serde_json::Value;
 
 use admissions::{ADMISSIONS_RELATIVE_PATH, parse_admissions};
 use verdict::{
-    CrapBaselineVerdict, MAXIMUM_NEW_FUNCTION_CYCLOMATIC_COMPLEXITY, judge_delta_report,
+    CrapBaselineVerdict, MAXIMUM_FREE_GROWTH_CYCLOMATIC_COMPLEXITY,
+    MAXIMUM_NEW_FUNCTION_CYCLOMATIC_COMPLEXITY, judge_delta_report,
 };
 
 pub(crate) const BASELINE_RELATIVE_PATH: &str = "crap-baseline.json";
@@ -214,7 +216,7 @@ fn read_admissions_text(repository_root: &Path) -> Result<String, String> {
 fn print_verdict(verdict: &CrapBaselineVerdict) {
     for grown_function in &verdict.grown_functions {
         eprintln!(
-            "[crap-baseline] violation=grown function={grown_function} hint=\"bring it back to its baseline score; an admission cannot cover growth\""
+            "[crap-baseline] violation=grown free_growth_limit={MAXIMUM_FREE_GROWTH_CYCLOMATIC_COMPLEXITY} function={grown_function} hint=\"bring it back to its baseline score or to the free-growth limit; an admission cannot cover growth\""
         );
     }
     for over_cap_function in &verdict.over_cap_new_functions {
