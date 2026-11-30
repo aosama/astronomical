@@ -10,9 +10,28 @@ description: 'Restores the xtask binary for these exact sources, or builds it, a
 # binary may rebuild on each pull request until the next full run saves it; that costs
 # about 9 seconds, far less than forcing a full run. The key's inputs are pinned by the
 # workflow_xtask_binary_contract test.
+#
+# `.cargo/config.toml` is 1,400 lines of command aliases and their explanations around
+# two lines of build settings, and it changes in 44% of the commits on the default
+# branch. Keyed whole, it made 61% of those commits change the key, so xtask was rebuilt
+# in two of every three pull request runs, about 33 seconds in the classifier every lane
+# waits on and again in the macOS build. Aliases and comments cannot change the binary,
+# so the key takes only what is left without them, and 38% of commits change it.
 runs:
   using: composite
   steps:
+    - name: Name the cargo build settings
+      id: cargo-build-settings
+      shell: bash
+      run: |
+        # Drops comment lines, blank lines and the [alias] table. Anything it cannot
+        # tell apart stays in, so a doubtful line can only cause a rebuild.
+        build_settings_id="$(awk '
+          /^[[:space:]]*(#|$)/ { next }
+          /^[[:space:]]*\[/ { is_alias_table = ($0 ~ /^[[:space:]]*\[alias\][[:space:]]*(#.*)?$/) }
+          !is_alias_table { print }
+        ' .cargo/config.toml | git hash-object --stdin)"
+        printf 'build_settings_id=%s\n' "$build_settings_id" >> "$GITHUB_OUTPUT"
     - name: Restore xtask binary
       id: xtask-binary-cache
       uses: ./.github/actions/astronomical-cache
@@ -20,7 +39,7 @@ runs:
         operation: restore
         owner: xtask-binary
         path: ~/.astronomical-ci/xtask-binary
-        key: astronomical-v2-xtask-binary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/**', 'crates/foundation/native-identity/**', 'crates/foundation/test-harness/**', 'crates/foundation/lowercase-hex/**', 'crates/foundation/metal-kernel-declarations/**', 'crates/foundation/native-build-orchestration/**', 'crates/foundation/memory-policy/**', 'crates/contracts/ipc-protocol/**', 'crates/contracts/decision-contract/**', 'crates/contracts/rest-contract/**', 'crates/contracts/speech-contract/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}
+        key: astronomical-v2-xtask-binary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/**', 'crates/foundation/native-identity/**', 'crates/foundation/test-harness/**', 'crates/foundation/lowercase-hex/**', 'crates/foundation/metal-kernel-declarations/**', 'crates/foundation/native-build-orchestration/**', 'crates/foundation/memory-policy/**', 'crates/contracts/ipc-protocol/**', 'crates/contracts/decision-contract/**', 'crates/contracts/rest-contract/**', 'crates/contracts/speech-contract/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}-${{ steps.cargo-build-settings.outputs.build_settings_id }}
     - name: Build xtask when no usable binary was restored
       id: xtask-binary-build
       shell: bash
@@ -62,4 +81,4 @@ runs:
         operation: save
         owner: xtask-binary
         path: ~/.astronomical-ci/xtask-binary
-        key: astronomical-v2-xtask-binary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/**', 'crates/foundation/native-identity/**', 'crates/foundation/test-harness/**', 'crates/foundation/lowercase-hex/**', 'crates/foundation/metal-kernel-declarations/**', 'crates/foundation/native-build-orchestration/**', 'crates/foundation/memory-policy/**', 'crates/contracts/ipc-protocol/**', 'crates/contracts/decision-contract/**', 'crates/contracts/rest-contract/**', 'crates/contracts/speech-contract/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.cargo/config.toml') }}
+        key: astronomical-v2-xtask-binary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/**', 'crates/foundation/native-identity/**', 'crates/foundation/test-harness/**', 'crates/foundation/lowercase-hex/**', 'crates/foundation/metal-kernel-declarations/**', 'crates/foundation/native-build-orchestration/**', 'crates/foundation/memory-policy/**', 'crates/contracts/ipc-protocol/**', 'crates/contracts/decision-contract/**', 'crates/contracts/rest-contract/**', 'crates/contracts/speech-contract/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}-${{ steps.cargo-build-settings.outputs.build_settings_id }}

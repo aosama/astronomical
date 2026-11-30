@@ -211,17 +211,22 @@ fn should_key_the_binary_on_every_folder_it_links() {
         Vec::<String>::new(),
         "a change in a linked folder must move the key, or CI runs a stale binary"
     );
-    for build_input in [
-        "Cargo.lock",
-        "Cargo.toml",
-        "rust-toolchain.toml",
-        ".cargo/config.toml",
-    ] {
+    for build_input in ["Cargo.lock", "Cargo.toml", "rust-toolchain.toml"] {
         assert!(
             restore_key.contains(&format!("'{build_input}'")),
             "{build_input} changes what the binary is built from"
         );
     }
+    // The cargo configuration enters through its build settings alone; the
+    // workflow_xtask_binary_key_contract test pins what that id covers.
+    assert!(
+        restore_key.ends_with("-${{ steps.cargo-build-settings.outputs.build_settings_id }}"),
+        "a cargo build setting changes what the binary is built from"
+    );
+    assert!(
+        !restore_key.contains("'.cargo/config.toml'"),
+        "the whole cargo configuration in the key rebuilds xtask on every alias edit"
+    );
 }
 
 #[test]

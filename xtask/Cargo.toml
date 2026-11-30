@@ -58,6 +58,10 @@ name = "workflow_unit_slices_contract"
 path = "tests/workflow_unit_slices_contract.rs"
 
 [[test]]
+name = "workflow_xtask_binary_key_contract"
+path = "tests/workflow_xtask_binary_key_contract.rs"
+
+[[test]]
 name = "integration_classify_scope_journeys"
 path = "tests/integration_classify_scope_journeys.rs"
 

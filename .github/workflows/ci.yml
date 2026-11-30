@@ -1079,6 +1079,7 @@ jobs:
           cargo test --locked -p xtask --test workflow_verified_work_contract
           cargo test --locked -p xtask --test workflow_xtask_binary_contract
           cargo test --locked -p xtask --test workflow_unit_slices_contract
+          cargo test --locked -p xtask --test workflow_xtask_binary_key_contract
           cargo test --locked -p xtask --test workflow_run_timeline_contract
           cargo test --locked -p xtask --test workflow_shell_script_contract
           # The decision to skip the macOS lanes on a merge, through real git
