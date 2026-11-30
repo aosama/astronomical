@@ -534,9 +534,9 @@ fn linux_mlx_workspace_runs_on_both_architectures_under_the_rust_gate() {
         required_text(rust_job, "if", "job rust-core"),
         "the Linux lane must skip and fail closed with the macOS build"
     );
-    assert_eq!(
-        required_u64(linux_job, "timeout-minutes", "job linux-mlx"),
-        90
+    assert!(
+        required_u64(linux_job, "timeout-minutes", "job linux-mlx") <= 35,
+        "a hung Linux lane must end within about half an hour; its slowest measured run took 9.5 minutes"
     );
     assert_eq!(
         required_text(linux_job, "runs-on", "job linux-mlx"),
