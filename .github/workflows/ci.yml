@@ -1078,6 +1078,7 @@ jobs:
           cargo test --locked -p xtask --test workflow_opencode_plugin_publish_contract
           cargo test --locked -p xtask --test workflow_verified_work_contract
           cargo test --locked -p xtask --test workflow_xtask_binary_contract
+          cargo test --locked -p xtask --test workflow_unit_slices_contract
           cargo test --locked -p xtask --test workflow_xtask_binary_key_contract
           cargo test --locked -p xtask --test workflow_run_timeline_contract
           cargo test --locked -p xtask --test workflow_shell_script_contract
@@ -1255,11 +1256,23 @@ jobs:
   # every lane, and a legitimately skipped build (site-only change) skips
   # them with it; the CI verdict fails the first case and accepts the second
   # under the classifier's decision.
+  # The unit lane was the last and longest link of the critical path: 6,275
+  # tests took a median of 137 seconds on one runner, about a quarter of the
+  # 530 seconds a pull request waited for its verdict, because the runner has
+  # three cores and the GPU tests run one at a time. Two runners each take
+  # every other test (nextest's slice partition, which deals tests out in
+  # turn so the slow GPU tests of one binary land on both). The matrix is one
+  # job to the verdict, like the Linux lane's two architectures.
   unit-tests:
     name: Unit tests
     needs: [detect-changes, rust-core]
     runs-on: xcode-27
     timeout-minutes: 10
+    strategy:
+      # One half failing must not hide what the other half would report.
+      fail-fast: false
+      matrix:
+        test_slice: [1, 2]
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1296,7 +1309,7 @@ jobs:
           # runtime's environment override points at the builder's metallib;
           # its digest was pinned into these binaries at compile time.
           export ASTRONOMICAL_MLX_METALLIB_PATH="$RUNNER_TEMP/native-metallib/mlx.metallib"
-          cargo-nextest nextest run --no-tests="$NO_TESTS_POLICY" --archive-file "$RUNNER_TEMP/nextest-archive/integration.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite -E 'kind(lib)'
+          cargo-nextest nextest run --no-tests="$NO_TESTS_POLICY" --archive-file "$RUNNER_TEMP/nextest-archive/integration.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite -E 'kind(lib)' --partition "slice:${{ matrix.test_slice }}/2"
 
   integration-tests:
     name: Integration tests
