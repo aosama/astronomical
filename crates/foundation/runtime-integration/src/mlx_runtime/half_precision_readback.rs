@@ -85,6 +85,9 @@ fn unexpected_half_dtype(half_dtype: MlxDtype) -> MlxCError {
     }
 }
 
-#[cfg(test)]
+// These tests drive MLX's CPU stream. On Apple silicon a float16 array there
+// aborts the process (SIGTRAP), including an empty one, so they run only
+// where the uint16 view is the read path.
+#[cfg(all(test, not(target_arch = "aarch64")))]
 #[path = "half_precision_readback_tests.rs"]
 mod half_precision_readback_tests;

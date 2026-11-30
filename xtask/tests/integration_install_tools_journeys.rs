@@ -215,6 +215,7 @@ fn host_target_triple() -> &'static str {
     ) {
         ("Darwin", "arm64") => "aarch64-apple-darwin",
         ("Darwin", "x86_64") => "x86_64-apple-darwin",
+        ("Linux", "aarch64" | "arm64") => "aarch64-unknown-linux-musl",
         ("Linux", "x86_64") => "x86_64-unknown-linux-musl",
         _ => panic!("unsupported journey host"),
     }

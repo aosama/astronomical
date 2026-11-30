@@ -92,7 +92,7 @@ async fn should_record_the_startup_catalog_load_when_attribution_is_enabled() {
             tempfile::tempdir().expect("an isolated instance state should be created");
         write_instance_config_with_performance_attribution(instance_state_directory.path());
 
-        let (mut daemon_process, _) = spawn_actual_instance_daemon(
+        let (mut daemon_process, daemon_address) = spawn_actual_instance_daemon(
             &daemon_executable_path,
             "development",
             instance_state_directory.path(),
@@ -116,14 +116,19 @@ async fn should_record_the_startup_catalog_load_when_attribution_is_enabled() {
             attribution_record["catalog_entry_count"],
             bundled_entry_count
         );
+        // The startup line is printed before the SIGTERM handler is installed.
+        // A request is served only after that, so the stop below is a clean exit.
+        let catalog_response = get_endpoint(daemon_address, "/v1/library/catalog").await;
+        assert!(catalog_response.starts_with("HTTP/1.1 200 OK"));
 
         terminate_daemon(&daemon_process);
+        let daemon_status = timeout(Duration::from_secs(3), daemon_process.wait())
+            .await
+            .expect("the daemon should stop promptly")
+            .expect("the daemon should be reaped");
         assert!(
-            timeout(Duration::from_secs(3), daemon_process.wait())
-                .await
-                .expect("the daemon should stop promptly")
-                .expect("the daemon should be reaped")
-                .success()
+            daemon_status.success(),
+            "the daemon should exit cleanly, got {daemon_status}"
         );
     })
     .await
