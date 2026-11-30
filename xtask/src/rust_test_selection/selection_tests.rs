@@ -111,3 +111,47 @@ fn should_select_everything_when_native_inputs_changed() {
 fn should_select_nothing_for_an_empty_change() {
     assert_eq!(select(&[]), RustTestSelection::Packages(BTreeSet::new()));
 }
+
+#[test]
+fn should_select_nothing_for_a_release_speed_ledger_only_xtask_reads() {
+    assert_eq!(
+        select(&["registry/release_speed/0.2.140.json"]),
+        RustTestSelection::Packages(BTreeSet::new())
+    );
+    assert_eq!(
+        select(&[
+            "registry/release_speed/reference_set.json",
+            "crates/engine/src/lib.rs",
+        ]),
+        RustTestSelection::Packages(names(&["daemon", "e2e", "engine"]))
+    );
+}
+
+#[test]
+fn should_still_select_everything_for_other_unplaced_registry_data() {
+    assert!(matches!(
+        select(&["registry/release_speedometer/0.2.140.json"]),
+        RustTestSelection::All { .. }
+    ));
+    assert!(matches!(
+        select(&["registry/unknown.json"]),
+        RustTestSelection::All { .. }
+    ));
+}
+
+#[test]
+fn should_select_a_package_that_starts_reading_the_release_speed_ledgers() {
+    let mut readers_with_ledger = readers();
+    readers_with_ledger.insert("registry/release_speed".to_owned(), names(&["engine"]));
+    let changed_paths = vec!["registry/release_speed/0.2.140.json".to_owned()];
+    assert_eq!(
+        select_rust_tests(
+            &changed_paths,
+            &fictional_graph(),
+            &readers_with_ledger,
+            &lane_packages(),
+            false,
+        ),
+        RustTestSelection::Packages(names(&["daemon", "e2e", "engine"]))
+    );
+}
