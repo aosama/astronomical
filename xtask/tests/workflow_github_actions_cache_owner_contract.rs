@@ -9,8 +9,8 @@ mod github_actions_cache_owner_assertions;
 
 use contract_support::{
     composite_action_contract, find_step_by_id, find_step_by_name, is_pinned_action_reference,
-    path_lines, repository_root, required_field, required_job, required_text, required_u64,
-    run_text_of, steps_of, workflow_contract,
+    linux_workspace_workflow_contract, path_lines, repository_root, required_field, required_job,
+    required_text, required_u64, run_text_of, steps_of, workflow_contract,
 };
 use github_actions_cache_owner_assertions::{
     assert_composite_report_forwards_owner_and_classification,
@@ -255,8 +255,8 @@ fn github_actions_cache_owners_are_disjoint_composite_users() {
 
 #[test]
 fn linux_mlx_github_actions_cache_owners_save_what_they_restore() {
-    let workflow = workflow_contract();
-    let linux_steps = steps_of(required_job(&workflow, "linux-mlx"), "linux-mlx");
+    let linux_workflow = linux_workspace_workflow_contract();
+    let linux_steps = steps_of(required_job(&linux_workflow, "linux-mlx"), "linux-mlx");
     let mut restored_paths = Vec::new();
     assert_composite_github_actions_cache_owner(
         &linux_steps,
@@ -435,7 +435,11 @@ fn should_flag_only_sccache_key_lines_without_the_tool_pin_hash() {
 fn should_rotate_every_sccache_key_with_the_tool_pin_manifest() {
     let workflow = workflow_contract();
     let mut inspected_steps = steps_of(required_job(&workflow, "rust-core"), "rust-core");
-    inspected_steps.extend(steps_of(required_job(&workflow, "linux-mlx"), "linux-mlx"));
+    let linux_workflow = linux_workspace_workflow_contract();
+    inspected_steps.extend(steps_of(
+        required_job(&linux_workflow, "linux-mlx"),
+        "linux-mlx",
+    ));
     let mut inspected_key_line_count = 0;
     for step in &inspected_steps {
         let mut step_texts: Vec<&str> = Vec::new();
@@ -460,7 +464,7 @@ fn should_rotate_every_sccache_key_with_the_tool_pin_manifest() {
     }
     assert_eq!(
         inspected_key_line_count, 10,
-        "expected the restore key, two fallbacks, the budget key, and the save key on both the macOS build and the Linux MLX workspace"
+        "expected the restore key, two fallbacks, the budget key, and the save key on both the macOS build and the nightly Linux MLX workspace"
     );
 }
 

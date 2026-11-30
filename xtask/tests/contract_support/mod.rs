@@ -62,6 +62,11 @@ pub(crate) fn opencode_plugin_publish_workflow_contract() -> Value {
     parse_yaml_file(&repository_root().join(".github/workflows/publish-opencode-plugin.yml"))
 }
 
+/// The nightly Linux workspace workflow, which pull requests do not run.
+pub(crate) fn linux_workspace_workflow_contract() -> Value {
+    parse_yaml_file(&repository_root().join(".github/workflows/linux-mlx.yml"))
+}
+
 /// Every workflow in the repository, by file name, for contracts that must
 /// hold across all of them rather than in one named workflow.
 pub(crate) fn every_workflow_contract() -> Vec<(String, Value)> {

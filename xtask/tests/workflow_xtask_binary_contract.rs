@@ -320,8 +320,8 @@ fn should_provision_after_checkout_and_before_every_direct_xtask_command() {
         }
     }
     assert_eq!(
-        provisioning_job_count, 3,
-        "the classifier, the macOS build, and the Linux MLX workspace provision the binary"
+        provisioning_job_count, 2,
+        "the classifier and the macOS build provision the binary"
     );
 }
 

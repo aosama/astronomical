@@ -99,217 +99,6 @@ jobs:
         run: node --test --test-reporter=spec .github/scripts/pull-request-issue-compliance.test.js .github/scripts/pull-request-issue-compliance-publish.test.js
         timeout-minutes: 2
 
-  # Linux x86_64 and aarch64 build the whole workspace against MLX's CPU
-  # backend and run its tests (issue #2424). The job is gated like the macOS
-  # build: a change that selects no Rust package skips it, and a failed
-  # classification still runs it so the lane fails closed instead of
-  # vanishing. The two architectures are one matrix job, so the verdict sees
-  # one result. sccache wraps the Rust compile and, through RUSTC_WRAPPER,
-  # MLX's C++ compile. github_actions_cache keys include the runner operating system and
-  # architecture, and the prune groups those keys apart from the macOS
-  # families, so a Linux save cannot evict a macOS entry.
-  linux-mlx:
-    name: Linux MLX workspace
-    needs: detect-changes
-    if: ${{ always() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.rust_core_required == 'true') }}
-    runs-on: ${{ matrix.runner }}
-    # The slowest run of the lane's first day took 9.5 minutes (median 5.8):
-    # about 3.5 minutes of native build, 1 of check, 2 of build and 2 of
-    # tests. The cap covers a run with nothing to restore (a toolchain bump
-    # changes every sccache key), estimated at three times that, and still
-    # ends a hung run in about half an hour instead of an hour and a half.
-    timeout-minutes: 35
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-          - runner: ubuntu-24.04-arm
-    concurrency:
-      group: linux-mlx-${{ matrix.runner }}-${{ github.event_name }}-${{ github.ref }}
-      cancel-in-progress: false
-    env:
-      SEGMENT_DOWNLOAD_TIMEOUT_MINS: 1
-    steps:
-      - name: Require successful change classification
-        if: ${{ needs.detect-changes.result != 'success' }}
-        run: |
-          printf '%s\n' 'Error: the Linux MLX workspace lane could not classify the changed content' >&2
-          exit 1
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Install the native build packages
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config libclang-dev libopenblas-dev liblapacke-dev
-        timeout-minutes: 5
-      - name: Restore cargo downloads from the github_actions_cache
-        id: cargo-downloads-cache
-        uses: ./.github/actions/astronomical-cache
-        with:
-          operation: restore
-          owner: cargo-downloads
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: astronomical-v2-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            astronomical-v2-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
-      - name: Provision the xtask binary
-        uses: ./.github/actions/provision-xtask
-      - name: Compute the native build identity
-        id: native-build-identity
-        shell: bash
-        run: |
-          set -euo pipefail
-          xtask native-fingerprint --explain --cache-environment --profile core >> "$GITHUB_ENV"
-          {
-            printf 'ASTRONOMICAL_NATIVE_BUILD_PROGRESS_FILE=%s/astronomical-native-build-progress\n' "$RUNNER_TEMP"
-            printf 'ASTRONOMICAL_NATIVE_BUILD_STATUS_FILE=%s/astronomical-native-build-status\n' "$RUNNER_TEMP"
-            printf 'SCCACHE_DIR=%s\n' "$HOME/Library/Caches/Astronomical/sccache"
-            printf '%s\n' 'RUSTC_WRAPPER=sccache'
-            printf 'SCCACHE_CACHE_SIZE=%s\n' "600M"
-            printf '%s\n' 'CARGO_INCREMENTAL=0'
-          } >> "$GITHUB_ENV"
-          : > "$RUNNER_TEMP/astronomical-native-build-progress"
-      - name: Restore native archives from the github_actions_cache
-        id: native-archives-cache
-        uses: ./.github/actions/astronomical-cache
-        with:
-          operation: restore
-          owner: native-archives
-          path: ~/Library/Caches/Astronomical/native-dependencies
-          key: astronomical-v2-native-archives-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third-party/native-dependency-manifest.cmake', 'third-party/pins/**') }}
-      - name: Restore the native build from the github_actions_cache
-        id: native-build-cache
-        uses: ./.github/actions/astronomical-cache
-        with:
-          operation: restore
-          owner: native-build
-          path: ${{ env.NATIVE_BUILD_ENTRY_DIRECTORY }}
-          key: astronomical-v2-native-build-${{ runner.os }}-${{ runner.arch }}-${{ env.NATIVE_BUILD_IDENTITY }}
-      - name: Restore sccache from the github_actions_cache
-        id: sccache-cache
-        uses: ./.github/actions/astronomical-cache
-        with:
-          operation: restore
-          owner: sccache
-          path: ~/Library/Caches/Astronomical/sccache
-          key: astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}-
-            astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-
-      - name: Restore verification tools from the github_actions_cache
-        id: verification-tools-cache
-        uses: ./.github/actions/astronomical-cache
-        with:
-          operation: restore
-          owner: verification-tools
-          path: ~/Library/Caches/Astronomical/verification-tools
-          key: astronomical-v2-verification-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third-party/tool-pins/Cargo.toml') }}
-      - name: Install verification tools
-        id: verification-tools-install
-        run: xtask install-verification-tools --prefix ~/Library/Caches/Astronomical/verification-tools
-        timeout-minutes: 6
-      - name: Provision pinned cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        with:
-          tool: cargo-nextest@0.9.149
-          fallback: none
-      - name: Provision verified native dependencies
-        run: xtask bootstrap-native-dependencies
-        timeout-minutes: 10
-      - name: Set maximum parallel build jobs
-        run: |
-          printf 'CARGO_BUILD_JOBS=%s\n' "$(nproc)" >> "$GITHUB_ENV"
-          printf 'ASTRONOMICAL_NATIVE_BUILD_JOBS=%s\n' "$(nproc)" >> "$GITHUB_ENV"
-      - name: Build native library
-        id: native-build-prewarm
-        shell: bash
-        run: |
-          set -euo pipefail
-          xtask prewarm-native-build --profile core
-          native_build_status="$(tr -d '[:space:]' < "$ASTRONOMICAL_NATIVE_BUILD_STATUS_FILE")"
-          case "$native_build_status" in
-            built) printf 'was_built=true\n' >> "$GITHUB_OUTPUT" ;;
-            reused) printf 'was_built=false\n' >> "$GITHUB_OUTPUT" ;;
-            *) printf 'Error: unsupported native build status: %s\n' "$native_build_status" >&2; exit 1 ;;
-          esac
-          printf '[native-build-prewarm] status=%s\n' "$native_build_status"
-        timeout-minutes: 15
-      - name: Check the workspace
-        run: cargo check --locked --workspace --all-targets
-        timeout-minutes: 12
-      - name: Build the workspace
-        run: cargo build --locked --workspace --all-targets
-        timeout-minutes: 12
-      - name: Test the workspace
-        run: cargo nextest run --locked --workspace --no-fail-fast
-        timeout-minutes: 10
-      - name: Save cargo downloads to the github_actions_cache
-        id: cargo-downloads-cache-save
-        if: ${{ !cancelled() && steps.cargo-downloads-cache.outputs.cache-hit != 'true' }}
-        uses: ./.github/actions/astronomical-cache
-        with:
-          operation: save
-          owner: cargo-downloads
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: astronomical-v2-cargo-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-      - name: Save verification tools to the github_actions_cache
-        id: verification-tools-cache-save
-        if: ${{ !cancelled() && steps.verification-tools-cache.outputs.cache-hit != 'true' && steps.verification-tools-install.outcome == 'success' }}
-        uses: ./.github/actions/astronomical-cache
-        with:
-          operation: save
-          owner: verification-tools
-          path: ~/Library/Caches/Astronomical/verification-tools
-          key: astronomical-v2-verification-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third-party/tool-pins/Cargo.toml') }}
-      - name: Save native archives to the github_actions_cache
-        id: native-archives-cache-save
-        if: ${{ !cancelled() && steps.native-archives-cache.outputs.cache-hit != 'true' }}
-        uses: ./.github/actions/astronomical-cache
-        with:
-          operation: save
-          owner: native-archives
-          path: ~/Library/Caches/Astronomical/native-dependencies
-          key: astronomical-v2-native-archives-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third-party/native-dependency-manifest.cmake', 'third-party/pins/**') }}
-      - name: Save the native build to the github_actions_cache
-        id: native-build-cache-save
-        if: ${{ !cancelled() && steps.native-build-prewarm.outputs.was_built == 'true' }}
-        uses: ./.github/actions/astronomical-cache
-        with:
-          operation: save
-          owner: native-build
-          path: ${{ env.NATIVE_BUILD_ENTRY_DIRECTORY }}
-          key: astronomical-v2-native-build-${{ runner.os }}-${{ runner.arch }}-${{ env.NATIVE_BUILD_IDENTITY }}
-      - name: Enforce sccache size budget
-        id: sccache-budget
-        if: ${{ !cancelled() && github.ref_name == github.event.repository.default_branch }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: xtask save-sccache "astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}"
-        timeout-minutes: 2
-      - name: Save sccache to the github_actions_cache
-        id: sccache-cache-save
-        if: ${{ !cancelled() && steps.sccache-budget.outputs.should_save == 'true' }}
-        uses: ./.github/actions/astronomical-cache
-        with:
-          operation: save
-          owner: sccache
-          path: ~/Library/Caches/Astronomical/sccache
-          key: astronomical-v2-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}
-      - name: Print sccache statistics
-        if: ${{ !cancelled() }}
-        run: sccache --show-stats
-
   # The merge gate keys on the "CI verdict" fan-in job below, not on this
   # job's name: this job may split or rename without branch-protection
   # coordination.
@@ -1580,12 +1369,11 @@ jobs:
   # Swift and Node lane also when nothing it reads changed, the
   # notices-freshness lane when no notices input changed, the catalog lane when
   # no catalog input changed, and the OpenCode plugin lane when no plugin input
-  # changed. The Linux MLX workspace skips only when the Rust selection leaves
-  # it out. The verdict accepts a skip only under that classifier decision, so
+  # changed. The verdict accepts a skip only under that classifier decision, so
   # a lane skipped for any other reason fails the gate.
   verdict:
     name: CI verdict
-    needs: [detect-changes, rust-core, linux-mlx, unit-tests, integration-tests, rest-contracts, e2e-journeys, neural-engine, swift-node, static, config-contracts, notices-freshness, catalog-check, opencode-plugin]
+    needs: [detect-changes, rust-core, unit-tests, integration-tests, rest-contracts, e2e-journeys, neural-engine, swift-node, static, config-contracts, notices-freshness, catalog-check, opencode-plugin]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -1601,7 +1389,6 @@ jobs:
           macos_verification_required="${{ needs.detect-changes.outputs.macos_verification_required }}"
           swift_node_required="${{ needs.detect-changes.outputs.swift_node_required }}"
           rust_core_required="${{ needs.detect-changes.outputs.rust_core_required }}"
-          linux_mlx_result="${{ needs.linux-mlx.result }}"
           rest_contracts_required="${{ needs.detect-changes.outputs.rest_contracts_required }}"
           e2e_journeys_required="${{ needs.detect-changes.outputs.e2e_journeys_required }}"
           rust_core_result="${{ needs.rust-core.result }}"
@@ -1659,17 +1446,6 @@ jobs:
                 ;;
             esac
           done
-          case "$linux_mlx_result" in
-            success) printf '[ci-verdict] lane=linux-mlx result=success\n' ;;
-            skipped)
-              if [ "$rust_core_required" = "false" ]; then
-                printf '[ci-verdict] lane=linux-mlx result=skipped classification=not-in-rust-test-selection\n'
-              else
-                fail "lane=linux-mlx skipped while classification requires the Linux MLX workspace"
-              fi
-              ;;
-            *) fail "lane=linux-mlx result=$linux_mlx_result" ;;
-          esac
           case "$static_result" in
             success) printf '[ci-verdict] lane=static result=success\n' ;;
             *) fail "lane=static result=$static_result" ;;

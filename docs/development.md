@@ -80,7 +80,7 @@ Then fetch the native dependencies, build and test:
     cargo check --workspace --all-targets
     cargo test --workspace
 
-CI runs that check, a workspace build, and the workspace tests on Linux x86_64 (`ubuntu-24.04`) and aarch64 (`ubuntu-24.04-arm`). That is the `linux-mlx` job. It runs when a change selects a Rust package, and it is skipped otherwise. The Apple silicon lanes are unchanged.
+CI runs that check, a workspace build, and the workspace tests on Linux x86_64 (`ubuntu-24.04`) and aarch64 (`ubuntu-24.04-arm`) once a night, in the `Linux MLX workspace` workflow (`.github/workflows/linux-mlx.yml`). Pull requests do not run it: Astronomical ships for Apple silicon, so they wait for the macOS lanes only. A failed night opens an issue labelled `linux-nightly`. To check a branch that changes Linux-specific code before it merges, run `gh workflow run linux-mlx.yml --ref <branch>`.
 
 `provision-bindgen-headers` gives the MLX-C coverage contract the headers it checks the bindings against, and gives `crates/engine/graph-host-step` the patched MLX C++ sources its native step compiles against.
 
