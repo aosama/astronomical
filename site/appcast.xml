@@ -4,45 +4,46 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.139</title>
-            <pubDate>Sat, 28 Nov 2026 16:33:11 -0500</pubDate>
-            <sparkle:version>2678</sparkle:version>
-            <sparkle:shortVersionString>0.2.139</sparkle:shortVersionString>
+            <title>0.2.140</title>
+            <pubDate>Mon, 30 Nov 2026 10:20:44 -0800</pubDate>
+            <sparkle:version>2715</sparkle:version>
+            <sparkle:shortVersionString>0.2.140</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.139).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.140).
 
 ## Models
 
-- **Ternary Bonsai 2 runs in Astronomical.** Prism ML's folded 2-bit packs of Ternary Bonsai 2 2B, 4B and 9B are served and listed in the catalog. The 9B reads pictures and fits on a Mac with 8 GB of memory.
-- **New Macs start small.** Ternary Bonsai 2 2B is now the catalog's Get started chat model, and the first run of the chat app offers it rather than the largest model your Mac could hold. Qwen3.5 0.8B leaves the catalog; a copy you already have keeps working.
-- **One 27B Bonsai:** Ternary Bonsai 2.5 is the only 27B Bonsai in the catalog.
-- **Ternary Bonsai 2 9B's own prediction head** ships downloaded and off, because it does not speed that model up. Setting `chunking.multi_token_prediction_draft_tokens` turns it on.
-- The catalog no longer shows speed figures beside its models.
+- **Inkling 2 text chat.** The Inkling 2 family loads from its own pack description and serves text chat through the shared generation loop. Inkling 2 Mini is the first pack. Every weight stays in memory: a memory limit that cannot hold the weights and one forward is refused at load, with the size needed. Tools, tool results, pictures and structured generation are refused until their own slices land.
+- **2-bit routed experts use the tiled prompt kernels.** A 2-bit expert stack is dequantized the way MLX does and runs on its own probe, beside the 4-bit and 6-bit tiled kernels. The served tile schedule is unchanged.
 
-## Fixes
+## Correctness
 
-- Replies no longer end early at an 8 GB memory limit on a streamed model with a draft model.
+- **Float32 matrix products stay in float32.** A multi-row float32 product no longer runs on TF32 tensor units. Runtime startup forbids that once per process, on every backend.
+- **Wide few-row quantized products use the prompt tile.** A transposed product that is too wide for split-K and below the small-row batch limit now uses the same prompt tile as larger row counts.
+- **A removed prompt store is written again.** If the `astro_ssd_prompt_cache` directory disappears while the app is still running, the index no longer treats those blocks as already published. The next capture writes them, and a later request restores the whole stored prefix, including the open tail.
+- **The memory ceiling split names two accounts it was omitting.** The reserve left so memory macOS has wired stays under its line, and the room kept free for the `mlx_buffer_cache`, now appear as named headroom.
+- **A stop during startup shuts down cleanly.** The daemon registers its stop listeners before it prints its address.
 
-## Chat app and Observatory
+## Chat
 
-- A quieter chat home: the message field sits in the middle with everyday ideas, and the skill cards are gone.
-- Observatory says one plain sentence on Home and has one Under the hood page, without the per-token chart.
+- **Picture ideas no longer ask for lettering.** Everyday scenes replace the birthday-card and garage-sale prompts, which asked the image model to draw words.
 
 ## Compatibility
 
-- Your settings, conversations and installed models are kept. No setting was removed since 0.2.138.
+- No configuration property was removed since v0.2.139, so existing `config.json` files load unchanged.
+- Installed models, conversations and settings are kept.
 
 ## Distribution
 
-Astronomical is signed with a Developer ID, notarized by Apple and stapled, and the update is signed for Sparkle. Existing installs update through Check for Updates….
+The app is signed with a Developer ID, built with the Hardened Runtime, notarized by Apple and stapled. The disk image is Sparkle-signed over its final stapled bytes.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.139/Astronomical-0.2.139-macOS-arm64.dmg" length="27498201" type="application/octet-stream" sparkle:edSignature="xoJkHkZd87wehwvlNJaE39SXN1H8pKlXiqLLMTSU6CfAc3o+Jb9eJrwOdt1fw4bDQQLkz9KgQrjMi7S3/mEjCA=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.140/Astronomical-0.2.140-macOS-arm64.dmg" length="28680078" type="application/octet-stream" sparkle:edSignature="Ibz3BwSewYZKP4XCGw4DZQeaBUCVhVAxi/SI2FJp1LH/u99tAmifxIRB4wIyFOsujI8D83W7Z6jvXrnl8IFIAg=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 2ZiidK8JB5KOuaMVw6Rq+4AnQCGTpuGKYNRF7e/6Kt4+aWha9KKybntCJfKeciOv1UjMxwVq23LYlzcxMfbjBw==
-length: 2874
+edSignature: 2vT24EWLsQNbxAn9ivxwvB25sNULBvcaUSOgByHRdpVQ/27LyXIDr6+BqBehAL8paJanba6z0psGeiSA+W0FCw==
+length: 3601
 -->
