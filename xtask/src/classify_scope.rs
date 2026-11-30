@@ -9,27 +9,35 @@ use std::process::Command;
 
 mod changed_part_checks;
 mod lane_inputs;
+mod verified_tree_reuse;
 
 #[cfg(test)]
 mod changed_part_checks_tests;
+#[cfg(test)]
+mod verified_tree_reuse_tests;
 
 use crate::rust_test_selection::{
     CARGO_CONFIG_PATH, RustTestSelection, paths_that_can_change_tests, rust_lane_requirements,
     rust_test_selection_for, selection_output_value,
 };
-use crate::verified_tree::{is_tree_already_verified, last_default_branch_run_commit};
 use crate::version_only_bump::{VersionBumpTexts, is_version_only_bump};
 use changed_part_checks::{ChangedPartChecks, changed_part_checks, publish_changed_part_checks};
+pub use lane_inputs::is_static_only_path;
 use lane_inputs::{
     any_catalog_check_input, any_notices_freshness_input, any_opencode_plugin_check_input,
     any_swift_node_input, is_catalog_only_change, is_opencode_plugin_only_change,
 };
-pub use lane_inputs::{is_github_actions_cache_input_path, is_static_only_path};
+use verified_tree_reuse::{
+    VerifiedTreeReuse, publish_verified_tree_reuse, verdict_after_reuse, verified_tree_reuse_for,
+};
 // The tests beside this module check these path rules directly.
 #[cfg(test)]
 pub use lane_inputs::{
-    is_notices_freshness_input_path, is_opencode_plugin_check_input_path, is_swift_node_input_path,
+    is_github_actions_cache_input_path, is_notices_freshness_input_path,
+    is_opencode_plugin_check_input_path, is_swift_node_input_path,
 };
+#[cfg(test)]
+pub use verified_tree_reuse::{may_reuse_verified_tree, verdict_for_verified_tree};
 
 const ZERO_GIT_SHA: &str = "0000000000000000000000000000000000000000";
 
@@ -91,45 +99,6 @@ pub struct ChangeScopeVerdict {
     pub opencode_plugin_check_required: bool,
     pub classification: String,
     pub changed_file_count: usize,
-}
-
-/// Whether a default-branch push could skip the macOS lanes if its exact tree
-/// already passed them, judged from what it changed. Asked first because the other
-/// questions cost network calls.
-pub fn may_reuse_verified_tree(
-    event: CiEvent,
-    verdict: &ChangeScopeVerdict,
-    changed_paths: &[String],
-) -> bool {
-    if event != CiEvent::Push || !verdict.macos_verification_required {
-        return false;
-    }
-    // A refusal says why: without it a run that repeated the macOS lanes logged
-    // nothing, and a merge that publishes read the same as one whose base moved.
-    if verdict.native_inputs_changed {
-        eprintln!("[ci-change-scope] verified_tree=not-asked reason=native-inputs-changed");
-        return false;
-    }
-    for changed_path in changed_paths {
-        if is_github_actions_cache_input_path(changed_path) {
-            eprintln!(
-                "[ci-change-scope] verified_tree=not-asked reason=publishes-to-github_actions_cache path={changed_path}"
-            );
-            return false;
-        }
-    }
-    true
-}
-
-/// The verdict for a push whose exact tree already passed every macOS lane on its
-/// pull request. Those lanes would only repeat that proof on identical bytes.
-pub fn verdict_for_verified_tree(verdict: ChangeScopeVerdict) -> ChangeScopeVerdict {
-    ChangeScopeVerdict {
-        macos_verification_required: false,
-        swift_node_required: false,
-        classification: "already_verified_tree".to_owned(),
-        ..verdict
-    }
 }
 
 /// What one change set is, apart from which lanes it opens; it decides the
@@ -264,11 +233,12 @@ pub fn run(repository_root: &Path) -> Result<(), String> {
 
     eprintln!("[ci-change-scope] status=start event={event_name}");
 
-    let (verdict, rust_test_selection, part_checks) = match event {
+    let (verdict, rust_test_selection, part_checks, tree_reuse) = match event {
         CiEvent::WorkflowDispatch => (
             classify_change_scope(event, &[], false, false),
             every_rust_test("manual run"),
             ChangedPartChecks::every(),
+            VerifiedTreeReuse::Nothing,
         ),
         CiEvent::PullRequest | CiEvent::Push => {
             let (base_sha, head_sha) = match event {
@@ -287,6 +257,7 @@ pub fn run(repository_root: &Path) -> Result<(), String> {
                     fail_safe_verdict(),
                     every_rust_test("unknown history"),
                     ChangedPartChecks::every(),
+                    VerifiedTreeReuse::Nothing,
                 ),
             }
         }
@@ -295,10 +266,16 @@ pub fn run(repository_root: &Path) -> Result<(), String> {
     publish_verdict(&github_output_path, &event_name, &verdict, started_at);
     publish_rust_test_selection(&github_output_path, &verdict, &rust_test_selection);
     publish_changed_part_checks(&github_output_path, part_checks);
+    publish_verified_tree_reuse(&github_output_path, tree_reuse);
     Ok(())
 }
 
-type HistoryVerdict = Option<(ChangeScopeVerdict, RustTestSelection, ChangedPartChecks)>;
+type HistoryVerdict = Option<(
+    ChangeScopeVerdict,
+    RustTestSelection,
+    ChangedPartChecks,
+    VerifiedTreeReuse,
+)>;
 
 fn every_rust_test(reason: &str) -> RustTestSelection {
     RustTestSelection::All {
@@ -351,15 +328,16 @@ fn resolve_verdict_from_history(
     );
     let rust_test_selection =
         rust_test_selection_for_event(repository_root, event, &verdict, &selection_paths);
-    let verdict =
-        reuse_verified_tree_when_proven(repository_root, event, verdict, &changed_paths, &head_sha);
+    let tree_reuse =
+        verified_tree_reuse_for(repository_root, event, &verdict, &changed_paths, &head_sha);
+    let verdict = verdict_after_reuse(verdict, tree_reuse);
     // After the reuse decision: a tree that already passed skips these too.
     let part_checks = changed_part_checks(
         &changed_paths,
         native_inputs_changed,
         verdict.macos_verification_required,
     );
-    Some((verdict, rust_test_selection, part_checks))
+    Some((verdict, rust_test_selection, part_checks, tree_reuse))
 }
 
 /// The two commits a change is measured between, or `None` when either is
@@ -417,56 +395,6 @@ fn comparison_base(
     } else {
         Some(merge_base_sha)
     }
-}
-
-fn reuse_verified_tree_when_proven(
-    repository_root: &Path,
-    event: CiEvent,
-    verdict: ChangeScopeVerdict,
-    changed_paths: &[String],
-    head_sha: &str,
-) -> ChangeScopeVerdict {
-    if may_reuse_verified_tree(event, &verdict, changed_paths)
-        && is_tree_already_verified(repository_root, head_sha)
-        && are_default_branch_github_actions_caches_current(repository_root, head_sha)
-    {
-        return verdict_for_verified_tree(verdict);
-    }
-    verdict
-}
-
-/// Whether the last default-branch run that really ran the macOS lanes published
-/// entries of the `github_actions_cache` for this commit's inputs. The range starts at that run rather than the
-/// last push, because a push that skipped those lanes published nothing: a version
-/// bump changes `Cargo.lock` and skips them, and the merge after it must publish.
-fn are_default_branch_github_actions_caches_current(
-    repository_root: &Path,
-    head_sha: &str,
-) -> bool {
-    let Some(last_run_commit) = last_default_branch_run_commit() else {
-        return false;
-    };
-    let is_current = commit_exists(repository_root, &last_run_commit)
-        && !has_github_actions_cache_input_change(repository_root, &last_run_commit, head_sha);
-    eprintln!("[ci-change-scope] default_branch_caches_current={is_current}");
-    is_current
-}
-
-/// Anything unreadable counts as a change, which only costs a full run.
-fn has_github_actions_cache_input_change(
-    repository_root: &Path,
-    base_sha: &str,
-    head_sha: &str,
-) -> bool {
-    let Some(changed_paths) = changed_paths_between(repository_root, base_sha, head_sha) else {
-        return true;
-    };
-    for changed_path in &changed_paths {
-        if is_github_actions_cache_input_path(changed_path) {
-            return true;
-        }
-    }
-    native_inputs_changed_between(repository_root, base_sha, head_sha) != Some(false)
 }
 
 /// Reads the base and head texts a version bump rewrites and asks the pure

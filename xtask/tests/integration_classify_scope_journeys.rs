@@ -182,6 +182,8 @@ impl PushScenario {
 
 const MACOS_REQUIRED: &str = "macos_verification_required=true";
 const MACOS_NOT_REQUIRED: &str = "macos_verification_required=false";
+const TEST_RUNS_REQUIRED: &str = "rust_test_runs_required=true";
+const TEST_RUNS_NOT_REQUIRED: &str = "rust_test_runs_required=false";
 
 const CODE_PATH: &str = "crates/foundation/config/src/lib.rs";
 
@@ -261,7 +263,7 @@ fn should_run_in_full_when_the_recorded_commit_is_not_in_this_history() {
 /// A version bump changes `Cargo.lock` and skips the macOS lanes, so the merge after
 /// it is the one that must publish the new entries of the `github_actions_cache`, though it changes only code.
 #[test]
-fn should_run_in_full_after_a_skipped_push_left_a_github_actions_cache_entry_unpublished() {
+fn should_keep_the_build_after_a_skipped_push_left_a_github_actions_cache_entry_unpublished() {
     let mut scenario = scenario_changing("Cargo.lock");
     let last_macos_run = scenario.base_sha.clone();
     scenario.commit_on_top(CODE_PATH);
@@ -274,6 +276,7 @@ fn should_run_in_full_after_a_skipped_push_left_a_github_actions_cache_entry_unp
     let outputs = scenario.classify("push");
 
     assert!(outputs.contains(MACOS_REQUIRED), "{outputs}");
+    assert!(outputs.contains(TEST_RUNS_NOT_REQUIRED), "{outputs}");
 }
 
 #[test]
@@ -290,18 +293,41 @@ fn should_skip_again_once_the_default_branch_has_published_that_github_actions_c
     assert!(scenario.classify("push").contains(MACOS_NOT_REQUIRED));
 }
 
+/// The merge must build to publish, but its tests already passed on these
+/// exact bytes: the build stays and the lanes that only run tests do not.
 #[test]
-fn should_run_in_full_without_asking_when_a_github_actions_cache_input_changed() {
+fn should_keep_the_build_and_leave_out_the_tests_when_a_proven_tree_must_publish() {
     let scenario = scenario_changing("Cargo.lock");
     scenario.install_gh(&scenario.all_proofs(), 0);
 
     let outputs = scenario.classify("push");
 
     assert!(outputs.contains(MACOS_REQUIRED), "{outputs}");
-    assert!(
-        !scenario.was_gh_called(),
-        "no record can excuse a github_actions_cache entry to publish"
-    );
+    assert!(outputs.contains(TEST_RUNS_NOT_REQUIRED), "{outputs}");
+}
+
+#[test]
+fn should_run_every_test_when_a_publishing_merge_has_no_record_of_its_tree() {
+    let scenario = scenario_changing("Cargo.lock");
+    let mut answers = scenario.all_proofs();
+    answers.tree_listing = NO_RECORDS.to_owned();
+    scenario.install_gh(&answers, 0);
+
+    let outputs = scenario.classify("push");
+
+    assert!(outputs.contains(MACOS_REQUIRED), "{outputs}");
+    assert!(outputs.contains(TEST_RUNS_REQUIRED), "{outputs}");
+}
+
+#[test]
+fn should_run_every_test_when_github_cannot_answer_for_a_publishing_merge() {
+    let scenario = scenario_changing("Cargo.lock");
+    scenario.install_gh(&scenario.all_proofs(), 1);
+
+    let outputs = scenario.classify("push");
+
+    assert!(outputs.contains(MACOS_REQUIRED), "{outputs}");
+    assert!(outputs.contains(TEST_RUNS_REQUIRED), "{outputs}");
 }
 
 #[test]

@@ -72,6 +72,11 @@ jobs:
       rust_core_required: ${{ steps.classify.outputs.rust_core_required }}
       rest_contracts_required: ${{ steps.classify.outputs.rest_contracts_required }}
       e2e_journeys_required: ${{ steps.classify.outputs.e2e_journeys_required }}
+      # False only on a default-branch push whose exact tree already passed
+      # on its pull request and that runs to publish entries of the
+      # `github_actions_cache`: the build runs, the lanes that only run tests
+      # do not (xtask/src/classify_scope/verified_tree_reuse.rs).
+      rust_test_runs_required: ${{ steps.classify.outputs.rust_test_runs_required }}
       # The checks of the `neural-engine` lane, each needed only when the
       # part it covers changed (xtask/src/classify_scope/changed_part_checks.rs).
       neural_engine_tests_required: ${{ steps.classify.outputs.neural_engine_tests_required }}
@@ -1070,6 +1075,11 @@ jobs:
   unit-tests:
     name: Unit tests
     needs: [detect-changes, rust-core]
+    # Left out only when the classifier says these exact bytes already passed
+    # and the run exists to publish (`rust_test_runs_required`). An answer
+    # that is missing keeps the lane, and the implicit success() still skips
+    # it when the build did not succeed.
+    if: ${{ needs.detect-changes.outputs.rust_test_runs_required != 'false' }}
     runs-on: xcode-27
     timeout-minutes: 10
     strategy:
@@ -1114,6 +1124,11 @@ jobs:
   integration-tests:
     name: Integration, REST and end-to-end tests
     needs: [detect-changes, rust-core]
+    # Left out only when the classifier says these exact bytes already passed
+    # and the run exists to publish (`rust_test_runs_required`). An answer
+    # that is missing keeps the lane, and the implicit success() still skips
+    # it when the build did not succeed.
+    if: ${{ needs.detect-changes.outputs.rust_test_runs_required != 'false' }}
     runs-on: xcode-27
     timeout-minutes: 10
     steps:
@@ -1391,6 +1406,7 @@ jobs:
           swift_node_required="${{ needs.detect-changes.outputs.swift_node_required }}"
           rust_core_required="${{ needs.detect-changes.outputs.rust_core_required }}"
           changed_part_checks_required="${{ needs.detect-changes.outputs.changed_part_checks_required }}"
+          rust_test_runs_required="${{ needs.detect-changes.outputs.rust_test_runs_required }}"
           rust_core_result="${{ needs.rust-core.result }}"
           unit_tests_result="${{ needs.unit-tests.result }}"
           integration_tests_result="${{ needs.integration-tests.result }}"
@@ -1417,6 +1433,15 @@ jobs:
               *) return 1 ;;
             esac
           }
+          # A default-branch run whose tree already passed runs only to
+          # publish: its test lanes may skip, but only behind a build that
+          # really ran and succeeded.
+          tests_already_passed_on_this_tree() {
+            case "$1" in
+              unit-tests|integration-tests) [ "$rust_test_runs_required" = "false" ] && [ "$rust_core_result" = "success" ] ;;
+              *) return 1 ;;
+            esac
+          }
           macos_lanes_may_skip=false
           if [ "$macos_verification_required" != "true" ]; then
             macos_lanes_may_skip=true
@@ -1433,6 +1458,8 @@ jobs:
                   printf '[ci-verdict] lane=%s result=skipped classification=swift-node-not-required\n' "$lane_name"
                 elif lane_left_out_by_selection "$lane_name"; then
                   printf '[ci-verdict] lane=%s result=skipped classification=not-in-rust-test-selection\n' "$lane_name"
+                elif tests_already_passed_on_this_tree "$lane_name"; then
+                  printf '[ci-verdict] lane=%s result=skipped classification=tree-already-passed-publishing-only\n' "$lane_name"
                 elif [ "$macos_lanes_may_skip" = true ]; then
                   printf '[ci-verdict] lane=%s result=skipped classification=macos-not-required\n' "$lane_name"
                 else
@@ -1513,6 +1540,9 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           overwrite: true
+      # Also written by a run that only published (its tree had already
+      # passed, so its test lanes did not run): what this record vouches for
+      # is that the build ran and saved its entries.
       - name: Record that the default branch ran the macOS lanes
         if: ${{ github.event_name == 'push' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
