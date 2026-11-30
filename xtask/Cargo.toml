@@ -36,7 +36,7 @@ native-build-orchestration = { path = "../crates/foundation/native-build-orchest
 # span-locations; syn reads a literal token's value, escapes and raw strings
 # included.
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
-syn = { version = "2.0.119", default-features = false, features = ["parsing"] }
+syn = { version = "3.0.3", default-features = false, features = ["parsing"] }
 # Signal handlers, process-group signaling, access(2), and localtime_r for
 # the disposable-target lifecycle runner: the one sanctioned unsafe edge.
 libc.workspace = true
@@ -52,6 +52,14 @@ tempfile = "=3.27.0"
 [[test]]
 name = "workflow_verified_work_contract"
 path = "tests/workflow_verified_work_contract.rs"
+
+[[test]]
+name = "workflow_unit_slices_contract"
+path = "tests/workflow_unit_slices_contract.rs"
+
+[[test]]
+name = "workflow_xtask_binary_key_contract"
+path = "tests/workflow_xtask_binary_key_contract.rs"
 
 [[test]]
 name = "integration_classify_scope_journeys"

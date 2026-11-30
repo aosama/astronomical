@@ -8,18 +8,28 @@
 //! (`workflow_verdict_contract`).
 
 mod contract_support;
+mod selected_integration_step_assertions;
 
 use contract_support::{
     MACOS_RUNNER_LABEL, find_step_by_name, is_pinned_action_reference, required_field,
     required_job, required_text, required_u64, run_text_of, steps_of, workflow_contract,
 };
+use selected_integration_step_assertions::assert_selected_integration_steps_follow_their_flags;
 use serde_yaml::Value;
 
-const TIER_LANES: [(&str, &str); 4] = [
-    ("unit-tests", "Unit tests"),
-    ("integration-tests", "Integration tests"),
-    ("rest-contracts", "REST contracts"),
-    ("e2e-journeys", "End-to-end journeys"),
+/// The lanes that run the build's archives: job id, job name, and the name
+/// of the step that runs the lane's first archive.
+const TIER_LANES: [(&str, &str, &str); 2] = [
+    (
+        "unit-tests",
+        "Unit tests",
+        "Run Unit tests from the build archive",
+    ),
+    (
+        "integration-tests",
+        "Integration, REST and end-to-end tests",
+        "Run Integration tests from the build archive",
+    ),
 ];
 
 #[test]
@@ -96,7 +106,7 @@ fn archive_aliases_carry_the_selections_the_compile_step_builds() {
 #[test]
 fn every_tier_lane_runs_its_own_archive_without_compiling() {
     let workflow = workflow_contract();
-    for (lane_id, lane_name) in TIER_LANES {
+    for (lane_id, lane_name, run_step_name) in TIER_LANES {
         let lane = required_job(&workflow, lane_id);
         assert_eq!(
             required_text(lane, "name", &format!("job {lane_id}")),
@@ -112,17 +122,14 @@ fn every_tier_lane_runs_its_own_archive_without_compiling() {
             required_u64(lane, "timeout-minutes", &format!("job {lane_id}")) <= 10,
             "the {lane_id} lane exceeded its hard cap"
         );
-        // The unit and integration lanes have no explicit `if`: with the
-        // default success() semantics a failed build skips every lane and a
-        // legitimately skipped build skips them with it. The REST and E2E
-        // lanes add only their test impact selection flag, which keeps that
-        // implicit success() gate; the verdict owns the fail-closed
-        // distinction for all four.
-        let expected_condition = selection_condition_of(lane_id);
+        // Neither lane has an explicit `if`: with the default success()
+        // semantics a failed build skips both and a legitimately skipped
+        // build skips them with it; the verdict owns the fail-closed
+        // distinction.
         assert_eq!(
             lane.get("if").and_then(Value::as_str),
-            expected_condition,
-            "the {lane_id} lane must keep the default success() gate and only its selection flag"
+            None,
+            "the {lane_id} lane must keep the default success() gate"
         );
         let lane_steps = steps_of(lane, lane_id);
         for step in &lane_steps {
@@ -136,10 +143,7 @@ fn every_tier_lane_runs_its_own_archive_without_compiling() {
                 );
             }
         }
-        let run_step = find_step_by_name(
-            &lane_steps,
-            &format!("Run {lane_name} from the build archive"),
-        );
+        let run_step = find_step_by_name(&lane_steps, run_step_name);
         let run_text = run_text_of(run_step, lane_id);
         assert!(
             run_text.contains("--archive-file"),
@@ -224,9 +228,12 @@ fn every_tier_lane_applies_its_kind_and_archive_filters() {
         integration_text.contains("-E 'kind(test)'"),
         "the integration lane lost its test-kind filter"
     );
-    let rest_steps = steps_of(required_job(&workflow, "rest-contracts"), "rest-contracts");
+    assert_selected_integration_steps_follow_their_flags(&integration_steps);
     let rest_text = run_text_of(
-        find_step_by_name(&rest_steps, "Run REST contracts from the build archive"),
+        find_step_by_name(
+            &integration_steps,
+            "Run REST contracts from the build archive",
+        ),
         "rest",
     );
     // The REST lane runs its whole archive (issue #1728): a filtered subset
@@ -252,9 +259,11 @@ fn every_tier_lane_applies_its_kind_and_archive_filters() {
         !rest_command_lines[0].contains(" -E ") && !rest_command_lines[0].contains(" library"),
         "the REST lane filters its archive again instead of running every contract"
     );
-    let e2e_steps = steps_of(required_job(&workflow, "e2e-journeys"), "e2e-journeys");
     let e2e_text = run_text_of(
-        find_step_by_name(&e2e_steps, "Run End-to-end journeys from the build archive"),
+        find_step_by_name(
+            &integration_steps,
+            "Run End-to-end journeys from the build archive",
+        ),
         "e2e",
     );
     assert!(
@@ -304,13 +313,7 @@ fn should_accept_only_exact_three_component_nextest_pins() {
 fn should_provision_cargo_nextest_through_one_sha_pinned_verified_install_action() {
     let workflow = workflow_contract();
     let mut first_provision_reference: Option<(String, String)> = None;
-    for job_id in [
-        "rust-core",
-        "unit-tests",
-        "integration-tests",
-        "rest-contracts",
-        "e2e-journeys",
-    ] {
+    for job_id in ["rust-core", "unit-tests", "integration-tests"] {
         let job_steps = steps_of(required_job(&workflow, job_id), job_id);
         let provision_step = find_step_by_name(&job_steps, "Provision pinned cargo-nextest");
         let provision_reference = assert_verified_nextest_provisioning(provision_step, job_id);
@@ -395,20 +398,6 @@ fn should_compile_and_archive_every_lane_with_one_package_list() {
     );
 }
 
-/// The REST and E2E lanes run only when test impact selection holds their
-/// package; a missing flag (a failed classification) keeps them running.
-fn selection_condition_of(lane_id: &str) -> Option<&'static str> {
-    match lane_id {
-        "rest-contracts" => {
-            Some("${{ needs.detect-changes.outputs.rest_contracts_required != 'false' }}")
-        }
-        "e2e-journeys" => {
-            Some("${{ needs.detect-changes.outputs.e2e_journeys_required != 'false' }}")
-        }
-        _ => None,
-    }
-}
-
 /// The lane a lane alias builds its command from, read from the lane table
 /// after checking `.cargo/config.toml` makes the alias a lane call.
 fn lane_of_alias(alias_name: &str) -> String {
@@ -469,18 +458,28 @@ fn packages_in_lane(lane_name: &str) -> Vec<String> {
     package_names
 }
 
-/// These two compile with their own features, so they rebuild crates. In the build job
-/// every test lane would wait on them; removing them outright would lose the proof
-/// that the daemon builds as a release does and the fixture library's tests.
+/// Both compile with their own features, so they rebuild crates. In the build job
+/// every test lane would wait on them, and removing them outright would lose the proof
+/// that the daemon builds as a release does and the fixture library's tests. The
+/// daemon builds alone once a night; the fixture tests run beside the build job when
+/// the fixture library changes.
 #[test]
-fn should_keep_the_standalone_builds_beside_the_build_job_rather_than_in_it() {
+fn should_keep_the_standalone_builds_out_of_the_build_job() {
     let workflow = workflow_contract();
-    let parallel_steps = steps_of(required_job(&workflow, "neural-engine"), "neural-engine");
-    let daemon_step = find_step_by_name(&parallel_steps, "Build the daemon on its own features");
+    let nightly_daemon_workflow = contract_support::standalone_daemon_workflow_contract();
+    let nightly_daemon_steps = steps_of(
+        required_job(&nightly_daemon_workflow, "standalone-daemon"),
+        "standalone-daemon",
+    );
+    let daemon_step = find_step_by_name(
+        &nightly_daemon_steps,
+        "Build the daemon on its own features",
+    );
     assert!(
         run_text_of(daemon_step, "daemon-standalone-build")
             .contains("cargo build --locked --bins -p astronomical-daemon")
     );
+    let parallel_steps = steps_of(required_job(&workflow, "neural-engine"), "neural-engine");
     let fixture_step = find_step_by_name(&parallel_steps, "Run the shared test-fixture unit tests");
     assert!(
         run_text_of(fixture_step, "test-fixture-unit-tests")

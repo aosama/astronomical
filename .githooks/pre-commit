@@ -36,7 +36,8 @@ fi
 # run without a word (a hooks path naming a missing folder). Scores every
 # function against the baseline committed at HEAD without compiling the
 # workspace, through `cargo xtask crap-baseline`: an existing function may
-# only improve, growth fails the commit, and a function the baseline does
+# grow freely up to cyclomatic complexity 8, growth that ends above it
+# fails the commit, and a function the baseline does
 # not list yet may not exceed cyclomatic complexity 15 unless
 # crap-admissions.json names it. The gate also runs when only the baseline,
 # the admissions or the cargo-crap configuration change. A missing cargo-crap

@@ -342,3 +342,74 @@ fn should_skip_the_macos_lanes_for_a_gitignore_change_without_asking() {
     assert!(outputs.contains("code_changed=false"), "{outputs}");
     assert!(!scenario.was_gh_called());
 }
+
+const DOCUMENT_PATH: &str = "docs/notes.md";
+
+/// A pull request branch that left the default branch before the default
+/// branch gained `default_branch_path`, and itself changes `branch_path`.
+fn pull_request_behind_its_base(branch_path: &str, default_branch_path: &str) -> PushScenario {
+    let mut scenario = scenario_changing("second.md");
+    let branch_point_sha = scenario.head_sha.clone();
+    scenario.commit_on_top(default_branch_path);
+    let default_branch_tip_sha = scenario.head_sha.clone();
+    git(
+        &scenario.repository,
+        &["checkout", "--quiet", "-b", "feature", &branch_point_sha],
+    );
+    scenario.commit_on_top(branch_path);
+    scenario.base_sha = default_branch_tip_sha;
+    scenario
+}
+
+/// Only the branch's own change counts: what the default branch gained after
+/// the branch left it is not the pull request's.
+#[test]
+fn should_classify_a_pull_request_behind_its_base_by_its_own_change_alone() {
+    let scenario = pull_request_behind_its_base(DOCUMENT_PATH, CODE_PATH);
+
+    let outputs = scenario.classify("pull_request");
+
+    assert!(outputs.contains(MACOS_NOT_REQUIRED), "{outputs}");
+    assert!(outputs.contains("code_changed=false"), "{outputs}");
+}
+
+#[test]
+fn should_still_require_macos_for_a_code_change_on_a_branch_behind_its_base() {
+    let scenario = pull_request_behind_its_base(CODE_PATH, DOCUMENT_PATH);
+
+    let outputs = scenario.classify("pull_request");
+
+    assert!(outputs.contains(MACOS_REQUIRED), "{outputs}");
+}
+
+/// A push is measured from the commit before it, whatever branches exist.
+#[test]
+fn should_measure_a_push_from_the_commit_before_it() {
+    let scenario = pull_request_behind_its_base(DOCUMENT_PATH, CODE_PATH);
+
+    let outputs = scenario.classify("push");
+
+    assert!(outputs.contains(MACOS_REQUIRED), "{outputs}");
+}
+
+/// Two histories with no common commit give no place to measure from, so the
+/// run verifies everything.
+#[test]
+fn should_run_in_full_when_a_pull_request_shares_no_history_with_its_base() {
+    let mut scenario = scenario_changing(DOCUMENT_PATH);
+    let default_branch_tip_sha = scenario.head_sha.clone();
+    git(
+        &scenario.repository,
+        &["checkout", "--quiet", "--orphan", "unrelated"],
+    );
+    scenario.commit_on_top("docs/unrelated.md");
+    scenario.base_sha = default_branch_tip_sha;
+
+    let outputs = scenario.classify("pull_request");
+
+    assert!(outputs.contains(MACOS_REQUIRED), "{outputs}");
+    assert!(
+        outputs.contains("changed_part_checks_required=true"),
+        "{outputs}"
+    );
+}

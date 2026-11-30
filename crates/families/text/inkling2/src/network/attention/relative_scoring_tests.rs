@@ -12,6 +12,14 @@ const HEAD_DIMENSION: i32 = 8;
 const QUERY_COUNT: i32 = 7;
 const EARLIER_KEYS: i32 = 9;
 const RELATIVE_EXTENT: i32 = 5;
+/// How far one attended channel may sit from the same channel scored with
+/// another block size. MLX's matrix product rounds differently by row count
+/// on some hosts: an x86-64 Linux runner measured one float32 step (6e-8 at
+/// these magnitudes) between blocks of two queries and all seven at once,
+/// while other runners of the same lane agreed exactly. A block that dropped,
+/// repeated or misplaced a query is wrong by about the size of the rows
+/// themselves, five orders of magnitude above this bound.
+const LARGEST_BLOCK_SIZE_GAP: f32 = 1e-5;
 
 fn random(runtime: &MlxRuntime, shape: &[i32], seed: u64) -> MlxArray {
     let key = runtime.random_key(seed).expect("a random key");
@@ -55,6 +63,18 @@ fn attended(runtime: &MlxRuntime, score_block_bytes: u64) -> Vec<f32> {
     rows.to_vec_f32().expect("rows are readable")
 }
 
+fn assert_block_size_does_not_matter(at_once: &[f32], in_blocks: &[f32], block_description: &str) {
+    assert_eq!(at_once.len(), in_blocks.len());
+    for (channel_index, (whole_channel, block_channel)) in at_once.iter().zip(in_blocks).enumerate()
+    {
+        let channel_gap = (whole_channel - block_channel).abs();
+        assert!(
+            channel_gap <= LARGEST_BLOCK_SIZE_GAP,
+            "{block_description}: channel {channel_index} is {channel_gap} apart ({whole_channel} at once, {block_channel} in blocks)"
+        );
+    }
+}
+
 #[test]
 fn should_size_a_block_by_the_bytes_of_one_score_array() {
     // 24 heads against 32,768 keys is 3,145,728 bytes a query.
@@ -79,8 +99,12 @@ fn should_give_the_same_rows_scored_at_once_and_in_blocks() {
     // Two queries a block: blocks of 2, 2 and 3, the last one taking the
     // query that would otherwise stand alone.
     let two_query_blocks = attended(&runtime, 0);
-    assert_eq!(at_once, two_query_blocks);
+    assert_block_size_does_not_matter(&at_once, &two_query_blocks, "two queries a block");
     // Three queries a block: 3, then 4.
     let bytes_for_three_queries = 3 * QUERY_HEADS as u64 * (EARLIER_KEYS + QUERY_COUNT) as u64 * 4;
-    assert_eq!(at_once, attended(&runtime, bytes_for_three_queries));
+    assert_block_size_does_not_matter(
+        &at_once,
+        &attended(&runtime, bytes_for_three_queries),
+        "three queries a block",
+    );
 }

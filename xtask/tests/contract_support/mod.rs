@@ -11,7 +11,10 @@ pub(crate) mod package_manifests;
 use serde_yaml::Value;
 use std::path::{Path, PathBuf};
 
-pub(crate) const EXPECTED_MACOS_AUTHORITY: &str = "${{ always() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.macos_verification_required == 'true') }}";
+/// The lane of checks that each follow one part of the repository: it fails
+/// closed when the classification fails, and otherwise starts only when the
+/// change touches a part one of its checks covers.
+pub(crate) const EXPECTED_CHANGED_PART_AUTHORITY: &str = "${{ always() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.changed_part_checks_required == 'true') }}";
 /// The macOS build: like the other macOS lanes it fails closed when the
 /// classification fails, and otherwise runs when test impact selection left
 /// any package for it to test.
@@ -62,6 +65,16 @@ pub(crate) fn opencode_plugin_publish_workflow_contract() -> Value {
     parse_yaml_file(&repository_root().join(".github/workflows/publish-opencode-plugin.yml"))
 }
 
+/// The nightly Linux workspace workflow, which pull requests do not run.
+pub(crate) fn linux_workspace_workflow_contract() -> Value {
+    parse_yaml_file(&repository_root().join(".github/workflows/linux-mlx.yml"))
+}
+
+/// The nightly build of the daemon on its own features.
+pub(crate) fn standalone_daemon_workflow_contract() -> Value {
+    parse_yaml_file(&repository_root().join(".github/workflows/standalone-daemon-build.yml"))
+}
+
 /// Every workflow in the repository, by file name, for contracts that must
 /// hold across all of them rather than in one named workflow.
 pub(crate) fn every_workflow_contract() -> Vec<(String, Value)> {
@@ -98,6 +111,19 @@ pub(crate) fn composite_action_contract() -> Value {
 
 pub(crate) fn provision_xtask_action_contract() -> Value {
     parse_yaml_file(&repository_root().join(".github/actions/provision-xtask/action.yml"))
+}
+
+/// The steps of a composite action, in order.
+pub(crate) fn composite_action_steps(action: &Value) -> Vec<&Value> {
+    required_field(
+        required_field(action, "runs", "the action"),
+        "steps",
+        "the action runs",
+    )
+    .as_sequence()
+    .expect("the action steps must be a sequence")
+    .iter()
+    .collect()
 }
 
 pub(crate) fn pinned_xcode_action_contract() -> Value {

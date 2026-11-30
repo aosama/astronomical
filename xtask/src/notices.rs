@@ -290,6 +290,37 @@ fn normalize_generated_notices(notices_text: &str) -> String {
     normalized
 }
 
+/// Lists a crate once under a license when the graph holds two versions of
+/// it. The template names crates without versions, so that a version bump,
+/// which changes no license obligation, leaves the notices untouched and a
+/// dependency pull request passes the freshness lane without a regeneration
+/// commit: 24 of the 43 commits that had changed the notices by 2026-11-30
+/// changed version numbers only. Without versions two versions of one crate
+/// print as the same line twice, and whether the graph holds one or two would
+/// again depend on bumps. Only lines of a `Used by:` list are touched, never
+/// license wording.
+pub(crate) fn collapse_repeated_crate_entries(notices_text: &str) -> String {
+    let mut collapsed = String::with_capacity(notices_text.len());
+    let mut is_inside_used_by_list = false;
+    let mut previous_crate_entry: Option<&str> = None;
+    for line in notices_text.split_inclusive('\n') {
+        let line_body = line.trim_end_matches('\n');
+        if line_body == "Used by:" {
+            is_inside_used_by_list = true;
+            previous_crate_entry = None;
+        } else if is_inside_used_by_list && line_body.starts_with("- ") {
+            if previous_crate_entry == Some(line_body) {
+                continue;
+            }
+            previous_crate_entry = Some(line_body);
+        } else {
+            is_inside_used_by_list = false;
+        }
+        collapsed.push_str(line);
+    }
+    collapsed
+}
+
 fn generate_notices_file(
     repository_root: &Path,
     destination_path: &Path,
@@ -325,7 +356,9 @@ fn generate_notices_file(
     let notices_text = fs::read_to_string(destination_path).map_err(|error| {
         format!("[rust-dependency-notices] generated notices unreadable: {error}")
     })?;
-    fs::write(destination_path, normalize_generated_notices(&notices_text)).map_err(|error| {
+    let published_notices =
+        collapse_repeated_crate_entries(&normalize_generated_notices(&notices_text));
+    fs::write(destination_path, published_notices).map_err(|error| {
         format!("[rust-dependency-notices] generated notices unwritable: {error}")
     })?;
     Ok(())

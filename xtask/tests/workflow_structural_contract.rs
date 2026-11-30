@@ -14,16 +14,17 @@ mod contract_support;
 mod workflow_job_gate_assertions;
 
 use contract_support::{
-    EXPECTED_MACOS_AUTHORITY, EXPECTED_OBSERVATORY_COMMAND, MACOS_RUNNER_LABEL, find_step_by_id,
-    find_step_by_name, is_pinned_action_reference, notices_freshness_workflow_contract,
-    required_field, required_job, required_text, required_u64, run_text_of, steps_of, triggers_of,
+    EXPECTED_CHANGED_PART_AUTHORITY, EXPECTED_OBSERVATORY_COMMAND, MACOS_RUNNER_LABEL,
+    find_step_by_id, find_step_by_name, is_pinned_action_reference,
+    linux_workspace_workflow_contract, notices_freshness_workflow_contract, required_field,
+    required_job, required_text, required_u64, run_text_of, steps_of, triggers_of,
     workflow_contract,
 };
 use serde_yaml::Value;
 use workflow_job_gate_assertions::{
     assert_macos_concurrency_never_cancels_in_flight_runs,
     assert_macos_jobs_keep_hard_caps_and_fail_closed_authority,
-    assert_neural_engine_static_and_config_contract_lanes_are_gated,
+    assert_neural_engine_and_config_contract_lanes_are_gated,
 };
 
 #[test]
@@ -137,7 +138,7 @@ fn required_jobs_keep_names_timeouts_and_fail_closed_authority() {
     );
     assert_macos_jobs_keep_hard_caps_and_fail_closed_authority(&workflow);
     assert_macos_concurrency_never_cancels_in_flight_runs(&workflow);
-    assert_neural_engine_static_and_config_contract_lanes_are_gated(&workflow);
+    assert_neural_engine_and_config_contract_lanes_are_gated(&workflow);
 }
 
 #[test]
@@ -362,8 +363,8 @@ fn packaging_contracts_run_on_required_checks() {
     );
     assert_eq!(
         required_text(neural_engine_job, "if", "job neural-engine"),
-        EXPECTED_MACOS_AUTHORITY,
-        "the packaging contracts must run whenever macOS verification is required"
+        EXPECTED_CHANGED_PART_AUTHORITY,
+        "the lane must fail closed and start whenever a part it checks changed"
     );
     let neural_engine_steps = steps_of(neural_engine_job, "neural-engine");
     let xtask_tests_step =
@@ -372,6 +373,13 @@ fn packaging_contracts_run_on_required_checks() {
         run_text_of(xtask_tests_step, "xtask unit tests")
             .contains("cargo test --locked -p xtask --bin xtask"),
         "the xtask unit tests are not enforced on the Neural Engine lane"
+    );
+    // The packaging tooling is xtask code, so its tests run on every change
+    // to xtask, the lockfile, the toolchain or this workflow.
+    assert_eq!(
+        required_text(xtask_tests_step, "if", "the xtask tests step"),
+        "${{ needs.detect-changes.outputs.xtask_tests_required == 'true' }}",
+        "the xtask tests must run whenever xtask changes"
     );
 
     // The host-agnostic workflow contracts live in the config-contracts lane
@@ -520,23 +528,40 @@ fn should_detect_only_touches_aimed_at_a_build_directory() {
     assert!(!touches_swiftpm_build_directory(""));
 }
 
+/// Astronomical ships for Apple silicon, so pull requests wait for the macOS
+/// lanes only: the Linux workspace build runs once a night and on demand. A
+/// trigger added here would put two more runners back on every pull request.
 #[test]
-fn linux_mlx_workspace_runs_on_both_architectures_under_the_rust_gate() {
+fn should_keep_the_linux_workspace_off_pull_requests() {
     let workflow = workflow_contract();
-    let linux_job = required_job(&workflow, "linux-mlx");
-    let rust_job = required_job(&workflow, "rust-core");
+    let pull_request_jobs = required_field(&workflow, "jobs", "the workflow")
+        .as_mapping()
+        .expect("the jobs must be a mapping");
+    assert!(
+        !pull_request_jobs.contains_key(Value::from("linux-mlx")),
+        "the Linux workspace is back in the pull request workflow"
+    );
+    let linux_workflow = linux_workspace_workflow_contract();
+    let linux_triggers = triggers_of(&linux_workflow);
+    assert!(linux_triggers.get("schedule").is_some());
+    assert!(linux_triggers.get("workflow_dispatch").is_some());
+    assert!(
+        linux_triggers.get("pull_request").is_none() && linux_triggers.get("push").is_none(),
+        "the Linux workspace must run nightly and on demand only"
+    );
+}
+
+#[test]
+fn should_build_and_test_the_whole_workspace_on_both_linux_architectures() {
+    let linux_workflow = linux_workspace_workflow_contract();
+    let linux_job = required_job(&linux_workflow, "linux-mlx");
     assert_eq!(
         required_text(linux_job, "name", "job linux-mlx"),
         "Linux MLX workspace"
     );
-    assert_eq!(
-        required_text(linux_job, "if", "job linux-mlx"),
-        required_text(rust_job, "if", "job rust-core"),
-        "the Linux lane must skip and fail closed with the macOS build"
-    );
-    assert_eq!(
-        required_u64(linux_job, "timeout-minutes", "job linux-mlx"),
-        90
+    assert!(
+        required_u64(linux_job, "timeout-minutes", "job linux-mlx") <= 35,
+        "a hung Linux lane must end within about half an hour; its slowest measured run took 9.5 minutes"
     );
     assert_eq!(
         required_text(linux_job, "runs-on", "job linux-mlx"),

@@ -7,13 +7,18 @@
 use std::path::Path;
 use std::process::Command;
 
+mod changed_part_checks;
 mod lane_inputs;
+
+#[cfg(test)]
+mod changed_part_checks_tests;
 
 use crate::rust_test_selection::{
     RustTestSelection, rust_lane_requirements, rust_test_selection_for, selection_output_value,
 };
 use crate::verified_tree::{is_tree_already_verified, last_default_branch_run_commit};
 use crate::version_only_bump::{VersionBumpTexts, is_version_only_bump};
+use changed_part_checks::{ChangedPartChecks, changed_part_checks, publish_changed_part_checks};
 use lane_inputs::{
     any_catalog_check_input, any_notices_freshness_input, any_opencode_plugin_check_input,
     any_swift_node_input, is_catalog_only_change, is_opencode_plugin_only_change,
@@ -252,10 +257,11 @@ pub fn run(repository_root: &Path) -> Result<(), String> {
 
     eprintln!("[ci-change-scope] status=start event={event_name}");
 
-    let (verdict, rust_test_selection) = match event {
+    let (verdict, rust_test_selection, part_checks) = match event {
         CiEvent::WorkflowDispatch => (
             classify_change_scope(event, &[], false, false),
             every_rust_test("manual run"),
+            ChangedPartChecks::every(),
         ),
         CiEvent::PullRequest | CiEvent::Push => {
             let (base_sha, head_sha) = match event {
@@ -270,17 +276,22 @@ pub fn run(repository_root: &Path) -> Result<(), String> {
             };
             match resolve_verdict_from_history(repository_root, event, base_sha, head_sha) {
                 Some(history_verdict) => history_verdict,
-                None => (fail_safe_verdict(), every_rust_test("unknown history")),
+                None => (
+                    fail_safe_verdict(),
+                    every_rust_test("unknown history"),
+                    ChangedPartChecks::every(),
+                ),
             }
         }
     };
 
     publish_verdict(&github_output_path, &event_name, &verdict, started_at);
     publish_rust_test_selection(&github_output_path, &verdict, &rust_test_selection);
+    publish_changed_part_checks(&github_output_path, part_checks);
     Ok(())
 }
 
-type HistoryVerdict = Option<(ChangeScopeVerdict, RustTestSelection)>;
+type HistoryVerdict = Option<(ChangeScopeVerdict, RustTestSelection, ChangedPartChecks)>;
 
 fn every_rust_test(reason: &str) -> RustTestSelection {
     RustTestSelection::All {
@@ -313,14 +324,7 @@ fn resolve_verdict_from_history(
     base_sha: Option<String>,
     head_sha: Option<String>,
 ) -> HistoryVerdict {
-    let base_sha = base_sha?;
-    let head_sha = head_sha?;
-    if base_sha == ZERO_GIT_SHA {
-        return None;
-    }
-    if !commit_exists(repository_root, &base_sha) || !commit_exists(repository_root, &head_sha) {
-        return None;
-    }
+    let (base_sha, head_sha) = measured_range(repository_root, event, base_sha, head_sha)?;
     let changed_paths = changed_paths_between(repository_root, &base_sha, &head_sha)?;
     let native_inputs_changed =
         native_inputs_changed_between(repository_root, &base_sha, &head_sha)?;
@@ -336,7 +340,70 @@ fn resolve_verdict_from_history(
         rust_test_selection_for_event(repository_root, event, &verdict, &changed_paths);
     let verdict =
         reuse_verified_tree_when_proven(repository_root, event, verdict, &changed_paths, &head_sha);
-    Some((verdict, rust_test_selection))
+    // After the reuse decision: a tree that already passed skips these too.
+    let part_checks = changed_part_checks(
+        &changed_paths,
+        native_inputs_changed,
+        verdict.macos_verification_required,
+    );
+    Some((verdict, rust_test_selection, part_checks))
+}
+
+/// The two commits a change is measured between, or `None` when either is
+/// missing from this history, so the caller falls back to verifying everything.
+fn measured_range(
+    repository_root: &Path,
+    event: CiEvent,
+    base_sha: Option<String>,
+    head_sha: Option<String>,
+) -> Option<(String, String)> {
+    let base_sha = base_sha?;
+    let head_sha = head_sha?;
+    if base_sha == ZERO_GIT_SHA {
+        return None;
+    }
+    if !commit_exists(repository_root, &base_sha) || !commit_exists(repository_root, &head_sha) {
+        return None;
+    }
+    let comparison_base_sha = comparison_base(repository_root, event, &base_sha, &head_sha)?;
+    Some((comparison_base_sha, head_sha))
+}
+
+/// The commit a change is measured from. A push is measured from the commit
+/// before it. A pull request is measured from where its branch left the base
+/// branch, not from the base branch's tip: against the tip, a branch that is
+/// behind counts everything the base branch gained since as its own change.
+/// One such pull request changed 10 files and was classified as 50, among
+/// them xtask, the lockfile and this workflow, so every lane ran and every
+/// test was selected. What a pull request's run tests is the merge of the
+/// two, and the branch's own commits are exactly what that merge adds to the
+/// base branch.
+fn comparison_base(
+    repository_root: &Path,
+    event: CiEvent,
+    base_sha: &str,
+    head_sha: &str,
+) -> Option<String> {
+    if event != CiEvent::PullRequest {
+        return Some(base_sha.to_owned());
+    }
+    let git_output = Command::new("git")
+        .arg("-C")
+        .arg(repository_root)
+        .args(["merge-base", base_sha, head_sha])
+        .output()
+        .ok()?;
+    if !git_output.status.success() {
+        return None;
+    }
+    let merge_base_sha = String::from_utf8_lossy(&git_output.stdout)
+        .trim()
+        .to_owned();
+    if merge_base_sha.is_empty() {
+        None
+    } else {
+        Some(merge_base_sha)
+    }
 }
 
 fn reuse_verified_tree_when_proven(
