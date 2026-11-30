@@ -74,7 +74,10 @@ pub fn generate_kernel_declarations_for_build(
         // The whole folder, not each Metal file: Cargo scans a folder for any
         // change, so a `metal/` folder added later reruns the script too, and
         // any change under it recompiles the crate anyway.
-        println!("cargo:rerun-if-changed={}", search_directory.display());
+        println!(
+            "cargo:rerun-if-changed={}",
+            folder_to_watch(crate_directory, &search_directory).display()
+        );
         let kernel_files = kernel_folder_files(&search_directory);
         let kernels = registered_kernels(
             &kernel_files,
@@ -89,6 +92,27 @@ pub fn generate_kernel_declarations_for_build(
         .map_err(|write_error| format!("writing {declarations_file_name}: {write_error}"))?;
     }
     Ok(())
+}
+
+/// The folder Cargo is told to watch for one search folder: the search
+/// folder itself, or the crate folder when the search folder does not exist.
+///
+/// Cargo counts a watched path that is missing as changed on every command.
+/// Two kernel-owning crates have no `tests/` folder, so naming it reran
+/// their build scripts each time and recompiled them and the twenty crates
+/// above them: 25 seconds of every CI build's archive step, the same again
+/// in each of the Linux lane's three cargo steps, and on every local build.
+/// Watching the crate folder instead still notices a `tests/` folder added
+/// later, which naming nothing would not.
+pub(crate) fn folder_to_watch<'folder>(
+    crate_directory: &'folder Path,
+    search_directory: &'folder Path,
+) -> &'folder Path {
+    if search_directory.is_dir() {
+        search_directory
+    } else {
+        crate_directory
+    }
 }
 
 fn relative_slash_path(directory: &Path, repository_root: &Path) -> Result<String, String> {
