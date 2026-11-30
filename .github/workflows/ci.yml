@@ -10,6 +10,19 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request ends the run of the push it replaces: that
+# run tests a commit nobody will merge, and until it ended the newer run's
+# macOS build waited behind it in the job-level group below (measured over
+# 200 pull request runs: 20 were overtaken mid-run, and the newer build then
+# queued up to 7 minutes). Checks belong to a commit, so the cancelled run's
+# results stay on the old commit and never shadow the new head's verdict.
+# Every other event gets a group of its own run id, so a default-branch run
+# is never cancelled and never waits here, and a classifier-only run cannot
+# queue behind macOS work.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   # Pin the macOS toolchain VERSION so the native-build and Swift toolchain
   # identities stop moving whenever GitHub rolls the runner image: xcodebuild,
@@ -326,8 +339,9 @@ jobs:
       actions: write
     concurrency:
       group: macos-integration-${{ github.event_name }}-${{ github.ref }}
-      # Never cancel an in-flight required check. A cancelled run with this job
-      # name blocks merge even when a later run on the same SHA is green.
+      # This group only orders runs of one ref; it never cancels. A pull
+      # request run overtaken by a newer push is ended whole by the
+      # workflow-level group, and default-branch runs each finish.
       cancel-in-progress: false
     # Restore, verification, and publication all remain inside the cost boundary.
     # The cap must cover a cold native rebuild: a new native identity (new
@@ -781,8 +795,8 @@ jobs:
     runs-on: xcode-27
     concurrency:
       group: macos-swift-node-${{ github.event_name }}-${{ github.ref }}
-      # Never cancel an in-flight contract check. A cancelled run leaves the
-      # check name in an unresolved state that blocks reading the PR.
+      # Orders runs of one ref and never cancels; see the workflow-level
+      # group for how an overtaken pull request run ends.
       cancel-in-progress: false
     timeout-minutes: 12
     env:

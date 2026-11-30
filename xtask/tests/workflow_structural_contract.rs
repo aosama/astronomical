@@ -85,9 +85,20 @@ fn workflow_triggers_keep_the_classification_surface_open() {
         push_trigger.get("paths").is_none() && push_trigger.get("paths-ignore").is_none(),
         "push trigger must not hide classifier runs with path filters"
     );
-    assert!(
-        workflow.get("concurrency").is_none(),
-        "classifier-only runs must not wait behind macOS work"
+    let workflow_concurrency = required_field(&workflow, "concurrency", "workflow");
+    assert_eq!(
+        required_text(workflow_concurrency, "group", "workflow concurrency"),
+        "ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}",
+        "only pull request runs of one ref may share a group: any other run must never wait or be cancelled"
+    );
+    assert_eq!(
+        required_text(
+            workflow_concurrency,
+            "cancel-in-progress",
+            "workflow concurrency"
+        ),
+        "${{ github.event_name == 'pull_request' }}",
+        "a newer push must end the pull request run it replaces, and nothing else may be cancelled"
     );
 }
 
