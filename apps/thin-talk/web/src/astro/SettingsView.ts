@@ -79,6 +79,13 @@ export class SettingsView {
     this.render();
   }
 
+  /** Opens the page with a problem report already started, for "Report a
+   * problem" in the sidebar's corner menu. */
+  public openWithProblemReport(): void {
+    this.open();
+    void this.sharing.startReport();
+  }
+
   /** The profile changed: redraw the answers in place, leaving the model
    * group's download panels running. */
   public refresh(): void {
@@ -121,27 +128,42 @@ export class SettingsView {
         this.close();
         return;
     }
-    this.overlay.querySelector<HTMLElement>("input, .settings__list button:not([disabled]), .settings__step button:not([disabled])")?.focus();
+    this.overlay.querySelector<HTMLElement>("input, .settings__ways-out button, .settings__list button:not([disabled]), .settings__step button:not([disabled])")?.focus();
   }
 
   private renderPage(): void {
     this.say(this.hasFailedSave ? AstroMoment.SAVE_FAILED : AstroMoment.SETTINGS);
     const intro = makeElement(this.document, "div", "settings__intro");
     intro.append(makeElement(this.document, "h1", "settings__title", "Settings"), this.line);
-    const doneButton = makeButton(this.document, "settings-done", "Done", false);
-    doneButton.addEventListener("click", () => this.closeAndReturn());
-    const topBar = makeElement(this.document, "div", "settings__top-bar");
-    topBar.append(doneButton);
     const list = makeElement(this.document, "div", "settings__list");
     this.saveAlert = this.makeSaveAlert();
     this.answers = makeElement(this.document, "div", "settings__answers");
-    list.append(topBar, this.saveAlert, this.answers);
+    list.append(this.saveAlert, this.answers);
     const page = makeElement(this.document, "div", "settings__page");
     page.append(intro, list);
-    this.overlay.replaceChildren(page);
+    this.overlay.replaceChildren(this.makeWaysOut(), page);
     this.redrawAnswers();
     void this.models.refresh();
     void this.sharing.refresh();
+  }
+
+  /** The two ways back to the chat, where people look for them: a back link
+   * at the top left, as on each setting's own screen, and a close button at
+   * the top right, in a row of their own above the scrolling page, so they
+   * stay in reach however far down the page is. Every change here is saved as it is made, so there is no
+   * "Done" to press: that word suggested something was still waiting to be
+   * saved, and on its own it left no visible way back or out. */
+  private makeWaysOut(): HTMLElement {
+    const backLink = makeButton(this.document, "settings-back-to-chat", "‹ Back to chat", true);
+    backLink.addEventListener("click", () => this.closeAndReturn());
+    const closeButton = makeButton(this.document, "settings-close", "✕", true);
+    closeButton.classList.add("settings__close");
+    closeButton.setAttribute("aria-label", "Close Settings");
+    closeButton.title = "Close Settings (Esc)";
+    closeButton.addEventListener("click", () => this.closeAndReturn());
+    const waysOut = makeElement(this.document, "div", "settings__ways-out");
+    waysOut.append(backLink, closeButton);
+    return waysOut;
   }
 
   /** Rebuilds the answer groups, keeping keyboard focus on the control that
@@ -262,6 +284,7 @@ export class SettingsView {
 
   private hideOverlay(): void {
     this.models.dispose();
+    void this.sharing.discardReport();
     this.overlay.hidden = true;
     setSiblingsInert(this.overlay, false);
   }

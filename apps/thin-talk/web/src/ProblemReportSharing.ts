@@ -7,9 +7,6 @@
 /** Where "Report on GitHub" opens a new issue. */
 const GITHUB_NEW_ISSUE_URL = "https://github.com/aosama/astronomical/issues/new";
 
-/** The community server, where "Ask on Discord" and the one-time invite lead. */
-export const DISCORD_INVITE_URL = "https://discord.gg/E8a5qmhRhr";
-
 /** The longest note kept; the field stops at the same length, so a pasted
  * document cannot ride along into an issue's address. */
 export const MAXIMUM_NOTE_CHARACTERS = 500;

@@ -39,6 +39,7 @@ export class AstroCompanion {
   /** Settings was asked for before the profile was read, as when the menu
    * bar's "Settings…" opens a new chat window; start() opens it then. */
   private opensSettingsAfterLoad = false;
+  private readonly nameListeners: Array<(nickname: string) => void> = [];
 
   public constructor(init: {
     bridge: SessionBridge;
@@ -147,6 +148,24 @@ export class AstroCompanion {
     this.settings.open();
   }
 
+  /** Settings with a problem report already started, for "Report a
+   * problem" in the sidebar's corner menu. Before the saved profile is read
+   * it opens plain Settings the way ⌘, does. */
+  public openProblemReport(): void {
+    if (!this.hasLoadedProfile || this.getStarted.isOpen || this.settings.isOpen) {
+      this.openSettings();
+      return;
+    }
+    this.settings.openWithProblemReport();
+  }
+
+  /** Calls `listener` with the person's name now and whenever it changes,
+   * for the sidebar's corner. */
+  public onNameChange(listener: (nickname: string) => void): void {
+    this.nameListeners.push(listener);
+    listener(this.profile.nickname);
+  }
+
   private makeSettings(overlay: HTMLElement, library: AstroLibrary, problemReports: ProblemReportClient, reportActions: ReportActions): SettingsView {
     return new SettingsView({
       overlay,
@@ -214,6 +233,9 @@ export class AstroCompanion {
 
   private presentProfile(): void {
     this.settings.refresh();
+    for (const nameListener of this.nameListeners) {
+      nameListener(this.profile.nickname);
+    }
     this.applyPresentation(
       new TranscriptPersona({ isAstroShown: this.profile.isAstroShown, nickname: this.profile.nickname }),
     );

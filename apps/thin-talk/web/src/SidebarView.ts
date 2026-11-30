@@ -42,9 +42,16 @@ export class SidebarView {
     this.newChatButton.addEventListener("click", () => this.onNewChat());
     this.sessionList.addEventListener("click", (event) => {
       const id = SidebarView.sessionIDAt(event.target);
-      if (id != null && id !== this.renamingSessionID) {
-        this.onSelect(id);
+      if (id == null || id === this.renamingSessionID) {
+        return;
       }
+      // The row's "more" button opens the same menu a right-click does, for
+      // everyone who would never think to right-click a conversation.
+      if (event.target instanceof Element && event.target.closest(".sidebar__session-more") !== null) {
+        this.onConversationMenu(id);
+        return;
+      }
+      this.onSelect(id);
     });
     this.sessionList.addEventListener("contextmenu", (event) => {
       const id = SidebarView.sessionIDAt(event.target);
@@ -68,9 +75,12 @@ export class SidebarView {
     state.sessions.forEach((session) => {
       const item = document.createElement("li");
       item.setAttribute("role", "none");
-      item.appendChild(session.id === this.renamingSessionID && this.renameField != null
-        ? this.renameField
-        : SidebarView.sessionButton(session, session.id === state.activeSessionID));
+      item.className = "sidebar__session-row";
+      if (session.id === this.renamingSessionID && this.renameField != null) {
+        item.appendChild(this.renameField);
+      } else {
+        item.append(SidebarView.sessionButton(session, session.id === state.activeSessionID), SidebarView.moreButton(session));
+      }
       this.sessionList.appendChild(item);
     });
     this.renameField?.focus();
@@ -137,7 +147,7 @@ export class SidebarView {
       this.render(this.latestState);
       return;
     }
-    renameField.replaceWith(SidebarView.sessionButton(renamedSession, renamedSession.id === this.latestState.activeSessionID));
+    renameField.replaceWith(SidebarView.sessionButton(renamedSession, renamedSession.id === this.latestState.activeSessionID), SidebarView.moreButton(renamedSession));
   }
 
   private endRename(): void {
@@ -149,9 +159,27 @@ export class SidebarView {
     if (!(target instanceof Element)) {
       return null;
     }
-    const item = target.closest<HTMLElement>("[data-session-id]");
-    const id = item?.dataset.sessionId;
+    const item = target.closest<HTMLElement>("[data-session-id], [data-more-for-session-id]");
+    const id = item?.dataset.sessionId ?? item?.dataset.moreForSessionId;
     return id != null && id.length > 0 ? id : null;
+  }
+
+  /** The row's "more" button: Rename, Export and Delete, the right-click
+   * menu made visible. It shows while the pointer is over the row or the
+   * keyboard is on it. */
+  private static moreButton(session: SessionSummary): HTMLButtonElement {
+    const displayedTitle = session.title.length > 0 ? session.title : UNTITLED_SESSION_LABEL;
+    const moreButton = document.createElement("button");
+    moreButton.type = "button";
+    moreButton.className = "sidebar__session-more";
+    moreButton.dataset.testid = "session-more";
+    // Its own attribute: `data-session-id` marks the row's title button alone,
+    // which is what the rest of the page looks a conversation up by.
+    moreButton.dataset.moreForSessionId = session.id;
+    moreButton.textContent = "⋯";
+    moreButton.title = "Rename, export or delete";
+    moreButton.setAttribute("aria-label", `More for ${displayedTitle}: rename, export or delete`);
+    return moreButton;
   }
 
   private static sessionButton(session: SessionSummary, isActive: boolean): HTMLButtonElement {

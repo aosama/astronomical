@@ -1,5 +1,5 @@
 import { makeElement } from "./astro/AstroDom";
-import { DISCORD_INVITE_URL } from "./ProblemReportSharing";
+import { DISCORD_INVITE_URL } from "./ProjectLinks";
 
 /** What the window shows at one moment, as far as the invitation cares. */
 export interface ReplyMoment {
@@ -30,6 +30,7 @@ export class CommunityInviteCard {
   private readonly openExternal: (address: string) => void;
   private readonly hasAnswered: () => boolean;
   private readonly recordAnswered: () => void;
+  private readonly isCrowded: () => boolean;
 
   public constructor(init: {
     document: Document;
@@ -37,10 +38,14 @@ export class CommunityInviteCard {
     openExternal: (address: string) => void;
     hasAnswered: () => boolean;
     recordAnswered: () => void;
+    /** True while something more pressing is on show, such as a problem
+     * report: the invitation waits for a later reply. */
+    isCrowded?: () => boolean;
   }) {
     this.openExternal = init.openExternal;
     this.hasAnswered = init.hasAnswered;
     this.recordAnswered = init.recordAnswered;
+    this.isCrowded = init.isCrowded ?? (() => false);
     this.cardElement = makeElement(init.document, "aside", "problem-report");
     this.cardElement.dataset.testid = "community-invite";
     this.cardElement.hidden = true;
@@ -53,7 +58,7 @@ export class CommunityInviteCard {
 
   /** Call when a reply has finished without a failure. */
   public replyFinished(): void {
-    if (this.hasAnswered() || !this.cardElement.hidden) {
+    if (this.hasAnswered() || !this.cardElement.hidden || this.isCrowded()) {
       return;
     }
     const document = this.cardElement.ownerDocument;

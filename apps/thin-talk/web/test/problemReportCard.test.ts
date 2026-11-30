@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NEVER_INCLUDED_TEXT, ProblemReportCard } from "../src/ProblemReportCard";
 import { ProblemReportClient, type FetchFunction } from "../src/ProblemReportClient";
-import { DISCORD_INVITE_URL } from "../src/ProblemReportSharing";
+import { DISCORD_INVITE_URL } from "../src/ProjectLinks";
 
 const REPORT_LINES = ["App: Astronomical 0.2.140", "Mac: Apple M5 Pro, 48 GB, macOS 27.2", "Problem: model load failed"];
 const ONE_WAITING = { waiting: [{ report_number: 4, readable_lines: REPORT_LINES }] };
