@@ -20030,7 +20030,7 @@
     {
       "file": "apps/daemon/src/serving/worker_request_executor.rs",
       "function": "WorkerRequestExecutor::start_decisions_generation",
-      "line": 118,
+      "line": 126,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
@@ -20039,7 +20039,7 @@
     {
       "file": "apps/daemon/src/serving/worker_request_executor.rs",
       "function": "WorkerRequestExecutor::start_decisions_generation_with_admission_signal",
-      "line": 136,
+      "line": 144,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
@@ -20048,15 +20048,6 @@
     {
       "file": "apps/daemon/src/serving/worker_request_executor.rs",
       "function": "WorkerRequestExecutor::start_embeddings_generation",
-      "line": 97,
-      "cyclomatic": 1.0,
-      "coverage": null,
-      "crap": 2.0,
-      "crate": "astronomical-daemon"
-    },
-    {
-      "file": "apps/daemon/src/serving/worker_request_executor.rs",
-      "function": "WorkerRequestExecutor::start_embeddings_generation_with_admission_signal",
       "line": 105,
       "cyclomatic": 1.0,
       "coverage": null,
@@ -20065,8 +20056,17 @@
     },
     {
       "file": "apps/daemon/src/serving/worker_request_executor.rs",
+      "function": "WorkerRequestExecutor::start_embeddings_generation_with_admission_signal",
+      "line": 113,
+      "cyclomatic": 1.0,
+      "coverage": null,
+      "crap": 2.0,
+      "crate": "astronomical-daemon"
+    },
+    {
+      "file": "apps/daemon/src/serving/worker_request_executor.rs",
       "function": "WorkerRequestExecutor::start_image_generation",
-      "line": 71,
+      "line": 79,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
@@ -20075,7 +20075,7 @@
     {
       "file": "apps/daemon/src/serving/worker_request_executor.rs",
       "function": "WorkerRequestExecutor::start_image_generation_with_admission_signal",
-      "line": 80,
+      "line": 88,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
@@ -20084,7 +20084,7 @@
     {
       "file": "apps/daemon/src/serving/worker_request_executor.rs",
       "function": "WorkerRequestExecutor::start_speech_generation",
-      "line": 149,
+      "line": 158,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
@@ -20093,7 +20093,7 @@
     {
       "file": "apps/daemon/src/serving/worker_request_executor.rs",
       "function": "WorkerRequestExecutor::start_speech_generation_with_admission_signal",
-      "line": 157,
+      "line": 166,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
@@ -20102,7 +20102,7 @@
     {
       "file": "apps/daemon/src/serving/worker_request_executor.rs",
       "function": "WorkerRequestExecutor::start_training",
-      "line": 128,
+      "line": 136,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
@@ -20111,7 +20111,7 @@
     {
       "file": "apps/daemon/src/serving/worker_request_executor.rs",
       "function": "ImageGenerationTimeouts::new",
-      "line": 45,
+      "line": 52,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
@@ -20120,7 +20120,7 @@
     {
       "file": "apps/daemon/src/serving/worker_request_executor.rs",
       "function": "wait_for_image_disconnect",
-      "line": 167,
+      "line": 176,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
