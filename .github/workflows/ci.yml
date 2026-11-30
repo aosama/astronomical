@@ -746,10 +746,16 @@ jobs:
       # it lands on this step it is manifest loading and dependency resolution
       # on a fresh runner, and if it stays on the contracts step it is build
       # planning. Either answer says which `github_actions_cache` entry to add; neither costs a build.
+      # Measured with --verbose on 2026-11-30: it lands here, 16 to 28
+      # seconds, and it is the Swift toolchain's first launch on a fresh
+      # runner (about 12 seconds before the first manifest compiles) and then
+      # compiling the three package manifests. Nothing is fetched. A stored
+      # manifest would save only the few seconds after the first launch, on a
+      # lane the verdict does not wait for, so no entry was added.
       - name: Resolve the menu Swift package
         run: |
           GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0= \
-            swift package --package-path apps/astronomical-menu resolve --verbose
+            swift package --package-path apps/astronomical-menu resolve
         timeout-minutes: 2
       - name: Run macOS menu status contracts
         id: macos-menu-contracts
