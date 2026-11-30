@@ -22,9 +22,9 @@
         "round_count": 1,
         "prompt_tokens": 27,
         "prefill_tokens_per_second": {
-          "median": 239.44,
-          "lowest": 239.44,
-          "highest": 239.44
+          "median": 239.0,
+          "lowest": 239.0,
+          "highest": 239.0
         },
         "seconds_to_first_token": {
           "median": 0.11,
@@ -32,31 +32,31 @@
           "highest": 0.11
         },
         "reply_tokens_per_second": {
-          "median": 89.22,
-          "lowest": 89.22,
-          "highest": 89.22
+          "median": 95.15,
+          "lowest": 95.15,
+          "highest": 95.15
         },
         "drafting": {
           "rounds_a_reply": {
-            "median": 83.0,
-            "lowest": 83.0,
-            "highest": 83.0
+            "median": 80.0,
+            "lowest": 80.0,
+            "highest": 80.0
           },
           "kept_drafts_a_round": {
-            "median": 1.4,
-            "lowest": 1.4,
-            "highest": 1.4
+            "median": 1.5,
+            "lowest": 1.5,
+            "highest": 1.5
           },
           "drafted_share_of_reply": {
-            "median": 0.58,
-            "lowest": 0.58,
-            "highest": 0.58
+            "median": 0.6,
+            "lowest": 0.6,
+            "highest": 0.6
           }
         },
         "peak_mlx_memory_bytes": {
-          "median": 22744732094.0,
-          "lowest": 22744732094.0,
-          "highest": 22744732094.0
+          "median": 22741851832.0,
+          "lowest": 22741851832.0,
+          "highest": 22741851832.0
         }
       }
     },
@@ -75,9 +75,9 @@
         "round_count": 1,
         "prompt_tokens": 27,
         "prefill_tokens_per_second": {
-          "median": 247.24,
-          "lowest": 247.24,
-          "highest": 247.24
+          "median": 242.0,
+          "lowest": 242.0,
+          "highest": 242.0
         },
         "seconds_to_first_token": {
           "median": 0.11,
@@ -85,31 +85,31 @@
           "highest": 0.11
         },
         "reply_tokens_per_second": {
-          "median": 103.49,
-          "lowest": 103.49,
-          "highest": 103.49
+          "median": 114.07,
+          "lowest": 114.07,
+          "highest": 114.07
         },
         "drafting": {
           "rounds_a_reply": {
-            "median": 72.0,
-            "lowest": 72.0,
-            "highest": 72.0
+            "median": 67.0,
+            "lowest": 67.0,
+            "highest": 67.0
           },
           "kept_drafts_a_round": {
-            "median": 1.78,
-            "lowest": 1.78,
-            "highest": 1.78
+            "median": 1.97,
+            "lowest": 1.97,
+            "highest": 1.97
           },
           "drafted_share_of_reply": {
-            "median": 0.64,
-            "lowest": 0.64,
-            "highest": 0.64
+            "median": 0.66,
+            "lowest": 0.66,
+            "highest": 0.66
           }
         },
         "peak_mlx_memory_bytes": {
-          "median": 22741724224.0,
-          "lowest": 22741724224.0,
-          "highest": 22741724224.0
+          "median": 22741851832.0,
+          "lowest": 22741851832.0,
+          "highest": 22741851832.0
         }
       }
     },
@@ -128,41 +128,41 @@
         "round_count": 1,
         "prompt_tokens": 5037,
         "prefill_tokens_per_second": {
-          "median": 2465.49,
-          "lowest": 2465.49,
-          "highest": 2465.49
+          "median": 2925.0,
+          "lowest": 2925.0,
+          "highest": 2925.0
         },
         "seconds_to_first_token": {
-          "median": 2.04,
-          "lowest": 2.04,
-          "highest": 2.04
+          "median": 1.72,
+          "lowest": 1.72,
+          "highest": 1.72
         },
         "reply_tokens_per_second": {
-          "median": 77.03,
-          "lowest": 77.03,
-          "highest": 77.03
+          "median": 79.84,
+          "lowest": 79.84,
+          "highest": 79.84
         },
         "drafting": {
           "rounds_a_reply": {
-            "median": 81.0,
-            "lowest": 81.0,
-            "highest": 81.0
+            "median": 88.0,
+            "lowest": 88.0,
+            "highest": 88.0
           },
           "kept_drafts_a_round": {
-            "median": 1.46,
-            "lowest": 1.46,
-            "highest": 1.46
+            "median": 1.26,
+            "lowest": 1.26,
+            "highest": 1.26
           },
           "drafted_share_of_reply": {
-            "median": 0.59,
-            "lowest": 0.59,
-            "highest": 0.59
+            "median": 0.56,
+            "lowest": 0.56,
+            "highest": 0.56
           }
         },
         "peak_mlx_memory_bytes": {
-          "median": 23639090994.0,
-          "lowest": 23639090994.0,
-          "highest": 23639090994.0
+          "median": 23643794964.0,
+          "lowest": 23643794964.0,
+          "highest": 23643794964.0
         }
       }
     },
@@ -181,19 +181,231 @@
         "round_count": 1,
         "prompt_tokens": 5096,
         "prefill_tokens_per_second": {
-          "median": 2828.48,
-          "lowest": 2828.48,
-          "highest": 2828.48
+          "median": 2922.0,
+          "lowest": 2922.0,
+          "highest": 2922.0
         },
         "seconds_to_first_token": {
-          "median": 1.8,
-          "lowest": 1.8,
-          "highest": 1.8
+          "median": 1.74,
+          "lowest": 1.74,
+          "highest": 1.74
         },
         "reply_tokens_per_second": {
-          "median": 96.12,
-          "lowest": 96.12,
-          "highest": 96.12
+          "median": 101.53,
+          "lowest": 101.53,
+          "highest": 101.53
+        },
+        "drafting": {
+          "rounds_a_reply": {
+            "median": 69.0,
+            "lowest": 69.0,
+            "highest": 69.0
+          },
+          "kept_drafts_a_round": {
+            "median": 1.88,
+            "lowest": 1.88,
+            "highest": 1.88
+          },
+          "drafted_share_of_reply": {
+            "median": 0.65,
+            "lowest": 0.65,
+            "highest": 0.65
+          }
+        },
+        "peak_mlx_memory_bytes": {
+          "median": 23643794964.0,
+          "lowest": 23643794964.0,
+          "highest": 23643794964.0
+        }
+      }
+    },
+    {
+      "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
+      "model_revision": "28c5203a83fa7bc39b3363b870273c23f6bcf04e",
+      "maximum_mlx_memory_gb": 16,
+      "mlx_memory_limit_bytes": 17179869184,
+      "weights_placement": "streamed",
+      "drafter": "dflash2",
+      "multi_token_prediction_draft_tokens": null,
+      "task": "essay_short_prompt",
+      "temperature": 1.0,
+      "reply_tokens_requested": 200,
+      "figures": {
+        "round_count": 1,
+        "prompt_tokens": 27,
+        "prefill_tokens_per_second": {
+          "median": 67.0,
+          "lowest": 67.0,
+          "highest": 67.0
+        },
+        "seconds_to_first_token": {
+          "median": 0.41,
+          "lowest": 0.41,
+          "highest": 0.41
+        },
+        "reply_tokens_per_second": {
+          "median": 72.74,
+          "lowest": 72.74,
+          "highest": 72.74
+        },
+        "drafting": {
+          "rounds_a_reply": {
+            "median": 79.0,
+            "lowest": 79.0,
+            "highest": 79.0
+          },
+          "kept_drafts_a_round": {
+            "median": 1.53,
+            "lowest": 1.53,
+            "highest": 1.53
+          },
+          "drafted_share_of_reply": {
+            "median": 0.6,
+            "lowest": 0.6,
+            "highest": 0.6
+          }
+        },
+        "peak_mlx_memory_bytes": {
+          "median": 16192026706.0,
+          "lowest": 16192026706.0,
+          "highest": 16192026706.0
+        }
+      }
+    },
+    {
+      "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
+      "model_revision": "28c5203a83fa7bc39b3363b870273c23f6bcf04e",
+      "maximum_mlx_memory_gb": 16,
+      "mlx_memory_limit_bytes": 17179869184,
+      "weights_placement": "streamed",
+      "drafter": "dflash2",
+      "multi_token_prediction_draft_tokens": null,
+      "task": "code_short_prompt",
+      "temperature": 0.7,
+      "reply_tokens_requested": 200,
+      "figures": {
+        "round_count": 1,
+        "prompt_tokens": 27,
+        "prefill_tokens_per_second": {
+          "median": 66.0,
+          "lowest": 66.0,
+          "highest": 66.0
+        },
+        "seconds_to_first_token": {
+          "median": 0.41,
+          "lowest": 0.41,
+          "highest": 0.41
+        },
+        "reply_tokens_per_second": {
+          "median": 84.52,
+          "lowest": 84.52,
+          "highest": 84.52
+        },
+        "drafting": {
+          "rounds_a_reply": {
+            "median": 69.0,
+            "lowest": 69.0,
+            "highest": 69.0
+          },
+          "kept_drafts_a_round": {
+            "median": 1.9,
+            "lowest": 1.9,
+            "highest": 1.9
+          },
+          "drafted_share_of_reply": {
+            "median": 0.66,
+            "lowest": 0.66,
+            "highest": 0.66
+          }
+        },
+        "peak_mlx_memory_bytes": {
+          "median": 16192026706.0,
+          "lowest": 16192026706.0,
+          "highest": 16192026706.0
+        }
+      }
+    },
+    {
+      "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
+      "model_revision": "28c5203a83fa7bc39b3363b870273c23f6bcf04e",
+      "maximum_mlx_memory_gb": 16,
+      "mlx_memory_limit_bytes": 17179869184,
+      "weights_placement": "streamed",
+      "drafter": "dflash2",
+      "multi_token_prediction_draft_tokens": null,
+      "task": "essay_long_prompt",
+      "temperature": 1.0,
+      "reply_tokens_requested": 200,
+      "figures": {
+        "round_count": 1,
+        "prompt_tokens": 5037,
+        "prefill_tokens_per_second": {
+          "median": 2742.0,
+          "lowest": 2742.0,
+          "highest": 2742.0
+        },
+        "seconds_to_first_token": {
+          "median": 1.84,
+          "lowest": 1.84,
+          "highest": 1.84
+        },
+        "reply_tokens_per_second": {
+          "median": 66.16,
+          "lowest": 66.16,
+          "highest": 66.16
+        },
+        "drafting": {
+          "rounds_a_reply": {
+            "median": 87.0,
+            "lowest": 87.0,
+            "highest": 87.0
+          },
+          "kept_drafts_a_round": {
+            "median": 1.29,
+            "lowest": 1.29,
+            "highest": 1.29
+          },
+          "drafted_share_of_reply": {
+            "median": 0.56,
+            "lowest": 0.56,
+            "highest": 0.56
+          }
+        },
+        "peak_mlx_memory_bytes": {
+          "median": 16192026706.0,
+          "lowest": 16192026706.0,
+          "highest": 16192026706.0
+        }
+      }
+    },
+    {
+      "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
+      "model_revision": "28c5203a83fa7bc39b3363b870273c23f6bcf04e",
+      "maximum_mlx_memory_gb": 16,
+      "mlx_memory_limit_bytes": 17179869184,
+      "weights_placement": "streamed",
+      "drafter": "dflash2",
+      "multi_token_prediction_draft_tokens": null,
+      "task": "code_long_prompt",
+      "temperature": 0.7,
+      "reply_tokens_requested": 200,
+      "figures": {
+        "round_count": 1,
+        "prompt_tokens": 5096,
+        "prefill_tokens_per_second": {
+          "median": 2729.0,
+          "lowest": 2729.0,
+          "highest": 2729.0
+        },
+        "seconds_to_first_token": {
+          "median": 1.87,
+          "lowest": 1.87,
+          "highest": 1.87
+        },
+        "reply_tokens_per_second": {
+          "median": 77.57,
+          "lowest": 77.57,
+          "highest": 77.57
         },
         "drafting": {
           "rounds_a_reply": {
@@ -213,221 +425,9 @@
           }
         },
         "peak_mlx_memory_bytes": {
-          "median": 23641155378.0,
-          "lowest": 23641155378.0,
-          "highest": 23641155378.0
-        }
-      }
-    },
-    {
-      "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
-      "model_revision": "28c5203a83fa7bc39b3363b870273c23f6bcf04e",
-      "maximum_mlx_memory_gb": 16,
-      "mlx_memory_limit_bytes": 17179869184,
-      "weights_placement": "streamed",
-      "drafter": "dflash2",
-      "multi_token_prediction_draft_tokens": null,
-      "task": "essay_short_prompt",
-      "temperature": 1.0,
-      "reply_tokens_requested": 200,
-      "figures": {
-        "round_count": 1,
-        "prompt_tokens": 27,
-        "prefill_tokens_per_second": {
-          "median": 80.03,
-          "lowest": 80.03,
-          "highest": 80.03
-        },
-        "seconds_to_first_token": {
-          "median": 0.34,
-          "lowest": 0.34,
-          "highest": 0.34
-        },
-        "reply_tokens_per_second": {
-          "median": 78.61,
-          "lowest": 78.61,
-          "highest": 78.61
-        },
-        "drafting": {
-          "rounds_a_reply": {
-            "median": 78.0,
-            "lowest": 78.0,
-            "highest": 78.0
-          },
-          "kept_drafts_a_round": {
-            "median": 1.56,
-            "lowest": 1.56,
-            "highest": 1.56
-          },
-          "drafted_share_of_reply": {
-            "median": 0.61,
-            "lowest": 0.61,
-            "highest": 0.61
-          }
-        },
-        "peak_mlx_memory_bytes": {
-          "median": 16528044860.0,
-          "lowest": 16528044860.0,
-          "highest": 16528044860.0
-        }
-      }
-    },
-    {
-      "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
-      "model_revision": "28c5203a83fa7bc39b3363b870273c23f6bcf04e",
-      "maximum_mlx_memory_gb": 16,
-      "mlx_memory_limit_bytes": 17179869184,
-      "weights_placement": "streamed",
-      "drafter": "dflash2",
-      "multi_token_prediction_draft_tokens": null,
-      "task": "code_short_prompt",
-      "temperature": 0.7,
-      "reply_tokens_requested": 200,
-      "figures": {
-        "round_count": 1,
-        "prompt_tokens": 27,
-        "prefill_tokens_per_second": {
-          "median": 74.06,
-          "lowest": 74.06,
-          "highest": 74.06
-        },
-        "seconds_to_first_token": {
-          "median": 0.36,
-          "lowest": 0.36,
-          "highest": 0.36
-        },
-        "reply_tokens_per_second": {
-          "median": 86.0,
-          "lowest": 86.0,
-          "highest": 86.0
-        },
-        "drafting": {
-          "rounds_a_reply": {
-            "median": 71.0,
-            "lowest": 71.0,
-            "highest": 71.0
-          },
-          "kept_drafts_a_round": {
-            "median": 1.82,
-            "lowest": 1.82,
-            "highest": 1.82
-          },
-          "drafted_share_of_reply": {
-            "median": 0.65,
-            "lowest": 0.65,
-            "highest": 0.65
-          }
-        },
-        "peak_mlx_memory_bytes": {
-          "median": 16541449928.0,
-          "lowest": 16541449928.0,
-          "highest": 16541449928.0
-        }
-      }
-    },
-    {
-      "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
-      "model_revision": "28c5203a83fa7bc39b3363b870273c23f6bcf04e",
-      "maximum_mlx_memory_gb": 16,
-      "mlx_memory_limit_bytes": 17179869184,
-      "weights_placement": "streamed",
-      "drafter": "dflash2",
-      "multi_token_prediction_draft_tokens": null,
-      "task": "essay_long_prompt",
-      "temperature": 1.0,
-      "reply_tokens_requested": 200,
-      "figures": {
-        "round_count": 1,
-        "prompt_tokens": 5037,
-        "prefill_tokens_per_second": {
-          "median": 2635.75,
-          "lowest": 2635.75,
-          "highest": 2635.75
-        },
-        "seconds_to_first_token": {
-          "median": 1.91,
-          "lowest": 1.91,
-          "highest": 1.91
-        },
-        "reply_tokens_per_second": {
-          "median": 62.74,
-          "lowest": 62.74,
-          "highest": 62.74
-        },
-        "drafting": {
-          "rounds_a_reply": {
-            "median": 85.0,
-            "lowest": 85.0,
-            "highest": 85.0
-          },
-          "kept_drafts_a_round": {
-            "median": 1.34,
-            "lowest": 1.34,
-            "highest": 1.34
-          },
-          "drafted_share_of_reply": {
-            "median": 0.57,
-            "lowest": 0.57,
-            "highest": 0.57
-          }
-        },
-        "peak_mlx_memory_bytes": {
-          "median": 16439797378.0,
-          "lowest": 16439797378.0,
-          "highest": 16439797378.0
-        }
-      }
-    },
-    {
-      "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
-      "model_revision": "28c5203a83fa7bc39b3363b870273c23f6bcf04e",
-      "maximum_mlx_memory_gb": 16,
-      "mlx_memory_limit_bytes": 17179869184,
-      "weights_placement": "streamed",
-      "drafter": "dflash2",
-      "multi_token_prediction_draft_tokens": null,
-      "task": "code_long_prompt",
-      "temperature": 0.7,
-      "reply_tokens_requested": 200,
-      "figures": {
-        "round_count": 1,
-        "prompt_tokens": 5096,
-        "prefill_tokens_per_second": {
-          "median": 2666.44,
-          "lowest": 2666.44,
-          "highest": 2666.44
-        },
-        "seconds_to_first_token": {
-          "median": 1.91,
-          "lowest": 1.91,
-          "highest": 1.91
-        },
-        "reply_tokens_per_second": {
-          "median": 79.02,
-          "lowest": 79.02,
-          "highest": 79.02
-        },
-        "drafting": {
-          "rounds_a_reply": {
-            "median": 72.0,
-            "lowest": 72.0,
-            "highest": 72.0
-          },
-          "kept_drafts_a_round": {
-            "median": 1.78,
-            "lowest": 1.78,
-            "highest": 1.78
-          },
-          "drafted_share_of_reply": {
-            "median": 0.64,
-            "lowest": 0.64,
-            "highest": 0.64
-          }
-        },
-        "peak_mlx_memory_bytes": {
-          "median": 16358686302.0,
-          "lowest": 16358686302.0,
-          "highest": 16358686302.0
+          "median": 16181289288.0,
+          "lowest": 16181289288.0,
+          "highest": 16181289288.0
         }
       }
     },
@@ -446,30 +446,30 @@
         "round_count": 1,
         "prompt_tokens": 27,
         "prefill_tokens_per_second": {
-          "median": 132.32,
-          "lowest": 132.32,
-          "highest": 132.32
+          "median": 130.0,
+          "lowest": 130.0,
+          "highest": 130.0
         },
         "seconds_to_first_token": {
-          "median": 0.2,
-          "lowest": 0.2,
-          "highest": 0.2
+          "median": 0.21,
+          "lowest": 0.21,
+          "highest": 0.21
         },
         "reply_tokens_per_second": {
-          "median": 50.91,
-          "lowest": 50.91,
-          "highest": 50.91
+          "median": 52.43,
+          "lowest": 52.43,
+          "highest": 52.43
         },
         "drafting": {
           "rounds_a_reply": {
-            "median": 48.0,
-            "lowest": 48.0,
-            "highest": 48.0
+            "median": 47.0,
+            "lowest": 47.0,
+            "highest": 47.0
           },
           "kept_drafts_a_round": {
-            "median": 3.17,
-            "lowest": 3.17,
-            "highest": 3.17
+            "median": 3.23,
+            "lowest": 3.23,
+            "highest": 3.23
           },
           "drafted_share_of_reply": {
             "median": 0.76,
@@ -478,9 +478,9 @@
           }
         },
         "peak_mlx_memory_bytes": {
-          "median": 15992423058.0,
-          "lowest": 15992423058.0,
-          "highest": 15992423058.0
+          "median": 15988015759.0,
+          "lowest": 15988015759.0,
+          "highest": 15988015759.0
         }
       }
     },
@@ -499,41 +499,41 @@
         "round_count": 1,
         "prompt_tokens": 27,
         "prefill_tokens_per_second": {
-          "median": 133.73,
-          "lowest": 133.73,
-          "highest": 133.73
+          "median": 130.0,
+          "lowest": 130.0,
+          "highest": 130.0
         },
         "seconds_to_first_token": {
-          "median": 0.2,
-          "lowest": 0.2,
-          "highest": 0.2
+          "median": 0.21,
+          "lowest": 0.21,
+          "highest": 0.21
         },
         "reply_tokens_per_second": {
-          "median": 66.2,
-          "lowest": 66.2,
-          "highest": 66.2
+          "median": 63.08,
+          "lowest": 63.08,
+          "highest": 63.08
         },
         "drafting": {
           "rounds_a_reply": {
-            "median": 37.0,
-            "lowest": 37.0,
-            "highest": 37.0
+            "median": 39.0,
+            "lowest": 39.0,
+            "highest": 39.0
           },
           "kept_drafts_a_round": {
-            "median": 4.41,
-            "lowest": 4.41,
-            "highest": 4.41
+            "median": 4.13,
+            "lowest": 4.13,
+            "highest": 4.13
           },
           "drafted_share_of_reply": {
-            "median": 0.82,
-            "lowest": 0.82,
-            "highest": 0.82
+            "median": 0.8,
+            "lowest": 0.8,
+            "highest": 0.8
           }
         },
         "peak_mlx_memory_bytes": {
-          "median": 15993979678.0,
-          "lowest": 15993979678.0,
-          "highest": 15993979678.0
+          "median": 15998753178.0,
+          "lowest": 15998753178.0,
+          "highest": 15998753178.0
         }
       }
     },
@@ -552,41 +552,41 @@
         "round_count": 1,
         "prompt_tokens": 1062,
         "prefill_tokens_per_second": {
-          "median": 344.14,
-          "lowest": 344.14,
-          "highest": 344.14
+          "median": 425.0,
+          "lowest": 425.0,
+          "highest": 425.0
         },
         "seconds_to_first_token": {
-          "median": 3.09,
-          "lowest": 3.09,
-          "highest": 3.09
+          "median": 2.5,
+          "lowest": 2.5,
+          "highest": 2.5
         },
         "reply_tokens_per_second": {
-          "median": 52.82,
-          "lowest": 52.82,
-          "highest": 52.82
+          "median": 57.38,
+          "lowest": 57.38,
+          "highest": 57.38
         },
         "drafting": {
           "rounds_a_reply": {
-            "median": 45.0,
-            "lowest": 45.0,
-            "highest": 45.0
+            "median": 42.0,
+            "lowest": 42.0,
+            "highest": 42.0
           },
           "kept_drafts_a_round": {
-            "median": 3.42,
-            "lowest": 3.42,
-            "highest": 3.42
+            "median": 3.74,
+            "lowest": 3.74,
+            "highest": 3.74
           },
           "drafted_share_of_reply": {
-            "median": 0.77,
-            "lowest": 0.77,
-            "highest": 0.77
+            "median": 0.78,
+            "lowest": 0.78,
+            "highest": 0.78
           }
         },
         "peak_mlx_memory_bytes": {
-          "median": 16416508554.0,
-          "lowest": 16416508554.0,
-          "highest": 16416508554.0
+          "median": 16417512489.0,
+          "lowest": 16417512489.0,
+          "highest": 16417512489.0
         }
       }
     },
@@ -605,41 +605,41 @@
         "round_count": 1,
         "prompt_tokens": 1155,
         "prefill_tokens_per_second": {
-          "median": 340.1,
-          "lowest": 340.1,
-          "highest": 340.1
+          "median": 415.0,
+          "lowest": 415.0,
+          "highest": 415.0
         },
         "seconds_to_first_token": {
-          "median": 3.4,
-          "lowest": 3.4,
-          "highest": 3.4
+          "median": 2.79,
+          "lowest": 2.79,
+          "highest": 2.79
         },
         "reply_tokens_per_second": {
-          "median": 56.76,
-          "lowest": 56.76,
-          "highest": 56.76
+          "median": 62.12,
+          "lowest": 62.12,
+          "highest": 62.12
         },
         "drafting": {
           "rounds_a_reply": {
-            "median": 42.0,
-            "lowest": 42.0,
-            "highest": 42.0
+            "median": 39.0,
+            "lowest": 39.0,
+            "highest": 39.0
           },
           "kept_drafts_a_round": {
-            "median": 3.76,
-            "lowest": 3.76,
-            "highest": 3.76
+            "median": 4.13,
+            "lowest": 4.13,
+            "highest": 4.13
           },
           "drafted_share_of_reply": {
-            "median": 0.79,
-            "lowest": 0.79,
-            "highest": 0.79
+            "median": 0.8,
+            "lowest": 0.8,
+            "highest": 0.8
           }
         },
         "peak_mlx_memory_bytes": {
-          "median": 16440853106.0,
-          "lowest": 16440853106.0,
-          "highest": 16440853106.0
+          "median": 16438987325.0,
+          "lowest": 16438987325.0,
+          "highest": 16438987325.0
         }
       }
     }
