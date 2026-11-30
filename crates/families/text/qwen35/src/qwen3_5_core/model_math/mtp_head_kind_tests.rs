@@ -23,6 +23,22 @@ fn should_draft_nothing_on_a_dense_pack_when_left_open() {
 }
 
 #[test]
+fn should_draft_nothing_on_a_mixture_of_experts_head_when_left_open() {
+    assert_eq!(
+        resolved_mtp_draft_token_count(None, Some(MtpHeadKind::Qwen35Moe)),
+        0
+    );
+}
+
+#[test]
+fn should_draft_the_configured_count_on_a_mixture_of_experts_head() {
+    assert_eq!(
+        resolved_mtp_draft_token_count(Some(1), Some(MtpHeadKind::Qwen35Moe)),
+        1
+    );
+}
+
+#[test]
 fn should_draft_the_configured_count_on_either_kind() {
     assert_eq!(
         resolved_mtp_draft_token_count(Some(3), Some(MtpHeadKind::DenseQwen3_5)),

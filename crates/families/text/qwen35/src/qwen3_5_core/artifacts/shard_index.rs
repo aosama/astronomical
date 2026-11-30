@@ -11,6 +11,57 @@ use crate::artifact_validation::TensorProfile;
 
 pub const MAXIMUM_INDEX_BYTES: usize = 1024 * 1024;
 const MAXIMUM_TENSOR_NAME_BYTES: usize = 512;
+/// Fused multi-token-prediction tensors inside the language tower. Distinct
+/// from a Flash-Next head, whose tensors are named `mtp.*` and stay auxiliary.
+const MTP_HEAD_TENSOR_PREFIX: &str = "language_model.mtp.";
+
+#[derive(Default)]
+struct IndexBuckets {
+    language_tensor_names: BTreeSet<String>,
+    language_tensor_name_to_shard_file_name: BTreeMap<String, String>,
+    vision_tensor_name_to_shard_file_name: BTreeMap<String, String>,
+    mtp_head_tensor_name_to_shard_file_name: BTreeMap<String, String>,
+    auxiliary_tensor_name_to_shard_file_name: BTreeMap<String, String>,
+    stored_tensor_name_by_canonical_name: BTreeMap<String, String>,
+    language_shard_file_names: BTreeSet<String>,
+    vision_shard_file_names: BTreeSet<String>,
+}
+
+/// A fused head shares the language shards. Recording it aside keeps
+/// `validate_language_tensor_names` from rejecting it. A file that holds only
+/// the head is not a language shard, so the base loader does not open it.
+fn file_canonical_tensor(buckets: &mut IndexBuckets, canonical_tensor_name: String, shard_file_name: &str) {
+    if canonical_tensor_name.starts_with(MTP_HEAD_TENSOR_PREFIX) {
+        buckets
+            .mtp_head_tensor_name_to_shard_file_name
+            .insert(canonical_tensor_name, shard_file_name.to_owned());
+    } else if canonical_tensor_name.starts_with("language_model.") {
+        buckets
+            .language_shard_file_names
+            .insert(shard_file_name.to_owned());
+        buckets
+            .language_tensor_names
+            .insert(canonical_tensor_name.clone());
+        buckets
+            .language_tensor_name_to_shard_file_name
+            .insert(canonical_tensor_name, shard_file_name.to_owned());
+    } else if canonical_tensor_name.starts_with("vision_tower.") {
+        // Embedded vision tensors may share language shards or occupy
+        // dedicated vision files. A file containing only vision tensors
+        // is loaded through the separate vision-tower path, regardless
+        // of its filename.
+        buckets
+            .vision_shard_file_names
+            .insert(shard_file_name.to_owned());
+        buckets
+            .vision_tensor_name_to_shard_file_name
+            .insert(canonical_tensor_name, shard_file_name.to_owned());
+    } else {
+        buckets
+            .auxiliary_tensor_name_to_shard_file_name
+            .insert(canonical_tensor_name, shard_file_name.to_owned());
+    }
+}
 /// The bounded executable tensor-to-shard inventory for a Qwen3.5 artifact.
 ///
 /// Tracks both language model tensors (`language_model.*`) and vision tower
@@ -20,6 +71,9 @@ pub struct Qwen3_5ShardIndex {
     tensor_name_to_shard_file_name: BTreeMap<String, String>,
     /// Vision tensor name to shard file name mapping for embedded or sidecar storage.
     vision_tensor_name_to_shard_file_name: BTreeMap<String, String>,
+    /// `language_model.mtp.*` tensors of a fused multi-token-prediction head.
+    /// Kept out of the language-tensor check so the base model still loads.
+    mtp_head_tensor_name_to_shard_file_name: BTreeMap<String, String>,
     /// Auxiliary tensors retained in the artifact but not loaded by this runtime.
     auxiliary_tensor_name_to_shard_file_name: BTreeMap<String, String>,
     /// Stored shard spelling for every canonical tensor name the index
@@ -52,13 +106,7 @@ impl Qwen3_5ShardIndex {
         // Collect actual model shard file names from the index rather than
         // hardcoding names. The index remains authoritative for logical tensor
         // ownership; physical duplicate tensors are handled during validation.
-        let mut language_tensor_names = BTreeSet::new();
-        let mut language_tensor_name_to_shard_file_name = BTreeMap::new();
-        let mut vision_tensor_name_to_shard_file_name = BTreeMap::new();
-        let mut auxiliary_tensor_name_to_shard_file_name = BTreeMap::new();
-        let mut stored_tensor_name_by_canonical_name = BTreeMap::new();
-        let mut language_shard_file_names = BTreeSet::new();
-        let mut vision_shard_file_names = BTreeSet::new();
+        let mut buckets = IndexBuckets::default();
         for (index_tensor_name, shard_file_name) in &index_document.weight_map {
             validate_tensor_name(index_tensor_name)?;
             // Tensor names outside the executable model prefixes are silently
@@ -66,28 +114,13 @@ impl Qwen3_5ShardIndex {
             let Some(canonical_tensor_name) = canonical_model_tensor_name(index_tensor_name) else {
                 continue;
             };
-            if canonical_tensor_name.starts_with("language_model.") {
-                language_shard_file_names.insert(shard_file_name.clone());
-                language_tensor_names.insert(canonical_tensor_name.clone());
-                language_tensor_name_to_shard_file_name
-                    .insert(canonical_tensor_name.clone(), shard_file_name.clone());
-            } else if canonical_tensor_name.starts_with("vision_tower.") {
-                // Embedded vision tensors may share language shards or occupy
-                // dedicated vision files. A file containing only vision tensors
-                // is loaded through the separate vision-tower path, regardless
-                // of its filename.
-                vision_shard_file_names.insert(shard_file_name.clone());
-                vision_tensor_name_to_shard_file_name
-                    .insert(canonical_tensor_name.clone(), shard_file_name.clone());
-            } else {
-                auxiliary_tensor_name_to_shard_file_name
-                    .insert(canonical_tensor_name.clone(), shard_file_name.clone());
-            }
+            file_canonical_tensor(&mut buckets, canonical_tensor_name.clone(), shard_file_name);
             // Every canonical tensor name claims exactly one stored spelling.
             // Inserting unconditionally (canonical spellings included) lets a
             // second spelling conflict in either iteration order, because the
             // index weight-map iteration order is not controlled by us.
-            let existing_stored_tensor_name = stored_tensor_name_by_canonical_name
+            let existing_stored_tensor_name = buckets
+                .stored_tensor_name_by_canonical_name
                 .insert(canonical_tensor_name.clone(), index_tensor_name.clone());
             if let Some(existing_stored_tensor_name) = existing_stored_tensor_name {
                 return Err(Qwen3_5ArtifactError::ConflictingCanonicalTensorName {
@@ -97,7 +130,8 @@ impl Qwen3_5ShardIndex {
                 });
             }
         }
-        let language_tensor_name_references = language_tensor_names
+        let language_tensor_name_references = buckets
+            .language_tensor_names
             .iter()
             .map(String::as_str)
             .collect::<BTreeSet<_>>();
@@ -106,18 +140,25 @@ impl Qwen3_5ShardIndex {
             language_tensor_profiles,
         )?;
 
-        let vision_only_shard_file_names = vision_shard_file_names
-            .difference(&language_shard_file_names)
+        let vision_only_shard_file_names = buckets
+            .vision_shard_file_names
+            .difference(&buckets.language_shard_file_names)
             .cloned()
             .collect::<BTreeSet<_>>();
         let vision_sidecar_file_names =
             vision_only_shard_file_names.into_iter().collect::<Vec<_>>();
-        let model_shard_file_names = language_shard_file_names.into_iter().collect::<Vec<_>>();
+        let model_shard_file_names = buckets
+            .language_shard_file_names
+            .into_iter()
+            .collect::<Vec<_>>();
         Ok(Self {
-            tensor_name_to_shard_file_name: language_tensor_name_to_shard_file_name,
-            vision_tensor_name_to_shard_file_name,
-            auxiliary_tensor_name_to_shard_file_name,
-            stored_tensor_name_by_canonical_name,
+            tensor_name_to_shard_file_name: buckets.language_tensor_name_to_shard_file_name,
+            vision_tensor_name_to_shard_file_name: buckets.vision_tensor_name_to_shard_file_name,
+            mtp_head_tensor_name_to_shard_file_name: buckets
+                .mtp_head_tensor_name_to_shard_file_name,
+            auxiliary_tensor_name_to_shard_file_name: buckets
+                .auxiliary_tensor_name_to_shard_file_name,
+            stored_tensor_name_by_canonical_name: buckets.stored_tensor_name_by_canonical_name,
             total_payload_bytes,
             model_shard_file_names,
             vision_sidecar_file_names,
@@ -160,7 +201,15 @@ impl Qwen3_5ShardIndex {
         self.vision_sidecar_file_names.clear();
     }
 
-    /// Returns the MTP tensors preserved by the artifact but not loaded by this runtime.
+    /// The fused head's tensors (`language_model.mtp.*`) and the shards that hold them.
+    #[must_use]
+    pub fn mtp_head_tensor_name_to_shard_file_name(&self) -> &BTreeMap<String, String> {
+        &self.mtp_head_tensor_name_to_shard_file_name
+    }
+
+    /// Tensors kept in the index and not loaded as language or vision weights.
+    /// A fused head's `language_model.mtp.*` tensors are not here; they are on
+    /// [`Self::mtp_head_tensor_name_to_shard_file_name`].
     #[must_use]
     pub fn auxiliary_tensor_name_to_shard_file_name(&self) -> &BTreeMap<String, String> {
         &self.auxiliary_tensor_name_to_shard_file_name
@@ -206,6 +255,7 @@ impl Qwen3_5ShardIndex {
     pub fn shard_file_name_for_tensor(&self, tensor_name: &str) -> Option<&str> {
         self.tensor_name_to_shard_file_name
             .get(tensor_name)
+            .or_else(|| self.mtp_head_tensor_name_to_shard_file_name.get(tensor_name))
             .map(String::as_str)
     }
 

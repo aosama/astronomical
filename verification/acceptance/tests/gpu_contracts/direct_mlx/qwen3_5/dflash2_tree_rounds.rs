@@ -338,38 +338,68 @@ fn compare_cells_per_seed(cells: &[Cell], seed_count: u64) {
     }
 }
 
+/// One decode's pace. `kept_per_round` is 1 for a plain step, since every
+/// token is its own round.
+pub(crate) struct MeasuredDecode {
+    pub(crate) tokens_per_second: f64,
+    pub(crate) kept_per_round: f64,
+    pub(crate) milliseconds_per_round: f64,
+}
+
+/// Plain decoding of one cell on an already loaded pair: one token a step,
+/// prefill excluded.
+pub(crate) fn measure_plain_decode(pair: &JourneyPair, cell: &Cell) -> MeasuredDecode {
+    let (round, mut decoder_state, first_token_id) = prefill(pair, cell);
+    let mut last_token_id = first_token_id;
+    let mut fed_token_count = round.fed_token_count;
+    let decode_started_at = Instant::now();
+    for _ in 0..OUTPUT_TOKENS {
+        let step = forward_with_taps(
+            &pair.target,
+            &[last_token_id],
+            fed_token_count,
+            &mut decoder_state,
+            &[],
+            TargetLogitRows::EveryRow,
+        );
+        fed_token_count += 1;
+        last_token_id = target_picks(pair, cell, &step.logits, &[u64::from(fed_token_count)])[0];
+    }
+    let decode_seconds = decode_started_at.elapsed().as_secs_f64();
+    let emitted_count = OUTPUT_TOKENS;
+    MeasuredDecode {
+        tokens_per_second: emitted_count as f64 / decode_seconds,
+        kept_per_round: 1.0,
+        milliseconds_per_round: decode_seconds * 1000.0 / emitted_count as f64,
+    }
+}
+
+/// One drafted tree decode on a pair whose tree verification is already on.
+pub(crate) fn measure_tree_decode(pair: &JourneyPair, cell: &Cell) -> MeasuredDecode {
+    let decode = decode_with_trees(pair, cell);
+    let emitted = decode.emitted_token_ids.len() - 1;
+    MeasuredDecode {
+        tokens_per_second: emitted as f64 / decode.decode_seconds,
+        kept_per_round: emitted as f64 / decode.rounds as f64,
+        milliseconds_per_round: decode.decode_seconds * 1000.0 / decode.rounds as f64,
+    }
+}
+
 /// Plain decoding in the same harness, the ladder's baseline: one token a
 /// step through the target's verification forward with no taps and no
 /// drafter, picked as the tree rounds pick, over the same output length.
 pub(super) fn report_plain_decode(cell: &Cell, sampled_story_seed_count: u64) {
     let seed_count = cell.seed_count(sampled_story_seed_count);
     let pair = load_pair();
-    let (mut emitted_count, mut decode_seconds) = (0, 0.0);
+    let (mut emitted_count, mut decode_seconds) = (0_usize, 0.0);
     for seed_offset in 0..seed_count {
         let seeded_cell = Cell {
             keyed_seed: FIRST_KEYED_SEED + seed_offset,
             ..*cell
         };
-        let (round, mut decoder_state, first_token_id) = prefill(&pair, &seeded_cell);
-        let mut last_token_id = first_token_id;
-        let mut fed_token_count = round.fed_token_count;
-        let decode_started_at = Instant::now();
-        for _ in 0..OUTPUT_TOKENS {
-            let step = forward_with_taps(
-                &pair.target,
-                &[last_token_id],
-                fed_token_count,
-                &mut decoder_state,
-                &[],
-                TargetLogitRows::EveryRow,
-            );
-            let logits = step.logits;
-            fed_token_count += 1;
-            last_token_id =
-                target_picks(&pair, &seeded_cell, &logits, &[u64::from(fed_token_count)])[0];
-        }
-        decode_seconds += decode_started_at.elapsed().as_secs_f64();
+        let pace = measure_plain_decode(&pair, &seeded_cell);
         emitted_count += OUTPUT_TOKENS;
+        decode_seconds += OUTPUT_TOKENS as f64 / pace.tokens_per_second;
     }
     eprintln!(
         "[dflash2-tree-rounds] {} ({seed_count} seeds), plain one-token steps: {:.1} tok/s decode ({emitted_count} tokens, {:.1} ms a token)",

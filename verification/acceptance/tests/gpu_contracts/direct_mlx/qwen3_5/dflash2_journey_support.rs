@@ -174,7 +174,7 @@ const DENSE_STORY_PROMPT_WORD_COUNT: usize = 1_480;
 /// About 10,000 prompt tokens, the size the serving throughput journey sends,
 /// for a mixture-of-experts target, which reads its prompt far faster.
 const SPARSE_STORY_PROMPT_WORD_COUNT: usize = 7_400;
-const STORY_INSTRUCTION: &str =
+pub(crate) const STORY_INSTRUCTION: &str =
     "Continue the supplied Romeo and Juliet story above for approximately 500 tokens.";
 
 /// The story every DFlash journey continues: a Romeo and Juliet excerpt and

@@ -16,6 +16,7 @@ mod dflash2_tree_round_stages;
 mod dflash2_tree_rounds;
 mod dflash2_verify_pass_profile;
 mod dflash_tree_size_sweeps;
+mod tiel_coder_dflash2_transfer;
 mod draft_tree_verification;
 mod drafted_rewind;
 mod elementwise_fusion_probe;
