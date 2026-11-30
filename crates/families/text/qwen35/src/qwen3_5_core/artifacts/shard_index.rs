@@ -30,7 +30,11 @@ struct IndexBuckets {
 /// A fused head shares the language shards. Recording it aside keeps
 /// `validate_language_tensor_names` from rejecting it. A file that holds only
 /// the head is not a language shard, so the base loader does not open it.
-fn file_canonical_tensor(buckets: &mut IndexBuckets, canonical_tensor_name: String, shard_file_name: &str) {
+fn file_canonical_tensor(
+    buckets: &mut IndexBuckets,
+    canonical_tensor_name: String,
+    shard_file_name: &str,
+) {
     if canonical_tensor_name.starts_with(MTP_HEAD_TENSOR_PREFIX) {
         buckets
             .mtp_head_tensor_name_to_shard_file_name
@@ -255,7 +259,10 @@ impl Qwen3_5ShardIndex {
     pub fn shard_file_name_for_tensor(&self, tensor_name: &str) -> Option<&str> {
         self.tensor_name_to_shard_file_name
             .get(tensor_name)
-            .or_else(|| self.mtp_head_tensor_name_to_shard_file_name.get(tensor_name))
+            .or_else(|| {
+                self.mtp_head_tensor_name_to_shard_file_name
+                    .get(tensor_name)
+            })
             .map(String::as_str)
     }
 

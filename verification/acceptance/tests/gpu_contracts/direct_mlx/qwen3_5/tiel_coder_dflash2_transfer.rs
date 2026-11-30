@@ -103,7 +103,10 @@ fn should_skip_the_story_when_a_code_pass_keeps_under_one_and_a_half_tokens() {
         drafted_tokens_per_second: 55.0,
         kept_per_round: 1.4,
     };
-    assert!(!code_cell_warrants_the_story(&fast_but_unkept, &fast_but_unkept));
+    assert!(!code_cell_warrants_the_story(
+        &fast_but_unkept,
+        &fast_but_unkept
+    ));
 }
 
 #[test]
@@ -262,7 +265,5 @@ fn machine_memory_bytes() -> usize {
         .expect("sysctl hw.memsize runs");
     assert!(memsize.status.success(), "sysctl hw.memsize failed");
     let text = String::from_utf8(memsize.stdout).expect("hw.memsize is text");
-    text.trim()
-        .parse()
-        .expect("hw.memsize is a byte count")
+    text.trim().parse().expect("hw.memsize is a byte count")
 }

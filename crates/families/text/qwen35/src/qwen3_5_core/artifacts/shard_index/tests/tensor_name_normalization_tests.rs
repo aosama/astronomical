@@ -85,9 +85,8 @@ fn should_record_a_head_only_shard_without_calling_it_a_language_shard() {
         ["model-00001-of-00006.safetensors".to_owned()]
     );
     assert_eq!(
-        shard_index.shard_file_name_for_tensor(
-            "language_model.mtp.layers.0.input_layernorm.weight"
-        ),
+        shard_index
+            .shard_file_name_for_tensor("language_model.mtp.layers.0.input_layernorm.weight"),
         Some("model-mtp.safetensors")
     );
 }
