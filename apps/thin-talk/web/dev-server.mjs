@@ -144,6 +144,35 @@ const previewLibraryEntries = [
   { approximate_size_bytes: 4500000000, role: "image_generation", get_started: true, requestable_model_id: "flux2-klein-4b-4bit" },
 ];
 
+/* Problem reports, as the engine serves them. Started with
+ * `--waiting-problem-report`, the preview opens with one report already
+ * waiting, so the card under the failure banner can be seen without making a
+ * model fail; "Report a problem" in Settings works either way. */
+const previewPersonReportLines = [
+  "App: Astronomical 0.2.141",
+  "Mac: Apple M5 Pro, 48 GB, macOS 27.2",
+  "Model: preview-chat-model",
+  "Problem: reported by you",
+];
+let nextPreviewReportNumber = 2;
+let previewWaitingReports = process.argv.includes("--waiting-problem-report")
+  ? [{
+      report_number: 1,
+      readable_lines: [
+        "App: Astronomical 0.2.141",
+        "Mac: Apple M5 Pro, 48 GB, macOS 27.2",
+        "Model: preview-chat-model",
+        "Problem: the model could not be loaded",
+        "While: reading the model's weights",
+        "Code: weights_unreadable",
+        "Before this:",
+        "  41 s before: memory limit set to 24 GB",
+        "  3 s before: model load started",
+        "  0 s before: model load failed",
+      ],
+    }]
+  : [];
+
 const server = http.createServer((request, response) => {
   const requestTarget = request.url != null ? request.url : "/";
   const url = new URL(requestTarget, daemonBaseURL);
@@ -169,6 +198,26 @@ const server = http.createServer((request, response) => {
   if (url.pathname === "/v1/library/catalog") {
     response.writeHead(200, { "content-type": "application/json" });
     response.end(JSON.stringify({ entries: previewLibraryEntries }));
+    return;
+  }
+  if (url.pathname === "/v1/problem-reports" && request.method === "GET") {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ waiting: previewWaitingReports }));
+    return;
+  }
+  if (url.pathname === "/v1/problem-reports" && request.method === "POST") {
+    const personReport = { report_number: nextPreviewReportNumber++, readable_lines: previewPersonReportLines };
+    previewWaitingReports.push(personReport);
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify(personReport));
+    return;
+  }
+  const dismissedReport = /^\/v1\/problem-reports\/(\d+)\/dismiss$/.exec(url.pathname);
+  if (dismissedReport !== null && request.method === "POST") {
+    const dismissedNumber = Number(dismissedReport[1]);
+    previewWaitingReports = previewWaitingReports.filter((waitingReport) => waitingReport.report_number !== dismissedNumber);
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ status: "dismissed" }));
     return;
   }
   if (url.pathname === "/v1/chat/completions" && request.method === "POST") {

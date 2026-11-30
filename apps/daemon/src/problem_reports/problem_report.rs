@@ -1,5 +1,5 @@
-//! One problem report: what the person reads before sending, and exactly the
-//! same fields as the JSON that would be sent.
+//! One problem report: the fixed fields, and the lines the person reads and
+//! may copy.
 
 use serde::Serialize;
 
@@ -19,32 +19,11 @@ pub(crate) struct ProblemReport {
     /// numbers ("12 s before: model loaded").
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) recent_events: Vec<String>,
-    /// What the person typed about the problem, if anything. The only free
-    /// text a report can hold, and it is theirs: they wrote it on the same
-    /// screen that shows the rest of the report.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) note: Option<String>,
 }
 
-/// The longest note kept, in characters: room for a few sentences, short
-/// enough that a pasted document cannot ride along.
-pub(crate) const MAXIMUM_NOTE_CHARACTERS: usize = 500;
-
 impl ProblemReport {
-    /// Attaches the person's note, trimmed and cut to the limit; an empty
-    /// note attaches nothing.
-    pub(crate) fn with_note(mut self, typed_note: &str) -> Self {
-        let kept_note: String = typed_note
-            .trim()
-            .chars()
-            .take(MAXIMUM_NOTE_CHARACTERS)
-            .collect();
-        self.note = (!kept_note.is_empty()).then_some(kept_note);
-        self
-    }
-
-    /// The report as the person reads it, one field per line, holding every
-    /// value the JSON carries and nothing else.
+    /// The report as the person reads and copies it, one field per line,
+    /// holding every value of the report and nothing else.
     pub(crate) fn readable_lines(&self) -> Vec<String> {
         let mut readable_lines = vec![
             format!("App: Astronomical {}", self.app_version),
@@ -62,9 +41,6 @@ impl ProblemReport {
             for recent_event in &self.recent_events {
                 readable_lines.push(format!("  {recent_event}"));
             }
-        }
-        if let Some(note) = &self.note {
-            readable_lines.push(format!("Your note: {note}"));
         }
         readable_lines
     }

@@ -232,7 +232,7 @@ fn build_migrated_config(
         }),
         menu_bar: None,
         skill: None,
-        sharing: None,
+        _retired_sharing_section: None,
     }
 }
 

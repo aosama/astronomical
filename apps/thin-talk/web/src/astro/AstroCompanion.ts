@@ -1,4 +1,5 @@
 import type { ProblemReportClient } from "../ProblemReportClient";
+import type { ReportActions } from "../ProblemReportCard";
 import type { SessionBridge } from "../SessionBridge";
 import type { AstroLibrary } from "./AstroLibrary";
 import { AstroHomeView } from "./AstroHomeView";
@@ -42,8 +43,10 @@ export class AstroCompanion {
   public constructor(init: {
     bridge: SessionBridge;
     library: AstroLibrary;
-    /** Reads and saves the problem report choice for Settings. */
+    /** Starts and dismisses the report Settings offers to write. */
     problemReports: ProblemReportClient;
+    /** Copies a report or opens the page it is posted on. */
+    reportActions: ReportActions;
     getStartedOverlay: HTMLElement;
     settingsOverlay: HTMLElement;
     emptyState: HTMLElement;
@@ -87,7 +90,7 @@ export class AstroCompanion {
       library: init.library,
       onStarterPrompt: (prompt) => this.prepareMessage(prompt),
     });
-    this.settings = this.makeSettings(init.settingsOverlay, init.library, init.problemReports);
+    this.settings = this.makeSettings(init.settingsOverlay, init.library, init.problemReports, init.reportActions);
     init.library.onModelInstalled(() => this.welcomeNewModel(init.onModelInstalled));
   }
 
@@ -144,11 +147,12 @@ export class AstroCompanion {
     this.settings.open();
   }
 
-  private makeSettings(overlay: HTMLElement, library: AstroLibrary, problemReports: ProblemReportClient): SettingsView {
+  private makeSettings(overlay: HTMLElement, library: AstroLibrary, problemReports: ProblemReportClient, reportActions: ReportActions): SettingsView {
     return new SettingsView({
       overlay,
       library,
       problemReports,
+      reportActions,
       callbacks: {
         currentProfile: () => this.profile,
         saveNickname: (typedNickname) => this.remember(this.profile.withNickname(typedNickname)),
@@ -235,6 +239,16 @@ export class AstroCompanion {
     this.composerField.focus();
     const caretPosition = this.composerField.value.length;
     this.composerField.setSelectionRange(caretPosition, caretPosition);
+  }
+
+  /** Whether the person already answered the one-time community invitation. */
+  public get hasAnsweredCommunityInvite(): boolean {
+    return this.profile.hasAnsweredCommunityInvite;
+  }
+
+  /** Remembers the answer, in this launch and the next. */
+  public recordCommunityInviteAnswered(): void {
+    void this.remember(this.profile.withCommunityInviteAnswered());
   }
 
   /** Keeps a change and redraws every view from it at once, then answers

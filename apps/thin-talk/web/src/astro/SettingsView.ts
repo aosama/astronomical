@@ -8,6 +8,7 @@ import { SettingsJourney, SettingsStep } from "./SettingsJourney";
 import { SettingsModels } from "./SettingsModels";
 import { SettingsSharing } from "./SettingsSharing";
 import type { ProblemReportClient } from "../ProblemReportClient";
+import type { ReportActions } from "../ProblemReportCard";
 import { buildAboutYouSection, buildAppearanceSection, buildPrivacySection } from "./SettingsSections";
 import type { SettingsRowActions } from "./SettingsSections";
 
@@ -46,7 +47,7 @@ export class SettingsView {
   private saveAlert: HTMLElement | null = null;
   private hasFailedSave = false;
 
-  public constructor(init: { overlay: HTMLElement; library: AstroLibrary; problemReports: ProblemReportClient; callbacks: SettingsCallbacks }) {
+  public constructor(init: { overlay: HTMLElement; library: AstroLibrary; problemReports: ProblemReportClient; reportActions: ReportActions; callbacks: SettingsCallbacks }) {
     this.overlay = init.overlay;
     this.document = init.overlay.ownerDocument;
     this.callbacks = init.callbacks;
@@ -58,7 +59,7 @@ export class SettingsView {
       sayPageLine: () => this.say(this.hasFailedSave ? AstroMoment.SAVE_FAILED : AstroMoment.SETTINGS),
       isShowing: () => this.journey.step === SettingsStep.PAGE,
     });
-    this.sharing = new SettingsSharing(this.document, init.problemReports);
+    this.sharing = new SettingsSharing(this.document, init.problemReports, init.reportActions);
     this.overlay.addEventListener("keydown", (keyEvent) => {
       if (keyEvent.key === "Escape") {
         this.escape();

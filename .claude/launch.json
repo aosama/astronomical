@@ -12,6 +12,17 @@
       "port": 6790
     },
     {
+      "name": "thin-talk-preview-problem-report",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "apps/thin-talk/web/dev-server.mjs",
+        "--port",
+        "6792",
+        "--waiting-problem-report"
+      ],
+      "port": 6792
+    },
+    {
       "name": "website",
       "runtimeExecutable": "python3",
       "runtimeArgs": [

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::chunking_config::ChunkingConfigFile;
-use crate::{AstronomicalConfigError, LogLevel, ProblemReportChoice};
+use crate::{AstronomicalConfigError, LogLevel};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -33,8 +33,14 @@ pub(crate) struct UserConfigFile {
     pub(crate) menu_bar: Option<MenuBarConfigFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) skill: Option<SkillConfigFile>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) sharing: Option<SharingConfigFile>,
+    /// Retired on 2026-11-30 with the problem report sender and the daily
+    /// count: Astronomical sends nothing about itself, so there is no choice
+    /// left to store. The section is still read, and ignored, because every
+    /// Mac that answered one of those questions has it in its config.json and
+    /// this document refuses unknown sections. It is never written back.
+    /// The leading underscore says so to the compiler too: nothing reads it.
+    #[serde(rename = "sharing", default, skip_serializing)]
+    pub(crate) _retired_sharing_section: Option<serde_json::Value>,
 }
 
 impl UserConfigFile {
@@ -67,7 +73,7 @@ impl UserConfigFile {
             diagnostics: None,
             menu_bar: None,
             skill: None,
-            sharing: None,
+            _retired_sharing_section: None,
         }
     }
 
@@ -156,17 +162,6 @@ pub(crate) struct SkillConfigFile {
     pub(crate) declare_to_models: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) update_from_web: Option<bool>,
-}
-
-/// What the person chose to send to the developers. The daemon and the
-/// apps read it; no worker does.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct SharingConfigFile {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) problem_reports: Option<ProblemReportChoice>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) daily_count: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

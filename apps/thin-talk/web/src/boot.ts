@@ -24,8 +24,10 @@ import { SidebarResizer } from "./SidebarResizer";
 import { runConversationMenu } from "./ConversationMenuFlow";
 import { ChatController } from "./ChatController";
 import { AppShell } from "./AppShell";
-import { DailyCountCard } from "./DailyCountCard";
+import { ChatRole } from "./ChatRole";
+import { CommunityInviteCard, replyJustFinished } from "./CommunityInviteCard";
 import { ProblemReportCard } from "./ProblemReportCard";
+import type { ReportActions } from "./ProblemReportCard";
 import { ProblemReportClient } from "./ProblemReportClient";
 import { WindowChrome } from "./WindowChrome";
 import { refreshOnReturnToWindow } from "./WindowReturnRefresh";
@@ -252,11 +254,11 @@ export function bootChatClient(): AppShell {
   const exportLauncher = wireExport(controller, transcript, bridge, diagrams, config.printedPaper);
   const shell = new AppShell({ controller, transcript, composer, sidebar, host, sidebarResizer });
   shell.start();
-  wireProblemReports(controller, config);
   const astro = new AstroCompanion({
     bridge,
     library: new AstroLibrary(client),
     problemReports: new ProblemReportClient({ daemonBaseURL: config.daemonBaseURL }),
+    reportActions: reportActionsFor(host),
     getStartedOverlay: requireElement<HTMLElement>("#get-started"),
     settingsOverlay: requireElement<HTMLElement>("#settings"),
     emptyState: requireElement<HTMLElement>("#empty-state"),
@@ -273,6 +275,7 @@ export function bootChatClient(): AppShell {
     // The Observatory is served by the same engine the window talks to.
     openModelsPage: () => host.postAction("openExternal", "", `${config.daemonBaseURL}/download-models`),
   });
+  wireProblemReports(controller, config, host, astro);
   new HostCommandRouter(
     hostCommandHandlers({ controller, transcript, composerField, host, windowChrome, astro, exportLauncher }),
   ).install(window);
@@ -286,31 +289,49 @@ export function bootChatClient(): AppShell {
   return shell;
 }
 
+/** Copying and opening a page are done by the Mac app, on this Mac. */
+function reportActionsFor(host: HostChannel): ReportActions {
+  return {
+    copyText: (copiedText) => host.postAction("copy", "", copiedText),
+    openExternal: (address) => host.postAction("openExternal", "", address),
+  };
+}
+
 /** Offers a problem report when a failure is shown, and when the window comes
- * back to the front, since a download can fail while it is elsewhere. */
-function wireProblemReports(controller: ChatController, config: AppConfig): void {
+ * back to the front, since a download can fail while it is elsewhere. Under
+ * it sits the one-time invitation to the community, offered after the first
+ * reply that finishes. */
+function wireProblemReports(controller: ChatController, config: AppConfig, host: HostChannel, astro: AstroCompanion): void {
+  const reportActions = reportActionsFor(host);
   const problemReportCard = new ProblemReportCard({
     client: new ProblemReportClient({ daemonBaseURL: config.daemonBaseURL }),
+    actions: reportActions,
     document,
     placeAfter: requireElement<HTMLElement>("#failure-banner"),
   });
+  const communityInviteCard = new CommunityInviteCard({
+    document,
+    placeAfter: problemReportCard.element,
+    openExternal: reportActions.openExternal,
+    hasAnswered: () => astro.hasAnsweredCommunityInvite,
+    recordAnswered: () => astro.recordCommunityInviteAnswered(),
+  });
   let isFailureShown = false;
+  let wasStreaming = false;
   controller.subscribe((publishedState) => {
     const isFailureShownNow = publishedState.composer.failure !== null;
     if (isFailureShownNow && !isFailureShown) {
       void problemReportCard.refresh();
     }
     isFailureShown = isFailureShownNow;
+    const isStreamingNow = publishedState.composer.isStreaming;
+    const newestMessage = publishedState.transcript.messages[publishedState.transcript.messages.length - 1];
+    const newestIsWrittenReply = newestMessage?.role === ChatRole.ASSISTANT && newestMessage.markdown.trim() !== "";
+    if (replyJustFinished(wasStreaming, { isStreaming: isStreamingNow, isFailureShown: isFailureShownNow, newestIsWrittenReply })) {
+      communityInviteCard.replyFinished();
+    }
+    wasStreaming = isStreamingNow;
   });
-  const dailyCountCard = new DailyCountCard({
-    client: new ProblemReportClient({ daemonBaseURL: config.daemonBaseURL }),
-    document,
-    placeAfter: problemReportCard.element,
-  });
-  window.addEventListener("focus", () => {
-    void problemReportCard.refresh();
-    void dailyCountCard.refresh();
-  });
+  window.addEventListener("focus", () => void problemReportCard.refresh());
   void problemReportCard.refresh();
-  void dailyCountCard.refresh();
 }

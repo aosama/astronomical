@@ -306,13 +306,6 @@ fn spawn_background_upkeep_tasks(
         instance_paths.skill_directory(),
         ApplicationBuildIdentity::current().version,
     ));
-
-    // The daily count, sent only from a Mac whose owner agreed, also runs
-    // beside serving and ends with the process.
-    tokio::spawn(astronomical_daemon::keep_daily_count(
-        Arc::clone(reloadable_config),
-        instance_paths.clone(),
-    ));
 }
 
 fn open_daemon_log_context(
