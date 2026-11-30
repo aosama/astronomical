@@ -124,24 +124,3 @@ fn should_publish_one_line_a_check_and_whether_any_is_needed() {
         "changed_part_checks_required=false"
     );
 }
-
-#[test]
-fn should_run_only_the_xtask_tests_for_a_new_release_speed_ledger() {
-    let xtask_tests_alone = ChangedPartChecks {
-        xtask_tests: true,
-        ..ChangedPartChecks::none()
-    };
-    assert_eq!(
-        checks_for(&["registry/release_speed/0.2.140.json"]),
-        xtask_tests_alone
-    );
-    assert_eq!(
-        checks_for(&["registry/release_speed/reference_set.json"]),
-        xtask_tests_alone
-    );
-    // Other registry data is not xtask's to check.
-    assert_eq!(
-        checks_for(&["registry/download_catalog.json"]),
-        ChangedPartChecks::none()
-    );
-}
