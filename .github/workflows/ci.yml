@@ -818,27 +818,6 @@ jobs:
   # Docs- and site-only pull requests get a green check here instead of
   # skipped macOS verification, so "all checks passed" reflects real work
   # without burning macOS runners for markdown edits.
-  static:
-    name: Static change checks
-    runs-on: ubuntu-24.04
-    needs: detect-changes
-    if: ${{ always() && needs.detect-changes.result == 'success' }}
-    timeout-minutes: 5
-    steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-      # The pinned toolchain file makes rustup provision the exact nightly
-      # rustfmt contributors run locally before the check executes, so a
-      # formatting failure is never a version disagreement between the
-      # runner image and the repository pin.
-      - name: Check Rust formatting
-        run: |
-          cargo fmt --all -- --check
-        timeout-minutes: 3
-
   # Host-agnostic configuration contracts (issue #1553, phase 2a): these
   # steps parse configuration and inventory — they do not exercise the
   # product — so an ubuntu runner runs them in parallel with the macOS
@@ -846,8 +825,12 @@ jobs:
   # this job restores nothing from the `github_actions_cache`: the macOS-owned entries are keyed to
   # runner.os, so an ubuntu restore would always miss and the cold xtask
   # compile costs less than the wasted download would.
+  #
+  # The Rust formatting check is this job's first step. It was a job of its
+  # own until 2026-11-30: 17 seconds of work behind a runner's start and a
+  # checkout, for a check this job's toolchain already serves.
   config-contracts:
-    name: Configuration contracts
+    name: Formatting and configuration contracts
     needs: detect-changes
     if: ${{ always() && needs.detect-changes.result == 'success' }}
     runs-on: ubuntu-24.04
@@ -861,6 +844,15 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      # The pinned toolchain file makes rustup provision the exact nightly
+      # rustfmt contributors run locally before the check executes, so a
+      # formatting failure is never a version disagreement between the
+      # runner image and the repository pin. First, so a formatting slip
+      # fails in seconds instead of after the contracts compile.
+      - name: Check Rust formatting
+        run: |
+          cargo fmt --all -- --check
+        timeout-minutes: 3
       - name: Run workflow contracts
         run: |
           cargo test --locked -p xtask --test workflow_structural_contract
@@ -1357,7 +1349,7 @@ jobs:
   # a lane skipped for any other reason fails the gate.
   verdict:
     name: CI verdict
-    needs: [detect-changes, rust-core, unit-tests, integration-tests, neural-engine, swift-node, static, config-contracts, notices-freshness, catalog-check, opencode-plugin]
+    needs: [detect-changes, rust-core, unit-tests, integration-tests, neural-engine, swift-node, config-contracts, notices-freshness, catalog-check, opencode-plugin]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -1379,7 +1371,6 @@ jobs:
           integration_tests_result="${{ needs.integration-tests.result }}"
           neural_engine_result="${{ needs.neural-engine.result }}"
           swift_node_result="${{ needs.swift-node.result }}"
-          static_result="${{ needs.static.result }}"
           config_contracts_result="${{ needs.config-contracts.result }}"
           notices_inputs_changed="${{ needs.detect-changes.outputs.notices_inputs_changed }}"
           notices_freshness_result="${{ needs.notices-freshness.result }}"
@@ -1428,10 +1419,6 @@ jobs:
                 ;;
             esac
           done
-          case "$static_result" in
-            success) printf '[ci-verdict] lane=static result=success\n' ;;
-            *) fail "lane=static result=$static_result" ;;
-          esac
           case "$config_contracts_result" in
             success) printf '[ci-verdict] lane=config-contracts result=success\n' ;;
             *) fail "lane=config-contracts result=$config_contracts_result" ;;

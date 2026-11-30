@@ -20,14 +20,13 @@ use workflow_verdict_scenarios::assert_verdict_script_decides_every_scenario;
 /// macOS build feeds, the Neural Engine crate lane, the second macOS contract
 /// job, and the three ubuntu lanes. A lane removed from this list escapes the
 /// merge gate entirely.
-const EXPECTED_VERDICT_LANES: [&str; 11] = [
+const EXPECTED_VERDICT_LANES: [&str; 10] = [
     "detect-changes",
     "rust-core",
     "unit-tests",
     "integration-tests",
     "neural-engine",
     "swift-node",
-    "static",
     "config-contracts",
     "notices-freshness",
     "catalog-check",
@@ -112,12 +111,10 @@ fn verdict_fan_in_fails_closed_over_every_lane() {
             && verdict_text.contains("skipped while classification requires a plugin check"),
         "the opencode-plugin lane may skip without the classifier's consent"
     );
-    for lane in ["static", "config-contracts"] {
-        assert!(
-            verdict_text.contains(&format!("lane={lane}")),
-            "the {lane} lane escaped the verdict"
-        );
-    }
+    assert!(
+        verdict_text.contains("lane=config-contracts"),
+        "the config-contracts lane escaped the verdict"
+    );
 }
 
 const MACOS_GATED_LANES: [&str; 5] = [
@@ -159,7 +156,6 @@ fn verdict_passes_with_swift_lane(swift_node_required: &str, swift_node_result: 
             swift_node_required,
         )
         .replace("${{ needs.detect-changes.result }}", "success")
-        .replace("${{ needs.static.result }}", "success")
         .replace("${{ needs.config-contracts.result }}", "success")
         .replace("${{ needs.swift-node.result }}", swift_node_result);
     script = with_untouched_linux_lanes_skipped(script);
@@ -257,7 +253,6 @@ fn verdict_passes_with_selection(selection_scenario: &SelectionScenario) -> bool
             selection_scenario.rust_core_required,
         )
         .replace("${{ needs.detect-changes.result }}", "success")
-        .replace("${{ needs.static.result }}", "success")
         .replace("${{ needs.config-contracts.result }}", "success");
     script = with_untouched_linux_lanes_skipped(script);
     for lane in MACOS_GATED_LANES {
@@ -370,7 +365,6 @@ fn verdict_passes_with_linux_lane(
             "false",
         )
         .replace("${{ needs.detect-changes.result }}", "success")
-        .replace("${{ needs.static.result }}", "success")
         .replace("${{ needs.config-contracts.result }}", "success")
         .replace(
             &format!(
@@ -525,7 +519,6 @@ fn verdict_passes_with_changed_part_checks(
         )
         .replace("${{ needs.neural-engine.result }}", neural_engine_result)
         .replace("${{ needs.detect-changes.result }}", "success")
-        .replace("${{ needs.static.result }}", "success")
         .replace("${{ needs.config-contracts.result }}", "success");
     script = with_untouched_linux_lanes_skipped(script);
     for lane in MACOS_GATED_LANES {
