@@ -620,3 +620,57 @@ fn should_leave_restored_swiftpm_build_directories_untouched() {
         );
     }
 }
+
+const STOP_JOB_ID: &str = "stop-failed-pull-request";
+const LINUX_LANES: [&str; 4] = [
+    "config-contracts",
+    "notices-freshness",
+    "catalog-check",
+    "opencode-plugin",
+];
+
+/// A pull request run that is already red is cancelled by a job that waits
+/// only for the Linux lanes: waiting for a macOS lane would save nothing, a
+/// default-branch run must finish to publish, and the job's write permission
+/// must stay out of reach of a pull request's own code.
+#[test]
+fn should_stop_a_failed_pull_request_run_without_waiting_for_macos_or_running_its_code() {
+    let workflow = workflow_contract();
+    let stop_job = required_job(&workflow, STOP_JOB_ID);
+    let needed_lanes: Vec<&str> = required_field(stop_job, "needs", STOP_JOB_ID)
+        .as_sequence()
+        .expect("the needs are a list")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(needed_lanes, LINUX_LANES);
+    assert_eq!(
+        required_text(stop_job, "if", STOP_JOB_ID),
+        "${{ failure() && github.event_name == 'pull_request' }}"
+    );
+    let stop_permissions = required_field(stop_job, "permissions", STOP_JOB_ID)
+        .as_mapping()
+        .expect("the permissions are a mapping");
+    assert_eq!(stop_permissions.len(), 1, "one permission, to cancel");
+    assert_eq!(
+        required_text(
+            required_field(stop_job, "permissions", STOP_JOB_ID),
+            "actions",
+            STOP_JOB_ID
+        ),
+        "write"
+    );
+    for stop_step in steps_of(stop_job, STOP_JOB_ID) {
+        assert!(
+            stop_step.get("uses").is_none(),
+            "the job holding a write permission must not check out or run an action"
+        );
+    }
+    let verdict_needs = required_field(required_job(&workflow, "verdict"), "needs", "verdict")
+        .as_sequence()
+        .expect("the verdict needs are a list");
+    assert!(
+        !verdict_needs.contains(&Value::from(STOP_JOB_ID)),
+        "the verdict must not wait for the job that cancels the run"
+    );
+}
