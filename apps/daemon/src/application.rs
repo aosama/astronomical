@@ -4,7 +4,7 @@ use crate::library::{
 };
 use crate::rest::status::status_check;
 use crate::{
-    ImageGenerationExecutor, WorkerHandle,
+    WorkerHandle, WorkerRequestExecutor,
     console::console_assets::console_routes,
     rest::openai::chat_endpoint,
     rest::openai::models_endpoint::{list_models, retrieve_model},
@@ -45,7 +45,7 @@ static NEXT_APPLICATION_INSTANCE_ID: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct ApplicationState {
     pub(crate) completion_id_namespace: Arc<str>,
     pub(crate) next_chat_request_id: Arc<AtomicU64>,
-    pub(crate) generation_executor: Arc<dyn ImageGenerationExecutor>,
+    pub(crate) generation_executor: Arc<dyn WorkerRequestExecutor>,
     pub(crate) worker_control: Option<WorkerHandle>,
     /// Immutable release-bundled model catalog validated before production startup.
     pub(crate) download_catalog: Arc<DownloadCatalog>,
@@ -143,13 +143,13 @@ impl ApplicationState {
 }
 
 /// Builds the bounded HTTP API using the supplied generation executor.
-pub fn build_application(generation_executor: impl ImageGenerationExecutor) -> Router {
+pub fn build_application(generation_executor: impl WorkerRequestExecutor) -> Router {
     build_application_with_discovered_models(generation_executor, Vec::new())
 }
 
 /// Builds the bounded HTTP API with a discovered-model listing.
 pub fn build_application_with_discovered_models(
-    generation_executor: impl ImageGenerationExecutor,
+    generation_executor: impl WorkerRequestExecutor,
     discovered_models: Vec<DiscoveredModel>,
 ) -> Router {
     let application_state = ApplicationState {
@@ -175,7 +175,7 @@ pub fn build_application_with_discovered_models(
 
 /// Builds the bounded HTTP API with an explicitly validated download catalog.
 pub fn build_application_with_download_catalog(
-    generation_executor: impl ImageGenerationExecutor,
+    generation_executor: impl WorkerRequestExecutor,
     download_catalog: DownloadCatalog,
 ) -> Router {
     let application_state = ApplicationState {
@@ -203,7 +203,7 @@ pub fn build_application_with_download_catalog(
 /// The menu bar app calls `POST /v1/control/shutdown` to trigger a graceful
 /// daemon exit without relying on OS signals.
 pub fn build_application_with_shutdown(
-    generation_executor: impl ImageGenerationExecutor,
+    generation_executor: impl WorkerRequestExecutor,
     shutdown_controller: crate::shutdown_control::ShutdownController,
 ) -> Router {
     let application_state = ApplicationState {
@@ -231,7 +231,7 @@ pub fn build_application_with_shutdown(
 /// `Arc<RwLock<ResolvedRuntimeConfig>>` is the live, reloadable runtime state.
 /// The `development_home_directory` supplies isolated Development config reloads.
 pub fn build_development_application_with_reload(
-    generation_executor: impl ImageGenerationExecutor,
+    generation_executor: impl WorkerRequestExecutor,
     reloadable_config: Arc<RwLock<ResolvedRuntimeConfig>>,
     development_home_directory: PathBuf,
 ) -> Router {

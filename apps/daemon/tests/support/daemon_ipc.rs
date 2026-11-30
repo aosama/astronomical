@@ -16,9 +16,9 @@ use astronomical_daemon::{
     ChatGenerationExecutor, ChatGenerationStreamEvent, DaemonIpcGenerationContext,
     DaemonIpcService, DaemonPerformanceAttributionLog, DecisionsExecutionError, DecisionsOutput,
     EmbeddingsExecutionError, EmbeddingsOutput, GenerationStartError,
-    ImageGenerationExecutionError, ImageGenerationExecutor, ImageGenerationOutput,
-    ResolvedRuntimeConfig, RuntimeModelGenerationDefaults, RuntimeModelPolicy,
-    SpeechExecutionError, SpeechOutput, WorkerHealthSnapshot, start_daemon_ipc_service,
+    ImageGenerationExecutionError, ImageGenerationOutput, ResolvedRuntimeConfig,
+    RuntimeModelGenerationDefaults, RuntimeModelPolicy, SpeechExecutionError, SpeechOutput,
+    WorkerHealthSnapshot, WorkerRequestExecutor, start_daemon_ipc_service,
 };
 use config::{
     AstroSsdPromptCacheConfig, AstronomicalInstancePaths, AstronomicalRuntimeInstance,
@@ -317,7 +317,7 @@ impl ChatGenerationExecutor for StubGenerationExecutor {
     }
 }
 
-impl ImageGenerationExecutor for StubGenerationExecutor {
+impl WorkerRequestExecutor for StubGenerationExecutor {
     fn start_image_generation(
         &self,
         image_generation_command: ImageGenerationCommand,
@@ -597,7 +597,7 @@ pub(crate) async fn start_stub_daemon_ipc_service_with_runtime_config(
     );
     let daemon_attribution_log = disabled_daemon_attribution_log(state_directory);
     let generation_context = DaemonIpcGenerationContext {
-        executor: Arc::clone(&stub_executor) as Arc<dyn ImageGenerationExecutor>,
+        executor: Arc::clone(&stub_executor) as Arc<dyn WorkerRequestExecutor>,
         reloadable_config,
         next_chat_request_id: Arc::new(AtomicU64::new(1)),
         download_catalog: bundled_test_download_catalog(),

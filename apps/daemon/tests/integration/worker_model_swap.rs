@@ -13,8 +13,8 @@ use std::{
 
 use astronomical_daemon::{
     ChatGenerationExecutor, ChatGenerationStreamEvent, GenerationPerformanceLog,
-    GenerationStartError, ImageGenerationExecutor, RuntimeModelPolicy, WorkerHandle,
-    WorkerHealthStatus,
+    GenerationStartError, RuntimeModelPolicy, WorkerHandle, WorkerHealthStatus,
+    WorkerRequestExecutor,
 };
 use ipc_protocol::{
     ChatGenerationCommand, ChatGenerationCompletionReason, ChatGenerationSettings, ChatMessage,

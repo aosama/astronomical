@@ -1,8 +1,8 @@
 //! Shared decisions result types for the daemon HTTP and IPC boundaries.
 //!
-//! Live dispatch lives on `ImageGenerationExecutor`, as it does for
+//! Live dispatch lives on `WorkerRequestExecutor`, as it does for
 //! embeddings: `ApplicationState` holds one executor trait object for every
-//! kind of request, and a second trait would force every test executor to
+//! request kind, and a second trait would force every test executor to
 //! grow another impl.
 
 use decision_contract::decision_training_job::{DecisionTrainingOutcome, DecisionTrainingStage};

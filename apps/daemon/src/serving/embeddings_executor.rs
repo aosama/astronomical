@@ -1,7 +1,7 @@
 //! Shared embeddings result types for the daemon HTTP boundary.
 //!
-//! Live dispatch lives on `ImageGenerationExecutor` because `ApplicationState`
-//! holds one executor trait object for chat, image, and embeddings. A second
+//! Live dispatch lives on `WorkerRequestExecutor` because `ApplicationState`
+//! holds one executor trait object for every request kind. A second
 //! embeddings trait would force every test executor to grow another impl.
 
 use ipc_protocol::EmbeddingsFailureReason;

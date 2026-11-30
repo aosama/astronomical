@@ -1,7 +1,7 @@
 //! Connects the public chat-generation executor contract to `WorkerHandle`.
 //!
-//! Admission remains shared with image generation; this module owns only the
-//! chat-facing trait boundary and health projection.
+//! Admission remains shared with every other request kind; this module owns
+//! only the chat-facing trait boundary and health projection.
 
 use ipc_protocol::ChatGenerationCommand;
 use tokio::sync::oneshot;

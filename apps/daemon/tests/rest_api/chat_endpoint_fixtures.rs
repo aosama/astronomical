@@ -93,7 +93,7 @@ impl ChatGenerationExecutor for ScriptedChatExecutor {
     }
 }
 
-impl astronomical_daemon::ImageGenerationExecutor for ScriptedChatExecutor {}
+impl astronomical_daemon::WorkerRequestExecutor for ScriptedChatExecutor {}
 
 pub(super) fn chat_completion_request(request_body: impl Into<Body>) -> Request<Body> {
     Request::builder()
