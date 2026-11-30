@@ -246,16 +246,22 @@ test("should_fail_when_the_host_cannot_store_the_image", async () => {
 
 test("should_pass_a_stop_through_to_the_daemon_request", async () => {
   let imageRequestSignal: AbortSignal | null = null;
+  // The stop is sent once the image request is in flight. A fixed wait let a
+  // busy machine stop the tool before that request began, and the test then
+  // found no signal to check.
+  let markImageRequestStarted: () => void = () => {};
+  const imageRequestStarted = new Promise<void>((resolve) => { markImageRequestStarted = resolve; });
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (String(input).endsWith("/v1/models")) {
       return Response.json({ data: [IMAGE_MODEL] });
     }
     imageRequestSignal = init?.signal ?? null;
+    markImageRequestStarted();
     return new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError"))));
   }) as typeof fetch;
   const stopController = new AbortController();
   const toolRun = imageTool().execute({ prompt: "A crown" }, stopController.signal);
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await imageRequestStarted;
   stopController.abort();
   await assert.rejects(toolRun);
   assert.equal((imageRequestSignal as AbortSignal | null)?.aborted, true);
