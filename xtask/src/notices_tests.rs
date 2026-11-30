@@ -1,7 +1,10 @@
 //! Unit tests for the notices check verdict: the regenerated notices text is
 //! the contract, and a behind input digest memo must not fail the check.
 
-use crate::notices::{HarvestVerdict, harvest_verdict, stale_notices_line_differences};
+use crate::notices::{
+    HarvestVerdict, collapse_repeated_crate_entries, harvest_verdict,
+    stale_notices_line_differences,
+};
 
 #[test]
 fn should_report_stale_when_regenerated_notices_text_differs_from_committed_text() {
@@ -67,4 +70,38 @@ fn should_cap_each_side_of_a_large_difference() {
     let line_differences = stale_notices_line_differences(regenerated_text, "", 2);
 
     assert_eq!(line_differences, vec!["+ added-1", "+ added-2"]);
+}
+
+#[test]
+fn should_list_a_crate_once_when_two_versions_share_a_license() {
+    let generated =
+        "MIT License\n\nUsed by:\n- quote\n- syn\n- syn\n- tokio\n\nPermission is granted\n";
+
+    assert_eq!(
+        collapse_repeated_crate_entries(generated),
+        "MIT License\n\nUsed by:\n- quote\n- syn\n- tokio\n\nPermission is granted\n"
+    );
+}
+
+#[test]
+fn should_keep_a_crate_listed_under_each_license_it_carries() {
+    let generated = "Used by:\n- syn\n\nMIT text\n\nUsed by:\n- syn\n\nApache text\n";
+
+    assert_eq!(collapse_repeated_crate_entries(generated), generated);
+}
+
+#[test]
+fn should_never_drop_a_repeated_line_of_license_wording() {
+    let generated = "Used by:\n- syn\n\nConditions:\n- keep this notice\n- keep this notice\n";
+
+    assert_eq!(collapse_repeated_crate_entries(generated), generated);
+}
+
+#[test]
+fn should_collapse_a_list_that_ends_the_file_without_a_newline() {
+    assert_eq!(
+        collapse_repeated_crate_entries("Used by:\n- syn\n- syn"),
+        "Used by:\n- syn\n"
+    );
+    assert_eq!(collapse_repeated_crate_entries(""), "");
 }
