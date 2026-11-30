@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
 
 use super::narrowed_alias::{
-    alias_text_from_config, narrowed_alias_arguments, with_archive_profile_for_selection,
+    alias_text_from_config, narrowed_alias_arguments, whole_alias_arguments,
+    with_archive_profile_for_selection,
 };
 use super::workspace_graph_tests::fictional_graph;
 
@@ -125,4 +126,19 @@ fn should_leave_arguments_without_the_ci_profile_unchanged() {
         with_archive_profile_for_selection(test_arguments.clone(), &names(&["engine"]), "daemon"),
         test_arguments
     );
+}
+
+#[test]
+fn should_run_the_whole_alias_command_followed_by_the_extra_arguments() {
+    assert_eq!(
+        whole_alias_arguments(INTEGRATION_ALIAS, &words("--no-run --test e2e")),
+        words(
+            "test --no-fail-fast -p core -p engine -p daemon -p e2e --lib --test integration_tests --no-run --test e2e"
+        )
+    );
+}
+
+#[test]
+fn should_run_the_whole_alias_command_alone_when_nothing_extra_is_asked() {
+    assert_eq!(whole_alias_arguments(REST_ALIAS, &[]), words(REST_ALIAS));
 }

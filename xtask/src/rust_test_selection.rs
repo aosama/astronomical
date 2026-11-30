@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
-pub(crate) use narrowed_alias::{alias_arguments, narrowed_alias_arguments};
+pub(crate) use narrowed_alias::{alias_arguments, narrowed_alias_arguments, whole_alias_arguments};
 pub(crate) use selection::{RustTestSelection, select_rust_tests};
 pub(crate) use workspace_graph::WorkspaceGraph;
 
@@ -156,9 +156,8 @@ pub fn run_selected_cargo(repository_root: &Path, arguments: &[String]) -> Resul
     let rust_test_selection = selection_from_output_value(selection_value);
     let cargo_arguments = match &rust_test_selection {
         RustTestSelection::All { .. } => {
-            let mut cargo_arguments = vec![alias_name.clone()];
-            cargo_arguments.extend(extra_arguments.iter().cloned());
-            Some(cargo_arguments)
+            let alias_text = read_alias_text(repository_root, alias_name)?;
+            Some(whole_alias_arguments(&alias_text, extra_arguments))
         }
         RustTestSelection::Packages(package_names) => {
             let workspace_graph = WorkspaceGraph::from_metadata(
