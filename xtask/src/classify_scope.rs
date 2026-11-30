@@ -14,7 +14,8 @@ mod lane_inputs;
 mod changed_part_checks_tests;
 
 use crate::rust_test_selection::{
-    RustTestSelection, rust_lane_requirements, rust_test_selection_for, selection_output_value,
+    CARGO_CONFIG_PATH, RustTestSelection, paths_that_can_change_tests, rust_lane_requirements,
+    rust_test_selection_for, selection_output_value,
 };
 use crate::verified_tree::{is_tree_already_verified, last_default_branch_run_commit};
 use crate::version_only_bump::{VersionBumpTexts, is_version_only_bump};
@@ -103,11 +104,17 @@ pub fn may_reuse_verified_tree(
     if event != CiEvent::Push || !verdict.macos_verification_required {
         return false;
     }
+    // A refusal says why: without it a run that repeated the macOS lanes logged
+    // nothing, and a merge that publishes read the same as one whose base moved.
     if verdict.native_inputs_changed {
+        eprintln!("[ci-change-scope] verified_tree=not-asked reason=native-inputs-changed");
         return false;
     }
     for changed_path in changed_paths {
         if is_github_actions_cache_input_path(changed_path) {
+            eprintln!(
+                "[ci-change-scope] verified_tree=not-asked reason=publishes-to-github_actions_cache path={changed_path}"
+            );
             return false;
         }
     }
@@ -336,8 +343,14 @@ fn resolve_verdict_from_history(
         native_inputs_changed,
         is_version_only_bump,
     );
+    let selection_paths = paths_that_can_change_tests(
+        repository_root,
+        &changed_paths,
+        file_text_at(repository_root, &base_sha, CARGO_CONFIG_PATH),
+        file_text_at(repository_root, &head_sha, CARGO_CONFIG_PATH),
+    );
     let rust_test_selection =
-        rust_test_selection_for_event(repository_root, event, &verdict, &changed_paths);
+        rust_test_selection_for_event(repository_root, event, &verdict, &selection_paths);
     let verdict =
         reuse_verified_tree_when_proven(repository_root, event, verdict, &changed_paths, &head_sha);
     // After the reuse decision: a tree that already passed skips these too.

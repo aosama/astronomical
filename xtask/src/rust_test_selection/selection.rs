@@ -91,7 +91,9 @@ fn path_effect(
 
 /// A manifest change can move features that every package in the same cargo
 /// command shares, and the workspace settings reach every package, so either
-/// selects everything.
+/// selects everything. An edit to `.cargo/config.toml` that touches only
+/// comments or aliases no lane runs never arrives here: the classifier takes
+/// it out first (`paths_that_can_change_tests`).
 fn is_manifest_or_workspace_setting(changed_path: &str) -> bool {
     changed_path == "Cargo.toml"
         || changed_path.ends_with("/Cargo.toml")
