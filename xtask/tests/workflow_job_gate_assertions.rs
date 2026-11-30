@@ -4,9 +4,9 @@
 //! limit.
 
 use crate::contract_support::{
-    EXPECTED_MACOS_AUTHORITY, EXPECTED_MACOS_CONCURRENCY_GROUP, EXPECTED_RUST_CORE_AUTHORITY,
-    EXPECTED_SWIFT_CONCURRENCY_GROUP, EXPECTED_SWIFT_NODE_AUTHORITY, required_bool, required_field,
-    required_job, required_text, required_u64,
+    EXPECTED_CHANGED_PART_AUTHORITY, EXPECTED_MACOS_CONCURRENCY_GROUP,
+    EXPECTED_RUST_CORE_AUTHORITY, EXPECTED_SWIFT_CONCURRENCY_GROUP, EXPECTED_SWIFT_NODE_AUTHORITY,
+    required_bool, required_field, required_job, required_text, required_u64,
 };
 use serde_yaml::Value;
 
@@ -14,7 +14,7 @@ pub(crate) fn assert_macos_jobs_keep_hard_caps_and_fail_closed_authority(workflo
     for (macos_job_id, hard_cap_minutes, expected_authority) in [
         ("rust-core", 15, EXPECTED_RUST_CORE_AUTHORITY),
         ("swift-node", 12, EXPECTED_SWIFT_NODE_AUTHORITY),
-        ("neural-engine", 6, EXPECTED_MACOS_AUTHORITY),
+        ("neural-engine", 6, EXPECTED_CHANGED_PART_AUTHORITY),
     ] {
         let job_context = format!("job {macos_job_id}");
         let macos_job = required_job(workflow, macos_job_id);
@@ -69,7 +69,7 @@ pub(crate) fn assert_neural_engine_static_and_config_contract_lanes_are_gated(wo
     let neural_engine_job = required_job(workflow, "neural-engine");
     assert_eq!(
         required_text(neural_engine_job, "name", "job neural-engine"),
-        "Neural Engine, xtask and standalone builds",
+        "Neural Engine, kernel and tooling checks",
         "the neural-engine lane name changed"
     );
     assert!(

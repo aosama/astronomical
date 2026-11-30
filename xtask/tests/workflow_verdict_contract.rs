@@ -234,6 +234,11 @@ fn with_full_rust_test_selection(script: String) -> String {
             "${{ needs.detect-changes.outputs.e2e_journeys_required }}",
             "true",
         )
+        // A full run also opens the lane of checks that follow one part each.
+        .replace(
+            "${{ needs.detect-changes.outputs.changed_part_checks_required }}",
+            "true",
+        )
 }
 
 /// The flags a test impact selection published for a pull request the macOS
@@ -533,5 +538,69 @@ fn should_accept_a_skipped_plugin_lane_only_when_no_plugin_input_changed() {
         "true",
         "false",
         "failure"
+    ));
+}
+
+/// The lane of checks that each follow one part of the repository does not
+/// start when a change touches none of those parts, and only then may it
+/// skip: the classifier's flag is the one thing that excuses it.
+fn verdict_passes_with_changed_part_checks(
+    changed_part_checks_required: &str,
+    neural_engine_result: &str,
+) -> bool {
+    let workflow = workflow_contract();
+    let verdict_steps = steps_of(required_job(&workflow, "verdict"), "verdict");
+    let verdict_step = find_step_by_name(
+        &verdict_steps,
+        "Fail closed unless every lane is green or legitimately skipped",
+    );
+    let mut script = run_text_of(verdict_step, "verdict")
+        .replace(
+            "${{ needs.detect-changes.outputs.macos_verification_required }}",
+            "true",
+        )
+        .replace(
+            "${{ needs.detect-changes.outputs.swift_node_required }}",
+            "true",
+        )
+        .replace(
+            "${{ needs.detect-changes.outputs.changed_part_checks_required }}",
+            changed_part_checks_required,
+        )
+        .replace("${{ needs.neural-engine.result }}", neural_engine_result)
+        .replace("${{ needs.detect-changes.result }}", "success")
+        .replace("${{ needs.static.result }}", "success")
+        .replace("${{ needs.config-contracts.result }}", "success");
+    script = with_untouched_linux_lanes_skipped(script);
+    for lane in MACOS_GATED_LANES {
+        script = script.replace(&format!("${{{{ needs.{lane}.result }}}}"), "success");
+    }
+    let script_directory = tempfile::tempdir().expect("a temporary directory");
+    let script_path = script_directory.path().join("verdict.sh");
+    std::fs::write(&script_path, script).expect("the verdict script should persist");
+    std::process::Command::new("bash")
+        .arg(&script_path)
+        .output()
+        .expect("the verdict script should execute")
+        .status
+        .success()
+}
+
+#[test]
+fn should_accept_a_skipped_part_checks_lane_only_when_no_checked_part_changed() {
+    assert!(verdict_passes_with_changed_part_checks("false", "skipped"));
+    assert!(verdict_passes_with_changed_part_checks("true", "success"));
+    assert!(!verdict_passes_with_changed_part_checks("true", "skipped"));
+    // A flag the classifier never published is not consent to skip.
+    assert!(!verdict_passes_with_changed_part_checks("", "skipped"));
+}
+
+#[test]
+fn should_fail_a_part_checks_lane_that_ran_and_failed_or_was_cancelled() {
+    assert!(!verdict_passes_with_changed_part_checks("true", "failure"));
+    assert!(!verdict_passes_with_changed_part_checks("false", "failure"));
+    assert!(!verdict_passes_with_changed_part_checks(
+        "true",
+        "cancelled"
     ));
 }

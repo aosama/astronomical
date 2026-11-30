@@ -1421,8 +1421,10 @@ test-neural-engine-journeys = "run -p xtask -- test-run --package astronomical-n
 # neighbouring chunks of real prompts on each engine, two to six minutes each.
 test-neural-engine-real-model = "test --release --no-fail-fast -p astronomical-acceptance --features direct-mlx --test installed_model_contracts should_compare_real_dense_prefill_with_and_without_the_neural_engine -- --ignored --nocapture --test-threads=1"
 
-# The Neural Engine CI lane (job `neural-engine`): the production crate's unit
-# tests, in seconds and with no native MLX build. The research crate is in the
+# The Neural Engine check of CI's `neural-engine` lane: the production crate's
+# unit tests, in seconds and with no native MLX build. CI runs it when
+# crates/hardware/neural-engine changes (or the lockfile, the toolchain or
+# ci.yml), not on every pull request. The research crate is in the
 # integration lane instead, because its journeys link MLX: CI compiles them and
 # runs only what is not #[ignore]d.
 test-neural-engine = "test --no-fail-fast -p neural-engine --all-targets"

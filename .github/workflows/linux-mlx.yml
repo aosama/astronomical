@@ -224,9 +224,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: sccache --show-stats
 
-  # One issue for a broken Linux build, however many nights it stays broken:
-  # an open issue with the label is updated instead of a new one opened each
-  # night. Scheduled runs only, so a manual run of a branch reports nothing.
+  # Scheduled runs only, so a manual run of a branch reports nothing.
   report-failure:
     name: Report a failed night
     needs: linux-mlx
@@ -237,27 +235,14 @@ jobs:
       contents: read
       issues: write
     steps:
-      - name: Check out the report text
+      - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
-          sparse-checkout: .github/linux-nightly-failure.md
-          sparse-checkout-cone-mode: false
-      - name: Find the open report
-        id: open-report
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          open_report_number="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label linux-nightly --limit 1 --json number --jq '.[0].number // empty')"
-          printf 'issue_number=%s\n' "$open_report_number" >> "$GITHUB_OUTPUT"
-      - name: Name the failed run in the report
-        run: |
-          printf '\nLatest failed run: %s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> .github/linux-nightly-failure.md
-      - name: Open or update the report
-        uses: peter-evans/create-issue-from-file@fca9117c27cdc29c6c4db3b86c48e4115a786710 # v6.0.0
+      - name: Report the failed night
+        uses: ./.github/actions/report-nightly-failure
         with:
           title: The nightly Linux workspace build is failing
-          content-filepath: .github/linux-nightly-failure.md
-          labels: linux-nightly
-          issue-number: ${{ steps.open-report.outputs.issue_number }}
+          label: linux-nightly
+          report-file: .github/nightly-reports/linux-workspace.md

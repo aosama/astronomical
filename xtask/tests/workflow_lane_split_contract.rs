@@ -469,18 +469,28 @@ fn packages_in_lane(lane_name: &str) -> Vec<String> {
     package_names
 }
 
-/// These two compile with their own features, so they rebuild crates. In the build job
-/// every test lane would wait on them; removing them outright would lose the proof
-/// that the daemon builds as a release does and the fixture library's tests.
+/// Both compile with their own features, so they rebuild crates. In the build job
+/// every test lane would wait on them, and removing them outright would lose the proof
+/// that the daemon builds as a release does and the fixture library's tests. The
+/// daemon builds alone once a night; the fixture tests run beside the build job when
+/// the fixture library changes.
 #[test]
-fn should_keep_the_standalone_builds_beside_the_build_job_rather_than_in_it() {
+fn should_keep_the_standalone_builds_out_of_the_build_job() {
     let workflow = workflow_contract();
-    let parallel_steps = steps_of(required_job(&workflow, "neural-engine"), "neural-engine");
-    let daemon_step = find_step_by_name(&parallel_steps, "Build the daemon on its own features");
+    let nightly_daemon_workflow = contract_support::standalone_daemon_workflow_contract();
+    let nightly_daemon_steps = steps_of(
+        required_job(&nightly_daemon_workflow, "standalone-daemon"),
+        "standalone-daemon",
+    );
+    let daemon_step = find_step_by_name(
+        &nightly_daemon_steps,
+        "Build the daemon on its own features",
+    );
     assert!(
         run_text_of(daemon_step, "daemon-standalone-build")
             .contains("cargo build --locked --bins -p astronomical-daemon")
     );
+    let parallel_steps = steps_of(required_job(&workflow, "neural-engine"), "neural-engine");
     let fixture_step = find_step_by_name(&parallel_steps, "Run the shared test-fixture unit tests");
     assert!(
         run_text_of(fixture_step, "test-fixture-unit-tests")

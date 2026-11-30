@@ -14,10 +14,11 @@ mod contract_support;
 mod workflow_job_gate_assertions;
 
 use contract_support::{
-    EXPECTED_MACOS_AUTHORITY, EXPECTED_OBSERVATORY_COMMAND, MACOS_RUNNER_LABEL, find_step_by_id,
-    find_step_by_name, is_pinned_action_reference, linux_workspace_workflow_contract,
-    notices_freshness_workflow_contract, required_field, required_job, required_text, required_u64,
-    run_text_of, steps_of, triggers_of, workflow_contract,
+    EXPECTED_CHANGED_PART_AUTHORITY, EXPECTED_OBSERVATORY_COMMAND, MACOS_RUNNER_LABEL,
+    find_step_by_id, find_step_by_name, is_pinned_action_reference,
+    linux_workspace_workflow_contract, notices_freshness_workflow_contract, required_field,
+    required_job, required_text, required_u64, run_text_of, steps_of, triggers_of,
+    workflow_contract,
 };
 use serde_yaml::Value;
 use workflow_job_gate_assertions::{
@@ -362,8 +363,8 @@ fn packaging_contracts_run_on_required_checks() {
     );
     assert_eq!(
         required_text(neural_engine_job, "if", "job neural-engine"),
-        EXPECTED_MACOS_AUTHORITY,
-        "the packaging contracts must run whenever macOS verification is required"
+        EXPECTED_CHANGED_PART_AUTHORITY,
+        "the lane must fail closed and start whenever a part it checks changed"
     );
     let neural_engine_steps = steps_of(neural_engine_job, "neural-engine");
     let xtask_tests_step =
@@ -372,6 +373,13 @@ fn packaging_contracts_run_on_required_checks() {
         run_text_of(xtask_tests_step, "xtask unit tests")
             .contains("cargo test --locked -p xtask --bin xtask"),
         "the xtask unit tests are not enforced on the Neural Engine lane"
+    );
+    // The packaging tooling is xtask code, so its tests run on every change
+    // to xtask, the lockfile, the toolchain or this workflow.
+    assert_eq!(
+        required_text(xtask_tests_step, "if", "the xtask tests step"),
+        "${{ needs.detect-changes.outputs.xtask_tests_required == 'true' }}",
+        "the xtask tests must run whenever xtask changes"
     );
 
     // The host-agnostic workflow contracts live in the config-contracts lane

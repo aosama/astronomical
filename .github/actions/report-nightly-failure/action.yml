@@ -1,0 +1,43 @@
+name: 'Report a failed night'
+description: 'Opens one issue for a nightly check that failed, or updates the one already open under the same label.'
+
+# The checks that left the pull request (the Linux workspace build, the
+# standalone daemon build) run once a night with nobody watching. A failed
+# night must reach a person, and a check that stays broken for a week must be
+# one issue, not seven: an open issue carrying the check's label is updated
+# with the latest failed run instead of a new one being opened.
+inputs:
+  title:
+    description: 'The issue title.'
+    required: true
+  label:
+    description: 'The label that marks this check''s open report. It must exist in the repository.'
+    required: true
+  report-file:
+    description: 'The checked-out file holding the issue text.'
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Find the open report
+      id: open-report
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPORT_LABEL: ${{ inputs.label }}
+      run: |
+        open_report_number="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label "$REPORT_LABEL" --limit 1 --json number --jq '.[0].number // empty')"
+        printf 'issue_number=%s\n' "$open_report_number" >> "$GITHUB_OUTPUT"
+    - name: Name the failed run in the report
+      shell: bash
+      env:
+        REPORT_FILE: ${{ inputs.report-file }}
+      run: |
+        printf '\nLatest failed run: %s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> "$REPORT_FILE"
+    - name: Open or update the report
+      uses: peter-evans/create-issue-from-file@fca9117c27cdc29c6c4db3b86c48e4115a786710 # v6.0.0
+      with:
+        title: ${{ inputs.title }}
+        content-filepath: ${{ inputs.report-file }}
+        labels: ${{ inputs.label }}
+        issue-number: ${{ steps.open-report.outputs.issue_number }}
