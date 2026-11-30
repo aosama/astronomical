@@ -1,8 +1,8 @@
 //! The worker-facing executor facade: `WorkerHandle` admission, the chat and
-//! image executor implementations, and the health snapshot they publish.
+//! worker-request executor implementations, and the health snapshot they publish.
 
 pub(crate) mod chat;
-pub(crate) mod image;
+pub(crate) mod worker_request;
 
 use std::{
     collections::HashMap,

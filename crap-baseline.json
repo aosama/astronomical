@@ -20028,35 +20028,26 @@
       "crate": "astronomical-daemon"
     },
     {
-      "file": "apps/daemon/src/serving/image_generation_executor.rs",
-      "function": "ImageGenerationExecutor::start_decisions_generation",
-      "line": 118,
+      "file": "apps/daemon/src/serving/worker_request_executor.rs",
+      "function": "WorkerRequestExecutor::start_decisions_generation",
+      "line": 126,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
       "crate": "astronomical-daemon"
     },
     {
-      "file": "apps/daemon/src/serving/image_generation_executor.rs",
-      "function": "ImageGenerationExecutor::start_decisions_generation_with_admission_signal",
-      "line": 136,
+      "file": "apps/daemon/src/serving/worker_request_executor.rs",
+      "function": "WorkerRequestExecutor::start_decisions_generation_with_admission_signal",
+      "line": 144,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
       "crate": "astronomical-daemon"
     },
     {
-      "file": "apps/daemon/src/serving/image_generation_executor.rs",
-      "function": "ImageGenerationExecutor::start_embeddings_generation",
-      "line": 97,
-      "cyclomatic": 1.0,
-      "coverage": null,
-      "crap": 2.0,
-      "crate": "astronomical-daemon"
-    },
-    {
-      "file": "apps/daemon/src/serving/image_generation_executor.rs",
-      "function": "ImageGenerationExecutor::start_embeddings_generation_with_admission_signal",
+      "file": "apps/daemon/src/serving/worker_request_executor.rs",
+      "function": "WorkerRequestExecutor::start_embeddings_generation",
       "line": 105,
       "cyclomatic": 1.0,
       "coverage": null,
@@ -20064,63 +20055,72 @@
       "crate": "astronomical-daemon"
     },
     {
-      "file": "apps/daemon/src/serving/image_generation_executor.rs",
-      "function": "ImageGenerationExecutor::start_image_generation",
-      "line": 71,
+      "file": "apps/daemon/src/serving/worker_request_executor.rs",
+      "function": "WorkerRequestExecutor::start_embeddings_generation_with_admission_signal",
+      "line": 113,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
       "crate": "astronomical-daemon"
     },
     {
-      "file": "apps/daemon/src/serving/image_generation_executor.rs",
-      "function": "ImageGenerationExecutor::start_image_generation_with_admission_signal",
-      "line": 80,
+      "file": "apps/daemon/src/serving/worker_request_executor.rs",
+      "function": "WorkerRequestExecutor::start_image_generation",
+      "line": 79,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
       "crate": "astronomical-daemon"
     },
     {
-      "file": "apps/daemon/src/serving/image_generation_executor.rs",
-      "function": "ImageGenerationExecutor::start_speech_generation",
-      "line": 149,
+      "file": "apps/daemon/src/serving/worker_request_executor.rs",
+      "function": "WorkerRequestExecutor::start_image_generation_with_admission_signal",
+      "line": 88,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
       "crate": "astronomical-daemon"
     },
     {
-      "file": "apps/daemon/src/serving/image_generation_executor.rs",
-      "function": "ImageGenerationExecutor::start_speech_generation_with_admission_signal",
-      "line": 157,
+      "file": "apps/daemon/src/serving/worker_request_executor.rs",
+      "function": "WorkerRequestExecutor::start_speech_generation",
+      "line": 158,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
       "crate": "astronomical-daemon"
     },
     {
-      "file": "apps/daemon/src/serving/image_generation_executor.rs",
-      "function": "ImageGenerationExecutor::start_training",
-      "line": 128,
+      "file": "apps/daemon/src/serving/worker_request_executor.rs",
+      "function": "WorkerRequestExecutor::start_speech_generation_with_admission_signal",
+      "line": 166,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
       "crate": "astronomical-daemon"
     },
     {
-      "file": "apps/daemon/src/serving/image_generation_executor.rs",
+      "file": "apps/daemon/src/serving/worker_request_executor.rs",
+      "function": "WorkerRequestExecutor::start_training",
+      "line": 136,
+      "cyclomatic": 1.0,
+      "coverage": null,
+      "crap": 2.0,
+      "crate": "astronomical-daemon"
+    },
+    {
+      "file": "apps/daemon/src/serving/worker_request_executor.rs",
       "function": "ImageGenerationTimeouts::new",
-      "line": 45,
+      "line": 52,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
       "crate": "astronomical-daemon"
     },
     {
-      "file": "apps/daemon/src/serving/image_generation_executor.rs",
+      "file": "apps/daemon/src/serving/worker_request_executor.rs",
       "function": "wait_for_image_disconnect",
-      "line": 167,
+      "line": 176,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,
@@ -22215,7 +22215,7 @@
       "crate": "astronomical-daemon"
     },
     {
-      "file": "apps/daemon/src/worker/handle/image.rs",
+      "file": "apps/daemon/src/worker/handle/worker_request.rs",
       "function": "WorkerHandle::start_decisions_generation",
       "line": 56,
       "cyclomatic": 1.0,
@@ -22224,7 +22224,7 @@
       "crate": "astronomical-daemon"
     },
     {
-      "file": "apps/daemon/src/worker/handle/image.rs",
+      "file": "apps/daemon/src/worker/handle/worker_request.rs",
       "function": "WorkerHandle::start_decisions_generation_with_admission_signal",
       "line": 76,
       "cyclomatic": 1.0,
@@ -22233,7 +22233,7 @@
       "crate": "astronomical-daemon"
     },
     {
-      "file": "apps/daemon/src/worker/handle/image.rs",
+      "file": "apps/daemon/src/worker/handle/worker_request.rs",
       "function": "WorkerHandle::start_embeddings_generation",
       "line": 38,
       "cyclomatic": 1.0,
@@ -22242,7 +22242,7 @@
       "crate": "astronomical-daemon"
     },
     {
-      "file": "apps/daemon/src/worker/handle/image.rs",
+      "file": "apps/daemon/src/worker/handle/worker_request.rs",
       "function": "WorkerHandle::start_embeddings_generation_with_admission_signal",
       "line": 45,
       "cyclomatic": 1.0,
@@ -22251,7 +22251,7 @@
       "crate": "astronomical-daemon"
     },
     {
-      "file": "apps/daemon/src/worker/handle/image.rs",
+      "file": "apps/daemon/src/worker/handle/worker_request.rs",
       "function": "WorkerHandle::start_image_generation",
       "line": 18,
       "cyclomatic": 1.0,
@@ -22260,7 +22260,7 @@
       "crate": "astronomical-daemon"
     },
     {
-      "file": "apps/daemon/src/worker/handle/image.rs",
+      "file": "apps/daemon/src/worker/handle/worker_request.rs",
       "function": "WorkerHandle::start_image_generation_with_admission_signal",
       "line": 26,
       "cyclomatic": 1.0,
@@ -22269,7 +22269,7 @@
       "crate": "astronomical-daemon"
     },
     {
-      "file": "apps/daemon/src/worker/handle/image.rs",
+      "file": "apps/daemon/src/worker/handle/worker_request.rs",
       "function": "WorkerHandle::start_speech_generation",
       "line": 87,
       "cyclomatic": 1.0,
@@ -22278,7 +22278,7 @@
       "crate": "astronomical-daemon"
     },
     {
-      "file": "apps/daemon/src/worker/handle/image.rs",
+      "file": "apps/daemon/src/worker/handle/worker_request.rs",
       "function": "WorkerHandle::start_speech_generation_with_admission_signal",
       "line": 94,
       "cyclomatic": 1.0,
@@ -22287,7 +22287,7 @@
       "crate": "astronomical-daemon"
     },
     {
-      "file": "apps/daemon/src/worker/handle/image.rs",
+      "file": "apps/daemon/src/worker/handle/worker_request.rs",
       "function": "WorkerHandle::start_training",
       "line": 66,
       "cyclomatic": 1.0,

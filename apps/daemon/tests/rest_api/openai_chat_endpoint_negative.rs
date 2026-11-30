@@ -117,7 +117,7 @@ async fn post_chat_and_read_body<GenerationExecutor>(
     expected_status: StatusCode,
 ) -> String
 where
-    GenerationExecutor: ChatGenerationExecutor + astronomical_daemon::ImageGenerationExecutor,
+    GenerationExecutor: ChatGenerationExecutor + astronomical_daemon::WorkerRequestExecutor,
 {
     let application = build_application(generation_executor);
     let chat_response = application
@@ -163,7 +163,7 @@ impl ChatGenerationExecutor for PanicOnChatStartExecutor {
     }
 }
 
-impl astronomical_daemon::ImageGenerationExecutor for PanicOnChatStartExecutor {}
+impl astronomical_daemon::WorkerRequestExecutor for PanicOnChatStartExecutor {}
 
 impl ChatGenerationExecutor for ReadyChatFailureExecutor {
     fn start_chat_generation(
@@ -188,7 +188,7 @@ impl ChatGenerationExecutor for ReadyChatFailureExecutor {
     }
 }
 
-impl astronomical_daemon::ImageGenerationExecutor for ReadyChatFailureExecutor {}
+impl astronomical_daemon::WorkerRequestExecutor for ReadyChatFailureExecutor {}
 
 impl ChatGenerationExecutor for IdleWorkerCapacityExecutor {
     fn start_chat_generation(
@@ -216,7 +216,7 @@ impl ChatGenerationExecutor for IdleWorkerCapacityExecutor {
     }
 }
 
-impl astronomical_daemon::ImageGenerationExecutor for IdleWorkerCapacityExecutor {}
+impl astronomical_daemon::WorkerRequestExecutor for IdleWorkerCapacityExecutor {}
 
 fn ready_worker_health_snapshot() -> WorkerHealthSnapshot {
     WorkerHealthSnapshot::ready_with_model(

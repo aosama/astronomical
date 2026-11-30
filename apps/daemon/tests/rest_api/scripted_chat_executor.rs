@@ -161,4 +161,4 @@ impl ChatGenerationExecutor for ScriptedChatExecutor {
     }
 }
 
-impl astronomical_daemon::ImageGenerationExecutor for ScriptedChatExecutor {}
+impl astronomical_daemon::WorkerRequestExecutor for ScriptedChatExecutor {}

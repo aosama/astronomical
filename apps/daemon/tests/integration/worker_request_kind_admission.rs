@@ -6,8 +6,8 @@
 use std::time::Duration;
 
 use astronomical_daemon::{
-    ChatGenerationExecutor, GenerationStartError, ImageGenerationExecutor, SpeechExecutionError,
-    SpeechOutput, WorkerActivity, WorkerHandle,
+    ChatGenerationExecutor, GenerationStartError, SpeechExecutionError, SpeechOutput,
+    WorkerActivity, WorkerHandle, WorkerRequestExecutor,
 };
 use ipc_protocol::{RequestId, SpeechCommand};
 use tokio::sync::mpsc;

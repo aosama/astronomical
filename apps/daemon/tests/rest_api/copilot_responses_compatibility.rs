@@ -305,4 +305,4 @@ impl ChatGenerationExecutor for CopilotResponsesExecutor {
     }
 }
 
-impl astronomical_daemon::ImageGenerationExecutor for CopilotResponsesExecutor {}
+impl astronomical_daemon::WorkerRequestExecutor for CopilotResponsesExecutor {}

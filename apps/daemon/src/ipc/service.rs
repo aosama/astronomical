@@ -16,7 +16,7 @@ use tokio::{sync::watch, task::JoinSet};
 
 use super::generation_request::{GenerationRequest, handle_generation_request};
 use crate::{
-    GenerationStartError, ImageGenerationExecutor,
+    GenerationStartError, WorkerRequestExecutor,
     config::config_reload::ResolvedRuntimeConfig,
     library::{DownloadCatalog, LibraryDownloadCoordinator},
     performance::attribution::{
@@ -65,10 +65,11 @@ impl DaemonIpcService {
 /// without going through the REST surface.
 #[derive(Clone)]
 pub struct DaemonIpcGenerationContext {
-    /// Executor backed by the single resident local worker. Image-generation
-    /// executor is the widest daemon executor trait: it carries chat,
-    /// image, and embeddings start methods with worker health.
-    pub executor: Arc<dyn ImageGenerationExecutor>,
+    /// Executor backed by the single resident local worker.
+    /// `WorkerRequestExecutor` is the widest daemon executor trait: it
+    /// starts chat, images, embeddings, decisions and speech, and it
+    /// reports worker health.
+    pub executor: Arc<dyn WorkerRequestExecutor>,
     /// Live model policy defaults, present only when config reloading is wired.
     pub reloadable_config: Option<Arc<RwLock<ResolvedRuntimeConfig>>>,
     /// Shared chat request identifier counter, also used by the REST surface.

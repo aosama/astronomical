@@ -156,7 +156,7 @@ pub(in crate::worker) async fn run_worker_iteration(
         () = wait_for_stream_disconnect(chat_stream_event_sender), if runtime.active_generation.is_some() => {
             cancel_active_request(runtime).await;
         }
-        () = crate::serving::image_generation_executor::wait_for_image_disconnect(image_result_sender),
+        () = crate::serving::worker_request_executor::wait_for_image_disconnect(image_result_sender),
             if matches!(runtime.active_generation, Some(ActiveWorkerRequest::Image(_))) => {
             cancel_active_request(runtime).await;
         }

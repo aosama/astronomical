@@ -397,4 +397,4 @@ impl astronomical_daemon::ChatGenerationExecutor for ContractScriptedExecutor {
     }
 }
 
-impl astronomical_daemon::ImageGenerationExecutor for ContractScriptedExecutor {}
+impl astronomical_daemon::WorkerRequestExecutor for ContractScriptedExecutor {}

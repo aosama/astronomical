@@ -1,6 +1,6 @@
 //! Shared speech result types for the daemon HTTP and IPC boundaries.
 //!
-//! Live dispatch lives on `ImageGenerationExecutor`, as it does for
+//! Live dispatch lives on `WorkerRequestExecutor`, as it does for
 //! embeddings and decisions: `ApplicationState` holds one executor trait
 //! object for every kind of request.
 

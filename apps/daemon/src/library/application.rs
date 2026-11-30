@@ -6,7 +6,7 @@ use axum::Router;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::{
-    ImageGenerationExecutor, ResolvedRuntimeConfig, ResolvedRuntimeConfigResolver, WorkerHandle,
+    ResolvedRuntimeConfig, ResolvedRuntimeConfigResolver, WorkerHandle, WorkerRequestExecutor,
     application::{ApplicationState, application_router},
     library::{
         DownloadCatalog, LibraryDownloadCoordinator,
@@ -58,7 +58,7 @@ pub fn build_application_with_full_control_and_library_download(
 }
 
 pub fn build_application_with_library_download(
-    generation_executor: impl ImageGenerationExecutor,
+    generation_executor: impl WorkerRequestExecutor,
     download_catalog: Arc<DownloadCatalog>,
     library_download_coordinator: Arc<LibraryDownloadCoordinator>,
 ) -> Router {
@@ -73,7 +73,7 @@ pub fn build_application_with_library_download(
 /// The Library test application with a chosen Trash mover, so removal tests
 /// never touch the real Trash.
 pub fn build_application_with_library_download_and_trash(
-    generation_executor: impl ImageGenerationExecutor,
+    generation_executor: impl WorkerRequestExecutor,
     download_catalog: Arc<DownloadCatalog>,
     library_download_coordinator: Arc<LibraryDownloadCoordinator>,
     model_folder_trash: Arc<dyn ModelFolderTrash>,
