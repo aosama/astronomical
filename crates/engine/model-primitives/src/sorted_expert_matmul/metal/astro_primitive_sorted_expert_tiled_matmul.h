@@ -1,10 +1,9 @@
-// Helpers of the tiled sorted-expert 4-bit and 6-bit matmuls (the gate/up
-// kernel with its SwiGLU epilogue and the plain kernel the down projection
-// takes). They
-// follow astro_primitive_sorted_expert_matmul.h, whose fragments and
-// matrix-unit operation they reuse with its 4-bit dequantization; 6-bit
-// weights dequantize here as MLX's own 6-bit `dequantize` does. Every
-// product keeps MLX's bits.
+// Helpers of the tiled sorted-expert 2-bit, 4-bit and 6-bit matmuls (the
+// gate/up kernel with its SwiGLU epilogue and the plain kernel the down
+// projection takes). They follow astro_primitive_sorted_expert_matmul.h,
+// whose fragments and matrix-unit operation they reuse. Each width
+// dequantizes here as MLX's own `dequantize` does for that width, so a
+// staged weight is MLX's to the bit.
 //
 // The schedule follows oMLX's tensor-unit sorted gather_qmm
 // (omlx/patches/m5_gather_qmm_nax.py, Apache-2.0, Copyright the oMLX
@@ -95,6 +94,36 @@ inline void dequantize_held_bytes(vec<uchar, 16> packed_bytes, bfloat scale, bfl
 // for that width, so a staged weight is MLX's to the bit.
 template <int BITS>
 struct HeldHalfGroup;
+
+// 2 bits: 8 bytes. MLX multiplies the masked byte by s, s/4, s/16 and s/64
+// instead of shifting the code out first. Shifting rounds differently, and
+// the gather uses the masked form.
+template <>
+struct HeldHalfGroup<2> {
+  vec<uchar, 8> packed_bytes;
+
+  inline void fetch(const device uchar* half_group) thread {
+    packed_bytes = *(const device vec<uchar, 8>*)half_group;
+  }
+
+  inline void dequantize_into(bfloat scale, bfloat bias, threadgroup bfloat* out) const thread {
+    const float s = float(scale), b = float(bias);
+    const float scale_shift_2 = s / 4.0f, scale_shift_4 = s / 16.0f, scale_shift_6 = s / 64.0f;
+    _Pragma("clang loop unroll(full)")
+    for (short pair = 0; pair < 4; pair++) {
+      vec<bfloat, 8> weights;
+      _Pragma("clang loop unroll(full)")
+      for (short byte = 0; byte < 2; byte++) {
+        const uchar packed_byte = packed_bytes[2 * pair + byte];
+        weights[4 * byte] = bfloat(s * (packed_byte & 0x03) + b);
+        weights[4 * byte + 1] = bfloat(scale_shift_2 * (packed_byte & 0x0c) + b);
+        weights[4 * byte + 2] = bfloat(scale_shift_4 * (packed_byte & 0x30) + b);
+        weights[4 * byte + 3] = bfloat(scale_shift_6 * (packed_byte & 0xc0) + b);
+      }
+      *(threadgroup vec<bfloat, 8>*)(out + 8 * pair) = weights;
+    }
+  }
+};
 
 // 4 bits: 16 bytes, one 128-bit load.
 template <>

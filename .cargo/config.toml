@@ -1047,9 +1047,24 @@ measure-sorted-expert-token-rows-verdict = "run -p xtask -- test-run --package a
 # outputs differ in any bit, then prints the profiler's verdict for each width
 # and length. No model; under three minutes.
 measure-sorted-expert-tiled-layer-verdict = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 120 --filter tiled_routed_experts_against"
+# One Ornith 1.5 122B mixed-2bit linear-attention layer's routed experts at
+# 4,096 tokens, four layers: the 2-bit tiled kernels against MLX's sorted
+# gather. Fails if the down outputs differ in any bit, then prints the
+# profiler's verdict. No model; about two minutes.
+measure-ornith-122b-tiled-expert-verdict = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 180 --filter ornith_122b_2bit_tiled_routed_experts_against"
+# Whether 128-row tiles beat the served 96-row gate and 64-row down tiles on
+# one Ornith 1.5 122B mixed-2bit layer's routed experts at 4,096 tokens
+# (about 128 rows an expert), four layers, same bits. The served constants
+# stay 96 and 64. No model; about two minutes.
+measure-ornith-122b-tile-rows = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 180 --filter ornith_122b_2bit_tile_rows_at_4096"
+# The same race with 64-row tiles on both multiplies. The served down tile
+# is already 64, so this asks about the gate and up tile. No model; about
+# two minutes.
+measure-ornith-122b-tile-rows-64 = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 180 --filter ornith_122b_2bit_tile_rows_of_64"
 # The tiled sorted-expert kernels' exactness contract against MLX (gate, up
-# and SwiGLU; down) at 4 and 6 bits, on uneven routing and at a 35B-A3B
-# layer, plus the refusals of widths they do not read. Seconds.
+# and SwiGLU; down) at 2, 4 and 6 bits, on uneven routing, at a 35B-A3B
+# layer and at the Ornith 122B widths, plus the refusals of widths they do
+# not read. Seconds.
 test-sorted-expert-tiled-matmul = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --case-budget-seconds 240 --filter sorted_expert_tiled_matmul"
 # A served 2,048-token prompt chunk on an installed mixture-of-experts pack
 # (a 35B-A3B at 4 or 6 bits), its routed experts through Astronomical's
@@ -1072,6 +1087,12 @@ measure-ternary-prompt-projection-verdict = "run -p xtask -- test-run --package 
 # moving data or arithmetic held each kernel back, or neither. The first run
 # after the model was last read pays SSD reads for its weights: read the
 # second. Needs --configuration with model_directory. Under a minute.
+# Where the Ornith 1.5 122B mixed-2bit prompt multiplies sit against the
+# arithmetic and bandwidth ceilings: one linear-attention layer's 2-bit
+# gathered experts and its 4-bit dense projections, at 2,048 and 4,096
+# tokens, timed alone by the MLX performance profiler. No model; about two
+# minutes.
+measure-ornith-122b-prefill-ceilings = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 240 --filter should_report_the_ornith_122b_mixed_2bit_prefill_multiply_ceilings"
 measure-prefill-chunk-breakdown = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test prism_hadamard --release --ignored --case-budget-seconds 110 --filter should_break_down_one_prompt_chunk_layer_by_kernel"
 # The time a prompt chunk spends between its layers: a 512-token chunk whole,
 # against its layers alone, with the GPU's idle time. Meaningful as a
