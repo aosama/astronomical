@@ -86,6 +86,24 @@ const OPENCODE_PLUGIN_CHECK_INPUT_PATH_PREFIXES: &[&str] = &[
     ".github/workflows/ci.yml",
 ];
 
+/// The release speed ledgers and the reference set they are measured from.
+/// Only xtask reads them, and its ledger tests compile no product crate, so a
+/// change here alone (with only static content beside it) is proven by those
+/// tests on the Linux contracts lane and needs none of the macOS lanes. A
+/// pull request that only recorded a release's speed used to compile and run
+/// the whole workspace, and its merge did so again.
+const RELEASE_SPEED_DIRECTORY: &str = "registry/release_speed/";
+
+/// Everything the release speed contracts read or run: the data, the xtask
+/// code that reads it, and the workflow that defines the step, so a broken
+/// step cannot merge unrun.
+const RELEASE_SPEED_CHECK_INPUT_PATH_PREFIXES: &[&str] = &[
+    RELEASE_SPEED_DIRECTORY,
+    "xtask/src/release_speed",
+    "xtask/src/measure_speed",
+    ".github/workflows/ci.yml",
+];
+
 /// Classifies one page/site artifact change as static-only. POSIX `case`
 /// pattern semantics: `*` spans `/`, so `site/*` covers nested paths.
 pub fn is_static_only_path(changed_path: &str) -> bool {
@@ -222,6 +240,27 @@ pub(crate) fn any_notices_freshness_input(changed_paths: &[String]) -> bool {
     for changed_path in changed_paths {
         if is_notices_freshness_input_path(changed_path) {
             return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn is_release_speed_record_path(changed_path: &str) -> bool {
+    changed_path.starts_with(RELEASE_SPEED_DIRECTORY)
+}
+
+/// True when a change touches only release speed records and static content,
+/// so the release speed contracts alone prove it.
+pub(crate) fn is_release_speed_record_only_change(changed_paths: &[String]) -> bool {
+    touches_only_lane_and_static_paths(changed_paths, is_release_speed_record_path)
+}
+
+pub(crate) fn any_release_speed_check_input(changed_paths: &[String]) -> bool {
+    for changed_path in changed_paths {
+        for check_input_prefix in RELEASE_SPEED_CHECK_INPUT_PATH_PREFIXES {
+            if changed_path.starts_with(check_input_prefix) {
+                return true;
+            }
         }
     }
     false

@@ -64,6 +64,11 @@ jobs:
       notices_inputs_changed: ${{ steps.classify.outputs.notices_inputs_changed }}
       catalog_check_required: ${{ steps.classify.outputs.catalog_check_required }}
       opencode_plugin_check_required: ${{ steps.classify.outputs.opencode_plugin_check_required }}
+      # The release speed ledgers under registry/release_speed, the xtask
+      # code that reads them, or this workflow changed: the Linux contracts
+      # lane runs xtask's ledger tests. A change to the ledgers alone needs
+      # none of the macOS lanes (classification release_speed_record_only).
+      release_speed_check_required: ${{ steps.classify.outputs.release_speed_check_required }}
       swift_node_required: ${{ steps.classify.outputs.swift_node_required }}
       # Test impact selection (xtask/src/rust_test_selection.rs): on a pull
       # request, `all`, `none` or the packages the change can affect; every
@@ -895,6 +900,17 @@ jobs:
           # history and a shimmed gh, so a mistake here cannot pass quietly.
           cargo test --locked -p xtask --test integration_classify_scope_journeys
         timeout-minutes: 5
+      # xtask's tests of the release speed ledgers and the reference set,
+      # which read the files shipped under registry/release_speed. Here, on
+      # the lane every run has and that has already compiled xtask, so a pull
+      # request that only records a release's speed needs no macOS runner:
+      # one such pull request compiled and ran the whole workspace, about 11
+      # minutes, for a file only these tests read.
+      - name: Run release speed ledger contracts
+        if: ${{ needs.detect-changes.outputs.release_speed_check_required == 'true' }}
+        run: |
+          cargo test --locked -p xtask --bin xtask -- release_speed measure_speed
+        timeout-minutes: 4
       # The server-side backstop for the complexity and duplication ratchets
       # the git hooks run. Hooks are local: a checkout whose hooks path names a
       # missing folder runs none of them without a word, and on 2026-11-22 six
@@ -1381,7 +1397,8 @@ jobs:
   # classifier marked macOS verification not required (site-only changes, a
   # version-only bump proven from the file contents, or a default-branch push
   # whose exact tree already passed them with no `github_actions_cache` entry to
-  # publish, a catalog-only change, or an OpenCode plugin-only change), the
+  # publish, a catalog-only change, an OpenCode plugin-only change, or a
+  # change to the release speed records alone), the
   # Swift and Node lane also when nothing it reads changed, the
   # notices-freshness lane when no notices input changed, the catalog lane when
   # no catalog input changed, and the OpenCode plugin lane when no plugin input

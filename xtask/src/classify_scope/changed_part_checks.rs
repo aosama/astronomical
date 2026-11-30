@@ -12,10 +12,7 @@
 use std::io::Write;
 
 const NEURAL_ENGINE_PATH_PREFIXES: &[&str] = &["crates/hardware/neural-engine/"];
-/// xtask's sources, and the release speed data its tests read: the ledgers
-/// and the reference set are outside its folder but checked by its tests
-/// alone, so a new ledger runs those and nothing else.
-const XTASK_PATH_PREFIXES: &[&str] = &["xtask/", "registry/release_speed/"];
+const XTASK_PATH_PREFIXES: &[&str] = &["xtask/"];
 const TEST_FIXTURE_PATH_PREFIXES: &[&str] = &["crates/foundation/test-harness/"];
 /// The kernel checker reads every Metal file and shared header, the crate
 /// that generates their declarations, the pinned and patched MLX sources
