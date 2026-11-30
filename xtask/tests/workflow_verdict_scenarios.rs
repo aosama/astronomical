@@ -106,7 +106,7 @@ fn skipped_lane_and_classification_scenarios<'a>(
             name: "a lane skipped while classification requires macOS work",
             classification: "success",
             macos_required: "true",
-            macos_lane_results: &[("e2e-journeys", "skipped")],
+            macos_lane_results: &[("integration-tests", "skipped")],
             static_checks: "success",
             config_contracts: "success",
             notices_required: "false",

@@ -1108,7 +1108,7 @@ jobs:
           cargo-nextest nextest run --no-tests="$NO_TESTS_POLICY" --archive-file "$RUNNER_TEMP/nextest-archive/integration.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite -E 'kind(lib)' --partition "slice:${{ matrix.test_slice }}/2"
 
   integration-tests:
-    name: Integration tests
+    name: Integration, REST and end-to-end tests
     needs: [detect-changes, rust-core]
     runs-on: xcode-27
     timeout-minutes: 10
@@ -1137,76 +1137,48 @@ jobs:
           set -o pipefail
           mkdir -p "$RUNNER_TEMP/nextest-extract"
           cargo-nextest nextest run --no-fail-fast --no-tests="$NO_TESTS_POLICY" --archive-file "$RUNNER_TEMP/nextest-archive/integration.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite -E 'kind(test)'
-
-  rest-contracts:
-    name: REST contracts
-    needs: [detect-changes, rust-core]
-    # Runs only when the selection holds the daemon, whose rest_api_tests
-    # this lane runs; a failed classification keeps it running.
-    if: ${{ needs.detect-changes.outputs.rest_contracts_required != 'false' }}
-    runs-on: xcode-27
-    timeout-minutes: 6
-    steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Provision pinned cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        with:
-          tool: cargo-nextest@0.9.149
-          fallback: none
+      # The REST contracts and the end-to-end journeys were jobs of their own
+      # until 2026-11-30: 21 and 10 seconds of tests, each behind a runner's
+      # start, a checkout and a tool install, and each holding one of the few
+      # macOS runners the build and the unit tests also queue for. Run here,
+      # after the integration tests, they still finish before the unit tests
+      # do, so the verdict waits no longer and two macOS runners are freed.
+      # Each step is left out when the pull request's affected packages do not
+      # hold the package it tests; a failed classification keeps it running.
       - name: Download REST test archive
+        if: ${{ !cancelled() && needs.detect-changes.outputs.rest_contracts_required != 'false' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nextest-archive-rest-api
           path: ${{ runner.temp }}/nextest-archive
       - name: Run REST contracts from the build archive
+        if: ${{ !cancelled() && needs.detect-changes.outputs.rest_contracts_required != 'false' }}
         run: |
           set -o pipefail
-          mkdir -p "$RUNNER_TEMP/nextest-extract"
+          mkdir -p "$RUNNER_TEMP/nextest-extract-rest"
           # The whole archived suite runs (172 contracts, about 2 seconds).
           # The lane used to select only the library contracts plus one
           # image-progress contract, which skipped 157 contracts, so menu-status
           # fixture drift passed CI and surfaced only in a local release run
           # (issue #1728). --no-fail-fast reports every broken contract at once.
-          cargo-nextest nextest run --no-fail-fast --archive-file "$RUNNER_TEMP/nextest-archive/rest-api.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite
-
-  e2e-journeys:
-    name: End-to-end journeys
-    needs: [detect-changes, rust-core]
-    # Runs only when the selection holds the end-to-end package; a failed
-    # classification keeps it running.
-    if: ${{ needs.detect-changes.outputs.e2e_journeys_required != 'false' }}
-    runs-on: xcode-27
-    timeout-minutes: 6
-    steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-      - name: Provision pinned cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        with:
-          tool: cargo-nextest@0.9.149
-          fallback: none
+          cargo-nextest nextest run --no-fail-fast --archive-file "$RUNNER_TEMP/nextest-archive/rest-api.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract-rest" --extract-overwrite
       - name: Download E2E test archive
+        if: ${{ !cancelled() && needs.detect-changes.outputs.e2e_journeys_required != 'false' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nextest-archive-e2e
           path: ${{ runner.temp }}/nextest-archive
       - name: Run End-to-end journeys from the build archive
+        if: ${{ !cancelled() && needs.detect-changes.outputs.e2e_journeys_required != 'false' }}
         run: |
           set -o pipefail
-          mkdir -p "$RUNNER_TEMP/nextest-extract"
+          mkdir -p "$RUNNER_TEMP/nextest-extract-e2e"
           # One process per journey: in the scripted fidelity CI runs, each
           # journey owns its daemon, state directory, and ports, so the
           # in-process #[serial] locks (still binding for the real-model
           # fidelity run locally through cargo xtask test-run) are not
           # needed here.
-          cargo-nextest nextest run --no-fail-fast --archive-file "$RUNNER_TEMP/nextest-archive/e2e.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite
+          cargo-nextest nextest run --no-fail-fast --archive-file "$RUNNER_TEMP/nextest-archive/e2e.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract-e2e" --extract-overwrite
 
   # The Neural Engine research crate (issue #161) is outside the workspace
   # default-members and every nextest archive selection, so nothing else in
@@ -1385,7 +1357,7 @@ jobs:
   # a lane skipped for any other reason fails the gate.
   verdict:
     name: CI verdict
-    needs: [detect-changes, rust-core, unit-tests, integration-tests, rest-contracts, e2e-journeys, neural-engine, swift-node, static, config-contracts, notices-freshness, catalog-check, opencode-plugin]
+    needs: [detect-changes, rust-core, unit-tests, integration-tests, neural-engine, swift-node, static, config-contracts, notices-freshness, catalog-check, opencode-plugin]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -1401,14 +1373,10 @@ jobs:
           macos_verification_required="${{ needs.detect-changes.outputs.macos_verification_required }}"
           swift_node_required="${{ needs.detect-changes.outputs.swift_node_required }}"
           rust_core_required="${{ needs.detect-changes.outputs.rust_core_required }}"
-          rest_contracts_required="${{ needs.detect-changes.outputs.rest_contracts_required }}"
-          e2e_journeys_required="${{ needs.detect-changes.outputs.e2e_journeys_required }}"
           changed_part_checks_required="${{ needs.detect-changes.outputs.changed_part_checks_required }}"
           rust_core_result="${{ needs.rust-core.result }}"
           unit_tests_result="${{ needs.unit-tests.result }}"
           integration_tests_result="${{ needs.integration-tests.result }}"
-          rest_contracts_result="${{ needs.rest-contracts.result }}"
-          e2e_journeys_result="${{ needs.e2e-journeys.result }}"
           neural_engine_result="${{ needs.neural-engine.result }}"
           swift_node_result="${{ needs.swift-node.result }}"
           static_result="${{ needs.static.result }}"
@@ -1427,8 +1395,6 @@ jobs:
           lane_left_out_by_selection() {
             case "$1" in
               rust-core|unit-tests|integration-tests) [ "$rust_core_required" = "false" ] ;;
-              rest-contracts) [ "$rest_contracts_required" = "false" ] ;;
-              e2e-journeys) [ "$e2e_journeys_required" = "false" ] ;;
               # The lane's four checks each follow one part of the repository;
               # it does not start when the change touches none of them.
               neural-engine) [ "$changed_part_checks_required" = "false" ] ;;
@@ -1439,7 +1405,7 @@ jobs:
           if [ "$macos_verification_required" != "true" ]; then
             macos_lanes_may_skip=true
           fi
-          for lane_result_pair in "rust-core:$rust_core_result" "unit-tests:$unit_tests_result" "integration-tests:$integration_tests_result" "rest-contracts:$rest_contracts_result" "e2e-journeys:$e2e_journeys_result" "neural-engine:$neural_engine_result" "swift-node:$swift_node_result"; do
+          for lane_result_pair in "rust-core:$rust_core_result" "unit-tests:$unit_tests_result" "integration-tests:$integration_tests_result" "neural-engine:$neural_engine_result" "swift-node:$swift_node_result"; do
             lane_name="${lane_result_pair%%:*}"
             lane_result="${lane_result_pair##*:}"
             case "$lane_result" in
