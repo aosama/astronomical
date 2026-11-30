@@ -495,9 +495,38 @@
   gap: 14px;
 }
 
-.settings__top-bar {
+/* The page's ways back to the chat: a back link at the left and a close
+   button at the right, in a row of their own above the page. The page
+   scrolls beneath it, so the way out never scrolls away: a report started
+   from the sidebar opens far down the page. */
+.settings[data-step="page"] {
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  padding-bottom: 0;
+}
+
+.settings[data-step="page"] .settings__page {
+  align-content: flex-start;
+  overflow-y: auto;
+  padding-bottom: 8vh;
+}
+
+.settings__ways-out {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  width: min(1100px, 100%);
+  margin: 0 auto;
+  padding: 4px 0 14px;
+}
+
+.settings__close {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 15px;
+  line-height: 1;
 }
 
 .settings__answers {
@@ -554,8 +583,9 @@
   border-top: 1px solid var(--line);
 }
 
+/* Wide enough for "Chats, files and images" on one line. */
 .settings__row-label {
-  flex: 0 0 120px;
+  flex: 0 0 190px;
   font-weight: 600;
   font-size: 15px;
 }

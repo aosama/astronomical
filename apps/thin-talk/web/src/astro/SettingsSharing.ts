@@ -50,13 +50,33 @@ export class SettingsSharing {
   private reportProblemRow(): HTMLElement {
     const detail = this.mutedText(this.personReportOutcome || "Something slow, wrong or confusing? Write it up and post it where the developers will see it.");
     detail.dataset.testid = "settings-report-problem-detail";
-    return makeRow(this.document, "Report a problem", detail, rowButton(this.document, "settings-report-problem", "Write a report", () => void this.startPersonReport()));
+    return makeRow(this.document, "Report a problem", detail, rowButton(this.document, "settings-report-problem", "Write a report", () => void this.startReport()));
   }
 
-  private async startPersonReport(): Promise<void> {
+  /** Starts a report the person asked for, from "Write a report" here or
+   * from "Report a problem" in the sidebar's corner menu, and brings it into
+   * view, since the group sits below the fold. */
+  public async startReport(): Promise<void> {
     this.personReport = await this.client.startPersonReport().catch(() => null);
     this.personReportOutcome = this.personReport === null ? "A report can't be started right now." : "";
     await this.refresh();
+    const reportPanel = this.element.querySelector<HTMLElement>('[data-testid="settings-person-report"]');
+    reportPanel?.scrollIntoView?.({ block: "center" });
+    // The person came here to say what happened: the caret waits in the note.
+    reportPanel?.querySelector<HTMLElement>("textarea")?.focus({ preventScroll: true });
+  }
+
+  /** Lets go of a report the person started and walked away from. Settings
+   * calls this as it closes: left waiting in the engine, the report would
+   * later appear under the chat as if something had just gone wrong. */
+  public async discardReport(): Promise<void> {
+    const abandonedReport = this.personReport;
+    if (abandonedReport === null) {
+      return;
+    }
+    this.personReport = null;
+    this.personReportOutcome = "";
+    await this.client.dismissReport(abandonedReport.reportNumber);
   }
 
   /** The report the person asked for: every line, their own words, and the

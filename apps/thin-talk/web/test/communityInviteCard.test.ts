@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CommunityInviteCard, replyJustFinished } from "../src/CommunityInviteCard";
-import { DISCORD_INVITE_URL } from "../src/ProblemReportSharing";
+import { DISCORD_INVITE_URL } from "../src/ProjectLinks";
 
 interface InviteUnderTest {
   invite: CommunityInviteCard;
@@ -89,4 +89,16 @@ test("should_count_a_reply_as_finished_only_when_writing_just_stopped_with_words
   assert.equal(replyJustFinished(true, { ...FINISHED_WELL, isStreaming: true }), false, "still writing");
   assert.equal(replyJustFinished(true, { ...FINISHED_WELL, isFailureShown: true }), false, "the reply failed");
   assert.equal(replyJustFinished(true, { ...FINISHED_WELL, newestIsWrittenReply: false }), false, "stopped before any words");
+});
+
+test("should_wait_for_a_later_reply_while_something_more_pressing_is_on_show", () => {
+  const anchor = document.createElement("aside");
+  document.body.replaceChildren(anchor);
+  let isCrowded = true;
+  const invite = new CommunityInviteCard({ document, placeAfter: anchor, openExternal: () => undefined, hasAnswered: () => false, recordAnswered: () => undefined, isCrowded: () => isCrowded });
+  invite.replyFinished();
+  assert.equal(invite.element.hidden, true);
+  isCrowded = false;
+  invite.replyFinished();
+  assert.equal(invite.element.hidden, false);
 });

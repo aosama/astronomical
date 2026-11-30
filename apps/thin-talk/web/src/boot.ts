@@ -26,6 +26,8 @@ import { ChatController } from "./ChatController";
 import { AppShell } from "./AppShell";
 import { ChatRole } from "./ChatRole";
 import { CommunityInviteCard, replyJustFinished } from "./CommunityInviteCard";
+import { DISCORD_INVITE_URL, HELP_URL } from "./ProjectLinks";
+import { SidebarCornerMenu } from "./SidebarCornerMenu";
 import { ProblemReportCard } from "./ProblemReportCard";
 import type { ReportActions } from "./ProblemReportCard";
 import { ProblemReportClient } from "./ProblemReportClient";
@@ -276,6 +278,7 @@ export function bootChatClient(): AppShell {
     openModelsPage: () => host.postAction("openExternal", "", `${config.daemonBaseURL}/download-models`),
   });
   wireProblemReports(controller, config, host, astro);
+  wireSidebarCorner(requireElement<HTMLElement>("#sidebar"), astro, host, `${config.daemonBaseURL}/download-models`);
   new HostCommandRouter(
     hostCommandHandlers({ controller, transcript, composerField, host, windowChrome, astro, exportLauncher }),
   ).install(window);
@@ -287,6 +290,24 @@ export function bootChatClient(): AppShell {
   void controller.load();
   void astro.start();
   return shell;
+}
+
+/** The sidebar's bottom-left corner: the person's name and the menu of
+ * Settings, models, the community, reporting a problem and help. */
+function wireSidebarCorner(sidebar: HTMLElement, astro: AstroCompanion, host: HostChannel, modelsPageURL: string): void {
+  const openExternal = (address: string): void => host.postAction("openExternal", "", address);
+  const corner = new SidebarCornerMenu({
+    document,
+    actions: {
+      openSettings: () => astro.openSettings(),
+      openModelsPage: () => openExternal(modelsPageURL),
+      openCommunity: () => openExternal(DISCORD_INVITE_URL),
+      reportProblem: () => astro.openProblemReport(),
+      openHelp: () => openExternal(HELP_URL),
+    },
+  });
+  sidebar.append(corner.element);
+  astro.onNameChange((nickname) => corner.showName(nickname));
 }
 
 /** Copying and opening a page are done by the Mac app, on this Mac. */
@@ -315,6 +336,9 @@ function wireProblemReports(controller: ChatController, config: AppConfig, host:
     openExternal: reportActions.openExternal,
     hasAnswered: () => astro.hasAnsweredCommunityInvite,
     recordAnswered: () => astro.recordCommunityInviteAnswered(),
+    // Two cards above the message field crowd it, and a failure is no
+    // moment to invite anyone.
+    isCrowded: () => !problemReportCard.element.hidden,
   });
   let isFailureShown = false;
   let wasStreaming = false;

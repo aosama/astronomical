@@ -91,3 +91,21 @@ test("should_say_so_when_a_report_cannot_be_started", async () => {
   assert.equal(sharing.element.querySelector('[data-testid="settings-report-problem-detail"]')?.textContent, "A report can't be started right now.");
   assert.equal(sharing.element.querySelector('[data-testid="settings-person-report"]'), null);
 });
+
+test("should_let_go_of_a_started_report_when_settings_closes_and_do_nothing_without_one", async () => {
+  const { sharing, engineCalls } = sharingFor();
+  await sharing.discardReport();
+  assert.deepEqual(engineCalls, [], "nothing was started, so nothing is dismissed");
+  await sharing.startReport();
+  await sharing.discardReport();
+  assert.deepEqual(engineCalls, ["POST /v1/problem-reports", "POST /v1/problem-reports/9/dismiss"]);
+  await sharing.refresh();
+  assert.equal(sharing.element.querySelector('[data-testid="settings-person-report"]'), null);
+});
+
+test("should_put_the_caret_in_the_note_when_a_report_is_started", async () => {
+  const { sharing } = sharingFor();
+  document.body.replaceChildren(sharing.element);
+  await sharing.startReport();
+  assert.equal((document.activeElement as HTMLElement | null)?.dataset.testid, "settings-person-report-note");
+});

@@ -134,3 +134,184 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* The bottom-left corner: the person's name and a small menu that opens
+   upward from it (SidebarCornerMenu.ts). Quiet like the rest of the
+   sidebar: gray hover, a hairline above, the accent only in the badge. */
+.sidebar-corner {
+  position: relative;
+  flex: 0 0 auto;
+  border-top: 1px solid var(--line);
+  padding: 8px;
+}
+
+.sidebar-corner__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 8px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 16px;
+  text-align: left;
+  cursor: default;
+}
+
+.sidebar-corner__row:hover,
+.sidebar-corner__row--open {
+  background: var(--hover);
+}
+
+.sidebar-corner__badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--active);
+  color: var(--ink-2);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.sidebar-corner__badge--named {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.sidebar-corner__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.sidebar-corner__badge-glyph,
+.sidebar-corner__chevron,
+.sidebar-corner__item-glyph {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sidebar-corner__badge-glyph {
+  width: 17px;
+  height: 17px;
+}
+
+.sidebar-corner__chevron {
+  width: 16px;
+  height: 16px;
+  color: var(--ink-2);
+  transition: transform 120ms ease-out;
+}
+
+/* The chevron points the way the menu opens: up while closed, down while open. */
+.sidebar-corner__row--open .sidebar-corner__chevron {
+  transform: rotate(180deg);
+}
+
+.sidebar-corner__menu {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: calc(100% - 2px);
+  z-index: 3;
+  padding: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+}
+
+.sidebar-corner__menu[hidden] {
+  display: none;
+}
+
+.sidebar-corner__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  text-align: left;
+  cursor: default;
+}
+
+.sidebar-corner__item:hover,
+.sidebar-corner__item:focus-visible {
+  background: var(--active);
+  outline: none;
+}
+
+.sidebar-corner__item-glyph {
+  width: 18px;
+  height: 18px;
+}
+
+.sidebar-corner__item-label {
+  flex: 1 1 auto;
+}
+
+.sidebar-corner__shortcut {
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+.sidebar-corner__separator {
+  height: 1px;
+  margin: 5px 4px;
+  background: var(--line);
+}
+
+/* A conversation row and its "more" button. The button sits over the row's
+   right edge and appears with the pointer or the keyboard, so the list stays
+   a quiet column of titles until someone reaches for one. */
+.sidebar__session-row {
+  position: relative;
+}
+
+.sidebar__session-more {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: var(--sidebar);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: default;
+  opacity: 0;
+}
+
+.sidebar__session-row:hover .sidebar__session-more,
+.sidebar__session-more:focus-visible {
+  opacity: 1;
+}
+
+.sidebar__session-more:hover {
+  background: var(--active);
+  color: var(--ink);
+}

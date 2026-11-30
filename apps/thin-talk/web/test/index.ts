@@ -19,6 +19,8 @@ import "./loadNotice.test";
 import "./problemReportCard.test";
 import "./problemReportSharing.test";
 import "./communityInviteCard.test";
+import "./sidebarCornerMenu.test";
+import "./sidebarSessionMore.test";
 import "./settingsSharing.test";
 import "./composerStylesheet.test";
 import "./paletteContrast.test";

@@ -1,6 +1,7 @@
 import { makeElement } from "./astro/AstroDom";
 import type { ProblemReportClient, WaitingProblemReport } from "./ProblemReportClient";
-import { DISCORD_INVITE_URL, MAXIMUM_NOTE_CHARACTERS, gitHubIssueURL, reportText } from "./ProblemReportSharing";
+import { MAXIMUM_NOTE_CHARACTERS, gitHubIssueURL, reportText } from "./ProblemReportSharing";
+import { DISCORD_INVITE_URL } from "./ProjectLinks";
 
 /** The promise shown on every report, word for word what the engine keeps. */
 export const NEVER_INCLUDED_TEXT = "Never included: your chats, files, images or folder names.";
