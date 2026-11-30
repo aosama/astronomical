@@ -459,20 +459,9 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
-      # The direct-MLX runtime tests (the prism model family) open the MLX
-      # metallib by digest pinned at compile time. The archive layout places
-      # test binaries one level deeper than a plain cargo build, which shifts
-      # the beside-the-executable lookup, and the lane runners hold no native
-      # build store — so the metallib ships as its own tiny artifact and the
-      # unit lane points the environment override at it.
-      - name: Upload native metallib
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: native-metallib
-          path: target/debug/Resources/share/mlx/mlx.metallib
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
+      # The MLX metallib the direct-MLX runtime tests open rides inside the
+      # test archives (`archive.include` in .config/nextest.toml), so it needs
+      # no artifact of its own.
       # Test execution moved to the per-tier jobs below; the repository
       # contract scripts run in the config-contracts lane (issue #1553), and
       # the tier pyramid is a local tool (cargo xtask tier-pyramid).
@@ -1104,11 +1093,6 @@ jobs:
         with:
           name: nextest-archive-integration
           path: ${{ runner.temp }}/nextest-archive
-      - name: Download native metallib
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: native-metallib
-          path: ${{ runner.temp }}/native-metallib
       - name: Run Unit tests from the build archive
         env:
           # A narrowed archive may hold no test of this lane's kind; a full
@@ -1121,9 +1105,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/nextest-extract"
           # The archive layout shifts the metallib's beside-the-executable
           # lookup and this runner holds no native build store, so the
-          # runtime's environment override points at the builder's metallib;
-          # its digest was pinned into these binaries at compile time.
-          export ASTRONOMICAL_MLX_METALLIB_PATH="$RUNNER_TEMP/native-metallib/mlx.metallib"
+          # runtime's environment override points at the builder's metallib,
+          # which nextest extracts from the archive before the first test
+          # starts; its digest was pinned into these binaries at compile time.
+          export ASTRONOMICAL_MLX_METALLIB_PATH="$RUNNER_TEMP/nextest-extract/target/debug/Resources/share/mlx/mlx.metallib"
           cargo-nextest nextest run --no-tests="$NO_TESTS_POLICY" --archive-file "$RUNNER_TEMP/nextest-archive/integration.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite -E 'kind(lib)' --partition "slice:${{ matrix.test_slice }}/2"
 
   integration-tests:
