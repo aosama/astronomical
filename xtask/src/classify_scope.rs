@@ -324,14 +324,7 @@ fn resolve_verdict_from_history(
     base_sha: Option<String>,
     head_sha: Option<String>,
 ) -> HistoryVerdict {
-    let base_sha = base_sha?;
-    let head_sha = head_sha?;
-    if base_sha == ZERO_GIT_SHA {
-        return None;
-    }
-    if !commit_exists(repository_root, &base_sha) || !commit_exists(repository_root, &head_sha) {
-        return None;
-    }
+    let (base_sha, head_sha) = measured_range(repository_root, event, base_sha, head_sha)?;
     let changed_paths = changed_paths_between(repository_root, &base_sha, &head_sha)?;
     let native_inputs_changed =
         native_inputs_changed_between(repository_root, &base_sha, &head_sha)?;
@@ -354,6 +347,63 @@ fn resolve_verdict_from_history(
         verdict.macos_verification_required,
     );
     Some((verdict, rust_test_selection, part_checks))
+}
+
+/// The two commits a change is measured between, or `None` when either is
+/// missing from this history, so the caller falls back to verifying everything.
+fn measured_range(
+    repository_root: &Path,
+    event: CiEvent,
+    base_sha: Option<String>,
+    head_sha: Option<String>,
+) -> Option<(String, String)> {
+    let base_sha = base_sha?;
+    let head_sha = head_sha?;
+    if base_sha == ZERO_GIT_SHA {
+        return None;
+    }
+    if !commit_exists(repository_root, &base_sha) || !commit_exists(repository_root, &head_sha) {
+        return None;
+    }
+    let comparison_base_sha = comparison_base(repository_root, event, &base_sha, &head_sha)?;
+    Some((comparison_base_sha, head_sha))
+}
+
+/// The commit a change is measured from. A push is measured from the commit
+/// before it. A pull request is measured from where its branch left the base
+/// branch, not from the base branch's tip: against the tip, a branch that is
+/// behind counts everything the base branch gained since as its own change.
+/// One such pull request changed 10 files and was classified as 50, among
+/// them xtask, the lockfile and this workflow, so every lane ran and every
+/// test was selected. What a pull request's run tests is the merge of the
+/// two, and the branch's own commits are exactly what that merge adds to the
+/// base branch.
+fn comparison_base(
+    repository_root: &Path,
+    event: CiEvent,
+    base_sha: &str,
+    head_sha: &str,
+) -> Option<String> {
+    if event != CiEvent::PullRequest {
+        return Some(base_sha.to_owned());
+    }
+    let git_output = Command::new("git")
+        .arg("-C")
+        .arg(repository_root)
+        .args(["merge-base", base_sha, head_sha])
+        .output()
+        .ok()?;
+    if !git_output.status.success() {
+        return None;
+    }
+    let merge_base_sha = String::from_utf8_lossy(&git_output.stdout)
+        .trim()
+        .to_owned();
+    if merge_base_sha.is_empty() {
+        None
+    } else {
+        Some(merge_base_sha)
+    }
 }
 
 fn reuse_verified_tree_when_proven(
