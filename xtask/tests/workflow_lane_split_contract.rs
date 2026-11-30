@@ -19,6 +19,11 @@ use contract_support::{
 use selected_integration_step_assertions::assert_selected_integration_steps_follow_their_flags;
 use serde_yaml::Value;
 
+/// What lets a tier lane start: anything but the classifier's explicit
+/// "these bytes already passed, this run only publishes".
+const TEST_RUNS_GATE: &str =
+    "${{ needs.detect-changes.outputs.rust_test_runs_required != 'false' }}";
+
 /// The lanes that run the build's archives: job id, job name, and the name
 /// of the step that runs the lane's first archive.
 const TIER_LANES: [(&str, &str, &str); 2] = [
@@ -124,14 +129,16 @@ fn every_tier_lane_runs_its_own_archive_without_compiling() {
             required_u64(lane, "timeout-minutes", &format!("job {lane_id}")) <= 10,
             "the {lane_id} lane exceeded its hard cap"
         );
-        // Neither lane has an explicit `if`: with the default success()
-        // semantics a failed build skips both and a legitimately skipped
-        // build skips them with it; the verdict owns the fail-closed
-        // distinction.
+        // The lane's `if` names no status function, so GitHub still adds
+        // success(): a failed build skips both lanes and a legitimately
+        // skipped build skips them with it; the verdict owns the fail-closed
+        // distinction. The one condition leaves the lane out of a
+        // default-branch run that only publishes, and keeps it when the
+        // classifier gave no answer.
         assert_eq!(
             lane.get("if").and_then(Value::as_str),
-            None,
-            "the {lane_id} lane must keep the default success() gate"
+            Some(TEST_RUNS_GATE),
+            "the {lane_id} lane must keep the default success() gate and the publishing-only exception alone"
         );
         let lane_steps = steps_of(lane, lane_id);
         for step in &lane_steps {
