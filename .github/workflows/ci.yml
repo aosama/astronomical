@@ -113,7 +113,12 @@ jobs:
     needs: detect-changes
     if: ${{ always() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.rust_core_required == 'true') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    # The slowest run of the lane's first day took 9.5 minutes (median 5.8):
+    # about 3.5 minutes of native build, 1 of check, 2 of build and 2 of
+    # tests. The cap covers a run with nothing to restore (a toolchain bump
+    # changes every sccache key), estimated at three times that, and still
+    # ends a hung run in about half an hour instead of an hour and a half.
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -237,16 +242,16 @@ jobs:
             *) printf 'Error: unsupported native build status: %s\n' "$native_build_status" >&2; exit 1 ;;
           esac
           printf '[native-build-prewarm] status=%s\n' "$native_build_status"
-        timeout-minutes: 25
+        timeout-minutes: 15
       - name: Check the workspace
         run: cargo check --locked --workspace --all-targets
-        timeout-minutes: 25
+        timeout-minutes: 12
       - name: Build the workspace
         run: cargo build --locked --workspace --all-targets
-        timeout-minutes: 25
+        timeout-minutes: 12
       - name: Test the workspace
         run: cargo nextest run --locked --workspace --no-fail-fast
-        timeout-minutes: 40
+        timeout-minutes: 10
       - name: Save cargo downloads to the github_actions_cache
         id: cargo-downloads-cache-save
         if: ${{ !cancelled() && steps.cargo-downloads-cache.outputs.cache-hit != 'true' }}
