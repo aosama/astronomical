@@ -113,6 +113,19 @@ pub(crate) fn provision_xtask_action_contract() -> Value {
     parse_yaml_file(&repository_root().join(".github/actions/provision-xtask/action.yml"))
 }
 
+/// The steps of a composite action, in order.
+pub(crate) fn composite_action_steps(action: &Value) -> Vec<&Value> {
+    required_field(
+        required_field(action, "runs", "the action"),
+        "steps",
+        "the action runs",
+    )
+    .as_sequence()
+    .expect("the action steps must be a sequence")
+    .iter()
+    .collect()
+}
+
 pub(crate) fn pinned_xcode_action_contract() -> Value {
     parse_yaml_file(&repository_root().join(".github/actions/assert-pinned-xcode/action.yml"))
 }

@@ -17,6 +17,18 @@ description: 'Restores the xtask binary for these exact sources, or builds it, a
 # in two of every three pull request runs, about 33 seconds in the classifier every lane
 # waits on and again in the macOS build. Aliases and comments cannot change the binary,
 # so the key takes only what is left without them, and 38% of commits change it.
+#
+# A rebuild compiled all of xtask's dependencies from source with no compiler
+# cache: 33 seconds in the classifier and 55 in the macOS build, of which about
+# 7 install the toolchain and the rest compile dependencies; xtask's own code
+# compiles in under a second. Any pull request that changes xtask, a crate it
+# links or the lockfile pays that in both jobs. On a miss the action therefore
+# installs the pinned sccache, restores a small store of xtask's dependency
+# objects that the default branch saved, and compiles through it, so only what
+# the pull request changed is compiled. The store is saved by the default
+# branch only, like the binary, and is a family of its own in the
+# github_actions_cache: the build job's sccache store is restored later and
+# its fallback prefixes cannot match this one.
 runs:
   using: composite
   steps:
@@ -40,6 +52,29 @@ runs:
         owner: xtask-binary
         path: ~/.astronomical-ci/xtask-binary
         key: astronomical-v2-xtask-binary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/**', 'crates/foundation/native-identity/**', 'crates/foundation/test-harness/**', 'crates/foundation/lowercase-hex/**', 'crates/foundation/metal-kernel-declarations/**', 'crates/foundation/native-build-orchestration/**', 'crates/foundation/memory-policy/**', 'crates/contracts/ipc-protocol/**', 'crates/contracts/decision-contract/**', 'crates/contracts/rest-contract/**', 'crates/contracts/speech-contract/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}-${{ steps.cargo-build-settings.outputs.build_settings_id }}
+    # The prebuilt, digest-verified release through the pinned action the
+    # lanes use: xtask installs the verification tools elsewhere, and it does
+    # not exist yet here. The version must equal the third-party/tool-pins pin
+    # (workflow_xtask_binary_key_contract checks it), because an sccache
+    # release can change its storage format and the store's key rotates on
+    # that manifest.
+    - name: Provision pinned sccache for the rebuild
+      if: ${{ steps.xtask-binary-cache.outputs.cache-hit != 'true' }}
+      uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      with:
+        tool: sccache@0.19.0
+        fallback: none
+    - name: Restore xtask dependency objects
+      id: xtask-sccache-cache
+      if: ${{ steps.xtask-binary-cache.outputs.cache-hit != 'true' }}
+      uses: ./.github/actions/astronomical-cache
+      with:
+        operation: restore
+        owner: xtask-sccache
+        path: ~/.astronomical-ci/xtask-sccache
+        key: astronomical-v2-xtask-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: |
+          astronomical-v2-xtask-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-
     - name: Build xtask when no usable binary was restored
       id: xtask-binary-build
       shell: bash
@@ -59,9 +94,26 @@ runs:
         case "$restored_binary_exit_code" in
           126|127|132|133|134|137|139)
             printf '[provision-xtask] status=building reason=%s\n' "$restored_binary_exit_code"
-            # This can run before the sccache tool exists, so no wrapper may apply.
+            # The job's own wrapper and store are configured by later steps and
+            # must not apply here; this build uses the store restored above, or
+            # none when sccache is not installed (a restored binary that cannot run).
             unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
-            cargo build --locked --quiet -p xtask --bin xtask
+            if command -v sccache >/dev/null 2>&1; then
+              export RUSTC_WRAPPER=sccache
+              export SCCACHE_DIR="$HOME/.astronomical-ci/xtask-sccache"
+              # sccache refuses incremental compilation, and the cap keeps a
+              # dependency surge from growing the entry without bound.
+              export CARGO_INCREMENTAL=0
+              export SCCACHE_CACHE_SIZE=300M
+            fi
+            build_exit_code=0
+            cargo build --locked --quiet -p xtask --bin xtask || build_exit_code=$?
+            if [ -n "${RUSTC_WRAPPER:-}" ]; then
+              # The server holds the store it started with; the job's later
+              # steps configure another, so this one must not outlive the build.
+              sccache --stop-server >/dev/null 2>&1 || true
+            fi
+            [ "$build_exit_code" -eq 0 ] || exit "$build_exit_code"
             mkdir -p "$HOME/.astronomical-ci/xtask-binary"
             # Not cp, which keeps the mode of a file it overwrites, so a restored file
             # that could not execute would still fail after this rebuild.
@@ -82,3 +134,11 @@ runs:
         owner: xtask-binary
         path: ~/.astronomical-ci/xtask-binary
         key: astronomical-v2-xtask-binary-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/**', 'crates/foundation/native-identity/**', 'crates/foundation/test-harness/**', 'crates/foundation/lowercase-hex/**', 'crates/foundation/metal-kernel-declarations/**', 'crates/foundation/native-build-orchestration/**', 'crates/foundation/memory-policy/**', 'crates/contracts/ipc-protocol/**', 'crates/contracts/decision-contract/**', 'crates/contracts/rest-contract/**', 'crates/contracts/speech-contract/**', 'Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}-${{ steps.cargo-build-settings.outputs.build_settings_id }}
+    - name: Save xtask dependency objects
+      if: ${{ steps.xtask-binary-build.outputs.was_built == 'true' && github.ref_name == github.event.repository.default_branch && steps.xtask-sccache-cache.outputs.cache-hit != 'true' }}
+      uses: ./.github/actions/astronomical-cache
+      with:
+        operation: save
+        owner: xtask-sccache
+        path: ~/.astronomical-ci/xtask-sccache
+        key: astronomical-v2-xtask-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}
