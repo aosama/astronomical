@@ -15,6 +15,14 @@ use crate::classify_scope::is_static_only_path;
 /// reaches Rust only when a package reads it, which the readers map shows.
 const NON_RUST_APPLICATION_FOLDERS: &[&str] = &["apps/thin-talk", "apps/astronomical-menu"];
 
+/// Data only xtask reads: the release speed ledgers and the reference set
+/// they are measured from. No package of the macOS Rust lanes opens them, so
+/// a new ledger selects none of those lanes' tests; xtask's own tests, which
+/// read them, follow this folder in `changed_part_checks`. Left unplaced, a
+/// pull request that only recorded a release's speed compiled and ran the
+/// whole workspace.
+const XTASK_ONLY_DATA_FOLDERS: &[&str] = &["registry/release_speed"];
+
 /// What a pull request's Rust tests must cover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RustTestSelection {
@@ -83,7 +91,10 @@ fn path_effect(
     if !package_names.is_empty() {
         return PathEffect::Packages(package_names);
     }
-    if is_static_only_path(changed_path) || is_in_non_rust_application(changed_path) {
+    if is_static_only_path(changed_path)
+        || is_beneath_one_of(changed_path, NON_RUST_APPLICATION_FOLDERS)
+        || is_beneath_one_of(changed_path, XTASK_ONLY_DATA_FOLDERS)
+    {
         return PathEffect::Ignored;
     }
     PathEffect::Everything
@@ -119,9 +130,9 @@ fn readers_of(
     reader_names
 }
 
-fn is_in_non_rust_application(changed_path: &str) -> bool {
-    for application_folder in NON_RUST_APPLICATION_FOLDERS {
-        if is_same_or_beneath(changed_path, application_folder) {
+fn is_beneath_one_of(changed_path: &str, folders: &[&str]) -> bool {
+    for folder in folders {
+        if is_same_or_beneath(changed_path, folder) {
             return true;
         }
     }
