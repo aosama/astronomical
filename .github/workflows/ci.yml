@@ -1383,6 +1383,36 @@ jobs:
         if: always()
         run: sccache --show-stats
 
+  # A pull request whose Linux lane has failed is already red, but its macOS
+  # lanes ran on to the end: on 2026-11-30 the contracts lane failed 105
+  # seconds into one run and the build, both unit runners and the integration
+  # lane spent 13 more runner-minutes on it, while other pull requests queued
+  # for those runners. Six of the eight failed pull request runs measured
+  # that day failed in a Linux lane. This job waits only for the Linux lanes,
+  # which finish in under two minutes, and cancels the run when one failed.
+  # The verdict runs under always(), sees the cancelled lanes and fails, so
+  # the required check still reports the failure. Pull requests only: a
+  # default-branch run publishes entries of the `github_actions_cache` and
+  # must finish. It checks out nothing and runs no repository code, so the
+  # one write permission it holds cannot be reached by a pull request's
+  # changes; a fork's token cannot cancel, and its run finishes as before.
+  stop-failed-pull-request:
+    name: Stop a failed pull request run
+    needs: [config-contracts, notices-freshness, catalog-check, opencode-plugin]
+    if: ${{ failure() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel the run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FAILED_RUN_ID: ${{ github.run_id }}
+        run: |
+          gh run cancel "$FAILED_RUN_ID" || printf '[stop-failed-pull-request] status=not-cancelled\n'
+
   # The one required check of this workflow (issue #1553): a fan-in verdict
   # that fails closed over every lane, so branch protection and the ruleset
   # list exactly one check whose name never changes and jobs above stay free
