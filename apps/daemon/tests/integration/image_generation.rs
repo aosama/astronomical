@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use astronomical_daemon::{
     AstroSsdPromptCacheClearOutcome, ChatGenerationExecutor, GenerationQueueDepth,
-    GenerationStartError, ImageGenerationExecutionError, ImageGenerationExecutor,
-    ImageGenerationTimeouts, MlxMemoryLimitUpdateOutcome, WorkerControlError, WorkerHealthStatus,
+    GenerationStartError, ImageGenerationExecutionError, ImageGenerationTimeouts,
+    MlxMemoryLimitUpdateOutcome, WorkerControlError, WorkerHealthStatus, WorkerRequestExecutor,
 };
 use ipc_protocol::{
     ChatGenerationCommand, ChatGenerationSettings, ChatMessage, ChatToolChoice,

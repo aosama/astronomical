@@ -7,7 +7,7 @@ use std::path::Path;
 
 use astronomical_daemon::{
     DaemonIpcGenerationContext, DaemonIpcService, DaemonPerformanceAttributionLog,
-    ImageGenerationExecutor, start_daemon_ipc_service,
+    WorkerRequestExecutor, start_daemon_ipc_service,
 };
 use config::{AstronomicalInstancePaths, AstronomicalRuntimeInstance};
 use ipc_protocol::{DaemonIpcClient, DaemonRequest, DaemonResponse};
@@ -27,7 +27,7 @@ async fn start_ipc_service(
         AstronomicalRuntimeInstance::Development,
     );
     let generation_context = DaemonIpcGenerationContext {
-        executor: Arc::new(ScriptedExecutor::unavailable()) as Arc<dyn ImageGenerationExecutor>,
+        executor: Arc::new(ScriptedExecutor::unavailable()) as Arc<dyn WorkerRequestExecutor>,
         reloadable_config: None,
         next_chat_request_id: Arc::new(AtomicU64::new(1)),
         download_catalog,

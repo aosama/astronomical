@@ -5,20 +5,20 @@ use astronomical_daemon::{DaemonIpcService, WorkerHandle};
 use ipc_protocol::DaemonTransportError;
 use tokio::net::TcpListener;
 
-use super::{DaemonError, shutdown_signal};
+use super::{DaemonError, StopSignals};
 
-/// Serves the REST API until a shutdown signal arrives, then stops the worker
+/// Serves the REST API until a stop request arrives, then stops the worker
 /// and the IPC service. Both are stopped even when serving failed, so the
 /// worker process and the socket file never outlive the daemon.
 pub(super) async fn serve_until_shutdown(
     listener: TcpListener,
     application: axum::Router,
-    internal_shutdown_receiver: tokio::sync::watch::Receiver<bool>,
+    stop_signals: StopSignals,
     worker_handle: WorkerHandle,
     daemon_ipc_service: DaemonIpcService,
 ) -> Result<(), DaemonError> {
     let serve_result = axum::serve(listener, application)
-        .with_graceful_shutdown(shutdown_signal(internal_shutdown_receiver))
+        .with_graceful_shutdown(stop_signals.until_stop_requested())
         .await
         .map_err(DaemonError::ServeHttp);
     let worker_shutdown_result = worker_handle

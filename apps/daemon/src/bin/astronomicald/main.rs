@@ -25,7 +25,7 @@ use config::{
 };
 use ipc_protocol::DaemonTransportError;
 use thiserror::Error;
-use tokio::{net::TcpListener, signal};
+use tokio::net::TcpListener;
 use tracing_subscriber::{EnvFilter, fmt};
 
 #[cfg(target_os = "macos")]
@@ -39,8 +39,10 @@ const WORKER_MODEL_LOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
 mod daemon_arguments;
 mod shutdown_sequence;
+mod stop_signals;
 use daemon_arguments::{DaemonArguments, DaemonCommand};
 use shutdown_sequence::serve_until_shutdown;
+use stop_signals::StopSignals;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -278,12 +280,15 @@ async fn run_daemon(
 
     spawn_background_upkeep_tasks(&reloadable_config, &instance_paths);
 
+    // Listening starts before the address is printed, so a stop sent the
+    // moment that line appears is still an orderly exit.
+    let stop_signals = StopSignals::listen(internal_shutdown_receiver);
     println!("astronomicald listening on http://{bound_daemon_address}");
 
     serve_until_shutdown(
         listener,
         application,
-        internal_shutdown_receiver,
+        stop_signals,
         worker_handle,
         daemon_ipc_service,
     )
@@ -502,39 +507,6 @@ fn fallback_worker_executable_path() -> Result<PathBuf, DaemonError> {
     );
     let fallback_worker_executable_path = executable_directory.join(worker_executable_name);
     Ok(fallback_worker_executable_path)
-}
-
-async fn shutdown_signal(mut internal_shutdown_receiver: tokio::sync::watch::Receiver<bool>) {
-    let ctrl_c_signal = async {
-        if let Err(signal_error) = signal::ctrl_c().await {
-            eprintln!("failed to listen for Ctrl+C shutdown signal: {signal_error}");
-            std::future::pending::<()>().await;
-        }
-    };
-
-    #[cfg(unix)]
-    let terminate_signal = async {
-        match signal::unix::signal(signal::unix::SignalKind::terminate()) {
-            Ok(mut signal_stream) => {
-                signal_stream.recv().await;
-            }
-            Err(signal_error) => {
-                eprintln!("failed to listen for SIGTERM shutdown signal: {signal_error}");
-                std::future::pending::<()>().await;
-            }
-        }
-    };
-
-    #[cfg(not(unix))]
-    let terminate_signal = std::future::pending::<()>();
-
-    tokio::select! {
-        () = ctrl_c_signal => {}
-        () = terminate_signal => {}
-        _ = internal_shutdown_receiver.changed() => {
-            tracing::info!("internal shutdown signal received from /v1/control/shutdown");
-        }
-    }
 }
 
 #[derive(Debug, Error)]

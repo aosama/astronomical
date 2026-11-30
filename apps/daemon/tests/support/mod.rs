@@ -209,7 +209,7 @@ impl ChatGenerationExecutor for ScriptedExecutor {
     }
 }
 
-impl astronomical_daemon::ImageGenerationExecutor for ScriptedExecutor {
+impl astronomical_daemon::WorkerRequestExecutor for ScriptedExecutor {
     fn start_image_generation(
         &self,
         image_generation_command: ImageGenerationCommand,

@@ -89,4 +89,4 @@ impl ChatGenerationExecutor for DelayedAdmissionExecutor {
     }
 }
 
-impl astronomical_daemon::ImageGenerationExecutor for DelayedAdmissionExecutor {}
+impl astronomical_daemon::WorkerRequestExecutor for DelayedAdmissionExecutor {}

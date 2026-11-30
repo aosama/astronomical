@@ -1,7 +1,7 @@
-//! Connects the public image-generation executor contract to `WorkerHandle`.
+//! Connects `WorkerRequestExecutor` to `WorkerHandle`.
 //!
-//! Queue ownership remains in `WorkerHandle` so chat and image requests share
-//! one bounded FIFO admission path rather than drifting into modality-specific queues.
+//! Queue ownership remains in `WorkerHandle` so chat, images, embeddings,
+//! decisions and speech share one bounded FIFO admission path.
 
 use ipc_protocol::{DecisionsCommand, EmbeddingsCommand, ImageGenerationCommand, SpeechCommand};
 use tokio::sync::oneshot;
@@ -10,11 +10,11 @@ use crate::serving::GenerationOutcomeStartFuture;
 use crate::serving::decisions_executor::DecisionsWork;
 use crate::{
     DecisionsExecutionError, DecisionsOutput, EmbeddingsExecutionError, EmbeddingsOutput,
-    ImageGenerationExecutionError, ImageGenerationExecutor, ImageGenerationOutput,
-    SpeechExecutionError, SpeechOutput, WorkerHandle,
+    ImageGenerationExecutionError, ImageGenerationOutput, SpeechExecutionError, SpeechOutput,
+    WorkerHandle, WorkerRequestExecutor,
 };
 
-impl ImageGenerationExecutor for WorkerHandle {
+impl WorkerRequestExecutor for WorkerHandle {
     fn start_image_generation(
         &self,
         image_generation_command: ImageGenerationCommand,

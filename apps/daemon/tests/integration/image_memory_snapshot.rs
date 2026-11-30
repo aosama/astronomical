@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use astronomical_daemon::{ChatGenerationExecutor, ImageGenerationExecutor};
+use astronomical_daemon::{ChatGenerationExecutor, WorkerRequestExecutor};
 use ipc_protocol::MlxMemorySnapshotSource;
 use tokio::time::{Instant, sleep, timeout};
 

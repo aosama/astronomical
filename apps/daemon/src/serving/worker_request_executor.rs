@@ -1,4 +1,11 @@
-//! Non-streaming image execution remains separate from token-streaming chat output.
+//! Starts every worker request kind through one executor.
+//!
+//! Chat streams tokens on `ChatGenerationExecutor`. Images, embeddings,
+//! decisions and speech share `WorkerRequestExecutor`, which extends that
+//! trait, because `ApplicationState` holds one executor for every kind.
+//! Default start methods leave a test executor compiling without an
+//! implementation for kinds it never starts. An image still returns one
+//! outcome, separate from token-streaming chat output.
 
 use std::{future::Future, pin::Pin, time::Duration};
 
@@ -50,9 +57,9 @@ impl ImageGenerationTimeouts {
     }
 }
 
-/// Boxed future returned by every image/embeddings start: the receiving end
-/// of the generation outcome stream, or the reason the start was refused
-/// before any worker work began. The stream items stay `Result`-wrapped so a
+/// Boxed future returned by every non-chat start: the receiving end of the
+/// generation outcome stream, or the reason the start was refused before any
+/// worker work began. The stream items stay `Result`-wrapped so a
 /// mid-generation failure travels on the stream rather than the start path.
 pub(crate) type GenerationOutcomeStartFuture<'a, GenerationOutcome, GenerationError> = Pin<
     Box<
@@ -66,8 +73,9 @@ pub(crate) type GenerationOutcomeStartFuture<'a, GenerationOutcome, GenerationEr
     >,
 >;
 
-/// Starts one image request through the same bounded worker admission owner as chat.
-pub trait ImageGenerationExecutor: ChatGenerationExecutor {
+/// Starts images, embeddings, decisions, training and speech through the
+/// same bounded worker admission owner as chat.
+pub trait WorkerRequestExecutor: ChatGenerationExecutor {
     fn start_image_generation(
         &self,
         _image_generation_command: ImageGenerationCommand,
@@ -91,8 +99,8 @@ pub trait ImageGenerationExecutor: ChatGenerationExecutor {
 
     /// Starts one native embeddings request on this executor.
     ///
-    /// Embeddings share this trait so chat, image, and embeddings keep one
-    /// daemon executor object; default methods leave chat-only test
+    /// Embeddings share `WorkerRequestExecutor` so every request kind keeps
+    /// one daemon executor object; default methods leave chat-only test
     /// executors compiling without an embeddings impl.
     fn start_embeddings_generation(
         &self,
@@ -113,8 +121,8 @@ pub trait ImageGenerationExecutor: ChatGenerationExecutor {
 
     /// Starts one decisions request on this executor.
     ///
-    /// Decisions share this trait for the same reason embeddings do; the
-    /// default leaves test executors compiling without a decisions impl.
+    /// Decisions share `WorkerRequestExecutor` for the same reason embeddings
+    /// do; the default leaves test executors compiling without a decisions impl.
     fn start_decisions_generation(
         &self,
         _decisions_command: ipc_protocol::DecisionsCommand,
@@ -144,8 +152,9 @@ pub trait ImageGenerationExecutor: ChatGenerationExecutor {
 
     /// Starts one speech request on this executor.
     ///
-    /// Speech shares this trait for the same reason embeddings and decisions
-    /// do; the default leaves test executors compiling without a speech impl.
+    /// Speech shares `WorkerRequestExecutor` for the same reason embeddings
+    /// and decisions do; the default leaves test executors compiling without
+    /// a speech impl.
     fn start_speech_generation(
         &self,
         _speech_command: ipc_protocol::SpeechCommand,

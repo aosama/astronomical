@@ -53,6 +53,28 @@ test("should_change_the_ideas_from_one_day_to_the_next", () => {
   assert.notDeepEqual(nextDayPrompts, firstDayPrompts);
 });
 
+/** Words that ask the image model to draw lettering. It misspells them, so
+ * a picture idea must stay a scene. */
+const ASKS_FOR_WRITTEN_WORDS = /\b(posters?|cards?|signs?|lettering|letters?|texts?|words?|writing|written|captions?|labels?|banners?|slogans?|headlines?|inscriptions?)\b/i;
+
+test("should_keep_every_picture_idea_free_of_written_words", () => {
+  const seen = new Set<string>();
+  for (let dayOffset = 0; dayOffset < 6; dayOffset += 1) {
+    for (const idea of homeIdeasFor(new Date(2026, 10, 28 + dayOffset, 9, 0))) {
+      if (idea.kind !== HomeIdeaKind.PICTURES) {
+        continue;
+      }
+      seen.add(idea.prompt);
+      assert.doesNotMatch(idea.prompt, ASKS_FOR_WRITTEN_WORDS, `"${idea.prompt}" asks the picture model to draw words`);
+    }
+  }
+  assert.deepEqual([...seen].sort(), [
+    "Draw a bunch of spring flowers for my mum",
+    "Draw a cosy cabin in the snow",
+    "Draw a cosy reading nook by a rainy window",
+  ]);
+});
+
 test("should_ask_the_model_to_open_the_picker_in_every_photo_and_file_idea", () => {
   for (let dayOffset = 0; dayOffset < 6; dayOffset += 1) {
     for (const idea of homeIdeasFor(new Date(2026, 10, 28 + dayOffset, 9, 0))) {

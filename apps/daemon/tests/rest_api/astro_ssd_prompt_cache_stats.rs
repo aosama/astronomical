@@ -236,4 +236,4 @@ impl astronomical_daemon::ChatGenerationExecutor for StatsScriptedExecutor {
     }
 }
 
-impl astronomical_daemon::ImageGenerationExecutor for StatsScriptedExecutor {}
+impl astronomical_daemon::WorkerRequestExecutor for StatsScriptedExecutor {}

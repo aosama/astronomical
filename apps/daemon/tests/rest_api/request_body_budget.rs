@@ -224,4 +224,4 @@ impl ChatGenerationExecutor for PanicOnGenerationStartExecutor {
     }
 }
 
-impl astronomical_daemon::ImageGenerationExecutor for PanicOnGenerationStartExecutor {}
+impl astronomical_daemon::WorkerRequestExecutor for PanicOnGenerationStartExecutor {}

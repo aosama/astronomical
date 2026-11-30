@@ -1,4 +1,4 @@
-//! Owns the one bounded FIFO admission path shared by chat, image, and embedding requests.
+//! Owns the one bounded FIFO admission path shared by every request kind.
 //!
 //! All modalities reserve the same queue and active permits before dispatch,
 //! preserving serial execution, cancellation-by-future-drop, and capacity limits.
