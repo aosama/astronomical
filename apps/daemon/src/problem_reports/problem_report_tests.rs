@@ -49,7 +49,6 @@ fn should_read_the_same_fields_the_json_carries() {
         problem: ProblemKind::ModelLoadNotEnoughMemory,
         facts: Vec::new(),
         recent_events: Vec::new(),
-        note: None,
     };
     assert_eq!(
         problem_report.readable_lines(),
@@ -81,7 +80,6 @@ fn should_leave_out_the_model_line_when_a_problem_has_none() {
         problem: ProblemKind::EngineStoppedUnexpectedly,
         facts: Vec::new(),
         recent_events: Vec::new(),
-        note: None,
     };
     assert_eq!(
         problem_report.readable_lines(),
@@ -93,32 +91,6 @@ fn should_leave_out_the_model_line_when_a_problem_has_none() {
     );
     let report_json = serde_json::to_value(&problem_report).expect("report should serialize");
     assert!(report_json.get("model").is_none());
-}
-
-#[test]
-fn should_attach_a_trimmed_note_cut_to_the_limit_and_nothing_for_an_empty_one() {
-    let base_report = ProblemReport {
-        app_version: "0.2.126".to_owned(),
-        mac: this_test_mac(),
-        model: None,
-        problem: ProblemKind::ReportedByPerson,
-        facts: Vec::new(),
-        recent_events: Vec::new(),
-        note: None,
-    };
-    let noted_report = base_report.clone().with_note("  replies got very slow  ");
-    assert_eq!(noted_report.note.as_deref(), Some("replies got very slow"));
-    assert_eq!(
-        noted_report.readable_lines().last().map(String::as_str),
-        Some("Your note: replies got very slow")
-    );
-    assert_eq!(base_report.clone().with_note("   ").note, None);
-    let long_note = "é".repeat(super::MAXIMUM_NOTE_CHARACTERS + 50);
-    let cut_note = base_report
-        .with_note(&long_note)
-        .note
-        .expect("a long note is kept, cut");
-    assert_eq!(cut_note.chars().count(), super::MAXIMUM_NOTE_CHARACTERS);
 }
 
 #[test]
@@ -134,7 +106,6 @@ fn should_show_each_fact_after_the_problem_and_send_it_by_its_key() {
             "signal 6 (SIGABRT)",
         )],
         recent_events: Vec::new(),
-        note: None,
     };
     assert_eq!(
         problem_report.readable_lines().last().map(String::as_str),
@@ -159,7 +130,6 @@ fn should_list_what_led_up_to_the_problem_under_its_own_heading() {
             "31 s before: model loaded".to_owned(),
             "0 s before: reply failed".to_owned(),
         ],
-        note: None,
     };
     let readable_lines = problem_report.readable_lines();
     assert_eq!(

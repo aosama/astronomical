@@ -183,6 +183,26 @@ final class ThinTalkMainMenuTests: XCTestCase {
       XCTAssertEqual(performedHostActions.last, expectedAction)
     }
     XCTAssertNotNil(try submenu(hostMenu, "Help").item(withTitle: "Astronomical Help"))
+    XCTAssertNil(try submenu(hostMenu, "Help").item(withTitle: "Join the Community on Discord"))
+  }
+
+  func test_should_offer_the_community_and_problem_report_links_under_help_when_the_host_supplies_them() throws {
+    let (communityMenu, _) = menuBar(
+      ThinTalkHostMenuActions(
+        applicationName: "Astronomical",
+        helpURL: URL(string: "https://example.invalid/help"),
+        communityURL: URL(string: "https://example.invalid/community"),
+        problemReportURL: URL(string: "https://example.invalid/issues")))
+    let helpTitles = try submenu(communityMenu, "Help").items.map { $0.isSeparatorItem ? "-" : $0.title }
+    XCTAssertEqual(
+      helpTitles, ["Astronomical Help", "-", "Join the Community on Discord", "Report a Problem on GitHub"])
+
+    let (linksOnlyMenu, _) = menuBar(
+      ThinTalkHostMenuActions(
+        applicationName: "Thin Talk", communityURL: URL(string: "https://example.invalid/community")))
+    XCTAssertEqual(
+      try submenu(linksOnlyMenu, "Help").items.map(\.title), ["Join the Community on Discord"],
+      "no separator leads a menu that has no Help item above it")
   }
 
   func test_should_hand_appkit_the_window_and_help_menus_when_installed() throws {

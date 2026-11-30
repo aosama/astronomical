@@ -69,45 +69,12 @@ pub(crate) struct ApplicationState {
     pub(crate) configuration_transition_lock: Arc<AsyncMutex<()>>,
     /// Internal shutdown controller for `POST /v1/control/shutdown`.
     pub(crate) shutdown_controller: Option<crate::shutdown_control::ShutdownController>,
-    /// Problem reports waiting for the person, the sent-reports log and the
-    /// receiver. Present only when the instance has a state folder to log in.
-    pub(crate) problem_report_desk: Option<Arc<crate::problem_reports::ProblemReportDesk>>,
+    /// Problem reports waiting for the person to read. Every application has
+    /// one: it holds a few reports in memory and sends nothing.
+    pub(crate) problem_report_desk: Arc<crate::problem_reports::ProblemReportDesk>,
 }
 
 impl ApplicationState {
-    /// The person's answer to "May this Mac be counted?", read from the
-    /// live configuration; `None` while they have not answered.
-    pub(crate) fn daily_count_answer(&self) -> Option<bool> {
-        self.reloadable_config
-            .as_ref()
-            .and_then(|reloadable_config| {
-                reloadable_config
-                    .read()
-                    .ok()
-                    .and_then(|resolved_runtime_config| {
-                        resolved_runtime_config.sharing_settings.daily_count_answer
-                    })
-            })
-    }
-
-    /// The person's current choice for problem reports, read from the live
-    /// configuration; asking is the answer whenever none is loaded.
-    pub(crate) fn problem_report_choice(&self) -> config::ProblemReportChoice {
-        self.reloadable_config
-            .as_ref()
-            .and_then(|reloadable_config| {
-                reloadable_config
-                    .read()
-                    .ok()
-                    .map(|resolved_runtime_config| {
-                        resolved_runtime_config
-                            .sharing_settings
-                            .problem_report_choice
-                    })
-            })
-            .unwrap_or_default()
-    }
-
     /// Returns one consistent model-discovery snapshot for listing and routing.
     pub(crate) fn discovered_models_snapshot(&self) -> Vec<DiscoveredModel> {
         self.reloadable_config
@@ -167,7 +134,7 @@ pub fn build_application_with_discovered_models(
         runtime_config_resolver: None,
         configuration_transition_lock: Arc::new(AsyncMutex::new(())),
         shutdown_controller: None,
-        problem_report_desk: None,
+        problem_report_desk: Arc::default(),
     };
 
     application_router(application_state)
@@ -193,7 +160,7 @@ pub fn build_application_with_download_catalog(
         runtime_config_resolver: None,
         configuration_transition_lock: Arc::new(AsyncMutex::new(())),
         shutdown_controller: None,
-        problem_report_desk: None,
+        problem_report_desk: Arc::default(),
     };
 
     application_router(application_state)
@@ -221,7 +188,7 @@ pub fn build_application_with_shutdown(
         runtime_config_resolver: None,
         configuration_transition_lock: Arc::new(AsyncMutex::new(())),
         shutdown_controller: Some(shutdown_controller),
-        problem_report_desk: None,
+        problem_report_desk: Arc::default(),
     };
 
     application_router(application_state)
@@ -253,8 +220,7 @@ pub fn build_development_application_with_reload(
         .read()
         .ok()
         .map(|resolved| Arc::new(RwLock::new(resolved.clone())));
-    let problem_report_desk =
-        crate::problem_report_routes::problem_report_desk_for(&runtime_config_resolver);
+    let problem_report_desk = Arc::default();
     let application_state = ApplicationState {
         completion_id_namespace: completion_id_namespace(),
         next_chat_request_id: Arc::new(AtomicU64::new(1)),
@@ -384,11 +350,8 @@ pub fn build_application_with_full_control_and_download_catalog(
         .read()
         .ok()
         .map(|resolved| Arc::new(RwLock::new(resolved.clone())));
-    let problem_report_desk = crate::problem_report_routes::registered_problem_report_desk(
-        &runtime_config_resolver,
-        &reloadable_config,
-        &download_catalog,
-    );
+    let problem_report_desk =
+        crate::problem_report_routes::registered_problem_report_desk(&download_catalog);
     let application_state = ApplicationState {
         completion_id_namespace: completion_id_namespace(),
         next_chat_request_id: Arc::new(AtomicU64::new(1)),
@@ -426,10 +389,7 @@ pub(crate) fn application_router(application_state: ApplicationState) -> Router 
         supports_live_mlx_memory_control,
         supports_shutdown,
     );
-    let router = crate::problem_report_routes::problem_report_routes(
-        router,
-        application_state.problem_report_desk.is_some(),
-    );
+    let router = crate::problem_report_routes::problem_report_routes(router);
     router
         .layer(canvas_cors_layer())
         .with_state(application_state)
@@ -611,8 +571,9 @@ fn canvas_cors_layer() -> CorsLayer {
                     .unwrap_or(false)
             })
         }))
-        // PUT saves the chat window's sharing choices; that route is guarded
-        // against other loopback pages by its own origin check.
+        // PUT saves settings from the chat window and the console; those
+        // routes are guarded against other loopback pages by their own
+        // origin checks.
         .allow_methods([
             Method::GET,
             Method::POST,

@@ -11,7 +11,8 @@ const FINISHED_GET_STARTED_STORED_KEY = "hasFinishedFirstFlight";
 /**
  * What Astro remembers about the person, kept only on this Mac: the optional
  * name Astro greets them by, whether they have finished the get-started
- * journey, and whether Astro is shown at all (the Focus switch).
+ * journey, whether Astro is shown at all (the Focus switch), and whether they
+ * have answered the one-time invitation to the community.
  *
  * Immutable: every change returns a new profile, so a view can never edit the
  * copy another view is drawing from.
@@ -20,11 +21,15 @@ export class AstroProfile {
   public readonly nickname: string;
   public readonly hasFinishedGetStarted: boolean;
   public readonly isAstroShown: boolean;
+  /** True once either button of the community invitation was pressed, so it
+   * is never shown again. */
+  public readonly hasAnsweredCommunityInvite: boolean;
 
-  public constructor(init: { nickname?: string; hasFinishedGetStarted?: boolean; isAstroShown?: boolean }) {
+  public constructor(init: { nickname?: string; hasFinishedGetStarted?: boolean; isAstroShown?: boolean; hasAnsweredCommunityInvite?: boolean }) {
     this.nickname = AstroProfile.cleanNickname(init.nickname != null ? init.nickname : "");
     this.hasFinishedGetStarted = init.hasFinishedGetStarted === true;
     this.isAstroShown = init.isAstroShown !== false;
+    this.hasAnsweredCommunityInvite = init.hasAnsweredCommunityInvite === true;
   }
 
   /** A fresh install: no name, the get-started journey still ahead, Astro shown. */
@@ -59,9 +64,23 @@ export class AstroProfile {
     return new AstroProfile({ ...this.fields(), isAstroShown });
   }
 
+  public withCommunityInviteAnswered(): AstroProfile {
+    return new AstroProfile({ ...this.fields(), hasAnsweredCommunityInvite: true });
+  }
+
   /** The profile as it is saved; see FINISHED_GET_STARTED_STORED_KEY. */
   public toPlain(): Record<string, string | boolean> {
-    return { nickname: this.nickname, [FINISHED_GET_STARTED_STORED_KEY]: this.hasFinishedGetStarted, isAstroShown: this.isAstroShown };
+    const savedProfile: Record<string, string | boolean> = {
+      nickname: this.nickname,
+      [FINISHED_GET_STARTED_STORED_KEY]: this.hasFinishedGetStarted,
+      isAstroShown: this.isAstroShown,
+    };
+    // Written only once answered: an unanswered invitation is the absence of
+    // the key, the same as in every profile saved before it existed.
+    if (this.hasAnsweredCommunityInvite) {
+      savedProfile["hasAnsweredCommunityInvite"] = true;
+    }
+    return savedProfile;
   }
 
   /** Reads a saved profile. Null or anything that is not an object is a
@@ -78,14 +97,18 @@ export class AstroProfile {
       nickname: typeof storedNickname === "string" ? storedNickname : "",
       hasFinishedGetStarted: profileRecord[FINISHED_GET_STARTED_STORED_KEY] === true,
       isAstroShown: profileRecord["isAstroShown"] !== false,
+      // Only an explicit true counts, so a profile saved before the
+      // invitation existed still shows it once.
+      hasAnsweredCommunityInvite: profileRecord["hasAnsweredCommunityInvite"] === true,
     });
   }
 
-  private fields(): { nickname: string; hasFinishedGetStarted: boolean; isAstroShown: boolean } {
+  private fields(): { nickname: string; hasFinishedGetStarted: boolean; isAstroShown: boolean; hasAnsweredCommunityInvite: boolean } {
     return {
       nickname: this.nickname,
       hasFinishedGetStarted: this.hasFinishedGetStarted,
       isAstroShown: this.isAstroShown,
+      hasAnsweredCommunityInvite: this.hasAnsweredCommunityInvite,
     };
   }
 }

@@ -65,3 +65,18 @@ test("should_save_and_read_the_finished_journey_under_the_key_already_on_disk", 
   assert.equal(AstroProfile.fromPlain({ hasFinishedFirstFlight: true }).hasFinishedGetStarted, true);
   assert.equal(AstroProfile.fromPlain({ hasFinishedGetStarted: true }).hasFinishedGetStarted, false, "an unknown key is not read");
 });
+
+test("should_remember_an_answered_community_invitation_and_keep_everything_else", () => {
+  const answeredProfile = AstroProfile.fromPlain({ nickname: "Maya", hasFinishedFirstFlight: true }).withCommunityInviteAnswered();
+  assert.equal(answeredProfile.hasAnsweredCommunityInvite, true);
+  assert.equal(answeredProfile.nickname, "Maya");
+  assert.equal(answeredProfile.hasFinishedGetStarted, true);
+  assert.equal(AstroProfile.fromPlain(answeredProfile.toPlain()).hasAnsweredCommunityInvite, true);
+  assert.equal(answeredProfile.withNickname("Rose").hasAnsweredCommunityInvite, true, "a later change keeps the answer");
+});
+
+test("should_invite_once_when_no_answer_or_a_damaged_one_was_saved", () => {
+  assert.equal(AstroProfile.newcomer().hasAnsweredCommunityInvite, false);
+  assert.equal(AstroProfile.fromPlain({ nickname: "Maya" }).hasAnsweredCommunityInvite, false, "a profile saved before the invitation existed");
+  assert.equal(AstroProfile.fromPlain({ hasAnsweredCommunityInvite: "yes" }).hasAnsweredCommunityInvite, false);
+});

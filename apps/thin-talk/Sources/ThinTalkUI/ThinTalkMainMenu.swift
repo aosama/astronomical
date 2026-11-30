@@ -8,6 +8,12 @@ public struct ThinTalkHostMenuActions {
   public let checkForUpdates: (@MainActor () -> Void)?
   public let openObservatory: (@MainActor () -> Void)?
   public let helpURL: URL?
+  /// Where people ask questions and where they report a problem. Each opens
+  /// in the person's browser; the app itself contacts neither. Kept in the
+  /// Help menu so the one-time invitation in the window is never the only
+  /// way to find them.
+  public let communityURL: URL?
+  public let problemReportURL: URL?
   /// App-level settings only the host can offer (how it updates, whether it
   /// starts at login), placed under Check for Updates. The host builds and
   /// validates these items itself, so the conversation knows nothing of them.
@@ -21,6 +27,8 @@ public struct ThinTalkHostMenuActions {
     checkForUpdates: (@MainActor () -> Void)? = nil,
     openObservatory: (@MainActor () -> Void)? = nil,
     helpURL: URL? = nil,
+    communityURL: URL? = nil,
+    problemReportURL: URL? = nil,
     hostSettingsMenuItems: [NSMenuItem] = [],
     quitEverything: (@MainActor () -> Void)? = nil
   ) {
@@ -28,6 +36,8 @@ public struct ThinTalkHostMenuActions {
     self.checkForUpdates = checkForUpdates
     self.openObservatory = openObservatory
     self.helpURL = helpURL
+    self.communityURL = communityURL
+    self.problemReportURL = problemReportURL
     self.hostSettingsMenuItems = hostSettingsMenuItems
     self.quitEverything = quitEverything
   }

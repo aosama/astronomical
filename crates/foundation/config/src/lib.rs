@@ -21,7 +21,6 @@ mod logging_config;
 mod maximum_mlx_memory;
 mod model_config_entries;
 mod resolved_model_config;
-mod sharing_config;
 
 pub use astro_neural_engine_program_cache::{
     ListedNeuralEngineProgramSet, NEURAL_ENGINE_PROGRAM_DIRECTORY_NAME,
@@ -95,7 +94,6 @@ pub use model_family_registry::{
     verify_qwen_image_21_model_directory,
 };
 pub use resolved_model_config::{DEFAULT_MAXIMUM_OUTPUT_TOKENS, ResolvedModelConfig};
-pub use sharing_config::ProblemReportChoice;
 
 use config_document::UserConfigFile;
 

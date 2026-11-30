@@ -33,11 +33,8 @@ pub fn build_application_with_full_control_and_library_download(
         .read()
         .ok()
         .map(|resolved| Arc::new(RwLock::new(resolved.clone())));
-    let problem_report_desk = crate::problem_report_routes::registered_problem_report_desk(
-        &runtime_config_resolver,
-        &reloadable_config,
-        &download_catalog,
-    );
+    let problem_report_desk =
+        crate::problem_report_routes::registered_problem_report_desk(&download_catalog);
     application_router(ApplicationState {
         completion_id_namespace: Arc::from("library-production"),
         next_chat_request_id,
@@ -104,6 +101,6 @@ pub fn build_application_with_library_download_and_trash(
         runtime_config_resolver: None,
         configuration_transition_lock: Arc::new(AsyncMutex::new(())),
         shutdown_controller: None,
-        problem_report_desk: None,
+        problem_report_desk: Arc::default(),
     })
 }
