@@ -639,6 +639,14 @@ jobs:
             swift --version
             xcrun --sdk macosx --show-sdk-version
             xcrun --sdk macosx --show-sdk-build-version
+            # The runner image, because the same Xcode on a newer image is
+            # not the same files: a SwiftPM build saved on image 20261104 was
+            # restored on image 20261123 for six days with an exact key and
+            # fully recompiled each time (62 seconds for Thin Talk, where an
+            # unchanged rebuild takes under a second), and an exact hit skips
+            # the save, so nothing ever replaced it. With the image in the
+            # identity a new image misses once, rebuilds and saves.
+            printf 'runner image %s\n' "${ImageVersion:-unknown}"
           } > "$swift_toolchain_manifest"
           swift_toolchain_digest_output="$(shasum -a 256 "$swift_toolchain_manifest")"
           swift_toolchain_identity="${swift_toolchain_digest_output%% *}"
@@ -741,7 +749,7 @@ jobs:
       - name: Resolve the menu Swift package
         run: |
           GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0= \
-            swift package --package-path apps/astronomical-menu resolve
+            swift package --package-path apps/astronomical-menu resolve --verbose
         timeout-minutes: 2
       - name: Run macOS menu status contracts
         id: macos-menu-contracts
