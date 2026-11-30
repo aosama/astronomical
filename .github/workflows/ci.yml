@@ -71,6 +71,13 @@ jobs:
       rust_core_required: ${{ steps.classify.outputs.rust_core_required }}
       rest_contracts_required: ${{ steps.classify.outputs.rest_contracts_required }}
       e2e_journeys_required: ${{ steps.classify.outputs.e2e_journeys_required }}
+      # The checks of the `neural-engine` lane, each needed only when the
+      # part it covers changed (xtask/src/classify_scope/changed_part_checks.rs).
+      neural_engine_tests_required: ${{ steps.classify.outputs.neural_engine_tests_required }}
+      xtask_tests_required: ${{ steps.classify.outputs.xtask_tests_required }}
+      test_fixture_tests_required: ${{ steps.classify.outputs.test_fixture_tests_required }}
+      metal_kernel_check_required: ${{ steps.classify.outputs.metal_kernel_check_required }}
+      changed_part_checks_required: ${{ steps.classify.outputs.changed_part_checks_required }}
       head_tree_id: ${{ steps.head-tree.outputs.tree_id }}
     steps:
       - name: Check out source history
@@ -1217,9 +1224,17 @@ jobs:
   # family, holds the crate's Rust graph and the cc-compiled C file (cc routes
   # the compiler through an sccache RUSTC_WRAPPER); the Objective-C bridge
   # always recompiles because sccache refuses -fmodules, a sub-second cost.
+  # Four checks that each follow one part of the repository: the Neural
+  # Engine crate's tests, xtask's own tests, the shared test-fixture tests and
+  # the offline compile of every Metal kernel. Until 2026-11-30 all four ran on
+  # every run that needed macOS, about three minutes of a macOS runner beside
+  # the build, although an ordinary pull request changes none of what they
+  # read and the build compiles those crates anyway. The classifier now opens
+  # each step only for a change to its part, and the lane does not start when
+  # none is open.
   neural-engine:
-    name: Neural Engine, xtask and standalone builds
-    if: ${{ always() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.macos_verification_required == 'true') }}
+    name: Neural Engine, kernel and tooling checks
+    if: ${{ always() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.changed_part_checks_required == 'true') }}
     needs: detect-changes
     runs-on: xcode-27
     timeout-minutes: 6
@@ -1282,6 +1297,7 @@ jobs:
       # Every target compiles, so the #[ignore]d real-hardware journeys stay
       # buildable; only the pure unit tests execute (see the alias comment).
       - name: Compile every target and run the unit tests
+        if: ${{ needs.detect-changes.outputs.neural_engine_tests_required == 'true' }}
         run: |
           cargo test-neural-engine --locked
         timeout-minutes: 4
@@ -1295,6 +1311,7 @@ jobs:
       # bootstrap and disposable-target tooling through the real binary, which the unit
       # tests cannot.
       - name: Run the xtask unit and journey tests
+        if: ${{ needs.detect-changes.outputs.xtask_tests_required == 'true' }}
         run: |
           # One cargo command: it checks the build once and compiles the five
           # journey binaries in parallel, where six commands compiled them one
@@ -1311,6 +1328,7 @@ jobs:
       # archives, which this lane otherwise never fetches: restore them as the
       # build lane does, and download whatever the restore did not bring.
       - name: Restore native archives from the github_actions_cache
+        if: ${{ needs.detect-changes.outputs.metal_kernel_check_required == 'true' }}
         uses: ./.github/actions/astronomical-cache
         with:
           operation: restore
@@ -1318,23 +1336,17 @@ jobs:
           path: ~/Library/Caches/Astronomical/native-dependencies
           key: astronomical-v2-native-archives-${{ runner.os }}-${{ hashFiles('third-party/native-dependency-manifest.cmake', 'third-party/pins/**') }}
       - name: Compile every Metal kernel offline
+        if: ${{ needs.detect-changes.outputs.metal_kernel_check_required == 'true' }}
         run: |
           cargo xtask bootstrap-native-dependencies
           cargo xtask provision-bindgen-headers
           cargo xtask check-metal-kernels --fresh
         timeout-minutes: 15
       - name: Run the shared test-fixture unit tests
+        if: ${{ needs.detect-changes.outputs.test_fixture_tests_required == 'true' }}
         run: |
           cargo test-test-harness-fixtures --locked
         timeout-minutes: 3
-      # The lanes run the daemon the build job built with every package's features
-      # unified. This proves it also builds on its own features, as a release does.
-      # In the build job that rebuilt 31 crates, 23 to 24 seconds that every test lane
-      # waited on, which is why it runs here.
-      - name: Build the daemon on its own features
-        run: |
-          cargo build --locked --bins -p astronomical-daemon
-        timeout-minutes: 4
       # Default-branch-only, like the build job's sccache save: pull requests
       # restore the default-branch entry, and a saved pull-request entry would
       # only duplicate it inside the 10 GB repository budget.
@@ -1391,6 +1403,7 @@ jobs:
           rust_core_required="${{ needs.detect-changes.outputs.rust_core_required }}"
           rest_contracts_required="${{ needs.detect-changes.outputs.rest_contracts_required }}"
           e2e_journeys_required="${{ needs.detect-changes.outputs.e2e_journeys_required }}"
+          changed_part_checks_required="${{ needs.detect-changes.outputs.changed_part_checks_required }}"
           rust_core_result="${{ needs.rust-core.result }}"
           unit_tests_result="${{ needs.unit-tests.result }}"
           integration_tests_result="${{ needs.integration-tests.result }}"
@@ -1416,6 +1429,9 @@ jobs:
               rust-core|unit-tests|integration-tests) [ "$rust_core_required" = "false" ] ;;
               rest-contracts) [ "$rest_contracts_required" = "false" ] ;;
               e2e-journeys) [ "$e2e_journeys_required" = "false" ] ;;
+              # The lane's four checks each follow one part of the repository;
+              # it does not start when the change touches none of them.
+              neural-engine) [ "$changed_part_checks_required" = "false" ] ;;
               *) return 1 ;;
             esac
           }

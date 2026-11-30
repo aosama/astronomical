@@ -11,7 +11,10 @@ pub(crate) mod package_manifests;
 use serde_yaml::Value;
 use std::path::{Path, PathBuf};
 
-pub(crate) const EXPECTED_MACOS_AUTHORITY: &str = "${{ always() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.macos_verification_required == 'true') }}";
+/// The lane of checks that each follow one part of the repository: it fails
+/// closed when the classification fails, and otherwise starts only when the
+/// change touches a part one of its checks covers.
+pub(crate) const EXPECTED_CHANGED_PART_AUTHORITY: &str = "${{ always() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.changed_part_checks_required == 'true') }}";
 /// The macOS build: like the other macOS lanes it fails closed when the
 /// classification fails, and otherwise runs when test impact selection left
 /// any package for it to test.
@@ -65,6 +68,11 @@ pub(crate) fn opencode_plugin_publish_workflow_contract() -> Value {
 /// The nightly Linux workspace workflow, which pull requests do not run.
 pub(crate) fn linux_workspace_workflow_contract() -> Value {
     parse_yaml_file(&repository_root().join(".github/workflows/linux-mlx.yml"))
+}
+
+/// The nightly build of the daemon on its own features.
+pub(crate) fn standalone_daemon_workflow_contract() -> Value {
+    parse_yaml_file(&repository_root().join(".github/workflows/standalone-daemon-build.yml"))
 }
 
 /// Every workflow in the repository, by file name, for contracts that must
