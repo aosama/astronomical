@@ -38,7 +38,7 @@ pub(crate) fn assert_macos_concurrency_never_cancels_in_flight_runs(workflow: &V
     assert_eq!(
         required_text(verification_concurrency, "group", "rust-core concurrency"),
         EXPECTED_MACOS_CONCURRENCY_GROUP,
-        "macOS concurrency is not event-and-ref scoped"
+        "macOS concurrency is not one group a pull request and one a run elsewhere"
     );
     assert!(
         !required_bool(
@@ -52,7 +52,7 @@ pub(crate) fn assert_macos_concurrency_never_cancels_in_flight_runs(workflow: &V
     assert_eq!(
         required_text(swift_concurrency, "group", "swift-node concurrency"),
         EXPECTED_SWIFT_CONCURRENCY_GROUP,
-        "swift-node concurrency is not event-and-ref scoped"
+        "swift-node concurrency is not one group a pull request and one a run elsewhere"
     );
     assert!(
         !required_bool(

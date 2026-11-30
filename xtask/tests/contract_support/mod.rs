@@ -21,9 +21,9 @@ pub(crate) const EXPECTED_CHANGED_PART_AUTHORITY: &str = "${{ always() && (needs
 pub(crate) const EXPECTED_RUST_CORE_AUTHORITY: &str = "${{ always() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.rust_core_required == 'true') }}";
 pub(crate) const EXPECTED_SWIFT_NODE_AUTHORITY: &str = "${{ always() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.swift_node_required == 'true') }}";
 pub(crate) const EXPECTED_MACOS_CONCURRENCY_GROUP: &str =
-    "macos-integration-${{ github.event_name }}-${{ github.ref }}";
+    "macos-integration-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}";
 pub(crate) const EXPECTED_SWIFT_CONCURRENCY_GROUP: &str =
-    "macos-swift-node-${{ github.event_name }}-${{ github.ref }}";
+    "macos-swift-node-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}";
 /// The Observatory step names its test files by pattern, so a new test file
 /// runs without anyone remembering to list it.
 pub(crate) const EXPECTED_OBSERVATORY_COMMAND: &str =
