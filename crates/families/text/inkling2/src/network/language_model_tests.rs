@@ -142,6 +142,18 @@ fn assert_same_rows(left_rows: &[f32], right_rows: &[f32], feeding: &str) {
     );
 }
 
+/// `gather_qmm` with a global scale has no CPU form in MLX, so these
+/// forwards run only where MLX has a GPU backend.
+fn skip_without_mlx_gpu(test_name: &str) -> bool {
+    if cfg!(target_os = "macos") {
+        return false;
+    }
+    println!(
+        "skipped {test_name}: needs MLX's GPU backend; gather_qmm global scale has no CPU form"
+    );
+    true
+}
+
 fn assert_feeding_does_not_matter(shape: &SyntheticShape, folder_name: &str) {
     let runtime = initialize_test_runtime();
     let model = loaded(&runtime, shape, folder_name);
@@ -166,12 +178,18 @@ fn assert_feeding_does_not_matter(shape: &SyntheticShape, folder_name: &str) {
 #[test]
 #[file_serial]
 fn should_give_the_same_rows_however_a_looped_pack_is_fed() {
+    if skip_without_mlx_gpu("should_give_the_same_rows_however_a_looped_pack_is_fed") {
+        return;
+    }
     assert_feeding_does_not_matter(&looped_shape(), "looped");
 }
 
 #[test]
 #[file_serial]
 fn should_give_the_same_rows_however_a_pack_without_a_loop_is_fed() {
+    if skip_without_mlx_gpu("should_give_the_same_rows_however_a_pack_without_a_loop_is_fed") {
+        return;
+    }
     let shape = SyntheticShape {
         layer_count: 3,
         core: None,
@@ -184,6 +202,11 @@ fn should_give_the_same_rows_however_a_pack_without_a_loop_is_fed() {
 #[test]
 #[file_serial]
 fn should_give_the_same_rows_when_the_core_is_every_layer_and_runs_three_times() {
+    if skip_without_mlx_gpu(
+        "should_give_the_same_rows_when_the_core_is_every_layer_and_runs_three_times",
+    ) {
+        return;
+    }
     let shape = SyntheticShape {
         layer_count: 3,
         core: Some((0, 3, 3)),
@@ -196,6 +219,9 @@ fn should_give_the_same_rows_when_the_core_is_every_layer_and_runs_three_times()
 #[test]
 #[file_serial]
 fn should_depend_on_what_came_before() {
+    if skip_without_mlx_gpu("should_depend_on_what_came_before") {
+        return;
+    }
     // Guards the tests above against passing for a model that ignores its
     // memory: the same last tokens after a different start give other rows.
     let runtime = initialize_test_runtime();
@@ -232,6 +258,9 @@ fn should_depend_on_what_came_before() {
 #[test]
 #[file_serial]
 fn should_continue_from_a_snapshot_as_from_the_memory_it_copied() {
+    if skip_without_mlx_gpu("should_continue_from_a_snapshot_as_from_the_memory_it_copied") {
+        return;
+    }
     let runtime = initialize_test_runtime();
     let model = loaded(&runtime, &looped_shape(), "snapshot");
     let token_ids = sequence_token_ids();

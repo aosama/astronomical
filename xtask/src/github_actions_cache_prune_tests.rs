@@ -26,11 +26,11 @@ const DEFAULT_REF: &str = "refs/heads/main";
 fn should_keep_the_xtask_binary_keys_of_each_platform_in_their_own_family() {
     assert_eq!(
         family_of_key("astronomical-v2-xtask-binary-macOS-ARM64-digest"),
-        "xtask-binary"
+        "xtask-binary-macOS-ARM64"
     );
     assert_eq!(
         family_of_key("astronomical-v2-xtask-binary-Linux-X64-digest"),
-        "xtask"
+        "xtask-binary-Linux-X64"
     );
 }
 
@@ -38,15 +38,15 @@ fn should_keep_the_xtask_binary_keys_of_each_platform_in_their_own_family() {
 fn family_extraction_stops_at_the_runner_platform_segment() {
     assert_eq!(
         family_of_key("astronomical-v2-sccache-macOS-ARM64-toolchain-lock"),
-        "sccache"
+        "sccache-macOS-ARM64"
     );
     assert_eq!(
         family_of_key("astronomical-v2-native-build-macOS-ARM64-identity"),
-        "native-build"
+        "native-build-macOS-ARM64"
     );
     assert_eq!(
         family_of_key("astronomical-v2-cargo-downloads-macOS"),
-        "cargo-downloads"
+        "cargo-downloads-macOS"
     );
     // A key without the platform segment falls back to the first token, and
     // a foreign key is treated the same way (never mis-cut as another family).
@@ -64,11 +64,11 @@ fn thin_talk_swiftpm_key_lands_in_its_own_prune_family() {
     // keeps that segment distinct from the menu entry's family.
     assert_eq!(
         family_of_key("astronomical-v2-swiftpm-thin-talk-macOS-ARM64-toolchain-package-sources"),
-        "swiftpm-thin-talk"
+        "swiftpm-thin-talk-macOS-ARM64"
     );
     assert_eq!(
         family_of_key("astronomical-v2-swiftpm-macOS-ARM64-toolchain-package-sources"),
-        "swiftpm"
+        "swiftpm-macOS-ARM64"
     );
     assert_ne!(
         family_of_key("astronomical-v2-swiftpm-thin-talk-macOS-ARM64-toolchain-package-sources"),
@@ -357,4 +357,57 @@ fn should_name_the_dry_run_outcome_with_zero_totals_in_the_completion_line() {
         completion_log_line(true, 0, 0, 0),
         "[cache-prune] status=complete outcome=dry-run deleted=0 freed_bytes=0 elapsed_seconds=0"
     );
+}
+
+#[test]
+fn linux_and_macos_sccache_keys_keep_separate_families() {
+    assert_eq!(
+        family_of_key("astronomical-v2-sccache-Linux-X64-toolchain-lock"),
+        "sccache-Linux-X64"
+    );
+    assert_eq!(
+        family_of_key("astronomical-v2-sccache-Linux-ARM64-toolchain-lock"),
+        "sccache-Linux-ARM64"
+    );
+    let entries = [
+        github_actions_cache_entry(
+            1,
+            "astronomical-v2-sccache-macOS-ARM64-a",
+            "refs/heads/main",
+            "2026-10-02",
+            100,
+        ),
+        github_actions_cache_entry(
+            2,
+            "astronomical-v2-sccache-Linux-X64-a",
+            "refs/heads/main",
+            "2026-10-03",
+            100,
+        ),
+        github_actions_cache_entry(
+            3,
+            "astronomical-v2-sccache-Linux-ARM64-a",
+            "refs/heads/main",
+            "2026-10-04",
+            100,
+        ),
+    ];
+    assert!(
+        deletion_plan(&entries, DEFAULT_REF).is_empty(),
+        "each runner keeps its own newest sccache entry"
+    );
+}
+
+#[test]
+fn an_oversize_linux_sccache_entry_is_deleted() {
+    let entries = [github_actions_cache_entry(
+        1,
+        "astronomical-v2-sccache-Linux-X64-huge",
+        "refs/heads/main",
+        "2026-10-09",
+        700_000_000,
+    )];
+    let plan = deletion_plan(&entries, DEFAULT_REF);
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0].reason, DeletionReason::Oversize);
 }

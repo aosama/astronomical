@@ -520,6 +520,64 @@ fn should_detect_only_touches_aimed_at_a_build_directory() {
     assert!(!touches_swiftpm_build_directory(""));
 }
 
+#[test]
+fn linux_mlx_workspace_runs_on_both_architectures_under_the_rust_gate() {
+    let workflow = workflow_contract();
+    let linux_job = required_job(&workflow, "linux-mlx");
+    let rust_job = required_job(&workflow, "rust-core");
+    assert_eq!(
+        required_text(linux_job, "name", "job linux-mlx"),
+        "Linux MLX workspace"
+    );
+    assert_eq!(
+        required_text(linux_job, "if", "job linux-mlx"),
+        required_text(rust_job, "if", "job rust-core"),
+        "the Linux lane must skip and fail closed with the macOS build"
+    );
+    assert_eq!(
+        required_u64(linux_job, "timeout-minutes", "job linux-mlx"),
+        90
+    );
+    assert_eq!(
+        required_text(linux_job, "runs-on", "job linux-mlx"),
+        "${{ matrix.runner }}"
+    );
+    let strategy = required_field(linux_job, "strategy", "job linux-mlx");
+    assert_eq!(
+        required_field(strategy, "fail-fast", "job linux-mlx").as_bool(),
+        Some(false),
+        "one architecture must not cancel the other"
+    );
+    let runners: Vec<&str> = required_field(
+        required_field(strategy, "matrix", "job linux-mlx"),
+        "include",
+        "job linux-mlx",
+    )
+    .as_sequence()
+    .expect("the Linux matrix include is a sequence")
+    .iter()
+    .map(|row| required_text(row, "runner", "job linux-mlx matrix"))
+    .collect();
+    assert_eq!(runners, ["ubuntu-24.04", "ubuntu-24.04-arm"]);
+    let step_runs = steps_of(linux_job, "linux-mlx")
+        .iter()
+        .filter_map(|step| step.get("run").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        step_runs.contains("cargo check --locked --workspace --all-targets"),
+        "the Linux lane stopped checking the whole workspace"
+    );
+    assert!(
+        step_runs.contains("cargo build --locked --workspace --all-targets"),
+        "the Linux lane stopped building the whole workspace"
+    );
+    assert!(
+        step_runs.contains("cargo nextest run --locked --workspace --no-fail-fast"),
+        "the Linux lane stopped testing the whole workspace"
+    );
+}
+
 // The build database records output mtimes, so touching a restored .build
 // re-runs copy tasks whose products cascade into recompiling every
 // Sparkle-dependent target. Per-file commit mtimes make the touch
