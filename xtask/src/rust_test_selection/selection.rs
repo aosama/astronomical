@@ -17,10 +17,10 @@ const NON_RUST_APPLICATION_FOLDERS: &[&str] = &["apps/thin-talk", "apps/astronom
 
 /// Data only xtask reads: the release speed ledgers and the reference set
 /// they are measured from. No package of the macOS Rust lanes opens them, so
-/// a new ledger selects none of those lanes' tests; xtask's own tests, which
-/// read them, follow this folder in `changed_part_checks`. Left unplaced, a
-/// pull request that only recorded a release's speed compiled and ran the
-/// whole workspace.
+/// a ledger beside a code change adds nothing to the selection; xtask's
+/// ledger tests run on the Linux contracts lane (`release_speed_check_required`).
+/// Left unplaced, a pull request that only recorded a release's speed
+/// compiled and ran the whole workspace.
 const XTASK_ONLY_DATA_FOLDERS: &[&str] = &["registry/release_speed"];
 
 /// What a pull request's Rust tests must cover.

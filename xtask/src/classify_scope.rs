@@ -14,6 +14,8 @@ mod verified_tree_reuse;
 #[cfg(test)]
 mod changed_part_checks_tests;
 #[cfg(test)]
+mod release_speed_record_tests;
+#[cfg(test)]
 mod verified_tree_reuse_tests;
 
 use crate::rust_test_selection::{
@@ -25,7 +27,8 @@ use changed_part_checks::{ChangedPartChecks, changed_part_checks, publish_change
 pub use lane_inputs::is_static_only_path;
 use lane_inputs::{
     any_catalog_check_input, any_notices_freshness_input, any_opencode_plugin_check_input,
-    any_swift_node_input, is_catalog_only_change, is_opencode_plugin_only_change,
+    any_release_speed_check_input, any_swift_node_input, is_catalog_only_change,
+    is_opencode_plugin_only_change, is_release_speed_record_only_change,
 };
 use verified_tree_reuse::{
     VerifiedTreeReuse, publish_verified_tree_reuse, verdict_after_reuse, verified_tree_reuse_for,
@@ -97,6 +100,7 @@ pub struct ChangeScopeVerdict {
     pub notices_inputs_changed: bool,
     pub catalog_check_required: bool,
     pub opencode_plugin_check_required: bool,
+    pub release_speed_check_required: bool,
     pub classification: String,
     pub changed_file_count: usize,
 }
@@ -107,6 +111,7 @@ struct ChangeShape {
     code_changed: bool,
     is_catalog_only: bool,
     is_opencode_plugin_only: bool,
+    is_release_speed_record_only: bool,
     is_version_only_bump: bool,
     native_inputs_changed: bool,
 }
@@ -119,6 +124,8 @@ fn classification_name(change_shape: &ChangeShape) -> &'static str {
         "catalog_only"
     } else if change_shape.is_opencode_plugin_only {
         "opencode_plugin_only"
+    } else if change_shape.is_release_speed_record_only {
+        "release_speed_record_only"
     } else if change_shape.is_version_only_bump {
         "version_only_bump"
     } else if change_shape.native_inputs_changed {
@@ -151,6 +158,7 @@ pub fn classify_change_scope(
             notices_inputs_changed: true,
             catalog_check_required: true,
             opencode_plugin_check_required: true,
+            release_speed_check_required: true,
             classification: "manual_run".to_owned(),
             changed_file_count: 0,
         },
@@ -187,13 +195,15 @@ fn classify_changed_paths(
             .any(|changed_path| !is_static_only_path(changed_path)),
         is_catalog_only: is_catalog_only_change(changed_paths),
         is_opencode_plugin_only: is_opencode_plugin_only_change(changed_paths),
+        is_release_speed_record_only: is_release_speed_record_only_change(changed_paths),
         is_version_only_bump,
         native_inputs_changed,
     };
     let needs_macos_lanes = change_shape.code_changed
         && !change_shape.is_version_only_bump
         && !change_shape.is_catalog_only
-        && !change_shape.is_opencode_plugin_only;
+        && !change_shape.is_opencode_plugin_only
+        && !change_shape.is_release_speed_record_only;
     ChangeScopeVerdict {
         code_changed: change_shape.code_changed,
         native_inputs_changed,
@@ -202,6 +212,7 @@ fn classify_changed_paths(
         notices_inputs_changed: any_notices_freshness_input(changed_paths),
         catalog_check_required: any_catalog_check_input(changed_paths),
         opencode_plugin_check_required: any_opencode_plugin_check_input(changed_paths),
+        release_speed_check_required: any_release_speed_check_input(changed_paths),
         classification: classification_name(&change_shape).to_owned(),
         changed_file_count: changed_paths.len(),
     }
@@ -220,6 +231,7 @@ pub(crate) fn fail_safe_verdict() -> ChangeScopeVerdict {
         notices_inputs_changed: true,
         catalog_check_required: true,
         opencode_plugin_check_required: true,
+        release_speed_check_required: true,
         classification: "unknown_history".to_owned(),
         changed_file_count: 0,
     }
@@ -552,6 +564,16 @@ fn publish_verdict(
         verdict.opencode_plugin_check_required
     )
     .unwrap();
+    writeln!(
+        github_output,
+        "release_speed_check_required={}",
+        verdict.release_speed_check_required
+    )
+    .unwrap();
+    eprintln!(
+        "[ci-change-scope] release_speed_check_required={}",
+        verdict.release_speed_check_required
+    );
     eprintln!(
         "[ci-change-scope] status=complete event={event_name} classification={} changed_files={} code_changed={} native_inputs_changed={} macos_verification_required={} notices_inputs_changed={} catalog_check_required={} opencode_plugin_check_required={} elapsed_seconds={}",
         verdict.classification,

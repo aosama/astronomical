@@ -357,6 +357,23 @@ fn should_never_skip_a_pull_request_whatever_the_records_say() {
     assert!(!scenario.was_gh_called());
 }
 
+/// A merge that only records a release's speed: no macOS lane on the default
+/// branch either, and the ledger check is what proves it.
+#[test]
+fn should_skip_the_macos_lanes_for_a_release_speed_ledger_push_without_asking() {
+    let scenario = scenario_changing("registry/release_speed/0.2.140.json");
+    scenario.install_gh(&scenario.all_proofs(), 0);
+
+    let outputs = scenario.classify("push");
+
+    assert!(outputs.contains(MACOS_NOT_REQUIRED), "{outputs}");
+    assert!(
+        outputs.contains("release_speed_check_required=true"),
+        "{outputs}"
+    );
+    assert!(!scenario.was_gh_called());
+}
+
 #[test]
 fn should_skip_the_macos_lanes_for_a_gitignore_change_without_asking() {
     let scenario = scenario_changing(".gitignore");
