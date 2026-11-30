@@ -1201,6 +1201,9 @@ jobs:
   # verification-tools owner, whose runner.os key keeps these Linux binaries
   # apart from the macOS entry rust-core saves. A pull request that did
   # regenerate takes the check's input-digest fast path and skips the harvest.
+  # The notices name crates without versions, so a bump that only moves
+  # versions regenerates to the committed text and passes here as it is; only
+  # a crate added, removed or relicensed needs `cargo xtask notices` run.
   notices-freshness:
     name: Rust dependency notices freshness
     needs: detect-changes

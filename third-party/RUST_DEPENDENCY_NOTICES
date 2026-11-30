@@ -1,12 +1,14 @@
 Astronomical Rust Dependency Notices
 
-Generated from the locked Cargo dependency graph by cargo-about.
+Generated from the locked Cargo dependency graph by cargo-about. Crates are
+listed by name; the exact version of each is in Cargo.lock in the source
+repository at the release's tag.
 
 ===============================================================================
 BSD Zero Clause License
 
 Used by:
-- adler2 2.0.1
+- adler2
 
 Copyright (C) Jonas Schievink <jonasschievink@gmail.com>
 
@@ -26,7 +28,7 @@ OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 Apache License 2.0
 
 Used by:
-- powerfmt 0.2.0
+- powerfmt
 
 
                                  Apache License
@@ -236,7 +238,7 @@ Used by:
 Apache License 2.0
 
 Used by:
-- deranged 0.5.8
+- deranged
 
 
                                  Apache License
@@ -446,11 +448,11 @@ Used by:
 Apache License 2.0
 
 Used by:
-- clang-sys 1.9.1
-- static_assertions 1.1.0
-- tinyvec 1.12.0
-- utf8_iter 1.0.4
-- zeroize 1.9.0
+- clang-sys
+- static_assertions
+- tinyvec
+- utf8_iter
+- zeroize
 
 
                                  Apache License
@@ -660,11 +662,11 @@ Used by:
 Apache License 2.0
 
 Used by:
-- linux-raw-sys 0.12.1
-- rustix 1.1.6
-- wasi 0.11.1+wasi-snapshot-preview1
-- wasip2 1.0.4+wasi-0.2.12
-- wit-bindgen 0.57.1
+- linux-raw-sys
+- rustix
+- wasi
+- wasip2
+- wit-bindgen
 
 
                                  Apache License
@@ -892,7 +894,7 @@ Software.
 Apache License 2.0
 
 Used by:
-- ring 0.17.14
+- ring
 
 
                                  Apache License
@@ -1172,18 +1174,17 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 Apache License 2.0
 
 Used by:
-- windows-link 0.2.1
-- windows-sys 0.52.0
-- windows-sys 0.61.2
-- windows-targets 0.52.6
-- windows_aarch64_gnullvm 0.52.6
-- windows_aarch64_msvc 0.52.6
-- windows_i686_gnu 0.52.6
-- windows_i686_gnullvm 0.52.6
-- windows_i686_msvc 0.52.6
-- windows_x86_64_gnu 0.52.6
-- windows_x86_64_gnullvm 0.52.6
-- windows_x86_64_msvc 0.52.6
+- windows-link
+- windows-sys
+- windows-targets
+- windows_aarch64_gnullvm
+- windows_aarch64_msvc
+- windows_i686_gnu
+- windows_i686_gnullvm
+- windows_i686_msvc
+- windows_x86_64_gnu
+- windows_x86_64_gnullvm
+- windows_x86_64_msvc
 
                                  Apache License
                            Version 2.0, January 2004
@@ -1392,8 +1393,8 @@ Used by:
 Apache License 2.0
 
 Used by:
-- macro_rules_attribute-proc_macro 0.2.3
-- macro_rules_attribute 0.2.3
+- macro_rules_attribute-proc_macro
+- macro_rules_attribute
 
                                  Apache License
                            Version 2.0, January 2004
@@ -1602,7 +1603,7 @@ Used by:
 Apache License 2.0
 
 Used by:
-- tinyvec_macros 0.1.1
+- tinyvec_macros
 
                                  Apache License
                            Version 2.0, January 2004
@@ -1812,7 +1813,7 @@ Used by:
 Apache License 2.0
 
 Used by:
-- zerocopy 0.8.55
+- zerocopy
 
                                  Apache License
                            Version 2.0, January 2004
@@ -2022,8 +2023,8 @@ Used by:
 Apache License 2.0
 
 Used by:
-- moxcms 0.8.1
-- pxfm 0.1.30
+- moxcms
+- pxfm
 
                                  Apache License
                            Version 2.0, January 2004
@@ -2232,14 +2233,14 @@ Used by:
 Apache License 2.0
 
 Used by:
-- esaxx-rs 0.1.10
-- minijinja 3.1.0
-- rustls-platform-verifier 0.7.0
-- safetensors 0.8.0
-- spm_precompiled 0.1.4
-- tokenizers 0.23.2
-- zune-core 0.5.1
-- zune-jpeg 0.5.15
+- esaxx-rs
+- minijinja
+- rustls-platform-verifier
+- safetensors
+- spm_precompiled
+- tokenizers
+- zune-core
+- zune-jpeg
 
                                  Apache License
                            Version 2.0, January 2004
@@ -2448,7 +2449,7 @@ Used by:
 Apache License 2.0
 
 Used by:
-- ipnet 2.12.1
+- ipnet
 
                                  Apache License
                            Version 2.0, January 2004
@@ -2657,8 +2658,8 @@ Used by:
 Apache License 2.0
 
 Used by:
-- unicode-joining-type 1.0.0
-- winapi 0.3.9
+- unicode-joining-type
+- winapi
 
                                  Apache License
                            Version 2.0, January 2004
@@ -2867,13 +2868,13 @@ Used by:
 Apache License 2.0
 
 Used by:
-- crc32fast 1.5.5
-- derive_builder 0.20.2
-- derive_builder_core 0.20.2
-- derive_builder_macro 0.20.2
-- jni-sys 0.4.1
-- quick-error 2.0.1
-- unicode_categories 0.1.1
+- crc32fast
+- derive_builder
+- derive_builder_core
+- derive_builder_macro
+- jni-sys
+- quick-error
+- unicode_categories
 
                                  Apache License
                            Version 2.0, January 2004
@@ -3083,14 +3084,14 @@ Used by:
 Apache License 2.0
 
 Used by:
-- futures-channel 0.3.34
-- futures-core 0.3.34
-- futures-executor 0.3.34
-- futures-io 0.3.34
-- futures-macro 0.3.34
-- futures-sink 0.3.34
-- futures-task 0.3.34
-- futures-util 0.3.34
+- futures-channel
+- futures-core
+- futures-executor
+- futures-io
+- futures-macro
+- futures-sink
+- futures-task
+- futures-util
 
                               Apache License
                         Version 2.0, January 2004
@@ -3300,7 +3301,7 @@ limitations under the License.
 Apache License 2.0
 
 Used by:
-- typenum 1.20.1
+- typenum
 
                               Apache License
                         Version 2.0, January 2004
@@ -3508,7 +3509,7 @@ limitations under the License.
 Apache License 2.0
 
 Used by:
-- reqwest 0.13.5
+- reqwest
 
                               Apache License
                         Version 2.0, January 2004
@@ -3717,7 +3718,7 @@ limitations under the License.
 Apache License 2.0
 
 Used by:
-- http 1.5.0
+- http
 
                               Apache License
                         Version 2.0, January 2004
@@ -3926,7 +3927,7 @@ limitations under the License.
 Apache License 2.0
 
 Used by:
-- tokio-rustls 0.26.4
+- tokio-rustls
 
                               Apache License
                         Version 2.0, January 2004
@@ -4135,7 +4136,7 @@ limitations under the License.
 Apache License 2.0
 
 Used by:
-- ppv-lite86 0.2.21
+- ppv-lite86
 
                               Apache License
                         Version 2.0, January 2004
@@ -4344,7 +4345,7 @@ limitations under the License.
 Apache License 2.0
 
 Used by:
-- rustls-pki-types 1.15.1
+- rustls-pki-types
 
                               Apache License
                         Version 2.0, January 2004
@@ -4553,93 +4554,90 @@ limitations under the License.
 Apache License 2.0
 
 Used by:
-- ahash 0.8.12
-- atomic-waker 1.1.2
-- autocfg 1.5.1
-- base64 0.13.1
-- base64 0.22.1
-- base64 0.23.1
-- bitflags 2.13.1
-- bumpalo 3.20.3
-- cc 1.11.3
-- cexpr 0.6.0
-- cfg-if 1.0.4
-- core-foundation-sys 0.8.7
-- core-foundation 0.10.1
-- crossbeam-channel 0.5.16
-- crossbeam-deque 0.8.7
-- crossbeam-epoch 0.9.20
-- crossbeam-utils 0.8.22
-- either 1.17.0
-- equivalent 1.0.2
-- errno 0.3.14
-- fastrand 2.5.0
-- find-msvc-tools 0.1.15
-- flate2 1.1.9
-- fnv 1.0.7
-- form_urlencoded 1.2.2
-- fs4 1.1.0
-- glob 0.3.4
-- hashbrown 0.16.1
-- hashbrown 0.17.1
-- httparse 1.10.1
-- hyper-rustls 0.27.9
-- idna 1.1.0
-- idna_adapter 1.1.0
-- idna_mapping 1.1.0
-- indexmap 2.14.0
-- itertools 0.14.0
-- js-sys 0.3.104
-- lazy_static 1.5.0
-- linux-raw-sys 0.12.1
-- lock_api 0.4.14
-- log 0.4.33
-- mime 0.3.17
-- minijinja 3.1.0
-- num-traits 0.2.19
-- once_cell 1.21.4
-- openssl-probe 0.2.1
-- parking_lot 0.12.5
-- parking_lot_core 0.9.12
-- percent-encoding 2.3.2
-- pkg-config 0.3.34
-- png 0.18.1
-- rayon-cond 0.4.0
-- rayon-core 1.13.0
-- rayon 1.12.0
-- regex-automata 0.4.19
-- regex-syntax 0.8.12
-- regex 1.13.1
-- ring 0.17.14
-- rustc_version 0.4.1
-- rustix 1.1.6
-- rustls-native-certs 0.8.4
-- rustls 0.23.46
-- scopeguard 1.2.0
-- security-framework-sys 2.17.0
-- security-framework 3.7.0
-- signal-hook-registry 1.4.8
-- simd_cesu8 1.2.0
-- smallvec 1.15.2
-- socket2 0.6.5
-- symlink 0.1.0
-- tempfile 3.27.0
-- thread_local 1.1.10
-- unicode-bidi 0.3.18
-- unicode-normalization-alignments 0.1.12
-- unicode-normalization 0.1.26
-- unicode-segmentation 1.13.3
-- url 2.5.8
-- version_check 0.9.5
-- wasi 0.11.1+wasi-snapshot-preview1
-- wasip2 1.0.4+wasi-0.2.12
-- wasm-bindgen-futures 0.4.77
-- wasm-bindgen-macro-support 0.2.127
-- wasm-bindgen-macro 0.2.127
-- wasm-bindgen-shared 0.2.127
-- wasm-bindgen 0.2.127
-- web-sys 0.3.104
-- wit-bindgen 0.57.1
+- ahash
+- atomic-waker
+- autocfg
+- base64
+- bitflags
+- bumpalo
+- cc
+- cexpr
+- cfg-if
+- core-foundation-sys
+- core-foundation
+- crossbeam-channel
+- crossbeam-deque
+- crossbeam-epoch
+- crossbeam-utils
+- either
+- equivalent
+- errno
+- fastrand
+- find-msvc-tools
+- flate2
+- fnv
+- form_urlencoded
+- fs4
+- glob
+- hashbrown
+- httparse
+- hyper-rustls
+- idna
+- idna_adapter
+- idna_mapping
+- indexmap
+- itertools
+- js-sys
+- lazy_static
+- linux-raw-sys
+- lock_api
+- log
+- mime
+- minijinja
+- num-traits
+- once_cell
+- openssl-probe
+- parking_lot
+- parking_lot_core
+- percent-encoding
+- pkg-config
+- png
+- rayon-cond
+- rayon-core
+- rayon
+- regex-automata
+- regex-syntax
+- regex
+- ring
+- rustc_version
+- rustix
+- rustls-native-certs
+- rustls
+- scopeguard
+- security-framework-sys
+- security-framework
+- signal-hook-registry
+- simd_cesu8
+- smallvec
+- socket2
+- symlink
+- tempfile
+- thread_local
+- unicode-bidi
+- unicode-normalization-alignments
+- unicode-normalization
+- unicode-segmentation
+- url
+- version_check
+- wasi
+- wasip2
+- wasm-bindgen-futures
+- wasm-bindgen-macro-support
+- wasm-bindgen-macro
+- wasm-bindgen-shared
+- wasm-bindgen
+- web-sys
+- wit-bindgen
 
                               Apache License
                         Version 2.0, January 2004
@@ -4848,9 +4846,9 @@ limitations under the License.
 Apache License 2.0
 
 Used by:
-- bit-set 0.8.0
-- bit-vec 0.8.0
-- minimal-lexical 0.2.1
+- bit-set
+- bit-vec
+- minimal-lexical
 
                               Apache License
                         Version 2.0, January 2004
@@ -5059,14 +5057,14 @@ limitations under the License.
 Apache License 2.0
 
 Used by:
-- block-buffer 0.12.1
-- const-oid 0.10.2
-- cpufeatures 0.3.0
-- crypto-common 0.2.2
-- digest 0.11.3
-- hybrid-array 0.4.14
-- sha1 0.11.0
-- sha2 0.11.1
+- block-buffer
+- const-oid
+- cpufeatures
+- crypto-common
+- digest
+- hybrid-array
+- sha1
+- sha2
 
                               Apache License
                         Version 2.0, January 2004
@@ -5275,7 +5273,7 @@ limitations under the License.
 Apache License 2.0
 
 Used by:
-- rand_core 0.9.5
+- rand_core
 
                               Apache License
                         Version 2.0, January 2004
@@ -5470,9 +5468,7 @@ APPENDIX: How to apply the Apache License to your work.
 Apache License 2.0
 
 Used by:
-- getrandom 0.2.17
-- getrandom 0.3.4
-- getrandom 0.4.3
+- getrandom
 
                               Apache License
                         Version 2.0, January 2004
@@ -5681,7 +5677,7 @@ limitations under the License.
 Apache License 2.0
 
 Used by:
-- bytemuck 1.25.2
+- bytemuck
 
 Apache License
 Version 2.0, January 2004
@@ -5750,7 +5746,7 @@ limitations under the License.
 Apache License 2.0
 
 Used by:
-- httpdate 1.0.3
+- httpdate
 
 Apache License
 Version 2.0, January 2004
@@ -5959,58 +5955,56 @@ limitations under the License.
 Apache License 2.0
 
 Used by:
-- allocator-api2 0.2.21
-- daachorse 3.0.3
-- dary_heap 0.3.9
-- fdeflate 0.3.7
-- ident_case 1.0.1
-- image-webp 0.2.4
-- image 0.25.10
-- itoa 1.0.18
-- jni-macros 0.22.4
-- jni-sys-macros 0.4.1
-- jni 0.22.4
-- libc 0.2.191
-- miniz_oxide 0.8.9
-- mlx-bridge 0.32.5-alpha.2
-- monostate-impl 0.1.18
-- monostate 0.1.18
-- num-conv 0.2.2
-- paste 1.0.15
-- pastey 0.2.3
-- pin-project-lite 0.2.17
-- prettyplease 0.3.0
-- proc-macro2 1.0.107
-- quote 1.0.47
-- r-efi 5.3.0
-- r-efi 6.0.0
-- rand 0.9.5
-- rand_chacha 0.9.0
-- rustc-hash 2.1.3
-- rustls-platform-verifier-android 0.1.1
-- rustversion 1.0.23
-- ryu 1.0.23
-- semver 1.0.28
-- serde 1.0.229
-- serde_core 1.0.229
-- serde_derive 1.0.229
-- serde_json 1.0.154
-- serde_path_to_error 0.1.20
-- serde_urlencoded 0.7.1
-- serde_yaml 0.9.34+deprecated
-- shlex 2.0.1
-- simdutf8 0.1.5
-- syn 2.0.119
-- syn 3.0.3
-- sync_wrapper 1.0.2
-- thiserror-impl 2.0.21
-- thiserror 2.0.21
-- time-core 0.1.9
-- time 0.3.55
-- unicode-ident 1.0.24
-- wasm-streams 0.5.0
-- winapi-i686-pc-windows-gnu 0.4.0
-- winapi-x86_64-pc-windows-gnu 0.4.0
+- allocator-api2
+- daachorse
+- dary_heap
+- fdeflate
+- ident_case
+- image-webp
+- image
+- itoa
+- jni-macros
+- jni-sys-macros
+- jni
+- libc
+- miniz_oxide
+- mlx-bridge
+- monostate-impl
+- monostate
+- num-conv
+- paste
+- pastey
+- pin-project-lite
+- prettyplease
+- proc-macro2
+- quote
+- r-efi
+- rand
+- rand_chacha
+- rustc-hash
+- rustls-platform-verifier-android
+- rustversion
+- ryu
+- semver
+- serde
+- serde_core
+- serde_derive
+- serde_json
+- serde_path_to_error
+- serde_urlencoded
+- serde_yaml
+- shlex
+- simdutf8
+- syn
+- sync_wrapper
+- thiserror-impl
+- thiserror
+- time-core
+- time
+- unicode-ident
+- wasm-streams
+- winapi-i686-pc-windows-gnu
+- winapi-x86_64-pc-windows-gnu
 
 Apache License
 Version 2.0, January 2004
@@ -6091,7 +6085,7 @@ limitations under the License.
 BSD 3-Clause "New" or "Revised" License
 
 Used by:
-- matchit 0.8.4
+- matchit
 
 BSD 3-Clause License
 
@@ -6128,7 +6122,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 BSD 3-Clause "New" or "Revised" License
 
 Used by:
-- bindgen 0.73.2
+- bindgen
 
 BSD 3-Clause License
 
@@ -6165,7 +6159,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 BSD 3-Clause "New" or "Revised" License
 
 Used by:
-- subtle 2.6.1
+- subtle
 
 Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reserved.
 Copyright (c) 2016-2024 Isis Agora Lovecruft. All rights reserved.
@@ -6202,7 +6196,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 Community Data License Agreement Permissive 2.0
 
 Used by:
-- webpki-root-certs 1.0.9
+- webpki-root-certs
 
 # Community Data License Agreement - Permissive - Version 2.0
 
@@ -6271,7 +6265,7 @@ insights.
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 /* Copyright (c) 2014, Intel Corporation.
  *
@@ -6313,7 +6307,7 @@ typedef struct {
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 // Copyright 2015-2016 Brian Smith.
 //
@@ -6353,7 +6347,7 @@ pub fn eddsa_digest(signature_r: &[u8], public_key: &[u8], msg: &[u8]) -> digest
 ISC License
 
 Used by:
-- untrusted 0.9.0
+- untrusted
 
 // Copyright 2015-2016 Brian Smith.
 //
@@ -6374,7 +6368,7 @@ Used by:
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 // Copyright 2015-2022 Brian Smith.
 //
@@ -6419,7 +6413,7 @@ impl N0 {
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 // Copyright 2015-2024 Brian Smith.
 //
@@ -6454,7 +6448,7 @@ pub(crate) type LeakyWord = CompilerWord;
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 // Copyright 2015-2025 Brian Smith.
 //
@@ -6484,7 +6478,7 @@ pub fn verify_slices_are_equal(a: &[u8], b: &[u8]) -> Result<(), error::Unspecif
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 // Copyright 2016 Brian Smith.
 //
@@ -6514,7 +6508,7 @@ mod scalar;
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 // Copyright 2016-2024 Brian Smith.
 //
@@ -6555,7 +6549,7 @@ impl From<KeyRejected> for Unspecified {
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 // Copyright 2018 Brian Smith.
 //
@@ -6595,7 +6589,7 @@ pub fn shift_full_blocks<const BLOCK_LEN: usize>(
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 // Copyright 2018 Brian Smith.
 //
@@ -6634,7 +6628,7 @@ pub(crate) use self::writer::TooLongError;
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 // Copyright 2019-2024 Brian Smith.
 //
@@ -6676,7 +6670,7 @@ mod sha2_64;
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 // Copyright 2022 Brian Smith.
 //
@@ -6713,7 +6707,7 @@ where
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 // Copyright 2024 Brian Smith.
 //
@@ -6748,7 +6742,7 @@ pub const fn from_ref<T: ?Sized>(r: &T) -> *const T {
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 // Copyright 2024 Brian Smith.
 //
@@ -6773,7 +6767,7 @@ mod bits_tests;
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 // Copyright 2024 Brian Smith.
 //
@@ -6804,7 +6798,7 @@ pub fn overwrite_at_start<T: Copy>(a: &mut [T], b: &[T]) {
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 // Copyright 2024 Brian Smith.
 //
@@ -6835,7 +6829,7 @@ mod partial_block;
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 // Copyright 2024 Brian Smith.
 //
@@ -6873,7 +6867,7 @@ const _: () = assert!(size_of::<NotSend>() == 0);
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 // Copyright 2025 Brian Smith.
 //
@@ -6898,7 +6892,7 @@ pub(in super::super) mod mont;
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 // Copyright 2025 Brian Smith.
 //
@@ -6923,7 +6917,7 @@ pub(in super::super::super) mod mont;
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 // Copyright 2025 Brian Smith.
 //
@@ -6948,7 +6942,7 @@ pub(super) use self::storage::{AlignedStorage, LIMBS_PER_CHUNK};
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 // Copyright 2025 Brian Smith.
 //
@@ -6972,7 +6966,7 @@ pub(super) mod x86_64;
 ISC License
 
 Used by:
-- ring 0.17.14
+- ring
 
 Copyright 2015-2025 Brian Smith.
 
@@ -6993,7 +6987,7 @@ CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ISC License
 
 Used by:
-- libloading 0.8.9
+- libloading
 
 Copyright © 2015, Simonas Kazlauskas
 
@@ -7013,7 +7007,7 @@ THIS SOFTWARE.
 ISC License
 
 Used by:
-- rustls-webpki 0.103.14
+- rustls-webpki
 
 Except as otherwise noted, this project is licensed under the following
 (ISC-style) terms:
@@ -7040,7 +7034,7 @@ third-party/chromium/LICENSE.
 MIT License
 
 Used by:
-- mio 1.2.2
+- mio
 
 Copyright (c) 2014 Carl Lerche and other MIO contributors
 
@@ -7067,7 +7061,7 @@ THE SOFTWARE.
 MIT License
 
 Used by:
-- nom 7.1.3
+- nom
 
 Copyright (c) 2014-2019 Geoffroy Couprie
 
@@ -7095,7 +7089,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 MIT License
 
 Used by:
-- hyper 1.11.0
+- hyper
 
 Copyright (c) 2014-2026 Sean McArthur
 
@@ -7122,7 +7116,7 @@ THE SOFTWARE.
 MIT License
 
 Used by:
-- schannel 0.1.29
+- schannel
 
 Copyright (c) 2015 steffengy
 
@@ -7137,7 +7131,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 MIT License
 
 Used by:
-- redox_syscall 0.5.18
+- redox_syscall
 
 Copyright (c) 2017 Redox OS Developers
 
@@ -7167,7 +7161,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 MIT License
 
 Used by:
-- bytes 1.12.2
+- bytes
 
 Copyright (c) 2018 Carl Lerche
 
@@ -7200,8 +7194,8 @@ DEALINGS IN THE SOFTWARE.
 MIT License
 
 Used by:
-- serial_test 4.0.1
-- serial_test_derive 4.0.1
+- serial_test
+- serial_test_derive
 
 Copyright (c) 2018 Tom Parker-Shemilt
 
@@ -7227,7 +7221,7 @@ SOFTWARE.
 MIT License
 
 Used by:
-- want 0.3.1
+- want
 
 Copyright (c) 2018-2019 Sean McArthur
 
@@ -7255,7 +7249,7 @@ THE SOFTWARE.
 MIT License
 
 Used by:
-- try-lock 0.2.5
+- try-lock
 
 Copyright (c) 2018-2023 Sean McArthur
 Copyright (c) 2016 Alex Crichton
@@ -7284,7 +7278,7 @@ THE SOFTWARE.
 MIT License
 
 Used by:
-- slab 0.4.12
+- slab
 
 Copyright (c) 2019 Carl Lerche
 
@@ -7317,7 +7311,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License
 
 Used by:
-- sharded-slab 0.1.7
+- sharded-slab
 
 Copyright (c) 2019 Eliza Weisman
 
@@ -7344,7 +7338,7 @@ THE SOFTWARE.
 MIT License
 
 Used by:
-- matchers 0.2.0
+- matchers
 
 Copyright (c) 2019 Eliza Weisman
 
@@ -7371,12 +7365,12 @@ SOFTWARE.
 MIT License
 
 Used by:
-- tracing-appender 0.2.5
-- tracing-attributes 0.1.31
-- tracing-core 0.1.36
-- tracing-log 0.2.0
-- tracing-subscriber 0.3.23
-- tracing 0.1.44
+- tracing-appender
+- tracing-attributes
+- tracing-core
+- tracing-log
+- tracing-subscriber
+- tracing
 
 Copyright (c) 2019 Tokio Contributors
 
@@ -7409,9 +7403,9 @@ DEALINGS IN THE SOFTWARE.
 MIT License
 
 Used by:
-- tower-layer 0.3.3
-- tower-service 0.3.3
-- tower 0.5.3
+- tower-layer
+- tower-service
+- tower
 
 Copyright (c) 2019 Tower Contributors
 
@@ -7444,7 +7438,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License
 
 Used by:
-- axum 0.8.9
+- axum
 
 Copyright (c) 2019 axum Contributors
 
@@ -7477,7 +7471,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License
 
 Used by:
-- tower-http 0.6.11
+- tower-http
 
 Copyright (c) 2019-2021 Tower Contributors
 
@@ -7510,8 +7504,8 @@ DEALINGS IN THE SOFTWARE.
 MIT License
 
 Used by:
-- http-body-util 0.1.4
-- http-body 1.1.0
+- http-body-util
+- http-body
 
 Copyright (c) 2019-2026 Sean McArthur & Hyper Contributors
 
@@ -7544,7 +7538,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License
 
 Used by:
-- hyper-util 0.1.20
+- hyper-util
 
 Copyright (c) 2023-2025 Sean McArthur
 
@@ -7571,9 +7565,9 @@ THE SOFTWARE.
 MIT License
 
 Used by:
-- darling 0.20.11
-- darling_core 0.20.11
-- darling_macro 0.20.11
+- darling
+- darling_core
+- darling_macro
 
 MIT License
 
@@ -7602,7 +7596,7 @@ SOFTWARE.
 MIT License
 
 Used by:
-- tokio-macros 2.7.2
+- tokio-macros
 
 MIT License
 
@@ -7632,7 +7626,7 @@ SOFTWARE.
 MIT License
 
 Used by:
-- fslock 0.2.1
+- fslock
 
 MIT License
 
@@ -7661,7 +7655,7 @@ SOFTWARE.
 MIT License
 
 Used by:
-- axum-core 0.5.6
+- axum-core
 
 MIT License
 
@@ -7695,7 +7689,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License
 
 Used by:
-- compact_str 0.9.1
+- compact_str
 
 MIT License
 
@@ -7724,7 +7718,7 @@ SOFTWARE.
 MIT License
 
 Used by:
-- castaway 0.2.4
+- castaway
 
 MIT License
 
@@ -7753,7 +7747,7 @@ SOFTWARE.
 MIT License
 
 Used by:
-- matchit 0.8.4
+- matchit
 
 MIT License
 
@@ -7782,8 +7776,8 @@ SOFTWARE.
 MIT License
 
 Used by:
-- tokio-util 0.7.20
-- tokio 1.54.1
+- tokio-util
+- tokio
 
 MIT License
 
@@ -7812,7 +7806,7 @@ SOFTWARE.
 MIT License
 
 Used by:
-- simd-adler32 0.3.10
+- simd-adler32
 
 MIT License
 
@@ -7841,8 +7835,8 @@ SOFTWARE.
 MIT License
 
 Used by:
-- unsafe-libyaml 0.2.11
-- zmij 1.0.23
+- unsafe-libyaml
+- zmij
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -7873,7 +7867,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License
 
 Used by:
-- fancy-regex 0.17.0
+- fancy-regex
 
 The MIT License
 
@@ -7902,7 +7896,7 @@ THE SOFTWARE.
 MIT License
 
 Used by:
-- tracing-core 0.1.36
+- tracing-core
 
 The MIT License (MIT)
 
@@ -7931,10 +7925,10 @@ SOFTWARE.
 MIT License
 
 Used by:
-- aho-corasick 1.1.4
-- byteorder-lite 0.1.0
-- memchr 2.8.3
-- walkdir 2.5.0
+- aho-corasick
+- byteorder-lite
+- memchr
+- walkdir
 
 The MIT License (MIT)
 
@@ -7963,7 +7957,7 @@ THE SOFTWARE.
 MIT License
 
 Used by:
-- strsim 0.11.1
+- strsim
 
 The MIT License (MIT)
 
@@ -7994,7 +7988,7 @@ SOFTWARE.
 MIT License
 
 Used by:
-- combine 4.6.7
+- combine
 
 The MIT License (MIT)
 
@@ -8024,8 +8018,8 @@ THE SOFTWARE.
 MIT License
 
 Used by:
-- same-file 1.0.6
-- winapi-util 0.1.11
+- same-file
+- winapi-util
 
 The MIT License (MIT)
 
@@ -8054,7 +8048,7 @@ THE SOFTWARE.
 MIT License
 
 Used by:
-- nu-ansi-term 0.50.3
+- nu-ansi-term
 
 The MIT License (MIT)
 
@@ -8084,8 +8078,8 @@ SOFTWARE.
 Unicode License v3
 
 Used by:
-- unicode-ident 1.0.24
-- unicode-normalization 0.1.26
+- unicode-ident
+- unicode-normalization
 
 UNICODE LICENSE V3
 
@@ -8132,7 +8126,7 @@ authorization of the copyright holder.
 Unicode License v3
 
 Used by:
-- idna_mapping 1.1.0
+- idna_mapping
 
 UNICODE LICENSE V3
 
@@ -8179,7 +8173,7 @@ authorization of the copyright holder.
 zlib License
 
 Used by:
-- foldhash 0.2.0
+- foldhash
 
 Copyright (c) 2024 Orson Peters
 

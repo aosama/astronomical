@@ -56,6 +56,12 @@ dependencies of a crate that is never built, so Dependabot opens weekly bump
 pull requests for them. `RUST_DEPENDENCY_NOTICES` and
 `THIRD_PARTY_NOTICES` are its generated outputs.
 
+`RUST_DEPENDENCY_NOTICES` lists each crate by name under its license, without
+a version: a license obligation does not change with a version bump, so a
+dependency update that adds no crate, removes none and changes no license
+leaves the file as it is. The exact versions a release ships are in
+`Cargo.lock` at that release's tag.
+
 ## Upstream tracking and offsets
 
 Every pin sits on an official upstream release artifact. There are no
