@@ -154,7 +154,7 @@ async fn run_appended_visual_astro_ssd_prompt_cache_acceptance() {
 async fn load_visual_acceptance_engine(
     astro_ssd_prompt_cache_directory: &Path,
 ) -> (Qwen3_5TextEngine, Qwen3_5Tokenizer) {
-    let model_directory = crate::common::configured_resident_sparse_moe_model_directory();
+    let model_directory = crate::common::configured_optiq_ornith_dflash2_model_directory();
     let validated_artifact = Qwen3_5ArtifactValidator::new()
         .validate(&model_directory, 20_480)
         .expect("the Ornith artifact should validate for visual astro SSD prompt cache acceptance");
@@ -246,7 +246,7 @@ fn representative_visual_request_with_optional_later_image(
             .prepare_chat(
                 &ChatGenerationCommand {
                     request_id,
-                    model: crate::common::resident_sparse_moe_model_id().to_owned(),
+                    model: crate::common::optiq_ornith_dflash2_model_id().to_owned(),
                     messages,
                     tools: Vec::new(),
                     tool_choice: ChatToolChoice::None,

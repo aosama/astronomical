@@ -79,18 +79,19 @@ async fn run_append_only_rest_journey() {
         "{acceptance_log_prefix} status=success cold_prompt_tokens={} restored_tokens={} restored_blocks={} warm_prompt_tokens={}",
         cold_turn.response.prompt_token_count,
         cold_turn.expected_restored_token_count,
-        cold_turn.expected_restored_block_count,
+        cold_turn.expected_published_block_count,
         warm_response.prompt_token_count,
     );
 }
 
 /// What the cold turn proves the `astro_ssd_prompt_cache` published, so the
-/// appended warm turn can be held to restoring exactly that block-aligned prefix.
+/// appended warm turn can be held to restoring that prefix, open tail included.
 struct ColdTurnOutcome {
     response: StreamedAssistantResponse,
     block_token_count: u64,
     expected_restored_token_count: u64,
-    expected_restored_block_count: u64,
+    expected_complete_block_count: u64,
+    expected_published_block_count: u64,
 }
 
 async fn launch_append_only_rest_server(
@@ -153,27 +154,42 @@ async fn run_cold_turn(
         block_token_count > 0,
         "the active model must expose its block geometry"
     );
-    let expected_restored_token_count = cold_response
-        .prompt_token_count
-        .saturating_sub(1)
-        .saturating_div(block_token_count)
-        .saturating_mul(block_token_count);
-    let expected_restored_block_count = expected_restored_token_count / block_token_count;
-    assert!(expected_restored_block_count > 0);
+    let expected_restored_token_count =
+        restorable_prefix_token_count(cold_response.prompt_token_count);
+    let expected_complete_block_count = expected_restored_token_count / block_token_count;
+    let expected_published_block_count =
+        published_sequence_block_count(expected_restored_token_count, block_token_count);
+    assert!(expected_published_block_count > 0);
     assert_eq!(
         required_u64(
             &cold_astro_ssd_prompt_cache_stats,
             "astro_ssd_prompt_cache_sequence_state_block_count",
         ),
-        expected_restored_block_count,
-        "the cold turn must synchronously publish block zero and every completed boundary: {cold_astro_ssd_prompt_cache_stats}"
+        expected_published_block_count,
+        "the cold turn must publish every complete block and the open tail: {cold_astro_ssd_prompt_cache_stats}"
     );
     ColdTurnOutcome {
         response: cold_response,
         block_token_count,
         expected_restored_token_count,
-        expected_restored_block_count,
+        expected_complete_block_count,
+        expected_published_block_count,
     }
+}
+
+fn restorable_prefix_token_count(prompt_token_count: u64) -> u64 {
+    prompt_token_count.saturating_sub(1)
+}
+
+/// Sequence files the cold prompt stores: one per complete block, plus the
+/// open tail when the restorable prefix is not an exact multiple of the block.
+fn published_sequence_block_count(restorable_token_count: u64, block_token_count: u64) -> u64 {
+    if block_token_count == 0 || restorable_token_count == 0 {
+        return 0;
+    }
+    let complete_block_count = restorable_token_count / block_token_count;
+    let open_tail_block_count = u64::from(restorable_token_count % block_token_count != 0);
+    complete_block_count + open_tail_block_count
 }
 
 async fn send_appended_warm_request(
@@ -213,7 +229,7 @@ async fn assert_warm_turn_restored_cold_prefix(
             "astro_ssd_prompt_cache_tokens_saved",
         ),
         cold_turn.expected_restored_token_count,
-        "the appended turn must restore the complete block-aligned cold prefix: {warm_astro_ssd_prompt_cache_stats}"
+        "the appended turn must restore the cold prefix, including its open tail: {warm_astro_ssd_prompt_cache_stats}"
     );
     let performance_records = read_performance_records(performance_log_directory);
     assert_eq!(
@@ -224,12 +240,13 @@ async fn assert_warm_turn_restored_cold_prefix(
     assert_cold_publication_diagnostics(
         &performance_records[0],
         cold_turn.block_token_count,
-        cold_turn.expected_restored_block_count,
+        cold_turn.expected_published_block_count,
     );
     assert_warm_restore_diagnostics(
         &performance_records[1],
         cold_turn.block_token_count,
-        cold_turn.expected_restored_block_count,
+        cold_turn.expected_complete_block_count,
+        cold_turn.expected_published_block_count,
     );
 }
 
@@ -253,6 +270,7 @@ fn assert_cold_publication_diagnostics(
 fn assert_warm_restore_diagnostics(
     performance_record: &Value,
     block_token_count: u64,
+    expected_complete_block_count: u64,
     expected_restored_block_count: u64,
 ) {
     let astro_ssd_prompt_cache_diagnostics =
@@ -262,9 +280,11 @@ fn assert_warm_restore_diagnostics(
         astro_ssd_prompt_cache_diagnostics["block_token_count"],
         block_token_count
     );
+    // The matched chain counts complete blocks. The restored count also
+    // includes the open tail, which is not a chain parent.
     assert_eq!(
         astro_ssd_prompt_cache_diagnostics["matched_sequence_state_block_count"],
-        expected_restored_block_count
+        expected_complete_block_count
     );
     assert_eq!(
         astro_ssd_prompt_cache_diagnostics["restored_block_count"],
@@ -273,8 +293,9 @@ fn assert_warm_restore_diagnostics(
     let first_missing_block_index =
         astro_ssd_prompt_cache_diagnostics["first_missing_sequence_state_block_index"].as_u64();
     assert!(
-        first_missing_block_index
-            .is_none_or(|missing_block_index| missing_block_index >= expected_restored_block_count),
+        first_missing_block_index.is_none_or(|missing_block_index| {
+            missing_block_index >= expected_complete_block_count
+        }),
         "the first missing block must not fall within the restorable cold prefix: {astro_ssd_prompt_cache_diagnostics}"
     );
 }

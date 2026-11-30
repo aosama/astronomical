@@ -18,6 +18,12 @@ struct MlxMemoryCeilingUtilization: Codable, Equatable {
   /// whole model fits with space to spare. Absent from engines that do not
   /// report it.
   var unneededHeadroomBytes: UInt64?
+  /// Room left unused so memory macOS has wired stays under its line.
+  /// Absent from engines that do not report it.
+  var reservedSystemWiredCeilingBytes: UInt64?
+  /// Room kept free for the mlx buffer cache. Absent from engines that do
+  /// not report it.
+  var reservedMlxBufferCacheBytes: UInt64?
 
   enum CodingKeys: String, CodingKey {
     case unusedHeadroomBytes = "unused_headroom_bytes"
@@ -28,6 +34,8 @@ struct MlxMemoryCeilingUtilization: Codable, Equatable {
     case unexplainedHeadroomBytes = "unexplained_headroom_bytes"
     case ownerOverrunBytes = "owner_overrun_bytes"
     case unneededHeadroomBytes = "unneeded_headroom_bytes"
+    case reservedSystemWiredCeilingBytes = "reserved_system_wired_ceiling_bytes"
+    case reservedMlxBufferCacheBytes = "reserved_mlx_buffer_cache_bytes"
   }
 }
 
@@ -71,9 +79,13 @@ struct MlxHeadroomSplit: Equatable {
     // memory under the limit that is not in use and not promised to work
     // in progress. It once went to "Held for activations", where a 9B model
     // under a 36 GB limit showed 31 GB held that nothing was holding.
+    // The system wired reserve and the `mlx_buffer_cache` room join that
+    // row too. The overview already names the wired reserve on its own line.
     let weights = [
       utilization.unseatedExpertEntitlementBytes
-        + (utilization.unneededHeadroomBytes ?? 0),
+        + (utilization.unneededHeadroomBytes ?? 0)
+        + (utilization.reservedSystemWiredCeilingBytes ?? 0)
+        + (utilization.reservedMlxBufferCacheBytes ?? 0),
       utilization.reservedContextGrowthBytes,
       utilization.reservedActivationAndWorkspaceBytes,
       utilization.reservedModelCoreSlackBytes,

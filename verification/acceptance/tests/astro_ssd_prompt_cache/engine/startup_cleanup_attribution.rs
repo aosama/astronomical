@@ -40,7 +40,7 @@ async fn should_attribute_startup_invalidation_once_then_restore_the_rebuilt_ast
 
 async fn run_startup_cleanup_attribution_journey() {
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let model_directory = crate::common::configured_resident_sparse_moe_model_directory();
+    let model_directory = crate::common::configured_optiq_ornith_dflash2_model_directory();
     let (short_prompt_token_ids, prompt_token_ids) =
         romeo_and_juliet_prompt_token_ids(&model_directory);
     let astro_ssd_prompt_cache_directory = tempfile::tempdir()

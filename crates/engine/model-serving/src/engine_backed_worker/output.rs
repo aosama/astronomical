@@ -613,6 +613,9 @@ pub(crate) fn worker_memory_snapshot(
                     .reserved_activation_and_workspace_bytes,
                 unseated_expert_entitlement_bytes: utilization.unseated_expert_entitlement_bytes,
                 unneeded_headroom_bytes: utilization.unneeded_headroom_bytes,
+                reserved_system_wired_ceiling_bytes: utilization
+                    .reserved_system_wired_ceiling_bytes,
+                reserved_mlx_buffer_cache_bytes: utilization.reserved_mlx_buffer_cache_bytes,
                 unexplained_headroom_bytes: utilization.unexplained_headroom_bytes,
                 owner_overrun_bytes: utilization.owner_overrun_bytes,
             },

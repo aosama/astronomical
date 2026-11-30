@@ -793,6 +793,16 @@ check-mlx-memory-contract = "check -p runtime-integration --features mlx-memory-
 # not in every regression pass.
 test-acceptance = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,serving-acceptance,expert-paging,performance_throughput,mlx,mlx-memory-contract-probe --tests --release --ignored"
 
+# The astro_ssd_prompt_cache journeys on Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2
+# (role optiq_ornith_dflash2 in registry/e2e_test_model_names.json). Each case
+# loads that pack, writes a prompt into the astro_ssd_prompt_cache, and checks
+# the next request restores it. The engine binary hosts the DFlash2 drafter and
+# keeps it silent so the comparison judges the stored prompt. The REST binary
+# goes through the worker. Ignored real-model cases; one case is one process.
+# `cargo test-astro-ssd-prompt-cache-engine` and `cargo test-astro-ssd-prompt-cache-rest`.
+test-astro-ssd-prompt-cache-engine = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test engine_astro_ssd_prompt_cache --release --ignored"
+test-astro-ssd-prompt-cache-rest = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test astro_ssd_prompt_cache --release --ignored"
+
 # On-demand paged-prefill performance measurements (prefill chunk size and
 # back-to-back residency churn on the large sparse model; issues #1716 and
 # #1717). Each case loads the real model, so run them only when comparing

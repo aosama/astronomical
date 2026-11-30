@@ -38,6 +38,12 @@ pub struct MemoryReserveSnapshot {
     pub unneeded_bytes: u64,
     /// Leftover budget that may pin retained expert layers in MLX.
     pub retained_expert_budget_bytes: u64,
+    /// Part of the limit left unused so memory macOS has wired stays under
+    /// the line where it stops keeping MLX's memory wired.
+    pub system_wired_reserve_bytes: u64,
+    /// Room kept free for the `mlx_buffer_cache`, so a finished step's
+    /// buffers can be reused. It is not active memory.
+    pub mlx_buffer_cache_bytes: u64,
 }
 
 impl MemoryReserveSnapshot {
@@ -61,6 +67,8 @@ impl MemoryReserveSnapshot {
             complete_layer_stream_slot_bytes: accounts.stream_slot_bytes,
             unneeded_bytes: accounts.unassigned_bytes,
             retained_expert_budget_bytes: accounts.kept_weight_capacity_bytes,
+            system_wired_reserve_bytes: accounts.system_wired_reserve_bytes,
+            mlx_buffer_cache_bytes: accounts.mlx_buffer_cache_bytes,
         }
     }
 
@@ -80,6 +88,8 @@ impl MemoryReserveSnapshot {
             unneeded_bytes: mlx_active_memory_ceiling_bytes
                 .saturating_sub(model_core_payload_bytes),
             retained_expert_budget_bytes: 0,
+            system_wired_reserve_bytes: 0,
+            mlx_buffer_cache_bytes: 0,
         }
     }
 }
