@@ -24,7 +24,7 @@ use serde_yaml::Value;
 use workflow_job_gate_assertions::{
     assert_macos_concurrency_never_cancels_in_flight_runs,
     assert_macos_jobs_keep_hard_caps_and_fail_closed_authority,
-    assert_neural_engine_static_and_config_contract_lanes_are_gated,
+    assert_neural_engine_and_config_contract_lanes_are_gated,
 };
 
 #[test]
@@ -138,7 +138,7 @@ fn required_jobs_keep_names_timeouts_and_fail_closed_authority() {
     );
     assert_macos_jobs_keep_hard_caps_and_fail_closed_authority(&workflow);
     assert_macos_concurrency_never_cancels_in_flight_runs(&workflow);
-    assert_neural_engine_static_and_config_contract_lanes_are_gated(&workflow);
+    assert_neural_engine_and_config_contract_lanes_are_gated(&workflow);
 }
 
 #[test]

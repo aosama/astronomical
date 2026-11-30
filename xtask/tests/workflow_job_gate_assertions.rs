@@ -64,22 +64,17 @@ pub(crate) fn assert_macos_concurrency_never_cancels_in_flight_runs(workflow: &V
     );
 }
 
-pub(crate) fn assert_neural_engine_static_and_config_contract_lanes_are_gated(workflow: &Value) {
-    let static_job = required_job(workflow, "static");
+pub(crate) fn assert_neural_engine_and_config_contract_lanes_are_gated(workflow: &Value) {
     let neural_engine_job = required_job(workflow, "neural-engine");
     assert_eq!(
         required_text(neural_engine_job, "name", "job neural-engine"),
         "Neural Engine, kernel and tooling checks",
         "the neural-engine lane name changed"
     );
-    assert!(
-        required_text(static_job, "if", "job static").contains("needs.detect-changes.result =="),
-        "static checks must require successful classification"
-    );
     let config_contracts_job = required_job(workflow, "config-contracts");
     assert_eq!(
         required_text(config_contracts_job, "name", "job config-contracts"),
-        "Configuration contracts",
+        "Formatting and configuration contracts",
         "the config-contracts lane name changed"
     );
     assert_eq!(
@@ -96,4 +91,16 @@ pub(crate) fn assert_neural_engine_static_and_config_contract_lanes_are_gated(wo
             .contains("needs.detect-changes.result =="),
         "config contracts must require successful classification"
     );
+    // The formatting check has no job of its own, so it must stay a step here.
+    let mut checks_formatting = false;
+    for contracts_step in config_contracts_job
+        .get("steps")
+        .and_then(Value::as_sequence)
+        .expect("the config-contracts job has steps")
+    {
+        if let Some(step_text) = contracts_step.get("run").and_then(Value::as_str) {
+            checks_formatting |= step_text.contains("cargo fmt --all -- --check");
+        }
+    }
+    assert!(checks_formatting, "no lane checks Rust formatting any more");
 }

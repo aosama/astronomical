@@ -16,20 +16,17 @@ use contract_support::{
 use workflow_verdict_scenarios::assert_verdict_script_decides_every_scenario;
 
 /// The lanes the verdict must fan in, in workflow order: the classifier, the
-/// macOS build job, the four per-tier test lanes the
+/// macOS build job, the unit and integration test lanes the
 /// macOS build feeds, the Neural Engine crate lane, the second macOS contract
 /// job, and the three ubuntu lanes. A lane removed from this list escapes the
 /// merge gate entirely.
-const EXPECTED_VERDICT_LANES: [&str; 13] = [
+const EXPECTED_VERDICT_LANES: [&str; 10] = [
     "detect-changes",
     "rust-core",
     "unit-tests",
     "integration-tests",
-    "rest-contracts",
-    "e2e-journeys",
     "neural-engine",
     "swift-node",
-    "static",
     "config-contracts",
     "notices-freshness",
     "catalog-check",
@@ -114,20 +111,16 @@ fn verdict_fan_in_fails_closed_over_every_lane() {
             && verdict_text.contains("skipped while classification requires a plugin check"),
         "the opencode-plugin lane may skip without the classifier's consent"
     );
-    for lane in ["static", "config-contracts"] {
-        assert!(
-            verdict_text.contains(&format!("lane={lane}")),
-            "the {lane} lane escaped the verdict"
-        );
-    }
+    assert!(
+        verdict_text.contains("lane=config-contracts"),
+        "the config-contracts lane escaped the verdict"
+    );
 }
 
-const MACOS_GATED_LANES: [&str; 7] = [
+const MACOS_GATED_LANES: [&str; 5] = [
     "rust-core",
     "unit-tests",
     "integration-tests",
-    "rest-contracts",
-    "e2e-journeys",
     "neural-engine",
     "swift-node",
 ];
@@ -163,7 +156,6 @@ fn verdict_passes_with_swift_lane(swift_node_required: &str, swift_node_result: 
             swift_node_required,
         )
         .replace("${{ needs.detect-changes.result }}", "success")
-        .replace("${{ needs.static.result }}", "success")
         .replace("${{ needs.config-contracts.result }}", "success")
         .replace("${{ needs.swift-node.result }}", swift_node_result);
     script = with_untouched_linux_lanes_skipped(script);
@@ -226,14 +218,6 @@ fn with_full_rust_test_selection(script: String) -> String {
             "${{ needs.detect-changes.outputs.rust_core_required }}",
             "true",
         )
-        .replace(
-            "${{ needs.detect-changes.outputs.rest_contracts_required }}",
-            "true",
-        )
-        .replace(
-            "${{ needs.detect-changes.outputs.e2e_journeys_required }}",
-            "true",
-        )
         // A full run also opens the lane of checks that follow one part each.
         .replace(
             "${{ needs.detect-changes.outputs.changed_part_checks_required }}",
@@ -245,8 +229,6 @@ fn with_full_rust_test_selection(script: String) -> String {
 /// lanes verify, and the result every macOS lane reported.
 struct SelectionScenario {
     rust_core_required: &'static str,
-    rest_contracts_required: &'static str,
-    e2e_journeys_required: &'static str,
     lane_results: &'static [(&'static str, &'static str)],
 }
 
@@ -270,16 +252,7 @@ fn verdict_passes_with_selection(selection_scenario: &SelectionScenario) -> bool
             "${{ needs.detect-changes.outputs.rust_core_required }}",
             selection_scenario.rust_core_required,
         )
-        .replace(
-            "${{ needs.detect-changes.outputs.rest_contracts_required }}",
-            selection_scenario.rest_contracts_required,
-        )
-        .replace(
-            "${{ needs.detect-changes.outputs.e2e_journeys_required }}",
-            selection_scenario.e2e_journeys_required,
-        )
         .replace("${{ needs.detect-changes.result }}", "success")
-        .replace("${{ needs.static.result }}", "success")
         .replace("${{ needs.config-contracts.result }}", "success");
     script = with_untouched_linux_lanes_skipped(script);
     for lane in MACOS_GATED_LANES {
@@ -302,54 +275,34 @@ fn verdict_passes_with_selection(selection_scenario: &SelectionScenario) -> bool
         .success()
 }
 
-/// A Swift-only pull request selects no package: the build and every Rust
-/// lane skip, and the gate still passes on the Swift and xtask lanes.
+/// A Swift-only pull request selects no package: the build and both Rust
+/// test lanes skip, and the gate still passes on the lanes that ran.
 #[test]
 fn should_pass_a_pull_request_whose_selection_leaves_out_every_rust_lane() {
     assert!(verdict_passes_with_selection(&SelectionScenario {
         rust_core_required: "false",
-        rest_contracts_required: "false",
-        e2e_journeys_required: "false",
         lane_results: &[
             ("rust-core", "skipped"),
             ("unit-tests", "skipped"),
             ("integration-tests", "skipped"),
-            ("rest-contracts", "skipped"),
-            ("e2e-journeys", "skipped"),
         ],
     }));
 }
 
-#[test]
-fn should_pass_a_selection_without_the_daemon_that_skips_rest_and_e2e() {
-    assert!(verdict_passes_with_selection(&SelectionScenario {
-        rust_core_required: "true",
-        rest_contracts_required: "false",
-        e2e_journeys_required: "false",
-        lane_results: &[("rest-contracts", "skipped"), ("e2e-journeys", "skipped")],
-    }));
-}
-
-/// The selection may only leave out the lanes its own flags name: a skipped
+/// The selection may only leave out the lanes its own flag names: a skipped
 /// lane it required, or a skipped lane it never mentions, still fails.
 #[test]
 fn should_fail_a_lane_skipped_while_the_selection_requires_it() {
     assert!(!verdict_passes_with_selection(&SelectionScenario {
         rust_core_required: "true",
-        rest_contracts_required: "true",
-        e2e_journeys_required: "false",
-        lane_results: &[("rest-contracts", "skipped"), ("e2e-journeys", "skipped")],
-    }));
-    assert!(!verdict_passes_with_selection(&SelectionScenario {
-        rust_core_required: "true",
-        rest_contracts_required: "true",
-        e2e_journeys_required: "true",
         lane_results: &[("rust-core", "skipped")],
     }));
     assert!(!verdict_passes_with_selection(&SelectionScenario {
+        rust_core_required: "true",
+        lane_results: &[("integration-tests", "skipped")],
+    }));
+    assert!(!verdict_passes_with_selection(&SelectionScenario {
         rust_core_required: "false",
-        rest_contracts_required: "false",
-        e2e_journeys_required: "false",
         lane_results: &[("neural-engine", "skipped")],
     }));
 }
@@ -358,13 +311,11 @@ fn should_fail_a_lane_skipped_while_the_selection_requires_it() {
 fn should_fail_a_selected_lane_that_ran_and_failed() {
     assert!(!verdict_passes_with_selection(&SelectionScenario {
         rust_core_required: "true",
-        rest_contracts_required: "false",
-        e2e_journeys_required: "false",
-        lane_results: &[
-            ("unit-tests", "failure"),
-            ("rest-contracts", "skipped"),
-            ("e2e-journeys", "skipped")
-        ],
+        lane_results: &[("unit-tests", "failure")],
+    }));
+    assert!(!verdict_passes_with_selection(&SelectionScenario {
+        rust_core_required: "true",
+        lane_results: &[("integration-tests", "failure")],
     }));
 }
 
@@ -414,7 +365,6 @@ fn verdict_passes_with_linux_lane(
             "false",
         )
         .replace("${{ needs.detect-changes.result }}", "success")
-        .replace("${{ needs.static.result }}", "success")
         .replace("${{ needs.config-contracts.result }}", "success")
         .replace(
             &format!(
@@ -569,7 +519,6 @@ fn verdict_passes_with_changed_part_checks(
         )
         .replace("${{ needs.neural-engine.result }}", neural_engine_result)
         .replace("${{ needs.detect-changes.result }}", "success")
-        .replace("${{ needs.static.result }}", "success")
         .replace("${{ needs.config-contracts.result }}", "success");
     script = with_untouched_linux_lanes_skipped(script);
     for lane in MACOS_GATED_LANES {
