@@ -45,7 +45,8 @@ jobs:
     runs-on: ubuntu-24.04
     # A `github_actions_cache` miss compiles xtask first, and a hosted image without the pinned
     # toolchain makes rustup download it before that compile; the cap covers both
-    # plus the policy contracts, with margin for a cold registry.
+    # with margin for a cold registry. Nothing but classifying the change belongs
+    # in this job: every lane waits for it.
     timeout-minutes: 5
     # A stalled `github_actions_cache` download must fall through to that compile rather than use
     # up this cap: the default retry window is longer than the cap itself.
@@ -102,9 +103,6 @@ jobs:
       - name: Name the tree under test
         id: head-tree
         run: printf 'tree_id=%s\n' "$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
-      - name: Run pull request policy contracts
-        run: node --test --test-reporter=spec .github/scripts/pull-request-issue-compliance.test.js .github/scripts/pull-request-issue-compliance-publish.test.js
-        timeout-minutes: 2
 
   # The merge gate keys on the "CI verdict" fan-in job below, not on this
   # job's name: this job may split or rename without branch-protection
@@ -853,6 +851,12 @@ jobs:
         run: |
           cargo fmt --all -- --check
         timeout-minutes: 3
+      # These tested the pull request policy scripts inside the classifier job
+      # until 2026-11-30. Every lane waits for that job, and these are a check,
+      # not part of classifying the change, so they run here.
+      - name: Run pull request policy contracts
+        run: node --test --test-reporter=spec .github/scripts/pull-request-issue-compliance.test.js .github/scripts/pull-request-issue-compliance-publish.test.js
+        timeout-minutes: 2
       - name: Run workflow contracts
         run: |
           cargo test --locked -p xtask --test workflow_structural_contract
