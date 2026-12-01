@@ -488,3 +488,32 @@
   font-size: 14px;
   resize: vertical;
 }
+
+/* The work folder button grows from an icon to an icon and a name once a
+   folder is chosen, so the name is read at a glance without a tooltip. */
+.composer__work-folder {
+  width: auto;
+  min-width: 32px;
+  max-width: 200px;
+  padding: 0 9px;
+}
+
+.composer__work-folder[hidden] {
+  display: none;
+}
+
+.composer__work-folder-name {
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer__work-folder-name[hidden] {
+  display: none;
+}
+
+/* Ground Control has its own tools and no work folder. */
+#app.app--helper .composer__work-folder {
+  display: none;
+}

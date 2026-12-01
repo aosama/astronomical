@@ -28,6 +28,8 @@ import { ChatRole } from "./ChatRole";
 import { CommunityInviteCard, replyJustFinished } from "./CommunityInviteCard";
 import { DISCORD_INVITE_URL, HELP_URL } from "./ProjectLinks";
 import { SidebarCornerMenu } from "./SidebarCornerMenu";
+import { WorkFolderControl } from "./workfolder/WorkFolderControl";
+import { workFolderTools } from "./workfolder/WorkFolderTools";
 import { AstronomicalGuideClient } from "./groundcontrol/AstronomicalGuideClient";
 import { CheckAstronomicalTool } from "./groundcontrol/CheckAstronomicalTool";
 import { CodingToolConnectionTool } from "./groundcontrol/CodingToolConnectionTool";
@@ -245,6 +247,7 @@ export function bootChatClient(): AppShell {
         new ReadChosenFileTool(bridge),
         new DescribeChosenImageTool(client, bridge),
         new SearchConversationsTool(bridge),
+        ...workFolderTools(bridge),
       ]),
       (imageName) => bridge.loadGeneratedImage(imageName),
       groundControl,
@@ -298,6 +301,12 @@ export function bootChatClient(): AppShell {
     openModelsPage: () => host.postAction("openExternal", "", `${config.daemonBaseURL}/download-models`),
   });
   wireProblemReports(controller, config, host, astro);
+  const workFolderControl = new WorkFolderControl(
+    requireElement<HTMLButtonElement>('[data-testid="composer-work-folder"]'),
+    requireElement<HTMLElement>('[data-testid="composer-work-folder-name"]'),
+    bridge,
+  );
+  controller.subscribe((publishedState) => workFolderControl.showConversation(publishedState.activeSessionID));
   groundControlLink.conversationID = () => astro.groundControlConversationID;
   const askGroundControl = wireGroundControl(controller, astro, composerField);
   wireSidebarCorner(requireElement<HTMLElement>("#sidebar"), astro, host, `${config.daemonBaseURL}/download-models`, askGroundControl);

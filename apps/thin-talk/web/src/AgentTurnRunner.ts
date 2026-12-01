@@ -222,7 +222,7 @@ export class AgentTurnRunner implements ChatStreamer {
     };
     return new Agent({
       initialState: {
-        systemPrompt: helperInstructions ?? astroInstructions(offeredTools.length > 0),
+        systemPrompt: helperInstructions ?? astroInstructions(offeredTools.map((offeredTool) => offeredTool.name)),
         model,
         tools: offeredTools.map((offeredTool) => agentTool(offeredTool, { conversationID: request.conversationID, modelID: request.modelID })),
         messages: agentHistory(request.messages.slice(0, -1), model, offeredTools.length > 0, recalledImagesByName),

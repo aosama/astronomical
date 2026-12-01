@@ -52,7 +52,10 @@ public struct CommandRunner: @unchecked Sendable {
 
   /// Runs the command and waits for it. Blocks its thread, so the caller
   /// keeps it off the main one.
-  public func run(_ command: String, in workFolder: WorkFolder, timeoutSeconds requestedTimeout: Int?, allowsInternet: Bool) -> CommandResult {
+  public func run(
+    _ command: String, in workFolder: WorkFolder, timeoutSeconds requestedTimeout: Int?, allowsInternet: Bool,
+    stop: CommandStop = CommandStop()
+  ) -> CommandResult {
     if Self.needsDeveloperTools(command), !hasDeveloperTools() {
       offerDeveloperTools()
       return CommandResult(
@@ -78,6 +81,7 @@ public struct CommandRunner: @unchecked Sendable {
     process.standardError = outputPipe
     do {
       try process.run()
+      stop.watch(process)
     } catch {
       return CommandResult(output: "The command could not be started: \(error.localizedDescription)", exitCode: nil, didTimeOut: false)
     }
@@ -183,6 +187,36 @@ public struct CommandRunner: @unchecked Sendable {
     guard let resolvedPointer = realpath(path, nil) else { return path }
     defer { free(resolvedPointer) }
     return String(cString: resolvedPointer)
+  }
+}
+
+/// Ends a running command from another thread: the person pressed Stop, and
+/// a program left running would keep working, and keep the answer waiting,
+/// until its time limit.
+public final class CommandStop: @unchecked Sendable {
+  private let lock = NSLock()
+  private var watchedProcess: Process?
+  private var wasRequested = false
+
+  public init() {}
+
+  /// Stops the command now, or as soon as it starts.
+  public func request() {
+    lock.lock()
+    wasRequested = true
+    let runningProcess = watchedProcess
+    lock.unlock()
+    runningProcess?.terminate()
+  }
+
+  fileprivate func watch(_ process: Process) {
+    lock.lock()
+    watchedProcess = process
+    let wasAlreadyRequested = wasRequested
+    lock.unlock()
+    if wasAlreadyRequested {
+      process.terminate()
+    }
   }
 }
 

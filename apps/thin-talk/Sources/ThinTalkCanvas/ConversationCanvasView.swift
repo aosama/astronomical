@@ -292,7 +292,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
   private let generatedImageStore: GeneratedImageStore
   private let assetRegistry: TranscriptAssetRegistry
   private let restartEngine: (@MainActor () -> Void)?
-  private let webViewProvider: () -> WKWebView?
+  let webViewProvider: () -> WKWebView?
   /// Hands over, once, the folder a Development export-folder link named.
   private let takeFolderForNextExport: () -> URL?
   private let onPageLoaded: () -> Void
@@ -300,7 +300,10 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
   /// Session ops that show the user a sheet or a panel. They run on the main
   /// thread and may wait minutes for an answer, unlike file ops.
   private static let hostToolOps: Set<String> = ["useHostTool", "cancelHostToolCall"]
-  private let codingToolConnector: CodingToolConnector
+  let codingToolConnector: CodingToolConnector
+  private(set) lazy var workFolderToolHost = WorkFolderToolHost(
+    store: WorkFolderStore(directory: sessionFileStore.workFoldersDirectory),
+    windowProvider: { [weak self] in self?.webViewProvider()?.window })
   private lazy var toolHost = ThinTalkToolHost(windowProvider: { [weak self] in self?.webViewProvider()?.window })
   private let conversationContextMenu = ConversationContextMenu()
 
@@ -358,8 +361,8 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
       handleHostToolCall(callID: callID, op: op, payloadObject: envelope["payload"] as? [String: Any])
       return
     }
-    if op == "connectCodingTool" {
-      handleCodingToolCall(callID: callID, payloadObject: envelope["payload"] as? [String: Any])
+    if Self.sheetCallOps.contains(op) {
+      handleSheetCall(callID: callID, op: op, payloadObject: envelope["payload"] as? [String: Any])
       return
     }
     if op == "showConversationMenu" {
@@ -505,6 +508,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
       if let cancelledCallID = payloadObject?["callId"] as? String {
         toolHost.cancel(callID: cancelledCallID)
         codingToolConnector.cancel(callID: cancelledCallID)
+        workFolderToolHost.cancel(callID: cancelledCallID)
       }
       settleSessionCall(callID: callID, outcome: .success("null"))
       return
@@ -514,19 +518,6 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
       let toolOutcome = await self.toolHost.use(toolName: toolName, conversationID: conversationID, callID: callID)
       let encodedOutcome = Result { try self.encodedJSONString(toolOutcome.bridgePayload) }
         .mapError { SessionBridgeFailure(message: "useHostTool could not encode its outcome: \($0)") }
-      self.settleSessionCall(callID: callID, outcome: encodedOutcome.map { Optional($0) })
-    }
-  }
-
-  /// Connecting a coding tool shows its own sheet and may write a settings
-  /// file, so it runs on the main thread and settles when that is done.
-  private func handleCodingToolCall(callID: String, payloadObject: [String: Any]?) {
-    Task { @MainActor [weak self] in
-      guard let self else { return }
-      let connectionOutcome = await self.codingToolConnector.perform(
-        toolName: payloadObject?["toolName"] as? String ?? "", action: payloadObject?["action"] as? String ?? "", callID: callID)
-      let encodedOutcome = Result { try self.encodedJSONString(connectionOutcome) }
-        .mapError { SessionBridgeFailure(message: "connectCodingTool could not encode its outcome: \($0)") }
       self.settleSessionCall(callID: callID, outcome: encodedOutcome.map { Optional($0) })
     }
   }
@@ -575,7 +566,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     }
   }
 
-  private func settleSessionCall(callID: String, outcome: Result<String?, SessionBridgeFailure>) {
+  func settleSessionCall(callID: String, outcome: Result<String?, SessionBridgeFailure>) {
     guard let webView = webViewProvider() else { return }
     let script: String
     switch outcome {
@@ -659,7 +650,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
 
   // MARK: - JSON helpers
 
-  private nonisolated func encodedJSONString(_ object: some Encodable) throws -> String {
+  nonisolated func encodedJSONString(_ object: some Encodable) throws -> String {
     let data = try JSONSerialization.data(withJSONObject: object)
     return String(decoding: data, as: UTF8.self)
   }

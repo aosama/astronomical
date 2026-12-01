@@ -91,6 +91,18 @@ final class CommandRunnerTests: XCTestCase {
     XCTAssertLessThan(Date().timeIntervalSince(startedAt), 10)
   }
 
+  func test_should_end_a_running_command_when_the_person_stops_it() {
+    let stop = CommandStop()
+    DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { stop.request() }
+    let startedAt = Date()
+    let result = runner().run("echo started; sleep 30; echo never", in: workFolder, timeoutSeconds: 60, allowsInternet: false, stop: stop)
+    XCTAssertLessThan(Date().timeIntervalSince(startedAt), 10)
+    XCTAssertFalse(result.output.contains("never"))
+    let stoppedBeforeStarting = CommandStop()
+    stoppedBeforeStarting.request()
+    XCTAssertFalse(runner().run("sleep 30; echo never", in: workFolder, timeoutSeconds: 60, allowsInternet: false, stop: stoppedBeforeStarting).output.contains("never"))
+  }
+
   func test_should_keep_only_the_end_of_very_long_output() {
     let result = run("for i in $(seq 1 5000); do echo \"line $i\"; done")
     XCTAssertTrue(result.output.hasPrefix("[Earlier output was left out; this is the end of it.]\nline "), String(result.output.prefix(80)))
