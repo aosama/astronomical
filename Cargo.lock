@@ -1291,6 +1291,7 @@ dependencies = [
  "text-generation",
  "thiserror",
  "tokenizers",
+ "tracing",
 ]
 
 [[package]]

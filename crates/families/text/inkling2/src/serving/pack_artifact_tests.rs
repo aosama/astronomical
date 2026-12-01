@@ -5,7 +5,7 @@ use text_generation::generation_loop::serving_artifact::TextServingArtifact;
 use super::ValidatedInkling2Artifact;
 use crate::pack::UnservablePack;
 
-/// The language-model half of the published pack's `config.json`.
+/// The published pack's `config.json`, without its drafter section.
 const PACK_CONFIG: &str = include_str!("../fixtures/pack_config.json");
 
 /// A folder holding `config_text` and two stand-in weight files of three
@@ -50,8 +50,27 @@ fn should_read_the_packs_limits_and_weight_files() {
     assert_eq!(artifact.end_of_sequence_token_ids(), &[7, 9]);
     assert_eq!(artifact.shard_count(), 2);
     assert_eq!(artifact.total_payload_bytes(), 7);
+    // The published pack has a tower, so its picture rows are kept, each a
+    // row of the language model's width.
+    let picture_contract = artifact
+        .persistent_visual_embedding_model_contract()
+        .expect("a pack with a tower keeps its picture rows");
+    assert_eq!(picture_contract.visual_embedding_hidden_size(), 2304);
+}
+
+#[test]
+fn should_keep_no_picture_rows_for_a_text_only_pack() {
+    let mut config: serde_json::Value = serde_json::from_str(PACK_CONFIG).expect("JSON");
+    config
+        .as_object_mut()
+        .expect("an object")
+        .remove("vision_config");
+    let pack_directory = pack_folder("text-only", &config.to_string());
+    let artifact = ValidatedInkling2Artifact::validate(&pack_directory, "publisher/pack", vec![1]);
+    std::fs::remove_dir_all(&pack_directory).expect("the pack folder is removed");
     assert!(
         artifact
+            .expect("the pack is served")
             .persistent_visual_embedding_model_contract()
             .is_none()
     );

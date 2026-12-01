@@ -21,7 +21,7 @@ use text_generation::{RequestDecoderStateStack, TextInferenceRequest};
 
 use super::engine::Inkling2EngineRequest;
 use super::memory_budget::{PictureMemoryCost, RequestMemoryCost, ResidentMemoryBudget};
-use super::picture_tower::PictureTower;
+use super::picture_tower::{PictureTower, SavedPictureRows};
 use crate::network::{GraphEvaluation, LanguageModel};
 use crate::plan::ForwardPlan;
 use crate::request_memory::{Inkling2RequestMemory, persistence_layout};
@@ -151,6 +151,7 @@ impl Inkling2LoadedModel {
     pub(super) fn picture_rows_of(
         &mut self,
         inference_request: &TextInferenceRequest,
+        saved_picture_rows: Option<SavedPictureRows<'_>>,
     ) -> Result<Option<MlxArray>, InferenceEngineError> {
         let processed_images = inference_request.processed_visual_images();
         if processed_images.is_empty() {
@@ -177,7 +178,7 @@ impl Inkling2LoadedModel {
             )));
         }
         let picture_rows = picture_tower
-            .picture_rows(&self.runtime, processed_images)
+            .picture_rows(&self.runtime, processed_images, saved_picture_rows)
             .map_err(fatal_runtime_error)?;
         Ok(Some(picture_rows))
     }

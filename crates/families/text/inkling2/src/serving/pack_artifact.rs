@@ -85,13 +85,19 @@ impl TextServingArtifact for ValidatedInkling2Artifact {
         self.shard_count
     }
 
-    /// No picture's rows are kept in the `astro_ssd_prompt_cache` yet: a
-    /// request's pictures run through the tower every time (issue #2775,
-    /// the step after images).
+    /// A pack with a vision tower keeps each picture's rows in the
+    /// `astro_ssd_prompt_cache`, one row of the language model's width a
+    /// region. A picture never has more rows than a prompt has positions.
     fn persistent_visual_embedding_model_contract(
         &self,
     ) -> Option<PersistentVisualEmbeddingModelContract> {
-        None
+        self.description.vision?;
+        Some(PersistentVisualEmbeddingModelContract::new(
+            self.model_id.clone(),
+            self.revision.clone(),
+            usize::try_from(self.description.hidden_size).ok()?,
+            self.maximum_position_count as usize,
+        ))
     }
 
     fn maximum_position_count(&self) -> u32 {
