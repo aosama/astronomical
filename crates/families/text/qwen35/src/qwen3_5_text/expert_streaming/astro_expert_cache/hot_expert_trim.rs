@@ -26,6 +26,7 @@
 //! time after the layers left with nothing are dropped, so the memory a
 //! rebuild needs beside the table it replaces is at most one layer's table.
 
+use engine_core::expert_paging::ExpertSlotPage;
 use engine_core::expert_paging::{ExpertWeightPage, RetainedExpertReclamation};
 use runtime_integration::MlxRuntime;
 
@@ -342,8 +343,8 @@ fn weights_holding_only(
     kept_slots: &[usize],
 ) -> Result<Qwen3_5PagedExpertWeights, String> {
     let kept_weights = table_weights
-        .select_experts(runtime, kept_slots)
-        .map_err(|paging_error| paging_error.to_string())?;
+        .gather_slots(runtime, kept_slots)
+        .map_err(|gather_error| gather_error.to_string())?;
     materialize_and_detach_table_weights(runtime, &kept_weights)
         .map_err(|runtime_error| runtime_error.to_string())?;
     Ok(kept_weights)

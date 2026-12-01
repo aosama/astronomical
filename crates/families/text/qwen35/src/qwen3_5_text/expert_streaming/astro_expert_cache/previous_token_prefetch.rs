@@ -3,6 +3,7 @@
 //! These methods never evict an occupied warm slot. A miss that does not fit
 //! leftover capacity is dropped so the current native route keeps its pages.
 
+use engine_core::expert_paging::ExpertSlotPage;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::AstroExpertCache;
@@ -55,13 +56,9 @@ impl AstroExpertCache {
             let Some(slot) = free_slot_iter.next() else {
                 break;
             };
-            super::slot_writes::write_expert_into_slot(
-                runtime,
-                &mut table.weights,
-                streamed_weights,
-                expert_row,
-                slot,
-            )?;
+            table
+                .weights
+                .write_expert_into_slot(runtime, streamed_weights, expert_row, slot)?;
             table.expert_id_by_slot[slot] = Some(expert_id);
             table.slot_by_expert_id.insert(expert_id, slot);
             table.read_count_by_slot[slot] = 0;

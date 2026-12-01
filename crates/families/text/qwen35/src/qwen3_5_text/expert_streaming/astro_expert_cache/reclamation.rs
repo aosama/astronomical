@@ -1,6 +1,7 @@
 //! Capacity enforcement for the retained experts of the astro expert cache: the
 //! whole-table eviction order and the admission check the insert path uses.
 
+use engine_core::expert_paging::ExpertSlotPage;
 use mlx_bridge::MlxArray;
 
 use engine_core::expert_paging::{AstroExpertCacheStatistics, RetainedExpertReclamation};
@@ -49,7 +50,7 @@ impl AstroExpertCache {
         arrays: &mut Vec<&'weights MlxArray>,
     ) {
         for table in self.tables_by_layer.iter().flatten() {
-            table.weights.append_array_references(arrays);
+            table.weights.append_page_arrays(arrays);
         }
     }
 
