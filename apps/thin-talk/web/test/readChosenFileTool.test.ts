@@ -21,10 +21,10 @@ test("should_return_the_chosen_files_contents_in_one_host_call", async () => {
 });
 
 test("should_tell_a_refusal_apart_from_a_tool_the_user_never_saw", async () => {
-  await assert.rejects(readTool({ outcome: "refused" }).execute({}, new AbortController().signal, TURN_CONTEXT), /did not allow "Read a file"/);
+  await assert.rejects(readTool({ outcome: "refused" }).execute({}, new AbortController().signal, TURN_CONTEXT), /chose not to allow "Read a file"/);
   await assert.rejects(
     readTool({ outcome: "unavailable", reason: "the conversation window is closed" }).execute({}, new AbortController().signal, TURN_CONTEXT),
-    /not available right now \(the conversation window is closed\)\. The user was not asked/,
+    /not available right now \(the conversation window is closed\)\. The person was not asked/,
   );
   await assert.rejects(readTool({ outcome: "nothingChosen" }).execute({}, new AbortController().signal, TURN_CONTEXT), /did not choose anything/);
 });

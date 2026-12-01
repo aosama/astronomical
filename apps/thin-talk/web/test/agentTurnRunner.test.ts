@@ -10,6 +10,7 @@ import type { ChatStreamRequest } from "../src/ChatStreamer";
 import { DaemonClient } from "../src/DaemonClient";
 import type { ConversationTool } from "../src/ConversationTool";
 import { ToolCatalog } from "../src/ToolCatalog";
+import { AstroRole } from "../src/astro/AstroRole";
 import { DAEMON_BASE_URL, type RecordedChatRequest, ScriptedChatFetch, chunkLine, toolCallLine, waitUntil } from "./support/scriptedChatFetch";
 import { MAXIMUM_TOOL_ROUNDS_PER_TURN, TOOL_ROUND_LIMIT_REASON } from "../src/ToolLimits";
 import { CurrentTimeTool } from "../src/CurrentTimeTool";
@@ -25,7 +26,7 @@ function turnRunner(availableTools: ConversationTool[] = []): AgentTurnRunner {
     new DaemonClient(
       new AppConfig({ daemonBaseURL: DAEMON_BASE_URL, expectedChannel: "development", expectedStateDirectory: "~/.astronomical-dev" }),
     ),
-    new ToolCatalog(availableTools),
+    [new AstroRole(new ToolCatalog(availableTools))],
   );
 }
 
@@ -444,7 +445,7 @@ test("should_show_a_seeing_model_only_the_two_latest_generated_images_again", as
   const loadedImageNames: string[] = [];
   const runner = new AgentTurnRunner(
     new DaemonClient(new AppConfig({ daemonBaseURL: DAEMON_BASE_URL, expectedChannel: "development", expectedStateDirectory: "~/.astronomical-dev" })),
-    new ToolCatalog([new CurrentTimeTool()]),
+    [new AstroRole(new ToolCatalog([new CurrentTimeTool()]))],
     async (imageName) => {
       loadedImageNames.push(imageName);
       return { base64: `IMAGE-${imageName.slice(-5, -4)}`, mimeType: "image/png" };
@@ -467,7 +468,7 @@ test("should_load_no_images_for_a_model_that_cannot_see_or_when_tools_are_off", 
   const loadedImageNames: string[] = [];
   const runner = new AgentTurnRunner(
     new DaemonClient(new AppConfig({ daemonBaseURL: DAEMON_BASE_URL, expectedChannel: "development", expectedStateDirectory: "~/.astronomical-dev" })),
-    new ToolCatalog([new CurrentTimeTool()]),
+    [new AstroRole(new ToolCatalog([new CurrentTimeTool()]))],
     async (imageName) => {
       loadedImageNames.push(imageName);
       return null;
@@ -488,7 +489,7 @@ test("should_load_no_images_for_a_model_that_cannot_see_or_when_tools_are_off", 
 test("should_answer_even_when_a_recalled_image_cannot_be_read", async () => {
   const runner = new AgentTurnRunner(
     new DaemonClient(new AppConfig({ daemonBaseURL: DAEMON_BASE_URL, expectedChannel: "development", expectedStateDirectory: "~/.astronomical-dev" })),
-    new ToolCatalog([new CurrentTimeTool()]),
+    [new AstroRole(new ToolCatalog([new CurrentTimeTool()]))],
     async () => { throw new Error("the image was deleted"); },
   );
   new ScriptedChatFetch([{ lines: [chunkLine({ content: "It was a rose." }, "stop")] }]).install();
@@ -503,7 +504,7 @@ test("should_send_nothing_when_stopped_while_earlier_images_load", async () => {
   const stopController = new AbortController();
   const runner = new AgentTurnRunner(
     new DaemonClient(new AppConfig({ daemonBaseURL: DAEMON_BASE_URL, expectedChannel: "development", expectedStateDirectory: "~/.astronomical-dev" })),
-    new ToolCatalog([new CurrentTimeTool()]),
+    [new AstroRole(new ToolCatalog([new CurrentTimeTool()]))],
     async () => {
       stopController.abort();
       return { base64: "IMAGE", mimeType: "image/png" };
@@ -521,7 +522,7 @@ test("should_load_no_images_when_the_catalog_offers_the_turn_no_tools", async ()
   const loadedImageNames: string[] = [];
   const runner = new AgentTurnRunner(
     new DaemonClient(new AppConfig({ daemonBaseURL: DAEMON_BASE_URL, expectedChannel: "development", expectedStateDirectory: "~/.astronomical-dev" })),
-    new ToolCatalog([]),
+    [new AstroRole(new ToolCatalog([]))],
     async (imageName) => {
       loadedImageNames.push(imageName);
       return null;

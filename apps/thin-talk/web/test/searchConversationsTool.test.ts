@@ -51,7 +51,7 @@ test("should_refuse_an_empty_query_before_asking_and_stop_when_not_allowed", asy
   const tool = new SearchConversationsTool(searchBridge(false, sentRequests));
   await assert.rejects(tool.execute({ query: "  " }, new AbortController().signal, { conversationID: "current", modelID: "m" }), /needs a word or phrase/);
   assert.equal(sentRequests.length, 0);
-  await assert.rejects(tool.execute({ query: "balcony" }, new AbortController().signal, { conversationID: "current", modelID: "m" }), /did not allow/);
+  await assert.rejects(tool.execute({ query: "balcony" }, new AbortController().signal, { conversationID: "current", modelID: "m" }), /chose not to allow/);
   assert.deepEqual(sentRequests.map((request) => request.op), ["useHostTool"]);
 });
 

@@ -117,7 +117,7 @@ test("should_tell_the_model_when_the_reader_does_not_allow_the_file", async () =
   await waitFor(() => toolStepRows()[0]?.dataset.state === "failed", "the refused step");
   await waitFor(() => daemon.chatRequestBodies().length === 2, "the model to hear about the refusal");
   const followUpMessages = daemon.chatRequestBodies()[1]?.["messages"] as { content: string }[];
-  assert.match(followUpMessages[followUpMessages.length - 1]?.content ?? "", /did not allow/);
+  assert.match(followUpMessages[followUpMessages.length - 1]?.content ?? "", /chose not to allow/);
   assert.equal(host.receivedRequests.filter((request) => request.op === "useHostTool").length, 1, "one sheet, and the model was told not to ask again");
 }, { timeout: 30_000 });
 

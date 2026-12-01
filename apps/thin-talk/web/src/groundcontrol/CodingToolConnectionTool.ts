@@ -1,5 +1,6 @@
 import type { ConversationTool, ToolParametersSchema } from "../ConversationTool";
 import type { SessionBridge } from "../SessionBridge";
+import { errorForUnfinishedToolUse } from "../roles/HostAnswer";
 
 /** The tools the app can connect, as the host names them. The host keeps
  * its own list and refuses any other name; a contract test holds the two
@@ -97,12 +98,15 @@ export class CodingToolConnectionTool implements ConversationTool {
         return `${toolName}'s settings (${settingsFile}) are back as they were before Astronomical connected it.`;
       case "nothingToUndo":
         return `Astronomical has not connected ${toolName} from this app, so there is nothing to put back. Nothing was changed.`;
-      case "refused":
-        throw new Error(`You pressed Cancel, so ${toolName}'s settings were not changed. Tell the person exactly that, speaking to them as "you", and that they can ask to connect ${toolName} whenever they like. Do not call this tool again unless they ask.`);
-      case "cancelled":
-        throw new Error("Connecting was stopped. Nothing was changed.");
       default:
-        throw new Error(hostAnswer["reason"] ?? "The tool could not be connected. Nothing was changed.");
+        throw (
+          errorForUnfinishedToolUse(
+            "Connecting a coding tool",
+            { outcome: hostAnswer["outcome"], reason: hostAnswer["reason"] },
+            `${toolName}'s settings were not changed; tell them they can ask to connect ${toolName} whenever they like.`,
+          ) ?? // Its own failures ("notPossible") always say whether anything changed.
+          new Error(hostAnswer["reason"] ?? "The tool could not be connected. Nothing was changed.")
+        );
     }
   }
 }

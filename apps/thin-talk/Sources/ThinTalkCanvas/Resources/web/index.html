@@ -69,6 +69,16 @@
           <div class="composer__actions">
             <div class="composer__group">
               <!--
+                The work folder: where this conversation's file and command
+                tools work (src/workfolder/WorkFolderControl.ts). It shows the
+                chosen folder's name and opens the app's own menu; the page
+                never learns a path.
+              -->
+              <button type="button" class="composer__icon composer__work-folder" id="composer-work-folder" data-testid="composer-work-folder" title="Work in a folder" aria-label="Work in a folder" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+                <span class="composer__work-folder-name" data-testid="composer-work-folder-name" hidden></span>
+              </button>
+              <!--
                 Astro's skill buttons. Each one only fills the message field with
                 a starter question (src/astro/AstroComposerChrome.ts); the person
                 still presses send. They sit inside the field as quiet icons, the

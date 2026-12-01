@@ -51,7 +51,7 @@ test("should_check_without_changing_and_say_what_a_tool_is_missing_or_still_list
 
 test("should_report_a_refusal_or_a_failure_as_a_step_that_did_not_happen", async () => {
   const refusingTool = new CodingToolConnectionTool(connectingBridge({ outcome: "refused", tool: "Pi" }).bridge);
-  await assert.rejects(refusingTool.execute({ tool: "pi" }, NO_STOP), /pressed Cancel, so Pi's settings were not changed/);
+  await assert.rejects(refusingTool.execute({ tool: "pi" }, NO_STOP), /chose not to allow "Connecting a coding tool", so it did not happen\..*Pi's settings were not changed; tell them they can ask to connect Pi/);
   const failingTool = new CodingToolConnectionTool(connectingBridge({ outcome: "notPossible", reason: "No chat model yet." }).bridge);
   await assert.rejects(failingTool.execute({ tool: "pi" }, NO_STOP), /No chat model yet\./);
   await assert.rejects(new CodingToolConnectionTool(connectingBridge({}).bridge).execute({ tool: "pi" }, NO_STOP), /Nothing was changed/);

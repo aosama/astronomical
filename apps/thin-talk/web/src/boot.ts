@@ -28,10 +28,13 @@ import { ChatRole } from "./ChatRole";
 import { CommunityInviteCard, replyJustFinished } from "./CommunityInviteCard";
 import { DISCORD_INVITE_URL, HELP_URL } from "./ProjectLinks";
 import { SidebarCornerMenu } from "./SidebarCornerMenu";
+import { WorkFolderControl } from "./workfolder/WorkFolderControl";
+import { workFolderTools } from "./workfolder/WorkFolderTools";
 import { AstronomicalGuideClient } from "./groundcontrol/AstronomicalGuideClient";
 import { CheckAstronomicalTool } from "./groundcontrol/CheckAstronomicalTool";
 import { CodingToolConnectionTool } from "./groundcontrol/CodingToolConnectionTool";
 import { GroundControl } from "./groundcontrol/GroundControl";
+import { AstroRole } from "./astro/AstroRole";
 import { ReadGuideTool } from "./groundcontrol/ReadGuideTool";
 import { ProblemReportCard } from "./ProblemReportCard";
 import type { ReportActions } from "./ProblemReportCard";
@@ -234,20 +237,23 @@ export function bootChatClient(): AppShell {
     guide: groundControlGuide,
     toolCatalog: new ToolCatalog([new ReadGuideTool(groundControlGuide), checkAstronomical, connectCodingTool]),
     isHelperConversation: (conversationID) => conversationID === groundControlLink.conversationID(),
+    installedChatModels: () => client.fetchModels(),
   });
   const controller = new ChatController({
     client,
     streamer: new AgentTurnRunner(
       client,
-      new ToolCatalog([
+      // Ground Control answers only its own conversation; Astro, last,
+      // answers every other.
+      [groundControl, new AstroRole(new ToolCatalog([
         new CurrentTimeTool(),
         new GenerateImageTool(client, bridge, imageModelDirectory, imageModelSelection, pictureModelGuidance),
         new ReadChosenFileTool(bridge),
         new DescribeChosenImageTool(client, bridge),
         new SearchConversationsTool(bridge),
-      ]),
+        ...workFolderTools(bridge),
+      ]))],
       (imageName) => bridge.loadGeneratedImage(imageName),
-      groundControl,
     ),
     bridge,
     store,
@@ -298,6 +304,20 @@ export function bootChatClient(): AppShell {
     openModelsPage: () => host.postAction("openExternal", "", `${config.daemonBaseURL}/download-models`),
   });
   wireProblemReports(controller, config, host, astro);
+  const workFolderControl = new WorkFolderControl(
+    requireElement<HTMLButtonElement>('[data-testid="composer-work-folder"]'),
+    requireElement<HTMLElement>('[data-testid="composer-work-folder-name"]'),
+    bridge,
+  );
+  let wasStreaming = false;
+  controller.subscribe((publishedState) => {
+    workFolderControl.showConversation(publishedState.activeSessionID);
+    const isStreamingNow = publishedState.composer.isStreaming;
+    if (wasStreaming && !isStreamingNow) {
+      void workFolderControl.refresh();
+    }
+    wasStreaming = isStreamingNow;
+  });
   groundControlLink.conversationID = () => astro.groundControlConversationID;
   const askGroundControl = wireGroundControl(controller, astro, composerField);
   wireSidebarCorner(requireElement<HTMLElement>("#sidebar"), astro, host, `${config.daemonBaseURL}/download-models`, askGroundControl);
