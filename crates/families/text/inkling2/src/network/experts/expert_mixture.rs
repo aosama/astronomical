@@ -66,7 +66,7 @@ fn chosen_expert_outputs(
     let gate_and_up = gather_packed_expert_matmul(
         runtime,
         &sorted_pairs.token_rows,
-        located.gate_and_up,
+        located.page.gate_and_up.stack(),
         &sorted_pairs.table_rows,
         true,
     )?;
@@ -74,7 +74,7 @@ fn chosen_expert_outputs(
     let sorted_outputs = gather_packed_expert_matmul(
         runtime,
         &activated,
-        located.down,
+        located.page.down.stack(),
         &sorted_pairs.table_rows,
         true,
     )?;

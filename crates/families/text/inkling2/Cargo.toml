@@ -19,13 +19,16 @@ workspace = true
 # qwen35 nor model-serving.
 [features]
 default = []
-direct-mlx = ["dep:mlx-bridge", "dep:runtime-integration", "runtime-integration/mlx", "model-primitives/direct-mlx", "text-generation/direct-mlx", "engine-core/direct-mlx"]
+direct-mlx = ["dep:mlx-bridge", "dep:astro-expert-cache", "astro-expert-cache/direct-mlx", "dep:runtime-integration", "runtime-integration/mlx", "model-primitives/direct-mlx", "text-generation/direct-mlx", "engine-core/direct-mlx"]
 
 [dependencies]
 chat-template = { path = "../../../foundation/chat-template" }
 # Where the astro_ssd_prompt_cache keeps this model's blocks; the vision
 # tower's reference contract also finds the installed pack through it.
 config = { path = "../../../foundation/config" }
+# The astro_expert_cache tables that hold the experts in use when the rest
+# stream from the SSD.
+astro-expert-cache = { path = "../../../engine/astro-expert-cache", optional = true }
 engine-core = { path = "../../../engine/engine-core" }
 # Pictures are decoded, blended and resized on the CPU before the tower.
 image.workspace = true

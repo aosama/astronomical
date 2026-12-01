@@ -34,9 +34,7 @@ mod table_read_through;
 mod table_slot_map;
 mod topology_snapshot;
 
-pub use slot_writes::{
-    materialize_and_detach_table_weights, pad_array_to_warm_capacity, write_row_into_slot,
-};
+pub use slot_writes::materialize_and_detach_table_weights;
 pub use table_slot_map::{OptimisticTable, TableSlotMap};
 
 #[cfg(test)]

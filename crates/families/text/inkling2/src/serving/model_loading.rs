@@ -17,7 +17,9 @@ use text_generation::model::TextServingModel;
 use text_generation::model::model_chunking_configuration::TextModelChunkingConfiguration;
 use text_generation::model::text_model::TextModel;
 
-use crate::network::{LanguageModel, PackTensors};
+use super::memory_budget::ResidentMemoryBudget;
+use crate::network::{ExpertPlacement, LanguageModel, PackTensors};
+use crate::pack::PackDescription;
 
 use super::engine::Inkling2InferenceExecution;
 use super::loaded_model::Inkling2LoadedModel;
@@ -45,33 +47,29 @@ impl TextModelLoadingHooks for Inkling2InferenceExecution {
         let description = validated_artifact.description();
         let tensors = PackTensors::open(&runtime, validated_artifact.model_directory())
             .map_err(fatal_runtime_error)?;
-        let model =
-            LanguageModel::assemble(description.clone(), &tensors).map_err(fatal_runtime_error)?;
         let picture_tower =
             PictureTower::open(&tensors, description, validated_artifact.model_directory())
                 .map_err(fatal_runtime_error)?;
-        drop(tensors);
         let prompt_chunk_tokens = self
             .core
             .prompt_processing_chunk_sizer
             .maximum_prompt_processing_chunk_size_tokens();
+        let limit_bytes = runtime.memory_limits().active_memory_limit_bytes() as u64;
+        let (model, memory_budget) = model_held_as_the_limit_allows(
+            description,
+            &tensors,
+            picture_tower.as_ref(),
+            prompt_chunk_tokens,
+            limit_bytes,
+        )?;
+        drop(tensors);
         let loaded_model = Inkling2LoadedModel::new(
             runtime,
             model,
             picture_tower,
-            prompt_chunk_tokens,
+            memory_budget,
             self.core.full_attention_kv_state_growth_tokens,
         )?;
-        // Checked before any weight is read: saying so now is kinder than
-        // failing inside the first prompt.
-        let limit_bytes = loaded_model
-            .runtime()
-            .memory_limits()
-            .active_memory_limit_bytes() as u64;
-        loaded_model
-            .memory_budget()
-            .admit_limit(limit_bytes)
-            .map_err(|refusal| fatal_engine_error(refusal.to_string()))?;
         loaded_model
             .materialize_weights()
             .map_err(fatal_runtime_error)?;
@@ -145,4 +143,41 @@ fn quota_bounded_contract(
         configured_block_token_count,
         common_prefix_stride_blocks,
     )
+}
+
+/// The language model with its experts where `limit_bytes` allows, and the
+/// budget it is served under. Decided before any weight is read: a limit
+/// that holds every weight keeps them all in memory; a smaller one reads
+/// the experts from the SSD; one too small even for that is refused here,
+/// which is kinder than failing inside the first prompt.
+fn model_held_as_the_limit_allows(
+    description: &PackDescription,
+    tensors: &PackTensors<'_>,
+    picture_tower: Option<&PictureTower>,
+    prompt_chunk_tokens: usize,
+    limit_bytes: u64,
+) -> Result<(LanguageModel, ResidentMemoryBudget), InferenceEngineError> {
+    let in_memory_model =
+        LanguageModel::assemble(description.clone(), tensors, ExpertPlacement::InMemory)
+            .map_err(fatal_runtime_error)?;
+    let in_memory_budget =
+        Inkling2LoadedModel::in_memory_budget(&in_memory_model, picture_tower, prompt_chunk_tokens);
+    if in_memory_budget.admit_limit(limit_bytes).is_ok() {
+        return Ok((in_memory_model, in_memory_budget));
+    }
+    let streaming_budget =
+        in_memory_budget.streaming_experts(in_memory_model.largest_layer_expert_bytes());
+    streaming_budget
+        .admit_limit(limit_bytes)
+        .map_err(|refusal| fatal_engine_error(refusal.to_string()))?;
+    let held_expert_bytes = streaming_budget
+        .held_expert_bytes_beside(streaming_budget.floor_bytes(), limit_bytes)
+        .unwrap_or(0);
+    let streaming_model = LanguageModel::assemble(
+        description.clone(),
+        tensors,
+        ExpertPlacement::StreamedFromSsd { held_expert_bytes },
+    )
+    .map_err(fatal_runtime_error)?;
+    Ok((streaming_model, streaming_budget))
 }

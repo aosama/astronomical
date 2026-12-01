@@ -204,9 +204,14 @@ test-flash-next-parity = "run -p xtask -- test-run --package astronomical-accept
 # and requires the restored request to reply exactly as the first did. A
 # third does the same with a picture before the passage: the same picture
 # restores the block and keeps the picture's rows, another restores nothing.
+# A fourth loads under an 8 GB limit, less than half the pack's weights, so
+# the routed experts stream from the SSD with the ones in use held in the
+# astro_expert_cache: the chat, long-prompt, picture and tool replies must
+# follow the same reference, the limit must drop a further gigabyte and
+# still serve, and a 1 GB limit must be refused with the size that works.
 # The fixture inkling2_loop_reference.json is written by
 # generate_inkling2_loop_reference.py beside it, with TF32 off as the
-# runtime has it. About a minute.
+# runtime has it. About two minutes.
 test-inkling2-engine = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter inkling2_engine_serving"
 # The published Inkling 2 Mini pack's vision tower against mlx-lm pull
 # request 2086: one drawn picture (in the crate's vision fixtures, with the
@@ -215,7 +220,9 @@ test-inkling2-engine = "run -p xtask -- test-run --package astronomical-acceptan
 test-inkling2-vision-reference = "test -p inkling2 --features direct-mlx --lib vision_tower_reference -- --ignored"
 # The Inkling 2 family's own tests, GPU ones included: tiny synthetic packs
 # of several loop shapes must give the same rows whole, in chunks and a
-# token at a time. No model download. A few seconds.
+# token at a time, and the same rows again with the experts streamed from
+# the SSD through tables that may hold everything, a quarter or nothing.
+# No model download. A few seconds.
 test-inkling2 = "test -p inkling2 --features direct-mlx --lib"
 
 # The astro_expert_cache tables and their policy (capacity, demand, eviction,

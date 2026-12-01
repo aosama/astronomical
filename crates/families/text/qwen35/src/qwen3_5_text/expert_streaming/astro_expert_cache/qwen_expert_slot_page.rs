@@ -1,9 +1,9 @@
 //! Qwen's page of affine expert projections as an `astro_expert_cache`
-//! table holds it: a zeroed table shaped like a streamed page, and one
-//! expert's row written into a slot of each projection's arrays.
+//! table holds it: how the page is rebuilt over other arrays, and one
+//! expert's row written into a slot of each projection's arrays, refusing
+//! a row of another encoding or bit width.
 
-use astro_expert_cache::{pad_array_to_warm_capacity, write_row_into_slot};
-use engine_core::expert_paging::ExpertSlotPage;
+use engine_core::expert_paging::{ExpertSlotPage, write_row_into_slot};
 use mlx_bridge::MlxArray;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
@@ -19,23 +19,20 @@ impl ExpertSlotPage for Qwen3_5PagedExpertWeights {
         self.append_array_references(arrays);
     }
 
-    fn retained_page(&self) -> Result<Self, MlxRuntimeError> {
-        Ok(Qwen3_5PagedExpertWeights {
-            gate_projection: self.gate_projection.retained_reference()?,
-            up_projection: self.up_projection.retained_reference()?,
-            down_projection: self.down_projection.retained_reference()?,
+    fn with_page_arrays(&self, arrays: Vec<MlxArray>) -> Result<Self, MlxRuntimeError> {
+        let mut arrays = arrays.into_iter();
+        let page = Qwen3_5PagedExpertWeights {
+            gate_projection: projection_over(&self.gate_projection, &mut arrays)?,
+            up_projection: projection_over(&self.up_projection, &mut arrays)?,
+            down_projection: projection_over(&self.down_projection, &mut arrays)?,
             gate_activation_rotation: self.gate_activation_rotation,
             up_activation_rotation: self.up_activation_rotation,
             down_activation_rotation: self.down_activation_rotation,
-        })
-    }
-
-    fn zeroed_table_like(
-        &self,
-        runtime: &MlxRuntime,
-        slot_count: usize,
-    ) -> Result<Self, MlxRuntimeError> {
-        create_warm_table_weights(runtime, self, slot_count)
+        };
+        match arrays.next() {
+            None => Ok(page),
+            Some(_) => Err(wrong_array_count()),
+        }
     }
 
     fn write_expert_into_slot(
@@ -62,92 +59,43 @@ impl ExpertSlotPage for Qwen3_5PagedExpertWeights {
     }
 }
 
-/// Builds a zero-padded warm-table owner with `warm_slot_count` expert rows.
-///
-/// Growth and fresh padded tables share this constructor: the destination is
-/// zero-filled at the requested capacity and callers copy real expert rows
-/// into their slots afterward. Every projection component (packed weight,
-/// scales, biases) needs its own padded twin; quantization metadata is copied
-/// verbatim from the source because the slots must stay bit-compatible with
-/// future streamed rows.
-pub(super) fn create_warm_table_weights(
-    runtime: &MlxRuntime,
-    streamed_weights: &Qwen3_5PagedExpertWeights,
-    warm_slot_count: usize,
-) -> Result<Qwen3_5PagedExpertWeights, MlxRuntimeError> {
-    let slot_count_i32 =
-        i32::try_from(warm_slot_count).map_err(|_| MlxRuntimeError::RuntimeOperation {
-            operation: "create warm table weights",
-            description: "warm slot count exceeds the MLX shape range".to_owned(),
-        })?;
-    Ok(Qwen3_5PagedExpertWeights {
-        gate_projection: pad_projection_to_warm_capacity(
-            runtime,
-            &streamed_weights.gate_projection,
-            slot_count_i32,
-        )?,
-        up_projection: pad_projection_to_warm_capacity(
-            runtime,
-            &streamed_weights.up_projection,
-            slot_count_i32,
-        )?,
-        down_projection: pad_projection_to_warm_capacity(
-            runtime,
-            &streamed_weights.down_projection,
-            slot_count_i32,
-        )?,
-        gate_activation_rotation: streamed_weights.gate_activation_rotation,
-        up_activation_rotation: streamed_weights.up_activation_rotation,
-        down_activation_rotation: streamed_weights.down_activation_rotation,
-    })
+fn wrong_array_count() -> MlxRuntimeError {
+    MlxRuntimeError::RuntimeOperation {
+        operation: "rebuild a page of expert projections",
+        description: "the arrays given are not the ones the page holds".to_owned(),
+    }
 }
 
-fn pad_projection_to_warm_capacity(
-    runtime: &MlxRuntime,
-    streamed: &Qwen3_5AffineWeights,
-    slot_count_i32: i32,
+/// `projection` over the next arrays of `arrays`, in the order
+/// `append_array_references` lists them, keeping its encoding's settings.
+fn projection_over(
+    projection: &Qwen3_5AffineWeights,
+    arrays: &mut impl Iterator<Item = MlxArray>,
 ) -> Result<Qwen3_5AffineWeights, MlxRuntimeError> {
-    match streamed {
-        Qwen3_5AffineWeights::NativeBfloat16 { weight } => {
-            Ok(Qwen3_5AffineWeights::NativeBfloat16 {
-                weight: pad_array_to_warm_capacity(runtime, weight, slot_count_i32)?,
-            })
-        }
+    let mut next_array = || arrays.next().ok_or_else(wrong_array_count);
+    Ok(match projection {
+        Qwen3_5AffineWeights::NativeBfloat16 { .. } => Qwen3_5AffineWeights::NativeBfloat16 {
+            weight: next_array()?,
+        },
         Qwen3_5AffineWeights::Quantized {
-            packed_weight,
-            quantization_scales,
-            quantization_biases,
             quantization_bits,
             quantization_group_size,
-        } => Ok(Qwen3_5AffineWeights::Quantized {
-            packed_weight: pad_array_to_warm_capacity(runtime, packed_weight, slot_count_i32)?,
-            quantization_scales: pad_array_to_warm_capacity(
-                runtime,
-                quantization_scales,
-                slot_count_i32,
-            )?,
-            quantization_biases: pad_array_to_warm_capacity(
-                runtime,
-                quantization_biases,
-                slot_count_i32,
-            )?,
+            ..
+        } => Qwen3_5AffineWeights::Quantized {
+            packed_weight: next_array()?,
+            quantization_scales: next_array()?,
+            quantization_biases: next_array()?,
             quantization_bits: *quantization_bits,
             quantization_group_size: *quantization_group_size,
-        }),
+        },
         Qwen3_5AffineWeights::Jangtq2Codebook {
-            packed_code_words,
-            row_scales,
-            codebook_bit_width,
-        } => Ok(Qwen3_5AffineWeights::Jangtq2Codebook {
-            packed_code_words: pad_array_to_warm_capacity(
-                runtime,
-                packed_code_words,
-                slot_count_i32,
-            )?,
-            row_scales: pad_array_to_warm_capacity(runtime, row_scales, slot_count_i32)?,
+            codebook_bit_width, ..
+        } => Qwen3_5AffineWeights::Jangtq2Codebook {
+            packed_code_words: next_array()?,
+            row_scales: next_array()?,
             codebook_bit_width: *codebook_bit_width,
-        }),
-    }
+        },
+    })
 }
 
 /// Writes one expert row from `streamed_weights` into `slot` of the table's

@@ -1,11 +1,14 @@
 //! How much memory serving a pack takes, and what is said when a limit is
 //! too small.
 //!
-//! Every weight is kept in memory today, so nothing can be evicted to make
-//! room. A limit that cannot hold the weights and one prompt chunk is
-//! refused at load, and a request whose context would not fit under the
-//! limit is refused when it starts, each with the size that would work.
-//! Failing inside the prompt would tell the person nothing.
+//! A limit that holds every weight and one prompt chunk keeps every weight
+//! in memory. Under a smaller limit the routed experts stream from the SSD:
+//! the `astro_expert_cache` holds the ones in use in whatever the limit
+//! leaves after everything else here, and gives room back when a request
+//! needs it. A limit too small even for that is refused at load, and a
+//! request whose context would not fit is refused when it starts, each with
+//! the size that would work. Failing inside the prompt would tell the
+//! person nothing.
 //!
 //! Beside the weights a request needs:
 //!
@@ -100,8 +103,12 @@ impl PictureMemoryCost {
 /// A memory limit that cannot hold what is asked of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MemoryRefusal {
-    /// The limit cannot hold the weights and one prompt chunk.
+    /// The limit cannot hold the weights that must stay in memory and one
+    /// prompt chunk, even with every routed expert read from the SSD.
     LimitBelowFloor { floor_bytes: u64, limit_bytes: u64 },
+    /// The limit cannot hold a pack that was loaded with every weight in
+    /// memory; loaded under it, the pack would read its experts from the SSD.
+    LimitBelowInMemoryFloor { floor_bytes: u64, limit_bytes: u64 },
     /// The limit holds the model but not this request's context.
     ContextBeyondLimit { needed_bytes: u64, limit_bytes: u64 },
 }
@@ -114,7 +121,16 @@ impl fmt::Display for MemoryRefusal {
                 limit_bytes,
             } => write!(
                 formatter,
-                "this model keeps all of its weights in memory and needs a memory limit of at least {:.1} GB; the limit is {:.1} GB",
+                "this model needs a memory limit of at least {:.1} GB, even reading its experts from the SSD; the limit is {:.1} GB",
+                gigabytes(*floor_bytes),
+                gigabytes(*limit_bytes),
+            ),
+            Self::LimitBelowInMemoryFloor {
+                floor_bytes,
+                limit_bytes,
+            } => write!(
+                formatter,
+                "this model is loaded with all of its weights in memory and needs a memory limit of at least {:.1} GB; the limit asked for is {:.1} GB. Load the model again under the lower limit and it reads its experts from the SSD",
                 gigabytes(*floor_bytes),
                 gigabytes(*limit_bytes),
             ),
@@ -176,11 +192,26 @@ impl RequestMemoryCost {
     }
 }
 
+/// Where the routed experts are while the pack is served.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExpertHolding {
+    /// Every expert in memory.
+    AllInMemory,
+    /// Experts on the SSD, the ones in use held in the `astro_expert_cache`.
+    StreamedFromSsd {
+        /// The page of one layer's experts a prompt chunk may read for
+        /// itself when the layer's table cannot hold all it routed to:
+        /// the layer with the most expert bytes.
+        chunk_expert_page_bytes: u64,
+    },
+}
+
 /// The memory one loaded pack holds and what requests add to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ResidentMemoryBudget {
-    /// The routed experts.
+    /// Every routed expert of the pack.
     pub(super) expert_bytes: u64,
+    pub(super) expert_holding: ExpertHolding,
     /// Every other weight.
     pub(super) other_weight_bytes: u64,
     pub(super) request_cost: RequestMemoryCost,
@@ -191,20 +222,61 @@ pub(super) struct ResidentMemoryBudget {
 }
 
 impl ResidentMemoryBudget {
+    /// The weights that are in memory whatever a request asks: all of
+    /// them, or all but the experts when those stream from the SSD.
     pub(super) fn weight_bytes(self) -> u64 {
-        self.expert_bytes.saturating_add(self.other_weight_bytes)
+        match self.expert_holding {
+            ExpertHolding::AllInMemory => self.expert_bytes.saturating_add(self.other_weight_bytes),
+            ExpertHolding::StreamedFromSsd { .. } => self.other_weight_bytes,
+        }
     }
 
     /// What holding a context of `context_tokens` needs while a prompt
-    /// chunk is read, weights included.
+    /// chunk is read, weights included. When experts stream, the experts
+    /// the `astro_expert_cache` holds are not in it: they take what is left.
     fn request_bytes(self, context_tokens: u64) -> u64 {
+        let chunk_expert_page_bytes = match self.expert_holding {
+            ExpertHolding::AllInMemory => 0,
+            ExpertHolding::StreamedFromSsd {
+                chunk_expert_page_bytes,
+            } => chunk_expert_page_bytes,
+        };
         self.weight_bytes()
             .saturating_add(self.request_cost.stored_bytes(context_tokens))
             .saturating_add(WORKING_BYTES_PER_CHUNK_TOKEN.saturating_mul(self.prompt_chunk_tokens))
+            .saturating_add(chunk_expert_page_bytes)
     }
 
-    /// The smallest MLX limit the pack serves under: the weights and a
-    /// prompt of one full chunk.
+    /// The same pack with its experts streamed from the SSD.
+    pub(super) fn streaming_experts(self, largest_layer_expert_bytes: u64) -> Self {
+        Self {
+            expert_holding: ExpertHolding::StreamedFromSsd {
+                chunk_expert_page_bytes: largest_layer_expert_bytes,
+            },
+            ..self
+        }
+    }
+
+    /// What the `astro_expert_cache` may hold when `needed_bytes` of
+    /// `limit_bytes` are spoken for: the rest, and never more than every
+    /// expert. `None` when every expert is in memory anyway.
+    pub(super) fn held_expert_bytes_beside(
+        self,
+        needed_bytes: u64,
+        limit_bytes: u64,
+    ) -> Option<u64> {
+        match self.expert_holding {
+            ExpertHolding::AllInMemory => None,
+            ExpertHolding::StreamedFromSsd { .. } => Some(
+                limit_bytes
+                    .saturating_sub(needed_bytes)
+                    .min(self.expert_bytes),
+            ),
+        }
+    }
+
+    /// The smallest MLX limit the pack serves under as it is held: the
+    /// weights in memory and a prompt of one full chunk.
     pub(super) fn floor_bytes(self) -> u64 {
         self.request_bytes(self.prompt_chunk_tokens)
     }
@@ -213,13 +285,18 @@ impl ResidentMemoryBudget {
     pub(super) fn admit_limit(self, limit_bytes: u64) -> Result<(), MemoryRefusal> {
         let floor_bytes = self.floor_bytes();
         if limit_bytes >= floor_bytes {
-            Ok(())
-        } else {
-            Err(MemoryRefusal::LimitBelowFloor {
+            return Ok(());
+        }
+        Err(match self.expert_holding {
+            ExpertHolding::AllInMemory => MemoryRefusal::LimitBelowInMemoryFloor {
                 floor_bytes,
                 limit_bytes,
-            })
-        }
+            },
+            ExpertHolding::StreamedFromSsd { .. } => MemoryRefusal::LimitBelowFloor {
+                floor_bytes,
+                limit_bytes,
+            },
+        })
     }
 
     /// Whether a request with `prompt_tokens` to read, room for
@@ -228,13 +305,14 @@ impl ResidentMemoryBudget {
     /// the floor already holds. The tower runs before the prompt is read,
     /// when the request has stored nothing, so the larger of the two
     /// phases is what must fit, with the pictures' rows held through both.
+    /// Returns the bytes the request needs.
     pub(super) fn admit_request(
         self,
         prompt_tokens: u64,
         output_tokens: u64,
         processed_images: &[ProcessedImage],
         limit_bytes: u64,
-    ) -> Result<(), MemoryRefusal> {
+    ) -> Result<u64, MemoryRefusal> {
         let context_tokens = prompt_tokens.saturating_add(output_tokens);
         let prompt_phase_bytes = self.request_bytes(context_tokens.max(self.prompt_chunk_tokens));
         let needed_bytes = match (self.picture_cost, processed_images.is_empty()) {
@@ -249,7 +327,7 @@ impl ResidentMemoryBudget {
             _ => prompt_phase_bytes,
         };
         if limit_bytes >= needed_bytes {
-            Ok(())
+            Ok(needed_bytes)
         } else {
             Err(MemoryRefusal::ContextBeyondLimit {
                 needed_bytes,

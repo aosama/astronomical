@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use mlx_bridge::MlxArray;
 use runtime_integration::{MlxRuntime, MlxRuntimeError, MlxSafetensors};
@@ -19,6 +19,9 @@ pub(crate) struct PackTensors<'runtime> {
     runtime: &'runtime MlxRuntime,
     shards: Vec<MlxSafetensors>,
     indexed_names: HashSet<String>,
+    model_directory: PathBuf,
+    /// Each weight file once, in name order.
+    weight_file_names: Vec<String>,
 }
 
 impl<'runtime> PackTensors<'runtime> {
@@ -38,7 +41,15 @@ impl<'runtime> PackTensors<'runtime> {
             runtime,
             shards,
             indexed_names: weight_index.tensor_names,
+            model_directory: model_directory.to_path_buf(),
+            weight_file_names: weight_index.shard_file_names,
         })
+    }
+
+    /// The pack's folder and its weight files, for a reader that takes
+    /// tensors from the files a part at a time.
+    pub(crate) fn weight_files(&self) -> (&Path, &[String]) {
+        (&self.model_directory, &self.weight_file_names)
     }
 
     /// The tensors under `prefix`.
