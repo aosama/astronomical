@@ -14,11 +14,19 @@ The reference is mlx-lm pull request 2086 at the revision the fixture
 records. Its fused Metal kernels are switched off for the run: with them on
 the reference rounds differently from its own unfused path, which is the
 path Astronomical's forward follows.
+
+TF32 is switched off for float32 products, as Astronomical's runtime does
+since issue #2776: with it on, a multi-row float32 product misses float32 by
+about one part in a thousand, and the replies part ways within a few tokens.
 """
 
 import argparse
 import json
+import os
 from pathlib import Path
+
+# MLX reads the switch on every product; it must be set before the first one.
+os.environ["MLX_ENABLE_TF32"] = "0"
 
 import mlx.core as mx
 from mlx_lm import load
@@ -36,7 +44,9 @@ CHAT_REPLY_TOKEN_LIMIT = 96
 
 def greedy_reply(model, prompt_token_ids, reply_token_limit, end_token_id=None):
     """Reads the prompt in chunks into a cache, then decodes greedily until
-    the limit or the end token."""
+    the limit or the end token. Returns the reply and, for every reply
+    token, how far its logit stood above the runner-up: a small gap is a
+    near-tie that another correct implementation may round the other way."""
     cache = model.make_cache()
     next_logits = None
     for chunk_start in range(0, len(prompt_token_ids), PROMPT_CHUNK_TOKEN_COUNT):
@@ -44,14 +54,17 @@ def greedy_reply(model, prompt_token_ids, reply_token_limit, end_token_id=None):
         next_logits = model(mx.array([chunk]), cache=cache)[0, -1]
         mx.eval(next_logits)
     reply_token_ids = []
+    top_two_logit_gaps = []
     for _ in range(reply_token_limit):
+        top_two = mx.sort(next_logits.astype(mx.float32))[-2:]
+        top_two_logit_gaps.append(round(float((top_two[1] - top_two[0]).item()), 6))
         token_id = int(mx.argmax(next_logits).item())
         reply_token_ids.append(token_id)
         if token_id == end_token_id:
             break
         next_logits = model(mx.array([[token_id]]), cache=cache)[0, -1]
         mx.eval(next_logits)
-    return reply_token_ids
+    return reply_token_ids, top_two_logit_gaps
 
 
 def main():
@@ -75,8 +88,11 @@ def main():
         tokenize=True,
         reasoning_effort="none",
     )
-    chat_reply_token_ids = greedy_reply(
+    chat_reply_token_ids, chat_reply_logit_gaps = greedy_reply(
         model, chat_prompt_token_ids, CHAT_REPLY_TOKEN_LIMIT, tokenizer.eos_token_id
+    )
+    long_reply_token_ids, long_reply_logit_gaps = greedy_reply(
+        model, long_token_ids, LONG_PROMPT_REPLY_TOKEN_COUNT
     )
     fixture = {
         "reference": "mlx-lm pull request 2086",
@@ -84,17 +100,18 @@ def main():
         "mlx_version": mx.__version__,
         "device": str(mx.default_device()),
         "fused_kernels": False,
+        "tf32": False,
         "long_prompt": {
             "source": Path(arguments.play_text).name,
             "prompt_chunk_token_count": PROMPT_CHUNK_TOKEN_COUNT,
             "token_ids": long_token_ids,
-            "reply_token_ids": greedy_reply(
-                model, long_token_ids, LONG_PROMPT_REPLY_TOKEN_COUNT
-            ),
+            "reply_token_ids": long_reply_token_ids,
+            "reply_top_two_logit_gaps": long_reply_logit_gaps,
         },
         "chat_without_thinking": {
             "question": CHAT_QUESTION,
             "reply_token_ids": chat_reply_token_ids,
+            "reply_top_two_logit_gaps": chat_reply_logit_gaps,
             "reply_text": tokenizer.decode(chat_reply_token_ids),
         },
     }

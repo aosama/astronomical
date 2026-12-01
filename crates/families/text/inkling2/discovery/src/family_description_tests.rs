@@ -48,7 +48,8 @@ fn should_discover_a_text_model_with_the_packs_own_context_and_size() {
     assert_eq!(chat.max_input_tokens, 1_048_575);
     // Only what the engine serves is advertised (issue #2775).
     assert!(chat.supports_reasoning);
-    assert!(!chat.supports_vision && !chat.supports_tool_calls);
+    assert!(chat.supports_tool_calls);
+    assert!(!chat.supports_vision);
 }
 
 #[test]
