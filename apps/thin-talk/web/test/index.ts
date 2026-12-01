@@ -21,6 +21,7 @@ import "./problemReportSharing.test";
 import "./communityInviteCard.test";
 import "./sidebarCornerMenu.test";
 import "./groundControl.test";
+import "./workFolderTools.test";
 import "./astroPresentation.test";
 import "./astronomicalGuideClient.test";
 import "./readGuideTool.test";

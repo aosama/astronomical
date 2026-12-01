@@ -1,0 +1,137 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { ToolOutput } from "../src/ConversationTool";
+import type { SessionBridge } from "../src/SessionBridge";
+import { astroInstructions } from "../src/astro/AstroRole";
+import { WorkFolderControl } from "../src/workfolder/WorkFolderControl";
+import { COMMAND_TOOL_NAME, workFolderTools } from "../src/workfolder/WorkFolderTools";
+
+interface SentToolUse {
+  toolName: string;
+  toolArguments: Record<string, unknown>;
+  conversationID: string;
+}
+
+/** A bridge whose host answers every tool use with one record. */
+function answeringBridge(hostAnswer: Record<string, string>): { bridge: SessionBridge; sentToolUses: SentToolUse[] } {
+  const sentToolUses: SentToolUse[] = [];
+  const bridge = {
+    useWorkFolderTool: async (toolName: string, toolArguments: Record<string, unknown>, conversationID: string) => {
+      sentToolUses.push({ toolName, toolArguments, conversationID });
+      return hostAnswer;
+    },
+  } as unknown as SessionBridge;
+  return { bridge, sentToolUses };
+}
+
+const NO_STOP = new AbortController().signal;
+const IN_A_CONVERSATION = { conversationID: "c1", modelID: "fake-chat-model" };
+
+function toolNamed(toolName: string, bridge: SessionBridge) {
+  const tool = workFolderTools(bridge).find((offeredTool) => offeredTool.name === toolName);
+  assert.ok(tool, `the ${toolName} tool is offered`);
+  return tool;
+}
+
+test("should_offer_the_seven_tools_by_the_names_models_already_know", () => {
+  const tools = workFolderTools(answeringBridge({}).bridge);
+  assert.deepEqual(tools.map((tool) => tool.name), ["read", "write", "edit", "ls", "grep", "bash", "fetch"]);
+  assert.ok(tools.some((tool) => tool.name === COMMAND_TOOL_NAME));
+  // Only the tools that always ask hold the loop to one sheet at a time.
+  assert.deepEqual(tools.filter((tool) => tool.needsUserAttention === true).map((tool) => tool.name), ["bash", "fetch"]);
+});
+
+test("should_hand_the_models_arguments_to_the_host_and_return_its_text", async () => {
+  const { bridge, sentToolUses } = answeringBridge({ outcome: "done", text: "2\n3\n5" });
+  const output = await toolNamed("bash", bridge).execute({ command: "python3 primes.py" }, NO_STOP, IN_A_CONVERSATION);
+  assert.equal(output, "2\n3\n5");
+  assert.deepEqual(sentToolUses, [{ toolName: "bash", toolArguments: { command: "python3 primes.py" }, conversationID: "c1" }]);
+});
+
+test("should_show_a_picture_the_host_read_to_a_model_that_can_see", async () => {
+  const { bridge } = answeringBridge({ outcome: "done", text: "The picture is attached.", imageBase64: "iVBO", imageMimeType: "image/png" });
+  const output = (await toolNamed("read", bridge).execute({ path: "chart.png" }, NO_STOP, IN_A_CONVERSATION)) as ToolOutput;
+  assert.deepEqual(output, { text: "The picture is attached.", imageForModel: { base64: "iVBO", mimeType: "image/png" } });
+});
+
+test("should_report_a_refusal_a_stop_and_a_failure_as_steps_that_did_not_happen", async () => {
+  const refused = toolNamed("bash", answeringBridge({ outcome: "refused" }).bridge);
+  await assert.rejects(refused.execute({ command: "rm -rf ." }, NO_STOP, IN_A_CONVERSATION), /did not allow this\. Do not try it again/);
+  const failed = toolNamed("read", answeringBridge({ outcome: "failed", reason: "There is no file at absent.txt." }).bridge);
+  await assert.rejects(failed.execute({ path: "absent.txt" }, NO_STOP, IN_A_CONVERSATION), /There is no file at absent\.txt\./);
+  const unavailable = toolNamed("ls", answeringBridge({ outcome: "unavailable", reason: "the conversation window is closed" }).bridge);
+  await assert.rejects(unavailable.execute({}, NO_STOP, IN_A_CONVERSATION), /not available right now \(the conversation window is closed\)/);
+  await assert.rejects(toolNamed("ls", answeringBridge({ outcome: "cancelled" }).bridge).execute({}, NO_STOP, IN_A_CONVERSATION), /stopped/);
+  await assert.rejects(toolNamed("ls", answeringBridge({}).bridge).execute({}, NO_STOP, IN_A_CONVERSATION), /did not work/);
+});
+
+test("should_never_reach_the_host_without_a_conversation", async () => {
+  const { bridge, sentToolUses } = answeringBridge({ outcome: "done", text: "x" });
+  await assert.rejects(toolNamed("ls", bridge).execute({}, NO_STOP, { conversationID: null, modelID: "m" }), /no conversation is open/);
+  assert.deepEqual(sentToolUses, []);
+});
+
+test("should_tell_astro_about_the_work_folder_only_when_the_turn_has_its_tools", () => {
+  assert.match(astroInstructions(["get_current_time", "bash", "read"]), /has a work folder on this Mac.*read, write and edit files/s);
+  assert.doesNotMatch(astroInstructions(["get_current_time", "bash"]), /You cannot run code/);
+  assert.match(astroInstructions(["get_current_time"]), /You cannot run code/);
+  assert.doesNotMatch(astroInstructions([]), /Your only tools/);
+});
+
+/** The two elements the control drives, as plain stand-ins. */
+function folderButton(): { button: HTMLButtonElement; label: HTMLElement; press: () => void } {
+  let pressHandler: () => void = () => undefined;
+  const button = {
+    hidden: true,
+    title: "",
+    attributes: {} as Record<string, string>,
+    addEventListener: (_eventName: string, handler: () => void) => {
+      pressHandler = handler;
+    },
+    setAttribute(name: string, value: string) {
+      this.attributes[name] = value;
+    },
+  };
+  const label = { hidden: true, textContent: "" };
+  return { button: button as unknown as HTMLButtonElement, label: label as unknown as HTMLElement, press: () => pressHandler() };
+}
+
+const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+test("should_show_the_chosen_folders_name_and_follow_the_window_between_conversations", async () => {
+  const namesByConversation: Record<string, string> = { c1: "essay", c2: "" };
+  const bridge = {
+    workFolderState: async (conversationID: string) => ({ available: "true", name: namesByConversation[conversationID] ?? "" }),
+    showWorkFolderMenu: async () => ({ available: "true", name: "thesis" }),
+  } as unknown as SessionBridge;
+  const { button, label, press } = folderButton();
+  const control = new WorkFolderControl(button, label, bridge);
+  control.showConversation("c1");
+  await settled();
+  assert.equal(button.hidden, false);
+  assert.equal(label.textContent, "essay");
+  assert.equal(button.title, "Working in essay");
+  control.showConversation("c2");
+  await settled();
+  assert.equal(label.hidden, true);
+  assert.equal(button.title, "Work in a folder");
+  press();
+  await settled();
+  assert.equal(label.textContent, "thesis");
+});
+
+test("should_hide_the_folder_button_when_the_host_has_no_work_folders_or_does_not_answer", async () => {
+  const { button, label } = folderButton();
+  const failingBridge = {
+    workFolderState: async () => {
+      throw new Error("no scripted answer");
+    },
+  } as unknown as SessionBridge;
+  const control = new WorkFolderControl(button, label, failingBridge);
+  control.showConversation("c1");
+  await settled();
+  assert.equal(button.hidden, true);
+  control.showConversation(null);
+  await settled();
+  assert.equal(button.hidden, true);
+});
