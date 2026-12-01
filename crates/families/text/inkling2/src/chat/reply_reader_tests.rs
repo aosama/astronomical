@@ -265,3 +265,22 @@ fn should_fail_on_a_token_outside_the_vocabulary() {
         );
     assert!(!invented_text);
 }
+
+#[test]
+fn should_read_a_tool_call_whose_document_holds_a_stray_control_token() {
+    let mut reply = vec![MODEL_MESSAGE_ID];
+    reply.extend(byte_tokens("weather"));
+    reply.push(INVOKE_TOOL_CONTENT_ID);
+    reply.extend(byte_tokens("{\"name\":\"weather\","));
+    reply.push(TEXT_CONTENT_ID);
+    reply.extend(byte_tokens("\"args\":{\"city\":\"Verona\"}}"));
+    reply.push(END_OF_MESSAGE_ID);
+    assert_eq!(
+        translated_outputs(&reply),
+        vec![ChatGenerationOutput::ToolCall {
+            tool_call_index: 0,
+            function_name: "weather".to_owned(),
+            arguments_json: "{\"city\":\"Verona\"}".to_owned(),
+        }]
+    );
+}

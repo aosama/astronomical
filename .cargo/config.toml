@@ -188,15 +188,19 @@ test-dense-prompt-forward-memory = "run -p xtask -- test-run --package astronomi
 test-flash-next-parity = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter should_choose_the_reference_greedy_tokens"
 
 # Inkling 2 Mini served by its engine (issue #2775): the family started as
-# the worker starts it, loaded at a 34 GB limit, and asked for two greedy
-# replies through the generation loop. A chat question must come back as the
-# reference's 91 tokens, end token included, and a 1,300-token prompt must be
-# read as chunks of 1,024 and 276 and followed by the reference's 24 tokens.
-# It then checks the memory limit: a higher one is granted, one below the
-# weights is refused, and a conversation too long to hold under the limit is
-# refused at its start while the engine keeps serving.
+# the worker starts it, loaded at a 34 GB limit, and asked for greedy
+# replies through the generation loop. A chat question and a 1,300-token
+# prompt (read as chunks of 1,024 and 276) must follow the reference's
+# replies token for token; a reply may part ways only at a step where the
+# reference's top two logits nearly tie, since two correct implementations
+# round those either way. A question only a declared tool answers must make
+# the model call it, and the tool's answer must come back as text. It then
+# checks the memory limit: a higher one is granted, one below the weights is
+# refused, and a conversation too long to hold under the limit is refused at
+# its start while the engine keeps serving.
 # The fixture inkling2_loop_reference.json is written by
-# generate_inkling2_loop_reference.py beside it. About ten seconds.
+# generate_inkling2_loop_reference.py beside it, with TF32 off as the
+# runtime has it. About fifteen seconds.
 test-inkling2-engine = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter inkling2_engine_serving"
 # The Inkling 2 family's own tests, GPU ones included: tiny synthetic packs
 # of several loop shapes must give the same rows whole, in chunks and a

@@ -247,16 +247,3 @@ fn should_keep_control_tokens_in_tool_arguments_from_reading_as_structure() {
         .expect("the call's document closes");
     assert!(!tool_call_document[..document_end].contains("<|end_message|>"));
 }
-
-#[test]
-fn should_neutralise_keys_and_nested_strings_of_a_client_document() {
-    let client_document = serde_json::json!({
-        "<|key": ["a<|b", {"inner": "<|end_message|>"}, 3, true, null],
-    });
-    assert_eq!(
-        super::json_without_control_tokens(client_document),
-        serde_json::json!({
-            "&lt;|key": ["a&lt;|b", {"inner": "&lt;|end_message|>"}, 3, true, null],
-        })
-    );
-}

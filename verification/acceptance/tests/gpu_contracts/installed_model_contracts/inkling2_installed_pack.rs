@@ -1,5 +1,5 @@
-//! What the Inkling 2 Mini journey needs to find the pack and read its
-//! reference fixture (issue #2775).
+//! What the Inkling 2 Mini journey needs to find the pack, read its
+//! reference fixture and compare a reply with the reference's (issue #2775).
 
 use std::path::PathBuf;
 
@@ -33,11 +33,12 @@ pub(super) fn reference_token_ids(token_id_list: &serde_json::Value) -> Vec<u32>
 }
 
 /// The widest gap between the reference's top two logits at which another
-/// correct implementation may still pick the runner-up. Greedy replies of two
-/// implementations that round float32 differently part ways only where the
-/// reference itself nearly tied: on the published pack they parted at gaps of
-/// 0.0 (an exact tie) and 0.16, while decisive steps stand several logits
-/// clear. Above this bound a different token is a real defect.
+/// correct implementation may still pick the runner-up. Two implementations
+/// that round float32 differently part ways only where the reference nearly
+/// tied: on the published pack they parted at gaps of 0.0 (an exact tie) and
+/// 0.16, and agreed at other steps as close as 0.08, so below this bound
+/// either token is an honest rounding outcome. Above it, a different token
+/// is a defect.
 const NEAR_TIE_LOGIT_GAP: f32 = 0.25;
 
 /// Checks a greedy reply against the reference token for token. Where they

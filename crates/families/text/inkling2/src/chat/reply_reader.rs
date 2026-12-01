@@ -118,12 +118,22 @@ impl Inkling2ReplyReader {
         chat_format: &Inkling2ChatFormat,
         control_token_id: u32,
     ) -> Result<Vec<ChatGenerationOutput>, Inkling2ChatFormatError> {
+        let control_token_ids = chat_format.control_token_ids();
         match self.channel {
-            ReplyChannel::ToolCall => self.complete_tool_call(chat_format),
+            // Only a token that ends the message completes the call; a
+            // stray control token inside the document is skipped, as it is
+            // inside text.
+            ReplyChannel::ToolCall
+                if control_token_id == control_token_ids.end_of_message
+                    || control_token_id == control_token_ids.model_message =>
+            {
+                self.complete_tool_call(chat_format)
+            }
+            ReplyChannel::ToolCall => Ok(Vec::new()),
             ReplyChannel::Header => {
                 // The name is kept only for the invoke-tool content token,
                 // which reads it as the function's name next.
-                if control_token_id != chat_format.control_token_ids().invoke_tool_json {
+                if control_token_id != control_token_ids.invoke_tool_json {
                     self.pending_name_token_ids.clear();
                 }
                 Ok(Vec::new())
