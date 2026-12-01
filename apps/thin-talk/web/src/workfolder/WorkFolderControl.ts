@@ -30,7 +30,10 @@ export class WorkFolderControl {
     void this.refresh();
   }
 
-  private async refresh(): Promise<void> {
+  /** Reads the folder again: a conversation without one is given one the
+   * first time a tool needs it, during a reply, and its name should then
+   * appear without the person having to look. */
+  public async refresh(): Promise<void> {
     const shownConversationID = this.conversationID;
     if (shownConversationID === null) {
       this.button.hidden = true;

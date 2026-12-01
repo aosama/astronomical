@@ -56,7 +56,7 @@ test("should_show_a_picture_the_host_read_to_a_model_that_can_see", async () => 
 
 test("should_report_a_refusal_a_stop_and_a_failure_as_steps_that_did_not_happen", async () => {
   const refused = toolNamed("bash", answeringBridge({ outcome: "refused" }).bridge);
-  await assert.rejects(refused.execute({ command: "rm -rf ." }, NO_STOP, IN_A_CONVERSATION), /did not allow "Running a command", so it did not happen\..*Do not say or guess what the result would have been/);
+  await assert.rejects(refused.execute({ command: "rm -rf ." }, NO_STOP, IN_A_CONVERSATION), /chose not to allow "Running a command", so it did not happen\..*Do not say or guess what the result would have been/);
   const failed = toolNamed("read", answeringBridge({ outcome: "failed", reason: "There is no file at absent.txt." }).bridge);
   await assert.rejects(failed.execute({ path: "absent.txt" }, NO_STOP, IN_A_CONVERSATION), /There is no file at absent\.txt\./);
   const unavailable = toolNamed("ls", answeringBridge({ outcome: "unavailable", reason: "the conversation window is closed" }).bridge);

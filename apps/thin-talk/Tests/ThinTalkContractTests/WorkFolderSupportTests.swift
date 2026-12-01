@@ -80,18 +80,38 @@ final class WorkFolderStoreTests: XCTestCase {
 
   override func setUpWithError() throws {
     directory = FileManager.default.temporaryDirectory.appendingPathComponent("work-folder-store-\(UUID().uuidString)", isDirectory: true)
-    store = WorkFolderStore(directory: directory)
+    store = WorkFolderStore(directory: directory, newFoldersDirectory: directory.appendingPathComponent("Documents/Astronomical"))
   }
 
   override func tearDownWithError() throws {
     try? FileManager.default.removeItem(at: directory)
   }
 
-  func test_should_give_a_conversation_its_own_folder_until_one_is_chosen() throws {
+  func test_should_give_a_folderless_conversation_a_visible_folder_named_by_when_it_was_first_needed() throws {
     XCTAssertEqual(store.setting(for: "abc-123"), WorkFolderStore.Setting())
-    let ownFolder = try store.workFolder(for: "abc-123")
-    XCTAssertTrue(ownFolder.rootURL.path.hasSuffix("/work/abc-123"))
-    XCTAssertTrue(FileManager.default.fileExists(atPath: ownFolder.rootURL.path))
+    let firstUse = Date(timeIntervalSince1970: 1_796_000_000)
+    let newFolder = try store.workFolder(for: "abc-123", now: firstUse)
+    XCTAssertEqual(newFolder.rootURL.deletingLastPathComponent().lastPathComponent, "Astronomical")
+    XCTAssertEqual(newFolder.rootURL.lastPathComponent, WorkFolderStore.newFolderName(at: firstUse))
+    XCTAssertTrue(newFolder.rootURL.lastPathComponent.hasPrefix("Astro 20"))
+    XCTAssertFalse(newFolder.rootURL.lastPathComponent.contains(":"), "the Finder shows a colon as a slash")
+    XCTAssertEqual(store.setting(for: "abc-123").chosenFolderPath, newFolder.rootURL.path, "it becomes the conversation's folder")
+    XCTAssertEqual(try store.workFolder(for: "abc-123", now: firstUse.addingTimeInterval(3600)), newFolder, "and stays it")
+  }
+
+  func test_should_not_take_over_another_conversations_folder_made_the_same_minute() throws {
+    let sameMinute = Date(timeIntervalSince1970: 1_796_000_000)
+    let firstFolder = try store.workFolder(for: "c1", now: sameMinute)
+    let secondFolder = try store.workFolder(for: "c2", now: sameMinute)
+    XCTAssertNotEqual(firstFolder, secondFolder)
+    XCTAssertEqual(secondFolder.rootURL.lastPathComponent, "\(firstFolder.rootURL.lastPathComponent) 2")
+  }
+
+  func test_should_keep_using_a_hidden_folder_a_conversation_already_has() throws {
+    let earlierFolder = directory.appendingPathComponent("work/older-conversation", isDirectory: true)
+    try FileManager.default.createDirectory(at: earlierFolder, withIntermediateDirectories: true)
+    XCTAssertEqual(try store.workFolder(for: "older-conversation"), WorkFolder(rootURL: earlierFolder))
+    XCTAssertNil(store.setting(for: "older-conversation").chosenFolderPath)
   }
 
   func test_should_remember_a_chosen_folder_and_the_internet_choice_across_instances() throws {
@@ -121,8 +141,8 @@ final class WorkFolderStoreTests: XCTestCase {
   }
 
   func test_should_never_let_a_conversation_id_step_out_of_the_folder() throws {
-    let ownFolder = try store.workFolder(for: "../../etc/passwd")
-    XCTAssertTrue(ownFolder.rootURL.path.hasSuffix("/work/etcpasswd"))
-    XCTAssertTrue(try store.workFolder(for: "///").rootURL.path.hasSuffix("/work/conversation"))
+    XCTAssertEqual(WorkFolderStore.hiddenFolderName(for: "../../etc/passwd"), "etcpasswd")
+    XCTAssertEqual(WorkFolderStore.hiddenFolderName(for: "///"), "conversation")
   }
+
 }

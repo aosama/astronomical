@@ -15,6 +15,7 @@ const ABILITIES_WITHOUT_A_WORK_FOLDER = [
 /** What is true instead when the turn has the work folder tools. */
 const ABILITIES_WITH_A_WORK_FOLDER = [
   "This conversation has a work folder on this Mac. With your tools you can read, write and edit files there, search them, run commands, and open web pages. Relative paths are relative to the work folder.",
+  "read opens Word and PDF documents as text, so use it for them.",
   "Do the work with your tools instead of describing it, check your work by running it when you can, and say plainly what you did.",
 ].join("\n");
 

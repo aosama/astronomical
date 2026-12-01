@@ -309,7 +309,15 @@ export function bootChatClient(): AppShell {
     requireElement<HTMLElement>('[data-testid="composer-work-folder-name"]'),
     bridge,
   );
-  controller.subscribe((publishedState) => workFolderControl.showConversation(publishedState.activeSessionID));
+  let wasStreaming = false;
+  controller.subscribe((publishedState) => {
+    workFolderControl.showConversation(publishedState.activeSessionID);
+    const isStreamingNow = publishedState.composer.isStreaming;
+    if (wasStreaming && !isStreamingNow) {
+      void workFolderControl.refresh();
+    }
+    wasStreaming = isStreamingNow;
+  });
   groundControlLink.conversationID = () => astro.groundControlConversationID;
   const askGroundControl = wireGroundControl(controller, astro, composerField);
   wireSidebarCorner(requireElement<HTMLElement>("#sidebar"), astro, host, `${config.daemonBaseURL}/download-models`, askGroundControl);

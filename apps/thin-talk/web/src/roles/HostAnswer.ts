@@ -20,7 +20,7 @@ export function errorForUnfinishedToolUse(toolLabel: string, toolUse: Unfinished
   switch (toolUse.outcome) {
     case "refused":
       return new Error(
-        `The person did not allow "${toolLabel}", so it did not happen. Do not try it again in this answer. Tell them what you wanted to do and why. Do not say or guess what the result would have been: you do not have it.${afterRefusal === "" ? "" : ` ${afterRefusal}`}`,
+        `The person chose not to allow "${toolLabel}", so it did not happen. Do not try it again in this answer. Tell them it did not happen because they chose not to allow it, what you wanted to do and why, and that they can allow it if they ask again. Do not say or guess what the result would have been: you do not have it.${afterRefusal === "" ? "" : ` ${afterRefusal}`}`,
       );
     case "nothingChosen":
       return new Error(`The person allowed "${toolLabel}" but did not choose anything. Continue without it.`);

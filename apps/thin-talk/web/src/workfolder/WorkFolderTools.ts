@@ -32,7 +32,7 @@ const WORK_FOLDER_TOOL_DEFINITIONS: readonly WorkFolderToolDefinition[] = [
     name: "read",
     label: "Reading a file",
     description:
-      "Read the contents of a file. Supports text files, images (jpg, png), PDF and Word documents. Images are sent as attachments. For text files, output is truncated to 2000 lines or 15KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+      "Read the contents of a file. Supports text files, images (jpg, png), PDF and Word documents (.docx, .doc, .rtf, .odt). PDF and Word documents come back as their plain text: use this tool for them, never unzip them or install a library to read them. Images are sent as attachments. For text files, output is truncated to 2000 lines or 15KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
     parameters: {
       type: "object",
       properties: {

@@ -79,7 +79,7 @@ test("should_cap_the_description_length", async () => {
 
 test("should_send_nothing_when_refused_or_cancelled", async () => {
   const descriptionRequestBodies = installVisionDaemon([VISION_MODEL]);
-  await assert.rejects(describeTool(CHOSEN_IMAGE, false).execute({}, new AbortController().signal, { conversationID: "c1", modelID: "vision-model" }), /did not allow/);
+  await assert.rejects(describeTool(CHOSEN_IMAGE, false).execute({}, new AbortController().signal, { conversationID: "c1", modelID: "vision-model" }), /chose not to allow/);
   await assert.rejects(describeTool(null).execute({}, new AbortController().signal, { conversationID: "c1", modelID: "vision-model" }), /did not choose anything/);
   assert.equal(descriptionRequestBodies.length, 0);
 });

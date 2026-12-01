@@ -83,7 +83,8 @@ final class WorkFolderToolHostTests: XCTestCase {
 
   private func host(canReachThePersonsFiles: Bool = true) -> WorkFolderToolHost {
     WorkFolderToolHost(
-      store: WorkFolderStore(directory: directory), homeDirectory: directory, canReachThePersonsFiles: canReachThePersonsFiles, windowProvider: { nil })
+      store: WorkFolderStore(directory: directory, newFoldersDirectory: directory.appendingPathComponent("Documents/Astronomical")),
+      homeDirectory: directory, canReachThePersonsFiles: canReachThePersonsFiles, windowProvider: { nil })
   }
 
   func test_should_write_edit_read_and_list_inside_the_folder_without_asking() async throws {
@@ -140,7 +141,7 @@ final class WorkFolderToolHostTests: XCTestCase {
 
   func test_should_name_a_chosen_folder_to_the_page_and_never_its_path() throws {
     let toolHost = host()
-    XCTAssertEqual(toolHost.folderState(conversationID: "c1"), ["available": "true", "name": ""])
+    XCTAssertEqual(toolHost.folderState(conversationID: "c1"), ["available": "true", "name": ""], "no folder until a tool needs one")
     try WorkFolderStore(directory: directory).update("c1") { $0.chosenFolderPath = "/Users/student/Documents/essay" }
     XCTAssertEqual(toolHost.folderState(conversationID: "c1"), ["available": "true", "name": "essay"])
   }

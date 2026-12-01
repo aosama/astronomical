@@ -33,7 +33,7 @@ So: the tools are implemented natively in Swift, described to the model in Pi's 
 Every conversation has one folder the tools work in.
 
 - **Chosen:** "Work in a folder…" beside the message box opens a folder picker. The home folder, the disk's root and the top-level folders (Documents, Desktop, Downloads, Library and the like) are refused with a sentence saying to pick or create a folder inside them: "inside the folder" must not mean "everything".
-- **Not chosen:** the conversation gets its own folder inside the app's own folder, so a plain question never creates anything in Documents. The folder's name is shown, with "Show in Finder".
+- **Not chosen:** the first time a tool needs a folder, the conversation gets one in `~/Documents/Astronomical/`, named by date and time ("Astro 2026-11-30 18.53"), and it becomes the conversation's folder, so its name shows on the folder button. A plain question creates nothing. In hand testing, a first version that kept these folders hidden inside the app's own folder, named by a code, left a student no way to find what Astro had made.
 - **The choice is kept** with the conversation, in the app's own folder, by conversation id.
 - A relative path a tool is given is relative to the work folder.
 
