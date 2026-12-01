@@ -5,20 +5,17 @@ use std::path::PathBuf;
 
 use config::AstronomicalConfig;
 
-/// The pack's folder under a model directory: publisher, then name.
-const PACK_FOLDER: &str = "mlx-community/Inkling-2-Mini-4bit";
+/// The id discovery gives the published pack.
+const PACK_MODEL_ID: &str = "Inkling-2-Mini-4bit";
 
-/// Finds the pack under the configured model directories.
+/// Finds the pack under the configured model directories, by the rules
+/// the daemon registers models by.
 pub(super) fn inkling2_model_directory() -> PathBuf {
-    let astronomical_config = AstronomicalConfig::load_from_development_location()
-        .expect("the standard Astronomical configuration should load for model acceptance");
-    for model_directory_root in astronomical_config.model_directories() {
-        let pack_directory = model_directory_root.join(PACK_FOLDER);
-        if pack_directory.join("config.json").is_file() {
-            return pack_directory;
-        }
-    }
-    panic!("no configured model directory contains {PACK_FOLDER}");
+    AstronomicalConfig::load_from_development_location()
+        .expect("the standard Astronomical configuration should load for model acceptance")
+        .find_configured_model_directory_by_id(PACK_MODEL_ID)
+        .expect("the configured model directories are readable")
+        .unwrap_or_else(|| panic!("no configured model directory holds {PACK_MODEL_ID}"))
 }
 
 /// The token ids one entry of the reference fixture lists.

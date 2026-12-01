@@ -1,6 +1,5 @@
 //! Inkling 2: a family of sparse text models whose decoder may run a
-//! stretch of its layers several times per token (issue #2775). The vision
-//! tower is not served yet.
+//! stretch of its layers several times per token (issue #2775).
 //!
 //! - `pack`: one pack described, from its `config.json`, as a typed value.
 //! - `plan`: the order one token's layers run in, worked out at load.
@@ -8,6 +7,7 @@
 //! - `request_memory`: what a request carries from token to token.
 //! - `chat`: the prompt format and the reading of replies.
 //! - `serving`: the adapter to the text shell's generation loop.
+//! - `vision`: pictures turned into rows the language model reads.
 //!
 //! Dependencies point one way: `pack`, then `plan`, then `network`, then
 //! `serving`. `chat` depends on none of the model code.
@@ -25,6 +25,7 @@ mod plan;
 mod request_memory;
 #[cfg(feature = "direct-mlx")]
 mod serving;
+mod vision;
 
 pub use chat::{
     Inkling2ChatFormatError, Inkling2GenerationProcessor, Inkling2ReplyReader,
@@ -35,3 +36,4 @@ pub use serving::{
     Inkling2ChatStart, Inkling2ChatStartup, Inkling2StartupError, Inkling2TextEngine,
     start_inkling2_chat,
 };
+pub use vision::PictureTiling;

@@ -5,10 +5,12 @@ use ipc_protocol::{
 
 use super::{Inkling2GenerationProcessor, Inkling2RequestLimits};
 use crate::chat::chat_test_support::{
-    END_OF_MESSAGE_ID, END_OF_SAMPLING_ID, END_OF_TEXT_ID, INVOKE_TOOL_CONTENT_ID,
-    MODEL_MESSAGE_ID, TEXT_CONTENT_ID, USER_MESSAGE_ID, assistant_tool_call,
-    byte_level_chat_format, byte_tokens, chat_command, declared_tool, tool_response, user,
+    END_OF_MESSAGE_ID, END_OF_SAMPLING_ID, END_OF_TEXT_ID, IMAGE_PLACEHOLDER_ID,
+    INVOKE_TOOL_CONTENT_ID, MODEL_MESSAGE_ID, TEXT_CONTENT_ID, USER_MESSAGE_ID,
+    assistant_tool_call, byte_level_chat_format, byte_tokens, chat_command, declared_tool,
+    tool_response, user,
 };
+use crate::vision::PictureTiling;
 
 fn processor(context_window: u32) -> Inkling2GenerationProcessor {
     Inkling2GenerationProcessor::with_chat_format(
@@ -126,7 +128,7 @@ fn should_translate_reply_tokens_into_text() {
 }
 
 #[test]
-fn should_advertise_reasoning_and_tool_calls_without_vision() {
+fn should_advertise_reasoning_and_tool_calls_without_a_tower() {
     let WorkerEvent::Ready {
         model_id,
         capabilities:
@@ -196,4 +198,130 @@ fn should_translate_a_tool_call_reply() {
             arguments_json: "{}".to_owned(),
         }]
     );
+}
+
+/// The processor of a pack whose tower reads 2-pixel sub-patches, two per
+/// side of a 4-pixel region.
+fn picture_processor() -> Inkling2GenerationProcessor {
+    processor(4_096)
+        .with_pictures(
+            PictureTiling {
+                patch_edge_pixels: 2,
+                merge_size: 2,
+            },
+            None,
+        )
+        .expect("the fixture tokenizer has the image placeholder")
+}
+
+fn user_with_a_picture(width_pixels: u32, height_pixels: u32) -> ipc_protocol::ChatMessage {
+    let mut encoded_picture = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::new(width_pixels, height_pixels))
+        .write_to(
+            &mut std::io::Cursor::new(&mut encoded_picture),
+            image::ImageFormat::Png,
+        )
+        .expect("the test picture encodes");
+    ipc_protocol::ChatMessage::User {
+        content: "What is in this picture?".to_owned(),
+        images: vec![ipc_protocol::ChatImageInput {
+            mime_type: "image/png".to_owned(),
+            decoded_bytes: encoded_picture,
+        }],
+    }
+}
+
+#[test]
+fn should_write_one_image_token_per_region_of_a_picture() {
+    // 10 by 6 pixels in 4-pixel regions: 3 by 2 regions.
+    let prepared = picture_processor()
+        .prepare_chat_generation(&chat_command(vec![user_with_a_picture(10, 6)]))
+        .expect("the picture question prepares");
+    let request = prepared.inference_request;
+    let image_tokens = request
+        .input_token_ids()
+        .iter()
+        .filter(|token_id| **token_id == IMAGE_PLACEHOLDER_ID)
+        .count();
+    assert_eq!(image_tokens, 6);
+    #[cfg(feature = "direct-mlx")]
+    assert_eq!(request.image_pad_token_id(), Some(IMAGE_PLACEHOLDER_ID));
+    assert_eq!(request.processed_visual_images().len(), 1);
+    assert_eq!(
+        request.processed_visual_images()[0].pixel_values_row_count,
+        6 * 4
+    );
+}
+
+#[test]
+fn should_refuse_a_picture_on_a_pack_without_a_tower() {
+    let refusal = processor(4_096)
+        .prepare_chat_generation(&chat_command(vec![user_with_a_picture(4, 4)]))
+        .err();
+    assert!(matches!(
+        refusal,
+        Some(ChatGenerationFailureReason::InvalidRequest { reason })
+            if reason.contains("does not accept images")
+    ));
+}
+
+#[test]
+fn should_count_a_pictures_tokens_against_the_context() {
+    // 40 by 40 pixels is 100 regions, so 100 image tokens.
+    let refusal = picture_processor()
+        .prepare_chat_generation(&chat_command(vec![user_with_a_picture(40, 40)]))
+        .err();
+    assert!(refusal.is_none(), "a large context holds the picture");
+    let small_context_processor = processor(120)
+        .with_pictures(
+            PictureTiling {
+                patch_edge_pixels: 2,
+                merge_size: 2,
+            },
+            None,
+        )
+        .expect("the placeholder is found");
+    assert!(matches!(
+        small_context_processor
+            .prepare_chat_generation(&chat_command(vec![user_with_a_picture(40, 40)])),
+        Err(ChatGenerationFailureReason::ContextLengthExceeded { .. })
+    ));
+}
+
+#[test]
+fn should_advertise_vision_only_for_a_pack_with_a_tower() {
+    for (processor, has_vision) in [(processor(4_096), false), (picture_processor(), true)] {
+        let WorkerEvent::Ready {
+            capabilities:
+                WorkerModelCapabilities {
+                    chat: Some(chat_capabilities),
+                    ..
+                },
+            ..
+        } = processor.ready_event()
+        else {
+            panic!("a loaded chat model announces that it is ready");
+        };
+        assert_eq!(chat_capabilities.has_vision, has_vision);
+    }
+}
+
+#[test]
+fn should_refuse_a_pack_naming_another_image_token_than_its_tokenizer() {
+    let refusal = processor(4_096)
+        .with_pictures(
+            PictureTiling {
+                patch_edge_pixels: 2,
+                merge_size: 2,
+            },
+            Some(200_054),
+        )
+        .err();
+    assert!(matches!(
+        refusal,
+        Some(crate::chat::Inkling2ChatFormatError::ImageTokenMismatch {
+            stated: 200_054,
+            found: IMAGE_PLACEHOLDER_ID
+        })
+    ));
 }

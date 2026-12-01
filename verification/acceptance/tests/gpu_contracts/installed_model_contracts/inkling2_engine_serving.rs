@@ -14,7 +14,7 @@ use inkling2::{Inkling2ChatStart, Inkling2ChatStartup, start_inkling2_chat};
 use ipc_protocol::worker_chunking_test_support::worker_chunking_with_prompt_chunks;
 use ipc_protocol::{
     ChatAssistantToolCall, ChatAssistantToolFunction, ChatGenerationCommand, ChatGenerationOutput,
-    ChatMessage, ChatToolDefinition, RequestId,
+    ChatImageInput, ChatMessage, ChatToolDefinition, RequestId,
 };
 use model_serving::{
     DynInferenceEngine, GeneratedToken, ModelGenerationProcessor, TextInferenceRequest,
@@ -28,6 +28,8 @@ use super::inkling2_installed_pack::{
 };
 
 const REFERENCE_FIXTURE_JSON: &str = include_str!("../../fixtures/inkling2_loop_reference.json");
+/// The picture the reference's picture question is asked about.
+const REFERENCE_PICTURE: &[u8] = include_bytes!("../../fixtures/inkling2_picture.png");
 const JOURNEY_BUDGET: Duration = Duration::from_secs(240);
 const MLX_MEMORY_LIMIT_BYTES: usize = 34 * 1_073_741_824;
 const MLX_BUFFER_CACHE_LIMIT_BYTES: usize = 1_073_741_824;
@@ -104,9 +106,54 @@ async fn assert_the_engine_serves_the_reference_replies() {
         long_reply.was_finalized,
         "the output limit ends the request"
     );
+    assert_a_picture_question_follows_the_reference(
+        &generation_processor,
+        &mut inference_engine,
+        &fixture["picture_question"],
+    )
+    .await;
     assert_a_tool_call_round_trips(&generation_processor, &mut inference_engine).await;
     assert_a_prompt_too_long_for_the_limit_is_refused(&mut inference_engine).await;
     assert_the_memory_limit_keeps_the_model_whole(&mut inference_engine).await;
+}
+
+/// A question about a picture: the family's processor must write the
+/// reference's prompt tokens, image tokens included, and the engine must
+/// reply as the reference does once the tower's rows are in place of them.
+async fn assert_a_picture_question_follows_the_reference(
+    generation_processor: &inkling2::Inkling2GenerationProcessor,
+    inference_engine: &mut inkling2::Inkling2TextEngine,
+    picture_entry: &serde_json::Value,
+) {
+    let reference_reply = reference_token_ids(&picture_entry["reply_token_ids"]);
+    let mut asking = greedy_chat_command(
+        MODEL_ID,
+        picture_entry["question"].as_str().expect("a question"),
+        Some(0),
+    );
+    asking.settings.max_output_tokens =
+        u16::try_from(reference_reply.len()).expect("the reply length fits");
+    let ChatMessage::User { images, .. } = &mut asking.messages[0] else {
+        panic!("the question is a user message");
+    };
+    images.push(ChatImageInput {
+        mime_type: "image/png".to_owned(),
+        decoded_bytes: REFERENCE_PICTURE.to_vec(),
+    });
+    let prepared = generation_processor
+        .prepare_chat_generation(&asking)
+        .expect("the picture question prepares");
+    assert_eq!(
+        prepared.inference_request.input_token_ids(),
+        reference_token_ids(&picture_entry["prompt_token_ids"]).as_slice(),
+        "the prompt, image tokens included, is the reference's"
+    );
+    let picture_reply = answered(inference_engine, prepared.inference_request).await;
+    assert_reply_follows_the_reference(
+        &picture_reply.reply_token_ids,
+        picture_entry,
+        "the picture reply",
+    );
 }
 
 /// A question only a declared tool can answer makes the model call it, and

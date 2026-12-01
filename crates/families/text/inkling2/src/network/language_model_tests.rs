@@ -14,6 +14,7 @@ use super::synthetic_pack::{
 };
 use super::{GraphEvaluation, LanguageModel};
 use crate::request_memory::Inkling2RequestMemory;
+use crate::vision::{PictureRowCursor, with_picture_rows};
 
 /// Longer than the window, the relative extent and the position-scaling
 /// floor of the synthetic packs.
@@ -321,4 +322,142 @@ fn should_refuse_a_chunk_of_the_wrong_width_and_a_pack_missing_a_tensor() {
     std::fs::remove_dir_all(&pack_directory).expect("the pack folder is removed");
     let failure = failure.expect("a core layer without its message gate is refused");
     assert!(failure.to_string().contains("q_message_gate"), "{failure}");
+}
+
+/// The token the synthetic picture's rows stand in for, and where its run
+/// sits in the sequence: positions 6 to 12, so a chunk boundary at 9 cuts
+/// the picture in two.
+const SYNTHETIC_IMAGE_TOKEN: u32 = 3;
+const PICTURE_RUN: std::ops::Range<usize> = 6..13;
+
+fn sequence_with_a_picture() -> Vec<i32> {
+    let mut token_ids = sequence_token_ids();
+    for token_position in PICTURE_RUN {
+        token_ids[token_position] = SYNTHETIC_IMAGE_TOKEN as i32;
+    }
+    token_ids
+}
+
+/// One row per image token, each channel a small value the seed shifts.
+fn synthetic_picture_rows(runtime: &MlxRuntime, seed: f32) -> MlxArray {
+    let row_count = PICTURE_RUN.len();
+    let mut values = Vec::with_capacity(row_count * HIDDEN_SIZE as usize);
+    for value_index in 0..row_count * HIDDEN_SIZE as usize {
+        values.push(((value_index as f32 * 0.37 + seed).sin()) * 0.5);
+    }
+    let rows = runtime
+        .array_from_f32(&values, &[row_count as i32, HIDDEN_SIZE])
+        .expect("rows upload");
+    runtime
+        .astype(&rows, mlx_bridge::MlxDtype::BFloat16)
+        .expect("rows narrow")
+}
+
+/// Feeds the sequence in pieces with the picture's rows put in place of its
+/// image tokens, as serving does, and returns every output row.
+fn rows_with_a_picture(
+    runtime: &MlxRuntime,
+    model: &LanguageModel,
+    picture_rows: &MlxArray,
+    piece_sizes: &[usize],
+) -> Vec<f32> {
+    let token_ids = sequence_with_a_picture();
+    let mut request_memory = model.empty_request_memory(8).expect("memory builds");
+    let mut used_row_count = 0_usize;
+    let mut rows = Vec::new();
+    let mut first_token = 0;
+    for piece_size in piece_sizes {
+        let piece = &token_ids[first_token..first_token + piece_size];
+        first_token += piece_size;
+        let unsigned_piece: Vec<u32> = piece.iter().map(|token_id| *token_id as u32).collect();
+        let embeddings = model.embed_tokens(runtime, piece).expect("tokens embed");
+        let embeddings = with_picture_rows(
+            runtime,
+            &embeddings,
+            &unsigned_piece,
+            PictureRowCursor {
+                picture_rows,
+                used_row_count: &mut used_row_count,
+                image_token_id: SYNTHETIC_IMAGE_TOKEN,
+            },
+        )
+        .expect("the picture rows go in");
+        let piece_rows = model
+            .forward_chunk(
+                runtime,
+                &embeddings,
+                &mut request_memory,
+                GraphEvaluation::AfterEachLayer,
+                &mut PerformanceAttribution::disabled(),
+            )
+            .expect("the forward runs");
+        let mut arrays_to_evaluate: Vec<&MlxArray> = vec![&piece_rows];
+        request_memory.append_evaluation_arrays(&mut arrays_to_evaluate);
+        runtime
+            .evaluate_arrays(&arrays_to_evaluate)
+            .expect("evaluates");
+        let wide_rows = runtime
+            .astype(&piece_rows, mlx_bridge::MlxDtype::Float32)
+            .expect("rows widen");
+        rows.extend(wide_rows.to_vec_f32().expect("rows are readable"));
+    }
+    assert_eq!(
+        used_row_count,
+        PICTURE_RUN.len(),
+        "every picture row is used once"
+    );
+    rows
+}
+
+#[test]
+#[file_serial]
+fn should_give_the_same_rows_when_a_pictures_rows_straddle_prompt_chunks() {
+    if skip_without_mlx_gpu("should_give_the_same_rows_when_a_pictures_rows_straddle_prompt_chunks")
+    {
+        return;
+    }
+    let runtime = initialize_test_runtime();
+    let model = loaded(&runtime, &looped_shape(), "picture-straddle");
+    let picture_rows = synthetic_picture_rows(&runtime, 0.0);
+    let whole = rows_with_a_picture(&runtime, &model, &picture_rows, &[SEQUENCE_TOKENS]);
+    let cut_through_the_picture =
+        rows_with_a_picture(&runtime, &model, &picture_rows, &[9, SEQUENCE_TOKENS - 9]);
+    assert_same_rows(
+        &whole,
+        &cut_through_the_picture,
+        "a chunk boundary inside the picture",
+    );
+}
+
+#[test]
+#[file_serial]
+fn should_give_other_rows_for_another_picture() {
+    if skip_without_mlx_gpu("should_give_other_rows_for_another_picture") {
+        return;
+    }
+    let runtime = initialize_test_runtime();
+    let model = loaded(&runtime, &looped_shape(), "picture-differs");
+    let first = rows_with_a_picture(
+        &runtime,
+        &model,
+        &synthetic_picture_rows(&runtime, 0.0),
+        &[SEQUENCE_TOKENS],
+    );
+    let second = rows_with_a_picture(
+        &runtime,
+        &model,
+        &synthetic_picture_rows(&runtime, 1.0),
+        &[SEQUENCE_TOKENS],
+    );
+    let (largest_gap, _) = channel_gaps(&first, &second);
+    assert!(
+        largest_gap > LARGEST_CHANNEL_GAP,
+        "another picture must change the rows; largest gap {largest_gap}"
+    );
+    // Before the picture the two prompts are the same tokens.
+    let rows_before_the_picture = PICTURE_RUN.start * HIDDEN_SIZE as usize;
+    assert_eq!(
+        first[..rows_before_the_picture],
+        second[..rows_before_the_picture]
+    );
 }

@@ -12,11 +12,12 @@ use text_generation::model::TextServingModel;
 use text_generation::model::model_chunking_configuration::TextModelChunkingConfiguration;
 use text_generation::model::text_model::TextModel;
 
-use crate::network::LanguageModel;
+use crate::network::{LanguageModel, PackTensors};
 
 use super::engine::Inkling2InferenceExecution;
 use super::loaded_model::Inkling2LoadedModel;
 use super::pack_artifact::ValidatedInkling2Artifact;
+use super::picture_tower::PictureTower;
 
 impl TextModelLoadingHooks for Inkling2InferenceExecution {
     fn load_and_materialize_model(
@@ -26,13 +27,24 @@ impl TextModelLoadingHooks for Inkling2InferenceExecution {
         _model_chunking: TextModelChunkingConfiguration,
         _model_loading_performance_attribution: &mut PerformanceAttribution,
     ) -> Result<Inkling2LoadedModel, InferenceEngineError> {
-        let model = LanguageModel::load(&runtime, validated_artifact.model_directory())
+        // The pack's files are opened once: the language model and the
+        // vision tower take their tensors from the same lazy scope, and both
+        // are built from the description the artifact already read.
+        let description = validated_artifact.description();
+        let tensors = PackTensors::open(&runtime, validated_artifact.model_directory())
             .map_err(fatal_runtime_error)?;
+        let model =
+            LanguageModel::assemble(description.clone(), &tensors).map_err(fatal_runtime_error)?;
+        let picture_tower =
+            PictureTower::open(&tensors, description, validated_artifact.model_directory())
+                .map_err(fatal_runtime_error)?;
+        drop(tensors);
         let prompt_chunk_tokens = self
             .core
             .prompt_processing_chunk_sizer
             .maximum_prompt_processing_chunk_size_tokens();
-        let loaded_model = Inkling2LoadedModel::new(runtime, model, prompt_chunk_tokens)?;
+        let loaded_model =
+            Inkling2LoadedModel::new(runtime, model, picture_tower, prompt_chunk_tokens)?;
         // Checked before any weight is read: saying so now is kinder than
         // failing inside the first prompt.
         let limit_bytes = loaded_model

@@ -4,6 +4,7 @@
 //! chunk and a reply token differ only in how many tokens they hand it and
 //! in what the request already remembers, so the two cannot drift apart.
 
+#[cfg(test)]
 use std::path::Path;
 
 use mlx_bridge::MlxArray;
@@ -41,7 +42,9 @@ pub(crate) struct LanguageModel {
 
 impl LanguageModel {
     /// Opens the pack in `model_directory`. Weights stay lazy until the
-    /// first forward reads them.
+    /// first forward reads them. Serving assembles from the description its
+    /// artifact already read; tests open a synthetic pack whole.
+    #[cfg(test)]
     pub(crate) fn load(
         runtime: &MlxRuntime,
         model_directory: &Path,
@@ -230,6 +233,7 @@ impl LanguageModel {
     }
 }
 
+#[cfg(test)]
 fn loading_error(description: String) -> MlxRuntimeError {
     MlxRuntimeError::RuntimeOperation {
         operation: "load the Inkling 2 model",

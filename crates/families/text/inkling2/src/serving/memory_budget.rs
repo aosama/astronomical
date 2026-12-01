@@ -12,6 +12,10 @@
 //! - **Stored memory**, which grows with the context: every whole-context
 //!   slot keeps keys and values for every token; every sliding slot keeps
 //!   one window of them. Computed from the pack.
+//! - **Pictures**, when a request has them: the tower's weights and its
+//!   working memory while it reads the largest picture (it runs before the
+//!   prompt, and its weights are let go after), then the rows the pictures
+//!   become, held while the prompt is read.
 //! - **Working memory** while a prompt chunk is read, which does not grow
 //!   with the context: attention scores the chunk's queries in blocks of
 //!   bounded size. Measured on the first published pack, reading
@@ -21,6 +25,8 @@
 
 use std::fmt;
 
+use text_generation::ProcessedImage;
+
 use crate::pack::{AttentionSpan, PackDescription};
 use crate::plan::ForwardPlan;
 
@@ -29,6 +35,67 @@ const BYTES_PER_GIGABYTE: u64 = 1_073_741_824;
 /// above the measured 1.78 GB. Projections and expert rows are per token,
 /// so a larger configured chunk is taken to need proportionally more.
 const WORKING_BYTES_PER_CHUNK_TOKEN: u64 = 2 * BYTES_PER_GIGABYTE / 1_024;
+
+/// Working memory while the vision tower reads one picture: a fixed part
+/// and a part per sub-patch. Measured on the first published pack with its
+/// weights in memory and the `mlx_buffer_cache` cleared before each picture:
+/// 0.62 GB for 400 sub-patches, 1.26 GB for 2,400, 1.00 GB for 7,600 and
+/// 2.85 GB for 42,436 (a 4096 by 4096 picture, the pixel budget's largest
+/// square). The growth is not linear: around 2,400 sub-patches attention
+/// takes a path that holds more. 1.5 GB and 64 KiB a sub-patch is above
+/// every measurement.
+const TOWER_WORKING_BYTES_FIXED: u64 = 3 * BYTES_PER_GIGABYTE / 2;
+const TOWER_WORKING_BYTES_PER_SUB_PATCH: u64 = 64 * 1_024;
+
+/// What a request's pictures add to its memory: while the tower runs, its
+/// weights and its working memory for the largest picture; after it, the
+/// rows the prompt reads in place of image tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PictureMemoryCost {
+    tower_weight_bytes: u64,
+    sub_patches_per_region: u64,
+    /// One row of the language model's width, in its activation type.
+    bytes_per_picture_row: u64,
+}
+
+impl PictureMemoryCost {
+    pub(super) fn of(description: &PackDescription, tower_weight_bytes: u64) -> Option<Self> {
+        let vision = description.vision?;
+        Some(Self {
+            tower_weight_bytes,
+            sub_patches_per_region: u64::try_from(vision.sub_patches_per_region()).unwrap_or(0),
+            bytes_per_picture_row: u64::try_from(description.hidden_size)
+                .unwrap_or(0)
+                .saturating_mul(description.activation_element_bytes),
+        })
+    }
+
+    /// The tower's weights and working memory while the largest picture runs.
+    fn tower_bytes(self, processed_images: &[ProcessedImage]) -> u64 {
+        let mut largest_region_count = 0_u64;
+        for processed_image in processed_images {
+            largest_region_count = largest_region_count
+                .max(processed_image.image_token_count_after_spatial_merge as u64);
+        }
+        let largest_sub_patch_count =
+            largest_region_count.saturating_mul(self.sub_patches_per_region);
+        self.tower_weight_bytes
+            .saturating_add(TOWER_WORKING_BYTES_FIXED)
+            .saturating_add(
+                TOWER_WORKING_BYTES_PER_SUB_PATCH.saturating_mul(largest_sub_patch_count),
+            )
+    }
+
+    /// The rows every picture becomes, which the request keeps while its
+    /// prompt is read.
+    fn row_bytes(self, processed_images: &[ProcessedImage]) -> u64 {
+        let mut region_count = 0_u64;
+        for processed_image in processed_images {
+            region_count += processed_image.image_token_count_after_spatial_merge as u64;
+        }
+        region_count.saturating_mul(self.bytes_per_picture_row)
+    }
+}
 
 /// A memory limit that cannot hold what is asked of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +186,8 @@ pub(super) struct ResidentMemoryBudget {
     pub(super) request_cost: RequestMemoryCost,
     /// The largest chunk a prompt is read in.
     pub(super) prompt_chunk_tokens: u64,
+    /// What pictures cost, when the pack has a vision tower.
+    pub(super) picture_cost: Option<PictureMemoryCost>,
 }
 
 impl ResidentMemoryBudget {
@@ -153,17 +222,32 @@ impl ResidentMemoryBudget {
         }
     }
 
-    /// Whether a request with `prompt_tokens` to read and room for
-    /// `output_tokens` of reply fits under `limit_bytes`. A prompt is
-    /// counted as at least one full chunk, which the floor already holds.
+    /// Whether a request with `prompt_tokens` to read, room for
+    /// `output_tokens` of reply and `processed_images` fits under
+    /// `limit_bytes`. A prompt is counted as at least one full chunk, which
+    /// the floor already holds. The tower runs before the prompt is read,
+    /// when the request has stored nothing, so the larger of the two
+    /// phases is what must fit, with the pictures' rows held through both.
     pub(super) fn admit_request(
         self,
         prompt_tokens: u64,
         output_tokens: u64,
+        processed_images: &[ProcessedImage],
         limit_bytes: u64,
     ) -> Result<(), MemoryRefusal> {
         let context_tokens = prompt_tokens.saturating_add(output_tokens);
-        let needed_bytes = self.request_bytes(context_tokens.max(self.prompt_chunk_tokens));
+        let prompt_phase_bytes = self.request_bytes(context_tokens.max(self.prompt_chunk_tokens));
+        let needed_bytes = match (self.picture_cost, processed_images.is_empty()) {
+            (Some(picture_cost), false) => {
+                let tower_phase_bytes = self
+                    .weight_bytes()
+                    .saturating_add(picture_cost.tower_bytes(processed_images));
+                prompt_phase_bytes
+                    .max(tower_phase_bytes)
+                    .saturating_add(picture_cost.row_bytes(processed_images))
+            }
+            _ => prompt_phase_bytes,
+        };
         if limit_bytes >= needed_bytes {
             Ok(())
         } else {

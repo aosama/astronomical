@@ -85,10 +85,24 @@ fn template_message(chat_message: &ChatMessage) -> Result<Value, ConversationRef
 }
 
 fn user_message(content: &str, images: &[ChatImageInput]) -> Result<Value, ConversationRefusal> {
-    if !INKLING2_CAPABILITIES.images && !images.is_empty() {
+    if images.is_empty() {
+        return Ok(json!({"role": "user", "content": without_control_tokens(content)}));
+    }
+    if !INKLING2_CAPABILITIES.images {
         return Err(ConversationRefusal::Images);
     }
-    Ok(json!({"role": "user", "content": without_control_tokens(content)}))
+    // One picture part per picture, which the template writes as one image
+    // placeholder each, and then the text, as the Qwen family orders a
+    // message's pictures before its words. A message of pictures alone
+    // writes no empty text part.
+    let mut content_parts = Vec::with_capacity(images.len() + 1);
+    for _ in images {
+        content_parts.push(json!({"type": "image"}));
+    }
+    if !content.is_empty() {
+        content_parts.push(json!({"type": "text", "text": without_control_tokens(content)}));
+    }
+    Ok(json!({"role": "user", "content": content_parts}))
 }
 
 fn assistant_message(

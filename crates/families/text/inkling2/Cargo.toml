@@ -24,6 +24,8 @@ direct-mlx = ["dep:mlx-bridge", "dep:runtime-integration", "runtime-integration/
 [dependencies]
 chat-template = { path = "../../../foundation/chat-template" }
 engine-core = { path = "../../../engine/engine-core" }
+# Pictures are decoded, blended and resized on the CPU before the tower.
+image.workspace = true
 inkling2-discovery = { path = "discovery" }
 mlx-bridge = { workspace = true, optional = true }
 ipc-protocol = { path = "../../../contracts/ipc-protocol" }
@@ -33,11 +35,16 @@ minijinja.workspace = true
 model-primitives = { path = "../../../engine/model-primitives" }
 runtime-integration = { path = "../../../foundation/runtime-integration", optional = true }
 serde_json.workspace = true
+# A picture is named by the digest of its encoded bytes.
+sha2.workspace = true
 text-generation = { path = "../text-generation" }
 thiserror.workspace = true
 tokenizers.workspace = true
 
 [dev-dependencies]
+# The vision tower's reference contract finds the installed pack through the
+# standard configuration, as the acceptance journeys do.
+config = { path = "../../../foundation/config" }
 ipc-protocol = { path = "../../../contracts/ipc-protocol", features = ["test-support"] }
 # The shared small MLX runtime the text crates' GPU unit tests start.
 model-primitives = { path = "../../../engine/model-primitives", features = ["test-support"] }

@@ -27,6 +27,9 @@ pub(crate) const THINKING_CONTENT_ID: u32 = 263;
 pub(crate) const END_OF_MESSAGE_ID: u32 = 264;
 pub(crate) const END_OF_TEXT_ID: u32 = 265;
 pub(crate) const INVOKE_TOOL_CONTENT_ID: u32 = 266;
+/// The image placeholder, which the fixture tokenizer has as an ordinary
+/// added token, as the published tokenizer does.
+pub(crate) const IMAGE_PLACEHOLDER_ID: u32 = 267;
 
 pub(crate) fn byte_level_chat_format() -> Inkling2ChatFormat {
     let template = ChatTemplate::from_source(PUBLISHED_CHAT_TEMPLATE.to_owned(), Vec::new())
