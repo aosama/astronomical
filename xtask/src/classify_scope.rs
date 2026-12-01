@@ -9,6 +9,7 @@ use std::process::Command;
 
 mod changed_part_checks;
 mod lane_inputs;
+mod lockfile_closure;
 mod verified_tree_reuse;
 
 #[cfg(test)]
@@ -23,7 +24,10 @@ use crate::rust_test_selection::{
     rust_test_selection_for, selection_output_value,
 };
 use crate::version_only_bump::{VersionBumpTexts, is_version_only_bump};
-use changed_part_checks::{ChangedPartChecks, changed_part_checks, publish_changed_part_checks};
+use changed_part_checks::{
+    CARGO_LOCK_PATH, ChangedPartChecks, LockfileReach, changed_part_checks,
+    publish_changed_part_checks,
+};
 pub use lane_inputs::is_static_only_path;
 use lane_inputs::{
     any_catalog_check_input, any_notices_freshness_input, any_opencode_plugin_check_input,
@@ -348,8 +352,26 @@ fn resolve_verdict_from_history(
         &changed_paths,
         native_inputs_changed,
         verdict.macos_verification_required,
+        lockfile_reach_between(repository_root, &changed_paths, &base_sha, &head_sha),
     );
     Some((verdict, rust_test_selection, part_checks, tree_reuse))
+}
+
+/// What a change to the lockfile between two commits reaches, of the crates
+/// the `neural-engine` lane checks; nothing when the lockfile is unchanged.
+fn lockfile_reach_between(
+    repository_root: &Path,
+    changed_paths: &[String],
+    base_sha: &str,
+    head_sha: &str,
+) -> LockfileReach {
+    if !changed_paths.contains(&CARGO_LOCK_PATH.to_owned()) {
+        return LockfileReach::nothing();
+    }
+    LockfileReach::between(
+        file_text_at(repository_root, base_sha, CARGO_LOCK_PATH).as_deref(),
+        file_text_at(repository_root, head_sha, CARGO_LOCK_PATH).as_deref(),
+    )
 }
 
 /// The two commits a change is measured between, or `None` when either is
