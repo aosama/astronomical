@@ -7,10 +7,24 @@
 //! every checkpoint and restore the generation loop takes and counts toward
 //! the request's memory, without the shared engine knowing its shape.
 //!
+//! `persistence` writes the memory out as the named tensors the
+//! `astro_ssd_prompt_cache` keeps, and reads it back.
+//!
 //! The messages between core passes are not here: they are rebuilt inside
 //! each forward from that forward's own rows.
 
 mod key_positions;
+// The shell's `astro_ssd_prompt_cache` publisher and restorer call this
+// once `FamilyDecoderState` carries the persistence hook (issue #2775);
+// until then only its tests read it.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the shell calls it once FamilyDecoderState persists"
+    )
+)]
+mod persistence;
 mod slot_memory;
 
 use std::any::Any;
