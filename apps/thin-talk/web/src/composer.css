@@ -498,6 +498,19 @@
   padding: 0 9px;
 }
 
+/* Drawn as an outline like the buttons beside it; a path without these is
+   filled solid. */
+.composer__work-folder svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .composer__work-folder[hidden] {
   display: none;
 }

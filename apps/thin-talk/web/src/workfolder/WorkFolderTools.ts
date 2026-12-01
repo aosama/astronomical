@@ -189,7 +189,9 @@ class WorkFolderTool implements ConversationTool {
       case "done":
         return WorkFolderTool.outputFrom(hostAnswer);
       case "refused":
-        throw new Error("The person did not allow this. Do not try it again in this answer; tell them what you wanted to do and why, and carry on without it.");
+        throw new Error(
+          "The person did not allow this, so it did not happen. Do not try it again in this answer. Tell them what you wanted to do and why. Do not say or guess what the result would have been: you do not have it.",
+        );
       case "cancelled":
         throw new Error("This was stopped.");
       case "unavailable":
