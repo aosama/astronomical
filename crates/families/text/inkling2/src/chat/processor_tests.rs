@@ -244,6 +244,7 @@ fn should_write_one_image_token_per_region_of_a_picture() {
         .filter(|token_id| **token_id == IMAGE_PLACEHOLDER_ID)
         .count();
     assert_eq!(image_tokens, 6);
+    #[cfg(feature = "direct-mlx")]
     assert_eq!(request.image_pad_token_id(), Some(IMAGE_PLACEHOLDER_ID));
     assert_eq!(request.processed_visual_images().len(), 1);
     assert_eq!(

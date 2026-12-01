@@ -24,7 +24,8 @@ mod vision_tower;
 #[cfg(feature = "direct-mlx")]
 mod visual_row_injection;
 
-pub(crate) use image_processor::{Inkling2ImageProcessor, Inkling2PictureRefusal, PictureTiling};
+pub use image_processor::PictureTiling;
+pub(crate) use image_processor::{Inkling2ImageProcessor, Inkling2PictureRefusal};
 #[cfg(feature = "direct-mlx")]
 pub(crate) use vision_tower::VisionTower;
 #[cfg(feature = "direct-mlx")]

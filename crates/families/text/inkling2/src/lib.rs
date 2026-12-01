@@ -36,3 +36,4 @@ pub use serving::{
     Inkling2ChatStart, Inkling2ChatStartup, Inkling2StartupError, Inkling2TextEngine,
     start_inkling2_chat,
 };
+pub use vision::PictureTiling;

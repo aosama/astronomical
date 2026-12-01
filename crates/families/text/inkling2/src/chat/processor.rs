@@ -92,7 +92,12 @@ impl Inkling2GenerationProcessor {
     /// Reads pictures for a pack with a vision tower cut by `tiling`. The
     /// image token is the tokenizer's placeholder, which a pack that names
     /// an image token id must agree with.
-    pub(crate) fn with_pictures(
+    ///
+    /// # Errors
+    ///
+    /// Fails when the tokenizer has no image placeholder, or has it at
+    /// another id than the pack names.
+    pub fn with_pictures(
         mut self,
         tiling: PictureTiling,
         stated_image_token_id: Option<u32>,
