@@ -267,10 +267,11 @@ public struct CommandRunner: @unchecked Sendable {
   /// The user's own folder for files programs keep to work faster
   /// (compilers, xcrun); writing there is allowed so they work.
   static let userCacheFolderPath: String = {
-    var folderPathBuffer = [CChar](repeating: 0, count: Int(PATH_MAX))
-    let length = confstr(_CS_DARWIN_USER_CACHE_DIR, &folderPathBuffer, folderPathBuffer.count)
+    var folderPathBytes = [CChar](repeating: 0, count: Int(PATH_MAX))
+    let length = confstr(_CS_DARWIN_USER_CACHE_DIR, &folderPathBytes, folderPathBytes.count)
     guard length > 0 else { return realPath(of: FileManager.default.temporaryDirectory.path) }
-    return realPath(of: String(cString: folderPathBuffer))
+    let folderPathUTF8 = folderPathBytes.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+    return realPath(of: String(decoding: folderPathUTF8, as: UTF8.self))
   }()
 
   /// The path as the kernel knows it. The sandbox compares real paths, and
