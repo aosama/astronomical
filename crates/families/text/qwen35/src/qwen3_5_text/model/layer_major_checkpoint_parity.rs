@@ -12,6 +12,7 @@ use crate::qwen3_5_core::model::prefill_forward::Qwen3_5PrefillForward;
 use std::collections::BTreeMap;
 
 use mlx_bridge::{MlxArray, MlxDtype};
+use runtime_integration::MlxRuntime;
 
 use super::Qwen3_5Model;
 use super::layer_major_prefill::{
@@ -134,6 +135,7 @@ impl Qwen3_5Model {
             }
             boundary_checkpoints.extend(span_checkpoints);
             push_final_state_boundary(
+                &self.runtime,
                 &mut boundary_checkpoints,
                 span.end_token,
                 block_token_count,
@@ -199,6 +201,7 @@ impl Qwen3_5Model {
         request_decoder_state: &RequestDecoderStateStack,
     ) -> Result<Vec<PublishedBoundarySnapshot>, TextExecutionError> {
         push_final_state_boundary(
+            &self.runtime,
             &mut boundary_checkpoints,
             end_token,
             block_token_count,
@@ -255,6 +258,7 @@ pub(super) fn planned_spans(
 /// Adds the boundary a forward ending at `end_token` publishes from its
 /// final state, as the engine does after each chunk, when one falls there.
 pub(super) fn push_final_state_boundary(
+    runtime: &MlxRuntime,
     boundary_checkpoints: &mut Vec<AstroSsdPromptCacheBoundaryCheckpoint>,
     end_token: usize,
     block_token_count: usize,
@@ -283,7 +287,7 @@ pub(super) fn push_final_state_boundary(
     boundary_checkpoints.push(AstroSsdPromptCacheBoundaryCheckpoint {
         completed_prefill_chunk_tokens: end_token,
         recurrent_snapshot_tensors: request_decoder_state
-            .extract_astro_ssd_prompt_cache_recurrent_snapshot_tensors()
+            .extract_astro_ssd_prompt_cache_recurrent_snapshot_tensors(runtime)
             .map_err(|_| TextExecutionError::InvalidInput {
                 description: "the decoder state lacks a published snapshot tensor",
             })?,

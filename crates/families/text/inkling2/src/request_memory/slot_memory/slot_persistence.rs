@@ -63,13 +63,14 @@ impl SlotMemory {
                     "a boundary is taken before the slot read a token",
                 ));
             };
+            let window_tokens = rotating.window_size();
             tensors.insert(
                 persisted_tensor_name(memory_slot, ATTENTION_KEYS_ROLE),
-                keys.retain()?,
+                padded_to_window(runtime, keys, window_tokens)?,
             );
             tensors.insert(
                 persisted_tensor_name(memory_slot, ATTENTION_VALUES_ROLE),
-                values.retain()?,
+                padded_to_window(runtime, values, window_tokens)?,
             );
             for (role, counter_value) in [
                 (ABSOLUTE_POSITION_ROLE, rotating.absolute_position()),
@@ -93,22 +94,60 @@ impl SlotMemory {
         Ok(())
     }
 
-    /// Puts the slot back as it was after `restored_token_count` tokens.
-    pub(in crate::request_memory) fn restore(
+    /// Puts back a whole-context slot's keys and values from every
+    /// restored block. A sliding slot's window comes with the boundary.
+    pub(in crate::request_memory) fn restore_sequence(
         &mut self,
         runtime: &MlxRuntime,
         memory_slot: usize,
         sequence_blocks: &[HashMap<String, MlxArray>],
         restored_token_count: i32,
-        boundary: &HashMap<String, MlxArray>,
     ) -> Result<(), MlxRuntimeError> {
-        self.restore_keys_and_values(
+        let growth_tokens = self.shape.whole_context_growth_tokens;
+        let SlotKeysAndValues::WholeContext(growing) = &mut self.keys_and_values else {
+            return Ok(());
+        };
+        let keys = block_slices(sequence_blocks, memory_slot, ATTENTION_KEYS_ROLE)?;
+        let values = block_slices(sequence_blocks, memory_slot, ATTENTION_VALUES_ROLE)?;
+        growing.restore_from_block_slices(
             runtime,
-            memory_slot,
-            sequence_blocks,
+            &keys,
+            &values,
             restored_token_count,
-            boundary,
-        )?;
+            growth_tokens,
+        )
+    }
+
+    /// Puts back what the boundary saved whole: a sliding slot's window at
+    /// `restored_token_count`, and every slot's convolution windows.
+    pub(in crate::request_memory) fn absorb_boundary(
+        &mut self,
+        runtime: &MlxRuntime,
+        memory_slot: usize,
+        boundary: &HashMap<String, MlxArray>,
+        restored_token_count: i32,
+    ) -> Result<(), MlxRuntimeError> {
+        if let SlotKeysAndValues::SlidingWindow(rotating) = &mut self.keys_and_values {
+            let absolute_position = counter(boundary, memory_slot, ABSOLUTE_POSITION_ROLE)?;
+            if absolute_position != restored_token_count {
+                return Err(forward_error("a sliding window was saved at another token"));
+            }
+            let committed_tokens = absolute_position.min(rotating.window_size());
+            rotating.restore_from_blocks(
+                committed_rows(
+                    runtime,
+                    saved(boundary, memory_slot, ATTENTION_KEYS_ROLE)?,
+                    committed_tokens,
+                )?,
+                committed_rows(
+                    runtime,
+                    saved(boundary, memory_slot, ATTENTION_VALUES_ROLE)?,
+                    committed_tokens,
+                )?,
+                absolute_position,
+                counter(boundary, memory_slot, RING_WRITE_INDEX_ROLE)?,
+            )?;
+        }
         for (role, window) in CONVOLUTION_WINDOW_ROLES
             .iter()
             .zip(&mut self.convolution_windows)
@@ -117,44 +156,34 @@ impl SlotMemory {
         }
         Ok(())
     }
+}
 
-    /// The slot's keys and values: a whole-context slot's from its blocks,
-    /// a sliding slot's window from the boundary.
-    fn restore_keys_and_values(
-        &mut self,
-        runtime: &MlxRuntime,
-        memory_slot: usize,
-        sequence_blocks: &[HashMap<String, MlxArray>],
-        restored_token_count: i32,
-        boundary: &HashMap<String, MlxArray>,
-    ) -> Result<(), MlxRuntimeError> {
-        let growth_tokens = self.shape.whole_context_growth_tokens;
-        match &mut self.keys_and_values {
-            SlotKeysAndValues::WholeContext(growing) => {
-                let keys = block_slices(sequence_blocks, memory_slot, ATTENTION_KEYS_ROLE)?;
-                let values = block_slices(sequence_blocks, memory_slot, ATTENTION_VALUES_ROLE)?;
-                growing.restore_from_block_slices(
-                    runtime,
-                    &keys,
-                    &values,
-                    restored_token_count,
-                    growth_tokens,
-                )
-            }
-            SlotKeysAndValues::SlidingWindow(rotating) => {
-                let absolute_position = counter(boundary, memory_slot, ABSOLUTE_POSITION_ROLE)?;
-                if absolute_position != restored_token_count {
-                    return Err(forward_error("a sliding window was saved at another token"));
-                }
-                rotating.restore_from_blocks(
-                    saved(boundary, memory_slot, ATTENTION_KEYS_ROLE)?.retain()?,
-                    saved(boundary, memory_slot, ATTENTION_VALUES_ROLE)?.retain()?,
-                    absolute_position,
-                    counter(boundary, memory_slot, RING_WRITE_INDEX_ROLE)?,
-                )
-            }
-        }
+/// A window that has not filled yet, padded with zero rows to the whole
+/// window: the saved shape is fixed, and the saved position says how many
+/// rows are real.
+fn padded_to_window(
+    runtime: &MlxRuntime,
+    window_rows: &MlxArray,
+    window_tokens: i32,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let shape = window_rows.shape();
+    let missing_tokens = window_tokens - shape[TOKEN_AXIS];
+    if missing_tokens <= 0 {
+        return Ok(window_rows.retain()?);
     }
+    let mut padding_shape = shape.clone();
+    padding_shape[TOKEN_AXIS] = missing_tokens;
+    let padding = runtime.zeros(&padding_shape, window_rows.dtype())?;
+    Ok(runtime.concatenate_axis(&[window_rows, &padding], TOKEN_AXIS as i32)?)
+}
+
+/// The rows of a saved window that hold tokens.
+fn committed_rows(
+    runtime: &MlxRuntime,
+    saved_window: &MlxArray,
+    committed_tokens: i32,
+) -> Result<MlxArray, MlxRuntimeError> {
+    token_slice(runtime, saved_window, &(0..committed_tokens))
 }
 
 /// Rows `token_range` of a `[1, heads, tokens, dim]` slab.

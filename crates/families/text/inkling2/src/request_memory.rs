@@ -28,12 +28,14 @@ mod persistence;
 mod slot_memory;
 
 use std::any::Any;
+use std::collections::HashMap;
 
 use mlx_bridge::MlxArray;
-use runtime_integration::MlxRuntimeError;
+use runtime_integration::{MlxRuntime, MlxRuntimeError};
 use text_generation::RequestDecoderStateStack;
 use text_generation::decoder_state::family_decoder_state::FamilyDecoderState;
 
+pub(crate) use persistence::persistence_layout;
 pub(crate) use slot_memory::{AttentionView, ConvolutionWindow, SlotMemory, SlotShape};
 
 use crate::network::forward_error;
@@ -43,6 +45,9 @@ use crate::plan::ForwardPlan;
 /// One request's memory: a [`SlotMemory`] per slot of the forward plan.
 pub struct Inkling2RequestMemory {
     slots: Vec<SlotMemory>,
+    /// The token count a restore's first step put back, which its second
+    /// step checks the boundary against.
+    restored_token_count: Option<i32>,
 }
 
 impl Inkling2RequestMemory {
@@ -59,7 +64,10 @@ impl Inkling2RequestMemory {
         for attention_span in plan.memory_slots() {
             slots.push(SlotMemory::empty(*attention_span, shape)?);
         }
-        Ok(Self { slots })
+        Ok(Self {
+            slots,
+            restored_token_count: None,
+        })
     }
 
     /// The memory the engine installed when the request started.
@@ -101,7 +109,50 @@ impl FamilyDecoderState for Inkling2RequestMemory {
         for slot in &self.slots {
             slots.push(slot.snapshot()?);
         }
-        Ok(Box::new(Self { slots }))
+        Ok(Box::new(Self {
+            slots,
+            restored_token_count: self.restored_token_count,
+        }))
+    }
+
+    fn astro_ssd_prompt_cache_sequence_tensors(
+        &self,
+        runtime: &MlxRuntime,
+        block_start_tokens: usize,
+        block_end_tokens: usize,
+    ) -> Result<HashMap<String, MlxArray>, MlxRuntimeError> {
+        self.sequence_tensors(
+            runtime,
+            token_position(block_start_tokens)?..token_position(block_end_tokens)?,
+        )
+    }
+
+    fn astro_ssd_prompt_cache_boundary_tensors(
+        &self,
+        runtime: &MlxRuntime,
+    ) -> Result<HashMap<String, MlxArray>, MlxRuntimeError> {
+        self.boundary_tensors(runtime)
+    }
+
+    fn restore_astro_ssd_prompt_cache_sequence(
+        &mut self,
+        runtime: &MlxRuntime,
+        sequence_blocks: &[HashMap<String, MlxArray>],
+        restored_token_count: usize,
+    ) -> Result<(), MlxRuntimeError> {
+        self.restore_sequence(
+            runtime,
+            sequence_blocks,
+            token_position(restored_token_count)?,
+        )
+    }
+
+    fn absorb_astro_ssd_prompt_cache_boundary(
+        &mut self,
+        runtime: &MlxRuntime,
+        boundary_tensors: &HashMap<String, MlxArray>,
+    ) -> Result<(), MlxRuntimeError> {
+        self.absorb_boundary(runtime, boundary_tensors)
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -111,6 +162,11 @@ impl FamilyDecoderState for Inkling2RequestMemory {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
+}
+
+/// A token count as MLX indexes it.
+fn token_position(token_count: usize) -> Result<i32, MlxRuntimeError> {
+    i32::try_from(token_count).map_err(|_| forward_error("a prompt is longer than MLX indexes"))
 }
 
 #[cfg(test)]

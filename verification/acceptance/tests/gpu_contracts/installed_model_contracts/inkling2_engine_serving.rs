@@ -10,6 +10,7 @@
 
 use std::time::Duration;
 
+use config::AstroSsdPromptCacheConfig;
 use inkling2::{Inkling2ChatStart, Inkling2ChatStartup, start_inkling2_chat};
 use ipc_protocol::worker_chunking_test_support::worker_chunking_with_prompt_chunks;
 use ipc_protocol::{
@@ -37,6 +38,9 @@ const MODEL_ID: &str = "Inkling-2-Mini-4bit";
 
 /// What the engine reported while answering one request.
 struct EngineReply {
+    /// How many prompt tokens the request's start put back from the
+    /// `astro_ssd_prompt_cache` instead of reading.
+    restored_prompt_token_count: u32,
     reply_token_ids: Vec<u32>,
     prompt_chunk_token_counts: Vec<u32>,
     was_finalized: bool,
@@ -266,6 +270,70 @@ async fn translated_reply(
     outputs
 }
 
+#[tokio::test]
+#[ignore = "loads Inkling 2 Mini, saves a prompt to the astro_ssd_prompt_cache and restores it"]
+#[file_serial]
+async fn should_reply_the_same_after_restoring_a_saved_prompt() {
+    timeout(
+        JOURNEY_BUDGET,
+        assert_a_restored_prompt_replies_as_the_first_reading(),
+    )
+    .await
+    .expect("the restore journey must finish within its budget");
+}
+
+/// The long prompt is read whole and its first block saved; asked again,
+/// the request puts that block back instead of reading it, and its reply
+/// is token for token the first reply.
+async fn assert_a_restored_prompt_replies_as_the_first_reading() {
+    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
+    let store_directory = tempfile::tempdir().expect("a folder for the saved blocks");
+    let Inkling2ChatStartup {
+        mut inference_engine,
+        ..
+    } = started_family_saving_to(Some(AstroSsdPromptCacheConfig::new(
+        store_directory.path().to_path_buf(),
+        8 * 1_073_741_824,
+    )));
+    inference_engine
+        .load_boxed()
+        .await
+        .expect("the engine loads the model");
+    let fixture: serde_json::Value =
+        serde_json::from_str(REFERENCE_FIXTURE_JSON).expect("the reference fixture is JSON");
+    let long_prompt = &fixture["long_prompt"];
+    let reply_token_count = long_prompt["reply_token_ids"]
+        .as_array()
+        .expect("a reply")
+        .len();
+    let long_request = |request_number: u64| {
+        TextInferenceRequest::new_sampling(
+            RequestId::new(request_number),
+            reference_token_ids(&long_prompt["token_ids"]),
+            u16::try_from(reply_token_count).expect("the reply length fits"),
+            0,
+            1_000,
+            None,
+        )
+        .with_thinking_configuration(false, None, Vec::new(), Vec::new())
+    };
+    let first_reading = answered(&mut inference_engine, long_request(11)).await;
+    assert_eq!(
+        first_reading.restored_prompt_token_count, 0,
+        "nothing is saved yet"
+    );
+    let restored_reading = answered(&mut inference_engine, long_request(12)).await;
+    assert!(
+        restored_reading.restored_prompt_token_count >= 1_024,
+        "the saved block is put back: {} tokens",
+        restored_reading.restored_prompt_token_count
+    );
+    assert_eq!(
+        restored_reading.reply_token_ids, first_reading.reply_token_ids,
+        "a restored prompt continues exactly as the prompt read whole"
+    );
+}
+
 /// Every token of the context stores keys and values in the whole-context
 /// slots. A conversation whose context cannot be held under the limit must
 /// be refused when it starts, with the size it needs, and must leave the
@@ -333,11 +401,12 @@ async fn answered(
     inference_request: TextInferenceRequest,
 ) -> EngineReply {
     let request_id = inference_request.request_id();
-    inference_engine
+    let generation_start = inference_engine
         .start_generation_boxed(inference_request)
         .await
         .expect("the request starts");
     let mut reply = EngineReply {
+        restored_prompt_token_count: generation_start.astro_ssd_prompt_cache_restored_token_count(),
         reply_token_ids: Vec::new(),
         prompt_chunk_token_counts: Vec::new(),
         was_finalized: false,
@@ -369,6 +438,14 @@ async fn answered(
 }
 
 fn started_family() -> Inkling2ChatStartup {
+    started_family_saving_to(None)
+}
+
+/// The family started as the worker starts it, saving requests to the
+/// `astro_ssd_prompt_cache` when `astro_ssd_prompt_cache` names a folder.
+fn started_family_saving_to(
+    astro_ssd_prompt_cache: Option<AstroSsdPromptCacheConfig>,
+) -> Inkling2ChatStartup {
     start_inkling2_chat(Inkling2ChatStart {
         model_directory: inkling2_model_directory(),
         model_id: MODEL_ID.to_owned(),
@@ -380,6 +457,7 @@ fn started_family() -> Inkling2ChatStartup {
         // the prompt.
         chunking: worker_chunking_with_prompt_chunks(None, 4_096),
         performance_attribution_enabled: false,
+        astro_ssd_prompt_cache,
     })
     .expect("the family starts")
 }

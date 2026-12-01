@@ -161,8 +161,42 @@ impl Inkling2RequestMemory {
         Ok(tensors)
     }
 
-    /// Puts back a memory that had read `restored_token_count` tokens, from
-    /// its blocks' sequence tensors in order and the boundary after them.
+    /// Puts back what grows with the prompt from its blocks, in order: the
+    /// first of a restore's two steps.
+    pub(crate) fn restore_sequence(
+        &mut self,
+        runtime: &MlxRuntime,
+        sequence_blocks: &[HashMap<String, MlxArray>],
+        restored_token_count: i32,
+    ) -> Result<(), MlxRuntimeError> {
+        if restored_token_count <= 0 {
+            return Err(forward_error("a restore puts back at least one token"));
+        }
+        for (memory_slot, slot) in self.slots.iter_mut().enumerate() {
+            slot.restore_sequence(runtime, memory_slot, sequence_blocks, restored_token_count)?;
+        }
+        self.restored_token_count = Some(restored_token_count);
+        Ok(())
+    }
+
+    /// Puts back what the boundary saved whole: the second step. The
+    /// boundary must be the one at the token the sequence was restored to.
+    pub(crate) fn absorb_boundary(
+        &mut self,
+        runtime: &MlxRuntime,
+        boundary: &HashMap<String, MlxArray>,
+    ) -> Result<(), MlxRuntimeError> {
+        let restored_token_count = self
+            .restored_token_count
+            .ok_or_else(|| forward_error("a boundary is put back before its blocks"))?;
+        for (memory_slot, slot) in self.slots.iter_mut().enumerate() {
+            slot.absorb_boundary(runtime, memory_slot, boundary, restored_token_count)?;
+        }
+        Ok(())
+    }
+
+    /// Both steps of a restore, for a caller that holds the blocks and the
+    /// boundary together.
     pub(crate) fn restore(
         &mut self,
         runtime: &MlxRuntime,
@@ -170,19 +204,8 @@ impl Inkling2RequestMemory {
         restored_token_count: i32,
         boundary: &HashMap<String, MlxArray>,
     ) -> Result<(), MlxRuntimeError> {
-        if restored_token_count <= 0 {
-            return Err(forward_error("a restore puts back at least one token"));
-        }
-        for (memory_slot, slot) in self.slots.iter_mut().enumerate() {
-            slot.restore(
-                runtime,
-                memory_slot,
-                sequence_blocks,
-                restored_token_count,
-                boundary,
-            )?;
-        }
-        Ok(())
+        self.restore_sequence(runtime, sequence_blocks, restored_token_count)?;
+        self.absorb_boundary(runtime, boundary)
     }
 }
 

@@ -152,6 +152,7 @@ impl Qwen3_5Model {
                 }
             }
             push_final_state_boundary(
+                self.runtime(),
                 &mut boundary_checkpoints,
                 span.end_token,
                 block_token_count,

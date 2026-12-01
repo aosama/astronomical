@@ -30,7 +30,7 @@ async fn should_extract_split_astro_ssd_prompt_cache_tensors_from_populated_deco
         )
         .expect("populated request decoder state should extract a KV block");
     let recurrent_snapshot_tensors = request_decoder_state
-        .extract_astro_ssd_prompt_cache_recurrent_snapshot_tensors()
+        .extract_astro_ssd_prompt_cache_recurrent_snapshot_tensors(&runtime)
         .expect("populated request decoder state should extract a recurrent snapshot");
 
     let full_attention_layer_count = (0..ornith_config.layer_count() as usize)

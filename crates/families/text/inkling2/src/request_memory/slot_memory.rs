@@ -8,13 +8,6 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::key_positions::{consecutive_positions, key_positions};
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the shell calls it once FamilyDecoderState persists"
-    )
-)]
 mod slot_persistence;
 use crate::network::forward_error;
 use crate::pack::{AttentionSpan, PackDescription};

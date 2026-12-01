@@ -12,6 +12,7 @@ fn chat_start(model_directory: std::path::PathBuf) -> Inkling2ChatStart {
         maximum_output_tokens: 256,
         chunking: worker_chunking_with_prompt_chunks(None, 4_096),
         performance_attribution_enabled: false,
+        astro_ssd_prompt_cache: None,
     }
 }
 
