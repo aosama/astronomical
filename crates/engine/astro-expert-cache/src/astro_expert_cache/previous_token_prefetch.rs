@@ -7,7 +7,7 @@ use engine_core::expert_paging::ExpertSlotPage;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::AstroExpertCache;
-use crate::qwen3_5_text::expert_streaming::astro_expert_cache::RoutedExpertCoverage;
+use crate::RoutedExpertCoverage;
 
 impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
     /// Writes streamed experts into leftover slots only. Occupied slots stay.

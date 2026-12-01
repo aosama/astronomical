@@ -2,7 +2,7 @@
 //! for the experts the table does not hold.
 //!
 //! This is the lookup a host step does inside the graph of a reply token
-//! (`model/in_graph_table_serving.rs`): the GPU has just routed, the GPU's
+//! (Qwen's is `in_graph_table_serving.rs` in the `qwen35` crate): the GPU has just routed, the GPU's
 //! next kernel multiplies from the table, and in between each routed expert
 //! needs a slot. An expert the table holds has one. An expert it lacks is
 //! given a slot and read into it by `direct_fetch`, by the same rules as a
@@ -20,7 +20,6 @@ use super::AstroExpertCache;
 use super::direct_fetch::TableFetchReport;
 use super::insert_planning::{grow_table_within_budget, planned_table_growth};
 use super::slot_writes::RetainedReferenceOk;
-use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 use engine_core::expert_paging::{ExpertSlotFiller, ExpertSlotPage};
 
 /// Why a layer's table could not serve a route from inside an evaluation.
@@ -77,7 +76,7 @@ pub struct TableReadThrough {
 /// A table that holds part of its layer, as a graph multiplies from it
 /// while a lookup names the slots.
 #[derive(Debug)]
-pub struct PartlyHeldTable<Page = Qwen3_5PagedExpertWeights> {
+pub struct PartlyHeldTable<Page> {
     /// References to the table's own arrays: an expert read into a slot
     /// afterwards is in the storage these multiply from.
     pub weights: Page,

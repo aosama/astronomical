@@ -3,8 +3,7 @@
 //!
 //! The table knows slots and expert ids and nothing of how a family lays a
 //! page out, so what it hands out is a slot map; a family wraps that into
-//! whatever its forward reads (Qwen's page manifest, in
-//! `page_manifest_handouts.rs`).
+//! whatever its forward reads (Qwen wraps it into its page manifest).
 
 use engine_core::expert_paging::ExpertSlotPage;
 

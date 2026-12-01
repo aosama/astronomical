@@ -16,8 +16,6 @@ mod expert_slot_storage_fill;
 #[cfg(all(test, feature = "direct-mlx"))]
 mod expert_slot_storage_fill_tests;
 #[cfg(feature = "direct-mlx")]
-mod expert_usage_history;
-#[cfg(feature = "direct-mlx")]
 mod paged_expert_weights;
 // Pure planning, built and unit-tested without the graphics-processor
 // runtime; only the direct-MLX slot filler calls it.
@@ -28,14 +26,17 @@ mod retained_page_payload;
 pub mod route_observation;
 
 #[cfg(feature = "direct-mlx")]
-pub use expert_usage_history::PersistedExpertUsage;
-#[cfg(feature = "direct-mlx")]
-pub use expert_usage_history::{expert_usage_file_path, read_expert_usage, write_expert_usage};
+pub use ::astro_expert_cache::{
+    PersistedExpertUsage, expert_usage_file_path, read_expert_usage, write_expert_usage,
+};
 
 #[cfg(feature = "direct-mlx")]
 pub use astro_expert_cache::RoutedExpertCoverage;
 #[cfg(feature = "direct-mlx")]
-pub use astro_expert_cache::{AstroExpertCache, RoutedExpertProjection};
+pub use astro_expert_cache::{
+    AstroExpertCache, CompleteLayerProjections, OptimisticTablePage, PageManifestHandouts,
+    RoutedExpertProjection,
+};
 #[cfg(feature = "direct-mlx")]
 pub use astro_expert_cache::{
     PartlyHeldTable, TableFetchReport, TableNotLookedUp, TableReadThrough, TableRefusal,

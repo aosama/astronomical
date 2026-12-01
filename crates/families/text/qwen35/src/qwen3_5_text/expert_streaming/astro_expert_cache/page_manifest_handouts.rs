@@ -3,8 +3,9 @@
 
 use engine_core::expert_paging::QuantizedExpertPageManifest;
 
+use astro_expert_cache::TableSlotMap;
+
 use super::AstroExpertCache;
-use super::table_slot_map::TableSlotMap;
 use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 
 /// A layer's table prepared for a lookup that assumes every routed expert is
@@ -28,12 +29,30 @@ fn page_manifest(slot_map: TableSlotMap) -> QuantizedExpertPageManifest {
     }
 }
 
-impl AstroExpertCache<Qwen3_5PagedExpertWeights> {
+/// The table's two hand-outs, each with a slot-indexed manifest.
+pub trait PageManifestHandouts {
     /// `full_coverage_table` with a slot-indexed manifest: the gather path
     /// (the decode dispatch in `forward.rs`) uses slot ids derived from
     /// `page_slot_by_global_expert_id`.
     #[must_use]
-    pub fn full_coverage_page(
+    fn full_coverage_page(
+        &self,
+        layer_index: usize,
+        expert_ids: &[usize],
+        expert_capacity: usize,
+    ) -> Option<(Qwen3_5PagedExpertWeights, QuantizedExpertPageManifest)>;
+
+    /// `optimistic_table` with a slot-indexed manifest.
+    #[must_use]
+    fn optimistic_table_page(
+        &self,
+        layer_index: usize,
+        expert_capacity: usize,
+    ) -> Option<OptimisticTablePage>;
+}
+
+impl PageManifestHandouts for AstroExpertCache {
+    fn full_coverage_page(
         &self,
         layer_index: usize,
         expert_ids: &[usize],
@@ -44,9 +63,7 @@ impl AstroExpertCache<Qwen3_5PagedExpertWeights> {
         Some((weights, page_manifest(slot_map)))
     }
 
-    /// `optimistic_table` with a slot-indexed manifest.
-    #[must_use]
-    pub fn optimistic_table_page(
+    fn optimistic_table_page(
         &self,
         layer_index: usize,
         expert_capacity: usize,

@@ -21,7 +21,7 @@
 //!    finalization, and is then halved in place — so the file at any
 //!    generation boundary is exactly the live accumulation at that moment.
 
-use crate::qwen3_5_text::expert_streaming::PersistedExpertUsage;
+use crate::PersistedExpertUsage;
 use engine_core::expert_paging::ExpertSlotPage;
 
 use super::AstroExpertCache;

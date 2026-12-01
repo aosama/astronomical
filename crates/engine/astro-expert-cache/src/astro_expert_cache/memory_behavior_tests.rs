@@ -7,7 +7,7 @@ use super::astro_expert_cache_tests::{
     streamed_weights_for_expert_count, test_runtime,
 };
 use super::*;
-use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
+use crate::astro_expert_cache::test_expert_page::{TestAstroExpertCache, TestExpertPage};
 // Both tests sample the process-global MLX allocator (active-memory bytes)
 // and assert exact deltas with a tight slack. serial_test's lock does not
 // fence unannotated tests, so serializing only these two is not enough:
@@ -25,7 +25,7 @@ use serial_test::file_serial;
 #[file_serial]
 fn should_keep_payload_accounting_exact_across_growth_and_eviction() {
     let runtime = test_runtime();
-    let mut astro_expert_cache = <AstroExpertCache>::new(1);
+    let mut astro_expert_cache = TestAstroExpertCache::new(1);
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
     let routed_expert_set_by_token: [Vec<usize>; 8] = [
         vec![1, 2],
@@ -92,7 +92,7 @@ fn should_not_leave_retired_or_source_tensors_active_after_growth() {
     // Wide rows make each projection array tens of kilobytes, so a real pin
     // (a retired table or a fill source) towers over the CPU allocator's
     // per-array size-class rounding this suite-mode assertion must tolerate.
-    let mut astro_expert_cache = <AstroExpertCache>::new(1);
+    let mut astro_expert_cache = TestAstroExpertCache::new(1);
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
     // Other suite tests share the process-global runtime; sample this test's
     // own baseline after settling the allocator so only its allocations count.
@@ -159,52 +159,15 @@ fn should_not_leave_retired_or_source_tensors_active_after_growth() {
     );
 }
 
-/// One wide native-BF16 projection: `expert_count × 2048` rows of a constant
-/// fill, large enough that a real graph pin towers over the CPU allocator's
-/// per-array size-class rounding.
-fn wide_native_program(
-    runtime: &MlxRuntime,
-    expert_count: usize,
-    fill: f32,
-) -> mlx_bridge::MlxArray {
-    runtime
-        .array_from_f32(
-            &vec![fill; expert_count * 2048],
-            &[
-                i32::try_from(expert_count).expect("the expert count fits i32"),
-                2048,
-            ],
-        )
-        .expect("the test projection should be valid")
-}
-
 /// Wide native-BF16 streamed weights whose three projections carry distinct
 /// constant fills, so each expert page pin is attributable to its projection.
-fn wide_streamed_native_weights(
-    runtime: &MlxRuntime,
-    expert_count: usize,
-) -> Qwen3_5PagedExpertWeights {
-    Qwen3_5PagedExpertWeights {
-        gate_projection: Qwen3_5AffineWeights::NativeBfloat16 {
-            weight: wide_native_program(runtime, expert_count, 1.0),
-        },
-        up_projection: Qwen3_5AffineWeights::NativeBfloat16 {
-            weight: wide_native_program(runtime, expert_count, 2.0),
-        },
-        down_projection: Qwen3_5AffineWeights::NativeBfloat16 {
-            weight: wide_native_program(runtime, expert_count, 3.0),
-        },
-        gate_activation_rotation:
-            jangtq2_qwen35::configuration::Jangtq2CodebookRotation::NoRotation,
-        up_activation_rotation: jangtq2_qwen35::configuration::Jangtq2CodebookRotation::NoRotation,
-        down_activation_rotation:
-            jangtq2_qwen35::configuration::Jangtq2CodebookRotation::NoRotation,
-    }
+fn wide_streamed_native_weights(runtime: &MlxRuntime, expert_count: usize) -> TestExpertPage {
+    TestExpertPage::filled(runtime, expert_count, 2048)
 }
 
 #[test]
 fn should_forget_the_reads_made_while_the_model_loaded() {
-    let mut astro_expert_cache = <AstroExpertCache>::new(2);
+    let mut astro_expert_cache = TestAstroExpertCache::new(2);
     astro_expert_cache.record_disk_load(512, 2);
     astro_expert_cache.forget_disk_loads_made_while_loading();
     let statistics = astro_expert_cache.statistics();
@@ -220,7 +183,7 @@ fn should_forget_the_reads_made_while_the_model_loaded() {
 
 #[test]
 fn should_leave_an_astro_expert_cache_that_read_nothing_at_zero_reads() {
-    let mut astro_expert_cache = <AstroExpertCache>::new(1);
+    let mut astro_expert_cache = TestAstroExpertCache::new(1);
     astro_expert_cache.forget_disk_loads_made_while_loading();
     assert_eq!(astro_expert_cache.statistics().disk_page_load_count, 0);
 }

@@ -376,7 +376,10 @@ fn should_leave_a_table_alone_that_has_room_or_may_not_grow_or_does_not_exist() 
     );
     // A ceiling the table already fills: growth is refused, as a fetch's is.
     let mut cache_at_its_ceiling = cache_holding_experts_zero_and_one(&runtime, 4);
-    cache_at_its_ceiling.capacity_bytes = cache_at_its_ceiling.resident_payload_bytes;
+    let filled_bytes = cache_at_its_ceiling
+        .statistics()
+        .resident_payload_byte_count;
+    cache_at_its_ceiling.set_capacity(filled_bytes);
     assert!(
         !cache_at_its_ceiling
             .grow_table_ahead_of_lookups(&runtime, 0, 4, 2)

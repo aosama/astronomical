@@ -3,10 +3,10 @@
 //! copy), a row write moves exactly one expert's codes and scales, and the
 //! writer refuses representation and bit-width mismatches.
 
-use super::astro_expert_cache_tests::test_runtime;
-use super::slot_writes::{create_warm_table_weights, write_expert_into_slot};
+use super::qwen_expert_slot_page::{create_warm_table_weights, write_expert_into_slot};
 use super::*;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
+use crate::qwen3_5_text::expert_streaming::expert_slot_storage_fill_tests::test_runtime;
 use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::MlxRuntime;
 use serial_test::file_serial;
@@ -16,6 +16,30 @@ const OUTPUT_ROWS: usize = 2;
 const WORDS_PER_ROW: usize = 2;
 const TWO_BIT_WIDTH: u32 = 2;
 const THREE_BIT_WIDTH: u32 = 3;
+
+/// A native page of `expert_count` experts, four values a projection.
+fn native_page(runtime: &MlxRuntime, expert_count: usize) -> Qwen3_5PagedExpertWeights {
+    let native_projection = |fill: f32| Qwen3_5AffineWeights::NativeBfloat16 {
+        weight: runtime
+            .array_from_f32(
+                &vec![fill; expert_count * 4],
+                &[
+                    i32::try_from(expert_count).expect("the expert count fits i32"),
+                    4,
+                ],
+            )
+            .expect("the test projection should be valid"),
+    };
+    let no_rotation = jangtq2_qwen35::configuration::Jangtq2CodebookRotation::NoRotation;
+    Qwen3_5PagedExpertWeights {
+        gate_projection: native_projection(1.0),
+        up_projection: native_projection(2.0),
+        down_projection: native_projection(3.0),
+        gate_activation_rotation: no_rotation,
+        up_activation_rotation: no_rotation,
+        down_activation_rotation: no_rotation,
+    }
+}
 
 /// A packed page whose words encode their own expert and row so a row read
 /// back from a slot identifies exactly where it came from.
@@ -121,7 +145,7 @@ fn should_write_one_expert_row_of_codes_and_scales_into_a_slot() {
 #[file_serial]
 fn should_reject_writing_a_packed_codebook_row_into_a_native_table() {
     let runtime = test_runtime();
-    let native = super::astro_expert_cache_tests::streamed_weights_for_expert_count(&runtime, 2);
+    let native = native_page(&runtime, 2);
     let mut native_table = create_warm_table_weights(&runtime, &native, 2)
         .expect("the native warm table should be created");
     let packed = packed_codebook_page(&runtime, 2, TWO_BIT_WIDTH);

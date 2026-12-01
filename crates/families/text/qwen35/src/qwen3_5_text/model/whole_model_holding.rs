@@ -12,6 +12,7 @@
 use super::Qwen3_5Model;
 use crate::PerformanceAttribution;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
+use crate::qwen3_5_text::expert_streaming::CompleteLayerProjections;
 use crate::qwen3_5_text::expert_streaming::RoutedExpertProjection;
 use text_generation::execution_error::TextExecutionError;
 

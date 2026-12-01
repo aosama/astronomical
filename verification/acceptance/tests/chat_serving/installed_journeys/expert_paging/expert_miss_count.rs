@@ -483,7 +483,7 @@ fn show_memory_governance_lines() {
         "qwen35::qwen3_5_text::model::memory_governance=info,\
          qwen35::qwen3_5_text::model::capacity_reporting=info,\
          qwen35::qwen3_5_text::model::system_wired_governance=info,\
-         qwen35::qwen3_5_text::expert_streaming::astro_expert_cache::reclamation=info,\
+         astro_expert_cache::astro_expert_cache::reclamation=info,\
          qwen35::qwen3_5_text::model::phase_aware_expert_residency=info,\
          qwen35::qwen3_5_text::inference_execution::decode_expert_memory_handoff=info",
     );
