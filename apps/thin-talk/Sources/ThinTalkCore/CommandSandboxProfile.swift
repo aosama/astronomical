@@ -45,9 +45,11 @@ public enum CommandSandboxProfile {
       // Apple Events reach other apps by a route this kind of sandbox does
       // not control: even an explicit "deny appleevent-send" let one
       // through to the Finder. So the programs that send them are not run.
-      // A compiled program could still send one; macOS then asks the person
-      // once ("Astronomical wants to control …"), which is the remaining
-      // check, and an unusual thing for a student's code to need.
+      // A compiled program, or a copy of one of these programs, can still
+      // send one, even under "deny default" (measured 2026-11-30). macOS
+      // then asks the person once ("Astronomical wants to control …"):
+      // that prompt is the remaining check, so no test can assert a refusal
+      // on a Mac (or CI runner) where the permission was already given.
       "(deny process-exec \(literals(programsThatDriveOtherApps)))",
       "(allow signal (target same-sandbox))",
       "(allow process-info* (target same-sandbox))",

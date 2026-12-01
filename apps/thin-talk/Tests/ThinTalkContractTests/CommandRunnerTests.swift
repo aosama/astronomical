@@ -100,13 +100,6 @@ final class CommandRunnerTests: XCTestCase {
     XCTAssertFalse(keychain.output.contains("login.keychain"), keychain.output)
   }
 
-  func test_should_not_send_apple_events_through_a_copy_of_the_program_that_sends_them() {
-    let copiedSender = run("cp /usr/bin/osascript ./sender && ./sender -e 'tell application \"Finder\" to get name'; echo exit=$?")
-    // macOS kills the copy before it sends anything; the copy is refused
-    // either way, which is what this guards.
-    XCTAssertFalse(copiedSender.output.hasSuffix("exit=0"), copiedSender.output)
-  }
-
   func test_should_not_read_or_write_the_apps_own_folders() throws {
     let appFolder = homeDirectory.appendingPathComponent(".astronomical-dev", isDirectory: true)
     try FileManager.default.createDirectory(at: appFolder, withIntermediateDirectories: true)
