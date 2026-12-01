@@ -11,6 +11,7 @@ import type { ChatStreamer, ChatStreamRequest } from "./ChatStreamer";
 import { DaemonClient } from "./DaemonClient";
 import { daemonModel } from "./DaemonModelDescription";
 import { DaemonStreamFunction } from "./DaemonStreamFunction";
+import { astroInstructions } from "./astro/AstroRole";
 import { ToolCatalog } from "./ToolCatalog";
 import { GROUND_CONTROL_MODEL_ID, GROUND_CONTROL_TEMPERATURE, type GroundControl } from "./groundcontrol/GroundControl";
 import { MAXIMUM_TOOL_ROUNDS_PER_TURN, TOOL_ROUND_LIMIT_REASON } from "./ToolLimits";
@@ -221,7 +222,7 @@ export class AgentTurnRunner implements ChatStreamer {
     };
     return new Agent({
       initialState: {
-        ...(helperInstructions !== undefined ? { systemPrompt: helperInstructions } : {}),
+        systemPrompt: helperInstructions ?? astroInstructions(offeredTools.length > 0),
         model,
         tools: offeredTools.map((offeredTool) => agentTool(offeredTool, { conversationID: request.conversationID, modelID: request.modelID })),
         messages: agentHistory(request.messages.slice(0, -1), model, offeredTools.length > 0, recalledImagesByName),

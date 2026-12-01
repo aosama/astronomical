@@ -230,6 +230,8 @@ fn finalize_responses_generation_command(
         &mut chat_generation_command,
         resolved_model_id,
         settings_presence,
+        // The chat window does not use this endpoint; its clients are agents.
+        crate::serving::skill_declaration::SkillNoteReader::Agent,
     );
     tracing::info!(
         request_id,

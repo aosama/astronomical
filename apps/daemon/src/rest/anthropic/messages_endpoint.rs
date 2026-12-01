@@ -189,6 +189,8 @@ fn prepare_generation_command(
     crate::serving::skill_declaration::declare_astronomical_skill(
         application_state.reloadable_config.as_ref(),
         &mut chat_generation_command.messages,
+        // The chat window does not use this endpoint; its clients are agents.
+        crate::serving::skill_declaration::SkillNoteReader::Agent,
     );
     Ok(chat_generation_command)
 }

@@ -15,6 +15,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+use axum::http::{HeaderMap, header};
 use ipc_protocol::ChatMessage;
 
 use crate::ResolvedRuntimeConfig;
@@ -48,10 +49,45 @@ pub(crate) fn skill_declaration_text(skill_index_path: &Path) -> String {
 /// It goes at the end so a harness's own opening text stays byte-identical
 /// from request to request, which is what lets the `astro_ssd_prompt_cache`
 /// reuse its work on the shared beginning of a conversation.
+/// Who a chat request comes from, as far as the skill note is concerned.
+///
+/// The note is written for a coding agent: it names a file to read and
+/// speaks of running `astronomical` commands. The app's own chat window can
+/// do neither, and a model answering there takes the note as a list of its
+/// own abilities: asked whether it can run code it says yes, then calls
+/// whichever tool it has. So the chat window is never sent the note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SkillNoteReader {
+    /// A coding agent, an editor or any other client of the local API.
+    Agent,
+    /// The app's own chat window.
+    ChatWindow,
+}
+
+impl SkillNoteReader {
+    /// The chat window is known by its `Origin`, which only the app's own
+    /// web view serves and which a browser sets itself, so no other client
+    /// is mistaken for it.
+    pub(crate) fn of_request(request_headers: &HeaderMap) -> Self {
+        let request_origin = request_headers
+            .get(header::ORIGIN)
+            .and_then(|origin_value| origin_value.to_str().ok());
+        if request_origin == Some(crate::rest::loopback_browser_guard::THIN_TALK_CANVAS_ORIGIN) {
+            Self::ChatWindow
+        } else {
+            Self::Agent
+        }
+    }
+}
+
 pub(crate) fn declare_astronomical_skill(
     reloadable_runtime_config: Option<&Arc<RwLock<ResolvedRuntimeConfig>>>,
     chat_messages: &mut Vec<ChatMessage>,
+    skill_note_reader: SkillNoteReader,
 ) {
+    if skill_note_reader == SkillNoteReader::ChatWindow {
+        return;
+    }
     let Some(reloadable_runtime_config) = reloadable_runtime_config else {
         return;
     };
