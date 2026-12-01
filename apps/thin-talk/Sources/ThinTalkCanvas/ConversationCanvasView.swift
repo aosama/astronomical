@@ -109,14 +109,16 @@ public final class ConversationCanvasView: NSView {
       webDirectory: webDirectory, assetRegistry: assetRegistry, generatedImageStore: generatedImageStore)
     configuration.setURLSchemeHandler(
       assetSchemeHandler, forURLScheme: CanvasSecurityPolicy.shellScheme)
+    let approvalSheets = ApprovalSheets()
     let coordinator = CanvasCoordinator(
       sessionFileStore: sessionFileStore,
       generatedImageStore: generatedImageStore,
       assetRegistry: assetRegistry,
       restartEngine: restartEngine,
+      approvalSheets: approvalSheets,
       codingToolConnector: CodingToolConnector(
         runtimeConfig: runtimeConfig, backupsDirectory: sessionFileStore.codingToolBackupsDirectory,
-        windowProvider: { [weak self] in self?.window }),
+        approvalSheets: approvalSheets, windowProvider: { [weak self] in self?.window }),
       webViewProvider: { [weak self] in self?.webView },
       takeFolderForNextExport: { [weak self] in self?.takeFolderForNextExport() },
       onPageLoaded: { [weak self] in self?.pageDidLoad() }
@@ -300,11 +302,15 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
   /// Session ops that show the user a sheet or a panel. They run on the main
   /// thread and may wait minutes for an answer, unlike file ops.
   private static let hostToolOps: Set<String> = ["useHostTool", "cancelHostToolCall"]
+  /// Every sheet and panel the tools show, shared so that stopping a turn
+  /// closes whichever is up, and a window shows one at a time.
+  let approvalSheets: ApprovalSheets
   let codingToolConnector: CodingToolConnector
   private(set) lazy var workFolderToolHost = WorkFolderToolHost(
     store: WorkFolderStore(directory: sessionFileStore.workFoldersDirectory),
+    approvalSheets: approvalSheets,
     windowProvider: { [weak self] in self?.webViewProvider()?.window })
-  private lazy var toolHost = ThinTalkToolHost(windowProvider: { [weak self] in self?.webViewProvider()?.window })
+  private lazy var toolHost = ThinTalkToolHost(approvalSheets: approvalSheets, windowProvider: { [weak self] in self?.webViewProvider()?.window })
   private let conversationContextMenu = ConversationContextMenu()
 
   init(
@@ -312,6 +318,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     generatedImageStore: GeneratedImageStore,
     assetRegistry: TranscriptAssetRegistry,
     restartEngine: (@MainActor () -> Void)?,
+    approvalSheets: ApprovalSheets,
     codingToolConnector: CodingToolConnector,
     webViewProvider: @escaping () -> WKWebView?,
     takeFolderForNextExport: @escaping () -> URL?,
@@ -321,6 +328,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     self.generatedImageStore = generatedImageStore
     self.assetRegistry = assetRegistry
     self.restartEngine = restartEngine
+    self.approvalSheets = approvalSheets
     self.codingToolConnector = codingToolConnector
     self.webViewProvider = webViewProvider
     self.takeFolderForNextExport = takeFolderForNextExport
@@ -506,9 +514,8 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     let toolName = payloadObject?["toolName"] as? String ?? ""
     if op == "cancelHostToolCall" {
       if let cancelledCallID = payloadObject?["callId"] as? String {
-        toolHost.cancel(callID: cancelledCallID)
-        codingToolConnector.cancel(callID: cancelledCallID)
-        workFolderToolHost.cancel(callID: cancelledCallID)
+        approvalSheets.stop(callID: cancelledCallID)
+        workFolderToolHost.stopCommand(callID: cancelledCallID)
       }
       settleSessionCall(callID: callID, outcome: .success("null"))
       return

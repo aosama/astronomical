@@ -34,6 +34,7 @@ import { AstronomicalGuideClient } from "./groundcontrol/AstronomicalGuideClient
 import { CheckAstronomicalTool } from "./groundcontrol/CheckAstronomicalTool";
 import { CodingToolConnectionTool } from "./groundcontrol/CodingToolConnectionTool";
 import { GroundControl } from "./groundcontrol/GroundControl";
+import { AstroRole } from "./astro/AstroRole";
 import { ReadGuideTool } from "./groundcontrol/ReadGuideTool";
 import { ProblemReportCard } from "./ProblemReportCard";
 import type { ReportActions } from "./ProblemReportCard";
@@ -236,21 +237,23 @@ export function bootChatClient(): AppShell {
     guide: groundControlGuide,
     toolCatalog: new ToolCatalog([new ReadGuideTool(groundControlGuide), checkAstronomical, connectCodingTool]),
     isHelperConversation: (conversationID) => conversationID === groundControlLink.conversationID(),
+    installedChatModels: () => client.fetchModels(),
   });
   const controller = new ChatController({
     client,
     streamer: new AgentTurnRunner(
       client,
-      new ToolCatalog([
+      // Ground Control answers only its own conversation; Astro, last,
+      // answers every other.
+      [groundControl, new AstroRole(new ToolCatalog([
         new CurrentTimeTool(),
         new GenerateImageTool(client, bridge, imageModelDirectory, imageModelSelection, pictureModelGuidance),
         new ReadChosenFileTool(bridge),
         new DescribeChosenImageTool(client, bridge),
         new SearchConversationsTool(bridge),
         ...workFolderTools(bridge),
-      ]),
+      ]))],
       (imageName) => bridge.loadGeneratedImage(imageName),
-      groundControl,
     ),
     bridge,
     store,

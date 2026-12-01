@@ -9,8 +9,9 @@ import UniformTypeIdentifiers
 ///
 /// Uses run one at a time, in arrival order, and the approval policy is
 /// checked again when a use's turn comes, so "Allow for This Conversation" on
-/// one sheet spares the next. The page can cancel a use by call id when its
-/// turn stops; a waiting use is dropped and a showing sheet or panel closes.
+/// one sheet spares the next. Sheets and panels are shown, and closed when
+/// the page stops a use, by the window's shared `ApprovalSheets`; a waiting
+/// use that was stopped is dropped.
 /// Nothing is ever asked on a hidden window or as an app-wide alert: with no
 /// visible conversation window the use is unavailable.
 @MainActor
@@ -19,12 +20,10 @@ final class ThinTalkToolHost {
   private let windowProvider: () -> NSWindow?
   /// The use that started last; the next one waits for it.
   private var lastQueuedUse: Task<Void, Never>?
-  private var cancelledCallIDs = Set<String>()
-  /// The call whose sheet or panel is on screen, and how to close it.
-  private var presentedCallID: String?
-  private var dismissPresentedChoice: (() -> Void)?
+  private let approvalSheets: ApprovalSheets
 
-  init(windowProvider: @escaping () -> NSWindow?) {
+  init(approvalSheets: ApprovalSheets = ApprovalSheets(), windowProvider: @escaping () -> NSWindow?) {
+    self.approvalSheets = approvalSheets
     self.windowProvider = windowProvider
   }
 
@@ -37,21 +36,13 @@ final class ThinTalkToolHost {
       return await self.perform(toolName: toolName, conversationID: conversationID, callID: callID)
     }
     lastQueuedUse = Task { _ = await queuedUse.value }
-    return await queuedUse.value
-  }
-
-  /// Cancels a use: it is skipped if still waiting, and its sheet or panel is
-  /// closed if showing.
-  func cancel(callID: String) {
-    cancelledCallIDs.insert(callID)
-    if presentedCallID == callID {
-      dismissPresentedChoice?()
-    }
+    // The whole wait counts as the call's life, so a stop while it waits
+    // its turn is remembered.
+    return await approvalSheets.during(callID: callID) { await queuedUse.value }
   }
 
   private func perform(toolName: String, conversationID: String, callID: String) async -> HostToolOutcome {
-    defer { cancelledCallIDs.remove(callID) }
-    guard !cancelledCallIDs.contains(callID) else { return .cancelled }
+    guard !approvalSheets.wasStopped(callID: callID) else { return .cancelled }
     // What the approval sheet asks, or nil when no sheet is shown: the tool
     // was already allowed, or its open panel is the approval.
     let sheetActionDescription: String?
@@ -81,29 +72,21 @@ final class ThinTalkToolHost {
     window: NSWindow,
     callID: String
   ) async -> HostToolOutcome {
-    let approvalAlert = NSAlert()
     // The sheet names the app as the menu bar and the Dock do. "Thin Talk" is
     // the chat surface's internal name; a person who installed Astronomical
     // has never been told it, and a sheet asking permission for an unknown
     // name reads as something else asking.
-    approvalAlert.messageText = "Allow \(ToolApprovalPolicy.applicationName) to \(actionDescription)?"
-    approvalAlert.informativeText = ToolApprovalPolicy.consequencesByToolName[toolName] ?? ""
-    approvalAlert.addButton(withTitle: "Allow")
-    approvalAlert.addButton(withTitle: "Allow for This Conversation")
-    // Escape answers no, as it does on other Mac sheets.
-    approvalAlert.addButton(withTitle: "Don’t Allow").keyEquivalent = "\u{1b}"
-    presentedCallID = callID
-    dismissPresentedChoice = { [weak window] in window?.endSheet(approvalAlert.window, returnCode: .abort) }
-    let chosenButton = await approvalAlert.beginSheetModal(for: window)
-    presentedCallID = nil
-    dismissPresentedChoice = nil
-    switch chosenButton {
-    case .alertFirstButtonReturn:
+    let question = ApprovalSheets.Question(
+      title: "Allow \(ToolApprovalPolicy.applicationName) to \(actionDescription)?",
+      explanation: ToolApprovalPolicy.consequencesByToolName[toolName] ?? "",
+      buttonTitles: ["Allow", "Allow for This Conversation", "Don’t Allow"])
+    switch await approvalSheets.ask(question, in: window, callID: callID) {
+    case .button(index: 0, _):
       return .approved
-    case .alertSecondButtonReturn:
+    case .button(index: 1, _):
       approvalPolicy.allowForConversation(toolName: toolName, conversationID: conversationID)
       return .approved
-    case .abort:
+    case .stoppedByPage:
       return .cancelled
     default:
       return .refused
@@ -113,11 +96,11 @@ final class ThinTalkToolHost {
   /// The file tools go on to an open panel; conversation search needs nothing
   /// more than the approval.
   private func chooseFile(for toolName: String, window: NSWindow, callID: String) async -> HostToolOutcome {
-    guard !cancelledCallIDs.contains(callID) else { return .cancelled }
+    guard !approvalSheets.wasStopped(callID: callID) else { return .cancelled }
     guard toolName == "read_file" || toolName == "describe_image" else { return .approved }
     let isImageTool = toolName == "describe_image"
     guard let fileURL = await presentOpenPanel(isImage: isImageTool, window: window, callID: callID) else {
-      return cancelledCallIDs.contains(callID) ? .cancelled : .nothingChosen
+      return approvalSheets.wasStopped(callID: callID) ? .cancelled : .nothingChosen
     }
     do {
       return isImageTool
@@ -140,11 +123,6 @@ final class ThinTalkToolHost {
       isImage
       ? "Choose an image for \(ToolApprovalPolicy.applicationName) to look at."
       : "Choose a text file for \(ToolApprovalPolicy.applicationName) to read."
-    presentedCallID = callID
-    dismissPresentedChoice = { [weak openPanel] in openPanel?.cancel(nil) }
-    let response = await openPanel.beginSheetModal(for: window)
-    presentedCallID = nil
-    dismissPresentedChoice = nil
-    return response == .OK ? openPanel.url : nil
+    return await approvalSheets.choose(with: openPanel, in: window, callID: callID)
   }
 }

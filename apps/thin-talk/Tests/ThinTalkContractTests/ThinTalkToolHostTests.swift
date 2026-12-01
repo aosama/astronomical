@@ -29,15 +29,6 @@ final class ThinTalkToolHostTests: XCTestCase {
     XCTAssertEqual(hiddenWindowOutcome, .unavailable(reason: "the conversation window is closed"))
   }
 
-  func test_should_skip_a_use_cancelled_before_its_turn() async {
-    let toolHost = ThinTalkToolHost(windowProvider: { nil })
-    toolHost.cancel(callID: "call-1")
-    let toolOutcome = await toolHost.use(toolName: "read_file", conversationID: "conversation-1", callID: "call-1")
-    XCTAssertEqual(toolOutcome, .cancelled)
-    let laterOutcome = await toolHost.use(toolName: "read_file", conversationID: "conversation-1", callID: "call-1")
-    XCTAssertEqual(laterOutcome, .unavailable(reason: "the conversation window is closed"), "a cancellation applies to one use only")
-  }
-
   func test_should_send_each_outcome_to_the_page_in_its_bridge_shape() {
     let textFile = ChosenFileReader.TextFile(fileName: "a.txt", text: "hi")
     XCTAssertEqual(HostToolOutcome.chosenTextFile(textFile).bridgePayload, ["outcome": "chosen", "fileName": "a.txt", "text": "hi"])
@@ -73,5 +64,37 @@ final class HostToolNameContractTests: XCTestCase {
     XCTAssertTrue(
       ToolApprovalPolicy.toolNamesChosenInOpenPanel.isDisjoint(with: ToolApprovalPolicy.actionDescriptionsByToolName.keys),
       "a tool is either chosen in the open panel or asked about, never both")
+  }
+}
+
+/// The shared sheets' bookkeeping, which every tool host relies on: a stop
+/// is remembered only while its call runs, and a stopped call never shows a
+/// sheet. Showing a sheet needs a person, so that part is exercised live.
+@MainActor
+final class ApprovalSheetsTests: XCTestCase {
+  private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: true)
+
+  func test_should_remember_a_stop_that_arrives_before_any_sheet_and_never_show_one() async {
+    let approvalSheets = ApprovalSheets()
+    let answer = await approvalSheets.during(callID: "call-1") { () async -> ApprovalSheets.Answer in
+      approvalSheets.stop(callID: "call-1")
+      XCTAssertTrue(approvalSheets.wasStopped(callID: "call-1"))
+      return await approvalSheets.ask(ApprovalSheets.Question(title: "Run it?", explanation: "", buttonTitles: ["Allow", "Don’t Allow"]), in: window, callID: "call-1")
+    }
+    XCTAssertEqual(answer, .stoppedByPage)
+    let chosen = await approvalSheets.during(callID: "call-2") { () async -> URL? in
+      approvalSheets.stop(callID: "call-2")
+      return await approvalSheets.choose(with: NSOpenPanel(), in: window, callID: "call-2")
+    }
+    XCTAssertNil(chosen)
+  }
+
+  func test_should_forget_a_call_once_it_ends_and_ignore_a_stop_for_one_not_running() async {
+    let approvalSheets = ApprovalSheets()
+    await approvalSheets.during(callID: "call-1") { approvalSheets.stop(callID: "call-1") }
+    XCTAssertFalse(approvalSheets.wasStopped(callID: "call-1"), "a stop applies to one run of a call only")
+    approvalSheets.stop(callID: "never-started")
+    let stillRuns = await approvalSheets.during(callID: "never-started") { approvalSheets.wasStopped(callID: "never-started") }
+    XCTAssertFalse(stillRuns, "a stop for a call that was not running is not held against a later one")
   }
 }

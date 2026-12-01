@@ -22,8 +22,7 @@ final class WorkFolderToolHost {
   /// path starts a login shell.
   private let commandRunner: Task<CommandRunner, Never>
   private var commandStopsByCallID: [String: CommandStop] = [:]
-  private var presentedCallID: String?
-  private var dismissPresentedSheet: (() -> Void)?
+  private let approvalSheets: ApprovalSheets
 
   /// The most of a page that is read; a larger answer is not text to read.
   private static let maximumWebPageBytes = 2 * 1024 * 1024
@@ -34,8 +33,10 @@ final class WorkFolderToolHost {
     homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
     // macOS sets this for every sandboxed process and for no other.
     canReachThePersonsFiles: Bool = ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] == nil,
+    approvalSheets: ApprovalSheets = ApprovalSheets(),
     windowProvider: @escaping () -> NSWindow?
   ) {
+    self.approvalSheets = approvalSheets
     self.store = store
     self.homeDirectory = homeDirectory
     self.canReachThePersonsFiles = canReachThePersonsFiles
@@ -43,11 +44,9 @@ final class WorkFolderToolHost {
     commandRunner = Task.detached { CommandRunner(homeDirectory: homeDirectory, searchPath: CommandRunner.loginShellSearchPath()) }
   }
 
-  /// Closes the named call's sheet and ends its command, if it has either.
-  func cancel(callID: String) {
-    if presentedCallID == callID {
-      dismissPresentedSheet?()
-    }
+  /// Ends the named call's command, if it is running one. Its sheet, if
+  /// any, is closed by the shared `ApprovalSheets`.
+  func stopCommand(callID: String) {
     commandStopsByCallID[callID]?.request()
   }
 
@@ -92,12 +91,13 @@ final class WorkFolderToolHost {
     folderPanel.allowsMultipleSelection = false
     folderPanel.prompt = "Work Here"
     folderPanel.message = "Choose the folder Astro works in for this conversation. It can read and change files there without asking."
-    guard await folderPanel.beginSheetModal(for: window) == .OK, let chosenURL = folderPanel.url else { return }
+    // The menu belongs to no tool call, so it has a call id of its own.
+    let menuCallID = "work-folder-menu-\(UUID().uuidString)"
+    guard let chosenURL = await approvalSheets.choose(with: folderPanel, in: window, callID: menuCallID) else { return }
     if let refusalReason = WorkFolder.reasonNotToWork(in: chosenURL, homeDirectory: homeDirectory) {
-      let refusalAlert = NSAlert()
-      refusalAlert.messageText = "Choose a folder for this piece of work"
-      refusalAlert.informativeText = refusalReason
-      await refusalAlert.beginSheetModal(for: window)
+      _ = await approvalSheets.ask(
+        ApprovalSheets.Question(title: "Choose a folder for this piece of work", explanation: refusalReason, buttonTitles: ["OK"]),
+        in: window, callID: menuCallID)
       return
     }
     try? store.update(conversationID) { $0.chosenFolderPath = chosenURL.path }
@@ -108,6 +108,12 @@ final class WorkFolderToolHost {
   /// Runs one tool for the model, start to finish, as the payload the page
   /// reads: `done` with text (and a picture when one was read), or why not.
   func perform(toolName: String, arguments: [String: Any], conversationID: String, callID: String) async -> [String: String] {
+    await approvalSheets.during(callID: callID) {
+      await performStoppable(toolName: toolName, arguments: arguments, conversationID: conversationID, callID: callID)
+    }
+  }
+
+  private func performStoppable(toolName: String, arguments: [String: Any], conversationID: String, callID: String) async -> [String: String] {
     guard canReachThePersonsFiles else {
       return ["outcome": "unavailable", "reason": "this version of Astronomical cannot reach files or run commands on this Mac"]
     }
@@ -204,59 +210,32 @@ final class WorkFolderToolHost {
   private func ask(
     question: String, subject: String, request: WorkFolderToolRequest, conversationID: String, window: NSWindow, callID: String
   ) async -> SheetAnswer {
-    let approvalAlert = NSAlert()
-    approvalAlert.messageText = question
-    approvalAlert.informativeText = request.consequence
-    approvalAlert.accessoryView = Self.subjectView(showing: subject)
-    approvalAlert.addButton(withTitle: "Allow")
     // What is always asked about gets no way to stop the asking.
     let offersToStopAsking = !WorkFolderToolPolicy.alwaysAsks(request.approvalCall)
+    var explanation = request.consequence
     if offersToStopAsking {
-      approvalAlert.addButton(withTitle: "Stop Asking in This Conversation")
-      approvalAlert.informativeText +=
+      explanation +=
         "\n\nStop Asking lets Astro run commands, reach files outside the work folder and open web pages in this conversation without asking. It still asks before touching where keys and passwords are kept."
     }
-    // Escape answers no, as it does on other Mac sheets.
-    approvalAlert.addButton(withTitle: "Don’t Allow").keyEquivalent = "\u{1b}"
-    var internetCheckbox: NSButton?
+    var checkbox: ApprovalSheets.Checkbox?
     if case .runCommand = request {
       // Offered where it is needed: a command that installs or downloads
       // something fails without it, and the person is reading the command.
-      approvalAlert.showsSuppressionButton = true
-      approvalAlert.suppressionButton?.title = "Let commands in this conversation use the internet"
-      approvalAlert.suppressionButton?.state = store.setting(for: conversationID).commandsMayUseInternet ? .on : .off
-      internetCheckbox = approvalAlert.suppressionButton
+      checkbox = ApprovalSheets.Checkbox(
+        title: "Let commands in this conversation use the internet", isOn: store.setting(for: conversationID).commandsMayUseInternet)
     }
-    presentedCallID = callID
-    dismissPresentedSheet = { [weak window] in window?.endSheet(approvalAlert.window, returnCode: .abort) }
-    let chosenButton = await approvalAlert.beginSheetModal(for: window)
-    presentedCallID = nil
-    dismissPresentedSheet = nil
-    guard chosenButton != .abort else { return .stoppedByPage }
-    let isStopAsking = offersToStopAsking && chosenButton == .alertSecondButtonReturn
-    guard chosenButton == .alertFirstButtonReturn || isStopAsking else { return .declined }
-    if let internetCheckbox {
-      try? store.update(conversationID) { $0.commandsMayUseInternet = internetCheckbox.state == .on }
+    let buttonTitles = offersToStopAsking ? ["Allow", "Stop Asking in This Conversation", "Don’t Allow"] : ["Allow", "Don’t Allow"]
+    let sheetQuestion = ApprovalSheets.Question(
+      title: question, explanation: explanation, subject: subject, buttonTitles: buttonTitles, checkbox: checkbox)
+    guard case .button(let buttonIndex, let checkboxIsOn) = await approvalSheets.ask(sheetQuestion, in: window, callID: callID) else {
+      return .stoppedByPage
+    }
+    let isStopAsking = offersToStopAsking && buttonIndex == 1
+    guard buttonIndex == 0 || isStopAsking else { return .declined }
+    if checkbox != nil {
+      try? store.update(conversationID) { $0.commandsMayUseInternet = checkboxIsOn }
     }
     return isStopAsking ? .stoppedAsking : .allowedOnce
-  }
-
-  /// The exact command, path or address, in a fixed-width face the person
-  /// can read every character of.
-  private static func subjectView(showing subject: String) -> NSView {
-    let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 440, height: 64))
-    scrollView.hasVerticalScroller = true
-    scrollView.borderType = .bezelBorder
-    let textView = NSTextView(frame: scrollView.contentView.bounds)
-    textView.isEditable = false
-    textView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-    textView.string = subject
-    textView.autoresizingMask = [.width]
-    textView.isVerticallyResizable = true
-    textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-    textView.textContainerInset = NSSize(width: 4, height: 6)
-    scrollView.documentView = textView
-    return scrollView
   }
 }
 

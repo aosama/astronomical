@@ -1,5 +1,6 @@
 import type { ConversationTool, ToolCallContext, ToolOutput, ToolParametersSchema } from "../ConversationTool";
 import type { SessionBridge } from "../SessionBridge";
+import { errorForUnfinishedToolUse } from "../roles/HostAnswer";
 
 /** A tool that asks may wait for the person as long as they take, and a
  * command may then run for minutes; this bounds a call nobody answers. */
@@ -185,20 +186,10 @@ class WorkFolderTool implements ConversationTool {
       throw new Error(`"${this.name}" is not available because no conversation is open. Continue without it.`);
     }
     const hostAnswer = await this.bridge.useWorkFolderTool(this.name, toolArguments, context.conversationID, signal);
-    switch (hostAnswer["outcome"]) {
-      case "done":
-        return WorkFolderTool.outputFrom(hostAnswer);
-      case "refused":
-        throw new Error(
-          "The person did not allow this, so it did not happen. Do not try it again in this answer. Tell them what you wanted to do and why. Do not say or guess what the result would have been: you do not have it.",
-        );
-      case "cancelled":
-        throw new Error("This was stopped.");
-      case "unavailable":
-        throw new Error(`This tool is not available right now (${hostAnswer["reason"] ?? "unknown"}). Continue without it.`);
-      default:
-        throw new Error(hostAnswer["reason"] ?? "The tool did not work.");
+    if (hostAnswer["outcome"] === "done") {
+      return WorkFolderTool.outputFrom(hostAnswer);
     }
+    throw errorForUnfinishedToolUse(this.label, { outcome: hostAnswer["outcome"] ?? "failed", reason: hostAnswer["reason"] }) ?? new Error(`"${this.label}" did not work.`);
   }
 
   private static outputFrom(hostAnswer: Record<string, string>): string | ToolOutput {

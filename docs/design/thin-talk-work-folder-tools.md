@@ -93,7 +93,18 @@ A sandboxed build of the app (the Mac App Store one) cannot do this and says so 
 
 On a Mac without them, `python3`, `git`, `make` and others are stand-ins that open Apple's install window. The runner checks for the tools before such a command; when they are missing it does not run the command, starts Apple's installer, and tells the model what happened in plain words so it can tell the person: press Install, wait for it to finish, ask again.
 
-### 3.6 Where the code lives
+### 3.6 One of each mechanism
+
+The chat window has two assistants, Astro and Ground Control, and three hosts that ask the person on a sheet (today's file and search tools, the coding tool connector, and the work folder tools). Nothing they share is written twice:
+
+- **Conversation roles (page).** `ConversationRole` says how a turn is answered: which model, the temperature, the tools, whether the Tools switch applies, and the instructions. `AstroRole` and `GroundControl` implement it; `roleFor` picks the first role that answers a conversation, with Astro last. The turn runner reads only the role's `TurnSetup` and never names an assistant, so a new assistant (a tutor, say) is a new role, not new branches.
+- **Shared instructions (page).** `SharedInstructions` holds the opening line and the rules every assistant with tools follows (tools do only what they say; report only what a tool returned; accept a no). Each was learned from a model getting it wrong, so one fix reaches every assistant.
+- **One wording for unfinished tool uses (page).** `HostAnswer` turns "refused", "cancelled", "unavailable", "nothingChosen" and "failed" into the message the model reads, for every tool that hands work to the native side.
+- **One approval sheet (Swift).** `ApprovalSheets` shows every question and panel, knows which call each belongs to, closes it when the page stops the turn, and remembers a stop that arrives before the sheet appears. The window has one, shared by all three hosts; each host decides only what to ask.
+
+What stays separate on purpose: the coding tool connector writes a fixed recipe the person reviews, while the work folder tools write whatever the model chose. Folding one into the other would lose the connector's review.
+
+### 3.7 Where the code lives
 
 - **`ThinTalkCore` (pure, tested without a window):**
   - `WorkFolder`: the folder, path resolution, the refused folders, the files that run by themselves.

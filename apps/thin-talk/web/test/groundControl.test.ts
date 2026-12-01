@@ -9,19 +9,27 @@ import type { ChatStreamRequest } from "../src/ChatStreamer";
 import { CurrentTimeTool } from "../src/CurrentTimeTool";
 import { DaemonClient } from "../src/DaemonClient";
 import { ToolCatalog } from "../src/ToolCatalog";
+import { AstroRole } from "../src/astro/AstroRole";
 import type { AstronomicalGuideClient } from "../src/groundcontrol/AstronomicalGuideClient";
 import { GROUND_CONTROL_MODEL_ID, GROUND_CONTROL_NAME, GroundControl } from "../src/groundcontrol/GroundControl";
 import { ReadGuideTool } from "../src/groundcontrol/ReadGuideTool";
+import { roleFor } from "../src/roles/ConversationRole";
 import { DAEMON_BASE_URL, ScriptedChatFetch, chunkLine } from "./support/scriptedChatFetch";
 import { GUIDE_FILES, guideAnswer, scriptedGuide } from "./support/scriptedGuide";
 
 const HELPER_CONVERSATION_ID = "helper-conversation";
 
-function groundControlFor(guide: AstronomicalGuideClient): GroundControl {
+function installedModels(modelIDs: string[]): () => Promise<ChatModel[]> {
+  return async () =>
+    modelIDs.map((modelID) => new ChatModel({ id: modelID, name: modelID, inputModalities: ["text"], supportsToolCalls: true, contextWindowTokens: 262_144 }));
+}
+
+function groundControlFor(guide: AstronomicalGuideClient, installedModelIDs: string[] = [GROUND_CONTROL_MODEL_ID]): GroundControl {
   return new GroundControl({
     guide,
     toolCatalog: new ToolCatalog([new ReadGuideTool(guide)]),
     isHelperConversation: (conversationID) => conversationID === HELPER_CONVERSATION_ID,
+    installedChatModels: installedModels(installedModelIDs),
   });
 }
 
@@ -43,14 +51,7 @@ test("should_tell_the_model_its_role_and_the_guide_index_or_that_the_guide_is_mi
 
 function helperRunner(guide: AstronomicalGuideClient, installedModelIDs: string[] = [GROUND_CONTROL_MODEL_ID]): AgentTurnRunner {
   const client = new DaemonClient(new AppConfig({ daemonBaseURL: DAEMON_BASE_URL, expectedChannel: "development", expectedStateDirectory: "~/.astronomical-dev" }));
-  client.fetchModels = async () =>
-    installedModelIDs.map((modelID) => new ChatModel({ id: modelID, name: modelID, inputModalities: ["text"], supportsToolCalls: true, contextWindowTokens: 262_144 }));
-  return new AgentTurnRunner(
-    client,
-    new ToolCatalog([new CurrentTimeTool()]),
-    null,
-    groundControlFor(guide),
-  );
+  return new AgentTurnRunner(client, [groundControlFor(guide, installedModelIDs), new AstroRole(new ToolCatalog([new CurrentTimeTool()]))]);
 }
 
 function questionIn(conversationID: string | null): ChatStreamRequest {
@@ -117,4 +118,30 @@ test("should_say_where_to_get_the_helper_model_and_send_nothing_when_it_is_missi
   const runner = helperRunner(scriptedGuide([guideAnswer()]).guide, ["some-other-model"]);
   await assert.rejects(runner.streamChat(questionIn(HELPER_CONVERSATION_ID)), /Ternary-Bonsai-2-9B-mlx-2bit model, which is not on this Mac yet.*Get more models/);
   assert.equal(scriptedFetch.requests.length, 0);
+});
+
+test("should_hand_the_first_role_that_answers_the_turn_and_fall_back_to_the_last", () => {
+  const helperRole = groundControlFor(scriptedGuide([]).guide);
+  const everydayRole = new AstroRole(new ToolCatalog([]));
+  assert.equal(roleFor([helperRole, everydayRole], HELPER_CONVERSATION_ID), helperRole);
+  assert.equal(roleFor([helperRole, everydayRole], "another-conversation"), everydayRole);
+  assert.equal(roleFor([helperRole, everydayRole], null), everydayRole);
+  assert.throws(() => roleFor([], "c1"), /no conversation role/);
+});
+
+test("should_set_up_a_helper_turn_on_its_own_model_steady_and_with_its_tools_always_on", async () => {
+  const turnSetup = await groundControlFor(scriptedGuide([guideAnswer()]).guide).setUpTurn({ ...questionIn(HELPER_CONVERSATION_ID), modelID: "chosen-model" });
+  assert.equal(turnSetup.request.modelID, GROUND_CONTROL_MODEL_ID);
+  assert.equal(turnSetup.temperature, 0.6);
+  assert.equal(turnSetup.toolsSwitchApplies, false);
+  assert.match(turnSetup.instructions([]), /^You are Ground Control/);
+});
+
+test("should_set_up_an_astro_turn_as_the_person_chose_it", async () => {
+  const askedRequest = questionIn("c1");
+  const turnSetup = await new AstroRole(new ToolCatalog([])).setUpTurn(askedRequest);
+  assert.equal(turnSetup.request, askedRequest);
+  assert.equal(turnSetup.temperature, null);
+  assert.equal(turnSetup.toolsSwitchApplies, true);
+  assert.match(turnSetup.instructions([]), /^You are Astro/);
 });
