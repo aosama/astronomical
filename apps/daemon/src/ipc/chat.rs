@@ -78,6 +78,9 @@ pub(super) async fn stream_chat_generation(
     crate::serving::skill_declaration::declare_astronomical_skill(
         generation_context.reloadable_config.as_ref(),
         &mut messages,
+        // The command line's own chat is a terminal client, which an agent
+        // drives and which can read the skill.
+        crate::serving::skill_declaration::SkillNoteReader::Agent,
     );
     let health_snapshot = generation_context.executor.worker_health_snapshot();
     let dispatched_model_id = match admitted_catalog_model_id(

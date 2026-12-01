@@ -89,13 +89,15 @@ test("should_answer_the_helper_conversation_with_its_instructions_and_its_own_to
   assert.equal(scriptedFetch.requests[0]?.body["temperature"], 0.6);
 });
 
-test("should_leave_every_other_conversation_without_instructions_or_helper_tools", async () => {
+test("should_leave_every_other_conversation_to_astro_without_helper_tools", async () => {
   const scriptedFetch = new ScriptedChatFetch([{ lines: [chunkLine({ content: "Hello." }, "stop")] }]);
   scriptedFetch.install();
   const { guide, requestedURLs } = scriptedGuide([guideAnswer()]);
   await helperRunner(guide).streamChat({ ...questionIn("another-conversation"), toolsEnabled: true });
-  const sentMessages = scriptedFetch.requests[0]?.body["messages"] as Array<{ role: string }>;
-  assert.deepEqual(sentMessages.map((sentMessage) => sentMessage.role), ["user"]);
+  const sentMessages = scriptedFetch.requests[0]?.body["messages"] as Array<{ role: string; content: string }>;
+  assert.deepEqual(sentMessages.map((sentMessage) => sentMessage.role), ["system", "user"]);
+  assert.match(sentMessages[0]?.content ?? "", /You are Astro/);
+  assert.doesNotMatch(sentMessages[0]?.content ?? "", /Ground Control/);
   assert.deepEqual(sentToolNames(scriptedFetch.requests[0]?.body), ["get_current_time"]);
   assert.equal("temperature" in (scriptedFetch.requests[0]?.body ?? {}), false, "the person's own setting applies elsewhere");
   assert.deepEqual(requestedURLs, []);
