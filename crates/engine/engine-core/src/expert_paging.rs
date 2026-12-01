@@ -7,6 +7,8 @@
 
 #[cfg(feature = "direct-mlx")]
 mod bounded_expert_reader;
+#[cfg(feature = "direct-mlx")]
+mod expert_slot_page;
 pub mod quantized_expert_manifest;
 pub mod quantized_expert_validation;
 mod retained_expert_ownership;
@@ -43,5 +45,7 @@ pub trait ExpertWeightPage: std::fmt::Debug {
 }
 #[cfg(feature = "direct-mlx")]
 pub use bounded_expert_reader::load_quantized_expert_page;
+#[cfg(feature = "direct-mlx")]
+pub use expert_slot_page::ExpertSlotPage;
 #[cfg(feature = "direct-mlx")]
 pub use source_manifests::{build_source_manifests, contiguous_selected_runs};

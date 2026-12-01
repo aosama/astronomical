@@ -32,10 +32,9 @@ use super::insert_planning::{
     plan_evictable_slots, plan_new_expert_rows, snapshot_insert_planning_inputs,
     write_planned_experts,
 };
-use super::slot_writes::{
-    RetainedReferenceOk, create_warm_table_weights, materialize_and_detach_table_weights,
-    write_expert_into_slot,
-};
+use engine_core::expert_paging::ExpertSlotPage;
+
+use super::slot_writes::{RetainedReferenceOk, materialize_and_detach_table_weights};
 use super::{AstroExpertCache, ExpertSlotTable};
 use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 use engine_core::expert_paging::ExpertWeightPage;
@@ -375,11 +374,10 @@ impl AstroExpertCache {
         }
 
         let mut table_weights =
-            create_warm_table_weights(runtime, streamed_weights, admitted_expert_count)?;
+            streamed_weights.zeroed_table_like(runtime, admitted_expert_count)?;
         for expert_row in 0..admitted_expert_count {
-            write_expert_into_slot(
+            table_weights.write_expert_into_slot(
                 runtime,
-                &mut table_weights,
                 streamed_weights,
                 expert_row,
                 expert_row,

@@ -7,6 +7,7 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
 use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
+use engine_core::expert_paging::ExpertSlotPage;
 use mlx_bridge::MlxArray;
 
 /// Convenience trait for cloning expert weights without importing the runtime.
@@ -16,14 +17,54 @@ pub(super) trait RetainedReferenceOk {
 
 impl RetainedReferenceOk for Qwen3_5PagedExpertWeights {
     fn retained_reference_ok(&self) -> Self {
-        Qwen3_5PagedExpertWeights {
-            gate_projection: self.gate_projection.retained_reference().unwrap(),
-            up_projection: self.up_projection.retained_reference().unwrap(),
-            down_projection: self.down_projection.retained_reference().unwrap(),
+        self.retained_page().unwrap()
+    }
+}
+
+/// Qwen's page of affine expert projections, as the `astro_expert_cache`
+/// table holds it. Each operation is the one the table performed on this
+/// type directly before the table spoke to pages through the trait.
+impl ExpertSlotPage for Qwen3_5PagedExpertWeights {
+    fn append_page_arrays<'page>(&'page self, arrays: &mut Vec<&'page MlxArray>) {
+        self.append_array_references(arrays);
+    }
+
+    fn retained_page(&self) -> Result<Self, MlxRuntimeError> {
+        Ok(Qwen3_5PagedExpertWeights {
+            gate_projection: self.gate_projection.retained_reference()?,
+            up_projection: self.up_projection.retained_reference()?,
+            down_projection: self.down_projection.retained_reference()?,
             gate_activation_rotation: self.gate_activation_rotation,
             up_activation_rotation: self.up_activation_rotation,
             down_activation_rotation: self.down_activation_rotation,
-        }
+        })
+    }
+
+    fn zeroed_table_like(
+        &self,
+        runtime: &MlxRuntime,
+        slot_count: usize,
+    ) -> Result<Self, MlxRuntimeError> {
+        create_warm_table_weights(runtime, self, slot_count)
+    }
+
+    fn write_expert_into_slot(
+        &mut self,
+        runtime: &MlxRuntime,
+        source: &Self,
+        source_expert_row: usize,
+        slot: usize,
+    ) -> Result<(), MlxRuntimeError> {
+        write_expert_into_slot(runtime, self, source, source_expert_row, slot)
+    }
+
+    fn gather_slots(&self, runtime: &MlxRuntime, slots: &[usize]) -> Result<Self, MlxRuntimeError> {
+        self.select_experts(runtime, slots).map_err(|paging_error| {
+            MlxRuntimeError::RuntimeOperation {
+                operation: "gather a table's expert slots",
+                description: paging_error.to_string(),
+            }
+        })
     }
 }
 
@@ -140,12 +181,12 @@ fn pad_array_to_warm_capacity(
 /// growth — for the table's lifetime. Evaluating first materializes the
 /// writes; detaching then strips the provenance so those sources free. The
 /// buffer stays valid for later reads and writes.
-pub(super) fn materialize_and_detach_table_weights(
+pub(super) fn materialize_and_detach_table_weights<Page: ExpertSlotPage>(
     runtime: &MlxRuntime,
-    weights: &Qwen3_5PagedExpertWeights,
+    weights: &Page,
 ) -> Result<(), MlxRuntimeError> {
     let mut array_references = Vec::new();
-    weights.append_array_references(&mut array_references);
+    weights.append_page_arrays(&mut array_references);
     runtime.evaluate_arrays(&array_references)?;
     for array in array_references {
         mlx_c_fork::detach_array(array).map_err(|error| MlxRuntimeError::RuntimeOperation {

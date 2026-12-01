@@ -11,9 +11,9 @@ use super::decode_astro_expert_cache_policy::{
     available_probationary_slot_count,
 };
 use super::demand_history::HISTORICAL_HOT_DEMAND_COUNT;
-use super::slot_writes::{
-    create_warm_table_weights, materialize_and_detach_table_weights, write_expert_into_slot,
-};
+use engine_core::expert_paging::ExpertSlotPage;
+
+use super::slot_writes::materialize_and_detach_table_weights;
 use super::{AstroExpertCache, ExpertSlotTable};
 use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 use engine_core::expert_paging::ExpertWeightPage;
@@ -282,7 +282,7 @@ fn copy_row_when_the_page_is_in_memory(
         return Ok(());
     };
     let write_started_at = std::time::Instant::now();
-    write_expert_into_slot(runtime, table_weights, streamed_weights, expert_row, slot)?;
+    table_weights.write_expert_into_slot(runtime, streamed_weights, expert_row, slot)?;
     let write_elapsed = write_started_at.elapsed();
     if write_elapsed > std::time::Duration::from_millis(5) {
         tracing::info!(
@@ -384,13 +384,13 @@ pub(super) fn grow_table_within_budget(
     };
     let previous_slot_count = table.slot_count();
     let previous_full_padded_payload_bytes = table.full_padded_payload_bytes;
-    let mut grown_weights =
-        create_warm_table_weights(runtime, &table.weights, growth_target_slot_count)?;
+    let mut grown_weights = table
+        .weights
+        .zeroed_table_like(runtime, growth_target_slot_count)?;
     for previous_slot in 0..previous_slot_count {
         if table.expert_id_by_slot[previous_slot].is_some() {
-            write_expert_into_slot(
+            grown_weights.write_expert_into_slot(
                 runtime,
-                &mut grown_weights,
                 &table.weights,
                 previous_slot,
                 previous_slot,
