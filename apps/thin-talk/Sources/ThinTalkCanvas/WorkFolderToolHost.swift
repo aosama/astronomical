@@ -18,7 +18,6 @@ final class WorkFolderToolHost {
   private let canReachThePersonsFiles: Bool
   private let windowProvider: () -> NSWindow?
   private let fileTools = WorkFolderFileTools(documentText: { DocumentTextReader.text(of: $0) })
-  private var policy = WorkFolderToolPolicy()
   /// Built once, off the main thread, because finding the person's search
   /// path starts a login shell.
   private let commandRunner: Task<CommandRunner, Never>
@@ -70,12 +69,12 @@ final class WorkFolderToolHost {
     let chooseItem = folderMenu.addItem(withTitle: "Work in a Folder…", action: nil, keyEquivalent: "")
     let revealItem = folderMenu.addItem(withTitle: "Show Work Folder in Finder", action: nil, keyEquivalent: "")
     folderMenu.addItem(.separator())
-    // Checked while the app asks. This is where "always allow" is undone.
-    let askItem = folderMenu.addItem(withTitle: "Ask Before Running Commands", action: nil, keyEquivalent: "")
-    askItem.state = store.setting(for: conversationID).commandsRunWithoutAsking ? .off : .on
+    // Checked while the app asks. This is where "Stop Asking" is undone.
+    let askItem = folderMenu.addItem(withTitle: "Ask Before Astro Acts", action: nil, keyEquivalent: "")
+    askItem.state = store.setting(for: conversationID).actsWithoutAsking ? .off : .on
     let pickedItem = MenuChoice.pick(from: folderMenu, in: view)
     if pickedItem === askItem {
-      try? store.update(conversationID) { $0.commandsRunWithoutAsking.toggle() }
+      try? store.update(conversationID) { $0.actsWithoutAsking.toggle() }
     }
     if pickedItem === chooseItem {
       await chooseFolder(conversationID: conversationID, window: window)
@@ -122,7 +121,7 @@ final class WorkFolderToolHost {
         }
         switch await ask(question: question, subject: subject, request: request, conversationID: conversationID, window: window, callID: callID) {
         case .allowedOnce: break
-        case .allowedInConversation: rememberAllowance(for: request, conversationID: conversationID)
+        case .stoppedAsking: try? store.update(conversationID) { $0.actsWithoutAsking = true }
         case .declined: return ["outcome": "refused"]
         case .stoppedByPage: return ["outcome": "cancelled"]
         }
@@ -135,23 +134,11 @@ final class WorkFolderToolHost {
     }
   }
 
-  /// The policy's answer, after the one allowance that is kept on disk: a
-  /// conversation where the person chose not to be asked before commands
-  /// stays that way after the app is quit, since a project is worked on
-  /// over many days.
+  /// The policy's answer, given the conversation's "Stop Asking" choice.
+  /// That choice is kept on disk, so a project worked on over many days is
+  /// not asked about again each time the app is opened.
   private func decision(for request: WorkFolderToolRequest, conversationID: String) -> WorkFolderToolPolicy.Decision {
-    if case .runCommand = request, store.setting(for: conversationID).commandsRunWithoutAsking {
-      return .goAhead
-    }
-    return policy.decision(for: request.approvalCall, conversationID: conversationID)
-  }
-
-  private func rememberAllowance(for request: WorkFolderToolRequest, conversationID: String) {
-    if case .runCommand = request {
-      try? store.update(conversationID) { $0.commandsRunWithoutAsking = true }
-    } else {
-      policy.allowInConversation(request.approvalCall, conversationID: conversationID)
-    }
+    WorkFolderToolPolicy.decision(for: request.approvalCall, stoppedAsking: store.setting(for: conversationID).actsWithoutAsking)
   }
 
   private func carryOut(
@@ -209,7 +196,7 @@ final class WorkFolderToolHost {
 
   private enum SheetAnswer {
     case allowedOnce
-    case allowedInConversation
+    case stoppedAsking
     case declined
     case stoppedByPage
   }
@@ -222,7 +209,13 @@ final class WorkFolderToolHost {
     approvalAlert.informativeText = request.consequence
     approvalAlert.accessoryView = Self.subjectView(showing: subject)
     approvalAlert.addButton(withTitle: "Allow")
-    approvalAlert.addButton(withTitle: request.rememberedChoiceTitle)
+    // What is always asked about gets no way to stop the asking.
+    let offersToStopAsking = !WorkFolderToolPolicy.alwaysAsks(request.approvalCall)
+    if offersToStopAsking {
+      approvalAlert.addButton(withTitle: "Stop Asking in This Conversation")
+      approvalAlert.informativeText +=
+        "\n\nStop Asking lets Astro run commands, reach files outside the work folder and open web pages in this conversation without asking. It still asks before touching where keys and passwords are kept."
+    }
     // Escape answers no, as it does on other Mac sheets.
     approvalAlert.addButton(withTitle: "Don’t Allow").keyEquivalent = "\u{1b}"
     var internetCheckbox: NSButton?
@@ -240,11 +233,12 @@ final class WorkFolderToolHost {
     presentedCallID = nil
     dismissPresentedSheet = nil
     guard chosenButton != .abort else { return .stoppedByPage }
-    guard chosenButton == .alertFirstButtonReturn || chosenButton == .alertSecondButtonReturn else { return .declined }
+    let isStopAsking = offersToStopAsking && chosenButton == .alertSecondButtonReturn
+    guard chosenButton == .alertFirstButtonReturn || isStopAsking else { return .declined }
     if let internetCheckbox {
       try? store.update(conversationID) { $0.commandsMayUseInternet = internetCheckbox.state == .on }
     }
-    return chosenButton == .alertFirstButtonReturn ? .allowedOnce : .allowedInConversation
+    return isStopAsking ? .stoppedAsking : .allowedOnce
   }
 
   /// The exact command, path or address, in a fixed-width face the person

@@ -60,19 +60,27 @@ Decided in native code, per call, with paths compared after resolving symbolic l
 | Call | Inside the work folder | Outside it |
 |---|---|---|
 | `read`, `ls`, `grep` | goes ahead | asks |
-| `write`, `edit` | goes ahead, except files that run by themselves (anything under `.git/`, `.envrc`, shell start-up files), which ask | asks |
+| `write`, `edit` | goes ahead | asks |
 | `bash` | asks | asks |
-| `fetch` | asks once a conversation | |
+| `fetch` | asks | |
 
-A sheet names the exact command, path or address and offers "Allow", an "in This Conversation" choice and "Don't Allow".
+A sheet names the exact command, path or address and offers "Allow", "Stop Asking in This Conversation" and "Don't Allow".
 
-For `bash` the middle choice is "Always Allow Commands in This Conversation": every later command in that conversation runs without a sheet. Being asked before each command made real work impossible in the first hand test, and the sandbox, not the question, is what limits a command. This choice is kept with the conversation, so it survives quitting the app, and the folder button's menu has "Ask Before Running Commands" to turn asking back on. Other answers are remembered until the app quits, as for today's tools.
+**Stop Asking** turns every question above off for that conversation: commands, files outside the work folder and web pages all go ahead. Asking before each step made real work impossible in the first hand tests: a model exploring a folder runs a dozen commands and reads a dozen files. The choice is kept with the conversation, so it survives quitting the app, and the folder button's menu has "Ask Before Astro Acts" to turn asking back on.
+
+Two kinds of call are asked about every time, even after Stop Asking, and their sheet offers no way to stop:
+
+- anything that reads or changes a place where keys, passwords or other apps' private data are kept (`~/.ssh`, the keychains, browser profiles and the like: one list, shared with the sandbox);
+- a change to a file that runs by itself later (anything under `.git/`, `.envrc`, shell start-up files).
+
+These are the two ways a wrong or steered model does lasting harm, and real work rarely touches them, so asking costs little.
 
 ### 3.4 What a command can reach
 
 Every `bash` command runs under a macOS sandbox profile (`sandbox-exec`):
 
 - **Writing:** only the work folder and the temporary folder.
+- **Its own folder:** always readable, even when it sits inside a folder that is otherwise closed off (a conversation's own folder lives inside the app's folder). A command can also read any folder's name and details, which a shell needs to start in its working folder.
 - **Reading:** everything the person can read, except the places secrets live: `~/.ssh`, the keychains, browser profiles, `~/.aws`, `~/.config/gh`, `~/.gnupg`, `~/.netrc` and the app's own folders.
 - **Network:** this Mac only (so a program can talk to a server it started, or to Astronomical), unless the person turns on "Let commands use the internet" for the conversation.
 - **Environment:** a short explicit list (`HOME`, `PATH`, `LANG`, `TMPDIR`, `USER`, `SHELL`, `TERM`), never the app's own. `PATH` is the person's login-shell `PATH`, read once, so tools they installed are found.

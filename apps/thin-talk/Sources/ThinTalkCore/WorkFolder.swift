@@ -21,10 +21,24 @@ public struct WorkFolder: Equatable, Sendable {
     /// True for a file that something else runs without being asked:
     /// writing one is a way to run code later, outside any sandbox.
     public let runsByItself: Bool
+    /// True for a place keys, passwords or other apps' private data are
+    /// kept. Nothing there is touched without asking, whatever the person
+    /// allowed for the conversation.
+    public let holdsSecrets: Bool
     /// The path as the person would read it: relative inside the folder,
     /// with `~` for the home folder outside it.
     public let displayedPath: String
   }
+
+  /// Places under the home folder that hold keys, passwords or other apps'
+  /// private data. One list serves both the file tools, which always ask
+  /// here, and the command sandbox, which cannot read here at all.
+  public static let secretHomePaths = [
+    ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".netrc", ".npmrc", ".pypirc", ".config/gh", ".config/gcloud",
+    "Library/Keychains", "Library/Cookies", "Library/Mail", "Library/Messages", "Library/Safari",
+    "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox", "Library/Application Support/Microsoft Edge",
+    "Library/Application Support/Arc", "Library/Application Support/com.apple.TCC",
+  ]
 
   /// The files a shell or git reads and runs by themselves.
   private static let selfRunningFileNames: Set<String> = [
@@ -45,8 +59,13 @@ public struct WorkFolder: Equatable, Sendable {
     let rootPath = rootURL.path
     let isInsideWorkFolder = fileURL.path == rootPath || fileURL.path.hasPrefix(rootPath + "/")
     let runsByItself = fileURL.pathComponents.contains(".git") || Self.selfRunningFileNames.contains(fileURL.lastPathComponent)
+    let resolvedHomePath = homeDirectory.resolvingSymlinksInPath().standardizedFileURL.path
+    let holdsSecrets = !isInsideWorkFolder
+      && Self.secretHomePaths.contains { secretPath in
+        fileURL.path == "\(resolvedHomePath)/\(secretPath)" || fileURL.path.hasPrefix("\(resolvedHomePath)/\(secretPath)/")
+      }
     return Location(
-      fileURL: fileURL, isInsideWorkFolder: isInsideWorkFolder, runsByItself: runsByItself,
+      fileURL: fileURL, isInsideWorkFolder: isInsideWorkFolder, runsByItself: runsByItself, holdsSecrets: holdsSecrets,
       displayedPath: displayedPath(of: fileURL, isInsideWorkFolder: isInsideWorkFolder, homeDirectory: homeDirectory))
   }
 

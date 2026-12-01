@@ -115,11 +115,15 @@ final class WorkFolderToolHostTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: "/tmp/outside.txt"))
   }
 
-  func test_should_run_a_command_without_asking_once_the_conversation_always_allows_them() async throws {
-    try WorkFolderStore(directory: directory).update("c1") { $0.commandsRunWithoutAsking = true }
+  func test_should_act_without_asking_once_the_conversation_stopped_asking_except_for_secrets() async throws {
+    try WorkFolderStore(directory: directory).update("c1") { $0.actsWithoutAsking = true }
     let toolHost = host()
     let allowed = await toolHost.perform(toolName: "bash", arguments: ["command": "echo ran-without-asking"], conversationID: "c1", callID: "1")
     XCTAssertEqual(allowed, ["outcome": "done", "text": "ran-without-asking"])
+    let outsideRead = await toolHost.perform(toolName: "ls", arguments: ["path": directory.path], conversationID: "c1", callID: "3")
+    XCTAssertEqual(outsideRead["outcome"], "done", "a read outside the folder goes ahead too")
+    let secretRead = await toolHost.perform(toolName: "read", arguments: ["path": "~/.ssh/id_test"], conversationID: "c1", callID: "4")
+    XCTAssertEqual(secretRead["outcome"], "unavailable", "a secret is still asked about, and no window can ask here")
     let otherConversation = await toolHost.perform(toolName: "bash", arguments: ["command": "echo hi"], conversationID: "c2", callID: "2")
     XCTAssertEqual(otherConversation["outcome"], "unavailable", "another conversation is still asked, and no window can ask here")
   }

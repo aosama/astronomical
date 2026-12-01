@@ -7,8 +7,8 @@ final class WorkFolderToolPolicyTests: XCTestCase {
 
   private func place(_ path: String) -> WorkFolder.Location { workFolder.location(of: path, homeDirectory: homeDirectory) }
 
-  private func asks(_ toolCall: WorkFolderToolCall, in policy: WorkFolderToolPolicy = WorkFolderToolPolicy()) -> String? {
-    if case .ask(_, let subject) = policy.decision(for: toolCall, conversationID: "c1") { return subject }
+  private func asks(_ toolCall: WorkFolderToolCall, stoppedAsking: Bool = false) -> String? {
+    if case .ask(_, let subject) = WorkFolderToolPolicy.decision(for: toolCall, stoppedAsking: stoppedAsking) { return subject }
     return nil
   }
 
@@ -17,32 +17,33 @@ final class WorkFolderToolPolicyTests: XCTestCase {
     XCTAssertNil(asks(.change(place("src/main.py"))))
   }
 
-  func test_should_ask_for_anything_outside_the_folder_naming_the_path() {
+  func test_should_ask_before_commands_web_pages_and_anything_outside_the_folder() throws {
+    XCTAssertEqual(asks(.runCommand("python3 main.py")), "python3 main.py")
+    XCTAssertEqual(asks(.openWebPage(try XCTUnwrap(URL(string: "https://example.org/a")))), "https://example.org/a")
     XCTAssertEqual(asks(.look(place("~/Desktop/other.txt"))), "~/Desktop/other.txt")
     XCTAssertEqual(asks(.change(place("../neighbour/file.txt"))), "~/neighbour/file.txt")
   }
 
-  func test_should_ask_before_changing_a_file_that_runs_by_itself_but_not_before_reading_it() {
-    XCTAssertEqual(asks(.change(place(".git/hooks/pre-commit"))), ".git/hooks/pre-commit")
-    XCTAssertNil(asks(.look(place(".git/config"))))
+  func test_should_stop_asking_about_all_of_those_once_the_conversation_says_so() throws {
+    for toolCall in [
+      WorkFolderToolCall.runCommand("python3 main.py"), .runCommand("git status"), .openWebPage(try XCTUnwrap(URL(string: "https://example.org"))),
+      .look(place("~/Desktop/other.txt")), .change(place("../neighbour/file.txt")),
+    ] {
+      XCTAssertNil(asks(toolCall, stoppedAsking: true), "\(toolCall)")
+    }
   }
 
-  func test_should_ask_before_a_command_until_commands_are_allowed_for_that_conversation() {
-    var policy = WorkFolderToolPolicy()
-    XCTAssertEqual(asks(.runCommand("python3 main.py"), in: policy), "python3 main.py")
-    policy.allowInConversation(.runCommand("python3 main.py"), conversationID: "c1")
-    XCTAssertNil(asks(.runCommand("python3 main.py"), in: policy))
-    XCTAssertNil(asks(.runCommand("git status"), in: policy), "the allowance covers every command, not one")
-    XCTAssertEqual(policy.decision(for: .runCommand("python3 main.py"), conversationID: "c2"), .ask(question: "Let Astro run this command?", subject: "python3 main.py"))
+  func test_should_always_ask_about_secrets_and_self_running_files_even_after_stop_asking() {
+    XCTAssertEqual(asks(.look(place("~/.ssh/id_ed25519")), stoppedAsking: true), "~/.ssh/id_ed25519")
+    XCTAssertEqual(asks(.look(place("~/Library/Keychains/login.keychain-db")), stoppedAsking: true), "~/Library/Keychains/login.keychain-db")
+    XCTAssertEqual(asks(.change(place(".git/hooks/pre-commit")), stoppedAsking: true), ".git/hooks/pre-commit")
+    XCTAssertNil(asks(.look(place(".git/config")), stoppedAsking: true), "reading a self-running file is harmless")
   }
 
-  func test_should_ask_once_a_conversation_before_opening_web_pages() throws {
-    var policy = WorkFolderToolPolicy()
-    let firstPage = try XCTUnwrap(URL(string: "https://example.org/a"))
-    let secondPage = try XCTUnwrap(URL(string: "https://example.org/b"))
-    XCTAssertEqual(asks(.openWebPage(firstPage), in: policy), "https://example.org/a")
-    policy.allowInConversation(.openWebPage(firstPage), conversationID: "c1")
-    XCTAssertNil(asks(.openWebPage(secondPage), in: policy))
+  func test_should_not_mistake_a_neighbour_of_a_secret_folder_for_one() {
+    XCTAssertFalse(place("~/.sshconfig-notes.txt").holdsSecrets)
+    XCTAssertFalse(place("~/Library/KeychainsBackupNotes.txt").holdsSecrets)
+    XCTAssertTrue(place("~/.ssh").holdsSecrets)
   }
 }
 
@@ -105,8 +106,8 @@ final class WorkFolderStoreTests: XCTestCase {
   }
 
   func test_should_keep_always_allow_across_instances_and_load_a_file_written_before_it_existed() throws {
-    try store.update("c1") { $0.commandsRunWithoutAsking = true }
-    XCTAssertTrue(WorkFolderStore(directory: directory).setting(for: "c1").commandsRunWithoutAsking)
+    try store.update("c1") { $0.actsWithoutAsking = true }
+    XCTAssertTrue(WorkFolderStore(directory: directory).setting(for: "c1").actsWithoutAsking)
     try #"{"old": {"commandsMayUseInternet": true}}"#.write(
       to: directory.appendingPathComponent("work-folders.json"), atomically: true, encoding: .utf8)
     XCTAssertEqual(WorkFolderStore(directory: directory).setting(for: "old"), WorkFolderStore.Setting(commandsMayUseInternet: true))

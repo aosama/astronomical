@@ -47,6 +47,19 @@ final class CommandRunnerTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: homeDirectory.appendingPathComponent("new.txt").path))
   }
 
+  func test_should_start_in_a_work_folder_kept_inside_a_closed_off_folder() throws {
+    // A conversation's own folder lives inside the app's folder, which
+    // commands may not read. The command must still start there and see it.
+    let appOwnedFolder = homeDirectory.appendingPathComponent(".astronomical-dev/thin-talk/work/c1", isDirectory: true)
+    try FileManager.default.createDirectory(at: appOwnedFolder, withIntermediateDirectories: true)
+    try "inside".write(to: appOwnedFolder.appendingPathComponent("own.txt"), atomically: true, encoding: .utf8)
+    try "settings".write(to: homeDirectory.appendingPathComponent(".astronomical-dev/config.json"), atomically: true, encoding: .utf8)
+    let result = runner().run("pwd; cat own.txt; cat ../../../config.json", in: WorkFolder(rootURL: appOwnedFolder), timeoutSeconds: 20, allowsInternet: false)
+    XCTAssertFalse(result.output.contains("getcwd"), result.output)
+    XCTAssertTrue(result.output.contains("/work/c1\ninside"), result.output)
+    XCTAssertFalse(result.output.contains("settings"), result.output)
+  }
+
   func test_should_let_a_command_read_ordinary_files_but_not_where_keys_are_kept() {
     XCTAssertEqual(run("cat ../outside.txt").output, "outside")
     let keyRead = run("cat ../.ssh/id_test; ls ../.ssh")

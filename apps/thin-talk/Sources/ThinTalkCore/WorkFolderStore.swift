@@ -13,15 +13,16 @@ public final class WorkFolderStore: @unchecked Sendable {
     /// The folder the person chose, or nil for the conversation's own.
     public var chosenFolderPath: String?
     public var commandsMayUseInternet: Bool
-    /// True once the person chose to stop being asked before each command
-    /// in this conversation. Commands still run inside the sandbox, which
-    /// is what contains them; the question only informs.
-    public var commandsRunWithoutAsking: Bool
+    /// True once the person chose "Stop Asking" for this conversation:
+    /// commands, files outside the work folder and web pages then go ahead
+    /// without a sheet. Places that hold secrets and files that run by
+    /// themselves are still asked about.
+    public var actsWithoutAsking: Bool
 
-    public init(chosenFolderPath: String? = nil, commandsMayUseInternet: Bool = false, commandsRunWithoutAsking: Bool = false) {
+    public init(chosenFolderPath: String? = nil, commandsMayUseInternet: Bool = false, actsWithoutAsking: Bool = false) {
       self.chosenFolderPath = chosenFolderPath
       self.commandsMayUseInternet = commandsMayUseInternet
-      self.commandsRunWithoutAsking = commandsRunWithoutAsking
+      self.actsWithoutAsking = actsWithoutAsking
     }
 
     /// Read field by field so a file written before a field existed still
@@ -30,7 +31,7 @@ public final class WorkFolderStore: @unchecked Sendable {
       let fields = try decoder.container(keyedBy: CodingKeys.self)
       chosenFolderPath = try fields.decodeIfPresent(String.self, forKey: .chosenFolderPath)
       commandsMayUseInternet = try fields.decodeIfPresent(Bool.self, forKey: .commandsMayUseInternet) ?? false
-      commandsRunWithoutAsking = try fields.decodeIfPresent(Bool.self, forKey: .commandsRunWithoutAsking) ?? false
+      actsWithoutAsking = try fields.decodeIfPresent(Bool.self, forKey: .actsWithoutAsking) ?? false
     }
   }
 
