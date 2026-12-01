@@ -116,6 +116,21 @@ final class CommandRunnerTests: XCTestCase {
     XCTAssertFalse(runner().run("sleep 30; echo never", in: workFolder, timeoutSeconds: 60, allowsInternet: false, stop: stoppedBeforeStarting).output.contains("never"))
   }
 
+  func test_should_answer_when_the_command_ends_even_if_it_left_a_program_running() {
+    let startedAt = Date()
+    let result = run("(sleep 30 &) ; echo finished", timeoutSeconds: 60)
+    XCTAssertEqual(result.output, "finished")
+    XCTAssertEqual(result.exitCode, 0)
+    XCTAssertLessThan(Date().timeIntervalSince(startedAt), 10, "a background program does not hold the answer")
+  }
+
+  func test_should_end_a_child_that_ignores_the_polite_request_when_time_runs_out() {
+    let startedAt = Date()
+    let result = run("bash -c 'trap \"\" TERM; while true; do sleep 1; done'", timeoutSeconds: 1)
+    XCTAssertTrue(result.didTimeOut)
+    XCTAssertLessThan(Date().timeIntervalSince(startedAt), 10)
+  }
+
   func test_should_keep_only_the_end_of_very_long_output() {
     let result = run("for i in $(seq 1 5000); do echo \"line $i\"; done")
     XCTAssertTrue(result.output.hasPrefix("[Earlier output was left out; this is the end of it.]\nline "), String(result.output.prefix(80)))
@@ -133,6 +148,29 @@ final class CommandRunnerTests: XCTestCase {
     let plain = runner(hasDeveloperTools: false, offered: { offerCount.add() }).run("echo fine", in: workFolder, timeoutSeconds: 5, allowsInternet: false)
     XCTAssertEqual(plain.output, "fine")
     XCTAssertEqual(offerCount.value, 1, "a command that needs no developer tools still runs")
+  }
+
+  func test_should_run_a_python_the_student_installed_even_without_apples_tools() throws {
+    let ownToolsFolder = homeDirectory.appendingPathComponent("own-bin", isDirectory: true)
+    try FileManager.default.createDirectory(at: ownToolsFolder, withIntermediateDirectories: true)
+    let ownPython = ownToolsFolder.appendingPathComponent("python3")
+    try "#!/bin/sh\necho own-python\n".write(to: ownPython, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: ownPython.path)
+    let offerCount = OfferCount()
+    let ownPathRunner = CommandRunner(
+      homeDirectory: homeDirectory, searchPath: "\(ownToolsFolder.path):/usr/bin:/bin", hasDeveloperTools: { false },
+      offerDeveloperTools: { offerCount.add() })
+    let result = ownPathRunner.run("python3 main.py", in: workFolder, timeoutSeconds: 10, allowsInternet: false)
+    XCTAssertEqual(result.output, "own-python")
+    XCTAssertEqual(offerCount.value, 0)
+  }
+
+  func test_should_find_the_program_of_each_part_of_a_line_but_not_words_in_quotes() {
+    XCTAssertEqual(CommandRunner.programNames(in: "cd src && VAR=1 python3 main.py | sort"), ["cd", "python3", "sort"])
+    XCTAssertEqual(CommandRunner.programNames(in: #"echo "a; git b" 'c | make'"#), ["echo"])
+    XCTAssertEqual(CommandRunner.programNames(in: "/usr/bin/git status"), ["git"])
+    XCTAssertFalse(CommandRunner.needsDeveloperTools(#"echo "git is great""#, searchPath: "/usr/bin:/bin"))
+    XCTAssertTrue(CommandRunner.needsDeveloperTools("ls; git status", searchPath: "/usr/bin:/bin"))
   }
 
   func test_should_quote_a_folder_name_that_holds_a_quote_or_a_backslash() {

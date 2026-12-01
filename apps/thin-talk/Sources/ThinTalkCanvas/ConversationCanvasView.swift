@@ -515,7 +515,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     if op == "cancelHostToolCall" {
       if let cancelledCallID = payloadObject?["callId"] as? String {
         approvalSheets.stop(callID: cancelledCallID)
-        workFolderToolHost.stopCommand(callID: cancelledCallID)
+        workFolderToolHost.stopWork(callID: cancelledCallID)
       }
       settleSessionCall(callID: callID, outcome: .success("null"))
       return

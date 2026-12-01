@@ -69,6 +69,23 @@ final class WebPageTextTests: XCTestCase {
     XCTAssertEqual(WebPageText.cut("short"), "short")
   }
 
+  func test_should_reduce_a_large_page_of_unclosed_script_tags_quickly() {
+    let hostilePage = String(repeating: "<script>x ", count: 20_000) + "<p>end</p>"
+    let startedAt = Date()
+    let pageText = WebPageText.readableText(fromHTML: "<p>start</p>" + hostilePage)
+    XCTAssertLessThan(Date().timeIntervalSince(startedAt), 2, "no search from every opening to the end of the page")
+    XCTAssertEqual(pageText, "start", "an opening with no closing takes the rest of the page")
+  }
+
+  func test_should_read_text_json_and_html_answers_and_refuse_other_kinds() throws {
+    XCTAssertEqual(try WebPageFetcher.readableText(of: Data("plain words".utf8), contentType: "text/plain; charset=utf-8"), "plain words")
+    XCTAssertEqual(try WebPageFetcher.readableText(of: Data(#"{"a":1}"#.utf8), contentType: "application/json"), #"{"a":1}"#)
+    XCTAssertEqual(try WebPageFetcher.readableText(of: Data("<html><p>Hi</p></html>".utf8), contentType: ""), "Hi")
+    XCTAssertThrowsError(try WebPageFetcher.readableText(of: Data([0xFF, 0xD8]), contentType: "image/jpeg")) {
+      XCTAssertTrue(($0 as? WorkFolderToolError)?.message.contains("image/jpeg") == true)
+    }
+  }
+
   func test_should_leave_an_unknown_entity_as_it_was_written() {
     XCTAssertEqual(WebPageText.readableText(fromHTML: "<p>R&D &unknown; &#xZZ;</p>"), "R&D &unknown; &#xZZ;")
   }
@@ -131,6 +148,17 @@ final class WorkFolderStoreTests: XCTestCase {
     try #"{"old": {"commandsMayUseInternet": true}}"#.write(
       to: directory.appendingPathComponent("work-folders.json"), atomically: true, encoding: .utf8)
     XCTAssertEqual(WorkFolderStore(directory: directory).setting(for: "old"), WorkFolderStore.Setting(commandsMayUseInternet: true))
+  }
+
+  func test_should_set_an_unreadable_settings_file_aside_instead_of_overwriting_it() throws {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let settingsFile = directory.appendingPathComponent("work-folders.json")
+    try #"{"c1": {"chosenFolderPath": "/x""#.write(to: settingsFile, atomically: true, encoding: .utf8)
+    XCTAssertEqual(store.setting(for: "c1"), WorkFolderStore.Setting())
+    let setAsideFiles = try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { $0.hasPrefix("work-folders.unreadable-") }
+    XCTAssertEqual(setAsideFiles.count, 1)
+    XCTAssertEqual(
+      try String(contentsOf: directory.appendingPathComponent(setAsideFiles[0]), encoding: .utf8), #"{"c1": {"chosenFolderPath": "/x""#)
   }
 
   func test_should_say_a_chosen_folder_is_gone_instead_of_recreating_it() throws {

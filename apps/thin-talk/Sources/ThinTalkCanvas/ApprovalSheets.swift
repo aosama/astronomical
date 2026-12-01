@@ -47,8 +47,14 @@ final class ApprovalSheets {
 
   private var activeCallIDs = Set<String>()
   private var stoppedCallIDs = Set<String>()
-  private var presentedCallID: String?
-  private var closePresented: (() -> Void)?
+  /// How to close each call's sheet or panel while it shows. Kept per call,
+  /// so a stop always closes the right one.
+  private var closeActionsByCallID: [String: () -> Void] = [:]
+  /// One sheet shows at a time; the others wait their turn here. A window
+  /// can show only one sheet, and a second one AppKit queued by itself
+  /// could not be closed by a stop.
+  private var isShowingASheet = false
+  private var callsWaitingToShow: [CheckedContinuation<Void, Never>] = []
 
   /// Runs one call's whole life. While it runs, a stop for it is
   /// remembered even before any sheet appears; afterwards it is forgotten,
@@ -67,9 +73,7 @@ final class ApprovalSheets {
   func stop(callID: String) {
     guard activeCallIDs.contains(callID) else { return }
     stoppedCallIDs.insert(callID)
-    if presentedCallID == callID {
-      closePresented?()
-    }
+    closeActionsByCallID[callID]?()
   }
 
   func wasStopped(callID: String) -> Bool {
@@ -77,7 +81,6 @@ final class ApprovalSheets {
   }
 
   func ask(_ question: Question, in window: NSWindow, callID: String) async -> Answer {
-    guard !wasStopped(callID: callID) else { return .stoppedByPage }
     let alert = NSAlert()
     alert.messageText = question.title
     alert.informativeText = question.explanation
@@ -99,30 +102,50 @@ final class ApprovalSheets {
       await alert.beginSheetModal(for: window)
     }
     let buttonIndex = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
-    guard response != .abort, question.buttonTitles.indices.contains(buttonIndex) else { return .stoppedByPage }
+    // Checked again after the sheet: a stop that came while the person was
+    // reading it must win over a yes pressed a moment later.
+    guard response != .abort, !wasStopped(callID: callID), question.buttonTitles.indices.contains(buttonIndex) else {
+      return .stoppedByPage
+    }
     return .button(index: buttonIndex, checkboxIsOn: alert.suppressionButton?.state == .on)
   }
 
   /// Shows an open or save panel for a call; nil when it was cancelled or
   /// the turn stopped.
   func choose(with panel: NSSavePanel, in window: NSWindow, callID: String) async -> URL? {
-    guard !wasStopped(callID: callID) else { return nil }
     let response = await present(callID: callID, close: { [weak panel] in panel?.cancel(nil) }) {
       await panel.beginSheetModal(for: window)
     }
-    return response == .OK ? panel.url : nil
+    return response == .OK && !wasStopped(callID: callID) ? panel.url : nil
   }
 
+  /// Shows a sheet or panel when its turn comes, unless its call was
+  /// stopped while it waited, in which case it is never shown.
   private func present(
     callID: String, close: @escaping () -> Void, _ show: () async -> NSApplication.ModalResponse
   ) async -> NSApplication.ModalResponse {
-    presentedCallID = callID
-    closePresented = close
-    defer {
-      presentedCallID = nil
-      closePresented = nil
-    }
+    await waitForTurnToShow()
+    defer { endTurnToShow() }
+    guard !wasStopped(callID: callID) else { return .abort }
+    closeActionsByCallID[callID] = close
+    defer { closeActionsByCallID[callID] = nil }
     return await show()
+  }
+
+  private func waitForTurnToShow() async {
+    guard isShowingASheet else {
+      isShowingASheet = true
+      return
+    }
+    await withCheckedContinuation { callsWaitingToShow.append($0) }
+  }
+
+  private func endTurnToShow() {
+    if callsWaitingToShow.isEmpty {
+      isShowingASheet = false
+    } else {
+      callsWaitingToShow.removeFirst().resume()
+    }
   }
 
   /// Tall enough for a short command to show whole and a long change to

@@ -43,13 +43,13 @@ Names, descriptions and arguments follow Pi 1.7.0.
 
 | Tool | What it does | Limits |
 |---|---|---|
-| `read` | Text files, with `offset` and `limit`; pictures (shown to a model that can see); PDF and Word documents as their text | 2,000 lines or 50 KB a call, as Pi |
+| `read` | Text files, with `offset` and `limit`; pictures (shown to a model that can see); PDF and Word documents as their text | 2,000 lines or 15 KB a call; pictures up to 8 MB, text files up to 20 MB |
 | `write` | Creates or replaces a file, creating parent folders | |
 | `edit` | Replaces exact text. Every `oldText` must appear exactly once in the original file and edits must not overlap | The file is left untouched unless every edit applies |
 | `ls` | Lists a folder, folders marked with `/` | 500 entries |
-| `grep` | Searches file contents, with a file-name filter | 100 matches; skips `.git`, binary and very large files |
-| `bash` | Runs a shell command in the work folder; returns what it printed and its exit code | The last 2,000 lines or 50 KB; a time limit |
-| `fetch` | Opens one web page and returns its readable text | 50 KB; http and https only |
+| `grep` | Searches file contents, with a file-name filter | 100 matches; skips `.git`, binary and very large files; stops after 20,000 files or 15 s and says so |
+| `bash` | Runs a shell command in the work folder; returns what it printed and its exit code | The last 15 KB; a time limit (120 s, at most 600 s); the reply ends when the command ends, even if it left a program running |
+| `fetch` | Opens one web page and returns its readable text | Reads at most 2 MB and returns at most 15 KB; http and https only; off the main thread, and stopped with the turn |
 
 Reading PDF and Word documents is not something Pi's `read` does. It is added because course material is mostly PDF, and macOS reads both natively.
 
@@ -154,3 +154,16 @@ That was the first design, and an independent review of it found the process sha
 - It cannot read PDF or Word documents.
 
 What is kept from Pi is what mattered in the trials: its agent loop, already in the page, and its tool wording.
+
+## 8. This iteration's scope
+
+An independent code review (2026-11-30) found reliability defects and security gaps. For this iteration the maintainer chose maximum usability: the reliability defects are fixed (one tool and one sheet at a time, the developer-tools check, a damaged settings file, read limits, commands that ignore a stop, fetch limits), and the security gaps are knowingly left for a later iteration. The main ones, recorded so they are not forgotten:
+
+- The command sandbox starts from "allow everything" and limits only files and the network, so a command can still ask other parts of macOS (Terminal through `open`, launchd, AppleScript) to act for it. A deny-by-default profile was tried and worked for Python, venvs, git, node, the C compiler and local servers.
+- The file tools do not treat the app's own folders as protected, so they can rewrite the approval settings.
+- `grep` of a parent folder reads secret folders inside it.
+- A work folder may be, or hold, a secret place.
+- After "Stop Asking", some files that run by themselves later can still be written.
+- `fetch` reaches loopback and local-network addresses, and the address can carry data out.
+- The host trusts the conversation id the page sends.
+- A path is checked, then used; a link swapped in between is followed.

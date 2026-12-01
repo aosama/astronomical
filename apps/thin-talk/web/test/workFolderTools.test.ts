@@ -37,8 +37,8 @@ test("should_offer_the_seven_tools_by_the_names_models_already_know", () => {
   const tools = workFolderTools(answeringBridge({}).bridge);
   assert.deepEqual(tools.map((tool) => tool.name), ["read", "write", "edit", "ls", "grep", "bash", "fetch"]);
   assert.ok(tools.some((tool) => tool.name === COMMAND_TOOL_NAME));
-  // Only the tools that always ask hold the loop to one sheet at a time.
-  assert.deepEqual(tools.filter((tool) => tool.needsUserAttention === true).map((tool) => tool.name), ["bash", "fetch"]);
+  // Every one runs on its own, so two edits of one file cannot race.
+  assert.equal(tools.every((tool) => tool.needsUserAttention === true), true);
 });
 
 test("should_hand_the_models_arguments_to_the_host_and_return_its_text", async () => {

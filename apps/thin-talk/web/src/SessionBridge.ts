@@ -268,7 +268,14 @@ export class SessionBridge {
         reject(new Error(`${op} was stopped`));
       };
       signal.addEventListener("abort", cancelOnHost, { once: true });
-      answer.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancelOnHost));
+      answer
+        .then(resolve, (failure: unknown) => {
+          // A call the page gave up on (its time ran out) is ended on the
+          // host too, so a command or a sheet does not carry on unseen.
+          void this.call(SessionBridgeOp.CANCEL_HOST_TOOL_CALL, { callId }).catch(() => undefined);
+          reject(failure);
+        })
+        .finally(() => signal.removeEventListener("abort", cancelOnHost));
     });
   }
 

@@ -22,9 +22,9 @@ public enum WebPageText {
     let pageTitle = firstMatch(of: "<title[^>]*>(.*?)</title>", in: html).map { decodingEntities(in: $0).trimmingCharacters(in: .whitespacesAndNewlines) }
     var remainingMarkup = html
     for unreadElement in unreadElements {
-      remainingMarkup = replacing("<\(unreadElement)\\b[^>]*>.*?</\(unreadElement)\\s*>", in: remainingMarkup, with: " ")
+      remainingMarkup = removingSpans(from: remainingMarkup, opening: "<\(unreadElement)", closing: "</\(unreadElement)")
     }
-    remainingMarkup = replacing("<!--.*?-->", in: remainingMarkup, with: " ")
+    remainingMarkup = removingSpans(from: remainingMarkup, opening: "<!--", closing: "-->")
     remainingMarkup = replacing("</?(?:\(lineBreakingTags))\\b[^>]*>", in: remainingMarkup, with: "\n")
     remainingMarkup = replacing("<[^>]+>", in: remainingMarkup, with: "")
     var readableLines: [String] = []
@@ -38,6 +38,26 @@ public enum WebPageText {
     let bodyText = readableLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     let pageText = [pageTitle.flatMap { $0.isEmpty ? nil : "# \($0)" }, bodyText.isEmpty ? nil : bodyText].compactMap { $0 }.joined(separator: "\n\n")
     return cut(pageText.isEmpty ? "(The page has no readable text. It may build its content with scripts, which cannot be run here.)" : pageText)
+  }
+
+  /// The markup with every span from an opening to its closing removed,
+  /// in one pass. A pattern with a lazy `.*?` did this before, and on a page
+  /// with many unclosed `<script` tags it searched to the end from each one,
+  /// which froze the window on a large page. An opening with no closing
+  /// takes the rest of the page with it, as a browser would.
+  static func removingSpans(from markup: String, opening: String, closing: String) -> String {
+    var keptMarkup = ""
+    var searchStart = markup.startIndex
+    while let openingRange = markup.range(of: opening, options: .caseInsensitive, range: searchStart..<markup.endIndex) {
+      keptMarkup += markup[searchStart..<openingRange.lowerBound]
+      keptMarkup += " "
+      guard let closingRange = markup.range(of: closing, options: .caseInsensitive, range: openingRange.upperBound..<markup.endIndex) else {
+        return keptMarkup
+      }
+      searchStart = markup[closingRange.upperBound...].firstIndex(of: ">").map { markup.index(after: $0) } ?? closingRange.upperBound
+      if closing == "-->" { searchStart = closingRange.upperBound }
+    }
+    return keptMarkup + markup[searchStart...]
   }
 
   /// Plain text and other non-HTML answers are returned as they are, cut to

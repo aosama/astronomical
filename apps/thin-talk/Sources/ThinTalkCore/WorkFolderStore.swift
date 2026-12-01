@@ -130,8 +130,18 @@ public final class WorkFolderStore: @unchecked Sendable {
     return plainName.isEmpty ? "conversation" : String(plainName.prefix(64))
   }
 
+  /// The saved choices. A file that is there but cannot be read (cut short
+  /// by a crash, or edited by hand) is moved aside, not treated as empty:
+  /// treating it as empty and then saving one choice wiped every other
+  /// conversation's folder. Set aside, it can still be repaired by hand.
   private func storedSettings() -> [String: Setting] {
     guard let settingsData = try? Data(contentsOf: settingsFileURL) else { return [:] }
-    return (try? JSONDecoder().decode([String: Setting].self, from: settingsData)) ?? [:]
+    if let settingsByConversation = try? JSONDecoder().decode([String: Setting].self, from: settingsData) {
+      return settingsByConversation
+    }
+    let setAsideURL = settingsFileURL.deletingPathExtension()
+      .appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970)).json")
+    try? fileManager.moveItem(at: settingsFileURL, to: setAsideURL)
+    return [:]
   }
 }

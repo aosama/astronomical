@@ -13,9 +13,6 @@ interface WorkFolderToolDefinition {
   readonly label: string;
   readonly description: string;
   readonly parameters: ToolParametersSchema;
-  /** True when the host always asks before this tool, so the agent loop
-   * never opens two sheets at once. */
-  readonly alwaysAsks: boolean;
 }
 
 /**
@@ -42,7 +39,6 @@ const WORK_FOLDER_TOOL_DEFINITIONS: readonly WorkFolderToolDefinition[] = [
       },
       required: ["path"],
     },
-    alwaysAsks: false,
   },
   {
     name: "write",
@@ -56,7 +52,6 @@ const WORK_FOLDER_TOOL_DEFINITIONS: readonly WorkFolderToolDefinition[] = [
       },
       required: ["path", "content"],
     },
-    alwaysAsks: false,
   },
   {
     name: "edit",
@@ -87,7 +82,6 @@ const WORK_FOLDER_TOOL_DEFINITIONS: readonly WorkFolderToolDefinition[] = [
       },
       required: ["path", "edits"],
     },
-    alwaysAsks: false,
   },
   {
     name: "ls",
@@ -101,7 +95,6 @@ const WORK_FOLDER_TOOL_DEFINITIONS: readonly WorkFolderToolDefinition[] = [
         limit: { type: "number", description: "Maximum number of entries to return (default: 500)" },
       },
     },
-    alwaysAsks: false,
   },
   {
     name: "grep",
@@ -123,7 +116,6 @@ const WORK_FOLDER_TOOL_DEFINITIONS: readonly WorkFolderToolDefinition[] = [
       },
       required: ["pattern"],
     },
-    alwaysAsks: false,
   },
   {
     name: "bash",
@@ -138,7 +130,6 @@ const WORK_FOLDER_TOOL_DEFINITIONS: readonly WorkFolderToolDefinition[] = [
       },
       required: ["command"],
     },
-    alwaysAsks: true,
   },
   {
     name: "fetch",
@@ -150,7 +141,6 @@ const WORK_FOLDER_TOOL_DEFINITIONS: readonly WorkFolderToolDefinition[] = [
       properties: { url: { type: "string", description: "The page's full address" } },
       required: ["url"],
     },
-    alwaysAsks: true,
   },
 ];
 
@@ -169,7 +159,10 @@ class WorkFolderTool implements ConversationTool {
   public readonly description: string;
   public readonly parameters: ToolParametersSchema;
   public readonly timeoutMilliseconds = WORK_FOLDER_TOOL_TIMEOUT_MILLISECONDS;
-  public readonly needsUserAttention: boolean;
+  /** Every work folder tool runs on its own, never beside another: two
+   * edits of one file in parallel each read the original and the later
+   * write lost the earlier change, and any of them may ask on a sheet. */
+  public readonly needsUserAttention = true;
   private readonly bridge: SessionBridge;
 
   public constructor(definition: WorkFolderToolDefinition, bridge: SessionBridge) {
@@ -177,7 +170,6 @@ class WorkFolderTool implements ConversationTool {
     this.label = definition.label;
     this.description = definition.description;
     this.parameters = definition.parameters;
-    this.needsUserAttention = definition.alwaysAsks;
     this.bridge = bridge;
   }
 

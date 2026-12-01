@@ -120,6 +120,40 @@ final class WorkFolderFileToolsTests: XCTestCase {
     XCTAssertThrowsError(try fileTools.read(place("program.bin"), startingAtLine: nil, lineLimit: nil))
   }
 
+  func test_should_treat_a_zero_or_negative_line_limit_as_one_line() throws {
+    _ = try fileTools.write("first\nsecond\n", to: place("two.txt"))
+    for strangeLimit in [0, -3] {
+      XCTAssertEqual(
+        try fileTools.read(place("two.txt"), startingAtLine: 1, lineLimit: strangeLimit),
+        .text("first\n\n[Showing lines 1-1 of 3. Use offset=2 to continue.]"))
+    }
+  }
+
+  func test_should_show_the_start_of_one_very_long_line_without_breaking_a_character() throws {
+    _ = try fileTools.write(String(repeating: "é", count: 20_000) + "\nnext", to: place("minified.js"))
+    guard case .text(let returnedText) = try fileTools.read(place("minified.js"), startingAtLine: nil, lineLimit: nil) else {
+      return XCTFail("not text")
+    }
+    XCTAssertTrue(returnedText.contains("Line 1 is longer than 15 KB"), String(returnedText.suffix(160)))
+    XCTAssertTrue(returnedText.contains("The next line is 2."))
+    XCTAssertFalse(returnedText.contains("\u{FFFD}"), "no character was cut in two")
+  }
+
+  func test_should_refuse_a_picture_too_large_to_send() throws {
+    try Data(count: WorkFolderFileTools.maximumImageBytes + 1).write(to: place("huge.png").fileURL)
+    XCTAssertThrowsError(try fileTools.read(place("huge.png"), startingAtLine: nil, lineLimit: nil)) {
+      XCTAssertTrue(($0 as? WorkFolderToolError)?.message.contains("too large a picture") == true)
+    }
+  }
+
+  func test_should_keep_a_scripts_executable_mark_when_it_is_edited() throws {
+    _ = try fileTools.write("#!/bin/sh\necho old\n", to: place("run.sh"))
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: place("run.sh").fileURL.path)
+    _ = try fileTools.edit(place("run.sh"), replacements: [.init(oldText: "old", newText: "new")])
+    _ = try fileTools.write("#!/bin/sh\necho newer\n", to: place("run.sh"))
+    XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: place("run.sh").fileURL.path)[.posixPermissions] as? Int, 0o755)
+  }
+
   func test_should_replace_exact_text_in_several_places_at_once() throws {
     _ = try fileTools.write("def greet(name):\n    return \"Hello \" + name\n\nprint(greet(\"Romeo\"))\n", to: place("hello.py"))
     let outcome = try fileTools.edit(

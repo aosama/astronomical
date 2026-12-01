@@ -56,7 +56,7 @@ public struct CommandRunner: @unchecked Sendable {
     _ command: String, in workFolder: WorkFolder, timeoutSeconds requestedTimeout: Int?, allowsInternet: Bool,
     stop: CommandStop = CommandStop()
   ) -> CommandResult {
-    if Self.needsDeveloperTools(command), !hasDeveloperTools() {
+    if Self.needsDeveloperTools(command, searchPath: searchPath), !hasDeveloperTools() {
       offerDeveloperTools()
       return CommandResult(
         output:
@@ -85,22 +85,55 @@ public struct CommandRunner: @unchecked Sendable {
     } catch {
       return CommandResult(output: "The command could not be started: \(error.localizedDescription)", exitCode: nil, didTimeOut: false)
     }
+    // Output is collected as it comes, so a program that prints more than
+    // the pipe holds never waits for a reader.
+    let outputCollector = OutputCollector(reading: outputPipe.fileHandleForReading)
     let timeoutSeconds = min(max(requestedTimeout ?? Self.defaultTimeoutSeconds, 1), Self.maximumTimeoutSeconds)
     let timeoutFlag = TimeoutFlag()
     let timeoutWork = DispatchWorkItem {
       timeoutFlag.set()
-      process.terminate()
-      // A program that ignores the polite request is ended outright.
-      DispatchQueue.global().asyncAfter(deadline: .now() + 2) { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+      Self.endProcessTree(of: process)
     }
     DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(timeoutSeconds), execute: timeoutWork)
-    // Read to the end before waiting: a program that prints more than the
-    // pipe holds would otherwise wait forever for someone to read it.
-    let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
     timeoutWork.cancel()
+    // A program the command left running (a server started with &) keeps
+    // the pipe open for as long as it lives. The answer does not wait for
+    // it: what came within a moment of the command ending is the output.
+    let outputData = outputCollector.collected(waitingAtMost: 1)
+    let wasEndedByTheTimer = timeoutFlag.isSet && process.terminationReason == .uncaughtSignal
     return CommandResult(
-      output: Self.keptOutput(outputData), exitCode: timeoutFlag.isSet ? nil : process.terminationStatus, didTimeOut: timeoutFlag.isSet)
+      output: Self.keptOutput(outputData), exitCode: wasEndedByTheTimer ? nil : process.terminationStatus, didTimeOut: wasEndedByTheTimer)
+  }
+
+  /// Ends a command and every program it started. Ending only the shell
+  /// left a child that ignored the request running, holding the turn open.
+  /// Each gets a polite request first and is ended outright two seconds on.
+  static func endProcessTree(of process: Process) {
+    let processIDs = [process.processIdentifier] + descendantProcessIDs(of: process.processIdentifier)
+    for processID in processIDs {
+      kill(processID, SIGTERM)
+    }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+      for processID in processIDs {
+        kill(processID, SIGKILL)
+      }
+    }
+  }
+
+  /// The children of a process, their children, and so on.
+  static func descendantProcessIDs(of parentID: pid_t) -> [pid_t] {
+    let listing = Process()
+    listing.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+    listing.arguments = ["-P", String(parentID)]
+    let listingPipe = Pipe()
+    listing.standardOutput = listingPipe
+    listing.standardError = FileHandle.nullDevice
+    guard (try? listing.run()) != nil else { return [] }
+    let listedText = String(decoding: listingPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    listing.waitUntilExit()
+    let childIDs = listedText.split(whereSeparator: \.isNewline).compactMap { pid_t($0) }
+    return childIDs + childIDs.flatMap { descendantProcessIDs(of: $0) }
   }
 
   /// The few variables a program needs. The app's own environment is never
@@ -128,18 +161,57 @@ public struct CommandRunner: @unchecked Sendable {
     return "[Earlier output was left out; this is the end of it.]\n" + wholeLines.trimmingCharacters(in: .newlines)
   }
 
-  /// Whether any command in the line is one of the stand-ins. Looked for as
-  /// a whole word at the start of each part of the line, so `git status`,
-  /// `cd src && python3 main.py` and `VAR=1 make` are all seen.
-  static func needsDeveloperTools(_ command: String) -> Bool {
-    let lineParts = command.components(separatedBy: CharacterSet(charactersIn: ";|&\n"))
-    for linePart in lineParts {
-      let words = linePart.split(whereSeparator: \.isWhitespace).map(String.init).drop { $0.contains("=") && !$0.hasPrefix("=") }
-      if let firstWord = words.first, developerToolCommands.contains((firstWord as NSString).lastPathComponent) {
+  /// Whether the line runs one of Apple's stand-ins. A word counts only
+  /// when it is the program of one part of the line and the person's own
+  /// search path finds it as the stand-in in `/usr/bin`: a student who
+  /// installed Python themselves has a real `python3` earlier on the path,
+  /// and refusing it sent them to an installer they did not need.
+  public static func needsDeveloperTools(_ command: String, searchPath: String) -> Bool {
+    for programName in programNames(in: command) where developerToolCommands.contains(programName) {
+      if resolvedProgramPath(programName, searchPath: searchPath) == "/usr/bin/\(programName)" {
         return true
       }
     }
     return false
+  }
+
+  /// The program each part of a command line runs: the first word after
+  /// `;`, `|`, `&` or a new line, skipping `NAME=value` settings. Text in
+  /// quotes is not split, so `echo "a; git b"` runs only `echo`.
+  public static func programNames(in command: String) -> [String] {
+    var lineParts: [String] = []
+    var currentPart = ""
+    var openQuote: Character?
+    for character in command {
+      if let quote = openQuote {
+        if character == quote { openQuote = nil }
+        currentPart.append(character)
+      } else if character == "\"" || character == "'" {
+        openQuote = character
+        currentPart.append(character)
+      } else if ";|&\n".contains(character) {
+        lineParts.append(currentPart)
+        currentPart = ""
+      } else {
+        currentPart.append(character)
+      }
+    }
+    lineParts.append(currentPart)
+    return lineParts.compactMap { linePart in
+      let words = linePart.split(whereSeparator: \.isWhitespace).map(String.init).drop { $0.contains("=") && !$0.hasPrefix("=") }
+      return words.first.map { ($0 as NSString).lastPathComponent }
+    }
+  }
+
+  /// Where the search path finds a program, as the shell would.
+  public static func resolvedProgramPath(_ programName: String, searchPath: String) -> String? {
+    for searchFolder in searchPath.split(separator: ":") {
+      let candidatePath = "\(searchFolder)/\(programName)"
+      if FileManager.default.isExecutableFile(atPath: candidatePath) {
+        return candidatePath
+      }
+    }
+    return nil
   }
 
   public static let developerToolsAreInstalled: @Sendable () -> Bool = {
@@ -169,15 +241,21 @@ public struct CommandRunner: @unchecked Sendable {
     let fallbackPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     let probe = Process()
     probe.executableURL = URL(fileURLWithPath: "/bin/zsh")
-    probe.arguments = ["-lc", "printf %s \"$PATH\""]
+    // Printed between markers: a start-up file that prints a greeting would
+    // otherwise end up in front of the first folder of the path.
+    probe.arguments = ["-lc", "printf 'ASTRO-PATH-START%sASTRO-PATH-END' \"$PATH\""]
     probe.standardInput = FileHandle.nullDevice
     probe.standardError = FileHandle.nullDevice
     let outputPipe = Pipe()
     probe.standardOutput = outputPipe
     guard (try? probe.run()) != nil else { return fallbackPath }
     DispatchQueue.global().asyncAfter(deadline: .now() + 5) { if probe.isRunning { probe.terminate() } }
-    let probedPath = String(decoding: outputPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    let probedOutput = String(decoding: outputPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
     probe.waitUntilExit()
+    guard let startRange = probedOutput.range(of: "ASTRO-PATH-START"),
+      let endRange = probedOutput.range(of: "ASTRO-PATH-END", range: startRange.upperBound..<probedOutput.endIndex)
+    else { return fallbackPath }
+    let probedPath = String(probedOutput[startRange.upperBound..<endRange.lowerBound])
     return probedPath.contains("/usr/bin") ? probedPath : fallbackPath
   }
 
@@ -206,7 +284,9 @@ public final class CommandStop: @unchecked Sendable {
     wasRequested = true
     let runningProcess = watchedProcess
     lock.unlock()
-    runningProcess?.terminate()
+    if let runningProcess {
+      CommandRunner.endProcessTree(of: runningProcess)
+    }
   }
 
   fileprivate func watch(_ process: Process) {
@@ -215,8 +295,43 @@ public final class CommandStop: @unchecked Sendable {
     let wasAlreadyRequested = wasRequested
     lock.unlock()
     if wasAlreadyRequested {
-      process.terminate()
+      CommandRunner.endProcessTree(of: process)
     }
+  }
+}
+
+/// Gathers a command's output as it arrives, on a dispatch source rather
+/// than a blocked thread, so collecting can stop while a background
+/// program still holds the pipe open.
+private final class OutputCollector: @unchecked Sendable {
+  private let fileHandle: FileHandle
+  private let lock = NSLock()
+  private var collectedData = Data()
+  private let reachedTheEnd = DispatchSemaphore(value: 0)
+
+  init(reading fileHandle: FileHandle) {
+    self.fileHandle = fileHandle
+    fileHandle.readabilityHandler = { [weak self] readableHandle in
+      let arrivedData = readableHandle.availableData
+      guard let self else { return }
+      if arrivedData.isEmpty {
+        readableHandle.readabilityHandler = nil
+        self.reachedTheEnd.signal()
+      } else {
+        self.lock.lock()
+        self.collectedData.append(arrivedData)
+        self.lock.unlock()
+      }
+    }
+  }
+
+  /// Everything gathered, waiting up to `seconds` for the end of output.
+  func collected(waitingAtMost seconds: Double) -> Data {
+    _ = reachedTheEnd.wait(timeout: .now() + seconds)
+    fileHandle.readabilityHandler = nil
+    lock.lock()
+    defer { lock.unlock() }
+    return collectedData
   }
 }
 

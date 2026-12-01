@@ -22,11 +22,10 @@ final class WorkFolderToolHost {
   /// path starts a login shell.
   private let commandRunner: Task<CommandRunner, Never>
   private var commandStopsByCallID: [String: CommandStop] = [:]
+  /// Each web page being fetched, so a stop ends its download.
+  private var pageFetchesByCallID: [String: Task<String, Error>] = [:]
   private let approvalSheets: ApprovalSheets
 
-  /// The most of a page that is read; a larger answer is not text to read.
-  private static let maximumWebPageBytes = 2 * 1024 * 1024
-  private static let webPageTimeoutSeconds: TimeInterval = 20
 
   init(
     store: WorkFolderStore,
@@ -44,10 +43,11 @@ final class WorkFolderToolHost {
     commandRunner = Task.detached { CommandRunner(homeDirectory: homeDirectory, searchPath: CommandRunner.loginShellSearchPath()) }
   }
 
-  /// Ends the named call's command, if it is running one. Its sheet, if
-  /// any, is closed by the shared `ApprovalSheets`.
-  func stopCommand(callID: String) {
+  /// Ends the named call's command or web page fetch, if it has one. Its
+  /// sheet, if any, is closed by the shared `ApprovalSheets`.
+  func stopWork(callID: String) {
     commandStopsByCallID[callID]?.request()
+    pageFetchesByCallID[callID]?.cancel()
   }
 
   // MARK: - The folder
@@ -164,7 +164,12 @@ final class WorkFolderToolHost {
       }.value
       return ["outcome": "done", "text": commandResult.report]
     case .openWebPage(let pageURL):
-      return ["outcome": "done", "text": try await Self.readableText(ofPageAt: pageURL)]
+      // Fetched and reduced off the main thread, so a large or strange
+      // page never freezes the window.
+      let pageFetch = Task.detached { try await WebPageFetcher().readableText(ofPageAt: pageURL) }
+      pageFetchesByCallID[callID] = pageFetch
+      defer { pageFetchesByCallID[callID] = nil }
+      return ["outcome": "done", "text": try await pageFetch.value]
     case .read, .write, .edit, .list, .search:
       let fileTools = fileTools
       switch try await Task.detached(operation: { try fileTools.carryOut(request) }).value {
@@ -178,25 +183,6 @@ final class WorkFolderToolHost {
     }
   }
 
-  private static func readableText(ofPageAt pageURL: URL) async throws -> String {
-    var pageRequest = URLRequest(url: pageURL)
-    pageRequest.timeoutInterval = webPageTimeoutSeconds
-    // No cookies or stored state: a page is read as a stranger would see it.
-    let (pageData, response) = try await URLSession(configuration: .ephemeral).data(for: pageRequest)
-    let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
-    guard (200..<300).contains(statusCode) else {
-      throw WorkFolderToolError("The page answered with status \(statusCode), so there is nothing to read.")
-    }
-    let contentType = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
-    let pageText = String(decoding: pageData.prefix(maximumWebPageBytes), as: UTF8.self)
-    if contentType.contains("html") || pageText.range(of: "<html", options: .caseInsensitive) != nil {
-      return WebPageText.readableText(fromHTML: pageText)
-    }
-    guard contentType.hasPrefix("text/") || contentType.contains("json") || contentType.contains("xml") else {
-      throw WorkFolderToolError("That address holds \(contentType.isEmpty ? "something that is not text" : contentType), which cannot be read as a page.")
-    }
-    return WebPageText.cut(pageText)
-  }
 
   // MARK: - Asking
 

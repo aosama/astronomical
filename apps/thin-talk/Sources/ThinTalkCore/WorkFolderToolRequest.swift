@@ -33,7 +33,10 @@ public enum WorkFolderToolRequest: Sendable {
       return givenText
     }
     func wholeNumber(_ argumentName: String) -> Int? {
-      (arguments[argumentName] as? NSNumber)?.intValue
+      // JSON true arrives as a number too; it is not a count. A fraction is
+      // not a line number either.
+      guard let number = arguments[argumentName] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+      return number.doubleValue.rounded() == number.doubleValue ? number.intValue : nil
     }
     switch toolName {
     case "read":
