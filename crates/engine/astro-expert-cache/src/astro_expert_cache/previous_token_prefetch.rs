@@ -7,17 +7,16 @@ use engine_core::expert_paging::ExpertSlotPage;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::AstroExpertCache;
-use crate::qwen3_5_text::expert_streaming::astro_expert_cache::RoutedExpertCoverage;
-use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
+use crate::RoutedExpertCoverage;
 
-impl AstroExpertCache {
+impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
     /// Writes streamed experts into leftover slots only. Occupied slots stay.
     pub fn insert_into_free_slots_only(
         &mut self,
         runtime: &MlxRuntime,
         layer_index: usize,
         expert_ids: &[usize],
-        streamed_weights: &Qwen3_5PagedExpertWeights,
+        streamed_weights: &Page,
         warm_slot_count: usize,
     ) -> Result<usize, MlxRuntimeError> {
         if expert_ids.is_empty() {

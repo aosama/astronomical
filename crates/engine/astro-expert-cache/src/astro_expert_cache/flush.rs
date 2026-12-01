@@ -6,12 +6,12 @@
 //! warming, and the leftover-only previous-token prefetch from issue #537. The
 //! prefetch kind is scored separately because it is an experiment, not warming.
 
+use engine_core::expert_paging::ExpertSlotPage;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::{AstroExpertCache, PendingSlotInsert};
-use engine_core::expert_paging::ExpertWeightPage;
 
-impl AstroExpertCache {
+impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
     /// Writes queued miss experts into their layer tables after GPU evaluation
     /// and returns how many experts were newly written.
     pub fn flush_pending_inserts(&mut self, runtime: &MlxRuntime) -> Result<u64, MlxRuntimeError> {
@@ -60,7 +60,7 @@ impl AstroExpertCache {
     fn flush_leftover_only_prefetch(
         &mut self,
         runtime: &MlxRuntime,
-        pending_insert: &PendingSlotInsert,
+        pending_insert: &PendingSlotInsert<Page>,
     ) -> Result<(), MlxRuntimeError> {
         let missing_before_insert = self
             .expert_ids_missing_from_table(pending_insert.layer_index, &pending_insert.expert_ids);
@@ -98,7 +98,7 @@ impl AstroExpertCache {
     fn flush_ordinary_insert(
         &mut self,
         runtime: &MlxRuntime,
-        pending_insert: &PendingSlotInsert,
+        pending_insert: &PendingSlotInsert<Page>,
     ) -> Result<usize, MlxRuntimeError> {
         if let Some(decode_step_epoch) =
             self.candidate_decode_step_epoch(pending_insert.is_decode_demand)

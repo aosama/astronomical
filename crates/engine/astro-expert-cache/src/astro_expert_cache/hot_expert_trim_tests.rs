@@ -6,6 +6,7 @@ use super::super::astro_expert_cache_tests::{
     streamed_weights_for_expert_count, test_runtime,
 };
 use super::{HeldSlotDemand, LayerTrim, TableTrimView, plan_hot_expert_trim, rebuild_fits_within};
+use crate::astro_expert_cache::test_expert_page::TestAstroExpertCache;
 
 const SLOT_BYTES: u64 = 100;
 
@@ -162,8 +163,8 @@ fn should_leave_layers_without_a_table_unchanged() {
 /// and 6 of layer 1 read far more often than the rest.
 fn astro_expert_cache_with_two_warm_layers(
     runtime: &runtime_integration::MlxRuntime,
-) -> super::AstroExpertCache {
-    let mut astro_expert_cache = super::AstroExpertCache::new(2);
+) -> TestAstroExpertCache {
+    let mut astro_expert_cache = TestAstroExpertCache::new(2);
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
     for (layer_index, routed_expert_ids) in [(0, vec![1, 2, 3, 4]), (1, vec![5, 6, 7, 8])] {
         let streamed_weights = streamed_weights_for_expert_count(runtime, routed_expert_ids.len());
@@ -186,7 +187,7 @@ fn astro_expert_cache_with_two_warm_layers(
     astro_expert_cache
 }
 
-fn sum_of_table_bytes(astro_expert_cache: &super::AstroExpertCache) -> u64 {
+fn sum_of_table_bytes(astro_expert_cache: &TestAstroExpertCache) -> u64 {
     let mut table_bytes = 0_u64;
     for table in astro_expert_cache.tables_by_layer.iter().flatten() {
         table_bytes = table_bytes.saturating_add(table.full_padded_payload_bytes);
@@ -231,13 +232,13 @@ fn should_serve_a_kept_expert_from_the_rebuilt_table() {
     astro_expert_cache
         .set_capacity_keeping_hot_experts(&runtime, 4 * STREAMED_PER_EXPERT_PAYLOAD_BYTES);
 
-    let (_, kept_page_manifest) = astro_expert_cache
-        .full_coverage_page(0, &[1, 2], EXPERT_CAPACITY)
+    let (_, kept_page_slot_map) = astro_expert_cache
+        .full_coverage_table(0, &[1, 2], EXPERT_CAPACITY)
         .expect("the rebuilt table should still serve its kept experts");
-    assert_eq!(kept_page_manifest.expert_ids, vec![1, 2]);
+    assert_eq!(kept_page_slot_map.held_expert_ids, vec![1, 2]);
     assert!(
         astro_expert_cache
-            .full_coverage_page(0, &[3], EXPERT_CAPACITY)
+            .full_coverage_table(0, &[3], EXPERT_CAPACITY)
             .is_none()
     );
 }

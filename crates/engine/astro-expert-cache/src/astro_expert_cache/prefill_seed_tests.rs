@@ -1,14 +1,14 @@
-use super::AstroExpertCache;
 use super::astro_expert_cache_tests::{
     EXPERT_CAPACITY, streamed_weights_for_expert_count, test_runtime,
 };
+use crate::astro_expert_cache::test_expert_page::TestAstroExpertCache;
 use serial_test::file_serial;
 
 #[test]
 #[file_serial]
 fn should_complete_a_cold_prefill_union_seed_using_only_missing_experts() {
     let runtime = test_runtime();
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = TestAstroExpertCache::new(1);
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
 
     let seeded_expert_ids: Vec<usize> = (0..3).collect();
@@ -51,14 +51,14 @@ fn should_complete_a_cold_prefill_union_seed_using_only_missing_experts() {
     );
     assert!(astro_expert_cache.has_complete_layer(0, EXPERT_CAPACITY));
     let complete_page = astro_expert_cache
-        .full_coverage_page(
+        .full_coverage_table(
             0,
             &(0..EXPERT_CAPACITY).collect::<Vec<_>>(),
             EXPERT_CAPACITY,
         )
         .expect("the completed table should cover every expert");
     assert_eq!(
-        complete_page.1.expert_ids,
+        complete_page.1.held_expert_ids,
         (0..EXPERT_CAPACITY).collect::<Vec<_>>()
     );
 }

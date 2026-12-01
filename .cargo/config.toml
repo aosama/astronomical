@@ -217,6 +217,14 @@ test-inkling2-vision-reference = "test -p inkling2 --features direct-mlx --lib v
 # of several loop shapes must give the same rows whole, in chunks and a
 # token at a time. No model download. A few seconds.
 test-inkling2 = "test -p inkling2 --features direct-mlx --lib"
+
+# The astro_expert_cache tables and their policy (capacity, demand, eviction,
+# trim, prefetch), on a small test page of this crate's own, so they run
+# without any model family (issue #2862). A family's own page and pack reader
+# are tested in its crate: for Qwen, `cargo test -p qwen35 --features
+# direct-mlx --lib expert_streaming`.
+#   cargo test-astro-expert-cache
+test-astro-expert-cache = "test -p astro-expert-cache --features direct-mlx --lib"
 # The NVFP4 gather with one weight scale per expert, which Inkling 2's
 # experts need (issue #2775): synthetic experts, no model. Under a second.
 test-packed-expert-gather = "test -p astronomical-acceptance --features mlx --test runtime_direct_mlx packed_expert_gather"

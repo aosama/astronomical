@@ -1,14 +1,14 @@
-use super::AstroExpertCache;
 use super::astro_expert_cache_tests::{
     EXPERT_CAPACITY, WARM_SLOT_COUNT, streamed_weights_for_expert_count, test_runtime,
 };
+use crate::astro_expert_cache::test_expert_page::TestAstroExpertCache;
 use serial_test::file_serial;
 
 #[test]
 #[file_serial]
 fn should_report_route_missing_non_resident_and_occupied_experts_per_table() {
     let runtime = test_runtime();
-    let mut astro_expert_cache = AstroExpertCache::new(2);
+    let mut astro_expert_cache = TestAstroExpertCache::new(2);
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
     let weights = streamed_weights_for_expert_count(&runtime, 2);
     astro_expert_cache
@@ -59,7 +59,7 @@ fn should_report_route_missing_non_resident_and_occupied_experts_per_table() {
 #[file_serial]
 fn should_report_real_demand_coverage_from_the_recorded_routing_evidence() {
     let runtime = test_runtime();
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = TestAstroExpertCache::new(1);
     // Production ceilings are set by the residency plan refresh; the tests
     // set a generous ceiling except the budget-refusal case.
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
@@ -88,12 +88,12 @@ fn should_report_real_demand_coverage_from_the_recorded_routing_evidence() {
 #[test]
 #[file_serial]
 fn should_prepare_no_optimistic_lookup_for_a_layer_without_a_table() {
-    let mut astro_expert_cache = AstroExpertCache::new(2);
+    let mut astro_expert_cache = TestAstroExpertCache::new(2);
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
 
     assert!(
         astro_expert_cache
-            .optimistic_table_page(1, EXPERT_CAPACITY)
+            .optimistic_table(1, EXPERT_CAPACITY)
             .is_none()
     );
 }
@@ -102,7 +102,7 @@ fn should_prepare_no_optimistic_lookup_for_a_layer_without_a_table() {
 #[file_serial]
 fn should_mark_every_expert_a_partial_table_lacks_in_its_optimistic_lookup() {
     let runtime = test_runtime();
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = TestAstroExpertCache::new(1);
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
     let weights = streamed_weights_for_expert_count(&runtime, 2);
     astro_expert_cache
@@ -113,7 +113,7 @@ fn should_mark_every_expert_a_partial_table_lacks_in_its_optimistic_lookup() {
         .expect("the warm flush should succeed");
 
     let table_page = astro_expert_cache
-        .optimistic_table_page(0, EXPERT_CAPACITY)
+        .optimistic_table(0, EXPERT_CAPACITY)
         .expect("a table that holds experts can be looked up");
 
     let missing_expert_mask = table_page
@@ -126,14 +126,14 @@ fn should_mark_every_expert_a_partial_table_lacks_in_its_optimistic_lookup() {
         missing_expert_mask.iter().sum::<u32>() as usize,
         EXPERT_CAPACITY - 2
     );
-    assert_eq!(table_page.manifest.expert_ids, vec![7, 9]);
+    assert_eq!(table_page.slot_map.held_expert_ids, vec![7, 9]);
     // An expert the table lacks is pointed at a slot inside the table, so
     // the lookup stays in bounds while the mask reports the miss.
     let slot_count =
         u32::try_from(astro_expert_cache.occupied_slot_count(0)).expect("a small table");
-    assert!(table_page.manifest.page_slot_by_global_expert_id[3] < slot_count.max(1));
+    assert!(table_page.slot_map.slot_by_expert_id[3] < slot_count.max(1));
     assert_ne!(
-        table_page.manifest.page_slot_by_global_expert_id[7],
-        table_page.manifest.page_slot_by_global_expert_id[9]
+        table_page.slot_map.slot_by_expert_id[7],
+        table_page.slot_map.slot_by_expert_id[9]
     );
 }

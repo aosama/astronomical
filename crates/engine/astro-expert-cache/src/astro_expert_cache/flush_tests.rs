@@ -3,9 +3,10 @@
 //! lacks, and choosing the insert policy. The writes themselves run under the
 //! serial engine lane against real arrays.
 
+use crate::astro_expert_cache::test_expert_page::TestAstroExpertCache;
 use ipc_protocol::WorkerDecodeAstroExpertCachePolicy;
 
-use super::{AstroExpertCache, prefetched_payload_bytes};
+use super::prefetched_payload_bytes;
 
 #[test]
 fn should_price_a_prefetch_at_the_page_average_times_the_experts_written() {
@@ -30,7 +31,7 @@ fn should_saturate_instead_of_overflowing_the_prefetch_price() {
 
 #[test]
 fn should_report_every_expert_missing_when_the_layer_has_no_table() {
-    let astro_expert_cache = AstroExpertCache::new(2);
+    let astro_expert_cache = TestAstroExpertCache::new(2);
 
     let missing_expert_ids = astro_expert_cache.expert_ids_missing_from_table(1, &[9, 3, 5]);
 
@@ -39,7 +40,7 @@ fn should_report_every_expert_missing_when_the_layer_has_no_table() {
 
 #[test]
 fn should_report_every_expert_missing_for_a_layer_index_past_the_layer_count() {
-    let astro_expert_cache = AstroExpertCache::new(1);
+    let astro_expert_cache = TestAstroExpertCache::new(1);
 
     let missing_expert_ids = astro_expert_cache.expert_ids_missing_from_table(40, &[2, 4]);
 
@@ -48,7 +49,7 @@ fn should_report_every_expert_missing_for_a_layer_index_past_the_layer_count() {
 
 #[test]
 fn should_report_nothing_missing_for_an_empty_expert_list() {
-    let astro_expert_cache = AstroExpertCache::new(1);
+    let astro_expert_cache = TestAstroExpertCache::new(1);
 
     assert!(
         astro_expert_cache
@@ -59,7 +60,7 @@ fn should_report_nothing_missing_for_an_empty_expert_list() {
 
 #[test]
 fn should_insert_under_the_candidate_policy_only_for_decode_demand() {
-    let mut astro_expert_cache = AstroExpertCache::new_with_decode_astro_expert_cache_policy(
+    let mut astro_expert_cache = TestAstroExpertCache::new_with_decode_astro_expert_cache_policy(
         1,
         WorkerDecodeAstroExpertCachePolicy::Candidate,
     );
@@ -74,7 +75,7 @@ fn should_insert_under_the_candidate_policy_only_for_decode_demand() {
 
 #[test]
 fn should_insert_the_baseline_way_under_the_baseline_policy() {
-    let mut astro_expert_cache = AstroExpertCache::new_with_decode_astro_expert_cache_policy(
+    let mut astro_expert_cache = TestAstroExpertCache::new_with_decode_astro_expert_cache_policy(
         1,
         WorkerDecodeAstroExpertCachePolicy::Baseline,
     );

@@ -1,6 +1,6 @@
 //! Route-demand recording into the phase-split evidence streams.
 //!
-//! All three production record paths — the routed dispatch in `forward.rs`,
+//! All three production record paths — the routed dispatch in a family's forward (Qwen's `forward.rs`),
 //! the read-through residency path, and the deferred routes of seated
 //! complete layers — funnel through this single dispatch, so the phase field
 //! alone decides which stream receives a sighting. No call site needs to
@@ -8,8 +8,9 @@
 
 use super::AstroExpertCache;
 use super::demand_phase::ExpertDemandPhase;
+use engine_core::expert_paging::ExpertSlotPage;
 
-impl AstroExpertCache {
+impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
     /// Records one forward's routed selection into the current phase's
     /// stream.
     ///

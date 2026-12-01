@@ -39,6 +39,7 @@
 //! `in_graph_route_lookup` holds the step and the argument for why it may
 //! reach the model from MLX's thread.
 
+use crate::qwen3_5_text::expert_streaming::LayerSlotStorageFiller;
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
@@ -606,10 +607,13 @@ impl Qwen3_5Model {
         Ok(astro_expert_cache.read_route_through_table(
             &self.runtime,
             layer_index,
-            layer_plan,
+            layer_plan.expert_capacity,
             routed_expert_assignments,
             lookup_table.warm_slot_count,
-            slot_filler,
+            &LayerSlotStorageFiller {
+                slot_filler,
+                layer_plan,
+            },
             table_slots,
         )?)
     }

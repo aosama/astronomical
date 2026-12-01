@@ -5,8 +5,8 @@
 //! run without serialization; state inspections go through
 //! `take_persisted_expert_usage`, which snapshots both streams at once.
 
-use super::*;
-use crate::qwen3_5_text::expert_streaming::PersistedExpertUsage;
+use crate::PersistedExpertUsage;
+use crate::astro_expert_cache::test_expert_page::TestAstroExpertCache;
 
 /// Builds one layer's dense count vector from sparse sightings, matching the
 /// expert-capacity sizing production recording applies on first contact.
@@ -22,7 +22,7 @@ const EXPERT_CAPACITY: usize = 16;
 
 #[test]
 fn should_record_each_phase_into_its_own_stream() {
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = TestAstroExpertCache::new(1);
     // Default phase is Prefill: every generation opens by processing its
     // prompt before any generated token exists.
     astro_expert_cache.record_expert_demand(0, EXPERT_CAPACITY, &[7]);
@@ -44,7 +44,7 @@ fn should_record_each_phase_into_its_own_stream() {
 
 #[test]
 fn should_apply_the_assignment_weight_to_prefill_evidence_only() {
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = TestAstroExpertCache::new(1);
     // The final-chunk boost multiplier scales prefill evidence...
     astro_expert_cache.set_prefill_demand_assignment_weight(3);
     astro_expert_cache.record_expert_demand(0, EXPERT_CAPACITY, &[5]);
@@ -68,7 +68,7 @@ fn should_apply_the_assignment_weight_to_prefill_evidence_only() {
 
 #[test]
 fn should_clear_only_the_prefill_window_between_requests() {
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = TestAstroExpertCache::new(1);
     astro_expert_cache.record_expert_demand(0, EXPERT_CAPACITY, &[2, 2]);
     astro_expert_cache.begin_decode_forward();
     astro_expert_cache.record_expert_demand(0, EXPERT_CAPACITY, &[1, 1, 1]);
@@ -93,7 +93,7 @@ fn should_clear_only_the_prefill_window_between_requests() {
 
 #[test]
 fn should_floor_a_configured_zero_weight_at_one_sighting() {
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = TestAstroExpertCache::new(1);
     astro_expert_cache.set_prefill_demand_assignment_weight(0);
     astro_expert_cache.record_expert_demand(0, EXPERT_CAPACITY, &[1]);
 
@@ -107,7 +107,7 @@ fn should_floor_a_configured_zero_weight_at_one_sighting() {
 
 #[test]
 fn should_ignore_recording_beyond_the_model_layer_shape() {
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = TestAstroExpertCache::new(1);
     astro_expert_cache.record_expert_demand(5, EXPERT_CAPACITY, &[1]);
     astro_expert_cache.begin_decode_forward();
     astro_expert_cache.record_expert_demand(5, EXPERT_CAPACITY, &[1]);
@@ -127,7 +127,7 @@ fn should_ignore_recording_beyond_the_model_layer_shape() {
 
 #[test]
 fn should_report_historical_hotness_from_the_decode_record_only() {
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = TestAstroExpertCache::new(1);
     // A prompt-heavy past session left expert 1 with broad prefill evidence
     // while expert 2 carried genuine conversational depth.
     astro_expert_cache.seed_expert_demand_history(PersistedExpertUsage {
@@ -149,7 +149,7 @@ fn should_report_historical_hotness_from_the_decode_record_only() {
 
 #[test]
 fn should_record_an_earlier_route_under_the_prompt_weight_it_was_built_with() {
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = TestAstroExpertCache::new(1);
     // The weight has moved on to the last span's by the time the first
     // span's route is recorded.
     astro_expert_cache.set_prefill_demand_assignment_weight(4);
@@ -166,7 +166,7 @@ fn should_record_an_earlier_route_under_the_prompt_weight_it_was_built_with() {
 
 #[test]
 fn should_ignore_a_route_prompt_weight_once_the_reply_has_begun() {
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = TestAstroExpertCache::new(1);
     astro_expert_cache.begin_decode_forward();
     astro_expert_cache.record_expert_demand_at_prefill_weight(0, EXPERT_CAPACITY, &[6], 9);
 
@@ -180,7 +180,7 @@ fn should_ignore_a_route_prompt_weight_once_the_reply_has_begun() {
 
 #[test]
 fn should_floor_a_zero_route_weight_at_one() {
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = TestAstroExpertCache::new(1);
     astro_expert_cache.record_expert_demand_at_prefill_weight(0, EXPERT_CAPACITY, &[1], 0);
 
     assert_eq!(
@@ -193,7 +193,7 @@ fn should_floor_a_zero_route_weight_at_one() {
 
 #[test]
 fn should_report_the_prompt_weight_a_new_route_would_record_under() {
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = TestAstroExpertCache::new(1);
     assert_eq!(astro_expert_cache.prefill_demand_assignment_weight(), 1);
     astro_expert_cache.set_prefill_demand_assignment_weight(5);
     assert_eq!(astro_expert_cache.prefill_demand_assignment_weight(), 5);

@@ -21,7 +21,7 @@ use runtime_integration::{MlxRuntimeError, evaluated_array_storage_mut};
 use super::record_read_plan::{StorageSlice, plan_record_reads};
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
 use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
-use engine_core::expert_paging::QuantizedExpertLayerPlan;
+use engine_core::expert_paging::{ExpertSlotFiller, QuantizedExpertLayerPlan};
 
 /// Helper threads of the record reader. A reply token's fetch on one layer
 /// is about five experts, each read as three overlapping parts; with the
@@ -245,4 +245,24 @@ fn table_arrays_by_tensor_name(
         table_arrays.insert((projection_name, "biases"), quantization_biases);
     }
     Ok(table_arrays)
+}
+
+/// Qwen's filler for one layer: the open pack reader with the plan that
+/// says where that layer's experts are, as the `astro_expert_cache` table
+/// asks for experts to be read into its slots.
+#[derive(Clone, Copy, Debug)]
+pub struct LayerSlotStorageFiller<'filler> {
+    pub slot_filler: &'filler ExpertSlotStorageFiller,
+    pub layer_plan: &'filler QuantizedExpertLayerPlan,
+}
+
+impl ExpertSlotFiller<Qwen3_5PagedExpertWeights> for LayerSlotStorageFiller<'_> {
+    fn fill_slots(
+        &self,
+        table_page: &mut Qwen3_5PagedExpertWeights,
+        expert_slots: &[(usize, usize)],
+    ) -> Result<usize, MlxRuntimeError> {
+        self.slot_filler
+            .fill_slots(self.layer_plan, table_page, expert_slots)
+    }
 }

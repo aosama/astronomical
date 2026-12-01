@@ -53,6 +53,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "astro-expert-cache"
+version = "0.2.142"
+dependencies = [
+ "engine-core",
+ "ipc-protocol",
+ "memory-policy",
+ "mlx-bridge",
+ "mlx-c-fork",
+ "model-primitives",
+ "runtime-integration",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "astronomical-acceptance"
 version = "0.2.142"
 dependencies = [
@@ -2111,6 +2129,7 @@ name = "qwen35"
 version = "0.2.142"
 dependencies = [
  "artifact-validation",
+ "astro-expert-cache",
  "config",
  "engine-core",
  "expert-atlas",

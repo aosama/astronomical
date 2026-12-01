@@ -11,12 +11,9 @@
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::AstroExpertCache;
-use super::insert_planning::{
-    PlannedRowSource, PlannedSlotInsert, snapshot_insert_planning_inputs, write_planned_experts,
-};
+use super::insert_planning::{PlannedRowSource, snapshot_insert_planning_inputs};
 use super::slot_writes::materialize_and_detach_table_weights;
-use crate::qwen3_5_text::expert_streaming::ExpertSlotStorageFiller;
-use engine_core::expert_paging::QuantizedExpertLayerPlan;
+use engine_core::expert_paging::{ExpertSlotFiller, ExpertSlotPage};
 
 /// What one fetch into a table did.
 #[derive(Clone, Copy, Debug)]
@@ -27,7 +24,7 @@ pub struct TableFetchReport {
     pub storage_read_elapsed: std::time::Duration,
 }
 
-impl AstroExpertCache {
+impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
     /// Puts every expert of `missing_expert_ids` into the layer's table by
     /// reading it from storage into a slot planned as an insert would plan
     /// it, never taking a slot from `protected_expert_ids` (the experts this
@@ -46,11 +43,10 @@ impl AstroExpertCache {
         &mut self,
         runtime: &MlxRuntime,
         layer_index: usize,
-        layer_plan: &QuantizedExpertLayerPlan,
         missing_expert_ids: &[usize],
         protected_expert_ids: &[usize],
         warm_slot_count: usize,
-        slot_filler: &ExpertSlotStorageFiller,
+        slot_filler: &impl ExpertSlotFiller<Page>,
     ) -> Result<Option<TableFetchReport>, MlxRuntimeError> {
         let Some(table) = self
             .tables_by_layer
@@ -59,7 +55,7 @@ impl AstroExpertCache {
         else {
             return Ok(None);
         };
-        if missing_expert_ids.is_empty() || !ExpertSlotStorageFiller::can_fill(&table.weights) {
+        if missing_expert_ids.is_empty() || !table.weights.can_be_filled_from_storage() {
             return Ok(None);
         }
         let candidate_decode_step_epoch = (self.decode_astro_expert_cache_policy
@@ -67,11 +63,7 @@ impl AstroExpertCache {
             .then_some(self.decode_step_epoch);
         let (layer_prefetched_unconsumed_expert_ids, historically_hot_expert_ids) =
             snapshot_insert_planning_inputs(self, layer_index, missing_expert_ids);
-        let Some(PlannedSlotInsert {
-            new_expert_rows,
-            planned_slots,
-            table_grew,
-        }) = self.plan_slots_in_existing_table(
+        let Some(planned_insert) = self.plan_slots_in_existing_table(
             runtime,
             layer_index,
             missing_expert_ids,
@@ -83,26 +75,21 @@ impl AstroExpertCache {
         else {
             return Ok(None);
         };
-        if new_expert_rows.len() != missing_expert_ids.len() {
+        if planned_insert.new_expert_rows.len() != missing_expert_ids.len() {
             // Planning skips experts it will not admit; a token served from
             // the table needs every one of them there.
             return Ok(None);
         }
-        let table = self
-            .tables_by_layer
-            .get_mut(layer_index)
-            .and_then(|table| table.as_mut())
-            .expect("slot table was just planned");
-        let (claimed_expert_slots, slot_replacement_count) = write_planned_experts(
+        let table_grew = planned_insert.table_grew;
+        let (claimed_expert_slots, slot_replacement_count) = self.write_planned_insert(
             runtime,
             layer_index,
-            table,
             PlannedRowSource::Storage,
-            new_expert_rows,
-            planned_slots,
+            planned_insert,
             &historically_hot_expert_ids,
             candidate_decode_step_epoch,
         )?;
+        let table = self.planned_table_mut(layer_index);
         if table_grew {
             // Growth leaves the table as a lazy copy of the smaller one; its
             // storage exists only once that copy has run. A table that did
@@ -112,7 +99,7 @@ impl AstroExpertCache {
         }
         let storage_read_started_at = std::time::Instant::now();
         let storage_read_count =
-            match slot_filler.fill_slots(layer_plan, &mut table.weights, &claimed_expert_slots) {
+            match slot_filler.fill_slots(&mut table.weights, &claimed_expert_slots) {
                 Ok(storage_read_count) => storage_read_count,
                 Err(fill_error) => {
                     // The slots hold whatever the failed read left: give them

@@ -8,6 +8,7 @@
 //! copying way, exactly as before.
 
 use crate::qwen3_5_text::expert_streaming::ExpertSlotStorageFiller;
+use crate::qwen3_5_text::expert_streaming::LayerSlotStorageFiller;
 use crate::qwen3_5_text::expert_streaming::RoutedExpertCoverage;
 use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5ExpertPager;
 use crate::qwen3_5_text::model::Qwen3_5Model;
@@ -113,11 +114,13 @@ impl Qwen3_5Model {
             .fetch_missing_experts_into_table(
                 &self.runtime,
                 layer_index,
-                layer_plan,
                 &route_coverage.missing_expert_ids,
                 &route_coverage.retained_expert_ids,
                 warm_slot_count.min(layer_plan.expert_capacity),
-                slot_filler,
+                &LayerSlotStorageFiller {
+                    slot_filler,
+                    layer_plan,
+                },
             )?;
         let Some(table_fetch_report) = table_fetch_report else {
             self.direct_expert_fetching
