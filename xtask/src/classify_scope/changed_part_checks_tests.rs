@@ -1,11 +1,13 @@
-use super::changed_part_checks::{ChangedPartChecks, changed_part_checks, output_lines};
+use super::changed_part_checks::{
+    ChangedPartChecks, LockfileReach, changed_part_checks, output_lines,
+};
 
 fn checks_for(changed_paths: &[&str]) -> ChangedPartChecks {
     let owned_paths: Vec<String> = changed_paths
         .iter()
         .map(|path| (*path).to_owned())
         .collect();
-    changed_part_checks(&owned_paths, false, true)
+    changed_part_checks(&owned_paths, false, true, LockfileReach::nothing())
 }
 
 #[test]
@@ -74,7 +76,6 @@ fn should_not_take_a_path_that_only_resembles_a_part_for_that_part() {
 #[test]
 fn should_run_every_check_when_a_change_reaches_every_crate() {
     for whole_tree_input in [
-        "Cargo.lock",
         "Cargo.toml",
         "rust-toolchain.toml",
         ".github/workflows/ci.yml",
@@ -87,7 +88,7 @@ fn should_run_every_check_when_a_change_reaches_every_crate() {
     }
     let no_changed_paths: Vec<String> = Vec::new();
     assert_eq!(
-        changed_part_checks(&no_changed_paths, true, true),
+        changed_part_checks(&no_changed_paths, true, true, LockfileReach::nothing()),
         ChangedPartChecks::every(),
         "changed native inputs must run every check"
     );
@@ -97,7 +98,12 @@ fn should_run_every_check_when_a_change_reaches_every_crate() {
 fn should_run_no_check_when_the_macos_lanes_are_not_needed() {
     let xtask_change = vec!["xtask/src/notices.rs".to_owned(), "Cargo.lock".to_owned()];
     assert_eq!(
-        changed_part_checks(&xtask_change, true, false),
+        changed_part_checks(
+            &xtask_change,
+            true,
+            false,
+            LockfileReach::between(None, None)
+        ),
         ChangedPartChecks::none()
     );
     assert_eq!(checks_for(&[]), ChangedPartChecks::none());
@@ -122,5 +128,71 @@ fn should_publish_one_line_a_check_and_whether_any_is_needed() {
     assert_eq!(
         output_lines(ChangedPartChecks::none())[4],
         "changed_part_checks_required=false"
+    );
+}
+
+fn lockfile_change_reaching(lockfile_reach: LockfileReach) -> ChangedPartChecks {
+    changed_part_checks(&["Cargo.lock".to_owned()], false, true, lockfile_reach)
+}
+
+#[test]
+fn should_run_no_check_for_a_lockfile_change_that_reaches_none_of_the_lanes_crates() {
+    assert_eq!(
+        lockfile_change_reaching(LockfileReach::nothing()),
+        ChangedPartChecks::none()
+    );
+}
+
+#[test]
+fn should_run_the_checks_of_the_crates_a_lockfile_change_reaches() {
+    assert_eq!(
+        lockfile_change_reaching(LockfileReach {
+            neural_engine: true,
+            ..LockfileReach::nothing()
+        }),
+        ChangedPartChecks {
+            neural_engine_tests: true,
+            ..ChangedPartChecks::none()
+        }
+    );
+    assert_eq!(
+        lockfile_change_reaching(LockfileReach {
+            test_fixtures: true,
+            ..LockfileReach::nothing()
+        }),
+        ChangedPartChecks {
+            test_fixture_tests: true,
+            ..ChangedPartChecks::none()
+        }
+    );
+    // xtask runs the kernel check, so its dependencies reach that check too.
+    assert_eq!(
+        lockfile_change_reaching(LockfileReach {
+            xtask: true,
+            ..LockfileReach::nothing()
+        }),
+        ChangedPartChecks {
+            xtask_tests: true,
+            metal_kernel_check: true,
+            ..ChangedPartChecks::none()
+        }
+    );
+    assert_eq!(
+        lockfile_change_reaching(LockfileReach {
+            metal_kernel_declarations: true,
+            ..LockfileReach::nothing()
+        }),
+        ChangedPartChecks {
+            metal_kernel_check: true,
+            ..ChangedPartChecks::none()
+        }
+    );
+}
+
+#[test]
+fn should_run_every_check_for_a_lockfile_that_could_not_be_read() {
+    assert_eq!(
+        lockfile_change_reaching(LockfileReach::between(None, None)),
+        ChangedPartChecks::every()
     );
 }

@@ -1239,13 +1239,22 @@ jobs:
   # the build, although an ordinary pull request changes none of what they
   # read and the build compiles those crates anyway. The classifier now opens
   # each step only for a change to its part, and the lane does not start when
-  # none is open.
+  # none is open. A lockfile change opened all four until 2026-12-01, when a
+  # pull request that added one unrelated crate spent seven minutes here; the
+  # classifier now opens a step for a lockfile change only when the locked
+  # dependencies of that step's crate changed.
+  # With all four steps open the lane takes about six and a half minutes:
+  # two of them compile xtask's own test binaries, which sccache cannot keep
+  # because they are executables, and 75 seconds compile every kernel from
+  # scratch. Its budget was six minutes, so a run that needed every step was
+  # cancelled at the end with every step passed. Ten leaves room for a slow
+  # restore.
   neural-engine:
     name: Neural Engine, kernel and tooling checks
     if: ${{ always() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.changed_part_checks_required == 'true') }}
     needs: detect-changes
     runs-on: xcode-27
-    timeout-minutes: 6
+    timeout-minutes: 10
     env:
       SEGMENT_DOWNLOAD_TIMEOUT_MINS: 1
     steps:
