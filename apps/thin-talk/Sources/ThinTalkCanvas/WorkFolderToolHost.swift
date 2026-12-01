@@ -177,7 +177,11 @@ final class WorkFolderToolHost {
       let commandResult = await Task.detached {
         runner.run(command, in: workFolder, timeoutSeconds: timeoutSeconds, allowsInternet: allowsInternet, stop: stop)
       }.value
-      return ["outcome": "done", "text": commandResult.report]
+      var commandAnswer = ["outcome": "done", "text": commandResult.report]
+      if !commandResult.didSucceed {
+        commandAnswer["ranUnsuccessfully"] = "true"
+      }
+      return commandAnswer
     case .openWebPage(let pageURL):
       // Fetched and reduced off the main thread, so a large or strange
       // page never freezes the window.
@@ -215,7 +219,7 @@ final class WorkFolderToolHost {
     let offersToStopAsking = !WorkFolderToolPolicy.alwaysAsks(request.approvalSubject)
     var explanation = WorkFolderSheetWording.consequence(for: reason)
     if offersToStopAsking {
-      explanation += "\n\n" + WorkFolderSheetWording.stopAskingExplanation
+      explanation += " " + WorkFolderSheetWording.stopAskingExplanation
     }
     var checkbox: ApprovalSheets.Checkbox?
     if case .runCommand = request {

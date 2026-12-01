@@ -7,6 +7,17 @@ public struct CommandResult: Equatable, Sendable {
   public let exitCode: Int32?
   public let didTimeOut: Bool
 
+  public init(output: String, exitCode: Int32?, didTimeOut: Bool) {
+    self.output = output
+    self.exitCode = exitCode
+    self.didTimeOut = didTimeOut
+  }
+
+  /// Whether the command ended cleanly with exit code 0. The transcript marks
+  /// any other ending as failed, so a student sees at a glance that a program
+  /// broke, while the model still reads the whole output to fix it.
+  public var didSucceed: Bool { exitCode == 0 && !didTimeOut }
+
   /// The result as the model reads it.
   public var report: String {
     let shownOutput = output.isEmpty ? "(no output)" : output

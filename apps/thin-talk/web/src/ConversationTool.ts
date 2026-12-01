@@ -22,6 +22,11 @@ export interface ToolOutput {
    * row so the person can see which model drew the picture. */
   readonly generatedImageModelName?: string;
   readonly imageForModel?: ImageForModel;
+  /** The tool did its job, but what it ran did not succeed: a command that
+   * exited with an error. The model still reads the whole text, which is
+   * what lets it fix the problem, so this is not a thrown error; the
+   * transcript only marks the step as failed for the person. */
+  readonly ranUnsuccessfully?: boolean;
 }
 
 /** What a tool knows about the turn that called it. */

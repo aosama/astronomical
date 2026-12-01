@@ -164,6 +164,13 @@ final class CommandRunnerTests: XCTestCase {
     XCTAssertEqual(run("true").report, "(no output)")
   }
 
+  func test_should_count_only_a_clean_exit_as_success() {
+    XCTAssertTrue(CommandResult(output: "", exitCode: 0, didTimeOut: false).didSucceed)
+    XCTAssertFalse(CommandResult(output: "", exitCode: 1, didTimeOut: false).didSucceed, "a non-zero exit failed")
+    XCTAssertFalse(CommandResult(output: "", exitCode: nil, didTimeOut: true).didSucceed, "a timed-out command failed")
+    XCTAssertFalse(CommandResult(output: "could not start", exitCode: nil, didTimeOut: false).didSucceed, "a command that never ran failed")
+  }
+
   func test_should_stop_a_command_that_runs_past_its_time_limit() {
     let startedAt = Date()
     let result = run("echo started; sleep 30; echo never", timeoutSeconds: 1)

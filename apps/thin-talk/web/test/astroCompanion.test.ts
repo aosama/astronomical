@@ -204,11 +204,11 @@ test("should_say_plainly_when_a_paused_download_holds_the_library", async () => 
   await waitFor(() => overlay().hidden, "the journey to close");
 });
 
-test("should_show_four_quiet_ideas_and_the_privacy_line_on_home_and_no_skill_cards", async () => {
+test("should_show_five_quiet_ideas_and_the_privacy_line_on_home_and_no_skill_cards", async () => {
   bootJourney(undefined, { astroProfile: MET_ASTRO_PROFILE });
   await waitFor(() => isPresent("astro-home"), "Astro's home");
   assert.equal(isPresent("astro-home-below"), true, "the ideas show below the message field");
-  for (const kind of ["write", "pictures", "look", "read"]) {
+  for (const kind of ["write", "pictures", "look", "read", "folder"]) {
     assert.ok((element(`astro-home-idea-${kind}`).textContent ?? "").length > 0, `the ${kind} idea has words`);
   }
   assertNoElement(document, ".skill-card", "the coloured skill cards are gone");

@@ -3,7 +3,7 @@ import { Agent, type AgentEvent, type AgentMessage, type AgentTurnContext, type 
 import type { Message } from "@earendil-works/pi-ai";
 import { trimToContextBudget } from "./AgentContextTrimmer";
 import { agentHistory } from "./AgentHistoryReplay";
-import { agentTool, generatedImageModelNameFromToolResult, generatedImageNameFromToolResult } from "./AgentToolAdapter";
+import { agentTool, generatedImageModelNameFromToolResult, generatedImageNameFromToolResult, ranUnsuccessfullyFromToolResult } from "./AgentToolAdapter";
 import { ChatFailure } from "./ChatFailure";
 import { ChatFailureKind } from "./ChatFailureKind";
 import { ChatRole } from "./ChatRole";
@@ -256,7 +256,7 @@ export class AgentTurnRunner implements ChatStreamer {
             event.toolCallId,
             event.toolName,
             event.result,
-            event.isError,
+            event.isError || ranUnsuccessfullyFromToolResult(event.result),
             {
               generatedImageName: generatedImageNameFromToolResult(event.result),
               generatedImageModelName: generatedImageModelNameFromToolResult(event.result),

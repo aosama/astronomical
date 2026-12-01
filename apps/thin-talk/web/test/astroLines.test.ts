@@ -34,9 +34,9 @@ test("should_greet_by_the_time_of_day_at_each_boundary", () => {
 test("should_offer_one_idea_of_each_kind_and_keep_them_for_the_whole_day", () => {
   const morning = homeIdeasFor(new Date(2026, 10, 28, 8, 0));
   const lateEvening = homeIdeasFor(new Date(2026, 10, 28, 23, 30));
-  assert.deepEqual(morning.map((idea) => idea.kind), [HomeIdeaKind.WRITE, HomeIdeaKind.PICTURES, HomeIdeaKind.LOOK, HomeIdeaKind.READ]);
+  assert.deepEqual(morning.map((idea) => idea.kind), [HomeIdeaKind.WRITE, HomeIdeaKind.PICTURES, HomeIdeaKind.LOOK, HomeIdeaKind.READ, HomeIdeaKind.FOLDER]);
   assert.deepEqual(lateEvening, morning, "the ideas do not change within one day");
-  assert.deepEqual(morning.map((idea) => idea.needsImageModel), [false, true, false, false], "only the picture idea needs an image model");
+  assert.deepEqual(morning.map((idea) => idea.needsImageModel), [false, true, false, false, false], "only the picture idea needs an image model");
 });
 
 test("should_change_the_ideas_at_local_midnight_and_not_before", () => {
@@ -81,6 +81,10 @@ test("should_ask_the_model_to_open_the_picker_in_every_photo_and_file_idea", () 
       assert.ok(idea.prompt.length > 0 && !idea.prompt.endsWith("."), `"${idea.prompt}" reads as a chip, without a full stop`);
       if (idea.kind === HomeIdeaKind.LOOK || idea.kind === HomeIdeaKind.READ) {
         assert.match(idea.prompt, /I choose/, `"${idea.prompt}" must lead the model to the picker`);
+      }
+      if (idea.kind === HomeIdeaKind.FOLDER) {
+        assert.match(idea.prompt, /\b(save|run)\b/, `"${idea.prompt}" must lead the model to the work folder`);
+        assert.doesNotMatch(idea.prompt, /I choose/, `"${idea.prompt}" works in the folder, not the picker`);
       }
     }
   }

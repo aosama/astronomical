@@ -85,6 +85,9 @@ export enum HomeIdeaKind {
   PICTURES = "pictures",
   LOOK = "look",
   READ = "read",
+  /** Work done in the conversation's work folder: files written and
+   * programs run there. Drawn with the folder button's glyph. */
+  FOLDER = "folder",
 }
 
 /** One idea offered as a chip on Astro's home. */
@@ -99,9 +102,12 @@ export interface HomeIdea {
 /**
  * Everyday requests for the person Astronomical is for, an ordinary Mac
  * owner, rather than school exercises. One idea of each kind is shown, so the
- * four chips together show everything the window can do. The photo and file
+ * five chips together show everything the window can do. The photo and file
  * ideas keep "I choose" in their words: that is what makes the model open the
- * picker instead of asking the person to paste something.
+ * picker instead of asking the person to paste something. The folder ideas
+ * say "save" or "run": those are the words that lead the model to write a
+ * file into the work folder or run a program there, which a conversation
+ * gets on its own the first time it needs one.
  */
 const HOME_IDEA_CHOICES: Readonly<Record<HomeIdeaKind, readonly string[]>> = {
   [HomeIdeaKind.WRITE]: [
@@ -124,9 +130,14 @@ const HOME_IDEA_CHOICES: Readonly<Record<HomeIdeaKind, readonly string[]>> = {
     "Summarise a file I choose in five points",
     "Explain a document I choose in plain words",
   ],
+  [HomeIdeaKind.FOLDER]: [
+    "Write a small program that picks tonight's dinner, and run it",
+    "Make a packing list for a weekend away and save it as a file",
+    "Make a monthly budget table and save it as a spreadsheet",
+  ],
 };
 
-const HOME_IDEA_ORDER: readonly HomeIdeaKind[] = [HomeIdeaKind.WRITE, HomeIdeaKind.PICTURES, HomeIdeaKind.LOOK, HomeIdeaKind.READ];
+const HOME_IDEA_ORDER: readonly HomeIdeaKind[] = [HomeIdeaKind.WRITE, HomeIdeaKind.PICTURES, HomeIdeaKind.LOOK, HomeIdeaKind.READ, HomeIdeaKind.FOLDER];
 const MILLISECONDS_PER_DAY = 86_400_000;
 
 /** The four ideas shown on `day`, one of each kind. They change once a day,

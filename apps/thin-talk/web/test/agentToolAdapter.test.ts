@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentTool, generatedImageModelNameFromToolResult, generatedImageNameFromToolResult } from "../src/AgentToolAdapter";
-import type { ConversationTool } from "../src/ConversationTool";
+import { agentTool, generatedImageModelNameFromToolResult, generatedImageNameFromToolResult, ranUnsuccessfullyFromToolResult } from "../src/AgentToolAdapter";
+import type { ConversationTool, ToolOutput } from "../src/ConversationTool";
 
-function toolReturning(toolResult: string | { text: string; generatedImageName?: string; generatedImageModelName?: string }): ConversationTool {
+function toolReturning(toolResult: string | ToolOutput): ConversationTool {
   return {
     name: "sample_tool",
     label: "Sample tool",
@@ -42,6 +42,20 @@ test("should_leave_details_empty_for_a_text_only_tool", async () => {
   const agentResult = await agentTool(toolReturning("Saturday"), { conversationID: "c1", modelID: "m" }).execute("call-1", {}, new AbortController().signal);
   assert.equal(agentResult.details, undefined);
   assert.equal(generatedImageNameFromToolResult(agentResult), null);
+});
+
+test("should_mark_a_run_that_did_not_succeed_while_the_model_still_reads_its_text", async () => {
+  const toolContext = { conversationID: "c1", modelID: "m" };
+  const brokenRun = await agentTool(toolReturning({ text: "Traceback…\n\n[Exit code 1]", ranUnsuccessfully: true }), toolContext)
+    .execute("call-1", {}, new AbortController().signal);
+  assert.deepEqual(brokenRun.content, [{ type: "text", text: "Traceback…\n\n[Exit code 1]" }]);
+  assert.equal(ranUnsuccessfullyFromToolResult(brokenRun), true);
+
+  const cleanRun = await agentTool(toolReturning("all good"), toolContext).execute("call-2", {}, new AbortController().signal);
+  assert.equal(ranUnsuccessfullyFromToolResult(cleanRun), false);
+  for (const malformedResult of [null, "text", { details: { ranUnsuccessfully: true } }]) {
+    assert.equal(ranUnsuccessfullyFromToolResult(malformedResult), false, JSON.stringify(malformedResult));
+  }
 });
 
 test("should_read_no_image_name_from_malformed_results", () => {

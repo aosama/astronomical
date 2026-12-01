@@ -3,7 +3,25 @@ import { test } from "node:test";
 import { skillMomentWords } from "../src/astro/SkillMomentWords";
 import { ToolStepState } from "../src/ToolStep";
 
-const KNOWN_TOOLS = ["generate_image", "describe_image", "read_file", "search_conversations", "get_current_time"];
+const KNOWN_TOOLS = [
+  "generate_image",
+  "describe_image",
+  "read_file",
+  "search_conversations",
+  "get_current_time",
+  "read",
+  "write",
+  "edit",
+  "ls",
+  "grep",
+  "bash",
+  "fetch",
+];
+
+test("should_say_a_command_that_broke_did_not_work", () => {
+  assert.equal(skillMomentWords("bash", "Running a command", ToolStepState.SUCCEEDED), "Ran a command");
+  assert.equal(skillMomentWords("bash", "Running a command", ToolStepState.FAILED), "Command didn't work");
+});
 
 test("should_tell_drawing_in_plain_words", () => {
   assert.equal(skillMomentWords("generate_image", "Generate image", ToolStepState.RUNNING), "Generating an image…");

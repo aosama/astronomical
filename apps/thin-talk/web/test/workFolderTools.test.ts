@@ -48,6 +48,15 @@ test("should_hand_the_models_arguments_to_the_host_and_return_its_text", async (
   assert.deepEqual(sentToolUses, [{ toolName: "bash", toolArguments: { command: "python3 primes.py" }, conversationID: "c1" }]);
 });
 
+test("should_give_the_model_a_broken_commands_output_and_mark_the_step_as_failed", async () => {
+  const { bridge } = answeringBridge({ outcome: "done", text: "NameError: x\n\n[Exit code 1]", ranUnsuccessfully: "true" });
+  const output = await toolNamed("bash", bridge).execute({ command: "python3 main.py" }, NO_STOP, IN_A_CONVERSATION);
+  assert.deepEqual(output, { text: "NameError: x\n\n[Exit code 1]", ranUnsuccessfully: true });
+  const outputWithAFalseMarker = await toolNamed("bash", answeringBridge({ outcome: "done", text: "ok", ranUnsuccessfully: "false" }).bridge)
+    .execute({ command: "true" }, NO_STOP, IN_A_CONVERSATION);
+  assert.equal(outputWithAFalseMarker, "ok", "only the exact marker counts");
+});
+
 test("should_show_a_picture_the_host_read_to_a_model_that_can_see", async () => {
   const { bridge } = answeringBridge({ outcome: "done", text: "The picture is attached.", imageBase64: "iVBO", imageMimeType: "image/png" });
   const output = (await toolNamed("read", bridge).execute({ path: "chart.png" }, NO_STOP, IN_A_CONVERSATION)) as ToolOutput;

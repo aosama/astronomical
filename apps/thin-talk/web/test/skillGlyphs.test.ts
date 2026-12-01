@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { SkillCardKind } from "../src/astro/SkillCard";
-import { SKILL_GLYPH_PATHS } from "../src/astro/SkillGlyphs";
+import { SKILL_GLYPH_PATHS, WORK_FOLDER_GLYPH_PATH } from "../src/astro/SkillGlyphs";
 
 /**
  * Each skill has one glyph: the composer's launcher for a skill must draw the
@@ -25,7 +25,15 @@ test("should_draw_each_composer_launcher_with_its_skill_cards_glyph", () => {
   }
 });
 
+test("should_draw_homes_folder_idea_with_the_work_folder_buttons_glyph", () => {
+  const indexPath = process.env["THINTALK_INDEX_HTML"];
+  assert.ok(indexPath, "THINTALK_INDEX_HTML must point at the real index.html");
+  const buttonMatch = /id="composer-work-folder"[^>]*>\s*<svg[^>]*><path d="([^"]+)"/.exec(readFileSync(indexPath, "utf8"));
+  assert.ok(buttonMatch, "the composer should have a work folder button drawn with one path");
+  assert.equal(buttonMatch[1], WORK_FOLDER_GLYPH_PATH);
+});
+
 test("should_give_every_skill_a_different_glyph", () => {
-  const glyphPaths = Object.values(SKILL_GLYPH_PATHS);
+  const glyphPaths = [...Object.values(SKILL_GLYPH_PATHS), WORK_FOLDER_GLYPH_PATH];
   assert.equal(new Set(glyphPaths).size, glyphPaths.length);
 });

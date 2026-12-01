@@ -347,6 +347,12 @@
   width: 100%;
 }
 
+/* An odd idea out, the work folder's, spans the row so the grid never ends
+   on a lone half-width chip. */
+.astro-home__ideas > .astro-idea:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
 .astro-idea {
   display: flex;
   align-items: center;
