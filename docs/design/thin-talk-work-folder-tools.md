@@ -1,0 +1,135 @@
+# Work folder tools for the chat window
+
+Status: design for the first version. Written 2026-11-30. It replaces the earlier plan to run the Pi coding agent as a separate process (section 7 says why).
+
+## 1. Who this is for and what they get
+
+Students in high school, college and university, on their own Macs, with no subscription. In the chat window they can ask Astro to:
+
+1. read a file: notes, an assignment brief, source code, a PDF, a Word document, a picture;
+2. write a new file;
+3. change part of an existing file;
+4. look through a folder and search inside its files;
+5. run a program or a command, and see what it printed;
+6. open a web page and read it.
+
+The model is given real tools and decides how to use them. Astronomical writes no instructions for individual abilities.
+
+What is true on a new Mac: everything except point 5 works with nothing installed. Running Python or git needs Apple's free command line developer tools; macOS offers to install them the first time, and the app explains that when it happens.
+
+## 2. First principles
+
+- **The chat window already runs an agent loop** (Pi's `pi-agent-core`, in the page). What it lacks is tools that reach the Mac.
+- **The page cannot reach the Mac; the Swift app around it can,** and it already owns the rule that matters: the list of tools is fixed in native code, and anything that needs a yes is asked on a native sheet (`ToolApprovalPolicy`, `ThinTalkToolHost`). The page renders model output, so it must never be able to invent a capability or answer its own question.
+- **The wording of a tool decides whether a small model can use it.** With Pi's own `read`, `edit` and `bash` definitions the Ternary Bonsai 9B edited a file in a git repository, ran it and showed the diff correctly; with a made-up edit tool the same model failed. So the tool names, descriptions and argument shapes are Pi's (MIT licence), unchanged.
+- **A question on a sheet informs the person; it is not a security boundary.** The boundary is what the operating system lets a command touch.
+
+So: the tools are implemented natively in Swift, described to the model in Pi's words, approved natively, and commands run inside a macOS sandbox.
+
+## 3. Design
+
+### 3.1 The work folder
+
+Every conversation has one folder the tools work in.
+
+- **Chosen:** "Work in a folder…" beside the message box opens a folder picker. The home folder, the disk's root and the top-level folders (Documents, Desktop, Downloads, Library and the like) are refused with a sentence saying to pick or create a folder inside them: "inside the folder" must not mean "everything".
+- **Not chosen:** the conversation gets its own folder inside the app's own folder, so a plain question never creates anything in Documents. The folder's name is shown, with "Show in Finder".
+- **The choice is kept** with the conversation, in the app's own folder, by conversation id.
+- A relative path a tool is given is relative to the work folder.
+
+### 3.2 The tools
+
+Names, descriptions and arguments follow Pi 1.7.0.
+
+| Tool | What it does | Limits |
+|---|---|---|
+| `read` | Text files, with `offset` and `limit`; pictures (shown to a model that can see); PDF and Word documents as their text | 2,000 lines or 50 KB a call, as Pi |
+| `write` | Creates or replaces a file, creating parent folders | |
+| `edit` | Replaces exact text. Every `oldText` must appear exactly once in the original file and edits must not overlap | The file is left untouched unless every edit applies |
+| `ls` | Lists a folder, folders marked with `/` | 500 entries |
+| `grep` | Searches file contents, with a file-name filter | 100 matches; skips `.git`, binary and very large files |
+| `bash` | Runs a shell command in the work folder; returns what it printed and its exit code | The last 2,000 lines or 50 KB; a time limit |
+| `fetch` | Opens one web page and returns its readable text | 50 KB; http and https only |
+
+Reading PDF and Word documents is not something Pi's `read` does. It is added because course material is mostly PDF, and macOS reads both natively.
+
+### 3.3 Approvals
+
+Decided in native code, per call, with paths compared after resolving symbolic links, `..` and `~`:
+
+| Call | Inside the work folder | Outside it |
+|---|---|---|
+| `read`, `ls`, `grep` | goes ahead | asks |
+| `write`, `edit` | goes ahead, except files that run by themselves (anything under `.git/`, `.envrc`, shell start-up files), which ask | asks |
+| `bash` | asks | asks |
+| `fetch` | asks once a conversation | |
+
+A sheet names the exact command, path or address and offers "Allow", "Allow in This Conversation" and "Don't Allow". For `bash`, "in This Conversation" covers that same command text only, never all commands. Answers are remembered until the app quits, as for today's tools.
+
+### 3.4 What a command can reach
+
+Every `bash` command runs under a macOS sandbox profile (`sandbox-exec`):
+
+- **Writing:** only the work folder and the temporary folder.
+- **Reading:** everything the person can read, except the places secrets live: `~/.ssh`, the keychains, browser profiles, `~/.aws`, `~/.config/gh`, `~/.gnupg`, `~/.netrc` and the app's own folders.
+- **Network:** this Mac only (so a program can talk to a server it started, or to Astronomical), unless the person turns on "Let commands use the internet" for the conversation.
+- **Environment:** a short explicit list (`HOME`, `PATH`, `LANG`, `TMPDIR`, `USER`, `SHELL`, `TERM`), never the app's own. `PATH` is the person's login-shell `PATH`, read once, so tools they installed are found.
+
+The file tools run in the app itself, so their boundary is the approval table: they cannot write outside the work folder without a yes.
+
+A sandboxed build of the app (the Mac App Store one) cannot do this and says so plainly; these tools are for the direct download.
+
+### 3.5 When a command needs Apple's developer tools
+
+On a Mac without them, `python3`, `git`, `make` and others are stand-ins that open Apple's install window. The runner checks for the tools before such a command; when they are missing it does not run the command, starts Apple's installer, and tells the model what happened in plain words so it can tell the person: press Install, wait for it to finish, ask again.
+
+### 3.6 Where the code lives
+
+- **`ThinTalkCore` (pure, tested without a window):**
+  - `WorkFolder`: the folder, path resolution, the refused folders, the files that run by themselves.
+  - `WorkFolderFileTools`: `read`, `write`, `edit`, `ls`, `grep`, and the output limits.
+  - `CommandSandboxProfile`: builds the profile text.
+  - `CommandRunner`: environment, time limit, output limit, developer-tools check.
+  - `WebPageText`: turns a page's HTML into readable text.
+  - `WorkFolderToolPolicy`: the approval table.
+  - `WorkFolderStore`: which folder each conversation uses.
+- **`ThinTalkCanvas` (the window):**
+  - `WorkFolderToolHost`: takes one call from the page, applies the policy, shows the sheet, runs the tool, returns the result.
+  - `DocumentTextReader`: PDF and Word text through macOS.
+  - the folder picker.
+- **The page:** one small tool definition each, in Pi's words, that hands the call to the host; the folder control beside the message box; Astro's opening words say what is now true.
+
+The agent loop, conversations, pictures, search and Ground Control stay as they are. `pi-agent-core` and `pi-ai` move from 1.4.0 to 1.7.0 separately, since the upgrade is not needed for any of this.
+
+## 4. What is left out of the first version
+
+- Web search. It needs a search provider, which is its own decision.
+- Undo of file changes. New work folders are plain folders; a later version can offer `git init`.
+- Long-running programs (servers left running) and interactive ones.
+- A terminal the person types into.
+
+## 5. Risks
+
+- **Running commands is a new kind of harm for this app.** The sandbox, the short environment and the folder rules limit it. Text inside a file can still steer the model within the folder.
+- **`sandbox-exec` is marked deprecated by Apple,** though it still ships and other coding agents on macOS use it.
+- **Small models on long tasks are unmeasured.** Two short tasks passed on the 9B.
+- **Models that cannot call tools get none of this;** they keep chatting as today.
+
+## 6. Order of work
+
+1. The work folder and the file tools (`read`, `write`, `edit`, `ls`, `grep`), with approvals.
+2. The command runner with its sandbox, and the developer-tools check.
+3. `fetch`.
+4. Try it by hand with the Bonsai 9B and a larger model on real student tasks; then measure long tasks.
+
+## 7. Why not the Pi coding agent as a separate process
+
+That was the first design, and an independent review of it found the process shape sound. It was set aside because of what it costs for the same result:
+
+- The page cannot host Pi, so the app would carry Node (about 140 MB against an 80 MB app) and a second process to supervise.
+- Pi asks no one before acting and its protocol has a direct shell command, so the Swift app would have had to filter every message anyway.
+- Pi's session files would replace the app's conversations, with a conversion of every existing one.
+- Its search tools download programs at run time, which a signed, offline app cannot allow.
+- It cannot read PDF or Word documents.
+
+What is kept from Pi is what mattered in the trials: its agent loop, already in the page, and its tool wording.

@@ -1,0 +1,135 @@
+import ThinTalkCore
+import XCTest
+
+/// These run real commands under the real sandbox, because the profile is
+/// only as good as what macOS does with it.
+final class CommandRunnerTests: XCTestCase {
+  private var homeDirectory: URL!
+  private var workFolder: WorkFolder!
+
+  override func setUpWithError() throws {
+    // Under the real home folder: the temporary folder is writable inside
+    // the sandbox by design, so it cannot stand in for "outside".
+    homeDirectory = FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent("Library/Caches/astronomical-command-runner-tests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: homeDirectory.appendingPathComponent("project"), withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: homeDirectory.appendingPathComponent(".ssh"), withIntermediateDirectories: true)
+    try "PRIVATE KEY".write(to: homeDirectory.appendingPathComponent(".ssh/id_test"), atomically: true, encoding: .utf8)
+    try "outside".write(to: homeDirectory.appendingPathComponent("outside.txt"), atomically: true, encoding: .utf8)
+    workFolder = WorkFolder(rootURL: homeDirectory.appendingPathComponent("project"))
+  }
+
+  override func tearDownWithError() throws {
+    try FileManager.default.removeItem(at: homeDirectory)
+  }
+
+  private func runner(hasDeveloperTools: Bool = true, offered: @escaping @Sendable () -> Void = {}) -> CommandRunner {
+    CommandRunner(
+      homeDirectory: homeDirectory, searchPath: "/usr/bin:/bin:/usr/sbin:/sbin", hasDeveloperTools: { hasDeveloperTools }, offerDeveloperTools: offered)
+  }
+
+  private func run(_ command: String, timeoutSeconds: Int? = 20, allowsInternet: Bool = false) -> CommandResult {
+    runner().run(command, in: workFolder, timeoutSeconds: timeoutSeconds, allowsInternet: allowsInternet)
+  }
+
+  func test_should_run_in_the_work_folder_and_return_what_was_printed() {
+    let result = run("pwd; echo to-standard-error 1>&2")
+    XCTAssertEqual(result.exitCode, 0)
+    XCTAssertTrue(result.output.hasSuffix("/project\nto-standard-error"), result.output)
+    XCTAssertEqual(result.report, result.output)
+  }
+
+  func test_should_let_a_command_write_inside_the_work_folder_and_nowhere_else_in_the_home_folder() throws {
+    let result = run("echo made > made.txt && echo changed > ../outside.txt; echo new > ../new.txt; echo done")
+    XCTAssertTrue(result.output.contains("Operation not permitted"), result.output)
+    XCTAssertEqual(try String(contentsOf: workFolder.rootURL.appendingPathComponent("made.txt"), encoding: .utf8), "made\n")
+    XCTAssertEqual(try String(contentsOf: homeDirectory.appendingPathComponent("outside.txt"), encoding: .utf8), "outside")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: homeDirectory.appendingPathComponent("new.txt").path))
+  }
+
+  func test_should_let_a_command_read_ordinary_files_but_not_where_keys_are_kept() {
+    XCTAssertEqual(run("cat ../outside.txt").output, "outside")
+    let keyRead = run("cat ../.ssh/id_test; ls ../.ssh")
+    XCTAssertFalse(keyRead.output.contains("PRIVATE KEY"), keyRead.output)
+    XCTAssertTrue(keyRead.output.contains("Operation not permitted"), keyRead.output)
+  }
+
+  func test_should_keep_a_command_off_the_internet_unless_it_was_allowed() {
+    let blocked = run("/usr/bin/curl -sS -m 5 -o /dev/null https://example.com; echo curl-exit=$?")
+    XCTAssertFalse(blocked.output.contains("curl-exit=0"), blocked.output)
+  }
+
+  func test_should_let_a_command_talk_to_a_server_it_started_on_this_mac() {
+    let result = run(
+      "(printf 'HTTP/1.0 200 OK\\r\\n\\r\\nlocal-ok' | /usr/bin/nc -l 127.0.0.1 48231 >/dev/null &) ; sleep 1; /usr/bin/curl -sS -m 5 http://127.0.0.1:48231/")
+    XCTAssertTrue(result.output.contains("local-ok"), result.output)
+  }
+
+  func test_should_give_a_command_a_short_environment_of_its_own() {
+    setenv("ASTRONOMICAL_TEST_SECRET", "do-not-leak", 1)
+    defer { unsetenv("ASTRONOMICAL_TEST_SECRET") }
+    let result = run("env")
+    XCTAssertFalse(result.output.contains("do-not-leak"), result.output)
+    XCTAssertTrue(result.output.contains("HOME=\(homeDirectory.path)"), result.output)
+    XCTAssertTrue(result.output.contains("PATH=/usr/bin:/bin:/usr/sbin:/sbin"), result.output)
+  }
+
+  func test_should_report_a_failing_exit_code_and_say_so_to_the_model() {
+    let result = run("echo before; exit 3")
+    XCTAssertEqual(result.exitCode, 3)
+    XCTAssertEqual(result.report, "before\n\n[Exit code 3]")
+    XCTAssertEqual(run("true").report, "(no output)")
+  }
+
+  func test_should_stop_a_command_that_runs_past_its_time_limit() {
+    let startedAt = Date()
+    let result = run("echo started; sleep 30; echo never", timeoutSeconds: 1)
+    XCTAssertTrue(result.didTimeOut)
+    XCTAssertNil(result.exitCode)
+    XCTAssertTrue(result.report.contains("started") && result.report.contains("past its time limit"), result.report)
+    XCTAssertFalse(result.output.contains("never"))
+    XCTAssertLessThan(Date().timeIntervalSince(startedAt), 10)
+  }
+
+  func test_should_keep_only_the_end_of_very_long_output() {
+    let result = run("for i in $(seq 1 5000); do echo \"line $i\"; done")
+    XCTAssertTrue(result.output.hasPrefix("[Earlier output was left out; this is the end of it.]\nline "), String(result.output.prefix(80)))
+    XCTAssertTrue(result.output.hasSuffix("line 5000"))
+    XCTAssertLessThanOrEqual(result.output.utf8.count, CommandRunner.maximumOutputBytes + 100)
+  }
+
+  func test_should_offer_apples_developer_tools_instead_of_running_a_stand_in() {
+    let offerCount = OfferCount()
+    let result = runner(hasDeveloperTools: false, offered: { offerCount.add() })
+      .run("cd src && python3 main.py", in: workFolder, timeoutSeconds: 5, allowsInternet: false)
+    XCTAssertEqual(offerCount.value, 1)
+    XCTAssertNil(result.exitCode)
+    XCTAssertTrue(result.report.contains("press Install"), result.report)
+    let plain = runner(hasDeveloperTools: false, offered: { offerCount.add() }).run("echo fine", in: workFolder, timeoutSeconds: 5, allowsInternet: false)
+    XCTAssertEqual(plain.output, "fine")
+    XCTAssertEqual(offerCount.value, 1, "a command that needs no developer tools still runs")
+  }
+
+  func test_should_quote_a_folder_name_that_holds_a_quote_or_a_backslash() {
+    let profile = CommandSandboxProfile.text(
+      workFolderPath: "/Users/x/my \"big\" proj\\ect", temporaryFolderPath: "/private/tmp/t", homePath: "/Users/x", allowsInternet: true)
+    XCTAssertTrue(profile.contains(#"(subpath "/Users/x/my \"big\" proj\\ect")"#), profile)
+    XCTAssertFalse(profile.contains("deny network"))
+    XCTAssertTrue(profile.contains(#"(subpath "/Users/x/.ssh")"#))
+  }
+}
+
+private final class OfferCount: @unchecked Sendable {
+  private let lock = NSLock()
+  private var count = 0
+  func add() {
+    lock.lock()
+    count += 1
+    lock.unlock()
+  }
+  var value: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return count
+  }
+}
