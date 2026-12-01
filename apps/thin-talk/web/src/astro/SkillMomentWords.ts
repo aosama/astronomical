@@ -31,6 +31,43 @@ const WORDS_BY_TOOL_NAME: Readonly<Record<string, Record<ToolStepState, string>>
     [ToolStepState.SUCCEEDED]: "Checked the time",
     [ToolStepState.FAILED]: "Couldn't check the time",
   },
+  // The work folder tools. A command that exits with an error is a failed
+  // step too, so "didn't work" covers both a refusal and a broken program.
+  read: {
+    [ToolStepState.RUNNING]: "Reading a file…",
+    [ToolStepState.SUCCEEDED]: "Read a file",
+    [ToolStepState.FAILED]: "Couldn't read the file",
+  },
+  write: {
+    [ToolStepState.RUNNING]: "Writing a file…",
+    [ToolStepState.SUCCEEDED]: "Wrote a file",
+    [ToolStepState.FAILED]: "Couldn't write the file",
+  },
+  edit: {
+    [ToolStepState.RUNNING]: "Editing a file…",
+    [ToolStepState.SUCCEEDED]: "Edited a file",
+    [ToolStepState.FAILED]: "Couldn't edit the file",
+  },
+  ls: {
+    [ToolStepState.RUNNING]: "Looking in a folder…",
+    [ToolStepState.SUCCEEDED]: "Looked in a folder",
+    [ToolStepState.FAILED]: "Couldn't look in the folder",
+  },
+  grep: {
+    [ToolStepState.RUNNING]: "Searching files…",
+    [ToolStepState.SUCCEEDED]: "Searched files",
+    [ToolStepState.FAILED]: "Couldn't search the files",
+  },
+  bash: {
+    [ToolStepState.RUNNING]: "Running a command…",
+    [ToolStepState.SUCCEEDED]: "Ran a command",
+    [ToolStepState.FAILED]: "Command didn't work",
+  },
+  fetch: {
+    [ToolStepState.RUNNING]: "Opening a web page…",
+    [ToolStepState.SUCCEEDED]: "Opened a web page",
+    [ToolStepState.FAILED]: "Couldn't open the web page",
+  },
 };
 
 const FALLBACK_OUTCOME: Record<ToolStepState, string> = {

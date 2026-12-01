@@ -6,7 +6,7 @@ import type { AstroProfile } from "./AstroProfile";
 import { ChatModelDownloadPanel } from "./ChatModelDownloadPanel";
 import { ImageModelOffer } from "./ImageModelOffer";
 import { SkillCardKind, skillCard } from "./SkillCard";
-import { SKILL_GLYPH_PATHS } from "./SkillGlyphs";
+import { SKILL_GLYPH_PATHS, WORK_FOLDER_GLYPH_PATH } from "./SkillGlyphs";
 
 /** Prefix for home's control ids, distinct from the get-started journey's "astro". */
 const ID_PREFIX = "astro-home";
@@ -17,11 +17,12 @@ const PRIVACY_LINE = "Runs on this Mac. Nothing you type leaves it.";
 
 /** Each idea is drawn with the glyph of the message-field button that does
  * the same thing, so trying an idea also teaches where that button is. */
-const GLYPH_BY_IDEA_KIND: Readonly<Record<HomeIdeaKind, SkillCardKind>> = {
-  [HomeIdeaKind.WRITE]: SkillCardKind.CHAT,
-  [HomeIdeaKind.PICTURES]: SkillCardKind.PICTURES,
-  [HomeIdeaKind.LOOK]: SkillCardKind.LOOK,
-  [HomeIdeaKind.READ]: SkillCardKind.READ,
+const GLYPH_PATH_BY_IDEA_KIND: Readonly<Record<HomeIdeaKind, string>> = {
+  [HomeIdeaKind.WRITE]: SKILL_GLYPH_PATHS[SkillCardKind.CHAT],
+  [HomeIdeaKind.PICTURES]: SKILL_GLYPH_PATHS[SkillCardKind.PICTURES],
+  [HomeIdeaKind.LOOK]: SKILL_GLYPH_PATHS[SkillCardKind.LOOK],
+  [HomeIdeaKind.READ]: SKILL_GLYPH_PATHS[SkillCardKind.READ],
+  [HomeIdeaKind.FOLDER]: WORK_FOLDER_GLYPH_PATH,
 };
 
 /** What people most often ask the helper, each one a question it can answer
@@ -131,7 +132,7 @@ export class AstroHomeView {
   }
 
   /** A quiet chip: the kind's glyph in the secondary ink, then the request in
-   * plain words. The glyph path is a constant from SKILL_GLYPH_PATHS, never
+   * plain words. The glyph path is a fixed constant from SkillGlyphs, never
    * model or user text, and the words go in through textContent. */
   private ideaChip(idea: HomeIdea): HTMLButtonElement {
     const testID = `${ID_PREFIX}-idea-${idea.kind}`;
@@ -140,7 +141,7 @@ export class AstroHomeView {
     chip.id = testID;
     chip.dataset.testid = testID;
     chip.dataset.prompt = idea.prompt;
-    chip.innerHTML = `<svg class="astro-idea__glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="${SKILL_GLYPH_PATHS[GLYPH_BY_IDEA_KIND[idea.kind]]}"/></svg>`;
+    chip.innerHTML = `<svg class="astro-idea__glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="${GLYPH_PATH_BY_IDEA_KIND[idea.kind]}"/></svg>`;
     chip.append(makeElement(this.document, "span", "astro-idea__words", idea.prompt));
     chip.addEventListener("click", () => void this.chooseIdea(idea));
     return chip;

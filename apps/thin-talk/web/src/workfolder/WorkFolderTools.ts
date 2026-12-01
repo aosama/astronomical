@@ -188,6 +188,9 @@ class WorkFolderTool implements ConversationTool {
     const resultText = hostAnswer["text"] ?? "";
     const imageBase64 = hostAnswer["imageBase64"];
     const imageMimeType = hostAnswer["imageMimeType"];
+    if (hostAnswer["ranUnsuccessfully"] === "true") {
+      return { text: resultText, ranUnsuccessfully: true };
+    }
     if (imageBase64 === undefined || imageMimeType === undefined) {
       return resultText;
     }

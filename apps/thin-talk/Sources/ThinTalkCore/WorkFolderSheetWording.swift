@@ -15,26 +15,28 @@ public enum WorkFolderSheetWording {
     }
   }
 
-  /// What saying yes means, under the question. Kept to what is true: the
-  /// sandbox limits a command, but it is not a promise about every file.
+  /// What saying yes means, under the question: one short sentence, since a
+  /// student reads a sheet in passing and the subject above it matters more.
+  /// Kept to what is true: the sandbox limits a command, but it is not a
+  /// promise about every file.
   public static func consequence(for reason: WorkFolderApprovalReason) -> String {
     switch reason {
     case .readProtectedPlace, .readOutsideTheFolder:
-      return "What it reads is sent to the model on this Mac and saved in this conversation."
+      return "What it reads goes to the model on this Mac and stays in this chat."
     case .changeProtectedPlace, .changeOutsideTheFolder:
-      return "The file is changed right away, and Astronomical keeps no copy of how it was."
+      return "The change happens right away, with no copy kept of the old file."
     case .changeSelfRunningFile:
       return "This file runs by itself later, outside Astronomical. Allow it only if you asked for this change."
     case .runCommand:
-      return "The command runs on this Mac. It can change files only in this conversation's work folder, and it is kept away from where keys and passwords are usually stored."
+      return "It runs on this Mac and can change files only in the work folder."
     case .openWebPage:
-      return "Astronomical fetches this address from the internet, so the site sees the whole address. Check it holds nothing private."
+      return "The site sees the whole address, so check it holds nothing private."
     }
   }
 
-  /// Added to a sheet that offers "Stop Asking".
+  /// Added to a sheet that offers "Stop Asking", in the same paragraph.
   public static let stopAskingExplanation =
-    "Stop Asking lets Astro run commands, read outside the work folder and open web pages in this conversation without asking. It still asks before changing anything outside the work folder or touching where keys and passwords are kept."
+    "Stop Asking skips these questions in this chat, but still asks before changing files outside the work folder or opening where keys and passwords are kept."
 
   public static let allowTitle = "Allow"
   public static let stopAskingTitle = "Stop Asking in This Conversation"
