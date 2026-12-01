@@ -84,14 +84,7 @@ impl Inkling2InferenceExecution {
             [read_stretch.prefill_start..read_stretch.prefill_end]
             .to_vec();
         if read_stretch.prefill_end < prompt_token_count {
-            return model
-                .prefill_chunk_with_performance_attribution(
-                    &stretch_token_ids,
-                    active_request.next_position_tokens,
-                    &mut active_request.request_decoder_state,
-                    &mut active_request.performance_attribution,
-                )
-                .map_err(InferenceEngineError::from);
+            return model.read_prompt_chunk(active_request, &stretch_token_ids);
         }
         let final_logits = model.next_token_logits(active_request, &stretch_token_ids)?;
         let first_reply_token = active_request.build_generated_token(model, &final_logits)?;

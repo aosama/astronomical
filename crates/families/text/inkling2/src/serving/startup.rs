@@ -11,6 +11,7 @@ use text_generation::generation_loop::prompt_processing_chunk_sizer::PromptProce
 use text_generation::generation_loop::serving_artifact::TextServingArtifact;
 
 use crate::chat::{Inkling2GenerationProcessor, Inkling2RequestLimits};
+use crate::vision::PictureTiling;
 
 use super::engine::Inkling2TextEngine;
 use super::pack_artifact::ValidatedInkling2Artifact;
@@ -70,6 +71,8 @@ pub fn start_inkling2_chat(
         generation_processor.end_of_sequence_token_ids().to_vec(),
     )
     .map_err(|failure| Inkling2StartupError::Artifact(failure.to_string()))?;
+    let generation_processor =
+        with_pictures_when_served(generation_processor, &validated_artifact)?;
     let maximum_context_tokens = chat_start
         .maximum_context_tokens
         .min(validated_artifact.maximum_position_count());
@@ -102,6 +105,24 @@ pub fn start_inkling2_chat(
         generation_processor,
         inference_engine,
     })
+}
+
+/// A pack with a vision tower reads pictures, cut the way its tower reads
+/// them; a text-only pack refuses them.
+fn with_pictures_when_served(
+    generation_processor: Inkling2GenerationProcessor,
+    validated_artifact: &ValidatedInkling2Artifact,
+) -> Result<Inkling2GenerationProcessor, Inkling2StartupError> {
+    let Some(vision) = validated_artifact.description().vision else {
+        return Ok(generation_processor);
+    };
+    let tiling = PictureTiling {
+        patch_edge_pixels: u32::try_from(vision.patch_edge_pixels).unwrap_or(0),
+        merge_size: u32::try_from(vision.merge_size).unwrap_or(0),
+    };
+    generation_processor
+        .with_pictures(tiling, vision.stated_image_token_id)
+        .map_err(|failure| Inkling2StartupError::ChatFormat(failure.to_string()))
 }
 
 #[cfg(test)]

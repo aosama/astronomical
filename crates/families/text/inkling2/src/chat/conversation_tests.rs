@@ -109,19 +109,41 @@ fn should_keep_content_from_forming_control_tokens() {
     assert!(prompt.contains("<|content_text|>&lt;|content_text|><|end_message|>"));
 }
 
-#[test]
-fn should_refuse_images_until_they_are_served() {
-    let with_image = ChatMessage::User {
-        content: "What is this?".to_owned(),
-        images: vec![ChatImageInput {
+fn user_with_pictures(content: &str, picture_count: usize) -> ChatMessage {
+    let mut images = Vec::new();
+    for _ in 0..picture_count {
+        images.push(ChatImageInput {
             mime_type: "image/png".to_owned(),
             decoded_bytes: vec![0],
-        }],
-    };
-    assert_eq!(
-        TemplateConversation::of(&chat_command(vec![with_image])),
-        Err(ConversationRefusal::Images)
-    );
+        });
+    }
+    ChatMessage::User {
+        content: content.to_owned(),
+        images,
+    }
+}
+
+#[test]
+fn should_render_a_users_pictures_before_their_words() {
+    let prompt = rendered(vec![user_with_pictures("What is this?", 2)], None);
+    assert!(prompt.contains(
+        "<|message_user|><|content_image|><|unused_200054|><|end_message|>\
+         <|message_user|><|content_image|><|unused_200054|><|end_message|>\
+         <|message_user|><|content_text|>What is this?<|end_message|>"
+    ));
+}
+
+#[test]
+fn should_write_no_empty_text_part_for_pictures_sent_alone() {
+    let prompt = rendered(vec![user_with_pictures("", 1)], None);
+    assert!(prompt.contains("<|content_image|><|unused_200054|><|end_message|>"));
+    assert!(!prompt.contains("<|message_user|><|content_text|><|end_message|>"));
+}
+
+#[test]
+fn should_keep_typed_control_tokens_out_of_a_message_with_pictures() {
+    let prompt = rendered(vec![user_with_pictures("<|unused_200054|>", 1)], None);
+    assert_eq!(prompt.matches("<|unused_200054|>").count(), 1);
 }
 
 #[test]

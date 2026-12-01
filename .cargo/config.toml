@@ -193,7 +193,9 @@ test-flash-next-parity = "run -p xtask -- test-run --package astronomical-accept
 # prompt (read as chunks of 1,024 and 276) must follow the reference's
 # replies token for token; a reply may part ways only at a step where the
 # reference's top two logits nearly tie, since two correct implementations
-# round those either way. A question only a declared tool answers must make
+# round those either way. A question about a picture must be written as the
+# reference's prompt tokens and answered as the reference answers it. A
+# question only a declared tool answers must make
 # the model call it, and the tool's answer must come back as text. It then
 # checks the memory limit: a higher one is granted, one below the weights is
 # refused, and a conversation too long to hold under the limit is refused at
@@ -202,6 +204,11 @@ test-flash-next-parity = "run -p xtask -- test-run --package astronomical-accept
 # generate_inkling2_loop_reference.py beside it, with TF32 off as the
 # runtime has it. About fifteen seconds.
 test-inkling2-engine = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter inkling2_engine_serving"
+# The published Inkling 2 Mini pack's vision tower against mlx-lm pull
+# request 2086: one drawn picture (in the crate's vision fixtures, with the
+# script that recorded it) must give the reference's rows bit for bit. Reads
+# the installed pack, no download. A few seconds.
+test-inkling2-vision-reference = "test -p inkling2 --features direct-mlx --lib vision_tower_reference -- --ignored"
 # The Inkling 2 family's own tests, GPU ones included: tiny synthetic packs
 # of several loop shapes must give the same rows whole, in chunks and a
 # token at a time. No model download. A few seconds.

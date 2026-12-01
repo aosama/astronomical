@@ -12,18 +12,20 @@ use memory_policy::telemetry::{ExpertResidencyTelemetry, MlxActiveMemoryBreakdow
 use mlx_bridge::{MlxArray, MlxCompiledElementwiseGraphs};
 use model_primitives::PerformanceAttribution;
 use runtime_integration::{MlxMemoryLimits, MlxMemorySnapshot, MlxRuntime, MlxRuntimeError};
-use text_generation::RequestDecoderStateStack;
 use text_generation::engine_errors::{fatal_runtime_error, invalid_request_error};
 use text_generation::execution_error::TextExecutionError;
 use text_generation::model::TextServingModel;
 use text_generation::model::memory_breakdown::TextModelMemoryOwnership;
 use text_generation::model::text_model::TextModel;
+use text_generation::{RequestDecoderStateStack, TextInferenceRequest};
 
 use super::engine::Inkling2EngineRequest;
-use super::memory_budget::{RequestMemoryCost, ResidentMemoryBudget};
+use super::memory_budget::{PictureMemoryCost, RequestMemoryCost, ResidentMemoryBudget};
+use super::picture_tower::PictureTower;
 use crate::network::{GraphEvaluation, LanguageModel};
 use crate::plan::ForwardPlan;
 use crate::request_memory::Inkling2RequestMemory;
+use crate::vision::{PictureRowCursor, with_picture_rows};
 
 /// What a forward should hand back.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,6 +39,8 @@ enum ForwardOutput {
 pub struct Inkling2LoadedModel {
     runtime: MlxRuntime,
     model: LanguageModel,
+    /// The vision tower, when the pack has one.
+    picture_tower: Option<PictureTower>,
     compiled_elementwise_graphs: MlxCompiledElementwiseGraphs,
     memory_budget: ResidentMemoryBudget,
     /// The shell's per-layer decoder state, which this family leaves
@@ -49,6 +53,7 @@ impl Inkling2LoadedModel {
     pub(super) fn new(
         runtime: MlxRuntime,
         model: LanguageModel,
+        picture_tower: Option<PictureTower>,
         prompt_chunk_tokens: usize,
     ) -> Result<Self, InferenceEngineError> {
         let expert_bytes = model.expert_payload_bytes();
@@ -64,11 +69,18 @@ impl Inkling2LoadedModel {
                     &ForwardPlan::for_pack(description),
                 ),
                 prompt_chunk_tokens: prompt_chunk_tokens as u64,
+                picture_cost: match &picture_tower {
+                    Some(picture_tower) => {
+                        PictureMemoryCost::of(description, picture_tower.payload_bytes())
+                    }
+                    None => None,
+                },
             },
             shell_layer_layout: AstroDecoderStateCacheLayout::new(Vec::new())
                 .map_err(fatal_runtime_error)?,
             runtime,
             model,
+            picture_tower,
         })
     }
 
@@ -110,13 +122,88 @@ impl Inkling2LoadedModel {
     /// in force.
     pub(super) fn admit_request(
         &self,
-        prompt_tokens: usize,
-        output_tokens: usize,
+        inference_request: &TextInferenceRequest,
     ) -> Result<(), InferenceEngineError> {
         let limit_bytes = self.runtime.memory_limits().active_memory_limit_bytes() as u64;
         self.memory_budget
-            .admit_request(prompt_tokens as u64, output_tokens as u64, limit_bytes)
+            .admit_request(
+                inference_request.input_token_ids().len() as u64,
+                u64::from(inference_request.max_output_tokens()),
+                inference_request.processed_visual_images(),
+                limit_bytes,
+            )
             .map_err(|refusal| invalid_request_error(refusal.to_string()))
+    }
+
+    /// The rows a request's pictures become, one per region, or `None` for
+    /// a request without pictures. The tower lets go of its weights once
+    /// they are computed.
+    pub(super) fn picture_rows_of(
+        &mut self,
+        inference_request: &TextInferenceRequest,
+    ) -> Result<Option<MlxArray>, InferenceEngineError> {
+        let processed_images = inference_request.processed_visual_images();
+        if processed_images.is_empty() {
+            return Ok(None);
+        }
+        let picture_tower = self
+            .picture_tower
+            .as_mut()
+            .ok_or_else(|| invalid_request_error("this model does not accept images"))?;
+        let mut region_count = 0_usize;
+        for processed_image in processed_images {
+            region_count += processed_image.image_token_count_after_spatial_merge;
+        }
+        let image_token_id = inference_request.image_pad_token_id();
+        let mut image_token_count = 0_usize;
+        for token_id in inference_request.input_token_ids() {
+            if Some(*token_id) == image_token_id {
+                image_token_count += 1;
+            }
+        }
+        if image_token_count != region_count {
+            return Err(invalid_request_error(format!(
+                "the prompt has {image_token_count} image tokens for {region_count} picture regions"
+            )));
+        }
+        let picture_rows = picture_tower
+            .picture_rows(&self.runtime, processed_images)
+            .map_err(fatal_runtime_error)?;
+        Ok(Some(picture_rows))
+    }
+
+    /// Reads one prompt chunk that is not the prompt's last, putting the
+    /// request's picture rows in place of the chunk's image tokens.
+    pub(super) fn read_prompt_chunk(
+        &self,
+        request: &mut Inkling2EngineRequest,
+        token_ids: &[u32],
+    ) -> Result<(), InferenceEngineError> {
+        self.forward_request_chunk(request, token_ids, ForwardOutput::Nothing)?;
+        Ok(())
+    }
+
+    fn forward_request_chunk(
+        &self,
+        request: &mut Inkling2EngineRequest,
+        token_ids: &[u32],
+        forward_output: ForwardOutput,
+    ) -> Result<Option<MlxArray>, TextExecutionError> {
+        let picture_rows = match &request.visual_embeddings {
+            Some(picture_rows) => Some(PictureRowCursor {
+                picture_rows,
+                used_row_count: &mut request.consumed_visual_embedding_count,
+                image_token_id: request.image_pad_token_id,
+            }),
+            None => None,
+        };
+        self.forward(
+            token_ids,
+            picture_rows,
+            &mut request.request_decoder_state,
+            forward_output,
+            &mut request.performance_attribution,
+        )
     }
 
     /// Reads `token_ids` on top of what the request remembers and returns
@@ -126,12 +213,8 @@ impl Inkling2LoadedModel {
         request: &mut Inkling2EngineRequest,
         token_ids: &[u32],
     ) -> Result<MlxArray, InferenceEngineError> {
-        Ok(self.build_forward_chunk_with_performance_attribution(
-            token_ids,
-            request.next_position_tokens,
-            &mut request.request_decoder_state,
-            &mut request.performance_attribution,
-        )?)
+        self.forward_request_chunk(request, token_ids, ForwardOutput::NextTokenLogits)?
+            .ok_or_else(|| fatal_runtime_error("a forward asked for logits returned none"))
     }
 
     /// What a new request carries: the shell's stack with this family's
@@ -152,17 +235,13 @@ impl Inkling2LoadedModel {
         Ok(request_decoder_state)
     }
 
-    /// The one way tokens reach the network. A chunk of several tokens is
-    /// evaluated layer by layer so its many runs are never one graph; a
-    /// single token is left whole, which makes a reply token one
-    /// evaluation.
-    fn forward(
+    /// The chunk's embeddings, with its picture rows in place of its image
+    /// tokens when the request has pictures.
+    fn embedded(
         &self,
         token_ids: &[u32],
-        request_decoder_state: &mut RequestDecoderStateStack,
-        forward_output: ForwardOutput,
-        performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<Option<MlxArray>, TextExecutionError> {
+        picture_rows: Option<PictureRowCursor<'_>>,
+    ) -> Result<MlxArray, TextExecutionError> {
         let mut signed_token_ids = Vec::with_capacity(token_ids.len());
         for token_id in token_ids {
             signed_token_ids.push(i32::try_from(*token_id).map_err(|_| {
@@ -172,12 +251,36 @@ impl Inkling2LoadedModel {
                 }
             })?);
         }
+        let embeddings = self.model.embed_tokens(&self.runtime, &signed_token_ids)?;
+        match picture_rows {
+            Some(picture_rows) => Ok(with_picture_rows(
+                &self.runtime,
+                &embeddings,
+                token_ids,
+                picture_rows,
+            )?),
+            None => Ok(embeddings),
+        }
+    }
+
+    /// The one way tokens reach the network. A chunk of several tokens is
+    /// evaluated layer by layer so its many runs are never one graph; a
+    /// single token is left whole, which makes a reply token one
+    /// evaluation.
+    fn forward(
+        &self,
+        token_ids: &[u32],
+        picture_rows: Option<PictureRowCursor<'_>>,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        forward_output: ForwardOutput,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<Option<MlxArray>, TextExecutionError> {
         let graph_evaluation = if token_ids.len() > 1 {
             GraphEvaluation::AfterEachLayer
         } else {
             GraphEvaluation::Deferred
         };
-        let embeddings = self.model.embed_tokens(&self.runtime, &signed_token_ids)?;
+        let embeddings = self.embedded(token_ids, picture_rows)?;
         let output_rows = self.model.forward_chunk(
             &self.runtime,
             &embeddings,
@@ -225,14 +328,29 @@ impl TextServingModel for Inkling2LoadedModel {
     }
 
     fn vision_tower_resident_payload_bytes(&self) -> u64 {
-        0
+        self.picture_tower
+            .as_ref()
+            .map_or(0, PictureTower::resident_payload_bytes)
     }
 
     fn compiled_elementwise_graphs(&self) -> &MlxCompiledElementwiseGraphs {
         &self.compiled_elementwise_graphs
     }
 
-    fn release_vision_tower_after_image_request(&mut self) {}
+    /// Lets the tower's weights go once a request's pictures are rows, and
+    /// hands their buffers back, as the Qwen family does.
+    fn release_vision_tower_after_image_request(&mut self) {
+        let Some(picture_tower) = self.picture_tower.as_mut() else {
+            return;
+        };
+        // A failed release leaves the weights in memory until the next
+        // picture's release; serving goes on either way.
+        if let Ok(true) = picture_tower.release_read_weights(&self.runtime) {
+            let _ = self
+                .runtime
+                .synchronize_gpu_stream_and_clear_mlx_buffer_cache();
+        }
+    }
 }
 
 impl TextModelMemoryOwnership for Inkling2LoadedModel {
@@ -310,6 +428,7 @@ impl TextModel for Inkling2LoadedModel {
     ) -> Result<(), TextExecutionError> {
         self.forward(
             token_ids,
+            None,
             request_decoder_state,
             ForwardOutput::Nothing,
             performance_attribution,
@@ -326,6 +445,7 @@ impl TextModel for Inkling2LoadedModel {
     ) -> Result<MlxArray, TextExecutionError> {
         let next_token_logits = self.forward(
             token_ids,
+            None,
             request_decoder_state,
             ForwardOutput::NextTokenLogits,
             performance_attribution,

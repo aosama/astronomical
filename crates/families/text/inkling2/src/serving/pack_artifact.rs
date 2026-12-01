@@ -25,6 +25,9 @@ pub struct ValidatedInkling2Artifact {
     /// Bytes one more context token adds to the growing key and value
     /// slabs of the whole-context memory slots.
     context_bytes_per_token: usize,
+    /// The pack, read from its `config.json` once; the model is assembled
+    /// from this description rather than reading the file again.
+    description: PackDescription,
 }
 
 impl ValidatedInkling2Artifact {
@@ -51,12 +54,17 @@ impl ValidatedInkling2Artifact {
                     .stored_bytes_per_context_token,
             )
             .unwrap_or(usize::MAX),
+            description,
         })
     }
 
     #[must_use]
     pub fn model_directory(&self) -> &Path {
         &self.model_directory
+    }
+
+    pub(crate) fn description(&self) -> &PackDescription {
+        &self.description
     }
 }
 
@@ -77,7 +85,9 @@ impl TextServingArtifact for ValidatedInkling2Artifact {
         self.shard_count
     }
 
-    /// Images are refused until the vision tower is served.
+    /// No picture's rows are kept in the `astro_ssd_prompt_cache` yet: a
+    /// request's pictures run through the tower every time (issue #2775,
+    /// the step after images).
     fn persistent_visual_embedding_model_contract(
         &self,
     ) -> Option<PersistentVisualEmbeddingModelContract> {

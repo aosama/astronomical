@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use super::{AttentionSpan, LoopedCore, PackDescription};
 use crate::pack::refusal::PackRefusal;
 
-/// The language-model half of the first published pack's `config.json`.
+/// The first published pack's `config.json`, without its drafter section.
 fn published_config() -> Value {
     serde_json::from_str(include_str!("../fixtures/pack_config.json"))
         .expect("the pack config fixture is JSON")

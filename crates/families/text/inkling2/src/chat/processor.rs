@@ -5,17 +5,19 @@ use engine_core::model_generation_processor::{
     PreparedModelGeneration,
 };
 use ipc_protocol::{
-    ChatGenerationCommand, ChatGenerationFailureReason, ChatGenerationOutput,
+    ChatGenerationCommand, ChatGenerationFailureReason, ChatGenerationOutput, ChatMessage,
     ChatModelCapabilities, WorkerEvent,
 };
 use model_primitives::PerformanceAttribution;
-use text_generation::TextInferenceRequest;
+use text_generation::{ProcessedImage, TextInferenceRequest};
 
 use inkling2_discovery::INKLING2_CAPABILITIES;
 
 use super::chat_format::{Inkling2ChatFormat, Inkling2ChatFormatError};
 use super::conversation::TemplateConversation;
+use super::picture_prompt::PicturePrompt;
 use super::reply_reader::Inkling2ReplyReader;
+use crate::vision::PictureTiling;
 
 /// The sampling this family is published with, used when a request names
 /// neither: temperature 1 and no nucleus cut.
@@ -45,6 +47,15 @@ pub struct Inkling2GenerationProcessor {
     model_id: String,
     request_limits: Inkling2RequestLimits,
     performance_attribution_enabled: bool,
+    /// How a request's pictures are read, when the pack has a vision tower.
+    /// `None` refuses pictures.
+    picture_prompt: Option<PicturePrompt>,
+}
+
+/// A prompt as token ids, with the pictures its image tokens stand for.
+struct PreparedPrompt {
+    token_ids: Vec<u32>,
+    processed_images: Vec<ProcessedImage>,
 }
 
 impl Inkling2GenerationProcessor {
@@ -74,7 +85,21 @@ impl Inkling2GenerationProcessor {
             model_id: model_id.to_owned(),
             request_limits,
             performance_attribution_enabled,
+            picture_prompt: None,
         }
+    }
+
+    /// Reads pictures for a pack with a vision tower cut by `tiling`. The
+    /// image token is the tokenizer's placeholder, which a pack that names
+    /// an image token id must agree with.
+    pub(crate) fn with_pictures(
+        mut self,
+        tiling: PictureTiling,
+        stated_image_token_id: Option<u32>,
+    ) -> Result<Self, Inkling2ChatFormatError> {
+        let image_token_id = self.chat_format.image_token_id(stated_image_token_id)?;
+        self.picture_prompt = Some(PicturePrompt::new(tiling, image_token_id));
+        Ok(self)
     }
 
     /// The tokens that end a reply.
@@ -121,21 +146,54 @@ impl Inkling2GenerationProcessor {
         Ok(())
     }
 
-    fn prompt_token_ids(
+    fn prepared_prompt(
         &self,
         chat_generation_command: &ChatGenerationCommand,
-    ) -> Result<Vec<u32>, ChatGenerationFailureReason> {
+    ) -> Result<PreparedPrompt, ChatGenerationFailureReason> {
         let conversation = TemplateConversation::of(chat_generation_command)
             .map_err(|refusal| ChatGenerationFailureReason::invalid_request(refusal.to_string()))?;
         let rendered_prompt = self
             .chat_format
             .rendered_prompt(&conversation.messages, conversation.variables)
             .map_err(|failure| ChatGenerationFailureReason::invalid_request(failure.to_string()))?;
-        let prompt_token_ids = self
+        let (expanded_prompt, processed_images) =
+            self.with_pictures_read(chat_generation_command, rendered_prompt)?;
+        let token_ids = self
             .chat_format
-            .prompt_token_ids(&rendered_prompt)
+            .prompt_token_ids(&expanded_prompt)
             .map_err(|failure| ChatGenerationFailureReason::invalid_request(failure.to_string()))?;
-        let total_context_tokens = prompt_token_ids.len().saturating_add(usize::from(
+        self.check_context_window(token_ids.len(), chat_generation_command)?;
+        Ok(PreparedPrompt {
+            token_ids,
+            processed_images,
+        })
+    }
+
+    /// The prompt with its image placeholders expanded and its pictures
+    /// read, or the prompt as it is when the request has no pictures.
+    fn with_pictures_read(
+        &self,
+        chat_generation_command: &ChatGenerationCommand,
+        rendered_prompt: String,
+    ) -> Result<(String, Vec<ProcessedImage>), ChatGenerationFailureReason> {
+        if !has_pictures(chat_generation_command) {
+            return Ok((rendered_prompt, Vec::new()));
+        }
+        let picture_prompt = self.picture_prompt.as_ref().ok_or_else(|| {
+            ChatGenerationFailureReason::invalid_request("this model does not accept images")
+        })?;
+        let prepared = picture_prompt
+            .prepared(chat_generation_command, &rendered_prompt)
+            .map_err(|refusal| ChatGenerationFailureReason::invalid_request(refusal.to_string()))?;
+        Ok((prepared.expanded_prompt, prepared.processed_images))
+    }
+
+    fn check_context_window(
+        &self,
+        prompt_token_count: usize,
+        chat_generation_command: &ChatGenerationCommand,
+    ) -> Result<(), ChatGenerationFailureReason> {
+        let total_context_tokens = prompt_token_count.saturating_add(usize::from(
             chat_generation_command.settings.max_output_tokens,
         ));
         if total_context_tokens > self.request_limits.context_window as usize {
@@ -145,8 +203,33 @@ impl Inkling2GenerationProcessor {
                 maximum_context_tokens: self.request_limits.context_window,
             });
         }
-        Ok(prompt_token_ids)
+        Ok(())
     }
+
+    /// The request with its pictures and the id their tokens have.
+    fn with_pictures_attached(
+        &self,
+        inference_request: TextInferenceRequest,
+        processed_images: Vec<ProcessedImage>,
+    ) -> TextInferenceRequest {
+        match &self.picture_prompt {
+            Some(picture_prompt) if !processed_images.is_empty() => inference_request
+                .with_processed_visual_images(processed_images)
+                .with_image_pad_token_id(picture_prompt.image_token_id),
+            _ => inference_request,
+        }
+    }
+}
+
+fn has_pictures(chat_generation_command: &ChatGenerationCommand) -> bool {
+    for chat_message in &chat_generation_command.messages {
+        if let ChatMessage::User { images, .. } = chat_message
+            && !images.is_empty()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 impl ModelGenerationProcessor for Inkling2GenerationProcessor {
@@ -159,7 +242,7 @@ impl ModelGenerationProcessor for Inkling2GenerationProcessor {
             capabilities: ChatModelCapabilities {
                 supports_reasoning: INKLING2_CAPABILITIES.reasoning,
                 supports_tool_calls: INKLING2_CAPABILITIES.tool_calls,
-                has_vision: INKLING2_CAPABILITIES.images,
+                has_vision: INKLING2_CAPABILITIES.images && self.picture_prompt.is_some(),
                 max_input_tokens: self.request_limits.context_window.saturating_sub(1),
                 max_output_tokens: self.request_limits.max_output_tokens,
                 context_window: self.request_limits.context_window,
@@ -173,14 +256,14 @@ impl ModelGenerationProcessor for Inkling2GenerationProcessor {
         chat_generation_command: &ChatGenerationCommand,
     ) -> PreparedInkling2Generation {
         self.check_request_shape(chat_generation_command)?;
-        let prompt_token_ids = self.prompt_token_ids(chat_generation_command)?;
+        let prepared_prompt = self.prepared_prompt(chat_generation_command)?;
         let settings = &chat_generation_command.settings;
         // The model opens and closes its own reasoning message, so the reply
         // does not start inside one and the loop enforces no thinking
         // budget; the prompt's effort level is what a budget of zero changes.
         let inference_request = TextInferenceRequest::new_sampling(
             chat_generation_command.request_id,
-            prompt_token_ids,
+            prepared_prompt.token_ids,
             settings.max_output_tokens,
             settings
                 .temperature_thousandths
@@ -197,6 +280,8 @@ impl ModelGenerationProcessor for Inkling2GenerationProcessor {
                 .unwrap_or(NEUTRAL_REPETITION_PENALTY_THOUSANDTHS),
         )
         .with_performance_attribution(self.request_performance_attribution());
+        let inference_request =
+            self.with_pictures_attached(inference_request, prepared_prompt.processed_images);
         Ok(PreparedModelGeneration::new(
             inference_request,
             Inkling2ReplyReader::default(),
