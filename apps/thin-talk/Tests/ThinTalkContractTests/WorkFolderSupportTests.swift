@@ -27,12 +27,12 @@ final class WorkFolderToolPolicyTests: XCTestCase {
     XCTAssertNil(asks(.look(place(".git/config"))))
   }
 
-  func test_should_always_ask_before_a_command_and_remember_only_that_exact_command() {
+  func test_should_ask_before_a_command_until_commands_are_allowed_for_that_conversation() {
     var policy = WorkFolderToolPolicy()
     XCTAssertEqual(asks(.runCommand("python3 main.py"), in: policy), "python3 main.py")
     policy.allowInConversation(.runCommand("python3 main.py"), conversationID: "c1")
     XCTAssertNil(asks(.runCommand("python3 main.py"), in: policy))
-    XCTAssertNotNil(asks(.runCommand("python3 main.py; rm -rf ."), in: policy))
+    XCTAssertNil(asks(.runCommand("git status"), in: policy), "the allowance covers every command, not one")
     XCTAssertEqual(policy.decision(for: .runCommand("python3 main.py"), conversationID: "c2"), .ask(question: "Let Astro run this command?", subject: "python3 main.py"))
   }
 
@@ -102,6 +102,14 @@ final class WorkFolderStoreTests: XCTestCase {
     XCTAssertEqual(reopenedStore.setting(for: "c1"), WorkFolderStore.Setting(chosenFolderPath: chosenFolder.path, commandsMayUseInternet: true))
     XCTAssertEqual(try reopenedStore.workFolder(for: "c1"), WorkFolder(rootURL: chosenFolder))
     XCTAssertEqual(reopenedStore.setting(for: "c2"), WorkFolderStore.Setting())
+  }
+
+  func test_should_keep_always_allow_across_instances_and_load_a_file_written_before_it_existed() throws {
+    try store.update("c1") { $0.commandsRunWithoutAsking = true }
+    XCTAssertTrue(WorkFolderStore(directory: directory).setting(for: "c1").commandsRunWithoutAsking)
+    try #"{"old": {"commandsMayUseInternet": true}}"#.write(
+      to: directory.appendingPathComponent("work-folders.json"), atomically: true, encoding: .utf8)
+    XCTAssertEqual(WorkFolderStore(directory: directory).setting(for: "old"), WorkFolderStore.Setting(commandsMayUseInternet: true))
   }
 
   func test_should_say_a_chosen_folder_is_gone_instead_of_recreating_it() throws {

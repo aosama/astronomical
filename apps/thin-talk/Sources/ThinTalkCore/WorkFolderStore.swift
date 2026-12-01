@@ -13,10 +13,24 @@ public final class WorkFolderStore: @unchecked Sendable {
     /// The folder the person chose, or nil for the conversation's own.
     public var chosenFolderPath: String?
     public var commandsMayUseInternet: Bool
+    /// True once the person chose to stop being asked before each command
+    /// in this conversation. Commands still run inside the sandbox, which
+    /// is what contains them; the question only informs.
+    public var commandsRunWithoutAsking: Bool
 
-    public init(chosenFolderPath: String? = nil, commandsMayUseInternet: Bool = false) {
+    public init(chosenFolderPath: String? = nil, commandsMayUseInternet: Bool = false, commandsRunWithoutAsking: Bool = false) {
       self.chosenFolderPath = chosenFolderPath
       self.commandsMayUseInternet = commandsMayUseInternet
+      self.commandsRunWithoutAsking = commandsRunWithoutAsking
+    }
+
+    /// Read field by field so a file written before a field existed still
+    /// loads, with that field at its default.
+    public init(from decoder: Decoder) throws {
+      let fields = try decoder.container(keyedBy: CodingKeys.self)
+      chosenFolderPath = try fields.decodeIfPresent(String.self, forKey: .chosenFolderPath)
+      commandsMayUseInternet = try fields.decodeIfPresent(Bool.self, forKey: .commandsMayUseInternet) ?? false
+      commandsRunWithoutAsking = try fields.decodeIfPresent(Bool.self, forKey: .commandsRunWithoutAsking) ?? false
     }
   }
 

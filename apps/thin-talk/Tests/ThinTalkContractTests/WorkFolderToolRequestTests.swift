@@ -115,6 +115,15 @@ final class WorkFolderToolHostTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: "/tmp/outside.txt"))
   }
 
+  func test_should_run_a_command_without_asking_once_the_conversation_always_allows_them() async throws {
+    try WorkFolderStore(directory: directory).update("c1") { $0.commandsRunWithoutAsking = true }
+    let toolHost = host()
+    let allowed = await toolHost.perform(toolName: "bash", arguments: ["command": "echo ran-without-asking"], conversationID: "c1", callID: "1")
+    XCTAssertEqual(allowed, ["outcome": "done", "text": "ran-without-asking"])
+    let otherConversation = await toolHost.perform(toolName: "bash", arguments: ["command": "echo hi"], conversationID: "c2", callID: "2")
+    XCTAssertEqual(otherConversation["outcome"], "unavailable", "another conversation is still asked, and no window can ask here")
+  }
+
   func test_should_refuse_everything_without_a_conversation_or_in_a_build_that_cannot_reach_files() async {
     let noConversation = await host().perform(toolName: "ls", arguments: [:], conversationID: "", callID: "1")
     XCTAssertEqual(noConversation["outcome"], "unavailable")

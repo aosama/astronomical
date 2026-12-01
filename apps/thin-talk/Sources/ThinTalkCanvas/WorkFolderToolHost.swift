@@ -69,7 +69,14 @@ final class WorkFolderToolHost {
     let folderMenu = NSMenu()
     let chooseItem = folderMenu.addItem(withTitle: "Work in a Folder…", action: nil, keyEquivalent: "")
     let revealItem = folderMenu.addItem(withTitle: "Show Work Folder in Finder", action: nil, keyEquivalent: "")
+    folderMenu.addItem(.separator())
+    // Checked while the app asks. This is where "always allow" is undone.
+    let askItem = folderMenu.addItem(withTitle: "Ask Before Running Commands", action: nil, keyEquivalent: "")
+    askItem.state = store.setting(for: conversationID).commandsRunWithoutAsking ? .off : .on
     let pickedItem = MenuChoice.pick(from: folderMenu, in: view)
+    if pickedItem === askItem {
+      try? store.update(conversationID) { $0.commandsRunWithoutAsking.toggle() }
+    }
     if pickedItem === chooseItem {
       await chooseFolder(conversationID: conversationID, window: window)
     } else if pickedItem === revealItem, let workFolder = try? store.workFolder(for: conversationID) {
@@ -109,13 +116,13 @@ final class WorkFolderToolHost {
     do {
       let workFolder = try store.workFolder(for: conversationID)
       let request = try WorkFolderToolRequest(toolName: toolName, arguments: arguments, workFolder: workFolder, homeDirectory: homeDirectory)
-      if case .ask(let question, let subject) = policy.decision(for: request.approvalCall, conversationID: conversationID) {
+      if case .ask(let question, let subject) = decision(for: request, conversationID: conversationID) {
         guard let window = windowProvider(), window.isVisible else {
           return ["outcome": "unavailable", "reason": "the conversation window is closed"]
         }
         switch await ask(question: question, subject: subject, request: request, conversationID: conversationID, window: window, callID: callID) {
         case .allowedOnce: break
-        case .allowedInConversation: policy.allowInConversation(request.approvalCall, conversationID: conversationID)
+        case .allowedInConversation: rememberAllowance(for: request, conversationID: conversationID)
         case .declined: return ["outcome": "refused"]
         case .stoppedByPage: return ["outcome": "cancelled"]
         }
@@ -125,6 +132,25 @@ final class WorkFolderToolHost {
       return ["outcome": "failed", "reason": toolError.message]
     } catch {
       return ["outcome": "failed", "reason": error.localizedDescription]
+    }
+  }
+
+  /// The policy's answer, after the one allowance that is kept on disk: a
+  /// conversation where the person chose not to be asked before commands
+  /// stays that way after the app is quit, since a project is worked on
+  /// over many days.
+  private func decision(for request: WorkFolderToolRequest, conversationID: String) -> WorkFolderToolPolicy.Decision {
+    if case .runCommand = request, store.setting(for: conversationID).commandsRunWithoutAsking {
+      return .goAhead
+    }
+    return policy.decision(for: request.approvalCall, conversationID: conversationID)
+  }
+
+  private func rememberAllowance(for request: WorkFolderToolRequest, conversationID: String) {
+    if case .runCommand = request {
+      try? store.update(conversationID) { $0.commandsRunWithoutAsking = true }
+    } else {
+      policy.allowInConversation(request.approvalCall, conversationID: conversationID)
     }
   }
 

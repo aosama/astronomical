@@ -102,7 +102,7 @@ public enum WorkFolderToolRequest: Sendable {
     case .write, .edit:
       return "The file is changed right away. Astronomical keeps no copy of how it was."
     case .runCommand:
-      return "The command runs on this Mac. It can change files only in this conversation's work folder, and it cannot read your keys or passwords."
+      return "The command runs on this Mac. It can change files only in this conversation's work folder, and it cannot read your keys or passwords. That holds for every command, including ones you are not asked about."
     case .openWebPage:
       return "Astronomical fetches the page from the internet, so the site sees a visit from this Mac. Nothing from your conversation is sent with it."
     }
@@ -111,7 +111,7 @@ public enum WorkFolderToolRequest: Sendable {
   /// The middle button: what "for this conversation" covers for this call.
   public var rememberedChoiceTitle: String {
     switch self {
-    case .runCommand: return "Allow This Command in This Conversation"
+    case .runCommand: return "Always Allow Commands in This Conversation"
     case .openWebPage: return "Allow Web Pages in This Conversation"
     default: return "Allow in This Conversation"
     }

@@ -64,7 +64,9 @@ Decided in native code, per call, with paths compared after resolving symbolic l
 | `bash` | asks | asks |
 | `fetch` | asks once a conversation | |
 
-A sheet names the exact command, path or address and offers "Allow", "Allow in This Conversation" and "Don't Allow". For `bash`, "in This Conversation" covers that same command text only, never all commands. Answers are remembered until the app quits, as for today's tools.
+A sheet names the exact command, path or address and offers "Allow", an "in This Conversation" choice and "Don't Allow".
+
+For `bash` the middle choice is "Always Allow Commands in This Conversation": every later command in that conversation runs without a sheet. Being asked before each command made real work impossible in the first hand test, and the sandbox, not the question, is what limits a command. This choice is kept with the conversation, so it survives quitting the app, and the folder button's menu has "Ask Before Running Commands" to turn asking back on. Other answers are remembered until the app quits, as for today's tools.
 
 ### 3.4 What a command can reach
 

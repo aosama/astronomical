@@ -53,14 +53,16 @@ public struct WorkFolderToolPolicy: Sendable {
     allowedKeysByConversation[conversationID, default: []].insert(Self.rememberedKey(for: toolCall))
   }
 
-  /// What an allowance covers. A command is remembered by its exact text,
-  /// so allowing `python3 main.py` never allows another command; web pages
-  /// are allowed as a whole, because a page leads to the next.
+  /// What an allowance covers. Commands are allowed as a whole: being
+  /// asked before each one made the tools unusable for real work, and the
+  /// sandbox, not the question, is what limits a command. Web pages are
+  /// allowed as a whole too, because a page leads to the next. A path
+  /// outside the work folder is allowed one path at a time.
   private static func rememberedKey(for toolCall: WorkFolderToolCall) -> String {
     switch toolCall {
     case .look(let location): return "look\u{0}\(location.fileURL.path)"
     case .change(let location): return "change\u{0}\(location.fileURL.path)"
-    case .runCommand(let command): return "run\u{0}\(command)"
+    case .runCommand: return "run"
     case .openWebPage: return "web"
     }
   }
