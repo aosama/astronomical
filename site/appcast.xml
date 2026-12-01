@@ -4,48 +4,40 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.141</title>
-            <pubDate>Mon, 30 Nov 2026 18:04:36 -0800</pubDate>
-            <sparkle:version>2726</sparkle:version>
-            <sparkle:shortVersionString>0.2.141</sparkle:shortVersionString>
+            <title>0.2.142</title>
+            <pubDate>Mon, 30 Nov 2026 20:10:30 -0800</pubDate>
+            <sparkle:version>2730</sparkle:version>
+            <sparkle:shortVersionString>0.2.142</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.141).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.142).
 
 ## What's new
 
-**Ground Control, a built-in helper.** The chat window's corner menu has a new entry, "Chat for setup help". It opens a conversation that helps you set up Astronomical, work out why something is not behaving, and connect a coding tool. It answers from Astronomical's own guide and can look at the running app. It runs on the Ternary Bonsai 9B model; if that model is not on your Mac yet, it tells you where to get it.
+**Astro can now work on files and code in a folder.** In the chat window, Astro can read files (text, code, PDFs, Word documents and pictures), write and edit them, list and search a folder, run programs and git, and read a web page. It is built for students and anyone learning to code with a model that runs on their own Mac.
 
-**Connect OpenCode, Pi and Grok CLI without editing a file.** Ask the helper to connect one of them. Astronomical shows you the exact change to that tool's settings file, writes it only after you agree, and keeps a copy so you can ask to undo it. Everything else in the file, including your comments, stays as you wrote it. The helper can also tell you when a connected tool's list of models no longer matches the models you have.
-
-**Settings and help in the sidebar's corner.** A menu at the bottom of the sidebar holds Settings, Get more models, the helper, Join the community, Report a problem and Help on the web. Settings has a back link and a close button, and each conversation has a visible "more" button.
-
-**Private on your Mac.** Astronomical now sends nothing about itself. The problem report sender and the once-a-day count are gone, along with the third-party error reporting library. When something fails, the app shows you the report, and you decide whether to copy it, post it as a GitHub issue, ask on Discord, or dismiss it.
-
-## Fixes
-
-- Closing Settings while a problem report was being written no longer leaves that report waiting.
-- The invitation to the community no longer appears while a failure is on screen.
-- Astro no longer says it can run code and then draws a picture. A note meant for coding agents was reaching the chat window; it no longer does, and Astro is told plainly what it can and cannot do.
+- Each conversation works in a folder you choose with the folder button beside the message box, or in a new dated folder in Documents/Astronomical the first time Astro needs one.
+- Astro asks before it runs a command, opens a web page or touches anything outside the work folder. Choose "Stop Asking in This Conversation" to let it work without a click per step; the folder button's menu turns asking back on.
+- Places that hold keys and passwords, Astronomical's own settings, changes outside the work folder and files that run by themselves later are asked about every time.
+- Commands run in a macOS sandbox: they change files only in the work folder and temporary folders, cannot read where secrets are kept, cannot drive other apps or start background jobs, and use the internet only when you allow it.
+- The web page tool opens only pages on the public internet.
+- If a command needs Apple's free command line developer tools and they are not installed, Astronomical starts Apple's installer and explains what to do.
 
 ## Compatibility
 
-- Your conversations, models, downloads and settings are kept.
-- The `sharing` section of `config.json` is retired. A settings file that still has it loads as before.
-- The local API gains `GET /v1/skill`. Nothing was removed.
+- Your conversations, models and settings are kept.
+- The work folder tools are part of the direct download. The Mac App Store version cannot reach your files, so there the tools say they are unavailable.
 
 ## Distribution
 
-This release is signed with a Developer ID, notarized by Apple and stapled. The update feed is signed.
-
-The issues this release addresses were opened by the maintainer.
+Astronomical is signed with a Developer ID certificate, notarized by Apple and delivered through the signed Sparkle update feed.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.141/Astronomical-0.2.141-macOS-arm64.dmg" length="28698913" type="application/octet-stream" sparkle:edSignature="NDfaMYBXlD6Via8uJMpuvgvnuFj/FLtjziZGUd7dU7y7I7rhsBn+K7gK0eC2lUaqUUX4bwvVmrBUxCxEyFouDQ=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.142/Astronomical-0.2.142-macOS-arm64.dmg" length="28837516" type="application/octet-stream" sparkle:edSignature="RTGnGAPtuRo3Mk++RET6N4P1cT/qyuIdooIUdz/uuQ8VaGy9NFC8oYNBklMfAkCFbYvbwFYf7WnVg0PqqDQwAQ=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: HOCNTqruchGkpwkUSTod2b4BCU7hdQWWAu8/S8qgV7XIyGoHDwUbIOeKcClxgKQsMnazEkhEH2meJ9Qh+3M1BQ==
-length: 3708
+edSignature: v5q0L3HaH44gjbHd1a1C+u72CdjdfVkOS31oCZ8OlzrbjzP9tu5KruowkT7LeM4SxyqJCepfeazND10UnMqTCg==
+length: 3147
 -->
