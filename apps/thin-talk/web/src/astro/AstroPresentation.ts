@@ -23,8 +23,13 @@ export interface AstroPresentationTargets {
  */
 export function applyAstroPresentation(targets: AstroPresentationTargets, persona: TranscriptPersona): void {
   targets.appRoot.classList.toggle("app--astro", persona.isAstroShown);
+  // The helper runs on its own model, so the picker would offer a choice
+  // that changes nothing in this conversation.
+  targets.appRoot.classList.toggle("app--helper", persona.isAstroShown && persona.helperName !== null);
   targets.transcript.setPersona(persona);
   targets.pictureModelGuidance.setAstroShown(persona.isAstroShown);
-  targets.composer.setIdlePlaceholder(persona.isAstroShown ? ASTRO_COMPOSER_PLACEHOLDER : targets.composer.markupIdlePlaceholder);
-  targets.composer.setAssistantName(persona.isAstroShown ? ASTRO_NAME : null);
+  const answererName = persona.helperName ?? ASTRO_NAME;
+  const shownPlaceholder = persona.helperName !== null ? `Ask ${persona.helperName} about Astronomical` : ASTRO_COMPOSER_PLACEHOLDER;
+  targets.composer.setIdlePlaceholder(persona.isAstroShown ? shownPlaceholder : targets.composer.markupIdlePlaceholder);
+  targets.composer.setAssistantName(persona.isAstroShown ? answererName : null);
 }

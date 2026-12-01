@@ -411,6 +411,7 @@ fn core_api_routes() -> Router<ApplicationState> {
         .route("/health", get(health_check))
         .route("/ready", get(readiness_check))
         .route("/v1/status", get(status_check))
+        .route("/v1/skill", get(crate::rest::skill_guide::show_skill_guide))
         .route(
             "/v1/ssd-prompt-cache/stats",
             get(astro_ssd_prompt_cache_stats),

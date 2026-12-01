@@ -24,6 +24,15 @@ const GLYPH_BY_IDEA_KIND: Readonly<Record<HomeIdeaKind, SkillCardKind>> = {
   [HomeIdeaKind.READ]: SkillCardKind.READ,
 };
 
+/** What people most often ask the helper, each one a question it can answer
+ * by reading the guide and looking at the app. */
+const HELPER_IDEAS: readonly HomeIdea[] = [
+  { kind: HomeIdeaKind.WRITE, prompt: "Is everything working as it should?", needsImageModel: false },
+  { kind: HomeIdeaKind.WRITE, prompt: "Which model is best for this Mac?", needsImageModel: false },
+  { kind: HomeIdeaKind.READ, prompt: "Help me connect a coding tool to Astronomical", needsImageModel: false },
+  { kind: HomeIdeaKind.WRITE, prompt: "Replies are slow. What can I do?", needsImageModel: false },
+];
+
 /**
  * Astro's home: what an empty conversation looks like once Astro is shown.
  *
@@ -80,6 +89,20 @@ export class AstroHomeView {
     this.greeting.textContent = astroLine(AstroMoment.HOME_GREETING, profile.nickname);
     this.prompt.textContent = astroLine(AstroMoment.HOME_PROMPT, profile.nickname);
     this.renderIdeas(homeIdeasFor(new Date()));
+    this.replaceFollowUp(null);
+    void this.offerChatModelIfMissing(profile);
+  }
+
+  /** Ground Control's home: an empty helper conversation says who the helper
+   * is and offers the things people most often need help with. */
+  public showHelper(profile: AstroProfile, helperName: string): void {
+    this.profile = profile;
+    this.emptyState.classList.add("empty-state--astro");
+    this.home.hidden = false;
+    this.belowComposer.hidden = false;
+    this.greeting.textContent = helperName;
+    this.prompt.textContent = "Help with setting up Astronomical, fixing a problem, or connecting a coding tool.";
+    this.renderIdeas(HELPER_IDEAS);
     this.replaceFollowUp(null);
     void this.offerChatModelIfMissing(profile);
   }

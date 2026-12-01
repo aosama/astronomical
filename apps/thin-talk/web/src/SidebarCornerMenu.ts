@@ -5,6 +5,7 @@ import { makeElement } from "./astro/AstroDom";
 export interface CornerMenuActions {
   openSettings: () => void;
   openModelsPage: () => void;
+  askGroundControl: () => void;
   openCommunity: () => void;
   reportProblem: () => void;
   openHelp: () => void;
@@ -25,22 +26,25 @@ interface CornerMenuItem {
 const GLYPH_PATHS = {
   settings: "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM19.4 13a7.6 7.6 0 0 0 0-2l2-1.6-2-3.4-2.4 1a7.4 7.4 0 0 0-1.7-1L15 3.5h-4l-.4 2.5a7.4 7.4 0 0 0-1.7 1l-2.4-1-2 3.4L6.6 11a7.6 7.6 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7.4 7.4 0 0 0 1.7 1l.4 2.5h4l.4-2.5a7.4 7.4 0 0 0 1.7-1l2.4 1 2-3.4z",
   models: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM12 12l8-4.5M12 12v9M12 12L4 7.5",
+  groundControl: "M4 5h16v10H9l-5 4zM9 9h6M9 12h4",
   community: "M8 9h.01M16 9h.01M5 18l1.5-3A8 6.5 0 1 1 12 18.5c-1.4 0-2.8-.3-4-.8z",
   report: "M4 5h16v11H9l-5 4zM12 8v4M12 15h.01",
   help: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5v.4M12 17h.01",
   chevron: "M7 14l5-5 5 5",
 } as const;
 
-/** The items above the line lead into the app; those below lead to people. */
+/** The items above the line lead into the app; those below lead to help:
+ * first the helper on this Mac, then people, then the website. */
 const MENU_GROUPS: ReadonlyArray<ReadonlyArray<CornerMenuItem>> = [
   [
     { label: "Settings", testID: "corner-menu-settings", glyphPath: GLYPH_PATHS.settings, shortcut: "⌘,", act: (actions) => actions.openSettings() },
     { label: "Get more models", testID: "corner-menu-models", glyphPath: GLYPH_PATHS.models, act: (actions) => actions.openModelsPage() },
   ],
   [
+    { label: "Chat for setup help", testID: "corner-menu-ground-control", glyphPath: GLYPH_PATHS.groundControl, act: (actions) => actions.askGroundControl() },
     { label: "Join the community", testID: "corner-menu-community", glyphPath: GLYPH_PATHS.community, act: (actions) => actions.openCommunity() },
     { label: "Report a problem", testID: "corner-menu-report", glyphPath: GLYPH_PATHS.report, act: (actions) => actions.reportProblem() },
-    { label: "Help", testID: "corner-menu-help", glyphPath: GLYPH_PATHS.help, act: (actions) => actions.openHelp() },
+    { label: "Help on the web", testID: "corner-menu-help", glyphPath: GLYPH_PATHS.help, act: (actions) => actions.openHelp() },
   ],
 ];
 

@@ -80,3 +80,11 @@ test("should_invite_once_when_no_answer_or_a_damaged_one_was_saved", () => {
   assert.equal(AstroProfile.fromPlain({ nickname: "Maya" }).hasAnsweredCommunityInvite, false, "a profile saved before the invitation existed");
   assert.equal(AstroProfile.fromPlain({ hasAnsweredCommunityInvite: "yes" }).hasAnsweredCommunityInvite, false);
 });
+
+test("should_keep_the_helper_conversation_with_the_profile_only_once_there_is_one", () => {
+  const freshProfile = AstroProfile.fromPlain({});
+  assert.equal(freshProfile.groundControlConversationID, "");
+  assert.equal("groundControlConversationID" in (freshProfile.toPlain() as Record<string, unknown>), false);
+  const linkedProfile = freshProfile.withGroundControlConversation("helper-conversation");
+  assert.equal(AstroProfile.fromPlain(linkedProfile.toPlain()).groundControlConversationID, "helper-conversation");
+});

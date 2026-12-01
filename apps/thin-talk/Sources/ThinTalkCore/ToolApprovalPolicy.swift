@@ -5,8 +5,10 @@ import Foundation
 /// conversation.
 ///
 /// The allowlist is fixed here, in native code: the page names the tool it
-/// wants, but only these names can ever reach a sheet or an open panel, so a
-/// page that renders model output cannot invent a new capability. "Allow for
+/// wants, but only these names can ever reach this policy's sheet or an open
+/// panel, so a page that renders model output cannot invent a new
+/// capability. Connecting a coding tool is the one other thing that asks,
+/// and it keeps its own fixed list (`CodingTool`) for the same reason. "Allow for
 /// This Conversation" is remembered only while the app runs, so every launch
 /// asks again.
 public struct ToolApprovalPolicy: Sendable {

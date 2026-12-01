@@ -178,3 +178,9 @@
     animation: none;
   }
 }
+
+/* Ground Control always answers on its own model, so its conversation shows
+   no model picker: a choice there would change nothing. */
+#app.app--helper .composer__model {
+  display: none;
+}

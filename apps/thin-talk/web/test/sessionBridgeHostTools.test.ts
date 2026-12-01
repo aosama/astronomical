@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { SessionBridgeRequest } from "../src/SessionBridgeRequest";
 import { scriptedBridge } from "./support/scriptedBridge";
 
 async function hostToolUseFor(hostAnswer: unknown): Promise<unknown> {
@@ -33,4 +34,15 @@ test("should_not_call_the_host_when_already_stopped", async () => {
   };
   await assert.rejects(bridge.useHostTool("read_file", "c1", stopController.signal), /was stopped/);
   assert.deepEqual(sentOps, []);
+});
+
+test("should_ask_the_host_to_connect_a_coding_tool_and_keep_only_its_text_fields", async () => {
+  const sentRequests: SessionBridgeRequest[] = [];
+  const bridge = scriptedBridge({ connectCodingTool: { outcome: "connected", tool: "Pi", modelCount: 3, nextStep: null } }, sentRequests);
+  assert.deepEqual(await bridge.connectCodingTool("pi", "connect", new AbortController().signal), { outcome: "connected", tool: "Pi" });
+  assert.deepEqual(sentRequests[0]?.payload, { toolName: "pi", action: "connect" });
+});
+
+test("should_answer_with_no_fields_when_the_host_sends_nothing_usable", async () => {
+  assert.deepEqual(await scriptedBridge({ connectCodingTool: null }).connectCodingTool("pi", "check", new AbortController().signal), {});
 });
