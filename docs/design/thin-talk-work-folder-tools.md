@@ -62,27 +62,31 @@ Decided in native code, per call, with paths compared after resolving symbolic l
 | `read`, `ls`, `grep` | goes ahead | asks |
 | `write`, `edit` | goes ahead | asks |
 | `bash` | asks | asks |
-| `fetch` | asks | |
+| `fetch` | asks, and only for pages on the public internet | |
 
 A sheet names the exact command, path or address and offers "Allow", "Stop Asking in This Conversation" and "Don't Allow".
 
 **Stop Asking** turns every question above off for that conversation: commands, files outside the work folder and web pages all go ahead. Asking before each step made real work impossible in the first hand tests: a model exploring a folder runs a dozen commands and reads a dozen files. The choice is kept with the conversation, so it survives quitting the app, and the folder button's menu has "Ask Before Astro Acts" to turn asking back on.
 
-Two kinds of call are asked about every time, even after Stop Asking, and their sheet offers no way to stop:
+Three kinds of call are asked about every time, even after Stop Asking, and their sheet offers no way to stop:
 
-- anything that reads or changes a place where keys, passwords or other apps' private data are kept (`~/.ssh`, the keychains, browser profiles and the like: one list, shared with the sandbox);
-- a change to a file that runs by itself later (anything under `.git/`, `.envrc`, shell start-up files).
+- anything that reads or changes a protected place: where keys, passwords or other apps' private data are kept (`~/.ssh`, the keychains, browser profiles and the like) and Astronomical's own folders, which hold the approval settings. One list (`ProtectedPlaces`) serves the file tools, the sandbox and the folder chooser;
+- a change to a file outside the work folder;
+- a change to a file that runs by itself later (anything under `.git/`, `.envrc`, shell start-up files, launch agents).
 
-These are the two ways a wrong or steered model does lasting harm, and real work rarely touches them, so asking costs little.
+These are the ways a wrong or steered model does lasting harm, and real work rarely touches them, so asking costs little. Stop Asking holds only for the conversation on screen: the native side keeps which conversation it shows and does not take the page's word for it. A request is settled again after its sheet closes and must be the one the person saw, and `write` and `edit` refuse a path that ends in a symbolic link, so nothing can be swapped in between the yes and the change.
+
+`fetch` opens only pages on the public internet: names such as `localhost` and `*.local`, and addresses on this Mac, private networks, link-local (cloud metadata), carrier-grade NAT and multicast are refused, before the request and again at every redirect. A program on this Mac is checked with `curl` in a command instead. Its sheet says the site sees the whole address, so the person can spot private text in it.
 
 ### 3.4 What a command can reach
 
-Every `bash` command runs under a macOS sandbox profile (`sandbox-exec`):
+Every `bash` command runs under a macOS sandbox profile (`sandbox-exec`) that starts from "deny everything" and allows what Python, venvs, git, node, the C compiler and local servers were seen to need:
 
-- **Writing:** only the work folder and the temporary folder.
+- **Writing:** only the work folder, the temporary folders and the person's cache folder, and never `.git/hooks` or `.envrc`. `GIT_TEMPLATE_DIR` is empty so `git init` copies no hooks.
+- **Other parts of macOS:** only a short list of system services. Opening apps, launchd jobs and the keychain are out of reach. Apple Events slip past the sandbox, so the programs that send them (`osascript`, `automator`, `shortcuts`) may not start, and a compiled program that tries meets macOS's own consent prompt.
 - **Its own folder:** always readable, even when it sits inside a folder that is otherwise closed off (a conversation's own folder lives inside the app's folder). A command can also read any folder's name and details, which a shell needs to start in its working folder.
 - **Reading:** everything the person can read, except the places secrets live: `~/.ssh`, the keychains, browser profiles, `~/.aws`, `~/.config/gh`, `~/.gnupg`, `~/.netrc` and the app's own folders.
-- **Network:** this Mac only (so a program can talk to a server it started, or to Astronomical), unless the person turns on "Let commands use the internet" for the conversation.
+- **Network:** this Mac only (so a program can talk to a server it started, or to Astronomical), unless the person turns on "Let commands use the internet" for the conversation. That adds the name and certificate services HTTPS needs, but not the keychain's.
 - **Environment:** a short explicit list (`HOME`, `PATH`, `LANG`, `TMPDIR`, `USER`, `SHELL`, `TERM`), never the app's own. `PATH` is the person's login-shell `PATH`, read once, so tools they installed are found.
 
 The file tools run in the app itself, so their boundary is the approval table: they cannot write outside the work folder without a yes.
@@ -157,13 +161,6 @@ What is kept from Pi is what mattered in the trials: its agent loop, already in 
 
 ## 8. This iteration's scope
 
-An independent code review (2026-11-30) found reliability defects and security gaps. For this iteration the maintainer chose maximum usability: the reliability defects are fixed (one tool and one sheet at a time, the developer-tools check, a damaged settings file, read limits, commands that ignore a stop, fetch limits), and the security gaps are knowingly left for a later iteration. The main ones, recorded so they are not forgotten:
+An independent code review (2026-11-30) found reliability defects and security gaps. The reliability defects are fixed (one tool and one sheet at a time, the developer-tools check, a damaged settings file, read limits, commands that ignore a stop, fetch limits), and so are the security gaps, as sections 3.3 and 3.4 describe: a deny-by-default sandbox, protected app settings, protected work folders, files that run by themselves, `fetch` kept to the public internet, the conversation id and the check-then-use window.
 
-- The command sandbox starts from "allow everything" and limits only files and the network, so a command can still ask other parts of macOS (Terminal through `open`, launchd, AppleScript) to act for it. A deny-by-default profile was tried and worked for Python, venvs, git, node, the C compiler and local servers.
-- The file tools do not treat the app's own folders as protected, so they can rewrite the approval settings.
-- `grep` of a parent folder reads secret folders inside it.
-- A work folder may be, or hold, a secret place.
-- After "Stop Asking", some files that run by themselves later can still be written.
-- `fetch` reaches loopback and local-network addresses, and the address can carry data out.
-- The host trusts the conversation id the page sends.
-- A path is checked, then used; a link swapped in between is followed.
+One gap is knowingly left for a later iteration: `grep` of a parent folder reads secret folders inside it, because the rules judge only the folder being searched. The fix is to skip protected folders during the search.

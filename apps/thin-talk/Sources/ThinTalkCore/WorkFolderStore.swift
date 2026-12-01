@@ -36,9 +36,6 @@ public final class WorkFolderStore: @unchecked Sendable {
   }
 
   private let settingsFileURL: URL
-  /// Where conversations made their own folders before they were made where
-  /// people can find them; a conversation that already has one keeps it.
-  private let hiddenOwnFoldersDirectory: URL
   /// Where a conversation that was never given a folder gets one: a place
   /// the person can find in the Finder and open again later.
   private let newFoldersDirectory: URL
@@ -51,7 +48,6 @@ public final class WorkFolderStore: @unchecked Sendable {
     fileManager: FileManager = .default
   ) {
     settingsFileURL = directory.appendingPathComponent("work-folders.json")
-    hiddenOwnFoldersDirectory = directory.appendingPathComponent("work", isDirectory: true)
     self.newFoldersDirectory = newFoldersDirectory
     self.fileManager = fileManager
   }
@@ -88,10 +84,6 @@ public final class WorkFolderStore: @unchecked Sendable {
       }
       return WorkFolder(rootURL: URL(fileURLWithPath: chosenFolderPath, isDirectory: true))
     }
-    let hiddenOwnFolder = hiddenOwnFoldersDirectory.appendingPathComponent(Self.hiddenFolderName(for: conversationID), isDirectory: true)
-    if fileManager.fileExists(atPath: hiddenOwnFolder.path) {
-      return WorkFolder(rootURL: hiddenOwnFolder)
-    }
     let newFolder = try makeNewFolder(named: Self.newFolderName(at: now))
     try update(conversationID) { $0.chosenFolderPath = newFolder.path }
     return WorkFolder(rootURL: newFolder)
@@ -120,14 +112,6 @@ public final class WorkFolderStore: @unchecked Sendable {
     nameFormatter.locale = Locale(identifier: "en_US_POSIX")
     nameFormatter.dateFormat = "yyyy-MM-dd HH.mm"
     return "Astro \(nameFormatter.string(from: moment))"
-  }
-
-  /// A conversation id is the page's, so only its plain characters are used
-  /// in a folder name; nothing it holds can step out of the folder.
-  public static func hiddenFolderName(for conversationID: String) -> String {
-    let plainCharacters = conversationID.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) || $0 == "-" }
-    let plainName = String(String.UnicodeScalarView(plainCharacters))
-    return plainName.isEmpty ? "conversation" : String(plainName.prefix(64))
   }
 
   /// The saved choices. A file that is there but cannot be read (cut short

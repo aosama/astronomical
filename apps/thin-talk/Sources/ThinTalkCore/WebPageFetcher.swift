@@ -20,9 +20,16 @@ public struct WebPageFetcher: Sendable {
   }
 
   public func readableText(ofPageAt pageURL: URL) async throws -> String {
+    if let reasonNotToOpen = WebPageAddressGuard.reasonNotToOpen(pageURL) {
+      throw WorkFolderToolError(reasonNotToOpen)
+    }
     var pageRequest = URLRequest(url: pageURL)
     pageRequest.timeoutInterval = Self.timeoutSeconds
-    let (byteStream, response) = try await session.bytes(for: pageRequest)
+    let redirectGuard = WebPageRedirectGuard()
+    let (byteStream, response) = try await session.bytes(for: pageRequest, delegate: redirectGuard)
+    if let redirectRefusal = redirectGuard.refusal {
+      throw WorkFolderToolError(redirectRefusal)
+    }
     let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
     guard (200..<300).contains(statusCode) else {
       throw WorkFolderToolError("The page answered with status \(statusCode), so there is nothing to read.")

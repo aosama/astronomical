@@ -70,7 +70,9 @@ public struct CommandRunner: @unchecked Sendable {
       "-p",
       CommandSandboxProfile.text(
         workFolderPath: Self.realPath(of: workFolder.rootURL.path), temporaryFolderPath: temporaryFolderPath,
-        homePath: Self.realPath(of: homeDirectory.path), allowsInternet: allowsInternet),
+        userCacheFolderPath: Self.userCacheFolderPath,
+        protectedPaths: ProtectedPlaces(homeDirectory: URL(fileURLWithPath: Self.realPath(of: homeDirectory.path))).protectedPaths,
+        allowsInternet: allowsInternet),
       "/bin/bash", "-c", command,
     ]
     process.currentDirectoryURL = workFolder.rootURL
@@ -148,6 +150,9 @@ public struct CommandRunner: @unchecked Sendable {
       "SHELL": "/bin/bash",
       "LANG": "en_US.UTF-8",
       "TERM": "dumb",
+      // No sample hooks are copied into a new repository; the sandbox does
+      // not let hooks be written, and git init would fail trying.
+      "GIT_TEMPLATE_DIR": "",
     ]
   }
 
@@ -258,6 +263,15 @@ public struct CommandRunner: @unchecked Sendable {
     let probedPath = String(probedOutput[startRange.upperBound..<endRange.lowerBound])
     return probedPath.contains("/usr/bin") ? probedPath : fallbackPath
   }
+
+  /// The user's own folder for files programs keep to work faster
+  /// (compilers, xcrun); writing there is allowed so they work.
+  static let userCacheFolderPath: String = {
+    var folderPathBuffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+    let length = confstr(_CS_DARWIN_USER_CACHE_DIR, &folderPathBuffer, folderPathBuffer.count)
+    guard length > 0 else { return realPath(of: FileManager.default.temporaryDirectory.path) }
+    return realPath(of: String(cString: folderPathBuffer))
+  }()
 
   /// The path as the kernel knows it. The sandbox compares real paths, and
   /// the temporary folder is reached through a link (/var to /private/var).

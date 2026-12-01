@@ -21,29 +21,18 @@ public struct WorkFolder: Equatable, Sendable {
     /// True for a file that something else runs without being asked:
     /// writing one is a way to run code later, outside any sandbox.
     public let runsByItself: Bool
-    /// True for a place keys, passwords or other apps' private data are
-    /// kept. Nothing there is touched without asking, whatever the person
-    /// allowed for the conversation.
-    public let holdsSecrets: Bool
+    /// True for a place keys, passwords, other apps' private data or the
+    /// app's own settings are kept (`ProtectedPlaces`). Nothing there is
+    /// touched without asking, whatever the person allowed.
+    public let isProtected: Bool
+    /// True when the path given ends in a symbolic link. Writing through a
+    /// link changes a file somewhere else than the path says, so the file
+    /// tools refuse to.
+    public let endsInALink: Bool
     /// The path as the person would read it: relative inside the folder,
     /// with `~` for the home folder outside it.
     public let displayedPath: String
   }
-
-  /// Places under the home folder that hold keys, passwords or other apps'
-  /// private data. One list serves both the file tools, which always ask
-  /// here, and the command sandbox, which cannot read here at all.
-  public static let secretHomePaths = [
-    ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".netrc", ".npmrc", ".pypirc", ".config/gh", ".config/gcloud",
-    "Library/Keychains", "Library/Cookies", "Library/Mail", "Library/Messages", "Library/Safari",
-    "Library/Application Support/Google/Chrome", "Library/Application Support/Firefox", "Library/Application Support/Microsoft Edge",
-    "Library/Application Support/Arc", "Library/Application Support/com.apple.TCC",
-  ]
-
-  /// The files a shell or git reads and runs by themselves.
-  private static let selfRunningFileNames: Set<String> = [
-    ".envrc", ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc", ".bash_profile", ".profile",
-  ]
 
   public func location(of givenPath: String, homeDirectory: URL) -> Location {
     let trimmedPath = givenPath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -55,18 +44,25 @@ public struct WorkFolder: Equatable, Sendable {
     } else {
       unresolvedURL = rootURL.appendingPathComponent(trimmedPath.isEmpty ? "." : trimmedPath)
     }
-    let fileURL = Self.reallyResolved(unresolvedURL.standardizedFileURL)
+    let standardizedURL = unresolvedURL.standardizedFileURL
+    let fileURL = Self.reallyResolved(standardizedURL)
     let rootPath = rootURL.path
     let isInsideWorkFolder = fileURL.path == rootPath || fileURL.path.hasPrefix(rootPath + "/")
-    let runsByItself = fileURL.pathComponents.contains(".git") || Self.selfRunningFileNames.contains(fileURL.lastPathComponent)
-    let resolvedHomePath = homeDirectory.resolvingSymlinksInPath().standardizedFileURL.path
-    let holdsSecrets = !isInsideWorkFolder
-      && Self.secretHomePaths.contains { secretPath in
-        fileURL.path == "\(resolvedHomePath)/\(secretPath)" || fileURL.path.hasPrefix("\(resolvedHomePath)/\(secretPath)/")
-      }
+    let protectedPlaces = ProtectedPlaces(homeDirectory: homeDirectory)
     return Location(
-      fileURL: fileURL, isInsideWorkFolder: isInsideWorkFolder, runsByItself: runsByItself, holdsSecrets: holdsSecrets,
+      fileURL: fileURL, isInsideWorkFolder: isInsideWorkFolder, runsByItself: protectedPlaces.runsByItself(fileURL.path),
+      isProtected: protectedPlaces.isProtected(fileURL.path), endsInALink: Self.endsInALink(standardizedURL),
       displayedPath: displayedPath(of: fileURL, isInsideWorkFolder: isInsideWorkFolder, homeDirectory: homeDirectory))
+  }
+
+  /// Whether the last part of a path is a symbolic link, including one
+  /// that points nowhere: the folders above it are resolved first, then
+  /// the last part is looked at without following it.
+  private static func endsInALink(_ standardizedURL: URL) -> Bool {
+    let parentURL = reallyResolved(standardizedURL.deletingLastPathComponent())
+    let lastPartPath = parentURL.appendingPathComponent(standardizedURL.lastPathComponent).path
+    let lastPartType = try? FileManager.default.attributesOfItem(atPath: lastPartPath)[.type] as? FileAttributeType
+    return lastPartType == .typeSymbolicLink
   }
 
   private func displayedPath(of fileURL: URL, isInsideWorkFolder: Bool, homeDirectory: URL) -> String {
@@ -114,6 +110,9 @@ public struct WorkFolder: Equatable, Sendable {
     }
     if !chosenPath.hasPrefix(homePath + "/") && !chosenPath.hasPrefix("/Volumes/") {
       return "That folder belongs to macOS or to an app. Choose a folder of your own."
+    }
+    if ProtectedPlaces(homeDirectory: homeDirectory).overlapsAProtectedPlace(chosenPath) {
+      return "That folder is, or holds, a place where keys, passwords, other apps' private data or Astronomical's own settings are kept. Choose a folder for this piece of work instead."
     }
     return nil
   }

@@ -47,17 +47,72 @@ final class CommandRunnerTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: homeDirectory.appendingPathComponent("new.txt").path))
   }
 
-  func test_should_start_in_a_work_folder_kept_inside_a_closed_off_folder() throws {
-    // A conversation's own folder lives inside the app's folder, which
-    // commands may not read. The command must still start there and see it.
-    let appOwnedFolder = homeDirectory.appendingPathComponent(".astronomical-dev/thin-talk/work/c1", isDirectory: true)
-    try FileManager.default.createDirectory(at: appOwnedFolder, withIntermediateDirectories: true)
-    try "inside".write(to: appOwnedFolder.appendingPathComponent("own.txt"), atomically: true, encoding: .utf8)
-    try "settings".write(to: homeDirectory.appendingPathComponent(".astronomical-dev/config.json"), atomically: true, encoding: .utf8)
-    let result = runner().run("pwd; cat own.txt; cat ../../../config.json", in: WorkFolder(rootURL: appOwnedFolder), timeoutSeconds: 20, allowsInternet: false)
-    XCTAssertFalse(result.output.contains("getcwd"), result.output)
-    XCTAssertTrue(result.output.contains("/work/c1\ninside"), result.output)
+  // MARK: - What students run works
+
+  func test_should_run_python_scripts_and_virtual_environments() {
+    XCTAssertEqual(run("printf 'import statistics\\nprint(statistics.mean([1,2,3]))\\n' > s.py && python3 s.py").output, "2")
+    let venvResult = run("python3 -m venv .venv && .venv/bin/python -c 'print(7)'", timeoutSeconds: 60)
+    XCTAssertEqual(venvResult.output, "7", venvResult.output)
+  }
+
+  func test_should_run_git_from_a_new_repository_to_a_commit() {
+    let result = run("git init -q repo && cd repo && echo a > f && git add f && git -c user.name=s -c user.email=s@example.org commit -qm first && git log --format=%s")
+    XCTAssertEqual(result.output, "first", result.output)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: workFolder.rootURL.appendingPathComponent("repo/.git/hooks").path))
+  }
+
+  func test_should_build_and_run_a_c_program() {
+    XCTAssertEqual(run("printf 'int main(){return 0;}' > h.c && cc h.c -o h && ./h && echo built", timeoutSeconds: 60).output, "built")
+  }
+
+  // MARK: - What a command may not do
+
+  func test_should_not_open_a_script_in_another_app() throws {
+    try "#!/bin/sh\ntouch \"\(homeDirectory.path)/opened-outside\"\n".write(
+      to: workFolder.rootURL.appendingPathComponent("x.command"), atomically: true, encoding: .utf8)
+    let result = run("chmod +x x.command && open -g -j x.command; sleep 2; echo done")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: homeDirectory.appendingPathComponent("opened-outside").path), result.output)
+  }
+
+  func test_should_not_register_a_background_job() throws {
+    let jobLabel = "org.astronomical.sandbox-test.\(UUID().uuidString)"
+    let jobDefinition = """
+      <?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Label</key><string>\(jobLabel)</string>\
+      <key>ProgramArguments</key><array><string>/usr/bin/true</string></array></dict></plist>
+      """
+    try jobDefinition.write(to: workFolder.rootURL.appendingPathComponent("job.plist"), atomically: true, encoding: .utf8)
+    let result = run("launchctl bootstrap gui/$(id -u) job.plist; echo exit=$?")
+    let listing = Process()
+    listing.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    listing.arguments = ["bootout", "gui/\(getuid())/\(jobLabel)"]
+    listing.standardOutput = FileHandle.nullDevice
+    listing.standardError = FileHandle.nullDevice
+    try listing.run()
+    listing.waitUntilExit()
+    XCTAssertNotEqual(listing.terminationStatus, 0, "the job was registered: \(result.output)")
+    XCTAssertFalse(result.output.hasSuffix("exit=0"), result.output)
+  }
+
+  func test_should_not_send_apple_events_or_reach_the_keychain() {
+    let appleEvent = run("osascript -e 'tell application \"Finder\" to get name'; echo exit=$?")
+    XCTAssertFalse(appleEvent.output.hasSuffix("exit=0"), appleEvent.output)
+    let keychain = run("security find-generic-password -s astronomical-sandbox-test >/dev/null 2>&1; security list-keychains; echo exit=$?")
+    XCTAssertFalse(keychain.output.contains("login.keychain"), keychain.output)
+  }
+
+  func test_should_not_read_or_write_the_apps_own_folders() throws {
+    let appFolder = homeDirectory.appendingPathComponent(".astronomical-dev", isDirectory: true)
+    try FileManager.default.createDirectory(at: appFolder, withIntermediateDirectories: true)
+    try "settings".write(to: appFolder.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
+    let result = run("cat ../.astronomical-dev/config.json; echo changed > ../.astronomical-dev/config.json")
     XCTAssertFalse(result.output.contains("settings"), result.output)
+    XCTAssertEqual(try String(contentsOf: appFolder.appendingPathComponent("config.json"), encoding: .utf8), "settings")
+  }
+
+  func test_should_not_write_git_hooks_or_envrc_even_in_the_work_folder() {
+    _ = run("mkdir -p r/.git && mkdir r/.git/hooks; echo x > r/.git/hooks/pre-commit; echo x > .envrc")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: workFolder.rootURL.appendingPathComponent("r/.git/hooks/pre-commit").path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: workFolder.rootURL.appendingPathComponent(".envrc").path))
   }
 
   func test_should_let_a_command_read_ordinary_files_but_not_where_keys_are_kept() {
@@ -70,6 +125,15 @@ final class CommandRunnerTests: XCTestCase {
   func test_should_keep_a_command_off_the_internet_unless_it_was_allowed() {
     let blocked = run("/usr/bin/curl -sS -m 5 -o /dev/null https://example.com; echo curl-exit=$?")
     XCTAssertFalse(blocked.output.contains("curl-exit=0"), blocked.output)
+  }
+
+  func test_should_reach_the_internet_over_https_when_the_person_allowed_it() {
+    let result = run(
+      "/usr/bin/curl -sS -m 15 -o /dev/null -w '%{http_code}' https://example.com; echo; python3 -c \"import urllib.request; print(urllib.request.urlopen('https://example.com', timeout=15).status)\"",
+      timeoutSeconds: 40, allowsInternet: true)
+    XCTAssertEqual(result.output, "200\n200", result.output)
+    let keychain = run("security list-keychains; echo exit=$?", allowsInternet: true)
+    XCTAssertFalse(keychain.output.contains("login.keychain"), "the keychain stays closed with the internet on: \(keychain.output)")
   }
 
   func test_should_let_a_command_talk_to_a_server_it_started_on_this_mac() {
@@ -175,10 +239,12 @@ final class CommandRunnerTests: XCTestCase {
 
   func test_should_quote_a_folder_name_that_holds_a_quote_or_a_backslash() {
     let profile = CommandSandboxProfile.text(
-      workFolderPath: "/Users/x/my \"big\" proj\\ect", temporaryFolderPath: "/private/tmp/t", homePath: "/Users/x", allowsInternet: true)
+      workFolderPath: "/Users/x/my \"big\" proj\\ect", temporaryFolderPath: "/private/tmp/t", userCacheFolderPath: "/private/var/c",
+      protectedPaths: ["/Users/x/.ssh"], allowsInternet: true)
     XCTAssertTrue(profile.contains(#"(subpath "/Users/x/my \"big\" proj\\ect")"#), profile)
-    XCTAssertFalse(profile.contains("deny network"))
-    XCTAssertTrue(profile.contains(#"(subpath "/Users/x/.ssh")"#))
+    XCTAssertTrue(profile.contains("(deny default)"))
+    XCTAssertTrue(profile.contains("(allow network-outbound)\n"), "the internet is allowed only when asked for")
+    XCTAssertTrue(profile.contains(#"(deny file-read* (subpath "/Users/x/.ssh"))"#))
   }
 }
 

@@ -88,26 +88,12 @@ public enum WorkFolderToolRequest: Sendable {
   }
 
   /// What the approval rules judge this request by.
-  public var approvalCall: WorkFolderToolCall {
+  public var approvalSubject: WorkFolderApprovalSubject {
     switch self {
     case .read(let location, _, _), .list(let location, _), .search(let location, _): return .look(location)
     case .write(let location, _), .edit(let location, _): return .change(location)
     case .runCommand(let command, _): return .runCommand(command)
     case .openWebPage(let pageURL): return .openWebPage(pageURL)
-    }
-  }
-
-  /// What saying yes means, shown under the sheet's question.
-  public var consequence: String {
-    switch self {
-    case .read, .list, .search:
-      return "What it reads is sent to the model on this Mac and saved in this conversation."
-    case .write, .edit:
-      return "The file is changed right away. Astronomical keeps no copy of how it was."
-    case .runCommand:
-      return "The command runs on this Mac. It can change files only in this conversation's work folder, and it cannot read your keys or passwords."
-    case .openWebPage:
-      return "Astronomical fetches the page from the internet, so the site sees a visit from this Mac. Nothing from your conversation is sent with it."
     }
   }
 }

@@ -34,16 +34,16 @@ final class WorkFolderToolRequestTests: XCTestCase {
   }
 
   func test_should_settle_each_tools_arguments_and_judge_it_by_the_right_rule() throws {
-    guard case .look(let readPlace) = try request("read", ["path": "notes.txt", "offset": 3, "limit": 10]).approvalCall else { return XCTFail("read") }
+    guard case .look(let readPlace) = try request("read", ["path": "notes.txt", "offset": 3, "limit": 10]).approvalSubject else { return XCTFail("read") }
     XCTAssertTrue(readPlace.isInsideWorkFolder)
     guard case .read(_, let startingAtLine, let lineLimit) = try request("read", ["path": "notes.txt", "offset": 3, "limit": 10]) else { return XCTFail("read") }
     XCTAssertEqual([startingAtLine, lineLimit], [3, 10])
-    guard case .look(let listedPlace) = try request("ls", [:]).approvalCall else { return XCTFail("ls") }
+    guard case .look(let listedPlace) = try request("ls", [:]).approvalSubject else { return XCTFail("ls") }
     XCTAssertEqual(listedPlace.displayedPath, ".")
-    guard case .change(let outsidePlace) = try request("write", ["path": "~/Desktop/x.txt", "content": "x"]).approvalCall else { return XCTFail("write") }
+    guard case .change(let outsidePlace) = try request("write", ["path": "~/Desktop/x.txt", "content": "x"]).approvalSubject else { return XCTFail("write") }
     XCTAssertFalse(outsidePlace.isInsideWorkFolder)
-    XCTAssertEqual(try request("bash", ["command": "python3 main.py", "timeout": 30]).approvalCall, .runCommand("python3 main.py"))
-    XCTAssertEqual(try request("fetch", ["url": " https://example.org/page "]).approvalCall, .openWebPage(try XCTUnwrap(URL(string: "https://example.org/page"))))
+    XCTAssertEqual(try request("bash", ["command": "python3 main.py", "timeout": 30]).approvalSubject, .runCommand("python3 main.py"))
+    XCTAssertEqual(try request("fetch", ["url": " https://example.org/page "]).approvalSubject, .openWebPage(try XCTUnwrap(URL(string: "https://example.org/page"))))
   }
 
   func test_should_read_edits_given_as_a_list_or_as_text_holding_one() throws {
@@ -118,7 +118,11 @@ final class WorkFolderToolHostTests: XCTestCase {
 
   func test_should_act_without_asking_once_the_conversation_stopped_asking_except_for_secrets() async throws {
     try WorkFolderStore(directory: directory).update("c1") { $0.actsWithoutAsking = true }
+    try WorkFolderStore(directory: directory).update("c3") { $0.actsWithoutAsking = true }
     let toolHost = host()
+    _ = toolHost.folderState(conversationID: "c1")
+    let notShown = await toolHost.perform(toolName: "bash", arguments: ["command": "echo hi"], conversationID: "c3", callID: "0")
+    XCTAssertEqual(notShown["outcome"], "unavailable", "Stop Asking holds only for the conversation on screen, whatever id the page sends")
     let allowed = await toolHost.perform(toolName: "bash", arguments: ["command": "echo ran-without-asking"], conversationID: "c1", callID: "1")
     XCTAssertEqual(allowed, ["outcome": "done", "text": "ran-without-asking"])
     let outsideRead = await toolHost.perform(toolName: "ls", arguments: ["path": directory.path], conversationID: "c1", callID: "3")

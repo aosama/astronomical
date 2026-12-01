@@ -7,43 +7,63 @@ final class WorkFolderToolPolicyTests: XCTestCase {
 
   private func place(_ path: String) -> WorkFolder.Location { workFolder.location(of: path, homeDirectory: homeDirectory) }
 
-  private func asks(_ toolCall: WorkFolderToolCall, stoppedAsking: Bool = false) -> String? {
-    if case .ask(_, let subject) = WorkFolderToolPolicy.decision(for: toolCall, stoppedAsking: stoppedAsking) { return subject }
+  private func reason(_ subject: WorkFolderApprovalSubject, stoppedAsking: Bool = false) -> WorkFolderApprovalReason? {
+    if case .ask(let askedReason, _) = WorkFolderToolPolicy.decision(for: subject, stoppedAsking: stoppedAsking) { return askedReason }
     return nil
   }
 
   func test_should_let_looking_and_ordinary_changes_inside_the_folder_go_ahead() {
-    XCTAssertNil(asks(.look(place("notes.txt"))))
-    XCTAssertNil(asks(.change(place("src/main.py"))))
+    XCTAssertNil(reason(.look(place("notes.txt"))))
+    XCTAssertNil(reason(.change(place("src/main.py"))))
   }
 
-  func test_should_ask_before_commands_web_pages_and_anything_outside_the_folder() throws {
-    XCTAssertEqual(asks(.runCommand("python3 main.py")), "python3 main.py")
-    XCTAssertEqual(asks(.openWebPage(try XCTUnwrap(URL(string: "https://example.org/a")))), "https://example.org/a")
-    XCTAssertEqual(asks(.look(place("~/Desktop/other.txt"))), "~/Desktop/other.txt")
-    XCTAssertEqual(asks(.change(place("../neighbour/file.txt"))), "~/neighbour/file.txt")
+  func test_should_ask_before_commands_web_pages_and_reading_outside_the_folder() throws {
+    XCTAssertEqual(reason(.runCommand("python3 main.py")), .runCommand)
+    XCTAssertEqual(reason(.openWebPage(try XCTUnwrap(URL(string: "https://example.org/a")))), .openWebPage)
+    XCTAssertEqual(reason(.look(place("~/Desktop/other.txt"))), .readOutsideTheFolder)
   }
 
-  func test_should_stop_asking_about_all_of_those_once_the_conversation_says_so() throws {
-    for toolCall in [
-      WorkFolderToolCall.runCommand("python3 main.py"), .runCommand("git status"), .openWebPage(try XCTUnwrap(URL(string: "https://example.org"))),
-      .look(place("~/Desktop/other.txt")), .change(place("../neighbour/file.txt")),
+  func test_should_stop_asking_about_commands_pages_and_outside_reads_once_the_conversation_says_so() throws {
+    for subject in [
+      WorkFolderApprovalSubject.runCommand("python3 main.py"), .openWebPage(try XCTUnwrap(URL(string: "https://example.org"))),
+      .look(place("~/Desktop/other.txt")),
     ] {
-      XCTAssertNil(asks(toolCall, stoppedAsking: true), "\(toolCall)")
+      XCTAssertNil(reason(subject, stoppedAsking: true), "\(subject)")
     }
   }
 
-  func test_should_always_ask_about_secrets_and_self_running_files_even_after_stop_asking() {
-    XCTAssertEqual(asks(.look(place("~/.ssh/id_ed25519")), stoppedAsking: true), "~/.ssh/id_ed25519")
-    XCTAssertEqual(asks(.look(place("~/Library/Keychains/login.keychain-db")), stoppedAsking: true), "~/Library/Keychains/login.keychain-db")
-    XCTAssertEqual(asks(.change(place(".git/hooks/pre-commit")), stoppedAsking: true), ".git/hooks/pre-commit")
-    XCTAssertNil(asks(.look(place(".git/config")), stoppedAsking: true), "reading a self-running file is harmless")
+  func test_should_always_ask_before_changing_anything_outside_the_folder_or_that_runs_by_itself() {
+    XCTAssertEqual(reason(.change(place("../neighbour/file.txt")), stoppedAsking: true), .changeOutsideTheFolder)
+    XCTAssertEqual(reason(.change(place("~/Library/LaunchAgents/x.plist")), stoppedAsking: true), .changeOutsideTheFolder)
+    XCTAssertEqual(reason(.change(place(".git/hooks/pre-commit")), stoppedAsking: true), .changeSelfRunningFile)
+    XCTAssertEqual(reason(.change(place("sub/.ZSHRC")), stoppedAsking: true), .changeSelfRunningFile, "case does not matter on a Mac")
+    XCTAssertNil(reason(.look(place(".git/config")), stoppedAsking: true), "reading a self-running file is harmless")
   }
 
-  func test_should_not_mistake_a_neighbour_of_a_secret_folder_for_one() {
-    XCTAssertFalse(place("~/.sshconfig-notes.txt").holdsSecrets)
-    XCTAssertFalse(place("~/Library/KeychainsBackupNotes.txt").holdsSecrets)
-    XCTAssertTrue(place("~/.ssh").holdsSecrets)
+  func test_should_always_ask_about_protected_places_including_the_apps_own_settings() {
+    XCTAssertEqual(reason(.look(place("~/.ssh/id_ed25519")), stoppedAsking: true), .readProtectedPlace)
+    XCTAssertEqual(reason(.look(place("~/.astronomical/thin-talk/work-folders.json")), stoppedAsking: true), .readProtectedPlace)
+    XCTAssertEqual(reason(.change(place("~/.astronomical-dev/thin-talk/work-folders.json")), stoppedAsking: true), .changeProtectedPlace)
+  }
+
+  func test_should_not_mistake_a_neighbour_of_a_protected_folder_for_one() {
+    XCTAssertFalse(place("~/.sshconfig-notes.txt").isProtected)
+    XCTAssertFalse(place("~/Library/KeychainsBackupNotes.txt").isProtected)
+    XCTAssertTrue(place("~/.ssh").isProtected)
+    XCTAssertTrue(place("~/.SSH/id_rsa").isProtected, "case does not matter on a Mac")
+  }
+
+  func test_should_word_every_reason_and_never_offer_stop_asking_where_it_always_asks() {
+    for askedReason in [
+      WorkFolderApprovalReason.readProtectedPlace, .readOutsideTheFolder, .changeProtectedPlace, .changeOutsideTheFolder,
+      .changeSelfRunningFile, .runCommand, .openWebPage,
+    ] {
+      XCTAssertTrue(WorkFolderSheetWording.question(for: askedReason).hasSuffix("?"))
+      XCTAssertFalse(WorkFolderSheetWording.consequence(for: askedReason).isEmpty)
+    }
+    XCTAssertTrue(WorkFolderSheetWording.consequence(for: .openWebPage).contains("whole address"))
+    XCTAssertTrue(WorkFolderToolPolicy.alwaysAsks(.change(place("../x.txt"))))
+    XCTAssertFalse(WorkFolderToolPolicy.alwaysAsks(.runCommand("ls")))
   }
 }
 
@@ -124,13 +144,6 @@ final class WorkFolderStoreTests: XCTestCase {
     XCTAssertEqual(secondFolder.rootURL.lastPathComponent, "\(firstFolder.rootURL.lastPathComponent) 2")
   }
 
-  func test_should_keep_using_a_hidden_folder_a_conversation_already_has() throws {
-    let earlierFolder = directory.appendingPathComponent("work/older-conversation", isDirectory: true)
-    try FileManager.default.createDirectory(at: earlierFolder, withIntermediateDirectories: true)
-    XCTAssertEqual(try store.workFolder(for: "older-conversation"), WorkFolder(rootURL: earlierFolder))
-    XCTAssertNil(store.setting(for: "older-conversation").chosenFolderPath)
-  }
-
   func test_should_remember_a_chosen_folder_and_the_internet_choice_across_instances() throws {
     let chosenFolder = directory.appendingPathComponent("chosen", isDirectory: true)
     try FileManager.default.createDirectory(at: chosenFolder, withIntermediateDirectories: true)
@@ -166,11 +179,6 @@ final class WorkFolderStoreTests: XCTestCase {
     XCTAssertThrowsError(try store.workFolder(for: "c1")) {
       XCTAssertTrue(($0 as? WorkFolderToolError)?.message.contains("no longer there") == true)
     }
-  }
-
-  func test_should_never_let_a_conversation_id_step_out_of_the_folder() throws {
-    XCTAssertEqual(WorkFolderStore.hiddenFolderName(for: "../../etc/passwd"), "etcpasswd")
-    XCTAssertEqual(WorkFolderStore.hiddenFolderName(for: "///"), "conversation")
   }
 
 }

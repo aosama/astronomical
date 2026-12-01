@@ -143,9 +143,19 @@ public struct WorkFolderFileTools: @unchecked Sendable {
   // MARK: - write and edit
 
   public func write(_ content: String, to location: WorkFolder.Location) throws -> String {
+    try refuseALink(location)
     try fileManager.createDirectory(at: location.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
     try replaceContents(of: location.fileURL, with: content)
     return "Successfully wrote \(content.utf8.count) bytes to \(location.displayedPath)"
+  }
+
+  /// A path that ends in a link would change a file somewhere else than it
+  /// names: a link in the work folder can point anywhere, even somewhere
+  /// that does not exist yet, and the change would land there.
+  private func refuseALink(_ location: WorkFolder.Location) throws {
+    if location.endsInALink {
+      throw WorkFolderToolError("\(location.displayedPath) is a link to another place, so it is not changed through the link. Use the path of the file it points to.")
+    }
   }
 
   /// Writes all at once, so a reader never sees half a file, and keeps the
@@ -175,6 +185,7 @@ public struct WorkFolderFileTools: @unchecked Sendable {
   /// matter and a model cannot make one depend on another by accident.
   public func edit(_ location: WorkFolder.Location, replacements: [Replacement]) throws -> String {
     guard !replacements.isEmpty else { throw WorkFolderToolError("No edits were given.") }
+    try refuseALink(location)
     guard let originalText = try? String(contentsOf: location.fileURL, encoding: .utf8) else {
       throw WorkFolderToolError("\(location.displayedPath) could not be read as text, so it cannot be edited. Use write to create it.")
     }

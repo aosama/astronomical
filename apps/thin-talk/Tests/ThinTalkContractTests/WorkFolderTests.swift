@@ -52,6 +52,14 @@ final class WorkFolderTests: XCTestCase {
     }
   }
 
+  func test_should_refuse_a_work_folder_that_is_or_holds_a_protected_place() throws {
+    for protectedFolder in ["Library/Keychains", ".ssh", ".astronomical/thin-talk", "Library/Application Support/Google/Chrome/Default"] {
+      XCTAssertNotNil(WorkFolder.reasonNotToWork(in: homeDirectory.appendingPathComponent(protectedFolder), homeDirectory: homeDirectory), protectedFolder)
+    }
+    XCTAssertNotNil(WorkFolder.reasonNotToWork(in: homeDirectory.appendingPathComponent("Library/Application Support"), homeDirectory: homeDirectory))
+    XCTAssertNil(WorkFolder.reasonNotToWork(in: homeDirectory.appendingPathComponent("Documents/essay"), homeDirectory: homeDirectory))
+  }
+
   func test_should_refuse_to_work_in_a_folder_that_holds_everything() {
     for tooBroadFolder in [homeDirectory!, homeDirectory.appendingPathComponent("Documents"), URL(fileURLWithPath: "/"), URL(fileURLWithPath: "/usr/local")] {
       XCTAssertNotNil(WorkFolder.reasonNotToWork(in: tooBroadFolder, homeDirectory: homeDirectory), tooBroadFolder.path)
@@ -152,6 +160,19 @@ final class WorkFolderFileToolsTests: XCTestCase {
     _ = try fileTools.edit(place("run.sh"), replacements: [.init(oldText: "old", newText: "new")])
     _ = try fileTools.write("#!/bin/sh\necho newer\n", to: place("run.sh"))
     XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: place("run.sh").fileURL.path)[.posixPermissions] as? Int, 0o755)
+  }
+
+  func test_should_not_write_or_edit_through_a_link_even_one_that_points_nowhere() throws {
+    let outsideFile = homeDirectory.appendingPathComponent("outside.txt")
+    try "outside".write(to: outsideFile, atomically: true, encoding: .utf8)
+    try FileManager.default.createSymbolicLink(at: place("to-outside.txt").fileURL.deletingLastPathComponent().appendingPathComponent("to-outside.txt"), withDestinationURL: outsideFile)
+    try FileManager.default.createSymbolicLink(
+      at: workFolder.rootURL.appendingPathComponent("dangling.txt"), withDestinationURL: homeDirectory.appendingPathComponent("not-yet-there.txt"))
+    XCTAssertTrue(place("dangling.txt").endsInALink)
+    XCTAssertThrowsError(try fileTools.write("planted", to: place("dangling.txt")))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: homeDirectory.appendingPathComponent("not-yet-there.txt").path))
+    XCTAssertThrowsError(try fileTools.edit(place("dangling.txt"), replacements: [.init(oldText: "a", newText: "b")]))
+    XCTAssertFalse(place("notes.txt").endsInALink)
   }
 
   func test_should_replace_exact_text_in_several_places_at_once() throws {
