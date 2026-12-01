@@ -254,6 +254,7 @@ impl Qwen3_5EngineState {
         } = prefill_in_flight;
         let mut boundary_checkpoints = layer_major_prefill_outcome.boundary_checkpoints;
         text_generation::astro_ssd_prompt_cache_capture::record_astro_ssd_prompt_cache_boundary_checkpoint(
+            model.runtime(),
             active_request,
             plan.prefill_token_count,
             &plan.all_completed_prefill_chunk_tokens,

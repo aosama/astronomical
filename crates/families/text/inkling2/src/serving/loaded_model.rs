@@ -21,10 +21,10 @@ use text_generation::{RequestDecoderStateStack, TextInferenceRequest};
 
 use super::engine::Inkling2EngineRequest;
 use super::memory_budget::{PictureMemoryCost, RequestMemoryCost, ResidentMemoryBudget};
-use super::picture_tower::PictureTower;
+use super::picture_tower::{PictureTower, SavedPictureRows};
 use crate::network::{GraphEvaluation, LanguageModel};
 use crate::plan::ForwardPlan;
-use crate::request_memory::Inkling2RequestMemory;
+use crate::request_memory::{Inkling2RequestMemory, persistence_layout};
 use crate::vision::{PictureRowCursor, with_picture_rows};
 
 /// What a forward should hand back.
@@ -46,6 +46,9 @@ pub struct Inkling2LoadedModel {
     /// The shell's per-layer decoder state, which this family leaves
     /// empty: its memory rides as the request's family state.
     shell_layer_layout: AstroDecoderStateCacheLayout,
+    /// What that family state saves in the `astro_ssd_prompt_cache`: one
+    /// entry per memory slot of the forward plan.
+    persistence_layout: AstroDecoderStateCacheLayout,
 }
 
 impl Inkling2LoadedModel {
@@ -55,6 +58,7 @@ impl Inkling2LoadedModel {
         model: LanguageModel,
         picture_tower: Option<PictureTower>,
         prompt_chunk_tokens: usize,
+        whole_context_growth_tokens: i32,
     ) -> Result<Self, InferenceEngineError> {
         let expert_bytes = model.expert_payload_bytes();
         let description = model.description();
@@ -78,6 +82,12 @@ impl Inkling2LoadedModel {
             },
             shell_layer_layout: AstroDecoderStateCacheLayout::new(Vec::new())
                 .map_err(fatal_runtime_error)?,
+            persistence_layout: persistence_layout(
+                &ForwardPlan::for_pack(description),
+                description,
+                usize::try_from(whole_context_growth_tokens).map_err(fatal_runtime_error)?,
+            )
+            .map_err(fatal_runtime_error)?,
             runtime,
             model,
             picture_tower,
@@ -141,6 +151,7 @@ impl Inkling2LoadedModel {
     pub(super) fn picture_rows_of(
         &mut self,
         inference_request: &TextInferenceRequest,
+        saved_picture_rows: Option<SavedPictureRows<'_>>,
     ) -> Result<Option<MlxArray>, InferenceEngineError> {
         let processed_images = inference_request.processed_visual_images();
         if processed_images.is_empty() {
@@ -167,7 +178,7 @@ impl Inkling2LoadedModel {
             )));
         }
         let picture_rows = picture_tower
-            .picture_rows(&self.runtime, processed_images)
+            .picture_rows(&self.runtime, processed_images, saved_picture_rows)
             .map_err(fatal_runtime_error)?;
         Ok(Some(picture_rows))
     }
@@ -318,6 +329,10 @@ impl TextServingModel for Inkling2LoadedModel {
 
     fn astro_decoder_state_cache_layout(&self) -> &AstroDecoderStateCacheLayout {
         &self.shell_layer_layout
+    }
+
+    fn astro_ssd_prompt_cache_persistence_layout(&self) -> &AstroDecoderStateCacheLayout {
+        &self.persistence_layout
     }
 
     fn select_highest_logit_token(

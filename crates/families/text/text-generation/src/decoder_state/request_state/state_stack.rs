@@ -174,6 +174,19 @@ impl RequestDecoderStateStack {
             .map(|layer_state| (layer_state, family_state))
     }
 
+    /// The family's extra state, whatever its type, for the shell's
+    /// `astro_ssd_prompt_cache` persistence.
+    pub(crate) fn installed_family_state(&self) -> Option<&dyn FamilyDecoderState> {
+        self.family_state.as_deref()
+    }
+
+    pub(crate) fn installed_family_state_mut(&mut self) -> Option<&mut dyn FamilyDecoderState> {
+        match &mut self.family_state {
+            Some(family_state) => Some(family_state.as_mut()),
+            None => None,
+        }
+    }
+
     /// Installs a family's extra state, replacing any earlier one.
     pub fn install_family_state(&mut self, family_state: Box<dyn FamilyDecoderState>) {
         self.family_state = Some(family_state);

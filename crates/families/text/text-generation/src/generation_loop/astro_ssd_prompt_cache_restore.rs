@@ -30,6 +30,9 @@ use engine_core::astro_ssd_prompt_cache::restore_support;
 
 use super::astro_ssd_prompt_cache_state_install;
 use super::execution_core::TextExecutionCoreOwner;
+use super::generation_session_position::{
+    GenerationSessionPosition, derive_generation_session_position,
+};
 use super::restore_transient_workspace::restore_transient_workspace_bytes;
 
 /// The `astro_ssd_prompt_cache`-specific portion of a newly admitted request's starting state.
@@ -98,6 +101,29 @@ pub struct AstroSsdPromptCachePrefixRestore<'a> {
     pub prompt_token_ids: &'a [u32],
     pub block_causal_inputs: &'a [AstroSsdPromptCacheBlockCausalInput],
     pub total_context_tokens: usize,
+}
+
+/// Where a new request starts reading its prompt: after the longest prefix
+/// the engine's `astro_ssd_prompt_cache` holds, put back into
+/// `request_decoder_state`, or at its first token when the request may not
+/// use the `astro_ssd_prompt_cache`.
+pub fn restored_generation_session_position<Engine: TextAstroSsdPromptCacheRestoreHooks>(
+    engine: &mut Engine,
+    prefix_restore: AstroSsdPromptCachePrefixRestore<'_>,
+    can_use_astro_ssd_prompt_cache: bool,
+    request_decoder_state: &mut RequestDecoderStateStack,
+    performance_attribution: &mut PerformanceAttribution,
+) -> Result<GenerationSessionPosition, InferenceEngineError> {
+    if !can_use_astro_ssd_prompt_cache {
+        return Ok(derive_generation_session_position(None));
+    }
+    let restore_outcome = restore_prefix_keeping_store_installed(
+        engine,
+        prefix_restore,
+        request_decoder_state,
+        performance_attribution,
+    )?;
+    Ok(derive_generation_session_position(restore_outcome))
 }
 
 /// Restores the longest prompt prefix the engine's `astro_ssd_prompt_cache`

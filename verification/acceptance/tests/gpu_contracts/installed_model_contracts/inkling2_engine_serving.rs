@@ -10,6 +10,7 @@
 
 use std::time::Duration;
 
+use config::AstroSsdPromptCacheConfig;
 use inkling2::{Inkling2ChatStart, Inkling2ChatStartup, start_inkling2_chat};
 use ipc_protocol::worker_chunking_test_support::worker_chunking_with_prompt_chunks;
 use ipc_protocol::{
@@ -28,6 +29,9 @@ use super::inkling2_installed_pack::{
 };
 
 const REFERENCE_FIXTURE_JSON: &str = include_str!("../../fixtures/inkling2_loop_reference.json");
+/// The play, for prompts longer than one saved block.
+const PLAY_TEXT: &str =
+    include_str!("../../fixtures/model_metrics_5000_tokens_romeo_and_juliet.txt");
 /// The picture the reference's picture question is asked about.
 const REFERENCE_PICTURE: &[u8] = include_bytes!("../../fixtures/inkling2_picture.png");
 const JOURNEY_BUDGET: Duration = Duration::from_secs(240);
@@ -37,6 +41,9 @@ const MODEL_ID: &str = "Inkling-2-Mini-4bit";
 
 /// What the engine reported while answering one request.
 struct EngineReply {
+    /// How many prompt tokens the request's start put back from the
+    /// `astro_ssd_prompt_cache` instead of reading.
+    restored_prompt_token_count: u32,
     reply_token_ids: Vec<u32>,
     prompt_chunk_token_counts: Vec<u32>,
     was_finalized: bool,
@@ -266,6 +273,207 @@ async fn translated_reply(
     outputs
 }
 
+#[tokio::test]
+#[ignore = "loads Inkling 2 Mini, saves a prompt to the astro_ssd_prompt_cache and restores it"]
+#[file_serial]
+async fn should_reply_the_same_after_restoring_a_saved_prompt() {
+    timeout(
+        JOURNEY_BUDGET,
+        assert_a_restored_prompt_replies_as_the_first_reading(),
+    )
+    .await
+    .expect("the restore journey must finish within its budget");
+}
+
+/// The long prompt is read whole and its first block saved; asked again,
+/// the request puts that block back instead of reading it, and its reply
+/// is token for token the first reply.
+async fn assert_a_restored_prompt_replies_as_the_first_reading() {
+    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
+    let store_directory = tempfile::tempdir().expect("a folder for the saved blocks");
+    let Inkling2ChatStartup {
+        mut inference_engine,
+        ..
+    } = started_family_saving_to(Some(AstroSsdPromptCacheConfig::new(
+        store_directory.path().to_path_buf(),
+        8 * 1_073_741_824,
+    )));
+    inference_engine
+        .load_boxed()
+        .await
+        .expect("the engine loads the model");
+    let fixture: serde_json::Value =
+        serde_json::from_str(REFERENCE_FIXTURE_JSON).expect("the reference fixture is JSON");
+    let long_prompt = &fixture["long_prompt"];
+    let reply_token_count = long_prompt["reply_token_ids"]
+        .as_array()
+        .expect("a reply")
+        .len();
+    let long_request = |request_number: u64| {
+        TextInferenceRequest::new_sampling(
+            RequestId::new(request_number),
+            reference_token_ids(&long_prompt["token_ids"]),
+            u16::try_from(reply_token_count).expect("the reply length fits"),
+            0,
+            1_000,
+            None,
+        )
+        .with_thinking_configuration(false, None, Vec::new(), Vec::new())
+    };
+    let first_reading = answered(&mut inference_engine, long_request(11)).await;
+    assert_eq!(
+        first_reading.restored_prompt_token_count, 0,
+        "nothing is saved yet"
+    );
+    let restored_reading = answered(&mut inference_engine, long_request(12)).await;
+    assert!(
+        restored_reading.restored_prompt_token_count >= 1_024,
+        "the saved block is put back: {} tokens",
+        restored_reading.restored_prompt_token_count
+    );
+    assert_eq!(
+        restored_reading.reply_token_ids, first_reading.reply_token_ids,
+        "a restored prompt continues exactly as the prompt read whole"
+    );
+}
+
+#[tokio::test]
+#[ignore = "loads Inkling 2 Mini and saves a prompt with a picture to the astro_ssd_prompt_cache"]
+#[file_serial]
+async fn should_restore_a_saved_picture_prompt_only_for_the_same_picture() {
+    timeout(
+        JOURNEY_BUDGET,
+        assert_a_picture_prompt_is_restored_only_for_its_own_picture(),
+    )
+    .await
+    .expect("the picture restore journey must finish within its budget");
+}
+
+/// A long question about a picture is read whole and its first block saved,
+/// the picture's rows with it. Asked again with the same picture, the block
+/// is put back and the reply is the first reply; asked with another
+/// picture, nothing is put back, because the block names its picture.
+async fn assert_a_picture_prompt_is_restored_only_for_its_own_picture() {
+    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
+    let store_directory = tempfile::tempdir().expect("a folder for the saved blocks");
+    let Inkling2ChatStartup {
+        generation_processor,
+        mut inference_engine,
+    } = started_family_saving_to(Some(AstroSsdPromptCacheConfig::new(
+        store_directory.path().to_path_buf(),
+        8 * 1_073_741_824,
+    )));
+    inference_engine
+        .load_boxed()
+        .await
+        .expect("the engine loads the model");
+    let other_picture = solid_png(97, 61, [200, 30, 30]);
+    let first_reading = answered(
+        &mut inference_engine,
+        long_picture_question(&generation_processor, 21, REFERENCE_PICTURE),
+    )
+    .await;
+    assert_eq!(
+        first_reading.restored_prompt_token_count, 0,
+        "nothing is saved yet"
+    );
+    assert_eq!(
+        kept_picture_files(store_directory.path()),
+        1,
+        "the picture's rows are kept beside the prompt's blocks"
+    );
+    let same_picture = answered(
+        &mut inference_engine,
+        long_picture_question(&generation_processor, 22, REFERENCE_PICTURE),
+    )
+    .await;
+    assert!(
+        same_picture.restored_prompt_token_count >= 1_024,
+        "the block holding the picture is put back: {} tokens",
+        same_picture.restored_prompt_token_count
+    );
+    assert_eq!(
+        same_picture.reply_token_ids, first_reading.reply_token_ids,
+        "a restored picture prompt continues exactly as the prompt read whole"
+    );
+    let another_picture = answered(
+        &mut inference_engine,
+        long_picture_question(&generation_processor, 23, &other_picture),
+    )
+    .await;
+    assert_eq!(
+        another_picture.restored_prompt_token_count, 0,
+        "a block saved for one picture is never put back for another"
+    );
+}
+
+/// A greedy question about `picture` with a long passage of the play after
+/// it, so the prompt reaches past its first saved block.
+fn long_picture_question(
+    generation_processor: &inkling2::Inkling2GenerationProcessor,
+    request_number: u64,
+    picture: &[u8],
+) -> TextInferenceRequest {
+    let play_passage: String = PLAY_TEXT.chars().take(6_000).collect();
+    let mut asking = greedy_chat_command(
+        MODEL_ID,
+        &format!("{play_passage}\n\nWhich colours fill this picture? Answer in one sentence."),
+        Some(0),
+    );
+    asking.request_id = RequestId::new(request_number);
+    asking.settings.max_output_tokens = 24;
+    let ChatMessage::User { images, .. } = &mut asking.messages[0] else {
+        panic!("the question is a user message");
+    };
+    images.push(ChatImageInput {
+        mime_type: "image/png".to_owned(),
+        decoded_bytes: picture.to_vec(),
+    });
+    generation_processor
+        .prepare_chat_generation(&asking)
+        .expect("the picture question prepares")
+        .inference_request
+}
+
+/// How many pictures' rows the `astro_ssd_prompt_cache` under `root` keeps.
+fn kept_picture_files(root: &std::path::Path) -> usize {
+    let mut kept_files = 0;
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder)
+            .expect("the folder reads")
+            .flatten()
+        {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path
+                .parent()
+                .and_then(std::path::Path::file_name)
+                .is_some_and(|folder_name| folder_name == "visual_embeddings")
+            {
+                kept_files += 1;
+            }
+        }
+    }
+    kept_files
+}
+
+fn solid_png(width_pixels: u32, height_pixels: u32, colour: [u8; 3]) -> Vec<u8> {
+    let mut encoded = Vec::new();
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+        width_pixels,
+        height_pixels,
+        image::Rgb(colour),
+    ))
+    .write_to(
+        &mut std::io::Cursor::new(&mut encoded),
+        image::ImageFormat::Png,
+    )
+    .expect("the picture encodes");
+    encoded
+}
+
 /// Every token of the context stores keys and values in the whole-context
 /// slots. A conversation whose context cannot be held under the limit must
 /// be refused when it starts, with the size it needs, and must leave the
@@ -333,11 +541,12 @@ async fn answered(
     inference_request: TextInferenceRequest,
 ) -> EngineReply {
     let request_id = inference_request.request_id();
-    inference_engine
+    let generation_start = inference_engine
         .start_generation_boxed(inference_request)
         .await
         .expect("the request starts");
     let mut reply = EngineReply {
+        restored_prompt_token_count: generation_start.astro_ssd_prompt_cache_restored_token_count(),
         reply_token_ids: Vec::new(),
         prompt_chunk_token_counts: Vec::new(),
         was_finalized: false,
@@ -369,6 +578,14 @@ async fn answered(
 }
 
 fn started_family() -> Inkling2ChatStartup {
+    started_family_saving_to(None)
+}
+
+/// The family started as the worker starts it, saving requests to the
+/// `astro_ssd_prompt_cache` when `astro_ssd_prompt_cache` names a folder.
+fn started_family_saving_to(
+    astro_ssd_prompt_cache: Option<AstroSsdPromptCacheConfig>,
+) -> Inkling2ChatStartup {
     start_inkling2_chat(Inkling2ChatStart {
         model_directory: inkling2_model_directory(),
         model_id: MODEL_ID.to_owned(),
@@ -380,6 +597,7 @@ fn started_family() -> Inkling2ChatStartup {
         // the prompt.
         chunking: worker_chunking_with_prompt_chunks(None, 4_096),
         performance_attribution_enabled: false,
+        astro_ssd_prompt_cache,
     })
     .expect("the family starts")
 }

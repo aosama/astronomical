@@ -23,6 +23,14 @@ pub trait TextServingModel {
 
     fn astro_decoder_state_cache_layout(&self) -> &AstroDecoderStateCacheLayout;
 
+    /// The layout a request's state is saved under in the
+    /// `astro_ssd_prompt_cache`: the live layout, unless the family keeps
+    /// state of its own that it saves too, in which case it declares that
+    /// state here as well.
+    fn astro_ssd_prompt_cache_persistence_layout(&self) -> &AstroDecoderStateCacheLayout {
+        self.astro_decoder_state_cache_layout()
+    }
+
     /// The greedy choice: the highest-scoring token at the final position.
     fn select_highest_logit_token(
         &self,

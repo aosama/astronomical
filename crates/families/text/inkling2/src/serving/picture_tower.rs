@@ -13,9 +13,64 @@ use mlx_bridge::MlxArray;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 use text_generation::ProcessedImage;
 
+use engine_core::{
+    AstroSsdPromptCacheDiskStore, PersistentVisualEmbeddingKey,
+    PersistentVisualEmbeddingModelContract,
+};
+
 use crate::network::PackTensors;
 use crate::pack::PackDescription;
 use crate::vision::VisionTower;
+
+/// Where a model's picture rows are kept between requests: the
+/// `astro_ssd_prompt_cache` and the contract its picture files are checked
+/// against.
+pub(super) struct SavedPictureRows<'store> {
+    pub(super) astro_ssd_prompt_cache: &'store AstroSsdPromptCacheDiskStore,
+    pub(super) model_contract: &'store PersistentVisualEmbeddingModelContract,
+}
+
+impl SavedPictureRows<'_> {
+    fn key(&self, processed_image: &ProcessedImage) -> PersistentVisualEmbeddingKey {
+        PersistentVisualEmbeddingKey::for_image(
+            processed_image.encoded_image_sha256,
+            self.model_contract.model_id(),
+            self.model_contract.model_revision(),
+        )
+    }
+
+    /// The picture's kept rows, when the store has them in the shape the
+    /// picture needs. A file that cannot be read is a miss: the tower
+    /// computes the rows again.
+    fn load(&self, runtime: &MlxRuntime, processed_image: &ProcessedImage) -> Option<MlxArray> {
+        let loaded_rows = self
+            .astro_ssd_prompt_cache
+            .load_visual_embedding(runtime, &self.key(processed_image), self.model_contract)
+            .ok()??;
+        let expected_shape = [
+            i32::try_from(processed_image.image_token_count_after_spatial_merge).ok()?,
+            i32::try_from(self.model_contract.visual_embedding_hidden_size()).ok()?,
+        ];
+        (loaded_rows.shape() == expected_shape).then_some(loaded_rows)
+    }
+
+    /// Keeps the rows for the next request with the same picture. A save
+    /// that fails only costs that request the tower's time.
+    fn save(
+        &self,
+        runtime: &MlxRuntime,
+        processed_image: &ProcessedImage,
+        picture_rows: &MlxArray,
+    ) {
+        if let Err(save_error) = self.astro_ssd_prompt_cache.save_visual_embedding(
+            runtime,
+            &self.key(processed_image),
+            picture_rows,
+        ) {
+            tracing::warn!(%save_error, "a picture's rows could not be kept in the astro_ssd_prompt_cache");
+        }
+    }
+}
 
 pub(super) struct PictureTower {
     tower: VisionTower,
@@ -44,25 +99,48 @@ impl PictureTower {
         }))
     }
 
-    /// Every picture's rows, `[regions of all pictures, text_hidden]`. Each
-    /// picture is evaluated before the next is built, so the tower's working
-    /// memory is one picture's at a time.
+    /// Every picture's rows, `[regions of all pictures, text_hidden]`. A
+    /// picture whose rows the `astro_ssd_prompt_cache` keeps is read from
+    /// it; any other runs through the tower and is saved there. Each picture
+    /// is evaluated before the next is built, so the tower's working memory
+    /// is one picture's at a time.
     pub(super) fn picture_rows(
         &mut self,
         runtime: &MlxRuntime,
         processed_images: &[ProcessedImage],
+        saved_picture_rows: Option<SavedPictureRows<'_>>,
     ) -> Result<MlxArray, MlxRuntimeError> {
-        self.has_read_weights = true;
         let mut rows_per_picture = Vec::with_capacity(processed_images.len());
         for processed_image in processed_images {
-            let picture_rows = self.tower.picture_rows(runtime, processed_image)?;
-            runtime.evaluate_arrays(&[&picture_rows])?;
+            let picture_rows = match &saved_picture_rows {
+                Some(saved) => match saved.load(runtime, processed_image) {
+                    Some(loaded_rows) => loaded_rows,
+                    None => {
+                        let computed_rows = self.computed_picture_rows(runtime, processed_image)?;
+                        saved.save(runtime, processed_image, &computed_rows);
+                        computed_rows
+                    }
+                },
+                None => self.computed_picture_rows(runtime, processed_image)?,
+            };
             rows_per_picture.push(picture_rows);
         }
         let row_references: Vec<&MlxArray> = rows_per_picture.iter().collect();
         let all_rows = runtime.concatenate_axis(&row_references, 0)?;
         runtime.evaluate_arrays(&[&all_rows])?;
         Ok(all_rows)
+    }
+
+    /// One picture through the tower, evaluated.
+    fn computed_picture_rows(
+        &mut self,
+        runtime: &MlxRuntime,
+        processed_image: &ProcessedImage,
+    ) -> Result<MlxArray, MlxRuntimeError> {
+        self.has_read_weights = true;
+        let picture_rows = self.tower.picture_rows(runtime, processed_image)?;
+        runtime.evaluate_arrays(&[&picture_rows])?;
+        Ok(picture_rows)
     }
 
     /// Opens the tower again lazily, dropping the weights the last pictures

@@ -5,9 +5,12 @@ use std::time::Instant;
 use engine_core::InferenceEngineError;
 use engine_core::inference_engine::contract::GeneratedToken;
 use ipc_protocol::RequestId;
+use text_generation::AstroSsdPromptCacheBoundaryCheckpoint;
+use text_generation::astro_ssd_prompt_cache_capture::record_astro_ssd_prompt_cache_boundary_checkpoint;
 use text_generation::generation_loop::prompt_reading_steps::{
     self, PromptStretch, PromptStretchTiming,
 };
+use text_generation::model::TextServingModel;
 use text_generation::model::text_model::TextModel;
 
 use super::engine::{Inkling2EngineRequest, Inkling2InferenceExecution};
@@ -52,25 +55,55 @@ impl Inkling2InferenceExecution {
         .map(Some)
     }
 
-    /// Moves the request past a stretch it has read and gives back what the
-    /// stretch left in the `mlx_buffer_cache`. No block is saved: the
-    /// `astro_ssd_prompt_cache` does not carry the request memory yet.
+    /// Moves the request past a stretch it has read, saves the block the
+    /// stretch completed in the `astro_ssd_prompt_cache`, and gives back
+    /// what the stretch left in the `mlx_buffer_cache`.
     fn settle_read_stretch(
         &self,
         request_id: RequestId,
         request: &mut Inkling2EngineRequest,
         stretch: PromptStretch,
     ) -> Result<(), InferenceEngineError> {
-        let no_boundary_checkpoints = Vec::new();
+        let boundary_checkpoints = self.boundary_checkpoints_after(request, stretch)?;
         prompt_reading_steps::publish_and_advance_durable_prefill_state(
             self,
             request,
             stretch,
-            no_boundary_checkpoints,
+            boundary_checkpoints,
         )?;
         prompt_reading_steps::reclaim_mlx_buffer_cache_after_prefill_chunk(
             self, request_id, request, stretch,
         )
+    }
+
+    /// The boundary a stretch ends on, when it ends on one. Blocks are a
+    /// whole number of prompt chunks and a chunk never crosses a block
+    /// boundary, so a stretch completes at most one block, at its end; the
+    /// request's memory is read there, after the stretch.
+    fn boundary_checkpoints_after(
+        &self,
+        request: &mut Inkling2EngineRequest,
+        stretch: PromptStretch,
+    ) -> Result<Vec<AstroSsdPromptCacheBoundaryCheckpoint>, InferenceEngineError> {
+        let mut boundary_checkpoints = Vec::new();
+        let Some(astro_ssd_prompt_cache) = self.core.astro_ssd_prompt_cache.as_ref() else {
+            return Ok(boundary_checkpoints);
+        };
+        let block_token_count = astro_ssd_prompt_cache.model_contract.block_token_count();
+        if !request.can_use_astro_ssd_prompt_cache
+            || !stretch.prefill_end.is_multiple_of(block_token_count)
+        {
+            return Ok(boundary_checkpoints);
+        }
+        let stretch_token_count = stretch.token_count();
+        record_astro_ssd_prompt_cache_boundary_checkpoint(
+            self.core.loaded_model()?.runtime(),
+            request,
+            stretch_token_count,
+            &[stretch_token_count],
+            &mut boundary_checkpoints,
+        )?;
+        Ok(boundary_checkpoints)
     }
 
     fn read_prompt_stretch(

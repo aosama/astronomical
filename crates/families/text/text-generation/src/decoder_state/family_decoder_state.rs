@@ -7,11 +7,19 @@
 //! here, so it travels with the request, joins every checkpoint and restore
 //! the loop takes around a retried prompt chunk, and counts toward the
 //! request's memory, without the shell knowing what the family stores.
+//!
+//! A family whose state should survive in the `astro_ssd_prompt_cache`
+//! also writes it out as named tensors and reads it back, through the four
+//! persistence methods below. Their names are the family's to choose and
+//! must not collide with the shell layers' (`layer_<index>_<role>`); the
+//! model declares them in its persistence layout. Each method defaults to
+//! a family state that saves nothing.
 
 use std::any::Any;
+use std::collections::HashMap;
 
 use mlx_bridge::MlxArray;
-use runtime_integration::MlxRuntimeError;
+use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 /// One family's extra per-request state.
 pub trait FamilyDecoderState: Any {
@@ -26,6 +34,45 @@ pub trait FamilyDecoderState: Any {
     /// A copy a later restore returns to. Arrays are shared handles, so the
     /// copy costs no array memory until either side changes.
     fn snapshot(&self) -> Result<Box<dyn FamilyDecoderState>, MlxRuntimeError>;
+
+    /// The tensors of the tokens `block_start_tokens..block_end_tokens`
+    /// that grow with the prompt, saved once per block.
+    fn astro_ssd_prompt_cache_sequence_tensors(
+        &self,
+        _runtime: &MlxRuntime,
+        _block_start_tokens: usize,
+        _block_end_tokens: usize,
+    ) -> Result<HashMap<String, MlxArray>, MlxRuntimeError> {
+        Ok(HashMap::new())
+    }
+
+    /// The tensors saved whole at a prompt boundary.
+    fn astro_ssd_prompt_cache_boundary_tensors(
+        &self,
+        _runtime: &MlxRuntime,
+    ) -> Result<HashMap<String, MlxArray>, MlxRuntimeError> {
+        Ok(HashMap::new())
+    }
+
+    /// Puts back what grows with the prompt from every restored block, in
+    /// order, for `restored_token_count` tokens.
+    fn restore_astro_ssd_prompt_cache_sequence(
+        &mut self,
+        _runtime: &MlxRuntime,
+        _sequence_blocks: &[HashMap<String, MlxArray>],
+        _restored_token_count: usize,
+    ) -> Result<(), MlxRuntimeError> {
+        Ok(())
+    }
+
+    /// Puts back what is saved whole, from the newest restored boundary.
+    fn absorb_astro_ssd_prompt_cache_boundary(
+        &mut self,
+        _runtime: &MlxRuntime,
+        _boundary_tensors: &HashMap<String, MlxArray>,
+    ) -> Result<(), MlxRuntimeError> {
+        Ok(())
+    }
 
     fn as_any(&self) -> &dyn Any;
 

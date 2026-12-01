@@ -461,3 +461,146 @@ fn should_give_other_rows_for_another_picture() {
         second[..rows_before_the_picture]
     );
 }
+
+/// Reads the sequence's first tokens in `prefix_pieces`, writes the memory
+/// out in blocks of `block_tokens` and a boundary, restores it into an
+/// empty memory, then reads the rest of the sequence a token at a time
+/// into both. The restored memory must answer exactly as the original.
+fn assert_a_restored_memory_continues_as_the_original(
+    shape: &SyntheticShape,
+    folder_name: &str,
+    prefix_pieces: &[usize],
+    block_tokens: usize,
+) {
+    let runtime = initialize_test_runtime();
+    let model = loaded(&runtime, shape, folder_name);
+    let token_ids = sequence_token_ids();
+    let prefix_tokens: usize = prefix_pieces.iter().sum();
+    let mut original = model.empty_request_memory(8).expect("memory builds");
+    output_rows(
+        &runtime,
+        &model,
+        &mut original,
+        &token_ids[..prefix_tokens],
+        prefix_pieces,
+    );
+    let mut sequence_blocks = Vec::new();
+    for block_start in (0..prefix_tokens).step_by(block_tokens) {
+        let block_end = (block_start + block_tokens).min(prefix_tokens);
+        sequence_blocks.push(
+            original
+                .sequence_tensors(&runtime, block_start as i32..block_end as i32)
+                .expect("a block is written out"),
+        );
+    }
+    let boundary = original
+        .boundary_tensors(&runtime)
+        .expect("the boundary is written out");
+    let mut restored = model.empty_request_memory(8).expect("memory builds");
+    restored
+        .restore(&runtime, &sequence_blocks, prefix_tokens as i32, &boundary)
+        .expect("the memory is restored");
+    let rest = &token_ids[prefix_tokens..];
+    let one_at_a_time = vec![1; rest.len()];
+    let original_rows = output_rows(&runtime, &model, &mut original, rest, &one_at_a_time);
+    let restored_rows = output_rows(&runtime, &model, &mut restored, rest, &one_at_a_time);
+    assert_eq!(
+        original_rows, restored_rows,
+        "{folder_name}: the restored memory must continue exactly as the original"
+    );
+}
+
+#[test]
+#[file_serial]
+fn should_continue_exactly_after_a_restore_past_a_rolled_window() {
+    if skip_without_mlx_gpu("should_continue_exactly_after_a_restore_past_a_rolled_window") {
+        return;
+    }
+    // Sixteen tokens fill and roll the eight-token window; two blocks.
+    assert_a_restored_memory_continues_as_the_original(
+        &looped_shape(),
+        "restore-rolled",
+        &[5, 11],
+        8,
+    );
+}
+
+#[test]
+#[file_serial]
+fn should_continue_exactly_after_a_restore_inside_an_unfilled_window() {
+    if skip_without_mlx_gpu("should_continue_exactly_after_a_restore_inside_an_unfilled_window") {
+        return;
+    }
+    assert_a_restored_memory_continues_as_the_original(
+        &looped_shape(),
+        "restore-unfilled",
+        &[4],
+        4,
+    );
+}
+
+#[test]
+#[file_serial]
+fn should_continue_exactly_after_a_restore_of_a_window_in_ring_order() {
+    if skip_without_mlx_gpu("should_continue_exactly_after_a_restore_of_a_window_in_ring_order") {
+        return;
+    }
+    // Reply tokens after a chunk leave the window in ring order, its next
+    // write slot inside it.
+    assert_a_restored_memory_continues_as_the_original(
+        &looped_shape(),
+        "restore-ring",
+        &[9, 1, 1, 1],
+        4,
+    );
+}
+
+#[test]
+#[file_serial]
+fn should_continue_exactly_after_a_restore_of_a_pack_without_a_loop() {
+    if skip_without_mlx_gpu("should_continue_exactly_after_a_restore_of_a_pack_without_a_loop") {
+        return;
+    }
+    let shape = SyntheticShape {
+        layer_count: 3,
+        core: None,
+        sliding_layers: vec![1],
+        layers_per_residual_block: 3,
+    };
+    assert_a_restored_memory_continues_as_the_original(&shape, "restore-unlooped", &[12], 8);
+}
+
+#[test]
+#[file_serial]
+fn should_refuse_to_restore_from_a_boundary_of_another_token() {
+    if skip_without_mlx_gpu("should_refuse_to_restore_from_a_boundary_of_another_token") {
+        return;
+    }
+    let runtime = initialize_test_runtime();
+    let model = loaded(&runtime, &looped_shape(), "restore-mismatch");
+    let token_ids = sequence_token_ids();
+    let mut original = model.empty_request_memory(8).expect("memory builds");
+    output_rows(&runtime, &model, &mut original, &token_ids[..12], &[12]);
+    let blocks = vec![original.sequence_tensors(&runtime, 0..12).expect("written")];
+    let boundary = original.boundary_tensors(&runtime).expect("written");
+    let mut restored = model.empty_request_memory(8).expect("memory builds");
+    // The blocks hold twelve tokens; a restore that claims eleven is refused.
+    assert!(restored.restore(&runtime, &blocks, 11, &boundary).is_err());
+    assert!(original.sequence_tensors(&runtime, 8..13).is_err());
+}
+
+#[test]
+#[file_serial]
+fn should_refuse_a_boundary_put_back_before_its_blocks() {
+    if skip_without_mlx_gpu("should_refuse_a_boundary_put_back_before_its_blocks") {
+        return;
+    }
+    let runtime = initialize_test_runtime();
+    let model = loaded(&runtime, &looped_shape(), "restore-order");
+    let token_ids = sequence_token_ids();
+    let mut original = model.empty_request_memory(8).expect("memory builds");
+    output_rows(&runtime, &model, &mut original, &token_ids[..8], &[8]);
+    let boundary = original.boundary_tensors(&runtime).expect("written");
+    let mut restored = model.empty_request_memory(8).expect("memory builds");
+    assert!(restored.absorb_boundary(&runtime, &boundary).is_err());
+}

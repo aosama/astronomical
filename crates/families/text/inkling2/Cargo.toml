@@ -23,6 +23,9 @@ direct-mlx = ["dep:mlx-bridge", "dep:runtime-integration", "runtime-integration/
 
 [dependencies]
 chat-template = { path = "../../../foundation/chat-template" }
+# Where the astro_ssd_prompt_cache keeps this model's blocks; the vision
+# tower's reference contract also finds the installed pack through it.
+config = { path = "../../../foundation/config" }
 engine-core = { path = "../../../engine/engine-core" }
 # Pictures are decoded, blended and resized on the CPU before the tower.
 image.workspace = true
@@ -40,11 +43,10 @@ sha2.workspace = true
 text-generation = { path = "../text-generation" }
 thiserror.workspace = true
 tokenizers.workspace = true
+# A picture's rows that cannot be kept are reported, not failed on.
+tracing.workspace = true
 
 [dev-dependencies]
-# The vision tower's reference contract finds the installed pack through the
-# standard configuration, as the acceptance journeys do.
-config = { path = "../../../foundation/config" }
 ipc-protocol = { path = "../../../contracts/ipc-protocol", features = ["test-support"] }
 # The shared small MLX runtime the text crates' GPU unit tests start.
 model-primitives = { path = "../../../engine/model-primitives", features = ["test-support"] }

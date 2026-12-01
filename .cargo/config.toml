@@ -199,10 +199,14 @@ test-flash-next-parity = "run -p xtask -- test-run --package astronomical-accept
 # the model call it, and the tool's answer must come back as text. It then
 # checks the memory limit: a higher one is granted, one below the weights is
 # refused, and a conversation too long to hold under the limit is refused at
-# its start while the engine keeps serving.
+# its start while the engine keeps serving. A second journey saves the long
+# prompt to an astro_ssd_prompt_cache in a temporary folder, asks it again,
+# and requires the restored request to reply exactly as the first did. A
+# third does the same with a picture before the passage: the same picture
+# restores the block and keeps the picture's rows, another restores nothing.
 # The fixture inkling2_loop_reference.json is written by
 # generate_inkling2_loop_reference.py beside it, with TF32 off as the
-# runtime has it. About fifteen seconds.
+# runtime has it. About a minute.
 test-inkling2-engine = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter inkling2_engine_serving"
 # The published Inkling 2 Mini pack's vision tower against mlx-lm pull
 # request 2086: one drawn picture (in the crate's vision fixtures, with the

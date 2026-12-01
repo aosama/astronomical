@@ -7,6 +7,8 @@ use model_primitives::PerformanceAttribution;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::key_positions::{consecutive_positions, key_positions};
+
+mod slot_persistence;
 use crate::network::forward_error;
 use crate::pack::{AttentionSpan, PackDescription};
 

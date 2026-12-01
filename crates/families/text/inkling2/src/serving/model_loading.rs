@@ -1,13 +1,18 @@
 //! Loading the model on the owner thread, and holding it to a memory
 //! limit it can serve under, at load and when the limit moves later.
 
-use engine_core::InferenceEngineError;
+use engine_core::astro_ssd_prompt_cache::quota_bounded_contract::resolve_quota_bounded_astro_ssd_prompt_cache_contract;
 use engine_core::inference_engine::load_result::EngineLoadResult;
+use engine_core::{
+    AstroDecoderStateCacheLayout, AstroSsdPromptCacheModelContract,
+    AstroSsdPromptCacheModelContractError, InferenceEngineError,
+};
 use model_primitives::PerformanceAttribution;
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use text_generation::engine_errors::{fatal_engine_error, fatal_runtime_error};
 use text_generation::generation_loop::mlx_memory_limit_change::TextMlxMemoryLimitHooks;
 use text_generation::generation_loop::model_loading_lifecycle::TextModelLoadingHooks;
+use text_generation::generation_loop::model_loading_steps::AstroSsdPromptCacheContractResolver;
 use text_generation::model::TextServingModel;
 use text_generation::model::model_chunking_configuration::TextModelChunkingConfiguration;
 use text_generation::model::text_model::TextModel;
@@ -20,6 +25,13 @@ use super::pack_artifact::ValidatedInkling2Artifact;
 use super::picture_tower::PictureTower;
 
 impl TextModelLoadingHooks for Inkling2InferenceExecution {
+    /// The pack's context reaches 1,048,576 tokens, and saving all of it
+    /// would ask the SSD for tens of gigabytes; the saved context is halved
+    /// until its blocks fit the quota, as for every model whose context
+    /// outgrows it.
+    const ASTRO_SSD_PROMPT_CACHE_CONTRACT_RESOLVER: AstroSsdPromptCacheContractResolver =
+        quota_bounded_contract;
+
     fn load_and_materialize_model(
         &mut self,
         runtime: MlxRuntime,
@@ -43,8 +55,13 @@ impl TextModelLoadingHooks for Inkling2InferenceExecution {
             .core
             .prompt_processing_chunk_sizer
             .maximum_prompt_processing_chunk_size_tokens();
-        let loaded_model =
-            Inkling2LoadedModel::new(runtime, model, picture_tower, prompt_chunk_tokens)?;
+        let loaded_model = Inkling2LoadedModel::new(
+            runtime,
+            model,
+            picture_tower,
+            prompt_chunk_tokens,
+            self.core.full_attention_kv_state_growth_tokens,
+        )?;
         // Checked before any weight is read: saying so now is kinder than
         // failing inside the first prompt.
         let limit_bytes = loaded_model
@@ -103,4 +120,29 @@ impl TextMlxMemoryLimitHooks for Inkling2InferenceExecution {
         let memory_limits = model.move_memory_limit(requested_mlx_memory_ceiling_bytes)?;
         Ok((model.memory_budget().floor_bytes(), memory_limits))
     }
+}
+
+/// engine-core's quota-bounded resolution in the shape the loop's resolver
+/// takes; the argument list is the loop's.
+#[allow(clippy::too_many_arguments)]
+fn quota_bounded_contract(
+    model_id: String,
+    model_revision: String,
+    persistence_layout: AstroDecoderStateCacheLayout,
+    maximum_context_token_count: usize,
+    active_memory_limit_bytes: u64,
+    global_quota_bytes: u64,
+    configured_block_token_count: Option<usize>,
+    common_prefix_stride_blocks: u32,
+) -> Result<AstroSsdPromptCacheModelContract, AstroSsdPromptCacheModelContractError> {
+    resolve_quota_bounded_astro_ssd_prompt_cache_contract(
+        &model_id,
+        &model_revision,
+        persistence_layout,
+        maximum_context_token_count,
+        active_memory_limit_bytes,
+        global_quota_bytes,
+        configured_block_token_count,
+        common_prefix_stride_blocks,
+    )
 }
