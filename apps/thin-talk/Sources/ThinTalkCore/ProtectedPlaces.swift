@@ -2,9 +2,11 @@ import Foundation
 
 /// The places on this Mac the tools treat with the most care, in one list.
 ///
-/// The file tools ask before touching them even after "Stop Asking", the
-/// search skips them, a work folder may not be or hold them, and the
-/// command sandbox cannot read them at all. An earlier version kept these
+/// The file tools ask before touching them even after "Stop Asking", a
+/// work folder may not be, hold or sit inside them, and the command sandbox
+/// cannot read them at all. The search tool still looks inside a protected
+/// folder when it searches a folder that holds one: a known gap, left for a
+/// later version. An earlier version kept these
 /// rules in three files that disagreed, and each gap between them was a
 /// way around the others, so every check now reads this one type.
 public struct ProtectedPlaces: Sendable {
@@ -71,6 +73,13 @@ public struct ProtectedPlaces: Sendable {
   /// True when a folder is, holds or lies inside a protected place.
   public func overlapsAProtectedPlace(_ folderPath: String) -> Bool {
     protectedPaths.contains { Self.path(folderPath, isAtOrInside: $0) || Self.path($0, isAtOrInside: folderPath) }
+  }
+
+  /// True when a folder is or lies inside a place macOS, git or a shell
+  /// run files from by themselves. A folder that holds one is the home
+  /// folder or a folder directly in it, which a work folder never is.
+  public func isAtOrInsideASelfRunningPlace(_ folderPath: String) -> Bool {
+    selfRunningPaths.contains { Self.path(folderPath, isAtOrInside: $0) }
   }
 
   /// Compared as whole path components, so `~/.sshconfig` is not taken for

@@ -29,7 +29,6 @@ final class WorkFolderToolHost {
   private var pageFetchesByCallID: [String: Task<String, Error>] = [:]
   private let approvalSheets: ApprovalSheets
 
-
   init(
     store: WorkFolderStore,
     homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
@@ -198,7 +197,6 @@ final class WorkFolderToolHost {
       }
     }
   }
-
 
   // MARK: - Asking
 

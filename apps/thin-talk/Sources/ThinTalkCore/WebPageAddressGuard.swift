@@ -28,7 +28,9 @@ public enum WebPageAddressGuard {
     }
     let localRefusal = "\(hostName) is on this Mac or its local network, and fetch opens only pages on the public internet."
       + " To check a program running on this Mac, run curl in a command instead."
-    if hostName == "localhost" || !hostName.contains(".") && !hostName.contains(":") || localNameSuffixes.contains(where: { hostName.hasSuffix($0) }) {
+    // A name with no dot (`router`, `nas`) is looked up on the local network.
+    let isSingleLabelName = !hostName.contains(".") && !hostName.contains(":")
+    if hostName == "localhost" || isSingleLabelName || localNameSuffixes.contains(where: { hostName.hasSuffix($0) }) {
       return localRefusal
     }
     let resolvedAddresses = internetAddresses(of: hostName)

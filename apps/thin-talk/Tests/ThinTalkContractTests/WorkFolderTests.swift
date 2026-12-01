@@ -52,6 +52,14 @@ final class WorkFolderTests: XCTestCase {
     }
   }
 
+  func test_should_refuse_a_work_folder_where_files_run_by_themselves() {
+    for selfRunningFolder in ["Library/LaunchAgents", ".config/git", ".config/fish/functions"] {
+      let reason = WorkFolder.reasonNotToWork(in: homeDirectory.appendingPathComponent(selfRunningFolder), homeDirectory: homeDirectory)
+      XCTAssertTrue(reason?.contains("by themselves") ?? false, "\(selfRunningFolder): \(reason ?? "nil")")
+    }
+    XCTAssertNil(WorkFolder.reasonNotToWork(in: homeDirectory.appendingPathComponent("Documents/LaunchAgents"), homeDirectory: homeDirectory))
+  }
+
   func test_should_refuse_a_work_folder_that_is_or_holds_a_protected_place() throws {
     for protectedFolder in ["Library/Keychains", ".ssh", ".astronomical/thin-talk", "Library/Application Support/Google/Chrome/Default"] {
       XCTAssertNotNil(WorkFolder.reasonNotToWork(in: homeDirectory.appendingPathComponent(protectedFolder), homeDirectory: homeDirectory), protectedFolder)

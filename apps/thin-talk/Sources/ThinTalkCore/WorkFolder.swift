@@ -111,7 +111,11 @@ public struct WorkFolder: Equatable, Sendable {
     if !chosenPath.hasPrefix(homePath + "/") && !chosenPath.hasPrefix("/Volumes/") {
       return "That folder belongs to macOS or to an app. Choose a folder of your own."
     }
-    if ProtectedPlaces(homeDirectory: homeDirectory).overlapsAProtectedPlace(chosenPath) {
+    let protectedPlaces = ProtectedPlaces(homeDirectory: homeDirectory)
+    if protectedPlaces.isAtOrInsideASelfRunningPlace(chosenPath) {
+      return "macOS, git or a shell run what is kept in that folder by themselves, outside Astronomical's care. Choose a folder for this piece of work instead."
+    }
+    if protectedPlaces.overlapsAProtectedPlace(chosenPath) {
       return "That folder is, or holds, a place where keys, passwords, other apps' private data or Astronomical's own settings are kept. Choose a folder for this piece of work instead."
     }
     return nil

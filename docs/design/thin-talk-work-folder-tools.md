@@ -163,4 +163,6 @@ What is kept from Pi is what mattered in the trials: its agent loop, already in 
 
 An independent code review (2026-11-30) found reliability defects and security gaps. The reliability defects are fixed (one tool and one sheet at a time, the developer-tools check, a damaged settings file, read limits, commands that ignore a stop, fetch limits), and so are the security gaps, as sections 3.3 and 3.4 describe: a deny-by-default sandbox, protected app settings, protected work folders, files that run by themselves, `fetch` kept to the public internet, the conversation id and the check-then-use window.
 
+One limit the sandbox cannot close: a command may write a repository's `.git/config`, which git itself needs, and a setting there (`core.hooksPath`, an alias, a pager) runs when the person later uses git outside Astronomical. The file tools ask about every `.git` file, so only a command can do this.
+
 One gap is knowingly left for a later iteration: `grep` of a parent folder reads secret folders inside it, because the rules judge only the folder being searched. The fix is to skip protected folders during the search.
