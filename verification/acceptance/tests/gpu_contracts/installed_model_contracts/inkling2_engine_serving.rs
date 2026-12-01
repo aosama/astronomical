@@ -11,8 +11,11 @@
 use std::time::Duration;
 
 use inkling2::{Inkling2ChatStart, Inkling2ChatStartup, start_inkling2_chat};
-use ipc_protocol::RequestId;
 use ipc_protocol::worker_chunking_test_support::worker_chunking_with_prompt_chunks;
+use ipc_protocol::{
+    ChatAssistantToolCall, ChatAssistantToolFunction, ChatGenerationCommand, ChatGenerationOutput,
+    ChatMessage, ChatToolDefinition, RequestId,
+};
 use model_serving::{
     DynInferenceEngine, GeneratedToken, ModelGenerationProcessor, TextInferenceRequest,
 };
@@ -101,8 +104,119 @@ async fn assert_the_engine_serves_the_reference_replies() {
         long_reply.was_finalized,
         "the output limit ends the request"
     );
+    assert_a_tool_call_round_trips(&generation_processor, &mut inference_engine).await;
     assert_a_prompt_too_long_for_the_limit_is_refused(&mut inference_engine).await;
     assert_the_memory_limit_keeps_the_model_whole(&mut inference_engine).await;
+}
+
+/// A question only a declared tool can answer makes the model call it, and
+/// the reply reader hands the call over whole; with the tool's answer in
+/// history the model then replies in text.
+async fn assert_a_tool_call_round_trips(
+    generation_processor: &inkling2::Inkling2GenerationProcessor,
+    inference_engine: &mut inkling2::Inkling2TextEngine,
+) {
+    let mut asking = greedy_chat_command(
+        MODEL_ID,
+        "What is the weather in Verona right now? Use the weather tool.",
+        Some(0),
+    );
+    asking.tools.push(ChatToolDefinition {
+        name: "current_weather".to_owned(),
+        description: Some("The weather right now in a city.".to_owned()),
+        parameters_json:
+            r#"{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}"#
+                .to_owned(),
+    });
+    let call_outputs = translated_reply(generation_processor, inference_engine, &asking).await;
+    let Some(ChatGenerationOutput::ToolCall {
+        tool_call_index,
+        function_name,
+        arguments_json,
+    }) = first_tool_call(&call_outputs)
+    else {
+        panic!("the model calls the declared tool: {call_outputs:?}");
+    };
+    assert_eq!(*tool_call_index, 0);
+    assert_eq!(function_name, "current_weather");
+    let arguments: serde_json::Value =
+        serde_json::from_str(arguments_json).expect("the arguments are JSON");
+    assert!(
+        arguments["city"].is_string(),
+        "the call names a city: {arguments}"
+    );
+
+    let mut answering = asking.clone();
+    answering.messages.push(ChatMessage::Assistant {
+        content: None,
+        reasoning_content: None,
+        tool_calls: vec![ChatAssistantToolCall {
+            id: "call-0".to_owned(),
+            function: ChatAssistantToolFunction {
+                name: function_name.clone(),
+                arguments_json: arguments_json.clone(),
+            },
+        }],
+    });
+    answering.messages.push(ChatMessage::Tool {
+        tool_call_id: "call-0".to_owned(),
+        content: "Sunny and 21 degrees Celsius.".to_owned(),
+    });
+    let answer_outputs = translated_reply(generation_processor, inference_engine, &answering).await;
+    let answered_in_text = has_text(&answer_outputs);
+    assert!(
+        answered_in_text,
+        "the tool's answer is turned into a reply: {answer_outputs:?}"
+    );
+}
+
+fn has_text(outputs: &[ChatGenerationOutput]) -> bool {
+    for output in outputs {
+        if let ChatGenerationOutput::Text { text } = output
+            && !text.trim().is_empty()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn first_tool_call(outputs: &[ChatGenerationOutput]) -> Option<&ChatGenerationOutput> {
+    for output in outputs {
+        if matches!(output, ChatGenerationOutput::ToolCall { .. }) {
+            return Some(output);
+        }
+    }
+    None
+}
+
+/// Prepares a chat request with the family's own processor, answers it in
+/// the engine and reads every reply token back through the processor, as
+/// the worker does.
+async fn translated_reply(
+    generation_processor: &inkling2::Inkling2GenerationProcessor,
+    inference_engine: &mut inkling2::Inkling2TextEngine,
+    chat_generation_command: &ChatGenerationCommand,
+) -> Vec<ChatGenerationOutput> {
+    let prepared = generation_processor
+        .prepare_chat_generation(chat_generation_command)
+        .expect("the request prepares");
+    let mut request_output = prepared.request_output;
+    let reply = answered(inference_engine, prepared.inference_request).await;
+    let mut outputs = Vec::new();
+    for reply_token_id in reply.reply_token_ids {
+        let (token_outputs, _) = generation_processor
+            .translate_generated_token(&mut request_output, reply_token_id)
+            .expect("the reply token translates")
+            .into_parts();
+        outputs.extend(token_outputs);
+    }
+    outputs.extend(
+        generation_processor
+            .finish_request_output(&mut request_output)
+            .expect("the reply finishes"),
+    );
+    outputs
 }
 
 /// Every token of the context stores keys and values in the whole-context

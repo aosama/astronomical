@@ -146,10 +146,12 @@ fn declared_tools(
     for chat_tool in chat_tools {
         let parameters: Value = serde_json::from_str(&chat_tool.parameters_json)
             .map_err(|_| ConversationRefusal::ToolParameters)?;
+        // A client names its tools, and the template writes a tool's name
+        // bare into the headers of the calls and responses that use it.
         declared_tools.push(json!({
-            "name": chat_tool.name,
-            "description": chat_tool.description,
-            "parameters": parameters,
+            "name": without_control_tokens(&chat_tool.name),
+            "description": chat_tool.description.as_deref().map(without_control_tokens),
+            "parameters": json_without_control_tokens(parameters),
         }));
     }
     Ok(minijinja::Value::from(minijinja::value::Serde(
@@ -165,23 +167,28 @@ fn declared_tools(
 fn assistant_tool_calls(
     tool_calls: &[ChatAssistantToolCall],
 ) -> Result<Vec<Value>, ConversationRefusal> {
-    tool_calls
-        .iter()
-        .map(|tool_call| {
-            let arguments: Value = serde_json::from_str(&tool_call.function.arguments_json)
-                .map_err(|_| ConversationRefusal::ToolCallArguments)?;
-            if !arguments.is_object() {
-                return Err(ConversationRefusal::ToolCallArguments);
-            }
-            Ok(json!({
-                "id": tool_call.id,
-                "function": {
-                    "name": tool_call.function.name,
-                    "arguments": arguments,
-                },
-            }))
-        })
-        .collect()
+    let mut template_tool_calls = Vec::with_capacity(tool_calls.len());
+    for tool_call in tool_calls {
+        template_tool_calls.push(template_tool_call(tool_call)?);
+    }
+    Ok(template_tool_calls)
+}
+
+fn template_tool_call(tool_call: &ChatAssistantToolCall) -> Result<Value, ConversationRefusal> {
+    let arguments: Value = serde_json::from_str(&tool_call.function.arguments_json)
+        .map_err(|_| ConversationRefusal::ToolCallArguments)?;
+    if !arguments.is_object() {
+        return Err(ConversationRefusal::ToolCallArguments);
+    }
+    // The function's name is written bare into the call's header and into
+    // the header of the response that answers it.
+    Ok(json!({
+        "id": tool_call.id,
+        "function": {
+            "name": without_control_tokens(&tool_call.function.name),
+            "arguments": json_without_control_tokens(arguments),
+        },
+    }))
 }
 
 /// Every control token starts `<|`. Content that contains that pair would
@@ -190,6 +197,34 @@ fn assistant_tool_calls(
 /// kept.
 fn without_control_tokens(untrusted_content: &str) -> String {
     untrusted_content.replace(CONTROL_TOKEN_OPENING, NEUTRAL_OPENING)
+}
+
+/// A JSON document from a client, with every key and string neutralised.
+/// The template writes parameter schemas and call arguments with `tojson`,
+/// which leaves `<|` as it is, so a string inside one could otherwise close
+/// the message it sits in.
+fn json_without_control_tokens(client_document: Value) -> Value {
+    match client_document {
+        Value::String(text) => Value::String(without_control_tokens(&text)),
+        Value::Array(elements) => {
+            let mut neutral_elements = Vec::with_capacity(elements.len());
+            for element in elements {
+                neutral_elements.push(json_without_control_tokens(element));
+            }
+            Value::Array(neutral_elements)
+        }
+        Value::Object(fields) => {
+            let mut neutral_fields = serde_json::Map::with_capacity(fields.len());
+            for (field_name, field_value) in fields {
+                neutral_fields.insert(
+                    without_control_tokens(&field_name),
+                    json_without_control_tokens(field_value),
+                );
+            }
+            Value::Object(neutral_fields)
+        }
+        scalar @ (Value::Null | Value::Bool(_) | Value::Number(_)) => scalar,
+    }
 }
 
 #[cfg(test)]
