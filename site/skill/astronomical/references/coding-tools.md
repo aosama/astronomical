@@ -12,6 +12,11 @@ which tools it supports.
 For OpenCode there is also a plugin that keeps every local model in its model
 picker: `opencode plugin add opencode-astronomical`.
 
+The app can also connect OpenCode, Pi and Grok CLI itself. In the chat
+window, the corner menu's "Chat for setup help" opens its helper; ask it to
+connect the tool. It shows the change to the tool's settings file, writes it
+only after the person agrees, and keeps a copy so the change can be undone.
+
 Grok CLI keeps its own model list. See `references/grok-cli.md`.
 
 ## Any other tool or editor
