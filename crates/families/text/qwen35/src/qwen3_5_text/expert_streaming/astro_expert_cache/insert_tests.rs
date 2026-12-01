@@ -14,7 +14,7 @@ const EXPERT_CAPACITY: usize = 8;
 /// A one-layer `astro_expert_cache` whose persisted decode record counts
 /// `expert_id` `demand_count` times, as a previous session would have left it.
 fn cache_with_historical_demand(expert_id: usize, demand_count: u64) -> AstroExpertCache {
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = <AstroExpertCache>::new(1);
     let mut decode_demand_counts = vec![0_u64; EXPERT_CAPACITY];
     decode_demand_counts[expert_id] = demand_count;
     astro_expert_cache.seed_expert_demand_history(PersistedExpertUsage {
@@ -85,7 +85,7 @@ fn should_decide_each_slot_from_its_own_experts_history() {
 
 #[test]
 fn should_start_every_expert_on_probation_without_any_history() {
-    let astro_expert_cache = AstroExpertCache::new(1);
+    let astro_expert_cache = <AstroExpertCache>::new(1);
 
     let decode_policy_by_slot =
         astro_expert_cache.first_admission_decode_policy_by_slot(0, &[0, 1], DECODE_STEP_EPOCH);
@@ -101,7 +101,7 @@ fn should_start_every_expert_on_probation_without_any_history() {
 
 #[test]
 fn should_return_no_policy_states_for_an_empty_admission() {
-    let astro_expert_cache = AstroExpertCache::new(1);
+    let astro_expert_cache = <AstroExpertCache>::new(1);
 
     assert!(
         astro_expert_cache

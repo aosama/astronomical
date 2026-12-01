@@ -182,7 +182,7 @@ fn should_refuse_a_layer_with_no_table_and_a_route_that_needs_every_slot_and_one
         filler,
         expert_file: _expert_file,
     } = expert_storage();
-    let mut empty_cache = AstroExpertCache::new(1);
+    let mut empty_cache = <AstroExpertCache>::new(1);
     empty_cache.set_capacity(1024 * 1024 * 1024);
     let mut one_slot = vec![[0xFF_u8; 4]; 1];
     assert!(
@@ -342,7 +342,7 @@ fn should_leave_a_table_alone_that_has_room_or_may_not_grow_or_does_not_exist() 
             .expect("nothing to build"),
         "a table with a route's worth of free slots stays as it is"
     );
-    let mut empty_cache = AstroExpertCache::new(1);
+    let mut empty_cache = <AstroExpertCache>::new(1);
     empty_cache.set_capacity(1024 * 1024 * 1024);
     assert!(
         !empty_cache

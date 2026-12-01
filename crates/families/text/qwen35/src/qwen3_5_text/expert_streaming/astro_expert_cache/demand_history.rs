@@ -22,6 +22,7 @@
 //!    generation boundary is exactly the live accumulation at that moment.
 
 use crate::qwen3_5_text::expert_streaming::PersistedExpertUsage;
+use engine_core::expert_paging::ExpertSlotPage;
 
 use super::AstroExpertCache;
 
@@ -36,7 +37,7 @@ use super::AstroExpertCache;
 /// set a conversation actually re-uses.
 pub(super) const HISTORICAL_HOT_DEMAND_COUNT: u64 = 4;
 
-impl AstroExpertCache {
+impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
     /// Seeds lifetime decode ranking and insert-time hotness from a
     /// persisted usage history.
     ///

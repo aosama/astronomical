@@ -25,7 +25,7 @@ fn dense_counts(sightings_by_expert_id: &[(usize, u64)]) -> Vec<u64> {
 
 #[test]
 fn should_carry_seeded_decode_heat_forward_through_persist_snapshots() {
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = <AstroExpertCache>::new(1);
     astro_expert_cache.seed_expert_demand_history(PersistedExpertUsage {
         prefill_demand_counts_by_layer: vec![vec![0, 900]],
         decode_demand_counts_by_layer: vec![vec![0, 0, 4]],
@@ -52,7 +52,7 @@ fn should_carry_seeded_decode_heat_forward_through_persist_snapshots() {
 
 #[test]
 fn should_age_both_records_at_each_generation_finalization() {
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = <AstroExpertCache>::new(1);
 
     // Generation one: a prompt window of 2, one decode sighting.
     astro_expert_cache.record_expert_demand(0, EXPERT_CAPACITY, &[0, 0]);
@@ -91,7 +91,7 @@ fn should_age_both_records_at_each_generation_finalization() {
 
 #[test]
 fn should_fade_idle_experts_with_a_one_generation_half_life() {
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = <AstroExpertCache>::new(1);
     astro_expert_cache.seed_expert_demand_history(PersistedExpertUsage {
         prefill_demand_counts_by_layer: vec![Vec::new()],
         decode_demand_counts_by_layer: vec![vec![16]],
@@ -121,7 +121,7 @@ fn should_fade_idle_experts_with_a_one_generation_half_life() {
 
 #[test]
 fn should_reject_a_shape_mismatched_seed_and_stay_cold() {
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = <AstroExpertCache>::new(1);
     astro_expert_cache.seed_expert_demand_history(PersistedExpertUsage {
         prefill_demand_counts_by_layer: vec![vec![9], vec![9]],
         decode_demand_counts_by_layer: vec![vec![9], vec![9]],
@@ -142,7 +142,7 @@ fn should_reject_a_shape_mismatched_seed_and_stay_cold() {
 
 #[test]
 fn should_merge_persisted_prefill_records_of_differing_expert_widths() {
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = <AstroExpertCache>::new(1);
     astro_expert_cache.seed_expert_demand_history(PersistedExpertUsage {
         prefill_demand_counts_by_layer: vec![vec![0, 0, 8]],
         decode_demand_counts_by_layer: vec![Vec::new()],
@@ -166,7 +166,7 @@ fn should_accumulate_usage_across_sessions_through_the_persisted_file() {
 
     // Session one: four decode sightings of expert 2 — the historically hot
     // threshold — and prompt breadth on expert 1 that must stay prefill-only.
-    let mut first_session_astro_expert_cache = AstroExpertCache::new(1);
+    let mut first_session_astro_expert_cache = <AstroExpertCache>::new(1);
     first_session_astro_expert_cache.record_expert_demand(0, EXPERT_CAPACITY, &[1]);
     first_session_astro_expert_cache.begin_decode_forward();
     for _ in 0..4 {
@@ -183,7 +183,7 @@ fn should_accumulate_usage_across_sessions_through_the_persisted_file() {
     // the second persistence accumulates on top.
     let second_session_seed =
         read_expert_usage(&usage_file_path, 1).expect("the freshly written history should reload");
-    let mut second_session_astro_expert_cache = AstroExpertCache::new(1);
+    let mut second_session_astro_expert_cache = <AstroExpertCache>::new(1);
     second_session_astro_expert_cache.seed_expert_demand_history(second_session_seed);
     assert_eq!(
         second_session_astro_expert_cache.historical_demand_count(0, 2),

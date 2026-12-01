@@ -10,10 +10,11 @@
 //! both roles.
 
 use crate::memory::{CurrentExpertLayerResidency, RetainedExpertPageClass};
+use engine_core::expert_paging::ExpertSlotPage;
 
 use super::{AstroExpertCache, ExpertSlotTable};
 
-impl AstroExpertCache {
+impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
     #[must_use]
     pub fn topology_snapshot(&self, expert_capacity: usize) -> Vec<CurrentExpertLayerResidency> {
         self.tables_by_layer
@@ -30,7 +31,7 @@ impl AstroExpertCache {
     fn current_layer_residency(
         &self,
         layer_index: usize,
-        warm_table: Option<&ExpertSlotTable>,
+        warm_table: Option<&ExpertSlotTable<Page>>,
         expert_capacity: usize,
     ) -> Option<CurrentExpertLayerResidency> {
         let warm_table = warm_table?;
@@ -106,13 +107,13 @@ mod retained_expert_count_tests {
 
     #[test]
     fn should_report_zero_retained_experts_when_the_astro_expert_cache_has_no_layers() {
-        let warm_astro_expert_cache = AstroExpertCache::new(0);
+        let warm_astro_expert_cache = <AstroExpertCache>::new(0);
         assert!(warm_astro_expert_cache.retained_expert_counts().is_empty());
     }
 
     #[test]
     fn should_report_a_zero_for_every_layer_that_has_no_warm_table() {
-        let warm_astro_expert_cache = AstroExpertCache::new(3);
+        let warm_astro_expert_cache = <AstroExpertCache>::new(3);
         assert_eq!(
             warm_astro_expert_cache.retained_expert_counts(),
             vec![0, 0, 0]

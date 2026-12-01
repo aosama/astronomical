@@ -15,7 +15,7 @@ pub(super) trait RetainedReferenceOk {
     fn retained_reference_ok(&self) -> Self;
 }
 
-impl RetainedReferenceOk for Qwen3_5PagedExpertWeights {
+impl<Page: ExpertSlotPage> RetainedReferenceOk for Page {
     fn retained_reference_ok(&self) -> Self {
         self.retained_page().unwrap()
     }

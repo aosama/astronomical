@@ -78,16 +78,16 @@ pub struct TableReadThrough {
 /// A table that holds part of its layer, as a graph multiplies from it
 /// while a lookup names the slots.
 #[derive(Debug)]
-pub struct PartlyHeldTable {
+pub struct PartlyHeldTable<Page = Qwen3_5PagedExpertWeights> {
     /// References to the table's own arrays: an expert read into a slot
     /// afterwards is in the storage these multiply from.
-    pub weights: Qwen3_5PagedExpertWeights,
+    pub weights: Page,
     pub payload_bytes: u64,
     /// How many slots those arrays have.
     pub slot_count: usize,
 }
 
-impl AstroExpertCache {
+impl AstroExpertCache<Qwen3_5PagedExpertWeights> {
     /// The layer's table when a lookup can serve routes through it: it holds
     /// some of the layer's experts and not all of them, and experts can be
     /// read into it straight from storage. A table that holds its whole

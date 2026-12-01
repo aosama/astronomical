@@ -61,7 +61,7 @@ pub(super) fn cache_holding_experts_zero_and_one(
     runtime: &MlxRuntime,
     warm_slot_count: usize,
 ) -> AstroExpertCache {
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = <AstroExpertCache>::new(1);
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
     astro_expert_cache
         .queue_pending_routed_expert_insert(
@@ -182,7 +182,7 @@ fn should_refuse_a_layer_with_no_table_and_a_fetch_of_nothing() {
     let plan = layer_plan(FileLayout::RecordsTogether, expert_file.path());
     let filler =
         ExpertSlotStorageFiller::open(std::slice::from_ref(&plan)).expect("the filler opens");
-    let mut empty_cache = AstroExpertCache::new(1);
+    let mut empty_cache = <AstroExpertCache>::new(1);
     empty_cache.set_capacity(1024 * 1024 * 1024);
     assert!(
         empty_cache

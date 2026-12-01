@@ -65,7 +65,7 @@ pub(super) fn streamed_weights_for_expert_count(
 #[file_serial]
 fn should_grow_a_warm_table_from_the_first_decode_miss_and_serve_later_hits() {
     let runtime = test_runtime();
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = <AstroExpertCache>::new(1);
     // Production ceilings are set by the residency plan refresh; the tests
     // set a generous ceiling except the budget-refusal case.
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
@@ -122,7 +122,7 @@ fn should_grow_a_warm_table_from_the_first_decode_miss_and_serve_later_hits() {
 #[file_serial]
 fn should_evict_the_least_read_expert_when_a_warm_table_overflows() {
     let runtime = test_runtime();
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = <AstroExpertCache>::new(1);
     // Production ceilings are set by the residency plan refresh; the tests
     // set a generous ceiling except the budget-refusal case.
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
@@ -169,7 +169,7 @@ fn should_evict_the_least_read_expert_when_a_warm_table_overflows() {
 #[file_serial]
 fn should_keep_the_stream_operation_local_when_the_budget_refuses_the_warm_table() {
     let runtime = test_runtime();
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = <AstroExpertCache>::new(1);
     // Production ceilings are set by the residency plan refresh; the tests
     // set a generous ceiling except the budget-refusal case.
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
@@ -195,7 +195,7 @@ fn should_keep_the_stream_operation_local_when_the_budget_refuses_the_warm_table
 #[file_serial]
 fn should_scale_final_prefill_chunk_demand_above_earlier_prompt_frequency() {
     let runtime = test_runtime();
-    let mut astro_expert_cache = AstroExpertCache::new(2);
+    let mut astro_expert_cache = <AstroExpertCache>::new(2);
     // Production ceilings are set by the residency plan refresh; the tests
     // set a generous ceiling except the budget-refusal case.
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
@@ -236,7 +236,7 @@ fn should_scale_final_prefill_chunk_demand_above_earlier_prompt_frequency() {
 #[file_serial]
 fn should_count_warm_inserts_only_for_hot_expert_warming() {
     let runtime = test_runtime();
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = <AstroExpertCache>::new(1);
     // Production ceilings are set by the residency plan refresh; the tests
     // set a generous ceiling except the budget-refusal case.
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
@@ -308,7 +308,7 @@ fn warm_two_tokens(
 #[file_serial]
 fn should_keep_budget_headroom_for_sibling_layers_when_the_first_warm_tables_are_barely_filled() {
     let runtime = test_runtime();
-    let mut probe_astro_expert_cache = AstroExpertCache::new(1);
+    let mut probe_astro_expert_cache = <AstroExpertCache>::new(1);
     probe_astro_expert_cache.set_capacity(u64::MAX >> 1);
     warm_two_tokens(
         &mut probe_astro_expert_cache,
@@ -324,7 +324,7 @@ fn should_keep_budget_headroom_for_sibling_layers_when_the_first_warm_tables_are
     // The ceiling affords two grown tables plus one fresh routed-size table.
     let routed_size_table_payload_bytes = grown_table_payload_bytes / 2;
     let ceiling_bytes = 2 * grown_table_payload_bytes + routed_size_table_payload_bytes;
-    let mut astro_expert_cache = AstroExpertCache::new(SIBLING_LAYER_COUNT);
+    let mut astro_expert_cache = <AstroExpertCache>::new(SIBLING_LAYER_COUNT);
     astro_expert_cache.set_capacity(ceiling_bytes);
 
     warm_two_tokens(&mut astro_expert_cache, &runtime, 0, &[7, 9], &[11, 13]);
@@ -360,7 +360,7 @@ fn should_keep_budget_headroom_for_sibling_layers_when_the_first_warm_tables_are
 #[file_serial]
 fn should_fall_back_to_least_read_eviction_when_the_budget_refuses_growth() {
     let runtime = test_runtime();
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = <AstroExpertCache>::new(1);
     let weights = streamed_weights(&runtime);
     // Two routed-size inserts grow the table 2 -> 4; the ceiling then refuses
     // any further growth, so the third new routed set must evict.
@@ -416,7 +416,7 @@ fn should_fall_back_to_least_read_eviction_when_the_budget_refuses_growth() {
 fn should_seat_at_most_the_composed_ceiling_and_refuse_every_further_complete_layer() {
     let runtime = test_runtime();
     let sparse_layer_count = 8_usize;
-    let mut astro_expert_cache = AstroExpertCache::new(sparse_layer_count);
+    let mut astro_expert_cache = <AstroExpertCache>::new(sparse_layer_count);
     // Five tables of 768 bytes each: the composed-budget analogue of the
     // incident's 33 affordable layers out of 38.
     let affordable_complete_layer_count = 5_u64;
@@ -461,7 +461,7 @@ fn should_seat_at_most_the_composed_ceiling_and_refuse_every_further_complete_la
 #[file_serial]
 fn should_classify_a_filled_warm_table_as_pinned_and_a_partial_one_as_elastic() {
     let runtime = test_runtime();
-    let mut astro_expert_cache = AstroExpertCache::new(2);
+    let mut astro_expert_cache = <AstroExpertCache>::new(2);
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
     let weights = streamed_weights(&runtime);
 
@@ -504,7 +504,7 @@ fn should_classify_a_filled_warm_table_as_pinned_and_a_partial_one_as_elastic() 
 #[file_serial]
 fn should_raise_demand_coverage_ranking_from_seeded_usage_history() {
     let runtime = test_runtime();
-    let mut seeded_astro_expert_cache = AstroExpertCache::new(1);
+    let mut seeded_astro_expert_cache = <AstroExpertCache>::new(1);
     seeded_astro_expert_cache.set_capacity(1024 * 1024 * 1024);
     // Persisted history says experts 4 and 5 of this layer are
     // conversation-hot (decode record); the prefill record stays empty.
@@ -534,7 +534,7 @@ fn should_raise_demand_coverage_ranking_from_seeded_usage_history() {
 
     // The control: an identical session without history ranks the same
     // seating strictly lower, so seeded heat genuinely raises priority.
-    let mut cold_astro_expert_cache = AstroExpertCache::new(1);
+    let mut cold_astro_expert_cache = <AstroExpertCache>::new(1);
     cold_astro_expert_cache.set_capacity(1024 * 1024 * 1024);
     cold_astro_expert_cache
         .queue_pending_routed_expert_insert(0, &[4, 5], &weights, WARM_SLOT_COUNT)
@@ -553,7 +553,7 @@ fn should_raise_demand_coverage_ranking_from_seeded_usage_history() {
 #[file_serial]
 fn should_serve_a_second_chunk_route_from_a_layer_seated_by_the_first_chunk() {
     let runtime = test_runtime();
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = <AstroExpertCache>::new(1);
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
     // Chunk 1 routes the layer's whole expert set; the streamed page covers
     // every expert, so adoption seats the complete layer.
@@ -589,7 +589,7 @@ fn should_serve_a_second_chunk_route_from_a_layer_seated_by_the_first_chunk() {
 #[file_serial]
 fn should_adopt_a_streamed_complete_layer_when_the_budget_admits_it() {
     let runtime = test_runtime();
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = <AstroExpertCache>::new(1);
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
     let complete_weights = streamed_weights_for_expert_count(&runtime, EXPERT_CAPACITY);
     let every_expert_id: Vec<usize> = (0..EXPERT_CAPACITY).collect();
@@ -608,7 +608,7 @@ fn should_adopt_a_streamed_complete_layer_when_the_budget_admits_it() {
 
     // Refusal path: a ceiling below the layer's payload keeps the page
     // operation-local and leaves the layer unseated.
-    let mut refusing_astro_expert_cache = AstroExpertCache::new(1);
+    let mut refusing_astro_expert_cache = <AstroExpertCache>::new(1);
     refusing_astro_expert_cache.set_capacity(8);
     let refused = refusing_astro_expert_cache
         .try_adopt_complete_layer(&runtime, 1, &every_expert_id, &complete_weights)

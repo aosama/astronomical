@@ -36,10 +36,8 @@ use engine_core::expert_paging::ExpertSlotPage;
 
 use super::slot_writes::{RetainedReferenceOk, materialize_and_detach_table_weights};
 use super::{AstroExpertCache, ExpertSlotTable};
-use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
-use engine_core::expert_paging::ExpertWeightPage;
 
-impl AstroExpertCache {
+impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
     /// Inserts streamed experts into the layer's slot table. The first insert
     /// adopts the streamed page as-is so the table holds exactly the routed
     /// experts; later inserts grow the table (doubling, bounded by the policy
@@ -50,7 +48,7 @@ impl AstroExpertCache {
         runtime: &MlxRuntime,
         layer_index: usize,
         expert_ids: &[usize],
-        streamed_weights: &Qwen3_5PagedExpertWeights,
+        streamed_weights: &Page,
         protected_expert_ids: &[usize],
         warm_slot_count: usize,
     ) -> Result<usize, MlxRuntimeError> {
@@ -71,7 +69,7 @@ impl AstroExpertCache {
         runtime: &MlxRuntime,
         layer_index: usize,
         expert_ids: &[usize],
-        streamed_weights: &Qwen3_5PagedExpertWeights,
+        streamed_weights: &Page,
         protected_expert_ids: &[usize],
         warm_slot_count: usize,
         decode_step_epoch: u64,
@@ -93,7 +91,7 @@ impl AstroExpertCache {
         runtime: &MlxRuntime,
         layer_index: usize,
         expert_ids: &[usize],
-        streamed_weights: &Qwen3_5PagedExpertWeights,
+        streamed_weights: &Page,
         protected_expert_ids: &[usize],
         warm_slot_count: usize,
         candidate_decode_step_epoch: Option<u64>,
@@ -286,7 +284,7 @@ impl AstroExpertCache {
         runtime: &MlxRuntime,
         layer_index: usize,
         expert_ids: &[usize],
-        streamed_weights: &Qwen3_5PagedExpertWeights,
+        streamed_weights: &Page,
         warm_slot_count: usize,
     ) -> Result<usize, MlxRuntimeError> {
         let routed_expert_count = expert_ids.len();
@@ -352,7 +350,7 @@ impl AstroExpertCache {
         runtime: &MlxRuntime,
         layer_index: usize,
         expert_ids: &[usize],
-        streamed_weights: &Qwen3_5PagedExpertWeights,
+        streamed_weights: &Page,
         warm_slot_count: usize,
         decode_step_epoch: u64,
     ) -> Result<usize, MlxRuntimeError> {

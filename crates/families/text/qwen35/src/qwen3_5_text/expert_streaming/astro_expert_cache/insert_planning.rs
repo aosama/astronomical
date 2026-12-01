@@ -15,14 +15,12 @@ use engine_core::expert_paging::ExpertSlotPage;
 
 use super::slot_writes::materialize_and_detach_table_weights;
 use super::{AstroExpertCache, ExpertSlotTable};
-use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
-use engine_core::expert_paging::ExpertWeightPage;
 
 /// Snapshots the eviction-planning inputs from the `astro_expert_cache` before the table
 /// borrow: the layer's prefetched-but-unconsumed experts and the incoming
 /// set's historically hot members.
-pub(super) fn snapshot_insert_planning_inputs(
-    astro_expert_cache: &AstroExpertCache,
+pub(super) fn snapshot_insert_planning_inputs<Page: ExpertSlotPage>(
+    astro_expert_cache: &AstroExpertCache<Page>,
     layer_index: usize,
     expert_ids: &[usize],
 ) -> (Vec<usize>, Vec<usize>) {
@@ -49,8 +47,8 @@ pub(super) fn snapshot_insert_planning_inputs(
 /// Plans the incoming expert rows that are not already contained in the
 /// table, truncated to the probationary budget when a decode epoch governs
 /// the insert.
-pub(super) fn plan_new_expert_rows(
-    table: &ExpertSlotTable,
+pub(super) fn plan_new_expert_rows<Page: ExpertSlotPage>(
+    table: &ExpertSlotTable<Page>,
     expert_ids: &[usize],
     candidate_decode_step_epoch: Option<u64>,
 ) -> Vec<(usize, usize)> {
@@ -77,9 +75,9 @@ pub(super) fn plan_new_expert_rows(
 /// payload carries back to the caller so the `astro_expert_cache`-wide accounting moves
 /// with the tensor even if slot planning below gives up.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn grow_free_slots_within_budget(
+pub(super) fn grow_free_slots_within_budget<Page: ExpertSlotPage>(
     runtime: &MlxRuntime,
-    table: &mut ExpertSlotTable,
+    table: &mut ExpertSlotTable<Page>,
     resident_payload_bytes: u64,
     astro_expert_cache_ceiling_bytes: u64,
     warm_slot_count: usize,
@@ -107,8 +105,8 @@ pub(super) fn grow_free_slots_within_budget(
 /// incoming set: routed and protected experts are never victims,
 /// prefetched-but-unconsumed experts are never victims, and a decode epoch
 /// bounds and prioritizes replacements per step.
-pub(super) fn plan_evictable_slots(
-    table: &ExpertSlotTable,
+pub(super) fn plan_evictable_slots<Page: ExpertSlotPage>(
+    table: &ExpertSlotTable<Page>,
     expert_ids: &[usize],
     protected_expert_ids: &[usize],
     layer_prefetched_unconsumed_expert_ids: &[usize],
@@ -208,11 +206,11 @@ pub(super) fn assemble_planned_slots(
 /// a page in memory. Returns each expert with its slot, and the slot
 /// replacement count for the caller's `astro_expert_cache`-wide counters.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn write_planned_experts(
+pub(super) fn write_planned_experts<Page: ExpertSlotPage>(
     runtime: &MlxRuntime,
     layer_index: usize,
-    table: &mut ExpertSlotTable,
-    row_source: PlannedRowSource<'_>,
+    table: &mut ExpertSlotTable<Page>,
+    row_source: PlannedRowSource<'_, Page>,
     new_expert_rows: Vec<(usize, usize)>,
     planned_slots: Vec<usize>,
     historically_hot_expert_ids: &[usize],
@@ -269,11 +267,11 @@ pub(super) fn write_planned_experts(
 
 /// Copies one row of a page already in memory into its slot; a planned
 /// insert whose rows come from storage has nothing to copy here.
-fn copy_row_when_the_page_is_in_memory(
+fn copy_row_when_the_page_is_in_memory<Page: ExpertSlotPage>(
     runtime: &MlxRuntime,
     layer_index: usize,
-    table_weights: &mut Qwen3_5PagedExpertWeights,
-    row_source: PlannedRowSource<'_>,
+    table_weights: &mut Page,
+    row_source: PlannedRowSource<'_, Page>,
     expert_row: usize,
     expert_id: usize,
     slot: usize,
@@ -308,14 +306,23 @@ pub(super) struct PlannedSlotInsert {
 }
 
 /// Where the rows of a planned insert come from.
-#[derive(Clone, Copy)]
-pub(super) enum PlannedRowSource<'page> {
+pub(super) enum PlannedRowSource<'page, Page> {
     /// A page already in memory: each row is copied into its slot here.
-    StreamedPage(&'page Qwen3_5PagedExpertWeights),
+    StreamedPage(&'page Page),
     /// Storage: the slots are only claimed here, and the caller reads the
     /// experts straight into them.
     Storage,
 }
+
+// Written by hand: a derive would ask the page itself to be `Copy`, and
+// the source only borrows it.
+impl<Page> Clone for PlannedRowSource<'_, Page> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Page> Copy for PlannedRowSource<'_, Page> {}
 
 /// A growth the budget allows: how many slots the table will have, and
 /// what the added slots are estimated to weigh.
@@ -329,8 +336,8 @@ pub(super) struct PlannedTableGrowth {
 /// allows, or the added slots do not fit under the `astro_expert_cache`
 /// ceiling. Pure, so a caller that cannot grow a table (a lookup running
 /// inside an evaluation) can ask whether one would be grown.
-pub(super) fn planned_table_growth(
-    table: &ExpertSlotTable,
+pub(super) fn planned_table_growth<Page: ExpertSlotPage>(
+    table: &ExpertSlotTable<Page>,
     resident_payload_bytes: u64,
     astro_expert_cache_ceiling_bytes: u64,
     warm_slot_count: usize,
@@ -361,9 +368,9 @@ pub(super) fn planned_table_growth(
     })
 }
 
-pub(super) fn grow_table_within_budget(
+pub(super) fn grow_table_within_budget<Page: ExpertSlotPage>(
     runtime: &MlxRuntime,
-    table: &mut ExpertSlotTable,
+    table: &mut ExpertSlotTable<Page>,
     resident_payload_bytes: u64,
     astro_expert_cache_ceiling_bytes: u64,
     warm_slot_count: usize,

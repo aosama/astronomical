@@ -25,7 +25,7 @@ use serial_test::file_serial;
 #[file_serial]
 fn should_keep_payload_accounting_exact_across_growth_and_eviction() {
     let runtime = test_runtime();
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = <AstroExpertCache>::new(1);
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
     let routed_expert_set_by_token: [Vec<usize>; 8] = [
         vec![1, 2],
@@ -92,7 +92,7 @@ fn should_not_leave_retired_or_source_tensors_active_after_growth() {
     // Wide rows make each projection array tens of kilobytes, so a real pin
     // (a retired table or a fill source) towers over the CPU allocator's
     // per-array size-class rounding this suite-mode assertion must tolerate.
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = <AstroExpertCache>::new(1);
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
     // Other suite tests share the process-global runtime; sample this test's
     // own baseline after settling the allocator so only its allocations count.
@@ -204,7 +204,7 @@ fn wide_streamed_native_weights(
 
 #[test]
 fn should_forget_the_reads_made_while_the_model_loaded() {
-    let mut astro_expert_cache = AstroExpertCache::new(2);
+    let mut astro_expert_cache = <AstroExpertCache>::new(2);
     astro_expert_cache.record_disk_load(512, 2);
     astro_expert_cache.forget_disk_loads_made_while_loading();
     let statistics = astro_expert_cache.statistics();
@@ -220,7 +220,7 @@ fn should_forget_the_reads_made_while_the_model_loaded() {
 
 #[test]
 fn should_leave_an_astro_expert_cache_that_read_nothing_at_zero_reads() {
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = <AstroExpertCache>::new(1);
     astro_expert_cache.forget_disk_loads_made_while_loading();
     assert_eq!(astro_expert_cache.statistics().disk_page_load_count, 0);
 }

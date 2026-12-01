@@ -10,6 +10,7 @@
 //! union masquerade as conversational heat in the next session.
 
 use super::AstroExpertCache;
+use engine_core::expert_paging::ExpertSlotPage;
 
 /// The serving phase demand evidence is currently recorded into. Every
 /// generation opens in `Prefill` — the prompt must be processed before any
@@ -21,7 +22,7 @@ pub(super) enum ExpertDemandPhase {
     Decode,
 }
 
-impl AstroExpertCache {
+impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
     /// The serving phase demand evidence is currently recorded for. This is
     /// engine state, exposed so the storage boundary files each expert read
     /// under the phase the engine is actually in (issue #1715).

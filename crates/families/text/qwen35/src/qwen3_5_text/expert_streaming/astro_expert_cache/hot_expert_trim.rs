@@ -27,12 +27,11 @@
 //! rebuild needs beside the table it replaces is at most one layer's table.
 
 use engine_core::expert_paging::ExpertSlotPage;
-use engine_core::expert_paging::{ExpertWeightPage, RetainedExpertReclamation};
+use engine_core::expert_paging::RetainedExpertReclamation;
 use runtime_integration::MlxRuntime;
 
 use super::slot_writes::materialize_and_detach_table_weights;
 use super::{AstroExpertCache, ExpertSlotTable};
-use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 
 /// One layer's table as the trim plan sees it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -169,7 +168,7 @@ fn layer_trim_keeping(table_view: &TableTrimView, released_slots: &[usize]) -> L
     LayerTrim::KeepSlots(kept_slots)
 }
 
-impl AstroExpertCache {
+impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
     /// Sets how many bytes of experts the cache may keep and gives back what
     /// no longer fits, keeping every layer's most-demanded experts. A table that
     /// cannot be rebuilt, because the rebuild would not fit beside it or MLX
@@ -278,8 +277,8 @@ fn layer_demand_counts(demand_counts_by_layer: &[Vec<u64>], layer_index: usize) 
         .map_or(&[], Vec::as_slice)
 }
 
-fn table_trim_view(
-    table: &ExpertSlotTable,
+fn table_trim_view<Page: ExpertSlotPage>(
+    table: &ExpertSlotTable<Page>,
     decode_demand_count_by_expert: &[u64],
     prefill_demand_count_by_expert: &[u64],
 ) -> TableTrimView {
@@ -337,11 +336,11 @@ pub(super) fn rebuild_fits_within(
 
 /// The kept experts gathered into a table of their own, evaluated and
 /// detached so it no longer pins the table it was gathered from.
-fn weights_holding_only(
+fn weights_holding_only<Page: ExpertSlotPage>(
     runtime: &MlxRuntime,
-    table_weights: &Qwen3_5PagedExpertWeights,
+    table_weights: &Page,
     kept_slots: &[usize],
-) -> Result<Qwen3_5PagedExpertWeights, String> {
+) -> Result<Page, String> {
     let kept_weights = table_weights
         .gather_slots(runtime, kept_slots)
         .map_err(|gather_error| gather_error.to_string())?;
@@ -352,9 +351,9 @@ fn weights_holding_only(
 
 /// Moves the kept slots' experts and their read history into slots
 /// `0..kept_slots.len()` of the rebuilt table.
-fn install_kept_slots(
-    table: &mut ExpertSlotTable,
-    kept_weights: Qwen3_5PagedExpertWeights,
+fn install_kept_slots<Page: ExpertSlotPage>(
+    table: &mut ExpertSlotTable<Page>,
+    kept_weights: Page,
     kept_slots: &[usize],
 ) {
     let mut expert_id_by_slot = Vec::with_capacity(kept_slots.len());

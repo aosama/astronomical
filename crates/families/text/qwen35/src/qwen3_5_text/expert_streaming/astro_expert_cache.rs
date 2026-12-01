@@ -12,7 +12,7 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 use engine_core::expert_paging::{
-    ExpertWeightPage, QuantizedExpertPageManifest, RetainedExpertReclamation,
+    ExpertSlotPage, QuantizedExpertPageManifest, RetainedExpertReclamation,
 };
 
 pub use complete_layer_projections::RoutedExpertProjection;
@@ -84,8 +84,8 @@ pub struct OptimisticTablePage {
 
 /// One layer's slot table: a preallocated weight tensor and its slot map.
 #[derive(Debug)]
-struct ExpertSlotTable {
-    weights: Qwen3_5PagedExpertWeights,
+struct ExpertSlotTable<Page> {
+    weights: Page,
     expert_id_by_slot: Vec<Option<usize>>,
     slot_by_expert_id: HashMap<usize, usize>,
     read_count_by_slot: Vec<u64>,
@@ -105,7 +105,7 @@ struct ExpertSlotTable {
     decode_step_row_count: usize,
 }
 
-impl ExpertSlotTable {
+impl<Page> ExpertSlotTable<Page> {
     fn slot_count(&self) -> usize {
         self.expert_id_by_slot.len()
     }
@@ -113,10 +113,10 @@ impl ExpertSlotTable {
 
 /// Streamed miss page waiting until the current forward has evaluated.
 #[derive(Debug)]
-struct PendingSlotInsert {
+struct PendingSlotInsert<Page> {
     layer_index: usize,
     expert_ids: Vec<usize>,
-    weights: Qwen3_5PagedExpertWeights,
+    weights: Page,
     /// Slot capacity for the table created by this insert, decided by the
     /// memory package's warm-capacity policy at queue time.
     warm_slot_count: usize,
@@ -127,9 +127,9 @@ struct PendingSlotInsert {
 
 /// RAM-resident expert slot tables keyed by decoder index.
 #[derive(Debug)]
-pub struct AstroExpertCache {
-    tables_by_layer: Vec<Option<ExpertSlotTable>>,
-    pending_inserts: Vec<PendingSlotInsert>,
+pub struct AstroExpertCache<Page = Qwen3_5PagedExpertWeights> {
+    tables_by_layer: Vec<Option<ExpertSlotTable<Page>>>,
+    pending_inserts: Vec<PendingSlotInsert<Page>>,
     /// Per-request prompt-prefill demand counts: what the current request's
     /// route union needs admitted now. Cleared when each request opens its
     /// prefill window (`demand_phase`), weighted so the final chunk's token
@@ -176,7 +176,7 @@ pub struct AstroExpertCache {
     prefetch_payload_bytes: u64,
 }
 
-impl AstroExpertCache {
+impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
     #[cfg(test)]
     #[must_use]
     pub fn new(layer_count: usize) -> Self {
@@ -308,93 +308,6 @@ impl AstroExpertCache {
             .map_or(0, |table| table.occupied_slot_count)
     }
 
-    /// Returns the warm table's preallocated weights and a slot-indexed
-    /// manifest, but only when every requested expert is seated — an
-    /// all-or-nothing coverage contract. A single missing expert yields
-    /// `None`, leaving mixed coverage to the caller (the decode dispatch in
-    /// `forward.rs` splits it through the `astro_expert_cache`-plus-streamed route).
-    /// The gather path uses slot ids derived from `page_slot_by_global_expert_id`.
-    #[must_use]
-    pub fn full_coverage_page(
-        &self,
-        layer_index: usize,
-        expert_ids: &[usize],
-        expert_capacity: usize,
-    ) -> Option<(Qwen3_5PagedExpertWeights, QuantizedExpertPageManifest)> {
-        let table = self.tables_by_layer.get(layer_index)?.as_ref()?;
-        if !expert_ids
-            .iter()
-            .all(|expert_id| table.slot_by_expert_id.contains_key(expert_id))
-        {
-            return None;
-        }
-        let mut page_slot_by_global_expert_id = vec![u32::MAX; expert_capacity];
-        for (slot, expert_id) in table
-            .expert_id_by_slot
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, maybe_id)| maybe_id.map(|id| (slot, id)))
-        {
-            if expert_id < page_slot_by_global_expert_id.len() {
-                page_slot_by_global_expert_id[expert_id] = u32::try_from(slot).unwrap_or(u32::MAX);
-            }
-        }
-        let mut expert_ids: Vec<usize> = table.slot_by_expert_id.keys().copied().collect();
-        expert_ids.sort_unstable();
-        let manifest = QuantizedExpertPageManifest {
-            expert_ids,
-            page_slot_by_global_expert_id,
-            source_manifests: Vec::new(),
-            payload_byte_count: table.payload_bytes,
-        };
-        Some((table.weights.retained_reference_ok(), manifest))
-    }
-
-    /// The layer's table for an optimistic lookup on the graphics processor,
-    /// whatever part of the layer it holds, or `None` when the layer has no
-    /// table or the table is empty.
-    ///
-    /// Experts the table does not hold are pointed at slot zero so the
-    /// gather stays in bounds; what it computes for them is discarded,
-    /// because the returned mask counts them and a nonzero count means the
-    /// token is run again.
-    #[must_use]
-    pub fn optimistic_table_page(
-        &self,
-        layer_index: usize,
-        expert_capacity: usize,
-    ) -> Option<OptimisticTablePage> {
-        let table = self.tables_by_layer.get(layer_index)?.as_ref()?;
-        if table.occupied_slot_count == 0 {
-            return None;
-        }
-        let mut page_slot_by_global_expert_id = vec![0_u32; expert_capacity];
-        let mut missing_expert_mask = vec![1_u32; expert_capacity];
-        let mut held_expert_ids = Vec::with_capacity(table.occupied_slot_count);
-        for (slot, expert_id) in table.expert_id_by_slot.iter().enumerate() {
-            let Some(expert_id) = *expert_id else {
-                continue;
-            };
-            if expert_id < expert_capacity {
-                page_slot_by_global_expert_id[expert_id] = u32::try_from(slot).unwrap_or(0);
-                missing_expert_mask[expert_id] = 0;
-                held_expert_ids.push(expert_id);
-            }
-        }
-        held_expert_ids.sort_unstable();
-        Some(OptimisticTablePage {
-            weights: table.weights.retained_reference_ok(),
-            manifest: QuantizedExpertPageManifest {
-                expert_ids: held_expert_ids,
-                page_slot_by_global_expert_id,
-                source_manifests: Vec::new(),
-                payload_byte_count: table.payload_bytes,
-            },
-            missing_expert_mask: (table.occupied_slot_count < expert_capacity)
-                .then_some(missing_expert_mask),
-        })
-    }
-
     /// Seats a complete expert layer if it fits leftover budget. Returns false
     /// when the page must stay operation-local so other complete layers survive.
     pub fn try_adopt_complete_layer(
@@ -402,7 +315,7 @@ impl AstroExpertCache {
         runtime: &MlxRuntime,
         layer_index: usize,
         expert_ids: &[usize],
-        streamed_weights: &Qwen3_5PagedExpertWeights,
+        streamed_weights: &Page,
     ) -> Result<bool, MlxRuntimeError> {
         if self.has_complete_layer(layer_index, expert_ids.len()) {
             return Ok(true);
@@ -452,7 +365,7 @@ impl AstroExpertCache {
         &mut self,
         layer_index: usize,
         expert_ids: &[usize],
-        streamed_weights: &Qwen3_5PagedExpertWeights,
+        streamed_weights: &Page,
         warm_slot_count: usize,
     ) -> Result<(), MlxRuntimeError> {
         if expert_ids.is_empty() {
@@ -474,7 +387,7 @@ impl AstroExpertCache {
         &mut self,
         layer_index: usize,
         expert_ids: &[usize],
-        streamed_weights: &Qwen3_5PagedExpertWeights,
+        streamed_weights: &Page,
         warm_slot_count: usize,
     ) -> Result<(), MlxRuntimeError> {
         if expert_ids.is_empty() {
@@ -571,5 +484,97 @@ impl AstroExpertCache {
     pub fn set_capacity(&mut self, capacity_bytes: u64) -> RetainedExpertReclamation {
         self.capacity_bytes = capacity_bytes;
         self.trim_to_capacity()
+    }
+}
+
+/// What the table hands Qwen's forwards: its weights with a page manifest
+/// of Qwen's own. A family-neutral slot map replaces the manifest when the
+/// table core moves out of this crate (issue #2862).
+impl AstroExpertCache<Qwen3_5PagedExpertWeights> {
+    /// Returns the warm table's preallocated weights and a slot-indexed
+    /// manifest, but only when every requested expert is seated — an
+    /// all-or-nothing coverage contract. A single missing expert yields
+    /// `None`, leaving mixed coverage to the caller (the decode dispatch in
+    /// `forward.rs` splits it through the `astro_expert_cache`-plus-streamed route).
+    /// The gather path uses slot ids derived from `page_slot_by_global_expert_id`.
+    #[must_use]
+    pub fn full_coverage_page(
+        &self,
+        layer_index: usize,
+        expert_ids: &[usize],
+        expert_capacity: usize,
+    ) -> Option<(Qwen3_5PagedExpertWeights, QuantizedExpertPageManifest)> {
+        let table = self.tables_by_layer.get(layer_index)?.as_ref()?;
+        if !expert_ids
+            .iter()
+            .all(|expert_id| table.slot_by_expert_id.contains_key(expert_id))
+        {
+            return None;
+        }
+        let mut page_slot_by_global_expert_id = vec![u32::MAX; expert_capacity];
+        for (slot, expert_id) in table
+            .expert_id_by_slot
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, maybe_id)| maybe_id.map(|id| (slot, id)))
+        {
+            if expert_id < page_slot_by_global_expert_id.len() {
+                page_slot_by_global_expert_id[expert_id] = u32::try_from(slot).unwrap_or(u32::MAX);
+            }
+        }
+        let mut expert_ids: Vec<usize> = table.slot_by_expert_id.keys().copied().collect();
+        expert_ids.sort_unstable();
+        let manifest = QuantizedExpertPageManifest {
+            expert_ids,
+            page_slot_by_global_expert_id,
+            source_manifests: Vec::new(),
+            payload_byte_count: table.payload_bytes,
+        };
+        Some((table.weights.retained_reference_ok(), manifest))
+    }
+
+    /// The layer's table for an optimistic lookup on the graphics processor,
+    /// whatever part of the layer it holds, or `None` when the layer has no
+    /// table or the table is empty.
+    ///
+    /// Experts the table does not hold are pointed at slot zero so the
+    /// gather stays in bounds; what it computes for them is discarded,
+    /// because the returned mask counts them and a nonzero count means the
+    /// token is run again.
+    #[must_use]
+    pub fn optimistic_table_page(
+        &self,
+        layer_index: usize,
+        expert_capacity: usize,
+    ) -> Option<OptimisticTablePage> {
+        let table = self.tables_by_layer.get(layer_index)?.as_ref()?;
+        if table.occupied_slot_count == 0 {
+            return None;
+        }
+        let mut page_slot_by_global_expert_id = vec![0_u32; expert_capacity];
+        let mut missing_expert_mask = vec![1_u32; expert_capacity];
+        let mut held_expert_ids = Vec::with_capacity(table.occupied_slot_count);
+        for (slot, expert_id) in table.expert_id_by_slot.iter().enumerate() {
+            let Some(expert_id) = *expert_id else {
+                continue;
+            };
+            if expert_id < expert_capacity {
+                page_slot_by_global_expert_id[expert_id] = u32::try_from(slot).unwrap_or(0);
+                missing_expert_mask[expert_id] = 0;
+                held_expert_ids.push(expert_id);
+            }
+        }
+        held_expert_ids.sort_unstable();
+        Some(OptimisticTablePage {
+            weights: table.weights.retained_reference_ok(),
+            manifest: QuantizedExpertPageManifest {
+                expert_ids: held_expert_ids,
+                page_slot_by_global_expert_id,
+                source_manifests: Vec::new(),
+                payload_byte_count: table.payload_bytes,
+            },
+            missing_expert_mask: (table.occupied_slot_count < expert_capacity)
+                .then_some(missing_expert_mask),
+        })
     }
 }

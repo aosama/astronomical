@@ -8,7 +8,7 @@ use engine_core::expert_paging::{AstroExpertCacheStatistics, RetainedExpertRecla
 
 use super::AstroExpertCache;
 
-impl AstroExpertCache {
+impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
     #[must_use]
     pub fn statistics(&self) -> AstroExpertCacheStatistics {
         let occupied_layer_count = self

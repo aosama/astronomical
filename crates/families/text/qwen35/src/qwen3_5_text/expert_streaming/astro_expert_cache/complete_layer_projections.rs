@@ -11,6 +11,7 @@
 
 use super::AstroExpertCache;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
+use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 
 /// One of a routed expert's three projections.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -20,7 +21,7 @@ pub enum RoutedExpertProjection {
     Down,
 }
 
-impl AstroExpertCache {
+impl AstroExpertCache<Qwen3_5PagedExpertWeights> {
     /// The projection's weights across every expert of a complete layer, or
     /// `None` when the layer is not held complete in expert order.
     #[must_use]

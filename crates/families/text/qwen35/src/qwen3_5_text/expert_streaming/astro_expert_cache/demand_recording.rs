@@ -8,8 +8,9 @@
 
 use super::AstroExpertCache;
 use super::demand_phase::ExpertDemandPhase;
+use engine_core::expert_paging::ExpertSlotPage;
 
-impl AstroExpertCache {
+impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
     /// Records one forward's routed selection into the current phase's
     /// stream.
     ///

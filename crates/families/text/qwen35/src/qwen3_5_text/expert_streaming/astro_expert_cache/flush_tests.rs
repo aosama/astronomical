@@ -30,7 +30,7 @@ fn should_saturate_instead_of_overflowing_the_prefetch_price() {
 
 #[test]
 fn should_report_every_expert_missing_when_the_layer_has_no_table() {
-    let astro_expert_cache = AstroExpertCache::new(2);
+    let astro_expert_cache = <AstroExpertCache>::new(2);
 
     let missing_expert_ids = astro_expert_cache.expert_ids_missing_from_table(1, &[9, 3, 5]);
 
@@ -39,7 +39,7 @@ fn should_report_every_expert_missing_when_the_layer_has_no_table() {
 
 #[test]
 fn should_report_every_expert_missing_for_a_layer_index_past_the_layer_count() {
-    let astro_expert_cache = AstroExpertCache::new(1);
+    let astro_expert_cache = <AstroExpertCache>::new(1);
 
     let missing_expert_ids = astro_expert_cache.expert_ids_missing_from_table(40, &[2, 4]);
 
@@ -48,7 +48,7 @@ fn should_report_every_expert_missing_for_a_layer_index_past_the_layer_count() {
 
 #[test]
 fn should_report_nothing_missing_for_an_empty_expert_list() {
-    let astro_expert_cache = AstroExpertCache::new(1);
+    let astro_expert_cache = <AstroExpertCache>::new(1);
 
     assert!(
         astro_expert_cache
@@ -59,7 +59,7 @@ fn should_report_nothing_missing_for_an_empty_expert_list() {
 
 #[test]
 fn should_insert_under_the_candidate_policy_only_for_decode_demand() {
-    let mut astro_expert_cache = AstroExpertCache::new_with_decode_astro_expert_cache_policy(
+    let mut astro_expert_cache = <AstroExpertCache>::new_with_decode_astro_expert_cache_policy(
         1,
         WorkerDecodeAstroExpertCachePolicy::Candidate,
     );
@@ -74,7 +74,7 @@ fn should_insert_under_the_candidate_policy_only_for_decode_demand() {
 
 #[test]
 fn should_insert_the_baseline_way_under_the_baseline_policy() {
-    let mut astro_expert_cache = AstroExpertCache::new_with_decode_astro_expert_cache_policy(
+    let mut astro_expert_cache = <AstroExpertCache>::new_with_decode_astro_expert_cache_policy(
         1,
         WorkerDecodeAstroExpertCachePolicy::Baseline,
     );

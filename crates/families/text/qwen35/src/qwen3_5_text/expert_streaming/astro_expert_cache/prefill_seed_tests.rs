@@ -8,7 +8,7 @@ use serial_test::file_serial;
 #[file_serial]
 fn should_complete_a_cold_prefill_union_seed_using_only_missing_experts() {
     let runtime = test_runtime();
-    let mut astro_expert_cache = AstroExpertCache::new(1);
+    let mut astro_expert_cache = <AstroExpertCache>::new(1);
     astro_expert_cache.set_capacity(1024 * 1024 * 1024);
 
     let seeded_expert_ids: Vec<usize> = (0..3).collect();

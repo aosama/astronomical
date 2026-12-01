@@ -8,6 +8,7 @@
 //! kept and which give way is decided exactly as before; only how the bytes
 //! arrive changes.
 
+use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::AstroExpertCache;
@@ -27,7 +28,7 @@ pub struct TableFetchReport {
     pub storage_read_elapsed: std::time::Duration,
 }
 
-impl AstroExpertCache {
+impl AstroExpertCache<Qwen3_5PagedExpertWeights> {
     /// Puts every expert of `missing_expert_ids` into the layer's table by
     /// reading it from storage into a slot planned as an insert would plan
     /// it, never taking a slot from `protected_expert_ids` (the experts this
