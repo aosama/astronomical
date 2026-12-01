@@ -535,3 +535,7 @@ pub enum AstroSsdPromptCacheStateBridgeError {
     #[error("failed to materialize restored qwen3.5-moe persistent astro SSD prompt cache state")]
     EvaluateRestoredAstroSsdPromptCacheState(#[source] MlxRuntimeError),
 }
+
+#[cfg(test)]
+#[path = "family_persistence_tests.rs"]
+mod family_persistence_tests;

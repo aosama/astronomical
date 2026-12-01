@@ -588,3 +588,19 @@ fn should_refuse_to_restore_from_a_boundary_of_another_token() {
     assert!(restored.restore(&runtime, &blocks, 11, &boundary).is_err());
     assert!(original.sequence_tensors(&runtime, 8..13).is_err());
 }
+
+#[test]
+#[file_serial]
+fn should_refuse_a_boundary_put_back_before_its_blocks() {
+    if skip_without_mlx_gpu("should_refuse_a_boundary_put_back_before_its_blocks") {
+        return;
+    }
+    let runtime = initialize_test_runtime();
+    let model = loaded(&runtime, &looped_shape(), "restore-order");
+    let token_ids = sequence_token_ids();
+    let mut original = model.empty_request_memory(8).expect("memory builds");
+    output_rows(&runtime, &model, &mut original, &token_ids[..8], &[8]);
+    let boundary = original.boundary_tensors(&runtime).expect("written");
+    let mut restored = model.empty_request_memory(8).expect("memory builds");
+    assert!(restored.absorb_boundary(&runtime, &boundary).is_err());
+}
