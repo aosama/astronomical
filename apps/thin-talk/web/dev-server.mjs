@@ -11,7 +11,7 @@
  *   `window.__thintalkConfig` (read by `boot.ts`) and the session-bridge double
  *   is the prebuilt `preview/preview-shim.js` (the compiled `installPreviewShim`
  *   glue). Both load as `<script src=...>` and pass the CSP.
- * - The daemon endpoints (`/v1/status`, `/v1/models`, `/v1/chat/completions`,
+ * - The daemon endpoints (`/v1/status`, `/v1/skill`, `/v1/models`, `/v1/chat/completions`,
  *   and the Library catalog's image entries) are served by this same
  *   process, with the chat completion streamed over real SSE so token
  *   rendering is visible in the browser.
@@ -28,6 +28,16 @@ import { fileURLToPath } from "node:url";
 
 const webRoot = path.dirname(fileURLToPath(import.meta.url));
 const resourcesWebRoot = path.join(webRoot, "..", "Sources", "ThinTalkCanvas", "Resources", "web");
+// The repository's own skill folder, so Ground Control in the preview reads
+// the same guide the engine would serve.
+const skillGuideRoot = path.join(webRoot, "..", "..", "..", "skill", "astronomical");
+
+function previewSkillGuideFiles() {
+  const referenceNames = fs.readdirSync(path.join(skillGuideRoot, "references")).filter((fileName) => fileName.endsWith(".md")).sort();
+  const guidePaths = ["SKILL.md", ...referenceNames.map((fileName) => `references/${fileName}`)];
+  return guidePaths.map((guidePath) => ({ path: guidePath, text: fs.readFileSync(path.join(skillGuideRoot, guidePath), "utf8") }));
+}
+
 const indexHTMLPath = path.join(resourcesWebRoot, "index.html");
 const previewShimPath = path.join(resourcesWebRoot, "preview", "preview-shim.js");
 const DEFAULT_PORT = 6790;
@@ -193,6 +203,11 @@ const server = http.createServer((request, response) => {
   if (url.pathname === "/v1/models") {
     response.writeHead(200, { "content-type": "application/json" });
     response.end(JSON.stringify({ data: [chatModel, ...previewImageModels] }));
+    return;
+  }
+  if (url.pathname === "/v1/skill") {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ files: previewSkillGuideFiles() }));
     return;
   }
   if (url.pathname === "/v1/library/catalog") {

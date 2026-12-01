@@ -14,6 +14,7 @@ function cornerUnderTest(): CornerUnderTest {
     actions: {
       openSettings: () => pressedActions.push("settings"),
       openModelsPage: () => pressedActions.push("models"),
+      askGroundControl: () => pressedActions.push("ground-control"),
       openCommunity: () => pressedActions.push("community"),
       reportProblem: () => pressedActions.push("report"),
       openHelp: () => pressedActions.push("help"),
@@ -59,7 +60,7 @@ test("should_take_the_first_whole_character_of_a_name", () => {
   assert.equal(nameInitial("  "), "");
 });
 
-test("should_open_upward_with_five_items_and_focus_the_first", () => {
+test("should_open_upward_with_six_items_and_focus_the_first", () => {
   const { corner } = cornerUnderTest();
   const row = part(corner, "sidebar-corner");
   assert.equal(corner.isOpen, false);
@@ -67,7 +68,7 @@ test("should_open_upward_with_five_items_and_focus_the_first", () => {
   assert.equal(corner.isOpen, true);
   assert.equal(row.getAttribute("aria-expanded"), "true");
   const itemLabels = Array.from(corner.element.querySelectorAll('[role="menuitem"]')).map((menuItem) => menuItem.querySelector(".sidebar-corner__item-label")?.textContent);
-  assert.deepEqual(itemLabels, ["Settings", "Get more models", "Join the community", "Report a problem", "Help"]);
+  assert.deepEqual(itemLabels, ["Settings", "Get more models", "Chat for setup help", "Join the community", "Report a problem", "Help on the web"]);
   assert.equal(document.activeElement, part(corner, "corner-menu-settings"));
   assert.equal(corner.element.querySelectorAll('[role="separator"]').length, 1);
 });
@@ -76,6 +77,7 @@ test("should_close_and_run_the_chosen_item", () => {
   const testIDsAndActions: Array<[string, string]> = [
     ["corner-menu-settings", "settings"],
     ["corner-menu-models", "models"],
+    ["corner-menu-ground-control", "ground-control"],
     ["corner-menu-community", "community"],
     ["corner-menu-report", "report"],
     ["corner-menu-help", "help"],

@@ -28,6 +28,11 @@ import { ChatRole } from "./ChatRole";
 import { CommunityInviteCard, replyJustFinished } from "./CommunityInviteCard";
 import { DISCORD_INVITE_URL, HELP_URL } from "./ProjectLinks";
 import { SidebarCornerMenu } from "./SidebarCornerMenu";
+import { AstronomicalGuideClient } from "./groundcontrol/AstronomicalGuideClient";
+import { CheckAstronomicalTool } from "./groundcontrol/CheckAstronomicalTool";
+import { CodingToolConnectionTool } from "./groundcontrol/CodingToolConnectionTool";
+import { GroundControl } from "./groundcontrol/GroundControl";
+import { ReadGuideTool } from "./groundcontrol/ReadGuideTool";
 import { ProblemReportCard } from "./ProblemReportCard";
 import type { ReportActions } from "./ProblemReportCard";
 import { ProblemReportClient } from "./ProblemReportClient";
@@ -216,6 +221,20 @@ export function bootChatClient(): AppShell {
     onResizeEnd: (widthPixels) => controller.setSidebarWidth(widthPixels),
   });
 
+  // Which conversation is Ground Control's is kept with the profile, which
+  // is read after the controller exists, so the helper asks at each turn.
+  const groundControlLink: { conversationID: () => string } = { conversationID: () => "" };
+  const groundControlGuide = new AstronomicalGuideClient({ daemonBaseURL: config.daemonBaseURL });
+  const connectCodingTool = new CodingToolConnectionTool(bridge);
+  const checkAstronomical = new CheckAstronomicalTool({
+    daemonBaseURL: config.daemonBaseURL,
+    readCodingToolStatuses: () => connectCodingTool.statusOfEveryTool(AbortSignal.timeout(10_000)),
+  });
+  const groundControl = new GroundControl({
+    guide: groundControlGuide,
+    toolCatalog: new ToolCatalog([new ReadGuideTool(groundControlGuide), checkAstronomical, connectCodingTool]),
+    isHelperConversation: (conversationID) => conversationID === groundControlLink.conversationID(),
+  });
   const controller = new ChatController({
     client,
     streamer: new AgentTurnRunner(
@@ -228,6 +247,7 @@ export function bootChatClient(): AppShell {
         new SearchConversationsTool(bridge),
       ]),
       (imageName) => bridge.loadGeneratedImage(imageName),
+      groundControl,
     ),
     bridge,
     store,
@@ -278,7 +298,9 @@ export function bootChatClient(): AppShell {
     openModelsPage: () => host.postAction("openExternal", "", `${config.daemonBaseURL}/download-models`),
   });
   wireProblemReports(controller, config, host, astro);
-  wireSidebarCorner(requireElement<HTMLElement>("#sidebar"), astro, host, `${config.daemonBaseURL}/download-models`);
+  groundControlLink.conversationID = () => astro.groundControlConversationID;
+  const askGroundControl = wireGroundControl(controller, astro, composerField);
+  wireSidebarCorner(requireElement<HTMLElement>("#sidebar"), astro, host, `${config.daemonBaseURL}/download-models`, askGroundControl);
   new HostCommandRouter(
     hostCommandHandlers({ controller, transcript, composerField, host, windowChrome, astro, exportLauncher }),
   ).install(window);
@@ -294,13 +316,42 @@ export function bootChatClient(): AppShell {
 
 /** The sidebar's bottom-left corner: the person's name and the menu of
  * Settings, models, the community, reporting a problem and help. */
-function wireSidebarCorner(sidebar: HTMLElement, astro: AstroCompanion, host: HostChannel, modelsPageURL: string): void {
+/** Ground Control's conversation: follows the window in and out of it, and
+ * returns what "Chat for setup help" does. The helper keeps one conversation,
+ * so asking again comes back to what was already said; a first ask, or one
+ * after that conversation was deleted, starts it. */
+function wireGroundControl(controller: ChatController, astro: AstroCompanion, composerField: HTMLTextAreaElement): () => void {
+  let savedConversationIDs: readonly string[] = [];
+  let activeConversationID: string | null = null;
+  controller.subscribe((publishedState) => {
+    savedConversationIDs = publishedState.sessions.map((session) => session.id);
+    activeConversationID = publishedState.activeSessionID;
+    astro.showHelperConversation(activeConversationID !== null && activeConversationID === astro.groundControlConversationID);
+  });
+  const openHelperConversation = async (): Promise<void> => {
+    const helperConversationID = astro.groundControlConversationID;
+    if (helperConversationID !== "" && (helperConversationID === activeConversationID || savedConversationIDs.includes(helperConversationID))) {
+      await controller.openSession(helperConversationID);
+    } else {
+      await controller.newChat();
+      if (activeConversationID !== null) {
+        astro.rememberGroundControlConversation(activeConversationID);
+        astro.showHelperConversation(true);
+      }
+    }
+    composerField.focus();
+  };
+  return () => void openHelperConversation();
+}
+
+function wireSidebarCorner(sidebar: HTMLElement, astro: AstroCompanion, host: HostChannel, modelsPageURL: string, askGroundControl: () => void): void {
   const openExternal = (address: string): void => host.postAction("openExternal", "", address);
   const corner = new SidebarCornerMenu({
     document,
     actions: {
       openSettings: () => astro.openSettings(),
       openModelsPage: () => openExternal(modelsPageURL),
+      askGroundControl,
       openCommunity: () => openExternal(DISCORD_INVITE_URL),
       reportProblem: () => astro.openProblemReport(),
       openHelp: () => openExternal(HELP_URL),

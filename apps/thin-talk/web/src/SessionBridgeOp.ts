@@ -19,6 +19,9 @@ export enum SessionBridgeOp {
   LOAD_GENERATED_IMAGE = "loadGeneratedImage",
   USE_HOST_TOOL = "useHostTool",
   CANCEL_HOST_TOOL_CALL = "cancelHostToolCall",
+  /** Connects a coding tool to this app, or undoes that, after the person
+   * says yes on the host's sheet. */
+  CONNECT_CODING_TOOL = "connectCodingTool",
   SHOW_CONVERSATION_MENU = "showConversationMenu",
   /** Asks where to save an exported file and writes it there. */
   SAVE_EXPORT = "saveExport",

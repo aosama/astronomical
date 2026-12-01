@@ -3,6 +3,7 @@ import type { ReportActions } from "../ProblemReportCard";
 import type { SessionBridge } from "../SessionBridge";
 import type { AstroLibrary } from "./AstroLibrary";
 import { AstroHomeView } from "./AstroHomeView";
+import { GROUND_CONTROL_NAME } from "../groundcontrol/GroundControl";
 import { AstroProfile } from "./AstroProfile";
 import { GetStartedView } from "./GetStartedView";
 import { EngineWatch } from "./EngineWatch";
@@ -39,6 +40,7 @@ export class AstroCompanion {
   /** Settings was asked for before the profile was read, as when the menu
    * bar's "Settings…" opens a new chat window; start() opens it then. */
   private opensSettingsAfterLoad = false;
+  private isHelperConversationShown = false;
   private readonly nameListeners: Array<(nickname: string) => void> = [];
 
   public constructor(init: {
@@ -159,6 +161,27 @@ export class AstroCompanion {
     this.settings.openWithProblemReport();
   }
 
+  /** The conversation Ground Control answers, or "" before the first one. */
+  public get groundControlConversationID(): string {
+    return this.profile.groundControlConversationID;
+  }
+
+  /** Remembers which conversation is Ground Control's, in this launch and
+   * the next, so "Get help" returns to it. */
+  public rememberGroundControlConversation(conversationID: string): void {
+    void this.remember(this.profile.withGroundControlConversation(conversationID));
+  }
+
+  /** The window moved to or from Ground Control's conversation: the name
+   * beside each answer, the message field's words and home follow. */
+  public showHelperConversation(isHelperConversation: boolean): void {
+    if (isHelperConversation === this.isHelperConversationShown) {
+      return;
+    }
+    this.isHelperConversationShown = isHelperConversation;
+    this.presentProfile();
+  }
+
   /** Calls `listener` with the person's name now and whenever it changes,
    * for the sidebar's corner. */
   public onNameChange(listener: (nickname: string) => void): void {
@@ -236,9 +259,17 @@ export class AstroCompanion {
     for (const nameListener of this.nameListeners) {
       nameListener(this.profile.nickname);
     }
+    // The helper's conversation always shows who is answering, even for
+    // someone who turned Astro off for a plain chat window.
+    const helperName = this.isHelperConversationShown ? GROUND_CONTROL_NAME : null;
     this.applyPresentation(
-      new TranscriptPersona({ isAstroShown: this.profile.isAstroShown, nickname: this.profile.nickname }),
+      new TranscriptPersona({ isAstroShown: this.profile.isAstroShown || helperName !== null, nickname: this.profile.nickname, helperName }),
     );
+    if (helperName !== null) {
+      this.home.showHelper(this.profile, helperName);
+      this.composerChrome.hide();
+      return;
+    }
     if (this.profile.isAstroShown) {
       this.home.show(this.profile);
       this.composerChrome.show();

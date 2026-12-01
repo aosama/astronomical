@@ -87,8 +87,9 @@ async function bundleScript() {
 // unminified input sizes. The agent loop imports only Pi's agent core and the
 // pi-ai event-stream utility; a stray import of one of Pi's provider adapters
 // would pull in a vendor SDK (the OpenAI one is 275 KB minified) and trip this
-// budget.
-const MAXIMUM_MINIFIED_BUNDLE_BYTES = 600 * 1024;
+// budget. The headroom over the app's own code is kept well under the size
+// of such an SDK, so the app can grow without hiding one.
+const MAXIMUM_MINIFIED_BUNDLE_BYTES = 660 * 1024;
 
 async function checkBundleBudget() {
   reportProgress("bundle-budget", "start");

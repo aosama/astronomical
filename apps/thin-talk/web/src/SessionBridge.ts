@@ -135,6 +135,20 @@ export class SessionBridge {
     return SessionBridge.hostToolUseFromPlain(hostAnswer);
   }
 
+  /** Asks the host to connect a coding tool or undo that. The host works out
+   * the change, shows it to the person and writes it only on their yes; the
+   * answer is the host's plain record of how it ended. */
+  public async connectCodingTool(toolName: string, action: "connect" | "undo" | "check", signal: AbortSignal): Promise<Record<string, string>> {
+    const hostAnswer = await this.cancellableCall(SessionBridgeOp.CONNECT_CODING_TOOL, { toolName, action }, USER_CHOICE_TIMEOUT_MILLISECONDS, signal);
+    const answerFields: Record<string, string> = {};
+    for (const [fieldName, fieldValue] of Object.entries(typeof hostAnswer === "object" && hostAnswer !== null ? hostAnswer : {})) {
+      if (typeof fieldValue === "string") {
+        answerFields[fieldName] = fieldValue;
+      }
+    }
+    return answerFields;
+  }
+
   private static hostToolUseFromPlain(hostAnswer: unknown): HostToolUse {
     const record = typeof hostAnswer === "object" && hostAnswer !== null ? (hostAnswer as Record<string, unknown>) : {};
     const fileName = record["fileName"];

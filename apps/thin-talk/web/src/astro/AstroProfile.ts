@@ -24,12 +24,16 @@ export class AstroProfile {
   /** True once either button of the community invitation was pressed, so it
    * is never shown again. */
   public readonly hasAnsweredCommunityInvite: boolean;
+  /** The conversation with Ground Control, the helper, so "Get help" comes
+   * back to the same one; empty before the first time. */
+  public readonly groundControlConversationID: string;
 
-  public constructor(init: { nickname?: string; hasFinishedGetStarted?: boolean; isAstroShown?: boolean; hasAnsweredCommunityInvite?: boolean }) {
+  public constructor(init: { nickname?: string; hasFinishedGetStarted?: boolean; isAstroShown?: boolean; hasAnsweredCommunityInvite?: boolean; groundControlConversationID?: string }) {
     this.nickname = AstroProfile.cleanNickname(init.nickname != null ? init.nickname : "");
     this.hasFinishedGetStarted = init.hasFinishedGetStarted === true;
     this.isAstroShown = init.isAstroShown !== false;
     this.hasAnsweredCommunityInvite = init.hasAnsweredCommunityInvite === true;
+    this.groundControlConversationID = init.groundControlConversationID ?? "";
   }
 
   /** A fresh install: no name, the get-started journey still ahead, Astro shown. */
@@ -64,6 +68,10 @@ export class AstroProfile {
     return new AstroProfile({ ...this.fields(), isAstroShown });
   }
 
+  public withGroundControlConversation(conversationID: string): AstroProfile {
+    return new AstroProfile({ ...this.fields(), groundControlConversationID: conversationID });
+  }
+
   public withCommunityInviteAnswered(): AstroProfile {
     return new AstroProfile({ ...this.fields(), hasAnsweredCommunityInvite: true });
   }
@@ -79,6 +87,9 @@ export class AstroProfile {
     // the key, the same as in every profile saved before it existed.
     if (this.hasAnsweredCommunityInvite) {
       savedProfile["hasAnsweredCommunityInvite"] = true;
+    }
+    if (this.groundControlConversationID !== "") {
+      savedProfile["groundControlConversationID"] = this.groundControlConversationID;
     }
     return savedProfile;
   }
@@ -100,15 +111,17 @@ export class AstroProfile {
       // Only an explicit true counts, so a profile saved before the
       // invitation existed still shows it once.
       hasAnsweredCommunityInvite: profileRecord["hasAnsweredCommunityInvite"] === true,
+      groundControlConversationID: typeof profileRecord["groundControlConversationID"] === "string" ? profileRecord["groundControlConversationID"] : "",
     });
   }
 
-  private fields(): { nickname: string; hasFinishedGetStarted: boolean; isAstroShown: boolean; hasAnsweredCommunityInvite: boolean } {
+  private fields(): { nickname: string; hasFinishedGetStarted: boolean; isAstroShown: boolean; hasAnsweredCommunityInvite: boolean; groundControlConversationID: string } {
     return {
       nickname: this.nickname,
       hasFinishedGetStarted: this.hasFinishedGetStarted,
       isAstroShown: this.isAstroShown,
       hasAnsweredCommunityInvite: this.hasAnsweredCommunityInvite,
+      groundControlConversationID: this.groundControlConversationID,
     };
   }
 }
