@@ -24,7 +24,7 @@ pub struct Inkling2Capabilities {
 
 pub const INKLING2_CAPABILITIES: Inkling2Capabilities = Inkling2Capabilities {
     reasoning: true,
-    tool_calls: false,
+    tool_calls: true,
     images: false,
 };
 

@@ -5,7 +5,9 @@
 //! text a person typed is kept from being read as structure.
 
 use inkling2_discovery::INKLING2_CAPABILITIES;
-use ipc_protocol::{ChatGenerationCommand, ChatMessage};
+use ipc_protocol::{
+    ChatAssistantToolCall, ChatGenerationCommand, ChatImageInput, ChatMessage, ChatToolDefinition,
+};
 use serde_json::{Value, json};
 
 /// The opening of every control token.
@@ -19,6 +21,10 @@ pub(crate) enum ConversationRefusal {
     Images,
     #[error("this model does not accept tools yet")]
     Tools,
+    #[error("a declared tool's parameters could not be read as JSON")]
+    ToolParameters,
+    #[error("a tool call's arguments could not be read as a JSON object")]
+    ToolCallArguments,
 }
 
 /// What the template is rendered with.
@@ -49,6 +55,12 @@ impl TemplateConversation {
                 minijinja::Value::from("none"),
             ));
         }
+        if !chat_generation_command.tools.is_empty() {
+            variables.push((
+                "tools".to_owned(),
+                declared_tools(&chat_generation_command.tools)?,
+            ));
+        }
         Ok(Self {
             messages,
             variables,
@@ -62,35 +74,114 @@ fn template_message(chat_message: &ChatMessage) -> Result<Value, ConversationRef
             "role": "system",
             "content": without_control_tokens(content),
         })),
-        ChatMessage::User { content, images } => {
-            if !INKLING2_CAPABILITIES.images && !images.is_empty() {
-                return Err(ConversationRefusal::Images);
-            }
-            Ok(json!({"role": "user", "content": without_control_tokens(content)}))
-        }
+        ChatMessage::User { content, images } => user_message(content, images),
         ChatMessage::Assistant {
             content,
             reasoning_content,
             tool_calls,
-        } => {
-            if !INKLING2_CAPABILITIES.tool_calls && !tool_calls.is_empty() {
-                return Err(ConversationRefusal::Tools);
-            }
-            let mut assistant_message = serde_json::Map::new();
-            assistant_message.insert("role".to_owned(), json!("assistant"));
-            if let Some(text) = content {
-                assistant_message.insert("content".to_owned(), json!(without_control_tokens(text)));
-            }
-            if let Some(reasoning) = reasoning_content {
-                assistant_message.insert(
-                    "reasoning_content".to_owned(),
-                    json!(without_control_tokens(reasoning)),
-                );
-            }
-            Ok(Value::Object(assistant_message))
-        }
-        ChatMessage::Tool { .. } => Err(ConversationRefusal::Tools),
+        } => assistant_message(content.as_deref(), reasoning_content.as_deref(), tool_calls),
+        ChatMessage::Tool {
+            tool_call_id,
+            content,
+        } => tool_message(tool_call_id, content),
     }
+}
+
+fn user_message(content: &str, images: &[ChatImageInput]) -> Result<Value, ConversationRefusal> {
+    if !INKLING2_CAPABILITIES.images && !images.is_empty() {
+        return Err(ConversationRefusal::Images);
+    }
+    Ok(json!({"role": "user", "content": without_control_tokens(content)}))
+}
+
+fn assistant_message(
+    content: Option<&str>,
+    reasoning_content: Option<&str>,
+    tool_calls: &[ChatAssistantToolCall],
+) -> Result<Value, ConversationRefusal> {
+    if !INKLING2_CAPABILITIES.tool_calls && !tool_calls.is_empty() {
+        return Err(ConversationRefusal::Tools);
+    }
+    let mut assistant_message = serde_json::Map::new();
+    assistant_message.insert("role".to_owned(), json!("assistant"));
+    if let Some(text) = content {
+        assistant_message.insert("content".to_owned(), json!(without_control_tokens(text)));
+    }
+    if let Some(reasoning) = reasoning_content {
+        assistant_message.insert(
+            "reasoning_content".to_owned(),
+            json!(without_control_tokens(reasoning)),
+        );
+    }
+    if !tool_calls.is_empty() {
+        assistant_message.insert(
+            "tool_calls".to_owned(),
+            json!(assistant_tool_calls(tool_calls)?),
+        );
+    }
+    Ok(Value::Object(assistant_message))
+}
+
+fn tool_message(tool_call_id: &str, content: &str) -> Result<Value, ConversationRefusal> {
+    if !INKLING2_CAPABILITIES.tool_calls {
+        return Err(ConversationRefusal::Tools);
+    }
+    // The template names a tool response after the call that asked for it,
+    // matching this id against the calls of the reply before it.
+    Ok(json!({
+        "role": "tool",
+        "tool_call_id": tool_call_id,
+        "content": without_control_tokens(content),
+    }))
+}
+
+/// The declared functions as the template reads them, one object per tool
+/// with its name, description and parameter schema. The daemon hands the
+/// schema over as JSON text, so it is parsed here for the template to write
+/// it as an object rather than as a string of JSON.
+fn declared_tools(
+    chat_tools: &[ChatToolDefinition],
+) -> Result<minijinja::Value, ConversationRefusal> {
+    let mut declared_tools = Vec::with_capacity(chat_tools.len());
+    for chat_tool in chat_tools {
+        let parameters: Value = serde_json::from_str(&chat_tool.parameters_json)
+            .map_err(|_| ConversationRefusal::ToolParameters)?;
+        declared_tools.push(json!({
+            "name": chat_tool.name,
+            "description": chat_tool.description,
+            "parameters": parameters,
+        }));
+    }
+    Ok(minijinja::Value::from(minijinja::value::Serde(
+        declared_tools,
+    )))
+}
+
+/// The calls an earlier reply made, as the template reads them: one entry
+/// per call with its id, its function's name and the arguments as an
+/// object. The daemon hands the arguments over as JSON text, so they are
+/// parsed here; the template refuses to write them as a string, which
+/// would teach the model to answer with stringified JSON.
+fn assistant_tool_calls(
+    tool_calls: &[ChatAssistantToolCall],
+) -> Result<Vec<Value>, ConversationRefusal> {
+    tool_calls
+        .iter()
+        .map(|tool_call| {
+            let arguments: Value = serde_json::from_str(&tool_call.function.arguments_json)
+                .map_err(|_| ConversationRefusal::ToolCallArguments)?;
+            if !arguments.is_object() {
+                return Err(ConversationRefusal::ToolCallArguments);
+            }
+            Ok(json!({
+                "id": tool_call.id,
+                "function": {
+                    "name": tool_call.function.name,
+                    "arguments": arguments,
+                },
+            }))
+        })
+        .collect()
 }
 
 /// Every control token starts `<|`. Content that contains that pair would

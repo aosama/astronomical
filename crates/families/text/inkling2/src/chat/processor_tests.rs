@@ -1,10 +1,13 @@
 use engine_core::model_generation_processor::ModelGenerationProcessor;
-use ipc_protocol::{ChatGenerationFailureReason, ChatGenerationOutput, WorkerEvent};
+use ipc_protocol::{
+    ChatGenerationFailureReason, ChatGenerationOutput, WorkerEvent, WorkerModelCapabilities,
+};
 
 use super::{Inkling2GenerationProcessor, Inkling2RequestLimits};
 use crate::chat::chat_test_support::{
-    END_OF_MESSAGE_ID, END_OF_SAMPLING_ID, END_OF_TEXT_ID, MODEL_MESSAGE_ID, TEXT_CONTENT_ID,
-    USER_MESSAGE_ID, byte_level_chat_format, byte_tokens, chat_command, user,
+    END_OF_MESSAGE_ID, END_OF_SAMPLING_ID, END_OF_TEXT_ID, INVOKE_TOOL_CONTENT_ID,
+    MODEL_MESSAGE_ID, TEXT_CONTENT_ID, USER_MESSAGE_ID, assistant_tool_call,
+    byte_level_chat_format, byte_tokens, chat_command, declared_tool, tool_response, user,
 };
 
 fn processor(context_window: u32) -> Inkling2GenerationProcessor {
@@ -123,9 +126,74 @@ fn should_translate_reply_tokens_into_text() {
 }
 
 #[test]
-fn should_advertise_text_and_reasoning_only() {
-    let WorkerEvent::Ready { model_id, .. } = processor(4_096).ready_event() else {
+fn should_advertise_reasoning_and_tool_calls_without_vision() {
+    let WorkerEvent::Ready {
+        model_id,
+        capabilities:
+            WorkerModelCapabilities {
+                chat: Some(chat_capabilities),
+                ..
+            },
+    } = processor(4_096).ready_event()
+    else {
         panic!("a loaded chat model announces that it is ready");
     };
     assert_eq!(model_id, "publisher/pack");
+    assert!(chat_capabilities.supports_reasoning);
+    assert!(chat_capabilities.supports_tool_calls);
+    assert!(!chat_capabilities.has_vision);
+}
+
+#[test]
+fn should_prepare_a_request_with_tools_and_a_tool_response() {
+    let mut command = chat_command(vec![
+        user("What time is it?"),
+        assistant_tool_call("call-1", "clock", "{\"timezone\":\"UTC\"}"),
+        tool_response("call-1", "noon"),
+    ]);
+    command
+        .tools
+        .push(declared_tool("clock", "{\"type\":\"object\"}"));
+    let prepared = processor(4_096)
+        .prepare_chat_generation(&command)
+        .expect("the request is served");
+    // The prompt declares the tools, names the call and answers it: the
+    // invoke-tool token is in the prompt once for the call in history.
+    let invoke_tool_tokens = prepared
+        .inference_request
+        .input_token_ids()
+        .iter()
+        .filter(|token_id| **token_id == INVOKE_TOOL_CONTENT_ID)
+        .count();
+    assert_eq!(invoke_tool_tokens, 1);
+}
+
+#[test]
+fn should_translate_a_tool_call_reply() {
+    let processor = processor(4_096);
+    let prepared = processor
+        .prepare_chat_generation(&chat_command(vec![user("What time is it?")]))
+        .expect("the request prepares");
+    let mut request_output = prepared.request_output;
+    let mut reply = vec![MODEL_MESSAGE_ID];
+    reply.extend(byte_tokens("clock"));
+    reply.push(INVOKE_TOOL_CONTENT_ID);
+    reply.extend(byte_tokens("{\"name\":\"clock\",\"args\":{}}"));
+    reply.push(END_OF_MESSAGE_ID);
+    let mut tool_calls = Vec::new();
+    for reply_token_id in reply {
+        let (outputs, _) = processor
+            .translate_generated_token(&mut request_output, reply_token_id)
+            .expect("the token translates")
+            .into_parts();
+        tool_calls.extend(outputs);
+    }
+    assert_eq!(
+        tool_calls,
+        vec![ChatGenerationOutput::ToolCall {
+            tool_call_index: 0,
+            function_name: "clock".to_owned(),
+            arguments_json: "{}".to_owned(),
+        }]
+    );
 }

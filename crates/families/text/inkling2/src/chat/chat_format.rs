@@ -13,6 +13,8 @@ use tokenizers::Tokenizer;
 const MODEL_MESSAGE: &str = "<|message_model|>";
 const TEXT_CONTENT: &str = "<|content_text|>";
 const THINKING_CONTENT: &str = "<|content_thinking|>";
+/// Opens a tool call's JSON document, after the function's name.
+const INVOKE_TOOL_JSON: &str = "<|content_invoke_tool_json|>";
 const END_OF_MESSAGE: &str = "<|end_message|>";
 /// Ends a reply.
 const END_OF_SAMPLING: &str = "<|content_model_end_sampling|>";
@@ -42,6 +44,7 @@ pub(crate) struct ControlTokenIds {
     pub(crate) model_message: u32,
     pub(crate) text_content: u32,
     pub(crate) thinking_content: u32,
+    pub(crate) invoke_tool_json: u32,
     pub(crate) end_of_message: u32,
     pub(crate) end_of_sampling: u32,
     pub(crate) end_of_text: u32,
@@ -71,14 +74,7 @@ impl Inkling2ChatFormat {
     ) -> Result<Self, Inkling2ChatFormatError> {
         let tokenizer = Tokenizer::from_bytes(tokenizer_json)
             .map_err(|failure| Inkling2ChatFormatError::UnreadableTokenizer(failure.to_string()))?;
-        let control_token_ids = ControlTokenIds {
-            model_message: control_token_id(&tokenizer, MODEL_MESSAGE)?,
-            text_content: control_token_id(&tokenizer, TEXT_CONTENT)?,
-            thinking_content: control_token_id(&tokenizer, THINKING_CONTENT)?,
-            end_of_message: control_token_id(&tokenizer, END_OF_MESSAGE)?,
-            end_of_sampling: control_token_id(&tokenizer, END_OF_SAMPLING)?,
-            end_of_text: control_token_id(&tokenizer, END_OF_TEXT)?,
-        };
+        let control_token_ids = ControlTokenIds::read(&tokenizer)?;
         let mut special_token_ids = HashSet::new();
         for (token_id, added_token) in tokenizer.get_added_tokens_decoder() {
             if added_token.special {
@@ -129,6 +125,22 @@ impl Inkling2ChatFormat {
         self.tokenizer
             .decode(token_ids, false)
             .map_err(|failure| Inkling2ChatFormatError::Decoding(failure.to_string()))
+    }
+}
+
+impl ControlTokenIds {
+    /// Finds every control token the reply reader and the processor need,
+    /// by name, in the pack's own tokenizer.
+    fn read(tokenizer: &Tokenizer) -> Result<Self, Inkling2ChatFormatError> {
+        Ok(Self {
+            model_message: control_token_id(tokenizer, MODEL_MESSAGE)?,
+            text_content: control_token_id(tokenizer, TEXT_CONTENT)?,
+            thinking_content: control_token_id(tokenizer, THINKING_CONTENT)?,
+            invoke_tool_json: control_token_id(tokenizer, INVOKE_TOOL_JSON)?,
+            end_of_message: control_token_id(tokenizer, END_OF_MESSAGE)?,
+            end_of_sampling: control_token_id(tokenizer, END_OF_SAMPLING)?,
+            end_of_text: control_token_id(tokenizer, END_OF_TEXT)?,
+        })
     }
 }
 

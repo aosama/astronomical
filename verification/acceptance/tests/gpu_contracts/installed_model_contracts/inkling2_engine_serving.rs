@@ -1,6 +1,7 @@
 //! Inkling 2 Mini served by its engine through the generation loop (issue
 //! #2775): the family started as the worker starts it, loaded, and asked
-//! for greedy replies whose tokens the pinned reference fixes.
+//! for greedy replies whose tokens the pinned reference fixes, up to the
+//! first step where the reference itself nearly tied.
 //!
 //! This is the family's one real-model check. A wrong step anywhere in the
 //! looped forward, the stored state between chunks and tokens, the chat
@@ -19,7 +20,8 @@ use serial_test::file_serial;
 use tokio::time::timeout;
 
 use super::inkling2_installed_pack::{
-    greedy_chat_command, inkling2_model_directory, reference_token_ids,
+    assert_reply_follows_the_reference, greedy_chat_command, inkling2_model_directory,
+    reference_token_ids,
 };
 
 const REFERENCE_FIXTURE_JSON: &str = include_str!("../../fixtures/inkling2_loop_reference.json");
@@ -70,11 +72,7 @@ async fn assert_the_engine_serves_the_reference_replies() {
         ))
         .expect("the question prepares");
     let chat_reply = answered(&mut inference_engine, prepared.inference_request).await;
-    assert_eq!(
-        chat_reply.reply_token_ids,
-        reference_token_ids(&chat["reply_token_ids"]),
-        "the engine must write the reference's reply, through its end token"
-    );
+    assert_reply_follows_the_reference(&chat_reply.reply_token_ids, chat, "the chat reply");
     assert!(chat_reply.was_finalized, "the reply ends the request");
 
     // A prompt longer than one chunk, read whole by the engine. The reply
@@ -98,7 +96,7 @@ async fn assert_the_engine_serves_the_reference_replies() {
         vec![1_024, 276],
         "a 1,300-token prompt is read as one full chunk and the rest"
     );
-    assert_eq!(long_reply.reply_token_ids, reference_reply);
+    assert_reply_follows_the_reference(&long_reply.reply_token_ids, long_prompt, "the long reply");
     assert!(
         long_reply.was_finalized,
         "the output limit ends the request"
