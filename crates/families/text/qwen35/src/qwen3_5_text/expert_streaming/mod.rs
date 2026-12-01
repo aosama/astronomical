@@ -43,6 +43,6 @@ pub use astro_expert_cache::{
 #[cfg(feature = "direct-mlx")]
 pub use expert_pager::{ExpertPagingError, Qwen3_5ExpertPager};
 #[cfg(feature = "direct-mlx")]
-pub use expert_slot_storage_fill::ExpertSlotStorageFiller;
+pub use expert_slot_storage_fill::{ExpertSlotStorageFiller, LayerSlotStorageFiller};
 #[cfg(feature = "direct-mlx")]
 pub use retained_page_payload::retained_expert_layer_page_payload_bytes;

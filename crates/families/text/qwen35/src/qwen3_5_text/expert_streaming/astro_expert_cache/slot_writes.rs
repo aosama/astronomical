@@ -6,6 +6,7 @@
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
+use crate::qwen3_5_text::expert_streaming::ExpertSlotStorageFiller;
 use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 use engine_core::expert_paging::ExpertSlotPage;
 use mlx_bridge::MlxArray;
@@ -56,6 +57,10 @@ impl ExpertSlotPage for Qwen3_5PagedExpertWeights {
         slot: usize,
     ) -> Result<(), MlxRuntimeError> {
         write_expert_into_slot(runtime, self, source, source_expert_row, slot)
+    }
+
+    fn can_be_filled_from_storage(&self) -> bool {
+        ExpertSlotStorageFiller::can_fill(self)
     }
 
     fn gather_slots(&self, runtime: &MlxRuntime, slots: &[usize]) -> Result<Self, MlxRuntimeError> {

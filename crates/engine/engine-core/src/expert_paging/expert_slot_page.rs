@@ -42,6 +42,11 @@ pub trait ExpertSlotPage: ExpertWeightPage + Sized {
         slot: usize,
     ) -> Result<(), MlxRuntimeError>;
 
+    /// Whether an `ExpertSlotFiller` can write this page's slots from
+    /// storage: its arrays must hold an expert exactly as the pack stores
+    /// it. A page that does not is filled by copying from a streamed page.
+    fn can_be_filled_from_storage(&self) -> bool;
+
     /// A page holding only the experts at `slots`, in that order, gathered
     /// with one take per array; trimming a table keeps its hot experts this
     /// way rather than slot by slot.

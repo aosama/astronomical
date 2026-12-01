@@ -294,6 +294,38 @@ fn copy_row_when_the_page_is_in_memory<Page: ExpertSlotPage>(
     Ok(())
 }
 
+impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
+    /// The layer's table, right after slots were planned in it.
+    pub(super) fn planned_table_mut(&mut self, layer_index: usize) -> &mut ExpertSlotTable<Page> {
+        self.tables_by_layer
+            .get_mut(layer_index)
+            .and_then(|table| table.as_mut())
+            .expect("slot table was just planned")
+    }
+
+    /// `write_planned_experts` for the table `planned_insert` was planned in.
+    pub(super) fn write_planned_insert(
+        &mut self,
+        runtime: &MlxRuntime,
+        layer_index: usize,
+        row_source: PlannedRowSource<'_, Page>,
+        planned_insert: PlannedSlotInsert,
+        historically_hot_expert_ids: &[usize],
+        candidate_decode_step_epoch: Option<u64>,
+    ) -> Result<(Vec<(usize, usize)>, u64), MlxRuntimeError> {
+        write_planned_experts(
+            runtime,
+            layer_index,
+            self.planned_table_mut(layer_index),
+            row_source,
+            planned_insert.new_expert_rows,
+            planned_insert.planned_slots,
+            historically_hot_expert_ids,
+            candidate_decode_step_epoch,
+        )
+    }
+}
+
 /// The slots planned for the experts a table does not hold yet.
 pub(super) struct PlannedSlotInsert {
     /// Each new expert's row in the incoming list, with its id.

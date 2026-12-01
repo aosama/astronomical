@@ -20,9 +20,8 @@ use super::AstroExpertCache;
 use super::direct_fetch::TableFetchReport;
 use super::insert_planning::{grow_table_within_budget, planned_table_growth};
 use super::slot_writes::RetainedReferenceOk;
-use crate::qwen3_5_text::expert_streaming::ExpertSlotStorageFiller;
 use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
-use engine_core::expert_paging::QuantizedExpertLayerPlan;
+use engine_core::expert_paging::{ExpertSlotFiller, ExpertSlotPage};
 
 /// Why a layer's table could not serve a route from inside an evaluation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,7 +86,7 @@ pub struct PartlyHeldTable<Page = Qwen3_5PagedExpertWeights> {
     pub slot_count: usize,
 }
 
-impl AstroExpertCache<Qwen3_5PagedExpertWeights> {
+impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
     /// The layer's table when a lookup can serve routes through it: it holds
     /// some of the layer's experts and not all of them, and experts can be
     /// read into it straight from storage. A table that holds its whole
@@ -97,7 +96,7 @@ impl AstroExpertCache<Qwen3_5PagedExpertWeights> {
         &self,
         layer_index: usize,
         expert_capacity: usize,
-    ) -> Option<PartlyHeldTable> {
+    ) -> Option<PartlyHeldTable<Page>> {
         self.partly_held_table_or_why_not(layer_index, expert_capacity)
             .ok()
     }
@@ -107,7 +106,7 @@ impl AstroExpertCache<Qwen3_5PagedExpertWeights> {
         &self,
         layer_index: usize,
         expert_capacity: usize,
-    ) -> Result<PartlyHeldTable, TableNotLookedUp> {
+    ) -> Result<PartlyHeldTable<Page>, TableNotLookedUp> {
         let Some(Some(table)) = self.tables_by_layer.get(layer_index) else {
             return Err(TableNotLookedUp::NoTable);
         };
@@ -117,7 +116,7 @@ impl AstroExpertCache<Qwen3_5PagedExpertWeights> {
         if table.occupied_slot_count >= expert_capacity {
             return Err(TableNotLookedUp::HoldsWholeLayer);
         }
-        if !ExpertSlotStorageFiller::can_fill(&table.weights) {
+        if !table.weights.can_be_filled_from_storage() {
             return Err(TableNotLookedUp::CannotBeFilledFromStorage);
         }
         Ok(PartlyHeldTable {
@@ -160,10 +159,10 @@ impl AstroExpertCache<Qwen3_5PagedExpertWeights> {
         &mut self,
         runtime: &MlxRuntime,
         layer_index: usize,
-        layer_plan: &QuantizedExpertLayerPlan,
+        expert_capacity: usize,
         routed_expert_assignments: &[[u8; 4]],
         warm_slot_count: usize,
-        slot_filler: &ExpertSlotStorageFiller,
+        slot_filler: &impl ExpertSlotFiller<Page>,
         table_slots: &mut [[u8; 4]],
     ) -> Result<Result<TableReadThrough, TableRefusal>, MlxRuntimeError> {
         let Some(Some(table)) = self.tables_by_layer.get(layer_index) else {
@@ -196,11 +195,7 @@ impl AstroExpertCache<Qwen3_5PagedExpertWeights> {
         // are the last to give way. Left out, the lookups evicted experts
         // still in use and read 40 percent more from storage than the exact
         // way on a 105 GB model under a 34 GB limit.
-        self.record_expert_demand(
-            layer_index,
-            layer_plan.expert_capacity,
-            &selected_expert_ids,
-        );
+        self.record_expert_demand(layer_index, expert_capacity, &selected_expert_ids);
         let (prefetch_hit_count, prefetch_miss_count) =
             self.consume_prefetch_coverage(layer_index, &route_coverage);
         let mut read_through = TableReadThrough {
@@ -215,7 +210,6 @@ impl AstroExpertCache<Qwen3_5PagedExpertWeights> {
             let Some(table_fetch_report) = self.fetch_missing_experts_into_table(
                 runtime,
                 layer_index,
-                layer_plan,
                 &route_coverage.missing_expert_ids,
                 &route_coverage.retained_expert_ids,
                 warm_slot_count.min(slot_count_now),

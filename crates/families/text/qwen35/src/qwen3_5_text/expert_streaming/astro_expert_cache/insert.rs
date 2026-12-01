@@ -30,7 +30,6 @@ use super::demand_history::HISTORICAL_HOT_DEMAND_COUNT;
 use super::insert_planning::{
     PlannedRowSource, PlannedSlotInsert, assemble_planned_slots, grow_free_slots_within_budget,
     plan_evictable_slots, plan_new_expert_rows, snapshot_insert_planning_inputs,
-    write_planned_experts,
 };
 use engine_core::expert_paging::ExpertSlotPage;
 
@@ -129,11 +128,7 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
                 warm_slot_count,
             );
         }
-        let Some(PlannedSlotInsert {
-            new_expert_rows,
-            planned_slots,
-            table_grew: _,
-        }) = self.plan_slots_in_existing_table(
+        let Some(planned_insert) = self.plan_slots_in_existing_table(
             runtime,
             layer_index,
             expert_ids,
@@ -145,25 +140,21 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
         else {
             return Ok(0);
         };
-        let table = self
-            .tables_by_layer
-            .get_mut(layer_index)
-            .and_then(|table| table.as_mut())
-            .expect("slot table was just planned");
-        let (claimed_expert_slots, slot_replacement_count) = write_planned_experts(
+        let (claimed_expert_slots, slot_replacement_count) = self.write_planned_insert(
             runtime,
             layer_index,
-            table,
             PlannedRowSource::StreamedPage(streamed_weights),
-            new_expert_rows,
-            planned_slots,
+            planned_insert,
             &historically_hot_expert_ids,
             candidate_decode_step_epoch,
         )?;
         // The fills left the table arrays with lazy graphs that pin this
         // token's streamed page for the table's lifetime. Materialize the
         // writes and strip the provenance so the page frees with the forward.
-        materialize_and_detach_table_weights(runtime, &table.weights)?;
+        materialize_and_detach_table_weights(
+            runtime,
+            &self.planned_table_mut(layer_index).weights,
+        )?;
         let written_expert_count = claimed_expert_slots.len();
         self.record_planned_insert_counters(
             written_expert_count,
