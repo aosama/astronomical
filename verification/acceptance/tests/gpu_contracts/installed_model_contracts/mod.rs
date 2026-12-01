@@ -39,6 +39,8 @@ mod inkling2_engine_serving;
 #[cfg(feature = "direct-mlx")]
 mod inkling2_installed_pack;
 #[cfg(feature = "direct-mlx")]
+mod inkling2_picture_files;
+#[cfg(feature = "direct-mlx")]
 mod kev_decision_latency;
 #[cfg(feature = "direct-mlx")]
 mod kev_engine_requests;

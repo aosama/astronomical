@@ -20,7 +20,9 @@ use text_generation::model::text_model::TextModel;
 use text_generation::{RequestDecoderStateStack, TextInferenceRequest};
 
 use super::engine::Inkling2EngineRequest;
-use super::memory_budget::{PictureMemoryCost, RequestMemoryCost, ResidentMemoryBudget};
+use super::memory_budget::{
+    ExpertHolding, PictureMemoryCost, RequestMemoryCost, ResidentMemoryBudget,
+};
 use super::picture_tower::{PictureTower, SavedPictureRows};
 use crate::network::{GraphEvaluation, LanguageModel};
 use crate::plan::ForwardPlan;
@@ -53,33 +55,41 @@ pub struct Inkling2LoadedModel {
 
 impl Inkling2LoadedModel {
     /// `prompt_chunk_tokens` is the largest chunk a prompt is read in.
+    /// The budget of `model` with every expert in memory.
+    pub(super) fn in_memory_budget(
+        model: &LanguageModel,
+        picture_tower: Option<&PictureTower>,
+        prompt_chunk_tokens: usize,
+    ) -> ResidentMemoryBudget {
+        let description = model.description();
+        ResidentMemoryBudget {
+            expert_bytes: model.expert_payload_bytes(),
+            expert_holding: ExpertHolding::AllInMemory,
+            other_weight_bytes: model.other_weight_payload_bytes(),
+            request_cost: RequestMemoryCost::of(description, &ForwardPlan::for_pack(description)),
+            prompt_chunk_tokens: prompt_chunk_tokens as u64,
+            picture_cost: match picture_tower {
+                Some(picture_tower) => {
+                    PictureMemoryCost::of(description, picture_tower.payload_bytes())
+                }
+                None => None,
+            },
+        }
+    }
+
+    /// `memory_budget` is the budget `model` was assembled under.
     pub(super) fn new(
         runtime: MlxRuntime,
         model: LanguageModel,
         picture_tower: Option<PictureTower>,
-        prompt_chunk_tokens: usize,
+        memory_budget: ResidentMemoryBudget,
         whole_context_growth_tokens: i32,
     ) -> Result<Self, InferenceEngineError> {
-        let expert_bytes = model.expert_payload_bytes();
         let description = model.description();
         Ok(Self {
             compiled_elementwise_graphs: MlxCompiledElementwiseGraphs::new()
                 .map_err(fatal_runtime_error)?,
-            memory_budget: ResidentMemoryBudget {
-                expert_bytes,
-                other_weight_bytes: model.payload_bytes().saturating_sub(expert_bytes),
-                request_cost: RequestMemoryCost::of(
-                    description,
-                    &ForwardPlan::for_pack(description),
-                ),
-                prompt_chunk_tokens: prompt_chunk_tokens as u64,
-                picture_cost: match &picture_tower {
-                    Some(picture_tower) => {
-                        PictureMemoryCost::of(description, picture_tower.payload_bytes())
-                    }
-                    None => None,
-                },
-            },
+            memory_budget,
             shell_layer_layout: AstroDecoderStateCacheLayout::new(Vec::new())
                 .map_err(fatal_runtime_error)?,
             persistence_layout: persistence_layout(
@@ -98,9 +108,27 @@ impl Inkling2LoadedModel {
         self.memory_budget
     }
 
-    /// Reads every weight into memory.
+    /// Reads every weight held from load on into memory.
     pub(super) fn materialize_weights(&self) -> Result<(), MlxRuntimeError> {
         self.model.materialize(&self.runtime)
+    }
+
+    /// When experts stream from the SSD, gives the `astro_expert_cache`
+    /// what `limit_bytes` leaves beside `needed_bytes`.
+    fn hold_experts_beside(
+        &self,
+        needed_bytes: u64,
+        limit_bytes: u64,
+    ) -> Result<(), InferenceEngineError> {
+        let Some(held_expert_bytes) = self
+            .memory_budget
+            .held_expert_bytes_beside(needed_bytes, limit_bytes)
+        else {
+            return Ok(());
+        };
+        self.model
+            .hold_experts_at_most(&self.runtime, held_expert_bytes)
+            .map_err(fatal_runtime_error)
     }
 
     /// Moves the MLX limit to `requested_limit_bytes` and returns the
@@ -122,6 +150,8 @@ impl Inkling2LoadedModel {
                 .min(requested_limit),
         )
         .map_err(fatal_runtime_error)?;
+        // Lowered first, so the experts let go fit under the new limit.
+        self.hold_experts_beside(self.memory_budget.floor_bytes(), requested_limit_bytes)?;
         self.runtime
             .update_memory_limits(memory_limits)
             .map_err(fatal_runtime_error)?;
@@ -135,14 +165,18 @@ impl Inkling2LoadedModel {
         inference_request: &TextInferenceRequest,
     ) -> Result<(), InferenceEngineError> {
         let limit_bytes = self.runtime.memory_limits().active_memory_limit_bytes() as u64;
-        self.memory_budget
+        let needed_bytes = self
+            .memory_budget
             .admit_request(
                 inference_request.input_token_ids().len() as u64,
                 u64::from(inference_request.max_output_tokens()),
                 inference_request.processed_visual_images(),
                 limit_bytes,
             )
-            .map_err(|refusal| invalid_request_error(refusal.to_string()))
+            .map_err(|refusal| invalid_request_error(refusal.to_string()))?;
+        // A long conversation or a picture takes room the held experts
+        // had; a short one gives it back.
+        self.hold_experts_beside(needed_bytes, limit_bytes)
     }
 
     /// The rows a request's pictures become, one per region, or `None` for
@@ -374,14 +408,15 @@ impl TextModelMemoryOwnership for Inkling2LoadedModel {
     }
 
     fn held_expert_payload_bytes(&self) -> u64 {
-        self.memory_budget.expert_bytes
+        self.model.held_expert_bytes()
     }
 
     fn held_model_core_payload_bytes(&self) -> u64 {
         self.memory_budget.other_weight_bytes
     }
 
-    /// No memory governor runs while every weight is kept in memory.
+    /// No memory governor runs: the budget sizes the `astro_expert_cache`
+    /// at each request and whenever the limit moves.
     fn governed_memory_reserve_snapshot(&self) -> Option<MemoryReserveSnapshot> {
         None
     }
@@ -389,11 +424,14 @@ impl TextModelMemoryOwnership for Inkling2LoadedModel {
 
 impl TextModel for Inkling2LoadedModel {
     fn observed_expert_memory_mode(&self) -> ExpertMemoryMode {
-        ExpertMemoryMode::Resident
+        self.expert_memory_mode()
     }
 
     fn expert_memory_mode(&self) -> ExpertMemoryMode {
-        ExpertMemoryMode::Resident
+        match self.memory_budget.expert_holding {
+            ExpertHolding::AllInMemory => ExpertMemoryMode::Resident,
+            ExpertHolding::StreamedFromSsd { .. } => ExpertMemoryMode::Hybrid,
+        }
     }
 
     fn expert_residency_telemetry_for_breakdown(
@@ -402,12 +440,20 @@ impl TextModel for Inkling2LoadedModel {
     ) -> ExpertResidencyTelemetry {
         let layer_count = self.model.description().layers.len();
         let experts_per_layer = self.model.experts_per_layer();
+        let expert_count = u64::try_from(layer_count)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(u64::from(experts_per_layer));
+        let held_expert_bytes = self.model.held_expert_bytes();
+        // Counted by bytes: the layers' experts differ in size by format,
+        // so this is the share of the pack's expert bytes that is held.
+        let held_expert_count = expert_count
+            .saturating_mul(held_expert_bytes)
+            .checked_div(self.memory_budget.expert_bytes)
+            .unwrap_or(0);
         ExpertResidencyTelemetry {
             total_layer_count: u32::try_from(layer_count).unwrap_or(u32::MAX),
-            resident_expert_count: u32::try_from(layer_count)
-                .unwrap_or(u32::MAX)
-                .saturating_mul(experts_per_layer),
-            resident_expert_payload_bytes: self.memory_budget.expert_bytes,
+            resident_expert_count: u32::try_from(held_expert_count).unwrap_or(u32::MAX),
+            resident_expert_payload_bytes: held_expert_bytes,
             complete_expert_payload_byte_count: self.memory_budget.expert_bytes,
             expert_capacity: experts_per_layer,
             layer_seating: ExpertLayerSeatingCounts::default(),

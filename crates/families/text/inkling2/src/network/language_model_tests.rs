@@ -18,7 +18,7 @@ use crate::vision::{PictureRowCursor, with_picture_rows};
 
 /// Longer than the window, the relative extent and the position-scaling
 /// floor of the synthetic packs.
-const SEQUENCE_TOKENS: usize = 21;
+pub(super) const SEQUENCE_TOKENS: usize = 21;
 /// One step of the compact activation type (bfloat16) at the size the
 /// synthetic packs' rows have, which is between two and four.
 const COMPACT_STEP: f32 = 1.0 / 64.0;
@@ -39,12 +39,22 @@ const MEAN_CHANNEL_GAP: f32 = 0.5 * COMPACT_STEP;
 
 /// A core of two layers that opens a residual block, run twice between a
 /// layer before it and one after it.
-fn looped_shape() -> SyntheticShape {
+pub(super) fn looped_shape() -> SyntheticShape {
     SyntheticShape {
         layer_count: 5,
         core: Some((2, 4, 2)),
         sliding_layers: vec![0, 2, 4],
         layers_per_residual_block: 2,
+    }
+}
+
+/// Three layers with no core, one of them sliding.
+pub(super) fn unlooped_shape() -> SyntheticShape {
+    SyntheticShape {
+        layer_count: 3,
+        core: None,
+        sliding_layers: vec![1],
+        layers_per_residual_block: 3,
     }
 }
 
@@ -111,7 +121,11 @@ fn output_rows(
     rows
 }
 
-fn fresh_rows(runtime: &MlxRuntime, model: &LanguageModel, piece_sizes: &[usize]) -> Vec<f32> {
+pub(super) fn fresh_rows(
+    runtime: &MlxRuntime,
+    model: &LanguageModel,
+    piece_sizes: &[usize],
+) -> Vec<f32> {
     let mut request_memory = model.empty_request_memory(8).expect("memory builds");
     output_rows(
         runtime,
@@ -135,7 +149,7 @@ fn channel_gaps(left_rows: &[f32], right_rows: &[f32]) -> (f32, f32) {
     (largest_gap, gap_total / left_rows.len() as f32)
 }
 
-fn assert_same_rows(left_rows: &[f32], right_rows: &[f32], feeding: &str) {
+pub(super) fn assert_same_rows(left_rows: &[f32], right_rows: &[f32], feeding: &str) {
     let (largest_gap, mean_gap) = channel_gaps(left_rows, right_rows);
     assert!(
         largest_gap < LARGEST_CHANNEL_GAP && mean_gap < MEAN_CHANNEL_GAP,
@@ -145,7 +159,7 @@ fn assert_same_rows(left_rows: &[f32], right_rows: &[f32], feeding: &str) {
 
 /// `gather_qmm` with a global scale has no CPU form in MLX, so these
 /// forwards run only where MLX has a GPU backend.
-fn skip_without_mlx_gpu(test_name: &str) -> bool {
+pub(super) fn skip_without_mlx_gpu(test_name: &str) -> bool {
     if cfg!(target_os = "macos") {
         return false;
     }
@@ -191,13 +205,7 @@ fn should_give_the_same_rows_however_a_pack_without_a_loop_is_fed() {
     if skip_without_mlx_gpu("should_give_the_same_rows_however_a_pack_without_a_loop_is_fed") {
         return;
     }
-    let shape = SyntheticShape {
-        layer_count: 3,
-        core: None,
-        sliding_layers: vec![1],
-        layers_per_residual_block: 3,
-    };
-    assert_feeding_does_not_matter(&shape, "unlooped");
+    assert_feeding_does_not_matter(&unlooped_shape(), "unlooped");
 }
 
 #[test]

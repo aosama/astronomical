@@ -7,7 +7,6 @@ use mlx_bridge::MlxArray;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::AstroExpertCache;
-use super::slot_writes::{pad_array_to_warm_capacity, write_row_into_slot};
 
 /// The table type every test of this crate builds.
 pub(crate) type TestAstroExpertCache = AstroExpertCache<TestExpertPage>;
@@ -59,73 +58,19 @@ impl ExpertSlotPage for TestExpertPage {
         arrays.extend(self.projections.iter());
     }
 
-    fn retained_page(&self) -> Result<Self, MlxRuntimeError> {
-        let [gate, up, down] = &self.projections;
-        Ok(Self {
-            projections: [gate.retain()?, up.retain()?, down.retain()?],
-        })
-    }
-
-    fn zeroed_table_like(
-        &self,
-        runtime: &MlxRuntime,
-        slot_count: usize,
-    ) -> Result<Self, MlxRuntimeError> {
-        let slot_count = i32::try_from(slot_count).expect("the slot count fits i32");
-        let [gate, up, down] = &self.projections;
-        Ok(Self {
-            projections: [
-                pad_array_to_warm_capacity(runtime, gate, slot_count)?,
-                pad_array_to_warm_capacity(runtime, up, slot_count)?,
-                pad_array_to_warm_capacity(runtime, down, slot_count)?,
-            ],
-        })
-    }
-
-    fn write_expert_into_slot(
-        &mut self,
-        runtime: &MlxRuntime,
-        source: &Self,
-        source_expert_row: usize,
-        slot: usize,
-    ) -> Result<(), MlxRuntimeError> {
-        let source_row = i32::try_from(source_expert_row).expect("the expert row fits i32");
-        let slot = i32::try_from(slot).expect("the slot fits i32");
-        for (table_projection, source_projection) in
-            self.projections.iter_mut().zip(&source.projections)
-        {
-            *table_projection = write_row_into_slot(
-                runtime,
-                table_projection,
-                source_projection,
-                source_row,
-                slot,
-            )?;
-        }
-        Ok(())
+    fn with_page_arrays(&self, arrays: Vec<MlxArray>) -> Result<Self, MlxRuntimeError> {
+        let projections: [MlxArray; 3] =
+            arrays
+                .try_into()
+                .map_err(|_| MlxRuntimeError::RuntimeOperation {
+                    operation: "rebuild a test page",
+                    description: "a test page has three projections".to_owned(),
+                })?;
+        Ok(Self { projections })
     }
 
     /// A family's filler writes its own pack layout, which this page has none of.
     fn can_be_filled_from_storage(&self) -> bool {
         false
-    }
-
-    fn gather_slots(&self, runtime: &MlxRuntime, slots: &[usize]) -> Result<Self, MlxRuntimeError> {
-        let slot_indices: Vec<u32> = slots
-            .iter()
-            .map(|&slot| u32::try_from(slot).expect("the slot fits u32"))
-            .collect();
-        let slot_index_array = MlxArray::from_u32(
-            &slot_indices,
-            &[i32::try_from(slot_indices.len()).expect("the slot count fits i32")],
-        )?;
-        let [gate, up, down] = &self.projections;
-        Ok(Self {
-            projections: [
-                runtime.take_axis(gate, &slot_index_array, 0)?,
-                runtime.take_axis(up, &slot_index_array, 0)?,
-                runtime.take_axis(down, &slot_index_array, 0)?,
-            ],
-        })
     }
 }

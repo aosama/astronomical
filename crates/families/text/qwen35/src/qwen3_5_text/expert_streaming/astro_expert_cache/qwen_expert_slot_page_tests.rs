@@ -3,10 +3,11 @@
 //! copy), a row write moves exactly one expert's codes and scales, and the
 //! writer refuses representation and bit-width mismatches.
 
-use super::qwen_expert_slot_page::{create_warm_table_weights, write_expert_into_slot};
+use super::qwen_expert_slot_page::write_expert_into_slot;
 use super::*;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
 use crate::qwen3_5_text::expert_streaming::expert_slot_storage_fill_tests::test_runtime;
+use engine_core::expert_paging::{ExpertSlotPage, ExpertWeightPage};
 use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::MlxRuntime;
 use serial_test::file_serial;
@@ -91,7 +92,8 @@ fn packed_words_and_scales(
 fn should_pad_a_packed_codebook_page_to_warm_capacity_without_decoding_it() {
     let runtime = test_runtime();
     let streamed = packed_codebook_page(&runtime, 2, TWO_BIT_WIDTH);
-    let table = create_warm_table_weights(&runtime, &streamed, 5)
+    let table = streamed
+        .zeroed_table_like(&runtime, 5)
         .expect("the warm table should be created");
     let (packed_words, row_scales, codebook_bit_width) =
         packed_words_and_scales(&runtime, &table.gate_projection);
@@ -114,7 +116,8 @@ fn should_pad_a_packed_codebook_page_to_warm_capacity_without_decoding_it() {
 fn should_write_one_expert_row_of_codes_and_scales_into_a_slot() {
     let runtime = test_runtime();
     let streamed = packed_codebook_page(&runtime, 3, TWO_BIT_WIDTH);
-    let mut table = create_warm_table_weights(&runtime, &streamed, 4)
+    let mut table = streamed
+        .zeroed_table_like(&runtime, 4)
         .expect("the warm table should be created");
     write_expert_into_slot(&runtime, &mut table, &streamed, 2, 1)
         .expect("the row write should succeed");
@@ -146,7 +149,8 @@ fn should_write_one_expert_row_of_codes_and_scales_into_a_slot() {
 fn should_reject_writing_a_packed_codebook_row_into_a_native_table() {
     let runtime = test_runtime();
     let native = native_page(&runtime, 2);
-    let mut native_table = create_warm_table_weights(&runtime, &native, 2)
+    let mut native_table = native
+        .zeroed_table_like(&runtime, 2)
         .expect("the native warm table should be created");
     let packed = packed_codebook_page(&runtime, 2, TWO_BIT_WIDTH);
     let error = write_expert_into_slot(&runtime, &mut native_table, &packed, 0, 0)
@@ -159,7 +163,8 @@ fn should_reject_writing_a_packed_codebook_row_into_a_native_table() {
 fn should_reject_packed_codebook_rows_of_a_different_bit_width() {
     let runtime = test_runtime();
     let two_bit = packed_codebook_page(&runtime, 2, TWO_BIT_WIDTH);
-    let mut two_bit_table = create_warm_table_weights(&runtime, &two_bit, 2)
+    let mut two_bit_table = two_bit
+        .zeroed_table_like(&runtime, 2)
         .expect("the two-bit warm table should be created");
     let three_bit = packed_codebook_page(&runtime, 2, THREE_BIT_WIDTH);
     let error = write_expert_into_slot(&runtime, &mut two_bit_table, &three_bit, 0, 0)
@@ -204,4 +209,35 @@ fn tagged_codebook_projection(
         row_scales,
         codebook_bit_width,
     }
+}
+
+#[test]
+#[file_serial]
+fn should_rebuild_a_page_over_its_own_arrays_and_refuse_any_other_count() {
+    let runtime = test_runtime();
+    let native = native_page(&runtime, 2);
+    let mut page_arrays = Vec::new();
+    native.append_page_arrays(&mut page_arrays);
+    let mut retained_arrays = Vec::new();
+    for page_array in &page_arrays {
+        retained_arrays.push(page_array.retain().expect("the array is retained"));
+    }
+    let rebuilt = native
+        .with_page_arrays(retained_arrays)
+        .expect("a page rebuilds over its own arrays");
+    assert_eq!(
+        rebuilt.resident_payload_byte_count(),
+        native.resident_payload_byte_count()
+    );
+    assert!(matches!(
+        rebuilt.gate_projection,
+        Qwen3_5AffineWeights::NativeBfloat16 { .. }
+    ));
+    let too_few = vec![page_arrays[0].retain().expect("the array is retained")];
+    assert!(native.with_page_arrays(too_few).is_err());
+    let mut too_many = Vec::new();
+    for page_array in page_arrays.iter().chain(page_arrays.iter().take(1)) {
+        too_many.push(page_array.retain().expect("the array is retained"));
+    }
+    assert!(native.with_page_arrays(too_many).is_err());
 }

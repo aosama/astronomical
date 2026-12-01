@@ -27,6 +27,7 @@ use super::inkling2_installed_pack::{
     assert_reply_follows_the_reference, greedy_chat_command, inkling2_model_directory,
     reference_token_ids,
 };
+use super::inkling2_picture_files::{kept_picture_files, solid_png};
 
 const REFERENCE_FIXTURE_JSON: &str = include_str!("../../fixtures/inkling2_loop_reference.json");
 /// The play, for prompts longer than one saved block.
@@ -73,7 +74,30 @@ async fn assert_the_engine_serves_the_reference_replies() {
         .expect("the engine loads the model");
     let fixture: serde_json::Value =
         serde_json::from_str(REFERENCE_FIXTURE_JSON).expect("the reference fixture is JSON");
+    assert_text_replies_follow_the_reference(
+        &generation_processor,
+        &mut inference_engine,
+        &fixture,
+    )
+    .await;
+    assert_a_picture_question_follows_the_reference(
+        &generation_processor,
+        &mut inference_engine,
+        &fixture["picture_question"],
+    )
+    .await;
+    assert_a_tool_call_round_trips(&generation_processor, &mut inference_engine).await;
+    assert_a_prompt_too_long_for_the_limit_is_refused(&mut inference_engine).await;
+    assert_the_memory_limit_keeps_the_model_whole(&mut inference_engine).await;
+}
 
+/// A chat question and a prompt longer than one chunk, each answered
+/// greedily as the reference answered it.
+async fn assert_text_replies_follow_the_reference(
+    generation_processor: &inkling2::Inkling2GenerationProcessor,
+    inference_engine: &mut inkling2::Inkling2TextEngine,
+    fixture: &serde_json::Value,
+) {
     // A chat question, prepared by the family's own processor.
     let chat = &fixture["chat_without_thinking"];
     let prepared = generation_processor
@@ -83,7 +107,7 @@ async fn assert_the_engine_serves_the_reference_replies() {
             Some(0),
         ))
         .expect("the question prepares");
-    let chat_reply = answered(&mut inference_engine, prepared.inference_request).await;
+    let chat_reply = answered(inference_engine, prepared.inference_request).await;
     assert_reply_follows_the_reference(&chat_reply.reply_token_ids, chat, "the chat reply");
     assert!(chat_reply.was_finalized, "the reply ends the request");
 
@@ -102,7 +126,7 @@ async fn assert_the_engine_serves_the_reference_replies() {
         None,
     )
     .with_thinking_configuration(false, None, Vec::new(), Vec::new());
-    let long_reply = answered(&mut inference_engine, long_request).await;
+    let long_reply = answered(inference_engine, long_request).await;
     assert_eq!(
         long_reply.prompt_chunk_token_counts,
         vec![1_024, 276],
@@ -113,6 +137,46 @@ async fn assert_the_engine_serves_the_reference_replies() {
         long_reply.was_finalized,
         "the output limit ends the request"
     );
+}
+
+/// Under half the pack's 16 GB of weights, so the routed experts must
+/// stream from the SSD: what stays in memory, a prompt chunk and one
+/// chunk's page of experts take about 5 GB of it, and the
+/// `astro_expert_cache` holds experts in the rest.
+const STREAMING_MLX_MEMORY_LIMIT_BYTES: usize = 8 * 1_073_741_824;
+/// A prompt chunk reads its experts from the SSD layer by layer.
+const STREAMING_JOURNEY_BUDGET: Duration = Duration::from_secs(900);
+
+#[tokio::test]
+#[ignore = "loads Inkling 2 Mini under a limit that streams its experts from the SSD"]
+#[file_serial]
+async fn should_serve_the_reference_replies_with_experts_streamed_from_the_ssd() {
+    timeout(
+        STREAMING_JOURNEY_BUDGET,
+        assert_streamed_experts_serve_the_reference_replies(),
+    )
+    .await
+    .expect("the Inkling 2 streaming journey must finish within its budget");
+}
+
+async fn assert_streamed_experts_serve_the_reference_replies() {
+    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
+    let Inkling2ChatStartup {
+        generation_processor,
+        mut inference_engine,
+    } = started_family_under(STREAMING_MLX_MEMORY_LIMIT_BYTES, None);
+    inference_engine
+        .load_boxed()
+        .await
+        .expect("the engine loads the model under a limit smaller than its weights");
+    let fixture: serde_json::Value =
+        serde_json::from_str(REFERENCE_FIXTURE_JSON).expect("the reference fixture is JSON");
+    assert_text_replies_follow_the_reference(
+        &generation_processor,
+        &mut inference_engine,
+        &fixture,
+    )
+    .await;
     assert_a_picture_question_follows_the_reference(
         &generation_processor,
         &mut inference_engine,
@@ -120,8 +184,44 @@ async fn assert_the_engine_serves_the_reference_replies() {
     )
     .await;
     assert_a_tool_call_round_trips(&generation_processor, &mut inference_engine).await;
-    assert_a_prompt_too_long_for_the_limit_is_refused(&mut inference_engine).await;
-    assert_the_memory_limit_keeps_the_model_whole(&mut inference_engine).await;
+    assert_the_memory_limit_moves_while_experts_stream(&mut inference_engine).await;
+}
+
+/// With experts on the SSD the limit may drop as well as rise, down to
+/// what must stay in memory; the experts held give way. Under that, the
+/// refusal says the size that would work, and the engine still serves.
+async fn assert_the_memory_limit_moves_while_experts_stream(
+    inference_engine: &mut inkling2::Inkling2TextEngine,
+) {
+    let one_gigabyte = 1_073_741_824_u64;
+    let lowered_limit_bytes = STREAMING_MLX_MEMORY_LIMIT_BYTES as u64 - one_gigabyte;
+    let lowered = inference_engine
+        .update_mlx_memory_limit_boxed(lowered_limit_bytes)
+        .await;
+    assert!(
+        lowered.is_ok(),
+        "a lower limit above what must stay in memory is granted: {:?}",
+        lowered.err().map(|refusal| refusal.to_string())
+    );
+    let refusal = inference_engine
+        .update_mlx_memory_limit_boxed(one_gigabyte)
+        .await
+        .expect_err("a limit below what must stay in memory is refused");
+    assert!(
+        refusal
+            .to_string()
+            .contains("even reading its experts from the SSD"),
+        "the refusal names the memory needed: {refusal}"
+    );
+    let short_request =
+        TextInferenceRequest::new_sampling(RequestId::new(9), vec![1_000; 4], 2, 0, 1_000, None)
+            .with_thinking_configuration(false, None, Vec::new(), Vec::new());
+    let short_reply = answered(inference_engine, short_request).await;
+    assert_eq!(
+        short_reply.reply_token_ids.len(),
+        2,
+        "the engine still serves under the lowered limit"
+    );
 }
 
 /// A question about a picture: the family's processor must write the
@@ -435,45 +535,6 @@ fn long_picture_question(
         .inference_request
 }
 
-/// How many pictures' rows the `astro_ssd_prompt_cache` under `root` keeps.
-fn kept_picture_files(root: &std::path::Path) -> usize {
-    let mut kept_files = 0;
-    let mut folders = vec![root.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(&folder)
-            .expect("the folder reads")
-            .flatten()
-        {
-            let path = entry.path();
-            if path.is_dir() {
-                folders.push(path);
-            } else if path
-                .parent()
-                .and_then(std::path::Path::file_name)
-                .is_some_and(|folder_name| folder_name == "visual_embeddings")
-            {
-                kept_files += 1;
-            }
-        }
-    }
-    kept_files
-}
-
-fn solid_png(width_pixels: u32, height_pixels: u32, colour: [u8; 3]) -> Vec<u8> {
-    let mut encoded = Vec::new();
-    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
-        width_pixels,
-        height_pixels,
-        image::Rgb(colour),
-    ))
-    .write_to(
-        &mut std::io::Cursor::new(&mut encoded),
-        image::ImageFormat::Png,
-    )
-    .expect("the picture encodes");
-    encoded
-}
-
 /// Every token of the context stores keys and values in the whole-context
 /// slots. A conversation whose context cannot be held under the limit must
 /// be refused when it starts, with the size it needs, and must leave the
@@ -514,7 +575,7 @@ async fn assert_a_prompt_too_long_for_the_limit_is_refused(
     );
 }
 
-/// Every weight stays in memory, so the limit may rise but cannot drop
+/// Loaded with every weight in memory, the limit may rise but cannot drop
 /// below the weights; a request to drop it there must say what is needed.
 async fn assert_the_memory_limit_keeps_the_model_whole(
     inference_engine: &mut inkling2::Inkling2TextEngine,
@@ -586,10 +647,18 @@ fn started_family() -> Inkling2ChatStartup {
 fn started_family_saving_to(
     astro_ssd_prompt_cache: Option<AstroSsdPromptCacheConfig>,
 ) -> Inkling2ChatStartup {
+    started_family_under(MLX_MEMORY_LIMIT_BYTES, astro_ssd_prompt_cache)
+}
+
+/// The family started under an MLX limit of `active_memory_limit_bytes`.
+fn started_family_under(
+    active_memory_limit_bytes: usize,
+    astro_ssd_prompt_cache: Option<AstroSsdPromptCacheConfig>,
+) -> Inkling2ChatStartup {
     start_inkling2_chat(Inkling2ChatStart {
         model_directory: inkling2_model_directory(),
         model_id: MODEL_ID.to_owned(),
-        active_memory_limit_bytes: MLX_MEMORY_LIMIT_BYTES,
+        active_memory_limit_bytes,
         mlx_buffer_cache_limit_bytes: MLX_BUFFER_CACHE_LIMIT_BYTES,
         maximum_context_tokens: 1_048_576,
         maximum_output_tokens: u32::from(u16::MAX),

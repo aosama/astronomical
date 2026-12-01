@@ -1292,6 +1292,7 @@ dependencies = [
 name = "inkling2"
 version = "0.2.142"
 dependencies = [
+ "astro-expert-cache",
  "chat-template",
  "config",
  "engine-core",

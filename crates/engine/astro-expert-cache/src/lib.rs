@@ -17,7 +17,7 @@ mod expert_usage_history;
 pub use astro_expert_cache::{
     AstroExpertCache, OptimisticTable, PartlyHeldTable, RoutedExpertCoverage, TableFetchReport,
     TableNotLookedUp, TableReadThrough, TableRefusal, TableSlotMap,
-    materialize_and_detach_table_weights, pad_array_to_warm_capacity, write_row_into_slot,
+    materialize_and_detach_table_weights,
 };
 #[cfg(feature = "direct-mlx")]
 pub use expert_usage_history::{
