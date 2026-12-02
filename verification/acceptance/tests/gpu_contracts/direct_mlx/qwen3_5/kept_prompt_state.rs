@@ -1,5 +1,5 @@
 //! A prompt read once per loaded pair, the way the `astro_ssd_prompt_cache`
-//! spares a served request its prompt: decode journeys read the same story
+//! spares a served request its prompt: decode journeys read the same long code
 //! prompt (about 2,000 tokens on a dense target, 10,000 on a mixture of
 //! experts) again for every cell and seed, and that reading, not decoding,
 //! was most of their wall time.
@@ -167,7 +167,7 @@ fn highest_logit_token(pair: &JourneyPair, logits: &MlxArray) -> u32 {
 fn should_decode_the_same_tokens_from_a_kept_prompt_as_from_a_fresh_read() {
     const GREEDY_STEP_COUNT: usize = 32;
     let pair = load_pair();
-    let cell = super::dflash2_journey_support::story_cell("story greedy", 0);
+    let cell = super::dflash2_journey_support::long_code_cell("long code greedy", 0);
     let fresh_tokens = {
         let fresh = read_prompt_fresh(&pair, cell_prompt_token_ids(&pair, &cell));
         let fresh_read = ReadPrompt {

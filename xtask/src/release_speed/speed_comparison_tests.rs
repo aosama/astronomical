@@ -39,11 +39,11 @@ fn should_state_a_faster_reply_with_its_percentage_when_the_ranges_do_not_overla
 fn should_state_a_slower_reply_the_same_way_as_a_faster_one() {
     let previous = ledger(
         "0.2.134",
-        vec![measurement("Model-A", "essay_long_prompt", 65.0)],
+        vec![measurement("Model-A", "code_long_prompt", 65.0)],
     );
     let current = ledger(
         "0.2.135",
-        vec![measurement("Model-A", "essay_long_prompt", 55.0)],
+        vec![measurement("Model-A", "code_long_prompt", 55.0)],
     );
 
     let section_text = release_speed_section(&previous, &current);
@@ -153,7 +153,7 @@ fn should_say_when_a_model_starts_or_stops_drafting() {
 
 #[test]
 fn should_show_no_prompt_reading_speed_for_a_short_prompt() {
-    let mut short_prompt = measurement("Model-A", "essay_short_prompt", 60.0);
+    let mut short_prompt = measurement("Model-A", "code_short_prompt", 60.0);
     short_prompt.figures.prompt_tokens = 42;
     short_prompt.figures.seconds_to_first_token = spread(0.31, 0.3, 0.33);
     let previous = ledger("0.2.134", vec![short_prompt.clone()]);
@@ -161,9 +161,11 @@ fn should_show_no_prompt_reading_speed_for_a_short_prompt() {
 
     let section_text = release_speed_section(&previous, &current);
 
-    assert!(row_for(&section_text, "Model-A").contains(
-        "writing an essay after a short prompt, DFlash drafter | – | 0.3 s (unchanged) |"
-    ));
+    assert!(
+        row_for(&section_text, "Model-A").contains(
+            "writing code after a short prompt, DFlash drafter | – | 0.3 s (unchanged) |"
+        )
+    );
 }
 
 fn measurement_with_peak(
@@ -290,4 +292,18 @@ fn should_say_one_reply_a_task_when_each_task_was_measured_once() {
 
     assert!(section_text.contains("code at temperature 0.7, one reply a task. A change"));
     assert!(!section_text.contains("median shown"));
+}
+
+#[test]
+fn should_name_code_as_the_work_even_when_a_release_measured_nothing() {
+    let previous = ledger(
+        "0.2.134",
+        vec![measurement("Model-A", "code_long_prompt", 55.0)],
+    );
+    let nothing_measured = ledger("0.2.135", Vec::new());
+
+    let section_text = release_speed_section(&previous, &nothing_measured);
+
+    assert!(section_text.contains("Replies of 0 tokens, code, "));
+    assert!(!section_text.contains("essay"));
 }

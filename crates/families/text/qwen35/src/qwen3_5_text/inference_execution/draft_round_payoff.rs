@@ -3,10 +3,10 @@
 //! A hosted drafter must never make a reply slower than it would be
 //! without one (issue #2330), and whether rounds pay depends on what is
 //! being written: on a 35B-A3B at a 16 GB limit they write real source 29%
-//! faster (64.3 against 49.7 tokens a second) and an essay 3 to 9% slower.
-//! A round costs the same whatever it keeps, a draft and a several-row
-//! pass, so what separates the two is the tokens a round decides: 2.45 on
-//! the source, 1.93 on the essay, with the break-even near 2.1.
+//! faster (64.3 against 49.7 tokens a second). A round costs the same
+//! whatever it keeps, a draft and a several-row pass, so what decides it is
+//! the tokens a round decides: 2.45 on that source, with the break-even
+//! near 2.1. Text the drafter predicts less well falls under it.
 //!
 //! So a reply counts the tokens its rounds decide and compares them with
 //! the break-even its model has measured (`DraftRoundCosts`): the smoothed
@@ -36,7 +36,7 @@ const ROUNDS_A_DECISION: u32 = 16;
 /// keeps 2.45 tokens a round against a break-even near 2.0, yet one count
 /// of sixteen rounds in about three fell short; stopping on it left the
 /// reply at 53 to 54 tokens a second where rounds throughout wrote 65 to
-/// 70. An essay, which keeps about 1.9 on average, still stops after two.
+/// 70. A reply that stays under the break-even still stops after two.
 const SHORT_COUNTS_BEFORE_STOPPING: u32 = 2;
 
 /// What a reply's next forward should be.

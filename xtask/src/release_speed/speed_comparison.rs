@@ -109,9 +109,9 @@ fn caption(
     caption_text
 }
 
-/// "Replies of 500 tokens, essays at temperature 1.0 and code at 0.7, 3
-/// interleaved rounds, median shown" (or "one reply a task" when each task
-/// was measured once), read from the measurements themselves.
+/// "Replies of 500 tokens, code at temperature 0.7, 3 interleaved rounds,
+/// median shown" (or "one reply a task" when each task was measured once),
+/// read from the measurements themselves.
 fn reply_conditions_text(current_ledger: &ReleaseSpeedLedger) -> String {
     let measurements = &current_ledger.measurements;
     let reply_tokens = measurements
@@ -124,27 +124,16 @@ fn reply_conditions_text(current_ledger: &ReleaseSpeedLedger) -> String {
         .map(|measurement| measurement.figures.round_count)
         .min()
         .unwrap_or_default();
-    let mut temperature_texts = Vec::new();
-    for (task_prefix, task_name) in [("essay", "essays"), ("code", "code")] {
-        if let Some(task_measurement) = measurements
-            .iter()
-            .find(|measurement| measurement.task.starts_with(task_prefix))
-        {
-            temperature_texts.push(format!(
-                "{task_name} at temperature {:.1}",
-                task_measurement.temperature
-            ));
-        }
-    }
+    let temperature_text = match measurements.first() {
+        Some(measurement) => format!("code at temperature {:.1}", measurement.temperature),
+        None => "code".to_owned(),
+    };
     let rounds_text = if round_count == 1 {
         "one reply a task".to_owned()
     } else {
         format!("{round_count} interleaved rounds, median shown")
     };
-    format!(
-        "Replies of {reply_tokens} tokens, {}, {rounds_text}",
-        temperature_texts.join(" and ")
-    )
+    format!("Replies of {reply_tokens} tokens, {temperature_text}, {rounds_text}")
 }
 
 /// The other release's measurement of the same workload: the same model,
@@ -317,10 +306,7 @@ fn workload_label(
     format!(
         "{}, {memory_text}{placement_text}, {}{}",
         current_measurement.model_id,
-        task_text(
-            &current_measurement.task,
-            current_measurement.figures.prompt_tokens
-        ),
+        task_text(current_measurement.figures.prompt_tokens),
         drafter_text(
             previous_measurement.map(|previous| previous.drafter),
             current_measurement.drafter
@@ -337,12 +323,8 @@ fn memory_setting_text(maximum_mlx_memory_gb: Option<u64>) -> String {
 
 /// "writing code after a 10,000-token prompt": the task in the plain words
 /// the model cards use, with the prompt's real size.
-fn task_text(task: &str, prompt_tokens: u64) -> String {
-    let writing_text = if task.starts_with("code") {
-        "writing code"
-    } else {
-        "writing an essay"
-    };
+fn task_text(prompt_tokens: u64) -> String {
+    let writing_text = "writing code";
     if prompt_tokens < LONG_PROMPT_TOKENS {
         return format!("{writing_text} after a short prompt");
     }
@@ -390,7 +372,7 @@ fn workloads_measured_only_before(
                 "{}, {}, {}",
                 previous.model_id,
                 memory_setting_text(previous.maximum_mlx_memory_gb),
-                task_text(&previous.task, previous.figures.prompt_tokens)
+                task_text(previous.figures.prompt_tokens)
             )
         })
         .collect()

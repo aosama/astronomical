@@ -236,13 +236,6 @@ test-astro-expert-cache = "test -p astro-expert-cache --features direct-mlx --li
 # experts need (issue #2775): synthetic experts, no model. Under a second.
 test-packed-expert-gather = "test -p astronomical-acceptance --features mlx --test runtime_direct_mlx packed_expert_gather"
 
-# Qwen3.8-Flash-Next forward speed at the lowest layer (issue #2533): the
-# streaming model's own forwards in the engine's memory state at a 34 GiB
-# limit, a 500/50 warmup, then a 10,000-token Romeo and Juliet prompt read
-# in 4,096-token chunks and 500 reply tokens sampled at temperature 0.7 and
-# at 1.0 (top-k 20). Prints prefill and decode tokens per second. About
-# ninety seconds a temperature.
-measure-flash-next-sampled-forward-speed = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 150 --filter should_measure_flash_next_forward_speed_at_temperature"
 
 # The ModernBERT trunk shared by embeddings and decision models (issue #2032).
 # `test-modernbert` runs its lib tests: pure checks of batching, masks and
@@ -430,13 +423,6 @@ test-decisions-daemon = "test -p astronomical-daemon --lib --test integration_te
 test-decisions-worker = "test -p model-serving --lib engine_backed_worker::tests::decisions"
 test-laya-discovery = "test -p config --test integration_tests model_discovery::laya"
 
-# Dense streaming speed ladder (issue #1985), on an optimized build with the
-# weight files kept out of the macOS file cache: the raw layer read rate, one
-# streamed layer, then 10,000 Shakespeare tokens in and 500 out at 0, 8, 16
-# and 24 kept layers. Reads cold from the SSD for about 25 minutes, hence the
-# one-hour case budget; decode prints progress with an ETA every five
-# seconds, and each prefill, about eight seconds, prints when it ends.
-measure-dense-streaming-speed = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 3600 --filter should_measure_dense_streaming_speed_from_the_layer_read_up"
 
 # Quantization lanes (the OptiQ port in crates/tooling/quantization).
 
@@ -728,9 +714,8 @@ test-quantization-mixture-of-experts = "run -p xtask -- test-run --package astro
 # `cargo xtask measure-speed [--base-url URL] [--temperature T]
 # [--reference-set] [--write-ledger] [MODEL_ID...]` measures
 # how fast models reply. Against the Development instance only. A case (a
-# model under one memory limit) is warmed up once, then writes an essay
-# (temperature 1.0) and code (0.7) after a short and a long prompt, 200
-# tokens out, one reply a task: repeating every task three times made the
+# model under one memory limit) is warmed up once, then writes code at
+# temperature 0.7 after a short and a long prompt, 200 tokens out, one reply a task: repeating every task three times made the
 # reference set about ten minutes of waiting for nothing one reply did not
 # say. Name the MODEL_IDs in question rather than running the whole set. It
 # keeps prompt reading, the first token and the reply as
@@ -821,7 +806,7 @@ check-mlx-memory-contract = "check -p runtime-integration --features mlx-memory-
 # on purpose (no performance-measurement feature): they compare strategies on
 # demand and only record numbers, so they belong in `cargo measure-paged-prefill`,
 # not in every regression pass.
-test-acceptance = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,serving-acceptance,expert-paging,performance_throughput,mlx,mlx-memory-contract-probe --tests --release --ignored"
+test-acceptance = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,serving-acceptance,expert-paging,mlx,mlx-memory-contract-probe --tests --release --ignored"
 
 # The astro_ssd_prompt_cache journeys on Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2
 # (role optiq_ornith_dflash2 in registry/e2e_test_model_names.json). Each case
@@ -863,19 +848,20 @@ measure-dflash2-round-cost = "run -p xtask -- test-run --package astronomical-ac
 # registry/e2e_test_model_names.json, resolved through Development's library;
 # `--configuration PATH` names another, and a `dflash` folder counts as the
 # drafter the same way serving does). The code cell (code completion at
-# 0.7, TensorFold's raw form) and the story at 1.0. Needs about
+# 0.7, TensorFold's raw form) and code after a long prompt at 0.7. Needs about
 # 22 GB of free memory; about one minute.
 measure-dflash2-kept-per-round = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter dflash2_kept_per_round"
 # The DFlash2 journeys read a prompt once per loaded pair and seat every
 # later decode of it from the kept decoder state (kept_prompt_state.rs), as
 # the astro_ssd_prompt_cache spares a served request its prompt. This proves
-# the seating: greedy steps after the story prompt read into a state of its
+# the seating: greedy steps after the long code prompt read into a state of its
 # own, then twice from kept copies, must choose the same tokens. Same pair
 # and memory as above; under a minute.
 measure-dflash2-kept-prompt-state = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter kept_prompt_state"
 # Gate 4's first measurement: kept per round if each round verified
 # TensorFold's draft tree (15 nodes, 4 children) instead of one path, on the
-# code cell (code completion at 0.7) and the story, greedy and at 1.0.
+# code cell (code completion at 0.7) and code after a long prompt, greedy
+# and at 0.7.
 # Replays a recorded single-path reference, so it needs no tree forward.
 # Same pair and memory as above; about a minute.
 measure-dflash2-tree-oracle = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter dflash2_tree_oracle"
@@ -886,9 +872,9 @@ measure-dflash2-tree-oracle = "run -p xtask -- test-run --package astronomical-a
 # a short and a long prompt, and by layer stage). Same pair and memory as
 # above; about three minutes, or one test with --filter NAME. With a
 # mixture-of-experts target (see the configuration note below) it also has:
-# the tree-size ladder against plain one-token steps; a story continued after
-# its prompt (about 2,000 tokens on a dense target, 10,000 on a
-# mixture-of-experts one, `story_cell`); synced rounds through the row-exact tree attention
+# the tree-size ladder against plain one-token steps; code continued after
+# a long prompt (about 2,000 tokens on a dense target, 10,000 on a
+# mixture-of-experts one, `long_code_cell`); synced rounds through the row-exact tree attention
 # kernel and MLX's attention from 14 to 11,292 context tokens (where the
 # kernel starts to pay); trees against chains three and four tokens deep;
 # and the kernel against MLX's bf16 and float32
@@ -896,11 +882,11 @@ measure-dflash2-tree-oracle = "run -p xtask -- test-run --package astronomical-a
 # a round vary between sampled texts more than between attention paths.
 # Those are long: pass --exact --filter with the test's full path.
 # The same harness's sweeps for either drafter generation: tree and chain
-# sizes from 1 to 15 drafted tokens for code and the story at the publisher's
-# recommended 0.6 and the story at 1.0, and 3- to 6-node trees at 0.6 (each case
+# sizes from 1 to 15 drafted tokens for code at 0.7 after a short and after
+# a long prompt, and 3- to 6-node trees on the same two (each case
 # prints kept tokens a round, milliseconds a round and decode tok/s). Pass
-# --exact --filter direct_mlx::qwen3_5::dflash_tree_size_sweeps::should_sweep_tree_sizes_and_chains_for_code_and_story_at_real_temperatures
-# (about 10 minutes) or dflash_tree_size_sweeps::should_compare_three_to_six_node_trees_at_the_recommended_temperature
+# --exact --filter direct_mlx::qwen3_5::dflash_tree_size_sweeps::should_sweep_tree_sizes_and_chains_for_code_after_a_short_and_a_long_prompt
+# (about 10 minutes) or dflash_tree_size_sweeps::should_compare_three_to_six_node_trees_on_code
 # (about 2 minutes), with --configuration naming a target whose drafter
 # folder holds a DFlash or DFlash2 drafter.
 measure-dflash2-tree-rounds = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter dflash2_tree_round"
@@ -939,17 +925,6 @@ measure-tree-attention-context-cost = "run -p xtask -- test-run --package astron
 # to 65,536 keys, and for the dense tree against MLX's one call and the
 # exact groups of 5 rows. Seconds.
 measure-row-exact-tree-attention = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter row_exact_tree_attention"
-# A target and its DFlash or DFlash2 drafter through the real worker: 10,000
-# Romeo and Juliet tokens in, 500 out at temperature 1.0, over the daemon IPC
-# boundary,
-# with the worker finding the drafter the way serving does (the target's own
-# `drafter` folder first). Append --configuration PATH with model_directory
-# set to the target's folder. Run it once more on the same model without a drafter
-# for the plain side of the A/B; the decode rate says which path ran. Set
-# `paging_experiment.maximum_mlx_memory_gigabytes` in the configuration to
-# serve under a limit below the model's size, which measures the worker while
-# the model streams from storage. About two minutes.
-measure-dflash2-serving-throughput = "run -p xtask -- test-run --package astronomical-acceptance --features performance_throughput --test performance_throughput --release --filter dflash2_draft_tree --ignored"
 # Both DFlash drafter generations against z-lab's own MLX reference: a tiny
 # random drafter of each run through dflash/model_mlx.py for two rounds
 # (fixtures and their generator in
@@ -1227,19 +1202,18 @@ measure-cold-decode-residency-attribution-copying = "run -p xtask -- test-run --
 # Expert misses of the astro_expert_cache: how many routed experts a reply
 # token needed that were not held in memory, so each was read from storage.
 # Each case loads the sparse model under the configured MLX limit, keeps its
-# files out of the macos_file_cache, serves a 500/50 Shakespeare warmup and one
+# files out of the macos_file_cache, serves a 500/50 code warmup and one
 # measured reply, and prints per reply token the misses, hits, megabytes read
 # and read wait from the engine's always-on counters
 # (`[expert-misses] workload=...`), with progress and an ETA while it serves.
-# `measure-expert-misses` runs three recorded workloads (a 10,000-token
-# Shakespeare summary at temperature 1.0, a code review at 0.7, a multi-turn
-# chat at 1.0) with attribution on, which makes the engine keep each decode
+# `measure-expert-misses` runs two recorded workloads at temperature 0.7 (a
+# 5,000-token code continuation and a code review) with attribution on, which makes the engine keep each decode
 # token's route, and writes `<workload>.routes` plus `<workload>.case.json` to
 # `evidence_directory` for the replay lab, the case carrying the engine's own
 # misses per layer and token so `cargo replay-expert-misses` can say whether
 # the lab stands for the engine (its `engine_agreement` rows); its speed is
 # not a measurement.
-# `measure-expert-misses-speed` serves the Shakespeare reply with attribution
+# `measure-expert-misses-speed` serves the long code reply with attribution
 # off, once with the macos_file_cache evicted and once warm, and is the one
 # to read decode tokens per second from. Pass
 # --configuration PATH whose `model_directory`, the MLX limit
@@ -1249,25 +1223,13 @@ measure-cold-decode-residency-attribution-copying = "run -p xtask -- test-run --
 # to two minutes.
 measure-expert-misses = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter should_count_expert_misses_while_recording"
 # Tables the astro_expert_cache drops when a drafted reply is followed by a
-# new prompt: the Shakespeare case drafted as served, with a warm
+# new prompt: the long code case drafted as served, with a warm
 # macos_file_cache (the cold one's sweeps wire kernel memory and move the
 # reserve for macOS's wired line). Prints table_evictions and the governor's
 # lines naming the account behind each drop. About a minute.
 measure-dropped-tables-while-drafting = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 170 --filter should_count_dropped_tables_while_drafting_as_served"
 measure-expert-misses-speed = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter should_count_expert_misses_and_decode_speed"
 
-# Reply speed with and without drafted tokens on a model that ships a
-# multi-token-prediction head: Qwen3.8-Flash-Next streamed (issue #2533), or
-# a dense pack with an `mtp/` head such as Ternary Bonsai 2 9B, which reads a
-# 2,000-token prompt instead. Each case
-# loads the model under the configured MLX limit through the real streaming
-# engine, sets the draft count before anything is served, serves a 500/50
-# warmup and then one 10,000-token Romeo and Juliet summary; compare the
-# `[performance-attribution] status=success phase=mtp_drafts_N` lines. Cases:
-# no drafting, one, two and three drafted tokens a round at temperature 1.0,
-# and none and one at 0.7. Pass --configuration PATH as for
-# `measure-expert-misses`. About seventy seconds a case.
-measure-mtp-reply-drafting = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 150 --filter drafted_token"
 # A dense pack's multi-token-prediction head (Ternary Bonsai 2 9B's `mtp/`):
 # one loaded model writes one greedy Romeo and Juliet reply plain, then with
 # one and with three drafted tokens a round, and reports how far each drafted
@@ -1282,14 +1244,6 @@ test-dense-mtp-reply = "run -p xtask -- test-run --package astronomical-acceptan
 # lookups as served, and with every route on the host), the tokens must be
 # the same each time, and the lookups must have served layers and read
 # experts from storage. About fifty seconds.
-# `measure-in-graph-route-lookup` is the measurement, one process a case: a
-# 500/50 warmup, then a 10,000-token Romeo and Juliet summary and 500 reply
-# tokens through the engine's reply loop, at temperature 1.0 and at 0.7;
-# compare the `[performance-attribution] status=success phase=routes_in_graph`
-# and `phase=routes_on_host` lines. `attribute-in-graph-route-lookup` serves
-# the same reply with attribution on, for the shares of its time. Pass
-# --configuration PATH as for `measure-expert-misses`. About seventy seconds
-# a case.
 # `test-in-graph-drafted-blocks` is the same proof for a model with a
 # multi-token-prediction head: the two in-graph replies draft three tokens a
 # round, so each verified block of four rows has its routes looked up in the
@@ -1303,15 +1257,8 @@ test-dense-mtp-reply = "run -p xtask -- test-run --package astronomical-acceptan
 # replies must be equal (issue #2599); a mixture-of-experts model's part
 # where two tokens are nearly tied, because its several-row expert pass
 # rounds differently.
-# `measure-hosted-drafter-reply` measures both, one process a case, with the
-# drafter loaded in each: an essay at temperature 1.0 and 0.7 and real Python
-# source continued at 0.7. Each case serves its prompt once unmeasured first,
-# so the model has timed its plain tokens and rounds and the measured reply
-# is decided as every reply after a first one is (`draft_round_payoff`).
-# Compare the `phase=hosted_drafter_silent` and
-# `phase=hosted_drafter_proposing` lines. Pass --configuration PATH as for
-# `measure-expert-misses`. About thirty seconds a case on a mixture-of-experts
-# model, and up to six minutes on a dense model that streams its layers.
+# Pass --configuration PATH as for `measure-expert-misses`. About forty
+# seconds.
 test-hosted-drafter-reply = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter drafted_greedy_reply_as_the_plain_reply_begins"
 # Paging must not change the answer: three Shakespeare questions asked twice
 # under a limit that holds the whole model and again under ceilings that force
@@ -1325,18 +1272,6 @@ test-paging-answer-parity = "run -p xtask -- test-run --package astronomical-acc
 # with it writing: the forward must run again, the reply must be written to
 # its end, and the silent-drafter answer must not change (issue #2749). About fifteen seconds a case.
 test-refused-reply-page-redo = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --filter reply_page_is_refused_room --ignored"
-# How fast the text engine reads one 10,000-token prompt under the
-# paging_experiment limit, 16 tokens written after the prompt. Run it twice
-# and compare within a sitting. request_elapsed_seconds less
-# generation_elapsed_seconds in the `phase=long_prompt_read` line is the time
-# to the first token. Under a minute.
-measure-long-prompt-reading = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 170 --filter should_measure_long_prompt_reading"
-# A conversation's next turn under the paging_experiment limit: a
-# 10,000-token prompt, its reply, then that prompt with the reply and a
-# 40-token message, with an astro_ssd_prompt_cache store as serving has.
-# request_elapsed_seconds less generation_elapsed_seconds in the
-# `phase=chat_read_follow_up_turn` line is the time to the first token.
-measure-chat-follow-up-turn = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 170 --filter should_measure_a_chat_follow_up_turn"
 # What two choices the text engine makes for a dense model held whole cost a
 # reply token (#2585), as MLX performance profiler verdicts on one loaded
 # model: submitting every three layers against one graph a token, and
@@ -1346,16 +1281,13 @@ measure-chat-follow-up-turn = "run -p xtask -- test-run --package astronomical-a
 measure-dense-reply-token-verdict = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 400 --filter should_give_verdicts_on_how_a_dense_reply_token_is_built"
 # Neural Engine prompt reading (#2585): a dense model
 # with every layer kept in memory builds its programs, attaches them, and
-# reads a 10,000-token prompt; then the same prompt on the GPU alone, a
+# reads a 5,000-token code prompt; then the same prompt on the GPU alone, a
 # process each. The limit must hold the model and its programs. Building
 # takes about five minutes when macOS holds no prepared copy; progress and
 # time left print every five seconds.
 measure-neural-engine-prompt-reading = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 560 --filter should_read_a_long_prompt_with_"
-measure-hosted-drafter-reply = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 500 --filter reply_speed_with_the_hosted_drafter"
 test-in-graph-drafted-blocks = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter drafted_blocks_are_looked_up_in_the_graph"
 test-in-graph-route-lookup = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter whichever_way_routes_are_looked_up"
-measure-in-graph-route-lookup = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 150 --filter reply_speed_with_routes_"
-attribute-in-graph-route-lookup = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 150 --filter reply_time_with_routes_"
 
 # The replay lab's report: every reply `measure-expert-misses` recorded under
 # EVIDENCE_DIRECTORY is served again, without a GPU, under each keeping rule
@@ -1368,16 +1300,6 @@ attribute-in-graph-route-lookup = "run -p xtask -- test-run --package astronomic
 # what is held when the reply begins, which no keeping rule changes.
 replay-expert-misses = "run -p xtask --release -- replay-expert-misses"
 
-# Cold SSD-streaming prefill as production serves it: the in-process engine
-# with request attribution off (attribution synchronizes after every prefill
-# stage and changes how reads overlap), a 500/50 warmup, then a 10,240-token
-# Shakespeare prefill with the model's files kept out of the macOS file cache.
-# It asks for 2 output tokens rather than the usual 500 on purpose: the
-# measured time must be prefill alone, and decode has its own probe above.
-# Prints request seconds and prompt tokens per second per request. Pass
-# --configuration PATH whose `model_directory` and `paging_experiment` (MLX
-# limit and SSD-streaming chunk) set the case.
-measure-unattributed-cold-prefill = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter should_measure_cold_prefill_without_attribution"
 
 # One cell of the SSD-paging graph-submission interval comparison on the
 # 4-bit sparse model: append --configuration PATH whose `paging_experiment`
@@ -1414,7 +1336,6 @@ measure-prism-shared-core-reply-token = "run -p xtask -- test-run --package astr
 # projections beats one matmul each, as profiler verdicts on layer 0's real
 # weights, with outputs checked equal (#2653). Under a minute.
 measure-prism-stacked-sibling-projections = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test prism_hadamard --release --filter stacked_sibling_projection --ignored"
-test-prism-hadamard-serving-throughput = "run -p xtask -- test-run --package astronomical-acceptance --features performance_throughput --test performance_throughput --release --filter folded_ternary --ignored"
 test-prism-hadamard-serving = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test chat_serving --filter should_serve_greedy_and_sampled_chat_completions_from_the_folded_pack --ignored"
 # Ternary Bonsai 2 text and picture replies (issue #2763). Each alias is one
 # journey: thinking off, and the prediction-head draft count left unset.
@@ -1450,7 +1371,6 @@ test-claude-code-launch = "run -p xtask -- test-run --package astronomical-accep
 test-jangtq2-plan = "run -p xtask -- test-run --package qwen35 --features direct-mlx --lib --filter quantized_expert_layer_plan --ignored"
 test-jangtq2-decode-throughput = "test --release --no-fail-fast -p jangtq2-qwen35 --features direct-mlx --test direct_mlx throughput -- --ignored --nocapture --test-threads=1"
 test-jangtq2-direct-mlx = "test --no-fail-fast -p jangtq2-qwen35 --features direct-mlx --lib --test direct_mlx -- --test-threads=1"
-test-jangtq2-serving-throughput = "run -p xtask -- test-run --package astronomical-acceptance --features performance_throughput --test performance_throughput --release --filter jangtq2 --ignored"
 
 # Neural Engine hardware journeys (issue #161), verification/neural-engine: real
 # hardware, optimized build, about twenty minutes in all. Narrow with --filter
@@ -1490,18 +1410,5 @@ test-neural-engine-real-model = "test --release --no-fail-fast -p astronomical-a
 # runs only what is not #[ignore]d.
 test-neural-engine = "test --no-fail-fast -p neural-engine --all-targets"
 
-# Throughput against the MLX memory ceiling on the 35B sparse-MoE model
-# (startup at 24, 22, 21, 20 and 19 GB); narrow with --filter, add --configuration PATH with
-# {"diagnostics": true} for performance attribution.
-test-engine-versus-memory-ceiling = "run -p xtask -- test-run --package astronomical-acceptance --features performance_throughput --test performance_throughput --release --filter engine_versus_memory_ceiling --ignored"
 
-# Streaming scoreboard (issue #2221): the rows the streaming memory redesign is
-# judged by, one model under one limit per row, taken at the product's default
-# prompt chunk with attribution off. Runs all four cells in turn, each with
-# its own worker process. For one cell, run the same xtask command with that
-# cell's test name as the filter, for example
-# should_record_the_small_sparse_model_scoreboard_row_at_an_11_gib_limit.
-# Rows print as [streaming-scoreboard] lines and append to
-# target/acceptance-evidence/streaming-scoreboard/streaming-scoreboard.jsonl.
-measure-streaming-scoreboard = "run -p xtask -- test-run --package astronomical-acceptance --features performance_throughput --test performance_throughput --release --ignored --case-budget-seconds 1320 --filter streaming_scoreboard"
 

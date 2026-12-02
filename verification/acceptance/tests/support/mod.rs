@@ -2,7 +2,7 @@
 
 use std::{fs, path::PathBuf};
 
-#[cfg(any(feature = "expert-paging", feature = "performance_throughput"))]
+#[cfg(feature = "expert-paging")]
 pub(crate) mod acceptance_evidence;
 #[cfg(any(feature = "serving-acceptance", feature = "expert-paging",))]
 pub(crate) mod artifact_bytes;

@@ -20,8 +20,6 @@ mod dense_prompt_forward_memory;
 #[cfg(feature = "direct-mlx")]
 mod dense_reply_token_verdict;
 #[cfg(feature = "direct-mlx")]
-mod dense_streaming_speed_ladder;
-#[cfg(feature = "direct-mlx")]
 mod dflash_drafter_load_memory;
 mod dflash_drafter_serving_packing;
 #[cfg(feature = "direct-mlx")]
@@ -30,8 +28,6 @@ mod expert_layer_at_a_time_checkpoint_parity;
 mod flash_next_greedy_parity;
 #[cfg(feature = "direct-mlx")]
 mod flash_next_loading;
-#[cfg(feature = "direct-mlx")]
-mod flash_next_sampled_forward_speed;
 #[cfg(feature = "direct-mlx")]
 mod greedy_answer;
 #[cfg(feature = "direct-mlx")]

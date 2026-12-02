@@ -8,17 +8,12 @@
 //! their tokens are served again the exact way; then with lookups as the
 //! engine serves, when none may refuse; then with every route on the host.
 //! The lookups are shown to have served layers and read experts from
-//! storage. The others are the
-//! measurement, one process a case so neither way starts from tables the
-//! other warmed: a 500/50 warmup, then a 10,000-token Romeo and Juliet
-//! summary and 500 reply tokens through the engine's own reply loop.
-//! Compare the cases' `[performance-attribution] status=success` lines.
+//! storage.
 //!
-//! Run with `cargo test-in-graph-route-lookup --configuration PATH` and
-//! `cargo measure-in-graph-route-lookup --configuration PATH`, whose
+//! Run with `cargo test-in-graph-route-lookup --configuration PATH`, whose
 //! `model_directory` names the model and whose
 //! `paging_experiment.maximum_mlx_memory_gigabytes` sets the limit. About
-//! fifty seconds for the proof and seventy a measured case.
+//! fifty seconds.
 
 use std::time::Duration;
 
@@ -27,11 +22,9 @@ use model_serving::Qwen3_5TextEngineTestControls;
 use serial_test::serial;
 use tokio::time::timeout;
 
-use super::reply_speed_cases::{
-    ReplyCase, RouteLookup, run_reply_case, write_compared_greedy_reply,
-};
+use super::streamed_reply_requests::{RouteLookup, write_compared_greedy_reply};
 use crate::serving_acceptance::support::performance_attribution::{
-    GenerationSampling, PagingExperimentEngine, RequestAttribution, load_paging_experiment_engine,
+    PagingExperimentEngine, load_paging_experiment_engine,
 };
 
 const REFUSING_REQUEST_ID: RequestId = RequestId::new(98_601);
@@ -67,92 +60,10 @@ async fn should_write_the_same_greedy_reply_when_drafted_blocks_are_looked_up_in
     .expect("the drafted block proof must finish within its budget");
 }
 
-#[tokio::test]
-#[ignore = "measures essay reply speed with every route copied to the host"]
-#[serial]
-async fn should_measure_essay_reply_speed_with_routes_resolved_on_the_host() {
-    run_reply_case(speed_case(
-        GenerationSampling::Seeded,
-        RouteLookup::OnTheHost,
-    ))
-    .await;
-}
-
-#[tokio::test]
-#[ignore = "measures essay reply speed with routes looked up inside the graph"]
-#[serial]
-async fn should_measure_essay_reply_speed_with_routes_looked_up_in_the_graph() {
-    run_reply_case(speed_case(
-        GenerationSampling::Seeded,
-        RouteLookup::InsideTheGraph,
-    ))
-    .await;
-}
-
-#[tokio::test]
-#[ignore = "measures code-temperature reply speed with every route copied to the host"]
-#[serial]
-async fn should_measure_code_temperature_reply_speed_with_routes_resolved_on_the_host() {
-    run_reply_case(speed_case(
-        GenerationSampling::SeededForCode,
-        RouteLookup::OnTheHost,
-    ))
-    .await;
-}
-
-#[tokio::test]
-#[ignore = "measures code-temperature reply speed with routes looked up inside the graph"]
-#[serial]
-async fn should_measure_code_temperature_reply_speed_with_routes_looked_up_in_the_graph() {
-    run_reply_case(speed_case(
-        GenerationSampling::SeededForCode,
-        RouteLookup::InsideTheGraph,
-    ))
-    .await;
-}
-
-#[tokio::test]
-#[ignore = "attributes an essay reply's time with every route copied to the host"]
-#[serial]
-async fn should_attribute_essay_reply_time_with_routes_resolved_on_the_host() {
-    run_reply_case(attributed_case(RouteLookup::OnTheHost)).await;
-}
-
-#[tokio::test]
-#[ignore = "attributes an essay reply's time with routes looked up inside the graph"]
-#[serial]
-async fn should_attribute_essay_reply_time_with_routes_looked_up_in_the_graph() {
-    run_reply_case(attributed_case(RouteLookup::InsideTheGraph)).await;
-}
-
 fn phase_name(route_lookup: RouteLookup) -> String {
     match route_lookup {
         RouteLookup::InsideTheGraph => "routes_in_graph".to_owned(),
         RouteLookup::OnTheHost => "routes_on_host".to_owned(),
-    }
-}
-
-/// A reply written one token a forward, so the route lookup is the only
-/// thing the two cases differ in.
-fn speed_case(generation_sampling: GenerationSampling, route_lookup: RouteLookup) -> ReplyCase {
-    ReplyCase {
-        generation_sampling,
-        draft_token_count: 0,
-        route_lookup,
-        hosted_drafter_writes_replies: true,
-        reply_task: super::reply_speed_cases::ReplyTask::Essay,
-        serves_the_prompt_once_before_measuring: false,
-        request_attribution: RequestAttribution::Disabled,
-        phase_name: phase_name(route_lookup),
-    }
-}
-
-/// Attribution slows the reply, so only the shares of its time are to be
-/// read from this case, not its speed.
-fn attributed_case(route_lookup: RouteLookup) -> ReplyCase {
-    ReplyCase {
-        request_attribution: RequestAttribution::Enabled,
-        ..speed_case(GenerationSampling::Seeded, route_lookup)
     }
 }
 

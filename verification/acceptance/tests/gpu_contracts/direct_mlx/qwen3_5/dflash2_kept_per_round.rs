@@ -9,8 +9,8 @@
 //! code cell: TensorFold's community benchmark, which sends the code prompt
 //! as a raw completion at 0.7 with its top-k 20 and top-p 0.95, so its speed
 //! compares like for like. z-lab's 6.07 was measured on the chat-template
-//! form of the prompt, so the code cell reports without a floor, as does the
-//! story at 1.0.
+//! form of the prompt, so the code cell reports without a floor, as does
+//! code after a long prompt.
 //!
 //! It also prints each cell's decode speed (prefill excluded); every stage
 //! still syncs with the GPU, so `dflash2_round_cost` is where stages are timed.
@@ -88,21 +88,22 @@ pub(crate) struct Cell {
 
 impl Cell {
     /// How many seeds a journey decodes this cell with, given the count it
-    /// pools for a sampled story. Greedy text is fixed, so it runs once. The
-    /// code cell runs once too: its kept count moved by 0.2 at most across
+    /// pools for a sampled long prompt. Greedy text is fixed, so it runs once.
+    /// The code cell runs once too: its kept count moved by 0.2 at most across
     /// three seeds on the Bonsai 2.5 pair, a spread three seeds cannot narrow
     /// enough to tell a real change from, so the extra decodes bought nothing.
-    pub(crate) fn seed_count(&self, sampled_story_seed_count: u64) -> u64 {
+    pub(crate) fn seed_count(&self, sampled_long_prompt_seed_count: u64) -> u64 {
         if self.temperature_thousandths == 0 || self.prompt == CODE_PROMPT {
             1
         } else {
-            sampled_story_seed_count
+            sampled_long_prompt_seed_count
         }
     }
 }
 
-/// The one code cell, then the story. z-lab publishes a floor only for
-/// its chat-template code cell, so neither reports against one.
+/// The one code cell, then code after a long prompt. z-lab publishes a
+/// floor only for its chat-template code cell, so neither reports against
+/// one.
 fn kept_per_round_cells() -> Vec<Cell> {
     vec![
         Cell {
@@ -111,7 +112,7 @@ fn kept_per_round_cells() -> Vec<Cell> {
         },
         Cell {
             keyed_seed: SAMPLING_SEED,
-            ..super::dflash2_journey_support::story_cell("story 1.0", 1_000)
+            ..super::dflash2_journey_support::long_code_cell("long code 0.7", 700)
         },
     ]
 }
@@ -144,7 +145,7 @@ fn should_keep_as_many_drafted_tokens_per_round_as_z_labs_reference() {
     let cells = kept_per_round_cells();
     for (cell_index, cell) in cells.iter().enumerate() {
         let cell_started_at = Instant::now();
-        // A sampled story's kept count swings with the text it happens to
+        // A sampled long prompt's kept count swings with the text it happens to
         // sample (about 0.16 either way over one 256-token run), so it pools
         // three seeds; see `Cell::seed_count` for the cells that run once.
         let seed_count = cell.seed_count(SAMPLED_SEED_COUNT);
@@ -541,24 +542,29 @@ fn decide(
 }
 
 #[test]
-fn should_decode_the_code_cell_and_greedy_cells_once_and_sampled_stories_at_the_pooled_count() {
-    let sampled_story = Cell {
-        label: "story 1.0",
-        prompt: "Continue the story.",
-        is_raw_completion: false,
-        temperature_thousandths: 1_000,
+fn should_decode_the_code_cell_and_greedy_cells_once_and_sampled_long_prompts_at_the_pooled_count()
+{
+    let sampled_long_prompt = Cell {
+        label: "long code 0.7",
+        prompt: "def read_rows(path):",
+        is_raw_completion: true,
+        temperature_thousandths: 700,
         minimum_kept_per_round: 0.0,
         node_budget: ENGINE_NODE_BUDGET,
         children_per_node: ENGINE_CHILDREN_PER_NODE,
         keyed_seed: SAMPLING_SEED,
     };
-    let greedy_story = Cell {
+    let greedy_long_prompt = Cell {
         temperature_thousandths: 0,
-        ..sampled_story
+        ..sampled_long_prompt
     };
-    assert_eq!(sampled_story.seed_count(3), 3);
-    assert_eq!(sampled_story.seed_count(0), 0, "a zero count stays zero");
-    assert_eq!(greedy_story.seed_count(3), 1);
+    assert_eq!(sampled_long_prompt.seed_count(3), 3);
+    assert_eq!(
+        sampled_long_prompt.seed_count(0),
+        0,
+        "a zero count stays zero"
+    );
+    assert_eq!(greedy_long_prompt.seed_count(3), 1);
     assert_eq!(super::dflash2_tree_oracle::CODE_CELL.seed_count(3), 1);
 }
 

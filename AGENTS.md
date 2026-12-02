@@ -27,10 +27,11 @@
 
 - Under `crates/` and `apps/`, a test that uses the GPU takes `serial_test`'s `#[file_serial]` instead of `#[serial]`: nextest runs every test in a process of its own, and only `#[file_serial]` locks across processes (issue #2539).
 
-- The fixture of Shakespear is highly recommended to be used as the input for LLMs; there should not be random text or tokens used for testing. Exceptions can be made where Shakespear is not suitable for the test -- for example a coding fixture.
+- A test or measurement that gives a model text to read uses the one coding fixture, `verification/acceptance/tests/fixtures/synthetic_coding_fixture.txt`: an invented Python codebase of about 7,000 tokens written for this repository. Never random text or tokens, and no other prompt text for anything new. A long prompt is its first 5,000 tokens.
 
 ## Performance Instructions
 
+- Code is the only work measured: a measured reply is code written at temperature 0.7, after a short prompt or a long one cut from the coding fixture. No essay, story, chat or temperature 1.0 speed or kept-token figure is measured, recorded or published. A greedy run is a labelled diagnostic, never a figure.
 - A minimal warmup run should be performed before the actual test.
 - The astro SSD prompt cache must be disabled during performance throughput tests and measurements FOR PROMPT-PREFILL measurements only .. for DECODE having SSD cache saves time and is desired.
 - The skill declaration (`skill.declare_to_models`) must be disabled during performance throughput tests and measurements, because it adds tokens to every prompt.

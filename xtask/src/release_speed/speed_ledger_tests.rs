@@ -148,7 +148,7 @@ fn should_write_read_and_find_the_newest_ledger() {
             repository_root.path(),
             ledger(
                 version,
-                vec![measurement("Model-A", "essay_long_prompt", 30.0)],
+                vec![measurement("Model-A", "code_long_prompt", 30.0)],
             ),
         )
         .expect("a written ledger");

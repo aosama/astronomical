@@ -37,8 +37,7 @@ impl MtpHeadKind {
     ///
     /// A dense pack drafts none: Ternary Bonsai 2 9B, held whole, already
     /// writes about 80 tokens a second, and its head cost more than it saved
-    /// (essay at temperature 1.0: 76.9 plain, 76.7 with one draft, 64.9 with
-    /// two; code at 0.7: 70.8 plain, 66.9 with one). A one-draft round took
+    /// (code at 0.7: 70.8 plain, 66.9 with one draft). A one-draft round took
     /// 20.3 ms (2.9 drafting, 16.5 verifying two rows, 0.8 picking) for 1.56
     /// tokens, against 12.1 ms of GPU time for a plain token. The head still
     /// drafts when the configuration asks for a count.

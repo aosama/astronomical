@@ -3,11 +3,11 @@
 //! models reply on this Mac.
 //!
 //! Each case loads its model with a warm-up request (about 500 tokens in, 50
-//! out), then measures four tasks (an essay and code, after a short prompt
-//! and after a long one), 200 tokens out: prompt reading, the first token
+//! out), then measures two tasks (code after a short prompt and after a
+//! long one), 200 tokens out: prompt reading, the first token
 //! and the reply, one reply a task (`measure_each_task_once` says why there
-//! are no repeats). Essays run at temperature 1.0 and code at 0.7 unless
-//! --temperature sets one for all.
+//! are no repeats). Code is written at temperature 0.7 unless --temperature
+//! sets another.
 //!
 //! `--reference-set` measures the cases of
 //! `registry/release_speed/reference_set.json`, setting each case's memory
@@ -237,12 +237,12 @@ fn write_the_learning_reply(
         &measure_speed_options.base_url,
         &measured_case.model_id,
         &speed_prompts.task_prompt(
-            SpeedTask::ShortPromptEssay,
+            SpeedTask::ShortPromptCode,
             0,
             measured_case.long_prompt_tokens,
         ),
         MEASURED_OUTPUT_TOKENS,
-        measured_case.task_temperature(SpeedTask::ShortPromptEssay),
+        measured_case.task_temperature(SpeedTask::ShortPromptCode),
     )
     .map(|_| ())
 }
@@ -269,7 +269,7 @@ fn load_under_requested_limit(
         WARMUP_OUTPUT_TOKENS,
         measure_speed_options
             .temperature_override
-            .unwrap_or_else(|| SpeedTask::ShortPromptEssay.default_temperature()),
+            .unwrap_or_else(|| SpeedTask::ShortPromptCode.default_temperature()),
     )
     .map(|_| ())
 }

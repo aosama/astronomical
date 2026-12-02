@@ -51,7 +51,7 @@ fn should_record_each_task_with_its_own_temperature_and_the_served_conditions() 
 
     let ledger_measurements = case.ledger_measurements(Some("revision-a"));
 
-    assert_eq!(ledger_measurements.len(), 4);
+    assert_eq!(ledger_measurements.len(), 2);
     let code_measurement = ledger_measurements
         .iter()
         .find(|ledger_measurement| ledger_measurement.task == "code_long_prompt")
@@ -67,21 +67,21 @@ fn should_record_each_task_with_its_own_temperature_and_the_served_conditions() 
         code_measurement.figures.reply_tokens_per_second.median,
         62.0
     );
-    let essay_measurement = ledger_measurements
+    let short_prompt_measurement = ledger_measurements
         .iter()
-        .find(|ledger_measurement| ledger_measurement.task == "essay_short_prompt")
-        .expect("the short essay task");
-    assert_eq!(essay_measurement.temperature, 1.0);
+        .find(|ledger_measurement| ledger_measurement.task == "code_short_prompt")
+        .expect("the short code task");
+    assert_eq!(short_prompt_measurement.temperature, 0.7);
 }
 
 #[test]
 fn should_leave_out_tasks_without_their_rounds_and_apply_a_temperature_override() {
-    let case = measured_case(Some(0.6), rounds_of(&[SpeedTask::LongPromptEssay]));
+    let case = measured_case(Some(0.6), rounds_of(&[SpeedTask::LongPromptCode]));
 
     let ledger_measurements = case.ledger_measurements(None);
 
     assert_eq!(ledger_measurements.len(), 1);
-    assert_eq!(ledger_measurements[0].task, "essay_long_prompt");
+    assert_eq!(ledger_measurements[0].task, "code_long_prompt");
     assert_eq!(ledger_measurements[0].temperature, 0.6);
     assert_eq!(ledger_measurements[0].model_revision, None);
 }

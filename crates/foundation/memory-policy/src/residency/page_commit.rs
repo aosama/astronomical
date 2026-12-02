@@ -259,10 +259,9 @@ pub const DECODE_TABLE_TARGET_SLOT_COUNT: usize = 96;
 /// (512 experts a layer, 10 a token) at a 34 GB limit it kept ten layers
 /// whole and left the other 38 tables of about 100 experts, under a fifth
 /// of a layer each. Replays of its recorded replies (`cargo
-/// replay-expert-misses`) put the misses a token at 32 / 41 / 41 (essay,
-/// code review, chat) with no layer whole against 39 / 66 / 84 with ten,
-/// and the engine measured 21 / 40 / 40 against 40 / 74 / 83, with the
-/// essay reply at 21.7 tokens a second against 19.2. A fixed "keep none
+/// replay-expert-misses`) put a code review's misses a token at 41 with
+/// no layer whole against 66 with ten, and the engine measured 40 against
+/// 74. A fixed "keep none
 /// whole" was measured too and is not the rule: it slowed the 35B-A3B at a
 /// 16 GB limit from 56.7 to 52.6 tokens a second, where a miss is cheap and
 /// each layer served from a table costs about a tenth of a millisecond.

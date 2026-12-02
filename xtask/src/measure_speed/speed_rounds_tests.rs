@@ -27,18 +27,13 @@ fn rounds_at_rates(round_rates: &[f64]) -> ModelSpeedRounds {
 }
 
 fn medians(rate: u64) -> BTreeMap<&'static str, u64> {
-    BTreeMap::from([
-        ("essay_short_prompt", rate),
-        ("essay_long_prompt", rate),
-        ("code_short_prompt", rate),
-        ("code_long_prompt", rate),
-    ])
+    BTreeMap::from([("code_short_prompt", rate), ("code_long_prompt", rate)])
 }
 
 #[test]
 fn should_take_whole_token_medians_only_once_every_task_has_a_round() {
     let mut partial_rounds = ModelSpeedRounds::default();
-    partial_rounds.record(SpeedTask::ShortPromptEssay, reply(40, 0.3, 70.0));
+    partial_rounds.record(SpeedTask::ShortPromptCode, reply(40, 0.3, 70.0));
 
     assert_eq!(
         rounds_at_rates(&[70.4, 71.6, 90.0]).medians(),
@@ -99,7 +94,7 @@ fn should_draw_every_figure_of_a_task_from_its_rounds() {
             peak_mlx_memory_bytes: None,
         })
     );
-    assert_eq!(speed_rounds.task_figures(SpeedTask::LongPromptEssay), None);
+    assert_eq!(speed_rounds.task_figures(SpeedTask::ShortPromptCode), None);
 }
 
 #[test]
