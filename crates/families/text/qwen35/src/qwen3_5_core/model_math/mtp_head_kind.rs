@@ -23,6 +23,9 @@ pub enum MtpHead {
 pub enum MtpHeadKind {
     FlashNext,
     DenseQwen3_5,
+    /// One extra mixture-of-experts layer fused into the checkpoint as
+    /// `language_model.mtp.*`, as Tiel Coder's oQ pack ships it.
+    Qwen35Moe,
 }
 
 impl MtpHeadKind {
@@ -45,7 +48,9 @@ impl MtpHeadKind {
     pub const fn automatic_draft_tokens(self) -> u32 {
         match self {
             Self::FlashNext => 1,
-            Self::DenseQwen3_5 => 0,
+            // Idle until a sitting shows a gain. Nothing hosts `Qwen35Moe` yet,
+            // so this count is the policy for when a fused head is wired up.
+            Self::DenseQwen3_5 | Self::Qwen35Moe => 0,
         }
     }
 }

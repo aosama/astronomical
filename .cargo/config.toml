@@ -915,6 +915,14 @@ measure-dflash2-tree-oracle = "run -p xtask -- test-run --package astronomical-a
 # (about 2 minutes), with --configuration naming a target whose drafter
 # folder holds a DFlash or DFlash2 drafter.
 measure-dflash2-tree-rounds = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter dflash2_tree_round"
+# Catalog-weight transfer sitting: plain one-token decode against the 3-node
+# tree a mixture-of-experts target serves, on the code cell at 0.7, order
+# flipped after a rest; it prints Faster, Slower or InsideTheSpread.
+# --configuration PATH must set model_directory to a folder of the target
+# with its drafter in `drafter/`. The case budget is 900 seconds because the
+# pack loads once and then decodes twice; the default two minutes would kill
+# the load.
+measure-tiel-dflash2-transfer = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --case-budget-seconds 900 --filter tiel_coder_dflash2_transfer::should_compare_plain_decode_with_a_three_node_draft_tree"
 # Whether a verified draft row gives the target's own one-token step's
 # logits: the greedy continuation fed one token a step, as one 16-row chain
 # through the tree verify, and as one plain 16-row forward, with each row's

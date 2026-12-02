@@ -231,6 +231,15 @@ pub(crate) fn load_pair_verifying_trees_as_served() -> JourneyPair {
 }
 
 pub(crate) fn load_pair() -> JourneyPair {
+    load_pair_within_active_memory(ACTIVE_MEMORY_LIMIT_BYTES)
+}
+
+/// Loads the configured pair under `active_memory_limit_bytes`.
+///
+/// The shared cap is 30 GiB, which holds the pairs these journeys were
+/// written for. A heavier target passes its own cap; the MLX buffer cache
+/// limit stays the shared one, and it must not exceed the active cap.
+pub(crate) fn load_pair_within_active_memory(active_memory_limit_bytes: usize) -> JourneyPair {
     let (target_directory, drafter_directory, target_model_id) = pair_directories();
     eprintln!(
         "[dflash2] target {} with drafter {}",
@@ -238,7 +247,7 @@ pub(crate) fn load_pair() -> JourneyPair {
         drafter_directory.display()
     );
     let runtime = MlxRuntime::initialize(
-        MlxMemoryLimits::new(ACTIVE_MEMORY_LIMIT_BYTES, MLX_BUFFER_CACHE_LIMIT_BYTES)
+        MlxMemoryLimits::new(active_memory_limit_bytes, MLX_BUFFER_CACHE_LIMIT_BYTES)
             .expect("memory limits are valid"),
     )
     .expect("the MLX runtime initializes");

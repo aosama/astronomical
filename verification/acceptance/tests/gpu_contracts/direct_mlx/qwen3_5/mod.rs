@@ -37,6 +37,7 @@ mod row_exact_tree_attention;
 mod row_exact_tree_attention_dense;
 mod sampler;
 mod streaming_draft_tree_verification;
+mod tiel_coder_dflash2_transfer;
 mod tree_attention_context_cost;
 mod vision_padding_fusion_probe;
 mod vision_padding_zero_cache;

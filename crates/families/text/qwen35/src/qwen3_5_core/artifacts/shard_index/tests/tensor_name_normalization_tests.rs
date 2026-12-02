@@ -25,6 +25,95 @@ fn serialize_index_bytes(weight_map: BTreeMap<String, String>) -> Vec<u8> {
 }
 
 #[test]
+fn should_keep_a_fused_mtp_head_out_of_the_language_tensor_check() {
+    let mut weight_map = BTreeMap::new();
+    weight_map.insert(
+        "language_model.model.embed_tokens.weight".to_owned(),
+        "model-00001-of-00006.safetensors".to_owned(),
+    );
+    weight_map.insert(
+        "language_model.mtp.fc.weight".to_owned(),
+        "model-00001-of-00006.safetensors".to_owned(),
+    );
+    let index_bytes = serialize_index_bytes(weight_map);
+    let language_tensor_profiles = [synthetic_unquantized_language_tensor_profile(
+        "language_model.model.embed_tokens.weight",
+    )];
+
+    let shard_index = Qwen3_5ShardIndex::from_json_bytes(&index_bytes, &language_tensor_profiles)
+        .expect("a fused head beside the language tensors should parse");
+
+    assert!(
+        !shard_index
+            .language_tensor_name_to_shard_file_name()
+            .contains_key("language_model.mtp.fc.weight")
+    );
+    assert_eq!(
+        shard_index
+            .mtp_head_tensor_name_to_shard_file_name()
+            .get("language_model.mtp.fc.weight")
+            .map(String::as_str),
+        Some("model-00001-of-00006.safetensors")
+    );
+    assert_eq!(
+        shard_index.shard_file_name_for_tensor("language_model.mtp.fc.weight"),
+        Some("model-00001-of-00006.safetensors")
+    );
+}
+
+#[test]
+fn should_record_a_head_only_shard_without_calling_it_a_language_shard() {
+    let mut weight_map = BTreeMap::new();
+    weight_map.insert(
+        "language_model.model.embed_tokens.weight".to_owned(),
+        "model-00001-of-00006.safetensors".to_owned(),
+    );
+    weight_map.insert(
+        "language_model.mtp.layers.0.input_layernorm.weight".to_owned(),
+        "model-mtp.safetensors".to_owned(),
+    );
+    let index_bytes = serialize_index_bytes(weight_map);
+    let language_tensor_profiles = [synthetic_unquantized_language_tensor_profile(
+        "language_model.model.embed_tokens.weight",
+    )];
+
+    let shard_index = Qwen3_5ShardIndex::from_json_bytes(&index_bytes, &language_tensor_profiles)
+        .expect("a head-only shard beside a language tensor should parse");
+
+    assert_eq!(
+        shard_index.model_shard_file_names(),
+        ["model-00001-of-00006.safetensors".to_owned()]
+    );
+    assert_eq!(
+        shard_index
+            .shard_file_name_for_tensor("language_model.mtp.layers.0.input_layernorm.weight"),
+        Some("model-mtp.safetensors")
+    );
+}
+
+#[test]
+fn should_still_reject_a_missing_language_tensor_when_a_head_tensor_is_present() {
+    let mut weight_map = BTreeMap::new();
+    weight_map.insert(
+        "language_model.mtp.fc.weight".to_owned(),
+        "model-00001-of-00006.safetensors".to_owned(),
+    );
+    let index_bytes = serialize_index_bytes(weight_map);
+    let language_tensor_profiles = [synthetic_unquantized_language_tensor_profile(
+        "language_model.model.embed_tokens.weight",
+    )];
+
+    let error = Qwen3_5ShardIndex::from_json_bytes(&index_bytes, &language_tensor_profiles)
+        .expect_err("a head tensor does not stand in for a missing language tensor");
+
+    let message = error.to_string();
+    assert!(
+        message.contains("language_model.model.embed_tokens.weight"),
+        "the missing language tensor should be named, got {message}"
+    );
+}
+
+#[test]
 fn should_map_the_unified_language_prefix_to_the_canonical_language_layout() {
     assert_eq!(
         canonical_model_tensor_name("model.language_model.embed_tokens.weight"),
