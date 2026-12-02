@@ -81,7 +81,8 @@ fn ranked_code_tokens() -> Option<Vec<String>> {
         .collect()
 }
 
-/// The rows of `output_head` for `token_ids`, gathered once; `None` for an
+/// The rows of `output_head` for `token_ids`, gathered when a reply first
+/// drafts; `None` for an
 /// output head stored in a form whose rows cannot be gathered alone (a
 /// register-ordered or rotated projection, or a codebook).
 pub fn gather_draft_vocabulary(
@@ -117,8 +118,10 @@ pub fn gather_draft_vocabulary(
         },
         Qwen3_5AffineWeights::Jangtq2Codebook { .. } => return Ok(None),
     };
+    // Left lazy, as a hosted head's weights are: a model whose head drafts
+    // nothing by default holds no copy of these rows until a reply drafts,
+    // and the memory ledger counts them only while replies draft.
     let gathered_arrays = gathered_array_references(&gathered_weights);
-    runtime.evaluate_arrays(&gathered_arrays)?;
     let payload_byte_count = gathered_arrays
         .iter()
         .map(|array| u64::try_from(array.byte_count()).unwrap_or(u64::MAX))
