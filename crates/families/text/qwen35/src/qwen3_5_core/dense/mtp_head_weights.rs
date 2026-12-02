@@ -10,7 +10,6 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use mlx_bridge::MlxArray;
 use runtime_integration::{MlxRuntime, MlxSafetensors};
 use text_generation::execution_error::TextExecutionError;
 
@@ -20,24 +19,15 @@ use crate::qwen3_5_core::artifacts::dense_mtp_head_sidecar::{
 };
 use crate::qwen3_5_core::configuration::{Qwen3_5Config, Qwen3_5FeedForwardArchitecture};
 use crate::qwen3_5_core::dense::mlp::Qwen3_5DenseMlpWeights;
-use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights;
-use crate::qwen3_5_core::model_math::dense_projection::Qwen3_5DenseProjection;
+use crate::qwen3_5_core::model_math::mtp_head_layer_weights::MtpHeadLayerWeights;
 use crate::qwen3_5_core::model_math::weights::bind_dense_mtp_head_weights;
 
 /// Everything a dense head owns.
 #[derive(Debug)]
 pub struct DenseMtpHeadWeights {
-    /// Norm of a token's embedding before the fusion projection.
-    pub embedding_norm_scale: MlxArray,
-    /// Norm of the model's final hidden state before the fusion projection.
-    pub hidden_norm_scale: MlxArray,
-    /// `[hidden] <- [embedding, hidden]`, in that order.
-    pub fusion_projection: Qwen3_5DenseProjection,
-    pub input_normalization_weight: MlxArray,
-    pub attention: Qwen3_5FullAttentionWeights,
-    pub post_attention_normalization_weight: MlxArray,
+    /// The fusion, attention and final norm every Qwen 3.5 head has.
+    pub layer: MtpHeadLayerWeights,
     pub mlp: Qwen3_5DenseMlpWeights,
-    pub final_norm_scale: MlxArray,
     /// The opened weights file, which the lazy arrays above read from.
     pub head_file: MlxSafetensors,
     /// What the head occupies once a reply drafts with it.

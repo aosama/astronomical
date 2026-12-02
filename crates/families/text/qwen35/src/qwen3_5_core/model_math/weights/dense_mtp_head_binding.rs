@@ -13,15 +13,15 @@ use runtime_integration::{MlxRuntime, MlxSafetensors};
 use text_generation::execution_error::TextExecutionError;
 
 use crate::qwen3_5_core::artifacts::dense_mtp_head_sidecar::{
-    DENSE_MTP_HEAD_FUSION_MODULE, DENSE_MTP_HEAD_LAYER_PREFIX, dense_mtp_head_tensor_profiles,
+    DENSE_MTP_HEAD_LAYER_PREFIX, dense_mtp_head_tensor_profiles,
 };
 use crate::qwen3_5_core::configuration::Qwen3_5Config;
 use crate::qwen3_5_core::dense::mlp::bind_qwen3_5_dense_mlp_weights;
 use crate::qwen3_5_core::dense::mtp_head_weights::DenseMtpHeadWeights;
 use crate::qwen3_5_core::model_math::weight_binding_dtype::WeightBindingDtype;
 
-use super::attention_binding::take_full_attention_weights;
-use super::{bind_language_tensor, take_dense_projection, take_tensor};
+use super::bind_language_tensor;
+use super::mtp_head_binding_steps::{refuse_unassigned_head_tensors, take_mtp_head_layer_weights};
 
 /// The head's weights from its opened file, bound with `head_config`, which
 /// carries the head's own quantization.
@@ -53,11 +53,7 @@ pub fn bind_dense_mtp_head_weights(
     }
     let mut head_weights = take_dense_mtp_head_weights(&mut bound_tensors, head_config, head_file)?;
     head_weights.payload_byte_count = payload_byte_count;
-    if let Some(unassigned_tensor_name) = bound_tensors.keys().next() {
-        return Err(TextExecutionError::UnassignedTensor {
-            tensor_name: unassigned_tensor_name.clone(),
-        });
-    }
+    refuse_unassigned_head_tensors(&bound_tensors)?;
     Ok(head_weights)
 }
 
@@ -87,35 +83,12 @@ fn take_dense_mtp_head_weights(
     head_file: MlxSafetensors,
 ) -> Result<DenseMtpHeadWeights, TextExecutionError> {
     Ok(DenseMtpHeadWeights {
-        embedding_norm_scale: take_tensor(
-            bound_tensors,
-            "pre_fc_norm_embedding.weight".to_owned(),
-        )?,
-        hidden_norm_scale: take_tensor(bound_tensors, "pre_fc_norm_hidden.weight".to_owned())?,
-        fusion_projection: take_dense_projection(
-            bound_tensors,
-            head_config,
-            DENSE_MTP_HEAD_FUSION_MODULE,
-        )?,
-        input_normalization_weight: take_tensor(
-            bound_tensors,
-            format!("{DENSE_MTP_HEAD_LAYER_PREFIX}.input_layernorm.weight"),
-        )?,
-        attention: take_full_attention_weights(
-            bound_tensors,
-            head_config,
-            DENSE_MTP_HEAD_LAYER_PREFIX,
-        )?,
-        post_attention_normalization_weight: take_tensor(
-            bound_tensors,
-            format!("{DENSE_MTP_HEAD_LAYER_PREFIX}.post_attention_layernorm.weight"),
-        )?,
+        layer: take_mtp_head_layer_weights(bound_tensors, head_config, "")?,
         mlp: bind_qwen3_5_dense_mlp_weights(
             bound_tensors,
             head_config,
             DENSE_MTP_HEAD_LAYER_PREFIX,
         )?,
-        final_norm_scale: take_tensor(bound_tensors, "norm.weight".to_owned())?,
         head_file,
         payload_byte_count: 0,
     })

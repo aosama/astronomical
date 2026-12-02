@@ -12,11 +12,14 @@ pub(crate) mod dense_mtp_head_test_support;
 pub mod expert_gate_up_fusion_plan;
 mod folded_ternary_artifact;
 mod memory_geometry_measurements;
+pub mod moe_mtp_head_tensor_spec;
 mod optiq_metadata_validation;
 pub mod quantized_expert_layer_plan;
 pub mod qwen4_exp_mtp_tensor_spec;
 pub mod qwen4_exp_tensor_spec;
 mod shard_index;
+#[cfg(test)]
+pub(crate) mod shard_index_test_support;
 pub mod tensor_spec;
 mod validated_artifact;
 mod vision_validation;

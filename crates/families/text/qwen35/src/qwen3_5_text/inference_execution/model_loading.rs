@@ -102,6 +102,16 @@ fn load_and_materialize_streaming_model(
         &runtime,
         &mut validated_artifact,
     );
+    // A head fused into a mixture-of-experts checkpoint shares the model's
+    // own weight files, which it maps a second time, so it binds while the
+    // artifact still has its index.
+    let fused_moe_head_load =
+        crate::qwen3_5_core::model_math::moe_mtp_head_weights::load_moe_mtp_head_weights(
+            &runtime,
+            validated_artifact.config(),
+            validated_artifact.shard_index(),
+            model_directory,
+        );
     let model = load_materialize_and_probe_streaming_model(
         runtime,
         validated_artifact,
@@ -117,7 +127,45 @@ fn load_and_materialize_streaming_model(
         model_loading_performance_attribution,
     );
     host_bundled_dense_mtp_head(&mut model, model_directory);
+    host_fused_moe_mtp_head(&mut model, fused_moe_head_load);
     Ok(model)
+}
+
+/// Hosts the multi-token-prediction head a mixture-of-experts checkpoint
+/// fuses into its weights, when the model hosts no DFlash drafter: a hosted
+/// drafter checks a tree of guesses a round and is the one that drafts
+/// wherever it loads. A head that cannot be used is logged, and replies are
+/// written one token a forward, as without one.
+fn host_fused_moe_mtp_head(
+    model: &mut Qwen3_5Model,
+    fused_moe_head_load: Result<
+        Option<crate::qwen3_5_core::model_math::moe_mtp_head_weights::MoeMtpHeadWeights>,
+        crate::TextExecutionError,
+    >,
+) {
+    use crate::qwen3_5_core::model_math::mtp_head_kind::MtpHead;
+    if model.mtp_head().is_some() || model.base.optional_accelerators.draft_runtime.is_some() {
+        return;
+    }
+    match fused_moe_head_load {
+        Ok(Some(head)) => {
+            tracing::info!(
+                head_weight_bytes = head.payload_byte_count,
+                "the text engine hosts the checkpoint's fused multi-token-prediction head"
+            );
+            model.base.optional_accelerators.mtp_head = Some(MtpHead::Qwen35Moe(Box::new(head)));
+            // A head that drafts is core weights, so the governor plans
+            // again; one that does not draft stays lazy and takes no memory.
+            if model.mtp_draft_token_count() > 0 {
+                model.open_memory_governor();
+            }
+        }
+        Ok(None) => {}
+        Err(load_error) => tracing::warn!(
+            %load_error,
+            "the checkpoint's fused multi-token-prediction head cannot be used; replies are written one token a forward"
+        ),
+    }
 }
 
 /// Hosts the multi-token-prediction head a dense pack ships in its `mtp/`

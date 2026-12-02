@@ -1268,6 +1268,10 @@ measure-expert-misses-speed = "run -p xtask -- test-run --package astronomical-a
 # one and with three drafted tokens a round, and reports how far each drafted
 # reply agrees with the plain one (`[dense-mtp-proof]` lines). Pass
 # `--configuration PATH` naming the pack's `model_directory`. About a minute.
+# It runs as well on a head fused into a mixture-of-experts checkpoint
+# (`language_model.mtp.*`, Tiel Coder 35B-A3B oQ6e-MTP): there the replies
+# agree for 79 of 96 tokens, then part on a near-tie, as any several-row
+# expert pass rounds differently.
 test-dense-mtp-reply = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 300 --filter should_write_the_plain_greedy_reply_when_a_dense_head_drafts"
 # A streamed reply whose layers look their routes up inside each token's graph
 # (the qwen35 family's in_graph_table_serving, on by default for a model that

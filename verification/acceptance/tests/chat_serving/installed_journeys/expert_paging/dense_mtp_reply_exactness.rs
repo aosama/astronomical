@@ -14,7 +14,9 @@
 //! verifying, picking and keeping took, attribution off.
 //!
 //! Run with `cargo test-dense-mtp-reply --configuration PATH`, whose
-//! `model_directory` names a dense pack with an `mtp/` head. About a minute.
+//! `model_directory` names a dense pack with an `mtp/` head, or a
+//! mixture-of-experts checkpoint with a fused `language_model.mtp.*` head
+//! such as Tiel Coder's oQ6e-MTP pack. About a minute.
 
 use std::time::Duration;
 

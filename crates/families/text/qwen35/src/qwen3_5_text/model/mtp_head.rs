@@ -8,8 +8,9 @@
 //! target's when it drafts one token further. It keeps its own attention
 //! keys and values, in positions that count the head's own rows.
 //! Flash-Next's head (`flash_next_mtp_head.rs`) reads the target's residual
-//! lanes; a dense Qwen 3.5 head (`dense_mtp_head.rs`) reads its normalized
-//! final hidden state.
+//! lanes; a dense Qwen 3.5 head and one fused into a mixture-of-experts
+//! checkpoint (`qwen3_5_mtp_head.rs`) read its normalized final hidden
+//! state.
 
 use mlx_bridge::MlxArray;
 use runtime_integration::MlxRuntimeError;
@@ -17,6 +18,7 @@ use text_generation::execution_error::TextExecutionError;
 
 use crate::qwen3_5_core::model_math::mtp_head_kind::{MtpHead, resolved_mtp_draft_token_count};
 use crate::qwen3_5_text::model::Qwen3_5Model;
+use crate::qwen3_5_text::model::qwen3_5_mtp_head::{MtpHeadFeedForward, MtpHeadInputs};
 use crate::qwen4_exp::request_state::IndexerLayerState;
 use crate::{FullAttentionKeyValueState, PerformanceAttribution};
 
@@ -80,8 +82,8 @@ pub struct MtpHeadOutput {
     pub logits: MlxArray,
     /// The stand-in for the target's state one draft further: Flash-Next's
     /// head returns its lanes before its final mixer (`[1, tokens, lanes *
-    /// hidden]`), a dense head its normalized hidden state (`[1, tokens,
-    /// hidden]`).
+    /// hidden]`), a dense or mixture-of-experts head its normalized hidden
+    /// state (`[1, tokens, hidden]`).
     pub states: MlxArray,
 }
 
@@ -165,16 +167,37 @@ impl Qwen3_5Model {
                 head_state,
                 performance_attribution,
             ),
-            MtpHead::DenseQwen3_5(dense_head) => {
-                self.forward_dense_mtp_head(dense_head, token_indices, preceding_states, head_state)
-            }
+            MtpHead::DenseQwen3_5(dense_head) => self.forward_qwen3_5_mtp_head(
+                &dense_head.layer,
+                MtpHeadFeedForward::DenseMlp(&dense_head.mlp),
+                MtpHeadInputs {
+                    token_indices,
+                    preceding_hidden_states: preceding_states,
+                },
+                head_state,
+                performance_attribution,
+            ),
+            MtpHead::Qwen35Moe(moe_head) => self.forward_qwen3_5_mtp_head(
+                &moe_head.layer,
+                MtpHeadFeedForward::WholeExperts {
+                    feed_forward: &moe_head.feed_forward,
+                    experts: &moe_head.experts,
+                },
+                MtpHeadInputs {
+                    token_indices,
+                    preceding_hidden_states: preceding_states,
+                },
+                head_state,
+                performance_attribution,
+            ),
         }
     }
 
     /// The target's rows (`[1, rows, width]`, before its final norm, as a
     /// forward or a verify pass leaves them) as the head reads them:
-    /// Flash-Next's head reads the lanes as they are; a dense head reads the
-    /// state after the final norm, the one the output head reads.
+    /// Flash-Next's head reads the lanes as they are; a dense head and a
+    /// mixture-of-experts one read the state after the final norm, the one
+    /// the output head reads.
     pub fn target_rows_for_head(
         &self,
         head: &MtpHead,
@@ -182,7 +205,9 @@ impl Qwen3_5Model {
     ) -> Result<MlxArray, TextExecutionError> {
         match head {
             MtpHead::FlashNext(_) => Ok(target_rows.retain()?),
-            MtpHead::DenseQwen3_5(_) => self.final_normalized_states(target_rows),
+            MtpHead::DenseQwen3_5(_) | MtpHead::Qwen35Moe(_) => {
+                self.final_normalized_states(target_rows)
+            }
         }
     }
 }

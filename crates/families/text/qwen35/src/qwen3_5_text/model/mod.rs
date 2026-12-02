@@ -23,7 +23,6 @@ mod dense_layer_register_order;
 mod dense_layer_residency;
 #[cfg(feature = "direct-mlx")]
 pub mod dense_layer_streamer;
-mod dense_mtp_head;
 #[cfg(feature = "direct-mlx")]
 mod diagnostic_paging;
 #[cfg(feature = "direct-mlx")]
@@ -63,6 +62,7 @@ mod model_memory_shape;
 pub mod mtp_drafting;
 pub mod mtp_head;
 mod neural_engine_host;
+mod qwen3_5_mtp_head;
 mod reply_forward_memory_redo;
 mod tree_verification_forward;
 // Holds one streamed layer for every span of a layer-at-a-time prompt.
