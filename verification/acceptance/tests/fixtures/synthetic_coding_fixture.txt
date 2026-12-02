@@ -1,0 +1,759 @@
+"""Parcel depot: an invented codebase used as the coding fixture.
+
+Everything in this file was written for Astronomical's tests and
+measurements. It is one module of a small logistics service: parcels arrive
+at a depot, are sorted into bays, loaded onto vans and delivered along
+routes. The code is meant to read like ordinary application code: data
+classes, parsing, validation, a planner, a small event log, a command line
+and its tests. Nothing here is executed by the test suite; models read it as
+a prompt and are asked to continue or extend it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import dataclasses
+import datetime as dt
+import enum
+import heapq
+import io
+import json
+import math
+import statistics
+from collections import defaultdict
+from typing import Callable, Iterable, Iterator, Sequence
+
+EARTH_RADIUS_KILOMETERS = 6_371.0
+DEFAULT_VAN_CAPACITY_KILOGRAMS = 800.0
+DEFAULT_VAN_VOLUME_LITERS = 9_500.0
+MINUTES_PER_STOP = 4
+AVERAGE_SPEED_KILOMETERS_PER_HOUR = 32.0
+
+
+class ParcelError(Exception):
+    """Raised when a parcel record cannot be accepted by the depot."""
+
+
+class RouteError(Exception):
+    """Raised when a route cannot be planned or is no longer valid."""
+
+
+class Priority(enum.IntEnum):
+    """How soon a parcel must leave the depot. Lower sorts first."""
+
+    SAME_DAY = 0
+    NEXT_DAY = 1
+    STANDARD = 2
+    ECONOMY = 3
+
+    @classmethod
+    def parse(cls, text: str) -> "Priority":
+        normalized = text.strip().upper().replace("-", "_").replace(" ", "_")
+        try:
+            return cls[normalized]
+        except KeyError as unknown:
+            choices = ", ".join(member.name.lower() for member in cls)
+            raise ParcelError(f"unknown priority {text!r}; expected one of {choices}") from unknown
+
+
+@dataclasses.dataclass(frozen=True)
+class Coordinates:
+    """A point on the map, in decimal degrees."""
+
+    latitude: float
+    longitude: float
+
+    def __post_init__(self) -> None:
+        if not -90.0 <= self.latitude <= 90.0:
+            raise ValueError(f"latitude {self.latitude} is outside -90..90")
+        if not -180.0 <= self.longitude <= 180.0:
+            raise ValueError(f"longitude {self.longitude} is outside -180..180")
+
+    def distance_to(self, other: "Coordinates") -> float:
+        """Great-circle distance in kilometers (haversine)."""
+        latitude_a = math.radians(self.latitude)
+        latitude_b = math.radians(other.latitude)
+        latitude_delta = latitude_b - latitude_a
+        longitude_delta = math.radians(other.longitude - self.longitude)
+        half_chord = (
+            math.sin(latitude_delta / 2) ** 2
+            + math.cos(latitude_a) * math.cos(latitude_b) * math.sin(longitude_delta / 2) ** 2
+        )
+        return 2 * EARTH_RADIUS_KILOMETERS * math.asin(min(1.0, math.sqrt(half_chord)))
+
+    def midpoint(self, other: "Coordinates") -> "Coordinates":
+        return Coordinates(
+            latitude=(self.latitude + other.latitude) / 2,
+            longitude=(self.longitude + other.longitude) / 2,
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class Dimensions:
+    """A parcel's outer size in centimeters."""
+
+    length: float
+    width: float
+    height: float
+
+    @property
+    def volume_liters(self) -> float:
+        return self.length * self.width * self.height / 1_000.0
+
+    @property
+    def girth(self) -> float:
+        shortest, middle, longest = sorted((self.length, self.width, self.height))
+        return longest + 2 * (shortest + middle)
+
+    def fits_inside(self, other: "Dimensions") -> bool:
+        ours = sorted((self.length, self.width, self.height))
+        theirs = sorted((other.length, other.width, other.height))
+        return all(own <= available for own, available in zip(ours, theirs))
+
+
+@dataclasses.dataclass
+class Parcel:
+    """One parcel as the depot knows it."""
+
+    tracking_code: str
+    recipient: str
+    destination: Coordinates
+    weight_kilograms: float
+    dimensions: Dimensions
+    priority: Priority = Priority.STANDARD
+    fragile: bool = False
+    received_at: dt.datetime | None = None
+    notes: list[str] = dataclasses.field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if not self.tracking_code or not self.tracking_code.isalnum():
+            raise ParcelError(f"tracking code {self.tracking_code!r} must be letters and digits")
+        if self.weight_kilograms <= 0:
+            raise ParcelError(f"{self.tracking_code}: weight must be positive")
+        if self.dimensions.volume_liters <= 0:
+            raise ParcelError(f"{self.tracking_code}: every dimension must be positive")
+
+    @property
+    def density(self) -> float:
+        """Kilograms per liter; low values mean bulky, light parcels."""
+        return self.weight_kilograms / self.dimensions.volume_liters
+
+    @property
+    def billable_weight(self) -> float:
+        """The larger of real weight and volumetric weight (5 liters a kilogram)."""
+        return max(self.weight_kilograms, self.dimensions.volume_liters / 5.0)
+
+    def is_overdue(self, now: dt.datetime) -> bool:
+        if self.received_at is None:
+            return False
+        allowed = {
+            Priority.SAME_DAY: dt.timedelta(hours=8),
+            Priority.NEXT_DAY: dt.timedelta(hours=30),
+            Priority.STANDARD: dt.timedelta(days=4),
+            Priority.ECONOMY: dt.timedelta(days=9),
+        }[self.priority]
+        return now - self.received_at > allowed
+
+    def add_note(self, text: str) -> None:
+        cleaned = " ".join(text.split())
+        if cleaned and cleaned not in self.notes:
+            self.notes.append(cleaned)
+
+
+def parse_bool(text: str) -> bool:
+    """Reads the yes/no spellings a spreadsheet export tends to contain."""
+    normalized = text.strip().lower()
+    if normalized in {"1", "true", "yes", "y", "x"}:
+        return True
+    if normalized in {"", "0", "false", "no", "n"}:
+        return False
+    raise ParcelError(f"cannot read {text!r} as yes or no")
+
+
+def parse_timestamp(text: str) -> dt.datetime | None:
+    """Reads an ISO timestamp; an empty cell means the time is unknown."""
+    stripped = text.strip()
+    if not stripped:
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(stripped)
+    except ValueError as malformed:
+        raise ParcelError(f"timestamp {text!r} is not ISO 8601") from malformed
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed
+
+
+def parcel_from_row(row: dict[str, str], line_number: int) -> Parcel:
+    """Builds a parcel from one row of a manifest, naming the line on failure."""
+    try:
+        return Parcel(
+            tracking_code=row["tracking_code"].strip(),
+            recipient=row["recipient"].strip(),
+            destination=Coordinates(float(row["latitude"]), float(row["longitude"])),
+            weight_kilograms=float(row["weight_kg"]),
+            dimensions=Dimensions(
+                float(row["length_cm"]), float(row["width_cm"]), float(row["height_cm"])
+            ),
+            priority=Priority.parse(row.get("priority") or "standard"),
+            fragile=parse_bool(row.get("fragile", "")),
+            received_at=parse_timestamp(row.get("received_at", "")),
+        )
+    except KeyError as missing:
+        raise ParcelError(f"line {line_number}: column {missing.args[0]!r} is missing") from missing
+    except ValueError as malformed:
+        raise ParcelError(f"line {line_number}: {malformed}") from malformed
+
+
+def read_manifest(source: io.TextIOBase) -> tuple[list[Parcel], list[str]]:
+    """Reads a CSV manifest.
+
+    Returns the parcels that were accepted and one message for every row
+    that was not, so a single bad row never loses the rest of a shipment.
+    """
+    accepted: list[Parcel] = []
+    problems: list[str] = []
+    seen_codes: set[str] = set()
+    reader = csv.DictReader(source)
+    for line_number, row in enumerate(reader, start=2):
+        try:
+            parcel = parcel_from_row(row, line_number)
+        except ParcelError as problem:
+            problems.append(str(problem))
+            continue
+        if parcel.tracking_code in seen_codes:
+            problems.append(f"line {line_number}: {parcel.tracking_code} appears twice")
+            continue
+        seen_codes.add(parcel.tracking_code)
+        accepted.append(parcel)
+    return accepted, problems
+
+
+@dataclasses.dataclass
+class Bay:
+    """A sorting bay: a shelf area that serves one part of the city."""
+
+    name: str
+    center: Coordinates
+    radius_kilometers: float
+    parcels: list[Parcel] = dataclasses.field(default_factory=list)
+
+    def covers(self, point: Coordinates) -> bool:
+        return self.center.distance_to(point) <= self.radius_kilometers
+
+    @property
+    def total_weight(self) -> float:
+        return sum(parcel.weight_kilograms for parcel in self.parcels)
+
+    @property
+    def total_volume(self) -> float:
+        return sum(parcel.dimensions.volume_liters for parcel in self.parcels)
+
+    def most_urgent(self, count: int) -> list[Parcel]:
+        return heapq.nsmallest(
+            count, self.parcels, key=lambda parcel: (parcel.priority, -parcel.billable_weight)
+        )
+
+
+class Depot:
+    """The depot's sorting floor."""
+
+    def __init__(self, location: Coordinates, bays: Sequence[Bay]) -> None:
+        if not bays:
+            raise ValueError("a depot needs at least one bay")
+        names = [bay.name for bay in bays]
+        if len(set(names)) != len(names):
+            raise ValueError("bay names must be unique")
+        self.location = location
+        self.bays = list(bays)
+        self.unsorted: list[Parcel] = []
+        self._by_code: dict[str, Parcel] = {}
+
+    def receive(self, parcel: Parcel, now: dt.datetime | None = None) -> None:
+        if parcel.tracking_code in self._by_code:
+            raise ParcelError(f"{parcel.tracking_code} is already in the depot")
+        if parcel.received_at is None:
+            parcel.received_at = now or dt.datetime.now(dt.timezone.utc)
+        self._by_code[parcel.tracking_code] = parcel
+        self.unsorted.append(parcel)
+
+    def find(self, tracking_code: str) -> Parcel:
+        try:
+            return self._by_code[tracking_code]
+        except KeyError:
+            raise ParcelError(f"no parcel with tracking code {tracking_code}") from None
+
+    def bay_for(self, parcel: Parcel) -> Bay | None:
+        """The covering bay whose center is nearest, or None when no bay covers it."""
+        covering = [bay for bay in self.bays if bay.covers(parcel.destination)]
+        if not covering:
+            return None
+        return min(covering, key=lambda bay: bay.center.distance_to(parcel.destination))
+
+    def sort_floor(self) -> list[Parcel]:
+        """Moves every unsorted parcel to its bay and returns the ones left over."""
+        left_over: list[Parcel] = []
+        for parcel in self.unsorted:
+            bay = self.bay_for(parcel)
+            if bay is None:
+                parcel.add_note("outside every bay; needs a manual route")
+                left_over.append(parcel)
+            else:
+                bay.parcels.append(parcel)
+        self.unsorted = left_over
+        return left_over
+
+    def release(self, tracking_codes: Iterable[str]) -> None:
+        """Removes loaded parcels from their bays."""
+        leaving = set(tracking_codes)
+        for bay in self.bays:
+            bay.parcels = [parcel for parcel in bay.parcels if parcel.tracking_code not in leaving]
+        for code in leaving:
+            self._by_code.pop(code, None)
+
+    def summary(self) -> dict[str, dict[str, float]]:
+        return {
+            bay.name: {
+                "parcels": float(len(bay.parcels)),
+                "weight_kg": round(bay.total_weight, 2),
+                "volume_l": round(bay.total_volume, 1),
+            }
+            for bay in self.bays
+        }
+
+
+@dataclasses.dataclass
+class Van:
+    """A delivery van and what has been loaded onto it."""
+
+    plate: str
+    capacity_kilograms: float = DEFAULT_VAN_CAPACITY_KILOGRAMS
+    capacity_liters: float = DEFAULT_VAN_VOLUME_LITERS
+    cargo_hold: Dimensions = Dimensions(320.0, 170.0, 180.0)
+    loaded: list[Parcel] = dataclasses.field(default_factory=list)
+
+    @property
+    def loaded_weight(self) -> float:
+        return sum(parcel.weight_kilograms for parcel in self.loaded)
+
+    @property
+    def loaded_volume(self) -> float:
+        return sum(parcel.dimensions.volume_liters for parcel in self.loaded)
+
+    def can_take(self, parcel: Parcel) -> bool:
+        return (
+            parcel.dimensions.fits_inside(self.cargo_hold)
+            and self.loaded_weight + parcel.weight_kilograms <= self.capacity_kilograms
+            and self.loaded_volume + parcel.dimensions.volume_liters <= self.capacity_liters
+        )
+
+    def load(self, parcel: Parcel) -> None:
+        if not self.can_take(parcel):
+            raise RouteError(f"{parcel.tracking_code} does not fit on van {self.plate}")
+        self.loaded.append(parcel)
+
+    def fill_ratio(self) -> float:
+        """The fuller of the two limits, between 0 and 1."""
+        return max(
+            self.loaded_weight / self.capacity_kilograms,
+            self.loaded_volume / self.capacity_liters,
+        )
+
+
+def load_vans(parcels: Sequence[Parcel], vans: Sequence[Van]) -> list[Parcel]:
+    """First-fit decreasing by billable weight, urgent parcels first.
+
+    Returns the parcels no van could take. Fragile parcels are loaded last
+    within their priority so they end up on top.
+    """
+    ordered = sorted(
+        parcels,
+        key=lambda parcel: (parcel.priority, parcel.fragile, -parcel.billable_weight),
+    )
+    refused: list[Parcel] = []
+    for parcel in ordered:
+        for van in vans:
+            if van.can_take(parcel):
+                van.load(parcel)
+                break
+        else:
+            refused.append(parcel)
+    return refused
+
+
+@dataclasses.dataclass
+class Stop:
+    """One stop on a route: a place and the parcels dropped there."""
+
+    location: Coordinates
+    parcels: list[Parcel]
+
+    @property
+    def earliest_priority(self) -> Priority:
+        return min(parcel.priority for parcel in self.parcels)
+
+
+def group_into_stops(parcels: Iterable[Parcel], merge_within_meters: float = 40.0) -> list[Stop]:
+    """Merges parcels whose destinations are a short walk apart into one stop."""
+    stops: list[Stop] = []
+    for parcel in parcels:
+        for stop in stops:
+            if stop.location.distance_to(parcel.destination) * 1_000.0 <= merge_within_meters:
+                stop.parcels.append(parcel)
+                break
+        else:
+            stops.append(Stop(parcel.destination, [parcel]))
+    return stops
+
+
+def route_length(start: Coordinates, stops: Sequence[Stop], return_to_start: bool = True) -> float:
+    """Kilometers driven visiting the stops in the given order."""
+    if not stops:
+        return 0.0
+    total = start.distance_to(stops[0].location)
+    for previous, following in zip(stops, stops[1:]):
+        total += previous.location.distance_to(following.location)
+    if return_to_start:
+        total += stops[-1].location.distance_to(start)
+    return total
+
+
+def nearest_neighbor_order(start: Coordinates, stops: Sequence[Stop]) -> list[Stop]:
+    """A greedy tour: always drive to the closest stop not yet visited."""
+    remaining = list(stops)
+    ordered: list[Stop] = []
+    position = start
+    while remaining:
+        closest = min(remaining, key=lambda stop: position.distance_to(stop.location))
+        remaining.remove(closest)
+        ordered.append(closest)
+        position = closest.location
+    return ordered
+
+
+def improve_with_two_opt(
+    start: Coordinates, stops: Sequence[Stop], maximum_passes: int = 25
+) -> list[Stop]:
+    """Reverses segments of the tour while doing so shortens it."""
+    best = list(stops)
+    best_length = route_length(start, best)
+    for _ in range(maximum_passes):
+        improved = False
+        for first in range(len(best) - 1):
+            for second in range(first + 1, len(best)):
+                candidate = best[:first] + best[first : second + 1][::-1] + best[second + 1 :]
+                candidate_length = route_length(start, candidate)
+                if candidate_length + 1e-9 < best_length:
+                    best, best_length = candidate, candidate_length
+                    improved = True
+        if not improved:
+            break
+    return best
+
+
+def urgent_stops_first(stops: Sequence[Stop]) -> list[Stop]:
+    """Keeps the tour's order but moves same-day stops to the front."""
+    urgent = [stop for stop in stops if stop.earliest_priority is Priority.SAME_DAY]
+    relaxed = [stop for stop in stops if stop.earliest_priority is not Priority.SAME_DAY]
+    return urgent + relaxed
+
+
+@dataclasses.dataclass
+class RoutePlan:
+    """A van's planned day."""
+
+    van: Van
+    stops: list[Stop]
+    distance_kilometers: float
+    departure: dt.datetime
+
+    @property
+    def driving_minutes(self) -> float:
+        return self.distance_kilometers / AVERAGE_SPEED_KILOMETERS_PER_HOUR * 60.0
+
+    @property
+    def duration(self) -> dt.timedelta:
+        return dt.timedelta(minutes=self.driving_minutes + MINUTES_PER_STOP * len(self.stops))
+
+    @property
+    def expected_return(self) -> dt.datetime:
+        return self.departure + self.duration
+
+    def arrival_times(self, start: Coordinates) -> Iterator[tuple[Stop, dt.datetime]]:
+        clock = self.departure
+        position = start
+        for stop in self.stops:
+            leg_minutes = (
+                position.distance_to(stop.location) / AVERAGE_SPEED_KILOMETERS_PER_HOUR * 60.0
+            )
+            clock += dt.timedelta(minutes=leg_minutes)
+            yield stop, clock
+            clock += dt.timedelta(minutes=MINUTES_PER_STOP)
+            position = stop.location
+
+
+def plan_route(depot_location: Coordinates, van: Van, departure: dt.datetime) -> RoutePlan:
+    """Plans one van's route from what is loaded on it."""
+    if not van.loaded:
+        raise RouteError(f"van {van.plate} has nothing loaded")
+    stops = group_into_stops(van.loaded)
+    ordered = nearest_neighbor_order(depot_location, stops)
+    ordered = improve_with_two_opt(depot_location, ordered)
+    ordered = urgent_stops_first(ordered)
+    return RoutePlan(
+        van=van,
+        stops=ordered,
+        distance_kilometers=route_length(depot_location, ordered),
+        departure=departure,
+    )
+
+
+class EventKind(enum.Enum):
+    RECEIVED = "received"
+    SORTED = "sorted"
+    LOADED = "loaded"
+    DELIVERED = "delivered"
+    FAILED = "failed"
+
+
+@dataclasses.dataclass(frozen=True)
+class Event:
+    """Something that happened to a parcel."""
+
+    tracking_code: str
+    kind: EventKind
+    at: dt.datetime
+    detail: str = ""
+
+    def to_json(self) -> str:
+        return json.dumps(
+            {
+                "tracking_code": self.tracking_code,
+                "kind": self.kind.value,
+                "at": self.at.isoformat(),
+                "detail": self.detail,
+            },
+            sort_keys=True,
+        )
+
+    @classmethod
+    def from_json(cls, line: str) -> "Event":
+        record = json.loads(line)
+        return cls(
+            tracking_code=record["tracking_code"],
+            kind=EventKind(record["kind"]),
+            at=dt.datetime.fromisoformat(record["at"]),
+            detail=record.get("detail", ""),
+        )
+
+
+class EventLog:
+    """An append-only history of parcel events with listeners."""
+
+    def __init__(self) -> None:
+        self._events: list[Event] = []
+        self._listeners: dict[EventKind, list[Callable[[Event], None]]] = defaultdict(list)
+
+    def subscribe(self, kind: EventKind, listener: Callable[[Event], None]) -> None:
+        self._listeners[kind].append(listener)
+
+    def record(self, event: Event) -> None:
+        if self._events and event.at < self._events[-1].at:
+            raise ValueError("events must be recorded in time order")
+        self._events.append(event)
+        for listener in self._listeners[event.kind]:
+            listener(event)
+
+    def history(self, tracking_code: str) -> list[Event]:
+        return [event for event in self._events if event.tracking_code == tracking_code]
+
+    def last_known(self, tracking_code: str) -> EventKind | None:
+        history = self.history(tracking_code)
+        return history[-1].kind if history else None
+
+    def delivery_times(self) -> dict[str, dt.timedelta]:
+        """Time from arrival at the depot to delivery, for delivered parcels."""
+        received: dict[str, dt.datetime] = {}
+        elapsed: dict[str, dt.timedelta] = {}
+        for event in self._events:
+            if event.kind is EventKind.RECEIVED:
+                received.setdefault(event.tracking_code, event.at)
+            elif event.kind is EventKind.DELIVERED and event.tracking_code in received:
+                elapsed[event.tracking_code] = event.at - received[event.tracking_code]
+        return elapsed
+
+    def dump(self, sink: io.TextIOBase) -> int:
+        for event in self._events:
+            sink.write(event.to_json() + "\n")
+        return len(self._events)
+
+    @classmethod
+    def load(cls, source: Iterable[str]) -> "EventLog":
+        log = cls()
+        for line in source:
+            if line.strip():
+                log.record(Event.from_json(line))
+        return log
+
+
+def delivery_report(log: EventLog) -> dict[str, float]:
+    """Headline figures for a day's deliveries, in hours."""
+    hours = [elapsed.total_seconds() / 3_600.0 for elapsed in log.delivery_times().values()]
+    if not hours:
+        return {"delivered": 0.0}
+    report = {
+        "delivered": float(len(hours)),
+        "median_hours": round(statistics.median(hours), 2),
+        "slowest_hours": round(max(hours), 2),
+    }
+    if len(hours) >= 2:
+        report["spread_hours"] = round(statistics.stdev(hours), 2)
+    return report
+
+
+def format_plan(plan: RoutePlan, depot_location: Coordinates) -> str:
+    """A driver's sheet: one line a stop with its expected arrival."""
+    lines = [
+        f"Van {plan.van.plate}: {len(plan.stops)} stops, "
+        f"{plan.distance_kilometers:.1f} km, back by {plan.expected_return:%H:%M}"
+    ]
+    for number, (stop, arrival) in enumerate(plan.arrival_times(depot_location), start=1):
+        codes = ", ".join(sorted(parcel.tracking_code for parcel in stop.parcels))
+        marker = " (handle with care)" if any(parcel.fragile for parcel in stop.parcels) else ""
+        lines.append(f"  {number:>2}. {arrival:%H:%M}  {codes}{marker}")
+    return "\n".join(lines)
+
+
+def build_argument_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="parcel-depot", description="Sort a manifest into bays and plan the day's routes."
+    )
+    parser.add_argument("manifest", help="CSV file of parcels to receive")
+    parser.add_argument("--vans", type=int, default=3, help="vans available today")
+    parser.add_argument("--depart", default="08:30", help="departure time, HH:MM")
+    parser.add_argument("--json", action="store_true", help="print the bay summary as JSON")
+    return parser
+
+
+def run(arguments: Sequence[str], depot: Depot, today: dt.date) -> int:
+    """The command line's body, kept apart from `main` so tests can call it."""
+    options = build_argument_parser().parse_args(arguments)
+    hour, minute = (int(part) for part in options.depart.split(":"))
+    departure = dt.datetime.combine(today, dt.time(hour, minute), tzinfo=dt.timezone.utc)
+    with open(options.manifest, newline="", encoding="utf-8") as manifest:
+        parcels, problems = read_manifest(manifest)
+    for problem in problems:
+        print(f"skipped: {problem}")
+    for parcel in parcels:
+        depot.receive(parcel, now=departure)
+    left_over = depot.sort_floor()
+    if options.json:
+        print(json.dumps(depot.summary(), indent=2, sort_keys=True))
+    vans = [Van(plate=f"VAN{number:02d}") for number in range(1, options.vans + 1)]
+    sorted_parcels = [parcel for bay in depot.bays for parcel in bay.parcels]
+    refused = load_vans(sorted_parcels, vans)
+    for van in vans:
+        if van.loaded:
+            print(format_plan(plan_route(depot.location, van, departure), depot.location))
+            depot.release(parcel.tracking_code for parcel in van.loaded)
+    waiting = len(left_over) + len(refused)
+    if waiting:
+        print(f"{waiting} parcels stay in the depot until tomorrow")
+    return 1 if problems else 0
+
+
+# --- tests ---------------------------------------------------------------
+
+
+def make_parcel(code: str, latitude: float, longitude: float, **overrides: object) -> Parcel:
+    fields: dict[str, object] = {
+        "tracking_code": code,
+        "recipient": "Test Recipient",
+        "destination": Coordinates(latitude, longitude),
+        "weight_kilograms": 2.5,
+        "dimensions": Dimensions(30.0, 20.0, 10.0),
+    }
+    fields.update(overrides)
+    return Parcel(**fields)  # type: ignore[arg-type]
+
+
+def test_should_measure_a_known_distance_within_a_kilometer() -> None:
+    harbor = Coordinates(51.9225, 4.4792)
+    museum = Coordinates(52.3600, 4.8852)
+    assert abs(harbor.distance_to(museum) - 56.1) < 1.0
+    assert harbor.distance_to(harbor) == 0.0
+
+
+def test_should_refuse_coordinates_off_the_map() -> None:
+    for latitude, longitude in ((91.0, 0.0), (0.0, -181.0)):
+        try:
+            Coordinates(latitude, longitude)
+        except ValueError:
+            continue
+        raise AssertionError("coordinates off the map were accepted")
+
+
+def test_should_bill_a_bulky_parcel_by_its_volume() -> None:
+    pillow = make_parcel("PILLOW1", 52.0, 4.3, weight_kilograms=1.0,
+                         dimensions=Dimensions(60.0, 50.0, 40.0))
+    assert pillow.billable_weight == 24.0
+    brick = make_parcel("BRICK1", 52.0, 4.3, weight_kilograms=9.0)
+    assert brick.billable_weight == 9.0
+
+
+def test_should_keep_good_rows_when_one_row_is_malformed() -> None:
+    manifest = io.StringIO(
+        "tracking_code,recipient,latitude,longitude,weight_kg,length_cm,width_cm,height_cm,priority\n"
+        "AB12,Ada,52.01,4.36,3.2,40,30,20,next-day\n"
+        "CD34,Bo,not-a-number,4.36,1.0,10,10,10,standard\n"
+        "AB12,Ada,52.01,4.36,3.2,40,30,20,standard\n"
+    )
+    parcels, problems = read_manifest(manifest)
+    assert [parcel.tracking_code for parcel in parcels] == ["AB12"]
+    assert parcels[0].priority is Priority.NEXT_DAY
+    assert len(problems) == 2 and "line 3" in problems[0] and "twice" in problems[1]
+
+
+def test_should_send_a_parcel_to_the_nearest_covering_bay() -> None:
+    north = Bay("north", Coordinates(52.10, 4.30), radius_kilometers=6.0)
+    south = Bay("south", Coordinates(52.02, 4.30), radius_kilometers=6.0)
+    depot = Depot(Coordinates(52.06, 4.30), [north, south])
+    depot.receive(make_parcel("NEAR1", 52.03, 4.31))
+    depot.receive(make_parcel("FAR1", 53.50, 6.00))
+    left_over = depot.sort_floor()
+    assert [parcel.tracking_code for parcel in south.parcels] == ["NEAR1"]
+    assert [parcel.tracking_code for parcel in left_over] == ["FAR1"]
+    assert "manual route" in left_over[0].notes[0]
+
+
+def test_should_not_overload_a_van_by_weight_or_volume() -> None:
+    van = Van(plate="VAN01", capacity_kilograms=10.0, capacity_liters=50.0)
+    heavy = [make_parcel(f"H{index}", 52.0, 4.3, weight_kilograms=4.0) for index in range(4)]
+    refused = load_vans(heavy, [van])
+    assert len(van.loaded) == 2 and len(refused) == 2
+    assert van.fill_ratio() <= 1.0
+
+
+def test_should_shorten_a_crossed_tour_with_two_opt() -> None:
+    start = Coordinates(52.00, 4.00)
+    corners = [
+        Stop(Coordinates(52.00, 4.10), [make_parcel("A1", 52.00, 4.10)]),
+        Stop(Coordinates(52.10, 4.00), [make_parcel("B1", 52.10, 4.00)]),
+        Stop(Coordinates(52.10, 4.10), [make_parcel("C1", 52.10, 4.10)]),
+    ]
+    improved = improve_with_two_opt(start, corners)
+    assert route_length(start, improved) < route_length(start, corners)
+
+
+def test_should_report_delivery_times_from_the_event_log() -> None:
+    log = EventLog()
+    morning = dt.datetime(2030, 3, 4, 8, 0, tzinfo=dt.timezone.utc)
+    delivered: list[str] = []
+    log.subscribe(EventKind.DELIVERED, lambda event: delivered.append(event.tracking_code))
+    log.record(Event("AB12", EventKind.RECEIVED, morning))
+    log.record(Event("AB12", EventKind.DELIVERED, morning + dt.timedelta(hours=5)))
+    assert delivered == ["AB12"]
+    assert delivery_report(log) == {"delivered": 1.0, "median_hours": 5.0, "slowest_hours": 5.0}
+    restored = EventLog.load(io.StringIO("\n".join(event.to_json() for event in log.history("AB12"))))
+    assert restored.last_known("AB12") is EventKind.DELIVERED

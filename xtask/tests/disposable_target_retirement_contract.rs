@@ -79,7 +79,6 @@ fn assert_alias_section_is_string_only_and_pins_acceptance(alias_section_text: &
         "test-quantization-direct-mlx",
         "test-quantization-acceptance",
         "test-jangtq2-decode-throughput",
-        "test-jangtq2-serving-throughput",
     ] {
         assert!(
             alias_section_text.contains(&format!("{acceptance_alias} =")),
@@ -89,28 +88,24 @@ fn assert_alias_section_is_string_only_and_pins_acceptance(alias_section_text: &
 }
 
 fn assert_throughput_aliases_are_optimized_and_serial(alias_section_text: &str) {
-    for throughput_alias in [
-        "test-jangtq2-decode-throughput",
-        "test-jangtq2-serving-throughput",
-    ] {
-        let alias_command_text = alias_section_text
-            .lines()
-            .find(|alias_line| alias_line.starts_with(&format!("{throughput_alias} =")))
-            .unwrap_or_else(|| panic!("the {throughput_alias} alias should exist"));
-        assert!(
-            alias_command_text.contains("--release"),
-            "the {throughput_alias} alias must carry the optimized build"
-        );
-        // A raw `cargo test` alias carries the serial rule as the literal
-        // flag; an alias routed through the typed test-run runner satisfies it
-        // because the runner injects --test-threads=1 into every invocation.
-        let runs_serially = alias_command_text.contains("--test-threads=1")
-            || alias_command_text.contains("run -p xtask -- test-run");
-        assert!(
-            runs_serially,
-            "the {throughput_alias} alias must run GPU work serially: directly via --test-threads=1, or through the test-run runner that injects it"
-        );
-    }
+    let throughput_alias = "test-jangtq2-decode-throughput";
+    let alias_command_text = alias_section_text
+        .lines()
+        .find(|alias_line| alias_line.starts_with(&format!("{throughput_alias} =")))
+        .unwrap_or_else(|| panic!("the {throughput_alias} alias should exist"));
+    assert!(
+        alias_command_text.contains("--release"),
+        "the {throughput_alias} alias must carry the optimized build"
+    );
+    // A raw `cargo test` alias carries the serial rule as the literal
+    // flag; an alias routed through the typed test-run runner satisfies it
+    // because the runner injects --test-threads=1 into every invocation.
+    let runs_serially = alias_command_text.contains("--test-threads=1")
+        || alias_command_text.contains("run -p xtask -- test-run");
+    assert!(
+        runs_serially,
+        "the {throughput_alias} alias must run GPU work serially: directly via --test-threads=1, or through the test-run runner that injects it"
+    );
 }
 
 fn assert_retired_runner_and_contracts_stay_absent(repository_root: &Path) {

@@ -15,59 +15,6 @@
       "weights_placement": "streamed",
       "drafter": "dflash2",
       "multi_token_prediction_draft_tokens": null,
-      "task": "essay_short_prompt",
-      "temperature": 1.0,
-      "reply_tokens_requested": 200,
-      "figures": {
-        "round_count": 1,
-        "prompt_tokens": 27,
-        "prefill_tokens_per_second": {
-          "median": 235.41,
-          "lowest": 235.41,
-          "highest": 235.41
-        },
-        "seconds_to_first_token": {
-          "median": 0.11,
-          "lowest": 0.11,
-          "highest": 0.11
-        },
-        "reply_tokens_per_second": {
-          "median": 95.68,
-          "lowest": 95.68,
-          "highest": 95.68
-        },
-        "drafting": {
-          "rounds_a_reply": {
-            "median": 76.0,
-            "lowest": 76.0,
-            "highest": 76.0
-          },
-          "kept_drafts_a_round": {
-            "median": 1.62,
-            "lowest": 1.62,
-            "highest": 1.62
-          },
-          "drafted_share_of_reply": {
-            "median": 0.62,
-            "lowest": 0.62,
-            "highest": 0.62
-          }
-        },
-        "peak_mlx_memory_bytes": {
-          "median": 22741506624.0,
-          "lowest": 22741506624.0,
-          "highest": 22741506624.0
-        }
-      }
-    },
-    {
-      "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
-      "model_revision": "28c5203a83fa7bc39b3363b870273c23f6bcf04e",
-      "maximum_mlx_memory_gb": null,
-      "mlx_memory_limit_bytes": 39195874112,
-      "weights_placement": "streamed",
-      "drafter": "dflash2",
-      "multi_token_prediction_draft_tokens": null,
       "task": "code_short_prompt",
       "temperature": 0.7,
       "reply_tokens_requested": 200,
@@ -110,59 +57,6 @@
           "median": 22741734300.0,
           "lowest": 22741734300.0,
           "highest": 22741734300.0
-        }
-      }
-    },
-    {
-      "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
-      "model_revision": "28c5203a83fa7bc39b3363b870273c23f6bcf04e",
-      "maximum_mlx_memory_gb": null,
-      "mlx_memory_limit_bytes": 39195874112,
-      "weights_placement": "streamed",
-      "drafter": "dflash2",
-      "multi_token_prediction_draft_tokens": null,
-      "task": "essay_long_prompt",
-      "temperature": 1.0,
-      "reply_tokens_requested": 200,
-      "figures": {
-        "round_count": 1,
-        "prompt_tokens": 5037,
-        "prefill_tokens_per_second": {
-          "median": 2857.49,
-          "lowest": 2857.49,
-          "highest": 2857.49
-        },
-        "seconds_to_first_token": {
-          "median": 1.76,
-          "lowest": 1.76,
-          "highest": 1.76
-        },
-        "reply_tokens_per_second": {
-          "median": 82.97,
-          "lowest": 82.97,
-          "highest": 82.97
-        },
-        "drafting": {
-          "rounds_a_reply": {
-            "median": 80.0,
-            "lowest": 80.0,
-            "highest": 80.0
-          },
-          "kept_drafts_a_round": {
-            "median": 1.49,
-            "lowest": 1.49,
-            "highest": 1.49
-          },
-          "drafted_share_of_reply": {
-            "median": 0.6,
-            "lowest": 0.6,
-            "highest": 0.6
-          }
-        },
-        "peak_mlx_memory_bytes": {
-          "median": 23639091852.0,
-          "lowest": 23639091852.0,
-          "highest": 23639091852.0
         }
       }
     },
@@ -227,59 +121,6 @@
       "weights_placement": "streamed",
       "drafter": "dflash2",
       "multi_token_prediction_draft_tokens": null,
-      "task": "essay_short_prompt",
-      "temperature": 1.0,
-      "reply_tokens_requested": 200,
-      "figures": {
-        "round_count": 1,
-        "prompt_tokens": 27,
-        "prefill_tokens_per_second": {
-          "median": 68.73,
-          "lowest": 68.73,
-          "highest": 68.73
-        },
-        "seconds_to_first_token": {
-          "median": 0.39,
-          "lowest": 0.39,
-          "highest": 0.39
-        },
-        "reply_tokens_per_second": {
-          "median": 74.48,
-          "lowest": 74.48,
-          "highest": 74.48
-        },
-        "drafting": {
-          "rounds_a_reply": {
-            "median": 75.0,
-            "lowest": 75.0,
-            "highest": 75.0
-          },
-          "kept_drafts_a_round": {
-            "median": 1.65,
-            "lowest": 1.65,
-            "highest": 1.65
-          },
-          "drafted_share_of_reply": {
-            "median": 0.62,
-            "lowest": 0.62,
-            "highest": 0.62
-          }
-        },
-        "peak_mlx_memory_bytes": {
-          "median": 16347600974.0,
-          "lowest": 16347600974.0,
-          "highest": 16347600974.0
-        }
-      }
-    },
-    {
-      "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
-      "model_revision": "28c5203a83fa7bc39b3363b870273c23f6bcf04e",
-      "maximum_mlx_memory_gb": 16,
-      "mlx_memory_limit_bytes": 17179869184,
-      "weights_placement": "streamed",
-      "drafter": "dflash2",
-      "multi_token_prediction_draft_tokens": null,
       "task": "code_short_prompt",
       "temperature": 0.7,
       "reply_tokens_requested": 200,
@@ -322,59 +163,6 @@
           "median": 16328512406.0,
           "lowest": 16328512406.0,
           "highest": 16328512406.0
-        }
-      }
-    },
-    {
-      "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
-      "model_revision": "28c5203a83fa7bc39b3363b870273c23f6bcf04e",
-      "maximum_mlx_memory_gb": 16,
-      "mlx_memory_limit_bytes": 17179869184,
-      "weights_placement": "streamed",
-      "drafter": "dflash2",
-      "multi_token_prediction_draft_tokens": null,
-      "task": "essay_long_prompt",
-      "temperature": 1.0,
-      "reply_tokens_requested": 200,
-      "figures": {
-        "round_count": 1,
-        "prompt_tokens": 5037,
-        "prefill_tokens_per_second": {
-          "median": 2496.48,
-          "lowest": 2496.48,
-          "highest": 2496.48
-        },
-        "seconds_to_first_token": {
-          "median": 2.02,
-          "lowest": 2.02,
-          "highest": 2.02
-        },
-        "reply_tokens_per_second": {
-          "median": 62.27,
-          "lowest": 62.27,
-          "highest": 62.27
-        },
-        "drafting": {
-          "rounds_a_reply": {
-            "median": 84.0,
-            "lowest": 84.0,
-            "highest": 84.0
-          },
-          "kept_drafts_a_round": {
-            "median": 1.37,
-            "lowest": 1.37,
-            "highest": 1.37
-          },
-          "drafted_share_of_reply": {
-            "median": 0.57,
-            "lowest": 0.57,
-            "highest": 0.57
-          }
-        },
-        "peak_mlx_memory_bytes": {
-          "median": 16373985138.0,
-          "lowest": 16373985138.0,
-          "highest": 16373985138.0
         }
       }
     },
@@ -439,59 +227,6 @@
       "weights_placement": "in_memory",
       "drafter": "dflash2",
       "multi_token_prediction_draft_tokens": null,
-      "task": "essay_short_prompt",
-      "temperature": 1.0,
-      "reply_tokens_requested": 200,
-      "figures": {
-        "round_count": 1,
-        "prompt_tokens": 27,
-        "prefill_tokens_per_second": {
-          "median": 111.64,
-          "lowest": 111.64,
-          "highest": 111.64
-        },
-        "seconds_to_first_token": {
-          "median": 0.24,
-          "lowest": 0.24,
-          "highest": 0.24
-        },
-        "reply_tokens_per_second": {
-          "median": 46.06,
-          "lowest": 46.06,
-          "highest": 46.06
-        },
-        "drafting": {
-          "rounds_a_reply": {
-            "median": 49.0,
-            "lowest": 49.0,
-            "highest": 49.0
-          },
-          "kept_drafts_a_round": {
-            "median": 3.08,
-            "lowest": 3.08,
-            "highest": 3.08
-          },
-          "drafted_share_of_reply": {
-            "median": 0.76,
-            "lowest": 0.76,
-            "highest": 0.76
-          }
-        },
-        "peak_mlx_memory_bytes": {
-          "median": 15992461638.0,
-          "lowest": 15992461638.0,
-          "highest": 15992461638.0
-        }
-      }
-    },
-    {
-      "model_id": "Qwen3.8-27B-MLX-4bit-vision-DFLASH2",
-      "model_revision": "3ea6c842336d4a78cdeea6ffaf6908efc906bee1",
-      "maximum_mlx_memory_gb": null,
-      "mlx_memory_limit_bytes": 39195874112,
-      "weights_placement": "in_memory",
-      "drafter": "dflash2",
-      "multi_token_prediction_draft_tokens": null,
       "task": "code_short_prompt",
       "temperature": 0.7,
       "reply_tokens_requested": 200,
@@ -534,59 +269,6 @@
           "median": 15992889554.0,
           "lowest": 15992889554.0,
           "highest": 15992889554.0
-        }
-      }
-    },
-    {
-      "model_id": "Qwen3.8-27B-MLX-4bit-vision-DFLASH2",
-      "model_revision": "3ea6c842336d4a78cdeea6ffaf6908efc906bee1",
-      "maximum_mlx_memory_gb": null,
-      "mlx_memory_limit_bytes": 39195874112,
-      "weights_placement": "in_memory",
-      "drafter": "dflash2",
-      "multi_token_prediction_draft_tokens": null,
-      "task": "essay_long_prompt",
-      "temperature": 1.0,
-      "reply_tokens_requested": 200,
-      "figures": {
-        "round_count": 1,
-        "prompt_tokens": 1062,
-        "prefill_tokens_per_second": {
-          "median": 356.07,
-          "lowest": 356.07,
-          "highest": 356.07
-        },
-        "seconds_to_first_token": {
-          "median": 2.98,
-          "lowest": 2.98,
-          "highest": 2.98
-        },
-        "reply_tokens_per_second": {
-          "median": 53.28,
-          "lowest": 53.28,
-          "highest": 53.28
-        },
-        "drafting": {
-          "rounds_a_reply": {
-            "median": 41.0,
-            "lowest": 41.0,
-            "highest": 41.0
-          },
-          "kept_drafts_a_round": {
-            "median": 3.88,
-            "lowest": 3.88,
-            "highest": 3.88
-          },
-          "drafted_share_of_reply": {
-            "median": 0.8,
-            "lowest": 0.8,
-            "highest": 0.8
-          }
-        },
-        "peak_mlx_memory_bytes": {
-          "median": 16416492174.0,
-          "lowest": 16416492174.0,
-          "highest": 16416492174.0
         }
       }
     },

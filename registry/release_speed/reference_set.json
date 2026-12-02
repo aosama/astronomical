@@ -16,6 +16,11 @@
             "why": "The same model on a 16 GB budget, streaming experts from the SSD with its drafter loaded."
         },
         {
+            "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
+            "maximum_mlx_memory_gb": 8,
+            "why": "The same model inside an 8 GB limit, the case the home page leads with: most of its experts are read from the SSD while it writes."
+        },
+        {
             "model_id": "Qwen3.8-27B-MLX-4bit-vision-DFLASH2",
             "maximum_mlx_memory_gb": null,
             "long_prompt_tokens": 1000,

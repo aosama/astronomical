@@ -15,7 +15,7 @@ use model_serving::speculative_decoding::tree_rows::TreeRows;
 use serial_test::serial;
 
 use super::dflash2_journey_support::{
-    TargetLogitRows, forward_with_taps, story_cell, story_prompt,
+    TargetLogitRows, forward_with_taps, long_code_cell, long_code_prompt,
 };
 use super::dflash2_kept_per_round::{Cell, JourneyPair, RoundState, load_pair};
 use super::dflash2_tree_oracle::{CODE_CELL, prefill, target_picks};
@@ -41,15 +41,27 @@ fn should_measure_where_a_tree_round_spends_its_time() {
     pair.target
         .enable_draft_tree_verification()
         .expect("the tree kernel declares");
-    print_stage_breakdown(&pair, &story_cell("story 1.0", 1_000), "story 1.0");
+    print_stage_breakdown(
+        &pair,
+        &long_code_cell("long code 0.7", 700),
+        "long code 0.7",
+    );
 }
 
-/// The Romeo and Juliet words a long prompt is cut from.
-const LONG_PROMPT_SOURCE: &str =
-    include_str!("../../../fixtures/model_metrics_10000_romeo_and_juliet_words.txt");
-/// About 6,000 tokens: long enough that anything a round copies or reads
-/// per context row shows, short enough to prefill in one pass.
-const LONG_PROMPT_WORD_COUNT: usize = 4_000;
+/// The coding fixture (AGENTS.md) a long prompt is cut from.
+const LONG_PROMPT_SOURCE: &str = include_str!("../../../fixtures/synthetic_coding_fixture.txt");
+/// About 5,000 tokens (the fixture packs about 4 characters a token):
+/// long enough that anything a round copies or reads per context row shows,
+/// short enough to prefill in one pass.
+const LONG_PROMPT_CHARACTER_COUNT: usize = 20_000;
+
+/// The source's first `character_count` characters, cut on a boundary.
+fn source_prefix(character_count: usize) -> &'static str {
+    match LONG_PROMPT_SOURCE.char_indices().nth(character_count) {
+        Some((byte_index, _)) => &LONG_PROMPT_SOURCE[..byte_index],
+        None => LONG_PROMPT_SOURCE,
+    }
+}
 
 /// A round's stages with a long prompt already in the target's state. A
 /// round's cost should not grow with the context beyond the attention over
@@ -63,20 +75,13 @@ fn should_measure_where_a_tree_round_spends_its_time_after_a_long_prompt() {
     pair.target
         .enable_draft_tree_verification()
         .expect("the tree kernel declares");
-    let long_prompt: &'static str = Box::leak(
-        LONG_PROMPT_SOURCE
-            .split_whitespace()
-            .take(LONG_PROMPT_WORD_COUNT)
-            .collect::<Vec<_>>()
-            .join(" ")
-            .into_boxed_str(),
-    );
+    let long_prompt = source_prefix(LONG_PROMPT_CHARACTER_COUNT);
     let mut cell = CODE_CELL;
     cell.prompt = long_prompt;
-    print_stage_breakdown(&pair, &cell, "long raw prompt, 1.0");
+    print_stage_breakdown(&pair, &cell, "long raw prompt, 0.7");
 }
 
-/// The same breakdown after the story prompt (about 2,000 tokens on a dense
+/// The same breakdown after the long code prompt (about 2,000 tokens on a dense
 /// target, 10,000 on a mixture-of-experts one),
 /// with the 4-row tree a mixture-of-experts target drafts with, so a
 /// round's growth with the prompt is placed on its stage.
@@ -88,20 +93,13 @@ fn should_measure_where_a_small_tree_round_spends_its_time_after_a_journey_promp
     pair.target
         .enable_draft_tree_verification()
         .expect("the tree kernel declares");
-    let journey_prompt = story_prompt();
+    let journey_prompt = long_code_prompt();
     let mut prompts = vec![("short prompt".to_owned(), CODE_CELL.prompt)];
-    for word_count in [750, 2_200, LONG_PROMPT_WORD_COUNT] {
-        let prompt: &'static str = Box::leak(
-            LONG_PROMPT_SOURCE
-                .split_whitespace()
-                .take(word_count)
-                .collect::<Vec<_>>()
-                .join(" ")
-                .into_boxed_str(),
-        );
-        prompts.push((format!("{word_count}-word prompt"), prompt));
+    for character_count in [5_000, 12_000, LONG_PROMPT_CHARACTER_COUNT] {
+        let prompt = source_prefix(character_count);
+        prompts.push((format!("{character_count}-character prompt"), prompt));
     }
-    prompts.push(("story prompt".to_owned(), journey_prompt));
+    prompts.push(("long code prompt".to_owned(), journey_prompt));
     // Each context through both tree attention paths: where the row-exact
     // kernel's round starts costing less than serving's MLX attention.
     for (prompt_label, prompt) in prompts {
@@ -143,23 +141,16 @@ fn should_separate_a_long_contexts_attention_work_from_copies_of_its_keys() {
     pair.target
         .enable_draft_tree_verification()
         .expect("the tree kernel declares");
-    let long_prompt: &'static str = Box::leak(
-        LONG_PROMPT_SOURCE
-            .split_whitespace()
-            .take(LONG_PROMPT_WORD_COUNT)
-            .collect::<Vec<_>>()
-            .join(" ")
-            .into_boxed_str(),
-    );
+    let long_prompt = source_prefix(LONG_PROMPT_CHARACTER_COUNT);
     let mut long_cell = CODE_CELL;
     long_cell.prompt = long_prompt;
-    let journey_prompt = story_prompt();
+    let journey_prompt = long_code_prompt();
     let mut journey_cell = CODE_CELL;
     journey_cell.prompt = journey_prompt;
     for (context_label, cell) in [
         ("short prompt", CODE_CELL),
         ("long prompt", long_cell),
-        ("story prompt", journey_cell),
+        ("long code prompt", journey_cell),
     ] {
         // 4 rows is the round a mixture-of-experts target verifies.
         for row_count in [1_usize, 4, 16] {
@@ -350,7 +341,7 @@ fn should_compare_a_chain_tree_verify_with_the_plain_forward_over_as_many_rows()
     pair.target
         .enable_draft_tree_verification()
         .expect("the tree kernel declares");
-    let cell = &story_cell("story greedy", 0);
+    let cell = &long_code_cell("long code greedy", 0);
     let mut row_tokens = Vec::with_capacity(16);
     let mut chain = DraftTree::default();
     for row in 0..16_usize {
@@ -420,7 +411,7 @@ fn should_compare_a_chain_tree_verify_with_the_plain_forward_over_as_many_rows()
 fn should_attribute_a_sixteen_row_forward_to_its_layer_stages() {
     use model_serving::{PerformanceAttribution, PerformanceOperation};
     let pair = load_pair();
-    let cell = &story_cell("story greedy", 0);
+    let cell = &long_code_cell("long code greedy", 0);
     let row_tokens: Vec<u32> = (1_000..1_016).collect();
     let stages = [
         ("DeltaNet input projections", PerformanceOperation::PrefillLinearAttentionProjectionsGraphicsProcessorCompletionWait),
@@ -502,14 +493,7 @@ fn should_leave_the_trained_rows_unchanged_when_the_block_is_longer() {
     let pair = load_pair();
     let runtime = pair.target.runtime();
     let configuration = &pair.drafter_configuration;
-    let long_prompt: &'static str = Box::leak(
-        LONG_PROMPT_SOURCE
-            .split_whitespace()
-            .take(2_000)
-            .collect::<Vec<_>>()
-            .join(" ")
-            .into_boxed_str(),
-    );
+    let long_prompt = source_prefix(13_500);
     let mut long_cell = CODE_CELL;
     long_cell.prompt = long_prompt;
     for (label, cell) in [("short prompt", CODE_CELL), ("long prompt", long_cell)] {

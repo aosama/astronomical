@@ -9,15 +9,13 @@
 //! the routed expert ids into table slots, reading the missing experts into
 //! the table on the way.
 //!
-//! Measured through the engine's reply loop, 10,000 tokens in and up to 500
-//! out, each case its own process (`cargo measure-in-graph-route-lookup`):
+//! Measured through the engine's reply loop at temperature 0.7, 10,000
+//! tokens in and up to 500 out, each case its own process:
 //!
-//! | Model, MLX limit | Temperature | Routes on the host | Looked up in the graph |
-//! |---|---|---|---|
-//! | Qwen3.8-Flash-Next 4-bit, 34 GB | 1.0 | 17.8 tok/s | 19.3 tok/s |
-//! | Qwen3.8-Flash-Next 4-bit, 34 GB | 0.7 | 17.8 tok/s | 20.2 tok/s |
-//! | Ornith 35B-A3B OptiQ 4-bit, 16 GB | 1.0 | 48.6 tok/s | 56.0 tok/s |
-//! | Ornith 35B-A3B OptiQ 4-bit, 16 GB | 0.7 | 49.0 tok/s | 57.0 tok/s |
+//! | Model, MLX limit | Routes on the host | Looked up in the graph |
+//! |---|---|---|
+//! | Qwen3.8-Flash-Next 4-bit, 34 GB | 17.8 tok/s | 20.2 tok/s |
+//! | Ornith 35B-A3B OptiQ 4-bit, 16 GB | 49.0 tok/s | 57.0 tok/s |
 //!
 //! The larger model gains less because it is bound by storage: about 40
 //! percent of its reply is spent reading experts, which a lookup does not

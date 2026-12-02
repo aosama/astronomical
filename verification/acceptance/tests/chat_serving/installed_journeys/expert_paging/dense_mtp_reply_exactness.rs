@@ -23,7 +23,7 @@ use model_serving::Qwen3_5TextEngineTestControls;
 use serial_test::serial;
 use tokio::time::timeout;
 
-use super::reply_speed_cases::write_compared_greedy_reply;
+use super::streamed_reply_requests::write_compared_greedy_reply;
 use crate::serving_acceptance::support::performance_attribution::{
     PagingExperimentEngine, load_paging_experiment_engine,
 };
@@ -36,8 +36,8 @@ const PROOF_TIMEOUT: Duration = Duration::from_secs(300);
 /// float16 near-tie: Ternary Bonsai 2 9B's agreed on all 96 tokens.
 const MINIMUM_AGREEING_TOKEN_COUNT: usize = 16;
 /// Tokens a round must average with one draft for the drafts to be the
-/// head's own work: the 9B's head kept 56% of its drafts at temperature 1.0,
-/// 1.56 tokens a round, and a head guessing at random keeps almost none.
+/// head's own work: the 9B's head kept about half of its drafts, 1.56
+/// tokens a round, and a head guessing at random keeps almost none.
 const MINIMUM_TOKENS_A_ONE_DRAFT_ROUND: f64 = 1.25;
 
 #[tokio::test]

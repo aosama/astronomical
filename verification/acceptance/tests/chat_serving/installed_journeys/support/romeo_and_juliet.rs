@@ -9,7 +9,7 @@ const REPRESENTATIVE_SOURCE_TEXT: &str = include_str!(
     "../../../../../../verification/acceptance/tests/fixtures/model_metrics_5000_romeo_and_juliet_words.txt"
 );
 
-/// The three-paragraph summary every essay journey asks for.
+/// The three-paragraph summary the answer-parity and greedy proofs ask for.
 pub(crate) const ROMEO_AND_JULIET_SUMMARY: InstructedSource = InstructedSource {
     instruction: "Summarize the supplied Romeo and Juliet source in exactly three concise paragraphs. Do not use a heading, bullets, or a numbered list. Preserve the central conflict, the major decisions, and the tragic outcome.\n\nSource material:\n",
     source_text: REPRESENTATIVE_SOURCE_TEXT,
