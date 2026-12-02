@@ -201,10 +201,7 @@ impl Qwen3_5Model {
             &layer.final_norm_scale,
             self.rms_norm_epsilon(),
         )?;
-        let logits = self.quantized_linear(
-            &normalized_states,
-            &self.weights.language_model_head_weights,
-        )?;
+        let logits = self.draft_logits(&normalized_states)?;
         Ok(MtpHeadOutput {
             logits: self.runtime.astype(&logits, MlxDtype::Float32)?,
             states: normalized_states,

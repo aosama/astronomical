@@ -23,10 +23,10 @@ fn should_draft_nothing_on_a_dense_pack_when_left_open() {
 }
 
 #[test]
-fn should_draft_one_token_a_round_on_a_mixture_of_experts_head_when_left_open() {
+fn should_draft_two_tokens_a_round_on_a_mixture_of_experts_head_when_left_open() {
     assert_eq!(
         resolved_mtp_draft_token_count(None, Some(MtpHeadKind::Qwen35Moe)),
-        1
+        2
     );
 }
 

@@ -128,7 +128,58 @@ fn load_and_materialize_streaming_model(
     );
     host_bundled_dense_mtp_head(&mut model, model_directory);
     host_fused_moe_mtp_head(&mut model, fused_moe_head_load);
+    host_draft_vocabulary(&mut model, model_directory);
     Ok(model)
+}
+
+/// Gathers the output head's rows a hosted head's drafts score, when the
+/// model hosts a multi-token-prediction head and its vocabulary holds the
+/// ranked code tokens (`draft_vocabulary.rs`). Without them, drafts score
+/// the whole output head, as before.
+fn host_draft_vocabulary(model: &mut Qwen3_5Model, model_directory: &std::path::Path) {
+    use crate::qwen3_5_core::model_math::draft_vocabulary::{
+        gather_draft_vocabulary, ranked_code_token_ids,
+    };
+    if model.mtp_head().is_none() {
+        return;
+    }
+    let Ok(tokenizer) = tokenizers::Tokenizer::from_file(model_directory.join("tokenizer.json"))
+    else {
+        tracing::warn!(
+            "the draft vocabulary needs the model's tokenizer.json; drafts score the whole output head"
+        );
+        return;
+    };
+    let output_row_count = model.config.vocabulary_size() as usize;
+    let Some(token_ids) = ranked_code_token_ids(&tokenizer.get_vocab(true), output_row_count)
+    else {
+        tracing::info!(
+            "the model's vocabulary lacks the ranked code tokens; drafts score the whole output head"
+        );
+        return;
+    };
+    match gather_draft_vocabulary(
+        model.runtime(),
+        &model.weights.language_model_head_weights,
+        token_ids,
+    ) {
+        Ok(Some(draft_vocabulary)) => {
+            tracing::info!(
+                draft_vocabulary_rows = draft_vocabulary.token_ids.len(),
+                draft_vocabulary_bytes = draft_vocabulary.payload_byte_count,
+                "drafts score the draft vocabulary's rows of the output head"
+            );
+            model.base.optional_accelerators.draft_vocabulary = Some(Box::new(draft_vocabulary));
+            if model.mtp_draft_token_count() > 0 {
+                model.open_memory_governor();
+            }
+        }
+        Ok(None) => {}
+        Err(gather_error) => tracing::warn!(
+            %gather_error,
+            "the draft vocabulary's rows could not be gathered; drafts score the whole output head"
+        ),
+    }
 }
 
 /// Hosts the multi-token-prediction head a mixture-of-experts checkpoint

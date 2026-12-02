@@ -4,6 +4,7 @@ mod decode_residency_attribution;
 mod decode_retention;
 mod dense_mtp_reply_exactness;
 mod direct_expert_read_parity;
+mod draft_vocabulary_rounds;
 mod expert_miss_count;
 mod failed_span_redo;
 mod hosted_drafter_reply;

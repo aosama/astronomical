@@ -59,7 +59,7 @@ impl Qwen3_5Model {
             &head.final_mixer,
             &architecture,
         )?;
-        let logits = self.quantized_linear(&mixed, &self.weights.language_model_head_weights)?;
+        let logits = self.draft_logits(&mixed)?;
         Ok(MtpHeadOutput {
             logits: self
                 .runtime

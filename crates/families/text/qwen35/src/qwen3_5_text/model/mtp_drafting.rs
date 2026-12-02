@@ -232,12 +232,51 @@ impl Qwen3_5Model {
         first_row_position: u32,
         target_token_choice: TargetTokenChoice,
     ) -> Result<Vec<u32>, TextExecutionError> {
+        self.token_picks_over_rows(
+            per_row_logits,
+            first_row_position,
+            target_token_choice,
+            None,
+        )
+    }
+
+    /// The head's drafts from its logits, chosen the way the target will
+    /// choose at the same positions. When drafts score the draft
+    /// vocabulary's rows, a logit's column is mapped to its token id before
+    /// the keyed draw, so each token gets the noise keyed by its own id, as
+    /// the target's token does.
+    pub fn draft_token_picks(
+        &self,
+        head_logits: &MlxArray,
+        first_row_position: u32,
+        target_token_choice: TargetTokenChoice,
+    ) -> Result<Vec<u32>, TextExecutionError> {
+        self.token_picks_over_rows(
+            head_logits,
+            first_row_position,
+            target_token_choice,
+            self.serving_draft_vocabulary_token_ids(),
+        )
+    }
+
+    /// Each row's choice; `column_token_ids` names the token each logit
+    /// column stands for, `None` when column and token id are the same.
+    fn token_picks_over_rows(
+        &self,
+        per_row_logits: &MlxArray,
+        first_row_position: u32,
+        target_token_choice: TargetTokenChoice,
+        column_token_ids: Option<&[u32]>,
+    ) -> Result<Vec<u32>, TextExecutionError> {
         let runtime = &self.runtime;
         let Some(sampling) = target_token_choice.sampling else {
             let highest_scoring =
                 runtime.astype(&runtime.argmax_axis(per_row_logits, -1)?, MlxDtype::UInt32)?;
             runtime.evaluate_arrays(&[&highest_scoring])?;
-            return Ok(highest_scoring.to_vec_u32()?);
+            return Ok(token_ids_of_columns(
+                highest_scoring.to_vec_u32()?,
+                column_token_ids,
+            ));
         };
         let (kept_token_ids, kept_probabilities) = sampling_distribution_rows(
             runtime,
@@ -253,7 +292,7 @@ impl Qwen3_5Model {
             })
         })?;
         runtime.evaluate_arrays(&[&kept_token_ids, &kept_probabilities])?;
-        let kept_token_ids = kept_token_ids.to_vec_u32()?;
+        let kept_token_ids = token_ids_of_columns(kept_token_ids.to_vec_u32()?, column_token_ids);
         let kept_probabilities = runtime.array_to_vec_f32(&kept_probabilities)?;
         let row_count = per_row_logits.shape()[1] as usize;
         let kept_per_row = kept_token_ids.len() / row_count.max(1);
@@ -390,7 +429,7 @@ impl Qwen3_5Model {
             let preceding_row_position =
                 round_start.starting_position_tokens + draft_token_ids.len() as u32;
             let draft_token_id =
-                self.target_token_picks(&head_logits, preceding_row_position, target_token_choice)?
+                self.draft_token_picks(&head_logits, preceding_row_position, target_token_choice)?
                     [0];
             draft_token_ids.push(draft_token_id);
             if draft_token_ids.len() == round_start.maximum_draft_count {
@@ -409,5 +448,17 @@ impl Qwen3_5Model {
             head_logits = head_output.logits;
             head_states = head_output.states;
         }
+    }
+}
+
+/// The token ids of logit columns: the columns themselves over the whole
+/// vocabulary, or the draft vocabulary's ids for its columns.
+fn token_ids_of_columns(columns: Vec<u32>, column_token_ids: Option<&[u32]>) -> Vec<u32> {
+    match column_token_ids {
+        None => columns,
+        Some(column_token_ids) => columns
+            .into_iter()
+            .map(|column| column_token_ids[column as usize])
+            .collect(),
     }
 }

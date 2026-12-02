@@ -1,4 +1,6 @@
 #[cfg(feature = "performance-measurement")]
+mod draft_output_head_rows_verdict;
+#[cfg(feature = "performance-measurement")]
 mod expert_gate_up_fusion_verdict;
 #[cfg(feature = "performance-measurement")]
 mod k_row_fused_projection_cost;

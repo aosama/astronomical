@@ -20,6 +20,8 @@ pub mod dense_projection;
 #[cfg(feature = "direct-mlx")]
 pub mod differentiable_gated_delta;
 #[cfg(feature = "direct-mlx")]
+pub mod draft_vocabulary;
+#[cfg(feature = "direct-mlx")]
 pub mod feed_forward_weights;
 #[cfg(feature = "direct-mlx")]
 pub mod folded_ternary_weights;

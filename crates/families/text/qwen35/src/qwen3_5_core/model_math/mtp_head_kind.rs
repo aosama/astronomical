@@ -51,20 +51,20 @@ impl MtpHeadKind {
     /// tokens, against 12.1 ms of GPU time for a plain token. The head still
     /// drafts when the configuration asks for a count.
     ///
-    /// A fused mixture-of-experts head drafts one: Tiel Coder 35B-A3B oQ6e,
-    /// held whole, wrote code at 0.7 at 60.5 and 67.8 tokens a second plain
-    /// after a short prompt and 63.5 and 64.8 after a 5,000-token one; one
-    /// draft read 83.3 and 83.5, and 75.1 and 75.7, keeping 72 to 85% of
-    /// its drafts. Two drafts read 86.4 and 82.6, and 76.1 and 76.6, inside
-    /// one draft's spread, and each further draft is one more row of
-    /// experts to read, which costs more still when experts stream. Under a
-    /// 16 GB limit, with most experts read from the SSD, one draft still
-    /// read 38.0 against 34.0 after the short prompt and 36.9 against 32.8
-    /// after the long one.
+    /// A fused mixture-of-experts head drafts two, its drafts scoring the
+    /// draft vocabulary (`draft_vocabulary.rs`). On Tiel Coder 35B-A3B
+    /// oQ6e, held whole, code at 0.7 took 11.96 ms a token with one draft
+    /// over the whole output head, 11.31 with one over the draft
+    /// vocabulary, 10.15 with two and 10.78 with three
+    /// (`cargo measure-draft-vocabulary-rounds`): the draft vocabulary cut a
+    /// draft step from about 3.0 to 1.1 ms, which is what lets a second
+    /// draft pay for the expert row it adds to the verify, and a third
+    /// costs more than the 0.4 tokens a round it keeps.
     #[must_use]
     pub const fn automatic_draft_tokens(self) -> u32 {
         match self {
-            Self::FlashNext | Self::Qwen35Moe => 1,
+            Self::FlashNext => 1,
+            Self::Qwen35Moe => 2,
             Self::DenseQwen3_5 => 0,
         }
     }

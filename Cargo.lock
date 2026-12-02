@@ -3544,6 +3544,7 @@ dependencies = [
  "syn 3.0.3",
  "tempfile",
  "test-harness",
+ "tokenizers",
 ]
 
 [[package]]
