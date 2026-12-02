@@ -51,6 +51,10 @@ struct ReplyRounds {
     draft_nanoseconds: u64,
     verify_nanoseconds: u64,
     stage_nanoseconds: u64,
+    /// What MLX handed between the host and the GPU while the reply was
+    /// written: kernels dispatched, blocking evaluations, and the GPU's own
+    /// busy time, whose gap to the stage time is the GPU waiting on the host.
+    hand_offs: graph_host_step::EvaluationCounts,
 }
 
 impl ReplyRounds {
@@ -144,6 +148,7 @@ async fn write_reply(
             + stage_counts.verify_nanoseconds
             + stage_counts.pick_nanoseconds
             + stage_counts.keep_nanoseconds,
+        hand_offs: stage_counts.hand_offs,
     }
 }
 
@@ -167,6 +172,16 @@ fn report_cell(
             median_reply.tokens_a_round(),
             median_reply.draft_nanoseconds / rounds / 1_000,
             median_reply.verify_nanoseconds / rounds / 1_000,
+        );
+        let hand_offs = &median_reply.hand_offs;
+        eprintln!(
+            "[draft-vocabulary-rounds] draft_tokens={draft_count} way={label} gpu_busy_ms_a_token={:.2} gpu_kernels_a_round={} blocking_evaluations_a_round={:.1} cross_stream_waits_a_round={:.1}",
+            hand_offs.gpu_busy_nanoseconds as f64
+                / 1e6
+                / median_reply.token_ids.len().max(1) as f64,
+            hand_offs.gpu_primitives / rounds,
+            hand_offs.blocking_evaluations as f64 / rounds as f64,
+            hand_offs.cross_stream_waits as f64 / rounds as f64,
         );
     }
     eprintln!(
