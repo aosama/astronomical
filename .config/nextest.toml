@@ -28,11 +28,24 @@ archive.include = [
     { path = "debug/astronomical-daemon-mismatched-ready-worker", relative-to = "target", on-missing = "error" },
     { path = "debug/astronomical-daemon-stderr-probe-worker", relative-to = "target", on-missing = "error" },
     { path = "debug/astronomical-daemon-replacement-ready-worker", relative-to = "target", on-missing = "error" },
+    # The MLX metallib: see the note under the next profile.
+    { path = "debug/Resources/share/mlx/mlx.metallib", relative-to = "target", on-missing = "error" },
 ]
 
 [profile.ci-without-daemon-executables]
 # The archive of a pull request whose test selection leaves out the daemon
 # package. The narrowed build makes none of the daemon's executables, and the
 # REST and end-to-end lanes, the only ones that launch them, do not run for
-# such a selection, so this archive carries no extra paths. `cargo xtask
+# such a selection, so this archive carries none of them. `cargo xtask
 # selected-cargo` picks this profile for those selections.
+#
+# The MLX metallib rides in the archive too. The direct-MLX runtime tests open
+# it by the digest pinned into them at compile time, the lane runners hold no
+# native build store, and the archive layout shifts the beside-the-executable
+# lookup, so the unit lane points the runtime's override at the extracted
+# copy. It was a separate artifact until 2026-11-30: one more upload in the
+# build and one more download in each unit runner, and on one run that
+# download step stayed open 174 seconds after it had the 3.8 MB file.
+archive.include = [
+    { path = "debug/Resources/share/mlx/mlx.metallib", relative-to = "target", on-missing = "error" },
+]

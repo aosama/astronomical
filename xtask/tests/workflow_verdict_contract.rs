@@ -218,6 +218,11 @@ fn with_full_rust_test_selection(script: String) -> String {
             "${{ needs.detect-changes.outputs.rust_core_required }}",
             "true",
         )
+        // A full run runs its tests: only a publishing-only run leaves them out.
+        .replace(
+            "${{ needs.detect-changes.outputs.rust_test_runs_required }}",
+            "true",
+        )
         // A full run also opens the lane of checks that follow one part each.
         .replace(
             "${{ needs.detect-changes.outputs.changed_part_checks_required }}",
@@ -239,7 +244,16 @@ fn verdict_passes_with_selection(selection_scenario: &SelectionScenario) -> bool
         &verdict_steps,
         "Fail closed unless every lane is green or legitimately skipped",
     );
-    let mut script = run_text_of(verdict_step, "verdict")
+    verdict_template_passes_with_selection(run_text_of(verdict_step, "verdict"), selection_scenario)
+}
+
+/// Runs `verdict_template` with the scenario's flags and results filled in;
+/// a placeholder the caller already filled is left as the caller set it.
+fn verdict_template_passes_with_selection(
+    verdict_template: &str,
+    selection_scenario: &SelectionScenario,
+) -> bool {
+    let mut script = verdict_template
         .replace(
             "${{ needs.detect-changes.outputs.macos_verification_required }}",
             "true",
@@ -317,6 +331,73 @@ fn should_fail_a_selected_lane_that_ran_and_failed() {
         rust_core_required: "true",
         lane_results: &[("integration-tests", "failure")],
     }));
+}
+
+/// A default-branch run whose tree already passed and that only publishes:
+/// the build ran, and the result each test lane reported.
+fn verdict_passes_when_publishing_only(
+    rust_test_runs_required: &str,
+    lane_results: &'static [(&'static str, &'static str)],
+) -> bool {
+    let workflow = workflow_contract();
+    let verdict_steps = steps_of(required_job(&workflow, "verdict"), "verdict");
+    let verdict_step = find_step_by_name(
+        &verdict_steps,
+        "Fail closed unless every lane is green or legitimately skipped",
+    );
+    let flagged_template = run_text_of(verdict_step, "verdict").replace(
+        "${{ needs.detect-changes.outputs.rust_test_runs_required }}",
+        rust_test_runs_required,
+    );
+    verdict_template_passes_with_selection(
+        &flagged_template,
+        &SelectionScenario {
+            rust_core_required: "true",
+            lane_results,
+        },
+    )
+}
+
+#[test]
+fn should_pass_a_publishing_only_run_whose_test_lanes_skipped_behind_a_green_build() {
+    assert!(verdict_passes_when_publishing_only(
+        "false",
+        &[("unit-tests", "skipped"), ("integration-tests", "skipped")],
+    ));
+}
+
+/// The flag opens nothing but the two test lanes, and only behind a build
+/// that succeeded: a skipped build, a skipped lane of another kind, or a test
+/// lane that ran and failed still fails the gate.
+#[test]
+fn should_fail_a_publishing_only_run_that_skipped_more_than_its_test_lanes() {
+    assert!(!verdict_passes_when_publishing_only(
+        "false",
+        &[
+            ("rust-core", "skipped"),
+            ("unit-tests", "skipped"),
+            ("integration-tests", "skipped"),
+        ],
+    ));
+    assert!(!verdict_passes_when_publishing_only(
+        "false",
+        &[("neural-engine", "skipped")],
+    ));
+    assert!(!verdict_passes_when_publishing_only(
+        "false",
+        &[("unit-tests", "failure")],
+    ));
+}
+
+#[test]
+fn should_fail_skipped_test_lanes_when_the_classifier_did_not_say_publishing_only() {
+    let skipped_test_lanes: &[(&str, &str)] =
+        &[("unit-tests", "skipped"), ("integration-tests", "skipped")];
+    assert!(!verdict_passes_when_publishing_only(
+        "true",
+        skipped_test_lanes
+    ));
+    assert!(!verdict_passes_when_publishing_only("", skipped_test_lanes));
 }
 
 /// One Linux lane the classifier opens on its own: the classifier output that

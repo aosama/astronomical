@@ -7,15 +7,22 @@
 //! (`workflow_structural_contract`) and the merge-gate fan-in
 //! (`workflow_verdict_contract`).
 
+mod archived_metallib_assertions;
 mod contract_support;
 mod selected_integration_step_assertions;
 
+use archived_metallib_assertions::assert_unit_lane_reads_the_metallib_from_its_archive;
 use contract_support::{
     MACOS_RUNNER_LABEL, find_step_by_name, is_pinned_action_reference, required_field,
     required_job, required_text, required_u64, run_text_of, steps_of, workflow_contract,
 };
 use selected_integration_step_assertions::assert_selected_integration_steps_follow_their_flags;
 use serde_yaml::Value;
+
+/// What lets a tier lane start: anything but the classifier's explicit
+/// "these bytes already passed, this run only publishes".
+const TEST_RUNS_GATE: &str =
+    "${{ needs.detect-changes.outputs.rust_test_runs_required != 'false' }}";
 
 /// The lanes that run the build's archives: job id, job name, and the name
 /// of the step that runs the lane's first archive.
@@ -122,14 +129,16 @@ fn every_tier_lane_runs_its_own_archive_without_compiling() {
             required_u64(lane, "timeout-minutes", &format!("job {lane_id}")) <= 10,
             "the {lane_id} lane exceeded its hard cap"
         );
-        // Neither lane has an explicit `if`: with the default success()
-        // semantics a failed build skips both and a legitimately skipped
-        // build skips them with it; the verdict owns the fail-closed
-        // distinction.
+        // The lane's `if` names no status function, so GitHub still adds
+        // success(): a failed build skips both lanes and a legitimately
+        // skipped build skips them with it; the verdict owns the fail-closed
+        // distinction. The one condition leaves the lane out of a
+        // default-branch run that only publishes, and keeps it when the
+        // classifier gave no answer.
         assert_eq!(
             lane.get("if").and_then(Value::as_str),
-            None,
-            "the {lane_id} lane must keep the default success() gate"
+            Some(TEST_RUNS_GATE),
+            "the {lane_id} lane must keep the default success() gate and the publishing-only exception alone"
         );
         let lane_steps = steps_of(lane, lane_id);
         for step in &lane_steps {
@@ -152,50 +161,6 @@ fn every_tier_lane_runs_its_own_archive_without_compiling() {
     }
 }
 
-/// The direct-MLX runtime tests need the metallib: the archive layout shifts
-/// the beside-the-executable lookup, so the unit lane must download the
-/// builder's metallib and point the environment override at it — and the
-/// build job must upload it.
-fn assert_unit_lane_ships_the_native_metallib(
-    unit_steps: &[&Value],
-    unit_text: &str,
-    build_steps: &[&Value],
-) {
-    assert!(
-        unit_text.contains("export ASTRONOMICAL_MLX_METALLIB_PATH="),
-        "the unit lane lost its metallib override"
-    );
-    let mut downloads_native_metallib = false;
-    for step in unit_steps {
-        let uses_text = step.get("uses").and_then(Value::as_str);
-        let artifact_name = step
-            .get("with")
-            .and_then(|with| with.get("name"))
-            .and_then(Value::as_str);
-        let downloads_from_actions = match uses_text {
-            Some(uses_text) => uses_text.contains("actions/download-artifact"),
-            None => false,
-        };
-        if downloads_from_actions && artifact_name == Some("native-metallib") {
-            downloads_native_metallib = true;
-        }
-    }
-    assert!(
-        downloads_native_metallib,
-        "the unit lane does not download the native metallib artifact"
-    );
-    let mut uploads_native_metallib = false;
-    for step in build_steps {
-        if let Some("Upload native metallib") = step.get("name").and_then(Value::as_str) {
-            uploads_native_metallib = true;
-        }
-    }
-    assert!(
-        uploads_native_metallib,
-        "the build job does not upload the native metallib artifact"
-    );
-}
-
 #[test]
 fn every_tier_lane_applies_its_kind_and_archive_filters() {
     let workflow = workflow_contract();
@@ -212,7 +177,12 @@ fn every_tier_lane_applies_its_kind_and_archive_filters() {
         "the unit lane lost its lib-kind filter"
     );
     let build_steps = steps_of(required_job(&workflow, "rust-core"), "rust-core");
-    assert_unit_lane_ships_the_native_metallib(&unit_steps, unit_text, &build_steps);
+    assert_unit_lane_reads_the_metallib_from_its_archive(
+        &unit_steps,
+        unit_text,
+        &build_steps,
+        &nextest_configuration_text(),
+    );
     let integration_steps = steps_of(
         required_job(&workflow, "integration-tests"),
         "integration-tests",
@@ -355,10 +325,13 @@ fn assert_verified_nextest_provisioning(provision_step: &Value, job_id: &str) ->
 }
 
 // The per-test hang budget stays configured for archive runs.
+fn nextest_configuration_text() -> String {
+    std::fs::read_to_string(contract_support::repository_root().join(".config/nextest.toml"))
+        .expect("the nextest configuration should be readable")
+}
+
 fn assert_nextest_configuration_keeps_archive_budgets() {
-    let nextest_configuration =
-        std::fs::read_to_string(contract_support::repository_root().join(".config/nextest.toml"))
-            .expect("the nextest configuration should be readable");
+    let nextest_configuration = nextest_configuration_text();
     assert!(
         nextest_configuration.contains("slow-timeout")
             && nextest_configuration.contains("terminate-after")

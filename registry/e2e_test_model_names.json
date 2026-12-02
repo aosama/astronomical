@@ -1,6 +1,7 @@
 {
   "dense_drafting": "Qwen3.8-27B-MLX-4bit-vision-DFLASH2",
   "dense_vision": "Ternary-Bonsai-2-9B-mlx-2bit",
+  "optiq_ornith_dflash2": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
   "flux2_klein": "FLUX.2-klein-4B",
   "flux2_klein_4bit": "flux2-klein-4b-4bit",
   "lane_mixing_sparse_moe_streaming": "Qwen3.8-Flash-Next-4bit-mtp",

@@ -1,7 +1,9 @@
 import type { ProblemReportClient } from "../ProblemReportClient";
+import type { ReportActions } from "../ProblemReportCard";
 import type { SessionBridge } from "../SessionBridge";
 import type { AstroLibrary } from "./AstroLibrary";
 import { AstroHomeView } from "./AstroHomeView";
+import { GROUND_CONTROL_NAME } from "../groundcontrol/GroundControl";
 import { AstroProfile } from "./AstroProfile";
 import { GetStartedView } from "./GetStartedView";
 import { EngineWatch } from "./EngineWatch";
@@ -38,12 +40,16 @@ export class AstroCompanion {
   /** Settings was asked for before the profile was read, as when the menu
    * bar's "Settings…" opens a new chat window; start() opens it then. */
   private opensSettingsAfterLoad = false;
+  private isHelperConversationShown = false;
+  private readonly nameListeners: Array<(nickname: string) => void> = [];
 
   public constructor(init: {
     bridge: SessionBridge;
     library: AstroLibrary;
-    /** Reads and saves the problem report choice for Settings. */
+    /** Starts and dismisses the report Settings offers to write. */
     problemReports: ProblemReportClient;
+    /** Copies a report or opens the page it is posted on. */
+    reportActions: ReportActions;
     getStartedOverlay: HTMLElement;
     settingsOverlay: HTMLElement;
     emptyState: HTMLElement;
@@ -87,7 +93,7 @@ export class AstroCompanion {
       library: init.library,
       onStarterPrompt: (prompt) => this.prepareMessage(prompt),
     });
-    this.settings = this.makeSettings(init.settingsOverlay, init.library, init.problemReports);
+    this.settings = this.makeSettings(init.settingsOverlay, init.library, init.problemReports, init.reportActions);
     init.library.onModelInstalled(() => this.welcomeNewModel(init.onModelInstalled));
   }
 
@@ -144,11 +150,51 @@ export class AstroCompanion {
     this.settings.open();
   }
 
-  private makeSettings(overlay: HTMLElement, library: AstroLibrary, problemReports: ProblemReportClient): SettingsView {
+  /** Settings with a problem report already started, for "Report a
+   * problem" in the sidebar's corner menu. Before the saved profile is read
+   * it opens plain Settings the way ⌘, does. */
+  public openProblemReport(): void {
+    if (!this.hasLoadedProfile || this.getStarted.isOpen || this.settings.isOpen) {
+      this.openSettings();
+      return;
+    }
+    this.settings.openWithProblemReport();
+  }
+
+  /** The conversation Ground Control answers, or "" before the first one. */
+  public get groundControlConversationID(): string {
+    return this.profile.groundControlConversationID;
+  }
+
+  /** Remembers which conversation is Ground Control's, in this launch and
+   * the next, so "Get help" returns to it. */
+  public rememberGroundControlConversation(conversationID: string): void {
+    void this.remember(this.profile.withGroundControlConversation(conversationID));
+  }
+
+  /** The window moved to or from Ground Control's conversation: the name
+   * beside each answer, the message field's words and home follow. */
+  public showHelperConversation(isHelperConversation: boolean): void {
+    if (isHelperConversation === this.isHelperConversationShown) {
+      return;
+    }
+    this.isHelperConversationShown = isHelperConversation;
+    this.presentProfile();
+  }
+
+  /** Calls `listener` with the person's name now and whenever it changes,
+   * for the sidebar's corner. */
+  public onNameChange(listener: (nickname: string) => void): void {
+    this.nameListeners.push(listener);
+    listener(this.profile.nickname);
+  }
+
+  private makeSettings(overlay: HTMLElement, library: AstroLibrary, problemReports: ProblemReportClient, reportActions: ReportActions): SettingsView {
     return new SettingsView({
       overlay,
       library,
       problemReports,
+      reportActions,
       callbacks: {
         currentProfile: () => this.profile,
         saveNickname: (typedNickname) => this.remember(this.profile.withNickname(typedNickname)),
@@ -210,9 +256,20 @@ export class AstroCompanion {
 
   private presentProfile(): void {
     this.settings.refresh();
+    for (const nameListener of this.nameListeners) {
+      nameListener(this.profile.nickname);
+    }
+    // The helper's conversation always shows who is answering, even for
+    // someone who turned Astro off for a plain chat window.
+    const helperName = this.isHelperConversationShown ? GROUND_CONTROL_NAME : null;
     this.applyPresentation(
-      new TranscriptPersona({ isAstroShown: this.profile.isAstroShown, nickname: this.profile.nickname }),
+      new TranscriptPersona({ isAstroShown: this.profile.isAstroShown || helperName !== null, nickname: this.profile.nickname, helperName }),
     );
+    if (helperName !== null) {
+      this.home.showHelper(this.profile, helperName);
+      this.composerChrome.hide();
+      return;
+    }
     if (this.profile.isAstroShown) {
       this.home.show(this.profile);
       this.composerChrome.show();
@@ -235,6 +292,16 @@ export class AstroCompanion {
     this.composerField.focus();
     const caretPosition = this.composerField.value.length;
     this.composerField.setSelectionRange(caretPosition, caretPosition);
+  }
+
+  /** Whether the person already answered the one-time community invitation. */
+  public get hasAnsweredCommunityInvite(): boolean {
+    return this.profile.hasAnsweredCommunityInvite;
+  }
+
+  /** Remembers the answer, in this launch and the next. */
+  public recordCommunityInviteAnswered(): void {
+    void this.remember(this.profile.withCommunityInviteAnswered());
   }
 
   /** Keeps a change and redraws every view from it at once, then answers

@@ -41,6 +41,18 @@ pub(crate) fn alias_arguments(alias_text: &str) -> Vec<String> {
     alias_text.split_whitespace().map(str::to_owned).collect()
 }
 
+/// The alias's own command followed by the caller's extra arguments, for a
+/// selection that narrows nothing. cargo is handed this command instead of
+/// the alias name: a lane alias is `xtask lane-cargo NAME`, which makes cargo
+/// compile xtask into the workspace's target folder before anything runs,
+/// about 50 seconds on the CI build every lane waits on, although the xtask
+/// already running holds the same lane declarations.
+pub(crate) fn whole_alias_arguments(alias_text: &str, extra_arguments: &[String]) -> Vec<String> {
+    let mut cargo_arguments = alias_arguments(alias_text);
+    cargo_arguments.extend(extra_arguments.iter().cloned());
+    cargo_arguments
+}
+
 /// The alias's arguments followed by `extra_arguments`, narrowed to
 /// `selected_package_names`, or None when nothing would be compiled.
 pub(crate) fn narrowed_alias_arguments(

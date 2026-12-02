@@ -13,7 +13,6 @@ fn report_of_kind(problem: ProblemKind) -> ProblemReport {
         problem,
         facts: Vec::new(),
         recent_events: Vec::new(),
-        note: None,
     }
 }
 

@@ -6,6 +6,7 @@
 //! again the exact way when any layer's count was not zero.
 
 use crate::qwen3_5_core::model::target_forward_graph::Qwen3_5TargetForwardGraph;
+use crate::qwen3_5_text::expert_streaming::PageManifestHandouts;
 use std::cell::Cell;
 
 use mlx_bridge::MlxArray;

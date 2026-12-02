@@ -9,6 +9,8 @@
 //! - `memory_budget`: how much memory the family needs, and what it says
 //!   when a limit is too small.
 //! - `loaded_model`: the loaded model as the loop sees it.
+//! - `picture_tower`: the vision tower, run over a request's pictures at
+//!   its start and then let go.
 //! - `engine`: the engine's state on the MLX owner thread.
 //! - `model_loading`, `request_start`, `prompt_reading`, `reply_writing`:
 //!   the four things the loop asks an engine to do, in the order it asks.
@@ -19,6 +21,7 @@ mod loaded_model;
 mod memory_budget;
 mod model_loading;
 mod pack_artifact;
+mod picture_tower;
 mod prompt_reading;
 mod reply_writing;
 mod request_start;

@@ -5,7 +5,7 @@ import type { ConversationTool, ToolCallContext, ToolOutput } from "./Conversati
  * Past the limit further calls are refused with TOOL_ROUND_LIMIT_REASON, so
  * the model is told to answer with what it has instead of the turn ending
  * silently. */
-export const MAXIMUM_TOOL_ROUNDS_PER_TURN = 8;
+export const MAXIMUM_TOOL_ROUNDS_PER_TURN = 25;
 /** What a refused call tells the model once the round limit is reached. */
 export const TOOL_ROUND_LIMIT_REASON =
   "The tool limit for this answer has been reached. Do not call any more tools; answer with the information you already have.";

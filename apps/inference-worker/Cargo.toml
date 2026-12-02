@@ -30,7 +30,6 @@ workspace = true
 
 [features]
 performance-measurement = []
-performance_throughput = []
 serving-acceptance = []
 
 [dependencies]

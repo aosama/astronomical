@@ -24,8 +24,8 @@ pub struct Inkling2Capabilities {
 
 pub const INKLING2_CAPABILITIES: Inkling2Capabilities = Inkling2Capabilities {
     reasoning: true,
-    tool_calls: false,
-    images: false,
+    tool_calls: true,
+    images: true,
 };
 
 /// How discovery recognizes and reads a folder of this family.
@@ -68,7 +68,7 @@ pub fn discover_inkling2_model(model_directory: &Path, model_id: &str) -> Option
             context_window,
             max_input_tokens: context_window - 1,
             max_output_tokens: u32::from(u16::MAX),
-            supports_vision: INKLING2_CAPABILITIES.images,
+            supports_vision: INKLING2_CAPABILITIES.images && has_vision_tower(&config_value),
             supports_reasoning: INKLING2_CAPABILITIES.reasoning,
             supports_tool_calls: INKLING2_CAPABILITIES.tool_calls,
         }),
@@ -111,6 +111,14 @@ pub fn weight_file_sizes(model_directory: &Path) -> Vec<u64> {
 pub fn pack_revision(model_directory: &Path) -> String {
     let config_bytes = fs::read(model_directory.join("config.json")).unwrap_or_default();
     provenance_or_config_revision(model_directory, &config_bytes).1
+}
+
+/// Whether the pack carries a vision tower: a text-only pack takes no
+/// pictures, whatever the family serves.
+fn has_vision_tower(config_value: &serde_json::Value) -> bool {
+    config_value
+        .get("vision_config")
+        .is_some_and(serde_json::Value::is_object)
 }
 
 /// The context length the pack states for itself, when it is one a request

@@ -15,6 +15,14 @@ use crate::classify_scope::is_static_only_path;
 /// reaches Rust only when a package reads it, which the readers map shows.
 const NON_RUST_APPLICATION_FOLDERS: &[&str] = &["apps/thin-talk", "apps/astronomical-menu"];
 
+/// Data only xtask reads: the release speed ledgers and the reference set
+/// they are measured from. No package of the macOS Rust lanes opens them, so
+/// a ledger beside a code change adds nothing to the selection; xtask's
+/// ledger tests run on the Linux contracts lane (`release_speed_check_required`).
+/// Left unplaced, a pull request that only recorded a release's speed
+/// compiled and ran the whole workspace.
+const XTASK_ONLY_DATA_FOLDERS: &[&str] = &["registry/release_speed"];
+
 /// What a pull request's Rust tests must cover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RustTestSelection {
@@ -83,7 +91,10 @@ fn path_effect(
     if !package_names.is_empty() {
         return PathEffect::Packages(package_names);
     }
-    if is_static_only_path(changed_path) || is_in_non_rust_application(changed_path) {
+    if is_static_only_path(changed_path)
+        || is_beneath_one_of(changed_path, NON_RUST_APPLICATION_FOLDERS)
+        || is_beneath_one_of(changed_path, XTASK_ONLY_DATA_FOLDERS)
+    {
         return PathEffect::Ignored;
     }
     PathEffect::Everything
@@ -91,7 +102,9 @@ fn path_effect(
 
 /// A manifest change can move features that every package in the same cargo
 /// command shares, and the workspace settings reach every package, so either
-/// selects everything.
+/// selects everything. An edit to `.cargo/config.toml` that touches only
+/// comments or aliases no lane runs never arrives here: the classifier takes
+/// it out first (`paths_that_can_change_tests`).
 fn is_manifest_or_workspace_setting(changed_path: &str) -> bool {
     changed_path == "Cargo.toml"
         || changed_path.ends_with("/Cargo.toml")
@@ -117,9 +130,9 @@ fn readers_of(
     reader_names
 }
 
-fn is_in_non_rust_application(changed_path: &str) -> bool {
-    for application_folder in NON_RUST_APPLICATION_FOLDERS {
-        if is_same_or_beneath(changed_path, application_folder) {
+fn is_beneath_one_of(changed_path: &str, folders: &[&str]) -> bool {
+    for folder in folders {
+        if is_same_or_beneath(changed_path, folder) {
             return true;
         }
     }

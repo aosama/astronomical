@@ -1,9 +1,9 @@
-import type { ImageForModel } from "./ConversationTool";
+import type { ConversationTool, ImageForModel } from "./ConversationTool";
 import { Agent, type AgentEvent, type AgentMessage, type AgentTurnContext, type AgentTurnDecision, type BeforeToolCallResult } from "@earendil-works/pi-agent-core";
 import type { Message } from "@earendil-works/pi-ai";
 import { trimToContextBudget } from "./AgentContextTrimmer";
 import { agentHistory } from "./AgentHistoryReplay";
-import { agentTool, generatedImageModelNameFromToolResult, generatedImageNameFromToolResult } from "./AgentToolAdapter";
+import { agentTool, generatedImageModelNameFromToolResult, generatedImageNameFromToolResult, ranUnsuccessfullyFromToolResult } from "./AgentToolAdapter";
 import { ChatFailure } from "./ChatFailure";
 import { ChatFailureKind } from "./ChatFailureKind";
 import { ChatRole } from "./ChatRole";
@@ -11,7 +11,7 @@ import type { ChatStreamer, ChatStreamRequest } from "./ChatStreamer";
 import { DaemonClient } from "./DaemonClient";
 import { daemonModel } from "./DaemonModelDescription";
 import { DaemonStreamFunction } from "./DaemonStreamFunction";
-import { ToolCatalog } from "./ToolCatalog";
+import { type ConversationRole, type TurnSetup, roleFor } from "./roles/ConversationRole";
 import { MAXIMUM_TOOL_ROUNDS_PER_TURN, TOOL_ROUND_LIMIT_REASON } from "./ToolLimits";
 import { ToolStepTracker } from "./ToolStepTracker";
 
@@ -68,17 +68,20 @@ const RECALLED_IMAGE_LIMIT = 2;
 export class AgentTurnRunner implements ChatStreamer {
   public readonly stallTimeoutMilliseconds = TURN_STALL_TIMEOUT_MILLISECONDS;
   private readonly client: DaemonClient;
-  private readonly toolCatalog: ToolCatalog;
+  /** The assistants a conversation can have, the default last. */
+  private readonly roles: readonly ConversationRole[];
   private readonly generatedImageLoader: GeneratedImageLoader;
   private activeTurn: ActiveTurn | null = null;
 
-  public constructor(client: DaemonClient, toolCatalog: ToolCatalog, generatedImageLoader: GeneratedImageLoader = noGeneratedImages) {
+  public constructor(client: DaemonClient, roles: readonly ConversationRole[], generatedImageLoader: GeneratedImageLoader = noGeneratedImages) {
     this.client = client;
-    this.toolCatalog = toolCatalog;
+    this.roles = roles;
     this.generatedImageLoader = generatedImageLoader;
   }
 
-  public async streamChat(request: ChatStreamRequest): Promise<void> {
+  public async streamChat(askedRequest: ChatStreamRequest): Promise<void> {
+    const turnSetup = await roleFor(this.roles, askedRequest.conversationID).setUpTurn(askedRequest);
+    const request = turnSetup.request;
     const latestQuestion = request.messages[request.messages.length - 1];
     if (latestQuestion == null || latestQuestion.role !== ChatRole.USER) {
       throw new ChatFailure(ChatFailureKind.INVALID_REQUEST, "the conversation has no question to answer");
@@ -91,20 +94,21 @@ export class AgentTurnRunner implements ChatStreamer {
     // busy. This turn-scoped signal is aborted once the run ends, whatever
     // ended it, so no daemon request outlives its turn.
     const turnLifetime = new AbortController();
-    const streamFunction = new DaemonStreamFunction(this.client, turnLifetime.signal);
+    const streamFunction = new DaemonStreamFunction(this.client, turnLifetime.signal, turnSetup.temperature);
     const turnProgress: TurnProgress = {
-      toolSteps: new ToolStepTracker((toolName) => this.toolCatalog.labelFor(toolName)),
+      toolSteps: new ToolStepTracker((toolName) => turnSetup.toolCatalog.labelFor(toolName)),
       paragraphBreakPending: false,
       hasForwardedText: false,
       queuedMessageIDsByMessage: new Map(),
     };
-    const recalledImagesByName = await this.recallGeneratedImages(request);
+    const offeredTools = AgentTurnRunner.offeredTools(turnSetup);
+    const recalledImagesByName = await this.recallGeneratedImages(request, offeredTools.length > 0);
     // Recalling images waits on the host, before the stop listener below is
     // attached; a stop pressed meanwhile must still end the turn unsent.
     if (request.signal.aborted) {
       return;
     }
-    const agent = this.turnAgent(request, streamFunction, turnProgress, recalledImagesByName);
+    const agent = this.turnAgent(turnSetup, offeredTools, streamFunction, turnProgress, recalledImagesByName);
     const stopListening = agent.subscribe((event) => AgentTurnRunner.forwardEvent(event, request, turnProgress));
     this.activeTurn = { agent, progress: turnProgress };
     const stopTurn = (): void => {
@@ -148,16 +152,25 @@ export class AgentTurnRunner implements ChatStreamer {
    * it must answer and gets one more request to do so. If it calls tools even
    * then, the turn ends after that refused round.
    */
+  /** The tools this turn offers: the role's catalog, narrowed by what the
+   * model can do and, where the role allows it, the person's Tools switch.
+   * Worked out once a turn, since the instructions, the replayed history and
+   * the recalled images all depend on it. */
+  private static offeredTools(turnSetup: TurnSetup): readonly ConversationTool[] {
+    return turnSetup.toolCatalog.toolsForTurn({
+      modelSupportsToolCalls: turnSetup.request.modelSupportsToolCalls,
+      toolsEnabled: turnSetup.toolsSwitchApplies ? turnSetup.request.toolsEnabled : true,
+    });
+  }
+
   private turnAgent(
-    request: ChatStreamRequest,
+    turnSetup: TurnSetup,
+    offeredTools: readonly ConversationTool[],
     streamFunction: DaemonStreamFunction,
     turnProgress: TurnProgress,
     recalledImagesByName: ReadonlyMap<string, ImageForModel>,
   ): Agent {
-    const offeredTools = this.toolCatalog.toolsForTurn({
-      modelSupportsToolCalls: request.modelSupportsToolCalls,
-      toolsEnabled: request.toolsEnabled,
-    });
+    const request = turnSetup.request;
     const model = daemonModel(request.modelID);
     const refuseCallsPastTheLimit = async (): Promise<BeforeToolCallResult | undefined> =>
       turnProgress.toolSteps.completedRounds >= MAXIMUM_TOOL_ROUNDS_PER_TURN ? { block: true, reason: TOOL_ROUND_LIMIT_REASON } : undefined;
@@ -171,6 +184,7 @@ export class AgentTurnRunner implements ChatStreamer {
     };
     return new Agent({
       initialState: {
+        systemPrompt: turnSetup.instructions(offeredTools.map((offeredTool) => offeredTool.name)),
         model,
         tools: offeredTools.map((offeredTool) => agentTool(offeredTool, { conversationID: request.conversationID, modelID: request.modelID })),
         messages: agentHistory(request.messages.slice(0, -1), model, offeredTools.length > 0, recalledImagesByName),
@@ -187,14 +201,10 @@ export class AgentTurnRunner implements ChatStreamer {
    * Each image costs the model a large block of context on every turn, so
    * only the latest few come back; older ones keep their text result. An
    * image that cannot be read is left out rather than failing the turn. */
-  private async recallGeneratedImages(request: ChatStreamRequest): Promise<Map<string, ImageForModel>> {
+  private async recallGeneratedImages(request: ChatStreamRequest, offersTools: boolean): Promise<Map<string, ImageForModel>> {
     const recalledImagesByName = new Map<string, ImageForModel>();
     // Images ride on replayed tool steps, which are replayed only when the
     // turn offers tools; without them the images would be loaded for nothing.
-    const offersTools = this.toolCatalog.toolsForTurn({
-      modelSupportsToolCalls: request.modelSupportsToolCalls,
-      toolsEnabled: request.toolsEnabled,
-    }).length > 0;
     if (!request.modelAcceptsImages || !offersTools) {
       return recalledImagesByName;
     }
@@ -246,7 +256,7 @@ export class AgentTurnRunner implements ChatStreamer {
             event.toolCallId,
             event.toolName,
             event.result,
-            event.isError,
+            event.isError || ranUnsuccessfullyFromToolResult(event.result),
             {
               generatedImageName: generatedImageNameFromToolResult(event.result),
               generatedImageModelName: generatedImageModelNameFromToolResult(event.result),

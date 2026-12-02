@@ -3,15 +3,22 @@
 //!
 //! Routing and holding experts are separate. The [`Router`] says which
 //! experts a token uses. An [`ExpertStore`] says where those experts are.
-//! Today's store keeps every expert in memory; a store that brings experts
-//! in from the SSD answers the same question and nothing above it changes.
+//! One store keeps every expert in memory; another keeps them on the SSD
+//! and holds the ones in use in the `astro_expert_cache`. Both answer the
+//! same question, so nothing above them differs.
 
 mod expert_mixture;
+mod expert_pack_sources;
+mod expert_page;
 mod expert_store;
 mod in_memory_experts;
+mod packed_experts;
 mod router;
+mod ssd_streamed_experts;
 
 pub(crate) use expert_mixture::{LayerExperts, routed_expert_mixture};
+pub(crate) use expert_pack_sources::LayerExpertSources;
 pub(crate) use expert_store::ExpertStore;
 pub(crate) use in_memory_experts::InMemoryExperts;
 pub(crate) use router::Router;
+pub(crate) use ssd_streamed_experts::SsdStreamedExperts;

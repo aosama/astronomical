@@ -19,7 +19,7 @@ workspace = true
 
 [features]
 default = []
-direct-mlx = ["text-generation/direct-mlx", "dep:neural-engine", "dep:graph-host-step", "graph-host-step/direct-mlx", "dep:runtime-integration", "dep:mlx-bridge", "dep:mlx-c-fork", "jangtq2-qwen35/direct-mlx", "engine-core/direct-mlx", "model-primitives/direct-mlx", "artifact-validation/direct-mlx"]
+direct-mlx = ["text-generation/direct-mlx", "dep:neural-engine", "dep:graph-host-step", "graph-host-step/direct-mlx", "dep:runtime-integration", "dep:mlx-bridge", "dep:mlx-c-fork", "dep:astro-expert-cache", "astro-expert-cache/direct-mlx", "jangtq2-qwen35/direct-mlx", "engine-core/direct-mlx", "model-primitives/direct-mlx", "artifact-validation/direct-mlx"]
 
 # The Qwen 3.5 family (issue #2340). One-way edge: nothing here may depend on
 # model-serving or on the decision models above it;
@@ -30,6 +30,8 @@ direct-mlx = ["text-generation/direct-mlx", "dep:neural-engine", "dep:graph-host
 metal-kernel-declarations = { path = "../../../foundation/metal-kernel-declarations" }
 artifact-validation = { path = "../../../foundation/artifact-validation" }
 config = { path = "../../../foundation/config" }
+# The astro_expert_cache tables and policy, holding this family's expert page.
+astro-expert-cache = { path = "../../../engine/astro-expert-cache", optional = true }
 engine-core = { path = "../../../engine/engine-core" }
 expert-atlas = { path = "../../../engine/expert-atlas" }
 expert-record-reader = { path = "../../../engine/expert-record-reader" }

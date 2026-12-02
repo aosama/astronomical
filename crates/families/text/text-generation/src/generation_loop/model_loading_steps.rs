@@ -101,7 +101,7 @@ pub type AstroSsdPromptCacheContractResolver =
     ) -> Result<AstroSsdPromptCacheModelContract, AstroSsdPromptCacheModelContractError>;
 
 /// Resolves the persistent astro SSD prompt cache model-state storage contract from
-/// the model's `astro_decoder_state_cache` layout, position budget, active memory limit,
+/// the model's persistence layout, position budget, active memory limit,
 /// and the request's chunking overrides.
 fn resolve_astro_ssd_prompt_cache_model_contract(
     astro_ssd_prompt_cache_disk_store_config: &AstroSsdPromptCacheDiskStoreConfig,
@@ -114,7 +114,7 @@ fn resolve_astro_ssd_prompt_cache_model_contract(
     let contract_inputs = PromptCacheContractInputs {
         model_id: resolved_model_id.to_owned(),
         model_revision: resolved_model_revision.to_owned(),
-        astro_decoder_state_cache_layout: model.astro_decoder_state_cache_layout().clone(),
+        astro_decoder_state_cache_layout: model.astro_ssd_prompt_cache_persistence_layout().clone(),
         maximum_context_token_count: model.maximum_position_count() as usize,
         active_memory_limit_bytes: model.runtime().memory_limits().active_memory_limit_bytes()
             as u64,

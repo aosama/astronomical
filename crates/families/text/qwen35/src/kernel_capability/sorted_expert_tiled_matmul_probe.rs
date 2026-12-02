@@ -10,8 +10,8 @@
 //! `gather_qmm` for down), and asks for the same values to the bit at both
 //! the SwiGLU and the down output.
 //!
-//! Each weight width is its own family, proven on its own: a 6-bit failure
-//! never takes away the 4-bit kernels, and the reverse.
+//! Each weight width is its own family, proven on its own: a failure at one
+//! width never takes away the kernels of another.
 
 use mlx_bridge::{MlxArray, MlxCompiledSwiGlu, MlxDtype};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
@@ -25,6 +25,10 @@ use crate::sorted_expert_matmul::{
     tiled_sorted_expert_matmul,
 };
 
+/// Registry identifier of the tiled sorted-expert kernels on 2-bit stacks.
+pub const SORTED_EXPERT_TILED_MATMUL_2BIT: CustomMetalKernelFamily =
+    CustomMetalKernelFamily::new("sorted_expert_tiled_matmul_2bit");
+
 /// Registry identifier of the tiled sorted-expert kernels on 4-bit stacks.
 pub const SORTED_EXPERT_TILED_MATMUL: CustomMetalKernelFamily =
     CustomMetalKernelFamily::new("sorted_expert_tiled_matmul");
@@ -34,7 +38,8 @@ pub const SORTED_EXPERT_TILED_MATMUL_6BIT: CustomMetalKernelFamily =
     CustomMetalKernelFamily::new("sorted_expert_tiled_matmul_6bit");
 
 /// Each family with the weight width it proves.
-pub const SORTED_EXPERT_TILED_MATMUL_FAMILIES: [(CustomMetalKernelFamily, i32); 2] = [
+pub const SORTED_EXPERT_TILED_MATMUL_FAMILIES: [(CustomMetalKernelFamily, i32); 3] = [
+    (SORTED_EXPERT_TILED_MATMUL_2BIT, 2),
     (SORTED_EXPERT_TILED_MATMUL, 4),
     (SORTED_EXPERT_TILED_MATMUL_6BIT, 6),
 ];

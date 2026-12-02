@@ -8,7 +8,9 @@
 //! and read the messages the model opens itself.
 
 mod chat_format;
+mod content_neutralising;
 mod conversation;
+mod picture_prompt;
 mod processor;
 mod reply_reader;
 

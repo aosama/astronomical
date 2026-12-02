@@ -15,6 +15,7 @@
 
 #[cfg(feature = "direct-mlx")]
 pub mod astro_ssd_prompt_cache_capture;
+pub mod astro_ssd_prompt_cache_visual_identity;
 pub mod decoder_state;
 #[cfg(feature = "direct-mlx")]
 pub mod engine_errors;

@@ -21,8 +21,26 @@ use super::disk_store_file::{
     AstroSsdPromptCacheFileKind, open_without_following_symlinks,
     remove_astro_ssd_prompt_cache_owned_directory_or_confirm_absent, validate_current_file_header,
 };
-use super::disk_store_index::TrackedAstroSsdPromptCacheBlock;
+use super::disk_store_index::{TrackedAstroSsdPromptCacheBlock, TrackedAstroSsdPromptCacheFile};
 use super::host_state_tensor::{AstroSsdPromptCacheHostTensors, copy_state_tensors_to_host};
+
+/// A missing path is a deleted file. `None` means the index does not claim
+/// that file, which completeness already judged.
+fn tracked_state_files_still_exist(tracked_block: &TrackedAstroSsdPromptCacheBlock) -> bool {
+    tracked_state_file_still_exists(tracked_block.sequence_state_file.as_ref())
+        && tracked_state_file_still_exists(tracked_block.boundary_state_file.as_ref())
+}
+
+fn tracked_state_file_still_exists(tracked_file: Option<&TrackedAstroSsdPromptCacheFile>) -> bool {
+    match tracked_file {
+        None => true,
+        Some(tracked_file) => match std::fs::symlink_metadata(&tracked_file.file_path) {
+            Ok(_) => true,
+            Err(metadata_error) if metadata_error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => true,
+        },
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AstroSsdPromptCachePublicationOutcome {
@@ -124,22 +142,33 @@ impl AstroSsdPromptCacheDiskStore {
         Ok(AstroSsdPromptCachePublicationOutcome::Published)
     }
 
-    /// Whether the index already holds `block_hash` with every state file the
-    /// model requires, so capturing it again would only repeat the write.
-    /// Deliberately does not wait for queued blocks: the engine thread asks
-    /// this between queueing blocks, and a block still queued is simply
-    /// queued again and found complete by the writer.
+    /// Whether `block_hash` is durable right now, so capturing it again would
+    /// only repeat the write. The index is not authority: a directory removed
+    /// while this process is live used to stay "complete" here, and the next
+    /// request skipped the rewrite. Deliberately does not wait for queued
+    /// blocks: the engine thread asks this between queueing blocks, and a
+    /// block still queued is simply queued again and found complete by the writer.
     #[must_use]
     pub fn holds_complete_block(&self, block_hash: &[u8; 32]) -> bool {
-        self.lock_tracked_files()
-            .block(block_hash)
-            .is_some_and(|tracked_block| {
-                existing_block_completeness(
-                    self.model_contract.has_sequence_state(),
-                    self.model_contract.has_boundary_state(),
-                    tracked_block,
-                ) == ExistingBlockCompleteness::Complete
-            })
+        let _write_operation_guard = self.lock_write_operations();
+        let Ok(Some(tracked_block)) = self.indexed_block_still_on_disk(block_hash) else {
+            return false;
+        };
+        if existing_block_completeness(
+            self.model_contract.has_sequence_state(),
+            self.model_contract.has_boundary_state(),
+            &tracked_block,
+        ) != ExistingBlockCompleteness::Complete
+        {
+            return false;
+        }
+        if tracked_state_files_still_exist(&tracked_block) {
+            return true;
+        }
+        // A directory can outlive a deleted state file. Drop the whole block
+        // so publication writes it again instead of refusing a topology mismatch.
+        self.lock_tracked_files().remove_block(block_hash);
+        false
     }
 
     fn validate_publication_request(

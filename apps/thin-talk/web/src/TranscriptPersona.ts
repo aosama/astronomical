@@ -6,10 +6,14 @@
 export class TranscriptPersona {
   public readonly isAstroShown: boolean;
   public readonly nickname: string;
+  /** Who answers in this conversation when it is not Astro: "Ground
+   * Control" in the helper's conversation, null everywhere else. */
+  public readonly helperName: string | null;
 
-  public constructor(init: { isAstroShown: boolean; nickname: string }) {
+  public constructor(init: { isAstroShown: boolean; nickname: string; helperName?: string | null }) {
     this.isAstroShown = init.isAstroShown;
     this.nickname = init.nickname;
+    this.helperName = init.helperName ?? null;
   }
 
   public static classic(): TranscriptPersona {
@@ -19,6 +23,6 @@ export class TranscriptPersona {
   /** A stable string for render signatures: a changed persona redraws every
    * message, an unchanged one redraws none. */
   public signature(): string {
-    return JSON.stringify([this.isAstroShown, this.nickname]);
+    return JSON.stringify([this.isAstroShown, this.nickname, this.helperName]);
   }
 }

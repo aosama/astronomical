@@ -25,10 +25,14 @@ mod weight_arrays;
 
 pub(crate) use array_ops::forward_error;
 pub(crate) use forward_pass::GraphEvaluation;
-pub(crate) use language_model::LanguageModel;
-pub(crate) use precision::wide_scalar;
+pub(crate) use language_model::{ExpertPlacement, LanguageModel};
+pub(crate) use precision::{narrowed, wide_scalar, widened};
+pub(crate) use tensors::{PackTensors, TensorScope};
+pub(crate) use weight_arrays::{WeightArrays, byte_count_of};
 
 #[cfg(test)]
 mod language_model_tests;
+#[cfg(all(test, feature = "direct-mlx"))]
+mod ssd_streamed_model_tests;
 #[cfg(test)]
 mod synthetic_pack;

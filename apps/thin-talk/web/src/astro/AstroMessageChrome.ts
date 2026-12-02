@@ -73,8 +73,10 @@ export class AstroMessageChrome implements MessageChrome {
     const caret = message.state === ChatMessageState.STREAMING ? '<span class="message__streaming-caret"></span>' : "";
     return (
       `<div class="message__meta message__meta--astro">` +
-      `<span class="message__role">Astro</span>` +
-      `<span class="astro-skill-tag astro-skill-tag--${skill}" data-testid="astro-skill-tag">${CONVERSATION_SKILL_LABELS[skill]}</span>` +
+      `<span class="message__role">${this.escapeHtml(this.persona.helperName ?? "Astro")}</span>` +
+      // The skill tag says which of Astro's skills answered; the helper has
+      // one job, so its name stands alone.
+      (this.persona.helperName === null ? `<span class="astro-skill-tag astro-skill-tag--${skill}" data-testid="astro-skill-tag">${CONVERSATION_SKILL_LABELS[skill]}</span>` : "") +
       `<span class="message__state">${stateWordsHtml(statusText, mood === AstroMood.THINKING ? MODEL_LOADING_WORDS : null)}${caret}</span>` +
       `</div>`
     );

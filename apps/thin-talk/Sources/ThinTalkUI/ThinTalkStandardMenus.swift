@@ -93,6 +93,21 @@ enum ThinTalkStandardMenus {
       let openHelp: @MainActor () -> Void = { NSWorkspace.shared.open(helpURL) }
       helpMenu.addItem(closureItem("\(hostActions.applicationName) Help", "?", openHelp))
     }
+    var communityItems: [NSMenuItem] = []
+    if let communityURL = hostActions.communityURL {
+      let openCommunity: @MainActor () -> Void = { NSWorkspace.shared.open(communityURL) }
+      communityItems.append(closureItem("Join the Community on Discord", "", openCommunity))
+    }
+    if let problemReportURL = hostActions.problemReportURL {
+      let openProblemReports: @MainActor () -> Void = { NSWorkspace.shared.open(problemReportURL) }
+      communityItems.append(closureItem("Report a Problem on GitHub", "", openProblemReports))
+    }
+    if !communityItems.isEmpty && !helpMenu.items.isEmpty {
+      helpMenu.addItem(.separator())
+    }
+    for communityItem in communityItems {
+      helpMenu.addItem(communityItem)
+    }
     return helpMenu
   }
 

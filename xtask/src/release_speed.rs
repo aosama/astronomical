@@ -10,6 +10,8 @@
 //!
 //! The catalog does not publish these figures.
 
+#[path = "release_speed/speed_at_a_glance.rs"]
+mod speed_at_a_glance;
 #[path = "release_speed/speed_comparison.rs"]
 mod speed_comparison;
 #[path = "release_speed/speed_ledger.rs"]

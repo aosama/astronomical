@@ -9,8 +9,6 @@
 
 use std::sync::{Arc, OnceLock, RwLock};
 
-use crate::ResolvedRuntimeConfig;
-
 use super::{
     CatalogModelName, MacDescription, ProblemKind, ProblemReport, ProblemReportDesk, ReportFact,
 };
@@ -19,10 +17,8 @@ static REGISTERED_REPORT_SINK: OnceLock<ReportSink> = OnceLock::new();
 
 pub(crate) struct ReportSink {
     problem_report_desk: Arc<ProblemReportDesk>,
-    live_config: Arc<RwLock<ResolvedRuntimeConfig>>,
     catalog_huggingface_ids: Vec<String>,
     mac: MacDescription,
-    runtime_handle: tokio::runtime::Handle,
 }
 
 impl ReportSink {
@@ -46,33 +42,15 @@ impl ReportSink {
             problem,
             facts: Vec::new(),
             recent_events: super::recent_flight_event_lines(),
-            note: None,
         }
-    }
-
-    fn problem_report_choice(&self) -> config::ProblemReportChoice {
-        self.live_config
-            .read()
-            .map(|resolved_runtime_config| {
-                resolved_runtime_config
-                    .sharing_settings
-                    .problem_report_choice
-            })
-            .unwrap_or_default()
     }
 }
 
-/// Registers the engine's one sink. It is skipped, and problems are not
-/// reported, when this Mac cannot be described or no async runtime runs.
 pub(crate) fn register_report_sink(
     problem_report_desk: Arc<ProblemReportDesk>,
-    live_config: Arc<RwLock<ResolvedRuntimeConfig>>,
     download_catalog: &download_catalog::DownloadCatalog,
 ) {
-    let (Some(mac), Ok(runtime_handle)) = (
-        MacDescription::read_this_mac(),
-        tokio::runtime::Handle::try_current(),
-    ) else {
+    let Some(mac) = MacDescription::read_this_mac() else {
         tracing::warn!("problem reports are off: this Mac could not be described");
         return;
     };
@@ -82,10 +60,8 @@ pub(crate) fn register_report_sink(
     }
     let report_sink = ReportSink {
         problem_report_desk,
-        live_config,
         catalog_huggingface_ids,
         mac,
-        runtime_handle,
     };
     let _ = REGISTERED_REPORT_SINK.set(report_sink);
 }
@@ -107,13 +83,7 @@ pub(crate) fn report_problem_with_facts(
     };
     let mut problem_report = report_sink.build_report(problem, model_id);
     problem_report.facts = facts;
-    let problem_report_choice = report_sink.problem_report_choice();
-    let problem_report_desk = Arc::clone(&report_sink.problem_report_desk);
-    report_sink.runtime_handle.spawn(async move {
-        problem_report_desk
-            .offer(problem_report, problem_report_choice)
-            .await;
-    });
+    report_sink.problem_report_desk.offer(problem_report);
 }
 
 /// A failed model load, if it is worth a report.

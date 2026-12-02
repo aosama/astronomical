@@ -2,8 +2,9 @@
 //!
 //! Each answer here is the plain one, and each has a reason: with every
 //! weight kept in memory there is no governor to consult before a forward,
-//! nothing to evict for injected input, no reply record to keep, and the
-//! `astro_ssd_prompt_cache` does not carry this family's request memory.
+//! nothing to evict for injected input, no reply record to keep, and
+//! nothing to lease or reclaim around a restore or a save of the
+//! `astro_ssd_prompt_cache`, whose steps are the shell's own.
 //! A hook moves out of this file in the change that gives it work.
 
 use engine_core::InferenceEngineError;
@@ -84,8 +85,7 @@ impl TextInputInjectionHooks for Inkling2InferenceExecution {
     }
 }
 
-/// Nothing is restored from or saved to the `astro_ssd_prompt_cache` until
-/// its blocks carry the request memory, so the defaults stand.
+/// No memory governor leases room for a restore, so the defaults stand.
 impl TextAstroSsdPromptCacheRestoreHooks for Inkling2InferenceExecution {}
 
 impl TextAstroSsdPromptCacheCapture for Inkling2InferenceExecution {

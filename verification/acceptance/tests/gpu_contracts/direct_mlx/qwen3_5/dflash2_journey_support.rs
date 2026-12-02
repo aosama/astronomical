@@ -167,47 +167,42 @@ impl UniformStream {
     }
 }
 
-/// Romeo and Juliet words that, with the continuation instruction, make about
-/// 2,000 prompt tokens. A dense target reads a prompt at about 250 tokens a
-/// second, so a longer story only adds waiting to every decode that reads it.
-const DENSE_STORY_PROMPT_WORD_COUNT: usize = 1_480;
-/// About 10,000 prompt tokens, the size the serving throughput journey sends,
-/// for a mixture-of-experts target, which reads its prompt far faster.
-const SPARSE_STORY_PROMPT_WORD_COUNT: usize = 7_400;
-pub(crate) const STORY_INSTRUCTION: &str =
-    "Continue the supplied Romeo and Juliet story above for approximately 500 tokens.";
+/// Characters of the coding fixture (AGENTS.md) that make about 2,000 prompt tokens
+/// (it packs about 4 characters a token). A dense target reads
+/// a prompt at about 250 tokens a second, so a longer one only adds waiting
+/// to every decode that reads it.
+const DENSE_LONG_CODE_PROMPT_CHARACTERS: usize = 8_000;
+/// About 5,000 prompt tokens, the long prompt every measurement uses, for
+/// a mixture-of-experts target, which reads its prompt far faster.
+const SPARSE_LONG_CODE_PROMPT_CHARACTERS: usize = 20_000;
 
-/// The story every DFlash journey continues: a Romeo and Juliet excerpt and
-/// the continuation instruction, sized by the configured target's kind. It
-/// is the one long-reply cell the journeys keep; a short chat question adds
-/// nothing the story does not cover.
-pub(crate) fn story_prompt() -> &'static str {
-    static STORY_PROMPT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    STORY_PROMPT.get_or_init(|| {
-        let word_count = if configured_target_is_dense() {
-            DENSE_STORY_PROMPT_WORD_COUNT
-        } else {
-            SPARSE_STORY_PROMPT_WORD_COUNT
-        };
-        let words: Vec<&str> =
-            include_str!("../../../fixtures/model_metrics_10000_romeo_and_juliet_words.txt")
-                .split_whitespace()
-                .take(word_count)
-                .collect();
-        format!("{}\n\n{STORY_INSTRUCTION}", words.join(" "))
-    })
+/// The long prompt every DFlash journey continues: the coding fixture, sized
+/// by the configured target's kind. Code is the only work the journeys
+/// measure, because writing code is what most people use Astronomical for.
+pub(crate) fn long_code_prompt() -> &'static str {
+    let source_code_text = include_str!("../../../fixtures/synthetic_coding_fixture.txt");
+    let character_count = if configured_target_is_dense() {
+        DENSE_LONG_CODE_PROMPT_CHARACTERS
+    } else {
+        SPARSE_LONG_CODE_PROMPT_CHARACTERS
+    };
+    match source_code_text.char_indices().nth(character_count) {
+        Some((byte_index, _)) => &source_code_text[..byte_index],
+        None => source_code_text,
+    }
 }
 
-/// The story as a chat turn at `temperature_thousandths`, at the engine's
-/// own tree budget.
-pub(crate) fn story_cell(
+/// The long source as a raw completion at `temperature_thousandths` (0.7
+/// is the temperature code is written at; 0 is a greedy diagnostic), at the
+/// engine's own tree budget.
+pub(crate) fn long_code_cell(
     label: &'static str,
     temperature_thousandths: u16,
 ) -> super::dflash2_kept_per_round::Cell {
     super::dflash2_kept_per_round::Cell {
         label,
-        prompt: story_prompt(),
-        is_raw_completion: false,
+        prompt: long_code_prompt(),
+        is_raw_completion: true,
         temperature_thousandths,
         minimum_kept_per_round: 0.0,
         node_budget: super::dflash2_kept_per_round::ENGINE_NODE_BUDGET,

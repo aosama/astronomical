@@ -4,6 +4,7 @@
 //! chunk and a reply token differ only in how many tokens they hand it and
 //! in what the request already remembers, so the two cannot drift apart.
 
+#[cfg(test)]
 use std::path::Path;
 
 use mlx_bridge::MlxArray;
@@ -11,12 +12,12 @@ use model_primitives::PerformanceAttribution;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::array_ops::forward_error;
-use super::experts::{ExpertStore, InMemoryExperts};
+use super::experts::{ExpertStore, InMemoryExperts, LayerExpertSources, SsdStreamedExperts};
 use super::forward_pass::{ForwardPass, GraphEvaluation};
 use super::layer::{ForwardContext, Layer};
 use super::loop_messages::{LoopMessages, MessageBank};
 use super::output_head::OutputHead;
-use super::tensors::PackTensors;
+use super::tensors::{PackTensors, TensorScope};
 use super::token_embedding::TokenEmbedding;
 use super::weight_arrays::{WeightArrays, byte_count_of};
 use crate::pack::PackDescription;
@@ -27,6 +28,16 @@ use crate::request_memory::Inkling2RequestMemory;
 /// projection onto the vocabulary.
 const LANGUAGE_MODEL_TENSORS: &str = "model.language_model";
 const VOCABULARY_PROJECTION_TENSORS: &str = "lm_head";
+
+/// Where a loaded model keeps its routed experts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExpertPlacement {
+    /// Every expert in memory.
+    InMemory,
+    /// Experts on the SSD, with up to `held_expert_bytes` of the ones in
+    /// use held in the `astro_expert_cache`.
+    StreamedFromSsd { held_expert_bytes: u64 },
+}
 
 pub(crate) struct LanguageModel {
     description: PackDescription,
@@ -41,26 +52,50 @@ pub(crate) struct LanguageModel {
 
 impl LanguageModel {
     /// Opens the pack in `model_directory`. Weights stay lazy until the
-    /// first forward reads them.
+    /// first forward reads them. Serving assembles from the description its
+    /// artifact already read; tests open a synthetic pack whole.
+    #[cfg(test)]
     pub(crate) fn load(
         runtime: &MlxRuntime,
         model_directory: &Path,
     ) -> Result<Self, MlxRuntimeError> {
+        Self::load_placing_experts(runtime, model_directory, ExpertPlacement::InMemory)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn load_placing_experts(
+        runtime: &MlxRuntime,
+        model_directory: &Path,
+        expert_placement: ExpertPlacement,
+    ) -> Result<Self, MlxRuntimeError> {
         let description = PackDescription::read(model_directory)
             .map_err(|unservable| loading_error(unservable.to_string()))?;
-        Self::assemble(description, &PackTensors::open(runtime, model_directory)?)
+        Self::assemble(
+            description,
+            &PackTensors::open(runtime, model_directory)?,
+            expert_placement,
+        )
     }
 
     /// Builds every part from the pack's tensors.
     pub(crate) fn assemble(
         description: PackDescription,
         tensors: &PackTensors<'_>,
+        expert_placement: ExpertPlacement,
     ) -> Result<Self, MlxRuntimeError> {
         let model_tensors = tensors.scope(LANGUAGE_MODEL_TENSORS);
         let mut layer_tensors = Vec::with_capacity(description.layers.len());
+        let mut layer_tensor_prefixes = Vec::with_capacity(description.layers.len());
         for layer_index in 0..description.layers.len() {
             layer_tensors.push(model_tensors.scope(&format!("layers.{layer_index}")));
+            layer_tensor_prefixes.push(format!("{LANGUAGE_MODEL_TENSORS}.layers.{layer_index}"));
         }
+        let experts = expert_store(
+            tensors,
+            &layer_tensors,
+            &layer_tensor_prefixes,
+            expert_placement,
+        )?;
         let mut layers = Vec::with_capacity(description.layers.len());
         for (layer_index, layer_description) in description.layers.iter().enumerate() {
             layers.push(Layer::load(
@@ -84,7 +119,7 @@ impl LanguageModel {
                 &tensors.scope(VOCABULARY_PROJECTION_TENSORS),
                 &description,
             )?,
-            experts: Box::new(InMemoryExperts::load(&layer_tensors)?),
+            experts,
             description,
         })
     }
@@ -215,7 +250,7 @@ impl LanguageModel {
         Ok(())
     }
 
-    /// The bytes of every weight the forward reads.
+    /// The bytes of every weight held in memory from load on.
     pub(crate) fn payload_bytes(&self) -> u64 {
         let mut payload_bytes = 0_u64;
         for weight_group in self.weight_groups() {
@@ -224,12 +259,67 @@ impl LanguageModel {
         payload_bytes
     }
 
-    /// The bytes of the routed experts alone.
+    /// The bytes of the routed experts alone, held in memory or not.
     pub(crate) fn expert_payload_bytes(&self) -> u64 {
         self.experts.complete_payload_bytes()
     }
+
+    /// The bytes of every weight but the routed experts.
+    pub(crate) fn other_weight_payload_bytes(&self) -> u64 {
+        let mut held_expert_bytes_at_load = 0_u64;
+        for layer_index in 0..self.layers.len() {
+            held_expert_bytes_at_load = held_expert_bytes_at_load
+                .saturating_add(byte_count_of(&self.experts.held_arrays(layer_index)));
+        }
+        self.payload_bytes()
+            .saturating_sub(held_expert_bytes_at_load)
+    }
+
+    /// The bytes of the layer with the most expert bytes: what a prompt
+    /// chunk may read for itself when experts stream from the SSD.
+    pub(crate) fn largest_layer_expert_bytes(&self) -> u64 {
+        self.experts.largest_layer_payload_bytes()
+    }
+
+    /// The expert bytes held in memory right now.
+    pub(crate) fn held_expert_bytes(&self) -> u64 {
+        self.experts.held_payload_bytes()
+    }
+
+    /// Holds at most `held_expert_bytes` of experts from here on.
+    pub(crate) fn hold_experts_at_most(
+        &self,
+        runtime: &MlxRuntime,
+        held_expert_bytes: u64,
+    ) -> Result<(), MlxRuntimeError> {
+        self.experts.hold_at_most(runtime, held_expert_bytes)
+    }
 }
 
+/// The store that keeps the experts where `expert_placement` says.
+fn expert_store(
+    tensors: &PackTensors<'_>,
+    layer_tensors: &[TensorScope<'_, '_>],
+    layer_tensor_prefixes: &[String],
+    expert_placement: ExpertPlacement,
+) -> Result<Box<dyn ExpertStore>, MlxRuntimeError> {
+    match expert_placement {
+        ExpertPlacement::InMemory => Ok(Box::new(InMemoryExperts::load(layer_tensors)?)),
+        ExpertPlacement::StreamedFromSsd { held_expert_bytes } => {
+            let (model_directory, weight_file_names) = tensors.weight_files();
+            Ok(Box::new(SsdStreamedExperts::new(
+                LayerExpertSources::read_all(
+                    model_directory,
+                    weight_file_names,
+                    layer_tensor_prefixes,
+                )?,
+                held_expert_bytes,
+            )))
+        }
+    }
+}
+
+#[cfg(test)]
 fn loading_error(description: String) -> MlxRuntimeError {
     MlxRuntimeError::RuntimeOperation {
         operation: "load the Inkling 2 model",

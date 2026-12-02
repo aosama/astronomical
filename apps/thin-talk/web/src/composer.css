@@ -385,7 +385,8 @@
 
 /* The problem report card sits under the failure banner. Quiet surface,
    not danger red: the failure already said what went wrong, and this card
-   is an offer the person may decline. */
+   is an offer the person may dismiss. The one-time community invitation
+   uses the same surface. */
 .problem-report {
   flex: 0 0 auto;
   margin: 0 24px 8px;
@@ -431,16 +432,10 @@
   overflow: auto;
 }
 
-.problem-report__always {
-  display: block;
-  margin: 8px 0 0;
-  color: var(--ink-2);
-  font-size: 14px;
-}
-
 .problem-report__actions {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 8px;
 }
@@ -449,6 +444,19 @@
 .problem-report__send {
   padding: 6px 16px;
   border-radius: 10px;
+  font: inherit;
+  font-size: 15px;
+  cursor: default;
+}
+
+/* Dismiss sits apart at the left as plain words: closing the card is not
+   one of the ways to pass the report on. */
+.problem-report__dismiss {
+  margin-right: auto;
+  padding: 6px 4px;
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
   font: inherit;
   font-size: 15px;
   cursor: default;
@@ -479,4 +487,46 @@
   font: inherit;
   font-size: 14px;
   resize: vertical;
+}
+
+/* The work folder button grows from an icon to an icon and a name once a
+   folder is chosen, so the name is read at a glance without a tooltip. */
+.composer__work-folder {
+  width: auto;
+  min-width: 32px;
+  max-width: 200px;
+  padding: 0 9px;
+}
+
+/* Drawn as an outline like the buttons beside it; a path without these is
+   filled solid. */
+.composer__work-folder svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.composer__work-folder[hidden] {
+  display: none;
+}
+
+.composer__work-folder-name {
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer__work-folder-name[hidden] {
+  display: none;
+}
+
+/* Ground Control has its own tools and no work folder. */
+#app.app--helper .composer__work-folder {
+  display: none;
 }

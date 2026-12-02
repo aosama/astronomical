@@ -5,4 +5,5 @@ mod menu_status;
 mod observatory_assets;
 mod observatory_contracts;
 mod observatory_download_models;
+mod problem_reports;
 mod support;

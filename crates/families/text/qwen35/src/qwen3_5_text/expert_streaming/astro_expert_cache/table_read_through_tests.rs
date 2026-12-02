@@ -3,6 +3,7 @@
 //! table first, and a route that would need a larger table is refused with
 //! the table as it was.
 
+use crate::qwen3_5_text::expert_streaming::LayerSlotStorageFiller;
 use serial_test::file_serial;
 
 use super::direct_fetch_tests::{
@@ -69,10 +70,13 @@ fn should_give_every_assignment_its_experts_slot_without_reading_when_all_are_he
         .read_route_through_table(
             &runtime,
             0,
-            &plan,
+            plan.expert_capacity,
             &assignments(&[1, 0, 1]),
             2,
-            &filler,
+            &LayerSlotStorageFiller {
+                slot_filler: &filler,
+                layer_plan: &plan,
+            },
             &mut table_slots,
         )
         .expect("the lookup runs")
@@ -103,10 +107,13 @@ fn should_read_a_missing_expert_into_a_full_table_and_name_its_slot() {
         .read_route_through_table(
             &runtime,
             0,
-            &plan,
+            plan.expert_capacity,
             &assignments(&[0, 3, 0]),
             2,
-            &filler,
+            &LayerSlotStorageFiller {
+                slot_filler: &filler,
+                layer_plan: &plan,
+            },
             &mut table_slots,
         )
         .expect("the lookup runs")
@@ -155,10 +162,13 @@ fn should_refuse_a_route_whose_fetch_would_grow_the_table() {
         .read_route_through_table(
             &runtime,
             0,
-            &plan,
+            plan.expert_capacity,
             &assignments(&[0, 3]),
             4,
-            &filler,
+            &LayerSlotStorageFiller {
+                slot_filler: &filler,
+                layer_plan: &plan,
+            },
             &mut table_slots,
         )
         .expect("the lookup runs");
@@ -182,7 +192,7 @@ fn should_refuse_a_layer_with_no_table_and_a_route_that_needs_every_slot_and_one
         filler,
         expert_file: _expert_file,
     } = expert_storage();
-    let mut empty_cache = AstroExpertCache::new(1);
+    let mut empty_cache = <AstroExpertCache>::new(1);
     empty_cache.set_capacity(1024 * 1024 * 1024);
     let mut one_slot = vec![[0xFF_u8; 4]; 1];
     assert!(
@@ -190,10 +200,13 @@ fn should_refuse_a_layer_with_no_table_and_a_route_that_needs_every_slot_and_one
             .read_route_through_table(
                 &runtime,
                 0,
-                &plan,
+                plan.expert_capacity,
                 &assignments(&[3]),
                 2,
-                &filler,
+                &LayerSlotStorageFiller {
+                    slot_filler: &filler,
+                    layer_plan: &plan
+                },
                 &mut one_slot
             )
             .expect("the lookup runs")
@@ -209,11 +222,14 @@ fn should_refuse_a_layer_with_no_table_and_a_route_that_needs_every_slot_and_one
             .read_route_through_table(
                 &runtime,
                 0,
-                &plan,
+                plan.expert_capacity,
                 &assignments(&[0, 1, 3]),
                 2,
-                &filler,
-                &mut three_slots,
+                &LayerSlotStorageFiller {
+                    slot_filler: &filler,
+                    layer_plan: &plan
+                },
+                &mut three_slots
             )
             .expect("the lookup runs")
             .err()
@@ -226,11 +242,14 @@ fn should_refuse_a_layer_with_no_table_and_a_route_that_needs_every_slot_and_one
             .read_route_through_table(
                 &runtime,
                 0,
-                &plan,
+                plan.expert_capacity,
                 &assignments(&[0, 1]),
                 2,
-                &filler,
-                &mut too_few_slots,
+                &LayerSlotStorageFiller {
+                    slot_filler: &filler,
+                    layer_plan: &plan
+                },
+                &mut too_few_slots
             )
             .expect("the lookup runs")
             .err()
@@ -256,10 +275,13 @@ fn should_fail_and_keep_the_held_experts_when_a_read_fails() {
     let read_through = astro_expert_cache.read_route_through_table(
         &runtime,
         0,
-        &plan,
+        plan.expert_capacity,
         &assignments(&[0, 9]),
         2,
-        &filler,
+        &LayerSlotStorageFiller {
+            slot_filler: &filler,
+            layer_plan: &plan,
+        },
         &mut table_slots,
     );
 
@@ -300,10 +322,13 @@ fn should_grow_a_full_table_between_tokens_so_the_next_lookup_is_served() {
         .read_route_through_table(
             &runtime,
             0,
-            &plan,
+            plan.expert_capacity,
             &assignments(&[0, 3]),
             4,
-            &filler,
+            &LayerSlotStorageFiller {
+                slot_filler: &filler,
+                layer_plan: &plan,
+            },
             &mut table_slots,
         )
         .expect("the lookup runs")
@@ -342,7 +367,7 @@ fn should_leave_a_table_alone_that_has_room_or_may_not_grow_or_does_not_exist() 
             .expect("nothing to build"),
         "a table with a route's worth of free slots stays as it is"
     );
-    let mut empty_cache = AstroExpertCache::new(1);
+    let mut empty_cache = <AstroExpertCache>::new(1);
     empty_cache.set_capacity(1024 * 1024 * 1024);
     assert!(
         !empty_cache
@@ -351,7 +376,10 @@ fn should_leave_a_table_alone_that_has_room_or_may_not_grow_or_does_not_exist() 
     );
     // A ceiling the table already fills: growth is refused, as a fetch's is.
     let mut cache_at_its_ceiling = cache_holding_experts_zero_and_one(&runtime, 4);
-    cache_at_its_ceiling.capacity_bytes = cache_at_its_ceiling.resident_payload_bytes;
+    let filled_bytes = cache_at_its_ceiling
+        .statistics()
+        .resident_payload_byte_count;
+    cache_at_its_ceiling.set_capacity(filled_bytes);
     assert!(
         !cache_at_its_ceiling
             .grow_table_ahead_of_lookups(&runtime, 0, 4, 2)
@@ -412,10 +440,13 @@ fn should_serve_a_block_of_rows_reading_each_missing_expert_once() {
         .read_route_through_table(
             &runtime,
             0,
-            &plan,
+            plan.expert_capacity,
             &assignments(&[0, 3, 3, 2]),
             4,
-            &filler,
+            &LayerSlotStorageFiller {
+                slot_filler: &filler,
+                layer_plan: &plan,
+            },
             &mut table_slots,
         )
         .expect("the lookup runs")

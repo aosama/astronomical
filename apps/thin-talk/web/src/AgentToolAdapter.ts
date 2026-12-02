@@ -27,7 +27,7 @@ export function agentTool(conversationTool: ConversationTool, context: ToolCallC
       // row; the details are not sent to the model (the result text may still
       // mention the model). An image for the model rides in the content, which
       // DaemonStreamFunction sends on.
-      const details = generatedImageDetails(toolOutput);
+      const details = resultDetails(toolOutput);
       const imageForModel = toolOutput.imageForModel;
       const resultContent: (TextContent | ImageContent)[] = [{ type: "text", text: toolOutput.text }];
       if (imageForModel != null) {
@@ -38,21 +38,31 @@ export function agentTool(conversationTool: ConversationTool, context: ToolCallC
   };
 }
 
-/** The keys under which a result's details carry a generated image's name and
- * its model's name; written and read only in this file, so the two sides
- * cannot drift. */
+/** The keys under which a result's details carry a generated image's name,
+ * its model's name, and a run that did not succeed; written and read only in
+ * this file, so the two sides cannot drift. */
 const GENERATED_IMAGE_DETAIL = "generatedImageName";
 const GENERATED_IMAGE_MODEL_DETAIL = "generatedImageModelName";
+const RAN_UNSUCCESSFULLY_DETAIL = "ranUnsuccessfully";
 
-function generatedImageDetails(toolOutput: ToolOutput): Record<string, string> | undefined {
-  if (toolOutput.generatedImageName == null) {
-    return undefined;
+function resultDetails(toolOutput: ToolOutput): Record<string, string> | undefined {
+  const details: Record<string, string> = {};
+  // A model name is recorded only beside the image it made.
+  if (toolOutput.generatedImageName != null) {
+    details[GENERATED_IMAGE_DETAIL] = toolOutput.generatedImageName;
+    if (toolOutput.generatedImageModelName != null) {
+      details[GENERATED_IMAGE_MODEL_DETAIL] = toolOutput.generatedImageModelName;
+    }
   }
-  const details: Record<string, string> = { [GENERATED_IMAGE_DETAIL]: toolOutput.generatedImageName };
-  if (toolOutput.generatedImageModelName != null) {
-    details[GENERATED_IMAGE_MODEL_DETAIL] = toolOutput.generatedImageModelName;
+  if (toolOutput.ranUnsuccessfully === true) {
+    details[RAN_UNSUCCESSFULLY_DETAIL] = "true";
   }
-  return details;
+  return Object.keys(details).length > 0 ? details : undefined;
+}
+
+/** Whether a finished call reported that what it ran did not succeed. */
+export function ranUnsuccessfullyFromToolResult(toolResult: unknown): boolean {
+  return stringDetail(toolResult, RAN_UNSUCCESSFULLY_DETAIL) === "true";
 }
 
 /** The generated image name a finished call reported, or null. Reads Pi's

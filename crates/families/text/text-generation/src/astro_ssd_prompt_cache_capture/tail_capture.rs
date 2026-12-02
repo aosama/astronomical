@@ -72,13 +72,14 @@ fn extract_tail_kv_block_tensors<RequestExtension>(
 /// performance-attribution span; `None` after logging a best-effort skip.
 fn extract_tail_recurrent_snapshot_tensors<RequestExtension>(
     active_request: &mut TextEngineRequest<RequestExtension>,
+    model: &impl TextServingModel,
 ) -> Option<HashMap<String, MlxArray>> {
     let recurrent_snapshot_tensors = match active_request.measure_operation_with_request(
         PerformanceOperation::AstroSsdPromptCacheStateExtraction,
         |active_request| {
             active_request
                 .request_decoder_state
-                .extract_astro_ssd_prompt_cache_recurrent_snapshot_tensors()
+                .extract_astro_ssd_prompt_cache_recurrent_snapshot_tensors(model.runtime())
         },
     ) {
         Ok(recurrent_snapshot_tensors) => recurrent_snapshot_tensors,
@@ -156,7 +157,8 @@ pub fn capture_astro_ssd_prompt_cache_partial_tail_block<
     else {
         return;
     };
-    let Some(recurrent_snapshot_tensors) = extract_tail_recurrent_snapshot_tensors(active_request)
+    let Some(recurrent_snapshot_tensors) =
+        extract_tail_recurrent_snapshot_tensors(active_request, model)
     else {
         return;
     };

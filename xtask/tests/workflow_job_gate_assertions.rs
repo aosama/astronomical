@@ -14,7 +14,7 @@ pub(crate) fn assert_macos_jobs_keep_hard_caps_and_fail_closed_authority(workflo
     for (macos_job_id, hard_cap_minutes, expected_authority) in [
         ("rust-core", 15, EXPECTED_RUST_CORE_AUTHORITY),
         ("swift-node", 12, EXPECTED_SWIFT_NODE_AUTHORITY),
-        ("neural-engine", 6, EXPECTED_CHANGED_PART_AUTHORITY),
+        ("neural-engine", 10, EXPECTED_CHANGED_PART_AUTHORITY),
     ] {
         let job_context = format!("job {macos_job_id}");
         let macos_job = required_job(workflow, macos_job_id);
@@ -38,7 +38,7 @@ pub(crate) fn assert_macos_concurrency_never_cancels_in_flight_runs(workflow: &V
     assert_eq!(
         required_text(verification_concurrency, "group", "rust-core concurrency"),
         EXPECTED_MACOS_CONCURRENCY_GROUP,
-        "macOS concurrency is not event-and-ref scoped"
+        "macOS concurrency is not one group a pull request and one a run elsewhere"
     );
     assert!(
         !required_bool(
@@ -52,7 +52,7 @@ pub(crate) fn assert_macos_concurrency_never_cancels_in_flight_runs(workflow: &V
     assert_eq!(
         required_text(swift_concurrency, "group", "swift-node concurrency"),
         EXPECTED_SWIFT_CONCURRENCY_GROUP,
-        "swift-node concurrency is not event-and-ref scoped"
+        "swift-node concurrency is not one group a pull request and one a run elsewhere"
     );
     assert!(
         !required_bool(

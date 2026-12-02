@@ -174,6 +174,8 @@ public final class AstronomicalApplication: NSObject, NSApplicationDelegate {
       checkForUpdates: checkForUpdatesAction,
       openObservatory: { [weak self] in self?.openObservatory() },
       helpURL: URL(string: "https://getastronomical.com/"),
+      communityURL: URL(string: "https://discord.gg/E8a5qmhRhr"),
+      problemReportURL: URL(string: "https://github.com/aosama/astronomical/issues/new"),
       hostSettingsMenuItems: settingsMenu.makeMenuItems(),
       quitEverything: { [weak self] in self?.quitAndStopEngine() })
   }

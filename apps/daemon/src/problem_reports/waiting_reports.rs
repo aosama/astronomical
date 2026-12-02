@@ -1,10 +1,8 @@
-//! Reports offered to the person and waiting for "Send report" or "Don't
-//! send". They live only in memory: a report the person never answered is
-//! dropped when the engine restarts rather than sent later by surprise.
+//! Reports waiting for the person to read, copy or dismiss. They live only
+//! in memory: a report the person never looked at is dropped when the engine
+//! restarts.
 
 use std::sync::Mutex;
-
-use serde::Serialize;
 
 use super::ProblemReport;
 
@@ -13,7 +11,7 @@ use super::ProblemReport;
 /// otherwise grow the stack without bound.
 pub(crate) const MAXIMUM_WAITING_REPORTS: usize = 3;
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct WaitingProblemReport {
     pub(crate) report_number: u64,
     pub(crate) report: ProblemReport,
@@ -52,31 +50,11 @@ impl WaitingReports {
         report_number
     }
 
-    /// Returns a report that was taken but did not go, under its own number,
-    /// so the person's screen still points at it when they try again.
-    pub(crate) fn put_back(&self, report_number: u64, report: ProblemReport) {
-        let mut waiting_state = lock_waiting_state(&self.waiting_state);
-        let insert_position = waiting_state
-            .reports
-            .partition_point(|waiting_report| waiting_report.report_number < report_number);
-        waiting_state.reports.insert(
-            insert_position,
-            WaitingProblemReport {
-                report_number,
-                report,
-            },
-        );
-        if waiting_state.reports.len() > MAXIMUM_WAITING_REPORTS {
-            waiting_state.reports.remove(0);
-        }
-    }
-
     pub(crate) fn waiting(&self) -> Vec<WaitingProblemReport> {
         lock_waiting_state(&self.waiting_state).reports.clone()
     }
 
-    /// Removes and returns the report waiting under `report_number`; both
-    /// sending and declining a report take it, so it is answered once.
+    /// Removes and returns the report waiting under `report_number`.
     pub(crate) fn take(&self, report_number: u64) -> Option<ProblemReport> {
         let mut waiting_state = lock_waiting_state(&self.waiting_state);
         let report_position = waiting_state

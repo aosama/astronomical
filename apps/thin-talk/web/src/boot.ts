@@ -24,8 +24,20 @@ import { SidebarResizer } from "./SidebarResizer";
 import { runConversationMenu } from "./ConversationMenuFlow";
 import { ChatController } from "./ChatController";
 import { AppShell } from "./AppShell";
-import { DailyCountCard } from "./DailyCountCard";
+import { ChatRole } from "./ChatRole";
+import { CommunityInviteCard, replyJustFinished } from "./CommunityInviteCard";
+import { DISCORD_INVITE_URL, HELP_URL } from "./ProjectLinks";
+import { SidebarCornerMenu } from "./SidebarCornerMenu";
+import { WorkFolderControl } from "./workfolder/WorkFolderControl";
+import { workFolderTools } from "./workfolder/WorkFolderTools";
+import { AstronomicalGuideClient } from "./groundcontrol/AstronomicalGuideClient";
+import { CheckAstronomicalTool } from "./groundcontrol/CheckAstronomicalTool";
+import { CodingToolConnectionTool } from "./groundcontrol/CodingToolConnectionTool";
+import { GroundControl } from "./groundcontrol/GroundControl";
+import { AstroRole } from "./astro/AstroRole";
+import { ReadGuideTool } from "./groundcontrol/ReadGuideTool";
 import { ProblemReportCard } from "./ProblemReportCard";
+import type { ReportActions } from "./ProblemReportCard";
 import { ProblemReportClient } from "./ProblemReportClient";
 import { WindowChrome } from "./WindowChrome";
 import { refreshOnReturnToWindow } from "./WindowReturnRefresh";
@@ -212,17 +224,35 @@ export function bootChatClient(): AppShell {
     onResizeEnd: (widthPixels) => controller.setSidebarWidth(widthPixels),
   });
 
+  // Which conversation is Ground Control's is kept with the profile, which
+  // is read after the controller exists, so the helper asks at each turn.
+  const groundControlLink: { conversationID: () => string } = { conversationID: () => "" };
+  const groundControlGuide = new AstronomicalGuideClient({ daemonBaseURL: config.daemonBaseURL });
+  const connectCodingTool = new CodingToolConnectionTool(bridge);
+  const checkAstronomical = new CheckAstronomicalTool({
+    daemonBaseURL: config.daemonBaseURL,
+    readCodingToolStatuses: () => connectCodingTool.statusOfEveryTool(AbortSignal.timeout(10_000)),
+  });
+  const groundControl = new GroundControl({
+    guide: groundControlGuide,
+    toolCatalog: new ToolCatalog([new ReadGuideTool(groundControlGuide), checkAstronomical, connectCodingTool]),
+    isHelperConversation: (conversationID) => conversationID === groundControlLink.conversationID(),
+    installedChatModels: () => client.fetchModels(),
+  });
   const controller = new ChatController({
     client,
     streamer: new AgentTurnRunner(
       client,
-      new ToolCatalog([
+      // Ground Control answers only its own conversation; Astro, last,
+      // answers every other.
+      [groundControl, new AstroRole(new ToolCatalog([
         new CurrentTimeTool(),
         new GenerateImageTool(client, bridge, imageModelDirectory, imageModelSelection, pictureModelGuidance),
         new ReadChosenFileTool(bridge),
         new DescribeChosenImageTool(client, bridge),
         new SearchConversationsTool(bridge),
-      ]),
+        ...workFolderTools(bridge),
+      ]))],
       (imageName) => bridge.loadGeneratedImage(imageName),
     ),
     bridge,
@@ -252,11 +282,11 @@ export function bootChatClient(): AppShell {
   const exportLauncher = wireExport(controller, transcript, bridge, diagrams, config.printedPaper);
   const shell = new AppShell({ controller, transcript, composer, sidebar, host, sidebarResizer });
   shell.start();
-  wireProblemReports(controller, config);
   const astro = new AstroCompanion({
     bridge,
     library: new AstroLibrary(client),
     problemReports: new ProblemReportClient({ daemonBaseURL: config.daemonBaseURL }),
+    reportActions: reportActionsFor(host),
     getStartedOverlay: requireElement<HTMLElement>("#get-started"),
     settingsOverlay: requireElement<HTMLElement>("#settings"),
     emptyState: requireElement<HTMLElement>("#empty-state"),
@@ -273,6 +303,24 @@ export function bootChatClient(): AppShell {
     // The Observatory is served by the same engine the window talks to.
     openModelsPage: () => host.postAction("openExternal", "", `${config.daemonBaseURL}/download-models`),
   });
+  wireProblemReports(controller, config, host, astro);
+  const workFolderControl = new WorkFolderControl(
+    requireElement<HTMLButtonElement>('[data-testid="composer-work-folder"]'),
+    requireElement<HTMLElement>('[data-testid="composer-work-folder-name"]'),
+    bridge,
+  );
+  let wasStreaming = false;
+  controller.subscribe((publishedState) => {
+    workFolderControl.showConversation(publishedState.activeSessionID);
+    const isStreamingNow = publishedState.composer.isStreaming;
+    if (wasStreaming && !isStreamingNow) {
+      void workFolderControl.refresh();
+    }
+    wasStreaming = isStreamingNow;
+  });
+  groundControlLink.conversationID = () => astro.groundControlConversationID;
+  const askGroundControl = wireGroundControl(controller, astro, composerField);
+  wireSidebarCorner(requireElement<HTMLElement>("#sidebar"), astro, host, `${config.daemonBaseURL}/download-models`, askGroundControl);
   new HostCommandRouter(
     hostCommandHandlers({ controller, transcript, composerField, host, windowChrome, astro, exportLauncher }),
   ).install(window);
@@ -286,31 +334,99 @@ export function bootChatClient(): AppShell {
   return shell;
 }
 
+/** The sidebar's bottom-left corner: the person's name and the menu of
+ * Settings, models, the community, reporting a problem and help. */
+/** Ground Control's conversation: follows the window in and out of it, and
+ * returns what "Chat for setup help" does. The helper keeps one conversation,
+ * so asking again comes back to what was already said; a first ask, or one
+ * after that conversation was deleted, starts it. */
+function wireGroundControl(controller: ChatController, astro: AstroCompanion, composerField: HTMLTextAreaElement): () => void {
+  let savedConversationIDs: readonly string[] = [];
+  let activeConversationID: string | null = null;
+  controller.subscribe((publishedState) => {
+    savedConversationIDs = publishedState.sessions.map((session) => session.id);
+    activeConversationID = publishedState.activeSessionID;
+    astro.showHelperConversation(activeConversationID !== null && activeConversationID === astro.groundControlConversationID);
+  });
+  const openHelperConversation = async (): Promise<void> => {
+    const helperConversationID = astro.groundControlConversationID;
+    if (helperConversationID !== "" && (helperConversationID === activeConversationID || savedConversationIDs.includes(helperConversationID))) {
+      await controller.openSession(helperConversationID);
+    } else {
+      await controller.newChat();
+      if (activeConversationID !== null) {
+        astro.rememberGroundControlConversation(activeConversationID);
+        astro.showHelperConversation(true);
+      }
+    }
+    composerField.focus();
+  };
+  return () => void openHelperConversation();
+}
+
+function wireSidebarCorner(sidebar: HTMLElement, astro: AstroCompanion, host: HostChannel, modelsPageURL: string, askGroundControl: () => void): void {
+  const openExternal = (address: string): void => host.postAction("openExternal", "", address);
+  const corner = new SidebarCornerMenu({
+    document,
+    actions: {
+      openSettings: () => astro.openSettings(),
+      openModelsPage: () => openExternal(modelsPageURL),
+      askGroundControl,
+      openCommunity: () => openExternal(DISCORD_INVITE_URL),
+      reportProblem: () => astro.openProblemReport(),
+      openHelp: () => openExternal(HELP_URL),
+    },
+  });
+  sidebar.append(corner.element);
+  astro.onNameChange((nickname) => corner.showName(nickname));
+}
+
+/** Copying and opening a page are done by the Mac app, on this Mac. */
+function reportActionsFor(host: HostChannel): ReportActions {
+  return {
+    copyText: (copiedText) => host.postAction("copy", "", copiedText),
+    openExternal: (address) => host.postAction("openExternal", "", address),
+  };
+}
+
 /** Offers a problem report when a failure is shown, and when the window comes
- * back to the front, since a download can fail while it is elsewhere. */
-function wireProblemReports(controller: ChatController, config: AppConfig): void {
+ * back to the front, since a download can fail while it is elsewhere. Under
+ * it sits the one-time invitation to the community, offered after the first
+ * reply that finishes. */
+function wireProblemReports(controller: ChatController, config: AppConfig, host: HostChannel, astro: AstroCompanion): void {
+  const reportActions = reportActionsFor(host);
   const problemReportCard = new ProblemReportCard({
     client: new ProblemReportClient({ daemonBaseURL: config.daemonBaseURL }),
+    actions: reportActions,
     document,
     placeAfter: requireElement<HTMLElement>("#failure-banner"),
   });
+  const communityInviteCard = new CommunityInviteCard({
+    document,
+    placeAfter: problemReportCard.element,
+    openExternal: reportActions.openExternal,
+    hasAnswered: () => astro.hasAnsweredCommunityInvite,
+    recordAnswered: () => astro.recordCommunityInviteAnswered(),
+    // Two cards above the message field crowd it, and a failure is no
+    // moment to invite anyone.
+    isCrowded: () => !problemReportCard.element.hidden,
+  });
   let isFailureShown = false;
+  let wasStreaming = false;
   controller.subscribe((publishedState) => {
     const isFailureShownNow = publishedState.composer.failure !== null;
     if (isFailureShownNow && !isFailureShown) {
       void problemReportCard.refresh();
     }
     isFailureShown = isFailureShownNow;
+    const isStreamingNow = publishedState.composer.isStreaming;
+    const newestMessage = publishedState.transcript.messages[publishedState.transcript.messages.length - 1];
+    const newestIsWrittenReply = newestMessage?.role === ChatRole.ASSISTANT && newestMessage.markdown.trim() !== "";
+    if (replyJustFinished(wasStreaming, { isStreaming: isStreamingNow, isFailureShown: isFailureShownNow, newestIsWrittenReply })) {
+      communityInviteCard.replyFinished();
+    }
+    wasStreaming = isStreamingNow;
   });
-  const dailyCountCard = new DailyCountCard({
-    client: new ProblemReportClient({ daemonBaseURL: config.daemonBaseURL }),
-    document,
-    placeAfter: problemReportCard.element,
-  });
-  window.addEventListener("focus", () => {
-    void problemReportCard.refresh();
-    void dailyCountCard.refresh();
-  });
+  window.addEventListener("focus", () => void problemReportCard.refresh());
   void problemReportCard.refresh();
-  void dailyCountCard.refresh();
 }

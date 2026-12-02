@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::config_reader::ConfigReader;
 use super::refusal::{PackRefusal, UnservablePack};
+use super::vision_description::{VisionDescription, vision_description};
 
 /// How far back a layer's attention reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +88,8 @@ pub struct PackDescription {
     /// Bytes of one element of the compact type activations, keys and
     /// values are kept in.
     pub activation_element_bytes: u64,
+    /// The vision tower, when the pack carries one.
+    pub vision: Option<VisionDescription>,
 }
 
 impl PackDescription {
@@ -112,10 +115,13 @@ impl PackDescription {
         let mut quantization = ConfigReader::over(config.get("quantization"));
         refuse_unserved_variants(&mut text, &mut quantization);
         let layer_count = text.count("num_hidden_layers");
+        let hidden_size = text.width("hidden_size");
+        let mut vision_refusals = Vec::new();
+        let vision = vision_description(config, hidden_size, &mut vision_refusals);
         let description = Self {
             layers: layers(&mut text, layer_count),
             core: looped_core(&mut text, layer_count),
-            hidden_size: text.width("hidden_size"),
+            hidden_size,
             attention: attention_shape(&mut text),
             convolution_kernel_tokens: text.width("sconv_kernel_size"),
             experts: ExpertRouting {
@@ -133,9 +139,11 @@ impl PackDescription {
             },
             maximum_position_count: maximum_position_count(&mut text),
             activation_element_bytes: activation_element_bytes(&mut text),
+            vision,
         };
         let mut refusals = text.into_refusals();
         refusals.extend(quantization.into_refusals());
+        refusals.extend(vision_refusals);
         if refusals.is_empty() {
             Ok(description)
         } else {

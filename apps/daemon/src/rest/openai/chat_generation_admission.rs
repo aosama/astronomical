@@ -23,7 +23,7 @@ use crate::application::ApplicationState;
 use crate::config::request_generation_defaults::{
     RequestGenerationSettingsPresence, apply_generation_defaults,
 };
-use crate::serving::skill_declaration::declare_astronomical_skill;
+use crate::serving::skill_declaration::{SkillNoteReader, declare_astronomical_skill};
 use crate::{ChatGenerationStreamEvent, GenerationStartError};
 
 /// The loaded chat model a request may run on: the worker must be ready, the
@@ -126,6 +126,7 @@ pub(crate) fn apply_configured_generation_settings(
     chat_generation_command: &mut ipc_protocol::ChatGenerationCommand,
     resolved_model_id: String,
     settings_presence: RequestGenerationSettingsPresence,
+    skill_note_reader: SkillNoteReader,
 ) {
     chat_generation_command.model = resolved_model_id;
     apply_generation_defaults(
@@ -137,6 +138,7 @@ pub(crate) fn apply_configured_generation_settings(
     declare_astronomical_skill(
         application_state.reloadable_config.as_ref(),
         &mut chat_generation_command.messages,
+        skill_note_reader,
     );
 }
 

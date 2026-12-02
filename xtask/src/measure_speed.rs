@@ -3,11 +3,13 @@
 //! models reply on this Mac.
 //!
 //! Each case loads its model with a warm-up request (about 500 tokens in, 50
-//! out), then measures four tasks (an essay and code, after a short prompt
-//! and after a long one), 200 tokens out: prompt reading, the first token
+//! out), then measures two tasks (code after a short prompt and after a
+//! long one), 500 tokens out: prompt reading, the first token
 //! and the reply, one reply a task (`measure_each_task_once` says why there
-//! are no repeats). Essays run at temperature 1.0 and code at 0.7 unless
-//! --temperature sets one for all.
+//! are no repeats). Code is written at temperature 0.7 unless --temperature
+//! sets another. A case under a memory limit runs with the model's files
+//! kept out of the `macos_file_cache`, so the limit means on this Mac what
+//! it means on a Mac with that little memory (`cold_macos_file_cache`).
 //!
 //! `--reference-set` measures the cases of
 //! `registry/release_speed/reference_set.json`, setting each case's memory
@@ -21,10 +23,14 @@
 //! measurements, but every task here also reports prompt reading, which a
 //! restored prompt would skip.
 
+#[path = "measure_speed/cold_macos_file_cache.rs"]
+mod cold_macos_file_cache;
 #[path = "measure_speed/engine_requests.rs"]
 mod engine_requests;
 #[path = "measure_speed/engine_setup.rs"]
 mod engine_setup;
+#[path = "measure_speed/keep_model_cold.rs"]
+pub(crate) mod keep_model_cold;
 #[path = "measure_speed/measure_speed_options.rs"]
 pub(crate) mod measure_speed_options;
 #[path = "measure_speed/measured_case.rs"]
@@ -64,13 +70,18 @@ use speed_progress::SpeedProgress;
 use speed_prompts::{SpeedPrompts, SpeedTask};
 use speed_rounds::ModelSpeedRounds;
 
-use crate::release_speed::speed_ledger::{DrafterInUse, ReleaseSpeedLedger, write_ledger};
+use crate::release_speed::speed_ledger::{
+    DrafterInUse, MacosFileCache, ReleaseSpeedLedger, write_ledger,
+};
 
 const STATUS_PREFIX: &str = "[measure-speed]";
 const WARMUP_OUTPUT_TOKENS: u32 = 50;
-/// Enough tokens for a steady reply rate; more only lengthens the wait (a
-/// dense 27B writes 500 in over half a minute).
-const MEASURED_OUTPUT_TOKENS: u32 = 200;
+/// One reply size for every published figure, the website's included: long
+/// enough that a drafted reply settles into its rounds (it decides whether
+/// they pay after 8 settling rounds and 16 counted ones), short enough that
+/// the slowest case, the 35B under 8 GB with its file cache cold, writes it
+/// in about 25 seconds.
+const MEASURED_OUTPUT_TOKENS: u32 = 500;
 /// A reply that stopped on its own before this many tokens is too short to
 /// time fairly and is left out of the figures.
 const MINIMUM_TIMED_TOKENS: u64 = 100;
@@ -168,6 +179,8 @@ fn measure_one_case(
             return Err(warmup_error);
         }
     };
+    let cold_macos_file_cache = start_cold_macos_file_cache(&served_conditions, model_id)
+        .inspect_err(|_| speed_progress.skip_steps(STEPS_A_CASE - 1))?;
     let mut measured_case = MeasuredCase {
         model_id: model_id.clone(),
         served_conditions,
@@ -175,13 +188,25 @@ fn measure_one_case(
         temperature_override: measure_speed_options.temperature_override,
         reply_tokens_requested: MEASURED_OUTPUT_TOKENS,
         long_prompt_tokens: measurement_case.long_prompt_tokens,
+        macos_file_cache: if cold_macos_file_cache.is_some() {
+            MacosFileCache::Cold
+        } else {
+            MacosFileCache::Warm
+        },
     };
-    measure_each_task_once(
+    let replies_outcome = measure_each_task_once(
         measure_speed_options,
         speed_prompts,
         &mut measured_case,
         speed_progress,
-    )?;
+    );
+    if let Some(cold_macos_file_cache) = cold_macos_file_cache {
+        println!(
+            "{STATUS_PREFIX} macos_file_cache=cold model={model_id} sweeps={}",
+            cold_macos_file_cache.finish()
+        );
+    }
+    replies_outcome?;
     println!(
         "{STATUS_PREFIX} medians model={model_id} memory_limit_gb={:?} {:?}",
         measured_case.served_conditions.maximum_mlx_memory_gb,
@@ -190,7 +215,30 @@ fn measure_one_case(
     Ok(measured_case)
 }
 
-/// Measures the four tasks once. A model that drafts first writes one
+/// A case served under a memory limit is measured with the model's files
+/// kept out of the `macos_file_cache`, or its figure would be what the
+/// limit does on a Mac with memory to spare (`cold_macos_file_cache`). A
+/// case at the Mac's own limit holds every weight and needs none.
+fn start_cold_macos_file_cache(
+    served_conditions: &served_conditions::ServedConditions,
+    model_id: &str,
+) -> Result<Option<cold_macos_file_cache::ColdMacosFileCache>, String> {
+    if served_conditions.maximum_mlx_memory_gb.is_none() {
+        return Ok(None);
+    }
+    let home_directory = std::env::var_os("HOME")
+        .ok_or("HOME is not set, so the Development models folder cannot be found")?;
+    let model_directory = cold_macos_file_cache::development_model_directory(
+        Path::new(&home_directory),
+        model_id,
+    )
+    .ok_or_else(|| {
+        format!("{model_id} is not in the Development models folder, so its files cannot be kept out of the macOS file cache")
+    })?;
+    cold_macos_file_cache::ColdMacosFileCache::start(&model_directory).map(Some)
+}
+
+/// Measures each coding task once. A model that drafts first writes one
 /// unmeasured reply, because a drafting model gives up its first reply's
 /// rounds to time its plain tokens and that reply would otherwise be the one
 /// measured.
@@ -237,12 +285,12 @@ fn write_the_learning_reply(
         &measure_speed_options.base_url,
         &measured_case.model_id,
         &speed_prompts.task_prompt(
-            SpeedTask::ShortPromptEssay,
+            SpeedTask::ShortPromptCode,
             0,
             measured_case.long_prompt_tokens,
         ),
         MEASURED_OUTPUT_TOKENS,
-        measured_case.task_temperature(SpeedTask::ShortPromptEssay),
+        measured_case.task_temperature(SpeedTask::ShortPromptCode),
     )
     .map(|_| ())
 }
@@ -269,7 +317,7 @@ fn load_under_requested_limit(
         WARMUP_OUTPUT_TOKENS,
         measure_speed_options
             .temperature_override
-            .unwrap_or_else(|| SpeedTask::ShortPromptEssay.default_temperature()),
+            .unwrap_or_else(|| SpeedTask::ShortPromptCode.default_temperature()),
     )
     .map(|_| ())
 }

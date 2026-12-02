@@ -56,7 +56,7 @@ struct RequestAdmissionMeasurement {
 
 async fn run_empty_astro_ssd_prompt_cache_miss_comparison() {
     let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
-    let model_directory = crate::common::configured_resident_sparse_moe_model_directory();
+    let model_directory = crate::common::configured_optiq_ornith_dflash2_model_directory();
     let admission_scenario = prepare_admission_scenario(model_directory).await;
     let (
         reclaimed_expert_payload_bytes_without_astro_ssd_prompt_cache,

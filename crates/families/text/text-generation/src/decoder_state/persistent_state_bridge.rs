@@ -7,8 +7,32 @@ use std::collections::HashMap;
 /// request decoder state. The in-memory owners decide how restored tensors
 /// become live state; this module owns only SSD block extraction and assembly.
 impl RequestDecoderStateStack {
-    /// Extracts one full-attention key/value block into the persistent tensor map.
+    /// Extracts one block's sequence tensors: every full-attention layer's
+    /// key/value slice and whatever the family state saves per block.
     pub fn extract_astro_ssd_prompt_cache_kv_block_tensors(
+        &self,
+        runtime: &MlxRuntime,
+        block_start_tokens: usize,
+        block_end_tokens: usize,
+        astro_ssd_prompt_cache_block_token_count: usize,
+    ) -> Result<HashMap<String, MlxArray>, AstroSsdPromptCacheStateBridgeError> {
+        let mut block_tensors = self.layer_kv_block_tensors(
+            runtime,
+            block_start_tokens,
+            block_end_tokens,
+            astro_ssd_prompt_cache_block_token_count,
+        )?;
+        self.extend_with_family_sequence_tensors(
+            runtime,
+            block_start_tokens,
+            block_end_tokens,
+            &mut block_tensors,
+        )?;
+        Ok(block_tensors)
+    }
+
+    /// Extracts one full-attention key/value block into the persistent tensor map.
+    fn layer_kv_block_tensors(
         &self,
         runtime: &MlxRuntime,
         block_start_tokens: usize,
@@ -71,8 +95,58 @@ impl RequestDecoderStateStack {
         Ok(kv_block_tensors)
     }
 
-    /// Extracts the current gated-delta recurrent and convolution snapshots.
+    /// Adds what the family state saves per block, when it saves anything.
+    fn extend_with_family_sequence_tensors(
+        &self,
+        runtime: &MlxRuntime,
+        block_start_tokens: usize,
+        block_end_tokens: usize,
+        block_tensors: &mut HashMap<String, MlxArray>,
+    ) -> Result<(), AstroSsdPromptCacheStateBridgeError> {
+        if let Some(family_state) = self.installed_family_state() {
+            block_tensors.extend(
+                family_state
+                    .astro_ssd_prompt_cache_sequence_tensors(
+                        runtime,
+                        block_start_tokens,
+                        block_end_tokens,
+                    )
+                    .map_err(AstroSsdPromptCacheStateBridgeError::FamilyState)?,
+            );
+        }
+        Ok(())
+    }
+
+    /// Adds what the family state saves at a boundary, when it saves
+    /// anything.
+    fn extend_with_family_boundary_tensors(
+        &self,
+        runtime: &MlxRuntime,
+        boundary_tensors: &mut HashMap<String, MlxArray>,
+    ) -> Result<(), AstroSsdPromptCacheStateBridgeError> {
+        if let Some(family_state) = self.installed_family_state() {
+            boundary_tensors.extend(
+                family_state
+                    .astro_ssd_prompt_cache_boundary_tensors(runtime)
+                    .map_err(AstroSsdPromptCacheStateBridgeError::FamilyState)?,
+            );
+        }
+        Ok(())
+    }
+
+    /// Extracts one boundary's tensors: every hybrid layer's convolution and
+    /// recurrent snapshots and whatever the family state saves at a boundary.
     pub fn extract_astro_ssd_prompt_cache_recurrent_snapshot_tensors(
+        &self,
+        runtime: &MlxRuntime,
+    ) -> Result<HashMap<String, MlxArray>, AstroSsdPromptCacheStateBridgeError> {
+        let mut boundary_tensors = self.layer_recurrent_snapshot_tensors()?;
+        self.extend_with_family_boundary_tensors(runtime, &mut boundary_tensors)?;
+        Ok(boundary_tensors)
+    }
+
+    /// Extracts the current gated-delta recurrent and convolution snapshots.
+    fn layer_recurrent_snapshot_tensors(
         &self,
     ) -> Result<HashMap<String, MlxArray>, AstroSsdPromptCacheStateBridgeError> {
         let mut recurrent_snapshot_tensors = HashMap::with_capacity(self.layer_count() * 2);
@@ -112,8 +186,30 @@ impl RequestDecoderStateStack {
         Ok(recurrent_snapshot_tensors)
     }
 
-    /// Installs the newest complete recurrent snapshot after KV blocks are live.
+    /// Installs the newest complete boundary after the sequence blocks are
+    /// live: the hybrid layers' snapshots, then the family state's.
     pub fn absorb_astro_ssd_prompt_cache_recurrent_snapshot(
+        &mut self,
+        runtime: &MlxRuntime,
+        astro_ssd_prompt_cache_recurrent_snapshot_tensors: &mut HashMap<String, MlxArray>,
+    ) -> Result<(), AstroSsdPromptCacheStateBridgeError> {
+        self.absorb_layer_recurrent_snapshot(
+            runtime,
+            astro_ssd_prompt_cache_recurrent_snapshot_tensors,
+        )?;
+        let Some(family_state) = self.installed_family_state_mut() else {
+            return Ok(());
+        };
+        family_state
+            .absorb_astro_ssd_prompt_cache_boundary(
+                runtime,
+                astro_ssd_prompt_cache_recurrent_snapshot_tensors,
+            )
+            .map_err(AstroSsdPromptCacheStateBridgeError::FamilyState)
+    }
+
+    /// Installs the newest complete recurrent snapshot after KV blocks are live.
+    fn absorb_layer_recurrent_snapshot(
         &mut self,
         runtime: &MlxRuntime,
         astro_ssd_prompt_cache_recurrent_snapshot_tensors: &mut HashMap<String, MlxArray>,
@@ -202,6 +298,7 @@ impl RequestDecoderStateStack {
             }
         }
 
+        self.append_family_state_evaluation_arrays(&mut restored_tensors);
         // Evaluate every retained or concatenated array before the next prefill forward. This
         // places malformed restored state at a single explicit GPU boundary instead of letting
         // lazy MLX evaluation attribute a later request failure to unrelated model work.
@@ -352,6 +449,8 @@ pub(super) fn retain_layer_tensor(
 /// to the live in-memory request decoder state.
 #[derive(Debug, thiserror::Error)]
 pub enum AstroSsdPromptCacheStateBridgeError {
+    #[error("the family's request state could not be saved or restored")]
+    FamilyState(#[source] MlxRuntimeError),
     #[error(
         "qwen3.5-moe persistent astro-ssd-prompt-cache block range [{block_start_tokens}, {block_end_tokens}) is invalid"
     )]
@@ -436,3 +535,7 @@ pub enum AstroSsdPromptCacheStateBridgeError {
     #[error("failed to materialize restored qwen3.5-moe persistent astro SSD prompt cache state")]
     EvaluateRestoredAstroSsdPromptCacheState(#[source] MlxRuntimeError),
 }
+
+#[cfg(test)]
+#[path = "family_persistence_tests.rs"]
+mod family_persistence_tests;

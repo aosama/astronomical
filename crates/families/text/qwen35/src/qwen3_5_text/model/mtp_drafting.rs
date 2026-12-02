@@ -357,8 +357,8 @@ impl Qwen3_5Model {
     /// the highest-scoring token, or the request's sampling with the same
     /// keyed noise. Sharing the noise is what makes a sampled draft agree
     /// with the target whenever the two distributions are close; drafting
-    /// the head's top token instead was kept only 52% of the time at
-    /// temperature 1.0. Each further draft feeds the head its previous draft
+    /// the head's top token instead was kept only about half the time under
+    /// sampling. Each further draft feeds the head its previous draft
     /// and its own state.
     fn draft_reply_tokens(
         &self,

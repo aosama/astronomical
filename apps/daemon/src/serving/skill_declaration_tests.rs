@@ -5,7 +5,7 @@ use std::{
 
 use ipc_protocol::ChatMessage;
 
-use super::{declare_astronomical_skill, skill_declaration_text};
+use super::{SkillNoteReader, declare_astronomical_skill, skill_declaration_text};
 use crate::{ResolvedRuntimeConfig, SkillSettings};
 
 const SKILL_INDEX_PATH: &str = "/state/skill/astronomical/SKILL.md";
@@ -43,7 +43,11 @@ fn should_append_the_declaration_after_the_harness_own_system_prompt() {
         },
         user_message("Draw me a lighthouse."),
     ];
-    declare_astronomical_skill(Some(&reloadable_config(true)), &mut chat_messages);
+    declare_astronomical_skill(
+        Some(&reloadable_config(true)),
+        &mut chat_messages,
+        SkillNoteReader::Agent,
+    );
     assert_eq!(chat_messages.len(), 2);
     let declared_system_text = system_text(&chat_messages);
     assert!(declared_system_text.starts_with(harness_system_prompt));
@@ -53,7 +57,11 @@ fn should_append_the_declaration_after_the_harness_own_system_prompt() {
 #[test]
 fn should_create_a_system_prompt_for_a_request_that_has_none() {
     let mut chat_messages = vec![user_message("Is Astronomical running?")];
-    declare_astronomical_skill(Some(&reloadable_config(true)), &mut chat_messages);
+    declare_astronomical_skill(
+        Some(&reloadable_config(true)),
+        &mut chat_messages,
+        SkillNoteReader::Agent,
+    );
     assert_eq!(chat_messages.len(), 2);
     assert_eq!(
         system_text(&chat_messages),
@@ -66,7 +74,11 @@ fn should_create_a_system_prompt_for_a_request_that_has_none() {
 fn should_leave_the_request_untouched_when_switched_off() {
     let mut chat_messages = vec![user_message("Explain this regex.")];
     let untouched_messages = chat_messages.clone();
-    declare_astronomical_skill(Some(&reloadable_config(false)), &mut chat_messages);
+    declare_astronomical_skill(
+        Some(&reloadable_config(false)),
+        &mut chat_messages,
+        SkillNoteReader::Agent,
+    );
     assert_eq!(chat_messages, untouched_messages);
 }
 
@@ -74,7 +86,7 @@ fn should_leave_the_request_untouched_when_switched_off() {
 fn should_leave_the_request_untouched_without_a_resolved_configuration() {
     let mut chat_messages = vec![user_message("Explain this regex.")];
     let untouched_messages = chat_messages.clone();
-    declare_astronomical_skill(None, &mut chat_messages);
+    declare_astronomical_skill(None, &mut chat_messages, SkillNoteReader::Agent);
     assert_eq!(chat_messages, untouched_messages);
 }
 
@@ -85,8 +97,16 @@ fn should_produce_identical_text_for_identical_requests() {
     let mut first_messages = vec![user_message("Hello")];
     let mut second_messages = first_messages.clone();
     let shared_config = reloadable_config(true);
-    declare_astronomical_skill(Some(&shared_config), &mut first_messages);
-    declare_astronomical_skill(Some(&shared_config), &mut second_messages);
+    declare_astronomical_skill(
+        Some(&shared_config),
+        &mut first_messages,
+        SkillNoteReader::Agent,
+    );
+    declare_astronomical_skill(
+        Some(&shared_config),
+        &mut second_messages,
+        SkillNoteReader::Agent,
+    );
     assert_eq!(first_messages, second_messages);
 }
 
@@ -106,4 +126,42 @@ fn should_name_the_abilities_the_file_and_the_way_out() {
             "missing {expected_phrase}"
         );
     }
+}
+
+#[test]
+fn should_leave_the_chat_window_without_the_declaration() {
+    let mut chat_messages = vec![user_message("are you able to run python code")];
+    declare_astronomical_skill(
+        Some(&reloadable_config(true)),
+        &mut chat_messages,
+        SkillNoteReader::ChatWindow,
+    );
+    assert_eq!(chat_messages.len(), 1);
+    assert!(matches!(chat_messages[0], ChatMessage::User { .. }));
+}
+
+#[test]
+fn should_know_the_chat_window_by_its_origin_and_every_other_client_as_an_agent() {
+    let mut chat_window_headers = axum::http::HeaderMap::new();
+    chat_window_headers.insert(
+        axum::http::header::ORIGIN,
+        axum::http::HeaderValue::from_static("thintalk-asset://shell"),
+    );
+    assert_eq!(
+        SkillNoteReader::of_request(&chat_window_headers),
+        SkillNoteReader::ChatWindow
+    );
+    let mut browser_page_headers = axum::http::HeaderMap::new();
+    browser_page_headers.insert(
+        axum::http::header::ORIGIN,
+        axum::http::HeaderValue::from_static("http://127.0.0.1:6733"),
+    );
+    assert_eq!(
+        SkillNoteReader::of_request(&browser_page_headers),
+        SkillNoteReader::Agent
+    );
+    assert_eq!(
+        SkillNoteReader::of_request(&axum::http::HeaderMap::new()),
+        SkillNoteReader::Agent
+    );
 }

@@ -10,8 +10,8 @@
 //! target's picks along it are the truth, and the round keeps as deep as
 //! that truth runs through the tree, plus the target's next token: exactly
 //! what a tree verify of the same rows keeps. TensorFold's rounds on this
-//! pair kept 6.2 on the code cell (code completion at 0.7). The story
-//! (greedy and 1.0) is replayed after the code cell.
+//! pair kept 6.2 on the code cell (code completion at 0.7). The long code
+//! prompt (a greedy diagnostic and 0.7) is replayed after the code cell.
 
 use mlx_bridge::MlxArray;
 use model_serving::RequestDecoderStateStack;
@@ -27,7 +27,7 @@ use model_serving::speculative_decoding::verification_decision::{
 };
 use serial_test::serial;
 
-use super::dflash2_journey_support::{host_values, story_cell, verify_block_with_taps};
+use super::dflash2_journey_support::{host_values, long_code_cell, verify_block_with_taps};
 use super::dflash2_kept_per_round::{
     CODE_PROMPT, Cell, ENGINE_CHILDREN_PER_NODE, ENGINE_NODE_BUDGET, JourneyPair, OUTPUT_TOKENS,
     RoundState, TOP_K, TOP_P_THOUSANDTHS, load_pair, settle_round,
@@ -38,15 +38,16 @@ use super::kept_prompt_state::{ReadPrompt, read_prompt};
 pub(super) const FIRST_KEYED_SEED: u64 = 1234;
 
 /// The one code cell every code journey decodes: a raw completion at 0.7,
-/// the temperature code is served at. The story cells (`story_cell`) are sized by the target.
+/// the temperature code is served at. The long code cells (`long_code_cell`)
+/// are sized by the target.
 pub(crate) const CODE_CELL: Cell = oracle_cell("code completion 0.7", true, CODE_PROMPT, 700);
 
-/// Every cell the oracle replays: the code cell, then the story greedy and
-/// at 1.0.
-fn oracle_and_story_cells() -> Vec<Cell> {
+/// Every cell the oracle replays: the code cell, then the long code prompt
+/// greedy and at 0.7.
+fn oracle_cells() -> Vec<Cell> {
     let mut cells = vec![CODE_CELL];
-    cells.push(story_cell("story greedy", 0));
-    cells.push(story_cell("story 1.0", 1_000));
+    cells.push(long_code_cell("long code greedy", 0));
+    cells.push(long_code_cell("long code 0.7", 700));
     cells
 }
 
@@ -73,7 +74,7 @@ const fn oracle_cell(
 #[serial]
 fn should_measure_how_many_tokens_a_draft_tree_keeps_per_round_on_recorded_references() {
     let pair = load_pair();
-    let cells = oracle_and_story_cells();
+    let cells = oracle_cells();
     for (cell_index, cell) in cells.iter().enumerate() {
         let reference = decode(&pair, cell, Drafting::SinglePath, &[]);
         eprintln!(

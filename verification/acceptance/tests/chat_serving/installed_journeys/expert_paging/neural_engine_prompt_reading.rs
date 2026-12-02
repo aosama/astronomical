@@ -19,7 +19,7 @@ use model_serving::InferenceEngine;
 use serial_test::serial;
 use tokio::time::{Duration, Instant, sleep, timeout};
 
-use super::reply_speed_cases::serve_warmup_and_read_a_long_prompt;
+use super::streamed_reply_requests::serve_warmup_and_read_a_long_prompt;
 use crate::serving_acceptance::support::performance_attribution::{
     EngineJourneyOptions, load_paging_experiment_engine_with,
 };

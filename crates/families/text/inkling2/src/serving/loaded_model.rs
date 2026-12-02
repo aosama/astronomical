@@ -12,18 +12,22 @@ use memory_policy::telemetry::{ExpertResidencyTelemetry, MlxActiveMemoryBreakdow
 use mlx_bridge::{MlxArray, MlxCompiledElementwiseGraphs};
 use model_primitives::PerformanceAttribution;
 use runtime_integration::{MlxMemoryLimits, MlxMemorySnapshot, MlxRuntime, MlxRuntimeError};
-use text_generation::RequestDecoderStateStack;
 use text_generation::engine_errors::{fatal_runtime_error, invalid_request_error};
 use text_generation::execution_error::TextExecutionError;
 use text_generation::model::TextServingModel;
 use text_generation::model::memory_breakdown::TextModelMemoryOwnership;
 use text_generation::model::text_model::TextModel;
+use text_generation::{RequestDecoderStateStack, TextInferenceRequest};
 
 use super::engine::Inkling2EngineRequest;
-use super::memory_budget::{RequestMemoryCost, ResidentMemoryBudget};
+use super::memory_budget::{
+    ExpertHolding, PictureMemoryCost, RequestMemoryCost, ResidentMemoryBudget,
+};
+use super::picture_tower::{PictureTower, SavedPictureRows};
 use crate::network::{GraphEvaluation, LanguageModel};
 use crate::plan::ForwardPlan;
-use crate::request_memory::Inkling2RequestMemory;
+use crate::request_memory::{Inkling2RequestMemory, persistence_layout};
+use crate::vision::{PictureRowCursor, with_picture_rows};
 
 /// What a forward should hand back.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,38 +41,66 @@ enum ForwardOutput {
 pub struct Inkling2LoadedModel {
     runtime: MlxRuntime,
     model: LanguageModel,
+    /// The vision tower, when the pack has one.
+    picture_tower: Option<PictureTower>,
     compiled_elementwise_graphs: MlxCompiledElementwiseGraphs,
     memory_budget: ResidentMemoryBudget,
     /// The shell's per-layer decoder state, which this family leaves
     /// empty: its memory rides as the request's family state.
     shell_layer_layout: AstroDecoderStateCacheLayout,
+    /// What that family state saves in the `astro_ssd_prompt_cache`: one
+    /// entry per memory slot of the forward plan.
+    persistence_layout: AstroDecoderStateCacheLayout,
 }
 
 impl Inkling2LoadedModel {
     /// `prompt_chunk_tokens` is the largest chunk a prompt is read in.
+    /// The budget of `model` with every expert in memory.
+    pub(super) fn in_memory_budget(
+        model: &LanguageModel,
+        picture_tower: Option<&PictureTower>,
+        prompt_chunk_tokens: usize,
+    ) -> ResidentMemoryBudget {
+        let description = model.description();
+        ResidentMemoryBudget {
+            expert_bytes: model.expert_payload_bytes(),
+            expert_holding: ExpertHolding::AllInMemory,
+            other_weight_bytes: model.other_weight_payload_bytes(),
+            request_cost: RequestMemoryCost::of(description, &ForwardPlan::for_pack(description)),
+            prompt_chunk_tokens: prompt_chunk_tokens as u64,
+            picture_cost: match picture_tower {
+                Some(picture_tower) => {
+                    PictureMemoryCost::of(description, picture_tower.payload_bytes())
+                }
+                None => None,
+            },
+        }
+    }
+
+    /// `memory_budget` is the budget `model` was assembled under.
     pub(super) fn new(
         runtime: MlxRuntime,
         model: LanguageModel,
-        prompt_chunk_tokens: usize,
+        picture_tower: Option<PictureTower>,
+        memory_budget: ResidentMemoryBudget,
+        whole_context_growth_tokens: i32,
     ) -> Result<Self, InferenceEngineError> {
-        let expert_bytes = model.expert_payload_bytes();
         let description = model.description();
         Ok(Self {
             compiled_elementwise_graphs: MlxCompiledElementwiseGraphs::new()
                 .map_err(fatal_runtime_error)?,
-            memory_budget: ResidentMemoryBudget {
-                expert_bytes,
-                other_weight_bytes: model.payload_bytes().saturating_sub(expert_bytes),
-                request_cost: RequestMemoryCost::of(
-                    description,
-                    &ForwardPlan::for_pack(description),
-                ),
-                prompt_chunk_tokens: prompt_chunk_tokens as u64,
-            },
+            memory_budget,
             shell_layer_layout: AstroDecoderStateCacheLayout::new(Vec::new())
                 .map_err(fatal_runtime_error)?,
+            persistence_layout: persistence_layout(
+                &ForwardPlan::for_pack(description),
+                description,
+                usize::try_from(whole_context_growth_tokens).map_err(fatal_runtime_error)?,
+            )
+            .map_err(fatal_runtime_error)?,
             runtime,
             model,
+            picture_tower,
         })
     }
 
@@ -76,9 +108,27 @@ impl Inkling2LoadedModel {
         self.memory_budget
     }
 
-    /// Reads every weight into memory.
+    /// Reads every weight held from load on into memory.
     pub(super) fn materialize_weights(&self) -> Result<(), MlxRuntimeError> {
         self.model.materialize(&self.runtime)
+    }
+
+    /// When experts stream from the SSD, gives the `astro_expert_cache`
+    /// what `limit_bytes` leaves beside `needed_bytes`.
+    fn hold_experts_beside(
+        &self,
+        needed_bytes: u64,
+        limit_bytes: u64,
+    ) -> Result<(), InferenceEngineError> {
+        let Some(held_expert_bytes) = self
+            .memory_budget
+            .held_expert_bytes_beside(needed_bytes, limit_bytes)
+        else {
+            return Ok(());
+        };
+        self.model
+            .hold_experts_at_most(&self.runtime, held_expert_bytes)
+            .map_err(fatal_runtime_error)
     }
 
     /// Moves the MLX limit to `requested_limit_bytes` and returns the
@@ -100,6 +150,8 @@ impl Inkling2LoadedModel {
                 .min(requested_limit),
         )
         .map_err(fatal_runtime_error)?;
+        // Lowered first, so the experts let go fit under the new limit.
+        self.hold_experts_beside(self.memory_budget.floor_bytes(), requested_limit_bytes)?;
         self.runtime
             .update_memory_limits(memory_limits)
             .map_err(fatal_runtime_error)?;
@@ -110,13 +162,93 @@ impl Inkling2LoadedModel {
     /// in force.
     pub(super) fn admit_request(
         &self,
-        prompt_tokens: usize,
-        output_tokens: usize,
+        inference_request: &TextInferenceRequest,
     ) -> Result<(), InferenceEngineError> {
         let limit_bytes = self.runtime.memory_limits().active_memory_limit_bytes() as u64;
-        self.memory_budget
-            .admit_request(prompt_tokens as u64, output_tokens as u64, limit_bytes)
-            .map_err(|refusal| invalid_request_error(refusal.to_string()))
+        let needed_bytes = self
+            .memory_budget
+            .admit_request(
+                inference_request.input_token_ids().len() as u64,
+                u64::from(inference_request.max_output_tokens()),
+                inference_request.processed_visual_images(),
+                limit_bytes,
+            )
+            .map_err(|refusal| invalid_request_error(refusal.to_string()))?;
+        // A long conversation or a picture takes room the held experts
+        // had; a short one gives it back.
+        self.hold_experts_beside(needed_bytes, limit_bytes)
+    }
+
+    /// The rows a request's pictures become, one per region, or `None` for
+    /// a request without pictures. The tower lets go of its weights once
+    /// they are computed.
+    pub(super) fn picture_rows_of(
+        &mut self,
+        inference_request: &TextInferenceRequest,
+        saved_picture_rows: Option<SavedPictureRows<'_>>,
+    ) -> Result<Option<MlxArray>, InferenceEngineError> {
+        let processed_images = inference_request.processed_visual_images();
+        if processed_images.is_empty() {
+            return Ok(None);
+        }
+        let picture_tower = self
+            .picture_tower
+            .as_mut()
+            .ok_or_else(|| invalid_request_error("this model does not accept images"))?;
+        let mut region_count = 0_usize;
+        for processed_image in processed_images {
+            region_count += processed_image.image_token_count_after_spatial_merge;
+        }
+        let image_token_id = inference_request.image_pad_token_id();
+        let mut image_token_count = 0_usize;
+        for token_id in inference_request.input_token_ids() {
+            if Some(*token_id) == image_token_id {
+                image_token_count += 1;
+            }
+        }
+        if image_token_count != region_count {
+            return Err(invalid_request_error(format!(
+                "the prompt has {image_token_count} image tokens for {region_count} picture regions"
+            )));
+        }
+        let picture_rows = picture_tower
+            .picture_rows(&self.runtime, processed_images, saved_picture_rows)
+            .map_err(fatal_runtime_error)?;
+        Ok(Some(picture_rows))
+    }
+
+    /// Reads one prompt chunk that is not the prompt's last, putting the
+    /// request's picture rows in place of the chunk's image tokens.
+    pub(super) fn read_prompt_chunk(
+        &self,
+        request: &mut Inkling2EngineRequest,
+        token_ids: &[u32],
+    ) -> Result<(), InferenceEngineError> {
+        self.forward_request_chunk(request, token_ids, ForwardOutput::Nothing)?;
+        Ok(())
+    }
+
+    fn forward_request_chunk(
+        &self,
+        request: &mut Inkling2EngineRequest,
+        token_ids: &[u32],
+        forward_output: ForwardOutput,
+    ) -> Result<Option<MlxArray>, TextExecutionError> {
+        let picture_rows = match &request.visual_embeddings {
+            Some(picture_rows) => Some(PictureRowCursor {
+                picture_rows,
+                used_row_count: &mut request.consumed_visual_embedding_count,
+                image_token_id: request.image_pad_token_id,
+            }),
+            None => None,
+        };
+        self.forward(
+            token_ids,
+            picture_rows,
+            &mut request.request_decoder_state,
+            forward_output,
+            &mut request.performance_attribution,
+        )
     }
 
     /// Reads `token_ids` on top of what the request remembers and returns
@@ -126,12 +258,8 @@ impl Inkling2LoadedModel {
         request: &mut Inkling2EngineRequest,
         token_ids: &[u32],
     ) -> Result<MlxArray, InferenceEngineError> {
-        Ok(self.build_forward_chunk_with_performance_attribution(
-            token_ids,
-            request.next_position_tokens,
-            &mut request.request_decoder_state,
-            &mut request.performance_attribution,
-        )?)
+        self.forward_request_chunk(request, token_ids, ForwardOutput::NextTokenLogits)?
+            .ok_or_else(|| fatal_runtime_error("a forward asked for logits returned none"))
     }
 
     /// What a new request carries: the shell's stack with this family's
@@ -152,17 +280,13 @@ impl Inkling2LoadedModel {
         Ok(request_decoder_state)
     }
 
-    /// The one way tokens reach the network. A chunk of several tokens is
-    /// evaluated layer by layer so its many runs are never one graph; a
-    /// single token is left whole, which makes a reply token one
-    /// evaluation.
-    fn forward(
+    /// The chunk's embeddings, with its picture rows in place of its image
+    /// tokens when the request has pictures.
+    fn embedded(
         &self,
         token_ids: &[u32],
-        request_decoder_state: &mut RequestDecoderStateStack,
-        forward_output: ForwardOutput,
-        performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<Option<MlxArray>, TextExecutionError> {
+        picture_rows: Option<PictureRowCursor<'_>>,
+    ) -> Result<MlxArray, TextExecutionError> {
         let mut signed_token_ids = Vec::with_capacity(token_ids.len());
         for token_id in token_ids {
             signed_token_ids.push(i32::try_from(*token_id).map_err(|_| {
@@ -172,12 +296,36 @@ impl Inkling2LoadedModel {
                 }
             })?);
         }
+        let embeddings = self.model.embed_tokens(&self.runtime, &signed_token_ids)?;
+        match picture_rows {
+            Some(picture_rows) => Ok(with_picture_rows(
+                &self.runtime,
+                &embeddings,
+                token_ids,
+                picture_rows,
+            )?),
+            None => Ok(embeddings),
+        }
+    }
+
+    /// The one way tokens reach the network. A chunk of several tokens is
+    /// evaluated layer by layer so its many runs are never one graph; a
+    /// single token is left whole, which makes a reply token one
+    /// evaluation.
+    fn forward(
+        &self,
+        token_ids: &[u32],
+        picture_rows: Option<PictureRowCursor<'_>>,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        forward_output: ForwardOutput,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<Option<MlxArray>, TextExecutionError> {
         let graph_evaluation = if token_ids.len() > 1 {
             GraphEvaluation::AfterEachLayer
         } else {
             GraphEvaluation::Deferred
         };
-        let embeddings = self.model.embed_tokens(&self.runtime, &signed_token_ids)?;
+        let embeddings = self.embedded(token_ids, picture_rows)?;
         let output_rows = self.model.forward_chunk(
             &self.runtime,
             &embeddings,
@@ -217,6 +365,10 @@ impl TextServingModel for Inkling2LoadedModel {
         &self.shell_layer_layout
     }
 
+    fn astro_ssd_prompt_cache_persistence_layout(&self) -> &AstroDecoderStateCacheLayout {
+        &self.persistence_layout
+    }
+
     fn select_highest_logit_token(
         &self,
         final_position_logits: &MlxArray,
@@ -225,14 +377,29 @@ impl TextServingModel for Inkling2LoadedModel {
     }
 
     fn vision_tower_resident_payload_bytes(&self) -> u64 {
-        0
+        self.picture_tower
+            .as_ref()
+            .map_or(0, PictureTower::resident_payload_bytes)
     }
 
     fn compiled_elementwise_graphs(&self) -> &MlxCompiledElementwiseGraphs {
         &self.compiled_elementwise_graphs
     }
 
-    fn release_vision_tower_after_image_request(&mut self) {}
+    /// Lets the tower's weights go once a request's pictures are rows, and
+    /// hands their buffers back, as the Qwen family does.
+    fn release_vision_tower_after_image_request(&mut self) {
+        let Some(picture_tower) = self.picture_tower.as_mut() else {
+            return;
+        };
+        // A failed release leaves the weights in memory until the next
+        // picture's release; serving goes on either way.
+        if let Ok(true) = picture_tower.release_read_weights(&self.runtime) {
+            let _ = self
+                .runtime
+                .synchronize_gpu_stream_and_clear_mlx_buffer_cache();
+        }
+    }
 }
 
 impl TextModelMemoryOwnership for Inkling2LoadedModel {
@@ -241,14 +408,15 @@ impl TextModelMemoryOwnership for Inkling2LoadedModel {
     }
 
     fn held_expert_payload_bytes(&self) -> u64 {
-        self.memory_budget.expert_bytes
+        self.model.held_expert_bytes()
     }
 
     fn held_model_core_payload_bytes(&self) -> u64 {
         self.memory_budget.other_weight_bytes
     }
 
-    /// No memory governor runs while every weight is kept in memory.
+    /// No memory governor runs: the budget sizes the `astro_expert_cache`
+    /// at each request and whenever the limit moves.
     fn governed_memory_reserve_snapshot(&self) -> Option<MemoryReserveSnapshot> {
         None
     }
@@ -256,11 +424,14 @@ impl TextModelMemoryOwnership for Inkling2LoadedModel {
 
 impl TextModel for Inkling2LoadedModel {
     fn observed_expert_memory_mode(&self) -> ExpertMemoryMode {
-        ExpertMemoryMode::Resident
+        self.expert_memory_mode()
     }
 
     fn expert_memory_mode(&self) -> ExpertMemoryMode {
-        ExpertMemoryMode::Resident
+        match self.memory_budget.expert_holding {
+            ExpertHolding::AllInMemory => ExpertMemoryMode::Resident,
+            ExpertHolding::StreamedFromSsd { .. } => ExpertMemoryMode::Hybrid,
+        }
     }
 
     fn expert_residency_telemetry_for_breakdown(
@@ -269,12 +440,20 @@ impl TextModel for Inkling2LoadedModel {
     ) -> ExpertResidencyTelemetry {
         let layer_count = self.model.description().layers.len();
         let experts_per_layer = self.model.experts_per_layer();
+        let expert_count = u64::try_from(layer_count)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(u64::from(experts_per_layer));
+        let held_expert_bytes = self.model.held_expert_bytes();
+        // Counted by bytes: the layers' experts differ in size by format,
+        // so this is the share of the pack's expert bytes that is held.
+        let held_expert_count = expert_count
+            .saturating_mul(held_expert_bytes)
+            .checked_div(self.memory_budget.expert_bytes)
+            .unwrap_or(0);
         ExpertResidencyTelemetry {
             total_layer_count: u32::try_from(layer_count).unwrap_or(u32::MAX),
-            resident_expert_count: u32::try_from(layer_count)
-                .unwrap_or(u32::MAX)
-                .saturating_mul(experts_per_layer),
-            resident_expert_payload_bytes: self.memory_budget.expert_bytes,
+            resident_expert_count: u32::try_from(held_expert_count).unwrap_or(u32::MAX),
+            resident_expert_payload_bytes: held_expert_bytes,
             complete_expert_payload_byte_count: self.memory_budget.expert_bytes,
             expert_capacity: experts_per_layer,
             layer_seating: ExpertLayerSeatingCounts::default(),
@@ -310,6 +489,7 @@ impl TextModel for Inkling2LoadedModel {
     ) -> Result<(), TextExecutionError> {
         self.forward(
             token_ids,
+            None,
             request_decoder_state,
             ForwardOutput::Nothing,
             performance_attribution,
@@ -326,6 +506,7 @@ impl TextModel for Inkling2LoadedModel {
     ) -> Result<MlxArray, TextExecutionError> {
         let next_token_logits = self.forward(
             token_ids,
+            None,
             request_decoder_state,
             ForwardOutput::NextTokenLogits,
             performance_attribution,

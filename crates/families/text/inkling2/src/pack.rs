@@ -8,8 +8,10 @@
 mod config_reader;
 mod description;
 mod refusal;
+mod vision_description;
 
 pub(crate) use description::{
     AffinePacking, AttentionShape, AttentionSpan, ExpertRouting, LayerDescription, PackDescription,
 };
 pub(crate) use refusal::UnservablePack;
+pub(crate) use vision_description::VisionDescription;

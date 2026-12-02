@@ -34,6 +34,9 @@
 //!        + reserved_context_growth
 //!        + reserved_activation_and_workspace
 //!        + unseated_expert_entitlement
+//!        + unneeded
+//!        + system_wired_ceiling_reserve
+//!        + mlx_buffer_cache_room
 //!        + unexplained
 //! ```
 //!
@@ -63,6 +66,10 @@ pub struct MemoryCeilingUtilization {
     /// Room under the limit that nothing needs, such as what is left when
     /// the whole model fits with space to spare.
     pub unneeded_headroom_bytes: u64,
+    /// Room left unused so memory macOS has wired stays under its line.
+    pub reserved_system_wired_ceiling_bytes: u64,
+    /// Room kept free for the `mlx_buffer_cache`. It is not active memory.
+    pub reserved_mlx_buffer_cache_bytes: u64,
     /// Headroom not accounted for by any owner named above.
     pub unexplained_headroom_bytes: u64,
     /// Headroom an owner consumed beyond its reserve. Nonzero means a named
@@ -71,6 +78,33 @@ pub struct MemoryCeilingUtilization {
 }
 
 impl MemoryCeilingUtilization {
+    /// A split whose only named reserve is activation workspace. The system
+    /// wired reserve and the `mlx_buffer_cache` room are zero, which is what
+    /// an engine that does not keep those accounts publishes.
+    #[must_use]
+    pub const fn activation_workspace_only(
+        mlx_active_memory_ceiling_bytes: u64,
+        active_memory_bytes: u64,
+        unused_headroom_bytes: u64,
+        reserved_activation_and_workspace_bytes: u64,
+        owner_overrun_bytes: u64,
+    ) -> Self {
+        Self {
+            mlx_active_memory_ceiling_bytes,
+            active_memory_bytes,
+            unused_headroom_bytes,
+            reserved_model_core_slack_bytes: 0,
+            reserved_context_growth_bytes: 0,
+            reserved_activation_and_workspace_bytes,
+            unseated_expert_entitlement_bytes: 0,
+            unneeded_headroom_bytes: 0,
+            reserved_system_wired_ceiling_bytes: 0,
+            reserved_mlx_buffer_cache_bytes: 0,
+            unexplained_headroom_bytes: 0,
+            owner_overrun_bytes,
+        }
+    }
+
     /// Splits one ceiling measurement into named owners plus a residual.
     ///
     /// The expert payload comes from the breakdown itself, not from `astro_expert_cache`
@@ -111,6 +145,10 @@ impl MemoryCeilingUtilization {
             .saturating_add(budget_snapshot.complete_layer_stream_slot_bytes)
             .saturating_sub(unattributed_active_bytes);
         let unneeded_headroom_bytes = budget_snapshot.unneeded_bytes;
+        // Both are room the ledger leaves unused on purpose. They are not
+        // active memory, so each contributes its whole reserve.
+        let reserved_system_wired_ceiling_bytes = budget_snapshot.system_wired_reserve_bytes;
+        let reserved_mlx_buffer_cache_bytes = budget_snapshot.mlx_buffer_cache_bytes;
         let unseated_expert_entitlement_bytes = budget_snapshot
             .retained_expert_budget_bytes
             .saturating_sub(active_breakdown.expert_payload_bytes);
@@ -118,7 +156,9 @@ impl MemoryCeilingUtilization {
             .saturating_add(reserved_context_growth_bytes)
             .saturating_add(reserved_activation_and_workspace_bytes)
             .saturating_add(unseated_expert_entitlement_bytes)
-            .saturating_add(unneeded_headroom_bytes);
+            .saturating_add(unneeded_headroom_bytes)
+            .saturating_add(reserved_system_wired_ceiling_bytes)
+            .saturating_add(reserved_mlx_buffer_cache_bytes);
         let unexplained_headroom_bytes = unused_headroom_bytes.saturating_sub(named_headroom_bytes);
         // Clamping a negative term to zero inflates the named total above what
         // the headroom can explain. That excess is the overrun, and reporting
@@ -133,6 +173,8 @@ impl MemoryCeilingUtilization {
             reserved_activation_and_workspace_bytes,
             unseated_expert_entitlement_bytes,
             unneeded_headroom_bytes,
+            reserved_system_wired_ceiling_bytes,
+            reserved_mlx_buffer_cache_bytes,
             unexplained_headroom_bytes,
             owner_overrun_bytes,
         }
@@ -180,6 +222,8 @@ mod tests {
             complete_layer_stream_slot_bytes: 200_000_000,
             unneeded_bytes: 0,
             retained_expert_budget_bytes,
+            system_wired_reserve_bytes: 0,
+            mlx_buffer_cache_bytes: 0,
         }
     }
 
@@ -295,6 +339,8 @@ mod tests {
             activation_headroom_bytes: decode_activation_reserve_bytes,
             complete_layer_stream_slot_bytes: routed_page_slot_bytes,
             unneeded_bytes: 0,
+            system_wired_reserve_bytes: 0,
+            mlx_buffer_cache_bytes: 0,
             retained_expert_budget_bytes: 25 * GIGABYTE
                 - model_core_payload_bytes
                 - GIGABYTE
@@ -362,6 +408,8 @@ mod tests {
             complete_layer_stream_slot_bytes: 0,
             unneeded_bytes: 30 * GIGABYTE,
             retained_expert_budget_bytes: 0,
+            system_wired_reserve_bytes: 0,
+            mlx_buffer_cache_bytes: 0,
         };
         let breakdown = MlxActiveMemoryBreakdown {
             expert_payload_bytes: 0,
@@ -388,6 +436,8 @@ mod tests {
             complete_layer_stream_slot_bytes: 0,
             unneeded_bytes: 0,
             retained_expert_budget_bytes: 0,
+            system_wired_reserve_bytes: 0,
+            mlx_buffer_cache_bytes: 0,
         };
         let breakdown = MlxActiveMemoryBreakdown {
             expert_payload_bytes: 0,
@@ -401,5 +451,37 @@ mod tests {
             utilization.reserved_activation_and_workspace_bytes,
             5 * GIGABYTE
         );
+    }
+
+    #[test]
+    fn should_name_the_system_wired_reserve_and_the_mlx_buffer_cache_room() {
+        // 4 GB of core in use under a 10 GB ceiling. 3 GB is spare, 2 GB is
+        // left for the system's wired line, and 1 GB is room for the
+        // mlx_buffer_cache. None of those three is active memory.
+        let budget = MemoryReserveSnapshot {
+            mlx_active_memory_ceiling_bytes: 10 * GIGABYTE,
+            model_core_payload_bytes: 4 * GIGABYTE,
+            context_window_reserve_bytes: 0,
+            activation_headroom_bytes: 0,
+            complete_layer_stream_slot_bytes: 0,
+            unneeded_bytes: 3 * GIGABYTE,
+            retained_expert_budget_bytes: 0,
+            system_wired_reserve_bytes: 2 * GIGABYTE,
+            mlx_buffer_cache_bytes: GIGABYTE,
+        };
+        let breakdown = MlxActiveMemoryBreakdown {
+            expert_payload_bytes: 0,
+            model_core_payload_bytes: 4 * GIGABYTE,
+            context_state_payload_bytes: 0,
+        };
+        let utilization = MemoryCeilingUtilization::compose(budget, 4 * GIGABYTE, breakdown);
+
+        assert_eq!(
+            utilization.reserved_system_wired_ceiling_bytes,
+            2 * GIGABYTE
+        );
+        assert_eq!(utilization.reserved_mlx_buffer_cache_bytes, GIGABYTE);
+        assert_eq!(utilization.unexplained_headroom_bytes, 0);
+        assert!(utilization.is_fully_explained(), "{utilization:?}");
     }
 }

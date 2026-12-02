@@ -19,7 +19,7 @@ use model_serving::speculative_decoding::tree_rows::TreeRows;
 use serial_test::serial;
 
 use super::dflash2_journey_support::{
-    TargetLogitRows, forward_with_taps, host_values, story_cell, story_prompt,
+    TargetLogitRows, forward_with_taps, host_values, long_code_cell, long_code_prompt,
 };
 use super::dflash2_kept_per_round::{
     Cell, JourneyPair, load_pair, load_pair_verifying_trees_as_served,
@@ -50,9 +50,9 @@ fn should_report_how_far_four_row_rounds_drift_after_a_short_and_a_journey_promp
     pair.target
         .enable_draft_tree_verification()
         .expect("the tree kernel declares");
-    let journey_cell = story_cell("story greedy", 0);
+    let journey_cell = long_code_cell("long code greedy", 0);
     report_row_drift(&pair, &CODE_CELL, 4, "4-row chain, short prompt");
-    report_row_drift(&pair, &journey_cell, 4, "4-row chain, story prompt");
+    report_row_drift(&pair, &journey_cell, 4, "4-row chain, long code prompt");
 }
 
 /// One real drafted tree after the serving journey's prompt, verified twice
@@ -65,9 +65,9 @@ fn should_report_how_far_four_row_rounds_drift_after_a_short_and_a_journey_promp
 #[serial]
 fn should_give_a_real_tree_the_same_logits_through_the_kernel_and_mlx_attention() {
     let mut pair = load_pair();
-    let journey_prompt = story_prompt();
+    let journey_prompt = long_code_prompt();
     for (_, prompt) in labelled_prompts_the_target_reads(&pair, journey_prompt) {
-        let mut cell = story_cell("story 1.0", 1_000);
+        let mut cell = long_code_cell("long code 0.7", 700);
         cell.prompt = prompt;
         cell.node_budget = 3;
         let mut per_path_logits = Vec::new();
@@ -123,9 +123,9 @@ fn should_count_where_tree_attention_paths_leave_float32_on_real_data() {
     let mut pair = load_pair_verifying_trees_as_served();
     pair.target
         .start_recording_tree_attention_errors_for_measurement();
-    let journey_prompt = story_prompt();
+    let journey_prompt = long_code_prompt();
     for (label, prompt) in labelled_prompts_the_target_reads(&pair, journey_prompt) {
-        let mut cell = story_cell("story 1.0", 1_000);
+        let mut cell = long_code_cell("long code 0.7", 700);
         cell.prompt = prompt;
         cell.node_budget = 3;
         let (mut round, mut state, _) = prefill(&pair, &cell);
@@ -162,7 +162,7 @@ fn should_count_where_tree_attention_paths_leave_float32_on_real_data() {
     }
 }
 
-/// The short code prompt, then the story. The story is about 2,000 tokens
+/// The short code prompt, then the long one. The long one is about 2,000 tokens
 /// for a dense target, whose 64 layers would outgrow these journeys' 30 GB
 /// direct prefill on the 10,000 tokens a mixture-of-experts target reads.
 fn labelled_prompts_the_target_reads(
@@ -171,7 +171,7 @@ fn labelled_prompts_the_target_reads(
 ) -> Vec<(&'static str, &'static str)> {
     vec![
         ("short prompt", CODE_CELL.prompt),
-        ("story prompt", journey_prompt),
+        ("long code prompt", journey_prompt),
     ]
 }
 

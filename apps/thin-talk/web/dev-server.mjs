@@ -11,7 +11,7 @@
  *   `window.__thintalkConfig` (read by `boot.ts`) and the session-bridge double
  *   is the prebuilt `preview/preview-shim.js` (the compiled `installPreviewShim`
  *   glue). Both load as `<script src=...>` and pass the CSP.
- * - The daemon endpoints (`/v1/status`, `/v1/models`, `/v1/chat/completions`,
+ * - The daemon endpoints (`/v1/status`, `/v1/skill`, `/v1/models`, `/v1/chat/completions`,
  *   and the Library catalog's image entries) are served by this same
  *   process, with the chat completion streamed over real SSE so token
  *   rendering is visible in the browser.
@@ -28,6 +28,16 @@ import { fileURLToPath } from "node:url";
 
 const webRoot = path.dirname(fileURLToPath(import.meta.url));
 const resourcesWebRoot = path.join(webRoot, "..", "Sources", "ThinTalkCanvas", "Resources", "web");
+// The repository's own skill folder, so Ground Control in the preview reads
+// the same guide the engine would serve.
+const skillGuideRoot = path.join(webRoot, "..", "..", "..", "skill", "astronomical");
+
+function previewSkillGuideFiles() {
+  const referenceNames = fs.readdirSync(path.join(skillGuideRoot, "references")).filter((fileName) => fileName.endsWith(".md")).sort();
+  const guidePaths = ["SKILL.md", ...referenceNames.map((fileName) => `references/${fileName}`)];
+  return guidePaths.map((guidePath) => ({ path: guidePath, text: fs.readFileSync(path.join(skillGuideRoot, guidePath), "utf8") }));
+}
+
 const indexHTMLPath = path.join(resourcesWebRoot, "index.html");
 const previewShimPath = path.join(resourcesWebRoot, "preview", "preview-shim.js");
 const DEFAULT_PORT = 6790;
@@ -144,6 +154,35 @@ const previewLibraryEntries = [
   { approximate_size_bytes: 4500000000, role: "image_generation", get_started: true, requestable_model_id: "flux2-klein-4b-4bit" },
 ];
 
+/* Problem reports, as the engine serves them. Started with
+ * `--waiting-problem-report`, the preview opens with one report already
+ * waiting, so the card under the failure banner can be seen without making a
+ * model fail; "Report a problem" in Settings works either way. */
+const previewPersonReportLines = [
+  "App: Astronomical 0.2.141",
+  "Mac: Apple M5 Pro, 48 GB, macOS 27.2",
+  "Model: preview-chat-model",
+  "Problem: reported by you",
+];
+let nextPreviewReportNumber = 2;
+let previewWaitingReports = process.argv.includes("--waiting-problem-report")
+  ? [{
+      report_number: 1,
+      readable_lines: [
+        "App: Astronomical 0.2.141",
+        "Mac: Apple M5 Pro, 48 GB, macOS 27.2",
+        "Model: preview-chat-model",
+        "Problem: the model could not be loaded",
+        "While: reading the model's weights",
+        "Code: weights_unreadable",
+        "Before this:",
+        "  41 s before: memory limit set to 24 GB",
+        "  3 s before: model load started",
+        "  0 s before: model load failed",
+      ],
+    }]
+  : [];
+
 const server = http.createServer((request, response) => {
   const requestTarget = request.url != null ? request.url : "/";
   const url = new URL(requestTarget, daemonBaseURL);
@@ -166,9 +205,34 @@ const server = http.createServer((request, response) => {
     response.end(JSON.stringify({ data: [chatModel, ...previewImageModels] }));
     return;
   }
+  if (url.pathname === "/v1/skill") {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ files: previewSkillGuideFiles() }));
+    return;
+  }
   if (url.pathname === "/v1/library/catalog") {
     response.writeHead(200, { "content-type": "application/json" });
     response.end(JSON.stringify({ entries: previewLibraryEntries }));
+    return;
+  }
+  if (url.pathname === "/v1/problem-reports" && request.method === "GET") {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ waiting: previewWaitingReports }));
+    return;
+  }
+  if (url.pathname === "/v1/problem-reports" && request.method === "POST") {
+    const personReport = { report_number: nextPreviewReportNumber++, readable_lines: previewPersonReportLines };
+    previewWaitingReports.push(personReport);
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify(personReport));
+    return;
+  }
+  const dismissedReport = /^\/v1\/problem-reports\/(\d+)\/dismiss$/.exec(url.pathname);
+  if (dismissedReport !== null && request.method === "POST") {
+    const dismissedNumber = Number(dismissedReport[1]);
+    previewWaitingReports = previewWaitingReports.filter((waitingReport) => waitingReport.report_number !== dismissedNumber);
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ status: "dismissed" }));
     return;
   }
   if (url.pathname === "/v1/chat/completions" && request.method === "POST") {

@@ -27,8 +27,9 @@ use std::path::Path;
 use mlx_bridge::{MlxArray, MlxCompiledSwiGlu};
 use mlx_performance_profiler::{MeasuredJob, ReportLocation, compare_jobs};
 use model_serving::sorted_expert_matmul::{
-    SortedExpertMatmulKernels, TiledExpertKernels, sorted_expert_quantized_matmul_from_token_rows,
-    sorted_expert_swiglu_from_token_rows, tiled_sorted_expert_matmul,
+    DOWN_SCHEDULE, GATE_UP_SCHEDULE, SortedExpertMatmulKernels, TiledExpertKernels,
+    TiledExpertSchedule, sorted_expert_quantized_matmul_from_token_rows,
+    sorted_expert_swiglu_from_token_rows_with_schedule, tiled_sorted_expert_matmul_with_schedule,
 };
 use runtime_integration::MlxRuntime;
 use serial_test::serial;
@@ -74,7 +75,47 @@ enum ExpertRoute {
     Today,
     /// MLX's own sorted route, which 6-bit stacks took before them.
     MlxSorted,
-    Tiled,
+    /// The tiled kernels on one gate/up schedule and one down schedule.
+    Tiled {
+        gate_up: TiledExpertSchedule,
+        down: TiledExpertSchedule,
+    },
+}
+
+/// The schedules the served path uses: 96-row gate and up tiles, 64-row down tiles.
+const fn served_tiles() -> ExpertRoute {
+    ExpertRoute::Tiled {
+        gate_up: GATE_UP_SCHEDULE,
+        down: DOWN_SCHEDULE,
+    }
+}
+
+/// 128-row tiles for both multiplies. At 4,096 tokens this model averages
+/// 128 rows an expert, outside the 48-95 band the 96-row gate tile was chosen for.
+const WIDE_ROW_TILE: TiledExpertSchedule = TiledExpertSchedule {
+    rows_per_tile: 128,
+    tiles_per_grid_group: 32,
+};
+
+const fn wide_row_tiles() -> ExpertRoute {
+    ExpertRoute::Tiled {
+        gate_up: WIDE_ROW_TILE,
+        down: WIDE_ROW_TILE,
+    }
+}
+
+/// 64-row tiles for both multiplies. The served down tile is already 64;
+/// this asks whether the gate and up tile should match it at these widths.
+const NARROW_ROW_TILE: TiledExpertSchedule = TiledExpertSchedule {
+    rows_per_tile: 64,
+    tiles_per_grid_group: 32,
+};
+
+const fn narrow_row_tiles() -> ExpertRoute {
+    ExpertRoute::Tiled {
+        gate_up: NARROW_ROW_TILE,
+        down: NARROW_ROW_TILE,
+    }
 }
 
 struct ExpertLayerPass<'fixture> {
@@ -154,30 +195,41 @@ impl LayerFixture<'_> {
                     mlx_routing,
                 ))
             }
-            ExpertRoute::Tiled => {
-                let activated = sorted_expert_swiglu_from_token_rows(
-                    self.runtime,
-                    self.tiled_kernels,
-                    routing,
-                    EXPERTS_A_TOKEN,
-                    (&stack_of(&layer.gate), &stack_of(&layer.up)),
-                )
-                .map_err(projection_failure_text)?;
-                tiled_sorted_expert_matmul(
-                    self.runtime,
-                    self.tiled_kernels,
-                    &activated,
-                    &stack_of(&layer.down),
-                    &self.sorted_expert_ids,
-                )
-                .map_err(projection_failure_text)
-            }
+            ExpertRoute::Tiled { gate_up, down } => self.tiled_down(layer, routing, gate_up, down),
         }
+    }
+
+    /// Gate, up and SwiGLU, then down, on the two schedules.
+    fn tiled_down(
+        &self,
+        layer: &ExpertLayer,
+        routing: (&MlxArray, &MlxArray, &MlxArray),
+        gate_up: TiledExpertSchedule,
+        down: TiledExpertSchedule,
+    ) -> Result<MlxArray, String> {
+        let activated = sorted_expert_swiglu_from_token_rows_with_schedule(
+            self.runtime,
+            self.tiled_kernels,
+            routing,
+            EXPERTS_A_TOKEN,
+            (&stack_of(&layer.gate), &stack_of(&layer.up)),
+            gate_up,
+        )
+        .map_err(projection_failure_text)?;
+        tiled_sorted_expert_matmul_with_schedule(
+            self.runtime,
+            self.tiled_kernels,
+            &activated,
+            &stack_of(&layer.down),
+            &self.sorted_expert_ids,
+            down,
+        )
+        .map_err(projection_failure_text)
     }
 }
 
 /// One comparison: the route the tiled kernels replace for a width, the
-/// width, and the chunk length.
+/// width, the chunk length, and the layer's hidden and expert widths.
 struct TiledVerdictCase {
     baseline_route: ExpertRoute,
     baseline_name: &'static str,
@@ -185,6 +237,8 @@ struct TiledVerdictCase {
     prompt_tokens: i32,
     seed: u64,
     report_title: &'static str,
+    hidden_width: i32,
+    expert_width: i32,
 }
 
 const FOUR_BIT_AGAINST_TODAY: TiledVerdictCase = TiledVerdictCase {
@@ -194,6 +248,8 @@ const FOUR_BIT_AGAINST_TODAY: TiledVerdictCase = TiledVerdictCase {
     prompt_tokens: 2_048,
     seed: 2_721,
     report_title: "Routed experts: tiled kernels against today's route",
+    hidden_width: HIDDEN_WIDTH,
+    expert_width: EXPERT_WIDTH,
 };
 
 const SIX_BIT_AGAINST_MLX: TiledVerdictCase = TiledVerdictCase {
@@ -203,6 +259,8 @@ const SIX_BIT_AGAINST_MLX: TiledVerdictCase = TiledVerdictCase {
     prompt_tokens: 2_048,
     seed: 2_724,
     report_title: "6-bit routed experts: tiled kernels against MLX's sorted route",
+    hidden_width: HIDDEN_WIDTH,
+    expert_width: EXPERT_WIDTH,
 };
 
 #[test]
@@ -227,6 +285,55 @@ fn should_give_a_verdict_on_the_tiled_routed_experts_against_todays_route_at_819
         prompt_tokens: 8_192,
         ..FOUR_BIT_AGAINST_TODAY
     });
+}
+
+#[test]
+#[ignore = "performance measurement on the GPU; run through cargo measure-ornith-122b-tiled-expert-verdict"]
+#[serial]
+fn should_give_a_verdict_on_the_ornith_122b_2bit_tiled_routed_experts_against_mlxs_route() {
+    run_tiled_verdict(&ornith_122b_two_bit_case(
+        "2-bit Ornith 122B routed experts: tiled kernels against MLX's sorted route",
+    ));
+}
+
+#[test]
+#[ignore = "performance measurement on the GPU; run through cargo measure-ornith-122b-tile-rows"]
+#[serial]
+fn should_give_a_verdict_on_the_ornith_122b_2bit_tile_rows_at_4096_tokens() {
+    run_tile_row_verdict(
+        &ornith_122b_two_bit_case(
+            "2-bit Ornith 122B routed experts: 128-row tiles against the served 96 and 64 row tiles",
+        ),
+        wide_row_tiles(),
+        "rows128",
+    );
+}
+
+#[test]
+#[ignore = "performance measurement on the GPU; run through cargo measure-ornith-122b-tile-rows-64"]
+#[serial]
+fn should_give_a_verdict_on_the_ornith_122b_2bit_tile_rows_of_64_at_4096_tokens() {
+    run_tile_row_verdict(
+        &ornith_122b_two_bit_case(
+            "2-bit Ornith 122B routed experts: 64-row tiles against the served 96 and 64 row tiles",
+        ),
+        narrow_row_tiles(),
+        "rows64",
+    );
+}
+
+/// Ornith 1.5 122B widths: hidden 3,072, expert width 1,024, 2 bits, 4,096 tokens.
+fn ornith_122b_two_bit_case(report_title: &'static str) -> TiledVerdictCase {
+    TiledVerdictCase {
+        baseline_route: ExpertRoute::MlxSorted,
+        baseline_name: "mlx",
+        weight_bits: 2,
+        prompt_tokens: 4_096,
+        seed: 2_728,
+        report_title,
+        hidden_width: 3_072,
+        expert_width: 1_024,
+    }
 }
 
 #[test]
@@ -258,7 +365,7 @@ fn run_tiled_verdict(case: &TiledVerdictCase) {
             .routed_outputs(case.baseline_route, &fixture.layers[0])
             .expect("the baseline route runs"),
         &fixture
-            .routed_outputs(ExpertRoute::Tiled, &fixture.layers[0])
+            .routed_outputs(served_tiles(), &fixture.layers[0])
             .expect("the tiled route runs"),
     );
     let report_directory = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -276,7 +383,7 @@ fn run_tiled_verdict(case: &TiledVerdictCase) {
         },
         &mut ExpertLayerPass {
             name: "tiled",
-            route: ExpertRoute::Tiled,
+            route: served_tiles(),
             fixture: &fixture,
         },
         ReportLocation {
@@ -301,6 +408,71 @@ fn run_tiled_verdict(case: &TiledVerdictCase) {
     );
 }
 
+/// Times `candidate` against the served 96/64 schedule on the same stacks.
+/// Fails when the first layer's down outputs differ in any bit.
+fn run_tile_row_verdict(
+    case: &TiledVerdictCase,
+    candidate: ExpertRoute,
+    candidate_name: &'static str,
+) {
+    let runtime = initialize_runtime();
+    let random_key = runtime.random_key(case.seed).expect("a key builds");
+    let todays_kernels = SortedExpertMatmulKernels::declare().expect("today's kernels declare");
+    let tiled_kernels = TiledExpertKernels::declare().expect("the tiled kernels declare");
+    let fixture = layer_fixture(
+        &runtime,
+        (&todays_kernels, &tiled_kernels),
+        &random_key,
+        case,
+    );
+    let mismatched_down_values = mismatched_values(
+        &runtime,
+        &fixture
+            .routed_outputs(served_tiles(), &fixture.layers[0])
+            .expect("the served tiles run"),
+        &fixture
+            .routed_outputs(candidate, &fixture.layers[0])
+            .expect("the candidate tiles run"),
+    );
+    let report_directory = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(REPORT_SUBDIRECTORY)
+        .join(format!(
+            "{}bit-{}tokens-{candidate_name}",
+            case.weight_bits, case.prompt_tokens
+        ));
+    std::fs::create_dir_all(&report_directory).expect("the report directory is made");
+    let comparison = compare_jobs(
+        &mut ExpertLayerPass {
+            name: "served-tiles",
+            route: served_tiles(),
+            fixture: &fixture,
+        },
+        &mut ExpertLayerPass {
+            name: candidate_name,
+            route: candidate,
+            fixture: &fixture,
+        },
+        ReportLocation {
+            title: case.report_title,
+            directory: &report_directory,
+            file_base: "tile_rows",
+        },
+    )
+    .expect("the two tile schedules are compared");
+    eprintln!(
+        "[sorted-expert-tiled-layer-verdict] {}-bit tile rows, {} tokens, {LAYER_COUNT} layers: mismatched down values {mismatched_down_values} | job {} | GPU {} | pages {}",
+        case.weight_bits,
+        case.prompt_tokens,
+        metric_text(&comparison.job_wall, candidate_name),
+        metric_text(&comparison.gpu_span, candidate_name),
+        report_directory.display()
+    );
+    assert_eq!(
+        mismatched_down_values, 0,
+        "{candidate_name} gave different bits from the served schedule"
+    );
+}
+
 fn layer_fixture<'fixture>(
     runtime: &'fixture MlxRuntime,
     (todays_kernels, tiled_kernels): (
@@ -317,24 +489,25 @@ fn layer_fixture<'fixture>(
             gate: layer_stack(
                 runtime,
                 random_key,
-                (EXPERT_WIDTH, HIDDEN_WIDTH),
+                (case.expert_width, case.hidden_width),
                 weight_bits,
             ),
             up: layer_stack(
                 runtime,
                 random_key,
-                (EXPERT_WIDTH, HIDDEN_WIDTH),
+                (case.expert_width, case.hidden_width),
                 weight_bits,
             ),
             down: layer_stack(
                 runtime,
                 random_key,
-                (HIDDEN_WIDTH, EXPERT_WIDTH),
+                (case.hidden_width, case.expert_width),
                 weight_bits,
             ),
         });
     }
-    let token_rows = standard_normal_rows(runtime, random_key, (case.prompt_tokens, HIDDEN_WIDTH));
+    let token_rows =
+        standard_normal_rows(runtime, random_key, (case.prompt_tokens, case.hidden_width));
     let (sorted_order, sorted_token_indices, sorted_expert_ids) = uploaded_stable_routing(
         runtime,
         &routed_expert_ids_for(case.prompt_tokens),

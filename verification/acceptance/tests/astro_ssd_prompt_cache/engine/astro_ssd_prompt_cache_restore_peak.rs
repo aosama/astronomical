@@ -52,7 +52,7 @@ async fn run_astro_ssd_prompt_cache_restore_peak_acceptance() {
     // This journey measures the `astro_ssd_prompt_cache` restore peak, not SSD streaming:
     // the resident sparse MoE role keeps the whole artifact wired so the peak
     // measurement is not confounded by expert paging.
-    let model_directory = crate::common::configured_resident_sparse_moe_model_directory();
+    let model_directory = crate::common::configured_optiq_ornith_dflash2_model_directory();
     let validated_artifact = Qwen3_5ArtifactValidator::new()
         .validate(&model_directory, 20_480)
         .expect("the installed model should validate before prompt preparation");

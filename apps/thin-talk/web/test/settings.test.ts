@@ -62,10 +62,10 @@ test("should_open_settings_with_the_saved_name_and_plain_section_names", async (
   assert.equal(element("settings-shown").getAttribute("aria-checked"), "true");
   assert.equal(astroSays(), SETTINGS_LINE);
   const sectionTitles = [...page().querySelectorAll(".settings__section-title")].map((title) => title.textContent);
-  assert.deepEqual(sectionTitles, ["About you", "Models", "Appearance", "What leaves this Mac", "Privacy"]);
+  assert.deepEqual(sectionTitles, ["About you", "Models", "Appearance", "Private on your Mac", "Privacy"]);
   assert.doesNotMatch(page().textContent ?? "", /brain|sketchbook|gifts|grown-up|Explorer|Pilot|Colours/i);
   assert.ok(document.getElementById("sidebar")?.hasAttribute("inert"), "the window behind is out of reach");
-  assert.equal(document.activeElement?.id, "settings-done", "focus lands inside the page");
+  assert.equal(document.activeElement?.id, "settings-back-to-chat", "focus lands on the way back to the chat");
 });
 
 test("should_change_only_the_name_and_come_back_to_the_page", async () => {
@@ -165,7 +165,7 @@ test("should_offer_a_chat_model_on_the_page_when_none_is_installed", async () =>
 test("should_say_the_engine_is_silent_instead_of_offering_downloads", async () => {
   const journey = await openSettings();
   journey.daemon.modelsUnreachable = true;
-  element<HTMLButtonElement>("settings-done").click();
+  element<HTMLButtonElement>("settings-close").click();
   window.__thintalkCommands?.run({ name: "openSettings" });
   await waitFor(() => isPresent("settings-check-again"), "the engine-silent row");
   assert.equal(isPresent("settings-image-model"), false, "no image model offer while nothing can be checked");
@@ -213,4 +213,14 @@ test("should_close_the_image_model_offer_on_not_now_and_download_nothing", async
   assert.equal(isPresent("settings-model-get-image-model"), false);
   assert.equal(astroSays(), SETTINGS_LINE);
   assert.deepEqual(journey.daemon.requestedLibraryDownloads, [], "declining downloads nothing");
+});
+
+test("should_offer_a_back_link_and_a_close_button_and_no_done_button", async () => {
+  await openSettings();
+  assert.equal(element("settings-back-to-chat").textContent, "‹ Back to chat");
+  assert.equal(element("settings-close").getAttribute("aria-label"), "Close Settings");
+  assert.equal(isPresent("settings-done"), false);
+  element<HTMLButtonElement>("settings-back-to-chat").click();
+  assert.equal(document.getElementById("settings")?.hidden, true, "the back link returns to the chat");
+  assert.equal(document.getElementById("sidebar")?.hasAttribute("inert"), false);
 });

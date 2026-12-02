@@ -21,9 +21,7 @@ use text_generation::generation_loop::engine_request_installation::{
     AdmittedGenerationSession, new_engine_request,
 };
 use text_generation::generation_loop::generation_request_validation;
-use text_generation::generation_loop::generation_session_position::{
-    GenerationSessionPosition, derive_generation_session_position,
-};
+use text_generation::generation_loop::generation_session_position::GenerationSessionPosition;
 
 /// Everything the active-request installation consumes, grouped so the
 /// installation reads as one named phase instead of a positional argument
@@ -166,15 +164,20 @@ impl Qwen3_5EngineState {
             )?;
         let mut request_decoder_state =
             self.empty_request_decoder_state(astro_decoder_state_cache_layout)?;
-        let restored_prompt_prefix_session = self.restore_astro_ssd_prompt_cache_prefix_session(
-            inference_request,
-            &prompt_facts.prompt_token_ids,
-            &visual_astro_ssd_prompt_cache_identity.block_causal_inputs,
-            prompt_facts.can_use_astro_ssd_prompt_cache,
-            reserved_context_tokens,
-            &mut request_decoder_state,
-            &mut performance_attribution,
-        )?;
+        let restored_prompt_prefix_session =
+            astro_ssd_prompt_cache_restore::restored_generation_session_position(
+                self,
+                astro_ssd_prompt_cache_restore::AstroSsdPromptCachePrefixRestore {
+                    request_id: inference_request.request_id(),
+                    prompt_token_ids: &prompt_facts.prompt_token_ids,
+                    block_causal_inputs: &visual_astro_ssd_prompt_cache_identity
+                        .block_causal_inputs,
+                    total_context_tokens: reserved_context_tokens,
+                },
+                prompt_facts.can_use_astro_ssd_prompt_cache,
+                &mut request_decoder_state,
+                &mut performance_attribution,
+            )?;
         let visual_embeddings = session_visual_embeddings::resolve_session_visual_embeddings(
             self,
             inference_request,
@@ -271,38 +274,6 @@ impl Qwen3_5EngineState {
                 self.core.full_attention_kv_state_growth_tokens,
             )
             .map_err(fatal_runtime_error)
-    }
-
-    /// Restores the prompt prefix held in the `astro_ssd_prompt_cache`, when it can
-    /// serve this request, and derives the session's starting cursor from the
-    /// outcome.
-    #[allow(clippy::too_many_arguments)]
-    fn restore_astro_ssd_prompt_cache_prefix_session(
-        &mut self,
-        inference_request: &TextInferenceRequest,
-        prompt_token_ids: &[u32],
-        astro_ssd_prompt_cache_block_causal_inputs: &[AstroSsdPromptCacheBlockCausalInput],
-        can_use_astro_ssd_prompt_cache: bool,
-        reserved_context_tokens: usize,
-        request_decoder_state: &mut RequestDecoderStateStack,
-        performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<GenerationSessionPosition, InferenceEngineError> {
-        if !can_use_astro_ssd_prompt_cache {
-            return Ok(derive_generation_session_position(None));
-        }
-        let restore_outcome =
-            astro_ssd_prompt_cache_restore::restore_prefix_keeping_store_installed(
-                self,
-                astro_ssd_prompt_cache_restore::AstroSsdPromptCachePrefixRestore {
-                    request_id: inference_request.request_id(),
-                    prompt_token_ids,
-                    block_causal_inputs: astro_ssd_prompt_cache_block_causal_inputs,
-                    total_context_tokens: reserved_context_tokens,
-                },
-                request_decoder_state,
-                performance_attribution,
-            )?;
-        Ok(derive_generation_session_position(restore_outcome))
     }
 
     /// Installs the assembled session as the engine's active request and

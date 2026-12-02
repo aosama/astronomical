@@ -10,7 +10,8 @@ import type { ChatStreamRequest } from "../src/ChatStreamer";
 import { DaemonClient } from "../src/DaemonClient";
 import type { ConversationTool } from "../src/ConversationTool";
 import { ToolCatalog } from "../src/ToolCatalog";
-import { DAEMON_BASE_URL, ScriptedChatFetch, chunkLine, toolCallLine, waitUntil } from "./support/scriptedChatFetch";
+import { AstroRole } from "../src/astro/AstroRole";
+import { DAEMON_BASE_URL, type RecordedChatRequest, ScriptedChatFetch, chunkLine, toolCallLine, waitUntil } from "./support/scriptedChatFetch";
 import { MAXIMUM_TOOL_ROUNDS_PER_TURN, TOOL_ROUND_LIMIT_REASON } from "../src/ToolLimits";
 import { CurrentTimeTool } from "../src/CurrentTimeTool";
 import { ToolStep, ToolStepState } from "../src/ToolStep";
@@ -25,7 +26,7 @@ function turnRunner(availableTools: ConversationTool[] = []): AgentTurnRunner {
     new DaemonClient(
       new AppConfig({ daemonBaseURL: DAEMON_BASE_URL, expectedChannel: "development", expectedStateDirectory: "~/.astronomical-dev" }),
     ),
-    new ToolCatalog(availableTools),
+    [new AstroRole(new ToolCatalog(availableTools))],
   );
 }
 
@@ -46,6 +47,13 @@ function turnRequest(messages: ChatMessage[], forwardedDeltas: ForwardedDeltas, 
   };
 }
 
+/** What a request carried of the conversation itself: everything after the
+ * instructions every ordinary turn opens with, which have their own test. */
+function conversationMessages(sentRequest: RecordedChatRequest | undefined): unknown {
+  const sentMessages = (sentRequest?.body["messages"] ?? []) as Array<{ role: string }>;
+  return sentMessages[0]?.role === "system" ? sentMessages.slice(1) : sentMessages;
+}
+
 function userMessage(content: string): ChatMessage {
   return new ChatMessage({ id: `user-${content}`, role: ChatRole.USER, content });
 }
@@ -59,6 +67,19 @@ test("should_stream_reasoning_and_text_of_one_turn_to_the_conversation", async (
   assert.deepEqual(forwardedDeltas, { text: "Shakespeare.", reasoning: "Thinking." });
 });
 
+test("should_open_every_ordinary_turn_by_telling_the_model_what_it_can_and_cannot_do", async () => {
+  const scriptedFetch = new ScriptedChatFetch([{ lines: [chunkLine({ content: "No." }, "stop")] }, { lines: [chunkLine({ content: "No." }, "stop")] }]);
+  scriptedFetch.install();
+  const question = [userMessage("are you able to write python code and run it")];
+  await turnRunner().streamChat(turnRequest(question, { text: "", reasoning: "" }, new AbortController().signal));
+  await turnRunner([new CurrentTimeTool()]).streamChat({ ...turnRequest(question, { text: "", reasoning: "" }, new AbortController().signal), modelSupportsToolCalls: true });
+  const [withoutTools, withTools] = scriptedFetch.requests.map((sentRequest) => (sentRequest.body["messages"] as Array<{ role: string; content: string }>)[0]);
+  assert.equal(withoutTools?.role, "system");
+  assert.match(withoutTools?.content ?? "", /You are Astro.*\n.*\nYou cannot run code, use a terminal/);
+  assert.doesNotMatch(withoutTools?.content ?? "", /Your only tools/);
+  assert.match(withTools?.content ?? "", /never call one to try or demonstrate something it was not made for/);
+});
+
 test("should_replay_earlier_turns_and_ask_the_latest_question_once", async () => {
   const scriptedFetch = new ScriptedChatFetch([{ lines: [chunkLine({ content: "1606." }, "stop")] }]);
   scriptedFetch.install();
@@ -69,7 +90,7 @@ test("should_replay_earlier_turns_and_ask_the_latest_question_once", async () =>
   ];
   await turnRunner().streamChat(turnRequest(history, { text: "", reasoning: "" }, new AbortController().signal));
   assert.equal(scriptedFetch.requests.length, 1);
-  assert.deepEqual(scriptedFetch.requests[0]?.body["messages"], [
+  assert.deepEqual(conversationMessages(scriptedFetch.requests[0]), [
     { role: "user", content: "Who wrote Macbeth?" },
     { role: "assistant", content: "Shakespeare." },
     { role: "user", content: "When?" },
@@ -189,7 +210,7 @@ test("should_run_a_tool_report_its_steps_and_answer_with_the_result", async () =
     ["Current time", ToolStepState.RUNNING, ""],
     ["Current time", ToolStepState.SUCCEEDED, "Saturday, 2 PM"],
   ]);
-  const followUpMessages = scriptedFetch.requests[1]?.body["messages"] as { role: string; content?: string }[];
+  const followUpMessages = conversationMessages(scriptedFetch.requests[1]) as { role: string; content?: string }[];
   assert.deepEqual(followUpMessages.map((requestMessage) => requestMessage.role), ["user", "assistant", "tool"]);
   assert.equal(followUpMessages[2]?.content, "Saturday, 2 PM");
 });
@@ -204,7 +225,7 @@ test("should_report_a_failing_tool_to_the_model_and_mark_its_step_failed", async
   const recordedSteps: ToolStep[] = [];
   await turnRunner([brokenClock]).streamChat(toolTurnRequest([userMessage("What time is it?")], recordedSteps, { text: "", reasoning: "" }));
   assert.equal(recordedSteps[recordedSteps.length - 1]?.state, ToolStepState.FAILED);
-  const toolMessage = (scriptedFetch.requests[1]?.body["messages"] as { role: string; content?: string }[])[2];
+  const toolMessage = (conversationMessages(scriptedFetch.requests[1]) as { role: string; content?: string }[])[2];
   assert.match(toolMessage?.content ?? "", /clock unavailable/);
 });
 
@@ -217,7 +238,7 @@ test("should_refuse_calls_past_the_round_limit_and_end_if_the_model_keeps_callin
   // Eight rounds run, the ninth is refused with the reason, and the model
   // gets one more request; calling tools again then ends the turn.
   assert.equal(scriptedFetch.requests.length, MAXIMUM_TOOL_ROUNDS_PER_TURN + 2);
-  const refusedRoundMessages = scriptedFetch.requests[MAXIMUM_TOOL_ROUNDS_PER_TURN + 1]?.body["messages"] as { role: string; content?: string }[];
+  const refusedRoundMessages = conversationMessages(scriptedFetch.requests[MAXIMUM_TOOL_ROUNDS_PER_TURN + 1]) as { role: string; content?: string }[];
   assert.equal(refusedRoundMessages[refusedRoundMessages.length - 1]?.content, TOOL_ROUND_LIMIT_REASON);
   assert.equal(recordedSteps[recordedSteps.length - 1]?.state, ToolStepState.FAILED);
 });
@@ -327,7 +348,7 @@ test("should_answer_a_message_queued_mid_answer_after_the_answer", async () => {
   };
   await runner.streamChat(request);
   assert.deepEqual(deliveryOrder, ["text:Shakespeare.", "answering:q1", "text:Around 1600."]);
-  const followUpMessages = scriptedFetch.requests[1]?.body["messages"] as { role: string; content: string }[];
+  const followUpMessages = conversationMessages(scriptedFetch.requests[1]) as { role: string; content: string }[];
   assert.deepEqual(followUpMessages.slice(-2), [{ role: "assistant", content: "Shakespeare." }, { role: "user", content: "And when?" }]);
 });
 
@@ -352,7 +373,7 @@ test("should_steer_a_message_queued_during_a_tool_into_the_next_request", async 
     onQueuedMessageAnswered: (queuedMessageID) => answeredIDs.push(queuedMessageID),
   });
   assert.equal(scriptedFetch.requests.length, 2, "the steered message rides on the request after the tool");
-  const secondRequestMessages = scriptedFetch.requests[1]?.body["messages"] as { role: string; content: string }[];
+  const secondRequestMessages = conversationMessages(scriptedFetch.requests[1]) as { role: string; content: string }[];
   assert.deepEqual(secondRequestMessages.slice(-2).map((requestMessage) => requestMessage.role), ["tool", "user"]);
   assert.equal(secondRequestMessages[secondRequestMessages.length - 1]?.content, "In Verona, please.");
   assert.deepEqual(answeredIDs, ["q1"]);
@@ -367,7 +388,7 @@ test("should_trim_old_turns_to_the_models_context_window", async () => {
     userMessage("Short question?"),
   ];
   await turnRunner().streamChat({ ...turnRequest(longHistory, { text: "", reasoning: "" }, new AbortController().signal), contextWindowTokens: 200 });
-  assert.deepEqual(scriptedFetch.requests[0]?.body["messages"], [{ role: "user", content: "Short question?" }]);
+  assert.deepEqual(conversationMessages(scriptedFetch.requests[0]), [{ role: "user", content: "Short question?" }]);
 });
 
 test("should_answer_queued_messages_in_the_order_they_were_sent_even_across_a_tool", async () => {
@@ -401,7 +422,7 @@ test("should_answer_queued_messages_in_the_order_they_were_sent_even_across_a_to
   });
   assert.deepEqual(answeredIDs, ["a", "b"]);
   const requestEndings = scriptedFetch.requests.slice(1, 3).map((sentRequest) => {
-    const requestMessages = sentRequest.body["messages"] as { content: string }[];
+    const requestMessages = conversationMessages(sentRequest) as { content: string }[];
     return requestMessages[requestMessages.length - 1]?.content;
   });
   assert.deepEqual(requestEndings, ["Message A", "Message B"]);
@@ -424,7 +445,7 @@ test("should_show_a_seeing_model_only_the_two_latest_generated_images_again", as
   const loadedImageNames: string[] = [];
   const runner = new AgentTurnRunner(
     new DaemonClient(new AppConfig({ daemonBaseURL: DAEMON_BASE_URL, expectedChannel: "development", expectedStateDirectory: "~/.astronomical-dev" })),
-    new ToolCatalog([new CurrentTimeTool()]),
+    [new AstroRole(new ToolCatalog([new CurrentTimeTool()]))],
     async (imageName) => {
       loadedImageNames.push(imageName);
       return { base64: `IMAGE-${imageName.slice(-5, -4)}`, mimeType: "image/png" };
@@ -439,7 +460,7 @@ test("should_show_a_seeing_model_only_the_two_latest_generated_images_again", as
   const request = turnRequest([userMessage("Draw three roses."), earlierAnswer, userMessage("Which is reddest?")], forwardedDeltas, new AbortController().signal);
   await runner.streamChat({ ...request, modelAcceptsImages: true, modelSupportsToolCalls: true });
   assert.deepEqual(loadedImageNames.map((imageName) => imageName.slice(-5, -4)), ["2", "3"]);
-  const sentImageURLs = [...JSON.stringify(scriptedFetch.requests[0]?.body["messages"]).matchAll(/data:image\/png;base64,(IMAGE-\d)/g)].map((urlMatch) => urlMatch[1]);
+  const sentImageURLs = [...JSON.stringify(conversationMessages(scriptedFetch.requests[0])).matchAll(/data:image\/png;base64,(IMAGE-\d)/g)].map((urlMatch) => urlMatch[1]);
   assert.deepEqual(sentImageURLs, ["IMAGE-2", "IMAGE-3"]);
 });
 
@@ -447,7 +468,7 @@ test("should_load_no_images_for_a_model_that_cannot_see_or_when_tools_are_off", 
   const loadedImageNames: string[] = [];
   const runner = new AgentTurnRunner(
     new DaemonClient(new AppConfig({ daemonBaseURL: DAEMON_BASE_URL, expectedChannel: "development", expectedStateDirectory: "~/.astronomical-dev" })),
-    new ToolCatalog([new CurrentTimeTool()]),
+    [new AstroRole(new ToolCatalog([new CurrentTimeTool()]))],
     async (imageName) => {
       loadedImageNames.push(imageName);
       return null;
@@ -468,7 +489,7 @@ test("should_load_no_images_for_a_model_that_cannot_see_or_when_tools_are_off", 
 test("should_answer_even_when_a_recalled_image_cannot_be_read", async () => {
   const runner = new AgentTurnRunner(
     new DaemonClient(new AppConfig({ daemonBaseURL: DAEMON_BASE_URL, expectedChannel: "development", expectedStateDirectory: "~/.astronomical-dev" })),
-    new ToolCatalog([new CurrentTimeTool()]),
+    [new AstroRole(new ToolCatalog([new CurrentTimeTool()]))],
     async () => { throw new Error("the image was deleted"); },
   );
   new ScriptedChatFetch([{ lines: [chunkLine({ content: "It was a rose." }, "stop")] }]).install();
@@ -483,7 +504,7 @@ test("should_send_nothing_when_stopped_while_earlier_images_load", async () => {
   const stopController = new AbortController();
   const runner = new AgentTurnRunner(
     new DaemonClient(new AppConfig({ daemonBaseURL: DAEMON_BASE_URL, expectedChannel: "development", expectedStateDirectory: "~/.astronomical-dev" })),
-    new ToolCatalog([new CurrentTimeTool()]),
+    [new AstroRole(new ToolCatalog([new CurrentTimeTool()]))],
     async () => {
       stopController.abort();
       return { base64: "IMAGE", mimeType: "image/png" };
@@ -501,7 +522,7 @@ test("should_load_no_images_when_the_catalog_offers_the_turn_no_tools", async ()
   const loadedImageNames: string[] = [];
   const runner = new AgentTurnRunner(
     new DaemonClient(new AppConfig({ daemonBaseURL: DAEMON_BASE_URL, expectedChannel: "development", expectedStateDirectory: "~/.astronomical-dev" })),
-    new ToolCatalog([]),
+    [new AstroRole(new ToolCatalog([]))],
     async (imageName) => {
       loadedImageNames.push(imageName);
       return null;

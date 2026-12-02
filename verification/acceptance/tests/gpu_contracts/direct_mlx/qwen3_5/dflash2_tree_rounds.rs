@@ -3,7 +3,7 @@
 //! every round drafts a tree, verifies all of it in one target pass, picks
 //! with the keyed sampler (or greedily), and commits the kept chain. Prints
 //! kept per round and the decode speed (prefill excluded) for TensorFold's
-//! code-completion cell and the story (`story_cell`). On the 27B pair
+//! code-completion cell and code after a long prompt (`long_code_cell`). On the 27B pair
 //! TensorFold's own engine measured 78.7 tok/s on that code cell, on the Mac
 //! these journeys were first run on; compare against a TensorFold run on the
 //! Mac at hand.
@@ -21,7 +21,7 @@ use model_serving::speculative_decoding::dflash_drafter::DraftTreeOptions;
 use model_serving::speculative_decoding::tree_rows::TreeRows;
 use serial_test::serial;
 
-use super::dflash2_journey_support::{TargetLogitRows, forward_with_taps, story_cell};
+use super::dflash2_journey_support::{TargetLogitRows, forward_with_taps, long_code_cell};
 use super::dflash2_kept_per_round::{
     Cell, ENGINE_CHILDREN_PER_NODE, ENGINE_NODE_BUDGET, JourneyPair, OUTPUT_TOKENS, RoundState,
     load_pair,
@@ -40,15 +40,14 @@ fn should_decode_code_cells_with_draft_trees_verified_in_one_target_pass() {
     decode_cells_with_trees(&[CODE_CELL], 1);
 }
 
-/// A story continued after a long prompt, sampled: the cell a long chat or a
-/// document question lands in, where few drafted tokens are kept a round
-/// and every verified row attends to the whole prompt.
+/// Code continued after a long prompt, sampled: the cell work in a large
+/// file lands in, where every verified row attends to the whole prompt.
 #[test]
 #[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure-dflash2-tree-rounds"]
 #[serial]
-fn should_decode_a_story_after_a_long_prompt_with_draft_trees() {
-    // One seed: every decode reads the story prompt again.
-    decode_cells_with_trees(&[story_cell("story after a long prompt, 1.0", 1_000)], 1);
+fn should_decode_code_after_a_long_prompt_with_draft_trees() {
+    // One seed: every decode reads the long prompt again.
+    decode_cells_with_trees(&[long_code_cell("code after a long prompt, 0.7", 700)], 1);
 }
 
 /// Node budgets for the tree-size ladder: 2- to 8-row rounds, where the
@@ -58,42 +57,42 @@ const LADDER_NODE_BUDGETS: [usize; 6] = [1, 2, 3, 4, 5, 7];
 /// Seeds pooled at each budget of the ladder.
 const LADDER_SEED_COUNT: u64 = 2;
 
-/// The sampled story at a ladder of tree sizes. On a mixture-of-experts
+/// Sampled code after a long prompt at a ladder of tree sizes. On a mixture-of-experts
 /// target every verified row pays its own expert reads, so a round's cost
 /// grows with its rows while the tokens it keeps level off; this finds the
 /// size where the two meet. One process, smallest first.
 #[test]
 #[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-tree-rounds"]
 #[serial]
-fn should_decode_the_story_at_a_ladder_of_tree_sizes() {
-    report_plain_decode(&story_cell("story 1.0", 1_000), LADDER_SEED_COUNT);
+fn should_decode_long_code_at_a_ladder_of_tree_sizes() {
+    report_plain_decode(&long_code_cell("long code 0.7", 700), LADDER_SEED_COUNT);
     let mut cells = Vec::with_capacity(LADDER_NODE_BUDGETS.len());
     for node_budget in LADDER_NODE_BUDGETS {
-        let mut cell = story_cell("story 1.0", 1_000);
-        cell.label = Box::leak(format!("story 1.0, {node_budget}-node tree").into_boxed_str());
+        let mut cell = long_code_cell("long code 0.7", 700);
+        cell.label = Box::leak(format!("long code 0.7, {node_budget}-node tree").into_boxed_str());
         cell.node_budget = node_budget;
         cells.push(cell);
     }
     decode_cells_with_trees(&cells, LADDER_SEED_COUNT);
 }
 
-/// The serving journey's own cell in this harness: about 10,000 prompt
-/// tokens, a story at temperature 1.0, plain against the small trees a
+/// The serving journey's own cell in this harness: about 5,000 prompt
+/// tokens, code at temperature 0.7, plain against the small trees a
 /// mixture-of-experts target drafts with. Read against the journey: if this
 /// keeps the short prompt's gain, the serving loop loses it; if it does not,
 /// the long prompt does.
 #[test]
 #[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-tree-rounds"]
 #[serial]
-fn should_decode_a_story_after_a_journey_sized_prompt_plain_and_with_small_trees() {
-    let mut cell = story_cell("story 1.0", 1_000);
-    cell.label = "story after a journey-sized prompt, 1.0";
+fn should_decode_code_after_a_journey_sized_prompt_plain_and_with_small_trees() {
+    let mut cell = long_code_cell("long code 0.7", 700);
+    cell.label = "code after a journey-sized prompt, 0.7";
     report_plain_decode(&cell, 1);
     let mut cells = Vec::new();
     for node_budget in [3, 7] {
         let mut sized_cell = cell;
         sized_cell.label = Box::leak(
-            format!("story after a journey-sized prompt, 1.0, {node_budget}-node tree")
+            format!("code after a journey-sized prompt, 0.7, {node_budget}-node tree")
                 .into_boxed_str(),
         );
         sized_cell.node_budget = node_budget;
@@ -102,7 +101,7 @@ fn should_decode_a_story_after_a_journey_sized_prompt_plain_and_with_small_trees
     decode_cells_with_trees(&cells, 1);
 }
 
-/// Seeds pooled for the kernel comparison: at temperature 1.0 any change in
+/// Seeds pooled for the kernel comparison: at a temperature above zero any change in
 /// arithmetic sends the sampled text down another path, so one seed cannot
 /// tell a kernel's effect on kept tokens from the text's.
 const KERNEL_COMPARISON_SEED_COUNT: u64 = 6;
@@ -114,9 +113,9 @@ const KERNEL_COMPARISON_SEED_COUNT: u64 = 6;
 #[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-tree-rounds"]
 #[serial]
 fn should_compare_the_tree_attention_kernel_with_mlx_after_a_journey_sized_prompt() {
-    let mut cell = story_cell("story 1.0", 1_000);
+    let mut cell = long_code_cell("long code 0.7", 700);
     cell.node_budget = 3;
-    cell.label = "story after a journey-sized prompt, 1.0, 3-node tree";
+    cell.label = "code after a journey-sized prompt, 0.7, 3-node tree";
     compare_tree_attention_paths(
         &cell,
         JOURNEY_NOISE_CHECK_SEED_COUNT,
@@ -127,14 +126,14 @@ fn should_compare_the_tree_attention_kernel_with_mlx_after_a_journey_sized_promp
     );
 }
 
-/// The same comparison on the story prompt at every seed.
+/// The same comparison on the long code prompt at every seed.
 #[test]
 #[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-tree-rounds"]
 #[serial]
 fn should_compare_the_tree_attention_kernel_with_mlx_after_a_short_prompt() {
-    let mut cell = story_cell("story 1.0", 1_000);
+    let mut cell = long_code_cell("long code 0.7", 700);
     cell.node_budget = 3;
-    cell.label = "story 1.0, 3-node tree";
+    cell.label = "long code 0.7, 3-node tree";
     compare_tree_attention_per_seed(&cell, KERNEL_COMPARISON_SEED_COUNT);
 }
 
@@ -180,15 +179,15 @@ const NOISE_CHECK_SEED_COUNT: u64 = 24;
 /// tokens: half the seeds keep the run near four minutes.
 const JOURNEY_NOISE_CHECK_SEED_COUNT: u64 = 12;
 
-/// The kernel against serving's attention over many seeds of the story, each seed printed, to tell the kernel's effect on kept
+/// The kernel against serving's attention over many seeds of the long code prompt, each seed printed, to tell the kernel's effect on kept
 /// tokens from the spread between sampled texts.
 #[test]
 #[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-tree-rounds"]
 #[serial]
 fn should_tell_the_kernels_effect_on_kept_tokens_from_the_spread_between_seeds() {
-    let mut cell = story_cell("story 1.0", 1_000);
+    let mut cell = long_code_cell("long code 0.7", 700);
     cell.node_budget = 3;
-    cell.label = "story 1.0, 3-node tree";
+    cell.label = "long code 0.7, 3-node tree";
     compare_tree_attention_paths(
         &cell,
         NOISE_CHECK_SEED_COUNT,
@@ -255,8 +254,8 @@ fn print_pooled(label: &str, seed_count: u64, pooled_decode: &PooledTreeDecode) 
 /// Seeds for the depth comparison, interleaved per seed.
 const DEPTH_COMPARISON_SEED_COUNT: u64 = 16;
 
-/// Looking four tokens ahead against today's three, on the story at
-/// temperature 1.0: the 3-node tree serving uses, a 4-node tree (the same
+/// Looking four tokens ahead against today's three, on code after a long prompt at
+/// temperature 0.7: the 3-node tree serving uses, a 4-node tree (the same
 /// search, reaching depth 4 where the drafter is confident) and a 4-deep
 /// chain (one candidate a node, always depth 4), each seed through all three,
 /// with plain one-token steps as the baseline.
@@ -264,14 +263,17 @@ const DEPTH_COMPARISON_SEED_COUNT: u64 = 16;
 #[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-tree-rounds"]
 #[serial]
 fn should_compare_drafting_three_and_four_tokens_ahead() {
-    report_plain_decode(&story_cell("story 1.0", 1_000), DEPTH_COMPARISON_SEED_COUNT);
+    report_plain_decode(
+        &long_code_cell("long code 0.7", 700),
+        DEPTH_COMPARISON_SEED_COUNT,
+    );
     let mut cells = Vec::new();
     for (label, node_budget, children_per_node) in [
         ("3-node tree (serving)", 3, ENGINE_CHILDREN_PER_NODE),
         ("4-node tree", 4, ENGINE_CHILDREN_PER_NODE),
         ("4-deep chain", 4, 1),
     ] {
-        let mut cell = story_cell("story 1.0", 1_000);
+        let mut cell = long_code_cell("long code 0.7", 700);
         cell.label = label;
         cell.node_budget = node_budget;
         cell.children_per_node = children_per_node;
@@ -293,7 +295,7 @@ fn should_compare_a_three_node_tree_with_a_three_node_chain() {
         ("3-node tree (serving)", ENGINE_CHILDREN_PER_NODE),
         ("3-node chain", 1),
     ] {
-        let mut cell = story_cell("story 1.0", 1_000);
+        let mut cell = long_code_cell("long code 0.7", 700);
         cell.label = label;
         cell.node_budget = 3;
         cell.children_per_node = children_per_node;
@@ -388,8 +390,8 @@ pub(crate) fn measure_tree_decode(pair: &JourneyPair, cell: &Cell) -> MeasuredDe
 /// Plain decoding in the same harness, the ladder's baseline: one token a
 /// step through the target's verification forward with no taps and no
 /// drafter, picked as the tree rounds pick, over the same output length.
-pub(super) fn report_plain_decode(cell: &Cell, sampled_story_seed_count: u64) {
-    let seed_count = cell.seed_count(sampled_story_seed_count);
+pub(super) fn report_plain_decode(cell: &Cell, sampled_long_prompt_seed_count: u64) {
+    let seed_count = cell.seed_count(sampled_long_prompt_seed_count);
     let pair = load_pair();
     let (mut emitted_count, mut decode_seconds) = (0_usize, 0.0);
     for seed_offset in 0..seed_count {

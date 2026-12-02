@@ -1,10 +1,11 @@
 use crate::rest::worker_replacement_wait::lock_configuration_transition_for_generation;
 
+use crate::serving::skill_declaration::SkillNoteReader;
 use axum::{
     Json,
     body::Bytes,
     extract::State,
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response, sse::Sse},
 };
 use futures_util::stream;
@@ -32,8 +33,10 @@ use crate::rest::openai::chat_generation_admission::{
 
 pub(crate) async fn create_chat_completion(
     State(application_state): State<ApplicationState>,
+    request_headers: HeaderMap,
     request_body_bytes: Bytes,
 ) -> Response {
+    let skill_note_reader = SkillNoteReader::of_request(&request_headers);
     let request_diagnostic_snapshot =
         build_openai_chat_request_diagnostic_snapshot(request_body_bytes.as_ref());
     let request_info_diagnostic_snapshot =
@@ -65,6 +68,7 @@ pub(crate) async fn create_chat_completion(
         &application_state,
         chat_completion_request,
         resolved_model_id,
+        skill_note_reader,
         &request_diagnostic_snapshot,
         &request_info_diagnostic_snapshot,
     ) {
@@ -122,6 +126,7 @@ fn prepare_chat_generation(
     application_state: &ApplicationState,
     chat_completion_request: OpenAiChatCompletionRequest,
     resolved_model_id: String,
+    skill_note_reader: SkillNoteReader,
     request_diagnostic_snapshot: &OpenAiChatRequestDiagnosticSnapshot,
     request_info_diagnostic_snapshot: &OpenAiChatRequestInfoDiagnosticSnapshot,
 ) -> Result<PreparedChatGeneration, Response> {
@@ -147,6 +152,7 @@ fn prepare_chat_generation(
         resolved_model_id,
         request_id,
         settings_presence,
+        skill_note_reader,
         request_info_diagnostic_snapshot,
     );
     Ok(PreparedChatGeneration {
@@ -367,6 +373,7 @@ fn finalize_chat_generation_command(
     resolved_model_id: String,
     request_id: u64,
     settings_presence: crate::config::request_generation_defaults::RequestGenerationSettingsPresence,
+    skill_note_reader: SkillNoteReader,
     request_info_diagnostic_snapshot: &OpenAiChatRequestInfoDiagnosticSnapshot,
 ) -> ipc_protocol::ChatGenerationCommand {
     apply_configured_generation_settings(
@@ -374,6 +381,7 @@ fn finalize_chat_generation_command(
         &mut chat_generation_command,
         resolved_model_id,
         settings_presence,
+        skill_note_reader,
     );
     tracing::info!(
         request_id,

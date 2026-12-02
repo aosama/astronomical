@@ -5,7 +5,7 @@
 use super::served_conditions::ServedConditions;
 use super::speed_prompts::SpeedTask;
 use super::speed_rounds::ModelSpeedRounds;
-use crate::release_speed::speed_ledger::SpeedMeasurement;
+use crate::release_speed::speed_ledger::{MacosFileCache, SpeedMeasurement};
 
 pub struct MeasuredCase {
     pub model_id: String,
@@ -14,6 +14,7 @@ pub struct MeasuredCase {
     pub temperature_override: Option<f64>,
     pub reply_tokens_requested: u32,
     pub long_prompt_tokens: u32,
+    pub macos_file_cache: MacosFileCache,
 }
 
 impl MeasuredCase {
@@ -45,6 +46,7 @@ impl MeasuredCase {
                 task: speed_task.catalog_field().to_owned(),
                 temperature: self.task_temperature(speed_task),
                 reply_tokens_requested: self.reply_tokens_requested,
+                macos_file_cache: self.macos_file_cache,
                 figures: task_figures,
             });
         }

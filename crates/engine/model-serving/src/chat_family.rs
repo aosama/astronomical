@@ -94,10 +94,8 @@ impl ChatFamilyConstruction for Inkling2ChatFamily {
         let ChatFamilySettings {
             effective_mlx_memory_ceiling_bytes,
             mlx_buffer_cache_limit_bytes,
-            // Blocks do not carry this family's request memory yet, so nothing
-            // is saved to or restored from the `astro_ssd_prompt_cache`.
-            astro_ssd_prompt_cache_config: _,
-            astro_ssd_prompt_cache_enabled: _,
+            astro_ssd_prompt_cache_config,
+            astro_ssd_prompt_cache_enabled,
             // No Neural Engine programs exist for this architecture.
             neural_engine_program_directory: _,
             performance_attribution_enabled,
@@ -116,6 +114,11 @@ impl ChatFamilyConstruction for Inkling2ChatFamily {
             maximum_output_tokens: model_configuration.maximum_output_tokens,
             chunking: model_configuration.chunking,
             performance_attribution_enabled,
+            astro_ssd_prompt_cache: if astro_ssd_prompt_cache_enabled {
+                Some(astro_ssd_prompt_cache_config)
+            } else {
+                None
+            },
         })
         .map(inkling2_runtime_parts)
         .map_err(inkling2_failure_reason)

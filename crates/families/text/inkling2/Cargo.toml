@@ -19,11 +19,19 @@ workspace = true
 # qwen35 nor model-serving.
 [features]
 default = []
-direct-mlx = ["dep:mlx-bridge", "dep:runtime-integration", "runtime-integration/mlx", "model-primitives/direct-mlx", "text-generation/direct-mlx", "engine-core/direct-mlx"]
+direct-mlx = ["dep:mlx-bridge", "dep:astro-expert-cache", "astro-expert-cache/direct-mlx", "dep:runtime-integration", "runtime-integration/mlx", "model-primitives/direct-mlx", "text-generation/direct-mlx", "engine-core/direct-mlx"]
 
 [dependencies]
 chat-template = { path = "../../../foundation/chat-template" }
+# Where the astro_ssd_prompt_cache keeps this model's blocks; the vision
+# tower's reference contract also finds the installed pack through it.
+config = { path = "../../../foundation/config" }
+# The astro_expert_cache tables that hold the experts in use when the rest
+# stream from the SSD.
+astro-expert-cache = { path = "../../../engine/astro-expert-cache", optional = true }
 engine-core = { path = "../../../engine/engine-core" }
+# Pictures are decoded, blended and resized on the CPU before the tower.
+image.workspace = true
 inkling2-discovery = { path = "discovery" }
 mlx-bridge = { workspace = true, optional = true }
 ipc-protocol = { path = "../../../contracts/ipc-protocol" }
@@ -33,9 +41,13 @@ minijinja.workspace = true
 model-primitives = { path = "../../../engine/model-primitives" }
 runtime-integration = { path = "../../../foundation/runtime-integration", optional = true }
 serde_json.workspace = true
+# A picture is named by the digest of its encoded bytes.
+sha2.workspace = true
 text-generation = { path = "../text-generation" }
 thiserror.workspace = true
 tokenizers.workspace = true
+# A picture's rows that cannot be kept are reported, not failed on.
+tracing.workspace = true
 
 [dev-dependencies]
 ipc-protocol = { path = "../../../contracts/ipc-protocol", features = ["test-support"] }

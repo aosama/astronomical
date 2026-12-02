@@ -3,10 +3,10 @@
 use super::prefill_partial_layer_read::{
     prefill_read_expert_ids, prefill_storage_read_scope, should_remember_prefill_completion_refusal,
 };
-use crate::qwen3_5_text::expert_streaming::RoutedExpertCoverage;
 use crate::qwen3_5_text::expert_streaming::expert_pager::{
     Qwen3_5ExpertPager, Qwen3_5ExpertStreamingRequestShape, Qwen3_5PagedExpertWeights,
 };
+use crate::qwen3_5_text::expert_streaming::{PageManifestHandouts, RoutedExpertCoverage};
 use crate::qwen3_5_text::model::Qwen3_5Model;
 use crate::{
     PerformanceAttribution, PerformanceCounter, should_commit_mandatory_complete_layer,

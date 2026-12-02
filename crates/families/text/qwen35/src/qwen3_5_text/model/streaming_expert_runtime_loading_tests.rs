@@ -3,14 +3,19 @@
 
 use crate::kernel_capability::{
     CustomKernelVerdict, KernelUnsupportedReason, SORTED_EXPERT_TILED_MATMUL,
-    SORTED_EXPERT_TILED_MATMUL_6BIT, WorkerKernelCapabilities,
+    SORTED_EXPERT_TILED_MATMUL_2BIT, SORTED_EXPERT_TILED_MATMUL_6BIT, WorkerKernelCapabilities,
 };
 
 use super::kept_sorted_expert_tiled;
 use crate::sorted_expert_matmul::TiledExpertKernels;
 
-fn verdicts(four_bit_passed: bool, six_bit_passed: bool) -> WorkerKernelCapabilities {
+fn verdicts(
+    two_bit_passed: bool,
+    four_bit_passed: bool,
+    six_bit_passed: bool,
+) -> WorkerKernelCapabilities {
     WorkerKernelCapabilities::with_forced_verdicts_for_tests([
+        (SORTED_EXPERT_TILED_MATMUL_2BIT, verdict_of(two_bit_passed)),
         (SORTED_EXPERT_TILED_MATMUL, verdict_of(four_bit_passed)),
         (SORTED_EXPERT_TILED_MATMUL_6BIT, verdict_of(six_bit_passed)),
     ])
@@ -26,33 +31,45 @@ fn verdict_of(passed: bool) -> CustomKernelVerdict {
     }
 }
 
-fn kept_widths(four_bit_passed: bool, six_bit_passed: bool) -> Option<Vec<i32>> {
-    kept_sorted_expert_tiled(&verdicts(four_bit_passed, six_bit_passed), true)
-        .as_ref()
-        .map(TiledExpertKernels::weight_bits)
+fn kept_widths(
+    two_bit_passed: bool,
+    four_bit_passed: bool,
+    six_bit_passed: bool,
+) -> Option<Vec<i32>> {
+    kept_sorted_expert_tiled(
+        &verdicts(two_bit_passed, four_bit_passed, six_bit_passed),
+        true,
+    )
+    .as_ref()
+    .map(TiledExpertKernels::weight_bits)
 }
 
 #[test]
-fn should_keep_both_widths_when_both_probes_passed() {
-    assert_eq!(kept_widths(true, true), Some(vec![4, 6]));
+fn should_keep_every_width_when_every_probe_passed() {
+    assert_eq!(kept_widths(true, true, true), Some(vec![2, 4, 6]));
 }
 
 #[test]
-fn should_keep_the_4bit_kernels_when_only_the_6bit_probe_failed() {
-    assert_eq!(kept_widths(true, false), Some(vec![4]));
+fn should_keep_the_wider_kernels_when_only_the_2bit_probe_failed() {
+    assert_eq!(kept_widths(false, true, true), Some(vec![4, 6]));
 }
 
 #[test]
-fn should_keep_the_6bit_kernels_when_only_the_4bit_probe_failed() {
-    assert_eq!(kept_widths(false, true), Some(vec![6]));
+fn should_keep_the_4bit_kernels_when_only_that_probe_passed() {
+    assert_eq!(kept_widths(false, true, false), Some(vec![4]));
+}
+
+#[test]
+fn should_keep_the_2bit_kernels_when_only_that_probe_passed() {
+    assert_eq!(kept_widths(true, false, false), Some(vec![2]));
 }
 
 #[test]
 fn should_keep_no_tiled_kernels_when_no_probe_passed() {
-    assert_eq!(kept_widths(false, false), None);
+    assert_eq!(kept_widths(false, false, false), None);
 }
 
 #[test]
 fn should_keep_no_tiled_kernels_without_the_sorted_route_they_read() {
-    assert!(kept_sorted_expert_tiled(&verdicts(true, true), false).is_none());
+    assert!(kept_sorted_expert_tiled(&verdicts(true, true, true), false).is_none());
 }

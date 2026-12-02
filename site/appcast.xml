@@ -4,45 +4,39 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.139</title>
-            <pubDate>Sat, 28 Nov 2026 16:33:11 -0500</pubDate>
-            <sparkle:version>2678</sparkle:version>
-            <sparkle:shortVersionString>0.2.139</sparkle:shortVersionString>
+            <title>0.2.143</title>
+            <pubDate>Tue, 01 Dec 2026 18:30:37 -0800</pubDate>
+            <sparkle:version>2747</sparkle:version>
+            <sparkle:shortVersionString>0.2.143</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.139).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.143).
 
-## Models
+## What's new
 
-- **Ternary Bonsai 2 runs in Astronomical.** Prism ML's folded 2-bit packs of Ternary Bonsai 2 2B, 4B and 9B are served and listed in the catalog. The 9B reads pictures and fits on a Mac with 8 GB of memory.
-- **New Macs start small.** Ternary Bonsai 2 2B is now the catalog's Get started chat model, and the first run of the chat app offers it rather than the largest model your Mac could hold. Qwen3.5 0.8B leaves the catalog; a copy you already have keeps working.
-- **One 27B Bonsai:** Ternary Bonsai 2.5 is the only 27B Bonsai in the catalog.
-- **Ternary Bonsai 2 9B's own prediction head** ships downloaded and off, because it does not speed that model up. Setting `chunking.multi_token_prediction_draft_tokens` turns it on.
-- The catalog no longer shows speed figures beside its models.
+- **Honest speed under a memory limit.** Speed under a memory limit is now measured with the model's files kept out of the macOS file cache, so a figure for 8 GB is what a Mac with 8 GB to spare does, not a large Mac whose spare memory quietly holds the model. Every measured reply is 500 tokens of code at temperature 0.7, and these notes now open with a grid of models against memory limits. The website shows the same figures. (#2880, #2876)
+- **The chat window's folder work is easier to notice and read.** (#2857)
 
-## Fixes
+## Under the hood
 
-- Replies no longer end early at an 8 GB memory limit on a streamed model with a draft model.
-
-## Chat app and Observatory
-
-- A quieter chat home: the message field sits in the middle with everyday ideas, and the skill cards are gone.
-- Observatory says one plain sentence on Home and has one Under the hood page, without the per-token chart.
+- Groundwork for Inkling 2, not yet offered in the model catalog: text chat and tool calls, pictures through its own vision tower, conversations saved and restored through the prompt cache, and experts read from the SSD when the memory limit is too small.
+- The expert table that streaming models share now lives in one place for every model family. (#2862)
+- Security updates for development dependencies of Thin Talk (`ws`) and the OpenCode plugin (`cross-spawn`, `glob`). (#2871, #2868)
 
 ## Compatibility
 
-- Your settings, conversations and installed models are kept. No setting was removed since 0.2.138.
+Settings, downloaded models, chats and saved prompts carry over. No setting, command or local API changed. Astronomical needs a Mac with Apple silicon and macOS 14 or later.
 
 ## Distribution
 
-Astronomical is signed with a Developer ID, notarized by Apple and stapled, and the update is signed for Sparkle. Existing installs update through Check for Updates….
+Signed with Astronomical's Developer ID, notarized by Apple and stapled. The Sparkle update is signed with the release key and published bound to the disk image's SHA-256 digest.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.139/Astronomical-0.2.139-macOS-arm64.dmg" length="27498201" type="application/octet-stream" sparkle:edSignature="xoJkHkZd87wehwvlNJaE39SXN1H8pKlXiqLLMTSU6CfAc3o+Jb9eJrwOdt1fw4bDQQLkz9KgQrjMi7S3/mEjCA=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.143/Astronomical-0.2.143-macOS-arm64.dmg" length="29077038" type="application/octet-stream" sparkle:edSignature="VDAvr3+lnwPocAUSsjTLyyRbTO5mz6d/alMG3WZNo2Y6zeMJ153fIgnf/O5TPCNCjkR+Zo4fwLnfEXojdyUpAw=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 2ZiidK8JB5KOuaMVw6Rq+4AnQCGTpuGKYNRF7e/6Kt4+aWha9KKybntCJfKeciOv1UjMxwVq23LYlzcxMfbjBw==
-length: 2874
+edSignature: /oKkWymZtYugXeLeXP491DNQxctImrdy4qETFvgofnaVcYMbzwx6yoS9frs9BhKJy2kfRd9ZCQkf9sCLvZ5DCw==
+length: 2843
 -->

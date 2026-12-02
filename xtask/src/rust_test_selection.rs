@@ -13,11 +13,14 @@
 //! `cargo xtask selected-cargo ALIAS`, which runs the alias with its packages
 //! and test targets narrowed to the selection.
 
+mod cargo_config_edit;
 mod external_reads;
 mod narrowed_alias;
 mod selection;
 mod workspace_graph;
 
+#[cfg(test)]
+mod cargo_config_edit_tests;
 #[cfg(test)]
 mod external_reads_tests;
 #[cfg(test)]
@@ -31,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
-pub(crate) use narrowed_alias::{alias_arguments, narrowed_alias_arguments};
+pub(crate) use narrowed_alias::{alias_arguments, narrowed_alias_arguments, whole_alias_arguments};
 pub(crate) use selection::{RustTestSelection, select_rust_tests};
 pub(crate) use workspace_graph::WorkspaceGraph;
 
@@ -92,6 +95,67 @@ pub(crate) fn rust_test_selection_for(
             reason: format!("selection inputs unreadable: {read_error}"),
         },
     }
+}
+
+/// The one file under `.cargo/` whose edits are read before they select every test.
+pub(crate) const CARGO_CONFIG_PATH: &str = ".cargo/config.toml";
+/// Where an alias can be run by name: the workflows, the actions and xtask,
+/// which resolves the lane aliases.
+const ALIAS_RUNNER_PATH_PREFIXES: &[&str] =
+    &[".github/workflows/", ".github/actions/", "xtask/src/"];
+
+/// `changed_paths` as test selection should see them: without
+/// `.cargo/config.toml` when its edit cannot change what a lane compiles or
+/// runs (see `cargo_config_edit`). The texts are the file before and after the
+/// change; a text or a runner that cannot be read keeps the path, so the edit
+/// selects every test as it always did.
+pub(crate) fn paths_that_can_change_tests(
+    repository_root: &Path,
+    changed_paths: &[String],
+    base_config_text: Option<String>,
+    head_config_text: Option<String>,
+) -> Vec<String> {
+    let is_config_changed = changed_paths
+        .iter()
+        .any(|changed_path| changed_path == CARGO_CONFIG_PATH);
+    let (true, Some(base_config_text), Some(head_config_text)) =
+        (is_config_changed, base_config_text, head_config_text)
+    else {
+        return changed_paths.to_vec();
+    };
+    let Ok(alias_runner_texts) = alias_runner_texts(repository_root) else {
+        return changed_paths.to_vec();
+    };
+    if cargo_config_edit::cargo_config_edit_reaches_a_lane(
+        &base_config_text,
+        &head_config_text,
+        &alias_runner_texts,
+    ) {
+        return changed_paths.to_vec();
+    }
+    eprintln!("{STATUS_PREFIX} cargo_config_edit=no-lane-runs-it selects=nothing");
+    let mut selection_paths = changed_paths.to_vec();
+    selection_paths.retain(|changed_path| changed_path != CARGO_CONFIG_PATH);
+    selection_paths
+}
+
+/// Every tracked file that can run an alias by name. One unreadable file
+/// fails the read: an alias it runs would otherwise go unseen.
+fn alias_runner_texts(repository_root: &Path) -> Result<Vec<String>, String> {
+    let mut runner_texts = Vec::new();
+    for tracked_path in tracked_repository_files(repository_root)? {
+        let is_alias_runner = ALIAS_RUNNER_PATH_PREFIXES
+            .iter()
+            .any(|runner_prefix| tracked_path.starts_with(runner_prefix));
+        if !is_alias_runner {
+            continue;
+        }
+        runner_texts.push(
+            std::fs::read_to_string(repository_root.join(&tracked_path))
+                .map_err(|error| format!("cannot read {tracked_path}: {error}"))?,
+        );
+    }
+    Ok(runner_texts)
 }
 
 type SelectionInputs = (
@@ -156,9 +220,8 @@ pub fn run_selected_cargo(repository_root: &Path, arguments: &[String]) -> Resul
     let rust_test_selection = selection_from_output_value(selection_value);
     let cargo_arguments = match &rust_test_selection {
         RustTestSelection::All { .. } => {
-            let mut cargo_arguments = vec![alias_name.clone()];
-            cargo_arguments.extend(extra_arguments.iter().cloned());
-            Some(cargo_arguments)
+            let alias_text = read_alias_text(repository_root, alias_name)?;
+            Some(whole_alias_arguments(&alias_text, extra_arguments))
         }
         RustTestSelection::Packages(package_names) => {
             let workspace_graph = WorkspaceGraph::from_metadata(

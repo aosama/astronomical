@@ -36,4 +36,7 @@ export interface ChatCompletionRequestBody {
   stream: true;
   messages: ChatCompletionRequestMessage[];
   tools?: ChatCompletionRequestTool[];
+  /** Left out for ordinary conversations, so the temperature the person set
+   * for the model applies; sent only by a turn that needs its own. */
+  temperature?: number;
 }

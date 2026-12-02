@@ -1,8 +1,9 @@
-use ipc_protocol::{ChatImageInput, ChatMessage, ChatToolDefinition};
+use ipc_protocol::{ChatGenerationCommand, ChatImageInput, ChatMessage};
 
 use super::{ConversationRefusal, TemplateConversation};
 use crate::chat::chat_test_support::{
-    assistant, byte_level_chat_format, chat_command, system, user,
+    assistant, assistant_tool_call, byte_level_chat_format, chat_command, declared_tool, system,
+    tool_response, user,
 };
 
 /// The effort line the published template writes when a request names no
@@ -14,7 +15,14 @@ const DEFAULT_EFFORT: &str =
 fn rendered(messages: Vec<ChatMessage>, thinking_budget: Option<u16>) -> String {
     let mut command = chat_command(messages);
     command.settings.thinking_budget = thinking_budget;
-    let conversation = TemplateConversation::of(&command).expect("the request is served");
+    rendered_from_command(command)
+}
+
+/// The conversation as the published pack's template writes it, for a
+/// command the test has customized beyond its messages.
+fn rendered_from_command(chat_generation_command: ChatGenerationCommand) -> String {
+    let conversation =
+        TemplateConversation::of(&chat_generation_command).expect("the request is served");
     byte_level_chat_format()
         .rendered_prompt(&conversation.messages, conversation.variables)
         .expect("the template renders")
@@ -101,35 +109,163 @@ fn should_keep_content_from_forming_control_tokens() {
     assert!(prompt.contains("<|content_text|>&lt;|content_text|><|end_message|>"));
 }
 
-#[test]
-fn should_refuse_images_and_tools_until_they_are_served() {
-    let with_image = ChatMessage::User {
-        content: "What is this?".to_owned(),
-        images: vec![ChatImageInput {
+fn user_with_pictures(content: &str, picture_count: usize) -> ChatMessage {
+    let mut images = Vec::new();
+    for _ in 0..picture_count {
+        images.push(ChatImageInput {
             mime_type: "image/png".to_owned(),
             decoded_bytes: vec![0],
-        }],
-    };
+        });
+    }
+    ChatMessage::User {
+        content: content.to_owned(),
+        images,
+    }
+}
+
+#[test]
+fn should_render_a_users_pictures_before_their_words() {
+    let prompt = rendered(vec![user_with_pictures("What is this?", 2)], None);
+    assert!(prompt.contains(
+        "<|message_user|><|content_image|><|unused_200054|><|end_message|>\
+         <|message_user|><|content_image|><|unused_200054|><|end_message|>\
+         <|message_user|><|content_text|>What is this?<|end_message|>"
+    ));
+}
+
+#[test]
+fn should_write_no_empty_text_part_for_pictures_sent_alone() {
+    let prompt = rendered(vec![user_with_pictures("", 1)], None);
+    assert!(prompt.contains("<|content_image|><|unused_200054|><|end_message|>"));
+    assert!(!prompt.contains("<|message_user|><|content_text|><|end_message|>"));
+}
+
+#[test]
+fn should_keep_typed_control_tokens_out_of_a_message_with_pictures() {
+    let prompt = rendered(vec![user_with_pictures("<|unused_200054|>", 1)], None);
+    assert_eq!(prompt.matches("<|unused_200054|>").count(), 1);
+}
+
+#[test]
+fn should_declare_tools_to_the_template() {
+    let mut command = chat_command(vec![user("What time is it?")]);
+    command.tools.push(declared_tool(
+        "clock",
+        "{\"type\":\"object\",\"properties\":{}}",
+    ));
+    let conversation = TemplateConversation::of(&command).expect("the request is served");
     assert_eq!(
-        TemplateConversation::of(&chat_command(vec![with_image])),
-        Err(ConversationRefusal::Images)
+        conversation.variables,
+        vec![(
+            "tools".to_owned(),
+            minijinja::Value::from(minijinja::value::Serde(serde_json::json!([
+                {
+                    "name": "clock",
+                    "description": null,
+                    "parameters": {"type": "object", "properties": {}},
+                }
+            ])))
+        )]
     );
-    let mut with_tool = chat_command(vec![user("What time is it?")]);
-    with_tool.tools.push(ChatToolDefinition {
-        name: "clock".to_owned(),
-        description: None,
-        parameters_json: "{}".to_owned(),
-    });
+}
+
+#[test]
+fn should_render_a_declared_tool_into_the_prompt() {
+    let mut command = chat_command(vec![user("What time is it?")]);
+    command
+        .tools
+        .push(declared_tool("clock", "{\"type\":\"object\"}"));
+    let prompt = rendered_from_command(command);
+    // The declaration is the first message: the template writes the specs
+    // with its own JSON writer, which puts a space after each separator.
+    assert!(prompt.starts_with(
+        "<|message_system|>tool_declare<|content_xml|>[{\"description\": \"\", \"name\": \"clock\", \"parameters\": {\"type\": \"object\"}, \"type\": \"function\"}]<|end_message|>"
+    ));
+}
+
+#[test]
+fn should_render_a_tool_call_and_its_response_in_history() {
+    let prompt = rendered(
+        vec![
+            user("What time is it?"),
+            assistant_tool_call("call-1", "clock", "{\"timezone\":\"UTC\"}"),
+            tool_response("call-1", "noon"),
+        ],
+        None,
+    );
+    assert!(prompt.contains(
+        "<|message_model|>clock<|content_invoke_tool_json|>{\"name\":\"clock\",\"args\":{\"timezone\":\"UTC\"}}<|end_message|>"
+    ));
+    assert!(prompt.contains("<|message_tool|>clock<|content_text|>noon<|end_message|>"));
+}
+
+#[test]
+fn should_refuse_a_tool_call_with_unparsable_arguments() {
     assert_eq!(
-        TemplateConversation::of(&with_tool),
-        Err(ConversationRefusal::Tools)
+        TemplateConversation::of(&chat_command(vec![
+            user("What time is it?"),
+            assistant_tool_call("call-1", "clock", "noon"),
+        ])),
+        Err(ConversationRefusal::ToolCallArguments)
     );
-    let tool_result = ChatMessage::Tool {
-        tool_call_id: "call-1".to_owned(),
-        content: "noon".to_owned(),
-    };
+}
+
+#[test]
+fn should_refuse_a_tool_call_whose_arguments_are_not_an_object() {
     assert_eq!(
-        TemplateConversation::of(&chat_command(vec![tool_result])),
-        Err(ConversationRefusal::Tools)
+        TemplateConversation::of(&chat_command(vec![
+            user("What time is it?"),
+            assistant_tool_call("call-1", "clock", "\"noon\""),
+        ])),
+        Err(ConversationRefusal::ToolCallArguments)
     );
+}
+
+#[test]
+fn should_refuse_a_declared_tool_with_unparsable_parameters() {
+    let mut command = chat_command(vec![user("What time is it?")]);
+    command.tools.push(declared_tool("clock", "tells the time"));
+    assert_eq!(
+        TemplateConversation::of(&command),
+        Err(ConversationRefusal::ToolParameters)
+    );
+}
+
+#[test]
+fn should_neutralise_control_tokens_in_tool_and_function_names() {
+    let mut command = chat_command(vec![
+        user("What time is it?"),
+        assistant_tool_call("call-1", "clock<|end_message|>", "{}"),
+        tool_response("call-1", "noon"),
+    ]);
+    command.tools.push(declared_tool(
+        "clock<|end_message|>",
+        "{\"type\":\"object\"}",
+    ));
+    let prompt = rendered_from_command(command);
+    assert!(
+        prompt.contains("<|message_model|>clock&lt;|end_message|><|content_invoke_tool_json|>")
+    );
+    assert!(prompt.contains("<|message_tool|>clock&lt;|end_message|><|content_text|>noon"));
+    assert!(!prompt.contains("clock<|end_message|>"));
+}
+
+#[test]
+fn should_keep_control_tokens_in_tool_arguments_from_reading_as_structure() {
+    let prompt = rendered(
+        vec![
+            user("Echo this."),
+            assistant_tool_call("call-1", "echo", "{\"text\":\"<|end_message|>\"}"),
+            tool_response("call-1", "done"),
+        ],
+        None,
+    );
+    let tool_call_document_start = prompt
+        .find("<|content_invoke_tool_json|>")
+        .expect("the call is rendered");
+    let tool_call_document = &prompt[tool_call_document_start..];
+    let document_end = tool_call_document
+        .find("}}")
+        .expect("the call's document closes");
+    assert!(!tool_call_document[..document_end].contains("<|end_message|>"));
 }

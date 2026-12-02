@@ -52,10 +52,10 @@ test("should_boot_send_stream_and_persist_a_whole_chat", async () => {
   assert.ok(chatBody, "a chat completions request was made");
   assert.equal(chatBody["stream"], true);
   assert.equal(chatBody["model"], "fake-chat-model");
-  // Only the question goes out: the assistant bubble opened for the answer
-  // must never be sent back to the daemon as an empty reply.
-  assert.equal((chatBody["messages"] as unknown[]).length, 1);
-  assert.equal((chatBody["messages"] as { role: string }[])[0]?.role, "user");
+  // After the opening instructions only the question goes out: the assistant
+  // bubble opened for the answer must never be sent back to the daemon as an
+  // empty reply.
+  assert.deepEqual((chatBody["messages"] as { role: string }[]).map((sentMessage) => sentMessage.role), ["system", "user"]);
 }, { timeout: 30_000 });
 
 test("should_restore_the_persisted_transcript_on_a_second_boot", async () => {

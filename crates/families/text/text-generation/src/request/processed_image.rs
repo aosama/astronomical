@@ -1,7 +1,8 @@
 //! An image as a text request carries it: preprocessed on the CPU, before a
 //! family's vision tower reads it.
 
-/// Patch grid produced by the Qwen3VL image processor.
+/// The grid a picture was cut into: for Qwen3-VL its patches, for Inkling 2
+/// its regions (one language-model token each).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageGrid {
     pub temporal_patch_count: u32,
@@ -11,10 +12,12 @@ pub struct ImageGrid {
 
 /// CPU-side image processor output before the MLX vision tower consumes it.
 ///
-/// Each row is one flattened patch in C,T,H,W order. Rows themselves use the
-/// spatial-merger block order expected by the vision tower. A still image is
-/// duplicated conceptually across the temporal patch dimension: both temporal
-/// slots read the same source RGB pixel, matching upstream `np.repeat`.
+/// Each row is one flattened patch, laid out and ordered the way the
+/// family's own tower reads it. Qwen3-VL writes C,T,H,W patches in its
+/// spatial-merger block order, a still image duplicated across the temporal
+/// slots as upstream's `np.repeat` does. Inkling 2 writes channel-last
+/// sub-patches, its regions in raster order and each region's sub-patches in
+/// raster order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProcessedImage {
     /// SHA-256 of the exact encoded PNG, JPEG, or WebP bytes received at the request boundary.

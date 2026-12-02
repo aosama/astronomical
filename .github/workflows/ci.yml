@@ -64,6 +64,11 @@ jobs:
       notices_inputs_changed: ${{ steps.classify.outputs.notices_inputs_changed }}
       catalog_check_required: ${{ steps.classify.outputs.catalog_check_required }}
       opencode_plugin_check_required: ${{ steps.classify.outputs.opencode_plugin_check_required }}
+      # The release speed ledgers under registry/release_speed, the xtask
+      # code that reads them, or this workflow changed: the Linux contracts
+      # lane runs xtask's ledger tests. A change to the ledgers alone needs
+      # none of the macOS lanes (classification release_speed_record_only).
+      release_speed_check_required: ${{ steps.classify.outputs.release_speed_check_required }}
       swift_node_required: ${{ steps.classify.outputs.swift_node_required }}
       # Test impact selection (xtask/src/rust_test_selection.rs): on a pull
       # request, `all`, `none` or the packages the change can affect; every
@@ -72,6 +77,11 @@ jobs:
       rust_core_required: ${{ steps.classify.outputs.rust_core_required }}
       rest_contracts_required: ${{ steps.classify.outputs.rest_contracts_required }}
       e2e_journeys_required: ${{ steps.classify.outputs.e2e_journeys_required }}
+      # False only on a default-branch push whose exact tree already passed
+      # on its pull request and that runs to publish entries of the
+      # `github_actions_cache`: the build runs, the lanes that only run tests
+      # do not (xtask/src/classify_scope/verified_tree_reuse.rs).
+      rust_test_runs_required: ${{ steps.classify.outputs.rust_test_runs_required }}
       # The checks of the `neural-engine` lane, each needed only when the
       # part it covers changed (xtask/src/classify_scope/changed_part_checks.rs).
       neural_engine_tests_required: ${{ steps.classify.outputs.neural_engine_tests_required }}
@@ -124,7 +134,14 @@ jobs:
       contents: read
       actions: write
     concurrency:
-      group: macos-integration-${{ github.event_name }}-${{ github.ref }}
+      # A pull request keeps one group, so a newer push waits its turn behind
+      # the run in flight. Every other run has a group of its own: GitHub
+      # keeps only one waiting job a group and cancels the one it replaces,
+      # so three merges in quick succession used to cancel the middle
+      # default-branch run and leave a failed verdict on its commit (issue
+      # #2795). Two runs saving the same github_actions_cache key at once is
+      # harmless: the second save is refused and its step continues.
+      group: macos-integration-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
       # Never cancel an in-flight required check. A cancelled run with this job
       # name blocks merge even when a later run on the same SHA is green.
       cancel-in-progress: false
@@ -452,20 +469,9 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
-      # The direct-MLX runtime tests (the prism model family) open the MLX
-      # metallib by digest pinned at compile time. The archive layout places
-      # test binaries one level deeper than a plain cargo build, which shifts
-      # the beside-the-executable lookup, and the lane runners hold no native
-      # build store — so the metallib ships as its own tiny artifact and the
-      # unit lane points the environment override at it.
-      - name: Upload native metallib
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: native-metallib
-          path: target/debug/Resources/share/mlx/mlx.metallib
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
+      # The MLX metallib the direct-MLX runtime tests open rides inside the
+      # test archives (`archive.include` in .config/nextest.toml), so it needs
+      # no artifact of its own.
       # Test execution moved to the per-tier jobs below; the repository
       # contract scripts run in the config-contracts lane (issue #1553), and
       # the tier pyramid is a local tool (cargo xtask tier-pyramid).
@@ -579,7 +585,9 @@ jobs:
     name: macOS Swift and Node contracts
     runs-on: xcode-27
     concurrency:
-      group: macos-swift-node-${{ github.event_name }}-${{ github.ref }}
+      # One group a pull request and one a run elsewhere, for the reason given
+      # beside the macOS build lane's group.
+      group: macos-swift-node-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
       # Never cancel an in-flight contract check. A cancelled run leaves the
       # check name in an unresolved state that blocks reading the PR.
       cancel-in-progress: false
@@ -892,6 +900,17 @@ jobs:
           # history and a shimmed gh, so a mistake here cannot pass quietly.
           cargo test --locked -p xtask --test integration_classify_scope_journeys
         timeout-minutes: 5
+      # xtask's tests of the release speed ledgers and the reference set,
+      # which read the files shipped under registry/release_speed. Here, on
+      # the lane every run has and that has already compiled xtask, so a pull
+      # request that only records a release's speed needs no macOS runner:
+      # one such pull request compiled and ran the whole workspace, about 11
+      # minutes, for a file only these tests read.
+      - name: Run release speed ledger contracts
+        if: ${{ needs.detect-changes.outputs.release_speed_check_required == 'true' }}
+        run: |
+          cargo test --locked -p xtask --bin xtask -- release_speed measure_speed
+        timeout-minutes: 4
       # The server-side backstop for the complexity and duplication ratchets
       # the git hooks run. Hooks are local: a checkout whose hooks path names a
       # missing folder runs none of them without a word, and on 2026-11-22 six
@@ -1072,6 +1091,11 @@ jobs:
   unit-tests:
     name: Unit tests
     needs: [detect-changes, rust-core]
+    # Left out only when the classifier says these exact bytes already passed
+    # and the run exists to publish (`rust_test_runs_required`). An answer
+    # that is missing keeps the lane, and the implicit success() still skips
+    # it when the build did not succeed.
+    if: ${{ needs.detect-changes.outputs.rust_test_runs_required != 'false' }}
     runs-on: xcode-27
     timeout-minutes: 10
     strategy:
@@ -1095,11 +1119,6 @@ jobs:
         with:
           name: nextest-archive-integration
           path: ${{ runner.temp }}/nextest-archive
-      - name: Download native metallib
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: native-metallib
-          path: ${{ runner.temp }}/native-metallib
       - name: Run Unit tests from the build archive
         env:
           # A narrowed archive may hold no test of this lane's kind; a full
@@ -1112,14 +1131,20 @@ jobs:
           mkdir -p "$RUNNER_TEMP/nextest-extract"
           # The archive layout shifts the metallib's beside-the-executable
           # lookup and this runner holds no native build store, so the
-          # runtime's environment override points at the builder's metallib;
-          # its digest was pinned into these binaries at compile time.
-          export ASTRONOMICAL_MLX_METALLIB_PATH="$RUNNER_TEMP/native-metallib/mlx.metallib"
+          # runtime's environment override points at the builder's metallib,
+          # which nextest extracts from the archive before the first test
+          # starts; its digest was pinned into these binaries at compile time.
+          export ASTRONOMICAL_MLX_METALLIB_PATH="$RUNNER_TEMP/nextest-extract/target/debug/Resources/share/mlx/mlx.metallib"
           cargo-nextest nextest run --no-tests="$NO_TESTS_POLICY" --archive-file "$RUNNER_TEMP/nextest-archive/integration.tar.zst" --extract-to "$RUNNER_TEMP/nextest-extract" --extract-overwrite -E 'kind(lib)' --partition "slice:${{ matrix.test_slice }}/2"
 
   integration-tests:
     name: Integration, REST and end-to-end tests
     needs: [detect-changes, rust-core]
+    # Left out only when the classifier says these exact bytes already passed
+    # and the run exists to publish (`rust_test_runs_required`). An answer
+    # that is missing keeps the lane, and the implicit success() still skips
+    # it when the build did not succeed.
+    if: ${{ needs.detect-changes.outputs.rust_test_runs_required != 'false' }}
     runs-on: xcode-27
     timeout-minutes: 10
     steps:
@@ -1199,10 +1224,11 @@ jobs:
   # lane leaves off), so it runs in parallel with the build job, which it
   # would only slow down, and finishes well inside that job's minutes. The
   # xtask unit tests and the standalone builds below join it for the same reason.
-  # It restores none of the build job's `github_actions_cache` entries: the shared registry archive
+  # It restores neither of the build job's large `github_actions_cache` entries: the shared registry archive
   # (~95 MB, ~4 s to restore) holds the whole workspace's downloads, and the
   # shared sccache archive (~186 MB) is almost entirely objects this crate
-  # never compiles. Its own small sccache directory, under its own prune
+  # never compiles. The one entry it shares is the small xtask binary, and
+  # only when the kernel check runs. Its own small sccache directory, under its own prune
   # family, holds the crate's Rust graph and the cc-compiled C file (cc routes
   # the compiler through an sccache RUSTC_WRAPPER); the Objective-C bridge
   # always recompiles because sccache refuses -fmodules, a sub-second cost.
@@ -1213,13 +1239,22 @@ jobs:
   # the build, although an ordinary pull request changes none of what they
   # read and the build compiles those crates anyway. The classifier now opens
   # each step only for a change to its part, and the lane does not start when
-  # none is open.
+  # none is open. A lockfile change opened all four until 2026-12-01, when a
+  # pull request that added one unrelated crate spent seven minutes here; the
+  # classifier now opens a step for a lockfile change only when the locked
+  # dependencies of that step's crate changed.
+  # With all four steps open the lane takes about six and a half minutes:
+  # two of them compile xtask's own test binaries, which sccache cannot keep
+  # because they are executables, and 75 seconds compile every kernel from
+  # scratch. Its budget was six minutes, so a run that needed every step was
+  # cancelled at the end with every step passed. Ten leaves room for a slow
+  # restore.
   neural-engine:
     name: Neural Engine, kernel and tooling checks
     if: ${{ always() && (needs.detect-changes.result != 'success' || needs.detect-changes.outputs.changed_part_checks_required == 'true') }}
     needs: detect-changes
     runs-on: xcode-27
-    timeout-minutes: 6
+    timeout-minutes: 10
     env:
       SEGMENT_DOWNLOAD_TIMEOUT_MINS: 1
     steps:
@@ -1261,6 +1296,18 @@ jobs:
         with:
           tool: sccache@0.19.0
           fallback: none
+      # The kernel check is three xtask commands. Through `cargo xtask` they
+      # made this lane compile xtask itself: when a change opened only the
+      # kernel check, 37 of the step's 95 seconds went to rustup downloading
+      # the toolchain (10), cargo downloading 68 crates and compiling xtask
+      # (26), all to run a binary the classifier and the build already restore
+      # from the github_actions_cache. Restored here, the step needs neither a
+      # toolchain nor a registry. Before any cargo command of this lane, so a
+      # rebuild on a miss uses the action's own sccache store and server, not
+      # this lane's.
+      - name: Provision the xtask binary
+        if: ${{ needs.detect-changes.outputs.metal_kernel_check_required == 'true' }}
+        uses: ./.github/actions/provision-xtask
       - name: Restore Neural Engine sccache from the github_actions_cache
         id: neural-engine-sccache-cache
         uses: ./.github/actions/astronomical-cache
@@ -1320,9 +1367,9 @@ jobs:
       - name: Compile every Metal kernel offline
         if: ${{ needs.detect-changes.outputs.metal_kernel_check_required == 'true' }}
         run: |
-          cargo xtask bootstrap-native-dependencies
-          cargo xtask provision-bindgen-headers
-          cargo xtask check-metal-kernels --fresh
+          xtask bootstrap-native-dependencies
+          xtask provision-bindgen-headers
+          xtask check-metal-kernels --fresh
         timeout-minutes: 15
       - name: Run the shared test-fixture unit tests
         if: ${{ needs.detect-changes.outputs.test_fixture_tests_required == 'true' }}
@@ -1345,6 +1392,36 @@ jobs:
         if: always()
         run: sccache --show-stats
 
+  # A pull request whose Linux lane has failed is already red, but its macOS
+  # lanes ran on to the end: on 2026-11-30 the contracts lane failed 105
+  # seconds into one run and the build, both unit runners and the integration
+  # lane spent 13 more runner-minutes on it, while other pull requests queued
+  # for those runners. Six of the eight failed pull request runs measured
+  # that day failed in a Linux lane. This job waits only for the Linux lanes,
+  # which finish in under two minutes, and cancels the run when one failed.
+  # The verdict runs under always(), sees the cancelled lanes and fails, so
+  # the required check still reports the failure. Pull requests only: a
+  # default-branch run publishes entries of the `github_actions_cache` and
+  # must finish. It checks out nothing and runs no repository code, so the
+  # one write permission it holds cannot be reached by a pull request's
+  # changes; a fork's token cannot cancel, and its run finishes as before.
+  stop-failed-pull-request:
+    name: Stop a failed pull request run
+    needs: [config-contracts, notices-freshness, catalog-check, opencode-plugin]
+    if: ${{ failure() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel the run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FAILED_RUN_ID: ${{ github.run_id }}
+        run: |
+          gh run cancel "$FAILED_RUN_ID" || printf '[stop-failed-pull-request] status=not-cancelled\n'
+
   # The one required check of this workflow (issue #1553): a fan-in verdict
   # that fails closed over every lane, so branch protection and the ruleset
   # list exactly one check whose name never changes and jobs above stay free
@@ -1359,7 +1436,8 @@ jobs:
   # classifier marked macOS verification not required (site-only changes, a
   # version-only bump proven from the file contents, or a default-branch push
   # whose exact tree already passed them with no `github_actions_cache` entry to
-  # publish, a catalog-only change, or an OpenCode plugin-only change), the
+  # publish, a catalog-only change, an OpenCode plugin-only change, or a
+  # change to the release speed records alone), the
   # Swift and Node lane also when nothing it reads changed, the
   # notices-freshness lane when no notices input changed, the catalog lane when
   # no catalog input changed, and the OpenCode plugin lane when no plugin input
@@ -1384,6 +1462,7 @@ jobs:
           swift_node_required="${{ needs.detect-changes.outputs.swift_node_required }}"
           rust_core_required="${{ needs.detect-changes.outputs.rust_core_required }}"
           changed_part_checks_required="${{ needs.detect-changes.outputs.changed_part_checks_required }}"
+          rust_test_runs_required="${{ needs.detect-changes.outputs.rust_test_runs_required }}"
           rust_core_result="${{ needs.rust-core.result }}"
           unit_tests_result="${{ needs.unit-tests.result }}"
           integration_tests_result="${{ needs.integration-tests.result }}"
@@ -1410,6 +1489,15 @@ jobs:
               *) return 1 ;;
             esac
           }
+          # A default-branch run whose tree already passed runs only to
+          # publish: its test lanes may skip, but only behind a build that
+          # really ran and succeeded.
+          tests_already_passed_on_this_tree() {
+            case "$1" in
+              unit-tests|integration-tests) [ "$rust_test_runs_required" = "false" ] && [ "$rust_core_result" = "success" ] ;;
+              *) return 1 ;;
+            esac
+          }
           macos_lanes_may_skip=false
           if [ "$macos_verification_required" != "true" ]; then
             macos_lanes_may_skip=true
@@ -1426,6 +1514,8 @@ jobs:
                   printf '[ci-verdict] lane=%s result=skipped classification=swift-node-not-required\n' "$lane_name"
                 elif lane_left_out_by_selection "$lane_name"; then
                   printf '[ci-verdict] lane=%s result=skipped classification=not-in-rust-test-selection\n' "$lane_name"
+                elif tests_already_passed_on_this_tree "$lane_name"; then
+                  printf '[ci-verdict] lane=%s result=skipped classification=tree-already-passed-publishing-only\n' "$lane_name"
                 elif [ "$macos_lanes_may_skip" = true ]; then
                   printf '[ci-verdict] lane=%s result=skipped classification=macos-not-required\n' "$lane_name"
                 else
@@ -1506,6 +1596,9 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           overwrite: true
+      # Also written by a run that only published (its tree had already
+      # passed, so its test lanes did not run): what this record vouches for
+      # is that the build ran and saved its entries.
       - name: Record that the default branch ran the macOS lanes
         if: ${{ github.event_name == 'push' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

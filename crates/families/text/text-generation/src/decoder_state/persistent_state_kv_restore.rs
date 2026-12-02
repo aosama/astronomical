@@ -31,6 +31,26 @@ impl RequestDecoderStateStack {
         astro_ssd_prompt_cache_kv_block_tensors: &[HashMap<String, MlxArray>],
         restored_token_count: usize,
     ) -> Result<(), AstroSsdPromptCacheStateBridgeError> {
+        self.restore_layer_kv_concat(
+            runtime,
+            astro_ssd_prompt_cache_kv_block_tensors,
+            restored_token_count,
+        )?;
+        self.restore_family_sequence(
+            runtime,
+            astro_ssd_prompt_cache_kv_block_tensors,
+            restored_token_count,
+        )
+    }
+
+    /// Every full-attention layer's keys and values from the restored
+    /// blocks, concatenated once and materialized.
+    fn restore_layer_kv_concat(
+        &mut self,
+        runtime: &MlxRuntime,
+        astro_ssd_prompt_cache_kv_block_tensors: &[HashMap<String, MlxArray>],
+        restored_token_count: usize,
+    ) -> Result<(), AstroSsdPromptCacheStateBridgeError> {
         if astro_ssd_prompt_cache_kv_block_tensors.is_empty() {
             return Err(
                 AstroSsdPromptCacheStateBridgeError::InvalidRestoredSequenceTokenCount {
@@ -106,6 +126,26 @@ impl RequestDecoderStateStack {
             }
         }
         materialize_restored_full_attention_tensors(self, runtime)
+    }
+
+    /// Puts back what the family state saved per block, when it saves
+    /// anything.
+    fn restore_family_sequence(
+        &mut self,
+        runtime: &MlxRuntime,
+        astro_ssd_prompt_cache_kv_block_tensors: &[HashMap<String, MlxArray>],
+        restored_token_count: usize,
+    ) -> Result<(), AstroSsdPromptCacheStateBridgeError> {
+        match self.installed_family_state_mut() {
+            Some(family_state) => family_state
+                .restore_astro_ssd_prompt_cache_sequence(
+                    runtime,
+                    astro_ssd_prompt_cache_kv_block_tensors,
+                    restored_token_count,
+                )
+                .map_err(AstroSsdPromptCacheStateBridgeError::FamilyState),
+            None => Ok(()),
+        }
     }
 }
 

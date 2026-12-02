@@ -64,13 +64,13 @@ fn should_reject_missing_values_conflicting_targets_and_unknown_options() {
 fn should_require_optimized_builds_for_ignored_performance_measurements() {
     assert!(
         TestRunRequest::parse(&arguments(
-            "--package astronomical-acceptance --test performance_throughput --ignored",
+            "--package astronomical-acceptance --test performance_measurement --ignored",
         ))
         .is_err()
     );
     assert!(
         TestRunRequest::parse(&arguments(
-            "--package astronomical-acceptance --test performance_throughput --release --ignored",
+            "--package astronomical-acceptance --test performance_measurement --release --ignored",
         ))
         .is_ok()
     );

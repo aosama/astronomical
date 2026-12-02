@@ -62,3 +62,10 @@ test("should_colour_a_skill_bearing_step_and_leave_the_clock_uncoloured", () => 
   assert.equal(chrome.toolStepAttributes(toolStep(ToolStepState.SUCCEEDED)), ' data-skill="pictures"');
   assert.equal(chrome.toolStepAttributes(toolStep(ToolStepState.SUCCEEDED, "get_current_time")), "");
 });
+
+test("should_name_the_helper_in_its_own_conversation_and_leave_out_the_skill_tag", () => {
+  const helperPersona = new TranscriptPersona({ isAstroShown: true, nickname: "Maya", helperName: "Ground Control" });
+  const metaHtml = new AstroMessageChrome(helperPersona, escapeHtml).assistantHeaderHtml(answer(ChatMessageState.COMPLETE, "All is well."));
+  assert.match(metaHtml, />Ground Control</);
+  assert.doesNotMatch(metaHtml, />Astro<|astro-skill-tag/);
+});

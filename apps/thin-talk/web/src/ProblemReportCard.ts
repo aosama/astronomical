@@ -1,40 +1,99 @@
 import { makeElement } from "./astro/AstroDom";
 import type { ProblemReportClient, WaitingProblemReport } from "./ProblemReportClient";
+import { MAXIMUM_NOTE_CHARACTERS, gitHubIssueURL, reportText } from "./ProblemReportSharing";
+import { DISCORD_INVITE_URL } from "./ProjectLinks";
 
 /** The promise shown on every report, word for word what the engine keeps. */
 export const NEVER_INCLUDED_TEXT = "Never included: your chats, files, images or folder names.";
 
-/** The longest note the engine keeps; the field stops at the same length. */
-export const MAXIMUM_NOTE_CHARACTERS = 500;
+/** What a report's buttons ask the Mac app to do. Both happen on this Mac:
+ * one fills the clipboard, the other opens the person's own browser. */
+export interface ReportActions {
+  copyText: (copiedText: string) => void;
+  openExternal: (address: string) => void;
+}
 
-/** The optional box for the person's own words. What they type is sent with
- * the report and is the only free text in it. */
-export function makeNoteField(document: Document, testID: string): HTMLTextAreaElement {
+/** The optional box for the person's own words. What they type goes into
+ * the copied report and is the only free text in it. */
+function makeNoteField(document: Document, testIDPrefix: string): HTMLTextAreaElement {
   const noteField = makeElement(document, "textarea", "problem-report__note");
-  noteField.dataset.testid = testID;
+  noteField.dataset.testid = `${testIDPrefix}-note`;
   noteField.rows = 2;
   noteField.maxLength = MAXIMUM_NOTE_CHARACTERS;
-  noteField.placeholder = "What were you doing? (optional, sent with the report)";
-  noteField.setAttribute("aria-label", "What were you doing? Optional, sent with the report.");
+  noteField.placeholder = "What were you doing? (optional, added to the report you copy or post)";
+  noteField.setAttribute("aria-label", "What were you doing? Optional, added to the report you copy or post.");
   return noteField;
+}
+
+function makeButton(document: Document, className: string, label: string, testID: string, onPress: () => void): HTMLButtonElement {
+  const button = makeElement(document, "button", className, label);
+  button.type = "button";
+  button.dataset.testid = testID;
+  button.addEventListener("click", onPress);
+  return button;
+}
+
+/**
+ * Fills `panel` with one report, shown in full, and the ways to pass it on:
+ * Copy report, Report on GitHub, Ask on Discord, and Dismiss.
+ *
+ * The person reads exactly the words they would be posting, and nothing
+ * leaves this Mac from here: copying fills the clipboard, and the other two
+ * open a page in their browser where they post it themselves. Shared by the
+ * card under the failure banner and by Report a problem in Settings.
+ */
+export function fillReportPanel(
+  panel: HTMLElement,
+  init: { report: WaitingProblemReport; heading: string; testIDPrefix: string; actions: ReportActions; onDismiss: () => void },
+): void {
+  const document = panel.ownerDocument;
+  const { report, testIDPrefix, actions } = init;
+  const reportLines = makeElement(document, "pre", "problem-report__lines", report.readableLines.join("\n"));
+  reportLines.dataset.testid = `${testIDPrefix}-lines`;
+  const noteField = makeNoteField(document, testIDPrefix);
+  const outcome = makeElement(document, "p", "problem-report__outcome");
+  outcome.dataset.testid = `${testIDPrefix}-outcome`;
+  const copyButton = makeButton(document, "problem-report__send", "Copy report", `${testIDPrefix}-copy`, () => {
+    actions.copyText(reportText(report.readableLines, noteField.value));
+    outcome.textContent = "Copied.";
+  });
+  const gitHubButton = makeButton(document, "problem-report__decline", "Report on GitHub", `${testIDPrefix}-github`, () => {
+    actions.openExternal(gitHubIssueURL(report.readableLines, noteField.value));
+    outcome.textContent = "Opened in your browser. Press Submit there to post it.";
+  });
+  const discordButton = makeButton(document, "problem-report__decline", "Ask on Discord", `${testIDPrefix}-discord`, () => {
+    actions.copyText(reportText(report.readableLines, noteField.value));
+    actions.openExternal(DISCORD_INVITE_URL);
+    outcome.textContent = "Copied. Paste it into your message in the help channel.";
+  });
+  const dismissButton = makeButton(document, "problem-report__dismiss", "Dismiss", `${testIDPrefix}-dismiss`, init.onDismiss);
+  const buttonRow = makeElement(document, "div", "problem-report__actions");
+  buttonRow.append(dismissButton, gitHubButton, discordButton, copyButton);
+  panel.replaceChildren(
+    makeElement(document, "p", "problem-report__heading", init.heading),
+    makeElement(document, "p", "problem-report__explanation", "This is the whole report. Astronomical sends nothing itself."),
+    reportLines,
+    makeElement(document, "p", "problem-report__promise", NEVER_INCLUDED_TEXT),
+    noteField,
+    buttonRow,
+    outcome,
+  );
 }
 
 /**
  * Shows the newest report waiting for the person, in full, right under the
- * failure banner, with Send report and Don't send.
- *
- * The person decides while looking at exactly what would be sent, which is
- * the whole point: nothing is sent from a promise alone. It appears only
- * when the person chose to be asked; a report sent without asking or a
- * choice of never shows nothing here.
+ * failure banner. A failure to ask the engine hides the card: offering a
+ * report is a courtesy, never a blocker.
  */
 export class ProblemReportCard {
   private readonly client: ProblemReportClient;
+  private readonly actions: ReportActions;
   private readonly cardElement: HTMLElement;
   private shownReportNumber: number | null = null;
 
-  public constructor(init: { client: ProblemReportClient; document: Document; placeAfter: HTMLElement }) {
+  public constructor(init: { client: ProblemReportClient; actions: ReportActions; document: Document; placeAfter: HTMLElement }) {
     this.client = init.client;
+    this.actions = init.actions;
     this.cardElement = makeElement(init.document, "aside", "problem-report");
     this.cardElement.dataset.testid = "problem-report";
     this.cardElement.hidden = true;
@@ -45,13 +104,13 @@ export class ProblemReportCard {
     return this.cardElement;
   }
 
-  /** Asks the engine for waiting reports and shows the newest. A failure to
-   * ask hides the card: offering a report is a courtesy, never a blocker. */
+  /** Asks the engine for waiting reports and shows the newest. A report
+   * already on screen is left alone, so a note being typed is not lost. */
   public async refresh(): Promise<void> {
     try {
-      const problemReports = await this.client.fetchProblemReports();
-      const newestReport = problemReports.waiting[problemReports.waiting.length - 1];
-      if (problemReports.choice !== "ask" || newestReport === undefined) {
+      const waitingReports = await this.client.fetchWaitingReports();
+      const newestReport = waitingReports[waitingReports.length - 1];
+      if (newestReport === undefined) {
         this.hide();
         return;
       }
@@ -64,51 +123,20 @@ export class ProblemReportCard {
   }
 
   private show(waitingReport: WaitingProblemReport): void {
-    const document = this.cardElement.ownerDocument;
     this.shownReportNumber = waitingReport.reportNumber;
-    const heading = makeElement(document, "p", "problem-report__heading", "Send a report about this?");
-    const explanation = makeElement(document, "p", "problem-report__explanation", "This is the whole report. Nothing else is sent.");
-    const reportText = makeElement(document, "pre", "problem-report__lines", waitingReport.readableLines.join("\n"));
-    reportText.dataset.testid = "problem-report-lines";
-    const promise = makeElement(document, "p", "problem-report__promise", NEVER_INCLUDED_TEXT);
-    const noteField = makeNoteField(document, "problem-report-note");
-    const alwaysLabel = makeElement(document, "label", "problem-report__always");
-    const alwaysBox = makeElement(document, "input", "");
-    alwaysBox.type = "checkbox";
-    alwaysBox.dataset.testid = "problem-report-always";
-    alwaysLabel.append(alwaysBox, " Send reports like this without asking");
-    const outcome = makeElement(document, "p", "problem-report__outcome");
-    outcome.dataset.testid = "problem-report-outcome";
-    const declineButton = this.button("Don't send", "problem-report-decline", false);
-    const sendButton = this.button("Send report", "problem-report-send", true);
-    declineButton.addEventListener("click", () => void this.answer(waitingReport.reportNumber, false, alwaysBox.checked, "", outcome));
-    sendButton.addEventListener("click", () => void this.answer(waitingReport.reportNumber, true, alwaysBox.checked, noteField.value, outcome));
-    const actions = makeElement(document, "div", "problem-report__actions");
-    actions.append(declineButton, sendButton);
-    this.cardElement.replaceChildren(heading, explanation, reportText, promise, noteField, alwaysLabel, actions, outcome);
+    fillReportPanel(this.cardElement, {
+      report: waitingReport,
+      heading: "Something went wrong. Want help with it?",
+      testIDPrefix: "problem-report",
+      actions: this.actions,
+      onDismiss: () => void this.dismiss(waitingReport.reportNumber),
+    });
     this.cardElement.hidden = false;
   }
 
-  private button(label: string, testID: string, isPrimary: boolean): HTMLButtonElement {
-    const button = makeElement(this.cardElement.ownerDocument, "button", isPrimary ? "problem-report__send" : "problem-report__decline", label);
-    button.type = "button";
-    button.dataset.testid = testID;
-    return button;
-  }
-
-  /** Sends or declines, saving "always" first when the box is ticked and
-   * the person pressed Send. A report that did not go stays on screen with
-   * the engine's reason, so the person can try again. */
-  private async answer(reportNumber: number, isSending: boolean, isAlwaysChosen: boolean, typedNote: string, outcome: HTMLElement): Promise<void> {
-    if (isSending && isAlwaysChosen) {
-      await this.client.saveChoice("always").catch(() => undefined);
-    }
-    const reportAnswer = isSending ? await this.client.sendReport(reportNumber, typedNote) : await this.client.declineReport(reportNumber);
-    if (reportAnswer.isDone) {
-      this.hide();
-      return;
-    }
-    outcome.textContent = reportAnswer.message;
+  private async dismiss(reportNumber: number): Promise<void> {
+    this.hide();
+    await this.client.dismissReport(reportNumber);
   }
 
   private hide(): void {

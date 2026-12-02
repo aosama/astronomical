@@ -1,0 +1,152 @@
+import AppKit
+import ThinTalkCore
+import XCTest
+
+@testable import ThinTalkCanvas
+
+final class WorkFolderToolRequestTests: XCTestCase {
+  private let workFolder = WorkFolder(rootURL: URL(fileURLWithPath: "/Users/student/essay"))
+  private let homeDirectory = URL(fileURLWithPath: "/Users/student")
+
+  private func request(_ toolName: String, _ arguments: [String: Any]) throws -> WorkFolderToolRequest {
+    try WorkFolderToolRequest(toolName: toolName, arguments: arguments, workFolder: workFolder, homeDirectory: homeDirectory)
+  }
+
+  private func refusal(_ toolName: String, _ arguments: [String: Any]) -> String? {
+    do {
+      _ = try request(toolName, arguments)
+      return nil
+    } catch {
+      return (error as? WorkFolderToolError)?.message
+    }
+  }
+
+  func test_should_know_every_tool_the_page_offers_and_no_other() throws {
+    let webSource = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .appendingPathComponent("web/src/workfolder/WorkFolderTools.ts")
+    let toolSource = try String(contentsOf: webSource, encoding: .utf8)
+    let namePattern = try NSRegularExpression(pattern: #"\n    name: "([a-z]+)","#)
+    let offeredNames = namePattern.matches(in: toolSource, range: NSRange(toolSource.startIndex..., in: toolSource))
+      .compactMap { Range($0.range(at: 1), in: toolSource).map { String(toolSource[$0]) } }
+    XCTAssertEqual(Set(offeredNames), WorkFolderToolRequest.toolNames)
+    XCTAssertEqual(refusal("delete_everything", [:]), "There is no tool named \"delete_everything\".")
+  }
+
+  func test_should_settle_each_tools_arguments_and_judge_it_by_the_right_rule() throws {
+    guard case .look(let readPlace) = try request("read", ["path": "notes.txt", "offset": 3, "limit": 10]).approvalSubject else { return XCTFail("read") }
+    XCTAssertTrue(readPlace.isInsideWorkFolder)
+    guard case .read(_, let startingAtLine, let lineLimit) = try request("read", ["path": "notes.txt", "offset": 3, "limit": 10]) else { return XCTFail("read") }
+    XCTAssertEqual([startingAtLine, lineLimit], [3, 10])
+    guard case .look(let listedPlace) = try request("ls", [:]).approvalSubject else { return XCTFail("ls") }
+    XCTAssertEqual(listedPlace.displayedPath, ".")
+    guard case .change(let outsidePlace) = try request("write", ["path": "~/Desktop/x.txt", "content": "x"]).approvalSubject else { return XCTFail("write") }
+    XCTAssertFalse(outsidePlace.isInsideWorkFolder)
+    XCTAssertEqual(try request("bash", ["command": "python3 main.py", "timeout": 30]).approvalSubject, .runCommand("python3 main.py"))
+    XCTAssertEqual(try request("fetch", ["url": " https://example.org/page "]).approvalSubject, .openWebPage(try XCTUnwrap(URL(string: "https://example.org/page"))))
+  }
+
+  func test_should_read_edits_given_as_a_list_or_as_text_holding_one() throws {
+    let edits: [[String: Any]] = [["oldText": "a", "newText": "b"]]
+    for editsArgument in [edits as Any, #"[{"oldText": "a", "newText": "b"}]"# as Any] {
+      guard case .edit(_, let replacements) = try request("edit", ["path": "f.txt", "edits": editsArgument]) else { return XCTFail("edit") }
+      XCTAssertEqual(replacements, [WorkFolderFileTools.Replacement(oldText: "a", newText: "b")])
+    }
+  }
+
+  func test_should_refuse_missing_or_wrong_arguments_with_words_the_model_can_act_on() {
+    XCTAssertEqual(refusal("read", [:]), "The read tool needs a \"path\".")
+    XCTAssertEqual(refusal("write", ["path": "f.txt"]), "The write tool needs \"content\" as text.")
+    XCTAssertNotNil(refusal("edit", ["path": "f.txt", "edits": [["oldText": "a"]]]))
+    XCTAssertNotNil(refusal("edit", ["path": "f.txt", "edits": "not json"]))
+    XCTAssertNotNil(refusal("edit", ["path": "f.txt", "edits": [[String: Any]]()]))
+    XCTAssertEqual(refusal("bash", ["command": "   "]), "The command is empty.")
+    for badAddress in ["file:///etc/passwd", "example.org", "ftp://example.org/x", ""] {
+      XCTAssertNotNil(refusal("fetch", ["url": badAddress]), badAddress)
+    }
+  }
+}
+
+/// The host's paths that must end without a sheet or a command. The sheets
+/// themselves need a person and are exercised live.
+@MainActor
+final class WorkFolderToolHostTests: XCTestCase {
+  private var directory: URL!
+
+  override func setUpWithError() throws {
+    directory = FileManager.default.temporaryDirectory.appendingPathComponent("tool-host-\(UUID().uuidString)", isDirectory: true)
+  }
+
+  override func tearDownWithError() throws {
+    try? FileManager.default.removeItem(at: directory)
+  }
+
+  private func host(canReachThePersonsFiles: Bool = true) -> WorkFolderToolHost {
+    WorkFolderToolHost(
+      store: WorkFolderStore(directory: directory, newFoldersDirectory: directory.appendingPathComponent("Documents/Astronomical")),
+      homeDirectory: directory, canReachThePersonsFiles: canReachThePersonsFiles, windowProvider: { nil })
+  }
+
+  func test_should_write_edit_read_and_list_inside_the_folder_without_asking() async throws {
+    let toolHost = host()
+    let written = await toolHost.perform(toolName: "write", arguments: ["path": "poem.txt", "content": "Shall I compare thee\n"], conversationID: "c1", callID: "1")
+    XCTAssertEqual(written["outcome"], "done")
+    let edits: [[String: Any]] = [["oldText": "thee", "newText": "thee to a summer's day?"]]
+    let edited = await toolHost.perform(toolName: "edit", arguments: ["path": "poem.txt", "edits": edits], conversationID: "c1", callID: "2")
+    XCTAssertEqual(edited["text"], "Successfully replaced 1 block(s) in poem.txt.")
+    let read = await toolHost.perform(toolName: "read", arguments: ["path": "poem.txt"], conversationID: "c1", callID: "3")
+    XCTAssertEqual(read["text"], "Shall I compare thee to a summer's day?\n")
+    let listed = await toolHost.perform(toolName: "ls", arguments: [:], conversationID: "c1", callID: "4")
+    XCTAssertEqual(listed["text"], "poem.txt")
+    let otherConversation = await toolHost.perform(toolName: "ls", arguments: [:], conversationID: "c2", callID: "5")
+    XCTAssertEqual(otherConversation["text"], "(empty folder)", "each conversation has its own folder")
+  }
+
+  func test_should_report_a_tool_failure_as_failed_with_its_reason() async {
+    let missing = await host().perform(toolName: "read", arguments: ["path": "absent.txt"], conversationID: "c1", callID: "1")
+    XCTAssertEqual(missing, ["outcome": "failed", "reason": "There is no file at absent.txt."])
+  }
+
+  func test_should_not_run_anything_that_needs_a_yes_when_no_window_can_ask() async {
+    let toolHost = host()
+    for (toolName, arguments) in [("bash", ["command": "echo hi"]), ("write", ["path": "/tmp/outside.txt", "content": "x"]), ("fetch", ["url": "https://example.org"])] {
+      let outcome = await toolHost.perform(toolName: toolName, arguments: arguments, conversationID: "c1", callID: toolName)
+      XCTAssertEqual(outcome, ["outcome": "unavailable", "reason": "the conversation window is closed"], toolName)
+    }
+    XCTAssertFalse(FileManager.default.fileExists(atPath: "/tmp/outside.txt"))
+  }
+
+  func test_should_act_without_asking_once_the_conversation_stopped_asking_except_for_secrets() async throws {
+    try WorkFolderStore(directory: directory).update("c1") { $0.actsWithoutAsking = true }
+    try WorkFolderStore(directory: directory).update("c3") { $0.actsWithoutAsking = true }
+    let toolHost = host()
+    _ = toolHost.folderState(conversationID: "c1")
+    let notShown = await toolHost.perform(toolName: "bash", arguments: ["command": "echo hi"], conversationID: "c3", callID: "0")
+    XCTAssertEqual(notShown["outcome"], "unavailable", "Stop Asking holds only for the conversation on screen, whatever id the page sends")
+    let allowed = await toolHost.perform(toolName: "bash", arguments: ["command": "echo ran-without-asking"], conversationID: "c1", callID: "1")
+    XCTAssertEqual(allowed, ["outcome": "done", "text": "ran-without-asking"])
+    let outsideRead = await toolHost.perform(toolName: "ls", arguments: ["path": directory.path], conversationID: "c1", callID: "3")
+    XCTAssertEqual(outsideRead["outcome"], "done", "a read outside the folder goes ahead too")
+    let secretRead = await toolHost.perform(toolName: "read", arguments: ["path": "~/.ssh/id_test"], conversationID: "c1", callID: "4")
+    XCTAssertEqual(secretRead["outcome"], "unavailable", "a secret is still asked about, and no window can ask here")
+    let otherConversation = await toolHost.perform(toolName: "bash", arguments: ["command": "echo hi"], conversationID: "c2", callID: "2")
+    XCTAssertEqual(otherConversation["outcome"], "unavailable", "another conversation is still asked, and no window can ask here")
+  }
+
+  func test_should_refuse_everything_without_a_conversation_or_in_a_build_that_cannot_reach_files() async {
+    let noConversation = await host().perform(toolName: "ls", arguments: [:], conversationID: "", callID: "1")
+    XCTAssertEqual(noConversation["outcome"], "unavailable")
+    let sandboxedHost = host(canReachThePersonsFiles: false)
+    let sandboxed = await sandboxedHost.perform(toolName: "ls", arguments: [:], conversationID: "c1", callID: "2")
+    XCTAssertEqual(sandboxed["outcome"], "unavailable")
+    XCTAssertEqual(sandboxedHost.folderState(conversationID: "c1"), ["available": "false"])
+    XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+  }
+
+  func test_should_name_a_chosen_folder_to_the_page_and_never_its_path() throws {
+    let toolHost = host()
+    XCTAssertEqual(toolHost.folderState(conversationID: "c1"), ["available": "true", "name": ""], "no folder until a tool needs one")
+    try WorkFolderStore(directory: directory).update("c1") { $0.chosenFolderPath = "/Users/student/Documents/essay" }
+    XCTAssertEqual(toolHost.folderState(conversationID: "c1"), ["available": "true", "name": "essay"])
+  }
+}

@@ -19,6 +19,16 @@ export enum SessionBridgeOp {
   LOAD_GENERATED_IMAGE = "loadGeneratedImage",
   USE_HOST_TOOL = "useHostTool",
   CANCEL_HOST_TOOL_CALL = "cancelHostToolCall",
+  /** Connects a coding tool to this app, or undoes that, after the person
+   * says yes on the host's sheet. */
+  CONNECT_CODING_TOOL = "connectCodingTool",
+  /** One use of a work folder tool: the host settles paths, asks the
+   * person when the rules say so, and does the work. */
+  USE_WORK_FOLDER_TOOL = "useWorkFolderTool",
+  /** The name of the folder a conversation works in. */
+  WORK_FOLDER_STATE = "workFolderState",
+  /** The folder button's menu: choose a folder or show it in Finder. */
+  SHOW_WORK_FOLDER_MENU = "showWorkFolderMenu",
   SHOW_CONVERSATION_MENU = "showConversationMenu",
   /** Asks where to save an exported file and writes it there. */
   SAVE_EXPORT = "saveExport",

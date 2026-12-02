@@ -26,6 +26,9 @@ const STORE_IMAGE_TIMEOUT_MILLISECONDS = 30_000;
  * as long as the user takes; this only stops a call the host never answers
  * from waiting forever. */
 const USER_CHOICE_TIMEOUT_MILLISECONDS = 10 * 60_000;
+/** A work folder tool may wait for the person and then run a command to its
+ * time limit, so it gets longer than a choice alone. */
+const WORK_FOLDER_TOOL_TIMEOUT_MILLISECONDS = 20 * 60_000;
 
 /** How one use of a host tool ended (see HostToolOutcome in Swift).
  * "unavailable" means the user was never asked; "refused" means they said no. */
@@ -135,6 +138,53 @@ export class SessionBridge {
     return SessionBridge.hostToolUseFromPlain(hostAnswer);
   }
 
+  /** Asks the host to connect a coding tool or undo that. The host works out
+   * the change, shows it to the person and writes it only on their yes; the
+   * answer is the host's plain record of how it ended. */
+  public async connectCodingTool(toolName: string, action: "connect" | "undo" | "check", signal: AbortSignal): Promise<Record<string, string>> {
+    const hostAnswer = await this.cancellableCall(SessionBridgeOp.CONNECT_CODING_TOOL, { toolName, action }, USER_CHOICE_TIMEOUT_MILLISECONDS, signal);
+    return SessionBridge.textFieldsOf(hostAnswer);
+  }
+
+  /** One use of a work folder tool, as the host's plain record of how it
+   * ended. Stopping the turn closes the host's sheet and ends its command. */
+  public async useWorkFolderTool(
+    toolName: string,
+    toolArguments: Record<string, unknown>,
+    conversationID: string,
+    signal: AbortSignal,
+  ): Promise<Record<string, string>> {
+    const hostAnswer = await this.cancellableCall(
+      SessionBridgeOp.USE_WORK_FOLDER_TOOL,
+      { toolName, arguments: toolArguments, conversationID },
+      WORK_FOLDER_TOOL_TIMEOUT_MILLISECONDS,
+      signal,
+    );
+    return SessionBridge.textFieldsOf(hostAnswer);
+  }
+
+  /** The folder a conversation works in, as the page may know it. */
+  public async workFolderState(conversationID: string): Promise<Record<string, string>> {
+    return SessionBridge.textFieldsOf(await this.call(SessionBridgeOp.WORK_FOLDER_STATE, { conversationID }));
+  }
+
+  /** Shows the host's folder menu and answers with the folder afterwards.
+   * It waits for a person, so it gets the user-choice timeout. */
+  public async showWorkFolderMenu(conversationID: string): Promise<Record<string, string>> {
+    return SessionBridge.textFieldsOf(await this.call(SessionBridgeOp.SHOW_WORK_FOLDER_MENU, { conversationID }, USER_CHOICE_TIMEOUT_MILLISECONDS));
+  }
+
+  /** A host answer's text fields; anything else in it is dropped. */
+  private static textFieldsOf(hostAnswer: unknown): Record<string, string> {
+    const textFields: Record<string, string> = {};
+    for (const [fieldName, fieldValue] of Object.entries(typeof hostAnswer === "object" && hostAnswer !== null ? hostAnswer : {})) {
+      if (typeof fieldValue === "string") {
+        textFields[fieldName] = fieldValue;
+      }
+    }
+    return textFields;
+  }
+
   private static hostToolUseFromPlain(hostAnswer: unknown): HostToolUse {
     const record = typeof hostAnswer === "object" && hostAnswer !== null ? (hostAnswer as Record<string, unknown>) : {};
     const fileName = record["fileName"];
@@ -218,7 +268,14 @@ export class SessionBridge {
         reject(new Error(`${op} was stopped`));
       };
       signal.addEventListener("abort", cancelOnHost, { once: true });
-      answer.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancelOnHost));
+      answer
+        .then(resolve, (failure: unknown) => {
+          // A call the page gave up on (its time ran out) is ended on the
+          // host too, so a command or a sheet does not carry on unseen.
+          void this.call(SessionBridgeOp.CANCEL_HOST_TOOL_CALL, { callId }).catch(() => undefined);
+          reject(failure);
+        })
+        .finally(() => signal.removeEventListener("abort", cancelOnHost));
     });
   }
 

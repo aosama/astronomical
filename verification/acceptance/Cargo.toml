@@ -25,7 +25,6 @@ direct-mlx = []
 serving-acceptance = []
 expert-paging = []
 performance-measurement = []
-performance_throughput = []
 mlx = []
 mlx-memory-contract-probe = ["mlx"]
 
@@ -44,10 +43,6 @@ path = "tests/expert_paging.rs"
 [[test]]
 name = "performance_measurement"
 path = "tests/performance/measurement.rs"
-
-[[test]]
-name = "performance_throughput"
-path = "tests/performance/throughput.rs"
 
 [[test]]
 name = "direct_mlx"

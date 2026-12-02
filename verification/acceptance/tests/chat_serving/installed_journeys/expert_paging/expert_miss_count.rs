@@ -16,7 +16,7 @@
 //! host, and save the reply's routes and the `astro_expert_cache`'s state when
 //! it began to `evidence_directory`, for the replay lab in
 //! `memory-policy`. Attribution slows decode, so their speed is
-//! not a measurement; the speed case serves the Shakespeare reply with
+//! not a measurement; the speed cases serve the long code reply with
 //! attribution off and is the one to read tokens per second from.
 //!
 //! Run the recordings with `cargo measure-expert-misses` and the speed cases
@@ -41,7 +41,7 @@ use test_harness::test_run::TestRunContext;
 use tokio::time::timeout;
 
 use super::cold_macos_file_cache::ColdMacosFileCache;
-use super::reply_speed_cases::model_id_of;
+use super::streamed_reply_requests::model_id_of;
 use crate::serving_acceptance::support::performance_attribution::{
     GenerationSampling, PagingExperimentEngine, RequestAttribution, load_paging_experiment_engine,
     run_generation_with_request_attribution,
@@ -52,7 +52,7 @@ const MEASURED_REQUEST_ID: RequestId = RequestId::new(97_502);
 const WARMUP_PROMPT_TOKEN_COUNT: usize = 500;
 const WARMUP_OUTPUT_TOKEN_COUNT: u16 = 50;
 const MEASURED_OUTPUT_TOKEN_COUNT: u16 = 500;
-const SHAKESPEARE_PROMPT_TOKEN_COUNT: usize = 10_000;
+const LONG_CODE_PROMPT_TOKEN_COUNT: usize = 5_000;
 const CASE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The C++ expert record reader: real code a person might ask about.
@@ -60,53 +60,43 @@ const CODING_SOURCE_TEXT: &str = include_str!(
     "../../../../../../crates/engine/expert-record-reader/native/expert_record_reader.cpp"
 );
 
-/// One measured reply's text and sampling.
+/// What a measured reply answers. Both are code, written at the
+/// temperature code is written at: code is the only work measured.
 #[derive(Clone, Copy, Debug)]
 enum MeasuredWorkload {
-    ShakespeareSummary,
+    /// 5,000 tokens of the coding fixture to continue.
+    LongCodeContinuation,
+    /// A question about one C++ file, as a chat message.
     CodeReview,
-    MultiTurnChat,
 }
 
 impl MeasuredWorkload {
     const fn name(self) -> &'static str {
         match self {
-            Self::ShakespeareSummary => "shakespeare_summary",
+            Self::LongCodeContinuation => "long_code_continuation",
             Self::CodeReview => "code_review",
-            Self::MultiTurnChat => "multi_turn_chat",
-        }
-    }
-
-    const fn sampling(self) -> GenerationSampling {
-        match self {
-            Self::CodeReview => GenerationSampling::SeededForCode,
-            Self::ShakespeareSummary | Self::MultiTurnChat => GenerationSampling::Seeded,
         }
     }
 
     fn prompt_token_ids(self, model_directory: &Path) -> Vec<u32> {
         match self {
-            Self::ShakespeareSummary => {
-                crate::serving_acceptance::support::romeo_and_juliet::prepare_romeo_and_juliet_three_paragraph_summary_prompt(
-                    model_directory,
-                    &model_id_of(model_directory),
-                    MEASURED_REQUEST_ID,
-                    SHAKESPEARE_PROMPT_TOKEN_COUNT,
-                    MEASURED_OUTPUT_TOKEN_COUNT,
-                )
-            }
+            Self::LongCodeContinuation => super::streamed_reply_requests::code_prompt_token_ids(
+                model_directory,
+                MEASURED_REQUEST_ID,
+                LONG_CODE_PROMPT_TOKEN_COUNT,
+                MEASURED_OUTPUT_TOKEN_COUNT,
+            ),
             Self::CodeReview => chat_prompt_token_ids(model_directory, code_review_messages()),
-            Self::MultiTurnChat => chat_prompt_token_ids(model_directory, multi_turn_chat_messages()),
         }
     }
 }
 
 #[tokio::test]
-#[ignore = "records a 10,000-token Shakespeare summary's expert routes and misses on an installed sparse model with a cold macOS file cache"]
+#[ignore = "records a 5,000-token code continuation's expert routes and misses on an installed sparse model with a cold macOS file cache"]
 #[serial]
-async fn should_count_expert_misses_while_recording_a_shakespeare_summary() {
+async fn should_count_expert_misses_while_recording_a_long_code_continuation() {
     run_case(
-        MeasuredWorkload::ShakespeareSummary,
+        MeasuredWorkload::LongCodeContinuation,
         RequestAttribution::Enabled,
     )
     .await;
@@ -120,31 +110,24 @@ async fn should_count_expert_misses_while_recording_a_code_review() {
 }
 
 #[tokio::test]
-#[ignore = "records a multi-turn chat reply's expert routes and misses on an installed sparse model with a cold macOS file cache"]
-#[serial]
-async fn should_count_expert_misses_while_recording_a_multi_turn_chat() {
-    run_case(MeasuredWorkload::MultiTurnChat, RequestAttribution::Enabled).await;
-}
-
-#[tokio::test]
-#[ignore = "serves a 10,000-token Shakespeare summary without attribution on an installed sparse model with a cold macOS file cache and counts its expert misses"]
+#[ignore = "serves a 5,000-token code continuation without attribution on an installed sparse model with a cold macOS file cache and counts its expert misses"]
 #[serial]
 async fn should_count_expert_misses_and_decode_speed_without_attribution() {
     run_case(
-        MeasuredWorkload::ShakespeareSummary,
+        MeasuredWorkload::LongCodeContinuation,
         RequestAttribution::Disabled,
     )
     .await;
 }
 
 #[tokio::test]
-#[ignore = "serves a 10,000-token Shakespeare summary without attribution on an installed sparse model with a warm macOS file cache and counts its expert misses"]
+#[ignore = "serves a 5,000-token code continuation without attribution on an installed sparse model with a warm macOS file cache and counts its expert misses"]
 #[serial]
 async fn should_count_expert_misses_and_decode_speed_with_a_warm_macos_file_cache() {
     timeout(
         CASE_TIMEOUT,
         count_expert_misses_with(
-            MeasuredWorkload::ShakespeareSummary,
+            MeasuredWorkload::LongCodeContinuation,
             RequestAttribution::Disabled,
             (MacosFileCacheState::Warm, ReplyDrafting::OneTokenAForward),
         ),
@@ -154,13 +137,13 @@ async fn should_count_expert_misses_and_decode_speed_with_a_warm_macos_file_cach
 }
 
 #[tokio::test]
-#[ignore = "serves a 10,000-token Shakespeare summary drafted as served, with a warm macOS file cache, and counts the tables the astro_expert_cache drops"]
+#[ignore = "serves a 5,000-token code continuation drafted as served, with a warm macOS file cache, and counts the tables the astro_expert_cache drops"]
 #[serial]
 async fn should_count_dropped_tables_while_drafting_as_served_with_a_warm_macos_file_cache() {
     timeout(
         CASE_TIMEOUT,
         count_expert_misses_with(
-            MeasuredWorkload::ShakespeareSummary,
+            MeasuredWorkload::LongCodeContinuation,
             RequestAttribution::Disabled,
             (MacosFileCacheState::Warm, ReplyDrafting::AsServed),
         ),
@@ -219,14 +202,12 @@ async fn count_expert_misses_with(
         None
     };
     eprintln!("[expert-misses] macos_file_cache={macos_file_cache_state:?}");
-    let warmup_prompt_token_ids =
-        crate::serving_acceptance::support::romeo_and_juliet::prepare_romeo_and_juliet_three_paragraph_summary_prompt(
-            &model_directory,
-            &model_id_of(&model_directory),
-            WARMUP_REQUEST_ID,
-            WARMUP_PROMPT_TOKEN_COUNT,
-            WARMUP_OUTPUT_TOKEN_COUNT,
-        );
+    let warmup_prompt_token_ids = super::streamed_reply_requests::code_prompt_token_ids(
+        &model_directory,
+        WARMUP_REQUEST_ID,
+        WARMUP_PROMPT_TOKEN_COUNT,
+        WARMUP_OUTPUT_TOKEN_COUNT,
+    );
     run_generation_with_request_attribution(
         &mut engine,
         WARMUP_REQUEST_ID,
@@ -234,7 +215,7 @@ async fn count_expert_misses_with(
         "expert_miss_warmup",
         WARMUP_OUTPUT_TOKEN_COUNT,
         &end_of_sequence_token_ids,
-        GenerationSampling::Seeded,
+        GenerationSampling::SeededForCode,
         RequestAttribution::Disabled,
     )
     .await;
@@ -307,7 +288,7 @@ async fn serve_measured_reply(
         measured_workload.name(),
         MEASURED_OUTPUT_TOKEN_COUNT,
         end_of_sequence_token_ids,
-        measured_workload.sampling(),
+        GenerationSampling::SeededForCode,
         request_attribution,
     )
     .await;
@@ -397,24 +378,6 @@ fn code_review_messages() -> Vec<ChatMessage> {
     }]
 }
 
-fn multi_turn_chat_messages() -> Vec<ChatMessage> {
-    vec![
-        ChatMessage::User {
-            content: "I'm planning a week in Japan in April with my parents, who don't walk far. Where should we base ourselves?".to_owned(),
-            images: Vec::new(),
-        },
-        ChatMessage::Assistant {
-            content: Some("For a first week with limited walking, two bases work well: Kyoto for four nights, using taxis between temples and the Philosopher's Path when the cherry blossoms are out, and Tokyo for three nights near a major station such as Tokyo Station or Shinjuku, so day trips start without transfers.".to_owned()),
-            reasoning_content: None,
-            tool_calls: Vec::new(),
-        },
-        ChatMessage::User {
-            content: "That sounds good. My mother is vegetarian and my father loves trains. Can you plan the Kyoto days in detail, with food stops and one train experience he'll remember?".to_owned(),
-            images: Vec::new(),
-        },
-    ]
-}
-
 fn chat_prompt_token_ids(model_directory: &Path, messages: Vec<ChatMessage>) -> Vec<u32> {
     let validated_artifact = Qwen3_5ArtifactValidator::new()
         .validate(model_directory, u32::from(MEASURED_OUTPUT_TOKEN_COUNT))
@@ -483,7 +446,7 @@ fn show_memory_governance_lines() {
         "qwen35::qwen3_5_text::model::memory_governance=info,\
          qwen35::qwen3_5_text::model::capacity_reporting=info,\
          qwen35::qwen3_5_text::model::system_wired_governance=info,\
-         qwen35::qwen3_5_text::expert_streaming::astro_expert_cache::reclamation=info,\
+         astro_expert_cache::astro_expert_cache::reclamation=info,\
          qwen35::qwen3_5_text::model::phase_aware_expert_residency=info,\
          qwen35::qwen3_5_text::inference_execution::decode_expert_memory_handoff=info",
     );

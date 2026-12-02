@@ -3,155 +3,109 @@ import { test } from "node:test";
 import { SettingsSharing } from "../src/astro/SettingsSharing";
 import { ProblemReportClient, type FetchFunction } from "../src/ProblemReportClient";
 
-function sharingFor(listBody: unknown | null, listStatus = 200, dailyCountBody: unknown = null): { sharing: SettingsSharing; calls: string[] } {
-  const calls: string[] = [];
-  const fetchFunction: FetchFunction = async (input, init) => {
-    calls.push(`${init?.method ?? "GET"} ${input.replace("http://engine", "")}${init?.body ? ` ${String(init.body)}` : ""}`);
-    if (listBody === null) {
-      throw new TypeError("engine not answering");
-    }
-    if (input.endsWith("/v1/daily-count")) {
-      return new Response(JSON.stringify(dailyCountBody), { status: dailyCountBody === null ? 404 : 200 });
-    }
-    if (init?.method === "PUT") {
-      return new Response("{}", { status: 200 });
-    }
-    if (init?.method === "POST" && input.endsWith("/v1/problem-reports")) {
-      return new Response(JSON.stringify({ report_number: 9, readable_lines: ["Problem: reported by you"] }), { status: 200 });
-    }
-    if (init?.method === "POST") {
-      return new Response(JSON.stringify({ status: "sent", message: "Report sent. Thank you." }), { status: 200 });
-    }
-    return new Response(JSON.stringify(listBody), { status: listStatus });
-  };
-  const client = new ProblemReportClient({ daemonBaseURL: "http://engine", fetchFunction });
-  return { sharing: new SettingsSharing(document, client), calls };
+const PERSON_REPORT_LINES = ["App: Astronomical 0.2.140", "Problem: reported by you"];
+
+interface SharingUnderTest {
+  sharing: SettingsSharing;
+  engineCalls: string[];
+  copiedTexts: string[];
+  openedAddresses: string[];
 }
 
-const TWO_SENT = {
-  choice: "ask",
-  is_sending_set_up: true,
-  waiting: [],
-  sent: [
-    { sent_at_unix_seconds: 1700000000, readable_lines: ["Problem: model load failed"] },
-    { sent_at_unix_seconds: 1700000600, readable_lines: ["Problem: reply stopped, graphics memory ran out"] },
-  ],
-};
+/** The group over a stand-in engine; `canStartReport` false makes the engine
+ * refuse to start a report. */
+function sharingFor(canStartReport = true): SharingUnderTest {
+  const engineCalls: string[] = [];
+  const copiedTexts: string[] = [];
+  const openedAddresses: string[] = [];
+  const fetchFunction: FetchFunction = async (input, init) => {
+    engineCalls.push(`${init?.method ?? "GET"} ${input.replace("http://engine", "")}`);
+    if (input.endsWith("/v1/problem-reports")) {
+      return new Response(JSON.stringify({ report_number: 9, readable_lines: PERSON_REPORT_LINES }), { status: canStartReport ? 200 : 503 });
+    }
+    return new Response(JSON.stringify({ status: "dismissed" }), { status: 200 });
+  };
+  const client = new ProblemReportClient({ daemonBaseURL: "http://engine", fetchFunction });
+  const sharing = new SettingsSharing(document, client, {
+    copyText: (copiedText) => copiedTexts.push(copiedText),
+    openExternal: (address) => openedAddresses.push(address),
+  });
+  return { sharing, engineCalls, copiedTexts, openedAddresses };
+}
 
-test("should_say_chats_never_leave_and_show_the_stored_choice_and_sent_count", async () => {
-  const { sharing } = sharingFor(TWO_SENT);
-  await sharing.refresh();
-  const pageText = sharing.element.textContent ?? "";
-  assert.match(pageText, /Chats, files and imagesNever/);
-  assert.match(pageText, /Problem reports sent2 reports/);
-  const picker = sharing.element.querySelector('[data-testid="settings-problem-reports"]') as HTMLSelectElement;
-  assert.equal(picker.value, "ask");
-});
+function press(sharing: SettingsSharing, testID: string): void {
+  (sharing.element.querySelector(`[data-testid="${testID}"]`) as HTMLElement).click();
+}
 
-test("should_show_every_sent_report_newest_first_when_opened", async () => {
-  const { sharing } = sharingFor(TWO_SENT);
-  await sharing.refresh();
-  (sharing.element.querySelector('[data-testid="settings-sent-reports"]') as HTMLButtonElement).click();
+async function settle(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
-  const sentLines = [...sharing.element.querySelectorAll(".settings__sent-report-lines")].map((element) => element.textContent);
-  assert.deepEqual(sentLines, ["Problem: reply stopped, graphics memory ran out", "Problem: model load failed"]);
+}
+
+test("should_say_what_stays_private_and_what_the_app_fetches_without_asking_the_engine", async () => {
+  const { sharing, engineCalls } = sharingFor();
+  await sharing.refresh();
+  const groupText = sharing.element.textContent ?? "";
+  assert.match(groupText, /Chats, files and imagesStay on this Mac/);
+  assert.match(groupText, /Model downloadsFetched only when you choose one/);
+  assert.match(groupText, /UpdatesThe app checks for a new version of itself/);
+  assert.match(groupText, /Problem reportsNever sent by Astronomical\. You can copy one or post it yourself\./);
+  assert.deepEqual(engineCalls, []);
 });
 
-test("should_save_a_new_choice_and_redraw_from_the_engine", async () => {
-  const { sharing, calls } = sharingFor({ ...TWO_SENT, sent: [] });
+test("should_offer_no_choice_to_send_no_daily_count_and_no_sent_list", async () => {
+  const { sharing } = sharingFor();
   await sharing.refresh();
-  const picker = sharing.element.querySelector('[data-testid="settings-problem-reports"]') as HTMLSelectElement;
-  picker.value = "never";
-  picker.dispatchEvent(new Event("change"));
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  const callsAfterFirstDraw = calls.slice(2);
-  assert.equal(callsAfterFirstDraw[0], 'PUT /v1/config/sharing {"problem_reports":"never"}');
-  assert.equal(callsAfterFirstDraw[callsAfterFirstDraw.length - 1], "GET /v1/problem-reports", "the page redraws from the engine after saving");
+  const groupText = sharing.element.textContent ?? "";
+  assert.equal(sharing.element.querySelector("select"), null);
+  assert.ok(!groupText.includes("Daily count"));
+  assert.ok(!groupText.includes("Problem reports sent"));
 });
 
-test("should_say_nothing_was_sent_and_offer_no_list_when_the_log_is_empty", async () => {
-  const { sharing } = sharingFor({ ...TWO_SENT, sent: [] });
+test("should_show_the_report_the_person_asked_for_with_the_ways_to_pass_it_on", async () => {
+  const { sharing, copiedTexts } = sharingFor();
   await sharing.refresh();
-  assert.match(sharing.element.textContent ?? "", /Problem reports sentNothing yet/);
-  assert.equal(sharing.element.querySelector('[data-testid="settings-sent-reports"]'), null);
+  press(sharing, "settings-report-problem");
+  await settle();
+  assert.equal(sharing.element.querySelector('[data-testid="settings-person-report-lines"]')?.textContent, PERSON_REPORT_LINES.join("\n"));
+  press(sharing, "settings-person-report-copy");
+  assert.deepEqual(copiedTexts, [PERSON_REPORT_LINES.join("\n")]);
 });
 
-test("should_keep_the_fixed_rows_and_explain_when_the_engine_is_not_answering", async () => {
-  const { sharing } = sharingFor(null);
+test("should_close_the_report_and_tell_the_engine_when_dismissed", async () => {
+  const { sharing, engineCalls } = sharingFor();
   await sharing.refresh();
-  const pageText = sharing.element.textContent ?? "";
-  assert.match(pageText, /Chats, files and imagesNever/);
-  assert.match(pageText, /isn't answering/);
-  assert.equal(sharing.element.querySelector('[data-testid="settings-problem-reports"]'), null);
-});
-
-test("should_let_the_person_write_and_send_a_report_of_their_own", async () => {
-  const { sharing, calls } = sharingFor({ ...TWO_SENT, sent: [] });
-  await sharing.refresh();
-  (sharing.element.querySelector('[data-testid="settings-report-problem"]') as HTMLButtonElement).click();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  const form = sharing.element.querySelector('[data-testid="settings-person-report"]') as HTMLElement;
-  assert.match(form.textContent ?? "", /Problem: reported by you/);
-  (form.querySelector('[data-testid="settings-person-report-note"]') as HTMLTextAreaElement).value = "replies are slow since the update";
-  (form.querySelector('[data-testid="settings-person-report-send"]') as HTMLButtonElement).click();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.ok(calls.includes('POST /v1/problem-reports/9/send {"note":"replies are slow since the update"}'));
+  press(sharing, "settings-report-problem");
+  await settle();
+  press(sharing, "settings-person-report-dismiss");
+  await settle();
   assert.equal(sharing.element.querySelector('[data-testid="settings-person-report"]'), null);
-  assert.match(sharing.element.textContent ?? "", /Report sent\. Thank you\./);
+  assert.deepEqual(engineCalls, ["POST /v1/problem-reports", "POST /v1/problem-reports/9/dismiss"]);
+  assert.notEqual(sharing.element.querySelector('[data-testid="settings-report-problem"]'), null);
 });
 
-test("should_cancel_a_report_of_their_own_without_sending_it", async () => {
-  const { sharing, calls } = sharingFor({ ...TWO_SENT, sent: [] });
+test("should_say_so_when_a_report_cannot_be_started", async () => {
+  const { sharing } = sharingFor(false);
   await sharing.refresh();
-  (sharing.element.querySelector('[data-testid="settings-report-problem"]') as HTMLButtonElement).click();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  (sharing.element.querySelector('[data-testid="settings-person-report-cancel"]') as HTMLButtonElement).click();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.ok(calls.includes("POST /v1/problem-reports/9/decline"));
-  assert.ok(!calls.some((call) => call.includes("/send")));
+  press(sharing, "settings-report-problem");
+  await settle();
+  assert.equal(sharing.element.querySelector('[data-testid="settings-report-problem-detail"]')?.textContent, "A report can't be started right now.");
+  assert.equal(sharing.element.querySelector('[data-testid="settings-person-report"]'), null);
 });
 
-test("should_say_this_version_never_sends_reports_when_the_engine_offers_none", async () => {
-  const { sharing } = sharingFor("problem reports are unavailable", 404);
+test("should_let_go_of_a_started_report_when_settings_closes_and_do_nothing_without_one", async () => {
+  const { sharing, engineCalls } = sharingFor();
+  await sharing.discardReport();
+  assert.deepEqual(engineCalls, [], "nothing was started, so nothing is dismissed");
+  await sharing.startReport();
+  await sharing.discardReport();
+  assert.deepEqual(engineCalls, ["POST /v1/problem-reports", "POST /v1/problem-reports/9/dismiss"]);
   await sharing.refresh();
-  const pageText = sharing.element.textContent ?? "";
-  assert.match(pageText, /Problem reportsNever\. This version doesn't send them\./);
-  assert.match(pageText, /Daily countNever/);
-  assert.doesNotMatch(pageText, /isn't answering/);
-  assert.equal(sharing.element.querySelector('[data-testid="settings-problem-reports"]'), null);
-  assert.equal(sharing.element.querySelector('[data-testid="settings-report-problem"]'), null);
+  assert.equal(sharing.element.querySelector('[data-testid="settings-person-report"]'), null);
 });
 
-const COUNT_LINE = "Astronomical 0.2.127 · macOS 27.2 · Apple M5 Pro · 48 GB";
-
-test("should_show_the_daily_count_line_and_turn_it_on_from_settings", async () => {
-  const { sharing, calls } = sharingFor({ ...TWO_SENT, sent: [] }, 200, { line: COUNT_LINE, answer: null, should_ask: false, last_sent_unix_day: null });
-  await sharing.refresh();
-  assert.match(sharing.element.querySelector('[data-testid="settings-daily-count-detail"]')?.textContent ?? "", new RegExp(`^Off\\. If on, once a day: ${COUNT_LINE}`));
-  const turnOn = sharing.element.querySelector('[data-testid="settings-daily-count"]') as HTMLButtonElement;
-  assert.equal(turnOn.textContent, "Turn on");
-  turnOn.click();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.ok(calls.includes('PUT /v1/config/sharing {"daily_count":true}'));
-});
-
-test("should_say_the_count_is_on_with_its_last_sent_day_and_offer_to_turn_it_off", async () => {
-  const { sharing } = sharingFor({ ...TWO_SENT, sent: [] }, 200, { line: COUNT_LINE, answer: true, should_ask: false, last_sent_unix_day: 20778 });
-  await sharing.refresh();
-  const detailText = sharing.element.querySelector('[data-testid="settings-daily-count-detail"]')?.textContent ?? "";
-  assert.match(detailText, /^On\. Once a day: /);
-  assert.match(detailText, /Last sent /);
-  assert.equal(sharing.element.querySelector('[data-testid="settings-daily-count"]')?.textContent, "Turn off");
-});
-
-test("should_describe_each_problem_report_choice_in_words_that_match_it", async () => {
-  for (const [choice, expected] of [
-    ["ask", /you see the whole report and choose whether to send it/],
-    ["always", /a report is sent without asking/],
-    ["never", /No report is offered or sent/],
-  ] as Array<[string, RegExp]>) {
-    const { sharing } = sharingFor({ ...TWO_SENT, choice });
-    await sharing.refresh();
-    assert.match(sharing.element.textContent ?? "", expected, choice);
-  }
+test("should_put_the_caret_in_the_note_when_a_report_is_started", async () => {
+  const { sharing } = sharingFor();
+  document.body.replaceChildren(sharing.element);
+  await sharing.startReport();
+  assert.equal((document.activeElement as HTMLElement | null)?.dataset.testid, "settings-person-report-note");
 });

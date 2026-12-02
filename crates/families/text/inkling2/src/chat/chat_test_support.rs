@@ -6,7 +6,10 @@
 //! ids 256 and up. It is the pack's tokenizer in kind (byte-level BPE with
 //! added control tokens), not in size.
 
-use ipc_protocol::{ChatGenerationCommand, ChatMessage};
+use ipc_protocol::{
+    ChatAssistantToolCall, ChatAssistantToolFunction, ChatGenerationCommand, ChatMessage,
+    ChatToolDefinition,
+};
 
 use chat_template::ChatTemplate;
 
@@ -24,6 +27,9 @@ pub(crate) const THINKING_CONTENT_ID: u32 = 263;
 pub(crate) const END_OF_MESSAGE_ID: u32 = 264;
 pub(crate) const END_OF_TEXT_ID: u32 = 265;
 pub(crate) const INVOKE_TOOL_CONTENT_ID: u32 = 266;
+/// The image placeholder, which the fixture tokenizer has as an ordinary
+/// added token, as the published tokenizer does.
+pub(crate) const IMAGE_PLACEHOLDER_ID: u32 = 267;
 
 pub(crate) fn byte_level_chat_format() -> Inkling2ChatFormat {
     let template = ChatTemplate::from_source(PUBLISHED_CHAT_TEMPLATE.to_owned(), Vec::new())
@@ -55,6 +61,42 @@ pub(crate) fn assistant(content: Option<&str>, reasoning_content: Option<&str>) 
         content: content.map(str::to_owned),
         reasoning_content: reasoning_content.map(str::to_owned),
         tool_calls: Vec::new(),
+    }
+}
+
+/// An assistant message that made one tool call in an earlier turn.
+pub(crate) fn assistant_tool_call(
+    tool_call_id: &str,
+    function_name: &str,
+    arguments_json: &str,
+) -> ChatMessage {
+    ChatMessage::Assistant {
+        content: None,
+        reasoning_content: None,
+        tool_calls: vec![ChatAssistantToolCall {
+            id: tool_call_id.to_owned(),
+            function: ChatAssistantToolFunction {
+                name: function_name.to_owned(),
+                arguments_json: arguments_json.to_owned(),
+            },
+        }],
+    }
+}
+
+/// The result of a tool call in an earlier turn.
+pub(crate) fn tool_response(tool_call_id: &str, content: &str) -> ChatMessage {
+    ChatMessage::Tool {
+        tool_call_id: tool_call_id.to_owned(),
+        content: content.to_owned(),
+    }
+}
+
+/// A function the model may ask to be run.
+pub(crate) fn declared_tool(function_name: &str, parameters_json: &str) -> ChatToolDefinition {
+    ChatToolDefinition {
+        name: function_name.to_owned(),
+        description: None,
+        parameters_json: parameters_json.to_owned(),
     }
 }
 
