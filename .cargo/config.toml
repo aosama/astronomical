@@ -754,6 +754,21 @@ test-quantization-mixture-of-experts = "run -p xtask -- test-run --package astro
 # manifest, Cargo.lock, .cargo/ or native inputs selects `all`; the default
 # branch always runs `all`. `cargo test -p xtask --bin xtask
 # rust_test_selection` runs its tests.
+# `cargo xtask fresh-mac ACTION RUN ...` drives a throwaway macOS virtual
+# machine for the fresh_mac_journey skill (.claude/skills/fresh_mac_journey):
+# an agent goes through the first-install journey and explores the app as a
+# newcomer would. `start RUN` clones the clean base VM `fresh-mac-golden`
+# and boots it headless with Tart; `stop RUN` shuts the clone down and
+# deletes it (both refuse the base). `screen RUN NAME`, `click RUN X Y
+# [--double|--right]`, `drag RUN X1 Y1 X2 Y2`, `type RUN TEXT`,
+# `type-secret RUN ACCOUNT_KEY` and `key RUN KEY...` act on its screen over
+# VNC, at points of the half-size screenshot; `--screen NAME [--after
+# SECONDS]` captures after the action into target/fresh-mac/RUN/screens/.
+# `boot-base fresh-mac-golden` boots the base itself, only to rebuild it.
+# Needs Tart and vncdotool; the account values come from
+# ~/.config/astronomical-vm-testing/fresh-mac-golden.env and are never
+# printed. `cargo test -p xtask --bin xtask fresh_mac` runs its tests,
+# which never start a VM.
 xtask = "run -p xtask --"
 
 # Compile the whole workspace across ALL targets without running anything;
