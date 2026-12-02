@@ -17,7 +17,7 @@ The chat window has two ways to read a person's file, and they behave differentl
 Three problems follow from that:
 
 1. **A student's most common files fail through the paper button.** Assignment briefs and essays are Word documents and PDFs, and `read_file` refuses anything that is not plain text with "the chosen file could not be used". The `read` tool reads both.
-2. **The buttons depend on the model choosing to call a tool.** A button only fills the message field with "Summarise a file I choose."; the model then has to call the picker tool. The code records that the starter model answered in words instead of calling the tool in 8 of 16 tries, until the tool's wording was tuned.
+2. **The buttons depend on the model choosing to call a tool.** A button only fills the message field with "Summarise a file I choose."; the model then has to call the picker tool. For the eye button's tool, the code records that the starter model answered in words instead of calling it in 8 of 16 tries, until the tool's wording was tuned; the paper button's tool depends on the model in the same way.
 3. **`read` sends a picture to a model that cannot see it.** `describe_image` routes a picture to an installed vision model when the chat model has no vision; `read` does not.
 
 There are also two tools, two hosts (`ThinTalkToolHost` and `WorkFolderToolHost`) and two file readers (`ChosenFileReader` and `WorkFolderFileTools`) doing one job.
