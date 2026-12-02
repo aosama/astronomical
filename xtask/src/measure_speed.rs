@@ -29,6 +29,8 @@ mod cold_macos_file_cache;
 mod engine_requests;
 #[path = "measure_speed/engine_setup.rs"]
 mod engine_setup;
+#[path = "measure_speed/keep_model_cold.rs"]
+pub(crate) mod keep_model_cold;
 #[path = "measure_speed/measure_speed_options.rs"]
 pub(crate) mod measure_speed_options;
 #[path = "measure_speed/measured_case.rs"]

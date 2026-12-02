@@ -743,6 +743,11 @@ test-quantization-mixture-of-experts = "run -p xtask -- test-run --package astro
 # "skill": {"declare_to_models": false} (restart it after editing, and put
 # them back afterwards). It loads real models on the GPU, so check
 # Development and Stable are idle first.
+# `cargo xtask keep-model-cold MODEL_ID [--seconds N]` keeps one Development
+# model's weight files out of the macOS file cache for N seconds (120 unless
+# named), printing time left every five seconds, so a reply taken by hand
+# under a memory limit (an Observatory screenshot for the website) is cold
+# the way measure-speed's limited cases are.
 # `cargo xtask release-speed-table [--previous VERSION|FILE --current VERSION|FILE]`
 # prints the "Speed" section of a release's notes from two ledgers (the two
 # newest when none is named): a grid of models against memory limits from
