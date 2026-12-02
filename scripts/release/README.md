@@ -11,6 +11,7 @@ Every release step is a typed `cargo xtask release <step>` command; ordinary dev
 - Prepare or publish a signed release only through `cargo xtask release prepare-and-publish --tag vX.Y.Z ...` (add `--publish` with the reviewed `--output-directory` to publish).
 - The individual steps are `cargo xtask release create-dmg`, `validate-dmg`, `validate-distribution-app`, `notarize-dmg [--timeout-seconds N]`, `install-stable`, `build-and-install-stable`, `app-store-pkg`, and `accept-sparkle-update` (the end-to-end Sparkle update acceptance, using the fixtures in `fixtures/`).
 - `cargo xtask release prepare-signed --tag vX.Y.Z [--notes-file PATH] [--output-directory PATH] [--publish]` is the convenience front door for the same publisher: it resolves the documented credential map (exactly one Developer ID identity, its Team ID, the Astronomical Notarization profile) and runs the publisher in the same process. It performs no artifact work itself.
+- `social-memory-ladder.html` is the source of the website's share image, `site/assets/social-memory-ladder.png`: the 35B's figures from the release speed ledger, rendered at 1200 by 675 (the `sparkle_release` skill, step 2a.7).
 
 The OpenCode plugin is released apart from the app, to npm, from a tag of its own: see [opencode-plugin.md](opencode-plugin.md).
 
