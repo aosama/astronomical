@@ -517,16 +517,16 @@
             "build_difference": "more_detail"
         },
         {
-            "huggingface_id": "peculiar-ragdoll/Tiel-Coder-35B-A3B-MLX-oQ6e",
-            "revision": "83122cecf180c2a9dfdf66fa7753b72eff7ba9e1",
-            "summary": "Built for code. Strong at finding and fixing bugs in real projects.",
+            "huggingface_id": "ahmedihamdy/Tiel-Coder-35B-A3B-oQ6e-vision-MTP",
+            "revision": "c64fd93600e41ca8ae27655d72f6a53c2846fde6",
+            "summary": "Built for code, with its draft head built in. Strong at finding and fixing bugs.",
             "family": "qwen3_5",
-            "approximate_size_bytes": 29709028167,
-            "approximate_memory_bytes": 30888307122,
-            "minimum_memory_bytes": 4292952832,
+            "approximate_size_bytes": 30411740213,
+            "approximate_memory_bytes": 31591019168,
+            "minimum_memory_bytes": 5068627840,
             "role": "coding",
             "public": true,
-            "description": "A large, coding-focused model built from Ornith 1.5. It reads code, text and images, reasons through multi-step problems, and uses tools to work through real software tasks - strong at finding and fixing bugs. Runs on ordinary Macs with a lean 6-bit compression that keeps quality high for serious work.",
+            "description": "A large, coding-focused model built from Ornith 1.5. It reads code, text and images, reasons through multi-step problems, and uses tools to work through real software tasks - strong at finding and fixing bugs. Its own draft head is built in: while it writes, the head guesses the next words and the model checks them all in one step, so code comes out faster and every word is still the model's own. Runs on ordinary Macs with a lean 6-bit compression that keeps quality high for serious work.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
