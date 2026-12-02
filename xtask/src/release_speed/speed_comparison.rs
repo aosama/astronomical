@@ -1,6 +1,8 @@
 //! Compares two releases' speed ledgers and prints the "Speed" section of the
-//! release notes: a caption with the Mac and the conditions, then one row a
-//! workload with the previous and the current figure.
+//! release notes: the grid of models against memory limits
+//! (`speed_at_a_glance`), then, folded under it, a caption with the Mac and
+//! the conditions and one row a workload with the previous and the current
+//! figure.
 //!
 //! The rules keep the section honest without anyone editing it:
 //! - a change is stated only when the two releases' ranges do not overlap,
@@ -53,6 +55,14 @@ pub fn release_speed_section(
 ) -> String {
     let is_same_machine = previous_ledger.machine == current_ledger.machine;
     let mut section_text = String::from("## Speed\n\n");
+    let glance_text = super::speed_at_a_glance::speed_at_a_glance(previous_ledger, current_ledger);
+    if !glance_text.is_empty() {
+        let _ = writeln!(
+            section_text,
+            "{glance_text}\n<details><summary>Every workload since {}, with prompt reading, first token and peak memory</summary>\n",
+            previous_ledger.astronomical_version
+        );
+    }
     let _ = writeln!(
         section_text,
         "> {}\n",
@@ -77,6 +87,9 @@ pub fn release_speed_section(
             "\nNot measured in this release: {}.",
             dropped_workloads.join("; ")
         );
+    }
+    if !glance_text.is_empty() {
+        section_text.push_str("\n</details>\n");
     }
     section_text
 }
@@ -138,7 +151,7 @@ fn reply_conditions_text(current_ledger: &ReleaseSpeedLedger) -> String {
 
 /// The other release's measurement of the same workload: the same model,
 /// revision, memory limit and task, after a prompt of about the same length.
-fn matching_measurement<'ledger>(
+pub(super) fn matching_measurement<'ledger>(
     ledger: &'ledger ReleaseSpeedLedger,
     wanted_measurement: &SpeedMeasurement,
 ) -> Option<&'ledger SpeedMeasurement> {

@@ -715,9 +715,13 @@ test-quantization-mixture-of-experts = "run -p xtask -- test-run --package astro
 # [--reference-set] [--write-ledger] [MODEL_ID...]` measures
 # how fast models reply. Against the Development instance only. A case (a
 # model under one memory limit) is warmed up once, then writes code at
-# temperature 0.7 after a short and a long prompt, 200 tokens out, one reply a task: repeating every task three times made the
-# reference set about ten minutes of waiting for nothing one reply did not
-# say. Name the MODEL_IDs in question rather than running the whole set. It
+# temperature 0.7 after a short and a long prompt, 500 tokens out (the one
+# reply size every published figure uses), one reply a task: repeating every
+# task three times made the reference set about ten minutes of waiting for
+# nothing one reply did not say. A case under a memory limit keeps the
+# model's weight files out of the macOS file cache while it replies (the
+# limit caps MLX's memory, not macOS's), so its figure is what a Mac with
+# that much memory does; the ledger records macos_file_cache cold or warm. Name the MODEL_IDs in question rather than running the whole set. It
 # keeps prompt reading, the first token and the reply as
 # a median with its range. A model that drafts writes one unmeasured reply
 # first. --temperature T sets one temperature for all. --reference-set
@@ -739,9 +743,15 @@ test-quantization-mixture-of-experts = "run -p xtask -- test-run --package astro
 # "skill": {"declare_to_models": false} (restart it after editing, and put
 # them back afterwards). It loads real models on the GPU, so check
 # Development and Stable are idle first.
+# `cargo xtask keep-model-cold MODEL_ID [--seconds N]` keeps one Development
+# model's weight files out of the macOS file cache for N seconds (120 unless
+# named), printing time left every five seconds, so a reply taken by hand
+# under a memory limit (an Observatory screenshot for the website) is cold
+# the way measure-speed's limited cases are.
 # `cargo xtask release-speed-table [--previous VERSION|FILE --current VERSION|FILE]`
 # prints the "Speed" section of a release's notes from two ledgers (the two
-# newest when none is named). The catalog does not publish those figures.
+# newest when none is named): a grid of models against memory limits from
+# the long-prompt task, then the full table folded under it. The catalog does not publish those figures.
 # `cargo test -p xtask --bin xtask -- measure_speed release_speed` runs their
 # tests, which never touch an instance.
 # Test impact selection (CI only): `cargo xtask classify-scope` publishes

@@ -22,9 +22,14 @@ fn should_state_a_faster_reply_with_its_percentage_when_the_ranges_do_not_overla
 
     let section_text = release_speed_section(&previous, &current);
 
-    assert!(section_text.starts_with(
-        "## Speed\n\n> 0.2.135 against 0.2.134, measured on a Mac with an M5 Pro and 48 GB."
+    assert!(
+        section_text.starts_with("## Speed\n\n| Model | 16 GB |\n|---|---:|\n| Model-A | 65 ↑ |\n"),
+        "{section_text}"
+    );
+    assert!(section_text.contains(
+        "<details><summary>Every workload since 0.2.134, with prompt reading, first token and peak memory</summary>\n\n> 0.2.135 against 0.2.134, measured on a Mac with an M5 Pro and 48 GB."
     ));
+    assert!(section_text.trim_end().ends_with("</details>"));
     assert!(
         section_text
             .contains("Replies of 500 tokens, code at temperature 0.7, 3 interleaved rounds")

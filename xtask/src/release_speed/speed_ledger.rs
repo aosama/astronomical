@@ -70,6 +70,10 @@ pub struct SpeedMeasurement {
     pub task: String,
     pub temperature: f64,
     pub reply_tokens_requested: u32,
+    /// Whether macOS was kept from holding the model's files in its file
+    /// cache while the replies ran. Ledgers before 0.2.143 never were.
+    #[serde(default)]
+    pub macos_file_cache: MacosFileCache,
     pub figures: TaskFigures,
 }
 
@@ -110,6 +114,18 @@ pub struct DraftingFigures {
 pub enum WeightsPlacement {
     InMemory,
     Streamed,
+}
+
+/// The `macos_file_cache` during a case's replies. Under a memory limit on
+/// a Mac with memory to spare, macOS keeps the model's files cached and the
+/// limit means little, so a limited case is measured with it kept `Cold`:
+/// the slow end of a Mac that really has that little memory.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MacosFileCache {
+    #[default]
+    Warm,
+    Cold,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -189,6 +205,9 @@ pub struct ComparisonKey {
     pub model_revision: Option<String>,
     pub maximum_mlx_memory_gb: Option<u64>,
     pub task: String,
+    /// A longer reply and a cold file cache each set a different workload.
+    pub reply_tokens_requested: u32,
+    pub macos_file_cache: MacosFileCache,
 }
 
 impl SpeedMeasurement {
@@ -199,6 +218,8 @@ impl SpeedMeasurement {
             model_revision: self.model_revision.clone(),
             maximum_mlx_memory_gb: self.maximum_mlx_memory_gb,
             task: self.task.clone(),
+            reply_tokens_requested: self.reply_tokens_requested,
+            macos_file_cache: self.macos_file_cache,
         }
     }
 }

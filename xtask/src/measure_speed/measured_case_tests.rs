@@ -3,7 +3,7 @@ use crate::measure_speed::served_conditions::ServedConditions;
 use crate::measure_speed::speed_prompts::SpeedTask;
 use crate::measure_speed::speed_rounds::ModelSpeedRounds;
 use crate::measure_speed::stream_timing::ReplyMeasurement;
-use crate::release_speed::speed_ledger::{DrafterInUse, WeightsPlacement};
+use crate::release_speed::speed_ledger::{DrafterInUse, MacosFileCache, WeightsPlacement};
 
 fn measured_case(
     temperature_override: Option<f64>,
@@ -22,6 +22,7 @@ fn measured_case(
         temperature_override,
         reply_tokens_requested: 500,
         long_prompt_tokens: 10_000,
+        macos_file_cache: MacosFileCache::Cold,
     }
 }
 
@@ -92,5 +93,19 @@ fn should_record_nothing_for_a_case_with_no_rounds() {
         measured_case(None, ModelSpeedRounds::default())
             .ledger_measurements(None)
             .is_empty()
+    );
+}
+
+#[test]
+fn should_record_whether_the_macos_file_cache_was_kept_cold() {
+    let mut case = measured_case(None, rounds_of(&[SpeedTask::LongPromptCode]));
+    assert_eq!(
+        case.ledger_measurements(None)[0].macos_file_cache,
+        MacosFileCache::Cold
+    );
+    case.macos_file_cache = MacosFileCache::Warm;
+    assert_eq!(
+        case.ledger_measurements(None)[0].macos_file_cache,
+        MacosFileCache::Warm
     );
 }
