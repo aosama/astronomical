@@ -1,7 +1,7 @@
 use super::{
-    DrafterInUse, DraftingFigures, FigureSpread, MeasuringMachine, ReleaseSpeedLedger,
-    SpeedMeasurement, TaskFigures, WeightsPlacement, merged_ledger, newest_ledger, read_ledger,
-    version_parts, write_ledger,
+    DrafterInUse, DraftingFigures, FigureSpread, MacosFileCache, MeasuringMachine,
+    ReleaseSpeedLedger, SpeedMeasurement, TaskFigures, WeightsPlacement, merged_ledger,
+    newest_ledger, read_ledger, version_parts, write_ledger,
 };
 
 pub(crate) fn spread(median: f64, lowest: f64, highest: f64) -> FigureSpread {
@@ -24,6 +24,7 @@ pub(crate) fn measurement(model_id: &str, task: &str, reply_median: f64) -> Spee
         task: task.to_owned(),
         temperature: 0.7,
         reply_tokens_requested: 500,
+        macos_file_cache: MacosFileCache::Cold,
         figures: TaskFigures {
             round_count: 3,
             prompt_tokens: 10_120,

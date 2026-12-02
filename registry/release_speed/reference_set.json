@@ -17,6 +17,11 @@
         },
         {
             "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
+            "maximum_mlx_memory_gb": 12,
+            "why": "The same model under a 12 GB limit, what a 24 GB Mac can spare: the middle rung of the home page's memory ladder."
+        },
+        {
+            "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
             "maximum_mlx_memory_gb": 8,
             "why": "The same model inside an 8 GB limit, the case the home page leads with: most of its experts are read from the SSD while it writes."
         },
