@@ -145,6 +145,147 @@ h3 {
   background: #64b5f6;
 }
 
+/* ---- Memory ladder ---- */
+
+/* The page's one speed claim, front and centre: the same model, the same
+   coding request, and only the memory changing. Every figure is the release
+   speed ledger's (registry/release_speed/), measured with the model's files
+   kept out of the macOS file cache, so a row is what a Mac with that much to
+   spare does rather than a large Mac pretending. The tightest limit is the
+   headline, so it alone carries the accent. */
+.ladder {
+  padding-block: 0 112px;
+}
+
+.ladder-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 40px;
+}
+
+.ladder-head {
+  display: flex;
+  max-width: 860px;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.ladder-head h2 {
+  font-size: clamp(2.5rem, 5vw, 4.25rem);
+  line-height: 1.04;
+}
+
+.ladder-head h2 em {
+  color: var(--accent);
+  font-style: normal;
+  white-space: nowrap;
+}
+
+.ladder-head > p:last-child {
+  max-width: 720px;
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 1.375rem;
+  line-height: 1.45;
+}
+
+.ladder-card {
+  padding: 36px 40px 28px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  /* White on the warm ground lifts the one card the page wants read. */
+  background: #ffffff;
+}
+
+.ladder-row {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr) 150px;
+  column-gap: 32px;
+  align-items: center;
+  padding-block: 18px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ladder-row-head {
+  padding-block: 0 14px;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.ladder-row-head span:last-child,
+.ladder-speed {
+  text-align: right;
+}
+
+.ladder-limit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ladder-limit strong {
+  font-family: var(--display);
+  font-size: 2.125rem;
+  letter-spacing: -0.02em;
+}
+
+.ladder-limit span,
+.ladder-note,
+.ladder-speed small {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.ladder-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ladder-track {
+  display: block;
+  height: 28px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--ground-raised);
+}
+
+.ladder-track i {
+  display: block;
+  height: 100%;
+  border-radius: 8px;
+  background: var(--data-mark);
+}
+
+.ladder-speed strong {
+  font-family: var(--display);
+  font-size: 2.75rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+}
+
+.ladder-speed small {
+  margin-left: 8px;
+}
+
+.ladder-row-hero .ladder-limit strong,
+.ladder-row-hero .ladder-speed strong {
+  color: var(--accent);
+}
+
+.ladder-row-hero .ladder-track i {
+  background: var(--accent);
+}
+
+.ladder-foot {
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
 /* ---- Three promises ---- */
 
 .promises {
@@ -714,6 +855,10 @@ h3 {
     width: 100%;
     margin-top: 20px;
   }
+
+  .ladder-row { grid-template-columns: minmax(0, 1fr) 110px; row-gap: 10px; }
+  .ladder-bar { grid-column: 1 / -1; grid-row: 2; }
+  .ladder-card { padding: 24px 20px 20px; }
 
   .feature,
   .feature-reversed,
