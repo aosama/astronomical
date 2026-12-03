@@ -15,9 +15,10 @@ use super::decoder_mlp::DecoderMlpWeights;
 use super::deltanet_mixer::{
     DeltaNetMixerOutputs, DeltaNetMixerState, DeltaNetMixerWeights, deltanet_mixer,
 };
+use super::feature_names::layer_feature_name;
 use super::layer_error::DecoderLayerError;
 pub use super::layer_interface::{HIDDEN_STATES_NAME, LAYER_OUTPUTS_NAME};
-use super::layer_interface::{ResidualStreamInput, residual_stream_input, residual_stream_output};
+use super::layer_interface::{declare_hidden_states, layer_after_mixer, normalized_hidden_states};
 use super::layer_shape::{DecoderLayerShape, DeltaNetMixerShape};
 use crate::documents::gated_delta_layout::{FINAL_STATE_NAME, INITIAL_STATE_NAME};
 use crate::documents::mil_graph::{GraphValue, MilGraph};
@@ -51,6 +52,42 @@ pub struct DeltaNetLayerWeights<'weights> {
     pub mlp: DecoderMlpWeights<'weights>,
 }
 
+/// Names of one DeltaNet layer's state features. Unindexed for a program that
+/// holds that layer alone; indexed when several layers share a program.
+pub struct DeltaNetFeatureNames {
+    pub convolution_window: String,
+    pub next_convolution_window: String,
+    pub initial_state: String,
+    pub final_state: String,
+    pub recurrence_outputs: String,
+}
+
+impl DeltaNetFeatureNames {
+    /// The names a one-layer program already publishes.
+    #[must_use]
+    pub fn unindexed() -> Self {
+        Self {
+            convolution_window: CONVOLUTION_WINDOW_NAME.to_owned(),
+            next_convolution_window: NEXT_CONVOLUTION_WINDOW_NAME.to_owned(),
+            initial_state: INITIAL_STATE_NAME.to_owned(),
+            final_state: FINAL_STATE_NAME.to_owned(),
+            recurrence_outputs: RECURRENCE_STAGE_NAME.to_owned(),
+        }
+    }
+
+    /// The same stems with `_layer_index`, unique inside a stacked program.
+    #[must_use]
+    pub fn indexed(layer_index: usize) -> Self {
+        Self {
+            convolution_window: layer_feature_name(CONVOLUTION_WINDOW_NAME, layer_index),
+            next_convolution_window: layer_feature_name(NEXT_CONVOLUTION_WINDOW_NAME, layer_index),
+            initial_state: layer_feature_name(INITIAL_STATE_NAME, layer_index),
+            final_state: layer_feature_name(FINAL_STATE_NAME, layer_index),
+            recurrence_outputs: layer_feature_name(RECURRENCE_STAGE_NAME, layer_index),
+        }
+    }
+}
+
 /// Writes the program for one DeltaNet layer over `layer_shape.token_count` tokens.
 pub fn deltanet_layer_graph(
     layer_shape: DecoderLayerShape,
@@ -58,63 +95,196 @@ pub fn deltanet_layer_graph(
     weights: &DeltaNetLayerWeights<'_>,
     stage_outputs: LayerStageOutputs,
 ) -> Result<MilGraph, DecoderLayerError> {
+    one_deltanet_layer(
+        layer_shape,
+        mixer_shape,
+        weights,
+        stage_outputs,
+        HadamardForm::ByTokenCount,
+    )
+}
+
+/// The same layer with every rotation forced to add/subtract stages.
+pub fn deltanet_layer_graph_rotating_in_stages(
+    layer_shape: DecoderLayerShape,
+    mixer_shape: DeltaNetMixerShape,
+    weights: &DeltaNetLayerWeights<'_>,
+    stage_outputs: LayerStageOutputs,
+) -> Result<MilGraph, DecoderLayerError> {
+    one_deltanet_layer(
+        layer_shape,
+        mixer_shape,
+        weights,
+        stage_outputs,
+        HadamardForm::Stages,
+    )
+}
+
+/// The same layer with every rotation forced to the ±1 matmul.
+pub fn deltanet_layer_graph_rotating_by_matmul(
+    layer_shape: DecoderLayerShape,
+    mixer_shape: DeltaNetMixerShape,
+    weights: &DeltaNetLayerWeights<'_>,
+    stage_outputs: LayerStageOutputs,
+) -> Result<MilGraph, DecoderLayerError> {
+    one_deltanet_layer(
+        layer_shape,
+        mixer_shape,
+        weights,
+        stage_outputs,
+        HadamardForm::Matmul,
+    )
+}
+
+enum HadamardForm {
+    ByTokenCount,
+    Stages,
+    Matmul,
+}
+
+fn one_deltanet_layer(
+    layer_shape: DecoderLayerShape,
+    mixer_shape: DeltaNetMixerShape,
+    weights: &DeltaNetLayerWeights<'_>,
+    stage_outputs: LayerStageOutputs,
+    hadamard: HadamardForm,
+) -> Result<MilGraph, DecoderLayerError> {
     let mut graph = MilGraph::new();
-    let heads = mixer_shape.heads;
-    let ResidualStreamInput {
+    match hadamard {
+        HadamardForm::Stages => graph.use_staged_hadamard(),
+        HadamardForm::Matmul => graph.use_matmul_hadamard(),
+        HadamardForm::ByTokenCount => {}
+    }
+    let hidden_states = declare_hidden_states(&mut graph, layer_shape)?;
+    let layer_outputs = write_deltanet_layer(
+        &mut graph,
+        &hidden_states,
+        &DeltaNetLayerWrite {
+            names: DeltaNetFeatureNames::unindexed(),
+            stage_layer_index: None,
+            layer_shape,
+            mixer_shape,
+            weights: *weights,
+            stage_outputs,
+            publish_recurrence_output: true,
+        },
+    )?;
+    graph.output(LAYER_OUTPUTS_NAME, &layer_outputs)?;
+    Ok(graph)
+}
+
+/// How one DeltaNet layer is written into a program that may hold others.
+pub struct DeltaNetLayerWrite<'weights> {
+    pub names: DeltaNetFeatureNames,
+    /// Suffixes stage names when the program holds more than this layer.
+    pub stage_layer_index: Option<usize>,
+    pub layer_shape: DecoderLayerShape,
+    pub mixer_shape: DeltaNetMixerShape,
+    pub weights: DeltaNetLayerWeights<'weights>,
+    pub stage_outputs: LayerStageOutputs,
+    /// Keeps the recurrence tensor as its own output. A 512-token one-layer
+    /// program fell onto the CPU without it, because Core ML folded the
+    /// recurrence's last reshape into the following norm. A stacked reply
+    /// program is a different graph, so the caller can leave it off and check
+    /// the placement rather than paying for the output on faith.
+    pub publish_recurrence_output: bool,
+}
+
+/// Appends one DeltaNet layer onto `graph`, reading `hidden_states` and
+/// returning the layer's output without declaring it.
+pub fn write_deltanet_layer(
+    graph: &mut MilGraph,
+    hidden_states: &GraphValue,
+    write: &DeltaNetLayerWrite<'_>,
+) -> Result<GraphValue, DecoderLayerError> {
+    let normalized = normalized_hidden_states(
+        graph,
         hidden_states,
-        normalized,
-    } = residual_stream_input(&mut graph, layer_shape, weights.input_norm_gain)?;
-    let state = DeltaNetMixerState {
+        write.weights.input_norm_gain,
+        write.layer_shape.rms_norm_epsilon,
+    )?;
+    let state = deltanet_state_inputs(graph, &write.names, write.mixer_shape)?;
+    let mixer_outputs = deltanet_mixer(
+        graph,
+        &normalized,
+        &state,
+        &write.weights.mixer,
+        (write.layer_shape, write.mixer_shape),
+    )?;
+    let after_mixer = layer_after_mixer(
+        graph,
+        hidden_states,
+        &mixer_outputs.mixed,
+        &write.weights.mlp,
+        write.layer_shape,
+    )?;
+    publish_deltanet_carry(
+        graph,
+        &write.names,
+        &mixer_outputs,
+        write.mixer_shape,
+        write.publish_recurrence_output,
+    )?;
+    if write.stage_outputs == LayerStageOutputs::EveryStage {
+        declare_stage_outputs(
+            graph,
+            write.stage_layer_index,
+            &normalized,
+            &mixer_outputs,
+            &after_mixer.mixer_residual,
+        )?;
+    }
+    Ok(after_mixer.layer_outputs)
+}
+
+fn deltanet_state_inputs(
+    graph: &mut MilGraph,
+    names: &DeltaNetFeatureNames,
+    mixer_shape: DeltaNetMixerShape,
+) -> Result<DeltaNetMixerState, DecoderLayerError> {
+    let heads = mixer_shape.heads;
+    Ok(DeltaNetMixerState {
         convolution_window: graph.input(GraphFeature::new(
-            CONVOLUTION_WINDOW_NAME,
+            &names.convolution_window,
             mixer_shape.convolution_channels(),
             mixer_shape.convolution_window_width(),
         )?),
         recurrent_state: graph.input(GraphFeature::new(
-            INITIAL_STATE_NAME,
+            &names.initial_state,
             heads.value_channels(),
             heads.key_dimension,
         )?),
-    };
-    let mixer_outputs = deltanet_mixer(
-        &mut graph,
-        &normalized,
-        &state,
-        &weights.mixer,
-        (layer_shape, mixer_shape),
-    )?;
-    let mixer_residual = residual_stream_output(
-        &mut graph,
-        &hidden_states,
-        &mixer_outputs.mixed,
-        &weights.mlp,
-        layer_shape,
-    )?;
+    })
+}
+
+fn publish_deltanet_carry(
+    graph: &mut MilGraph,
+    names: &DeltaNetFeatureNames,
+    mixer_outputs: &DeltaNetMixerOutputs,
+    mixer_shape: DeltaNetMixerShape,
+    publish_recurrence_output: bool,
+) -> Result<(), DecoderLayerError> {
+    let heads = mixer_shape.heads;
     graph.output(
-        NEXT_CONVOLUTION_WINDOW_NAME,
+        &names.next_convolution_window,
         &mixer_outputs.next_convolution_window,
     )?;
     let final_state = graph.reshape(
         &mixer_outputs.final_state,
         &[1, heads.value_channels(), 1, heads.key_dimension],
     )?;
-    graph.output(FINAL_STATE_NAME, &final_state)?;
-    // Not a stage report: without this output Core ML merges the recurrence's
-    // last reshape into the head norm after it and the Neural Engine then
-    // refuses the whole 512-token program, which runs on the CPU instead.
-    // Measured one stage output at a time on Bonsai 2B, this is the only one
-    // that keeps the program on the Neural Engine (issue #2900, rung 3).
-    graph.output(RECURRENCE_STAGE_NAME, &mixer_outputs.recurrence_outputs)?;
-    if stage_outputs == LayerStageOutputs::EveryStage {
-        declare_stage_outputs(&mut graph, &normalized, &mixer_outputs, &mixer_residual)?;
+    graph.output(&names.final_state, &final_state)?;
+    if publish_recurrence_output {
+        graph.output(&names.recurrence_outputs, &mixer_outputs.recurrence_outputs)?;
     }
-    Ok(graph)
+    Ok(())
 }
 
 /// The values between the layer's steps, for a journey that looks for the
 /// step where the Neural Engine drifts from the reference.
 fn declare_stage_outputs(
     graph: &mut MilGraph,
+    layer_index: Option<usize>,
     normalized: &GraphValue,
     mixer_outputs: &DeltaNetMixerOutputs,
     mixer_residual: &GraphValue,
@@ -130,7 +300,11 @@ fn declare_stage_outputs(
         (LOG_DECAYS_STAGE_NAME, &recurrence_inputs.log_decays),
         (UPDATE_RATES_STAGE_NAME, &recurrence_inputs.update_rates),
     ] {
-        graph.output(stage_name, stage_value)?;
+        let feature_name = match layer_index {
+            None => stage_name.to_owned(),
+            Some(index) => layer_feature_name(stage_name, index),
+        };
+        graph.output(&feature_name, stage_value)?;
     }
     Ok(())
 }

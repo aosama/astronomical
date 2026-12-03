@@ -102,6 +102,10 @@ pub struct MilGraph {
     inputs: Vec<GraphFeature>,
     outputs: Vec<GraphFeature>,
     next_value_number: usize,
+    /// Forces add/subtract stages even when the matmul is faster.
+    staged_hadamard: bool,
+    /// Forces the matmul even for one token, where the stages are faster.
+    matmul_hadamard: bool,
 }
 
 impl Default for MilGraph {
@@ -119,7 +123,32 @@ impl MilGraph {
             inputs: Vec::new(),
             outputs: Vec::new(),
             next_value_number: 0,
+            staged_hadamard: false,
+            matmul_hadamard: false,
         }
+    }
+
+    /// Writes later Hadamard rotations as add/subtract stages.
+    pub(crate) fn use_staged_hadamard(&mut self) {
+        self.staged_hadamard = true;
+    }
+
+    /// Writes later Hadamard rotations as the ±1 matmul.
+    pub(crate) fn use_matmul_hadamard(&mut self) {
+        self.matmul_hadamard = true;
+    }
+
+    /// One token uses the stages: inside a Bonsai 2B DeltaNet layer that was
+    /// 0.73 ms against 0.95 ms for the matmul, both entirely on the Neural
+    /// Engine. At 512 tokens the matmul was 11.57 ms against 12.17 ms, so a
+    /// wider program keeps it. The two force flags exist so a timing can
+    /// build either form at either width.
+    #[must_use]
+    pub(crate) fn rotates_in_stages(&self, token_count: usize) -> bool {
+        if self.matmul_hadamard {
+            return false;
+        }
+        self.staged_hadamard || token_count == 1
     }
 
     /// Declares an fp16 `[1, channels, 1, width]` input and returns its value.

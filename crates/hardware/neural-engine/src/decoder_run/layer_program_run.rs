@@ -21,6 +21,19 @@ use crate::documents::decoder_layer::rotary_position::rotary_tables;
 use crate::documents::gated_delta_layout::{FINAL_STATE_NAME, INITIAL_STATE_NAME};
 use crate::weights::half_precision::f32_slice_to_f16_bits;
 
+pub(crate) fn refuse_mismatched_context_slots(
+    program_slot_count: usize,
+    state_slot_count: usize,
+) -> Result<(), DecoderRunError> {
+    if program_slot_count != state_slot_count {
+        return Err(DecoderRunError::ContextSlotCountMismatch {
+            program_slot_count,
+            state_slot_count,
+        });
+    }
+    Ok(())
+}
+
 /// The base of a full-attention layer's rotary angles, which the CPU needs
 /// to fill a program's cosines and sines.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -90,12 +103,7 @@ fn run_attention(
     program.write_input(ROTARY_COSINES_NAME, &f32_slice_to_f16_bits(&tables.cosines))?;
     program.write_input(ROTARY_SINES_NAME, &f32_slice_to_f16_bits(&tables.sines))?;
     if let Some(program_slot_count) = sizes.context_slot_count {
-        if program_slot_count != context.slot_count() {
-            return Err(DecoderRunError::ContextSlotCountMismatch {
-                program_slot_count,
-                state_slot_count: context.slot_count(),
-            });
-        }
+        refuse_mismatched_context_slots(program_slot_count, context.slot_count())?;
         program.write_input(CONTEXT_KEYS_NAME, context.keys())?;
         program.write_input(CONTEXT_VALUES_NAME, context.values())?;
         program.write_input(CONTEXT_MASK_NAME, context.mask())?;

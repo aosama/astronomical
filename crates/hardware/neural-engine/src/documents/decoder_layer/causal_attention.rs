@@ -48,6 +48,24 @@ impl AttentionContext {
         graph: &mut MilGraph,
         mixer_shape: AttentionMixerShape,
     ) -> Result<Option<Self>, DecoderLayerError> {
+        Self::inputs_named(
+            graph,
+            mixer_shape,
+            CONTEXT_KEYS_NAME,
+            CONTEXT_VALUES_NAME,
+            CONTEXT_MASK_NAME,
+        )
+    }
+
+    /// The same inputs under caller-chosen names, so several attention layers
+    /// can share one program without colliding.
+    pub fn inputs_named(
+        graph: &mut MilGraph,
+        mixer_shape: AttentionMixerShape,
+        keys_name: &str,
+        values_name: &str,
+        mask_name: &str,
+    ) -> Result<Option<Self>, DecoderLayerError> {
         let slot_count = mixer_shape.context_token_count;
         if slot_count == 0 {
             return Ok(None);
@@ -55,16 +73,16 @@ impl AttentionContext {
         let key_value_channels = mixer_shape.key_value_channels();
         Ok(Some(Self {
             keys: graph.input(GraphFeature::new(
-                CONTEXT_KEYS_NAME,
+                keys_name,
                 key_value_channels,
                 slot_count,
             )?),
             values: graph.input(GraphFeature::new(
-                CONTEXT_VALUES_NAME,
+                values_name,
                 key_value_channels,
                 slot_count,
             )?),
-            mask: graph.input(GraphFeature::new(CONTEXT_MASK_NAME, slot_count, 1)?),
+            mask: graph.input(GraphFeature::new(mask_name, slot_count, 1)?),
         }))
     }
 }

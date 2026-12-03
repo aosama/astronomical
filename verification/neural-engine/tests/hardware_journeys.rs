@@ -49,6 +49,15 @@
 //!   49 programs, reads a fixture prompt and writes a reply at temperature
 //!   0.7, then compares speed, logits and layer outputs with the GPU engine;
 //!   about two and a half minutes, nearly all of it loading.
+//!   `should_time_stacked_bonsai_reply_layers_against_one_layer_each` times
+//!   one reply program of four DeltaNet layers against one layer, the four
+//!   ternary projections against the whole layer, and a lookup-table weight
+//!   against the same weight stored dense. Synthetic weights at the 2B's
+//!   shapes, no checkpoint.
+//!   `should_time_staged_hadamard_against_the_matmul` times the four rotations
+//!   in one DeltaNet layer as a matmul and as add/subtract stages, at one
+//!   token and at 512. `should_time_a_deltanet_layer_with_staged_hadamard_against_the_matmul`
+//!   times that choice inside the whole layer.
 //! - `should_run_one_bonsai_deltanet_layer`: rung 3 itself, layer 0 as a
 //!   512-token prompt program and a one-token reply program against today's GPU
 //!   engine; same configuration, about six seconds.
