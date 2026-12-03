@@ -10,6 +10,8 @@
 //! largest absolute error divided by the reference's root-mean-square
 //! magnitude is reported alongside it as the scale-aware worst case.
 
+use std::fmt;
+
 use thiserror::Error;
 
 // Relative error is undefined near zero; below this magnitude the reference
@@ -26,6 +28,20 @@ pub struct NumericalComparison {
     pub cosine_similarity: f64,
     pub non_finite_candidate_count: usize,
     pub compared_value_count: usize,
+}
+
+/// The one line every journey prints for a comparison.
+impl fmt::Display for NumericalComparison {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "cosine {:.6}, max abs {:.4e}, max/rms {:.4e}, non-finite {}",
+            self.cosine_similarity,
+            self.maximum_absolute_error,
+            self.maximum_error_relative_to_reference_rms,
+            self.non_finite_candidate_count
+        )
+    }
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]

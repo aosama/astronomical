@@ -20,7 +20,8 @@
 //! every `γ_i − γ_j` is its own short sum (see `gated_delta_masks`).
 
 use super::gated_delta_layout::{
-    GatedDeltaChunking, clamped_log_decays, declare_inputs, declare_outputs,
+    GatedDeltaChunking, GatedDeltaGraphInputs, GatedDeltaRecurrence, clamped_log_decays,
+    declare_inputs, declare_outputs,
 };
 use super::gated_delta_masks::{
     doubling_off_diagonal_block, identity, lower_inclusive_ones, lower_strict_ones,
@@ -65,23 +66,43 @@ pub fn chunked_gated_delta_graph(chunking: GatedDeltaChunking) -> Result<MilGrap
     let mut graph = MilGraph::new();
     let heads = chunking.heads();
     let inputs = declare_inputs(&mut graph, heads, chunking.token_count())?;
+    let recurrence = chunked_gated_delta(&mut graph, &inputs, chunking)?;
+    declare_outputs(
+        &mut graph,
+        heads,
+        &recurrence.channel_major_outputs,
+        &recurrence.final_state,
+    )?;
+    Ok(graph)
+}
+
+/// The recurrence over channel-major `inputs` inside a larger program, such as
+/// a whole decoder layer that projects its own queries, keys and values.
+pub(crate) fn chunked_gated_delta(
+    graph: &mut MilGraph,
+    inputs: &GatedDeltaGraphInputs,
+    chunking: GatedDeltaChunking,
+) -> Result<GatedDeltaRecurrence, MilGraphError> {
+    let heads = chunking.heads();
     let chunk_inputs = ChunkInputs {
-        queries: chunk_major(&mut graph, &inputs.queries, heads.key_dimension, chunking)?,
-        keys: chunk_major(&mut graph, &inputs.keys, heads.key_dimension, chunking)?,
-        values: chunk_major(&mut graph, &inputs.values, heads.value_dimension, chunking)?,
+        queries: chunk_major(graph, &inputs.queries, heads.key_dimension, chunking)?,
+        keys: chunk_major(graph, &inputs.keys, heads.key_dimension, chunking)?,
+        values: chunk_major(graph, &inputs.values, heads.value_dimension, chunking)?,
         update_rates: graph.reshape(&inputs.update_rates, &gate_column_dimensions(chunking))?,
     };
-    let decays = chunk_decays(&mut graph, &inputs.log_decays, chunking)?;
+    let decays = chunk_decays(graph, &inputs.log_decays, chunking)?;
     let scanned = scan_chunks(
-        &mut graph,
+        graph,
         &chunk_inputs,
         &decays,
         &inputs.initial_state,
         chunking,
     )?;
-    let recurrence_outputs = chunk_outputs(&mut graph, &chunk_inputs, &decays, &scanned, chunking)?;
-    declare_outputs(&mut graph, heads, &recurrence_outputs, &scanned.final_state)?;
-    Ok(graph)
+    let channel_major_outputs = chunk_outputs(graph, &chunk_inputs, &decays, &scanned, chunking)?;
+    Ok(GatedDeltaRecurrence {
+        channel_major_outputs,
+        final_state: scanned.final_state,
+    })
 }
 
 fn gate_column_dimensions(chunking: GatedDeltaChunking) -> [usize; 4] {

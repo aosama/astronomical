@@ -11,7 +11,7 @@ use super::mil_graph_shapes::{
     reduced_dimensions, reshaped_dimensions, resolved_axis, sliced_dimensions,
     transposed_dimensions,
 };
-use super::mil_operations::shared_lookup_table_operation;
+use super::mil_operations::{LookupTableWeightShape, shared_lookup_table_operation};
 use crate::weights::shared_lookup_tables::SharedLookupTables;
 use crate::wire::mil_program::{MilDataType, MilOperation, tensor_value_type};
 
@@ -390,14 +390,43 @@ impl MilGraph {
         &mut self,
         tables: &SharedLookupTables,
     ) -> Result<GraphValue, MilGraphError> {
+        self.decoded_lookup_table(tables, LookupTableWeightShape::ConvolutionKernel)
+    }
+
+    /// The same weight decoded as an `[output, input]` matrix for a matmul,
+    /// which sums wider than a convolution on the Neural Engine. The Neural
+    /// Engine refuses to reshape a decoded weight, so the matrix is decoded
+    /// in its own shape (issue #2900, rung 3).
+    pub fn lookup_table_matrix(
+        &mut self,
+        tables: &SharedLookupTables,
+    ) -> Result<GraphValue, MilGraphError> {
+        self.decoded_lookup_table(tables, LookupTableWeightShape::Matrix)
+    }
+
+    fn decoded_lookup_table(
+        &mut self,
+        tables: &SharedLookupTables,
+        weight_shape: LookupTableWeightShape,
+    ) -> Result<GraphValue, MilGraphError> {
         let weight_name = self.fresh_name();
-        let operation =
-            shared_lookup_table_operation(&weight_name, tables, self.weight_blob_file())?;
+        let operation = shared_lookup_table_operation(
+            &weight_name,
+            tables,
+            weight_shape,
+            self.weight_blob_file(),
+        )?;
         self.push_operation(operation);
+        let dimensions = match weight_shape {
+            LookupTableWeightShape::ConvolutionKernel => {
+                vec![tables.output_channels, tables.input_channels, 1, 1]
+            }
+            LookupTableWeightShape::Matrix => vec![tables.output_channels, tables.input_channels],
+        };
         Ok(GraphValue::new(
             weight_name,
             MilDataType::Float16,
-            vec![tables.output_channels, tables.input_channels, 1, 1],
+            dimensions,
         ))
     }
 

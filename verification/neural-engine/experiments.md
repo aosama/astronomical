@@ -4,7 +4,7 @@ Ideas drawn from reading oMLX's Neural Engine work (Apache 2.0, read only, nothi
 
 ## Rules for every A/B
 
-- **Measurement:** 10,240 Shakespeare tokens of input and 500 output tokens, after a warm-up of 500 input and 50 output tokens.
+- **Measurement:** text from the coding fixture (`verification/acceptance/tests/fixtures/synthetic_coding_fixture.txt`) and code written at temperature 0.7, after a short warm-up. The series before issue #2900 read 10,240 Shakespeare tokens and wrote 500, which is what their tables below record.
 - **Conditions:** optimized build, no `astro_ssd_prompt_cache`, and no model loaded in Stable or Development during the run.
 - **Bias control:** A and B alternate on one loaded model for three rounds, and results are medians.
 - **Lowest level first:** a single layer on real weights, then the whole model.
@@ -200,6 +200,8 @@ The programs are written by `MilGraph` (`crates/hardware/neural-engine/src/docum
 - **Core ML keeps small programs on the CPU by choice.** The programs it put on the CPU are the smallest. For every operation in them, the compute plan lists the Neural Engine as a device that could run it. A whole layer is far larger, so this should not decide a prefill program. It may decide a one-token reply program, which is small, so the reply step may need several layers in one program.
 - **`state` cannot name a feature.** It is a MIL type word, and the program fails to parse. `GraphFeature` now refuses MIL's reserved words.
 
+Rung 3 added three probes, 15 in all. The ternary projection as a matmul over a lookup-table weight decoded as a matrix runs on the Neural Engine (cosine 0.999992 against the CPU, 0.20 ms), and so does the Hadamard rotation as one batched matmul of ±1 blocks (0.999994, 0.17 ms). The 2,048 → 16 dense gate projection as a matmul is small and stays on the CPU by Core ML's choice. Read again after rung 3, the first row held a warning that was missed: the SiLU's cosine of 0.99984 against the CPU is an error of 1.8 %, far above fp16 rounding.
+
 ### Rung 2: one DeltaNet recurrence on synthetic inputs
 
 `should_measure_the_gated_delta_recurrence_on_the_neural_engine` writes the Gated DeltaNet recurrence at the 2B's shapes (16 heads, keys and values of 128) and compares it with the exact fp32 recurrence (`gated_delta_reference`) over the same fp16 inputs. Queries and keys are unit vectors per head, as the layer's L2 norm makes them; log-decays are in [−0.3, 0] and update rates in [0.05, 0.95] unless a case says otherwise. It takes about ten seconds, on an M5 Pro.
@@ -224,3 +226,59 @@ Timings are the range over two runs of the same build; the slower second run cam
 - **The one-token step stays on the CPU.** Core ML keeps a program this small on the CPU by choice, as rung 1 predicted. The reply step must therefore be part of a larger program, a whole layer or several, before it can run on the Neural Engine. Rung 3 builds that.
 - **The Neural Engine's matmul accumulates wider than fp16.** `should_report_the_neural_engine_matmul_accumulation_width` sums 2,048 copies of 1 + 2⁻¹⁰ in a matmul the Neural Engine runs. It returns the exact 2,050. An fp16 accumulator would stall at 2,048.
 - **The CPU contracts can fail.** `tests/integration/gated_delta_contracts.rs` runs both programs through Core ML on the CPU at small shapes against the same reference. With the inverse deliberately removed, the three-chunk contract fell to cosine 0.992, below its 0.999 bar.
+
+### Rung 3: one real DeltaNet layer
+
+`should_run_one_bonsai_deltanet_layer_on_the_neural_engine` runs layer 0 of the real checkpoint as one program: the input norm, the Prism rotations, the ternary projections from 8-row lookup tables, the causal convolution, the gates, the recurrence, the gated head norm and the MLP, with the residual stream in and out. The reference is today's GPU engine running the same layer from the same input, over the coding fixture's first 513 tokens. An exact fp32 version of the layer (`deltanet_layer_reference`) agrees with the GPU to cosine 1.000000, so the layer's maths is understood. Measured on an M5 Pro.
+
+| Program | Where Core ML put it | Cosine against the GPU | Median prediction |
+| --- | --- | ---: | ---: |
+| Prompt: 512 tokens from an empty state, 675 written operations, 319 compiled | Neural Engine, 100% of estimated cost | 0.999999 | 11.6 ms, about 44,000 tokens a second for this layer |
+| Reply: token 513 from the state and convolution window the prompt program handed on, 395 written, 197 compiled | Neural Engine, 100% | 0.999998 | 0.92 ms, about 1,090 tokens a second for this layer |
+
+Loading takes 1.4 s for the prompt program and 0.7 s for the reply program; compiling takes under a tenth of a second. The 8-row lookup tables hold every weight of layer 0 exactly: no weight was merged.
+
+The first whole-layer run gave cosine 0.984. Getting from there to the table above took one change of method and three findings.
+
+**The method: prove each primitive alone.** A whole-layer cosine says that something among 600 operations is wrong, not what. Several causes guessed from whole-layer runs were wrong (listed below). `should_run_each_bonsai_layer_primitive_on_the_neural_engine` now runs each of the layer's 16 primitives as its own Neural Engine program. Each reads the real layer's exact fp32 values, rounded to fp16, and is compared with exact fp32 maths for that primitive alone. The error is measured per vector, a head's 128 channels at one token relative to that vector's own length, because a per-head normalization turns a small vector's error into a full-sized one that a whole-tensor cosine hides. The first run named every cause.
+
+| Primitive, alone on the Neural Engine | Overall error | Typical vector | Before its fix |
+| --- | ---: | ---: | --- |
+| Input RMS norm; post-mixer RMS norm | 6.4e-4; 7.6e-4 | 5.2e-4; 6.5e-4 | |
+| Hadamard rotations (hidden, values, post-mixer, intermediate) | 3.1e-4 to 3.2e-4 | 3.1e-4 to 3.3e-4 | |
+| Query, key, value and gate projection, 2,048 → 8,192 | 2.4e-4 | 2.5e-4 | |
+| Causal convolution and SiLU | 4.7e-4 | 4.7e-4 | keys 4.5e-2 with the Neural Engine's SiLU |
+| Per-head L2 norms of queries and keys | 5.6e-4 | 4.5e-4 | |
+| Update and decay gates | 3.9e-4 | 3.5e-4 | update rates 3.3e-3 with the Neural Engine's sigmoid |
+| Chunked recurrence | 4.9e-4 | 4.6e-4 | 9.7e-3 overall, quiet heads up to 13 %, at the model's scale |
+| Gated head RMS norm | 1.1e-3 | 9.3e-4 | 1.7e-2 with the Neural Engine's SiLU |
+| Output projection, 2,048 → 2,048 | 2.2e-4 | 2.2e-4 | 3.1e-3 without the input gain |
+| Gate and up projection, 2,048 → 12,288 | 6.8e-4 | 7.2e-4 | |
+| `silu(gate) · up` | 5.0e-4 | 4.6e-4 | 2.7e-2 with the Neural Engine's SiLU |
+| Down projection, 6,144 → 2,048 | 3.8e-4 | 3.8e-4 | 8.4e-3 without the input gain |
+
+Every primitive is wholly on the Neural Engine when it runs alone. The bar is 2e-3 for the overall error and for the typical vector, about four fp16 rounding steps.
+
+- **The Neural Engine's `silu` is an approximation, 4.6 % off.** `should_compare_inexact_forms_with_their_replacements_on_the_neural_engine` runs each form over the MLP gate's real pre-activations (−3.9 to 3.5). `x · sigmoid(x)` is no way out, because Core ML fuses it back into `silu`. `x / (1 + exp(−x))` is 4.4e-4 off and is what the layer uses (`accurate_activations.rs`); `x · (½ + ½ tanh(x/2))` is 8.9e-4. The `sigmoid` operation is 1.7e-3 off and `1 / (1 + exp(−x))` is 3.8e-4. The exponent is bounded at 11 so `exp` stays inside fp16.
+- **The Neural Engine's `softplus` is far off for large inputs.** Layer 0's decay biases reach +10, and the log-decays came out at cosine 0.950 with errors up to 6.6. `relu(x) + softplus(−|x|)` only evaluates it where its value lies in (0, ln 2], and the log-decays are then exact to 3.9e-4.
+- **The Neural Engine drops products below fp16's smallest normal value, 6.1e-5.** The recurrence is linear in the queries and in the values. The model's queries have length 1/√128, elements near 0.008, and a quiet head's values are near 0.05, so products with the state fell under that floor. With unit-length queries the typical vector's error falls from 2.3e-2 to 3.1e-3, and with the values also multiplied by 16 it falls to 4.6e-4, every head inside 2e-3. The gated head norm after the recurrence absorbs the gain in its ε, so nothing has to be divided back. The state a program hands on carries the factor of 16, so the prompt and reply programs must agree on it. The same floor explains the output and down projections, whose inputs have rms 0.066 and 0.045: read through a gain of 64 and divided back, they go from 3.1e-3 and 8.4e-3 to 2.2e-4 and 3.8e-4.
+- **Placement of a whole program is fragile.** The 512-token layer fell to the CPU as a whole (207 ms instead of 11.6 ms), with five matmuls and a `softplus` reported as refused, while the same graph with extra outputs ran entirely on the Neural Engine. Tried one output at a time, only the recurrence's own output makes the difference: without it Core ML merges the recurrence's last reshape into the head norm after it. The layer program now always returns that value (2 MB at 512 tokens). Every journey prints the placement, so a later layer or shape that falls back will be named.
+- **The Neural Engine refuses a reshaped lookup-table weight.** A weight decoded as `[outputs, inputs, 1, 1]` and reshaped for a matmul sent the whole layer to the CPU. `constexpr_lut_to_dense` can decode straight to a matrix, which the matmul takes.
+- **The one-token step runs on the Neural Engine once it is part of a whole layer**, as rung 2 hoped: 0.92 ms for the layer.
+
+Causes that were guessed from whole-layer runs and were wrong:
+
+| Guess | What was tried | What the primitives showed |
+| --- | --- | --- |
+| The RMS norm loses small heads | `layer_norm` over `[x, −x]` (layer cosine 0.984), dividing by the largest value and dropping ε (0.728), carrying ε exactly (0.989) | The norm kept is within 7.6e-4. The others were only ever measured while the SiLU was inexact, so those figures say nothing about them |
+| The 1 × 1 convolution sums in fp16 | Projections as matmuls: every stage read 1.000000, but the whole program had fallen to the CPU, so that was the CPU's arithmetic | The projection is within 2.4e-4 as a matmul. The convolution form was not measured alone |
+| The matmul's running sum is fp16 | Predicted 6e-3 over 2,048 terms | The big projections are at rounding level; rung 2's exact sum of 2,048 terms already said so |
+| SiLU outputs fall below fp16's range | Looked at the worst key heads | Their vectors were of ordinary size (reference norm 0.999) and 10 % off: the SiLU itself was wrong |
+| A few very large channels dominate the residual | Measured the normalized stream | The largest 12 channels hold 4 % of the energy |
+
+Still open after this rung:
+
+- One recurrence vector in 8,192 (head 11, token 460) is far off even with the gain. It does not show in the layer's cosine, and it has not been looked at.
+- The gains (16 for the values, 64 before two projections) were chosen on layer 0 and one prompt. Rung 4 has to check every layer for overflow and for inputs that are still too small.
+- `reduce_mean` and `layer_norm` may be accurate after all, and would be fewer operations than the norm kept.
+

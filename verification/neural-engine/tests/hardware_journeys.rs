@@ -19,13 +19,23 @@
 //!
 //! - `mlx_hand_off`: passing data between MLX and a loaded program; seconds.
 //! - `operation_is_placed`: where the Neural Engine places each kind of operation
-//!   Ternary-Bonsai-2-2B needs (issue #2900), as 12 small synthetic programs at
+//!   Ternary-Bonsai-2-2B needs (issue #2900), as 15 small synthetic programs at
 //!   its shapes; no model needed, about a second.
 //! - `gated_delta_recurrence`: rung 2 of #2900, the chunked DeltaNet recurrence at
 //!   the 2B's shapes over 512 and 2,048 tokens and the one-token step chained over
 //!   64 tokens, against the exact fp32 recurrence; 10 to 25 seconds.
 //!   `matmul_accumulation_width` reads whether the Neural Engine sums a matmul in
 //!   fp16 or wider; under a second.
+//! - `bonsai_layer_primitive_journeys` and `bonsai_inexact_form_journeys`: rung 3
+//!   of #2900, one step below the layer.
+//!   `should_run_each_bonsai_layer_primitive` runs each of a DeltaNet layer's 16
+//!   primitives alone over the real layer's exact values and holds each to a
+//!   bar; `should_compare_inexact_forms` prints the forms that were inexact
+//!   beside their replacements. Needs `--configuration` naming
+//!   Ternary-Bonsai-2-2B as `model_directory`; under ten seconds each.
+//! - `should_run_one_bonsai_deltanet_layer`: rung 3 itself, layer 0 as a
+//!   512-token prompt program and a one-token reply program against today's GPU
+//!   engine; same configuration, about six seconds.
 //! - `deltanet`: the split journeys on the DeltaNet projections, running one
 //!   projection's output channels on both engines at once.
 //! - `compressed_weight`: the probe matrix (shift-scale and lookup-table weights, 4

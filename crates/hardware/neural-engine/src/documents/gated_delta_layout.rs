@@ -121,6 +121,14 @@ pub(crate) struct GatedDeltaGraphInputs {
     pub(crate) initial_state: GraphValue,
 }
 
+/// What either program's recurrence leaves: the outputs, channel-major
+/// `[1, value_channels, 1, width]`, and the state in any shape holding
+/// `value_channels × key_dimension` values.
+pub(crate) struct GatedDeltaRecurrence {
+    pub(crate) channel_major_outputs: GraphValue,
+    pub(crate) final_state: GraphValue,
+}
+
 pub(crate) fn declare_inputs(
     graph: &mut MilGraph,
     heads: GatedDeltaHeads,

@@ -43,7 +43,7 @@ const SIGNED_SMALL: InputRange = InputRange {
 };
 
 /// Every probe, by name, in the order the journey runs them.
-pub(crate) const OPERATION_PROBES: [(&str, ProbeBuilder); 12] = [
+pub(crate) const OPERATION_PROBES: [(&str, ProbeBuilder); 15] = [
     ("pointwise_activations", pointwise_activations),
     ("rms_norm_by_reduction", rms_norm_by_reduction),
     ("rms_norm_by_layer_norm", rms_norm_by_layer_norm),
@@ -62,6 +62,9 @@ pub(crate) const OPERATION_PROBES: [(&str, ProbeBuilder); 12] = [
         ternary_lookup_table_projection,
     ),
     ("single_token_state_update", single_token_state_update),
+    ("ternary_lookup_table_matmul", ternary_lookup_table_matmul),
+    ("hadamard_block_matmul", hadamard_block_matmul),
+    ("dense_constant_matmul", dense_constant_matmul),
 ];
 
 fn feature(name: &str, channel_count: usize, width: usize) -> GraphFeature {
@@ -366,6 +369,71 @@ fn grouped_hadamard_convolution() -> Result<(MilGraph, Vec<InputRange>), MilGrap
 fn ternary_lookup_table_projection() -> Result<(MilGraph, Vec<InputRange>), MilGraphError> {
     let mut graph = MilGraph::new();
     let x = graph.input(feature("x", HIDDEN_CHANNELS, CHUNK_TOKEN_COUNT));
+    let weight = graph.lookup_table_weight(&synthetic_ternary_tables()?)?;
+    let projected = graph.convolution(&x, &weight, [0; 4], 1)?;
+    graph.output("projected", &projected)?;
+    Ok((graph, vec![SIGNED_UNIT]))
+}
+
+/// The same projection as a matmul, which sums wider than a convolution
+/// (rung 3): the weight decoded as `[6144, 2048]`, the tokens reshaped to
+/// `[2048, 64]`.
+fn ternary_lookup_table_matmul() -> Result<(MilGraph, Vec<InputRange>), MilGraphError> {
+    let mut graph = MilGraph::new();
+    let x = graph.input(feature("x", HIDDEN_CHANNELS, CHUNK_TOKEN_COUNT));
+    let weight_matrix = graph.lookup_table_matrix(&synthetic_ternary_tables()?)?;
+    let input_matrix = graph.reshape(&x, &[HIDDEN_CHANNELS, CHUNK_TOKEN_COUNT])?;
+    let projected = graph.matmul(&weight_matrix, &input_matrix, false, false)?;
+    let projected_feature = graph.reshape(
+        &projected,
+        &[1, MLP_INTERMEDIATE_CHANNELS, 1, CHUNK_TOKEN_COUNT],
+    )?;
+    graph.output("projected", &projected_feature)?;
+    Ok((graph, vec![SIGNED_UNIT]))
+}
+
+/// The Hadamard rotation as one batched matmul of ±1 blocks over `[4, 512, 64]`.
+fn hadamard_block_matmul() -> Result<(MilGraph, Vec<InputRange>), MilGraphError> {
+    let mut graph = MilGraph::new();
+    let x = graph.input(feature("x", HIDDEN_CHANNELS, CHUNK_TOKEN_COUNT));
+    let block_count = HIDDEN_CHANNELS / HADAMARD_BLOCK_SIZE;
+    let mut fp16_blocks = Vec::with_capacity(HIDDEN_CHANNELS * HADAMARD_BLOCK_SIZE);
+    for _ in 0..block_count {
+        for entry_bits in normalized_hadamard_fp16(HADAMARD_BLOCK_SIZE) {
+            // ±1/√512 to ±1: keep the sign bit, set the magnitude to 1.0.
+            fp16_blocks.push((entry_bits & 0x8000) | 0x3c00);
+        }
+    }
+    let blocks_weight = graph.fp16_constant(
+        &[block_count, HADAMARD_BLOCK_SIZE, HADAMARD_BLOCK_SIZE],
+        &fp16_blocks,
+    )?;
+    let blocks = graph.reshape(&x, &[block_count, HADAMARD_BLOCK_SIZE, CHUNK_TOKEN_COUNT])?;
+    let rotated_blocks = graph.matmul(&blocks_weight, &blocks, false, false)?;
+    let rotated = graph.reshape(&rotated_blocks, &[1, HIDDEN_CHANNELS, 1, CHUNK_TOKEN_COUNT])?;
+    let scaled = graph.scale(&rotated, 1.0 / (HADAMARD_BLOCK_SIZE as f32).sqrt())?;
+    graph.output("rotated", &scaled)?;
+    Ok((graph, vec![SIGNED_UNIT]))
+}
+
+/// DeltaNet's 2,048 → 16 dense gate projection as a matmul.
+fn dense_constant_matmul() -> Result<(MilGraph, Vec<InputRange>), MilGraphError> {
+    let mut graph = MilGraph::new();
+    let x = graph.input(feature("x", HIDDEN_CHANNELS, CHUNK_TOKEN_COUNT));
+    let weight = graph.fp16_constant(
+        &[DELTANET_HEAD_COUNT, HIDDEN_CHANNELS],
+        &synthetic_fp16_values(DELTANET_HEAD_COUNT * HIDDEN_CHANNELS, 0.1, 0x0de5),
+    )?;
+    let input_matrix = graph.reshape(&x, &[HIDDEN_CHANNELS, CHUNK_TOKEN_COUNT])?;
+    let projected = graph.matmul(&weight, &input_matrix, false, false)?;
+    let projected_feature =
+        graph.reshape(&projected, &[1, DELTANET_HEAD_COUNT, 1, CHUNK_TOKEN_COUNT])?;
+    graph.output("projected", &projected_feature)?;
+    Ok((graph, vec![SIGNED_UNIT]))
+}
+
+/// A synthetic 6,144 × 2,048 ternary weight as 16-row lookup tables.
+fn synthetic_ternary_tables() -> Result<SharedLookupTables, MilGraphError> {
     let mut generator_state = 0x5151_u64;
     let mut fp16_weights = Vec::with_capacity(MLP_INTERMEDIATE_CHANNELS * HIDDEN_CHANNELS);
     for row_index in 0..MLP_INTERMEDIATE_CHANNELS {
@@ -381,10 +449,7 @@ fn ternary_lookup_table_projection() -> Result<(MilGraph, Vec<InputRange>), MilG
         HIDDEN_CHANNELS,
         ROWS_PER_LOOKUP_TABLE,
     )?;
-    let weight = graph.lookup_table_weight(&tables)?;
-    let projected = graph.convolution(&x, &weight, [0; 4], 1)?;
-    graph.output("projected", &projected)?;
-    Ok((graph, vec![SIGNED_UNIT]))
+    Ok(tables)
 }
 
 /// One reply token's DeltaNet state step: `S += (v − S k) kᵀ` for 16 heads.

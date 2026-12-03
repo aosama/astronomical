@@ -190,7 +190,7 @@ pub(crate) fn run_program(
     Ok((outputs, final_state))
 }
 
-fn read_named_output(
+pub(crate) fn read_named_output(
     program: &mut CoreMlGraphProgram,
     output_name: &str,
 ) -> Result<Vec<f32>, Box<dyn Error>> {
@@ -280,7 +280,7 @@ pub(crate) fn single_token_case(
 }
 
 /// The first `kept_token_count` columns of a channel-major `[rows, token_count]` block.
-fn leading_token_block(
+pub(crate) fn leading_token_block(
     channel_major: &[f32],
     row_count: usize,
     token_count: usize,

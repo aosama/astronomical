@@ -96,3 +96,12 @@ fn should_reject_an_empty_comparison() {
         Err(NumericalComparisonError::Empty)
     );
 }
+
+#[test]
+fn should_print_a_comparison_as_one_line_of_its_headline_figures() {
+    let comparison = compare_values(&[1.0, 2.0], &[1.0, 2.5]).expect("the lengths match");
+    let line = comparison.to_string();
+    assert!(line.starts_with("cosine 0.99"), "{line}");
+    assert!(line.contains("max abs 5.0000e-1"), "{line}");
+    assert!(line.ends_with("non-finite 0"), "{line}");
+}

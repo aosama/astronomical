@@ -2,8 +2,9 @@
 //! gating between projections. Both whole-MLP documents are built from these.
 
 use crate::documents::mil_operations::{
-    activation_type, constant_operation, contraction_sum_operations, convolution_operation,
-    shared_lookup_table_operation, split_axis_constant, split_count_constant, weight_blob_value,
+    LookupTableWeightShape, activation_type, constant_operation, contraction_sum_operations,
+    convolution_operation, shared_lookup_table_operation, split_axis_constant,
+    split_count_constant, weight_blob_value,
 };
 use crate::documents::model_interface::ModelDocumentError;
 use crate::program_shape::ProgramShape;
@@ -119,7 +120,12 @@ fn stage_part_weight(
             part_width,
             rows_per_table,
         )?;
-        return shared_lookup_table_operation(weight_name, &tables, weight_blob_file);
+        return shared_lookup_table_operation(
+            weight_name,
+            &tables,
+            LookupTableWeightShape::ConvolutionKernel,
+            weight_blob_file,
+        );
     }
     let weight_dimensions = [stage.shape.output_channels(), part_width, 1, 1];
     let blob_offset = weight_blob_file.append_fp16(&part_weights);

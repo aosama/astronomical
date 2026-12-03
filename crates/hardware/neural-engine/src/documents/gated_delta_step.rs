@@ -8,7 +8,8 @@
 //! reply continues from the prompt's final state.
 
 use super::gated_delta_layout::{
-    GatedDeltaGraphInputs, GatedDeltaHeads, clamped_log_decays, declare_inputs, declare_outputs,
+    GatedDeltaGraphInputs, GatedDeltaHeads, GatedDeltaRecurrence, clamped_log_decays,
+    declare_inputs, declare_outputs,
 };
 use super::mil_graph::{GraphValue, MilGraph, MilGraphError};
 use super::mil_graph_operations::{BinaryOperation, UnaryOperation};
@@ -17,10 +18,30 @@ use super::mil_graph_operations::{BinaryOperation, UnaryOperation};
 pub fn single_token_gated_delta_graph(heads: GatedDeltaHeads) -> Result<MilGraph, MilGraphError> {
     let mut graph = MilGraph::new();
     let inputs = declare_inputs(&mut graph, heads, 1)?;
-    let (output_column, next_state) = step_one_token(&mut graph, &inputs, heads)?;
-    let recurrence_outputs = graph.reshape(&output_column, &[1, heads.value_channels(), 1, 1])?;
-    declare_outputs(&mut graph, heads, &recurrence_outputs, &next_state)?;
+    let recurrence = single_token_gated_delta(&mut graph, &inputs, heads)?;
+    declare_outputs(
+        &mut graph,
+        heads,
+        &recurrence.channel_major_outputs,
+        &recurrence.final_state,
+    )?;
     Ok(graph)
+}
+
+/// One token's step over channel-major `inputs` inside a larger program, such
+/// as a whole decoder layer writing one reply token.
+pub(crate) fn single_token_gated_delta(
+    graph: &mut MilGraph,
+    inputs: &GatedDeltaGraphInputs,
+    heads: GatedDeltaHeads,
+) -> Result<GatedDeltaRecurrence, MilGraphError> {
+    let (output_column, next_state) = step_one_token(graph, inputs, heads)?;
+    let channel_major_outputs =
+        graph.reshape(&output_column, &[1, heads.value_channels(), 1, 1])?;
+    Ok(GatedDeltaRecurrence {
+        channel_major_outputs,
+        final_state: next_state,
+    })
 }
 
 /// `S' = g S + β (v − g S k) kᵀ` and `o = S' q`, per head as `[H, …]` columns.

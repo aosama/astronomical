@@ -116,6 +116,35 @@ fn should_shape_a_lookup_table_weight_as_a_pointwise_kernel() {
 }
 
 #[test]
+fn should_shape_a_lookup_table_matrix_as_outputs_by_inputs() {
+    let mut graph = MilGraph::new();
+    let tables =
+        SharedLookupTables::from_fp16_weights(&[0x3c00; 32 * 8], 32, 8, 16).expect("even rows");
+
+    let matrix = graph
+        .lookup_table_matrix(&tables)
+        .expect("valid tables encode");
+
+    // Rank 2, so a matmul reads it with no reshape, which the Neural Engine refuses.
+    assert_eq!(matrix.dimensions(), &[32, 8]);
+}
+
+#[test]
+fn should_refuse_a_lookup_table_matrix_whose_rows_do_not_divide_the_outputs() {
+    let mut graph = MilGraph::new();
+    let mut tables =
+        SharedLookupTables::from_fp16_weights(&[0x3c00; 32 * 8], 32, 8, 16).expect("even rows");
+    tables.rows_per_table = 0;
+
+    assert!(matches!(
+        graph.lookup_table_matrix(&tables),
+        Err(MilGraphError::Weights(
+            ModelDocumentError::UnevenLookupTableRows { .. }
+        ))
+    ));
+}
+
+#[test]
 fn should_refuse_lookup_tables_whose_rows_do_not_divide_the_outputs() {
     let mut graph = MilGraph::new();
     let mut tables =

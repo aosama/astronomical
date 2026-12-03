@@ -1,3 +1,6 @@
+mod bonsai_decoder_layer_journeys;
+mod bonsai_inexact_form_journeys;
+mod bonsai_layer_primitive_journeys;
 mod compressed_weight_journeys;
 mod concurrent_split_journeys;
 mod contraction_split_journeys;

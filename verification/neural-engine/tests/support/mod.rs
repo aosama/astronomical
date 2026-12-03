@@ -1,11 +1,17 @@
 pub mod bonsai_2b_operation_probes;
+pub mod bonsai_gpu_reference;
+pub mod bonsai_layer_values;
+pub mod bonsai_layer_weights;
+pub mod bonsai_primitive_cases;
 pub mod engine_split;
 pub mod gated_delta_cases;
 pub mod graph_probe;
+pub mod graph_program_loading;
 pub mod hand_off_stage_timing;
 pub mod journey_constants;
 pub mod measured_projection;
 pub mod mlx_projection;
+pub mod primitive_case;
 pub mod program_loading;
 pub mod progress_ticker;
 pub mod projection_fixture;
