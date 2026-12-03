@@ -13,6 +13,8 @@ pub enum DecoderRunError {
     Layer(#[from] DecoderLayerError),
     #[error("the program has no {feature_name} output")]
     MissingOutput { feature_name: &'static str },
+    #[error("the program has no feature {feature_name}")]
+    MissingNamedFeature { feature_name: String },
     #[error("a {program_kind} program was handed the state of a {state_kind} layer")]
     StateOfAnotherLayerKind {
         program_kind: &'static str,

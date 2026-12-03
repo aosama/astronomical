@@ -25,6 +25,8 @@ pub enum DecoderLayerError {
         channel_count: usize,
         block_size: usize,
     },
+    #[error("a rotation block of {block_size} is not a power of two")]
+    RotationBlockNotPowerOfTwo { block_size: usize },
     #[error("rotation sign {sign_index} is {sign}, where a Prism rotation holds only +1 and −1")]
     RotationSignNotUnit { sign_index: usize, sign: f32 },
     #[error("{token_count} tokens are not whole recurrence chunks of {chunk_token_count}")]
@@ -43,6 +45,8 @@ pub enum DecoderLayerError {
     },
     #[error("the output head was given no lexicon slices, so it would score no token")]
     NoLexiconSlices,
+    #[error("a stacked decoder program was given no layers")]
+    EmptyDecoderStack,
     #[error(
         "{rotary_dimension} rotary dimensions do not pair up inside a head of {head_dimension}"
     )]

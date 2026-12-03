@@ -25,6 +25,7 @@ pub mod program_loading;
 pub mod progress_ticker;
 pub mod projection_fixture;
 pub mod quantized_operation;
+pub mod synthetic_bonsai_layer;
 pub mod synthetic_values;
 pub mod ternary_checkpoint;
 pub mod ternary_mlp;

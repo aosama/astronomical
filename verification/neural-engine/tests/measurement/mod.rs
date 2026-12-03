@@ -15,6 +15,7 @@ mod gated_delta_recurrence_journeys;
 mod mlx_projection_journeys;
 mod operation_placement_journeys;
 mod shape_sweep_journeys;
+mod stacked_reply_journeys;
 mod ternary_mlp_journeys;
 mod ternary_mlp_memory_journeys;
 mod token_split_journeys;

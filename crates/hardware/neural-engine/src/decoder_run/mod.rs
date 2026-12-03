@@ -8,6 +8,7 @@ pub mod decoder_stack;
 pub mod layer_program_run;
 pub mod layer_run_state;
 pub mod run_error;
+pub mod stacked_layer_run;
 #[cfg(test)]
 mod tiny_layer_programs;
 pub mod token_embedding;

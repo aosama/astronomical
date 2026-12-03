@@ -19,47 +19,55 @@ pub const LAYER_OUTPUTS_NAME: &str = "layer_outputs";
 
 const CHANNEL_AXIS: usize = 1;
 
-/// The residual stream a layer reads, and its normalized form the mixer reads.
-pub(super) struct ResidualStreamInput {
-    pub(super) hidden_states: GraphValue,
-    pub(super) normalized: GraphValue,
+/// The stream after the mixer and after the MLP, not yet a program output.
+/// A stacked program keeps the MLP output as the next layer's input instead
+/// of declaring it, so the residual never leaves the program between layers.
+pub(super) struct LayerAfterMixer {
+    pub(super) mixer_residual: GraphValue,
+    pub(super) layer_outputs: GraphValue,
 }
 
-/// Declares the residual stream input and normalizes it for the mixer.
-pub(super) fn residual_stream_input(
+/// Declares the one residual-stream input every decoder program shares.
+pub(super) fn declare_hidden_states(
     graph: &mut MilGraph,
     layer_shape: DecoderLayerShape,
-    input_norm_gain: &[f32],
-) -> Result<ResidualStreamInput, DecoderLayerError> {
-    let hidden_states = graph.input(GraphFeature::new(
+) -> Result<GraphValue, DecoderLayerError> {
+    Ok(graph.input(GraphFeature::new(
         HIDDEN_STATES_NAME,
         layer_shape.hidden_channels,
         layer_shape.token_count,
-    )?);
-    let normalized = weighted_root_mean_square_norm(
-        graph,
-        &hidden_states,
-        CHANNEL_AXIS,
-        input_norm_gain,
-        layer_shape.rms_norm_epsilon,
-    )?;
-    Ok(ResidualStreamInput {
-        hidden_states,
-        normalized,
-    })
+    )?))
 }
 
-/// Adds the mixer's contribution, runs the MLP step and declares the layer's
-/// output. Returns `r`, the stream between the two steps.
-pub(super) fn residual_stream_output(
+/// The mixer's normalized view of `hidden_states`.
+pub(super) fn normalized_hidden_states(
+    graph: &mut MilGraph,
+    hidden_states: &GraphValue,
+    input_norm_gain: &[f32],
+    rms_norm_epsilon: f32,
+) -> Result<GraphValue, DecoderLayerError> {
+    weighted_root_mean_square_norm(
+        graph,
+        hidden_states,
+        CHANNEL_AXIS,
+        input_norm_gain,
+        rms_norm_epsilon,
+    )
+}
+
+/// Adds the mixer's contribution and runs the MLP. Does not declare an output,
+/// so a following layer can read `layer_outputs` inside the same program.
+pub(super) fn layer_after_mixer(
     graph: &mut MilGraph,
     hidden_states: &GraphValue,
     mixed: &GraphValue,
     mlp: &DecoderMlpWeights<'_>,
     layer_shape: DecoderLayerShape,
-) -> Result<GraphValue, DecoderLayerError> {
+) -> Result<LayerAfterMixer, DecoderLayerError> {
     let mixer_residual = graph.binary(BinaryOperation::Add, hidden_states, mixed)?;
     let layer_outputs = decoder_mlp_residual(graph, &mixer_residual, mlp, layer_shape)?;
-    graph.output(LAYER_OUTPUTS_NAME, &layer_outputs)?;
-    Ok(mixer_residual)
+    Ok(LayerAfterMixer {
+        mixer_residual,
+        layer_outputs,
+    })
 }

@@ -366,7 +366,7 @@ Results on an M5 Pro, four runs, a fifth for the like-for-like reply row and a s
 | Power | not read, and parked: see below | not read |
 
 - **No GPU figure here is known to be clean.** Another project's jobs held the GPU during the first three runs, and a new one started during the fourth, which was meant to be the clean one. That is why the GPU's figures differ by up to six times between runs. The highest figures, 5,750 tokens a second reading (sixth run) and 247 writing (first run), are the nearest to an idle GPU and are still lower bounds. The Neural Engine's figures barely moved through all of it: 1,279 to 1,314 tokens a second reading, 28.2 to 32.7 writing, which is a finding of its own: a busy GPU does not slow the Neural Engine. The reply row also compares different things: the Neural Engine figure is everything between one token and the next, the GPU figure a forward alone. The fifth run, which timed the read alone, had a six-hour job of the other project on the GPU. The sixth began with the GPU idle, and the Neural Engine's whole run, loading included, finished before anything else touched it; but the other project's queue started a new job while it ran, and the GPU was timed at the end of the journey, about 15 s later. Its 5.7 ms forward is three times faster than the fifth run's 17.3 ms and still slower than the 4.0 ms of the first, so even that is not the GPU's own speed. Like for like, the read alone, the Neural Engine is 29.6 ms a token against at most 5.7 ms on the GPU: five times slower writing and four times slower reading. A clean figure needs the Mac to itself for the last ten seconds of the journey.
-- **Where a reply token's 34 ms goes.** The 24 layers alone are about 24 ms (0.92 to 1.18 ms each, measured one by one), the head 4.2 ms, and the rest is the CPU: the lookup, copying each layer's state in and out, reading 248,320 logits back and sampling. A reply token is 24 layer predictions of about a millisecond each and one of the head, so the cost is the number of predictions, not the arithmetic. Read without sampling, over a context of 512 tokens instead of 1,548, the same loop ran at 29.2 to 30.3 tokens a second for about 240 tokens, so neither the sampling nor the context length is where the time goes. A fifth run timed the read apart from the sampling: 33.9 ms of a 34.9 ms token, so sampling over 248,320 logits is 1 ms.
+- **Where a reply token's 34 ms goes.** The 24 layers alone are about 24 ms (0.92 to 1.18 ms each, measured one by one), the head 4.2 ms, and the rest is the CPU: the lookup, copying each layer's state in and out, reading 248,320 logits back and sampling. Read without sampling, over a context of 512 tokens instead of 1,548, the same loop ran at 29.2 to 30.3 tokens a second for about 240 tokens, so neither the sampling nor the context length is where the time goes. A fifth run timed the read apart from the sampling: 33.9 ms of a 34.9 ms token, so sampling over 248,320 logits is 1 ms. A later reading took the next sentence, that the cost is the number of predictions rather than the work inside them, and it did not hold: see "Stacked reply layers" below.
 - **Where a prompt's 1.2 s goes.** Three blocks at about 0.27 s each (24 layers at 10 to 12 ms) are 0.8 s, and the 12 tokens after the last whole block go through the reply programs at 25 ms each, 0.3 s.
 - **Disk is 3.3 times the checkpoint.** Each layer's weights are stored twice, once in its prompt program and once in its reply program, and a lookup-table weight takes four or eight bits where the checkpoint packs a ternary weight into under two.
 - **Loading is the cost a person would feel.** Two minutes the first time, on six threads. The per-program load times sum to about two and a half times the wall time. No one-thread load was timed, so how much the threads gained is not known.
@@ -381,5 +381,33 @@ Still open after this rung:
 
 - One program a layer for both step sizes (a multifunction program sharing its weights) would halve disk and loading.
 - The 12 prompt tokens after the last whole block cost a quarter of the prompt time; a 64-token prompt program would take most of that.
-- A reply token is bound by 25 predictions. Several layers in one program would cut the count, if Core ML still places the larger program on the Neural Engine.
+- Several layers in one reply program was measured and is not the next step. See "Stacked reply layers" below.
 - Context is 2,048 tokens. A longer one needs attention programs written for more slots.
+
+## Stacked reply layers
+
+`should_time_stacked_bonsai_reply_layers_against_one_layer_each` times one token at Bonsai 2B's shapes on synthetic ternary weights, not the checkpoint. Medians of 10 predictions after 3 warm-ups, the two programs alternating so neither is always last. Every program was placed entirely on the Neural Engine. One sitting:
+
+| Program | Median | Low to high |
+| --- | ---: | ---: |
+| One DeltaNet reply layer | 0.95 ms | 0.92 to 0.97 |
+| Four DeltaNet reply layers in one program | 3.28 ms | 3.25 to 3.37 |
+| That layer's four ternary projections and nothing else | 0.55 ms | 0.52 to 0.62 |
+| The largest projection, from lookup tables (12,288 by 2,048) | 0.30 ms | 0.28 to 0.36 |
+| The same projection stored as a dense fp16 constant | 0.45 ms | 0.42 to 0.47 |
+| The layer with the extra recurrence output left out | 0.93 ms | 0.91 to 0.98 |
+
+Four layers over one was 3.46× here, and between 3.4× and 3.7× on the runs that built up to this one. A ratio near 1 would have meant the time was the act of launching a prediction. Copying each layer's state in and out, around the prediction, added about 0.07 ms for one layer and 0.27 ms for four.
+
+The four projections are 0.60× the whole layer. The lookup-table weight is 1.49× faster than the dense fp16 constant of the same shape, and the layer already uses lookup tables. Leaving out the extra recurrence output changed the time by nothing measurable (1.00×). Core ML's own cost estimate for the layer ranked reshape at 27% and matmul at 10%; these times do not agree with that estimate, so it is not a map of where to cut.
+
+## Hadamard rotation, two widths
+
+A DeltaNet layer rotates four times: three blocks over 2,048 channels and one over 6,144, each a Walsh–Hadamard of block 512. The program used to write every one as a matmul by a matrix of ±1. The same transform is a butterfly of additions and subtractions, which reads no such matrix. `should_time_a_deltanet_layer_with_staged_hadamard_against_the_matmul` runs the whole layer both ways, synthetic weights, medians of 10 after 3 warm-ups, the two programs alternating. Both stayed entirely on the Neural Engine.
+
+| Width | Matmul layer | Add/subtract layer |
+| --- | ---: | ---: |
+| 1 token | 0.95 ms (0.91 to 1.03) | 0.73 ms (0.72 to 0.79) |
+| 512 tokens | 11.57 ms (11.51 to 11.66) | 12.17 ms (12.11 to 12.32) |
+
+One token is a reply, and the add/subtract form is what that program now writes. A 512-token block is a prompt chunk, and it keeps the matmul. The rotations on their own, with no layer around them, tell a different story and are the wrong program to judge: at one token Core ML kept all 272 butterfly operations on the CPU (0.13 ms against 0.48 ms for the matmul, which did stay on the Neural Engine), and at 512 tokens the matmul was 1.13 ms against 2.05 ms. Inside the layer the butterfly stays on the Neural Engine, which is why the layer row is the one that counts. The whole-model logits were not remeasured after the switch.
