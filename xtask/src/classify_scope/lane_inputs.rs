@@ -111,9 +111,16 @@ pub fn is_static_only_path(changed_path: &str) -> bool {
     is_published_content_path(changed_path) || is_repository_housekeeping_path(changed_path)
 }
 
+/// The page the website's share image is rendered from by hand at a release
+/// (`site/assets/social-memory-ladder.png`). No build, test or check reads
+/// it, so editing its figures is a content change like the image itself; as
+/// code it made every release's speed record pay for the macOS lanes.
+const SHARE_IMAGE_SOURCE_PAGE: &str = "scripts/release/social-memory-ladder.html";
+
 pub(crate) fn is_published_content_path(changed_path: &str) -> bool {
     changed_path.starts_with("site/")
         || changed_path.ends_with(".md")
+        || changed_path == SHARE_IMAGE_SOURCE_PAGE
         || changed_path.starts_with(".github/assets/")
         || changed_path == ".github/workflows/pages.yml"
 }
