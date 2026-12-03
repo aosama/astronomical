@@ -50,10 +50,12 @@ contain `DFLASH` or `DFLASH2`.
   when guesses stop paying off, and resumes later. If the limit leaves no
   room, the model runs at its normal speed and `astronomical status` says so.
 - **Some models predict ahead by themselves.** A model with its own
-  prediction head, such as Qwen3.8-Flash-Next, guesses one word ahead by
-  default, with no separate draft model. Ternary Bonsai 2 9B ships a head
-  too, but it is off by default because it does not speed that model up;
-  setting `chunking.multi_token_prediction_draft_tokens` turns it on.
+  prediction head guesses ahead with no separate draft model: Tiel Coder
+  (its name ends in `-MTP`) guesses two words ahead by default and is much
+  quicker at code for it, and Qwen3.8-Flash-Next guesses one. Ternary Bonsai
+  2 9B ships a head too, but it is off by default because it does not speed
+  that model up. `chunking.multi_token_prediction_draft_tokens` sets how many
+  words a head guesses; 0 turns it off.
 - **Some requests never use it:** a picture in the prompt, structured output
   and a repetition penalty all decode one word at a time.
 - **`astronomical status` shows what it is doing.** The `drafter:` line says
