@@ -69,6 +69,7 @@ jobs:
       # lane runs xtask's ledger tests. A change to the ledgers alone needs
       # none of the macOS lanes (classification release_speed_record_only).
       release_speed_check_required: ${{ steps.classify.outputs.release_speed_check_required }}
+      rust_contracts_required: ${{ steps.classify.outputs.rust_contracts_required }}
       swift_node_required: ${{ steps.classify.outputs.swift_node_required }}
       # Test impact selection (xtask/src/rust_test_selection.rs): on a pull
       # request, `all`, `none` or the packages the change can affect; every
@@ -864,12 +865,21 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      # The file checks below run from the prebuilt xtask binary, restored in
+      # a few seconds for these exact sources. `cargo xtask` compiled xtask
+      # here on every run, and a markdown change paid about 50 of the job's 85
+      # seconds for a nightly toolchain, crate downloads and that build. The
+      # steps that need cargo itself run only when the classifier's
+      # rust_contracts_required says the change can affect them.
+      - name: Provision xtask
+        uses: ./.github/actions/provision-xtask
       # The pinned toolchain file makes rustup provision the exact nightly
       # rustfmt contributors run locally before the check executes, so a
       # formatting failure is never a version disagreement between the
       # runner image and the repository pin. First, so a formatting slip
       # fails in seconds instead of after the contracts compile.
       - name: Check Rust formatting
+        if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
         run: |
           cargo fmt --all -- --check
         timeout-minutes: 3
@@ -879,7 +889,38 @@ jobs:
       - name: Run pull request policy contracts
         run: node --test --test-reporter=spec .github/scripts/pull-request-issue-compliance.test.js .github/scripts/pull-request-issue-compliance-publish.test.js
         timeout-minutes: 2
+      # The contract tests compile xtask's test targets. They compile through
+      # the store of xtask's dependency objects that the default branch saves
+      # (provision-xtask), restored here and never saved: without it every
+      # run downloaded the crates and compiled them all again.
+      - name: Provision pinned sccache for the contract tests
+        if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: sccache@0.19.0
+          fallback: none
+      - name: Restore xtask dependency objects for the contract tests
+        if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
+        uses: ./.github/actions/astronomical-cache
+        with:
+          operation: restore
+          owner: xtask-sccache
+          path: ~/.astronomical-ci/xtask-sccache
+          key: astronomical-v2-xtask-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            astronomical-v2-xtask-sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'third-party/tool-pins/Cargo.toml') }}-
+      # sccache refuses incremental compilation; the cap matches the store's.
+      - name: Compile the contract tests through sccache
+        if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
+        run: |
+          {
+            printf 'RUSTC_WRAPPER=sccache\n'
+            printf 'SCCACHE_DIR=%s\n' "$HOME/.astronomical-ci/xtask-sccache"
+            printf 'SCCACHE_CACHE_SIZE=300M\n'
+            printf 'CARGO_INCREMENTAL=0\n'
+          } >> "$GITHUB_ENV"
       - name: Run workflow contracts
+        if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
         run: |
           cargo test --locked -p xtask --test workflow_structural_contract
           cargo test --locked -p xtask --test workflow_code_shape_ratchet_contract
@@ -902,10 +943,11 @@ jobs:
         timeout-minutes: 5
       # xtask's tests of the release speed ledgers and the reference set,
       # which read the files shipped under registry/release_speed. Here, on
-      # the lane every run has and that has already compiled xtask, so a pull
-      # request that only records a release's speed needs no macOS runner:
-      # one such pull request compiled and ran the whole workspace, about 11
-      # minutes, for a file only these tests read.
+      # the lane every run has, which compiles the contract tests for any such
+      # change (a ledger is a contract input), so a pull request that only
+      # records a release's speed needs no macOS runner: one such pull request
+      # compiled and ran the whole workspace, about 11 minutes, for a file
+      # only these tests read.
       - name: Run release speed ledger contracts
         if: ${{ needs.detect-changes.outputs.release_speed_check_required == 'true' }}
         run: |
@@ -921,49 +963,60 @@ jobs:
       # install-action verifies the cargo-crap release digest carried in the
       # pinned action commit; fallback none refuses an unverified binary.
       - name: Provision pinned cargo-crap
+        if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-crap@0.9.0
           fallback: none
       - name: Run code-shape ratchets
+        if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
         run: |
-          cargo xtask crap-baseline --against HEAD^1
-          cargo xtask check-duplication --against HEAD^1 --top 10
+          xtask crap-baseline --against HEAD^1
+          xtask check-duplication --against HEAD^1 --top 10
         timeout-minutes: 3
       # The pyramid count over this repository is local-only (cargo xtask
       # tier-pyramid); its behavior on a fixture tree is an xtask unit test.
-      - name: Run repository contracts
+      # These three run cargo, so they need the toolchain.
+      - name: Run Rust repository contracts
+        if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
         run: |
-          # Every cargo command cited in Markdown must exist; `cargo
-          # measure-...` names a family of aliases.
-          cargo xtask check-cargo-citations
           # Every alias must expand the same with .cargo/config.toml found
           # twice in cargo's config ancestry, as in a nested worktree.
           cargo test --locked -p xtask --test cargo_alias_nested_config_contract
           # The pre-commit source-size check through a real git index; its
           # rules are xtask unit tests on the macOS build job.
           cargo test --locked -p xtask --test integration_source_size_journeys
-          cargo xtask check-test-channel-isolation
-          cargo xtask check-architecture
+          # Reads the crate graph through `cargo metadata`.
+          xtask check-architecture
+        timeout-minutes: 5
+      - name: Report compiler cache use
+        if: ${{ always() && needs.detect-changes.outputs.rust_contracts_required == 'true' }}
+        run: sccache --show-stats || true
+      # These read files only, so they run on every change, toolchain or not.
+      - name: Run file contracts
+        run: |
+          # Every cargo command cited in Markdown must exist; `cargo
+          # measure-...` names a family of aliases.
+          xtask check-cargo-citations
+          xtask check-test-channel-isolation
           # Metal kernel naming and no kernel declared from Rust text; the
           # offline compile needs Apple's compiler and runs on the macOS
           # Neural Engine lane.
-          cargo xtask check-metal-kernels --skip-compile
+          xtask check-metal-kernels --skip-compile
           # Every website page carries the one shared header and footer;
           # a page edited by hand fails here until `cargo xtask site-layout`
           # has rewritten it.
-          cargo xtask site-layout --check
+          xtask site-layout --check
           # The skill published under site/skill must match skill/astronomical;
           # a skill edit fails here until `cargo xtask skill-site` has run. It
           # also checks the skill against the CLI's help and the engine's
           # compiled-in file list, reading files only, so a change to skill/
           # alone (classification skill_only) needs none of the macOS lanes.
-          cargo xtask skill-site --check
+          xtask skill-site --check
           # Every relative link and asset reference in the website must name
-          # a published file. It runs here rather than in the static job
-          # because this job has already compiled xtask.
-          cargo xtask check-site-links
-        timeout-minutes: 5
+          # a published file.
+          xtask check-site-links
+        timeout-minutes: 3
 
   # The release catalog and its parser, on Linux. The engine compiles the
   # catalog in, so a catalog edit is a code change; but the parser lives in its

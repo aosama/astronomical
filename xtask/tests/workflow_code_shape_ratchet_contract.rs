@@ -1,7 +1,9 @@
 //! The code-shape ratchet backstop contract: the Linux config-contracts lane
-//! must run the complexity ratchet (`cargo xtask crap-baseline`) and the
-//! duplication ratchet (`cargo xtask check-duplication`) against the base
-//! commit, with a SHA-verified cargo-crap. The git hooks run both first, but
+//! must run the complexity ratchet (`xtask crap-baseline`) and the
+//! duplication ratchet (`xtask check-duplication`) against the base commit,
+//! from the provisioned xtask binary, with a SHA-verified cargo-crap, on
+//! every change that touches anything but content, documentation and the
+//! skill. The git hooks run both first, but
 //! a checkout whose hooks path names a missing folder runs no hook at all and
 //! says nothing; six grown functions reached main that way on 2026-11-22.
 //! Without this contract the backstop could be dropped or commented out and
@@ -17,11 +19,17 @@ use serde_yaml::Value;
 
 const CONFIG_CONTRACTS_JOB: &str = "config-contracts";
 const PROVISION_STEP_NAME: &str = "Provision pinned cargo-crap";
+const PROVISION_XTASK_STEP_NAME: &str = "Provision xtask";
 const RATCHET_STEP_NAME: &str = "Run code-shape ratchets";
 const INSTALL_ACTION: &str = "taiki-e/install-action";
 const CARGO_CRAP_TOOL_PREFIX: &str = "cargo-crap@";
-const COMPLEXITY_RATCHET_COMMAND: &str = "cargo xtask crap-baseline --against HEAD^1";
-const DUPLICATION_RATCHET_COMMAND: &str = "cargo xtask check-duplication --against HEAD^1";
+const COMPLEXITY_RATCHET_COMMAND: &str = "xtask crap-baseline --against HEAD^1";
+const DUPLICATION_RATCHET_COMMAND: &str = "xtask check-duplication --against HEAD^1";
+/// The one condition the ratchets may carry: the classifier's verdict that
+/// the change can touch Rust. Any other condition could skip them on a
+/// change they must judge.
+const RUST_CONTRACTS_GATE: &str =
+    "${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}";
 
 /// Whether `run_text` runs `command` on a line that is not commented out.
 fn runs_command(run_text: &str, command: &str) -> bool {
@@ -75,10 +83,32 @@ fn should_run_both_ratchets_against_the_base_commit_on_the_config_lane() {
     assert!(runs_command(ratchet_text, COMPLEXITY_RATCHET_COMMAND));
     assert!(runs_command(ratchet_text, DUPLICATION_RATCHET_COMMAND));
     assert!(
+        position_of_step(&job_steps, PROVISION_XTASK_STEP_NAME)
+            < position_of_step(&job_steps, RATCHET_STEP_NAME),
+        "the ratchets run from the provisioned xtask binary"
+    );
+    assert!(
         position_of_step(&job_steps, PROVISION_STEP_NAME)
             < position_of_step(&job_steps, RATCHET_STEP_NAME),
         "cargo-crap must be provisioned before the ratchets run"
     );
+}
+
+#[test]
+fn should_skip_the_ratchets_only_when_the_change_cannot_touch_rust() {
+    let workflow = workflow_contract();
+    let job_steps = steps_of(
+        required_job(&workflow, CONFIG_CONTRACTS_JOB),
+        CONFIG_CONTRACTS_JOB,
+    );
+    for step_name in [PROVISION_STEP_NAME, RATCHET_STEP_NAME] {
+        let job_step = find_step_by_name(&job_steps, step_name);
+        assert_eq!(
+            required_text(job_step, "if", step_name),
+            RUST_CONTRACTS_GATE,
+            "{step_name}"
+        );
+    }
 }
 
 #[test]
@@ -124,12 +154,11 @@ fn should_provision_cargo_crap_through_a_sha_pinned_verified_install_action() {
 
 #[test]
 fn should_not_count_a_commented_out_or_missing_ratchet_as_running() {
-    let ratchet_text =
-        "# cargo xtask crap-baseline --against HEAD^1\ncargo xtask notices --check\n";
+    let ratchet_text = "# xtask crap-baseline --against HEAD^1\nxtask notices --check\n";
     assert!(!runs_command(ratchet_text, COMPLEXITY_RATCHET_COMMAND));
     assert!(!runs_command("", DUPLICATION_RATCHET_COMMAND));
     assert!(runs_command(
-        "  cargo xtask check-duplication --against HEAD^1 --top 10\n",
+        "  xtask check-duplication --against HEAD^1 --top 10\n",
         DUPLICATION_RATCHET_COMMAND
     ));
 }

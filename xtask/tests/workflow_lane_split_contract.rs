@@ -629,7 +629,8 @@ fn should_run_every_xtask_test_target_in_ci() {
         "config-contracts",
     );
     let config_step = find_step_by_name(&config_steps, "Run workflow contracts");
-    let repository_contracts_step = find_step_by_name(&config_steps, "Run repository contracts");
+    let repository_contracts_step =
+        find_step_by_name(&config_steps, "Run Rust repository contracts");
     let neural_engine_steps = steps_of(required_job(&workflow, "neural-engine"), "neural-engine");
     let xtask_tests_step =
         find_step_by_name(&neural_engine_steps, "Run the xtask unit and journey tests");

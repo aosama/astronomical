@@ -308,9 +308,54 @@ fn should_provision_after_checkout_and_before_every_direct_xtask_command() {
         }
     }
     assert_eq!(
-        provisioning_job_count, 3,
-        "the classifier, the macOS build and the changed-part lane provision the binary"
+        provisioning_job_count, 4,
+        "the classifier, the contracts lane, the macOS build and the changed-part lane \
+         provision the binary"
     );
+}
+
+const CONTRACTS_JOB_ID: &str = "config-contracts";
+
+/// Whether a run script calls `cargo xtask` on a line that is not a comment.
+fn compiles_xtask_to_run_it(run_text: &str) -> bool {
+    for run_line in run_text.lines() {
+        let trimmed_line = run_line.trim_start();
+        if !trimmed_line.starts_with('#') && trimmed_line.contains("cargo xtask ") {
+            return true;
+        }
+    }
+    false
+}
+
+/// `cargo xtask` on the contracts lane compiled xtask on every run, a markdown change
+/// included: with the toolchain and crate downloads, about 50 of the job's 85 seconds.
+/// Its file checks run from the provisioned binary instead.
+#[test]
+fn should_run_every_contracts_lane_check_on_the_provisioned_binary() {
+    let workflow = workflow_contract();
+    let lane_steps = steps_of(required_job(&workflow, CONTRACTS_JOB_ID), CONTRACTS_JOB_ID);
+    for lane_step in lane_steps {
+        let run_text = lane_step.get("run").and_then(Value::as_str).unwrap_or("");
+        assert!(
+            !compiles_xtask_to_run_it(run_text),
+            "{CONTRACTS_JOB_ID} compiles xtask in: {run_text}"
+        );
+    }
+}
+
+#[test]
+fn should_tell_a_compiled_xtask_call_from_a_comment_or_the_binary() {
+    assert!(compiles_xtask_to_run_it(
+        "cargo xtask site-layout --check\n"
+    ));
+    assert!(compiles_xtask_to_run_it(
+        "  echo ok\n  cargo xtask skill-site --check"
+    ));
+    assert!(!compiles_xtask_to_run_it(
+        "# until `cargo xtask skill-site` has run\n"
+    ));
+    assert!(!compiles_xtask_to_run_it("xtask site-layout --check\n"));
+    assert!(!compiles_xtask_to_run_it(""));
 }
 
 const CHANGED_PART_JOB_ID: &str = "neural-engine";

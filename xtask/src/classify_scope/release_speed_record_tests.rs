@@ -1,14 +1,7 @@
-use super::{ChangeScopeVerdict, CiEvent, classify_change_scope};
+use super::CiEvent;
+use super::classifier_test_support::verdict_for;
 
 const LEDGER_PATH: &str = "registry/release_speed/0.2.140.json";
-
-fn verdict_for(event: CiEvent, changed_paths: &[&str]) -> ChangeScopeVerdict {
-    let owned_paths: Vec<String> = changed_paths
-        .iter()
-        .map(|changed_path| (*changed_path).to_owned())
-        .collect();
-    classify_change_scope(event, &owned_paths, false, false)
-}
 
 #[test]
 fn should_check_a_new_ledger_alone_without_the_macos_lanes_on_a_pull_request_and_its_merge() {
