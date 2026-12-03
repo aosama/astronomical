@@ -1,6 +1,6 @@
 # Store listing text
 
-Read from the App Store Connect record on 2026-11-14 (English, United States). The record is the source of truth; when the listing changes there, change it here in the same piece of work.
+Read from the App Store Connect record on 2026-12-02 (English, United States). The record is the source of truth; when the listing changes there, change it here in the same piece of work.
 
 Every sentence is a promise App Review may try. Add one only after doing it on screen in the sandboxed build.
 
@@ -10,7 +10,9 @@ Astronomical: Local AI
 
 ## Subtitle
 
-Run AI models on your Mac
+Private AI on your computer
+
+It names no Apple product. App Review refused "Run AI models on your Mac" under guideline 5.2.5 (2026-12-02); see "Words App Review has refused" in `SKILL.md`.
 
 ## Promotional text
 
@@ -35,7 +37,7 @@ A MODEL FOR EVERY MAC
 Browse a curated catalog of open models. Each one is described in plain words, with its size and how well it will run on your Mac. One click to download, and you can switch models whenever you like.
 
 BUILT FOR DEVELOPERS TOO
-A local, OpenAI-compatible API lets your coding agent or your own tools use the model on your Mac in place of a cloud service.
+A local API that works with popular coding agents and tools lets them use the model on your computer in place of a cloud service.
 
 PRIVATE BY DESIGN
 Your prompts, files and pictures stay on your Mac. No analytics. No ads. The only thing Astronomical downloads is the models you choose.
