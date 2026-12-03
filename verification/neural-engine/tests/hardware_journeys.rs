@@ -33,6 +33,12 @@
 //!   bar; `should_compare_inexact_forms` prints the forms that were inexact
 //!   beside their replacements. Needs `--configuration` naming
 //!   Ternary-Bonsai-2-2B as `model_directory`; under ten seconds each.
+//! - `should_run_one_bonsai_attention_layer` and
+//!   `should_run_each_bonsai_attention_primitive`: rung 3b of #2900, layer 3
+//!   (full attention) as a 512-token prompt program and a one-token reply
+//!   program over 1,024 context slots against today's GPU engine, and each
+//!   primitive attention adds alone. Same `--configuration`; about ten
+//!   seconds each.
 //! - `should_run_one_bonsai_deltanet_layer`: rung 3 itself, layer 0 as a
 //!   512-token prompt program and a one-token reply program against today's GPU
 //!   engine; same configuration, about six seconds.

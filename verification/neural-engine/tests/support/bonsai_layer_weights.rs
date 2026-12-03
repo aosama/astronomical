@@ -11,7 +11,7 @@
 //! `merged_weight_count` reports any weight that moved.
 
 use astronomical_neural_engine_research::deltanet_layer_reference::{
-    DeltaNetLayerReferenceShape, DeltaNetLayerReferenceWeights,
+    DeltaNetLayerReferenceShape, DeltaNetLayerReferenceWeights, MlpReferenceWeights,
 };
 use neural_engine::documents::decoder_layer::decoder_mlp::DecoderMlpWeights;
 use neural_engine::documents::decoder_layer::deltanet_layer::DeltaNetLayerWeights;
@@ -25,8 +25,8 @@ use super::ternary_checkpoint::{TernaryCheckpoint, TernaryProjection};
 
 pub(crate) const HIDDEN_CHANNELS: usize = 2048;
 pub(crate) const INTERMEDIATE_CHANNELS: usize = 6144;
-const ROTATION_BLOCK_SIZE: usize = 512;
-const RMS_NORM_EPSILON: f32 = 1.0e-6;
+pub(crate) const ROTATION_BLOCK_SIZE: usize = 512;
+pub(crate) const RMS_NORM_EPSILON: f32 = 1.0e-6;
 const CONTRACTION_PART_WIDTH: usize = 2048;
 const ROWS_PER_LOOKUP_TABLE: usize = 8;
 pub(crate) const RECURRENCE_CHUNK_TOKEN_COUNT: usize = 64;
@@ -55,7 +55,6 @@ pub(crate) fn bonsai_layer_shape(token_count: usize) -> DecoderLayerShape {
 /// Every weight of one DeltaNet layer, owned, in the program's form.
 pub(crate) struct BonsaiDeltaNetLayer {
     input_norm_gain: Vec<f32>,
-    post_mixer_norm_gain: Vec<f32>,
     query_key_value_and_gate: Vec<SharedLookupTables>,
     update_logit_weight: Vec<f32>,
     decay_input_weight: Vec<f32>,
@@ -64,11 +63,9 @@ pub(crate) struct BonsaiDeltaNetLayer {
     convolution_weight: Vec<f32>,
     head_norm_gain: Vec<f32>,
     output_projection: Vec<SharedLookupTables>,
-    gate_and_up: Vec<SharedLookupTables>,
-    down: Vec<SharedLookupTables>,
     hidden_signs: Vec<f32>,
     value_signs: Vec<f32>,
-    intermediate_signs: Vec<f32>,
+    mlp: BonsaiMlp,
     /// The same projections dense in f32, for the fp32 reference.
     dense_projections: DenseProjections,
     /// Weights a lookup table could not hold exactly; zero on Bonsai 2B.
@@ -79,8 +76,60 @@ pub(crate) struct BonsaiDeltaNetLayer {
 struct DenseProjections {
     query_key_value_and_gate: Vec<f32>,
     output_projection: Vec<f32>,
-    gate_and_up: Vec<f32>,
-    down: Vec<f32>,
+}
+
+/// One layer's MLP, which DeltaNet and full-attention layers hold alike.
+pub(crate) struct BonsaiMlp {
+    post_mixer_norm_gain: Vec<f32>,
+    gate_and_up: Vec<SharedLookupTables>,
+    down: Vec<SharedLookupTables>,
+    hidden_signs: Vec<f32>,
+    intermediate_signs: Vec<f32>,
+    dense_gate_and_up: Vec<f32>,
+    dense_down: Vec<f32>,
+    pub(crate) merged_weight_count: usize,
+}
+
+impl BonsaiMlp {
+    pub(crate) fn read(checkpoint: &mut TernaryCheckpoint, layer_index: usize) -> Self {
+        let mlp = checkpoint.mlp_layer(layer_index);
+        // One rotation serves the gate and the up projection, which holds
+        // only because the checkpoint gives them the same signs.
+        assert_eq!(mlp.gate.signs, mlp.up.signs);
+        let (gate_and_up, gate_and_up_merges) = lookup_table_parts(&[&mlp.gate, &mlp.up]);
+        let (down, down_merges) = lookup_table_parts(&[&mlp.down]);
+        Self {
+            post_mixer_norm_gain: checkpoint
+                .layer_values(layer_index, "post_attention_layernorm.weight"),
+            gate_and_up,
+            down,
+            dense_gate_and_up: dense_rows(&[&mlp.gate, &mlp.up]),
+            dense_down: dense_rows(&[&mlp.down]),
+            hidden_signs: mlp.gate.signs,
+            intermediate_signs: mlp.down.signs,
+            merged_weight_count: gate_and_up_merges + down_merges,
+        }
+    }
+
+    pub(crate) fn weights(&self) -> DecoderMlpWeights<'_> {
+        DecoderMlpWeights {
+            post_mixer_norm_gain: &self.post_mixer_norm_gain,
+            gate_and_up: &self.gate_and_up,
+            down: &self.down,
+            hidden_signs: &self.hidden_signs,
+            intermediate_signs: &self.intermediate_signs,
+        }
+    }
+
+    pub(crate) fn reference_weights(&self) -> MlpReferenceWeights<'_> {
+        MlpReferenceWeights {
+            post_mixer_norm_gain: &self.post_mixer_norm_gain,
+            gate_and_up: &self.dense_gate_and_up,
+            down: &self.dense_down,
+            hidden_signs: &self.hidden_signs,
+            intermediate_signs: &self.intermediate_signs,
+        }
+    }
 }
 
 impl BonsaiDeltaNetLayer {
@@ -88,26 +137,20 @@ impl BonsaiDeltaNetLayer {
         let query_key_value = checkpoint.projection(layer_index, "linear_attn.in_proj_qkv");
         let output_gate = checkpoint.projection(layer_index, "linear_attn.in_proj_z");
         let output_projection = checkpoint.projection(layer_index, "linear_attn.out_proj");
-        let mlp = checkpoint.mlp_layer(layer_index);
+        let mlp = BonsaiMlp::read(checkpoint, layer_index);
         // One rotation serves every projection reading the same activation,
         // which holds only because the checkpoint gives them the same signs.
         assert_eq!(query_key_value.signs, output_gate.signs);
-        assert_eq!(mlp.gate.signs, mlp.up.signs);
+        assert_eq!(query_key_value.signs, mlp.hidden_signs);
         let (query_key_value_and_gate, mixer_input_merges) =
             lookup_table_parts(&[&query_key_value, &output_gate]);
         let (output_parts, output_merges) = lookup_table_parts(&[&output_projection]);
-        let (gate_and_up, gate_and_up_merges) = lookup_table_parts(&[&mlp.gate, &mlp.up]);
-        let (down, down_merges) = lookup_table_parts(&[&mlp.down]);
         let dense_projections = DenseProjections {
             query_key_value_and_gate: dense_rows(&[&query_key_value, &output_gate]),
             output_projection: dense_rows(&[&output_projection]),
-            gate_and_up: dense_rows(&[&mlp.gate, &mlp.up]),
-            down: dense_rows(&[&mlp.down]),
         };
         Self {
             input_norm_gain: checkpoint.layer_values(layer_index, "input_layernorm.weight"),
-            post_mixer_norm_gain: checkpoint
-                .layer_values(layer_index, "post_attention_layernorm.weight"),
             update_logit_weight: checkpoint
                 .layer_values(layer_index, "linear_attn.in_proj_b.weight"),
             decay_input_weight: checkpoint
@@ -118,16 +161,11 @@ impl BonsaiDeltaNetLayer {
             head_norm_gain: checkpoint.layer_values(layer_index, "linear_attn.norm.weight"),
             query_key_value_and_gate,
             output_projection: output_parts,
-            gate_and_up,
-            down,
             hidden_signs: query_key_value.signs,
             value_signs: output_projection.signs,
-            intermediate_signs: mlp.down.signs,
+            merged_weight_count: mixer_input_merges + output_merges + mlp.merged_weight_count,
+            mlp,
             dense_projections,
-            merged_weight_count: mixer_input_merges
-                + output_merges
-                + gate_and_up_merges
-                + down_merges,
         }
     }
 
@@ -146,13 +184,7 @@ impl BonsaiDeltaNetLayer {
                 hidden_signs: &self.hidden_signs,
                 value_signs: &self.value_signs,
             },
-            mlp: DecoderMlpWeights {
-                post_mixer_norm_gain: &self.post_mixer_norm_gain,
-                gate_and_up: &self.gate_and_up,
-                down: &self.down,
-                hidden_signs: &self.hidden_signs,
-                intermediate_signs: &self.intermediate_signs,
-            },
+            mlp: self.mlp.weights(),
         }
     }
 }
@@ -160,9 +192,10 @@ impl BonsaiDeltaNetLayer {
 /// The same weights for the fp32 reference, projections dense.
 impl BonsaiDeltaNetLayer {
     pub(crate) fn reference_weights(&self) -> DeltaNetLayerReferenceWeights<'_> {
+        let mlp = self.mlp.reference_weights();
         DeltaNetLayerReferenceWeights {
             input_norm_gain: &self.input_norm_gain,
-            post_mixer_norm_gain: &self.post_mixer_norm_gain,
+            post_mixer_norm_gain: mlp.post_mixer_norm_gain,
             query_key_value_and_gate: &self.dense_projections.query_key_value_and_gate,
             update_logit_weight: &self.update_logit_weight,
             decay_input_weight: &self.decay_input_weight,
@@ -171,11 +204,11 @@ impl BonsaiDeltaNetLayer {
             convolution_weight: &self.convolution_weight,
             head_norm_gain: &self.head_norm_gain,
             output_projection: &self.dense_projections.output_projection,
-            gate_and_up: &self.dense_projections.gate_and_up,
-            down: &self.dense_projections.down,
+            gate_and_up: mlp.gate_and_up,
+            down: mlp.down,
             hidden_signs: &self.hidden_signs,
             value_signs: &self.value_signs,
-            intermediate_signs: &self.intermediate_signs,
+            intermediate_signs: mlp.intermediate_signs,
         }
     }
 }
@@ -195,7 +228,7 @@ pub(crate) fn bonsai_reference_shape(token_count: usize) -> DeltaNetLayerReferen
 }
 
 /// The projections' rows stacked in order as f32.
-fn dense_rows(projections: &[&TernaryProjection]) -> Vec<f32> {
+pub(crate) fn dense_rows(projections: &[&TernaryProjection]) -> Vec<f32> {
     let mut stacked_rows = Vec::new();
     for projection in projections {
         stacked_rows.extend(f16_bits_slice_to_f32(&projection.fp16_weights()));
@@ -206,7 +239,9 @@ fn dense_rows(projections: &[&TernaryProjection]) -> Vec<f32> {
 /// The projections' rows stacked in order, cut into contraction parts of
 /// `CONTRACTION_PART_WIDTH` inputs, each encoded as shared lookup tables.
 /// Returns the parts and how many weights their tables merged.
-fn lookup_table_parts(projections: &[&TernaryProjection]) -> (Vec<SharedLookupTables>, usize) {
+pub(crate) fn lookup_table_parts(
+    projections: &[&TernaryProjection],
+) -> (Vec<SharedLookupTables>, usize) {
     let input_channels = projections[0].input_channels;
     let mut stacked_rows = Vec::new();
     let mut row_count = 0;

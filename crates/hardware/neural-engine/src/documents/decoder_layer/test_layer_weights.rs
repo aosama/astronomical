@@ -1,11 +1,14 @@
 //! A tiny DeltaNet layer for the builders' tests: hidden 8, one head of 4,
-//! a kernel of 2, rotation blocks of 4, an MLP of 8. Every ternary projection
+//! a kernel of 2, rotation blocks of 4, an MLP of 8. The tiny full-attention
+//! layer beside it has two query heads of 4 over one key-value head. Every ternary projection
 //! holds `{−0.5, 0, 0.5}`, which a shared table holds exactly.
 
+use super::attention_layer::AttentionLayerWeights;
+use super::attention_mixer::AttentionMixerWeights;
 use super::decoder_mlp::DecoderMlpWeights;
 use super::deltanet_layer::DeltaNetLayerWeights;
 use super::deltanet_mixer::DeltaNetMixerWeights;
-use super::layer_shape::{DecoderLayerShape, DeltaNetMixerShape};
+use super::layer_shape::{AttentionMixerShape, DecoderLayerShape, DeltaNetMixerShape};
 use crate::documents::gated_delta_layout::GatedDeltaHeads;
 use crate::weights::half_precision::f32_slice_to_f16_bits;
 use crate::weights::shared_lookup_tables::SharedLookupTables;
@@ -96,6 +99,64 @@ impl TinyLayer {
                 output_projection: &self.output_projection,
                 hidden_signs: &self.signs,
                 value_signs: &self.signs[..value_dimension],
+            },
+            mlp: DecoderMlpWeights {
+                post_mixer_norm_gain: &self.unit_gains,
+                gate_and_up: &self.gate_and_up,
+                down: &self.down,
+                hidden_signs: &self.signs,
+                intermediate_signs: &self.signs,
+            },
+        }
+    }
+}
+
+/// Two query heads of 4 over one key-value head, the first 2 dimensions of a
+/// head turning with position, and `context_token_count` context slots.
+pub(super) fn tiny_attention_shape(context_token_count: usize) -> AttentionMixerShape {
+    AttentionMixerShape {
+        query_head_count: 2,
+        key_value_head_count: 1,
+        head_dimension: 4,
+        rotary_dimension: 2,
+        context_token_count,
+    }
+}
+
+/// Owns everything a tiny full-attention layer's weights borrow.
+pub(super) struct TinyAttentionLayer {
+    pub(super) unit_gains: Vec<f32>,
+    pub(super) signs: Vec<f32>,
+    pub(super) query_key_value: Vec<SharedLookupTables>,
+    pub(super) output_projection: Vec<SharedLookupTables>,
+    pub(super) gate_and_up: Vec<SharedLookupTables>,
+    pub(super) down: Vec<SharedLookupTables>,
+}
+
+impl TinyAttentionLayer {
+    pub(super) fn new() -> Self {
+        let mixer_shape = tiny_attention_shape(0);
+        Self {
+            unit_gains: vec![1.0; HIDDEN],
+            signs: vec![1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, -1.0],
+            query_key_value: vec![ternary_tables(mixer_shape.projected_channels(), HIDDEN)],
+            output_projection: vec![ternary_tables(HIDDEN, mixer_shape.query_channels())],
+            gate_and_up: vec![ternary_tables(2 * INTERMEDIATE, HIDDEN)],
+            down: vec![ternary_tables(HIDDEN, INTERMEDIATE)],
+        }
+    }
+
+    pub(super) fn weights(&self) -> AttentionLayerWeights<'_> {
+        let head_dimension = tiny_attention_shape(0).head_dimension;
+        AttentionLayerWeights {
+            input_norm_gain: &self.unit_gains,
+            mixer: AttentionMixerWeights {
+                query_key_value: &self.query_key_value,
+                query_norm_gain: &self.unit_gains[..head_dimension],
+                key_norm_gain: &self.unit_gains[..head_dimension],
+                output_projection: &self.output_projection,
+                hidden_signs: &self.signs,
+                attended_signs: &self.signs,
             },
             mlp: DecoderMlpWeights {
                 post_mixer_norm_gain: &self.unit_gains,

@@ -10,6 +10,7 @@
 //! `experiments.md` beside this crate logs the A/B series run on real models.
 
 pub mod accelerate_reference;
+pub mod attention_layer_reference;
 pub mod deltanet_layer_reference;
 pub mod gated_delta_reference;
 pub mod grouped_error;

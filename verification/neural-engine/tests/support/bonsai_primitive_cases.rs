@@ -4,6 +4,7 @@
 //! bar every primitive is held to.
 
 use std::error::Error;
+use std::time::Instant;
 
 use astronomical_neural_engine_research::deltanet_layer_reference::{
     RecurrenceInputValues, channel_rms_norm, hadamard_rotated as exact_rotation, project,
@@ -27,7 +28,9 @@ use super::bonsai_layer_weights::{
     BonsaiDeltaNetLayer, DELTANET_MIXER_SHAPE, HIDDEN_CHANNELS, RECURRENCE_CHUNK_TOKEN_COUNT,
     bonsai_layer_shape, bonsai_reference_shape,
 };
-use super::primitive_case::{ExpectedOutput, PrimitiveCase, PrimitiveOutcome, primitive_input};
+use super::primitive_case::{
+    ExpectedOutput, PrimitiveCase, PrimitiveOutcome, primitive_input, run_primitive_case,
+};
 use super::ternary_checkpoint::TernaryCheckpoint;
 
 pub(crate) const LOG_LABEL: &str = "bonsai-primitive";
@@ -71,6 +74,37 @@ pub(crate) fn exact_layer_values()
         &hidden_states,
     )?;
     Ok((layer, layer_values))
+}
+
+/// A primitive's name and the function building its case from a layer's
+/// exact values and weights.
+pub(crate) type NamedCase<Values, Layer> = (
+    &'static str,
+    fn(&Values, &Layer) -> Result<PrimitiveCase, Box<dyn Error>>,
+);
+
+/// Builds and runs every case in turn, printing progress, and returns how
+/// many primitives are off the Neural Engine or inexact.
+pub(crate) fn run_primitive_cases<Values, Layer>(
+    cases: &[NamedCase<Values, Layer>],
+    values: &Values,
+    layer: &Layer,
+    started_at: Instant,
+) -> Result<usize, Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let mut outcomes = Vec::with_capacity(cases.len());
+    for (case_index, (primitive_name, build_case)) in cases.iter().enumerate() {
+        let case = build_case(values, layer)?;
+        let outcome = run_primitive_case(primitive_name, case, directory.path(), LOG_LABEL)?;
+        eprintln!(
+            "[{LOG_LABEL}] progress: {} of {} primitives, {:.0} s elapsed",
+            case_index + 1,
+            cases.len(),
+            started_at.elapsed().as_secs_f64()
+        );
+        outcomes.push(outcome);
+    }
+    Ok(print_verdicts(&outcomes))
 }
 
 /// One line a primitive, and how many are off the Neural Engine or inexact.

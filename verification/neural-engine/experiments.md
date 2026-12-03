@@ -282,3 +282,42 @@ Still open after this rung:
 - The gains (16 for the values, 64 before two projections) were chosen on layer 0 and one prompt. Rung 4 has to check every layer for overflow and for inputs that are still too small.
 - `reduce_mean` and `layer_norm` may be accurate after all, and would be fewer operations than the norm kept.
 
+### Rung 3b: one real full-attention layer
+
+`should_run_one_bonsai_attention_layer_on_the_neural_engine` runs layer 3, the first of Bonsai 2B's six full-attention layers, as one program: the input norm, the Prism rotation, one stacked ternary projection for queries, output gate, keys and values, the per-head norms, the rotary position turn, causal grouped-query attention, the sigmoid output gate, the output projection and the MLP. The reference is again today's GPU engine running the same layer from the same input, over the coding fixture's first 513 tokens. An exact fp32 version of the layer (`attention_layer_reference`) agrees with the GPU to cosine 1.000000. Measured on an M5 Pro:
+
+| Program | Where Core ML put it | Cosine against the GPU | Median prediction |
+| --- | --- | ---: | ---: |
+| Prompt: 512 tokens with no context, 353 written operations, 175 compiled | Neural Engine, 100% of estimated cost | 0.999999 | 8.0 ms, about 64,000 tokens a second for this layer |
+| Reply: token 513 over 1,024 context slots, 512 of them holding the prompt program's keys and values, 378 written, 186 compiled | Neural Engine, 100% | 1.000000 | 0.92 ms, about 1,080 tokens a second for this layer |
+
+Loading takes 1.0 s for the prompt program and 0.7 s for the reply program. No weight of layer 3 was merged by its lookup tables. Both programs passed on their first run: the rules rung 3 found (the accurate sigmoid, the projection's input gain, matmul projections) were written in from the start.
+
+How the layer is written:
+
+- **Fixed-size key-value state.** A program is written for a number of context slots. It reads the earlier tokens' keys and values from two inputs of that size and a mask of one number a slot: 0 for a slot holding a token, −10,000 for an empty one. It returns its own tokens' keys and values, and the CPU copies them into the next free slots (`attention_context_slots.rs`). The slots are never copied inside the program: their scores are one matmul and their share of the attended values another, so a reply token costs two matmuls over the context and nothing that grows.
+- **Rotary positions are inputs.** The cosines and sines of a program's own tokens are two small inputs (32 numbers a token) the CPU fills, so one program serves every position. Keys are stored already turned.
+- **Tokens stay on the last axis and the softmax runs over axis 1**, the layout the Neural Engine's own operations use. Query heads are grouped by the key-value head they read (four each), so the whole attention is two batched matmuls and one softmax.
+
+Each primitive attention adds was then run alone by `should_run_each_bonsai_attention_primitive_on_the_neural_engine`, over layer 3's exact values, against the same bar of 2e-3:
+
+| Primitive, alone on the Neural Engine | Overall error | Typical vector |
+| --- | ---: | ---: |
+| Query, gate, key and value projection, 2,048 → 5,120 | 2.3e-4 | 2.5e-4 |
+| Query head RMS norm, 8 heads of 256 | 6.1e-4 | 4.9e-4 |
+| Rotary turn of the queries | 1.9e-4 | 0 (three quarters of a head does not turn) |
+| Causal attention over 512 tokens, no context | 7.5e-4 | 6.6e-4 |
+| Attention of 64 tokens over 1,024 slots holding 448 | 8.1e-4 | 7.0e-4 |
+| Sigmoid output gate | 5.2e-4 | 5.3e-4 |
+| Rotation before the output projection | 3.1e-4 | 3.1e-4 |
+| Output projection, 2,048 → 2,048, with the input gain | 2.1e-4 | 2.1e-4 |
+
+- **A one-token attention alone is placed on the CPU.** As a program of its own, one reply token over 1,024 slots is so small that Core ML puts all 30 operations on the CPU, each reported as one the Neural Engine could run. There the fp16 matmuls sum in fp16 and the result is 0.5 % off. Inside the whole layer the same operations run on the Neural Engine and the reply token matches the GPU to cosine 1.000000. The context case above therefore reads 64 tokens, which Core ML does place on the Neural Engine. Worth remembering at rung 4: a program has to be heavy enough for Core ML to choose the Neural Engine, and the CPU's fp16 is the less accurate of the two.
+- **The attended values needed no gain.** Attention weights are small, and a small weight times a small value could have fallen under fp16's floor as the recurrence's products did. On layer 3 it does not show: the values' rms is 0.096 into the output projection and the attention is within 7.5e-4 as it is.
+
+`attention_contracts` checks the attention and rotary programs on Core ML's CPU at small shapes against the fp32 reference (a prompt, a reply over partly empty slots, every slot empty, a later position), so the maths is checked on any Mac and in CI.
+
+Still open after this rung:
+
+- Only layer 3 and one prompt were measured. Rung 4 runs all six attention layers and prints each one's placement and cosine.
+- A prompt longer than one program needs the prompt program written with context slots as well, which the context case above shows the Neural Engine takes.

@@ -36,9 +36,7 @@ use crate::support::bonsai_layer_weights::{
     bonsai_reference_shape,
 };
 use crate::support::bonsai_primitive_cases::*;
-use crate::support::primitive_case::{
-    ExpectedOutput, PrimitiveCase, primitive_input, run_primitive_case,
-};
+use crate::support::primitive_case::{ExpectedOutput, PrimitiveCase, primitive_input};
 
 const PRIMITIVE_CASES: [(&str, CaseBuilder); 16] = [
     ("input_rms_norm", input_rms_norm),
@@ -72,20 +70,7 @@ fn should_run_each_bonsai_layer_primitive_on_the_neural_engine() -> Result<(), B
         "[{LOG_LABEL}] exact values of layer {DELTANET_LAYER_INDEX} over {TOKEN_COUNT} fixture tokens ready after {:.1} s",
         started_at.elapsed().as_secs_f64()
     );
-    let directory = tempfile::tempdir()?;
-    let mut outcomes = Vec::with_capacity(PRIMITIVE_CASES.len());
-    for (case_index, (primitive_name, build_case)) in PRIMITIVE_CASES.iter().enumerate() {
-        let case = build_case(&layer_values, &layer)?;
-        let outcome = run_primitive_case(primitive_name, case, directory.path(), LOG_LABEL)?;
-        eprintln!(
-            "[{LOG_LABEL}] progress: {} of {} primitives, {:.0} s elapsed",
-            case_index + 1,
-            PRIMITIVE_CASES.len(),
-            started_at.elapsed().as_secs_f64()
-        );
-        outcomes.push(outcome);
-    }
-    let failed_count = print_verdicts(&outcomes);
+    let failed_count = run_primitive_cases(&PRIMITIVE_CASES, &layer_values, &layer, started_at)?;
     assert_eq!(failed_count, 0, "{failed_count} primitives failed");
     Ok(())
 }

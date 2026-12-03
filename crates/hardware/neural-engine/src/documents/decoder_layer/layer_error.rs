@@ -33,6 +33,39 @@ pub enum DecoderLayerError {
         chunk_token_count: usize,
     },
     #[error(
+        "{rotary_dimension} rotary dimensions do not pair up inside a head of {head_dimension}"
+    )]
+    RotaryDimensionsOutsideHead {
+        rotary_dimension: usize,
+        head_dimension: usize,
+    },
+    #[error(
+        "{new_token_count} more tokens do not fit {slot_count} context slots holding \
+         {held_token_count}"
+    )]
+    ContextSlotsFull {
+        slot_count: usize,
+        held_token_count: usize,
+        new_token_count: usize,
+    },
+    #[error(
+        "{key_count} key values and {value_count} value values are not whole tokens of \
+         {key_value_channels} channels each"
+    )]
+    ContextTokensNotWhole {
+        key_count: usize,
+        value_count: usize,
+        key_value_channels: usize,
+    },
+    #[error(
+        "{query_head_count} query heads do not split evenly over {key_value_head_count} \
+         key-value heads"
+    )]
+    UnevenQueryGroups {
+        query_head_count: usize,
+        key_value_head_count: usize,
+    },
+    #[error(
         "the {weight_name} lookup tables cover {covered_inputs} inputs to {output_channels:?} \
          outputs, where the layer has {expected_inputs} inputs and {expected_outputs} outputs"
     )]

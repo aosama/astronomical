@@ -62,3 +62,16 @@ pub(crate) fn loaded_on_the_neural_engine(
     }
     Ok(program)
 }
+
+/// Loads `graph` for the CPU alone, which keeps a contract independent of the
+/// Neural Engine so it holds on any Mac.
+pub(crate) fn loaded_on_the_cpu(
+    graph: MilGraph,
+    directory: &Path,
+    stem: &str,
+) -> CoreMlGraphProgram {
+    let (interface, contents) = graph.finish().expect("a complete program");
+    let package_path = write_named_ml_package(directory, stem, &contents).expect("written");
+    CoreMlGraphProgram::load(&package_path, interface, CoreMlComputeUnits::CpuOnly)
+        .expect("Core ML compiles and loads the program")
+}
