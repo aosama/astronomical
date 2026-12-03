@@ -33,18 +33,21 @@ evidence behind it and the remaining work are in issue #2397.
 
 ## Keeping it true
 
-`cargo test -p astronomical-cli --test integration_tests astronomical_skill`
-checks the skill against the CLI. It fails when the skill names a command,
-subcommand or flag the help does not have, when a reference file is missing
+`cargo xtask skill-site --check` checks the skill. It fails when the skill
+names a command, subcommand or flag the CLI's help
+(`apps/astronomical-cli/src/arguments/help_text.txt`, the text
+`astronomical --help` prints) does not have, when a reference file is missing
 from the index or the index points to a missing one, when the index grows past
-its line budget, and when the description stops naming the abilities.
+its line budget, when the description stops naming the abilities, and when the
+site's copy is out of date. It reads files only, so it runs on every pull
+request in seconds, and a change to the skill alone needs no macOS build.
 
 The engine compiles the skill in and writes it to the app's state folder at
 every start (`apps/daemon/src/astronomical_skill.rs`), unless a newer skill
 downloaded from the website is already there. A reference file added
 or removed here must also be added to or removed from that file's
-`EMBEDDED_SKILL_FILES`; `cargo test -p astronomical-daemon --lib
-astronomical_skill` fails until the two match.
+`EMBEDDED_SKILL_FILES`; `cargo xtask skill-site --check` fails until the two
+match.
 
 ## Publishing an update
 
@@ -58,9 +61,8 @@ skill can improve without an app release.
    The site is published from `main`, so a skill that mentions something not
    released yet must name the upcoming version, or released apps would be
    told about a command they do not have.
-4. Run `cargo xtask skill-site`, which copies the skill to `site/skill` and
-   writes its manifest. `cargo xtask skill-site --check` fails in CI when the
-   site's copy is out of date.
+4. Run `cargo xtask skill-site`, which copies the skill to `site/skill`,
+   writes its manifest and reports any problem the check above finds.
 
 A test cannot notice a new ability the skill never mentions. Whenever a
 change adds, renames or removes a command or flag, changes how a coding tool or

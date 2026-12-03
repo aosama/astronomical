@@ -954,7 +954,10 @@ jobs:
           # has rewritten it.
           cargo xtask site-layout --check
           # The skill published under site/skill must match skill/astronomical;
-          # a skill edit fails here until `cargo xtask skill-site` has run.
+          # a skill edit fails here until `cargo xtask skill-site` has run. It
+          # also checks the skill against the CLI's help and the engine's
+          # compiled-in file list, reading files only, so a change to skill/
+          # alone (classification skill_only) needs none of the macOS lanes.
           cargo xtask skill-site --check
           # Every relative link and asset reference in the website must name
           # a published file. It runs here rather than in the static job
