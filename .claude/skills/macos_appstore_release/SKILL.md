@@ -45,6 +45,7 @@ Rules for the app record that must not change by accident:
 
 - **Availability excludes the European Union.** The account holder has declared to Apple that they do not distribute there. When availability is edited, all 27 member states stay unticked, automatic availability in future countries stays off, and "distribution in France" is answered "No".
 - **Availability excludes China mainland.** The account holder does not distribute there at all. It stays unticked whenever availability is edited.
+- **Availability excludes Afghanistan.** The account holder removed it (2026-12-02) after App Store Connect warned that local law bars apps in some categories there. It stays unticked.
 - **Listing text and screenshots** promise only what works in the sandboxed build. Before adding a promise, do it on screen in the store build.
 - **The privacy answer is "Data Not Collected".** It must change in the same release as any feature that sends data anywhere.
 - **Entitlements are part of the review.** A new entitlement needs a sentence in the review notes saying why.
@@ -78,7 +79,7 @@ Do not ask again. Change one only when the account holder says so.
 | Name | Astronomical: Local AI (the plain name was taken) |
 | Subtitle | Private AI on your computer (no Apple product name: see "Words App Review has refused") |
 | Price | Free |
-| Availability | 147 countries and regions. **The 27 European Union member states and China mainland are excluded**, and availability in future countries is off |
+| Availability | 146 countries and regions. **The 27 European Union member states, China mainland and Afghanistan are excluded**, and availability in future countries is off |
 | Trader status | Declared to Apple as not a trader and not distributing in the European Union |
 | Categories | Productivity first, Developer Tools second |
 | Copyright | 2026 Astronomical contributors |
@@ -99,6 +100,8 @@ The account holder declared to Apple that they do not distribute in the European
 ### The China mainland rule
 
 The account holder does not distribute in China mainland at all (decided 2026-12-02). Whenever availability is edited, China mainland stays unticked. App Store Connect shows China mainland requirements on the version page (a Security Assessment report and an AI-generated content service declaration with its filing); they apply only where the app is offered, so they need no answer. Hong Kong, Macau and Taiwan are separate storefronts and stay available.
+
+Afghanistan is excluded too (decided 2026-12-02): App Store Connect's availability page warns that, by local law, apps whose primary or secondary category is Entertainment, Lifestyle or Games are not sold there, and the account holder chose to leave it out altogether.
 
 ### The export declaration
 
@@ -246,7 +249,7 @@ One submission, 0.2.105 (build 2313), three rounds:
 | 1, automated (2026-11-15) | 2.4.5 Hardware Compatibility | The app holds `com.apple.security.network.server` and no matching functionality was found | A reply in the submission's messages saying the engine listens on 127.0.0.1 only and the chat window reaches it there. Accepted the same day ("We will continue the review") |
 | 2, a person (2026-12-02) | 5.2.5 Apple trademarks | "Terms for Mac in the app subtitle in an inappropriate manner" | A subtitle that names no Apple product |
 | 2, a person (2026-12-02) | 5 Legal, China mainland | The description said "OpenAI", which Apple ties to ChatGPT and does not allow in China mainland metadata | The developer line reworded without the name |
-| 3, at resubmission (2026-12-02) | China mainland compliance | "Unable to Add for Review": China mainland now requires proof of a completed Security Assessment and an AI-generated content service declaration with its filing | The account holder took China mainland out of availability (147 countries and regions left) |
+| 3, at resubmission (2026-12-02) | China mainland compliance | "Unable to Add for Review": China mainland now requires proof of a completed Security Assessment and an AI-generated content service declaration with its filing | The account holder took China mainland out of availability (147 countries and regions left; Afghanistan followed the same day, leaving 146) |
 
 What these rounds taught:
 
@@ -275,12 +278,12 @@ The account holder signs in themself, in the browser pane; then the pages can be
 - **The browser pane cannot attach files.** Upload and reorder screenshots through the App Store Connect API instead: reserve an `appScreenshots` entry in the version's `appScreenshotSets`, send the bytes to the address it returns, commit it with its checksum, then set the order on the set's relationship.
 - **A token for the API** comes from `xcrun altool --generate-jwt --apiKey KEY_ID --apiIssuer ISSUER_ID`. Reading the record through the API is the quickest way to learn its true state.
 - **Review notes cannot be saved without a review contact.** The contact is the account holder's own name, phone and email; they give them, and they are never written anywhere else.
-- Saving availability asks for confirmation of the country list. Count it: 147.
+- Saving availability asks for confirmation of the country list. Count it: 146.
 - **`form_input` on a field replaces its text** and is the reliable way to edit a listing field in the browser pane: read the field's current text first, change only the sentence in question, fill the field, press Save, then reload and read it back.
 - **The subtitle is not on the version page.** It is under General, App Information, with the name; the description, promotional text and keywords are on the version page. Each page has its own Save.
 - **The API does not expose App Review's messages.** They are read on the submission page, each message collapsed until clicked.
 - **Banners on the version page are requirements with dates.** On 2026-12-02 it showed two for China mainland (a Security Assessment and an AI-generated content declaration), which blocked the resubmission until China mainland left availability, and one asking for updated age-rating answers by 2027-01-15. Read them before any submission: one that blocks is only reported when "Update Review" is pressed.
-- **Changing availability is confirmed in a second step** that names each country gaining or losing the app ("Your app will be removed from the App Store in China mainland"). Read that sentence before pressing Confirm, then reload Pricing and Availability and check the summary (147 available, 28 not available).
+- **Changing availability is confirmed in a second step** that names each country gaining or losing the app ("Your app will be removed from the App Store in China mainland"). Read that sentence before pressing Confirm, then reload Pricing and Availability and check the summary (146 available, 29 not available).
 - **The availability dialog's accessibility tree reports every checkbox as "on".** Read a checkbox's real state from the page (its `checked` property) or a screenshot, never from the tree.
 
 Screenshots are kept outside version control, in the ignored `private/store-screenshots/` folder: raw captures and the three captioned finals. Take new ones only when the app looks different, from the store build, at 2880 by 1800.
@@ -295,4 +298,4 @@ Screenshots are kept outside version control, in the ignored `private/store-scre
 
 ## Open work
 
-Read the umbrella issue for the current state. On 2026-12-02 every promise in the table above had been tried in the sandbox, version 0.2.105 (build 2313) stood rejected with its listing corrected, and China mainland had left availability so it could be resubmitted (see "What App Review has said so far"). Provisioning profiles for TestFlight still need the developer account and are not needed for review.
+Read the umbrella issue for the current state. On 2026-12-02 every promise in the table above had been tried in the sandbox, version 0.2.105 (build 2313) stood rejected with its listing corrected, and China mainland and Afghanistan had left availability so it could be resubmitted (see "What App Review has said so far"). Provisioning profiles for TestFlight still need the developer account and are not needed for review.
