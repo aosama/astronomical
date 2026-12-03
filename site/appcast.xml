@@ -4,39 +4,53 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.143</title>
-            <pubDate>Tue, 01 Dec 2026 18:30:37 -0800</pubDate>
-            <sparkle:version>2747</sparkle:version>
-            <sparkle:shortVersionString>0.2.143</sparkle:shortVersionString>
+            <title>0.2.144</title>
+            <pubDate>Wed, 02 Dec 2026 19:14:34 -0800</pubDate>
+            <sparkle:version>2756</sparkle:version>
+            <sparkle:shortVersionString>0.2.144</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.143).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.144).
 
-## What's new
+## What changed
 
-- **Honest speed under a memory limit.** Speed under a memory limit is now measured with the model's files kept out of the macOS file cache, so a figure for 8 GB is what a Mac with 8 GB to spare does, not a large Mac whose spare memory quietly holds the model. Every measured reply is 500 tokens of code at temperature 0.7, and these notes now open with a grid of models against memory limits. The website shows the same figures. (#2880, #2876)
-- **The chat window's folder work is easier to notice and read.** (#2857)
+### Enhancements
 
-## Under the hood
+- **Tiel Coder drafts with its own head, and writes code much faster.** Tiel Coder 35B-A3B carries a multi-token-prediction head inside its own weight files. The engine now hosts that head (a third kind of head, beside Flash-Next's and a dense pack's), and it guesses two words ahead by default while the model checks every guess. The model still picks every word itself (#2889, #2808).
+- **Cheaper drafts for every built-in head.** A draft now scores the 32,768 rows of the output head for the most frequent tokens of source code instead of all 248,320, so a draft step costs a fraction of a full one. The model still scores its whole vocabulary for every word it writes, so replies are unchanged; only how many words arrive per step differs. The list is built from public source code by `cargo xtask draft-vocabulary` and kept in `registry/draft_vocabulary/code_tokens.json` (#2889).
+- **Tiel Coder in the catalog is now a package with its vision tower and draft head**: `ahmedihamdy/Tiel-Coder-35B-A3B-oQ6e-vision-MTP`, a file-for-file copy of the published oQ6e-MTP pack (MIT) with a license, notice and build record. Getting it from the Models page installs the faster build (#2889).
 
-- Groundwork for Inkling 2, not yet offered in the model catalog: text chat and tool calls, pictures through its own vision tower, conversations saved and restored through the prompt cache, and experts read from the SSD when the memory limit is too small.
-- The expert table that streaming models share now lives in one place for every model family. (#2862)
-- Security updates for development dependencies of Thin Talk (`ws`) and the OpenCode plugin (`cross-spawn`, `glob`). (#2871, #2868)
+### Fixes
+
+- A model whose draft head lives inside its own weight files no longer fails artifact validation (#2889).
+- The OpenCode plugin's development tools now use `tar` 8, clearing 17 advisories (#2887, #2886).
+
+### Other
+
+- The Tiel Coder drafting research from before this release is kept as measurement tools (#2809).
+- The store-release skill records App Review's verdicts and the listing they shaped (#2890).
+- The Astronomical skill tells agents that Tiel Coder drafts with its own head, and how to set the draft count (#2892).
+- A change to the skill alone is now proven on Linux in about a minute, and the share image's source page counts as content, so the release's own skill and speed pull requests skip the macOS lanes (#2894, #2893).
+- Release 0.2.143's speed ledger and the website's memory ladder (#2884), and 0.2.143's update feed (#2885).
 
 ## Compatibility
 
-Settings, downloaded models, chats and saved prompts carry over. No setting, command or local API changed. Astronomical needs a Mac with Apple silicon and macOS 14 or later.
+- No configuration field was added or removed; existing settings carry over unchanged.
+- People who already downloaded the earlier Tiel Coder pack keep it; it still runs, without drafting. Getting Tiel Coder again from the Models page installs the package with the draft head.
+- macOS 14 or later on Apple silicon, as before. Drafting needs an M5-family Mac, as before.
 
 ## Distribution
 
-Signed with Astronomical's Developer ID, notarized by Apple and stapled. The Sparkle update is signed with the release key and published bound to the disk image's SHA-256 digest.
+- Signed with a Developer ID, built with Hardened Runtime, notarized by Apple and stapled.
+- The release's disk image is published only after its size and SHA-256 digest match the reviewed local build, and the update feed is activated only after the published bytes are verified.
+- The Sparkle update feed is signed, and every update's disk image carries an Ed25519 signature.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.143/Astronomical-0.2.143-macOS-arm64.dmg" length="29077038" type="application/octet-stream" sparkle:edSignature="VDAvr3+lnwPocAUSsjTLyyRbTO5mz6d/alMG3WZNo2Y6zeMJ153fIgnf/O5TPCNCjkR+Zo4fwLnfEXojdyUpAw=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.144/Astronomical-0.2.144-macOS-arm64.dmg" length="29234640" type="application/octet-stream" sparkle:edSignature="2GUNHSicGyN/MGd6hX57EBDT43OWizf84BlD5TxmQyFwaTrRO2y5UizS99uR9FUyX7tRum4DNouO6Gapd0O7Ag=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: /oKkWymZtYugXeLeXP491DNQxctImrdy4qETFvgofnaVcYMbzwx6yoS9frs9BhKJy2kfRd9ZCQkf9sCLvZ5DCw==
-length: 2843
+edSignature: o74e3DYc0VJMEE7iBEdf3D1cOAZnMEbDWrT91Gp0p+cimPxfuJvL4DtJDSCWIXnCtBCfOJDE1Z8J957H4lteAA==
+length: 4278
 -->
