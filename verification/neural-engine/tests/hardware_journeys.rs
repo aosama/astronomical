@@ -18,6 +18,9 @@
 //! `--filter`:
 //!
 //! - `mlx_hand_off`: passing data between MLX and a loaded program; seconds.
+//! - `operation_is_placed`: where the Neural Engine places each kind of operation
+//!   Ternary-Bonsai-2-2B needs (issue #2900), as 12 small synthetic programs at
+//!   its shapes; no model needed, about a second.
 //! - `deltanet`: the split journeys on the DeltaNet projections, running one
 //!   projection's output channels on both engines at once.
 //! - `compressed_weight`: the probe matrix (shift-scale and lookup-table weights, 4

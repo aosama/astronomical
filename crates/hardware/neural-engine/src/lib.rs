@@ -21,6 +21,7 @@
 
 pub mod core_ml;
 pub mod documents;
+pub mod graph_interface;
 #[cfg(feature = "mlx-hand-off")]
 pub mod mlx_hand_off;
 pub mod program_shape;

@@ -3,13 +3,17 @@
 //! around it. Keeping them apart from any one document lets a new model shape
 //! reuse them without depending on another shape's encoder.
 
-use crate::documents::model_interface::{ACTIVATIONS_FEATURE_NAME, PROJECTED_FEATURE_NAME};
+use crate::documents::model_interface::{
+    ACTIVATIONS_FEATURE_NAME, ModelDocumentError, PROJECTED_FEATURE_NAME,
+};
 use crate::program_shape::ProgramShape;
+use crate::weights::shared_lookup_tables::{LOOKUP_TABLE_ENTRY_COUNT, SharedLookupTables};
 use crate::wire::mil_program::{
     MilDataType, MilOperation, append_map_entry, blob_file_tensor_value, int32_tensor_value,
     named_value_type, string_scalar_value, tensor_value_type,
 };
 use crate::wire::protobuf::{append_bytes_field, append_string_field, append_varint_field};
+use crate::wire::weight_blob::WeightBlobFile;
 
 // Specification version 9 is iOS 18 / macOS 15, the first with block-wise
 // 4-bit weights; its MIL opset is "CoreML8".
@@ -86,6 +90,49 @@ pub(crate) fn weight_blob_value(
     blob_file_tensor_value(data_type, dimensions, WEIGHT_BLOB_FILE_NAME, blob_offset)
 }
 
+/// `constexpr_lut_to_dense` over 8-bit codes, with one table per
+/// `rows_per_table` rows spanning the whole weight. Both the MLP stages and the
+/// graph builder store ternary weights this way, so the encoder lives here.
+pub(crate) fn shared_lookup_table_operation(
+    weight_name: &str,
+    tables: &SharedLookupTables,
+    weight_blob_file: &mut WeightBlobFile,
+) -> Result<Vec<u8>, ModelDocumentError> {
+    // The fields are public, so a hand-built table set can disagree with itself;
+    // refusing here keeps a zero divisor from panicking below.
+    if tables.rows_per_table == 0 || !tables.output_channels.is_multiple_of(tables.rows_per_table) {
+        return Err(ModelDocumentError::UnevenLookupTableRows {
+            output_channels: tables.output_channels,
+            rows_per_table: tables.rows_per_table,
+        });
+    }
+    let weight_dimensions = [tables.output_channels, tables.input_channels, 1, 1];
+    let table_dimensions = [
+        tables.output_channels / tables.rows_per_table,
+        1,
+        1,
+        1,
+        LOOKUP_TABLE_ENTRY_COUNT,
+        1,
+    ];
+    let codes_offset = weight_blob_file.append_uint8(&tables.codes);
+    let tables_offset = weight_blob_file.append_fp16(&tables.fp16_tables);
+    Ok(MilOperation::new("constexpr_lut_to_dense", weight_name)
+        .input_value(
+            "indices",
+            &weight_blob_value(MilDataType::UnsignedInt8, &weight_dimensions, codes_offset),
+        )
+        .input_value(
+            "lut",
+            &weight_blob_value(MilDataType::Float16, &table_dimensions, tables_offset),
+        )
+        .output(
+            weight_name,
+            &tensor_value_type(MilDataType::Float16, &weight_dimensions),
+        )
+        .into_bytes())
+}
+
 pub(crate) fn convolution_operation(
     shape: ProgramShape,
     input_name: &str,
@@ -144,20 +191,34 @@ pub(crate) fn activation_type(channel_count: usize, token_count: usize) -> Vec<u
 }
 
 pub(crate) fn program(shape: ProgramShape, operations: &[Vec<u8>]) -> Vec<u8> {
+    ml_program_envelope(
+        &[(
+            ACTIVATIONS_FEATURE_NAME,
+            activation_type(shape.input_channels(), shape.token_count()),
+        )],
+        &[PROJECTED_FEATURE_NAME],
+        operations,
+    )
+}
+
+/// One `main` function taking `function_inputs` (name and value type) and
+/// returning `output_names` from a block of `operations`.
+pub(crate) fn ml_program_envelope(
+    function_inputs: &[(&str, Vec<u8>)],
+    output_names: &[&str],
+    operations: &[Vec<u8>],
+) -> Vec<u8> {
     let mut block = Vec::new();
-    append_string_field(&mut block, 2, PROJECTED_FEATURE_NAME);
+    for output_name in output_names {
+        append_string_field(&mut block, 2, output_name);
+    }
     for operation in operations {
         append_bytes_field(&mut block, 3, operation);
     }
     let mut function = Vec::new();
-    append_bytes_field(
-        &mut function,
-        1,
-        &named_value_type(
-            ACTIVATIONS_FEATURE_NAME,
-            &activation_type(shape.input_channels(), shape.token_count()),
-        ),
-    );
+    for (input_name, input_type) in function_inputs {
+        append_bytes_field(&mut function, 1, &named_value_type(input_name, input_type));
+    }
     append_string_field(&mut function, 2, OPSET_NAME);
     append_map_entry(&mut function, 3, OPSET_NAME, &block);
     let mut program = Vec::new();

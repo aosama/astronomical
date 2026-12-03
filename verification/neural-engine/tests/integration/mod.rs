@@ -2,3 +2,4 @@
 //! model, so they are not ignored and run in the integration lane.
 
 mod document_compile_contracts;
+mod graph_program_contracts;

@@ -172,3 +172,30 @@ Through the app with the rule in place, 20,000-token Shakespeare prompts, the me
 The output gates at the production share on the 9B, twice on one loaded model: the MLP programs alone ran 1.11× and 1.16× the GPU alone, and with the gates 1.13× and 1.13×. With the 2B and the 704-token 9B rows above, no model shows a gain from them.
 
 The Overview's time saved, checked against one warm 10,200-token prompt on the 9B: the panel credited 1.4 to 1.5 s. That prompt ran at 1,355 to 1,433 tokens per second against 1,151 to 1,319 with the Neural Engine off, which works out to between 0.2 and 1.7 s. The off runs were earlier the same day, so this is a sanity check and not a measurement of the estimate's accuracy.
+
+## Ternary-Bonsai-2-2B entirely on the Neural Engine (issue #2900)
+
+The goal: the 2B reads the prompt and writes the reply on the Neural Engine, with no work on the GPU. The CPU does only light glue: the tokenizer, the embedding lookup, picking the next token, and moving data between programs. Every program here is loaded with the CPU and the Neural Engine as its compute units, never the GPU, so an operation the Neural Engine refuses lands on the CPU, where the placement report names it. Rungs are climbed in order, and only when the one below works.
+
+The programs are written by `MilGraph` (`crates/hardware/neural-engine/src/documents/mil_graph.rs`), and run through `CoreMlGraphProgram`, which binds an IOSurface to every named input and output and reports each operation's preferred device, whether the Neural Engine could run it, and Core ML's estimate of its cost.
+
+### Rung 1: one operation at a time
+
+`should_report_where_each_bonsai_2b_operation_is_placed` builds one small program for each kind of operation the 2B needs, at its shapes, from synthetic inputs. It runs each program twice, once on the CPU alone and once with the CPU and the Neural Engine allowed, compares the two runs' outputs, and times the median of 10 predictions after 3 warm-ups, on an M5 Pro. About a second in all. Core ML placed only 3 of the 12 programs on the Neural Engine; for the other 9 both runs were on the CPU, so their cosine of 1 compares the CPU with itself and says nothing yet about the Neural Engine's numbers.
+
+| Probe | Where Core ML put it | Could the Neural Engine run every operation? | Lowest cosine against the CPU | Median |
+| --- | --- | --- | ---: | ---: |
+| SiLU, sigmoid, softplus, exp over 6,144 × 64 | Neural Engine, all 8 operations | yes | 0.99984 (SiLU) | 0.20 ms |
+| Attention: 64 queries, 8 heads grouped onto 2, over a 2,048-token key/value store | Neural Engine, all 13 operations | yes | 0.99983 | 0.43 ms |
+| Ternary 2,048 → 6,144 projection from 16-row lookup tables | Neural Engine | yes | 0.99999 | 0.20 ms |
+| RMS norm by reduction; RMS norm as layer norm over `[x, −x]`; per-head L2 norm | CPU | yes | 1 (ran on the CPU) | 0.04-0.05 ms |
+| Chunk products `KᵀK` and `V (KᵀK)`, keys and values as columns, 16 heads, 64 tokens | CPU | yes | 1 (ran on the CPU) | 0.04 ms |
+| Kernel-4 causal depthwise convolution over 6,144 channels | CPU | yes | 1 (ran on the CPU) | 0.11 ms |
+| 512-block Hadamard rotation as one grouped convolution | CPU | yes | 1 (ran on the CPU) | 0.07 ms |
+| One-token DeltaNet state update `S += (v − S k) kᵀ`, 16 heads of 128 × 128 | CPU | yes | 1 (ran on the CPU) | 0.09 ms |
+| Running sum of a chunk's log-decays, `cumsum` | CPU | **no: the Neural Engine refuses `cumsum`** | 1 (ran on the CPU) | 0.03 ms |
+| The same running sum as a product with an upper-triangular matrix of ones (on and above the diagonal) | CPU | yes | 1 (ran on the CPU) | 0.03 ms |
+
+- **Only `cumsum` is refused.** Every other operation the 2B needs can run on the Neural Engine. The chunked recurrence writes its running sums as a product with a constant triangular matrix instead.
+- **Core ML keeps small programs on the CPU by choice.** The programs it put on the CPU are the smallest. For every operation in them, the compute plan lists the Neural Engine as a device that could run it. A whole layer is far larger, so this should not decide a prefill program. It may decide a one-token reply program, which is small, so the reply step may need several layers in one program.
+- **`state` cannot name a feature.** It is a MIL type word, and the program fails to parse. `GraphFeature` now refuses MIL's reserved words.

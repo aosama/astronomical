@@ -25,6 +25,12 @@ pub struct NativeLayerPlacement {
     pub operations_off_neural_engine: i32,
 }
 
+/// Opaque owner of a loaded many-feature graph program and its IOSurfaces.
+#[repr(C)]
+pub struct NativeCoreMlGraphProgram {
+    _opaque: [u8; 0],
+}
+
 /// Opaque owner of a loaded Core ML program and its IOSurfaces.
 #[repr(C)]
 pub struct NativeCoreMlProgram {
@@ -112,4 +118,47 @@ unsafe extern "C" {
     ) -> i32;
     pub fn astronomical_core_ml_program_discard_compiled_model(program: *mut NativeCoreMlProgram);
     pub fn astronomical_core_ml_program_release(program: *mut NativeCoreMlProgram);
+
+    pub fn astronomical_core_ml_graph_load(
+        model_path: *const c_char,
+        compute_units_code: i32,
+        feature_names: *const *const c_char,
+        feature_channels: *const i32,
+        feature_widths: *const i32,
+        input_count: i32,
+        output_count: i32,
+        error_message: *mut c_char,
+        error_capacity: u32,
+    ) -> *mut NativeCoreMlGraphProgram;
+    pub fn astronomical_core_ml_graph_write_input(
+        program: *mut NativeCoreMlGraphProgram,
+        input_index: i32,
+        fp16_values: *const u16,
+        element_count: u64,
+    ) -> i32;
+    pub fn astronomical_core_ml_graph_read_output(
+        program: *mut NativeCoreMlGraphProgram,
+        output_index: i32,
+        fp16_values: *mut u16,
+        element_count: u64,
+    ) -> i32;
+    pub fn astronomical_core_ml_graph_predict(
+        program: *mut NativeCoreMlGraphProgram,
+        elapsed_nanoseconds: *mut u64,
+        error_message: *mut c_char,
+        error_capacity: u32,
+    ) -> i32;
+    pub fn astronomical_core_ml_graph_placement_report(
+        program: *mut NativeCoreMlGraphProgram,
+        report: *mut c_char,
+        report_capacity: u32,
+        needed_capacity: *mut u64,
+    ) -> i32;
+    pub fn astronomical_core_ml_graph_compile_seconds(
+        program: *mut NativeCoreMlGraphProgram,
+    ) -> f64;
+    pub fn astronomical_core_ml_graph_model_load_seconds(
+        program: *mut NativeCoreMlGraphProgram,
+    ) -> f64;
+    pub fn astronomical_core_ml_graph_release(program: *mut NativeCoreMlGraphProgram);
 }

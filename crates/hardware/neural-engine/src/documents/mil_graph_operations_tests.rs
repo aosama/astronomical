@@ -1,0 +1,203 @@
+use super::{BinaryOperation, Reduction, UnaryOperation};
+use crate::documents::mil_graph::{GraphValue, MilGraph, MilGraphError};
+use crate::documents::mil_graph_shapes::GraphShapeError;
+use crate::documents::model_interface::ModelDocumentError;
+use crate::graph_interface::GraphFeature;
+use crate::weights::shared_lookup_tables::SharedLookupTables;
+
+fn graph_with_input(channel_count: usize, width: usize) -> (MilGraph, GraphValue) {
+    let mut graph = MilGraph::new();
+    let hidden_states =
+        graph.input(GraphFeature::new("hidden_states", channel_count, width).expect("valid"));
+    (graph, hidden_states)
+}
+
+#[test]
+fn should_broadcast_a_scale_over_every_element() {
+    let (mut graph, hidden_states) = graph_with_input(2048, 8);
+
+    let scaled = graph
+        .scale(&hidden_states, 0.5)
+        .expect("a scalar broadcasts");
+
+    assert_eq!(scaled.dimensions(), &[1, 2048, 1, 8]);
+}
+
+#[test]
+fn should_keep_the_shape_through_unary_operations() {
+    let (mut graph, hidden_states) = graph_with_input(16, 4);
+
+    let activated = graph
+        .unary(UnaryOperation::Silu, &hidden_states)
+        .expect("unary keeps shape");
+
+    assert_eq!(activated.dimensions(), hidden_states.dimensions());
+}
+
+#[test]
+fn should_reduce_the_channel_axis_to_one() {
+    let (mut graph, hidden_states) = graph_with_input(2048, 8);
+
+    let mean_square = graph
+        .reduce(Reduction::Mean, &hidden_states, &[1])
+        .expect("axis 1 exists");
+
+    assert_eq!(mean_square.dimensions(), &[1, 1, 1, 8]);
+}
+
+#[test]
+fn should_refuse_a_softmax_axis_outside_the_rank() {
+    let (mut graph, hidden_states) = graph_with_input(4, 4);
+
+    let softmax_result = graph.softmax(&hidden_states, 4);
+
+    assert!(matches!(
+        softmax_result,
+        Err(MilGraphError::Shape(GraphShapeError::AxisOutOfRange { .. }))
+    ));
+}
+
+#[test]
+fn should_reshape_heads_and_multiply_them_batched() {
+    let (mut graph, hidden_states) = graph_with_input(2048, 8);
+    let heads = graph
+        .reshape(&hidden_states, &[16, 128, 8])
+        .expect("same element count");
+
+    let scores = graph
+        .matmul(&heads, &heads, true, false)
+        .expect("inner sizes agree");
+
+    assert_eq!(scores.dimensions(), &[16, 8, 8]);
+}
+
+#[test]
+fn should_slice_one_axis_and_concatenate_it_back() {
+    let (mut graph, hidden_states) = graph_with_input(6144, 8);
+    let query = graph
+        .slice_axis(&hidden_states, 1, 0, 2048)
+        .expect("in range");
+    let value = graph
+        .slice_axis(&hidden_states, 1, 4096, 2048)
+        .expect("in range");
+
+    let joined = graph
+        .concat(&[&query, &value], 1)
+        .expect("other axes agree");
+
+    assert_eq!(joined.dimensions(), &[1, 4096, 1, 8]);
+}
+
+#[test]
+fn should_convolve_a_causal_depthwise_kernel_over_tokens() {
+    let (mut graph, hidden_states) = graph_with_input(16, 8);
+    let kernel = graph
+        .fp16_constant(&[16, 1, 1, 4], &[0; 64])
+        .expect("a full kernel");
+
+    let convolved = graph
+        .convolution(&hidden_states, &kernel, [0, 0, 3, 0], 16)
+        .expect("a depthwise kernel fits");
+
+    assert_eq!(convolved.dimensions(), &[1, 16, 1, 8]);
+}
+
+#[test]
+fn should_shape_a_lookup_table_weight_as_a_pointwise_kernel() {
+    let mut graph = MilGraph::new();
+    let tables =
+        SharedLookupTables::from_fp16_weights(&[0x3c00; 32 * 8], 32, 8, 16).expect("even rows");
+
+    let weight = graph
+        .lookup_table_weight(&tables)
+        .expect("valid tables encode");
+
+    assert_eq!(weight.dimensions(), &[32, 8, 1, 1]);
+}
+
+#[test]
+fn should_refuse_lookup_tables_whose_rows_do_not_divide_the_outputs() {
+    let mut graph = MilGraph::new();
+    let mut tables =
+        SharedLookupTables::from_fp16_weights(&[0x3c00; 32 * 8], 32, 8, 16).expect("even rows");
+    tables.rows_per_table = 0;
+
+    assert!(matches!(
+        graph.lookup_table_weight(&tables),
+        Err(MilGraphError::Weights(
+            ModelDocumentError::UnevenLookupTableRows { .. }
+        ))
+    ));
+}
+
+#[test]
+fn should_keep_the_shape_through_layer_norm_and_cumulative_sum() {
+    let (mut graph, hidden_states) = graph_with_input(64, 8);
+
+    let normalized = graph
+        .layer_norm(&hidden_states, &[1], 1e-6)
+        .expect("axis 1 exists");
+    let running_sum = graph.cumulative_sum(&normalized, 3).expect("axis 3 exists");
+
+    assert_eq!(running_sum.dimensions(), &[1, 64, 1, 8]);
+}
+
+#[test]
+fn should_refuse_operands_that_do_not_broadcast() {
+    let (mut graph, hidden_states) = graph_with_input(8, 4);
+    let other = graph
+        .fp16_constant(&[1, 3, 1, 1], &[0x3c00, 0x4000, 0x4200])
+        .expect("three values for three elements");
+
+    assert!(
+        graph
+            .binary(BinaryOperation::Add, &hidden_states, &other)
+            .is_err()
+    );
+}
+
+#[test]
+fn should_refuse_to_concatenate_nothing() {
+    let mut graph = MilGraph::new();
+
+    assert!(matches!(
+        graph.concat(&[], 0),
+        Err(MilGraphError::Shape(GraphShapeError::Mismatch { .. }))
+    ));
+}
+
+#[test]
+fn should_refuse_a_permutation_of_the_wrong_rank() {
+    let (mut graph, hidden_states) = graph_with_input(8, 4);
+
+    assert!(matches!(
+        graph.transpose(&hidden_states, &[0, 2, 1]),
+        Err(MilGraphError::Shape(GraphShapeError::Mismatch { .. }))
+    ));
+}
+
+#[test]
+fn should_name_the_axis_when_slicing_outside_the_rank() {
+    let (mut graph, hidden_states) = graph_with_input(8, 8);
+
+    assert!(matches!(
+        graph.slice_axis(&hidden_states, 4, 0, 1),
+        Err(MilGraphError::Shape(GraphShapeError::AxisOutOfRange {
+            axis: 4,
+            rank: 4,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn should_refuse_a_parameter_larger_than_int32() {
+    let mut graph = MilGraph::new();
+    let one_past_int32 = i32::MAX as usize + 1;
+
+    assert_eq!(
+        graph.size_list_constant(&[1, one_past_int32]),
+        Err(MilGraphError::ParameterTooLarge(one_past_int32))
+    );
+    assert!(graph.size_scalar_constant(i32::MAX as usize).is_ok());
+}

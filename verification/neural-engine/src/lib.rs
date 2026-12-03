@@ -8,6 +8,7 @@
 //! `experiments.md` beside this crate logs the A/B series run on real models.
 
 pub mod accelerate_reference;
+pub mod gated_delta_reference;
 pub mod numerical_comparison;
 pub mod process_memory;
 pub mod timing_summary;

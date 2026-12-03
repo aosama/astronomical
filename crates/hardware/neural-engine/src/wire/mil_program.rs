@@ -72,6 +72,22 @@ pub fn int32_tensor_value(int32_values: &[i32], dimensions: &[usize]) -> Vec<u8>
     immediate_tensor_value(MilDataType::Int32, dimensions, &tensor_value)
 }
 
+/// An immediate fp16 tensor (or, with no `dimensions`, scalar). MIL keeps
+/// half-precision immediates as raw little-endian bytes, the `bytes` member of
+/// `TensorValue`, because protobuf has no 16-bit float.
+#[must_use]
+pub fn fp16_tensor_value(fp16_values: &[u16], dimensions: &[usize]) -> Vec<u8> {
+    let mut raw_bytes = Vec::with_capacity(fp16_values.len() * 2);
+    for fp16_value in fp16_values {
+        raw_bytes.extend_from_slice(&fp16_value.to_le_bytes());
+    }
+    let mut repeated_bytes = Vec::new();
+    append_bytes_field(&mut repeated_bytes, 1, &raw_bytes);
+    let mut tensor_value = Vec::new();
+    append_bytes_field(&mut tensor_value, 7, &repeated_bytes);
+    immediate_tensor_value(MilDataType::Float16, dimensions, &tensor_value)
+}
+
 /// An immediate scalar bool.
 #[must_use]
 pub fn bool_scalar_value(bool_value: bool) -> Vec<u8> {

@@ -150,4 +150,69 @@ void astronomical_core_ml_program_discard_compiled_model(void *program) { (void)
 
 void astronomical_core_ml_program_release(void *program) { (void)program; }
 
+void *astronomical_core_ml_graph_load(const char *model_path, int32_t compute_units_code,
+                                      const char *const *feature_names,
+                                      const int32_t *feature_channels,
+                                      const int32_t *feature_widths, int32_t input_count,
+                                      int32_t output_count, char *error_message,
+                                      uint32_t error_capacity) {
+  (void)model_path;
+  (void)compute_units_code;
+  (void)feature_names;
+  (void)feature_channels;
+  (void)feature_widths;
+  (void)input_count;
+  (void)output_count;
+  write_unavailable_message(error_message, error_capacity);
+  return NULL;
+}
+
+int32_t astronomical_core_ml_graph_write_input(void *program, int32_t input_index,
+                                               const uint16_t *fp16_values,
+                                               uint64_t element_count) {
+  (void)program;
+  (void)input_index;
+  (void)fp16_values;
+  (void)element_count;
+  return -1;
+}
+
+int32_t astronomical_core_ml_graph_read_output(void *program, int32_t output_index,
+                                               uint16_t *fp16_values, uint64_t element_count) {
+  (void)program;
+  (void)output_index;
+  (void)fp16_values;
+  (void)element_count;
+  return -1;
+}
+
+int32_t astronomical_core_ml_graph_predict(void *program, uint64_t *elapsed_nanoseconds,
+                                           char *error_message, uint32_t error_capacity) {
+  (void)program;
+  (void)elapsed_nanoseconds;
+  write_unavailable_message(error_message, error_capacity);
+  return -1;
+}
+
+int32_t astronomical_core_ml_graph_placement_report(void *program, char *report,
+                                                    uint32_t report_capacity,
+                                                    uint64_t *needed_capacity) {
+  (void)program;
+  (void)needed_capacity;
+  write_unavailable_message(report, report_capacity);
+  return -1;
+}
+
+double astronomical_core_ml_graph_compile_seconds(void *program) {
+  (void)program;
+  return 0.0;
+}
+
+double astronomical_core_ml_graph_model_load_seconds(void *program) {
+  (void)program;
+  return 0.0;
+}
+
+void astronomical_core_ml_graph_release(void *program) { (void)program; }
+
 uint64_t astronomical_system_wired_bytes(void) { return 0; }

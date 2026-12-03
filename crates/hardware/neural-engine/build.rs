@@ -9,6 +9,9 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=native/core_ml_bridge.m");
+    println!("cargo:rerun-if-changed=native/core_ml_common.h");
+    println!("cargo:rerun-if-changed=native/core_ml_common.m");
+    println!("cargo:rerun-if-changed=native/core_ml_graph_bridge.m");
     println!("cargo:rerun-if-changed=native/system_wired_memory.c");
     println!("cargo:rerun-if-changed=native/core_ml_unavailable.c");
     // Core ML exists only on macOS. Elsewhere the crate links a bridge that
@@ -25,7 +28,9 @@ fn main() {
 
 fn compile_core_ml_bridge() {
     cc::Build::new()
+        .file("native/core_ml_common.m")
         .file("native/core_ml_bridge.m")
+        .file("native/core_ml_graph_bridge.m")
         .file("native/system_wired_memory.c")
         .flag("-fobjc-arc")
         .flag("-fmodules")
@@ -39,4 +44,26 @@ fn compile_core_ml_bridge() {
     for framework in ["CoreML", "Foundation", "CoreVideo", "IOSurface"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
+    link_clang_runtime();
+}
+
+/// `@available` compiles to a call into clang's own runtime
+/// (`__isPlatformVersionAtLeast`), which rustc does not link: a release test
+/// binary that keeps the bridge failed to link without it. The runtime sits
+/// beside the compiler `cc` already picked, so ask that compiler where.
+fn link_clang_runtime() {
+    let compiler = cc::Build::new().get_compiler();
+    let runtime_directory_query = std::process::Command::new(compiler.path())
+        .arg("--print-runtime-dir")
+        .output();
+    let Ok(runtime_directory_output) = runtime_directory_query else {
+        println!("cargo:warning=the C compiler did not say where its runtime is");
+        return;
+    };
+    let runtime_directory = String::from_utf8_lossy(&runtime_directory_output.stdout);
+    println!(
+        "cargo:rustc-link-search=native={}",
+        runtime_directory.trim()
+    );
+    println!("cargo:rustc-link-lib=static=clang_rt.osx");
 }
