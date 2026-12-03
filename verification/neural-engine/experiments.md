@@ -199,3 +199,28 @@ The programs are written by `MilGraph` (`crates/hardware/neural-engine/src/docum
 - **Only `cumsum` is refused.** Every other operation the 2B needs can run on the Neural Engine. The chunked recurrence writes its running sums as a product with a constant triangular matrix instead.
 - **Core ML keeps small programs on the CPU by choice.** The programs it put on the CPU are the smallest. For every operation in them, the compute plan lists the Neural Engine as a device that could run it. A whole layer is far larger, so this should not decide a prefill program. It may decide a one-token reply program, which is small, so the reply step may need several layers in one program.
 - **`state` cannot name a feature.** It is a MIL type word, and the program fails to parse. `GraphFeature` now refuses MIL's reserved words.
+
+### Rung 2: one DeltaNet recurrence on synthetic inputs
+
+`should_measure_the_gated_delta_recurrence_on_the_neural_engine` writes the Gated DeltaNet recurrence at the 2B's shapes (16 heads, keys and values of 128) and compares it with the exact fp32 recurrence (`gated_delta_reference`) over the same fp16 inputs. Queries and keys are unit vectors per head, as the layer's L2 norm makes them; log-decays are in [−0.3, 0] and update rates in [0.05, 0.95] unless a case says otherwise. It takes about ten seconds, on an M5 Pro.
+
+The prompt program (`gated_delta_chunked.rs`) follows the chunked form, with chunks of 64 tokens. It computes everything that does not depend on the state for all chunks at once. Then it scans the chunks in order inside the program, then computes the outputs for all chunks at once. `(I + A)⁻¹` is built by block doubling, so every intermediate stays inside the bounded inverse; a Neumann series would square `A` and overflow fp16. Every `exp(γᵢ − γⱼ)` is its own short sum of log-decays, a product with a constant 0/1 matrix. Subtracting two running sums would lose the difference: near −1,000 the gap between neighbouring fp16 values is a whole unit. Log-decays are clamped to [−20, 0], so no infinity meets a zero mask entry. The reply program (`gated_delta_step.rs`) is one token's step, reading and writing the same state layout.
+
+| Program | Where Core ML put it | Case | Lowest cosine (outputs, final state) | Median prediction |
+| --- | --- | --- | ---: | ---: |
+| 512 tokens (8 chunks), 316 written operations, 142 after compiling | Neural Engine, 100% of estimated cost | model-like, nonzero starting state | 0.99990, 1.00000 | 2.76-3.25 ms |
+| | | model-like, zero starting state | 0.99989, 1.00000 | |
+| | | one repeated key per head, β 0.999, no decay | 0.99999, 1.00000 | |
+| | | complete decays at tokens 0, 31, 63, 64, 200, 511 | 0.99991, 1.00000 | |
+| | | a complete decay at every token | 0.99997, 1.00000 | |
+| | | no update (β 0) | 0.99995, 1.00000 | |
+| 2,048 tokens (32 chunks), 820 written, 358 compiled | Neural Engine, 100% | model-like (drift) | 0.99989, 1.00000 | 11.1-13.2 ms |
+| One token | **CPU** (all 20 operations; the Neural Engine could run every one) | 64 tokens chained, each from the fp16 state the previous one wrote | 1.00000, 1.00000 | 0.10-0.28 ms; 0.55-1.73 ms with the input and state copies |
+
+Timings are the range over two runs of the same build; the slower second run came straight after a release build, and the cosines were identical. Load is 0.9-1.1 s for the 512-token program and 1.6-6.0 s for the 2,048-token one; compiling the package takes under a tenth of a second.
+
+- **The chunked recurrence runs entirely on the Neural Engine, and accurately.** The lowest cosine is 0.99989 across every case, including 2,048 tokens. The hard cases (repeated keys at β ≈ 1, resets at chunk edges, total decay) are no worse than ordinary inputs.
+- **One layer's recurrence over 2,048 tokens takes 11-13 ms**, 155,000-184,000 tokens a second. The 2B has 18 DeltaNet layers, so the recurrences of a 2,048-token prompt cost about 0.2 s of Neural Engine time. The 512-token program runs at the same rate a token, so the in-order scan over chunks is not the bottleneck at these sizes.
+- **The one-token step stays on the CPU.** Core ML keeps a program this small on the CPU by choice, as rung 1 predicted. The reply step must therefore be part of a larger program, a whole layer or several, before it can run on the Neural Engine. Rung 3 builds that.
+- **The Neural Engine's matmul accumulates wider than fp16.** `should_report_the_neural_engine_matmul_accumulation_width` sums 2,048 copies of 1 + 2⁻¹⁰ in a matmul the Neural Engine runs. It returns the exact 2,050. An fp16 accumulator would stall at 2,048.
+- **The CPU contracts can fail.** `tests/integration/gated_delta_contracts.rs` runs both programs through Core ML on the CPU at small shapes against the same reference. With the inverse deliberately removed, the three-chunk contract fell to cosine 0.992, below its 0.999 bar.

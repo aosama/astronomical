@@ -1,11 +1,13 @@
 pub mod bonsai_2b_operation_probes;
 pub mod engine_split;
+pub mod gated_delta_cases;
 pub mod graph_probe;
 pub mod hand_off_stage_timing;
 pub mod journey_constants;
 pub mod measured_projection;
 pub mod mlx_projection;
 pub mod program_loading;
+pub mod progress_ticker;
 pub mod projection_fixture;
 pub mod quantized_operation;
 pub mod synthetic_values;

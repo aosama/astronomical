@@ -3,6 +3,10 @@
 //! `mlp`; `rotated_mlp` belongs to the ternary research.
 
 pub mod contraction_split;
+pub mod gated_delta_chunked;
+pub mod gated_delta_layout;
+pub mod gated_delta_masks;
+pub mod gated_delta_step;
 pub mod mil_graph;
 pub mod mil_graph_operations;
 pub mod mil_graph_shapes;
