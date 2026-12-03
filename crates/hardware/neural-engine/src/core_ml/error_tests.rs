@@ -1,4 +1,4 @@
-use super::native_error_text;
+use super::nul_terminated_text;
 
 #[test]
 fn should_read_the_native_error_message_up_to_its_terminator() {
@@ -7,5 +7,5 @@ fn should_read_the_native_error_message_up_to_its_terminator() {
         native_error[byte_index] = *byte as std::ffi::c_char;
     }
 
-    assert_eq!(native_error_text(&native_error), "bad");
+    assert_eq!(nul_terminated_text(&native_error), "bad");
 }

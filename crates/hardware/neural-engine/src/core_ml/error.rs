@@ -29,6 +29,14 @@ pub enum CoreMlProgramError {
     PredictionStart,
     #[error("the asynchronous prediction did not finish within {0:?}")]
     PredictionTimeout(Duration),
+    #[error("the feature name {0:?} cannot be passed to Core ML")]
+    FeatureName(String),
+    #[error("the graph program has no feature named {0:?}")]
+    UnknownFeature(String),
+    #[error("the compute plan could not report placement: {0}")]
+    PlacementReport(String),
+    #[error("the compute plan's placement line {0:?} is malformed")]
+    MalformedPlacementLine(String),
 }
 
 impl CoreMlProgramError {
@@ -37,10 +45,12 @@ impl CoreMlProgramError {
     }
 }
 
-pub(super) fn native_error_text(native_error: &[c_char]) -> String {
+/// The text the bridge wrote into a NUL-terminated buffer: an error message or a
+/// placement report.
+pub(super) fn nul_terminated_text(native_text: &[c_char]) -> String {
     // SAFETY: the buffer is zero-initialized and the bridge always leaves its
     // last byte NUL, so a terminator exists inside the slice.
-    let message = unsafe { CStr::from_ptr(native_error.as_ptr()) };
+    let message = unsafe { CStr::from_ptr(native_text.as_ptr()) };
     message.to_string_lossy().into_owned()
 }
 

@@ -1,6 +1,6 @@
 use std::fs;
 
-use super::{package_manifest_json, write_ml_package};
+use super::{package_manifest_json, write_ml_package, write_named_ml_package};
 use crate::documents::package_layout::MlProgramPackageContents;
 
 #[test]
@@ -48,4 +48,50 @@ fn should_fail_when_the_parent_is_a_file() {
     };
 
     assert!(write_ml_package(&blocking_file, &contents).is_err());
+}
+
+fn tiny_contents() -> MlProgramPackageContents {
+    MlProgramPackageContents {
+        model_document: vec![0x08],
+        weight_blob_file: vec![0; 64],
+    }
+}
+
+#[test]
+fn should_write_two_named_packages_side_by_side() {
+    let parent_directory = tempfile::tempdir().expect("a scratch directory");
+
+    let first_layer_path =
+        write_named_ml_package(parent_directory.path(), "layer_0", &tiny_contents())
+            .expect("first package writes");
+    let second_layer_path =
+        write_named_ml_package(parent_directory.path(), "layer_1", &tiny_contents())
+            .expect("second package writes");
+
+    assert!(first_layer_path.ends_with("layer_0.mlpackage"));
+    assert!(second_layer_path.ends_with("layer_1.mlpackage"));
+    assert!(first_layer_path.join("Manifest.json").is_file());
+    assert!(second_layer_path.join("Manifest.json").is_file());
+}
+
+#[test]
+fn should_refuse_a_stem_that_is_a_path_or_empty() {
+    let parent_directory = tempfile::tempdir().expect("a scratch directory");
+
+    for unsafe_stem in ["", "../escaped", "nested/layer", "nested\\layer", ".."] {
+        let write_error =
+            write_named_ml_package(parent_directory.path(), unsafe_stem, &tiny_contents())
+                .expect_err("a path is not a stem");
+        assert_eq!(
+            write_error.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "{unsafe_stem:?}"
+        );
+    }
+    assert_eq!(
+        fs::read_dir(parent_directory.path())
+            .expect("scratch directory readable")
+            .count(),
+        0
+    );
 }

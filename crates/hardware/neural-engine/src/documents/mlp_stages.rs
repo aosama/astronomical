@@ -3,13 +3,13 @@
 
 use crate::documents::mil_operations::{
     activation_type, constant_operation, contraction_sum_operations, convolution_operation,
-    split_axis_constant, split_count_constant, weight_blob_value,
+    shared_lookup_table_operation, split_axis_constant, split_count_constant, weight_blob_value,
 };
 use crate::documents::model_interface::ModelDocumentError;
 use crate::program_shape::ProgramShape;
 use crate::weights::row_major_block::row_block;
-use crate::weights::shared_lookup_tables::{LOOKUP_TABLE_ENTRY_COUNT, SharedLookupTables};
-use crate::wire::mil_program::{MilDataType, MilOperation, tensor_value_type};
+use crate::weights::shared_lookup_tables::SharedLookupTables;
+use crate::wire::mil_program::{MilDataType, MilOperation};
 use crate::wire::weight_blob::WeightBlobFile;
 
 pub(crate) const GATE_AND_UP_NAME: &str = "gate_and_up";
@@ -119,11 +119,7 @@ fn stage_part_weight(
             part_width,
             rows_per_table,
         )?;
-        return Ok(shared_lookup_table_operation(
-            weight_name,
-            &tables,
-            weight_blob_file,
-        ));
+        return shared_lookup_table_operation(weight_name, &tables, weight_blob_file);
     }
     let weight_dimensions = [stage.shape.output_channels(), part_width, 1, 1];
     let blob_offset = weight_blob_file.append_fp16(&part_weights);
@@ -206,40 +202,6 @@ pub(crate) fn silu_gating_operations(
             .output(GATED_NAME, &intermediate_type)
             .into_bytes(),
     ]
-}
-
-/// `constexpr_lut_to_dense` over 8-bit codes, with one table per
-/// `rows_per_table` rows spanning the whole part.
-fn shared_lookup_table_operation(
-    weight_name: &str,
-    tables: &SharedLookupTables,
-    weight_blob_file: &mut WeightBlobFile,
-) -> Vec<u8> {
-    let weight_dimensions = [tables.output_channels, tables.input_channels, 1, 1];
-    let table_dimensions = [
-        tables.output_channels / tables.rows_per_table,
-        1,
-        1,
-        1,
-        LOOKUP_TABLE_ENTRY_COUNT,
-        1,
-    ];
-    let codes_offset = weight_blob_file.append_uint8(&tables.codes);
-    let tables_offset = weight_blob_file.append_fp16(&tables.fp16_tables);
-    MilOperation::new("constexpr_lut_to_dense", weight_name)
-        .input_value(
-            "indices",
-            &weight_blob_value(MilDataType::UnsignedInt8, &weight_dimensions, codes_offset),
-        )
-        .input_value(
-            "lut",
-            &weight_blob_value(MilDataType::Float16, &table_dimensions, tables_offset),
-        )
-        .output(
-            weight_name,
-            &tensor_value_type(MilDataType::Float16, &weight_dimensions),
-        )
-        .into_bytes()
 }
 
 #[cfg(test)]

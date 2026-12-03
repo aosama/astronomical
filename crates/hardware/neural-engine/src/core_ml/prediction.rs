@@ -3,7 +3,8 @@
 use std::ffi::c_char;
 use std::time::Duration;
 
-use super::error::{CoreMlProgramError, NATIVE_ERROR_CAPACITY, native_error_text};
+use super::error::{CoreMlProgramError, NATIVE_ERROR_CAPACITY, nul_terminated_text};
+use super::native_calls::timed_native_prediction;
 use super::program::CoreMlProgram;
 use crate::core_ml::ffi::{
     astronomical_core_ml_program_begin_predict,
@@ -60,7 +61,7 @@ impl PendingPrediction<'_> {
                         NATIVE_ERROR_CAPACITY as u32,
                     );
                 }
-                Err(CoreMlProgramError::Prediction(native_error_text(
+                Err(CoreMlProgramError::Prediction(nul_terminated_text(
                     &native_error,
                 )))
             }
@@ -89,25 +90,7 @@ impl Drop for PendingPrediction<'_> {
 impl CoreMlProgram {
     /// Runs one prediction and returns Core ML's wall time for it alone.
     pub fn predict(&mut self) -> Result<Duration, CoreMlProgramError> {
-        let mut elapsed_nanoseconds = 0_u64;
-        let mut native_error = [0 as c_char; NATIVE_ERROR_CAPACITY];
-        // SAFETY: the handle is live, both out-pointers are valid and
-        // exclusive, and the error buffer is writable for its capacity.
-        let status = unsafe {
-            astronomical_core_ml_program_predict(
-                self.native_program.as_ptr(),
-                &mut elapsed_nanoseconds,
-                native_error.as_mut_ptr(),
-                NATIVE_ERROR_CAPACITY as u32,
-            )
-        };
-        if status == 0 {
-            Ok(Duration::from_nanos(elapsed_nanoseconds))
-        } else {
-            Err(CoreMlProgramError::Prediction(native_error_text(
-                &native_error,
-            )))
-        }
+        timed_native_prediction(astronomical_core_ml_program_predict, self.native_program)
     }
 
     /// One prediction that gives up after `timeout`, for a thread something else will

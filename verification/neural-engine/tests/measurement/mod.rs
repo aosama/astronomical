@@ -4,6 +4,7 @@ mod contraction_split_journeys;
 mod dense_model_ab_journeys;
 mod dense_weight_encoding_journeys;
 mod mlx_projection_journeys;
+mod operation_placement_journeys;
 mod shape_sweep_journeys;
 mod ternary_mlp_journeys;
 mod ternary_mlp_memory_journeys;

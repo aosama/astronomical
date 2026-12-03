@@ -6,7 +6,7 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::error::{CoreMlProgramError, NATIVE_ERROR_CAPACITY, native_error_text};
+use super::error::{CoreMlProgramError, NATIVE_ERROR_CAPACITY, nul_terminated_text};
 use super::program::CoreMlProgram;
 use crate::core_ml::ffi::{
     astronomical_core_ml_compile_model_to, astronomical_core_ml_program_compiled_model_path,
@@ -86,7 +86,7 @@ pub fn compile_model_to(package_path: &Path, destination: &Path) -> Result<(), C
         )
     };
     if status != 0 {
-        return Err(CoreMlProgramError::Load(native_error_text(&native_error)));
+        return Err(CoreMlProgramError::Load(nul_terminated_text(&native_error)));
     }
     Ok(())
 }

@@ -7,6 +7,7 @@
 
 use thiserror::Error;
 
+use crate::graph_interface::GraphInterface;
 use crate::program_shape::ProgramShape;
 use crate::wire::protobuf::{append_bytes_field, append_string_field, append_varint_field};
 
@@ -85,6 +86,28 @@ pub fn model_description(shape: ProgramShape) -> Vec<u8> {
             shape.token_count(),
         ),
     );
+    description
+}
+
+/// The `ModelDescription` of a graph program: every input, then every output, as
+/// fp16 `[1, channels, 1, width]` arrays.
+#[must_use]
+pub fn graph_model_description(interface: &GraphInterface) -> Vec<u8> {
+    let mut description = Vec::new();
+    for input in interface.inputs() {
+        append_bytes_field(
+            &mut description,
+            1,
+            &fp16_feature(input.name(), input.channel_count(), input.width()),
+        );
+    }
+    for output in interface.outputs() {
+        append_bytes_field(
+            &mut description,
+            10,
+            &fp16_feature(output.name(), output.channel_count(), output.width()),
+        );
+    }
     description
 }
 

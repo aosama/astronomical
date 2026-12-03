@@ -1,4 +1,7 @@
-use super::{ACTIVATIONS_FEATURE_NAME, PROJECTED_FEATURE_NAME, model_description};
+use super::{
+    ACTIVATIONS_FEATURE_NAME, PROJECTED_FEATURE_NAME, graph_model_description, model_description,
+};
+use crate::graph_interface::{GraphFeature, GraphInterface};
 use crate::program_shape::ProgramShape;
 
 fn contains_subsequence(encoded: &[u8], expected_bytes: &[u8]) -> bool {
@@ -49,4 +52,35 @@ fn should_describe_a_single_token_single_channel_projection() {
             0x08, 0x01, 0x08, 0x01, 0x08, 0x01, 0x08, 0x01, 0x10, 0x90, 0x80, 0x04
         ]
     ));
+}
+
+fn index_of(encoded: &[u8], expected_text: &str) -> Option<usize> {
+    for (window_index, window) in encoded.windows(expected_text.len()).enumerate() {
+        if window == expected_text.as_bytes() {
+            return Some(window_index);
+        }
+    }
+    None
+}
+
+#[test]
+fn should_describe_every_graph_feature_in_interface_order() {
+    let interface = GraphInterface::new(
+        vec![
+            GraphFeature::new("hidden_states", 2048, 64).expect("valid"),
+            GraphFeature::new("recurrent_state", 2048, 128).expect("valid"),
+        ],
+        vec![GraphFeature::new("next_hidden_states", 2048, 64).expect("valid")],
+    )
+    .expect("a valid interface");
+
+    let description = graph_model_description(&interface);
+
+    let hidden_position = index_of(&description, "hidden_states").expect("first input named");
+    let state_position = index_of(&description, "recurrent_state").expect("second input named");
+    let output_position = index_of(&description, "next_hidden_states").expect("output named");
+    assert!(hidden_position < state_position && state_position < output_position);
+    // 2048 as a varint is 0x80 0x10; 128 is 0x80 0x01.
+    assert!(contains_subsequence(&description, &[0x08, 0x80, 0x10]));
+    assert!(contains_subsequence(&description, &[0x08, 0x80, 0x01]));
 }

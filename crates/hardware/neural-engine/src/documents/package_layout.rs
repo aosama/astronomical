@@ -48,7 +48,26 @@ pub fn write_ml_package(
     parent_directory: &Path,
     contents: &MlProgramPackageContents,
 ) -> io::Result<PathBuf> {
-    let package_path = parent_directory.join("projection.mlpackage");
+    write_named_ml_package(parent_directory, "projection", contents)
+}
+
+/// Writes `<package_stem>.mlpackage` inside `parent_directory`, so several
+/// programs, such as one for each decoder layer, can share a directory.
+pub fn write_named_ml_package(
+    parent_directory: &Path,
+    package_stem: &str,
+    contents: &MlProgramPackageContents,
+) -> io::Result<PathBuf> {
+    // The stem names a file, never a path: one with a separator or a parent
+    // step would write the package outside `parent_directory`.
+    if package_stem.is_empty() || package_stem.contains(['/', '\\']) || package_stem.contains("..")
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{package_stem:?} is not a package file name"),
+        ));
+    }
+    let package_path = parent_directory.join(format!("{package_stem}.mlpackage"));
     let core_ml_data_path = package_path.join(CORE_ML_DATA_DIRECTORY);
     let weights_path = core_ml_data_path.join("weights");
     fs::create_dir_all(&weights_path)?;

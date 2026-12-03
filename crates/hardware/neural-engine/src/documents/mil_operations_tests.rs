@@ -1,6 +1,6 @@
 use super::{
     contraction_sum_operations, convolution_operation, convolution_parameter_constants,
-    split_axis_constant, split_count_constant,
+    ml_program_envelope, split_axis_constant, split_count_constant,
 };
 use crate::program_shape::ProgramShape;
 
@@ -93,4 +93,37 @@ fn should_name_the_split_constants_it_is_given() {
         &split_count_constant("rotation_count", 4),
         "rotation_count"
     ));
+}
+
+#[test]
+fn should_wrap_several_inputs_and_outputs_in_one_main_function() {
+    let function_inputs = [
+        ("hidden_states", vec![0x01]),
+        ("recurrent_state", vec![0x02]),
+    ];
+
+    let program = ml_program_envelope(
+        &function_inputs,
+        &["next_hidden_states", "next_recurrent_state"],
+        &[b"operation_bytes".to_vec()],
+    );
+
+    for expected_text in [
+        "main",
+        "CoreML8",
+        "hidden_states",
+        "recurrent_state",
+        "next_hidden_states",
+        "next_recurrent_state",
+        "operation_bytes",
+    ] {
+        assert!(contains_text(&program, expected_text), "{expected_text}");
+    }
+}
+
+#[test]
+fn should_wrap_a_program_without_operations() {
+    let program = ml_program_envelope(&[("x", vec![0x01])], &["x"], &[]);
+
+    assert!(contains_text(&program, "main"));
 }

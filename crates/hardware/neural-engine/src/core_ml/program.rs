@@ -1,12 +1,13 @@
 //! A prefill program, or a whole MLP chain, loaded into Core ML with a chosen
 //! set of compute units, and Apple's own report of where it was placed.
 
-use std::ffi::{CString, c_char};
+use std::ffi::c_char;
 use std::path::Path;
 use std::ptr::NonNull;
 
 use super::compute_units::{CoreMlComputeUnits, LayerPlacement, layer_placement_from_native};
-use super::error::{CoreMlProgramError, NATIVE_ERROR_CAPACITY, native_error_text};
+use super::error::{CoreMlProgramError, NATIVE_ERROR_CAPACITY};
+use super::native_calls::{loaded_handle, native_path_text};
 use crate::core_ml::ffi::{
     NativeCoreMlProgram, astronomical_core_ml_program_load,
     astronomical_core_ml_program_model_load_seconds, astronomical_core_ml_program_placement,
@@ -67,8 +68,7 @@ impl CoreMlProgram {
         compute_units: CoreMlComputeUnits,
         checks_placement: bool,
     ) -> Result<Self, CoreMlProgramError> {
-        let model_path_text = CString::new(model_path.to_string_lossy().as_bytes())
-            .map_err(CoreMlProgramError::from_interior_nul)?;
+        let model_path_text = native_path_text(model_path)?;
         let mut native_error = [0 as c_char; NATIVE_ERROR_CAPACITY];
         // SAFETY: the path is a valid NUL-terminated string, the error buffer
         // is writable for its full stated capacity, and ProgramShape
@@ -85,14 +85,11 @@ impl CoreMlProgram {
                 NATIVE_ERROR_CAPACITY as u32,
             )
         };
-        match NonNull::new(native_program) {
-            Some(native_program) => Ok(Self {
-                native_program,
-                shape,
-                is_abandoned: false,
-            }),
-            None => Err(CoreMlProgramError::Load(native_error_text(&native_error))),
-        }
+        Ok(Self {
+            native_program: loaded_handle(native_program, &native_error)?,
+            shape,
+            is_abandoned: false,
+        })
     }
 
     #[must_use]

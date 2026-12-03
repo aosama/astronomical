@@ -1,6 +1,7 @@
 use super::{
     MilDataType, MilOperation, append_map_entry, blob_file_tensor_value, bool_scalar_value,
-    int32_tensor_value, named_value_type, string_scalar_value, tensor_value_type,
+    fp16_tensor_value, int32_tensor_value, named_value_type, string_scalar_value,
+    tensor_value_type,
 };
 
 fn contains_subsequence(encoded: &[u8], expected_bytes: &[u8]) -> bool {
@@ -165,4 +166,33 @@ fn should_keep_the_key_of_an_empty_named_list() {
         .into_bytes();
 
     assert!(contains_subsequence(&operation, b"values"));
+}
+
+#[test]
+fn should_encode_fp16_immediates_as_little_endian_bytes() {
+    let encoded = fp16_tensor_value(&[0x3c00, 0xbc00], &[2]);
+
+    // TensorValue{bytes(7){values(1): 00 3c 00 bc}}.
+    assert!(contains_subsequence(
+        &encoded,
+        &[0x3a, 0x06, 0x0a, 0x04, 0x00, 0x3c, 0x00, 0xbc]
+    ));
+    assert!(contains_subsequence(
+        &encoded,
+        &tensor_value_type(MilDataType::Float16, &[2])
+    ));
+}
+
+#[test]
+fn should_encode_an_fp16_scalar_without_dimensions() {
+    let encoded = fp16_tensor_value(&[0x3c00], &[]);
+
+    assert!(contains_subsequence(
+        &encoded,
+        &tensor_value_type(MilDataType::Float16, &[])
+    ));
+    assert!(contains_subsequence(
+        &encoded,
+        &[0x3a, 0x04, 0x0a, 0x02, 0x00, 0x3c]
+    ));
 }
