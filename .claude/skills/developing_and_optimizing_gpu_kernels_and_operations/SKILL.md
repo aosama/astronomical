@@ -7,9 +7,46 @@ description: The lessons that really moved Astronomical's GPU speed, and the ide
 
 Follow `AGENTS.md` (the "Metal Kernels Are First-Class Files" rules), `docs/glossary.md` and the `performance_measurement` skill. This skill records what actually changed speed on Apple GPUs in this codebase, with the numbers, so the next kernel starts from what is known instead of from a guess. Every lesson below was measured; several ideas that sounded certain were measured as losses, and those are recorded too.
 
+## First principles (what actually moves speed)
+
+Speed work in this repository rests on a short set of physical and structural facts. Everything else is a specialization of these.
+
+1. **A kernel can only remove time the hardware is not already using.** Compare arithmetic (TFLOP/s) and memory bandwidth (bytes/s). At either ceiling, stop. Below both is headroom.
+2. **Prefill and decode have different bounds.** A held-model reply token is GPU-busy ~96–98% of its time and weight-read near bandwidth: further kernel wins are rare; drafting that shares weight reads across kept tokens is the remaining multiplier. A prompt chunk is often short of both ceilings on MoE gathers, and that is where custom kernels won.
+3. **Removing traffic beats rearranging arithmetic.** The wins that shipped fused away large intermediates (gate/up never written) or deleted reorder copies (read through a sort index). Fusions that leave the GPU already full (gate+up joined while MLX already overlaps them) look great alone and disappear in serving.
+4. **Host↔GPU hand-offs are first-class cost.** A blocking mid-token eval is ~150 µs; shared-event hand-offs are ~20× a fast synch. Count crossings before writing shaders. Bookkeeping that must happen mid-layer belongs on the GPU inside the graph when possible.
+5. **Serving, not the kernel alone, is the verdict.** A primitive measured in isolation overstates the served gain. Confirm through the served engine (`load_paging_experiment_engine` + profiler's `compare_procedures`) with bit-identical logits before shipping.
+6. **Shape is a performance parameter.** Rows per expert (prompt chunk size), tile geometry, and launch order change the same arithmetic's wall time. Race candidates at the model's real shapes and at more than one token count; never pick by reasoning alone.
+7. **Exact bits are the model.** A faster path with different bits is a different model. Match MLX's formulation (including SwiGLU sigmoid and accumulation order), prove hard cases, probe at load, refuse cleanly.
+
+## The primitives prompt prefill actually rests on
+
+For a Qwen3.5 MoE pack such as **Tiel-Coder-35B-A3B-oQ6e-vision-MTP** (oQ6e, vision, MTP head), prompt reading is these pieces. MTP drafting and the draft vocabulary are **decode** primitives and are out of scope for prefill speed.
+
+| Primitive | Role on the prompt path | Where it lives |
+|---|---|---|
+| Layer-major prefill | One decoder layer across every prompt span before the next layer's weights | `layer_major_prefill.rs`, `layer_at_a_time_prefill.rs` |
+| Per-layer prompt submit | Finish each multi-token layer before starting the next (`LayerSubmission::PromptLayer`) so `mlx_working_buffers` do not stack; measured 5–23% faster prompts (#2221) | `layer_submission.rs` |
+| Prompt chunk size | Rows per expert for gathers/tiles. Automatic: **4,096** in-memory for MoE on M5+, else 2,048; SSD streaming uses its own fixed size when the model is not wholly held | `prompt_processing_chunk_choice.rs` |
+| Sorted routing without row copy | Sort indices; next op reads token rows in place | `token_row_gate_up.rs`, tiled gate/up |
+| Tiled sorted-expert stack (2/4/6-bit) | `astro_primitive_sorted_expert_gate_up_swiglu_*` then `astro_primitive_sorted_expert_tiled_matmul_*`, tile list on GPU | `model-primitives/sorted_expert_matmul/`, `tiled_routed_experts.rs` |
+| MLX sorted `gather_qmm` fallback | Sorted copy + gather for gate/up/down + compiled SwiGLU when probes fail, rotation present, or chunk too short | `paged_execution.rs` |
+| Shared-expert combination | Weighted sum / shared expert Metal helpers after routed experts | `paged_shared_expert_combination.rs` |
+| GDN multi-token path | Linear-attention layers: `gated_delta_sequence` (+ boundary checkpoints for astro SSD); fused `gdn_decode_prework` when eligible (despite the name, used for multi-token spans including prefill chunks up to `MAX_FUSED_TOKEN_COUNT`) | `gated_delta.rs`, `gdn_decode_prework_kernel.rs` |
+| Full attention | MLX attention over the active KV prefix on full-attention layers | `full_attention.rs` |
+| Dense quantized linears / norms | MLX affine QMM and `rms_norm` for non-expert projections | `quantized_linear` / decoder layer |
+| Capability probes | Keep custom kernels only where bits match; silent fallback cannot be measured | `streaming_expert_runtime_loading.rs`, `custom_metal_kernels_in_use.rs` |
+| Astro SSD prompt cache publish | After the last layer of a span; must not block the GPU path (background publish removed ~450 ms on a 15K prompt) | `prefill_advance.rs` |
+| Expert residency during prefill | Held whole model: no SSD expert pages. Streaming: operation-local pages; a complete layer may be held when the chunk routes all experts (#2221) | `forward.rs`, `held_prompt_expert_layer.rs`, `phase_aware_expert_residency.rs` |
+| Vision tower (when images present) | Runs once before layer-major text prefill; injects embeddings at image pads | `prefill_forward.rs`, vision path |
+
+**oQ6e Tiel on a probed M5 (held weights, typical 2,048–4,096 spans):** the prompt MoE path prefers the **6-bit tiled astro kernels** when there is no JangTQ2 activation rotation and average rows/expert meet the minimum. It does **not** take the 4-bit-only token-row gate/up split. MLX `gather_qmm` is the fallback, not the default on that Mac.
+
+Standing measurements: `cargo measure-prefill-chunk-breakdown`, `measure-prefill-served-chunk`, `measure-prefill-between-layers`, `measure-sorted-expert-tiled-layer-verdict`, `measure-sorted-expert-matmul-served-chunk` (needs `--configuration` with the pack), `measure-paged-prefill` for SSD streaming.
+
 ## First: is there anything to win?
 
-Before writing a kernel, find out how far the operation is from its ceiling. A kernel can only remove time that the hardware is not already using.
+Before writing a kernel, find out how far the operation is from its ceiling.
 
 - **Compare the kernel with both ceilings**: arithmetic (TFLOP/s) and memory bandwidth (bytes moved per second). `cargo measure-prefill-chunk-breakdown` reports which one a kernel is near.
 - **Read the alone-time, not the in-graph window, when they disagree.** `arithmetic_share` and `limited_by` divide the ceiling by `compute_us`, the GPU window while the node sits in the whole graph. On the wide 2-bit projections that window was about 29 ms because it overlapped the neighbors, so the report said `limited_by: neither` at about half the arithmetic ceiling. The same kernel synchronized alone (`serial_duration_us`) was about 15 ms, 21-25 TFLOP/s. The other trap is a host timer around one `eval`: launch and allocation made the same kernel look like 11-17 TFLOP/s. For a short kernel the alone-time swings the other way, because synchronizing it costs more than the kernel; there `compute_us` was the one that matched the ceiling. Take the reading that matches the arithmetic ceiling's own microseconds, and throw away a verdict that came from the inflated one.
@@ -21,7 +58,9 @@ Before writing a kernel, find out how far the operation is from its ceiling. A k
 
 ### 1. Fuse so intermediates never reach memory
 
-The biggest win came from a kernel that computes gate, up and SwiGLU in one pass and writes only the activated row. The two projection outputs never touch device memory. Together with lesson 2, a prompt layer's routed experts took 17.2% less GPU time than MLX's route (12 of 12 rounds, same bits), and a served 2,048-token chunk ran 3.8% faster. The same kernels at 6 bits (one more dequantize specialization, same tiling) took 23-26% less GPU time than MLX's sorted route, and a served Tiel-Coder chunk ran 7.1% faster with identical logits.
+The biggest win came from a kernel that computes gate, up and SwiGLU in one pass and writes only the activated row. The two projection outputs never touch device memory. Together with lesson 2, a prompt layer's routed experts took 17.2% less GPU time than the **4-bit** route before it (token-row matmul for gate and up, MLX compiled SwiGLU, MLX sorted `gather_qmm` for down; 12 of 12 rounds, same bits), and a served 2,048-token chunk on that 4-bit path ran about 3.8% faster. At **6 bits**, against MLX's full sorted gather route (the baseline 6-bit used before the tiled kernels shipped), the same kernels took 23-26% less GPU time, and a served 2,048-token **Tiel-Coder oQ6e** chunk ran **7.1%** faster with identical logits (`cargo measure-sorted-expert-matmul-served-chunk`).
+
+Do not conflate those figures: 17.2% / ~3.8% are the 4-bit baseline race; 23-26% / 7.1% are the 6-bit (Tiel) race. Layer GPU time is not served-chunk wall time.
 
 Fusion pays when the fused-away intermediate is large and is written then read straight back. It does not pay when the GPU is already full (see "Ideas that measured as losses").
 
@@ -45,26 +84,28 @@ The same arithmetic ran at different speeds depending on how the grid handed out
 
 | Change | Result |
 |---|---|
-| Gate/up row tiles of 96 rows | Kept |
-| Row tiles of 128 rows | Slower (6,127-6,335 ms against 5,995 ms for a prompt), reverted |
+| Gate/up row tiles of 96 rows | Kept for chunks below ~96 rows an expert |
+| Gate/up 128-row tiles + served 64-row down | On 6-bit 35B-A3B (Tiel) at 4,096 tokens / 128 rows an expert: **−2.5% to −3.2%** wall vs 96/64, 11–12 of 12 rounds, same bits (`cargo measure-tiel-6bit-tile-rows`). At 2,048 / 64 rows: **slower** (~+4%); at 8,192: within spread. Served path picks 128 only from `gate_up_schedule_for_average_rows_per_expert` (≥96). Widening both multiplies to 128 was only −1.8%. Served Tiel chunk logits matched MLX at 2,048 and 4,096 (`cargo measure-sorted-expert-matmul-served-chunk` and `cargo measure-sorted-expert-matmul-served-chunk-4096`). |
+| Row tiles of 128 on a 2,048-token 35B prompt (earlier whole-prompt race) | Slower (6,127-6,335 ms against 5,995 ms), reverted as a global constant |
 | Down projection: 64-row tiles in groups of 32 on the grid's x axis | One layer's routed experts 6.16 ms against 6.43 ms at 2,048 tokens; 19.31 against 20.02 ms at 8,192 |
+| `tiles_per_grid_group` 16 or 64 vs 32 (6-bit 35B at 2,048) | Within spread |
 | Double-buffered 64-deep weight steps, one barrier a step | Part of the 17.2% kernel win |
 
-Never pick a tile shape by reasoning alone. Race the candidates at the model's real shapes and at more than one token count.
+Never pick a tile shape by reasoning alone. Race the candidates at the model's real shapes and at more than one token count. A schedule that wins at Automatic's MoE chunk (4,096 on M5) can lose at 2,048 — make it depend on rows per expert.
 
 ### 5. The prompt chunk size is a kernel parameter
 
-Wider spans give each expert more rows, so the tiles fill. At real 35B-A3B shapes, our routed-expert cost fell from 3.0 µs to 2.4 µs a token between 2,048 and 8,192 tokens (oMLX's kernels showed the same curve).
+Wider spans give each expert more rows, so the tiles fill. At real 35B-A3B shapes, routed-expert cost fell from 3.0 µs to 2.4 µs a token between 2,048 and 8,192 tokens (oMLX's kernels showed the same curve).
 
 Served on an M5 Pro, 4,096-token chunks read a 15K prompt 7.6% faster than 2,048 (30K: 2.3%) for 0.35 GB more peak memory. A dense 9B showed no difference beyond run-to-run drift.
 
-The engine now picks this itself: the in-memory chunk's Automatic size is 4,096 for models with experts on an M5 or newer and 2,048 elsewhere (`prompt_processing_chunk_choice`). The 6-bit 35B-A3B, which runs MLX's own expert kernels, gained 6.4% too, so the gain comes from filling expert tiles, not from one kernel.
+The engine now picks this itself: the in-memory chunk's Automatic size is 4,096 for models with experts on an M5 or newer and 2,048 elsewhere (`prompt_processing_chunk_choice`). That gain is from filling expert work (more rows per expert), not from one particular kernel family: when the chunk-size race was run, the 6-bit 35B-A3B still used **MLX's sorted gather route** and still read the same prompt 6.4% faster at 4,096 (alternated runs). Those tiled 6-bit kernels have since shipped; on a probed M5, oQ6e packs such as Tiel prefer them. The chunk-size lesson still stands; the "6-bit uses only MLX kernels" wording does not describe today's default path.
 
 When a kernel's efficiency depends on rows per expert, measure the chunk size with it. Memory, macOS's roughly 10-second limit on a GPU command buffer, and how often a request can be cancelled set the upper bound.
 
-### 6. Let decode's fused kernels serve prompt spans too
+### 6. Let multi-token fused kernels serve prompt spans too
 
-The gated-delta prework kernel (rolling window, conv1d, SiLU, split, both RMS norms and scales in one launch) had been capped at 4 tokens, so prompt spans ran the composed operations. Raising the cap to 16,384 (`MAX_FUSED_TOKEN_COUNT`) and proving the bits at 2,048 rows and an uneven 37-row tail gave about 50 ms on a 15K prompt.
+The gated-delta prework kernel (rolling window, conv1d, SiLU, split, both RMS norms and scales in one launch) had been capped at 4 tokens, so longer spans ran the composed operations. Raising the cap to 16,384 (`MAX_FUSED_TOKEN_COUNT`) and proving the bits at 2,048 rows and an uneven 37-row tail gave about 50 ms on a 15K prompt. Despite the `gdn_decode_prework` name, eligibility is by token count and dtype: multi-token prefill chunks on linear-attention layers take it when the probe kept the kernel.
 
 That was less than predicted: estimates of a fusion's gain are routinely too high. Look for fused kernels that already exist before writing new ones.
 

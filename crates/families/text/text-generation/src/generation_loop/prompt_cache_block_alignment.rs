@@ -80,7 +80,7 @@ impl PromptCacheContractInputs {
 /// model-derived contract rounded up to whole prompt chunks, or the derived
 /// one when the rounded length does not fit the context or the contract
 /// refuses it (its SSD quota, memory or alignment), so alignment never costs
-/// the prompt cache itself.
+/// the `astro_ssd_prompt_cache` itself.
 ///
 /// # Errors
 /// Fails only when the configured or the derived contract fails.
