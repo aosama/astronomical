@@ -31,9 +31,8 @@ use astronomical_daemon::{
     ChatGenerationExecutor, ChatGenerationStreamEvent, GenerationPerformanceLog,
     ResolvedRuntimeConfigResolver, WorkerHandle, WorkerHealthStatus,
 };
-use ipc_protocol::{
-    ChatGenerationCommand, ChatGenerationSettings, ChatMessage, ChatToolChoice, RequestId,
-};
+use ipc_protocol::chat_command_test_support::single_user_turn_command;
+use ipc_protocol::{ChatGenerationCommand, RequestId};
 use serde_json::json;
 use serial_test::serial;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, timeout};
@@ -244,25 +243,13 @@ async fn run_single_measured_request(
 }
 
 fn load_measurement_command(model_id: &str) -> ChatGenerationCommand {
-    ChatGenerationCommand {
-        request_id: RequestId::new(1),
-        model: model_id.to_owned(),
-        messages: vec![ChatMessage::User {
-            content: format!("{WARMUP_INPUT_INSTRUCTION}\n\n{WARMUP_ROMEO_AND_JULIET_SOURCE}"),
-            images: Vec::new(),
-        }],
-        tools: Vec::new(),
-        tool_choice: ChatToolChoice::None,
-        settings: ChatGenerationSettings {
-            max_output_tokens: MAXIMUM_OUTPUT_TOKENS,
-            temperature_thousandths: None,
-            top_p_thousandths: None,
-            repetition_penalty_thousandths: None,
-            seed: None,
-            thinking_budget: Some(0),
-        },
-        structured_generation: None,
-    }
+    single_user_turn_command(
+        RequestId::new(1),
+        model_id,
+        &format!("{WARMUP_INPUT_INSTRUCTION}\n\n{WARMUP_ROMEO_AND_JULIET_SOURCE}"),
+        MAXIMUM_OUTPUT_TOKENS,
+        None,
+    )
 }
 
 /// Reads one worker stream event. The first prefill event is the boundary the

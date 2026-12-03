@@ -27,7 +27,7 @@ use serial_test::serial;
 
 use crate::support::bonsai_gpu_reference::BonsaiGpuReference;
 use crate::support::bonsai_layer_journey::{
-    PromptAndReplyStreams, assert_layer_verdict, print_layer_timing,
+    PromptAndReplyStreams, assert_layer_verdict, largest_magnitude, print_layer_timing,
 };
 use crate::support::bonsai_layer_weights::{
     BonsaiDeltaNetLayer, DELTANET_MIXER_SHAPE, bonsai_layer_shape, bonsai_reference_shape,
@@ -189,12 +189,4 @@ fn run_layer(
 
 fn print_comparison(case_name: &str, comparison: &NumericalComparison) {
     eprintln!("[{LOG_LABEL}] {case_name}: {comparison}");
-}
-
-fn largest_magnitude(stream_values: &[f32]) -> f32 {
-    let mut largest = 0.0_f32;
-    for stream_value in stream_values {
-        largest = largest.max(stream_value.abs());
-    }
-    largest
 }

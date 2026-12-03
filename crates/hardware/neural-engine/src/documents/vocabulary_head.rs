@@ -1,0 +1,101 @@
+//! The output head of a Prism ternary checkpoint as one ML Program (issue
+//! #2900): the final normalization, the Prism rotation and the ternary
+//! projection onto the vocabulary, for each token of the last layer's output
+//! it is written for (one, when only the next token is wanted).
+//!
+//! ```text
+//! logits = W R rms_norm(x)
+//! ```
+//!
+//! `W` is the token lexicon the embedding lookup also reads. It has a row a
+//! token, far more than one Neural Engine axis holds, so the program takes it
+//! as slices of rows and returns one output a slice. The CPU reads the slices
+//! end to end to pick the next token.
+
+use super::decoder_layer::hadamard_rotation::hadamard_rotated;
+use super::decoder_layer::layer_error::{DecoderLayerError, expect_length};
+use super::decoder_layer::layer_shape::DecoderLayerShape;
+use super::decoder_layer::root_mean_square_norm::weighted_root_mean_square_norm;
+use super::decoder_layer::ternary_projection::lookup_table_projection;
+use super::mil_graph::MilGraph;
+use crate::graph_interface::GraphFeature;
+use crate::weights::shared_lookup_tables::SharedLookupTables;
+
+pub const FINAL_HIDDEN_STATES_NAME: &str = "final_hidden_states";
+/// The widest axis a Neural Engine tensor may have, which bounds a slice's rows.
+pub const MAXIMUM_SLICE_TOKEN_COUNT: usize = 16_384;
+
+const CHANNEL_AXIS: usize = 1;
+
+/// The head's weights, the lexicon in lookup-table form.
+#[derive(Clone, Copy, Debug)]
+pub struct VocabularyHeadWeights<'weights> {
+    pub final_norm_gain: &'weights [f32],
+    /// The rotation in front of the lexicon.
+    pub hidden_signs: &'weights [f32],
+    /// `[slice tokens][hidden]` each, in token order.
+    pub lexicon_slices: &'weights [SharedLookupTables],
+}
+
+/// The name of the output holding slice `slice_index`'s logits.
+#[must_use]
+pub fn logits_slice_name(slice_index: usize) -> String {
+    format!("logits_slice_{slice_index}")
+}
+
+/// Writes the head for `layer_shape.token_count` tokens of the last layer's
+/// output, one `[1, slice tokens, 1, tokens]` output a lexicon slice.
+pub fn vocabulary_head_graph(
+    layer_shape: DecoderLayerShape,
+    weights: &VocabularyHeadWeights<'_>,
+) -> Result<MilGraph, DecoderLayerError> {
+    expect_length(
+        "final norm gain",
+        weights.final_norm_gain,
+        layer_shape.hidden_channels,
+    )?;
+    if weights.lexicon_slices.is_empty() {
+        return Err(DecoderLayerError::NoLexiconSlices);
+    }
+    let mut graph = MilGraph::new();
+    let final_hidden_states = graph.input(GraphFeature::new(
+        FINAL_HIDDEN_STATES_NAME,
+        layer_shape.hidden_channels,
+        layer_shape.token_count,
+    )?);
+    let normalized = weighted_root_mean_square_norm(
+        &mut graph,
+        &final_hidden_states,
+        CHANNEL_AXIS,
+        weights.final_norm_gain,
+        layer_shape.rms_norm_epsilon,
+    )?;
+    let rotated = hadamard_rotated(
+        &mut graph,
+        &normalized,
+        weights.hidden_signs,
+        layer_shape.rotation_block_size,
+    )?;
+    for (slice_index, lexicon_slice) in weights.lexicon_slices.iter().enumerate() {
+        if lexicon_slice.output_channels > MAXIMUM_SLICE_TOKEN_COUNT {
+            return Err(DecoderLayerError::LexiconSliceTooWide {
+                slice_index,
+                slice_token_count: lexicon_slice.output_channels,
+                maximum_token_count: MAXIMUM_SLICE_TOKEN_COUNT,
+            });
+        }
+        let slice_logits = lookup_table_projection(
+            &mut graph,
+            &rotated,
+            "lexicon slice",
+            std::slice::from_ref(lexicon_slice),
+            lexicon_slice.output_channels,
+        )?;
+        graph.output(&logits_slice_name(slice_index), &slice_logits)?;
+    }
+    Ok(graph)
+}
+
+#[cfg(test)]
+#[path = "vocabulary_head_tests.rs"]
+mod tests;

@@ -19,4 +19,4 @@ pub mod root_mean_square_norm;
 pub mod rotary_position;
 pub mod ternary_projection;
 #[cfg(test)]
-mod test_layer_weights;
+pub(crate) mod test_layer_weights;

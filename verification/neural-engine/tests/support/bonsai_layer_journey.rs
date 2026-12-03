@@ -60,6 +60,22 @@ impl PromptAndReplyStreams {
     }
 }
 
+/// Tokens `first_token..first_token + block_token_count` of a channel-major
+/// `[HIDDEN_CHANNELS][token_count]` residual stream.
+pub(crate) fn token_block(
+    residual_stream: &[f32],
+    token_count: usize,
+    first_token: usize,
+    block_token_count: usize,
+) -> Vec<f32> {
+    let mut block_values = Vec::with_capacity(HIDDEN_CHANNELS * block_token_count);
+    for channel_values in residual_stream.chunks_exact(token_count) {
+        block_values
+            .extend_from_slice(&channel_values[first_token..first_token + block_token_count]);
+    }
+    block_values
+}
+
 /// Times `program` and prints, under `log_label` and `case_name`, its median
 /// run and the layer's tokens a second.
 pub(crate) fn print_layer_timing(
@@ -90,4 +106,13 @@ pub(crate) fn assert_layer_verdict(
     assert!(
         prompt_cosine >= MINIMUM_COSINE_SIMILARITY && reply_cosine >= MINIMUM_COSINE_SIMILARITY
     );
+}
+
+/// The largest |x| in a residual stream: how near fp16's range a layer runs.
+pub(crate) fn largest_magnitude(stream_values: &[f32]) -> f32 {
+    let mut largest = 0.0_f32;
+    for stream_value in stream_values {
+        largest = largest.max(stream_value.abs());
+    }
+    largest
 }

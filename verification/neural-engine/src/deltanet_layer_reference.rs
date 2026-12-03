@@ -7,6 +7,7 @@
 //! Every tensor is channel-major `[channels][tokens]`, as the programs read.
 
 use neural_engine::program_shape::{ProgramShape, ProgramShapeError};
+use neural_engine::weights::walsh_hadamard::walsh_hadamard_in_place;
 use thiserror::Error;
 
 use crate::accelerate_reference::{ReferenceProjectionError, reference_projection};
@@ -453,22 +454,6 @@ pub fn hadamard_rotated(
         }
     }
     rotated
-}
-
-/// The unnormalized Sylvester-ordered transform: entry `(r, c)` is
-/// `(−1)^popcount(r & c)`.
-fn walsh_hadamard_in_place(block_values: &mut [f32]) {
-    let mut half_width = 1;
-    while half_width < block_values.len() {
-        for pair_start in (0..block_values.len()).step_by(2 * half_width) {
-            for offset in pair_start..pair_start + half_width {
-                let (left, right) = (block_values[offset], block_values[offset + half_width]);
-                block_values[offset] = left + right;
-                block_values[offset + half_width] = left - right;
-            }
-        }
-        half_width *= 2;
-    }
 }
 
 pub fn silu(x: f32) -> f32 {

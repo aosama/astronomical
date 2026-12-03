@@ -1432,7 +1432,12 @@ test-jangtq2-direct-mlx = "test --no-fail-fast -p jangtq2-qwen35 --features dire
 # NAME. The ternary journeys need --configuration PATH whose `model_directory`
 # names the Ternary-Bonsai-2-27B checkpoint (the journeys of issue #2900, which
 # all match --filter bonsai_, name Ternary-Bonsai-2-2B instead: the DeltaNet
-# and full-attention layers and each one's primitives), and the runner stops at the first
+# and full-attention layers and each one's primitives, every layer against the
+# GPU with --filter should_match_the_gpu_on_bonsai_layers, the two ends with
+# --filter should_look_up_and_score_bonsai_tokens, and the whole model reading
+# a prompt and writing a reply with --filter
+# should_read_a_prompt_and_write_a_reply_on_the_neural_engine, about two and a
+# half minutes), and the runner stops at the first
 # failing journey, so a run without --filter needs that configuration too. The
 # 900-second budget exists for the 64-layer load. The catalogue of journeys and
 # their filters is the header of tests/hardware_journeys.rs.

@@ -42,10 +42,16 @@ impl TernaryProjection {
 
     /// `fp16(scale · code + bias)`, row-major.
     pub(crate) fn fp16_weights(&self) -> Vec<u16> {
+        self.fp16_weights_of_rows(0, self.row_count)
+    }
+
+    /// The same for `row_count` rows from `first_row`, so a table too large
+    /// to hold dense (the lexicon) can be decoded a slice at a time.
+    pub(crate) fn fp16_weights_of_rows(&self, first_row: usize, row_count: usize) -> Vec<u16> {
         let blocks_per_row = self.blocks_per_row();
         let words_per_row = self.packed_words_per_row();
-        let mut fp16_weights = Vec::with_capacity(self.row_count * self.input_channels);
-        for row_index in 0..self.row_count {
+        let mut fp16_weights = Vec::with_capacity(row_count * self.input_channels);
+        for row_index in first_row..first_row + row_count {
             for input_channel in 0..self.input_channels {
                 let word = self.packed_codes
                     [row_index * words_per_row + input_channel / CODES_PER_PACKED_WORD];
@@ -115,7 +121,13 @@ impl TernaryCheckpoint {
         layer_index: usize,
         module_path: &str,
     ) -> TernaryProjection {
-        let prefix = format!("{LAYER_TENSOR_PREFIX}.{layer_index}.{module_path}");
+        self.projection_named(&format!(
+            "{LAYER_TENSOR_PREFIX}.{layer_index}.{module_path}"
+        ))
+    }
+
+    /// The packed projection whose tensors start with `prefix`.
+    pub(crate) fn projection_named(&mut self, prefix: &str) -> TernaryProjection {
         let (packed_bytes, packed_shape) = self.tensor_bytes(&format!("{prefix}.weight"));
         let (scale_bytes, _) = self.tensor_bytes(&format!("{prefix}.scales"));
         let (bias_bytes, _) = self.tensor_bytes(&format!("{prefix}.biases"));
@@ -133,12 +145,18 @@ impl TernaryCheckpoint {
     /// The unquantized tensor `tensor_path` of layer `layer_index` as f32,
     /// such as `linear_attn.A_log`, whatever float type the file stores.
     pub(crate) fn layer_values(&mut self, layer_index: usize, tensor_path: &str) -> Vec<f32> {
-        let tensor_name = format!("{LAYER_TENSOR_PREFIX}.{layer_index}.{tensor_path}");
-        let stored_type = self.header[&tensor_name]["dtype"]
+        self.tensor_values(&format!(
+            "{LAYER_TENSOR_PREFIX}.{layer_index}.{tensor_path}"
+        ))
+    }
+
+    /// The unquantized tensor `tensor_name` as f32.
+    pub(crate) fn tensor_values(&mut self, tensor_name: &str) -> Vec<f32> {
+        let stored_type = self.header[tensor_name]["dtype"]
             .as_str()
             .expect("the tensor names its type")
             .to_owned();
-        let (tensor_bytes, _) = self.tensor_bytes(&tensor_name);
+        let (tensor_bytes, _) = self.tensor_bytes(tensor_name);
         match stored_type.as_str() {
             "F32" => little_endian_f32s(&tensor_bytes),
             "F16" => f16_bits_slice_to_f32(&little_endian_u16s(&tensor_bytes)),

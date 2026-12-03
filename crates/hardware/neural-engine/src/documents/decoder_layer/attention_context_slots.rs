@@ -85,6 +85,11 @@ impl AttentionContextSlots {
     }
 
     #[must_use]
+    pub fn slot_count(&self) -> usize {
+        self.slot_count
+    }
+
+    #[must_use]
     pub fn keys(&self) -> &[u16] {
         &self.keys
     }

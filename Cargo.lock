@@ -222,6 +222,7 @@ name = "astronomical-neural-engine-research"
 version = "0.2.144"
 dependencies = [
  "cc",
+ "ipc-protocol",
  "mlx-bridge",
  "neural-engine",
  "qwen35",

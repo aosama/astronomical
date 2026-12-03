@@ -323,25 +323,13 @@ pub(crate) fn completion_token_ids(pair: &JourneyPair, prompt: &str) -> Vec<u32>
 }
 
 pub(crate) fn prompt_token_ids(pair: &JourneyPair, prompt: &str) -> Vec<u32> {
-    let command = ipc_protocol::ChatGenerationCommand {
-        request_id: RequestId::new(0),
-        model: pair.target_model_id.clone(),
-        messages: vec![ipc_protocol::ChatMessage::User {
-            content: prompt.to_owned(),
-            images: Vec::new(),
-        }],
-        tools: Vec::new(),
-        tool_choice: ipc_protocol::ChatToolChoice::None,
-        settings: ipc_protocol::ChatGenerationSettings {
-            max_output_tokens: OUTPUT_TOKENS as u16,
-            temperature_thousandths: Some(0),
-            top_p_thousandths: None,
-            repetition_penalty_thousandths: None,
-            seed: None,
-            thinking_budget: Some(0),
-        },
-        structured_generation: None,
-    };
+    let command = ipc_protocol::chat_command_test_support::single_user_turn_command(
+        RequestId::new(0),
+        &pair.target_model_id,
+        prompt,
+        OUTPUT_TOKENS as u16,
+        Some(0),
+    );
     pair.tokenizer
         .prepare_chat(&command, false)
         .expect("the prompt tokenizes")

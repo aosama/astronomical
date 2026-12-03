@@ -321,3 +321,59 @@ Still open after this rung:
 
 - Only layer 3 and one prompt were measured. Rung 4 runs all six attention layers and prints each one's placement and cosine.
 - A prompt longer than one program needs the prompt program written with context slots as well, which the context case above shows the Neural Engine takes.
+
+### Rung 4: all 24 layers, the output head, and a whole reply
+
+The model is 49 programs: a prompt program (512 tokens) and a reply program (one token) for each of the 24 layers, and the output head. The CPU does the tokenizer, the embedding lookup, the sampling, and the copying of each layer's state between predictions (`crates/hardware/neural-engine/src/decoder_run`). Two readjustments the goal allows were made: the context is cut to 2,048 tokens (both attention programs are written for 2,048 context slots), and the model is split into one program a layer and step size.
+
+**Every layer alone.** `should_match_the_gpu_on_bonsai_layers_0_to_7`, `_8_to_15` and `_16_to_23` give each layer the GPU's own output of the layer below for 1,025 fixture tokens: two prompt blocks, the second continuing from the state the first left, then one reply token. Every one of the 48 programs is placed on the Neural Engine at 100% of estimated cost, with no non-finite value.
+
+| Layers | Kind | Lowest cosine against the GPU, per layer | Prompt block of 512 | Reply token | Loading both programs |
+| --- | --- | --- | ---: | ---: | ---: |
+| 0–2, 4–6, 8–10, 12–14, 16–18, 20–22 | DeltaNet, 319 and 197 compiled operations | 0.999990 (layer 10) to 0.999999 | 11.5–11.7 ms | 0.92–1.17 ms | 4.5–4.9 s |
+| 3, 7, 11, 15, 19, 23 | Full attention over 2,048 slots, 187 and 186 | 0.999999 to 1.000000 | 10.0–10.1 ms | 0.95–1.18 ms | 3.4–3.8 s |
+
+- **The fp16 overflow check.** The largest |x| entering a layer grows from 0.2 at layer 0 to 5–7 through layer 15, then 9.7, 16, 21, 24, 28, 35 and 38 at layers 16 to 22. fp16 holds 65,504, so the residual stream is three orders of magnitude inside it and no rescaling was needed.
+- **A few weights are merged by the lookup tables.** A ternary projection's rows are packed into shared lookup tables, and where two distinct rows fall on one table entry a weight is changed. Seven layers have some: 87 (layer 7), 169 (9), 79 (10), 179 (14), 84 (15), 77 (16) and 92 (18), 767 of about 1.4 billion. Layer 10 has the lowest cosine of all, 0.999990, so they are harmless here, but they are a real difference from the checkpoint and the count is printed for every layer.
+
+**The two ends.** `should_look_up_and_score_bonsai_tokens_as_the_gpu_does`: the embedding lookup on the CPU (one row of the lexicon, sign-flipped and Hadamard-turned, a few thousand additions) equals the GPU's token meanings exactly. The output head (final norm, rotation, 248,320 logits) is one program of 99 compiled operations, 100% on the Neural Engine, 4.2 ms a token. An axis may not pass 16,384 on the Neural Engine, so the lexicon is 16 slices of 15,520 tokens, one output each. Given the GPU's final hidden states its logits have cosine 1.000000 with the GPU's and the same most likely token at 8 of 8 positions.
+
+**The whole model.** `should_read_a_prompt_and_write_a_reply_on_the_neural_engine` reads a chat prompt of 1,548 tokens (the coding fixture's first lines and a request for a function), three blocks through the prompt programs and the last 12 tokens through the reply programs, then samples at temperature 0.7 until the model stops. No GPU model exists in the process until the reply is written. The reply, 45 tokens:
+
+```python
+def total_weight_kilograms(parcels):
+    """Returns the sum of the weights of a list of Parcel objects."""
+    return sum(p.weight_kilograms for p in parcels)
+```
+
+Results on an M5 Pro, two runs. The GPU column is today's engine in the same process afterwards (`forward_chunk`: one forward for the prompt, one a reply token, given the same tokens), not a served request.
+
+| Measure | Neural Engine | GPU engine |
+| --- | --- | --- |
+| Operations on the GPU, by Core ML's compute plan | 0 of 49 programs' operations; 0 off the Neural Engine | n/a |
+| Reading the prompt, 1,548 tokens | 1.20 s and 1.21 s: 1,285 and 1,279 tokens a second | 5,332 and 2,889 tokens a second (see the note) |
+| Writing the reply | 33.5 and 34.7 ms from one token to the next, everything included (lookup, 25 predictions, reading the logits back, sampling): 29.8 and 28.8 tokens a second | 4.0 and 26.0 ms for the forward alone, with no sampling: 247 and 38 tokens a second (see the note) |
+| Logits after the prompt | cosine 0.999983 with the GPU's, largest difference 0.062 | reference |
+| Most likely next token | the GPU's at 46 of 46 positions | reference |
+| Each layer's output with the stack running on its own outputs, first block | cosine 0.999999 at layer 0, falling to 0.999987 at layer 13, 0.999990 at layer 23 | reference |
+| Memory the process gained | 2.4 GB loaded, 2.7 GB after the reply | not measured |
+| System wired memory gained | 2.1 to 2.9 GB loaded; 0.5 and 7.0 GB after the reply, with another project's job running, so not a clean figure | not measured |
+| Disk | 3.71 GB of packages, against a 1.13 GB checkpoint | 1.13 GB |
+| First load of all 49 programs | 116 s and 137 s of wall time on six threads, which holds reading the checkpoint, encoding the weights and writing the packages as well; Core ML's own load time summed over programs 287 s and 344 s; compile 2 s | not measured |
+| Warm load | 4 programs written and loaded a second time, one after another: Core ML's load 4.0 s summed, about 1 s a program. The same four took 19 s the first time, but while five other threads were loading, so the two are not like for like | not measured |
+| Power | not read: see below | not read |
+
+- **The GPU figures were taken while another project's training job held the GPU**, which is why its two runs differ by two and six times. They understate the GPU. The reply row also compares different things: the Neural Engine figure is everything between one token and the next, the GPU figure a forward alone. The Neural Engine's figures did not move: 1,285 and 1,279 tokens a second reading, 29.8 and 28.8 writing. A clean GPU figure needs the Mac to itself.
+- **Where a reply token's 34 ms goes.** The 24 layers alone are about 24 ms (0.92 to 1.18 ms each, measured one by one), the head 4.2 ms, and the rest is the CPU: the lookup, copying each layer's state in and out, reading 248,320 logits back and sampling. A reply token is 24 layer predictions of about a millisecond each and one of the head, so the cost is the number of predictions, not the arithmetic. Read without sampling, over a context of 512 tokens instead of 1,548, the same loop ran at 30.3 tokens a second for 243 tokens, so neither the sampling nor the context length is where the time goes. The sampler computes each logit's exponential twice; one pass would save a little and was not measured.
+- **Where a prompt's 1.2 s goes.** Three blocks at about 0.27 s each (24 layers at 10 to 12 ms) are 0.8 s, and the 12 tokens after the last whole block go through the reply programs at 25 ms each, 0.3 s.
+- **Disk is 3.3 times the checkpoint.** Each layer's weights are stored twice, once in its prompt program and once in its reply program, and a lookup-table weight takes four or eight bits where the checkpoint packs a ternary weight into under two.
+- **Loading is the cost a person would feel.** Two minutes the first time, on six threads. The per-program load times sum to about two and a half times the wall time. No one-thread load was timed, so how much the threads gained is not known.
+- **Power could not be read without sudo.** The battery's telemetry (`ioreg`, `AppleSmartBattery`, `SystemLoad`) is refreshed once a minute and covers the whole Mac, too coarse for a two-second reply. A scratchpad probe of the per-chip energy counters (a private interface, not kept) returned the GPU's energy and zero for every other channel on this Mac, the Neural Engine's included, during a sustained eight-second reply load. `powermetrics` needs sudo.
+
+Still open after this rung:
+
+- A clean GPU comparison and a power reading, both of which need the Mac to itself and, for power, sudo.
+- One program a layer for both step sizes (a multifunction program sharing its weights) would halve disk and loading.
+- The 12 prompt tokens after the last whole block cost a quarter of the prompt time; a 64-token prompt program would take most of that.
+- A reply token is bound by 25 predictions. Several layers in one program would cut the count, if Core ML still places the larger program on the Neural Engine.
+- Context is 2,048 tokens. A longer one needs attention programs written for more slots.

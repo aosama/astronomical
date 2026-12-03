@@ -1,0 +1,14 @@
+//! Running decoder layer programs one after another (issue #2900): the CPU's
+//! share of a model that lives on the Neural Engine. It moves fp16 values
+//! between programs and keeps what each layer continues from. Its own
+//! arithmetic is light: the rotary cosines and sines of the tokens' positions,
+//! the embedding lookup, and picking the next token.
+
+pub mod decoder_stack;
+pub mod layer_program_run;
+pub mod layer_run_state;
+pub mod run_error;
+#[cfg(test)]
+mod tiny_layer_programs;
+pub mod token_embedding;
+pub mod token_sampling;

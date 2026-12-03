@@ -43,6 +43,8 @@ test-harness = { path = "../../crates/foundation/test-harness" }
 mlx-bridge.workspace = true
 # The GPU reference the Bonsai 2B layer journeys compare with (issue #2900).
 qwen35 = { path = "../../crates/families/text/qwen35", features = ["direct-mlx"] }
+# The chat request the whole-model journey renders its prompt from.
+ipc-protocol = { path = "../../crates/contracts/ipc-protocol", features = ["test-support"] }
 serde_json.workspace = true
 serial_test.workspace = true
 tempfile = "=3.27.0"

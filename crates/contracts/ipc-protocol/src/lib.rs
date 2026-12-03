@@ -4,6 +4,8 @@ mod astro_ssd_prompt_cache_diagnostics;
 #[cfg(test)]
 mod astro_ssd_prompt_cache_diagnostics_tests;
 mod base64_bytes;
+#[cfg(any(test, feature = "test-support"))]
+pub mod chat_command_test_support;
 mod chat_generation;
 #[cfg(test)]
 mod chat_generation_command_test_fixtures;

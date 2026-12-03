@@ -16,10 +16,14 @@
 //!   `MLComputePlan`'s placement verdict, predictions, and which compute devices
 //!   Core ML can see. It takes a path and knows nothing of how a document is
 //!   encoded.
+//! - [`decoder_run`]: the CPU's work around a model's decoder layer programs:
+//!   one run of a layer, what a layer continues from between runs, a stack of
+//!   layers, the embedding lookup and the sampling (issue #2900).
 //! - `mlx_hand_off`: activations into a program's input surface and its output
 //!   surface back into MLX.
 
 pub mod core_ml;
+pub mod decoder_run;
 pub mod documents;
 pub mod graph_interface;
 #[cfg(feature = "mlx-hand-off")]
