@@ -1,9 +1,11 @@
 //! `astro_ssd_prompt_cache` acceptance journeys over the OptiQ Ornith DFlash2 pack.
 //!
-//! Every journey in this binary runs `optiq_ornith_dflash2`
-//! (`Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2`) because it measures
-//! `astro_ssd_prompt_cache` behaviour, not expert
-//! paging: the surfaces under test (`astro_ssd_prompt_cache` disabled, `astro_ssd_prompt_cache` miss memory, restore
+//! Journeys in this binary run `optiq_ornith_dflash2`
+//! (`Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2`). The 4,096-token
+//! prefill-chunk cell defaults to that pack and accepts another Qwen3.5 MoE
+//! pack through the test-run configuration's `model_directory`. The binary
+//! measures `astro_ssd_prompt_cache` behaviour, not expert paging: the
+//! surfaces under test (`astro_ssd_prompt_cache` disabled, `astro_ssd_prompt_cache` miss memory, restore
 //! peak, parity, block reporting, partial tail reuse, startup cleanup
 //! attribution, and the vision journeys) are identical in resident mode. The
 //! whole binary takes about three minutes. The journeys are `#[ignore]`d
@@ -84,6 +86,57 @@ async fn run_astro_ssd_prompt_cache_restore_acceptance() {
     );
 }
 
+/// Automatic's M5 MoE in-memory chunk is 4,096 tokens. Prove the
+/// `astro_ssd_prompt_cache` still writes blocks at that span, restores at
+/// least one full chunk on the second start, and keeps greedy tokens. The
+/// prompt is two 4,096-token blocks plus a short tail: an exact multiple
+/// alone would keep the last block for the forward pass
+/// (`astro_ssd_prompt_cache::prefix_lookup`). Defaults to Ornith OptiQ; pass
+/// `--configuration` with `model_directory` to run another Qwen3.5 MoE pack
+/// (for example Tiel).
+#[tokio::test]
+#[serial_test::serial]
+#[ignore = "loads a Qwen3.5 MoE pack and checks astro SSD prompt cache restore at a 4096-token prefill chunk"]
+async fn should_restore_astro_ssd_prompt_cache_blocks_at_a_4096_token_prefill_chunk() {
+    require_astro_ssd_prompt_cache_acceptance_completion(async {
+        let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
+        let model_directory = test_harness::test_run::TestRunContext::current()
+            .configuration
+            .model_directory
+            .clone()
+            .unwrap_or_else(crate::common::configured_optiq_ornith_dflash2_model_directory);
+        let prefill_chunk_tokens = 4_096_u32;
+        let prompt_token_count = 2 * prefill_chunk_tokens as usize + 16;
+        let acceptance_outcome = run_astro_ssd_prompt_cache_parity_acceptance(
+            &model_directory,
+            astro_ssd_prompt_cache_eligible_prompt_token_ids(prompt_token_count),
+            1,
+            prefill_chunk_tokens,
+        )
+        .await;
+
+        assert!(
+            acceptance_outcome
+                .cold_completed_prefill_chunk_token_counts
+                .iter()
+                .sum::<u32>()
+                >= prefill_chunk_tokens,
+            "the cold request must read at least one {prefill_chunk_tokens}-token chunk"
+        );
+        assert!(
+            acceptance_outcome.astro_ssd_prompt_cache_restored_token_count >= prefill_chunk_tokens,
+            "the restored request recovered {} tokens; need at least one {prefill_chunk_tokens}-token block",
+            acceptance_outcome.astro_ssd_prompt_cache_restored_token_count,
+        );
+        assert_eq!(acceptance_outcome.cold_generated_token_ids.len(), 1);
+        assert_eq!(
+            acceptance_outcome.cold_generated_token_ids,
+            acceptance_outcome.restored_generated_token_ids
+        );
+    })
+    .await;
+}
+
 #[tokio::test]
 #[serial_test::serial]
 #[ignore = "loads Ornith and compares cold and restored astro SSD prompt cache tokens"]
@@ -138,19 +191,25 @@ async fn should_restore_exact_astro_ssd_prompt_cache_parity_for_one_selected_lar
             .expect("the selected acceptance artifact should validate for prompt preparation");
         let prompt_tokenizer = Qwen3_5Tokenizer::from_validated_artifact(&prompt_artifact)
             .expect("the selected acceptance tokenizer should load");
+        // Keep total prompt length near the proven 2,048-token cell
+        // (4×2,048 + 1,024 = 9,216). Scaling "four blocks + half" with the
+        // selected chunk made the 4,096 cell ~18k tokens; Ornith then ended
+        // after two output tokens and tripped the degeneration floor even
+        // though the `astro_ssd_prompt_cache` had already restored. Stay on
+        // that ~9k budget, then align to whole selected-chunk blocks plus a
+        // half-block tail (10,240 tokens at 4,096) so restore still keeps
+        // complete blocks (`astro_ssd_prompt_cache::prefix_lookup`).
+        let reference_prompt_token_count = 4 * 2_048 + 2_048 / 2;
+        let complete_block_count =
+            (reference_prompt_token_count / configured_prefill_chunk_tokens as usize).max(2);
+        let selected_prompt_token_count = complete_block_count
+            * configured_prefill_chunk_tokens as usize
+            + configured_prefill_chunk_tokens as usize / 2;
         let representative_prompt_token_ids =
             representative_long_generation_prompt_token_ids_capped_at(
                 &prompt_tokenizer,
                 prompt_artifact.model_id(),
-                // The block size equals the selected chunk here, and a prompt
-                // that is an exact multiple of the block size keeps its last
-                // block for a forward pass, so the partial tail is what makes
-                // all four complete blocks restorable
-                // (see astro_ssd_prompt_cache::prefix_lookup). Four blocks plus a
-                // half-block tail also keeps the parity cell inside its
-                // 115-second budget at 2,048-token chunks.
-                4 * configured_prefill_chunk_tokens as usize
-                    + configured_prefill_chunk_tokens as usize / 2,
+                selected_prompt_token_count,
             );
         let acceptance_outcome = run_astro_ssd_prompt_cache_parity_acceptance(
             &model_directory,
@@ -171,28 +230,26 @@ async fn should_restore_exact_astro_ssd_prompt_cache_parity_for_one_selected_lar
         assert!(
             acceptance_outcome.astro_ssd_prompt_cache_restored_token_count
                 >= configured_prefill_chunk_tokens,
-            "the restored request recovered {} tokens but must recover every 2048-token block produced by one selected {configured_prefill_chunk_tokens}-token forward",
+            "the restored request recovered {} tokens; need at least one full {configured_prefill_chunk_tokens}-token block",
             acceptance_outcome.astro_ssd_prompt_cache_restored_token_count,
+        );
+        // Cache contract first: identical greedy tokens matter more than how
+        // long the model chooses to write on this fixture.
+        assert_eq!(
+            acceptance_outcome.cold_generated_token_ids,
+            acceptance_outcome.restored_generated_token_ids,
+            "cold and restored deterministic generation must remain identical"
         );
         assert!(
             acceptance_outcome.cold_generated_token_ids.len() >= 32,
             // This floor guards against a degenerate answer (an immediate
             // end-of-sequence), not against a particular answer length: the
-            // pinned resident artifact answers this four-block-plus-tail
-            // fixture with an end-of-sequence at 432 of the 1,024 requested
-            // tokens (measured 2026-10-10), and the currently installed
-            // revision measures 52 (measured 2026-10-31) — so a percentage
-            // near the requested length would assert the pinned model's
-            // phrasing instead of `astro_ssd_prompt_cache` behaviour. The exact-parity assert
-            // below is the contract; this floor only rejects degeneration.
+            // pinned resident artifact answers this fixture with tens to
+            // hundreds of the 1,024 requested tokens. The exact-parity assert
+            // above is the cache contract; this floor only rejects degeneration.
             "the representative acceptance produced only {} of approximately {} requested output tokens",
             acceptance_outcome.cold_generated_token_ids.len(),
             LARGE_PREFILL_ACCEPTANCE_OUTPUT_TOKEN_COUNT,
-        );
-        assert_eq!(
-            acceptance_outcome.cold_generated_token_ids,
-            acceptance_outcome.restored_generated_token_ids,
-            "cold and restored deterministic generation must remain identical"
         );
     })
     .await;

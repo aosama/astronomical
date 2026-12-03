@@ -86,6 +86,20 @@ impl ServedChunk<'_> {
 #[serial]
 #[ignore = "loads an installed mixture-of-experts pack on the GPU; run through cargo measure-sorted-expert-matmul-served-chunk with model_directory configured"]
 fn should_give_a_verdict_on_the_sorted_expert_matmul_in_a_served_chunk() {
+    run_served_chunk_verdict(PREFILL_CHUNK_TOKENS, "served-chunk");
+}
+
+/// Automatic's MoE in-memory chunk on M5 (4,096 tokens) fills 128 rows an
+/// expert and takes the wide gate/up tile schedule; confirm logits still
+/// match MLX's route bit for bit on that path.
+#[test]
+#[serial]
+#[ignore = "loads an installed mixture-of-experts pack on the GPU; run through cargo measure-sorted-expert-matmul-served-chunk-4096 with model_directory configured"]
+fn should_give_a_verdict_on_the_sorted_expert_matmul_in_a_served_4096_token_chunk() {
+    run_served_chunk_verdict(4_096, "served-chunk-4096");
+}
+
+fn run_served_chunk_verdict(chunk_tokens: usize, file_base: &str) {
     let shared_core = loaded_shared_core(&pack_directory());
     assert!(
         shared_core
@@ -94,7 +108,7 @@ fn should_give_a_verdict_on_the_sorted_expert_matmul_in_a_served_chunk() {
             .is_some(),
         "the pack's model kept no sorted-expert matmul: its capability probe failed or it has no sorted route"
     );
-    let chunk_token_ids = chunk_token_ids(PREFILL_CHUNK_TOKENS);
+    let chunk_token_ids = chunk_token_ids(chunk_tokens);
     let mut mlx_route = served_chunk(&shared_core, &chunk_token_ids, false);
     let mut kernel_route = served_chunk(&shared_core, &chunk_token_ids, true);
     let mismatched_logits = mismatched_values(
@@ -110,9 +124,9 @@ fn should_give_a_verdict_on_the_sorted_expert_matmul_in_a_served_chunk() {
         &mut mlx_route,
         &mut kernel_route,
         ReportLocation {
-            title: "A served prompt chunk: gate and up through the sorted-expert matmul against MLX",
+            title: "A served prompt chunk: tiled sorted-expert kernels against MLX",
             directory: &report_directory,
-            file_base: "served-chunk",
+            file_base,
         },
     )
     .expect("the profiler compares the two routes");
@@ -121,7 +135,7 @@ fn should_give_a_verdict_on_the_sorted_expert_matmul_in_a_served_chunk() {
         .sorted_expert_matmul_paused_for_measurement
         .set(false);
     println!(
-        "[sorted-expert-matmul-served-chunk] tokens={PREFILL_CHUNK_TOKENS} mismatched_logits={mismatched_logits} duration mlx={:.1}ms kernel={:.1}ms relative={:+.1}% verdict={:?} rounds_faster={}/{} gpu_busy mlx={:.1}ms kernel={:.1}ms",
+        "[sorted-expert-matmul-served-chunk] tokens={chunk_tokens} mismatched_logits={mismatched_logits} duration mlx={:.1}ms kernel={:.1}ms relative={:+.1}% verdict={:?} rounds_faster={}/{} gpu_busy mlx={:.1}ms kernel={:.1}ms",
         comparison.duration.baseline_median_microseconds / 1_000.0,
         comparison.duration.candidate_median_microseconds / 1_000.0,
         comparison.duration.relative_difference * 100.0,

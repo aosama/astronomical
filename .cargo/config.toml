@@ -844,6 +844,10 @@ test-acceptance = "run -p xtask -- test-run --package astronomical-acceptance --
 # `cargo test-astro-ssd-prompt-cache-engine` and `cargo test-astro-ssd-prompt-cache-rest`.
 test-astro-ssd-prompt-cache-engine = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test engine_astro_ssd_prompt_cache --release --ignored"
 test-astro-ssd-prompt-cache-rest = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test astro_ssd_prompt_cache --release --ignored"
+# `astro_ssd_prompt_cache` restore with a 4,096-token prefill chunk (Automatic's
+# M5 MoE in-memory size): write, restore >= 4,096 tokens, identical greedy
+# token. Ornith OptiQ pack. About ten seconds after load.
+test-astro-ssd-prompt-cache-4096-chunk = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test engine_astro_ssd_prompt_cache --release --ignored --case-budget-seconds 180 --filter blocks_at_a_4096_token_prefill_chunk"
 
 # On-demand paged-prefill performance measurements (prefill chunk size and
 # back-to-back residency churn on the large sparse model; issues #1716 and
@@ -1111,6 +1115,12 @@ measure-ornith-122b-tile-rows = "run -p xtask -- test-run --package astronomical
 # is already 64, so this asks about the gate and up tile. No model; about
 # two minutes.
 measure-ornith-122b-tile-rows-64 = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 180 --filter ornith_122b_2bit_tile_rows_of_64"
+# 6-bit 35B-A3B (Tiel oQ6e shapes) tile-schedule races against the fixed
+# 96-row gate/up and 64-row down reference: 64/128-row tiles, wide gate with
+# served down, and tiles_per_grid_group 16/64, at 2,048 and 4,096 tokens
+# (and 8,192 for the wide-gate cell). Same bits required. No model; about a
+# minute for the set.
+measure-tiel-6bit-tile-rows = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 180 --filter 6bit_35b_"
 # The tiled sorted-expert kernels' exactness contract against MLX (gate, up
 # and SwiGLU; down) at 2, 4 and 6 bits, on uneven routing, at a 35B-A3B
 # layer and at the Ornith 122B widths, plus the refusals of widths they do
@@ -1122,7 +1132,10 @@ test-sorted-expert-tiled-matmul = "run -p xtask -- test-run --package astronomic
 # against MLX's route in one loaded model: fails if the chunk's final logits
 # change in any bit, then prints the profiler's verdict over interleaved
 # rounds. Needs --configuration with model_directory. About a minute.
-measure-sorted-expert-matmul-served-chunk = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test prism_hadamard --release --ignored --case-budget-seconds 240 --filter should_give_a_verdict_on_the_sorted_expert_matmul_in_a_served_chunk"
+measure-sorted-expert-matmul-served-chunk = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test prism_hadamard --release --ignored --case-budget-seconds 240 --filter should_give_a_verdict_on_the_sorted_expert_matmul_in_a_served_chunk$"
+# Same race at Automatic's M5 MoE chunk (4,096 tokens), where gate/up tiles
+# widen to 128 rows; bits must still match MLX. About two minutes on Tiel.
+measure-sorted-expert-matmul-served-chunk-4096 = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test prism_hadamard --release --ignored --case-budget-seconds 240 --filter served_4096_token_chunk"
 # What a multi-token-prediction head's draft step pays for the model's
 # 8-bit output head (Tiel Coder's: 248,320 rows of 2,048, about 500 MB), with
 # a verdict for each way of making it cheaper: only the last kept row

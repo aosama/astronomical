@@ -31,10 +31,12 @@ pub const AUTOMATIC_PROMPT_PROCESSING_CHUNK_TOKENS: u32 = 64;
 /// runs each, no prompt restored), 4,096 read a 15,000-token prompt 7.6%
 /// faster than 2,048 and a 30,000-token prompt 2.3% faster, for 0.35 GB
 /// more peak memory. 8,192 and 16,384 gained no more at 30,000 tokens and
-/// cost 0.84 and 1.54 GB. The gain is not the M5 tiled kernels' alone: the
-/// 6-bit 35B-A3B, whose experts run MLX's own kernels, read the same prompt
-/// 6.4% faster at 4,096 (alternated runs), and under a 25 GB limit the 4-bit
-/// model kept every expert held at 4,096 and still read 5.8% faster.
+/// cost 0.84 and 1.54 GB. The gain is not one kernel family's alone: when
+/// that race ran, the 6-bit 35B-A3B still used MLX's sorted gather route
+/// and read the same prompt 6.4% faster at 4,096 (alternated runs); under
+/// a 25 GB limit the 4-bit model kept every expert held at 4,096 and still
+/// read 5.8% faster. Tiled 6-bit kernels have since shipped; on a probed
+/// M5, oQ6e packs prefer them, and the chunk-size lesson still holds.
 pub const EXPERT_MODEL_ON_M5_PROMPT_PROCESSING_CHUNK_TOKENS: u32 = 4_096;
 
 /// The GPU a model loads on, as far as the prompt chunk cares.

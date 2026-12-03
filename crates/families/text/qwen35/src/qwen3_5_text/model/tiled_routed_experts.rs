@@ -12,10 +12,13 @@
 //! route, 26.3% less at 2,048 tokens and 23.3% at 8,192, same bits; a served
 //! 2,048-token chunk of Tiel-Coder 35B-A3B oQ6e ran 7.1% faster with its
 //! final logits unchanged (`cargo measure-sorted-expert-matmul-served-chunk`).
-//! 2-bit group-64 stacks take the same kernels. On Ornith 1.5 122B shapes at
-//! 4,096 tokens, four layers took 10.2% less GPU time than MLX's sorted
-//! route, faster in 12 of 12 rounds, with the same down outputs
-//! (`cargo measure-ornith-122b-tiled-expert-verdict`).
+//! Gate/up tiles widen from 96 to 128 rows once the average rows an expert
+//! reach 96 (Automatic's 4,096-token MoE chunk on M5): −2.5% wall on 6-bit
+//! 35B shapes with the 64-row down tile kept
+//! (`cargo measure-tiel-6bit-tile-rows`). 2-bit group-64 stacks take the same
+//! kernels. On Ornith 1.5 122B shapes at 4,096 tokens, four layers took 10.2%
+//! less GPU time than MLX's sorted route, faster in 12 of 12 rounds, with the
+//! same down outputs (`cargo measure-ornith-122b-tiled-expert-verdict`).
 
 use mlx_bridge::MlxArray;
 use text_generation::execution_error::TextExecutionError;

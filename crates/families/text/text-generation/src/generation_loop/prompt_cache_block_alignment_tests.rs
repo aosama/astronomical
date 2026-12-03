@@ -51,6 +51,13 @@ const ORNITH_PROMPT_CHUNK_SIZES: PromptChunkSizes = PromptChunkSizes {
     ssd_streaming_token_count: 4_096,
 };
 
+/// M5 MoE Automatic in-memory chunk (4,096) with the platform SSD-streaming
+/// chunk (also 4,096): alignment is one size, not two nested sizes.
+const M5_MOE_AUTOMATIC_PROMPT_CHUNK_SIZES: PromptChunkSizes = PromptChunkSizes {
+    resident_token_count: 4_096,
+    ssd_streaming_token_count: 4_096,
+};
+
 #[test]
 fn should_resolve_a_derived_contract_at_whole_prompt_chunks() {
     let model_contract = resolve_chunk_aligned_contract(
@@ -109,6 +116,38 @@ fn should_round_the_ornith_derived_block_up_to_two_resident_chunks() {
         chunk_aligned_block_token_count(3_328, 2_048, 4_096, 262_144),
         Some(4_096)
     );
+}
+
+#[test]
+fn should_keep_an_m5_moe_block_that_already_matches_the_4096_chunk() {
+    assert_eq!(
+        chunk_aligned_block_token_count(4_096, 4_096, 4_096, 262_144),
+        None
+    );
+    assert_eq!(
+        chunk_aligned_block_token_count(8_192, 4_096, 4_096, 262_144),
+        None
+    );
+}
+
+#[test]
+fn should_round_a_derived_block_up_to_the_m5_moe_4096_chunk() {
+    assert_eq!(
+        chunk_aligned_block_token_count(3_328, 4_096, 4_096, 262_144),
+        Some(4_096)
+    );
+}
+
+#[test]
+fn should_resolve_an_m5_moe_contract_at_whole_4096_chunks() {
+    let model_contract = resolve_chunk_aligned_contract(
+        AstroSsdPromptCacheModelContract::resolve,
+        &attention_contract_inputs(256, 262_144),
+        None,
+        M5_MOE_AUTOMATIC_PROMPT_CHUNK_SIZES,
+    )
+    .expect("the aligned contract resolves");
+    assert_eq!(model_contract.block_token_count(), 4_096);
 }
 
 #[test]

@@ -28,7 +28,8 @@ use mlx_bridge::{MlxArray, MlxCompiledSwiGlu};
 use mlx_performance_profiler::{MeasuredJob, ReportLocation, compare_jobs};
 use model_serving::sorted_expert_matmul::{
     DOWN_SCHEDULE, GATE_UP_SCHEDULE, SortedExpertMatmulKernels, TiledExpertKernels,
-    TiledExpertSchedule, sorted_expert_quantized_matmul_from_token_rows,
+    TiledExpertSchedule, WIDE_GATE_UP_SCHEDULE, gate_up_schedule_for_average_rows_per_expert,
+    sorted_expert_quantized_matmul_from_token_rows,
     sorted_expert_swiglu_from_token_rows_with_schedule, tiled_sorted_expert_matmul_with_schedule,
 };
 use runtime_integration::MlxRuntime;
@@ -82,10 +83,25 @@ enum ExpertRoute {
     },
 }
 
-/// The schedules the served path uses: 96-row gate and up tiles, 64-row down tiles.
-const fn served_tiles() -> ExpertRoute {
+/// The 96-row gate/up and 64-row down pair these tile races use as a fixed
+/// reference. It is what the served path picks below 96 average rows an
+/// expert. At or above that, the served path widens gate and up to 128, so
+/// this reference is the schedule the wide-gate race beat, not the one that
+/// ships at a 4,096-token chunk.
+const fn gate96_down64_tiles() -> ExpertRoute {
     ExpertRoute::Tiled {
         gate_up: GATE_UP_SCHEDULE,
+        down: DOWN_SCHEDULE,
+    }
+}
+
+/// The tile pair the served path picks for this fixture. It routes 8 of 256
+/// experts, so the average rows an expert are `prompt_tokens * 8 / 256`, the
+/// same division as `sorted_expert_swiglu_from_token_rows`.
+fn production_tiled_route(prompt_tokens: i32) -> ExpertRoute {
+    let average_rows_per_expert = prompt_tokens * EXPERTS_A_TOKEN / EXPERT_COUNT;
+    ExpertRoute::Tiled {
+        gate_up: gate_up_schedule_for_average_rows_per_expert(average_rows_per_expert),
         down: DOWN_SCHEDULE,
     }
 }
@@ -302,7 +318,7 @@ fn should_give_a_verdict_on_the_ornith_122b_2bit_tiled_routed_experts_against_ml
 fn should_give_a_verdict_on_the_ornith_122b_2bit_tile_rows_at_4096_tokens() {
     run_tile_row_verdict(
         &ornith_122b_two_bit_case(
-            "2-bit Ornith 122B routed experts: 128-row tiles against the served 96 and 64 row tiles",
+            "2-bit Ornith 122B routed experts: 128-row tiles against the 96/64 reference tiles",
         ),
         wide_row_tiles(),
         "rows128",
@@ -315,10 +331,181 @@ fn should_give_a_verdict_on_the_ornith_122b_2bit_tile_rows_at_4096_tokens() {
 fn should_give_a_verdict_on_the_ornith_122b_2bit_tile_rows_of_64_at_4096_tokens() {
     run_tile_row_verdict(
         &ornith_122b_two_bit_case(
-            "2-bit Ornith 122B routed experts: 64-row tiles against the served 96 and 64 row tiles",
+            "2-bit Ornith 122B routed experts: 64-row tiles against the 96/64 reference tiles",
         ),
         narrow_row_tiles(),
         "rows64",
+    );
+}
+
+/// 6-bit 35B-A3B (Tiel oQ6e shapes): race tile schedules against the fixed
+/// 96/64 reference. Prefill breakdown on Tiel put gate/up and down well below
+/// both ceilings (`limited_by: neither`), so schedule races are the first
+/// lever before writing new Metal.
+#[test]
+#[ignore = "performance measurement on the GPU; run through cargo measure-tiel-6bit-tile-rows"]
+#[serial]
+fn should_give_a_verdict_on_the_6bit_35b_tile_rows_of_64_at_2048_tokens() {
+    run_tile_row_verdict(
+        &six_bit_35b_case(
+            2_048,
+            "6-bit 35B-A3B routed experts: 64-row tiles against the 96/64 reference at 2048 tokens",
+        ),
+        narrow_row_tiles(),
+        "rows64",
+    );
+}
+
+#[test]
+#[ignore = "performance measurement on the GPU; run through cargo measure-tiel-6bit-tile-rows"]
+#[serial]
+fn should_give_a_verdict_on_the_6bit_35b_tile_rows_of_128_at_2048_tokens() {
+    run_tile_row_verdict(
+        &six_bit_35b_case(
+            2_048,
+            "6-bit 35B-A3B routed experts: 128-row tiles against the 96/64 reference at 2048 tokens",
+        ),
+        wide_row_tiles(),
+        "rows128",
+    );
+}
+
+#[test]
+#[ignore = "performance measurement on the GPU; run through cargo measure-tiel-6bit-tile-rows"]
+#[serial]
+fn should_give_a_verdict_on_the_6bit_35b_tile_rows_of_64_at_4096_tokens() {
+    run_tile_row_verdict(
+        &six_bit_35b_case(
+            4_096,
+            "6-bit 35B-A3B routed experts: 64-row tiles against the 96/64 reference at 4096 tokens",
+        ),
+        narrow_row_tiles(),
+        "rows64",
+    );
+}
+
+#[test]
+#[ignore = "performance measurement on the GPU; run through cargo measure-tiel-6bit-tile-rows"]
+#[serial]
+fn should_give_a_verdict_on_the_6bit_35b_tile_rows_of_128_at_4096_tokens() {
+    run_tile_row_verdict(
+        &six_bit_35b_case(
+            4_096,
+            "6-bit 35B-A3B routed experts: 128-row tiles against the 96/64 reference at 4096 tokens",
+        ),
+        wide_row_tiles(),
+        "rows128",
+    );
+}
+
+#[test]
+#[ignore = "performance measurement on the GPU; run through cargo measure-tiel-6bit-tile-rows"]
+#[serial]
+fn should_give_a_verdict_on_the_6bit_35b_tile_grid_group_16_at_2048_tokens() {
+    run_tile_row_verdict(
+        &six_bit_35b_case(
+            2_048,
+            "6-bit 35B-A3B routed experts: tiles_per_grid_group 16 against served 32 at 2048 tokens",
+        ),
+        ExpertRoute::Tiled {
+            gate_up: TiledExpertSchedule {
+                rows_per_tile: 96,
+                tiles_per_grid_group: 16,
+            },
+            down: TiledExpertSchedule {
+                rows_per_tile: 64,
+                tiles_per_grid_group: 16,
+            },
+        },
+        "grid16",
+    );
+}
+
+#[test]
+#[ignore = "performance measurement on the GPU; run through cargo measure-tiel-6bit-tile-rows"]
+#[serial]
+fn should_give_a_verdict_on_the_6bit_35b_tile_grid_group_64_at_2048_tokens() {
+    run_tile_row_verdict(
+        &six_bit_35b_case(
+            2_048,
+            "6-bit 35B-A3B routed experts: tiles_per_grid_group 64 against served 32 at 2048 tokens",
+        ),
+        ExpertRoute::Tiled {
+            gate_up: TiledExpertSchedule {
+                rows_per_tile: 96,
+                tiles_per_grid_group: 64,
+            },
+            down: TiledExpertSchedule {
+                rows_per_tile: 64,
+                tiles_per_grid_group: 64,
+            },
+        },
+        "grid64",
+    );
+}
+
+fn six_bit_35b_case(prompt_tokens: i32, report_title: &'static str) -> TiledVerdictCase {
+    TiledVerdictCase {
+        baseline_route: ExpertRoute::MlxSorted,
+        baseline_name: "mlx",
+        weight_bits: 6,
+        prompt_tokens,
+        seed: 2_730,
+        report_title,
+        hidden_width: HIDDEN_WIDTH,
+        expert_width: EXPERT_WIDTH,
+    }
+}
+
+/// Gate and up at 128 rows (fills at 4,096 tokens / 128 rows an expert) with
+/// the served 64-row down tile kept — the schedule
+/// `gate_up_schedule_for_average_rows_per_expert` selects from 96 rows up.
+const fn wide_gate_served_down() -> ExpertRoute {
+    ExpertRoute::Tiled {
+        gate_up: WIDE_GATE_UP_SCHEDULE,
+        down: DOWN_SCHEDULE,
+    }
+}
+
+#[test]
+#[ignore = "performance measurement on the GPU; run through cargo measure-tiel-6bit-tile-rows"]
+#[serial]
+fn should_give_a_verdict_on_the_6bit_35b_wide_gate_served_down_at_4096_tokens() {
+    run_tile_row_verdict(
+        &six_bit_35b_case(
+            4_096,
+            "6-bit 35B-A3B: 128-row gate/up with served 64-row down at 4096 tokens",
+        ),
+        wide_gate_served_down(),
+        "gate128_down64",
+    );
+}
+
+#[test]
+#[ignore = "performance measurement on the GPU; run through cargo measure-tiel-6bit-tile-rows"]
+#[serial]
+fn should_give_a_verdict_on_the_6bit_35b_wide_gate_served_down_at_2048_tokens() {
+    run_tile_row_verdict(
+        &six_bit_35b_case(
+            2_048,
+            "6-bit 35B-A3B: 128-row gate/up with served 64-row down at 2048 tokens",
+        ),
+        wide_gate_served_down(),
+        "gate128_down64",
+    );
+}
+
+#[test]
+#[ignore = "performance measurement on the GPU; run through cargo measure-tiel-6bit-tile-rows"]
+#[serial]
+fn should_give_a_verdict_on_the_6bit_35b_wide_gate_served_down_at_8192_tokens() {
+    run_tile_row_verdict(
+        &six_bit_35b_case(
+            8_192,
+            "6-bit 35B-A3B: 128-row gate/up with served 64-row down at 8192 tokens",
+        ),
+        wide_gate_served_down(),
+        "gate128_down64",
     );
 }
 
@@ -346,8 +533,12 @@ fn should_give_a_verdict_on_the_6bit_tiled_routed_experts_against_mlxs_route_at_
     });
 }
 
-/// Times the tiled route against the case's baseline as two profiler jobs,
-/// then fails if the first layer's down outputs differ in any bit.
+/// Times the schedule the served path picks for `case.prompt_tokens` against
+/// the case's baseline as two profiler jobs, then fails if the first layer's
+/// down outputs differ in any bit. At 2,048 tokens that schedule is still
+/// 96-row gate tiles. At 4,096 and 8,192 it is the 128-row gate tile, so a
+/// re-run is today's path; the 23.3% and 10.2% figures were the 96-row gate
+/// schedule.
 fn run_tiled_verdict(case: &TiledVerdictCase) {
     let runtime = initialize_runtime();
     let random_key = runtime.random_key(case.seed).expect("a key builds");
@@ -365,7 +556,10 @@ fn run_tiled_verdict(case: &TiledVerdictCase) {
             .routed_outputs(case.baseline_route, &fixture.layers[0])
             .expect("the baseline route runs"),
         &fixture
-            .routed_outputs(served_tiles(), &fixture.layers[0])
+            .routed_outputs(
+                production_tiled_route(case.prompt_tokens),
+                &fixture.layers[0],
+            )
             .expect("the tiled route runs"),
     );
     let report_directory = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -383,7 +577,7 @@ fn run_tiled_verdict(case: &TiledVerdictCase) {
         },
         &mut ExpertLayerPass {
             name: "tiled",
-            route: served_tiles(),
+            route: production_tiled_route(case.prompt_tokens),
             fixture: &fixture,
         },
         ReportLocation {
@@ -408,8 +602,11 @@ fn run_tiled_verdict(case: &TiledVerdictCase) {
     );
 }
 
-/// Times `candidate` against the served 96/64 schedule on the same stacks.
-/// Fails when the first layer's down outputs differ in any bit.
+/// Times `candidate` against the fixed 96/64 reference on the same stacks.
+/// Fails when the first layer's down outputs differ in any bit. At 4,096
+/// tokens the served path is the 128-row gate schedule, so this baseline is
+/// the reference that race beat, not the schedule a re-run of the layer
+/// verdict would time.
 fn run_tile_row_verdict(
     case: &TiledVerdictCase,
     candidate: ExpertRoute,
@@ -428,8 +625,8 @@ fn run_tile_row_verdict(
     let mismatched_down_values = mismatched_values(
         &runtime,
         &fixture
-            .routed_outputs(served_tiles(), &fixture.layers[0])
-            .expect("the served tiles run"),
+            .routed_outputs(gate96_down64_tiles(), &fixture.layers[0])
+            .expect("the 96/64 reference tiles run"),
         &fixture
             .routed_outputs(candidate, &fixture.layers[0])
             .expect("the candidate tiles run"),
@@ -443,8 +640,8 @@ fn run_tile_row_verdict(
     std::fs::create_dir_all(&report_directory).expect("the report directory is made");
     let comparison = compare_jobs(
         &mut ExpertLayerPass {
-            name: "served-tiles",
-            route: served_tiles(),
+            name: "gate96-down64",
+            route: gate96_down64_tiles(),
             fixture: &fixture,
         },
         &mut ExpertLayerPass {
@@ -469,7 +666,7 @@ fn run_tile_row_verdict(
     );
     assert_eq!(
         mismatched_down_values, 0,
-        "{candidate_name} gave different bits from the served schedule"
+        "{candidate_name} gave different bits from the 96/64 reference"
     );
 }
 
