@@ -52,6 +52,10 @@ struct NeuralEngineReply {
     /// Each reply token's lookup, 24 layer predictions, head, logits read
     /// back and sampling: everything between one token and the next.
     reply_token_seconds: Vec<f64>,
+    /// The part of each of those the GPU's forward corresponds to: the
+    /// lookup, the 24 layer predictions, the head and reading its logits
+    /// back, with no sampling.
+    reply_read_seconds: Vec<f64>,
 }
 
 #[test]
@@ -202,6 +206,7 @@ fn written_reply(
         reply_tokens: Vec::new(),
         prompt_seconds,
         reply_token_seconds: Vec::new(),
+        reply_read_seconds: Vec::new(),
     };
     let mut token_started_at = Instant::now();
     let mut reply_token = sampled_token(&reply.prompt_end_logits, TEMPERATURE, &mut draws)?;
@@ -213,7 +218,11 @@ fn written_reply(
         if reply.reply_tokens.len() == MAXIMUM_REPLY_TOKEN_COUNT {
             return Ok(reply);
         }
+        let read_started_at = Instant::now();
         let logits = whole_model.read_reply_token(reply_token)?;
+        reply
+            .reply_read_seconds
+            .push(read_started_at.elapsed().as_secs_f64());
         reply.most_likely_tokens.push(most_likely_token(&logits)?);
         reply_token = sampled_token(&logits, TEMPERATURE, &mut draws)?;
         reply
@@ -252,12 +261,18 @@ fn print_speed(prompt_tokens: &[u32], reply: &NeuralEngineReply, gpu_reply: &Gpu
         prompt_token_count / gpu_reply.prompt_seconds,
     );
     let neural_engine_median = median_seconds(&reply.reply_token_seconds);
+    let neural_engine_read_median = median_seconds(&reply.reply_read_seconds);
     let gpu_median = median_seconds(&gpu_reply.reply_token_seconds);
     eprintln!(
-        "[{LOG_LABEL}] reply, {} tokens read: Neural Engine median {:.1} ms a token, {:.1} tokens a second; GPU forward median {:.1} ms a token, {:.1} tokens a second",
+        "[{LOG_LABEL}] reply, {} tokens read, token to token with sampling: Neural Engine median {:.1} ms, {:.1} tokens a second",
         reply.reply_token_seconds.len(),
         neural_engine_median * 1.0e3,
         1.0 / neural_engine_median,
+    );
+    eprintln!(
+        "[{LOG_LABEL}] reply, the read alone, like for like: Neural Engine median {:.1} ms, {:.1} tokens a second; GPU forward median {:.1} ms, {:.1} tokens a second",
+        neural_engine_read_median * 1.0e3,
+        1.0 / neural_engine_read_median,
         gpu_median * 1.0e3,
         1.0 / gpu_median,
     );
