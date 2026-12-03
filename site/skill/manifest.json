@@ -1,11 +1,11 @@
 {
   "files": {
-    "SKILL.md": "7dc5d1c0e14bd89e36ed5d099f8580d8a39fd001aae2dd097ba4c04893c64ea4",
+    "SKILL.md": "da3d31f0df329da28aad20ee59b325b5e111674eba509a79c4ce39642ae82f8a",
     "references/chat-and-pictures.md": "53d969238fdb08d354cfd850eefefc890d45f692c76567187d052fd69e07b846",
     "references/coding-tools.md": "576ff1b743e390197bbe5740a2d4589511daae46c5e6fa1286903d4b5046a098",
     "references/decision-models.md": "f3fed9c1669e4144f94e216784c6e26c2b295a126030aab27c35a4de0880d9c6",
     "references/getting-started.md": "8202bb225ab88b4300a0d8a3ee8d56ebd00fc2def6f6e7bb3501d9e3d25ec2fe",
-    "references/grok-cli.md": "0e99d31e5f5b16529f410b897f418195091d7f9af38df04515e730a77e0f6320",
+    "references/grok-cli.md": "65910991b50b33930b35b205cabecb4acf5729bf5a298b1adea5237f3943b31d",
     "references/images.md": "9e58d2d8197829fe955629930e1e8548641a38d756d8e2698f04708fead0bc2f",
     "references/local-api.md": "7d1a513c37a05a7d6ff22b3ad2529a9d8121ea7bbd396a013d18bbfbe89c7d50",
     "references/models-and-memory.md": "230f42027bb2f1e09839289b5438dee37d5ff7a103f01959b492713edb717972",
