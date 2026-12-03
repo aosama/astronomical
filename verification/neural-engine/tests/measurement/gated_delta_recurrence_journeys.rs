@@ -17,13 +17,12 @@ use astronomical_neural_engine_research::gated_delta_reference::{
 };
 use astronomical_neural_engine_research::numerical_comparison::compare_values;
 use astronomical_neural_engine_research::timing_summary::TimingSummary;
-use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram};
+use neural_engine::core_ml::CoreMlGraphProgram;
 use neural_engine::documents::{
     gated_delta_chunked::chunked_gated_delta_graph,
     gated_delta_layout::{GatedDeltaChunking, GatedDeltaHeads},
     gated_delta_step::single_token_gated_delta_graph,
     mil_graph::MilGraph,
-    package_layout::write_named_ml_package,
 };
 use neural_engine::graph_interface::GraphFeature;
 use neural_engine::weights::half_precision::f16_bits_to_f32;
@@ -33,7 +32,7 @@ use crate::support::gated_delta_cases::{
     GatedDeltaCaseValues, MODEL_LIKE_RANGES, RecurrenceComparison, compare_program_with_reference,
     run_program, single_token_case, synthetic_case, with_repeated_keys, with_resets,
 };
-use crate::support::progress_ticker::ProgressTicker;
+use crate::support::graph_program_loading::loaded_on_the_neural_engine as loaded_graph_program;
 
 const BONSAI_2B_DELTANET_HEADS: GatedDeltaHeads = GatedDeltaHeads {
     head_count: 16,
@@ -59,52 +58,19 @@ fn reference_shape(token_count: usize) -> GatedDeltaShape {
     }
 }
 
-/// Writes, compiles and loads `graph` for the CPU and the Neural Engine, and
-/// reports its placement and load phases.
+/// Loads `graph` with this journey's label and compile allowance.
 fn loaded_on_the_neural_engine(
     graph: MilGraph,
     directory: &Path,
     program_name: &str,
 ) -> Result<CoreMlGraphProgram, Box<dyn Error>> {
-    let operation_count = graph.operation_count();
-    let (interface, contents) = graph.finish()?;
-    let package_path = write_named_ml_package(directory, program_name, &contents)?;
-    let ticker = ProgressTicker::start(
-        &format!("compiling and loading {program_name}"),
+    loaded_graph_program(
+        graph,
+        directory,
+        program_name,
+        "gated-delta",
         EXPECTED_COMPILE_DURATION,
-    );
-    let mut program = CoreMlGraphProgram::load(
-        &package_path,
-        interface,
-        CoreMlComputeUnits::CpuAndNeuralEngine,
-    )?;
-    drop(ticker);
-    let load_phases = program.load_phase_seconds();
-    let placement = program.placement_report()?;
-    eprintln!(
-        "[gated-delta] {program_name}: {operation_count} written operations; {} | compile {:.2} s, load {:.2} s",
-        placement.summary(),
-        load_phases.compile_seconds,
-        load_phases.model_load_seconds,
-    );
-    for operation in placement.operations_off_neural_engine() {
-        eprintln!(
-            "[gated-delta] {program_name}:   off the Neural Engine: {} -> {} on {:?} (Neural Engine {}, {:.1}% of cost)",
-            operation.operator_name,
-            operation.output_name,
-            operation.placement,
-            if operation.is_neural_engine_supported {
-                "could run it"
-            } else {
-                "refuses it"
-            },
-            operation.estimated_cost_share * 100.0
-        );
-    }
-    if placement.has_operation_on_gpu() {
-        return Err(format!("{program_name} has an operation on the GPU").into());
-    }
-    Ok(program)
+    )
 }
 
 fn print_comparison(case_name: &str, comparison: &RecurrenceComparison) {

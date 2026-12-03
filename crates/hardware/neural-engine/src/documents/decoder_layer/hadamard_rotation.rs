@@ -1,0 +1,109 @@
+//! The Prism rotation a ternary checkpoint applies to every projection's input:
+//! multiply by the checkpoint's ±1 signs, then a normalized Walsh-Hadamard
+//! transform on each block of channels.
+//!
+//! Both steps fold into one batched matmul over the blocks: block `g`'s matrix
+//! is `H · diag(s_g)` with `H` holding exactly ±1, so negating a column applies
+//! its sign, and `1/√B` follows as one scale. ±1 rather than `±1/√512`
+//! because `1/√512` is not an fp16 value, while ±1 is exact, and because a
+//! product with a weight that small can fall below fp16's smallest normal
+//! value, where the Neural Engine drops it. Measured alone on Bonsai 2B's
+//! real values, over 2,048 and 6,144 channels, the rotation is within
+//! `3.2e-4` of exact fp32: fp16 rounding and no more (issue #2900, rung 3).
+
+use super::layer_error::DecoderLayerError;
+use crate::documents::mil_graph::{GraphValue, MilGraph};
+
+const FP16_SIGN_BIT: u16 = 0x8000;
+const FP16_ONE: u16 = 0x3c00;
+const CHANNEL_AXIS: usize = 1;
+
+/// `H_blocks · (signs ⊙ x)` over the channels of a `[1, channels, 1, width]` value.
+pub fn hadamard_rotated(
+    graph: &mut MilGraph,
+    x: &GraphValue,
+    signs: &[f32],
+    block_size: usize,
+) -> Result<GraphValue, DecoderLayerError> {
+    let channel_count = x.dimensions()[CHANNEL_AXIS];
+    if signs.len() != channel_count {
+        return Err(DecoderLayerError::WeightLength {
+            weight_name: "rotation signs",
+            expected: channel_count,
+            actual: signs.len(),
+        });
+    }
+    if block_size == 0 || !channel_count.is_multiple_of(block_size) {
+        return Err(DecoderLayerError::UnevenRotationBlocks {
+            channel_count,
+            block_size,
+        });
+    }
+    let block_count = channel_count / block_size;
+    let token_count = x.dimensions()[3];
+    let signed_blocks = signed_hadamard_blocks(signs, block_size)?;
+    let rotation_weight =
+        graph.fp16_constant(&[block_count, block_size, block_size], &signed_blocks)?;
+    let blocks = graph.reshape(x, &[block_count, block_size, token_count])?;
+    let rotated_blocks = graph.matmul(&rotation_weight, &blocks, false, false)?;
+    let rotated = graph.reshape(&rotated_blocks, &[1, channel_count, 1, token_count])?;
+    Ok(graph.scale(&rotated, 1.0 / (block_size as f32).sqrt())?)
+}
+
+/// Row `g · B + r`, column `c` holds `H[r][c] · signs[g · B + c]` as fp16,
+/// where `H[r][c] = (−1)^popcount(r & c)`: the Sylvester-ordered Walsh-Hadamard
+/// matrix before its `1/√B`.
+fn signed_hadamard_blocks(signs: &[f32], block_size: usize) -> Result<Vec<u16>, DecoderLayerError> {
+    let hadamard = unit_hadamard_fp16(block_size);
+    let mut signed_blocks = Vec::with_capacity(signs.len() * block_size);
+    for (block_index, block_signs) in signs.chunks_exact(block_size).enumerate() {
+        let negated_columns = negated_column_bits(block_signs, block_index * block_size)?;
+        for hadamard_row in hadamard.chunks_exact(block_size) {
+            for (entry_bits, negation_bit) in hadamard_row.iter().zip(&negated_columns) {
+                signed_blocks.push(entry_bits ^ negation_bit);
+            }
+        }
+    }
+    Ok(signed_blocks)
+}
+
+fn unit_hadamard_fp16(block_size: usize) -> Vec<u16> {
+    let mut matrix = Vec::with_capacity(block_size * block_size);
+    for row_index in 0..block_size {
+        for column_index in 0..block_size {
+            let is_negative = (row_index & column_index).count_ones() % 2 == 1;
+            matrix.push(if is_negative {
+                FP16_ONE | FP16_SIGN_BIT
+            } else {
+                FP16_ONE
+            });
+        }
+    }
+    matrix
+}
+
+/// The fp16 sign bit to flip for each column, refusing anything but ±1.
+fn negated_column_bits(
+    block_signs: &[f32],
+    first_sign_index: usize,
+) -> Result<Vec<u16>, DecoderLayerError> {
+    let mut negation_bits = Vec::with_capacity(block_signs.len());
+    for (offset, sign) in block_signs.iter().enumerate() {
+        let negation_bit = if *sign == 1.0 {
+            0
+        } else if *sign == -1.0 {
+            FP16_SIGN_BIT
+        } else {
+            return Err(DecoderLayerError::RotationSignNotUnit {
+                sign_index: first_sign_index + offset,
+                sign: *sign,
+            });
+        };
+        negation_bits.push(negation_bit);
+    }
+    Ok(negation_bits)
+}
+
+#[cfg(test)]
+#[path = "hadamard_rotation_tests.rs"]
+mod tests;

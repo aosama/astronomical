@@ -90,12 +90,23 @@ pub(crate) fn weight_blob_value(
     blob_file_tensor_value(data_type, dimensions, WEIGHT_BLOB_FILE_NAME, blob_offset)
 }
 
+/// The shape a lookup-table weight is decoded into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LookupTableWeightShape {
+    /// `[outputs, inputs, 1, 1]`, a 1 × 1 convolution's weight.
+    ConvolutionKernel,
+    /// `[outputs, inputs]`, a matmul's left operand. The Neural Engine refuses
+    /// to reshape a decoded weight, so a matmul needs it decoded this way.
+    Matrix,
+}
+
 /// `constexpr_lut_to_dense` over 8-bit codes, with one table per
 /// `rows_per_table` rows spanning the whole weight. Both the MLP stages and the
 /// graph builder store ternary weights this way, so the encoder lives here.
 pub(crate) fn shared_lookup_table_operation(
     weight_name: &str,
     tables: &SharedLookupTables,
+    weight_shape: LookupTableWeightShape,
     weight_blob_file: &mut WeightBlobFile,
 ) -> Result<Vec<u8>, ModelDocumentError> {
     // The fields are public, so a hand-built table set can disagree with itself;
@@ -106,15 +117,19 @@ pub(crate) fn shared_lookup_table_operation(
             rows_per_table: tables.rows_per_table,
         });
     }
-    let weight_dimensions = [tables.output_channels, tables.input_channels, 1, 1];
-    let table_dimensions = [
-        tables.output_channels / tables.rows_per_table,
-        1,
-        1,
-        1,
-        LOOKUP_TABLE_ENTRY_COUNT,
-        1,
-    ];
+    let table_count = tables.output_channels / tables.rows_per_table;
+    // The table tensor has the weight's rank plus two: one table per row group
+    // along the first axis, every other weight axis shared, then the entries.
+    let (weight_dimensions, table_dimensions) = match weight_shape {
+        LookupTableWeightShape::ConvolutionKernel => (
+            vec![tables.output_channels, tables.input_channels, 1, 1],
+            vec![table_count, 1, 1, 1, LOOKUP_TABLE_ENTRY_COUNT, 1],
+        ),
+        LookupTableWeightShape::Matrix => (
+            vec![tables.output_channels, tables.input_channels],
+            vec![table_count, 1, LOOKUP_TABLE_ENTRY_COUNT, 1],
+        ),
+    };
     let codes_offset = weight_blob_file.append_uint8(&tables.codes);
     let tables_offset = weight_blob_file.append_fp16(&tables.fp16_tables);
     Ok(MilOperation::new("constexpr_lut_to_dense", weight_name)

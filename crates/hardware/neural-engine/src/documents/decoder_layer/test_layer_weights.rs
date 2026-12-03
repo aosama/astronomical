@@ -1,0 +1,109 @@
+//! A tiny DeltaNet layer for the builders' tests: hidden 8, one head of 4,
+//! a kernel of 2, rotation blocks of 4, an MLP of 8. Every ternary projection
+//! holds `{−0.5, 0, 0.5}`, which a shared table holds exactly.
+
+use super::decoder_mlp::DecoderMlpWeights;
+use super::deltanet_layer::DeltaNetLayerWeights;
+use super::deltanet_mixer::DeltaNetMixerWeights;
+use super::layer_shape::{DecoderLayerShape, DeltaNetMixerShape};
+use crate::documents::gated_delta_layout::GatedDeltaHeads;
+use crate::weights::half_precision::f32_slice_to_f16_bits;
+use crate::weights::shared_lookup_tables::SharedLookupTables;
+
+pub(super) const HIDDEN: usize = 8;
+pub(super) const INTERMEDIATE: usize = 8;
+
+pub(super) const TINY_MIXER_SHAPE: DeltaNetMixerShape = DeltaNetMixerShape {
+    heads: GatedDeltaHeads {
+        head_count: 1,
+        key_dimension: 4,
+        value_dimension: 4,
+    },
+    convolution_kernel_width: 2,
+    recurrence_chunk_token_count: 2,
+};
+
+pub(super) fn tiny_layer_shape(token_count: usize) -> DecoderLayerShape {
+    DecoderLayerShape {
+        hidden_channels: HIDDEN,
+        intermediate_channels: INTERMEDIATE,
+        rotation_block_size: 4,
+        rms_norm_epsilon: 1.0e-6,
+        token_count,
+    }
+}
+
+/// `[output][input]` ternary weights as one contraction part.
+pub(super) fn ternary_tables(output_channels: usize, input_channels: usize) -> SharedLookupTables {
+    let mut ternary_values = Vec::with_capacity(output_channels * input_channels);
+    for weight_index in 0..output_channels * input_channels {
+        ternary_values.push(0.5 * ((weight_index % 3) as f32 - 1.0));
+    }
+    SharedLookupTables::from_fp16_weights(
+        &f32_slice_to_f16_bits(&ternary_values),
+        output_channels,
+        input_channels,
+        1,
+    )
+    .expect("tiny ternary weights encode")
+}
+
+/// Owns everything a tiny layer's weights borrow.
+pub(super) struct TinyLayer {
+    pub(super) unit_gains: Vec<f32>,
+    pub(super) signs: Vec<f32>,
+    pub(super) head_values: Vec<f32>,
+    pub(super) gate_weights: Vec<f32>,
+    pub(super) convolution_weight: Vec<f32>,
+    pub(super) mixer_inputs: Vec<SharedLookupTables>,
+    pub(super) output_projection: Vec<SharedLookupTables>,
+    pub(super) gate_and_up: Vec<SharedLookupTables>,
+    pub(super) down: Vec<SharedLookupTables>,
+}
+
+impl TinyLayer {
+    pub(super) fn new() -> Self {
+        let heads = TINY_MIXER_SHAPE.heads;
+        let convolution_channels = TINY_MIXER_SHAPE.convolution_channels();
+        Self {
+            unit_gains: vec![1.0; HIDDEN],
+            signs: vec![1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, -1.0],
+            head_values: vec![0.25; heads.head_count],
+            gate_weights: vec![0.125; heads.head_count * HIDDEN],
+            convolution_weight: vec![0.5; convolution_channels * 2],
+            mixer_inputs: vec![ternary_tables(
+                convolution_channels + heads.value_channels(),
+                HIDDEN,
+            )],
+            output_projection: vec![ternary_tables(HIDDEN, heads.value_channels())],
+            gate_and_up: vec![ternary_tables(2 * INTERMEDIATE, HIDDEN)],
+            down: vec![ternary_tables(HIDDEN, INTERMEDIATE)],
+        }
+    }
+
+    pub(super) fn weights(&self) -> DeltaNetLayerWeights<'_> {
+        let value_dimension = TINY_MIXER_SHAPE.heads.value_dimension;
+        DeltaNetLayerWeights {
+            input_norm_gain: &self.unit_gains,
+            mixer: DeltaNetMixerWeights {
+                query_key_value_and_gate: &self.mixer_inputs,
+                update_logit_weight: &self.gate_weights,
+                decay_input_weight: &self.gate_weights,
+                decay_rate_logarithm: &self.head_values,
+                decay_interval_bias: &self.head_values,
+                convolution_weight: &self.convolution_weight,
+                head_norm_gain: &self.unit_gains[..value_dimension],
+                output_projection: &self.output_projection,
+                hidden_signs: &self.signs,
+                value_signs: &self.signs[..value_dimension],
+            },
+            mlp: DecoderMlpWeights {
+                post_mixer_norm_gain: &self.unit_gains,
+                gate_and_up: &self.gate_and_up,
+                down: &self.down,
+                hidden_signs: &self.signs,
+                intermediate_signs: &self.signs,
+            },
+        }
+    }
+}

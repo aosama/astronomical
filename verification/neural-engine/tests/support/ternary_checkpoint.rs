@@ -1,12 +1,15 @@
-//! Reads one dense MLP layer of the folded ternary 27B checkpoint straight from
-//! its safetensors file, so the journeys measure real weights instead of a
+//! Reads the weights of a folded ternary (Prism) checkpoint straight from its
+//! safetensors file, so the journeys measure real weights instead of a
 //! synthetic stand-in: their value distribution decides whether shared lookup
-//! tables hold them, which is the question.
+//! tables hold them. The 27B journeys read one MLP; the Bonsai 2B layer
+//! journeys of issue #2900 read every tensor of a decoder layer.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
-use neural_engine::weights::half_precision::{f16_bits_to_f32, f32_to_f16_bits};
+use neural_engine::weights::half_precision::{
+    f16_bits_slice_to_f32, f16_bits_to_f32, f32_to_f16_bits,
+};
 use serde_json::Value;
 use test_harness::test_run::TestRunContext;
 
@@ -99,14 +102,20 @@ impl TernaryCheckpoint {
 
     pub(crate) fn mlp_layer(&mut self, layer_index: usize) -> TernaryMlpLayer {
         TernaryMlpLayer {
-            gate: self.projection(layer_index, "gate_proj"),
-            up: self.projection(layer_index, "up_proj"),
-            down: self.projection(layer_index, "down_proj"),
+            gate: self.projection(layer_index, "mlp.gate_proj"),
+            up: self.projection(layer_index, "mlp.up_proj"),
+            down: self.projection(layer_index, "mlp.down_proj"),
         }
     }
 
-    fn projection(&mut self, layer_index: usize, projection_name: &str) -> TernaryProjection {
-        let prefix = format!("{LAYER_TENSOR_PREFIX}.{layer_index}.mlp.{projection_name}");
+    /// The packed projection at `module_path` of layer `layer_index`, such as
+    /// `linear_attn.in_proj_qkv`.
+    pub(crate) fn projection(
+        &mut self,
+        layer_index: usize,
+        module_path: &str,
+    ) -> TernaryProjection {
+        let prefix = format!("{LAYER_TENSOR_PREFIX}.{layer_index}.{module_path}");
         let (packed_bytes, packed_shape) = self.tensor_bytes(&format!("{prefix}.weight"));
         let (scale_bytes, _) = self.tensor_bytes(&format!("{prefix}.scales"));
         let (bias_bytes, _) = self.tensor_bytes(&format!("{prefix}.biases"));
@@ -118,6 +127,23 @@ impl TernaryCheckpoint {
             fp16_scales: little_endian_u16s(&scale_bytes),
             fp16_biases: little_endian_u16s(&bias_bytes),
             signs: little_endian_f32s(&sign_bytes),
+        }
+    }
+
+    /// The unquantized tensor `tensor_path` of layer `layer_index` as f32,
+    /// such as `linear_attn.A_log`, whatever float type the file stores.
+    pub(crate) fn layer_values(&mut self, layer_index: usize, tensor_path: &str) -> Vec<f32> {
+        let tensor_name = format!("{LAYER_TENSOR_PREFIX}.{layer_index}.{tensor_path}");
+        let stored_type = self.header[&tensor_name]["dtype"]
+            .as_str()
+            .expect("the tensor names its type")
+            .to_owned();
+        let (tensor_bytes, _) = self.tensor_bytes(&tensor_name);
+        match stored_type.as_str() {
+            "F32" => little_endian_f32s(&tensor_bytes),
+            "F16" => f16_bits_slice_to_f32(&little_endian_u16s(&tensor_bytes)),
+            "BF16" => bfloat16_values(&little_endian_u16s(&tensor_bytes)),
+            other => panic!("{tensor_name} is stored as {other}, which the reader does not decode"),
         }
     }
 
@@ -161,6 +187,15 @@ fn little_endian_u16s(tensor_bytes: &[u8]) -> Vec<u16> {
     let mut decoded_values = Vec::with_capacity(value_arrays.len());
     for value_bytes in value_arrays {
         decoded_values.push(u16::from_le_bytes(*value_bytes));
+    }
+    decoded_values
+}
+
+/// A bfloat16 is the top half of an f32.
+fn bfloat16_values(bfloat16_bits: &[u16]) -> Vec<f32> {
+    let mut decoded_values = Vec::with_capacity(bfloat16_bits.len());
+    for bits in bfloat16_bits {
+        decoded_values.push(f32::from_bits(u32::from(*bits) << 16));
     }
     decoded_values
 }

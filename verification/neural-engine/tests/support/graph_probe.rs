@@ -163,7 +163,10 @@ fn predict_once(
     Ok(output_values)
 }
 
-fn time_predictions(program: &mut CoreMlGraphProgram) -> Result<TimingSummary, Box<dyn Error>> {
+/// The spread of `MEASURED_PREDICTION_COUNT` predictions after the warm-ups.
+pub(crate) fn time_predictions(
+    program: &mut CoreMlGraphProgram,
+) -> Result<TimingSummary, Box<dyn Error>> {
     for _ in 0..WARM_UP_PREDICTION_COUNT {
         program.predict()?;
     }
@@ -207,12 +210,6 @@ pub(crate) fn print_probe_outcome(probe_name: &str, outcome: &GraphProbeOutcome)
         comparison,
     } in &outcome.output_comparisons
     {
-        eprintln!(
-            "[graph-probe] {probe_name}:   {output_name}: cosine {:.6}, max abs {:.4e}, max/rms {:.4e}, non-finite {}",
-            comparison.cosine_similarity,
-            comparison.maximum_absolute_error,
-            comparison.maximum_error_relative_to_reference_rms,
-            comparison.non_finite_candidate_count
-        );
+        eprintln!("[graph-probe] {probe_name}:   {output_name}: {comparison}");
     }
 }

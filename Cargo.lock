@@ -224,6 +224,7 @@ dependencies = [
  "cc",
  "mlx-bridge",
  "neural-engine",
+ "qwen35",
  "runtime-integration",
  "serde_json",
  "serial_test",
