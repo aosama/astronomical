@@ -39,6 +39,16 @@
 //!   program over 1,024 context slots against today's GPU engine, and each
 //!   primitive attention adds alone. Same `--configuration`; about ten
 //!   seconds each.
+//! - `should_match_the_gpu_on_bonsai_layers`: rung 4 of #2900, every one of
+//!   the 24 layers alone against today's GPU engine over 1,025 fixture tokens
+//!   (two prompt blocks and a reply token), in three journeys of eight layers;
+//!   same configuration, about 45 seconds each.
+//!   `should_look_up_and_score_bonsai_tokens` checks the embedding lookup on
+//!   the CPU and the output head on the Neural Engine; about 15 seconds.
+//!   `should_read_a_prompt_and_write_a_reply_on_the_neural_engine` loads all
+//!   49 programs, reads a fixture prompt and writes a reply at temperature
+//!   0.7, then compares speed, logits and layer outputs with the GPU engine;
+//!   about two and a half minutes, nearly all of it loading.
 //! - `should_run_one_bonsai_deltanet_layer`: rung 3 itself, layer 0 as a
 //!   512-token prompt program and a one-token reply program against today's GPU
 //!   engine; same configuration, about six seconds.

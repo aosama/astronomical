@@ -5,3 +5,4 @@ pub mod affine_quantized;
 pub mod half_precision;
 pub mod row_major_block;
 pub mod shared_lookup_tables;
+pub mod walsh_hadamard;

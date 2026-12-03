@@ -1,8 +1,11 @@
 mod bonsai_attention_layer_journeys;
 mod bonsai_attention_primitive_journeys;
 mod bonsai_decoder_layer_journeys;
+mod bonsai_every_layer_journeys;
 mod bonsai_inexact_form_journeys;
 mod bonsai_layer_primitive_journeys;
+mod bonsai_output_head_journeys;
+mod bonsai_whole_model_journeys;
 mod compressed_weight_journeys;
 mod concurrent_split_journeys;
 mod contraction_split_journeys;

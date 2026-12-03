@@ -1,9 +1,8 @@
 //! Thinking-allowance resolution contracts against the caller's output budget.
 
 use crate::{Qwen3_5Tokenizer, Qwen3_5TokenizerError};
-use ipc_protocol::{
-    ChatGenerationCommand, ChatGenerationSettings, ChatMessage, ChatToolChoice, RequestId,
-};
+use ipc_protocol::chat_command_test_support::single_user_turn_command;
+use ipc_protocol::{ChatGenerationCommand, RequestId};
 
 use crate::qwen3_5_core::frozen_config_test_support::*;
 
@@ -13,6 +12,29 @@ const SYNTHETIC_MODEL_ID: &str = "synthetic-qwen3.5";
 const ROMEO_AND_JULIET_SOURCE: &str = include_str!(
     "../../../../../../../../verification/acceptance/tests/fixtures/model_metrics_5000_romeo_and_juliet_words.txt"
 );
+const USER_MESSAGE_CHARACTER_COUNT: usize = 128;
+
+/// One short user turn asking for `max_output_tokens` with `thinking_budget`
+/// tokens of thinking allowed.
+fn command_with_thinking_budget(
+    request_number: u64,
+    max_output_tokens: u16,
+    thinking_budget: u16,
+) -> ChatGenerationCommand {
+    let user_message: String = ROMEO_AND_JULIET_SOURCE
+        .chars()
+        .take(USER_MESSAGE_CHARACTER_COUNT)
+        .collect();
+    let mut chat_generation_command = single_user_turn_command(
+        RequestId::new(request_number),
+        SYNTHETIC_MODEL_ID,
+        &user_message,
+        max_output_tokens,
+        None,
+    );
+    chat_generation_command.settings.thinking_budget = Some(thinking_budget);
+    chat_generation_command
+}
 
 #[test]
 fn should_reject_a_thinking_budget_that_cannot_fit_its_transition_and_visible_answer() {
@@ -25,28 +47,7 @@ fn should_reject_a_thinking_budget_that_cannot_fit_its_transition_and_visible_an
     )
     .expect("the synthetic tokenizer should load");
     let preparation_error = tokenizer
-        .prepare_chat(
-            &ChatGenerationCommand {
-                request_id: RequestId::new(4_004),
-                model: SYNTHETIC_MODEL_ID.to_owned(),
-                messages: vec![ChatMessage::User {
-                    content: ROMEO_AND_JULIET_SOURCE.chars().take(128).collect(),
-                    images: Vec::new(),
-                }],
-                tools: Vec::new(),
-                tool_choice: ChatToolChoice::None,
-                settings: ChatGenerationSettings {
-                    max_output_tokens: 2,
-                    temperature_thousandths: None,
-                    top_p_thousandths: None,
-                    repetition_penalty_thousandths: None,
-                    seed: None,
-                    thinking_budget: Some(1),
-                },
-                structured_generation: None,
-            },
-            true,
-        )
+        .prepare_chat(&command_with_thinking_budget(4_004, 2, 1), true)
         .expect_err("the request cannot reserve its complete model-owned transition");
 
     assert!(matches!(
@@ -75,25 +76,7 @@ fn should_clamp_the_thinking_allowance_to_fit_the_requested_output_budget() {
 
     let prepared_request = tokenizer
         .prepare_chat(
-            &ChatGenerationCommand {
-                request_id: RequestId::new(4_005),
-                model: SYNTHETIC_MODEL_ID.to_owned(),
-                messages: vec![ChatMessage::User {
-                    content: ROMEO_AND_JULIET_SOURCE.chars().take(128).collect(),
-                    images: Vec::new(),
-                }],
-                tools: Vec::new(),
-                tool_choice: ChatToolChoice::None,
-                settings: ChatGenerationSettings {
-                    max_output_tokens,
-                    temperature_thousandths: None,
-                    top_p_thousandths: None,
-                    repetition_penalty_thousandths: None,
-                    seed: None,
-                    thinking_budget: Some(requested_thinking_budget),
-                },
-                structured_generation: None,
-            },
+            &command_with_thinking_budget(4_005, max_output_tokens, requested_thinking_budget),
             true,
         )
         .expect("an output cap below the requested allowance must clamp the allowance, not reject");
@@ -127,25 +110,7 @@ fn should_keep_a_thinking_allowance_that_already_fits_its_output_budget() {
 
     let prepared_request = tokenizer
         .prepare_chat(
-            &ChatGenerationCommand {
-                request_id: RequestId::new(4_006),
-                model: SYNTHETIC_MODEL_ID.to_owned(),
-                messages: vec![ChatMessage::User {
-                    content: ROMEO_AND_JULIET_SOURCE.chars().take(128).collect(),
-                    images: Vec::new(),
-                }],
-                tools: Vec::new(),
-                tool_choice: ChatToolChoice::None,
-                settings: ChatGenerationSettings {
-                    max_output_tokens,
-                    temperature_thousandths: None,
-                    top_p_thousandths: None,
-                    repetition_penalty_thousandths: None,
-                    seed: None,
-                    thinking_budget: Some(requested_thinking_budget),
-                },
-                structured_generation: None,
-            },
+            &command_with_thinking_budget(4_006, max_output_tokens, requested_thinking_budget),
             true,
         )
         .expect("a request whose allowance fits its output budget must pass through unchanged");

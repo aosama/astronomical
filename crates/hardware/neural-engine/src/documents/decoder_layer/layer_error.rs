@@ -33,6 +33,17 @@ pub enum DecoderLayerError {
         chunk_token_count: usize,
     },
     #[error(
+        "lexicon slice {slice_index} holds {slice_token_count} tokens, more than the \
+         {maximum_token_count} one Neural Engine axis takes"
+    )]
+    LexiconSliceTooWide {
+        slice_index: usize,
+        slice_token_count: usize,
+        maximum_token_count: usize,
+    },
+    #[error("the output head was given no lexicon slices, so it would score no token")]
+    NoLexiconSlices,
+    #[error(
         "{rotary_dimension} rotary dimensions do not pair up inside a head of {head_dimension}"
     )]
     RotaryDimensionsOutsideHead {

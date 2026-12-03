@@ -7,24 +7,38 @@
 //! Engine layer given the same input is measured alone, with no error carried
 //! in from the layers below it.
 
+use std::time::Instant;
+
 use mlx_bridge::{MlxArray, MlxDtype};
-use qwen35::{
-    Qwen3_5ArtifactValidator, Qwen3_5TextModel, Qwen3_5Tokenizer, TextModelChunkingConfiguration,
-};
+use neural_engine::decoder_run::token_sampling::most_likely_token;
+use qwen35::qwen3_5_text::model::RequestDecoderStateStack;
+use qwen35::{Qwen3_5ArtifactValidator, Qwen3_5TextModel, TextModelChunkingConfiguration};
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use test_harness::test_run::TestRunContext;
 
-const CODING_FIXTURE: &str =
-    include_str!("../../../acceptance/tests/fixtures/synthetic_coding_fixture.txt");
+use super::bonsai_layer_programs::LAYER_COUNT;
+use super::bonsai_tokenizer::{BonsaiTokenizer, MAXIMUM_OUTPUT_TOKENS};
+
 /// Ample for a 2B model's weights and one layer's activations over a prompt.
 const GPU_MEMORY_CEILING_BYTES: usize = 6 * 1024 * 1024 * 1024;
-/// The validator's reply budget; the reference never generates.
-const MAXIMUM_OUTPUT_TOKENS: u32 = 64;
 const FULL_ATTENTION_KEY_VALUE_GROWTH_TOKENS: u32 = 256;
+
+/// What the GPU engine did with a prompt and a reply it was handed.
+pub(crate) struct GpuReplyReference {
+    /// The logits after the prompt's last token, over the whole lexicon.
+    pub(crate) prompt_end_logits: Vec<f32>,
+    /// The token the GPU finds most likely after the prompt, then after each
+    /// reply token it was handed.
+    pub(crate) most_likely_tokens: Vec<u32>,
+    /// One timed read of the prompt, after one untimed read.
+    pub(crate) prompt_seconds: f64,
+    /// Each reply token's forward, in order.
+    pub(crate) reply_token_seconds: Vec<f64>,
+}
 
 pub(crate) struct BonsaiGpuReference {
     model: Qwen3_5TextModel,
-    tokenizer: Qwen3_5Tokenizer,
+    tokenizer: BonsaiTokenizer,
 }
 
 impl BonsaiGpuReference {
@@ -34,8 +48,7 @@ impl BonsaiGpuReference {
         let validated_artifact = Qwen3_5ArtifactValidator::new()
             .validate(&model_directory, MAXIMUM_OUTPUT_TOKENS)
             .expect("the Bonsai 2B checkpoint passes production validation");
-        let tokenizer = Qwen3_5Tokenizer::from_validated_artifact(&validated_artifact)
-            .expect("the tokenizer loads");
+        let tokenizer = BonsaiTokenizer::from_validated_artifact(&validated_artifact);
         let chunking =
             TextModelChunkingConfiguration::new(FULL_ATTENTION_KEY_VALUE_GROWTH_TOKENS, 0, 3)
                 .expect("the standard chunking is valid");
@@ -53,17 +66,7 @@ impl BonsaiGpuReference {
 
     /// The coding fixture's first `token_count` tokens.
     pub(crate) fn fixture_tokens(&self, token_count: usize) -> Vec<u32> {
-        let mut fixture_tokens = self
-            .tokenizer
-            .encode_prompt(CODING_FIXTURE)
-            .expect("the coding fixture encodes");
-        assert!(
-            fixture_tokens.len() >= token_count,
-            "the coding fixture holds {} tokens, fewer than {token_count}",
-            fixture_tokens.len()
-        );
-        fixture_tokens.truncate(token_count);
-        fixture_tokens
+        self.tokenizer.fixture_tokens(token_count)
     }
 
     /// The residual stream before layer 0 and after each layer through
@@ -94,6 +97,103 @@ impl BonsaiGpuReference {
         residual_streams
     }
 
+    /// Reads `prompt_tokens` and then `reply_tokens` one at a time on the
+    /// GPU, as the serving engine's forward does, and times both. The prompt
+    /// is read once untimed first, so the timed read is a warm one.
+    pub(crate) fn reply_reference(
+        &self,
+        prompt_tokens: &[u32],
+        reply_tokens: &[u32],
+    ) -> GpuReplyReference {
+        self.read_prompt(prompt_tokens);
+        let prompt_started_at = Instant::now();
+        let (mut decoder_state, prompt_logits) = self.read_prompt(prompt_tokens);
+        let prompt_seconds = prompt_started_at.elapsed().as_secs_f64();
+        let prompt_end_logits = self.host_logits(&prompt_logits);
+        let mut most_likely_tokens = vec![most_likely(&prompt_end_logits)];
+        let mut reply_token_seconds = Vec::with_capacity(reply_tokens.len());
+        for (reply_index, reply_token) in reply_tokens.iter().enumerate() {
+            let token_started_at = Instant::now();
+            let token_logits = self
+                .model
+                .forward_chunk(
+                    &[*reply_token],
+                    (prompt_tokens.len() + reply_index) as u32,
+                    &mut decoder_state,
+                )
+                .expect("the GPU reads a reply token");
+            reply_token_seconds.push(token_started_at.elapsed().as_secs_f64());
+            most_likely_tokens.push(most_likely(&self.host_logits(&token_logits)));
+        }
+        GpuReplyReference {
+            prompt_end_logits,
+            most_likely_tokens,
+            prompt_seconds,
+            reply_token_seconds,
+        }
+    }
+
+    /// One forward over the whole prompt from an empty state.
+    fn read_prompt(&self, prompt_tokens: &[u32]) -> (RequestDecoderStateStack, MlxArray) {
+        let mut decoder_state = RequestDecoderStateStack::empty_from_astro_decoder_state_cache_layout_with_full_attention_kv_state_growth_tokens(
+            self.model.astro_decoder_state_cache_layout(),
+            FULL_ATTENTION_KEY_VALUE_GROWTH_TOKENS as i32,
+        )
+        .expect("the decoder state allocates");
+        let prompt_logits = self
+            .model
+            .forward_chunk(prompt_tokens, 0, &mut decoder_state)
+            .expect("the GPU reads the prompt");
+        (decoder_state, prompt_logits)
+    }
+
+    /// The last position's logits as f32 on the host.
+    fn host_logits(&self, logits: &MlxArray) -> Vec<f32> {
+        let host_logits = self
+            .model
+            .runtime()
+            .astype(logits, MlxDtype::Float32)
+            .expect("the logits convert to f32")
+            .to_vec_f32()
+            .expect("the logits read back");
+        let lexicon_token_count = *logits.shape().last().expect("logits have a shape") as usize;
+        host_logits[host_logits.len() - lexicon_token_count..].to_vec()
+    }
+
+    /// The last layer's output for `tokens` read from an empty state,
+    /// channel-major `[hidden][tokens]`, and the GPU's logits for every one
+    /// of them, token-major `[tokens][lexicon]`: the reference for the
+    /// output head, which is given the same hidden states.
+    pub(crate) fn final_streams_and_logits(&self, tokens: &[u32]) -> (Vec<f32>, Vec<f32>) {
+        let token_count = tokens.len() as i32;
+        let token_indices = self
+            .model
+            .token_indices_without_validation(tokens)
+            .expect("the tokens fit the model's index type");
+        let mut hidden_states = self
+            .model
+            .context_free_token_meanings(&token_indices)
+            .expect("the embedding lookup runs");
+        for layer_index in 0..LAYER_COUNT {
+            hidden_states = self
+                .model
+                .empty_state_decoder_layer(&hidden_states, layer_index, token_count)
+                .expect("the GPU layer runs");
+        }
+        let logits = self
+            .model
+            .all_position_vocabulary_logits(&hidden_states)
+            .expect("the GPU head runs");
+        let host_logits = self
+            .model
+            .runtime()
+            .astype(&logits, MlxDtype::Float32)
+            .expect("the logits convert to f32")
+            .to_vec_f32()
+            .expect("the logits read back");
+        (self.host_values(&hidden_states), host_logits)
+    }
+
     /// `[1, tokens, hidden]` hidden states as channel-major f32 on the host,
     /// whatever type the GPU kept.
     fn host_values(&self, hidden_states: &MlxArray) -> Vec<f32> {
@@ -114,4 +214,8 @@ impl BonsaiGpuReference {
         }
         channel_major
     }
+}
+
+fn most_likely(logits: &[f32]) -> u32 {
+    most_likely_token(logits).expect("the GPU's logits are finite")
 }
