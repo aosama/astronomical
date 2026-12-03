@@ -8,40 +8,22 @@
 //!
 //! Its experts stay in memory whole, so a draft step waits for no storage
 //! read and no route readback: the routed arithmetic is the streaming
-//! engine's own, over one page that holds every expert.
+//! engine's own, over one page that holds every expert
+//! (`qwen3_5_mtp_head.rs`).
 
 use mlx_bridge::MlxArray;
-use runtime_integration::MlxRuntimeError;
 use text_generation::execution_error::TextExecutionError;
-
-use jangtq2_qwen35::configuration::Jangtq2CodebookRotation;
 
 use crate::PerformanceAttribution;
 use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::{
     Qwen3_5AttentionWeights, Qwen3_5DecoderFeedForwardWeights,
 };
-use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 use crate::qwen3_5_text::model::Qwen3_5Model;
 use crate::qwen4_exp::centered_norm::grouped_rms_norm;
 use crate::qwen4_exp::mtp_head_weights::FlashNextMtpHeadWeights;
 
 use super::mtp_head::{MtpHeadOutput, MtpHeadState};
-
-/// Every expert of the head's layer as one page, in expert order, so an
-/// expert's id is its slot.
-fn head_expert_page(
-    head: &FlashNextMtpHeadWeights,
-) -> Result<Qwen3_5PagedExpertWeights, MlxRuntimeError> {
-    Ok(Qwen3_5PagedExpertWeights {
-        gate_projection: head.expert_gate_projection.retained_reference()?,
-        up_projection: head.expert_up_projection.retained_reference()?,
-        down_projection: head.expert_down_projection.retained_reference()?,
-        gate_activation_rotation: Jangtq2CodebookRotation::NoRotation,
-        up_activation_rotation: Jangtq2CodebookRotation::NoRotation,
-        down_activation_rotation: Jangtq2CodebookRotation::NoRotation,
-    })
-}
 
 impl Qwen3_5Model {
     /// Runs Flash-Next's head over `token_indices`, each paired with the
@@ -77,7 +59,7 @@ impl Qwen3_5Model {
             &head.final_mixer,
             &architecture,
         )?;
-        let logits = self.quantized_linear(&mixed, &self.weights.language_model_head_weights)?;
+        let logits = self.draft_logits(&mixed)?;
         Ok(MtpHeadOutput {
             logits: self
                 .runtime
@@ -188,20 +170,11 @@ impl Qwen3_5Model {
             &flash_next.lane_connections.feed_forward,
             architecture,
         )?;
-        let (selected_expert_ids, selected_scores) =
-            self.routed_expert_selection(&expert_read.block_input, expert_weights)?;
-        let routed_output = self.forward_moe_with_streamed_weights(
-            &expert_read.block_input,
-            &head_expert_page(head)?,
-            &selected_expert_ids,
-            &selected_scores,
-            performance_attribution,
-        )?;
-        let expert_output = self.combine_paged_sparse_and_shared_outputs(
+        let expert_output = self.forward_whole_head_experts(
             &expert_read.block_input,
             expert_weights,
-            &routed_output,
-            false,
+            &head.experts,
+            performance_attribution,
         )?;
         self.write_back_to_lanes(&expert_output, &expert_read)
     }

@@ -29,6 +29,16 @@ pub(super) fn build_index_tensor_inventory(
                 .auxiliary_tensor_name_to_shard_file_name()
                 .iter()
                 .map(|(name, file_name)| (name, file_name, TensorSemanticRole::Auxiliary)),
+        )
+        // A head fused into the language shards is declared, so each shard's
+        // exact physical inventory accounts for it, but stays auxiliary: the
+        // model's profiles do not describe it, and the head's own binding
+        // checks every one of its tensors against the head's profiles.
+        .chain(
+            shard_index
+                .mtp_head_tensor_name_to_shard_file_name()
+                .iter()
+                .map(|(name, file_name)| (name, file_name, TensorSemanticRole::Auxiliary)),
         );
     for (canonical_name, file_name, semantic_role) in declarations {
         let source_id = source_id_by_file_name
@@ -81,8 +91,17 @@ fn unique_indexed_file_names(shard_index: &Qwen3_5ShardIndex) -> Vec<String> {
                 .auxiliary_tensor_name_to_shard_file_name()
                 .values(),
         )
+        .chain(
+            shard_index
+                .mtp_head_tensor_name_to_shard_file_name()
+                .values(),
+        )
         .cloned()
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
 }
+
+#[cfg(test)]
+#[path = "artifact_inventory_tests.rs"]
+mod artifact_inventory_tests;

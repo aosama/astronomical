@@ -102,6 +102,16 @@ fn load_and_materialize_streaming_model(
         &runtime,
         &mut validated_artifact,
     );
+    // A head fused into a mixture-of-experts checkpoint shares the model's
+    // own weight files, which it maps a second time, so it binds while the
+    // artifact still has its index.
+    let fused_moe_head_load =
+        crate::qwen3_5_core::model_math::moe_mtp_head_weights::load_moe_mtp_head_weights(
+            &runtime,
+            validated_artifact.config(),
+            validated_artifact.shard_index(),
+            model_directory,
+        );
     let model = load_materialize_and_probe_streaming_model(
         runtime,
         validated_artifact,
@@ -117,7 +127,96 @@ fn load_and_materialize_streaming_model(
         model_loading_performance_attribution,
     );
     host_bundled_dense_mtp_head(&mut model, model_directory);
+    host_fused_moe_mtp_head(&mut model, fused_moe_head_load);
+    host_draft_vocabulary(&mut model, model_directory);
     Ok(model)
+}
+
+/// Gathers the output head's rows a hosted head's drafts score, when the
+/// model hosts a multi-token-prediction head and its vocabulary holds the
+/// ranked code tokens (`draft_vocabulary.rs`). Without them, drafts score
+/// the whole output head, as before.
+fn host_draft_vocabulary(model: &mut Qwen3_5Model, model_directory: &std::path::Path) {
+    use crate::qwen3_5_core::model_math::draft_vocabulary::{
+        gather_draft_vocabulary, ranked_code_token_ids,
+    };
+    if model.mtp_head().is_none() {
+        return;
+    }
+    let Ok(tokenizer) = tokenizers::Tokenizer::from_file(model_directory.join("tokenizer.json"))
+    else {
+        tracing::warn!(
+            "the draft vocabulary needs the model's tokenizer.json; drafts score the whole output head"
+        );
+        return;
+    };
+    let output_row_count = model.config.vocabulary_size() as usize;
+    let Some(token_ids) = ranked_code_token_ids(&tokenizer.get_vocab(true), output_row_count)
+    else {
+        tracing::info!(
+            "the model's vocabulary lacks the ranked code tokens; drafts score the whole output head"
+        );
+        return;
+    };
+    match gather_draft_vocabulary(
+        model.runtime(),
+        &model.weights.language_model_head_weights,
+        token_ids,
+    ) {
+        Ok(Some(draft_vocabulary)) => {
+            tracing::info!(
+                draft_vocabulary_rows = draft_vocabulary.token_ids.len(),
+                draft_vocabulary_bytes = draft_vocabulary.payload_byte_count,
+                "drafts score the draft vocabulary's rows of the output head"
+            );
+            model.base.optional_accelerators.draft_vocabulary = Some(Box::new(draft_vocabulary));
+            if model.mtp_draft_token_count() > 0 {
+                model.open_memory_governor();
+            }
+        }
+        Ok(None) => {}
+        Err(gather_error) => tracing::warn!(
+            %gather_error,
+            "the draft vocabulary's rows could not be gathered; drafts score the whole output head"
+        ),
+    }
+}
+
+/// Hosts the multi-token-prediction head a mixture-of-experts checkpoint
+/// fuses into its weights, when the model hosts no DFlash drafter: a hosted
+/// drafter checks a tree of guesses a round and is the one that drafts
+/// wherever it loads. A head that cannot be used is logged, and replies are
+/// written one token a forward, as without one.
+fn host_fused_moe_mtp_head(
+    model: &mut Qwen3_5Model,
+    fused_moe_head_load: Result<
+        Option<crate::qwen3_5_core::model_math::moe_mtp_head_weights::MoeMtpHeadWeights>,
+        crate::TextExecutionError,
+    >,
+) {
+    use crate::qwen3_5_core::model_math::mtp_head_kind::MtpHead;
+    if model.mtp_head().is_some() || model.base.optional_accelerators.draft_runtime.is_some() {
+        return;
+    }
+    match fused_moe_head_load {
+        Ok(Some(head)) => {
+            tracing::info!(
+                head_weight_bytes = head.payload_byte_count,
+                "the text engine hosts the checkpoint's fused multi-token-prediction head"
+            );
+            model.base.optional_accelerators.mtp_head = Some(MtpHead::Qwen35Moe(Box::new(head)));
+            // A head that drafts is core weights, so the governor plans
+            // again; one that does not draft stays lazy and takes no memory.
+            if model.mtp_draft_token_count() > 0 {
+                model.open_memory_governor();
+            }
+        }
+        Ok(None) => {}
+        Err(load_error) => tracing::warn!(
+            %load_error,
+            "the checkpoint's fused multi-token-prediction head cannot be used; replies are written one token a forward"
+        ),
+    }
 }
 
 /// Hosts the multi-token-prediction head a dense pack ships in its `mtp/`

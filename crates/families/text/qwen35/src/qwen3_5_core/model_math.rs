@@ -20,6 +20,8 @@ pub mod dense_projection;
 #[cfg(feature = "direct-mlx")]
 pub mod differentiable_gated_delta;
 #[cfg(feature = "direct-mlx")]
+pub mod draft_vocabulary;
+#[cfg(feature = "direct-mlx")]
 pub mod feed_forward_weights;
 #[cfg(feature = "direct-mlx")]
 pub mod folded_ternary_weights;
@@ -52,7 +54,11 @@ pub mod gdn_decode_prework_kernel;
 #[cfg(feature = "direct-mlx")]
 pub mod hadamard_rotation;
 #[cfg(feature = "direct-mlx")]
+pub mod moe_mtp_head_weights;
+#[cfg(feature = "direct-mlx")]
 pub mod mtp_head_kind;
+#[cfg(feature = "direct-mlx")]
+pub mod mtp_head_layer_weights;
 #[cfg(feature = "direct-mlx")]
 pub mod output_combination;
 #[cfg(feature = "direct-mlx")]

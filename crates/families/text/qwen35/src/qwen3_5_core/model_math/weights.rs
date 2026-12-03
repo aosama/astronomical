@@ -17,6 +17,8 @@ mod connection_binding;
 mod dense_mtp_head_binding;
 mod flash_next_mtp_head_binding;
 mod language_tensor_binding;
+mod moe_mtp_head_binding;
+mod mtp_head_binding_steps;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +33,7 @@ use language_tensor_binding::{
     BoundLanguageTensors, TypedLanguageWeights, bind_language_tensors,
     raw_hugging_face_norm_offsets_in_shards, take_typed_language_weights,
 };
+pub use moe_mtp_head_binding::bind_moe_mtp_head_weights;
 
 use super::weights_validation;
 use super::{

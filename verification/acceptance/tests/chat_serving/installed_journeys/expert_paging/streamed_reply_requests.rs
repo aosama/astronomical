@@ -73,6 +73,29 @@ pub(super) async fn write_compared_greedy_reply(
     .await
 }
 
+/// The engine's own stage tally of the last reply it wrote, which a drafted
+/// reply always leaves.
+pub(super) async fn last_reply_stage_counts(
+    paging_engine: &PagingExperimentEngine,
+) -> model_serving::ReplyStageCounts {
+    use model_serving::Qwen3_5TextEngineTestControls;
+    paging_engine
+        .engine
+        .last_reply_stage_counts_for_tests()
+        .await
+        .expect("the engine reports its reply stages")
+        .expect("a drafted reply leaves its stage counts")
+}
+
+/// How many leading tokens two replies share.
+pub(super) fn agreeing_prefix_length(first_reply: &[u32], second_reply: &[u32]) -> usize {
+    first_reply
+        .iter()
+        .zip(second_reply)
+        .take_while(|(first_token, second_token)| first_token == second_token)
+        .count()
+}
+
 /// How a reply token finds the table slots of its routed experts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RouteLookup {

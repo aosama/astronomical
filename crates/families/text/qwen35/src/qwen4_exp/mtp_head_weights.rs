@@ -16,10 +16,9 @@ use text_generation::execution_error::TextExecutionError;
 
 use crate::qwen3_5_core::artifacts::ValidatedQwen3_5Artifact;
 use crate::qwen3_5_core::artifacts::qwen4_exp_mtp_tensor_spec::MTP_HEAD_TENSOR_PREFIX;
-use crate::qwen3_5_core::model_math::decoder_layer_weights::{
-    Qwen3_5AffineWeights, Qwen3_5DecoderLayerWeights,
-};
+use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5DecoderLayerWeights;
 use crate::qwen3_5_core::model_math::dense_projection::Qwen3_5DenseProjection;
+use crate::qwen3_5_core::model_math::mtp_head_layer_weights::MtpHeadExperts;
 use crate::qwen3_5_core::model_math::weights::bind_flash_next_mtp_head_weights;
 
 use super::hyper_connection::HyperConnectionWeights;
@@ -37,10 +36,8 @@ pub struct FlashNextMtpHeadWeights {
     /// The head's decoder layer; its norm fields hold the two
     /// hyper-connection norms, as on a target layer.
     pub layer: Qwen3_5DecoderLayerWeights,
-    /// All of the layer's experts, stacked along their first axis.
-    pub expert_gate_projection: Qwen3_5AffineWeights,
-    pub expert_up_projection: Qwen3_5AffineWeights,
-    pub expert_down_projection: Qwen3_5AffineWeights,
+    /// All of the layer's experts.
+    pub experts: MtpHeadExperts,
     pub final_norm_scale: MlxArray,
     pub final_mixer: HyperConnectionWeights,
     /// The opened shards, which the lazy arrays above read from.

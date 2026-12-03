@@ -28,6 +28,10 @@ pub struct Qwen3_5OptionalAccelerators {
     /// The multi-token-prediction head the checkpoint ships, Flash-Next's or
     /// a dense pack's; its arrays stay lazy until a request first drafts.
     pub mtp_head: Option<crate::qwen3_5_core::model_math::mtp_head_kind::MtpHead>,
+    /// The output head's rows a hosted head's drafts score, when the
+    /// model's vocabulary holds the ranked code tokens.
+    pub draft_vocabulary:
+        Option<Box<crate::qwen3_5_core::model_math::draft_vocabulary::DraftVocabulary>>,
     /// Flash-Next's fused lane-mixing kernels, once
     /// `enable_fused_lane_mixing` has found them bit for bit equal to the
     /// composed steps on this GPU.

@@ -8,8 +8,9 @@
 //! target's when it drafts one token further. It keeps its own attention
 //! keys and values, in positions that count the head's own rows.
 //! Flash-Next's head (`flash_next_mtp_head.rs`) reads the target's residual
-//! lanes; a dense Qwen 3.5 head (`dense_mtp_head.rs`) reads its normalized
-//! final hidden state.
+//! lanes; a dense Qwen 3.5 head and one fused into a mixture-of-experts
+//! checkpoint (`qwen3_5_mtp_head.rs`) read its normalized final hidden
+//! state.
 
 use mlx_bridge::MlxArray;
 use runtime_integration::MlxRuntimeError;
@@ -17,6 +18,7 @@ use text_generation::execution_error::TextExecutionError;
 
 use crate::qwen3_5_core::model_math::mtp_head_kind::{MtpHead, resolved_mtp_draft_token_count};
 use crate::qwen3_5_text::model::Qwen3_5Model;
+use crate::qwen3_5_text::model::qwen3_5_mtp_head::{MtpHeadFeedForward, MtpHeadInputs};
 use crate::qwen4_exp::request_state::IndexerLayerState;
 use crate::{FullAttentionKeyValueState, PerformanceAttribution};
 
@@ -75,13 +77,15 @@ impl MtpHeadState {
 
 /// What one head forward returns, both lazy.
 pub struct MtpHeadOutput {
-    /// `[1, tokens, vocabulary]` float32 logits for the token after each
-    /// input token.
+    /// `[1, tokens, columns]` float32 logits for the token after each input
+    /// token: one column a token of the whole vocabulary, or one a row of
+    /// the draft vocabulary when drafts score it
+    /// (`serving_draft_vocabulary_token_ids`).
     pub logits: MlxArray,
     /// The stand-in for the target's state one draft further: Flash-Next's
     /// head returns its lanes before its final mixer (`[1, tokens, lanes *
-    /// hidden]`), a dense head its normalized hidden state (`[1, tokens,
-    /// hidden]`).
+    /// hidden]`), a dense or mixture-of-experts head its normalized hidden
+    /// state (`[1, tokens, hidden]`).
     pub states: MlxArray,
 }
 
@@ -90,6 +94,38 @@ impl Qwen3_5Model {
     #[must_use]
     pub fn mtp_head(&self) -> Option<&MtpHead> {
         self.optional_accelerators.mtp_head.as_ref()
+    }
+
+    /// The logits a head's drafts are chosen from: over the draft
+    /// vocabulary's rows of the output head when it serves, otherwise over
+    /// every row, as the target scores.
+    pub(super) fn draft_logits(
+        &self,
+        head_states: &MlxArray,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let output_head = match self.serving_draft_vocabulary() {
+            Some(draft_vocabulary) => &draft_vocabulary.output_head,
+            None => &self.weights.language_model_head_weights,
+        };
+        self.quantized_linear(head_states, output_head)
+    }
+
+    /// The draft vocabulary, when drafts score it.
+    fn serving_draft_vocabulary(
+        &self,
+    ) -> Option<&crate::qwen3_5_core::model_math::draft_vocabulary::DraftVocabulary> {
+        self.optional_accelerators
+            .draft_vocabulary
+            .as_deref()
+            .filter(|draft_vocabulary| draft_vocabulary.is_serving)
+    }
+
+    /// The token id each column of a head's logits stands for, when drafts
+    /// score the draft vocabulary; `None` when a column is its token id.
+    #[must_use]
+    pub fn serving_draft_vocabulary_token_ids(&self) -> Option<&[u32]> {
+        self.serving_draft_vocabulary()
+            .map(|draft_vocabulary| draft_vocabulary.token_ids.as_slice())
     }
 
     /// The most tokens a round drafts: the configured count, or the head's
@@ -113,7 +149,8 @@ impl Qwen3_5Model {
     }
 
     /// The model's geometry as the memory ledger should see it: while
-    /// replies draft, the head's weights are core weights, always in memory,
+    /// replies draft, the head's weights and the draft vocabulary's rows are
+    /// core weights, always in memory,
     /// and the `astro_expert_cache` gets what is left after them.
     #[must_use]
     pub fn geometry_with_drafting_head(
@@ -123,9 +160,15 @@ impl Qwen3_5Model {
         if self.mtp_draft_token_count() > 0
             && let Some(head) = self.mtp_head()
         {
+            let draft_vocabulary_bytes = self
+                .optional_accelerators
+                .draft_vocabulary
+                .as_ref()
+                .map_or(0, |draft_vocabulary| draft_vocabulary.payload_byte_count);
             model_geometry.model_core_payload_bytes = model_geometry
                 .model_core_payload_bytes
-                .saturating_add(head.payload_byte_count());
+                .saturating_add(head.payload_byte_count())
+                .saturating_add(draft_vocabulary_bytes);
         }
         // A hosted DFlash drafter never pages either; one that is loading
         // is counted by the room set aside for it.
@@ -165,16 +208,37 @@ impl Qwen3_5Model {
                 head_state,
                 performance_attribution,
             ),
-            MtpHead::DenseQwen3_5(dense_head) => {
-                self.forward_dense_mtp_head(dense_head, token_indices, preceding_states, head_state)
-            }
+            MtpHead::DenseQwen3_5(dense_head) => self.forward_qwen3_5_mtp_head(
+                &dense_head.layer,
+                MtpHeadFeedForward::DenseMlp(&dense_head.mlp),
+                MtpHeadInputs {
+                    token_indices,
+                    preceding_hidden_states: preceding_states,
+                },
+                head_state,
+                performance_attribution,
+            ),
+            MtpHead::Qwen35Moe(moe_head) => self.forward_qwen3_5_mtp_head(
+                &moe_head.layer,
+                MtpHeadFeedForward::WholeExperts {
+                    feed_forward: &moe_head.feed_forward,
+                    experts: &moe_head.experts,
+                },
+                MtpHeadInputs {
+                    token_indices,
+                    preceding_hidden_states: preceding_states,
+                },
+                head_state,
+                performance_attribution,
+            ),
         }
     }
 
     /// The target's rows (`[1, rows, width]`, before its final norm, as a
     /// forward or a verify pass leaves them) as the head reads them:
-    /// Flash-Next's head reads the lanes as they are; a dense head reads the
-    /// state after the final norm, the one the output head reads.
+    /// Flash-Next's head reads the lanes as they are; a dense head and a
+    /// mixture-of-experts one read the state after the final norm, the one
+    /// the output head reads.
     pub fn target_rows_for_head(
         &self,
         head: &MtpHead,
@@ -182,7 +246,9 @@ impl Qwen3_5Model {
     ) -> Result<MlxArray, TextExecutionError> {
         match head {
             MtpHead::FlashNext(_) => Ok(target_rows.retain()?),
-            MtpHead::DenseQwen3_5(_) => self.final_normalized_states(target_rows),
+            MtpHead::DenseQwen3_5(_) | MtpHead::Qwen35Moe(_) => {
+                self.final_normalized_states(target_rows)
+            }
         }
     }
 }

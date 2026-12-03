@@ -14,7 +14,9 @@
 //! verifying, picking and keeping took, attribution off.
 //!
 //! Run with `cargo test-dense-mtp-reply --configuration PATH`, whose
-//! `model_directory` names a dense pack with an `mtp/` head. About a minute.
+//! `model_directory` names a dense pack with an `mtp/` head, or a
+//! mixture-of-experts checkpoint with a fused `language_model.mtp.*` head
+//! such as Tiel Coder's oQ6e-MTP pack. About a minute.
 
 use std::time::Duration;
 
@@ -23,7 +25,9 @@ use model_serving::Qwen3_5TextEngineTestControls;
 use serial_test::serial;
 use tokio::time::timeout;
 
-use super::streamed_reply_requests::write_compared_greedy_reply;
+use super::streamed_reply_requests::{
+    agreeing_prefix_length, last_reply_stage_counts, write_compared_greedy_reply,
+};
 use crate::serving_acceptance::support::performance_attribution::{
     PagingExperimentEngine, load_paging_experiment_engine,
 };
@@ -57,7 +61,7 @@ async fn compare_drafted_with_plain_replies() {
     {
         let drafted_reply =
             write_reply_drafting(&mut paging_engine, draft_token_count, request_id).await;
-        let stage_counts = last_reply_stage_counts(&paging_engine).await;
+        let stage_counts = drafted_reply_stages(&paging_engine).await;
         let agreeing_token_count = agreeing_prefix_length(&drafted_reply, &plain_reply);
         report_drafted_reply(
             draft_token_count,
@@ -83,13 +87,8 @@ struct DraftedReplyStages {
     keep_nanoseconds: u64,
 }
 
-async fn last_reply_stage_counts(paging_engine: &PagingExperimentEngine) -> DraftedReplyStages {
-    let stage_counts = paging_engine
-        .engine
-        .last_reply_stage_counts_for_tests()
-        .await
-        .expect("the engine reports its reply stages")
-        .expect("a drafted reply leaves its stage counts");
+async fn drafted_reply_stages(paging_engine: &PagingExperimentEngine) -> DraftedReplyStages {
+    let stage_counts = last_reply_stage_counts(paging_engine).await;
     DraftedReplyStages {
         draft_round_count: stage_counts.draft_round_count,
         reply_row_count: stage_counts.reply_row_count,
@@ -160,15 +159,4 @@ async fn write_reply_drafting(
         &format!("dense_mtp_drafts_{draft_token_count}"),
     )
     .await
-}
-
-/// How many leading tokens the two replies share.
-fn agreeing_prefix_length(drafted_reply: &[u32], plain_reply: &[u32]) -> usize {
-    let mut agreeing_token_count = 0;
-    while agreeing_token_count < drafted_reply.len().min(plain_reply.len())
-        && drafted_reply[agreeing_token_count] == plain_reply[agreeing_token_count]
-    {
-        agreeing_token_count += 1;
-    }
-    agreeing_token_count
 }

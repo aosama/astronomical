@@ -1121,6 +1121,12 @@ test-sorted-expert-tiled-matmul = "run -p xtask -- test-run --package astronomic
 # change in any bit, then prints the profiler's verdict over interleaved
 # rounds. Needs --configuration with model_directory. About a minute.
 measure-sorted-expert-matmul-served-chunk = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test prism_hadamard --release --ignored --case-budget-seconds 240 --filter should_give_a_verdict_on_the_sorted_expert_matmul_in_a_served_chunk"
+# What a multi-token-prediction head's draft step pays for the model's
+# 8-bit output head (Tiel Coder's: 248,320 rows of 2,048, about 500 MB), with
+# a verdict for each way of making it cheaper: only the last kept row
+# through it rather than every kept row, and one row against a 32,768- or
+# 16,384-row drafting vocabulary. No model; about a minute.
+measure-draft-output-head-rows-verdict = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 300 --filter should_give_a_verdict_on_a_cheaper_draft_output_head"
 measure-expert-gate-up-fusion-verdict = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 300 --filter fused_gate_and_up_projection_against_two"
 # Where a 2-bit folded ternary projection over a 2,048-token prompt chunk
 # stands against dense float16 arithmetic: MLX's 2-bit multiply, the weight
@@ -1268,6 +1274,20 @@ measure-expert-misses-speed = "run -p xtask -- test-run --package astronomical-a
 # one and with three drafted tokens a round, and reports how far each drafted
 # reply agrees with the plain one (`[dense-mtp-proof]` lines). Pass
 # `--configuration PATH` naming the pack's `model_directory`. About a minute.
+# It runs as well on a head fused into a mixture-of-experts checkpoint
+# (`language_model.mtp.*`, Tiel Coder 35B-A3B oQ6e-MTP): there the replies
+# agree for 79 of 96 tokens, then part on a near-tie, as any several-row
+# expert pass rounds differently.
+# What the draft vocabulary changes in a drafted reply's rounds: one loaded
+# model with a multi-token-prediction head writes the same 300-token code
+# reply at temperature 0.7 with its drafts scoring the draft vocabulary's
+# rows of the output head and every row, order flipped over three passes,
+# with one, two and three drafts a round. Prints each way's time a token (the
+# engine's own draft, verify, pick and keep stages over the reply's tokens),
+# tokens a round, drafting and verifying time a round, and how far the two
+# replies agree. Pass --configuration PATH naming the model_directory. About
+# a minute and a half.
+measure-draft-vocabulary-rounds = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 700 --filter should_report_drafted_rounds_with_and_without_the_draft_vocabulary"
 test-dense-mtp-reply = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 300 --filter should_write_the_plain_greedy_reply_when_a_dense_head_drafts"
 # A streamed reply whose layers look their routes up inside each token's graph
 # (the qwen35 family's in_graph_table_serving, on by default for a model that

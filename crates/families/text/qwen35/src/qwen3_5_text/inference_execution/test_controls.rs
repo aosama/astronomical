@@ -60,6 +60,28 @@ impl Qwen3_5EngineState {
         Ok(())
     }
 
+    fn set_draft_vocabulary_serving_for_tests(
+        &mut self,
+        is_serving: bool,
+    ) -> Result<(), InferenceEngineError> {
+        let loaded_model =
+            self.core.model.as_mut().ok_or_else(|| {
+                fatal_engine_error("cannot choose the draft vocabulary before load")
+            })?;
+        let Some(draft_vocabulary) = loaded_model
+            .base
+            .optional_accelerators
+            .draft_vocabulary
+            .as_deref_mut()
+        else {
+            return Err(fatal_engine_error(
+                "the loaded model holds no draft vocabulary",
+            ));
+        };
+        draft_vocabulary.is_serving = is_serving;
+        Ok(())
+    }
+
     fn set_every_route_brought_to_the_host_for_tests(
         &self,
         is_enabled: bool,
@@ -243,6 +265,14 @@ pub trait Qwen3_5TextEngineTestControls {
         draft_tokens: u32,
     ) -> Result<(), InferenceEngineError>;
 
+    /// Lets a hosted head's drafts score the draft vocabulary's rows of the
+    /// output head (the default) or every row, so one loaded model compares
+    /// the two. Fails when the model holds no draft vocabulary.
+    async fn set_draft_vocabulary_serving_for_tests(
+        &self,
+        is_serving: bool,
+    ) -> Result<(), InferenceEngineError>;
+
     /// Makes every layer copy its route to the host, even a layer held
     /// whole, so a measurement can price the stop on its own.
     async fn set_every_route_brought_to_the_host_for_tests(
@@ -387,6 +417,16 @@ impl Qwen3_5TextEngineTestControls for MlxInferenceEngine<Qwen3_5InferenceExecut
     ) -> Result<(), InferenceEngineError> {
         self.run_owner_test_operation(move |qwen_inference_execution| {
             qwen_inference_execution.set_multi_token_prediction_draft_tokens_for_tests(draft_tokens)
+        })
+        .await
+    }
+
+    async fn set_draft_vocabulary_serving_for_tests(
+        &self,
+        is_serving: bool,
+    ) -> Result<(), InferenceEngineError> {
+        self.run_owner_test_operation(move |qwen_inference_execution| {
+            qwen_inference_execution.set_draft_vocabulary_serving_for_tests(is_serving)
         })
         .await
     }
