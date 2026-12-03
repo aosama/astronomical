@@ -7,7 +7,9 @@
 //! files to `site/skill/astronomical` and writes `site/skill/manifest.json`,
 //! which adds each file's SHA-256 so an app can tell a complete download from
 //! a partial one. `--check` changes nothing and fails when the site's copy
-//! differs, so a skill edit cannot merge without its published copy.
+//! differs, so a skill edit cannot merge without its published copy. Both
+//! also run every check of the skill's own files (`skill_checks`), which read
+//! files only, so a change to the skill alone needs no macOS lane.
 
 use std::{
     collections::BTreeMap,
@@ -16,6 +18,13 @@ use std::{
 };
 
 use sha2::{Digest, Sha256};
+
+mod cli_references;
+mod embedded_skill_files;
+mod skill_checks;
+mod skill_index_rules;
+
+use skill_checks::skill_problems;
 
 const SKILL_SOURCE_DIRECTORY: &str = "skill/astronomical";
 const SKILL_RELEASE_FILE: &str = "skill/release.json";
@@ -32,14 +41,38 @@ pub fn run(repository_root: &Path, arguments: &[String]) -> Result<(), String> {
         [flag] if flag == "--check" => true,
         _ => return Err(USAGE.to_owned()),
     };
-    let published_files = published_files(repository_root)?;
+    let skill_files = skill_source_files(&repository_root.join(SKILL_SOURCE_DIRECTORY))?;
+    let skill_problems = skill_problems(repository_root, &skill_files)?;
+    let published_files = published_files(repository_root, skill_files)?;
     let site_skill_directory = repository_root.join(SITE_SKILL_DIRECTORY);
     let stale_paths = stale_site_paths(&site_skill_directory, &published_files)?;
     let differing_paths = differing_site_paths(&site_skill_directory, &published_files);
     if is_check_only {
-        return check_outcome(&differing_paths, &stale_paths);
+        return check_outcome(&differing_paths, &stale_paths, &skill_problems);
     }
-    for (relative_path, file_bytes) in &published_files {
+    write_site_copy(&site_skill_directory, &published_files, &stale_paths)?;
+    println!(
+        "[skill-site] status=written files={} changed={} removed={}",
+        published_files.len(),
+        differing_paths.len(),
+        stale_paths.len()
+    );
+    // The copy is published either way, so the author sees the site's files
+    // and every problem from one run.
+    if skill_problems.is_empty() {
+        Ok(())
+    } else {
+        Err(skill_problems.join("\n"))
+    }
+}
+
+/// Writes every published file and removes the ones the skill no longer has.
+fn write_site_copy(
+    site_skill_directory: &Path,
+    published_files: &BTreeMap<String, Vec<u8>>,
+    stale_paths: &[String],
+) -> Result<(), String> {
+    for (relative_path, file_bytes) in published_files {
         let site_path = site_skill_directory.join(relative_path);
         if let Some(parent_directory) = site_path.parent() {
             fs::create_dir_all(parent_directory).map_err(|create_error| {
@@ -53,26 +86,27 @@ pub fn run(repository_root: &Path, arguments: &[String]) -> Result<(), String> {
             format!("cannot write {}: {write_error}", site_path.display())
         })?;
     }
-    for stale_path in &stale_paths {
+    for stale_path in stale_paths {
         fs::remove_file(site_skill_directory.join(stale_path)).map_err(|remove_error| {
             format!("cannot remove site/skill/{stale_path}: {remove_error}")
         })?;
     }
-    println!(
-        "[skill-site] status=written files={} changed={} removed={}",
-        published_files.len(),
-        differing_paths.len(),
-        stale_paths.len()
-    );
     Ok(())
 }
 
-fn check_outcome(differing_paths: &[String], stale_paths: &[String]) -> Result<(), String> {
-    if differing_paths.is_empty() && stale_paths.is_empty() {
+fn check_outcome(
+    differing_paths: &[String],
+    stale_paths: &[String],
+    skill_problems: &[String],
+) -> Result<(), String> {
+    if differing_paths.is_empty() && stale_paths.is_empty() && skill_problems.is_empty() {
         println!("[skill-site] status=current");
         return Ok(());
     }
-    let mut problems = Vec::new();
+    let mut problems = skill_problems.to_vec();
+    if differing_paths.is_empty() && stale_paths.is_empty() {
+        return Err(problems.join("\n"));
+    }
     for differing_path in differing_paths {
         problems.push(format!("[skill-site] differs: site/skill/{differing_path}"));
     }
@@ -87,8 +121,10 @@ fn check_outcome(differing_paths: &[String], stale_paths: &[String]) -> Result<(
 
 /// Every file the site must hold, keyed by its path under `site/skill`: the
 /// skill's files and the manifest that describes them.
-fn published_files(repository_root: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
-    let skill_files = skill_source_files(&repository_root.join(SKILL_SOURCE_DIRECTORY))?;
+fn published_files(
+    repository_root: &Path,
+    skill_files: BTreeMap<String, Vec<u8>>,
+) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let release_text = fs::read_to_string(repository_root.join(SKILL_RELEASE_FILE))
         .map_err(|read_error| format!("cannot read {SKILL_RELEASE_FILE}: {read_error}"))?;
     let manifest_text = manifest_text(&release_text, &skill_files)?;

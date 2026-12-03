@@ -78,3 +78,34 @@ fn should_not_open_the_ledger_check_for_other_registry_data_or_ordinary_code() {
         assert_ne!(verdict.classification, "release_speed_record_only");
     }
 }
+
+/// What a release's speed record really touches when the website's figures
+/// move: the ledger, the release notes, the share image and its source page.
+#[test]
+fn should_skip_the_macos_lanes_for_a_ledger_with_the_website_figures_and_share_image() {
+    for event in [CiEvent::PullRequest, CiEvent::Push] {
+        let verdict = verdict_for(
+            event,
+            &[
+                LEDGER_PATH,
+                "scripts/release/social-memory-ladder.html",
+                "site/assets/social-memory-ladder.png",
+                "site/index.html",
+                "scripts/release/README.md",
+            ],
+        );
+
+        assert_eq!(verdict.classification, "release_speed_record_only");
+        assert!(!verdict.macos_verification_required);
+    }
+}
+
+#[test]
+fn should_keep_other_release_scripts_code() {
+    let verdict = verdict_for(
+        CiEvent::PullRequest,
+        &[LEDGER_PATH, "scripts/release/render-dmg-background.swift"],
+    );
+
+    assert!(verdict.macos_verification_required);
+}
