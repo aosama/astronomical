@@ -1,0 +1,140 @@
+Astronomical
+
+Usage: astronomical launch [tool]
+       astronomical launch opencode [--model MODEL_ID]
+       astronomical launch codex [--model MODEL_ID]
+       astronomical launch claude [--model MODEL_ID] [-- CLAUDE_ARGUMENT...]
+       astronomical respond PROMPT [--text TEXT] [--image PATH]... [--model MODEL_ID]
+                                   [--instructions TEXT] [--thinking-budget N] [--schema FILE]
+                                   [--no-stream]
+       astronomical embed [TEXT | --file PATH] [--model MODEL_ID]
+       astronomical decide [STATE | --state-file PATH] [--json-state] [--model MODEL_ID]
+                           (--ask QUESTION | --questions JSON | --questions-file PATH)
+       astronomical decision calibrate EXAMPLES --output DIR [--model MODEL_ID]
+       astronomical decision train EXAMPLES --output DIR [--model MODEL_ID] [--whole-model]
+       astronomical image PROMPT [--size WIDTHxHEIGHT] [--model MODEL_ID] [--seed N]
+                                 [--output PATH]
+       astronomical speak [TEXT | --file PATH] [--voice NAME] [--speed N] [--model MODEL_ID]
+                          [--seed N] [--output PATH]
+       astronomical models list | supported | programs | default [MODEL_ID] | download MODEL_ID
+       astronomical models convert-atlas MODEL [--output-model-id ORGANIZATION/NAME]
+       astronomical status
+       astronomical unload
+       astronomical doctor
+       astronomical schema object --name NAME (--string|--int|--double|--boolean) PROPERTY...
+       astronomical validate config [--instance stable|development] [--json]
+       astronomical vision inspect MODEL [--json]
+       astronomical vision match TEXT_MODEL TOWER_MODEL [--json]
+       astronomical vision add TEXT_MODEL --tower TOWER_MODEL --output DIR [--json]
+       astronomical quantize plan --sensitivity FILE --target-bits-per-weight N [--candidate-bits LIST]
+                                  [--floor-components-per-block N] [--maximum-low-bit-block-run N] [--json]
+       astronomical quantize inspect ARTIFACT_DIR [--json]
+       astronomical quantize convert SOURCE_DIR --output DIR [--method exact|static]
+                                     [--reference auto|bf16|uniform-4-bit] [--target-bits-per-weight N]
+                                     [--candidate-bits LIST] [--group-size N] [--calibration-sequences N]
+                                     [--calibration-mix FILE] [--floor-components-per-block N]
+                                     [--base-model NAME] [--range-search-maximum-bits N]
+                                     [--no-range-search] [--overwrite]
+       astronomical quantize evaluate ARTIFACT_DIR --reference DIR [--prompts N]
+                                      [--sequence-length N] [--json]
+       astronomical quantize drafter DRAFTER_DIR --output DIR
+       astronomical --help
+       astronomical --version
+
+Launch a coding harness against the models installed in local Astronomical,
+manage model downloads through the daemon, or run ephemeral in-process
+utilities against the instance configuration.
+
+Commands:
+  launch [tool]    Start a supported harness (OpenCode, Codex, or Claude Code in
+                   this release); arguments after -- go to the harness unchanged
+  respond PROMPT   One-shot chat answer; add --image PATH to send a raster
+                   image with the prompt; add --schema FILE to force one
+                   JSON object reply; the daemon loads or downloads the
+                   model automatically when it is not resident yet
+  embed [TEXT]     One-shot embedding vector as one JSON document; the daemon
+                   loads or downloads the model automatically when needed
+  decide [STATE]   Answer typed questions about a state with a decision model: one JSON
+                   document with a probability for every allowed answer and no generated
+                   text; STATE is read from standard input when not given
+  decision calibrate
+                   Fit a decision model's confidence to your own labelled examples
+                   (one JSON object per line: state, questions and the right answer
+                   for each under labels) and write a calibrated copy of the model
+                   to DIR; which answer it picks never changes, only how sure it says
+                   it is; any number of examples works
+  decision train   Train a decision model's final scoring layers on the same kind of
+                   labelled examples, any number of them, and write a trained copy to
+                   DIR; the original is never changed; the running Astronomical trains
+                   on the graphics processor and prints progress with the time left;
+                   with --whole-model, every layer learns too (Laya, Kev and Clef);
+                   200 questions take about 2 minutes on Kev 0.8B and about 40 on
+                   Clef 9B
+                   Both write the new folder whatever the result and report a verdict:
+                   judged better or judged not better on examples held back from the
+                   fit, or not judged when too few different texts leave none to hold
+                   back (calibrate holds texts back from 5, train from 20); every
+                   answer from the new model carries that verdict
+  image PROMPT     Draw one image from text and save it as a PNG (default: 1024x1024 in the
+                   working directory); prints the saved path; the daemon loads or downloads
+                   the image model automatically; never overwrites an existing file
+  speak [TEXT]     Read text aloud on this Mac's speakers; with --output, save it as a WAV
+                   file (or bare samples for .pcm) and print the saved path instead; TEXT is
+                   read from standard input when not given; the daemon downloads the speech
+                   model automatically
+  models list      Models installed on this Mac
+  models supported Release catalog: what can be downloaded, with local state
+  models programs  Compiled Neural Engine programs on this Mac: where, how large, and
+                   any whose model is no longer installed
+  models default   Show the effective default model; with MODEL_ID, download it
+                   first when this Mac lacks it, then persist it
+  models download  Start (or resume) a download and wait, with live progress
+  status           Worker state, resident model, its drafter, default model, active download
+  unload           Unload the loaded model now and free its memory; refused while a
+                   request is running or waiting
+  doctor           This binary's channel binding plus both channels' daemon liveness
+  schema object    Build a strict JSON object schema for structured output
+  validate config  Report effective values of an instance configuration and what each model setting does
+  vision inspect   Show whether a model has a vision tower, reading headers only
+  vision match     Prove whether a tower shares a text model's base, reading a few small
+                   tensors; MODEL is organization/name[@revision] or a local directory
+  vision add       Build a new model from a local text model and a tower, keeping the text
+                   weights unchanged; refuses a tower that does not share their base
+  quantize plan    Allocate per-module bit widths from a measured sensitivity document
+  quantize inspect Show an artifact's quantization method, reference, and bit map summary
+  quantize convert Build a mixed-precision artifact from a local bf16 source (in-process;
+                   needs a CLI built with the quantize-convert feature)
+  quantize drafter Pack a DFlash drafter's linears at 4 bits, as the engine serves
+                   them, for a smaller package (needs the quantize-convert feature)
+
+Options:
+  --model MODEL_ID     Model to use (default: the daemon's effective default model)
+  --no-stream          Print the finished respond answer once instead of streaming
+  --text TEXT          Provide the respond prompt as a flag value instead of the positional PROMPT
+  --instructions TEXT  System-prompt-style guidance applied to the respond reply
+  --thinking-budget N  Cap the tokens a thinking model may spend reasoning (0-65535; default: think freely)
+  --image PATH         Attach a raster image (png, jpg, jpeg, webp) to the respond prompt; repeatable
+  --schema FILE        Force the respond reply to be one JSON object matching the JSON schema in FILE
+  --file PATH          Embed or speak the file's contents instead of TEXT or stdin
+  --ask QUESTION       One yes-or-no question for decide; answered as the probability it is true
+  --questions JSON     Typed questions for decide, as a JSON object of name -> {type, instructions,
+                       criteria}; type is choice, score, or noul (yes or no)
+  --questions-file PATH  Read the decide questions object from a file
+  --state-file PATH    Read the decide state from a file instead of STATE or stdin
+  --json-state         Read the decide state as JSON data, not as plain text
+  --size WIDTHxHEIGHT  Image size in pixels for image, e.g. 1024x576 (default: 1024x1024)
+  --seed N             Reproducibility seed for image or speak; the run reports the seed it used
+  --output PATH        Where image saves the PNG (.png), speak saves the audio (.wav or
+                       .pcm), or decision calibrate or train writes the new model folder;
+                       must not exist yet, and for decision tools must sit inside a folder
+                       Astronomical looks in for models (its models folder, at most 4 deep)
+  --whole-model        For decision train: add small trainable weights to every layer of
+                       the model, not only its final scoring layers; the originals stay
+                       untouched
+  --voice NAME         Voice for speak (default: the model's default voice)
+  --speed N            Pace for speak, 0.25 to 4 (default: 1, the voice's natural pace)
+  --instance NAME      Which instance to inspect for validate config (default: development)
+  --json               Render the report as JSON
+  -v, --verbose        Print launch timings on stderr
+  -h, --help           Show this help
+  --version            Show the CLI version

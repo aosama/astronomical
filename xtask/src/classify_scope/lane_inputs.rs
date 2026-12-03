@@ -93,6 +93,7 @@ const OPENCODE_PLUGIN_CHECK_INPUT_PATH_PREFIXES: &[&str] = &[
 /// pull request that only recorded a release's speed used to compile and run
 /// the whole workspace, and its merge did so again.
 const RELEASE_SPEED_DIRECTORY: &str = "registry/release_speed/";
+const SKILL_SOURCE_DIRECTORY: &str = "skill/";
 
 /// Everything the release speed contracts read or run: the data, the xtask
 /// code that reads it, and the workflow that defines the step, so a broken
@@ -243,6 +244,19 @@ pub(crate) fn any_notices_freshness_input(changed_paths: &[String]) -> bool {
         }
     }
     false
+}
+
+/// The Astronomical skill and its release record. The engine compiles them
+/// in, yet `cargo xtask skill-site --check` on the Linux contracts lane proves
+/// everything the engine and the CLI rely on in them (see `skill_site`).
+pub(crate) fn is_skill_source_path(changed_path: &str) -> bool {
+    changed_path.starts_with(SKILL_SOURCE_DIRECTORY)
+}
+
+/// True when a change touches only the skill and static content, so the
+/// contracts lane's skill check alone proves it.
+pub(crate) fn is_skill_only_change(changed_paths: &[String]) -> bool {
+    touches_only_lane_and_static_paths(changed_paths, is_skill_source_path)
 }
 
 pub(crate) fn is_release_speed_record_path(changed_path: &str) -> bool {
