@@ -642,8 +642,8 @@ fn run_tiled_kernel(
 #[cfg(test)]
 mod tiled_expert_schedule_tests {
     use super::{
-        DOWN_SCHEDULE, GATE_UP_SCHEDULE, WIDE_GATE_UP_AVERAGE_ROWS_PER_EXPERT,
-        WIDE_GATE_UP_SCHEDULE, TiledExpertSchedule, gate_up_schedule_for_average_rows_per_expert,
+        DOWN_SCHEDULE, GATE_UP_SCHEDULE, TiledExpertSchedule, WIDE_GATE_UP_AVERAGE_ROWS_PER_EXPERT,
+        WIDE_GATE_UP_SCHEDULE, gate_up_schedule_for_average_rows_per_expert,
         require_launchable_schedule,
     };
 
