@@ -1,16 +1,9 @@
-use super::{ChangeScopeVerdict, CiEvent, classify_change_scope};
+use super::CiEvent;
+use super::classifier_test_support::verdict_for;
 
 const SKILL_PAGE_PATH: &str = "skill/astronomical/references/models-and-memory.md";
 const SKILL_RELEASE_PATH: &str = "skill/release.json";
 const PUBLISHED_SKILL_PAGE_PATH: &str = "site/skill/astronomical/references/models-and-memory.md";
-
-fn verdict_for(event: CiEvent, changed_paths: &[&str]) -> ChangeScopeVerdict {
-    let mut owned_paths = Vec::new();
-    for changed_path in changed_paths {
-        owned_paths.push((*changed_path).to_owned());
-    }
-    classify_change_scope(event, &owned_paths, false, false)
-}
 
 #[test]
 fn should_prove_a_skill_update_on_linux_alone_on_a_pull_request_and_its_merge() {

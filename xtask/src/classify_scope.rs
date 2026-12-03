@@ -15,7 +15,11 @@ mod verified_tree_reuse;
 #[cfg(test)]
 mod changed_part_checks_tests;
 #[cfg(test)]
+mod classifier_test_support;
+#[cfg(test)]
 mod release_speed_record_tests;
+#[cfg(test)]
+mod rust_contract_inputs_tests;
 #[cfg(test)]
 mod skill_only_tests;
 #[cfg(test)]
@@ -33,8 +37,9 @@ use changed_part_checks::{
 pub use lane_inputs::is_static_only_path;
 use lane_inputs::{
     any_catalog_check_input, any_notices_freshness_input, any_opencode_plugin_check_input,
-    any_release_speed_check_input, any_swift_node_input, is_catalog_only_change,
-    is_opencode_plugin_only_change, is_release_speed_record_only_change, is_skill_only_change,
+    any_release_speed_check_input, any_rust_contract_input, any_swift_node_input,
+    is_catalog_only_change, is_opencode_plugin_only_change, is_release_speed_record_only_change,
+    is_skill_only_change,
 };
 use verified_tree_reuse::{
     VerifiedTreeReuse, publish_verified_tree_reuse, verdict_after_reuse, verified_tree_reuse_for,
@@ -107,6 +112,10 @@ pub struct ChangeScopeVerdict {
     pub catalog_check_required: bool,
     pub opencode_plugin_check_required: bool,
     pub release_speed_check_required: bool,
+    /// The contracts lane's steps that need the Rust toolchain: formatting,
+    /// the xtask contract tests, the code-shape ratchets and the architecture
+    /// check (`any_rust_contract_input`). Its file checks run on every change.
+    pub rust_contracts_required: bool,
     pub classification: String,
     pub changed_file_count: usize,
 }
@@ -168,6 +177,7 @@ pub fn classify_change_scope(
             catalog_check_required: true,
             opencode_plugin_check_required: true,
             release_speed_check_required: true,
+            rust_contracts_required: true,
             classification: "manual_run".to_owned(),
             changed_file_count: 0,
         },
@@ -224,6 +234,7 @@ fn classify_changed_paths(
         catalog_check_required: any_catalog_check_input(changed_paths),
         opencode_plugin_check_required: any_opencode_plugin_check_input(changed_paths),
         release_speed_check_required: any_release_speed_check_input(changed_paths),
+        rust_contracts_required: any_rust_contract_input(changed_paths),
         classification: classification_name(&change_shape).to_owned(),
         changed_file_count: changed_paths.len(),
     }
@@ -243,6 +254,7 @@ pub(crate) fn fail_safe_verdict() -> ChangeScopeVerdict {
         catalog_check_required: true,
         opencode_plugin_check_required: true,
         release_speed_check_required: true,
+        rust_contracts_required: true,
         classification: "unknown_history".to_owned(),
         changed_file_count: 0,
     }
@@ -602,6 +614,16 @@ fn publish_verdict(
     eprintln!(
         "[ci-change-scope] release_speed_check_required={}",
         verdict.release_speed_check_required
+    );
+    writeln!(
+        github_output,
+        "rust_contracts_required={}",
+        verdict.rust_contracts_required
+    )
+    .unwrap();
+    eprintln!(
+        "[ci-change-scope] rust_contracts_required={}",
+        verdict.rust_contracts_required
     );
     eprintln!(
         "[ci-change-scope] status=complete event={event_name} classification={} changed_files={} code_changed={} native_inputs_changed={} macos_verification_required={} notices_inputs_changed={} catalog_check_required={} opencode_plugin_check_required={} elapsed_seconds={}",

@@ -276,6 +276,34 @@ pub(crate) fn is_release_speed_record_only_change(changed_paths: &[String]) -> b
     touches_only_lane_and_static_paths(changed_paths, is_release_speed_record_path)
 }
 
+/// True when a change can alter what the Linux contracts lane's Rust steps
+/// prove: formatting, the xtask contract tests, the code-shape ratchets and
+/// the architecture check, each of which runs cargo. They read the workflows
+/// and actions, the Rust sources, the cargo and nextest settings, the
+/// manifests and the tool pins, never site content, documentation, the skill
+/// or ignore files. Everything under `.github/` counts, documentation and
+/// assets included, because the shell-script contract walks those folders.
+/// Without such a change the lane runs its file checks from the prebuilt
+/// xtask binary and installs no toolchain: a markdown change used to pay
+/// about 50 seconds there for a nightly toolchain and an xtask build.
+pub(crate) fn any_rust_contract_input(changed_paths: &[String]) -> bool {
+    for changed_path in changed_paths {
+        if is_rust_contract_input_path(changed_path) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_rust_contract_input_path(changed_path: &str) -> bool {
+    if changed_path.starts_with(".github/") {
+        return true;
+    }
+    !(is_published_content_path(changed_path)
+        || is_repository_housekeeping_path(changed_path)
+        || is_skill_source_path(changed_path))
+}
+
 pub(crate) fn any_release_speed_check_input(changed_paths: &[String]) -> bool {
     for changed_path in changed_paths {
         for check_input_prefix in RELEASE_SPEED_CHECK_INPUT_PATH_PREFIXES {
