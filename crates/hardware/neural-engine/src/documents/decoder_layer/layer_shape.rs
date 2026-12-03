@@ -38,3 +38,48 @@ impl DeltaNetMixerShape {
         self.convolution_kernel_width.saturating_sub(1)
     }
 }
+
+/// The full-attention mixer's own sizes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttentionMixerShape {
+    pub query_head_count: usize,
+    /// Fewer than the query heads: each key-value head serves a group of them.
+    pub key_value_head_count: usize,
+    pub head_dimension: usize,
+    /// How many leading dimensions of a head the rotary embedding turns.
+    pub rotary_dimension: usize,
+    /// Slots of earlier tokens' keys and values the program reads from its
+    /// inputs: its context size. Zero for a program that starts a prompt.
+    pub context_token_count: usize,
+}
+
+impl AttentionMixerShape {
+    #[must_use]
+    pub fn query_channels(&self) -> usize {
+        self.query_head_count * self.head_dimension
+    }
+
+    #[must_use]
+    pub fn key_value_channels(&self) -> usize {
+        self.key_value_head_count * self.head_dimension
+    }
+
+    /// Rows of the stacked projection: each query head's queries and gate,
+    /// then the keys, then the values.
+    #[must_use]
+    pub fn projected_channels(&self) -> usize {
+        2 * self.query_channels() + 2 * self.key_value_channels()
+    }
+
+    /// Pairs of dimensions the rotary embedding turns in each head.
+    #[must_use]
+    pub fn rotary_pair_count(&self) -> usize {
+        self.rotary_dimension / 2
+    }
+
+    /// Query heads reading one key-value head.
+    #[must_use]
+    pub fn queries_per_key_value_head(&self) -> usize {
+        self.query_head_count / self.key_value_head_count.max(1)
+    }
+}

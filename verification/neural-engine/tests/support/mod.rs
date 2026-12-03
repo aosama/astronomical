@@ -1,5 +1,8 @@
 pub mod bonsai_2b_operation_probes;
+pub mod bonsai_attention_layer;
+pub mod bonsai_attention_values;
 pub mod bonsai_gpu_reference;
+pub mod bonsai_layer_journey;
 pub mod bonsai_layer_values;
 pub mod bonsai_layer_weights;
 pub mod bonsai_primitive_cases;

@@ -26,12 +26,13 @@ use neural_engine::weights::half_precision::f32_slice_to_f16_bits;
 use serial_test::serial;
 
 use crate::support::bonsai_gpu_reference::BonsaiGpuReference;
-use crate::support::bonsai_layer_weights::{
-    BonsaiDeltaNetLayer, DELTANET_MIXER_SHAPE, HIDDEN_CHANNELS, bonsai_layer_shape,
-    bonsai_reference_shape,
+use crate::support::bonsai_layer_journey::{
+    PromptAndReplyStreams, assert_layer_verdict, print_layer_timing,
 };
-use crate::support::gated_delta_cases::{leading_token_block, read_named_output, token_column};
-use crate::support::graph_probe::time_predictions;
+use crate::support::bonsai_layer_weights::{
+    BonsaiDeltaNetLayer, DELTANET_MIXER_SHAPE, bonsai_layer_shape, bonsai_reference_shape,
+};
+use crate::support::gated_delta_cases::read_named_output;
 use crate::support::graph_program_loading::loaded_on_the_neural_engine;
 use crate::support::ternary_checkpoint::TernaryCheckpoint;
 
@@ -39,7 +40,6 @@ const LOG_LABEL: &str = "bonsai-layer";
 const DELTANET_LAYER_INDEX: usize = 0;
 const PROMPT_TOKEN_COUNT: usize = 512;
 const EXPECTED_COMPILE_DURATION: Duration = Duration::from_secs(90);
-const MINIMUM_COSINE_SIMILARITY: f64 = 0.999;
 
 /// What the prompt program hands the reply program.
 struct PromptCarry {
@@ -81,46 +81,10 @@ fn should_run_one_bonsai_deltanet_layer_on_the_neural_engine() -> Result<(), Box
         &compare_values(&reference_stages.layer_outputs, gpu_layer_output)?,
     );
     let directory = tempfile::tempdir()?;
-    let prompt_input = leading_token_block(
-        layer_input,
-        HIDDEN_CHANNELS,
-        token_count,
-        PROMPT_TOKEN_COUNT,
-    );
-    let prompt_reference = leading_token_block(
-        gpu_layer_output,
-        HIDDEN_CHANNELS,
-        token_count,
-        PROMPT_TOKEN_COUNT,
-    );
-    let (prompt_cosine, carry) =
-        measure_prompt_program(&layer, directory.path(), &prompt_input, &prompt_reference)?;
-    let reply_input = token_column(
-        layer_input,
-        HIDDEN_CHANNELS,
-        token_count,
-        PROMPT_TOKEN_COUNT,
-    );
-    let reply_reference = token_column(
-        gpu_layer_output,
-        HIDDEN_CHANNELS,
-        token_count,
-        PROMPT_TOKEN_COUNT,
-    );
-    let reply_cosine = measure_reply_program(
-        &layer,
-        directory.path(),
-        &reply_input,
-        &reply_reference,
-        &carry,
-    )?;
-    eprintln!(
-        "[{LOG_LABEL}] verdict: prompt cosine {prompt_cosine:.6}, reply cosine {reply_cosine:.6} (bar {MINIMUM_COSINE_SIMILARITY}); {:.1} s in all",
-        started_at.elapsed().as_secs_f64()
-    );
-    assert!(
-        prompt_cosine >= MINIMUM_COSINE_SIMILARITY && reply_cosine >= MINIMUM_COSINE_SIMILARITY
-    );
+    let streams = PromptAndReplyStreams::split(layer_input, gpu_layer_output, PROMPT_TOKEN_COUNT);
+    let (prompt_cosine, carry) = measure_prompt_program(&layer, directory.path(), &streams)?;
+    let reply_cosine = measure_reply_program(&layer, directory.path(), &streams, &carry)?;
+    assert_layer_verdict(LOG_LABEL, prompt_cosine, reply_cosine, started_at);
     Ok(())
 }
 
@@ -128,8 +92,7 @@ fn should_run_one_bonsai_deltanet_layer_on_the_neural_engine() -> Result<(), Box
 fn measure_prompt_program(
     layer: &BonsaiDeltaNetLayer,
     directory: &Path,
-    layer_input: &[f32],
-    gpu_layer_output: &[f32],
+    streams: &PromptAndReplyStreams,
 ) -> Result<(f64, PromptCarry), Box<dyn Error>> {
     let graph = deltanet_layer_graph(
         bonsai_layer_shape(PROMPT_TOKEN_COUNT),
@@ -153,9 +116,18 @@ fn measure_prompt_program(
         ],
         recurrent_state: vec![0.0; heads.value_channels() * heads.key_dimension],
     };
-    let comparison = run_layer(&mut program, layer_input, &empty_carry, gpu_layer_output)?;
+    let comparison = run_layer(
+        &mut program,
+        &streams.prompt_input,
+        &empty_carry,
+        &streams.prompt_reference,
+    )?;
     print_comparison("prompt, 512 tokens", &comparison);
-    print_timing(&mut program, "prompt, 512 tokens", PROMPT_TOKEN_COUNT)?;
+    print_layer_timing(
+        &mut program,
+        (LOG_LABEL, "prompt, 512 tokens"),
+        PROMPT_TOKEN_COUNT,
+    )?;
     let carry = PromptCarry {
         convolution_window: read_named_output(&mut program, NEXT_CONVOLUTION_WINDOW_NAME)?,
         recurrent_state: read_named_output(&mut program, FINAL_STATE_NAME)?,
@@ -167,8 +139,7 @@ fn measure_prompt_program(
 fn measure_reply_program(
     layer: &BonsaiDeltaNetLayer,
     directory: &Path,
-    layer_input: &[f32],
-    gpu_layer_output: &[f32],
+    streams: &PromptAndReplyStreams,
     carry: &PromptCarry,
 ) -> Result<f64, Box<dyn Error>> {
     let graph = deltanet_layer_graph(
@@ -184,9 +155,14 @@ fn measure_reply_program(
         LOG_LABEL,
         EXPECTED_COMPILE_DURATION,
     )?;
-    let comparison = run_layer(&mut program, layer_input, carry, gpu_layer_output)?;
+    let comparison = run_layer(
+        &mut program,
+        &streams.reply_input,
+        carry,
+        &streams.reply_reference,
+    )?;
     print_comparison("reply token 513", &comparison);
-    print_timing(&mut program, "reply token 513", 1)?;
+    print_layer_timing(&mut program, (LOG_LABEL, "reply token 513"), 1)?;
     Ok(comparison.cosine_similarity)
 }
 
@@ -213,20 +189,6 @@ fn run_layer(
 
 fn print_comparison(case_name: &str, comparison: &NumericalComparison) {
     eprintln!("[{LOG_LABEL}] {case_name}: {comparison}");
-}
-
-fn print_timing(
-    program: &mut CoreMlGraphProgram,
-    case_name: &str,
-    token_count: usize,
-) -> Result<(), Box<dyn Error>> {
-    let timing = time_predictions(program)?;
-    eprintln!(
-        "[{LOG_LABEL}] {case_name}: median {:.2} ms a run, {:.0} tokens a second for this layer",
-        timing.median.as_secs_f64() * 1000.0,
-        token_count as f64 / timing.median.as_secs_f64()
-    );
-    Ok(())
 }
 
 fn largest_magnitude(stream_values: &[f32]) -> f32 {

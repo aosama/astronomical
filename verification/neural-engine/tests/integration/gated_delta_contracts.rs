@@ -4,15 +4,11 @@
 //! holds on any Mac; the journey `gated_delta_recurrence` checks the Neural
 //! Engine at the 2B's shapes.
 
-use std::path::Path;
-
 use astronomical_neural_engine_research::gated_delta_reference::GatedDeltaShape;
-use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram};
+use neural_engine::core_ml::CoreMlGraphProgram;
 use neural_engine::documents::gated_delta_chunked::chunked_gated_delta_graph;
 use neural_engine::documents::gated_delta_layout::{GatedDeltaChunking, GatedDeltaHeads};
 use neural_engine::documents::gated_delta_step::single_token_gated_delta_graph;
-use neural_engine::documents::mil_graph::MilGraph;
-use neural_engine::documents::package_layout::write_named_ml_package;
 use test_harness::{PlatformRequirement, skip_without};
 
 use astronomical_neural_engine_research::gated_delta_reference::gated_delta_reference;
@@ -22,6 +18,7 @@ use crate::support::gated_delta_cases::{
     GatedDeltaCaseValues, MODEL_LIKE_RANGES, compare_program_with_reference, leading_tokens,
     run_program, single_token_case, synthetic_case, token_column,
 };
+use crate::support::graph_program_loading::loaded_on_the_cpu;
 
 // fp16 inputs and state against an fp32 reference: the rung's bar from #2900.
 const MINIMUM_COSINE: f64 = 0.999;
@@ -30,13 +27,6 @@ const SMALL_HEADS: GatedDeltaHeads = GatedDeltaHeads {
     key_dimension: 8,
     value_dimension: 4,
 };
-
-fn loaded_on_the_cpu(graph: MilGraph, directory: &Path, stem: &str) -> CoreMlGraphProgram {
-    let (interface, contents) = graph.finish().expect("a complete program");
-    let package_path = write_named_ml_package(directory, stem, &contents).expect("written");
-    CoreMlGraphProgram::load(&package_path, interface, CoreMlComputeUnits::CpuOnly)
-        .expect("Core ML compiles and loads the program")
-}
 
 fn reference_shape(token_count: usize) -> GatedDeltaShape {
     GatedDeltaShape {

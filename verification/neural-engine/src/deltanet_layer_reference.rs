@@ -127,7 +127,7 @@ pub fn deltanet_layer_reference(
     let recurrence_outputs = recurrence_from_empty_state(&recurrence_inputs, shape)?;
     let mixed = mixer_output(&recurrence_outputs, &output_gate, weights, shape)?;
     let mixer_residual = elementwise_sum(hidden_states, &mixed);
-    let layer_outputs = mlp_residual(&mixer_residual, weights, shape)?;
+    let layer_outputs = mlp_residual(&mixer_residual, &weights.mlp(), shape)?;
     Ok(DeltaNetLayerStages {
         normalized,
         recurrence_inputs,
@@ -234,10 +234,36 @@ pub fn mixer_output(
     )
 }
 
-/// `r + down(R₆(silu(gate) · up))` of `rms_norm(r)`.
-fn mlp_residual(
+/// The MLP's weights, which a DeltaNet layer and a full-attention layer
+/// hold alike.
+#[derive(Clone, Copy, Debug)]
+pub struct MlpReferenceWeights<'weights> {
+    pub post_mixer_norm_gain: &'weights [f32],
+    /// `[2·intermediate][hidden]`: the gate's rows, then the up projection's.
+    pub gate_and_up: &'weights [f32],
+    pub down: &'weights [f32],
+    pub hidden_signs: &'weights [f32],
+    pub intermediate_signs: &'weights [f32],
+}
+
+impl<'weights> DeltaNetLayerReferenceWeights<'weights> {
+    #[must_use]
+    pub fn mlp(&self) -> MlpReferenceWeights<'weights> {
+        MlpReferenceWeights {
+            post_mixer_norm_gain: self.post_mixer_norm_gain,
+            gate_and_up: self.gate_and_up,
+            down: self.down,
+            hidden_signs: self.hidden_signs,
+            intermediate_signs: self.intermediate_signs,
+        }
+    }
+}
+
+/// `r + down(R₆(silu(gate) · up))` of `rms_norm(r)`. Of `shape` it reads the
+/// hidden and intermediate channels, the rotation block, ε and the tokens.
+pub fn mlp_residual(
     mixer_residual: &[f32],
-    weights: &DeltaNetLayerReferenceWeights<'_>,
+    weights: &MlpReferenceWeights<'_>,
     shape: DeltaNetLayerReferenceShape,
 ) -> Result<Vec<f32>, DeltaNetLayerReferenceError> {
     let token_count = shape.token_count;
@@ -449,7 +475,7 @@ pub fn silu(x: f32) -> f32 {
     x / (1.0 + (-x).exp())
 }
 
-fn elementwise_sum(left: &[f32], right: &[f32]) -> Vec<f32> {
+pub fn elementwise_sum(left: &[f32], right: &[f32]) -> Vec<f32> {
     let mut summed = Vec::with_capacity(left.len());
     for (left_value, right_value) in left.iter().zip(right) {
         summed.push(left_value + right_value);

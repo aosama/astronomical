@@ -11,20 +11,18 @@
 //! number of recurrence chunks; a reply's program reads one token, and its
 //! recurrence is the one-token step.
 
-use super::decoder_mlp::{DecoderMlpWeights, decoder_mlp_residual};
+use super::decoder_mlp::DecoderMlpWeights;
 use super::deltanet_mixer::{
     DeltaNetMixerOutputs, DeltaNetMixerState, DeltaNetMixerWeights, deltanet_mixer,
 };
 use super::layer_error::DecoderLayerError;
+pub use super::layer_interface::{HIDDEN_STATES_NAME, LAYER_OUTPUTS_NAME};
+use super::layer_interface::{ResidualStreamInput, residual_stream_input, residual_stream_output};
 use super::layer_shape::{DecoderLayerShape, DeltaNetMixerShape};
-use super::root_mean_square_norm::weighted_root_mean_square_norm;
 use crate::documents::gated_delta_layout::{FINAL_STATE_NAME, INITIAL_STATE_NAME};
 use crate::documents::mil_graph::{GraphValue, MilGraph};
-use crate::documents::mil_graph_operations::BinaryOperation;
 use crate::graph_interface::GraphFeature;
 
-pub const HIDDEN_STATES_NAME: &str = "hidden_states";
-pub const LAYER_OUTPUTS_NAME: &str = "layer_outputs";
 pub const CONVOLUTION_WINDOW_NAME: &str = "convolution_window";
 pub const NEXT_CONVOLUTION_WINDOW_NAME: &str = "next_convolution_window";
 pub const NORMALIZED_STAGE_NAME: &str = "stage_normalized";
@@ -45,8 +43,6 @@ pub enum LayerStageOutputs {
     EveryStage,
 }
 
-const CHANNEL_AXIS: usize = 1;
-
 /// Every weight of one DeltaNet decoder layer.
 #[derive(Clone, Copy, Debug)]
 pub struct DeltaNetLayerWeights<'weights> {
@@ -64,11 +60,10 @@ pub fn deltanet_layer_graph(
 ) -> Result<MilGraph, DecoderLayerError> {
     let mut graph = MilGraph::new();
     let heads = mixer_shape.heads;
-    let hidden_states = graph.input(GraphFeature::new(
-        HIDDEN_STATES_NAME,
-        layer_shape.hidden_channels,
-        layer_shape.token_count,
-    )?);
+    let ResidualStreamInput {
+        hidden_states,
+        normalized,
+    } = residual_stream_input(&mut graph, layer_shape, weights.input_norm_gain)?;
     let state = DeltaNetMixerState {
         convolution_window: graph.input(GraphFeature::new(
             CONVOLUTION_WINDOW_NAME,
@@ -81,13 +76,6 @@ pub fn deltanet_layer_graph(
             heads.key_dimension,
         )?),
     };
-    let normalized = weighted_root_mean_square_norm(
-        &mut graph,
-        &hidden_states,
-        CHANNEL_AXIS,
-        weights.input_norm_gain,
-        layer_shape.rms_norm_epsilon,
-    )?;
     let mixer_outputs = deltanet_mixer(
         &mut graph,
         &normalized,
@@ -95,11 +83,13 @@ pub fn deltanet_layer_graph(
         &weights.mixer,
         (layer_shape, mixer_shape),
     )?;
-    let mixer_residual =
-        graph.binary(BinaryOperation::Add, &hidden_states, &mixer_outputs.mixed)?;
-    let layer_outputs =
-        decoder_mlp_residual(&mut graph, &mixer_residual, &weights.mlp, layer_shape)?;
-    graph.output(LAYER_OUTPUTS_NAME, &layer_outputs)?;
+    let mixer_residual = residual_stream_output(
+        &mut graph,
+        &hidden_states,
+        &mixer_outputs.mixed,
+        &weights.mlp,
+        layer_shape,
+    )?;
     graph.output(
         NEXT_CONVOLUTION_WINDOW_NAME,
         &mixer_outputs.next_convolution_window,
