@@ -21,6 +21,11 @@
 //! - `operation_is_placed`: where the Neural Engine places each kind of operation
 //!   Ternary-Bonsai-2-2B needs (issue #2900), as 12 small synthetic programs at
 //!   its shapes; no model needed, about a second.
+//! - `gated_delta_recurrence`: rung 2 of #2900, the chunked DeltaNet recurrence at
+//!   the 2B's shapes over 512 and 2,048 tokens and the one-token step chained over
+//!   64 tokens, against the exact fp32 recurrence; 10 to 25 seconds.
+//!   `matmul_accumulation_width` reads whether the Neural Engine sums a matmul in
+//!   fp16 or wider; under a second.
 //! - `deltanet`: the split journeys on the DeltaNet projections, running one
 //!   projection's output channels on both engines at once.
 //! - `compressed_weight`: the probe matrix (shift-scale and lookup-table weights, 4
