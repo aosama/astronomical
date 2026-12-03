@@ -7,18 +7,13 @@
         },
         {
             "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
-            "maximum_mlx_memory_gb": null,
-            "why": "A mixture-of-experts model with a DFlash2 drafter, held fully in memory."
+            "maximum_mlx_memory_gb": 24,
+            "why": "A mixture-of-experts model with a DFlash2 drafter under a 24 GB limit, what a 48 GB Mac can spare: the whole 22.9 GB model fits, the top rung of the home page's memory ladder."
         },
         {
             "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
             "maximum_mlx_memory_gb": 16,
-            "why": "The same model on a 16 GB budget, streaming experts from the SSD with its drafter loaded."
-        },
-        {
-            "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
-            "maximum_mlx_memory_gb": 12,
-            "why": "The same model under a 12 GB limit, what a 24 GB Mac can spare: the middle rung of the home page's memory ladder."
+            "why": "The same model under a 16 GB limit, what a 32 GB Mac can spare: the middle rung of the home page's memory ladder, streaming experts from the SSD with its drafter loaded."
         },
         {
             "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
@@ -32,8 +27,13 @@
             "why": "A dense model with a DFlash2 drafter held fully in memory, where it drafts fastest: the case a change of engine must not slow."
         },
         {
+            "model_id": "Tiel-Coder-35B-A3B-oQ6e-vision-MTP",
+            "maximum_mlx_memory_gb": null,
+            "why": "A coding model that drafts with the multi-token-prediction head inside its own weight files, scoring drafts over the code draft vocabulary, held fully in memory."
+        },
+        {
             "model_id": "Qwen3.8-Flash-Next-4bit-mtp",
-            "maximum_mlx_memory_gb": 34,
+            "maximum_mlx_memory_gb": 32,
             "why": "A model far larger than memory with its own multi-token-prediction head, streamed throughout."
         }
     ]
