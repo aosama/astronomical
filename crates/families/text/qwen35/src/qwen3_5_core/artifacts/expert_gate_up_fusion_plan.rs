@@ -42,7 +42,7 @@ impl ExpertGateUpFusionPlan {
             });
         }
         let parameter_names: &[&str] = match gate_quantization_mode {
-            QuantizationMode::NativeBfloat16 => &["weight"],
+            QuantizationMode::Unquantized => &["weight"],
             QuantizationMode::Affine => &["weight", "scales", "biases"],
             QuantizationMode::Jangtq2Codebook => {
                 return Ok(Self::Separate {

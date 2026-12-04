@@ -16,9 +16,10 @@ use mlx_bridge::MlxArray;
 /// weight arrays have shape `[selected_count, ...]` instead of `[256, ...]`.
 #[derive(Debug)]
 pub enum Qwen3_5AffineWeights {
-    NativeBfloat16 {
-        weight: MlxArray,
-    },
+    /// A weight multiplied as it is, with no scales or biases: bfloat16 or
+    /// float16 as the artifact stores it, or float32 where half-precision
+    /// tensors are widened at bind because MLX computes on its CPU.
+    Unquantized { weight: MlxArray },
     Quantized {
         packed_weight: MlxArray,
         quantization_scales: MlxArray,
@@ -44,7 +45,7 @@ pub enum Qwen3_5AffineWeights {
 impl Qwen3_5AffineWeights {
     pub fn retained_reference(&self) -> Result<Self, MlxRuntimeError> {
         match self {
-            Self::NativeBfloat16 { weight } => Ok(Self::NativeBfloat16 {
+            Self::Unquantized { weight } => Ok(Self::Unquantized {
                 weight: weight.retain()?,
             }),
             Self::Quantized {
@@ -75,7 +76,7 @@ impl Qwen3_5AffineWeights {
     /// The size of the stacked expert axis (axis 0) of this projection.
     pub fn expert_count(&self) -> usize {
         let leading_dimension = match self {
-            Self::NativeBfloat16 { weight } => weight.shape().first().copied(),
+            Self::Unquantized { weight } => weight.shape().first().copied(),
             Self::Quantized { packed_weight, .. } => packed_weight.shape().first().copied(),
             Self::Jangtq2Codebook {
                 packed_code_words, ..
@@ -96,7 +97,7 @@ impl Qwen3_5AffineWeights {
         expert_axis_indices: &MlxArray,
     ) -> Result<Self, MlxRuntimeError> {
         Ok(match self {
-            Self::NativeBfloat16 { weight } => Self::NativeBfloat16 {
+            Self::Unquantized { weight } => Self::Unquantized {
                 weight: runtime.take_axis(weight, expert_axis_indices, 0)?,
             },
             Self::Quantized {
@@ -171,8 +172,8 @@ impl Qwen3_5AffineWeights {
     ) -> Result<Self, MlxRuntimeError> {
         const CONCATENATE_EXPERT_PROJECTIONS: &str = "concatenate Qwen3.5 expert projections";
         match (self, appended) {
-            (Self::NativeBfloat16 { weight }, Self::NativeBfloat16 { weight: appended_weight }) => {
-                Ok(Self::NativeBfloat16 {
+            (Self::Unquantized { weight }, Self::Unquantized { weight: appended_weight }) => {
+                Ok(Self::Unquantized {
                     weight: runtime.concatenate_axis(&[weight, appended_weight], 0)?,
                 })
             }
@@ -236,7 +237,7 @@ impl Qwen3_5AffineWeights {
 
     pub fn append_array_references<'weights>(&'weights self, arrays: &mut Vec<&'weights MlxArray>) {
         match self {
-            Self::NativeBfloat16 { weight } => arrays.push(weight),
+            Self::Unquantized { weight } => arrays.push(weight),
             Self::Quantized {
                 packed_weight,
                 quantization_scales,

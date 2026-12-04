@@ -151,7 +151,7 @@ fn validate_projection_storage_geometry(
 ) -> Result<(), ExpertManifestError> {
     let packed_parameter_name = match projection_storage.quantization_mode {
         QuantizationMode::Jangtq2Codebook => "tq2_packed",
-        QuantizationMode::Affine | QuantizationMode::NativeBfloat16 => "weight",
+        QuantizationMode::Affine | QuantizationMode::Unquantized => "weight",
     };
     let packed_source = projection_sources
         .get(packed_parameter_name)
@@ -211,7 +211,7 @@ fn validate_projection_storage_geometry(
                 plan_inputs.qwen3_5_config,
             )?;
         }
-        QuantizationMode::NativeBfloat16 => {}
+        QuantizationMode::Unquantized => {}
     }
     Ok(())
 }
@@ -274,14 +274,14 @@ pub(super) fn assemble_expert_layer_plan(
                 i32::try_from(plan_inputs.qwen3_5_config.default_quantization_bits())
                     .map_err(|_| ExpertManifestError::InvalidBits)?
             }
-            QuantizationMode::NativeBfloat16 | QuantizationMode::Jangtq2Codebook => 0,
+            QuantizationMode::Unquantized | QuantizationMode::Jangtq2Codebook => 0,
         },
         quantization_group_size: match quantization_mode {
             QuantizationMode::Affine => {
                 i32::try_from(plan_inputs.qwen3_5_config.default_quantization_group_size())
                     .map_err(|_| ExpertManifestError::InvalidGroupSize)?
             }
-            QuantizationMode::NativeBfloat16 | QuantizationMode::Jangtq2Codebook => 0,
+            QuantizationMode::Unquantized | QuantizationMode::Jangtq2Codebook => 0,
         },
         quantization_mode,
     })

@@ -408,7 +408,7 @@ pub fn stored_activation_dtype(weights: &Qwen3_5Weights) -> MlxDtype {
             quantization_scales,
             ..
         } => quantization_scales.dtype(),
-        Qwen3_5AffineWeights::NativeBfloat16 { weight } => weight.dtype(),
+        Qwen3_5AffineWeights::Unquantized { weight } => weight.dtype(),
         Qwen3_5AffineWeights::Jangtq2Codebook { .. } => MlxDtype::BFloat16,
     }
 }

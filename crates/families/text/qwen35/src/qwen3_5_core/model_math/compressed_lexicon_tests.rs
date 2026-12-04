@@ -207,7 +207,7 @@ fn should_read_affine_weights_as_a_compressed_lexicon() {
 #[file_serial]
 fn should_not_read_bfloat16_weights_as_a_compressed_lexicon() {
     let runtime = test_runtime();
-    let full_precision_weights = Qwen3_5AffineWeights::NativeBfloat16 {
+    let full_precision_weights = Qwen3_5AffineWeights::Unquantized {
         weight: runtime
             .array_from_f32(&[0.0; 8], &[2, 4])
             .expect("the weights upload"),

@@ -289,7 +289,7 @@ fn should_embed_bfloat16_tokens_exactly_like_the_resident_table() {
         .embed_tokens(
             &runtime,
             &indices,
-            &Qwen3_5AffineWeights::NativeBfloat16 {
+            &Qwen3_5AffineWeights::Unquantized {
                 weight: resident_table,
             },
         )
@@ -313,7 +313,7 @@ fn should_reject_a_token_one_past_the_last_row() {
         weight_table: table_over(&shard_path, absolute_starts[0], &fixture_tensors[0]),
         affine_tables: None,
     };
-    let resident_form = Qwen3_5AffineWeights::NativeBfloat16 {
+    let resident_form = Qwen3_5AffineWeights::Unquantized {
         weight: runtime
             .array_from_f32(&[0.0], &[1])
             .expect("a placeholder array should build"),
@@ -396,7 +396,7 @@ fn should_embed_one_decode_token_exactly_like_the_resident_table() {
         .embed_tokens(
             &runtime,
             &decode_token_index,
-            &Qwen3_5AffineWeights::NativeBfloat16 {
+            &Qwen3_5AffineWeights::Unquantized {
                 weight: resident_table,
             },
         )
@@ -419,7 +419,7 @@ fn should_reject_token_indices_that_are_not_shaped_one_by_tokens() {
     let flat_token_indices = runtime
         .array_from_i32(&[1, 2, 3], &[3])
         .expect("flat token ids should upload");
-    let placeholder_form = Qwen3_5AffineWeights::NativeBfloat16 {
+    let placeholder_form = Qwen3_5AffineWeights::Unquantized {
         weight: runtime
             .array_from_f32(&[0.0], &[1])
             .expect("a placeholder array should build"),
@@ -439,7 +439,7 @@ fn native_embedding_weights(runtime: &MlxRuntime, bound_dtype: MlxDtype) -> Qwen
     let float32_table = runtime
         .array_from_f32(&[0.5, -0.25], &[1, 2])
         .expect("the native table should build");
-    Qwen3_5AffineWeights::NativeBfloat16 {
+    Qwen3_5AffineWeights::Unquantized {
         weight: runtime
             .astype(&float32_table, bound_dtype)
             .expect("the native table should cast"),

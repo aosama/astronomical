@@ -298,7 +298,7 @@ fn should_refuse_a_table_that_is_not_stored_affine_quantized() {
         .expect("the filler opens the expert file");
     let mut table = zeroed_table(&runtime);
     assert!(ExpertSlotStorageFiller::can_fill(&table));
-    table.up_projection = Qwen3_5AffineWeights::NativeBfloat16 {
+    table.up_projection = Qwen3_5AffineWeights::Unquantized {
         weight: runtime
             .array_from_u32(&[0_u32; 6], &[TABLE_SLOT_COUNT as i32, 2])
             .expect("the native weight builds"),

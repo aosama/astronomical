@@ -34,8 +34,8 @@ fn affine_quantized_projection() -> Qwen3_5AffineWeights {
     }
 }
 
-fn native_bfloat16_projection() -> Qwen3_5AffineWeights {
-    Qwen3_5AffineWeights::NativeBfloat16 {
+fn unquantized_projection() -> Qwen3_5AffineWeights {
+    Qwen3_5AffineWeights::Unquantized {
         weight: placeholder_array(),
     }
 }
@@ -84,12 +84,12 @@ fn should_multiply_a_complete_affine_page_for_decode_and_prefill_without_the_fus
 
 #[test]
 #[file_serial]
-fn should_multiply_a_complete_native_bfloat16_page_for_a_prefill_chunk() {
+fn should_multiply_a_complete_unquantized_page_for_a_prefill_chunk() {
     let _runtime = initialize_test_runtime();
     let bfloat16_page = page_of(
-        native_bfloat16_projection(),
-        native_bfloat16_projection(),
-        native_bfloat16_projection(),
+        unquantized_projection(),
+        unquantized_projection(),
+        unquantized_projection(),
     );
     assert!(
         bfloat16_page

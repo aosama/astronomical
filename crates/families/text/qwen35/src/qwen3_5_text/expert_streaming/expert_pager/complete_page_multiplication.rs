@@ -1,6 +1,6 @@
 //! Decides whether a forward may multiply a seated complete expert layer as-is.
 //!
-//! Affine-quantized and native bfloat16 pages feed `gather_qmm` / `gather_mm`
+//! Affine-quantized and unquantized pages feed `gather_qmm` / `gather_mm`
 //! straight from the stacked table, so the full expert axis costs nothing
 //! extra: the kernel only touches the routed rows. Remapping the route through
 //! the table's slot map then stays on the graphics processor, which removes
@@ -30,8 +30,9 @@ impl Qwen3_5PagedExpertWeights {
         ]
         .into_iter()
         .all(|projection| match projection {
-            Qwen3_5AffineWeights::Quantized { .. }
-            | Qwen3_5AffineWeights::NativeBfloat16 { .. } => true,
+            Qwen3_5AffineWeights::Quantized { .. } | Qwen3_5AffineWeights::Unquantized { .. } => {
+                true
+            }
             Qwen3_5AffineWeights::Jangtq2Codebook { .. } => {
                 codebook_page_multiplies_without_transient_decode(
                     token_count,

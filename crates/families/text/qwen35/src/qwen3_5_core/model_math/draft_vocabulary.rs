@@ -113,7 +113,7 @@ pub fn gather_draft_vocabulary(
             quantization_bits: *quantization_bits,
             quantization_group_size: *quantization_group_size,
         },
-        Qwen3_5AffineWeights::NativeBfloat16 { weight } => Qwen3_5AffineWeights::NativeBfloat16 {
+        Qwen3_5AffineWeights::Unquantized { weight } => Qwen3_5AffineWeights::Unquantized {
             weight: runtime.take_axis(weight, &row_indices, 0)?,
         },
         Qwen3_5AffineWeights::Jangtq2Codebook { .. } => return Ok(None),
@@ -142,7 +142,7 @@ fn gathered_array_references(gathered_weights: &Qwen3_5AffineWeights) -> Vec<&Ml
             quantization_biases,
             ..
         } => vec![packed_weight, quantization_scales, quantization_biases],
-        Qwen3_5AffineWeights::NativeBfloat16 { weight } => vec![weight],
+        Qwen3_5AffineWeights::Unquantized { weight } => vec![weight],
         Qwen3_5AffineWeights::Jangtq2Codebook { .. } => Vec::new(),
     }
 }

@@ -362,12 +362,11 @@ impl Qwen3_5Model {
                     performance_attribution,
                 )
             }
-            Qwen3_5AffineWeights::NativeBfloat16 { weight } => self
-                .project_through_native_bfloat16(
-                    &projection_inputs,
-                    weight,
-                    performance_attribution,
-                ),
+            Qwen3_5AffineWeights::Unquantized { weight } => self.project_through_unquantized(
+                &projection_inputs,
+                weight,
+                performance_attribution,
+            ),
             Qwen3_5AffineWeights::Quantized {
                 packed_weight,
                 quantization_scales,
@@ -534,7 +533,7 @@ impl Qwen3_5Model {
         )?)
     }
 
-    fn project_through_native_bfloat16(
+    fn project_through_unquantized(
         &self,
         projection_inputs: &StreamedProjectionInputs<'_>,
         weight: &MlxArray,
