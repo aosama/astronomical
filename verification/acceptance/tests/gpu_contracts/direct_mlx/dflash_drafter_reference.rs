@@ -8,13 +8,20 @@
 //! absolute RoPE positions and context growth are all exercised; the DFlash
 //! fixture adds a full-attention layer that keeps every context row and sees
 //! the block both ways, beside a sliding layer whose block is causal. Both run
-//! in float32, so the hidden rows and logits must agree to float32 rounding,
-//! and for DFlash2 the greedy path and kept candidates must agree exactly.
+//! in float32 on the CPU, where float32 products are exact, so the hidden
+//! rows and logits must agree to float32 rounding, and for DFlash2 the
+//! greedy path and kept candidates must agree exactly. A served drafter is
+//! bf16; this fixture stays float32 so the comparison is not a bf16 rounding.
 
 use std::fs::File;
 use std::path::PathBuf;
 
 use mlx_bridge::{MlxArray, MlxDtype};
+use model_serving::speculative_decoding::dflash_drafter::drafter_linear::DrafterLinear;
+use model_serving::speculative_decoding::dflash_drafter::drafter_weights::{
+    CandidateSelectorWeights, DrafterLayerWeights, GroupedConvolutionWeights,
+    LayerConvolutionWeights,
+};
 use model_serving::speculative_decoding::dflash_drafter::{
     DFlashDraftTarget, DFlashDrafterConfiguration, DFlashDrafterWeights, DrafterContextStates,
     DrafterGeneration, PathChoice, bind_drafter_weights, drafted_hidden_rows, select_path,
@@ -197,6 +204,11 @@ fn reproduce_two_rounds(
             &fixture.oracle(round_name, "context_rows"),
         )
         .expect("the drafter runs");
+        assert_eq!(
+            hidden_rows.dtype(),
+            MlxDtype::Float32,
+            "{round_name} stays in the fixture's float32 instead of rounding the entry to bf16"
+        );
         assert_close(
             runtime,
             &hidden_rows,
@@ -271,4 +283,104 @@ fn should_reproduce_z_labs_reference_dflash_drafter_over_two_rounds() {
     assert_eq!(fixture.configuration.generation, DrafterGeneration::DFlash);
     assert!(fixture.weights.candidate_selector.is_none());
     assert_eq!(reproduce_two_rounds(&runtime, &fixture).len(), 2);
+}
+
+/// Float32 fixture weights must not be rounded to bf16 before the first
+/// layer, and bf16 weights must not leave a float32 entry: the hidden rows'
+/// dtype is the dtype the entry cast chose.
+#[test]
+#[ignore = "runs MLX on the GPU"]
+#[serial]
+fn should_run_the_drafter_entry_in_the_weights_dtype() {
+    let runtime = initialized_runtime();
+    let mut fixture = ReferenceFixture::load(&runtime, "dflash");
+    let float32_rows = first_round_hidden_rows(&runtime, &fixture);
+    assert_eq!(float32_rows.dtype(), MlxDtype::Float32);
+    eprintln!(
+        "[dflash-dtype] float32-weights hidden {:?}",
+        float32_rows.dtype()
+    );
+    cast_fixture_weights_to_bfloat16(&runtime, &mut fixture);
+    let bfloat16_rows = first_round_hidden_rows(&runtime, &fixture);
+    assert_eq!(bfloat16_rows.dtype(), MlxDtype::BFloat16);
+    eprintln!(
+        "[dflash-dtype] bfloat16-weights hidden {:?}",
+        bfloat16_rows.dtype()
+    );
+}
+
+fn first_round_hidden_rows(runtime: &MlxRuntime, fixture: &ReferenceFixture) -> MlxArray {
+    let mut context_states = DrafterContextStates::new(&fixture.configuration, 0);
+    drafted_hidden_rows(
+        runtime,
+        &fixture.weights,
+        &fixture.configuration,
+        &fixture.target,
+        &mut context_states,
+        &fixture.oracle("first_round", "block_ids"),
+        &fixture.oracle("first_round", "context_rows"),
+    )
+    .expect("the drafter runs")
+}
+
+fn cast_fixture_weights_to_bfloat16(runtime: &MlxRuntime, fixture: &mut ReferenceFixture) {
+    cast_linear_to_bfloat16(runtime, &mut fixture.weights.tap_fusion);
+    cast_array_to_bfloat16(runtime, &mut fixture.weights.tap_fusion_normalization);
+    cast_array_to_bfloat16(runtime, &mut fixture.weights.final_normalization);
+    for layer in &mut fixture.weights.layers {
+        cast_layer_to_bfloat16(runtime, layer);
+    }
+    if let Some(selector) = fixture.weights.candidate_selector.as_mut() {
+        cast_selector_to_bfloat16(runtime, selector);
+    }
+    cast_array_to_bfloat16(runtime, &mut fixture.target.embedding_table);
+    cast_array_to_bfloat16(runtime, &mut fixture.target.transposed_head);
+}
+
+fn cast_layer_to_bfloat16(runtime: &MlxRuntime, layer: &mut DrafterLayerWeights) {
+    cast_array_to_bfloat16(runtime, &mut layer.input_normalization);
+    cast_array_to_bfloat16(runtime, &mut layer.post_attention_normalization);
+    cast_array_to_bfloat16(runtime, &mut layer.query_head_normalization);
+    cast_array_to_bfloat16(runtime, &mut layer.key_head_normalization);
+    cast_linear_to_bfloat16(runtime, &mut layer.query_projection);
+    cast_linear_to_bfloat16(runtime, &mut layer.key_projection);
+    cast_linear_to_bfloat16(runtime, &mut layer.value_projection);
+    cast_linear_to_bfloat16(runtime, &mut layer.output_projection);
+    cast_linear_to_bfloat16(runtime, &mut layer.gate_projection);
+    cast_linear_to_bfloat16(runtime, &mut layer.up_projection);
+    cast_linear_to_bfloat16(runtime, &mut layer.down_projection);
+    if let Some(convolutions) = layer.convolutions.as_mut() {
+        cast_convolutions_to_bfloat16(runtime, convolutions);
+    }
+}
+
+fn cast_convolutions_to_bfloat16(runtime: &MlxRuntime, convolutions: &mut LayerConvolutionWeights) {
+    cast_grouped_convolution_to_bfloat16(runtime, &mut convolutions.attention);
+    cast_grouped_convolution_to_bfloat16(runtime, &mut convolutions.mlp);
+}
+
+fn cast_grouped_convolution_to_bfloat16(
+    runtime: &MlxRuntime,
+    convolution: &mut GroupedConvolutionWeights,
+) {
+    cast_array_to_bfloat16(runtime, &mut convolution.base_kernel);
+    cast_linear_to_bfloat16(runtime, &mut convolution.kernel_projection);
+}
+
+fn cast_selector_to_bfloat16(runtime: &MlxRuntime, selector: &mut CandidateSelectorWeights) {
+    cast_linear_to_bfloat16(runtime, &mut selector.hidden_projection);
+    cast_array_to_bfloat16(runtime, &mut selector.predecessor_codebook);
+    cast_array_to_bfloat16(runtime, &mut selector.successor_codebook);
+}
+
+fn cast_linear_to_bfloat16(runtime: &MlxRuntime, linear: &mut DrafterLinear) {
+    if let DrafterLinear::FullPrecision { transposed_weight } = linear {
+        cast_array_to_bfloat16(runtime, transposed_weight);
+    }
+}
+
+fn cast_array_to_bfloat16(runtime: &MlxRuntime, array: &mut MlxArray) {
+    *array = runtime
+        .astype(array, MlxDtype::BFloat16)
+        .expect("the weight casts to bf16");
 }

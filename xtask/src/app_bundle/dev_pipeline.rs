@@ -27,7 +27,7 @@ use super::running_instance::{open_bundle, quit_bundled_applications, wait_for_d
 use super::step_reporter::StepReporter;
 use super::tool_command::run_quiet_tool;
 
-pub(crate) const DEV_PIPELINE_STEP_NAMES: [&str; 8] = [
+pub(crate) const DEV_PIPELINE_STEP_NAMES: [&str; 9] = [
     "build-identity",
     "native-runtime",
     "rust-executables",
@@ -36,6 +36,7 @@ pub(crate) const DEV_PIPELINE_STEP_NAMES: [&str; 8] = [
     "assemble-and-sign",
     "check-bundle",
     "swap-and-open",
+    "register-link",
 ];
 
 /// Paths the edit loop keeps between runs. They live beside, not inside,
@@ -188,7 +189,24 @@ fn run_bundle_steps(
     quit_bundled_applications(channel_profile)?;
     swap_in_staged_bundle(pipeline_paths)?;
     wait_for_daemon_exit(channel_profile)?;
+    // Opening and registering share one call so this function's complexity
+    // stays where it was. The registration itself is the next step.
+    open_and_register_finished_bundle(pipeline_paths, open_placement, step_reporter)?;
+    Ok(())
+}
+
+fn open_and_register_finished_bundle(
+    pipeline_paths: &DevPipelinePaths,
+    open_placement: DevOpenPlacement,
+    step_reporter: &mut StepReporter,
+) -> Result<(), String> {
     open_bundle(&pipeline_paths.bundle_path, open_placement)?;
+    step_reporter.finish_step();
+    // After the swap, so the path is the finished bundle and not the staging
+    // copy. Stable and the App Store build never reach this step: only the
+    // Development pipeline calls it, and their schemes are different.
+    step_reporter.start_step("register-link");
+    super::development_link::register_finished_development_bundle(pipeline_paths)?;
     step_reporter.finish_step();
     Ok(())
 }

@@ -340,7 +340,7 @@
             "minimum_memory_bytes": 4484842240,
             "role": "chat",
             "public": true,
-            "description": "The same model as Ornith-1.5-35B-A3B-MLX-8bit-vision, with a small draft model packed in. On an M5 Mac with room for the whole model, the draft model guesses the next few words and the large model checks them all in one step, so answers can arrive sooner, though its speed is not measured yet (a 48 GB Mac cannot hold it whole), and every word is still the large model's own choice. On other Macs, or with less memory, it runs just like the 8-bit vision build.",
+            "description": "The same model as Ornith-1.5-35B-A3B-MLX-8bit-vision, with a small draft model packed in. On an M5 Mac with room for the whole model, the draft model guesses the next few words and the large model checks them all in one step, so answers can arrive sooner, though its speed is not measured yet (a 48 GB Mac cannot hold it whole), and every word is still the large model's own choice. On other Macs, or with less memory, drafting still runs and the draft model still guesses the next few words.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,

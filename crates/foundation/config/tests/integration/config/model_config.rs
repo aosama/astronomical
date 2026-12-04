@@ -311,9 +311,9 @@ fn should_ignore_the_speculative_decoding_block_length_at_both_levels() {
         }"#,
     );
 
-    // DFlash speculative decoding is disabled by design: the key is
-    // accepted and ignored at the global level and inside a per-model
-    // chunking override alike, while the real override fields still merge.
+    // The key is accepted and ignored at the global level and inside a
+    // per-model chunking override alike, while the real override fields
+    // still merge. Drafting does not consult the value.
     let astronomical_config = AstronomicalConfig::load_from_home_directory(
         temporary_home_directory.path(),
     )

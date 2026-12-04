@@ -491,9 +491,9 @@ fn should_accept_and_ignore_the_speculative_decoding_block_length() {
         }"#,
     );
 
-    // DFlash speculative decoding is disabled by design: the key parses
-    // (a configuration written while it was enabled must keep loading)
-    // and the rest of the chunking policy still resolves to its defaults.
+    // The key parses (a configuration that still carries it must keep
+    // loading) and the rest of the chunking policy still resolves to its
+    // defaults. The value is ignored.
     let astronomical_config =
         AstronomicalConfig::load_from_home_directory(temporary_home_directory.path())
             .expect("the configuration carrying the ignored speculative key should load");
@@ -523,7 +523,7 @@ fn should_ignore_out_of_range_speculative_decoding_block_lengths() {
         assert!(
             AstronomicalConfig::load_from_home_directory(temporary_home_directory.path()).is_ok(),
             "out-of-range speculative block lengths are ignored, not rejected: \
-             the key carries no policy while DFlash is disabled by design"
+             the key is accepted and carries no policy"
         );
     }
 }
