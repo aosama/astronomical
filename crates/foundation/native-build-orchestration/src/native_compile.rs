@@ -38,6 +38,7 @@ use std::{
     process::Command,
 };
 
+use crate::compiler_launcher::resolve_compiler_launcher;
 use crate::native_host_platform::{
     MLX_PACKAGE_INSTALL_RELATIVE_DIRECTORY, MLX_SUBPROJECT_BUILD_RELATIVE_DIRECTORY,
     NativeTargetPlatform, compiler_configure_arguments, installs_mlx_package,
@@ -46,14 +47,10 @@ use crate::native_parallelism;
 use crate::native_progress::NativeBuildProgress;
 use crate::native_store::{NativeBuildArtifacts, NativeBuildProfile};
 
-/// Consulted so the CMake compile can share sccache with Cargo without any
-/// other wrapper silently changing compiler semantics.
-pub const RUSTC_WRAPPER_VARIABLE: &str = "RUSTC_WRAPPER";
 pub const ASTRO_NATIVE_BUILD_CACHE_DEPENDENCIES_VARIABLE: &str =
     "ASTRONOMICAL_NATIVE_DEPENDENCY_CACHE_DIR";
 pub const NATIVE_BUILD_STORE_VARIABLE: &str = "ASTRONOMICAL_NATIVE_BUILD_STORE_DIR";
 pub const NATIVE_BUILD_STATUS_FILE_VARIABLE: &str = "ASTRONOMICAL_NATIVE_BUILD_STATUS_FILE";
-const SCCACHE_EXECUTABLE_NAME: &str = "sccache";
 
 /// Native inputs resolved from the environment once per run so the CMake
 /// configuration and Cargo's path tracking observe the same values.
@@ -344,7 +341,9 @@ fn astro_native_build_cache_dependencies_directory() -> Option<PathBuf> {
 fn compiler_launcher_configure_arguments(
     native_target_platform: NativeTargetPlatform,
 ) -> Vec<String> {
-    let compiler_launcher_argument = match sccache_compiler_launcher_path() {
+    let compiler_launcher_decision = resolve_compiler_launcher();
+    eprintln!("{}", compiler_launcher_decision.log_line());
+    let compiler_launcher_argument = match compiler_launcher_decision.launcher_path() {
         Some(launcher_path) => launcher_path.display().to_string(),
         None => String::new(),
     };
@@ -411,20 +410,6 @@ pub fn native_parallel_job_count() -> String {
     )
 }
 
-/// Forwards sccache as the CMake compiler launcher when Cargo itself is
-/// wrapped by it.
-///
-/// Only sccache is accepted: it never changes the compiled bytes, only
-/// whether they come from its store.
-/// Any other `RUSTC_WRAPPER` is ignored rather than forwarded, because an
-/// arbitrary wrapper could rewrite compilations in ways the fingerprinted
-/// toolchain never promised.
-fn sccache_compiler_launcher_path() -> Option<PathBuf> {
-    let rustc_wrapper_path = env::var_os(RUSTC_WRAPPER_VARIABLE).map(PathBuf::from)?;
-    let wrapper_file_name = rustc_wrapper_path.file_name()?.to_str()?;
-    (wrapper_file_name == SCCACHE_EXECUTABLE_NAME).then_some(rustc_wrapper_path)
-}
-
 /// Starts the sccache server, when sccache is the compiler launcher, before
 /// a build slot is taken. The slot lock stays open in every compiler this
 /// build starts, so a server first started by one of those compiles would
@@ -433,7 +418,8 @@ fn sccache_compiler_launcher_path() -> Option<PathBuf> {
 /// means the server never holds a slot. A failure is ignored: the compile
 /// then starts the server itself, as before.
 pub(crate) fn start_sccache_server_before_taking_a_slot() {
-    let Some(sccache_path) = sccache_compiler_launcher_path() else {
+    let compiler_launcher_decision = resolve_compiler_launcher();
+    let Some(sccache_path) = compiler_launcher_decision.launcher_path() else {
         return;
     };
     let _ignored_status = Command::new(sccache_path)

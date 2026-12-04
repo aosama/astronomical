@@ -23,6 +23,7 @@
 //! is fingerprinted through `SOURCE_IDENTITY_PATHSPECS` in
 //! `native-identity`.
 
+pub mod compiler_launcher;
 pub mod native_compile;
 pub mod native_host_platform;
 pub mod native_link_directives;
@@ -34,12 +35,12 @@ pub mod provisioned_mlx_sources;
 
 // Root re-exports so consumers address the orchestration surface through
 // the crate root; the module paths stay public for narrower imports.
+pub use compiler_launcher::RUSTC_WRAPPER_VARIABLE;
 pub use native_compile::{
     ASTRO_NATIVE_BUILD_CACHE_DEPENDENCIES_VARIABLE, NATIVE_BUILD_STATUS_FILE_VARIABLE,
-    NATIVE_BUILD_STORE_VARIABLE, NativeRuntimeBuildInputs, RUSTC_WRAPPER_VARIABLE,
-    build_pinned_native_runtime, detect_host_target_triple, native_build_store_directory,
-    native_parallel_job_count, required_path_variable, resolve_native_build_identity,
-    write_native_build_status,
+    NATIVE_BUILD_STORE_VARIABLE, NativeRuntimeBuildInputs, build_pinned_native_runtime,
+    detect_host_target_triple, native_build_store_directory, native_parallel_job_count,
+    required_path_variable, resolve_native_build_identity, write_native_build_status,
 };
 pub use native_host_platform::{
     NativeTargetPlatform, identity_environment_variables, native_build_platform,
