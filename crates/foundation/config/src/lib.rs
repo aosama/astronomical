@@ -11,6 +11,7 @@ mod config_document_edit;
 mod config_error;
 mod config_field_renames;
 mod config_file;
+mod config_schema_for_this_build;
 mod configuration_generation;
 mod default_model;
 mod duplicate_key_json;
@@ -47,6 +48,7 @@ pub use config_document_edit::{
     save_config_document, validate_config_document,
 };
 pub use config_error::AstronomicalConfigError;
+pub use config_schema_for_this_build::config_schema_for_this_build;
 pub use default_model::{
     BUILTIN_DEFAULT_DECISION_MODEL_ID, BUILTIN_DEFAULT_IMAGE_MODEL_ID, BUILTIN_DEFAULT_MODEL_ID,
     BUILTIN_DEFAULT_SPEECH_MODEL_ID, DefaultModelConfigUpdate, commit_default_model_update,
