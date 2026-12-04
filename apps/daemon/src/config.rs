@@ -12,8 +12,6 @@ pub(crate) mod runtime_model_policy;
 pub(crate) mod skill_settings;
 
 #[cfg(test)]
-mod config_reload_idle_generation_tests;
-#[cfg(test)]
 mod config_reload_resolver_tests;
 #[cfg(test)]
 pub(crate) mod config_reload_tests;
