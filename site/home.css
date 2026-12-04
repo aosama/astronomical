@@ -193,8 +193,7 @@ h3 {
   padding: 36px 40px 28px;
   border: 1px solid var(--line);
   border-radius: 20px;
-  /* White on the warm ground lifts the one card the page wants read. */
-  background: #ffffff;
+  background: var(--ground-lifted);
 }
 
 .ladder-row {

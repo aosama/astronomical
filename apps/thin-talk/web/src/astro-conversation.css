@@ -6,8 +6,10 @@
  * classic Thin Talk look untouched.
  */
 :root {
-  --astro-search: #a8429f;
-  --astro-maths: #1479b0;
+  /* The two skills that appear only in the conversation, in the same violet
+     family as the skill cards (astro.css). */
+  --astro-search: #8e3fae;
+  --astro-maths: #3f4bb0;
   /* White line icons for the skill moments, as data URIs: the page may load
      images only from its own bundle or data:, and a mask keeps one shape per
      skill whatever the colour behind it. */

@@ -89,7 +89,14 @@ On Linux the build differs from macOS in these ways:
 - **No Metal and no Metallib.** MLX runs on the CPU, and the runtime has no kernel archive to load or verify.
 - **The BLAS that MLX's configure finds is the one that gets linked.** The build installs MLX's own CMake package and publishes its `share/cmake/MLX/MLXTargets.cmake` in the store entry; the Rust link line links the exact library files that file records, by name.
 - **Pointing CMake at another BLAS builds a new native runtime.** If your BLAS is outside the system library folders, point CMake at it with its standard `CMAKE_PREFIX_PATH` and `CMAKE_INCLUDE_PATH`. Those settings, and the other BLAS search settings MLX's configure reads, are part of the native build identity. If a recorded library file disappears later, the link stops with a message naming it.
-- **Run paths cover only `runtime-integration`'s own test binaries.** Other programs need a BLAS outside the system folders on the loader's path.
+- **Run paths cover only `runtime-integration`'s own test binaries.** The daemon and every other program find a shared BLAS outside the system folders only once the loader knows its folder. The build warns with the folder's name until it does. Register the folder once, then build again:
+
+  ```sh
+  echo /opt/openblas/lib | sudo tee -a /etc/ld.so.conf.d/astronomical.conf
+  sudo ldconfig
+  ```
+
+  Folders already listed in `/etc/ld.so.conf` or `/etc/ld.so.conf.d` get no warning.
 - **Only the host's own triple is built.** Cross-compiling to another architecture or C library is refused.
 - **The memory-contract probe and the GPU working-set probe are macOS-only.** Both measure Metal.
 - **Entries that cannot be linked faithfully are reported as build warnings, not linked.** These are linker flags, conditional generator expressions and CMake targets.
