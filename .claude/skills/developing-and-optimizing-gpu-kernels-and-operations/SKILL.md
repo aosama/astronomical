@@ -1,11 +1,11 @@
 ---
-name: developing_and_optimizing_gpu_kernels_and_operations
+name: developing-and-optimizing-gpu-kernels-and-operations
 description: The lessons that really moved Astronomical's GPU speed, and the ideas that measured as dead ends. Use before writing or changing a Metal kernel, fusing MLX operations, changing how a model's graph is submitted, tuning tile sizes or prompt chunk sizes, or proposing any GPU speed-up for prompt reading or replies.
 ---
 
 # Developing and optimizing GPU kernels and operations
 
-Follow `AGENTS.md` (the "Metal Kernels Are First-Class Files" rules), `docs/glossary.md` and the `performance_measurement` skill. This skill records what actually changed speed on Apple GPUs in this codebase, with the numbers, so the next kernel starts from what is known instead of from a guess. Every lesson below was measured; several ideas that sounded certain were measured as losses, and those are recorded too.
+Follow `AGENTS.md` (the "Metal Kernels Are First-Class Files" rules), `docs/glossary.md` and the `performance-measurement` skill. This skill records what actually changed speed on Apple GPUs in this codebase, with the numbers, so the next kernel starts from what is known instead of from a guess. Every lesson below was measured; several ideas that sounded certain were measured as losses, and those are recorded too.
 
 ## First principles (what actually moves speed)
 

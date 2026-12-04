@@ -6,7 +6,7 @@
 //! that has been through Setup Assistant and nothing else. The agent sees the
 //! VM's screen through captures and acts on it through VNC; nothing of
 //! Astronomical's tooling is installed in the guest, so it stays a customer's
-//! Mac. The `fresh_mac_journey` skill says how to use it and what to look for.
+//! Mac. The `fresh-mac-journey` skill says how to use it and what to look for.
 
 #[path = "fresh_mac/account_file.rs"]
 mod account_file;

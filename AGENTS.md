@@ -44,11 +44,9 @@
 - A registered kernel's file opens with its signature block, one `// @key value` line a fact: `@header`, `@prologue`, `@body`, `@input NAME DTYPE [may-be-small|always-small|scalar]`, `@output`, `@template`, `@define`, `@compile-with`, `@atomic-outputs`, `@contract` and `@probe`. A dtype may name a `typename` template parameter. Launchers declare kernels only through `model_primitives::metal_kernel_declaration::declare_metal_kernel` with the constant the crate's build script generates from the file, so names and buffer order cannot drift.
 - `cargo xtask check-metal-kernels` (pre-commit hook and CI) checks the names, refuses a kernel declared from Rust text, and compiles every kernel offline exactly as MLX wraps it, for every `@compile-with` line and every way MLX may pass each input. The contract `metal_kernel_wrapper_parity` compares that wrapper with the one MLX prints. A kernel still needs its GPU exactness contract and, where serving depends on it, a capability probe.
 
-## Release Scripts Folder
+## Release Automation Folder
 
-- All **Release-related scripts** must live under "<repo-root>/scripts/release", they will help you through the release process. This doesnt mean you have to create shell scripts at all, if you can do what you need in xtask then go ahead.
-- Follow the `sparkle_release` skill (`.claude/skills/sparkle_release/SKILL.md`) for every Stable release on the direct download and Sparkle feed, and read all of it before the first step.
-- A Mac App Store release is separate and happens only when the user asks for it: follow the `macos_appstore_release` skill (`.claude/skills/macos_appstore_release/SKILL.md`).
+- All **Release-related automations** must live under "<repo-root>/scripts/release", they will help you through the release process. This doesn't mean you have to create shell scripts at all, if you can do what you need in xtask then go ahead.
 
 ## Repository Tooling Lives In xtask
 

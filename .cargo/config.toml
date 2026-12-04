@@ -799,7 +799,7 @@ test-quantization-mixture-of-experts = "run -p xtask -- test-run --without-works
 # branch always runs `all`. `cargo test -p xtask --bin xtask
 # rust_test_selection` runs its tests.
 # `cargo xtask fresh-mac ACTION RUN ...` drives a throwaway macOS virtual
-# machine for the fresh_mac_journey skill (.claude/skills/fresh_mac_journey):
+# machine for the fresh-mac-journey skill (.claude/skills/fresh-mac-journey):
 # an agent goes through the first-install journey and explores the app as a
 # newcomer would. `start RUN` clones the clean base VM `fresh-mac-golden`
 # and boots it headless with Tart; `stop RUN` shuts the clone down and

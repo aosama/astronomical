@@ -1,5 +1,5 @@
 ---
-name: performance_measurement
+name: performance-measurement
 description: How to measure and explain speed in Astronomical. Use before measuring, comparing, profiling or speeding up anything that touches MLX or the GPU (prompt reading, replies, drafting, kernels, streaming from the SSD), before adding a timer, counter or measurement alias, and before running any speed test through the app or the REST API. It says to find the cause with the MLX performance profiler first and to keep end-to-end runs for the very last step.
 ---
 
