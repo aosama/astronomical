@@ -6,13 +6,15 @@ use std::{
 use astronomical_cli::{
     LaunchArguments, LaunchError, PreparedLaunch,
     verbs::launch::claude_code_config::{
-        ANTHROPIC_BASE_URL_VARIABLE, ANTHROPIC_MODEL_VARIABLE,
+        ANTHROPIC_API_KEY_VARIABLE, ANTHROPIC_BASE_URL_VARIABLE, ANTHROPIC_MODEL_VARIABLE,
         CLAUDE_CODE_MAX_CONTEXT_TOKENS_VARIABLE,
     },
 };
 use tempfile::TempDir;
 
-use super::launch_session_fixtures::{install_fake_harness, prepare_session_with_arguments};
+use super::launch_session_fixtures::{
+    install_fake_harness, prepare_session_with_arguments, removes_inherited_variable,
+};
 use crate::integration::support::stub_loopback_http::{
     StubAstronomical, chat_completions_only_model_json, chat_models_json, mixed_library_json,
     ready_status_json,
@@ -143,11 +145,15 @@ fn should_hand_harness_arguments_and_environment_to_the_started_claude_code() {
     )
     .expect("Claude Code launch");
 
-    let command_output = prepared_launch
-        .harness_command()
-        .output()
-        .expect("run fake Claude Code");
+    let mut fake_claude_command = prepared_launch.harness_command();
+    let is_inherited_key_removed =
+        removes_inherited_variable(&fake_claude_command, ANTHROPIC_API_KEY_VARIABLE);
+    let command_output = fake_claude_command.output().expect("run fake Claude Code");
 
+    assert!(
+        is_inherited_key_removed,
+        "an inherited Anthropic key must not reach the local session"
+    );
     assert!(command_output.status.success());
     let printed = String::from_utf8(command_output.stdout).expect("stdout");
     assert!(printed.contains("model=library-chat-model"), "{printed}");

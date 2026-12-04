@@ -8,9 +8,9 @@ use std::{ffi::OsString, net::SocketAddr};
 use super::{
     LaunchError,
     chat_models::InstalledChatModel,
-    claude_code_config::claude_code_environment,
+    claude_code_config::{ANTHROPIC_API_KEY_VARIABLE, claude_code_environment},
     codex_config::{CODEX_HOME_VARIABLE, codex_process_home},
-    copilot_config::{COPILOT_PROVIDERS_CONFIG_VARIABLE, copilot_environment},
+    copilot_config::{COPILOT_OVERRIDING_VARIABLES, copilot_environment},
     installed_tools::LaunchToolKind,
     opencode_config::{OPENCODE_CONFIG_CONTENT_VARIABLE, opencode_config_content},
     pi_config::{
@@ -39,12 +39,12 @@ pub fn harness_session(
         LaunchToolKind::Codex => codex_session(chosen_bind_address, selected_chat_model),
         LaunchToolKind::ClaudeCode => Ok(HarnessSession {
             extra_environment: claude_code_environment(chosen_bind_address, selected_chat_model),
+            removed_environment: vec![ANTHROPIC_API_KEY_VARIABLE.to_owned()],
             ..HarnessSession::default()
         }),
         LaunchToolKind::Copilot => Ok(HarnessSession {
             extra_environment: copilot_environment(chosen_bind_address, selected_chat_model),
-            // A providers file named here wins over the provider variables.
-            removed_environment: vec![COPILOT_PROVIDERS_CONFIG_VARIABLE.to_owned()],
+            removed_environment: COPILOT_OVERRIDING_VARIABLES.map(str::to_owned).to_vec(),
             ..HarnessSession::default()
         }),
         LaunchToolKind::Pi => pi_session(chosen_bind_address, selected_chat_model),

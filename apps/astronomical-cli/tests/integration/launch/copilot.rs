@@ -3,24 +3,25 @@
 //! and a fake `copilot` script. The real Copilot CLI never runs here.
 
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     path::{Path, PathBuf},
 };
 
 use astronomical_cli::{
     LaunchError,
     verbs::launch::copilot_config::{
-        COPILOT_MODEL_VARIABLE, COPILOT_PROVIDER_BASE_URL_VARIABLE,
+        COPILOT_MODEL_VARIABLE, COPILOT_OVERRIDING_VARIABLES, COPILOT_PROVIDER_BASE_URL_VARIABLE,
         COPILOT_PROVIDER_MAX_OUTPUT_TOKENS_VARIABLE, COPILOT_PROVIDER_MAX_PROMPT_TOKENS_VARIABLE,
         COPILOT_PROVIDER_VISION_VARIABLE, COPILOT_PROVIDER_WIRE_API_VARIABLE,
-        COPILOT_PROVIDERS_CONFIG_VARIABLE,
     },
 };
 use tempfile::TempDir;
 
-use super::launch_session_fixtures::{install_fake_harness, path_value_of, prepare_session};
+use super::launch_session_fixtures::{
+    install_fake_harness, path_value_of, prepare_session, removes_inherited_variable,
+};
 use crate::integration::support::stub_loopback_http::{
-    StubAstronomical, chat_completions_only_model_json, ready_status_json,
+    StubAstronomical, chat_completions_only_model_json, chat_models_json, ready_status_json,
 };
 
 /// What the daemon advertises for a picture-reading chat model beside an
@@ -39,7 +40,7 @@ fn install_fake_copilot(parent_directory: &Path) -> PathBuf {
     install_fake_harness(
         parent_directory,
         "copilot",
-        "#!/bin/sh\necho \"base=$COPILOT_PROVIDER_BASE_URL model=$COPILOT_MODEL wire=$COPILOT_PROVIDER_WIRE_API providers_file=$COPILOT_PROVIDERS_CONFIG arguments=$*\"\n",
+        "#!/bin/sh\necho \"base=$COPILOT_PROVIDER_BASE_URL model=$COPILOT_MODEL wire=$COPILOT_PROVIDER_WIRE_API arguments=$*\"\n",
     )
 }
 
@@ -147,7 +148,7 @@ fn should_start_copilot_on_the_local_chat_model_with_its_limits() {
 }
 
 #[test]
-fn should_hide_an_inherited_providers_file_from_the_started_copilot() {
+fn should_hide_inherited_provider_settings_from_the_started_copilot() {
     let temporary_directory = TempDir::new().expect("temp dir");
     install_fake_copilot(temporary_directory.path());
     let stub_server = StubAstronomical::spawn(ready_status_json(), &library_with_limits_json());
@@ -161,24 +162,50 @@ fn should_hide_an_inherited_providers_file_from_the_started_copilot() {
     )
     .expect("Copilot CLI launch");
 
-    // The command `main` replaces itself with. A variable the command removes
-    // is listed with no value, so the started Copilot cannot inherit it.
+    // The command `main` replaces itself with.
     let mut fake_copilot_command = prepared_launch.harness_command();
-    let is_providers_file_removed =
-        fake_copilot_command
-            .get_envs()
-            .any(|(environment_name, environment_value)| {
-                environment_name == OsStr::new(COPILOT_PROVIDERS_CONFIG_VARIABLE)
-                    && environment_value.is_none()
-            });
+    let mut kept_overriding_variables = Vec::new();
+    for overriding_variable in COPILOT_OVERRIDING_VARIABLES {
+        if !removes_inherited_variable(&fake_copilot_command, overriding_variable) {
+            kept_overriding_variables.push(overriding_variable);
+        }
+    }
     let command_output = fake_copilot_command
         .args(["-p", "Say hello."])
         .output()
         .expect("run fake Copilot CLI");
 
-    assert!(is_providers_file_removed);
+    assert!(
+        kept_overriding_variables.is_empty(),
+        "inherited provider variables reach Copilot: {kept_overriding_variables:?}"
+    );
     assert!(command_output.status.success());
     let printed = String::from_utf8(command_output.stdout).expect("stdout");
     assert!(printed.contains("model=library-chat-model"), "{printed}");
     assert!(printed.contains("arguments=-p Say hello."), "{printed}");
+}
+
+#[test]
+fn should_warn_about_a_narrow_window_in_copilots_name() {
+    let temporary_directory = TempDir::new().expect("temp dir");
+    install_fake_copilot(temporary_directory.path());
+    let stub_server = StubAstronomical::spawn(
+        ready_status_json(),
+        &chat_models_json(&[("narrow-chat-model", 32_768)]),
+    );
+
+    let (_prepared_launch, stderr_text) = prepare_session(
+        Some("copilot"),
+        None,
+        stub_server.bind_address,
+        path_value_of(&temporary_directory),
+        false,
+        "",
+    )
+    .expect("Copilot CLI launch on a narrow model");
+
+    assert!(
+        stderr_text.contains("GitHub Copilot CLI works better with a 64k or larger context window"),
+        "{stderr_text}"
+    );
 }

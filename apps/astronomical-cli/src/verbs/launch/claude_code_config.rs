@@ -19,6 +19,10 @@ pub const ANTHROPIC_BASE_URL_VARIABLE: &str = "ANTHROPIC_BASE_URL";
 /// interactive session stops to ask the user to approve a custom key.
 pub const ANTHROPIC_AUTH_TOKEN_VARIABLE: &str = "ANTHROPIC_AUTH_TOKEN";
 pub const LOCAL_AUTH_TOKEN_PLACEHOLDER: &str = "astronomical-local";
+/// Removed from the launched process only: an inherited key would still make
+/// Claude Code stop to ask about a custom key, and would send the person's
+/// real key to the local server.
+pub const ANTHROPIC_API_KEY_VARIABLE: &str = "ANTHROPIC_API_KEY";
 /// The session's main model.
 pub const ANTHROPIC_MODEL_VARIABLE: &str = "ANTHROPIC_MODEL";
 /// The context window Claude Code assumes. It cannot recognize a local model

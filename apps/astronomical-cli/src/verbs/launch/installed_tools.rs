@@ -1,4 +1,4 @@
-//! Supported launch tools for this slice. Only registered slugs are
+//! The coding tools `astronomical launch` can start. Only registered slugs are
 //! launchable; other names fail closed instead of showing a fake picker.
 
 use std::{

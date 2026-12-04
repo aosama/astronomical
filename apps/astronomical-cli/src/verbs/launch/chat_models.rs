@@ -95,3 +95,7 @@ fn advertises_string(advertised_model: &Value, field_name: &str, wanted_entry: &
     }
     false
 }
+
+#[cfg(test)]
+#[path = "chat_models_tests.rs"]
+mod chat_models_tests;

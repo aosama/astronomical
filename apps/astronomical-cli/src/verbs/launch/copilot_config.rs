@@ -15,9 +15,9 @@ use super::chat_models::InstalledChatModel;
 
 pub const COPILOT_PROVIDER_BASE_URL_VARIABLE: &str = "COPILOT_PROVIDER_BASE_URL";
 pub const COPILOT_PROVIDER_TYPE_VARIABLE: &str = "COPILOT_PROVIDER_TYPE";
-/// `responses` makes Copilot speak the OpenAI Responses API, which carries the
-/// model's reasoning beside its tool calls; the default `completions` wire
-/// drops the reasoning.
+/// `responses` makes Copilot speak the OpenAI Responses API at
+/// `/v1/responses`, the wire the skill's Copilot page documents and the one
+/// checked live with a tool call through this launch.
 pub const COPILOT_PROVIDER_WIRE_API_VARIABLE: &str = "COPILOT_PROVIDER_WIRE_API";
 /// Sets both the model Copilot configures itself for and the id it sends.
 pub const COPILOT_MODEL_VARIABLE: &str = "COPILOT_MODEL";
@@ -29,9 +29,24 @@ pub const COPILOT_PROVIDER_MAX_OUTPUT_TOKENS_VARIABLE: &str = "COPILOT_PROVIDER_
 /// return, so a model that reads pictures says so.
 pub const COPILOT_PROVIDER_VISION_VARIABLE: &str = "COPILOT_PROVIDER_VISION";
 /// A providers file named here wins over the provider variables, so an
-/// inherited value would send the launched session somewhere else. It is
-/// removed from the launched process only.
+/// inherited value would send the launched session somewhere else.
 pub const COPILOT_PROVIDERS_CONFIG_VARIABLE: &str = "COPILOT_PROVIDERS_CONFIG";
+/// Inherited variables removed from the launched process only, because each
+/// would override or add to this session's provider: a providers file, a
+/// different model id or wire model, a key, key command or bearer token for
+/// another service, extra headers, a websocket transport, or an Azure API
+/// version. The person's shell keeps them.
+pub const COPILOT_OVERRIDING_VARIABLES: [&str; 9] = [
+    COPILOT_PROVIDERS_CONFIG_VARIABLE,
+    "COPILOT_PROVIDER_MODEL_ID",
+    "COPILOT_PROVIDER_WIRE_MODEL",
+    "COPILOT_PROVIDER_API_KEY",
+    "COPILOT_PROVIDER_API_KEY_COMMAND",
+    "COPILOT_PROVIDER_BEARER_TOKEN",
+    "COPILOT_PROVIDER_HEADERS",
+    "COPILOT_PROVIDER_TRANSPORT",
+    "COPILOT_PROVIDER_AZURE_API_VERSION",
+];
 
 /// The environment for one Copilot CLI session on `chat_model`. No API key
 /// is set: the loopback daemon checks none, and Copilot's provider help says

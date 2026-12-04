@@ -56,7 +56,8 @@ pub struct PreparedLaunch {
     pub arguments: Vec<OsString>,
     pub extra_environment: Vec<(String, String)>,
     /// Inherited variables the harness must not see because they would
-    /// override `extra_environment` (Copilot's `COPILOT_PROVIDERS_CONFIG`).
+    /// override `extra_environment` (Copilot's other provider variables,
+    /// Claude Code's `ANTHROPIC_API_KEY`).
     pub removed_environment: Vec<String>,
 }
 

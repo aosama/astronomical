@@ -29,6 +29,13 @@ fn install_fake_pi(parent_directory: &Path) -> PathBuf {
     )
 }
 
+/// Removes the provider extension folder a successful launch writes, which
+/// the real launch leaves for the operating system to reap.
+fn remove_provider_extension_folder(extension_path: &Path) {
+    let extension_folder = extension_path.parent().expect("the extension folder");
+    std::fs::remove_dir_all(extension_folder).expect("remove the extension folder");
+}
+
 fn pi_launch_arguments(harness_arguments: Vec<OsString>) -> LaunchArguments {
     LaunchArguments {
         tool_slug: Some("pi".to_owned()),
@@ -132,6 +139,7 @@ fn should_start_pi_with_the_provider_extension_on_the_local_chat_model() {
     let extension_path = PathBuf::from(&prepared_launch.arguments[1]);
     assert_eq!(prepared_launch.arguments[0], "--extension");
     assert!(extension_path.is_file(), "the extension file is written");
+    remove_provider_extension_folder(&extension_path);
 }
 
 #[test]
@@ -152,6 +160,7 @@ fn should_put_the_persons_arguments_after_the_launchs_own() {
         .harness_command()
         .output()
         .expect("run fake Pi");
+    remove_provider_extension_folder(Path::new(&prepared_launch.arguments[1]));
 
     assert!(command_output.status.success());
     let printed = String::from_utf8(command_output.stdout).expect("stdout");

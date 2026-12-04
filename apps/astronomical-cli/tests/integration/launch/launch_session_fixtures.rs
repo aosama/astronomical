@@ -3,10 +3,11 @@
 //! test cases live here.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io::Cursor,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    process::Command,
     time::Duration,
 };
 
@@ -36,6 +37,17 @@ pub fn install_fake_harness(
     permissions.set_mode(0o755);
     std::fs::set_permissions(&program_path, permissions).expect("fake harness executable bit");
     program_path
+}
+
+/// Whether `harness_command` removes `variable_name`, so the started harness
+/// cannot inherit it from the person's shell.
+pub fn removes_inherited_variable(harness_command: &Command, variable_name: &str) -> bool {
+    for (environment_name, environment_value) in harness_command.get_envs() {
+        if environment_name == OsStr::new(variable_name) {
+            return environment_value.is_none();
+        }
+    }
+    false
 }
 
 /// The PATH value that exposes only the fake harness installed in the scratch directory.
