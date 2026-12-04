@@ -1,4 +1,5 @@
 import type { DaemonClient } from "./DaemonClient";
+import type { LibraryCatalogRead } from "./LibraryCatalogRead";
 import { ModelDescription, parseLibraryModelDescriptions } from "./ModelDescription";
 
 /**
@@ -21,11 +22,15 @@ export class ModelDescriptionDirectory {
     return this.lastReadDescriptions;
   }
 
-  /** Reads the catalog again. Never throws: without it the ids are shown. */
-  public async refresh(): Promise<void> {
+  /** Reads the catalog again, through `catalogRead` when the caller shares
+   * one read between several readers. Never throws: without it the ids are
+   * shown. */
+  public async refresh(catalogRead?: LibraryCatalogRead): Promise<void> {
     let catalogBodyText: string;
     try {
-      catalogBodyText = await this.client.fetchLibraryCatalogText();
+      catalogBodyText = catalogRead !== undefined
+        ? await catalogRead()
+        : await this.client.fetchLibraryCatalogText();
     } catch {
       return;
     }

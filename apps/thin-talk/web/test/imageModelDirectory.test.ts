@@ -89,3 +89,10 @@ test("should_pass_a_stop_during_the_library_read_through_instead_of_falling_back
 
   await assert.rejects(imageModelDirectory().load(stop.signal));
 });
+
+test("should_name_image_models_from_a_shared_catalog_read_without_reading_the_catalog_itself", async () => {
+  const requestedPaths = installLibraryDaemon([FULL_PRECISION_IMAGE_MODEL, FOUR_BIT_IMAGE_MODEL], [404]);
+  const imageModels = await imageModelDirectory().load(undefined, async () => JSON.stringify(IMAGE_GENERATION_CATALOG));
+  assert.deepEqual(ids(imageModels), ["flux2-klein-4b-4bit", "FLUX.2-klein-4B"]);
+  assert.equal(requestedPaths.includes("/v1/library/catalog"), false);
+});

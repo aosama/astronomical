@@ -57,3 +57,16 @@ test("should_start_empty_and_stay_empty_when_the_library_never_answers", async (
   await directory.refresh();
   assert.equal(directory.descriptions.size, 0);
 });
+
+test("should_read_model_facts_through_a_shared_catalog_read_instead_of_the_client", async () => {
+  const directory = new ModelDescriptionDirectory(clientAnswering([new Error("the client must not be asked")]), () => undefined);
+  await directory.refresh(async () => ORNITH_CATALOG);
+  assert.equal(directory.descriptions.get("Ornith-1.5-9B")?.detailLine(), "7.6 GB");
+});
+
+test("should_keep_the_last_facts_when_a_shared_catalog_read_fails", async () => {
+  const directory = new ModelDescriptionDirectory(clientAnswering([ORNITH_CATALOG]), () => undefined);
+  await directory.refresh();
+  await directory.refresh(async () => { throw new Error("engine busy"); });
+  assert.equal(directory.descriptions.get("Ornith-1.5-9B")?.detailLine(), "7.6 GB");
+});

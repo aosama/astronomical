@@ -2,6 +2,7 @@ import { DaemonClient } from "./DaemonClient";
 import { ImageModel } from "./ImageModel";
 import { buildImageModels, parseLibraryImageEntries } from "./ImageModelCatalog";
 import type { LibraryImageEntry } from "./ImageModelCatalog";
+import type { LibraryCatalogRead } from "./LibraryCatalogRead";
 
 /**
  * Lists the installed image models, named and ordered as the Library presents
@@ -22,19 +23,25 @@ export class ImageModelDirectory {
   }
 
   /** The installed image models. Throws only when the model list itself
-   * cannot be read, or when `signal` stops the read. */
-  public async load(signal?: AbortSignal): Promise<ImageModel[]> {
+   * cannot be read, or when `signal` stops the read. `catalogRead` is a
+   * catalog read shared with other readers, when the caller has one. */
+  public async load(signal?: AbortSignal, catalogRead?: LibraryCatalogRead): Promise<ImageModel[]> {
     const imageModelIDs = await this.client.fetchImageModelIDs(signal);
     if (imageModelIDs.length === 0) {
       return [];
     }
-    return buildImageModels(imageModelIDs, await this.libraryImageEntries(signal));
+    return buildImageModels(imageModelIDs, await this.libraryImageEntries(signal, catalogRead));
   }
 
-  private async libraryImageEntries(signal?: AbortSignal): Promise<readonly LibraryImageEntry[]> {
+  private async libraryImageEntries(
+    signal: AbortSignal | undefined,
+    catalogRead: LibraryCatalogRead | undefined,
+  ): Promise<readonly LibraryImageEntry[]> {
     let catalogBodyText: string;
     try {
-      catalogBodyText = await this.client.fetchLibraryCatalogText(signal);
+      catalogBodyText = catalogRead !== undefined
+        ? await catalogRead(signal)
+        : await this.client.fetchLibraryCatalogText(signal);
     } catch (catalogFailure) {
       if (signal?.aborted === true) {
         throw catalogFailure;
