@@ -24,6 +24,7 @@
 //! `native-identity`.
 
 pub mod compiler_launcher;
+pub mod loader_folder_guidance;
 pub mod native_compile;
 pub mod native_host_platform;
 pub mod native_link_directives;

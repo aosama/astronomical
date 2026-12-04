@@ -93,6 +93,33 @@ fn should_link_the_archives_then_mlx_libraries_then_the_gnu_cxx_runtime_on_linux
 }
 
 #[test]
+fn should_record_the_folder_of_a_shared_library_outside_the_system_folders_once() {
+    let link_directives = linux_directives(&[
+        "/opt/openblas/lib/libopenblas.so",
+        "/opt/openblas/lib/liblapack.so.3",
+    ]);
+    assert_eq!(
+        link_directives.run_path_directories,
+        [Path::new("/opt/openblas/lib")]
+    );
+}
+
+#[test]
+fn should_record_no_folder_for_a_library_in_a_system_directory() {
+    let link_directives = linux_directives(&["/usr/lib/x86_64-linux-gnu/libopenblas.so.0"]);
+    assert!(link_directives.run_path_directories.is_empty());
+}
+
+#[test]
+fn should_record_no_folder_for_a_static_library_outside_the_system_folders() {
+    let link_directives = linux_directives(&["/opt/blas/lib/libopenblas.a"]);
+    assert!(
+        link_directives.run_path_directories.is_empty(),
+        "a static library is copied into the binary and needs no loader folder"
+    );
+}
+
+#[test]
 fn should_skip_the_run_path_for_a_library_in_a_system_directory() {
     let link_directives = linux_directives(&["/usr/lib/libopenblas.so"]);
     assert!(

@@ -35,6 +35,10 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
+use crate::loader_folder_guidance::{
+    LOADER_CONFIGURATION_FILE, LOADER_CONFIGURATION_FOLDER, configured_loader_folders,
+    unregistered_folder_warnings,
+};
 use crate::native_host_platform::NativeTargetPlatform;
 use crate::native_link_directives::{
     NativeLinkDirectives, linux_cuda_link_directives, linux_link_directives,
@@ -205,10 +209,52 @@ fn emit_linux_link_directives(
     for warning_message in &link_directives.warning_messages {
         println!("cargo:warning={warning_message}");
     }
+    emit_loader_folder_warnings(&link_directives.run_path_directories);
     for cargo_directive_line in &link_directives.cargo_directive_lines {
         println!("{cargo_directive_line}");
     }
     Ok(())
+}
+
+/// Warns about each run-path folder the loader is not configured to search.
+/// Cargo replays a build script's warnings until the script runs again, so
+/// the loader configuration is a rerun trigger: registering the folder makes
+/// the warning go away on the next build.
+fn emit_loader_folder_warnings(run_path_directories: &[PathBuf]) {
+    if run_path_directories.is_empty() {
+        return;
+    }
+    println!("cargo:rerun-if-changed={LOADER_CONFIGURATION_FILE}");
+    println!("cargo:rerun-if-changed={LOADER_CONFIGURATION_FOLDER}");
+    let loader_folders = configured_loader_folders(&read_loader_configuration_texts());
+    for folder_warning in unregistered_folder_warnings(run_path_directories, &loader_folders) {
+        println!("cargo:warning={folder_warning}");
+    }
+}
+
+/// The main loader file and every `.conf` drop-in; a file that cannot be
+/// read lists no folders, which at worst leaves a warning standing.
+fn read_loader_configuration_texts() -> Vec<String> {
+    let mut configuration_file_paths = vec![PathBuf::from(LOADER_CONFIGURATION_FILE)];
+    if let Ok(drop_in_entries) = fs::read_dir(LOADER_CONFIGURATION_FOLDER) {
+        for drop_in_entry in drop_in_entries.flatten() {
+            let drop_in_path = drop_in_entry.path();
+            if drop_in_path.extension().is_some_and(is_conf_extension) {
+                configuration_file_paths.push(drop_in_path);
+            }
+        }
+    }
+    let mut configuration_texts = Vec::new();
+    for configuration_file_path in configuration_file_paths {
+        if let Ok(configuration_text) = fs::read_to_string(&configuration_file_path) {
+            configuration_texts.push(configuration_text);
+        }
+    }
+    configuration_texts
+}
+
+fn is_conf_extension(file_extension: &std::ffi::OsStr) -> bool {
+    file_extension == "conf"
 }
 
 /// Locates the Clang runtime archive directory through the active toolchain.
