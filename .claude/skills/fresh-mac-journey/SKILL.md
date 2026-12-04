@@ -1,5 +1,5 @@
 ---
-name: fresh_mac_journey
+name: fresh-mac-journey
 description: Go through Astronomical's first-install journey on a brand-new Mac, inside a throwaway macOS virtual machine, then use the app the way a newcomer would to hunt for defects and poor experiences. Use when asked to "test the setup journey", try a release as a new user would, check onboarding, Gatekeeper or the first model download on a clean Mac, or explore the app for usability problems. Drives the VM headlessly with `cargo xtask fresh-mac`; it never takes the person's screen. Not for speed measurements, GPU kernels, the Neural Engine or the Mac App Store build, which a VM cannot show.
 ---
 

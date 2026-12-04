@@ -1,6 +1,6 @@
 # Stable Release Operations
 
-The full release procedure is the `sparkle_release` skill at `.claude/skills/sparkle_release/SKILL.md`; a Mac App Store release is the `macos_appstore_release` skill at `.claude/skills/macos_appstore_release/SKILL.md`. This page lists the commands it uses.
+The full release procedure is the `sparkle-release` skill at `.claude/skills/sparkle-release/SKILL.md`; a Mac App Store release is the `macos-appstore-release` skill at `.claude/skills/macos-appstore-release/SKILL.md`. This page lists the commands it uses.
 
 Every release step is a typed `cargo xtask release <step>` command; ordinary development builds, commits, pushes, and pull requests must not invoke them. CI exercises their planning and checking functions through `cargo test -p xtask`, the typed packaging contracts through `cargo test-app-builder`, and the icon renderer through `swift scripts/internal/render-macos-app-icon-contract.swift`.
 
@@ -10,7 +10,7 @@ Every release step is a typed `cargo xtask release <step>` command; ordinary dev
 - Run the packaging contracts explicitly with `cargo test -p xtask`, `cargo test-app-builder`, and `swift scripts/internal/render-macos-app-icon-contract.swift`.
 - Prepare or publish a signed release only through `cargo xtask release prepare-signed --tag vX.Y.Z [--notes-file PATH] [--output-directory PATH] [--publish]`. It resolves exactly one Developer ID identity, that identity's Team ID, and the Astronomical Notarization profile, then runs `prepare-and-publish` in the same process. Do not invoke `prepare-and-publish` directly: that command takes the signing identity, team ID, and notary profile as explicit flags.
 - The individual steps are `cargo xtask release create-dmg`, `validate-dmg`, `validate-distribution-app`, `notarize-dmg [--timeout-seconds N]`, `install-stable`, `build-and-install-stable`, `app-store-pkg`, and `accept-sparkle-update` (the end-to-end Sparkle update acceptance, using the fixtures in `fixtures/`).
-- `social-memory-ladder.html` is the source of the website's share image, `site/assets/social-memory-ladder.png`: the 35B's figures from the release speed ledger, rendered at 1200 by 675 (the `sparkle_release` skill, step 2a.7).
+- `social-memory-ladder.html` is the source of the website's share image, `site/assets/social-memory-ladder.png`: the 35B's figures from the release speed ledger, rendered at 1200 by 675 (the `sparkle-release` skill, step 2a.7).
 
 The OpenCode plugin is released apart from the app, to npm, from a tag of its own: see [opencode-plugin.md](opencode-plugin.md).
 
