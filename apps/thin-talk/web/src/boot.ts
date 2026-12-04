@@ -283,6 +283,7 @@ export function bootChatClient(): AppShell {
   const exportLauncher = wireExport(controller, transcript, bridge, diagrams, config.printedPaper);
   const shell = new AppShell({ controller, transcript, composer, sidebar, host, sidebarResizer });
   shell.start();
+  let shownConversationID: string | null = null;
   const astro = new AstroCompanion({
     bridge,
     library: new AstroLibrary(client),
@@ -301,6 +302,7 @@ export function bootChatClient(): AppShell {
     },
     restartEngine: config.canRestartEngine ? () => host.requestEngineRestart() : null,
     openModelsPage,
+    shownConversationID: () => shownConversationID,
   });
   wireProblemReports(controller, config, host, astro);
   const workFolderControl = new WorkFolderControl(
@@ -310,6 +312,8 @@ export function bootChatClient(): AppShell {
   );
   let wasStreaming = false;
   controller.subscribe((publishedState) => {
+    shownConversationID = publishedState.activeSessionID;
+    astro.showFileHandOver(publishedState.composer.toolsAvailable && publishedState.composer.toolsEnabled);
     workFolderControl.showConversation(publishedState.activeSessionID);
     const isStreamingNow = publishedState.composer.isStreaming;
     if (wasStreaming && !isStreamingNow) {

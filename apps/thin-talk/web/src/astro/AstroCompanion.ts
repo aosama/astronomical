@@ -67,6 +67,9 @@ export class AstroCompanion {
     restartEngine: (() => void) | null;
     /** Opens the Models page, where every downloadable model is listed. */
     openModelsPage: () => void;
+    /** The conversation the window shows, which a file handed over by the
+     * eye or paper button belongs to. */
+    shownConversationID: () => string | null;
   }) {
     this.bridge = init.bridge;
     this.library = init.library;
@@ -78,6 +81,7 @@ export class AstroCompanion {
       onStarterPrompt: (prompt) => this.prepareMessage(prompt),
       hasImageModel: () => init.library.hasImageModel(),
       onNeedsImageModel: () => void this.offerImageModelInNewChat(init.startNewChat),
+      chooseFileToHandOver: (kind) => init.bridge.chooseFileToHandOver(init.shownConversationID() ?? "", kind),
     });
     this.getStarted = new GetStartedView({
       overlay: init.getStartedOverlay,
@@ -277,6 +281,12 @@ export class AstroCompanion {
     }
     this.home.hide();
     this.composerChrome.hide();
+  }
+
+  /** Shows the eye and paper buttons only while the chosen chat model may
+   * use tools; see `AstroComposerChrome.showFileHandOver`. */
+  public showFileHandOver(canReadHandedOverFiles: boolean): void {
+    this.composerChrome.showFileHandOver(canReadHandedOverFiles);
   }
 
   /** Puts a starter question in the message field the way typing would (the
