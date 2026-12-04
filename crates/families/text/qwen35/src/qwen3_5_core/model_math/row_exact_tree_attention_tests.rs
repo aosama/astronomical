@@ -10,7 +10,8 @@ use serial_test::file_serial;
 
 use super::gated_delta_tree::TreeRowChains;
 use super::row_exact_tree_attention::{
-    RowExactTreeAttentionInputs, fits_attention_shape, row_exact_tree_attention_accepts,
+    RowExactTreeAttentionInputs, chunk_key_count_for_token_position, chunk_key_counts_for_rows,
+    fits_attention_shape, row_exact_tree_attention_accepts,
 };
 
 const HEAD_SIZE: i32 = 256;
@@ -200,4 +201,28 @@ fn should_not_fit_another_head_size_group_or_an_uneven_grouping() {
     // model with no key-value head has no group at all.
     assert!(!fits_attention_shape(256, 10, 4));
     assert!(!fits_attention_shape(256, 16, 0));
+}
+
+#[test]
+fn should_use_256_keys_at_every_token_position() {
+    assert_eq!(chunk_key_count_for_token_position(0), 256);
+    assert_eq!(chunk_key_count_for_token_position(8_191), 256);
+    assert_eq!(chunk_key_count_for_token_position(8_192), 256);
+    assert_eq!(chunk_key_count_for_token_position(61_440), 256);
+}
+
+/// A one-token step and every row of a tree, including one that crosses
+/// 8,192, take the same served width.
+#[test]
+fn should_give_each_tree_row_the_width_of_its_own_token() {
+    let widths = chunk_key_counts_for_rows(8_190, &[1, 2, 3]);
+    assert_eq!(widths, vec![256, 256, 256]);
+    assert_eq!(chunk_key_counts_for_rows(2_048, &[1, 16]), vec![256, 256]);
+    assert_eq!(chunk_key_counts_for_rows(61_440, &[1, 16]), vec![256, 256]);
+    assert_eq!(chunk_key_counts_for_rows(8_192, &[1]), vec![256]);
+    assert_eq!(chunk_key_counts_for_rows(8_191, &[1]), vec![256]);
+    assert_eq!(
+        chunk_key_counts_for_rows(8_192, &[1])[0],
+        chunk_key_counts_for_rows(8_190, &[1, 2, 3])[2]
+    );
 }

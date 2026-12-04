@@ -19,18 +19,25 @@
 // @output chunk_outputs float
 // @output chunk_maxima float
 // @output chunk_sums float
+// @output prefix_scratch T
 // @template T typename
 // @template QUERY_GROUP int
 // @template ROW_TILES int
 // @template CHUNK_KEYS int
 // @template MAXIMUM_CHAIN int
-// @compile-with T=bfloat16_t QUERY_GROUP=8 ROW_TILES=2 CHUNK_KEYS=256 MAXIMUM_CHAIN=4
-// @compile-with T=bfloat16_t QUERY_GROUP=6 ROW_TILES=6 CHUNK_KEYS=256 MAXIMUM_CHAIN=1
+// @template PREFIX_KEYS int
+// @compile-with T=bfloat16_t QUERY_GROUP=8 ROW_TILES=2 CHUNK_KEYS=128 MAXIMUM_CHAIN=4 PREFIX_KEYS=64
+// @compile-with T=bfloat16_t QUERY_GROUP=8 ROW_TILES=2 CHUNK_KEYS=256 MAXIMUM_CHAIN=4 PREFIX_KEYS=64
+// @compile-with T=bfloat16_t QUERY_GROUP=8 ROW_TILES=2 CHUNK_KEYS=512 MAXIMUM_CHAIN=4 PREFIX_KEYS=64
+// @compile-with T=bfloat16_t QUERY_GROUP=6 ROW_TILES=6 CHUNK_KEYS=128 MAXIMUM_CHAIN=1 PREFIX_KEYS=64
+// @compile-with T=bfloat16_t QUERY_GROUP=6 ROW_TILES=6 CHUNK_KEYS=256 MAXIMUM_CHAIN=1 PREFIX_KEYS=64
+// @compile-with T=bfloat16_t QUERY_GROUP=6 ROW_TILES=6 CHUNK_KEYS=512 MAXIMUM_CHAIN=1 PREFIX_KEYS=64
 // @contract direct_mlx::qwen3_5::row_exact_tree_attention
 // @probe none, no capability probe exists for it yet
 
   constexpr int head_size = 256;
   constexpr int tile_keys = 32;
+  // PREFIX_KEYS is the shared-prefix tile. 64 is served. 128 is the trial.
   // The weights enter the value product in half precision, while their
   // sum stays float32. Below about 6e-5 of the row's largest weight a half
   // is subnormal, so scaling by 2^14 keeps half's 11 bits down to about
@@ -100,8 +107,188 @@
   float first_maximum = -INFINITY, second_maximum = -INFINITY;
   float first_sum = 0.0f, second_sum = 0.0f;
   const size_t head_offset = (size_t)key_value_head * capacity * head_size;
+  const int key_value_head_count = key_slab_shape[1];
+  const int scratch_slot = chunk * key_value_head_count + key_value_head;
+  const int prefix_span = PREFIX_KEYS * head_size;
+  device bfloat* scratch_keys = (device bfloat*)prefix_scratch + (size_t)scratch_slot * 2 * prefix_span;
+  device bfloat* scratch_values = scratch_keys + prefix_span;
+  constexpr auto prefix_score_descriptor = matmul2d_descriptor(
+      16, PREFIX_KEYS, head_size, false, true, false, matmul2d_descriptor::mode::multiply);
+  constexpr auto prefix_output_descriptor = matmul2d_descriptor(
+      16, 128, PREFIX_KEYS, false, false, false, matmul2d_descriptor::mode::multiply_accumulate);
+  matmul2d<prefix_score_descriptor, execution_simdgroup> prefix_score_operation;
+  matmul2d<prefix_output_descriptor, execution_simdgroup> prefix_output_operation;
+  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> device_keys(
+      (device bfloat*)key_slab + head_offset, dextents<int32_t, 2>(head_size, capacity),
+      array<int32_t, 2>({1, head_size}));
+  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> device_values(
+      (device bfloat*)value_slab + head_offset, dextents<int32_t, 2>(head_size, capacity),
+      array<int32_t, 2>({1, head_size}));
+  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> scratch_key_tensor(
+      scratch_keys, dextents<int32_t, 2>(head_size, PREFIX_KEYS), array<int32_t, 2>({1, head_size}));
+  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> scratch_value_tensor(
+      scratch_values, dextents<int32_t, 2>(head_size, PREFIX_KEYS), array<int32_t, 2>({1, head_size}));
+  auto prefix_value_origin = device_values.slice(upper_half ? 128 : 0, 0);
+  auto prefix_rows = prefix_output_operation.template get_destination_cooperative_tensor<
+      decltype(probability_tensor), decltype(prefix_value_origin), float>();
+  for (int element = 0; element < 64; ++element) prefix_rows[element] = 0.0f;
+  const int prefix_limit = (context / PREFIX_KEYS) * PREFIX_KEYS;
+  const int prefix_stop = min(chunk_end, prefix_limit);
+  for (int tile_start = first_key; tile_start < prefix_stop; tile_start += PREFIX_KEYS) {
+    auto scores = prefix_score_operation.template get_destination_cooperative_tensor<
+        decltype(query_rows), decltype(device_keys), float>();
+    auto key_tile = device_keys.slice(0, tile_start);
+    prefix_score_operation.run(query_rows, key_tile, scores);
+    float tile_scores[PREFIX_KEYS / 2];
+    for (int element = 0; element < PREFIX_KEYS / 2; ++element) {
+      const int key = tile_start + (element >> 3) * 16 + fragment_column + (element & 3);
+      const bool is_second = (element & 4) != 0;
+      const bool is_seen = is_second ? key < second_seen : key < first_seen;
+      tile_scores[element] = is_seen ? scores[element] * scale[0] : -INFINITY;
+    }
+    float first_tile_maximum = -INFINITY, second_tile_maximum = -INFINITY;
+    for (int element = 0; element < PREFIX_KEYS / 2; ++element) {
+      if (element & 4) second_tile_maximum = max(second_tile_maximum, tile_scores[element]);
+      else first_tile_maximum = max(first_tile_maximum, tile_scores[element]);
+    }
+    first_tile_maximum = max(first_tile_maximum, simd_shuffle_xor(first_tile_maximum, 1));
+    first_tile_maximum = max(first_tile_maximum, simd_shuffle_xor(first_tile_maximum, 8));
+    second_tile_maximum = max(second_tile_maximum, simd_shuffle_xor(second_tile_maximum, 1));
+    second_tile_maximum = max(second_tile_maximum, simd_shuffle_xor(second_tile_maximum, 8));
+    const float first_next = max(first_maximum, first_tile_maximum);
+    const float second_next = max(second_maximum, second_tile_maximum);
+    const float first_rescale = first_tile_maximum == -INFINITY ? 1.0f : fast::exp(first_maximum - first_next);
+    const float second_rescale = second_tile_maximum == -INFINITY ? 1.0f : fast::exp(second_maximum - second_next);
+    float weights[PREFIX_KEYS / 2];
+    for (int element = 0; element < PREFIX_KEYS / 2; ++element) {
+      weights[element] = tile_scores[element] == -INFINITY ? 0.0f
+          : fast::exp(tile_scores[element] - ((element & 4) ? second_next : first_next));
+    }
+    float first_tile_sum = 0.0f, second_tile_sum = 0.0f;
+    for (int block = 0; block < PREFIX_KEYS / 16; ++block) {
+      first_tile_sum += (weights[block * 8] + weights[block * 8 + 1]) + (weights[block * 8 + 2] + weights[block * 8 + 3]);
+      second_tile_sum += (weights[block * 8 + 4] + weights[block * 8 + 5]) + (weights[block * 8 + 6] + weights[block * 8 + 7]);
+    }
+    first_tile_sum += simd_shuffle_xor(first_tile_sum, 1);
+    first_tile_sum += simd_shuffle_xor(first_tile_sum, 8);
+    second_tile_sum += simd_shuffle_xor(second_tile_sum, 1);
+    second_tile_sum += simd_shuffle_xor(second_tile_sum, 8);
+    if (first_tile_maximum != -INFINITY) { first_sum = first_sum * first_rescale + first_tile_sum; first_maximum = first_next; }
+    if (second_tile_maximum != -INFINITY) { second_sum = second_sum * second_rescale + second_tile_sum; second_maximum = second_next; }
+    auto probabilities = prefix_score_operation.template get_destination_cooperative_tensor<
+        decltype(query_rows), decltype(device_keys), half>();
+    for (int element = 0; element < PREFIX_KEYS / 2; ++element) {
+      probabilities[element] = half(weights[element] * probability_scale);
+    }
+    for (int element = 0; element < 64; ++element) {
+      prefix_rows[element] *= (element & 4) ? second_rescale : first_rescale;
+    }
+    auto probability_input = prefix_output_operation.template get_left_input_cooperative_tensor<
+        half, bfloat, float>(probabilities);
+    auto value_tile = device_values.slice(upper_half ? 128 : 0, tile_start);
+    prefix_output_operation.run(probability_input, value_tile, prefix_rows);
+  }
+  // A 64-key tile that starts in the prefix and reaches an ancestor. The
+  // one-token step packed that ancestor into its prefix and read it here.
+  if (prefix_stop >= first_key && prefix_stop < chunk_end && prefix_stop + PREFIX_KEYS > context) {
+    const int tile_start = prefix_stop;
+    {
+      for (int pass = 0; pass < row_count; ++pass) {
+        for (int element = thread_index; element < PREFIX_KEYS * head_size / 8; element += thread_count) {
+          const int tile_key = element / (head_size / 8);
+          const int column = (element % (head_size / 8)) * 8;
+          const int logical_key = tile_start + tile_key;
+          int physical_key = -1;
+          if (logical_key < context) physical_key = logical_key;
+          else if (logical_key < context + chain_lengths[pass]) {
+            physical_key = context + row_chains[pass * MAXIMUM_CHAIN + (logical_key - context)];
+          }
+          vec<bfloat, 8> gathered = vec<bfloat, 8>(bfloat(0.0f));
+          if (physical_key >= 0) {
+            gathered = *(const device vec<bfloat, 8>*)(key_slab + head_offset + (size_t)physical_key * head_size + column);
+          }
+          *(device vec<bfloat, 8>*)(scratch_keys + tile_key * head_size + column) = gathered;
+          if (physical_key >= 0) {
+            gathered = *(const device vec<bfloat, 8>*)(value_slab + head_offset + (size_t)physical_key * head_size + column);
+          } else {
+            gathered = vec<bfloat, 8>(bfloat(0.0f));
+          }
+          *(device vec<bfloat, 8>*)(scratch_values + tile_key * head_size + column) = gathered;
+        }
+        threadgroup_barrier(mem_flags::mem_device);
+        const bool tile_in_pass = pass >= tile_first_row && pass <= tile_last_row;
+        if (tile_in_pass) {
+          auto scores = prefix_score_operation.template get_destination_cooperative_tensor<
+              decltype(query_rows), decltype(scratch_key_tensor), float>();
+          prefix_score_operation.run(query_rows, scratch_key_tensor, scores);
+          const bool first_in_pass = first_tree_row == pass;
+          const bool second_in_pass = second_tree_row == pass;
+          float tile_scores[PREFIX_KEYS / 2];
+          for (int element = 0; element < PREFIX_KEYS / 2; ++element) {
+            const int key = tile_start + (element >> 3) * 16 + fragment_column + (element & 3);
+            const bool is_second = (element & 4) != 0;
+            const bool is_seen = key < chunk_end && (is_second ? (second_in_pass && key < second_seen) : (first_in_pass && key < first_seen));
+            tile_scores[element] = is_seen ? scores[element] * scale[0] : -INFINITY;
+          }
+          float first_tile_maximum = -INFINITY, second_tile_maximum = -INFINITY;
+          for (int element = 0; element < PREFIX_KEYS / 2; ++element) {
+            if (element & 4) second_tile_maximum = max(second_tile_maximum, tile_scores[element]);
+            else first_tile_maximum = max(first_tile_maximum, tile_scores[element]);
+          }
+          first_tile_maximum = max(first_tile_maximum, simd_shuffle_xor(first_tile_maximum, 1));
+          first_tile_maximum = max(first_tile_maximum, simd_shuffle_xor(first_tile_maximum, 8));
+          second_tile_maximum = max(second_tile_maximum, simd_shuffle_xor(second_tile_maximum, 1));
+          second_tile_maximum = max(second_tile_maximum, simd_shuffle_xor(second_tile_maximum, 8));
+          const float first_next = max(first_maximum, first_tile_maximum);
+          const float second_next = max(second_maximum, second_tile_maximum);
+          const float first_rescale = first_tile_maximum == -INFINITY ? 1.0f : fast::exp(first_maximum - first_next);
+          const float second_rescale = second_tile_maximum == -INFINITY ? 1.0f : fast::exp(second_maximum - second_next);
+          float weights[PREFIX_KEYS / 2];
+          for (int element = 0; element < PREFIX_KEYS / 2; ++element) {
+            weights[element] = tile_scores[element] == -INFINITY ? 0.0f
+                : fast::exp(tile_scores[element] - ((element & 4) ? second_next : first_next));
+          }
+          float first_tile_sum = 0.0f, second_tile_sum = 0.0f;
+          for (int block = 0; block < PREFIX_KEYS / 16; ++block) {
+            first_tile_sum += (weights[block * 8] + weights[block * 8 + 1]) + (weights[block * 8 + 2] + weights[block * 8 + 3]);
+            second_tile_sum += (weights[block * 8 + 4] + weights[block * 8 + 5]) + (weights[block * 8 + 6] + weights[block * 8 + 7]);
+          }
+          first_tile_sum += simd_shuffle_xor(first_tile_sum, 1);
+          first_tile_sum += simd_shuffle_xor(first_tile_sum, 8);
+          second_tile_sum += simd_shuffle_xor(second_tile_sum, 1);
+          second_tile_sum += simd_shuffle_xor(second_tile_sum, 8);
+          if (first_in_pass && first_tile_maximum != -INFINITY) {
+            first_sum = first_sum * first_rescale + first_tile_sum;
+            first_maximum = first_next;
+          }
+          if (second_in_pass && second_tile_maximum != -INFINITY) {
+            second_sum = second_sum * second_rescale + second_tile_sum;
+            second_maximum = second_next;
+          }
+          auto probabilities = prefix_score_operation.template get_destination_cooperative_tensor<
+              decltype(query_rows), decltype(scratch_key_tensor), half>();
+          for (int element = 0; element < PREFIX_KEYS / 2; ++element) {
+            probabilities[element] = half(weights[element] * probability_scale);
+          }
+          for (int element = 0; element < 64; ++element) {
+            const bool second_element = (element & 4) != 0;
+            if (second_element ? second_in_pass : first_in_pass) {
+              prefix_rows[element] *= second_element ? second_rescale : first_rescale;
+            }
+          }
+          auto probability_input = prefix_output_operation.template get_left_input_cooperative_tensor<
+              half, bfloat, float>(probabilities);
+          auto gathered_values = scratch_value_tensor.slice(upper_half ? 128 : 0, 0);
+          prefix_output_operation.run(probability_input, gathered_values, prefix_rows);
+        }
+        threadgroup_barrier(mem_flags::mem_device);
+      }
+    }
+  }
+  for (int element = 0; element < 64; ++element) output[element] = prefix_rows[element];
+  const int staged_begin = max(first_key, min(chunk_end, prefix_stop + (prefix_stop >= first_key && prefix_stop < chunk_end && prefix_stop + PREFIX_KEYS > context ? PREFIX_KEYS : 0)));
 
-  for (int tile_start = first_key; tile_start < chunk_end; tile_start += tile_keys) {
+  for (int tile_start = staged_begin; tile_start < chunk_end; tile_start += tile_keys) {
     // Context keys are the same for every row; a tile reaching past them is
     // staged for one tree row at a time along its chain.
     const bool shared_tile = tile_start + tile_keys <= context;

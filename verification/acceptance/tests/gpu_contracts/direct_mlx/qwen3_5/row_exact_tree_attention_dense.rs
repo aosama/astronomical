@@ -11,12 +11,25 @@
 
 use mlx_bridge::MlxDtype;
 use model_serving::RowExactTreeAttentionKernels;
+use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::serial;
 
 use super::row_exact_tree_attention::{
     AttentionCase, AttentionShape, HEAD_SIZE, MAXIMUM_DIFFERENCE_FROM_MLX, attend, attention_scale,
-    bf16_array, direct_mlx_runtime, largest_difference, median_milliseconds, row_of,
+    bf16_array, largest_difference, median_milliseconds, row_of,
 };
+
+/// The trained DFlash-2 block: 8 rows, a trunk with siblings.
+const DENSE_EIGHT_ROW_TREE: [Option<usize>; 8] = [
+    None,
+    Some(0),
+    Some(0),
+    Some(1),
+    Some(1),
+    Some(2),
+    Some(3),
+    Some(3),
+];
 
 /// The dense 27B: 6 query heads a key-value head, trees of 16 rows.
 const DENSE_TARGET_SHAPE: AttentionShape = AttentionShape {
@@ -53,9 +66,21 @@ const DENSE_TREE: [Option<usize>; 16] = [
 #[ignore = "runs MLX kernels on the GPU; run through cargo measure-row-exact-tree-attention"]
 #[serial]
 fn should_give_every_row_of_a_dense_targets_tree_its_one_row_steps_bits() {
-    let runtime = direct_mlx_runtime();
+    // 61,440 keys of stored state plus the float32 reference do not fit in
+    // the 512 MB direct-MLX test limit. This check is still one synthetic
+    // layer, not a model.
+    let runtime = long_context_runtime();
     let kernels = RowExactTreeAttentionKernels::declare().expect("the kernels declare");
-    for (context_length, query_sharpness) in [(1_000, 1.0_f32), (9_000, 1.0), (3_000, 24.0)] {
+    // 8_188 puts this tree's short chains before position 8,192 and its
+    // longest chains on it, so one round uses both chunk widths.
+    for (context_length, query_sharpness) in [
+        (1_000, 1.0_f32),
+        (9_000, 1.0),
+        (3_000, 24.0),
+        (8_188, 1.0),
+        (20_480, 1.0),
+        (61_440, 1.0),
+    ] {
         let mut case =
             AttentionCase::random_of_shape(DENSE_TARGET_SHAPE, context_length, &DENSE_TREE);
         for query_value in &mut case.queries {
@@ -86,6 +111,43 @@ fn should_give_every_row_of_a_dense_targets_tree_its_one_row_steps_bits() {
     }
 }
 
+/// An 8-row tree, the block a DFlash-2 drafter was trained on, at a short
+/// prefix and at the two long prefixes where a reply was seen to slow down.
+#[test]
+#[ignore = "runs MLX kernels on the GPU; run through cargo measure-row-exact-tree-attention"]
+#[serial]
+fn should_give_every_row_of_a_dense_eight_row_tree_its_one_row_steps_bits() {
+    let runtime = long_context_runtime();
+    let kernels = RowExactTreeAttentionKernels::declare().expect("the kernels declare");
+    for context_length in [1_000, 20_480, 61_440] {
+        let case = AttentionCase::random_of_shape(
+            DENSE_TARGET_SHAPE,
+            context_length,
+            &DENSE_EIGHT_ROW_TREE,
+        );
+        let tree_output = case.tree_output(&runtime, &kernels);
+        for row in 0..DENSE_EIGHT_ROW_TREE.len() {
+            assert_eq!(
+                row_of(&runtime, &tree_output, row),
+                case.one_row_step_output(&runtime, &kernels, row),
+                "dense 8-row tree after {context_length} keys: row {row} must equal its one-row step"
+            );
+        }
+        eprintln!(
+            "[row-exact-tree-attention] dense 8-row tree after {context_length} keys: every row equals its one-row step"
+        );
+    }
+}
+
+/// One synthetic layer at 61,440 keys needs more than the 512 MB test limit.
+fn long_context_runtime() -> MlxRuntime {
+    MlxRuntime::initialize(
+        MlxMemoryLimits::new(8 * 1024 * 1024 * 1024, 512 * 1024 * 1024)
+            .expect("the long-context attention limits are valid"),
+    )
+    .expect("the direct MLX runtime initializes")
+}
+
 /// What a dense target's full-attention layers cost a draft round and a
 /// plain token each way, over the 27B's 16 such layers: MLX's attention for
 /// one row, for 16 rows in one masked call (not row-exact), and in the
@@ -97,10 +159,14 @@ fn should_give_every_row_of_a_dense_targets_tree_its_one_row_steps_bits() {
 fn should_time_a_dense_targets_tree_against_mlx_one_call_and_exact_groups() {
     const DENSE_FULL_ATTENTION_LAYER_COUNT: f64 = 16.0;
     const MOST_ROWS_AN_EXACT_MLX_CALL_TAKES: usize = 5;
-    let runtime = direct_mlx_runtime();
+    // Sixteen layers of a 61,440-key slab do not fit in the 512 MB test limit.
+    let runtime = long_context_runtime();
     let kernels = RowExactTreeAttentionKernels::declare().expect("the kernels declare");
     let row_count = DENSE_TREE.len();
-    for context_length in [2_048, 10_240, 32_768] {
+    // 20_480 and 61_440 are the lengths where a drafted Bonsai 2.5 reply was
+    // seen to fall to about 12 tokens a second. The shorter lengths stay so
+    // the same run shows whether the cost stays on the key-read line.
+    for context_length in [2_048, 10_240, 20_480, 32_768, 61_440] {
         let case = AttentionCase::random_of_shape(DENSE_TARGET_SHAPE, context_length, &DENSE_TREE);
         let token_count = context_length + row_count as i32;
         let slab_shape = [

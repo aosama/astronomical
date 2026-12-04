@@ -122,6 +122,9 @@ impl TreeRowChains {
 pub struct UploadedTreeRowChains {
     row_chains: MlxArray,
     chain_lengths: MlxArray,
+    /// The same lengths as the GPU array, kept on the host so a verify round
+    /// can pick each row's chunk width without reading device memory back.
+    host_chain_lengths: Vec<i32>,
     maximum_chain: i32,
     row_count: i32,
 }
@@ -141,6 +144,11 @@ impl UploadedTreeRowChains {
         self.maximum_chain
     }
 
+    /// How many rows each chain holds, the row itself included.
+    pub fn host_chain_lengths(&self) -> &[i32] {
+        &self.host_chain_lengths
+    }
+
     pub fn row_count(&self) -> i32 {
         self.row_count
     }
@@ -153,6 +161,7 @@ impl TreeRowChains {
             row_chains: runtime
                 .array_from_i32(&self.row_chains, &[row_count, self.maximum_chain])?,
             chain_lengths: runtime.array_from_i32(&self.chain_lengths, &[row_count])?,
+            host_chain_lengths: self.chain_lengths.clone(),
             maximum_chain: self.maximum_chain,
             row_count,
         })

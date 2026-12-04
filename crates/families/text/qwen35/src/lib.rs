@@ -100,7 +100,8 @@ pub use qwen3_5_core::model_math::gated_delta_tree::{TreeRowChains, UploadedTree
 #[cfg(feature = "direct-mlx")]
 #[doc(hidden)]
 pub use qwen3_5_core::model_math::row_exact_tree_attention::{
-    RowExactTreeAttentionInputs, RowExactTreeAttentionKernels, row_exact_tree_attention,
+    RowExactTreeAttentionInputs, RowExactTreeAttentionKernels, chunk_key_count_for_token_position,
+    chunk_key_counts_for_rows, launched_row_exact_tree_attention, row_exact_tree_attention,
 };
 
 pub use qwen3_5_core::decoder::{
