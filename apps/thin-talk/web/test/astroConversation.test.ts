@@ -102,6 +102,19 @@ test("should_hand_over_any_file_from_the_paper_button_and_leave_the_field_alone_
   assert.deepEqual(kinds, ["file", "file"]);
 });
 
+test("should_add_only_the_files_place_after_words_the_person_already_typed", async () => {
+  const { host } = bootJourney(undefined, { astroProfile: MET_ASTRO_PROFILE, models: [TOOL_CAPABLE_MODEL] });
+  host.handedOverFile = { path: "~/Documents/English/essay.docx", text: "" };
+  await waitUntilReady();
+  const field = document.querySelector<HTMLTextAreaElement>("#composer-input")!;
+  field.value = "Fix the grammar in ";
+  document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-read]")!.click();
+  await waitFor(() => field.value === "Fix the grammar in ~/Documents/English/essay.docx", "only the file's place after the typed words");
+  field.value = "   ";
+  document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-look]")!.click();
+  await waitFor(() => field.value === "Describe this photo: ~/Documents/English/essay.docx", "spaces alone count as an empty field");
+});
+
 test("should_hide_the_eye_and_paper_buttons_for_a_model_that_cannot_use_tools_but_keep_draw", async () => {
   bootJourney(undefined, { astroProfile: MET_ASTRO_PROFILE });
   await waitUntilReady();

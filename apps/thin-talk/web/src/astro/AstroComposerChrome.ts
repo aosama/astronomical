@@ -21,7 +21,8 @@ const HAND_OVER_BY_LAUNCHER_SKILL: Readonly<Record<string, { kind: "file" | "pic
  *
  * The eye and paper buttons open the open panel at once, and the picked
  * file's place goes into the field after the starter words ("Summarise this
- * file: ~/Documents/essay.docx"), so the person sees exactly what they handed
+ * file: ~/Documents/essay.docx"), or after the words the person already
+ * typed (AstroCompanion), so the person sees exactly what they handed
  * over and the model reads an ordinary message naming a file. They no longer
  * depend on the model choosing to open a picker. Draw fills the field with
  * its starter question (SkillCard.ts).
@@ -32,6 +33,7 @@ export class AstroComposerChrome {
   private readonly hasImageModel: () => Promise<boolean>;
   private readonly onNeedsImageModel: () => void;
   private readonly chooseFileToHandOver: (kind: "file" | "picture") => Promise<Record<string, string>>;
+  private readonly onHandedOverFile: (starterWords: string, chosenPath: string) => void;
   private isShown = false;
 
   public constructor(init: {
@@ -44,12 +46,16 @@ export class AstroComposerChrome {
     /** Shows the host's open panel for the shown conversation and answers as
      * `SessionBridge.chooseFileToHandOver` does. */
     chooseFileToHandOver: (kind: "file" | "picture") => Promise<Record<string, string>>;
+    /** A file was handed over: its place, and the starter words for an
+     * empty field. */
+    onHandedOverFile: (starterWords: string, chosenPath: string) => void;
   }) {
     this.launchers = init.launchers;
     this.onStarterPrompt = init.onStarterPrompt;
     this.hasImageModel = init.hasImageModel;
     this.onNeedsImageModel = init.onNeedsImageModel;
     this.chooseFileToHandOver = init.chooseFileToHandOver;
+    this.onHandedOverFile = init.onHandedOverFile;
     this.launchers.addEventListener("click", (clickEvent) => void this.launch(clickEvent));
   }
 
@@ -106,7 +112,7 @@ export class AstroComposerChrome {
     const handOverAnswer = await this.chooseFileToHandOver(kind).catch(() => ({}) as Record<string, string>);
     const chosenPath = handOverAnswer["path"];
     if (handOverAnswer["outcome"] === "chosen" && chosenPath !== undefined && chosenPath.length > 0) {
-      this.onStarterPrompt(`${starterWords}: ${chosenPath}`);
+      this.onHandedOverFile(starterWords, chosenPath);
     }
   }
 }
