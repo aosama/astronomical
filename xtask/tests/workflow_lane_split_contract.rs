@@ -452,6 +452,15 @@ fn should_keep_the_standalone_builds_out_of_the_build_job() {
         run_text_of(daemon_step, "daemon-standalone-build")
             .contains("cargo build --locked --bins -p astronomical-daemon")
     );
+    let native_archive_step = find_step_by_name(
+        &nightly_daemon_steps,
+        "Provision verified native dependencies",
+    );
+    assert!(
+        run_text_of(native_archive_step, "native-archive-provisioning")
+            .contains("cargo xtask bootstrap-native-dependencies"),
+        "every direct-mlx check builds MLX from the pinned native archives"
+    );
     let crate_check_step = find_step_by_name(
         &nightly_daemon_steps,
         "Check each crate on its own features",
