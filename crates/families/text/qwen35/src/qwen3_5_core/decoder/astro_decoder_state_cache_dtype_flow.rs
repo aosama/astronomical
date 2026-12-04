@@ -249,7 +249,7 @@ pub fn expert_projection_output_dtype(
 ) -> Result<MlxDtype, TextExecutionError> {
     if matches!(
         expert_layer_plan.quantization_mode_for_projection(projection_name),
-        QuantizationMode::NativeBfloat16 | QuantizationMode::Jangtq2Codebook
+        QuantizationMode::Unquantized | QuantizationMode::Jangtq2Codebook
     ) {
         return promote_floating_dtypes(activation_dtype, MlxDtype::BFloat16);
     }

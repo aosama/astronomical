@@ -432,7 +432,7 @@ pub(super) fn append_qwen3_5_linear_attention_tensor_profiles(
 
 /// Appends the tensor profiles for one quantized module.
 ///
-/// The codec decides the shape source: affine and native-bfloat16 profiles
+/// The codec decides the shape source: affine and unquantized profiles
 /// derive from the MLX affine grid exactly as before, while a jangtq2
 /// codebook profile delegates wholly to the jangtq2 family's tensor
 /// contract — this function never derives codebook shapes itself.
@@ -453,12 +453,12 @@ pub fn append_qwen3_5_quantized_affine_tensor_profiles(
         );
     }
     if quantization_profile.is_unquantized() {
-        let mut native_bfloat16_weight_shape = leading_dimensions.to_vec();
-        native_bfloat16_weight_shape.push(input_dimension);
+        let mut unquantized_weight_shape = leading_dimensions.to_vec();
+        unquantized_weight_shape.push(input_dimension);
         tensor_profiles.push(qwen3_5_tensor_profile(
             format!("{tensor_prefix}.weight"),
             TensorDtype::ModelFloat,
-            native_bfloat16_weight_shape,
+            unquantized_weight_shape,
         ));
         return Ok(());
     }

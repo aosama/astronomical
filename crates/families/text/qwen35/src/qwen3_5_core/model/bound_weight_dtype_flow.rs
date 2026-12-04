@@ -279,7 +279,7 @@ fn dense_contract(projection: &Qwen3_5DenseProjection) -> AffineDtypeContract {
 /// Reduces one bound affine weight to the shared replay's dtype contract.
 fn affine_contract(affine_weights: &Qwen3_5AffineWeights) -> AffineDtypeContract {
     match affine_weights {
-        Qwen3_5AffineWeights::NativeBfloat16 { weight } => AffineDtypeContract::Native {
+        Qwen3_5AffineWeights::Unquantized { weight } => AffineDtypeContract::Native {
             weight: weight.dtype(),
         },
         Qwen3_5AffineWeights::Jangtq2Codebook { .. } => AffineDtypeContract::Jangtq2Codebook,

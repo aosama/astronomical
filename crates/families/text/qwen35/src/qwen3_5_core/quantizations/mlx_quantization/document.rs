@@ -81,7 +81,7 @@ impl ModuleQuantizationProfile {
     }
 
     /// Creates an affine profile, the codec for every storage the stock
-    /// affine loader understands (including `bits = 0` native bfloat16).
+    /// affine loader understands (including `bits = 0` unquantized modules).
     ///
     /// Building profiles exclusively through the constructors keeps the
     /// codec/group-size invariant (codebook profiles always carry

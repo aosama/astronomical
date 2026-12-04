@@ -86854,7 +86854,7 @@
     },
     {
       "file": "crates/families/text/qwen35/src/qwen3_5_core/decoder/astro_decoder_state_cache_dtype_flow_tests.rs",
-      "function": "native_bfloat16_expert_layer_plan",
+      "function": "unquantized_expert_layer_plan",
       "line": 84,
       "cyclomatic": 1.0,
       "coverage": null,
@@ -87502,7 +87502,7 @@
     },
     {
       "file": "crates/families/text/qwen35/src/qwen3_5_core/model/base.rs",
-      "function": "Qwen3_5ModelBase::native_bfloat16_linear",
+      "function": "Qwen3_5ModelBase::unquantized_linear",
       "line": 437,
       "cyclomatic": 3.0,
       "coverage": null,
@@ -97528,7 +97528,7 @@
     },
     {
       "file": "crates/families/text/qwen35/src/qwen3_5_text/expert_streaming/expert_pager/complete_page_multiplication_tests.rs",
-      "function": "native_bfloat16_projection",
+      "function": "unquantized_projection",
       "line": 37,
       "cyclomatic": 1.0,
       "coverage": null,
@@ -98176,7 +98176,7 @@
     },
     {
       "file": "crates/families/text/qwen35/src/qwen3_5_text/expert_streaming/paged_expert_weights.rs",
-      "function": "take_native_bfloat16_projection",
+      "function": "take_unquantized_projection",
       "line": 73,
       "cyclomatic": 3.0,
       "coverage": null,
@@ -104017,7 +104017,7 @@
     },
     {
       "file": "crates/families/text/qwen35/src/qwen3_5_text/model/paged_execution.rs",
-      "function": "Qwen3_5Model::project_through_native_bfloat16",
+      "function": "Qwen3_5Model::project_through_unquantized",
       "line": 537,
       "cyclomatic": 3.0,
       "coverage": null,
@@ -152356,7 +152356,7 @@
     },
     {
       "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5_moe/resident_gate_up_fusion.rs",
-      "function": "compare_native_bfloat16_routes",
+      "function": "compare_unquantized_routes",
       "line": 40,
       "cyclomatic": 2.0,
       "coverage": null,

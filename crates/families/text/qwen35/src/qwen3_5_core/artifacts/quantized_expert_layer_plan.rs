@@ -159,7 +159,7 @@ pub fn projection_storage_contract(
             quantization_bits: 0,
             quantization_group_size: 0,
             parameter_names: &["weight"],
-            quantization_mode: QuantizationMode::NativeBfloat16,
+            quantization_mode: QuantizationMode::Unquantized,
         });
     }
     if projection_quantization_profile.is_jangtq2_codebook() {
@@ -217,9 +217,9 @@ pub fn layer_quantization_mode(
 ) -> QuantizationMode {
     if projection_quantization_modes
         .iter()
-        .all(|quantization_mode| *quantization_mode == QuantizationMode::NativeBfloat16)
+        .all(|quantization_mode| *quantization_mode == QuantizationMode::Unquantized)
     {
-        QuantizationMode::NativeBfloat16
+        QuantizationMode::Unquantized
     } else if projection_quantization_modes
         .iter()
         .all(|quantization_mode| *quantization_mode == QuantizationMode::Jangtq2Codebook)
