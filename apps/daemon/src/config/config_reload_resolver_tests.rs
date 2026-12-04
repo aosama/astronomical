@@ -3,7 +3,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::{ResolvedRuntimeConfigError, ResolvedRuntimeConfigResolver};
+use crate::{
+    ConfigReloadDecision, ConfigReloadDiff, ResolvedRuntimeConfigError,
+    ResolvedRuntimeConfigResolver,
+};
 
 #[test]
 fn should_resolve_reload_config_from_the_config_file() {
@@ -418,6 +421,81 @@ fn should_prefer_the_automatic_library_copy_when_the_same_identity_exists_elsewh
         resolved_config.discovered_models[0].model_directory,
         automatic_model_directory
     );
+}
+
+#[test]
+fn should_not_replace_the_worker_when_idle_unload_is_saved_at_its_default() {
+    // The same home keeps discovery and paths fixed, so only the document
+    // digest can move the generation. An explicit 60 must not.
+    let home_directory = tempfile::tempdir().expect("temporary home should be created");
+    write_idle_unload_seconds(home_directory.path(), None);
+    let omitted = development_resolver(home_directory.path())
+        .load()
+        .expect("an omitted idle span should resolve");
+    write_idle_unload_seconds(home_directory.path(), Some(60));
+    let explicit_default = development_resolver(home_directory.path())
+        .load()
+        .expect("an explicit idle default should resolve");
+
+    assert_eq!(omitted.idle_model_unload_seconds, 60);
+    assert_eq!(explicit_default.idle_model_unload_seconds, 60);
+    assert_eq!(
+        omitted.configuration_generation,
+        explicit_default.configuration_generation
+    );
+    match ConfigReloadDiff::compare(&omitted, &explicit_default) {
+        ConfigReloadDecision::NoWorkerRestart {
+            reloaded_fields, ..
+        } => assert!(
+            reloaded_fields.is_empty(),
+            "saving the default must list no change, got {reloaded_fields:?}"
+        ),
+        other => panic!("saving idle unload at 60 must keep the worker, got {other:?}"),
+    }
+}
+
+#[test]
+fn should_give_a_new_generation_when_idle_unload_leaves_its_default() {
+    let home_directory = tempfile::tempdir().expect("temporary home should be created");
+    write_idle_unload_seconds(home_directory.path(), None);
+    let omitted = development_resolver(home_directory.path())
+        .load()
+        .expect("an omitted idle span should resolve");
+    write_idle_unload_seconds(home_directory.path(), Some(0));
+    let explicit_zero = development_resolver(home_directory.path())
+        .load()
+        .expect("an explicit zero idle span should resolve");
+
+    assert_eq!(explicit_zero.idle_model_unload_seconds, 0);
+    assert_ne!(
+        omitted.configuration_generation,
+        explicit_zero.configuration_generation
+    );
+    match ConfigReloadDiff::compare(&omitted, &explicit_zero) {
+        ConfigReloadDecision::NoWorkerRestart {
+            reloaded_fields, ..
+        } => assert_eq!(reloaded_fields, ["idle_model_unload_seconds".to_owned()]),
+        other => panic!("leaving the idle default must reload in place, got {other:?}"),
+    }
+}
+
+fn write_idle_unload_seconds(home_directory: &Path, idle_unload_seconds: Option<u64>) {
+    write_development_config(home_directory, &[]);
+    let Some(idle_unload_seconds) = idle_unload_seconds else {
+        return;
+    };
+    let config_file_path = home_directory.join(".astronomical-dev").join("config.json");
+    let mut config_document: serde_json::Value = serde_json::from_slice(
+        &fs::read(&config_file_path).expect("the written config should be readable"),
+    )
+    .expect("the written config should be JSON");
+    config_document["runtime"]["idle_model_unload_seconds"] =
+        serde_json::json!(idle_unload_seconds);
+    fs::write(
+        &config_file_path,
+        serde_json::to_vec(&config_document).expect("the idle-unload config should serialize"),
+    )
+    .expect("the idle-unload config should be written");
 }
 
 fn development_resolver(config_home_directory: &Path) -> ResolvedRuntimeConfigResolver {
