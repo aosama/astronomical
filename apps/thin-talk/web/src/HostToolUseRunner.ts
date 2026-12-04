@@ -13,7 +13,7 @@ export async function runHostToolUse(
   toolLabel: string,
   context: ToolCallContext,
   signal: AbortSignal,
-): Promise<Exclude<HostToolUse, { outcome: "refused" | "nothingChosen" | "cancelled" | "unavailable" }>> {
+): Promise<Exclude<HostToolUse, { outcome: "refused" | "cancelled" | "unavailable" }>> {
   if (context.conversationID == null) {
     throw new Error(`"${toolLabel}" is not available because no conversation is open. Continue without it.`);
   }
@@ -22,5 +22,5 @@ export async function runHostToolUse(
   if (unfinished !== null) {
     throw unfinished;
   }
-  return hostToolUse as Exclude<HostToolUse, { outcome: "refused" | "nothingChosen" | "cancelled" | "unavailable" }>;
+  return hostToolUse as Exclude<HostToolUse, { outcome: "refused" | "cancelled" | "unavailable" }>;
 }

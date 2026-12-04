@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { ToolOutput } from "../src/ConversationTool";
 import type { SessionBridge } from "../src/SessionBridge";
 import { astroInstructions } from "../src/astro/AstroRole";
+import { ImageDescriber } from "../src/workfolder/ImageDescriber";
 import { WorkFolderControl } from "../src/workfolder/WorkFolderControl";
 import { COMMAND_TOOL_NAME, workFolderTools } from "../src/workfolder/WorkFolderTools";
 
@@ -27,15 +28,24 @@ function answeringBridge(hostAnswer: Record<string, string>): { bridge: SessionB
 const NO_STOP = new AbortController().signal;
 const IN_A_CONVERSATION = { conversationID: "c1", modelID: "fake-chat-model" };
 
-function toolNamed(toolName: string, bridge: SessionBridge) {
-  const tool = workFolderTools(bridge).find((offeredTool) => offeredTool.name === toolName);
+/** A describer whose daemon has these vision models and describes every
+ * picture the same way. */
+function describerWith(visionModelIDs: string[]): ImageDescriber {
+  return new ImageDescriber({
+    fetchVisionModelIDs: async () => visionModelIDs,
+    describeImage: async (request) => `${request.question} A bar chart.`,
+  });
+}
+
+function toolNamed(toolName: string, bridge: SessionBridge, visionModelIDs: string[] = ["fake-chat-model"]) {
+  const tool = workFolderTools(bridge, describerWith(visionModelIDs)).find((offeredTool) => offeredTool.name === toolName);
   assert.ok(tool, `the ${toolName} tool is offered`);
   return tool;
 }
 
-test("should_offer_the_seven_tools_by_the_names_models_already_know", () => {
-  const tools = workFolderTools(answeringBridge({}).bridge);
-  assert.deepEqual(tools.map((tool) => tool.name), ["read", "write", "edit", "ls", "grep", "bash", "fetch"]);
+test("should_offer_the_seven_tools_by_the_names_models_already_know_and_the_file_picker", () => {
+  const tools = workFolderTools(answeringBridge({}).bridge, describerWith([]));
+  assert.deepEqual(tools.map((tool) => tool.name), ["read", "write", "edit", "ls", "grep", "bash", "fetch", "choose_file"]);
   assert.ok(tools.some((tool) => tool.name === COMMAND_TOOL_NAME));
   // Every one runs on its own, so two edits of one file cannot race.
   assert.equal(tools.every((tool) => tool.needsUserAttention === true), true);
@@ -61,6 +71,12 @@ test("should_show_a_picture_the_host_read_to_a_model_that_can_see", async () => 
   const { bridge } = answeringBridge({ outcome: "done", text: "The picture is attached.", imageBase64: "iVBO", imageMimeType: "image/png" });
   const output = (await toolNamed("read", bridge).execute({ path: "chart.png" }, NO_STOP, IN_A_CONVERSATION)) as ToolOutput;
   assert.deepEqual(output, { text: "The picture is attached.", imageForModel: { base64: "iVBO", mimeType: "image/png" } });
+});
+
+test("should_describe_a_picture_the_host_read_in_words_for_a_model_that_cannot_see", async () => {
+  const { bridge } = answeringBridge({ outcome: "done", text: "The picture is attached.", imageBase64: "iVBO", imageMimeType: "image/png" });
+  const output = await toolNamed("read", bridge, ["fake-vision-model"]).execute({ path: "chart.png" }, NO_STOP, IN_A_CONVERSATION);
+  assert.equal(output, "What fake-vision-model sees in chart.png:\n\nDescribe this image in detail. A bar chart.");
 });
 
 test("should_report_a_refusal_a_stop_and_a_failure_as_steps_that_did_not_happen", async () => {

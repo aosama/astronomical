@@ -36,8 +36,9 @@ export class FakeSessionHost {
   public exportSaveAnswer: { outcome: "saved"; fileName: string } | { outcome: "cancelled" } | "fails" = { outcome: "saved", fileName: "Exported.pdf" };
   /** Every file the page asked the host to save, as it sent it. */
   public readonly receivedExports: Record<string, unknown>[] = [];
-  public chosenTextFile: { fileName: string; text: string } | null = null;
-  public chosenImageFile: { fileName: string; base64: string; mimeType: string } | null = null;
+  /** The file the person picks in the handover panel, and what `read`
+   * finds there; null is a cancelled panel. */
+  public handedOverFile: { path: string; text: string } | null = null;
 
   public constructor(
     private readonly resolveCall: (callId: string, payload: unknown) => void,
@@ -120,6 +121,10 @@ export class FakeSessionHost {
         return this.useHostTool(payload);
       case "cancelHostToolCall":
         return null;
+      case "chooseFileToHandOver":
+        return this.handedOverFile != null ? { outcome: "chosen", path: this.handedOverFile.path } : { outcome: "nothingChosen" };
+      case "useWorkFolderTool":
+        return this.useWorkFolderTool(payload);
       case "saveExport":
         this.receivedExports.push(payload as Record<string, unknown>);
         if (this.exportSaveAnswer === "fails") {
@@ -138,17 +143,24 @@ export class FakeSessionHost {
     }
   }
 
-  /** Answers like ThinTalkToolHost: the sheet's answer, then the panel's. */
+  /** Answers like ThinTalkToolHost: the sheet's answer. */
   private useHostTool(payload: unknown): unknown {
     if (!this.toolApprovalAnswer) {
       return { outcome: "refused" };
     }
     const toolName = typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>)["toolName"] : null;
-    if (toolName === "search_conversations") {
-      return { outcome: "approved" };
+    return toolName === "search_conversations" ? { outcome: "approved" } : { outcome: "unavailable", reason: "this tool is not available in this conversation" };
+  }
+
+  /** Answers `read` of the handed-over file, as WorkFolderToolHost does
+   * without a sheet; anything else is a tool this fake does not run. */
+  private useWorkFolderTool(payload: unknown): unknown {
+    const toolUse = typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>) : {};
+    const readPath = (toolUse["arguments"] as Record<string, unknown> | undefined)?.["path"];
+    if (toolUse["toolName"] === "read" && this.handedOverFile != null && readPath === this.handedOverFile.path) {
+      return { outcome: "done", text: this.handedOverFile.text };
     }
-    const chosenFile = toolName === "describe_image" ? this.chosenImageFile : this.chosenTextFile;
-    return chosenFile != null ? { outcome: "chosen", ...chosenFile } : { outcome: "nothingChosen" };
+    return { outcome: "unavailable", reason: "the fake host runs only read of the handed-over file" };
   }
 
   private list(): unknown[] {

@@ -113,8 +113,17 @@ final class WorkFolderToolHost {
   /// file is handed over to the conversation, so Astro may read it where it
   /// is without a sheet (the pick is the permission). The answer is
   /// `chosen` with the file's place as the person reads it, `nothingChosen`
-  /// when the panel was cancelled, or `unavailable` with why.
+  /// when the person cancelled the panel, `cancelled` when the page stopped,
+  /// or `unavailable` with why.
   func chooseFileToHandOver(picturesOnly: Bool, conversationID: String, callID: String) async -> [String: String] {
+    await approvalSheets.during(callID: callID) {
+      await handOverStoppable(picturesOnly: picturesOnly, conversationID: conversationID, callID: callID)
+    }
+  }
+
+  /// A stop from the page (the turn of `choose_file` ending) closes the
+  /// panel and answers `cancelled`.
+  private func handOverStoppable(picturesOnly: Bool, conversationID: String, callID: String) async -> [String: String] {
     guard canReachThePersonsFiles else {
       return ["outcome": "unavailable", "reason": "this version of Astronomical cannot reach files on this Mac"]
     }
@@ -132,7 +141,7 @@ final class WorkFolderToolHost {
       ? "Choose a photo for Astro to look at. It stays where it is."
       : "Choose a file for Astro to read. It stays where it is, and Astro asks before changing it."
     guard let pickedURL = await approvalSheets.choose(with: openPanel, in: window, callID: callID) else {
-      return ["outcome": "nothingChosen"]
+      return ["outcome": approvalSheets.wasStopped(callID: callID) ? "cancelled" : "nothingChosen"]
     }
     let resolvedPath = WorkFolder.resolvedPath(of: pickedURL)
     do {

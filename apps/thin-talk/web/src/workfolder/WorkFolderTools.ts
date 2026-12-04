@@ -1,6 +1,9 @@
 import type { ConversationTool, ToolCallContext, ToolOutput, ToolParametersSchema } from "../ConversationTool";
 import type { SessionBridge } from "../SessionBridge";
 import { errorForUnfinishedToolUse } from "../roles/HostAnswer";
+import { ChooseFileTool } from "./ChooseFileTool";
+import type { ImageDescriber } from "./ImageDescriber";
+import { workFolderToolOutput } from "./WorkFolderToolOutput";
 
 /** A tool that asks may wait for the person as long as they take, and a
  * command may then run for minutes; this bounds a call nobody answers. */
@@ -22,7 +25,7 @@ interface WorkFolderToolDefinition {
  * licence), with only the limits changed to this app's. That is deliberate:
  * small local models used these exact definitions correctly in trials and
  * failed with invented ones, and a model that has met these tools elsewhere
- * already knows them. `fetch` is this app's own.
+ * already knows them. `fetch` and `choose_file` are this app's own.
  */
 const WORK_FOLDER_TOOL_DEFINITIONS: readonly WorkFolderToolDefinition[] = [
   {
@@ -164,13 +167,15 @@ class WorkFolderTool implements ConversationTool {
    * write lost the earlier change, and any of them may ask on a sheet. */
   public readonly needsUserAttention = true;
   private readonly bridge: SessionBridge;
+  private readonly imageDescriber: ImageDescriber;
 
-  public constructor(definition: WorkFolderToolDefinition, bridge: SessionBridge) {
+  public constructor(definition: WorkFolderToolDefinition, bridge: SessionBridge, imageDescriber: ImageDescriber) {
     this.name = definition.name;
     this.label = definition.label;
     this.description = definition.description;
     this.parameters = definition.parameters;
     this.bridge = bridge;
+    this.imageDescriber = imageDescriber;
   }
 
   public async execute(toolArguments: Record<string, unknown>, signal: AbortSignal, context: ToolCallContext): Promise<string | ToolOutput> {
@@ -179,26 +184,15 @@ class WorkFolderTool implements ConversationTool {
     }
     const hostAnswer = await this.bridge.useWorkFolderTool(this.name, toolArguments, context.conversationID, signal);
     if (hostAnswer["outcome"] === "done") {
-      return WorkFolderTool.outputFrom(hostAnswer);
+      const placeName = typeof toolArguments["path"] === "string" ? toolArguments["path"] : "the file";
+      return workFolderToolOutput(hostAnswer, { imageDescriber: this.imageDescriber, placeName, question: "" }, context, signal);
     }
     throw errorForUnfinishedToolUse(this.label, { outcome: hostAnswer["outcome"] ?? "failed", reason: hostAnswer["reason"] }) ?? new Error(`"${this.label}" did not work.`);
-  }
-
-  private static outputFrom(hostAnswer: Record<string, string>): string | ToolOutput {
-    const resultText = hostAnswer["text"] ?? "";
-    const imageBase64 = hostAnswer["imageBase64"];
-    const imageMimeType = hostAnswer["imageMimeType"];
-    if (hostAnswer["ranUnsuccessfully"] === "true") {
-      return { text: resultText, ranUnsuccessfully: true };
-    }
-    if (imageBase64 === undefined || imageMimeType === undefined) {
-      return resultText;
-    }
-    return { text: resultText, imageForModel: { base64: imageBase64, mimeType: imageMimeType } };
   }
 }
 
 /** Every work folder tool, for the conversation's catalog. */
-export function workFolderTools(bridge: SessionBridge): ConversationTool[] {
-  return WORK_FOLDER_TOOL_DEFINITIONS.map((definition) => new WorkFolderTool(definition, bridge));
+export function workFolderTools(bridge: SessionBridge, imageDescriber: ImageDescriber): ConversationTool[] {
+  const definedTools: ConversationTool[] = WORK_FOLDER_TOOL_DEFINITIONS.map((definition) => new WorkFolderTool(definition, bridge, imageDescriber));
+  return [...definedTools, new ChooseFileTool(bridge, imageDescriber)];
 }

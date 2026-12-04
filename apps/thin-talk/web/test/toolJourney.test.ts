@@ -88,37 +88,36 @@ test("should_disable_the_switch_after_moving_to_a_model_without_tools_and_restor
   assert.equal(toolsSwitch()?.getAttribute("aria-checked"), "true", "the reader's choice was kept");
 }, { timeout: 30_000 });
 
-test("should_read_a_file_the_reader_allows_and_chooses", async () => {
+test("should_read_a_file_the_reader_chooses_where_it_is_and_tell_the_model_its_place", async () => {
   const fileThenAnswer = [
-    [toolCallLine("call-1", "read_file", "{}"), chunkLine({}, "tool_calls"), "data: [DONE]"],
+    [toolCallLine("call-1", "choose_file", "{}"), chunkLine({}, "tool_calls"), "data: [DONE]"],
     [chunkLine({ content: "Your file is a sonnet." }, "stop"), "data: [DONE]"],
   ];
   const { daemon, host } = bootJourney(undefined, { models: [TOOL_CAPABLE_MODEL], chatReplySequence: fileThenAnswer });
-  host.chosenTextFile = { fileName: "sonnet-18.txt", text: "Shall I compare thee to a summer's day?" };
+  host.handedOverFile = { path: "~/Documents/sonnet-18.txt", text: "Shall I compare thee to a summer's day?" };
   await waitUntilReady();
   sendUserMessage("Read my sonnet file.");
   await waitFor(() => toolStepRows()[0]?.dataset.state === "succeeded", "the file step to finish");
   const followUpMessages = daemon.chatRequestBodies()[1]?.["messages"] as { role: string; content: string }[];
-  assert.match(followUpMessages[followUpMessages.length - 1]?.content ?? "", /Contents of sonnet-18\.txt:[\s\S]*summer's day/);
-  const hostToolRequest = host.receivedRequests.find((request) => request.op === "useHostTool");
+  assert.match(followUpMessages[followUpMessages.length - 1]?.content ?? "", /The person chose ~\/Documents\/sonnet-18\.txt\.[\s\S]*summer's day/);
+  const handOverRequest = host.receivedRequests.find((request) => request.op === "chooseFileToHandOver");
   const savedConversationIDs = host.receivedRequests.filter((request) => request.op === "save").map((request) => (request.payload as { id: string }).id);
-  assert.equal((hostToolRequest?.payload as { conversationID: string }).conversationID, savedConversationIDs[0], "the approval is asked for the open conversation");
+  assert.equal((handOverRequest?.payload as { conversationID: string }).conversationID, savedConversationIDs[0], "the file is handed over to the open conversation");
 }, { timeout: 30_000 });
 
-test("should_tell_the_model_when_the_reader_does_not_allow_the_file", async () => {
+test("should_tell_the_model_when_the_reader_chooses_nothing", async () => {
   const fileThenAnswer = [
-    [toolCallLine("call-1", "read_file", "{}"), chunkLine({}, "tool_calls"), "data: [DONE]"],
+    [toolCallLine("call-1", "choose_file", "{}"), chunkLine({}, "tool_calls"), "data: [DONE]"],
     [chunkLine({ content: "Understood." }, "stop"), "data: [DONE]"],
   ];
   const { daemon, host } = bootJourney(undefined, { models: [TOOL_CAPABLE_MODEL], chatReplySequence: fileThenAnswer });
-  host.toolApprovalAnswer = false;
   await waitUntilReady();
   sendUserMessage("Read my file.");
-  await waitFor(() => toolStepRows()[0]?.dataset.state === "failed", "the refused step");
-  await waitFor(() => daemon.chatRequestBodies().length === 2, "the model to hear about the refusal");
+  await waitFor(() => toolStepRows()[0]?.dataset.state === "failed", "the step with nothing chosen");
+  await waitFor(() => daemon.chatRequestBodies().length === 2, "the model to hear nothing was chosen");
   const followUpMessages = daemon.chatRequestBodies()[1]?.["messages"] as { content: string }[];
-  assert.match(followUpMessages[followUpMessages.length - 1]?.content ?? "", /chose not to allow/);
-  assert.equal(host.receivedRequests.filter((request) => request.op === "useHostTool").length, 1, "one sheet, and the model was told not to ask again");
+  assert.match(followUpMessages[followUpMessages.length - 1]?.content ?? "", /did not choose anything/);
+  assert.equal(host.receivedRequests.filter((request) => request.op === "useWorkFolderTool").length, 0, "nothing is read when nothing was chosen");
 }, { timeout: 30_000 });
 
 const IMAGE_MODEL = { id: "FLUX.2-klein-4B", input_modalities: ["text"], supported_endpoints: ["/v1/images/generations"] };
