@@ -31,7 +31,7 @@ fn catalog_entry(
     entry_value
 }
 
-fn ladder_catalog() -> DownloadCatalog {
+fn suggestion_catalog() -> DownloadCatalog {
     let catalog_document = serde_json::json!({
         "schema_version": 5,
         "entries": [
@@ -41,7 +41,7 @@ fn ladder_catalog() -> DownloadCatalog {
         ]
     });
     DownloadCatalog::parse_json(&catalog_document.to_string())
-        .expect("the ladder catalog should parse")
+        .expect("the suggestion catalog should parse")
 }
 
 async fn catalog_suggestions_with_ceiling(mlx_memory_ceiling_bytes: u64) -> serde_json::Value {
@@ -49,7 +49,7 @@ async fn catalog_suggestions_with_ceiling(mlx_memory_ceiling_bytes: u64) -> serd
     scripted_executor.health_snapshot.mlx_memory_ceiling_bytes = mlx_memory_ceiling_bytes;
     let application = astronomical_daemon::build_application_with_download_catalog(
         scripted_executor,
-        ladder_catalog(),
+        suggestion_catalog(),
     );
     let catalog_response = get_response(&application, "/v1/library/catalog").await;
     assert_eq!(catalog_response.status(), StatusCode::OK);

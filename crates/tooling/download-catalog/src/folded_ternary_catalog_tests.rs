@@ -88,6 +88,35 @@ fn should_recommend_the_bonsai_2b_as_the_chat_get_started_pick() {
     assert_eq!(chat_pick_id, Some("prism-ml/Ternary-Bonsai-2-2B-mlx-2bit"));
 }
 
+/// Most Macs that run Astronomical have about 8 GB to spare for a model. The
+/// Models page offers them Bonsai 2 9B, which runs entirely in that memory,
+/// rather than the 2B newcomers start with; the 9B never becomes that
+/// first-run pick.
+#[test]
+fn should_suggest_the_bonsai_2_9b_to_a_mac_with_8_gb_for_models_that_has_the_2b() {
+    const EIGHT_GIGABYTES: u64 = 8 * 1_073_741_824;
+    let download_catalog =
+        DownloadCatalog::load_bundled().expect("the shipped bundled catalog should parse");
+    let bonsai_9b_entry = shipped_entry(&download_catalog, "prism-ml/Ternary-Bonsai-2-9B-mlx-2bit");
+    assert!(bonsai_9b_entry.suggested_on_models_page() && !bonsai_9b_entry.get_started());
+
+    let claimed_huggingface_ids =
+        std::collections::BTreeSet::from(["prism-ml/Ternary-Bonsai-2-2B-mlx-2bit".to_owned()]);
+    let suggestions = crate::suggest_models(&crate::SuggestionInputs {
+        entries: download_catalog.entries(),
+        claimed_huggingface_ids: &claimed_huggingface_ids,
+        serving_ceiling_bytes: Some(EIGHT_GIGABYTES),
+    });
+
+    assert_eq!(
+        suggestions
+            .first()
+            .map(|suggestion| suggestion.huggingface_id.as_str()),
+        Some("prism-ml/Ternary-Bonsai-2-9B-mlx-2bit"),
+        "the first suggestion on an 8 GB Mac with the 2B: {suggestions:?}"
+    );
+}
+
 /// Ternary Bonsai 2's 2B, 4B and 9B packs are the small Bonsai builds, and the
 /// shared core serves them with their vision tower.
 #[test]

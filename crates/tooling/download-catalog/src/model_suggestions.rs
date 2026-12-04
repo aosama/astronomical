@@ -4,13 +4,14 @@
 //! The Models page shows these once a model is already here. The chat app's
 //! first run does not read them: it offers the catalog's Get started chat
 //! pick, the same model that page marks "Start here" on a first visit. A
-//! suggestion answers "what would be better on this Mac?": the strongest model
-//! on the ladder that runs entirely in memory, a build that keeps more detail,
-//! the strongest model that still runs by streaming from the SSD, and a
-//! picture model when there is none. The ladder is the catalog's Get started
-//! picks for chat and coding, the models the release authors chose to steer
-//! people to, ordered by the memory they need. The words people read are made
-//! in `model_suggestion_wording`; this module only decides.
+//! suggestion answers "what would be better on this Mac?": the strongest
+//! candidate that runs entirely in memory, a build that keeps more detail, the
+//! strongest candidate that still runs by streaming from the SSD, and a
+//! picture model when there is none. The candidates are the chat and coding
+//! models the release authors chose to steer people to: the Get started picks
+//! and the models marked `suggested_on_models_page`, ordered by the memory
+//! they need. The words people read are made in `model_suggestion_wording`;
+//! this module only decides.
 
 use std::collections::BTreeSet;
 
@@ -66,7 +67,7 @@ impl ModelSuggestionKind {
 pub(crate) struct DecidedSuggestion<'catalog> {
     pub(crate) kind: ModelSuggestionKind,
     pub(crate) offered_entry: &'catalog DownloadCatalogEntry,
-    /// The smaller ladder model the person has, which the offered one is
+    /// The smaller candidate the person has, which the offered one is
     /// stronger than.
     pub(crate) stronger_than_entry: Option<&'catalog DownloadCatalogEntry>,
     /// The best fit a build with more detail extends.
@@ -107,8 +108,8 @@ pub(crate) struct SuggestionRules<'catalog> {
     entries: &'catalog [DownloadCatalogEntry],
     claimed_huggingface_ids: &'catalog BTreeSet<String>,
     serving_ceiling_bytes: u64,
-    /// Get started chat and coding picks, smallest memory first.
-    ladder: Vec<&'catalog DownloadCatalogEntry>,
+    /// Chat and coding models the Models page may offer, smallest memory first.
+    suggestion_candidates: Vec<&'catalog DownloadCatalogEntry>,
     /// Lead model IDs the person has any build of.
     claimed_lead_ids: BTreeSet<&'catalog str>,
 }
@@ -116,11 +117,11 @@ pub(crate) struct SuggestionRules<'catalog> {
 impl<'catalog> SuggestionRules<'catalog> {
     fn new(suggestion_inputs: &SuggestionInputs<'catalog>, serving_ceiling_bytes: u64) -> Self {
         let entries = suggestion_inputs.entries;
-        let mut ladder: Vec<&DownloadCatalogEntry> = entries
+        let mut suggestion_candidates: Vec<&DownloadCatalogEntry> = entries
             .iter()
-            .filter(|entry| is_ladder_entry(entry))
+            .filter(|entry| is_suggestion_candidate(entry))
             .collect();
-        ladder.sort_by_key(|entry| entry.approximate_memory_bytes());
+        suggestion_candidates.sort_by_key(|entry| entry.approximate_memory_bytes());
         let claimed_lead_ids = entries
             .iter()
             .filter(|entry| {
@@ -134,7 +135,7 @@ impl<'catalog> SuggestionRules<'catalog> {
             entries,
             claimed_huggingface_ids: suggestion_inputs.claimed_huggingface_ids,
             serving_ceiling_bytes,
-            ladder,
+            suggestion_candidates,
             claimed_lead_ids,
         }
     }
@@ -202,14 +203,14 @@ impl<'catalog> SuggestionRules<'catalog> {
             .filter(move |entry| lead_model_id(entry) == lead_id)
     }
 
-    /// The largest ladder model that runs entirely in memory; on a Mac where
+    /// The largest candidate that runs entirely in memory; on a Mac where
     /// none does, the smallest, which streams the least.
     fn best_fit_entry(&self) -> Option<&'catalog DownloadCatalogEntry> {
-        self.ladder
+        self.suggestion_candidates
             .iter()
             .rev()
             .find(|entry| self.fits_in_memory(entry))
-            .or_else(|| self.ladder.first())
+            .or_else(|| self.suggestion_candidates.first())
             .copied()
     }
 
@@ -230,10 +231,18 @@ impl<'catalog> SuggestionRules<'catalog> {
         if self.claimed_lead_ids.contains(best_fit_entry.model_id()) {
             return None;
         }
-        let smaller_claimed_entry = self.ladder.iter().copied().find(|entry| {
-            self.claimed_lead_ids.contains(entry.model_id())
-                && entry.approximate_memory_bytes() < best_fit_entry.approximate_memory_bytes()
-        });
+        // Largest first, so the reason compares against the strongest smaller
+        // model the person has, not the first one they ever downloaded.
+        let smaller_claimed_entry =
+            self.suggestion_candidates
+                .iter()
+                .rev()
+                .copied()
+                .find(|entry| {
+                    self.claimed_lead_ids.contains(entry.model_id())
+                        && entry.approximate_memory_bytes()
+                            < best_fit_entry.approximate_memory_bytes()
+                });
         let is_stronger = self.fits_in_memory(best_fit_entry) && smaller_claimed_entry.is_some();
         Some(DecidedSuggestion {
             kind: if is_stronger {
@@ -252,13 +261,13 @@ impl<'catalog> SuggestionRules<'catalog> {
         })
     }
 
-    /// The largest ladder model, when it does not fit in memory but streams:
+    /// The largest candidate, when it does not fit in memory but streams:
     /// much stronger, and the person decides whether slower replies are worth it.
     fn streaming_suggestion(
         &self,
         best_fit_entry: Option<&'catalog DownloadCatalogEntry>,
     ) -> Option<DecidedSuggestion<'catalog>> {
-        let largest_entry = *self.ladder.last()?;
+        let largest_entry = *self.suggestion_candidates.last()?;
         let is_the_best_fit =
             best_fit_entry.is_some_and(|entry| std::ptr::eq(entry, largest_entry));
         if is_the_best_fit
@@ -305,8 +314,8 @@ impl<'catalog> SuggestionRules<'catalog> {
     }
 }
 
-fn is_ladder_entry(entry: &DownloadCatalogEntry) -> bool {
-    entry.get_started()
+fn is_suggestion_candidate(entry: &DownloadCatalogEntry) -> bool {
+    entry.suggested_on_models_page()
         && matches!(
             entry.role(),
             DownloadCatalogRole::Chat | DownloadCatalogRole::Coding

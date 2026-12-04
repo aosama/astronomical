@@ -60,6 +60,7 @@ pub struct DownloadCatalogEntry {
     approximate_memory_bytes: u64,
     role: DownloadCatalogRole,
     get_started: bool,
+    suggested_on_models_page: bool,
     experimental: bool,
     minimum_memory_bytes: Option<u64>,
     description: Option<String>,
@@ -124,6 +125,10 @@ pub enum DownloadCatalogError {
     InvalidGetStartedPick { entry_index: usize },
     #[error("download catalog declares more than one get_started pick for role {role}")]
     DuplicateGetStartedPick { role: &'static str },
+    #[error(
+        "download catalog entry {entry_index} cannot be suggested_on_models_page: only a chat or coding model that is not experimental, not a build of another entry and not already the get_started pick can be"
+    )]
+    InvalidModelsPageSuggestion { entry_index: usize },
     #[error("download catalog entry {entry_index} has invalid or overlapping included paths")]
     InvalidIncludedPaths { entry_index: usize },
     #[error(
@@ -163,6 +168,10 @@ struct DownloadCatalogEntryDocument {
     is_public: bool,
     #[serde(default)]
     get_started: bool,
+    /// Offered by the Models page's suggestions when it suits the Mac, without
+    /// becoming the first-run pick that `get_started` makes a model.
+    #[serde(default)]
+    suggested_on_models_page: bool,
     #[serde(default)]
     experimental: bool,
     minimum_memory_bytes: Option<u64>,
@@ -330,6 +339,7 @@ fn parse_catalog_entry(
         approximate_memory_bytes: entry_document.approximate_memory_bytes,
         role: entry_document.role,
         get_started: entry_document.get_started,
+        suggested_on_models_page: entry_document.suggested_on_models_page,
         experimental: entry_document.experimental,
         minimum_memory_bytes: entry_document.minimum_memory_bytes,
         description,
@@ -367,7 +377,8 @@ fn parse_entry_build_and_files(
 }
 
 /// Runs the whole-entry checks that need no conversion, in the authored order
-/// (identity, size and visibility, memory, Get started pick), so the first
+/// (identity, size and visibility, memory, Get started pick, Models page
+/// marker), so the first
 /// failing rule decides the reported error exactly as before they were grouped.
 fn validate_entry_document(
     entry_document: &DownloadCatalogEntryDocument,
@@ -378,7 +389,8 @@ fn validate_entry_document(
     validate_entry_identity(entry_document, entry_index, seen_identities)?;
     validate_entry_size_and_visibility(entry_document, entry_index)?;
     validate_entry_memory_footprint(entry_document, entry_index)?;
-    validate_get_started_pick(entry_document, entry_index, get_started_role_names)
+    validate_get_started_pick(entry_document, entry_index, get_started_role_names)?;
+    validate_models_page_suggestion(entry_document, entry_index)
 }
 
 /// Guards the entry identity: a Hub-safe repository id, first-seen
@@ -465,6 +477,32 @@ fn validate_get_started_pick(
     let role_name = entry_document.role.as_str();
     if !get_started_role_names.insert(role_name) {
         return Err(DownloadCatalogError::DuplicateGetStartedPick { role: role_name });
+    }
+    Ok(())
+}
+
+/// The Models page compares whole models by the memory they need and offers
+/// the strongest that fits, so only a chat or coding lead model can be
+/// offered that way: a build is offered through its lead's own build rules,
+/// an experimental model is never pushed at anyone, and the Get started pick
+/// is offered already, so marking it too would say nothing.
+fn validate_models_page_suggestion(
+    entry_document: &DownloadCatalogEntryDocument,
+    entry_index: usize,
+) -> Result<(), DownloadCatalogError> {
+    if !entry_document.suggested_on_models_page {
+        return Ok(());
+    }
+    let is_chat_or_coding = matches!(
+        entry_document.role,
+        DownloadCatalogRole::Chat | DownloadCatalogRole::Coding
+    );
+    if !is_chat_or_coding
+        || entry_document.experimental
+        || entry_document.get_started
+        || entry_document.build_of.is_some()
+    {
+        return Err(DownloadCatalogError::InvalidModelsPageSuggestion { entry_index });
     }
     Ok(())
 }
@@ -578,6 +616,13 @@ impl DownloadCatalogEntry {
     #[must_use]
     pub const fn get_started(&self) -> bool {
         self.get_started
+    }
+
+    /// Whether the Models page may offer this model when it suits the Mac. The
+    /// Get started pick is always offered that way, so it reads true too.
+    #[must_use]
+    pub const fn suggested_on_models_page(&self) -> bool {
+        self.get_started || self.suggested_on_models_page
     }
 
     #[must_use]
