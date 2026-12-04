@@ -45,6 +45,9 @@ pub struct NativeLinkDirectives {
     pub warning_messages: Vec<String>,
     /// The library files the line links by path, which must still exist.
     pub linked_library_files: Vec<PathBuf>,
+    /// Folders of shared libraries outside the loader's default folders,
+    /// which only this crate's own binaries reach, through a run path.
+    pub run_path_directories: Vec<PathBuf>,
 }
 
 /// The macOS line: the two static archives, `libc++`, the Metal backend's
@@ -123,6 +126,7 @@ fn linux_link_directives_with_cuda(
         ],
         warning_messages: Vec::new(),
         linked_library_files: Vec::new(),
+        run_path_directories: Vec::new(),
     };
     if let Some(exported_link_libraries) = mlx_exported_link_libraries(mlx_targets_text) {
         for link_library_entry in exported_link_libraries {
@@ -338,18 +342,31 @@ fn push_library_file(link_directives: &mut NativeLinkDirectives, library_file_pa
     }
 }
 
+/// A run path reaches only the binaries of the crate whose build script
+/// prints it (`cargo:rustc-link-arg` does not propagate to dependents), so
+/// the folder is also recorded for [`crate::loader_folder_guidance`], which
+/// tells the person how every other program can find it.
 fn push_run_path(link_directives: &mut NativeLinkDirectives, library_directory: &Path) {
     let is_system_directory = SYSTEM_LIBRARY_DIRECTORIES
         .map(Path::new)
         .contains(&library_directory);
-    if !is_system_directory {
-        push_unique_line(
-            &mut link_directives.cargo_directive_lines,
-            format!(
-                "cargo:rustc-link-arg=-Wl,-rpath,{}",
-                library_directory.display()
-            ),
-        );
+    if is_system_directory {
+        return;
+    }
+    push_unique_line(
+        &mut link_directives.cargo_directive_lines,
+        format!(
+            "cargo:rustc-link-arg=-Wl,-rpath,{}",
+            library_directory.display()
+        ),
+    );
+    if !link_directives
+        .run_path_directories
+        .contains(&library_directory.to_path_buf())
+    {
+        link_directives
+            .run_path_directories
+            .push(library_directory.to_path_buf());
     }
 }
 
