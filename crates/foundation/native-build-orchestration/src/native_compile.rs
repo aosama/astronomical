@@ -331,8 +331,8 @@ fn astro_native_build_cache_dependencies_directory() -> Option<PathBuf> {
         })
 }
 
-/// The compiler-launcher arguments: sccache, when it is installed, wraps
-/// every compiler the recipe uses; an empty launcher otherwise, so a stale
+/// The compiler-launcher arguments: sccache, when Cargo's wrapper names it
+/// (see `compiler_launcher`), wraps every compiler the recipe uses; an empty launcher otherwise, so a stale
 /// launcher in a reused build tree is cleared.
 ///
 /// Only the Linux CUDA recipe has a CUDA compiler to wrap; elsewhere CMake

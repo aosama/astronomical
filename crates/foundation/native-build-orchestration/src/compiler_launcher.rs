@@ -115,16 +115,28 @@ impl MissingLauncherReason {
 /// Resolves the launcher from this process's environment and the Cargo
 /// configuration files Cargo itself would read from the working directory.
 pub(crate) fn resolve_compiler_launcher() -> CompilerLauncherDecision {
-    let environment_wrapper = env::var_os(RUSTC_WRAPPER_VARIABLE)
-        .or_else(|| env::var_os(CARGO_BUILD_RUSTC_WRAPPER_VARIABLE));
-    let wrapper_setting = match (environment_wrapper, env::current_dir()) {
-        (Some(environment_wrapper), _) => Some(WrapperSetting::Environment(environment_wrapper)),
-        (None, Ok(working_directory)) => {
-            configured_rustc_wrapper(&working_directory, cargo_home_directory().as_deref())
-        }
-        (None, Err(_)) => None,
-    };
-    decide_compiler_launcher(wrapper_setting)
+    let working_directory = env::current_dir().ok();
+    decide_compiler_launcher(wrapper_setting_in_cargo_order(
+        env::var_os(RUSTC_WRAPPER_VARIABLE),
+        env::var_os(CARGO_BUILD_RUSTC_WRAPPER_VARIABLE),
+        working_directory.as_deref(),
+        cargo_home_directory().as_deref(),
+    ))
+}
+
+/// The wrapper setting Cargo would use, in Cargo's order: `RUSTC_WRAPPER`,
+/// then `CARGO_BUILD_RUSTC_WRAPPER`, then the configuration files. A variable
+/// set to an empty value still wins, because Cargo reads that as "no wrapper".
+pub(crate) fn wrapper_setting_in_cargo_order(
+    rustc_wrapper: Option<OsString>,
+    cargo_build_rustc_wrapper: Option<OsString>,
+    working_directory: Option<&Path>,
+    cargo_home: Option<&Path>,
+) -> Option<WrapperSetting> {
+    if let Some(environment_wrapper) = rustc_wrapper.or(cargo_build_rustc_wrapper) {
+        return Some(WrapperSetting::Environment(environment_wrapper));
+    }
+    configured_rustc_wrapper(working_directory?, cargo_home)
 }
 
 /// The pure decision: sccache becomes the launcher, anything else does not.
