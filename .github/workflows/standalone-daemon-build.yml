@@ -1,15 +1,19 @@
 name: Standalone daemon build
 
-# The daemon built on its own features, as a release builds it, once a night
-# and on demand.
+# The daemon built on its own features, as a release builds it, and every
+# crate under crates/ checked on its own features, once a night and on demand.
 #
 # Pull request lanes build the daemon in one cargo command with every other
 # package, so Cargo unifies their features and a feature the daemon forgot to
 # ask for is switched on by a neighbour. Only a build of the daemon alone
 # shows that. It ran on every pull request until 2026-11-30, in the lane
 # beside the macOS build: about 29 seconds of a macOS runner each time, for a
-# break that is rare and that a release would also catch. A failed night
-# opens an issue, or adds to the one already open.
+# break that is rare and that a release would also catch. The same holds for
+# each crate: one that relies on a feature only a neighbour switches on still
+# builds in CI, but `cargo test -p <crate>` breaks for whoever works on it
+# alone (issue #2536). Checking every crate alone is about 80 cargo runs, too
+# many for every pull request and cheap once a night. A failed night opens an
+# issue, or adds to the one already open.
 
 on:
   schedule:
@@ -27,11 +31,11 @@ env:
 
 jobs:
   standalone-daemon:
-    name: Build the daemon on its own features
+    name: Build the daemon and check each crate on its own features
     runs-on: xcode-27
     # No sccache here: a night has time for a cold build, and a store for one
     # job a day would cost more of the github_actions_cache than it saves.
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,6 +49,12 @@ jobs:
       - name: Build the daemon on its own features
         run: cargo build --locked --bins -p astronomical-daemon
         timeout-minutes: 15
+      # Runs after the daemon build, which leaves the shared dependencies
+      # and the native build behind for these checks to reuse.
+      - name: Check each crate on its own features
+        if: ${{ !cancelled() }}
+        run: cargo xtask check-crates-alone
+        timeout-minutes: 25
 
   report-failure:
     name: Report a failed night
@@ -64,6 +74,6 @@ jobs:
       - name: Report the failed night
         uses: ./.github/actions/report-nightly-failure
         with:
-          title: The nightly standalone daemon build is failing
+          title: The nightly standalone build is failing
           label: standalone-daemon-nightly
           report-file: .github/nightly-reports/standalone-daemon.md
