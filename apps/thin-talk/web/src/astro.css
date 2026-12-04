@@ -13,12 +13,14 @@
   --astro-action: var(--accent);
   --astro-action-ink: var(--accent-ink);
   --astro-focus: var(--accent);
-  /* Skill colours share one depth so white labels and icons hold at least
-     4.5:1 on every card, on the light ground and the dark ground. */
+  /* Skill colours are one violet family, a shade per skill, so Astro stays
+     lively without leaving the app's single violet accent; each skill's icon,
+     not its hue, tells it apart. Every shade is deep enough that white labels
+     and icons hold at least 4.5:1, on the light ground and the dark ground. */
   --astro-chat: #6c4bd8;
-  --astro-pictures: #2b68d4;
-  --astro-look: #1b7a63;
-  --astro-read: #a85a14;
+  --astro-pictures: #5a33b8;
+  --astro-look: #4a2f9e;
+  --astro-read: #7a45c4;
   --astro-voice: #5d628c;
   --astro-display: ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif;
 }
