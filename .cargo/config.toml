@@ -961,8 +961,9 @@ measure-tree-attention-context-cost = "run -p xtask -- test-run --package astron
 # and of a 16-row tree at the dense 27B's, must equal its one-row step bit
 # for bit and agree with MLX's masked attention, after short and long
 # contexts and with sharpened queries; then its time against MLX over 1,024
-# to 65,536 keys, and for the dense tree against MLX's one call and the
-# exact groups of 5 rows. Seconds.
+# to 65,536 keys, and for the dense 27B tree (24 query heads, 4 key-value
+# heads, 16 rows) against MLX's one call and the exact groups of 5 rows at
+# 2,048, 10,240, 20,480, 32,768 and 61,440 keys. Seconds.
 measure-row-exact-tree-attention = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter row_exact_tree_attention"
 # Both DFlash drafter generations against z-lab's own MLX reference: a tiny
 # random drafter of each run through dflash/model_mlx.py for two rounds
@@ -1062,11 +1063,11 @@ measure-register-order-verdict = "run -p xtask -- test-run --package astronomica
 # 27B projection shape into (#2601): each other count against today's,
 # at 16 rows and 1, through the MLX performance profiler. No model; twenty seconds.
 measure-register-order-slice-verdict = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 240 --filter each_slice_count_for_the_dense_27b_shapes"
-# The dense 27B's full attention, the row-exact kernel against MLX's, with
-# a profiler verdict (#2601): one row and a 16-row tree, after 120, 1,000,
-# 2,200 and 10,240 stored tokens, over 16 layers' distinct slabs. No model;
-# seconds.
-measure-row-exact-attention-verdict = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 120 --filter row_exact_attention_against_mlx"
+# The dense 27B's full attention (#2601, #2917): one row, an 8-row tree and
+# a 16-row tree after 2_048, 8_192, 20_480 and 61_440 stored tokens, over 16
+# layers' distinct slabs, plus the position-keyed chunk width against a fixed
+# 256 in that same sitting. No model; a few minutes.
+measure-row-exact-attention-verdict = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 600 --filter row_exact_attention_against_mlx"
 # What fusing a routed expert's gate and up projections buys at the kernel
 # (#2585): one gathered multiply of the joined weights against two, as two
 # jobs of the MLX performance profiler, at a 35B-A3B layer's shapes, for a

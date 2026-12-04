@@ -11,18 +11,18 @@
 //! `q27_attn_prefix` and `q27_attn_tail`, release 1.2.9, Apache-2.0): a row
 //! sees its keys as one sequence (the context, then its ancestors in depth
 //! order ending with itself), cut into tiles and chunks by key index alone;
-//! the matrix units score 16 query vectors against a 32-key tile, the running
+//! the matrix units score 16 query vectors against a tile, the running
 //! softmax works on each lane's own elements, and chunk partials merge in
 //! chunk order. A key-value head's query vectors pack head by head
 //! (`vector = head * rows + row`), 16 to a matrix tile, a pair of simdgroups
 //! a tile, each owning half of the 256 dimensions of the output.
 //!
-//! Every tile is staged in threadgroup memory. A tile holding only context
-//! keys is staged once for every row; a tile reaching past the context is
-//! staged once per tree row along that row's chain, and in that pass every
-//! other row is masked so its state is left exactly as it was. Either way a
-//! row's arithmetic is the same instructions on the same values, so a row in
-//! a tree equals its one-row step.
+//! A run of 64 context keys is read from the slab. A 64-key tile that also
+//! holds an ancestor is gathered and scored by that same read, because a
+//! one-token step packs those ancestors into its prefix. Keys after that
+//! tile are staged 32 at a time, once per tree row along its chain, and in
+//! that pass every other row is masked. A row in a tree therefore takes the
+//! same tiles as its one-token step.
 //!
 //! A mixture-of-experts target verifies a tree through this kernel once the
 //! context reaches `ROW_EXACT_TREE_ATTENTION_MINIMUM_CONTEXT_TOKENS` (below
@@ -36,6 +36,12 @@
 //! tree's rows, 16 to a matrix tile: 4 rows of the 35B-A3B's 8 heads fill
 //! two tiles, 16 rows of the dense 27B's 6 fill six, and a threadgroup
 //! holds eight.
+//!
+//! The served chunk width is a fixed 256 keys for every token (issue #2917).
+//! The one-token step at 2,048 keys was slower when the width varied: the
+//! job median was slower, faster in 2 of 12 rounds, and the GPU median was
+//! 1.52 ms against 1.41 ms, faster in 0 of 12 rounds. The tree and the
+//! one-token step still ask for that fixed width together.
 //!
 //! Earlier versions, all exact, were set aside on speed, measured with
 //! `cargo measure-row-exact-tree-attention` at 65,536 keys over 10 layers:
@@ -58,9 +64,19 @@ use crate::metal_kernels::{
 };
 use model_primitives::metal_kernel_declaration::declare_metal_kernel;
 
-/// Keys a chunk holds. A fixed width keeps a row's chunks the same in any
-/// round; 256 gives 256 chunks of work at 65,536 keys.
+/// The narrow width a straddling tree still knows how to stitch. Not served:
+/// on the 64-key prefix kernel it slowed the one-token step at 2,048 keys.
+const FINE_CHUNK_KEY_COUNT: i32 = 128;
+/// The wide width a straddling tree still knows how to stitch. Not served.
+const WIDE_CHUNK_KEY_COUNT: i32 = 512;
+/// The fixed width a same-process race compares the position rule against.
+/// Acceptance of a shape does not depend on which width is served.
 const CHUNK_KEY_COUNT: i32 = 256;
+/// Shared-prefix tile the serving path reads. A 128-key tile is a measured trial.
+const SERVED_PREFIX_TILE_KEYS: i32 = 64;
+/// Keys one staged tile holds. A chunk must be a whole number of these, or
+/// the next chunk would start in the middle of a tile.
+const KEY_TILE_COUNT: i32 = 32;
 pub const HEAD_SIZE: i32 = 256;
 const SIMDGROUP_WIDTH: i32 = 32;
 /// Query vectors a matrix tile holds.
@@ -142,7 +158,157 @@ pub fn row_exact_tree_attention(
     kernels: &RowExactTreeAttentionKernels,
     inputs: &RowExactTreeAttentionInputs<'_>,
 ) -> Result<MlxArray, MlxRuntimeError> {
-    let shape = validated_shape(inputs)?;
+    let widths = chunk_key_counts_for_rows(
+        inputs.context_length,
+        inputs.row_chains.host_chain_lengths(),
+    );
+    match shared_chunk_width(&widths) {
+        Some(chunk_key_count) => launched_row_exact_tree_attention(
+            runtime,
+            kernels,
+            inputs,
+            chunk_key_count,
+            0,
+            SERVED_PREFIX_TILE_KEYS,
+        ),
+        // One grid has one chunk width. A row on the other side of 8,192
+        // still has to take the width its one-token step takes.
+        None => stitch_rows_by_chunk_width(runtime, kernels, inputs, &widths),
+    }
+}
+
+/// Keys one chunk holds for the token at `token_position`.
+///
+/// 128 keys before position 8,192 and 512 from there on made the 8-row and
+/// 16-row trees at 61,440 keys faster (28.36 ms against 30.41 ms, and 43.04
+/// ms against 49.06 ms). The one-token step at 2,048 keys was slower: job
+/// median slower by 4.0 percent, faster in 2 of 12 rounds, and the GPU
+/// median 1.52 ms against 1.41 ms, faster in 0 of 12 rounds. The served
+/// width stays 256. `token_position` stays in the signature so a tree row
+/// and its one-token step still ask the same way.
+#[must_use]
+pub fn chunk_key_count_for_token_position(token_position: i32) -> i32 {
+    let _asked_for_the_same_row = token_position;
+    CHUNK_KEY_COUNT
+}
+
+/// One width per row. A row's position is the index of its own key in the
+/// sequence it sees: the context, then its chain, ending with itself.
+#[must_use]
+pub fn chunk_key_counts_for_rows(context_length: i32, chain_lengths: &[i32]) -> Vec<i32> {
+    let mut widths = Vec::with_capacity(chain_lengths.len());
+    for chain_length in chain_lengths {
+        widths.push(chunk_key_count_for_token_position(
+            context_length + chain_length - 1,
+        ));
+    }
+    widths
+}
+
+fn shared_chunk_width(widths: &[i32]) -> Option<i32> {
+    let first = *widths.first()?;
+    for width in widths {
+        if *width != first {
+            return None;
+        }
+    }
+    Some(first)
+}
+
+/// Two launches, one per width, then each row kept from the launch that
+/// used its own width. A tree crosses 8,192 in a single round.
+fn stitch_rows_by_chunk_width(
+    runtime: &MlxRuntime,
+    kernels: &RowExactTreeAttentionKernels,
+    inputs: &RowExactTreeAttentionInputs<'_>,
+    widths: &[i32],
+) -> Result<MlxArray, MlxRuntimeError> {
+    let narrow = launched_row_exact_tree_attention(
+        runtime,
+        kernels,
+        inputs,
+        FINE_CHUNK_KEY_COUNT,
+        0,
+        SERVED_PREFIX_TILE_KEYS,
+    )?;
+    let wide = launched_row_exact_tree_attention(
+        runtime,
+        kernels,
+        inputs,
+        WIDE_CHUNK_KEY_COUNT,
+        0,
+        SERVED_PREFIX_TILE_KEYS,
+    )?;
+    let mut joined: Option<MlxArray> = None;
+    let mut row_start = 0;
+    while row_start < widths.len() {
+        let row_end = end_of_width_run(widths, row_start);
+        let source = if widths[row_start] == FINE_CHUNK_KEY_COUNT {
+            &narrow
+        } else {
+            &wide
+        };
+        let rows = slice_attended_rows(runtime, source, row_start, row_end)?;
+        joined = Some(append_attended_rows(runtime, joined, rows)?);
+        row_start = row_end;
+    }
+    joined.ok_or_else(|| attention_error("a tree has no rows to attend".to_owned()))
+}
+
+fn end_of_width_run(widths: &[i32], row_start: usize) -> usize {
+    let width = widths[row_start];
+    let mut row_end = row_start + 1;
+    while row_end < widths.len() && widths[row_end] == width {
+        row_end += 1;
+    }
+    row_end
+}
+
+fn slice_attended_rows(
+    runtime: &MlxRuntime,
+    attended: &MlxArray,
+    row_start: usize,
+    row_end: usize,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let shape = attended.shape();
+    Ok(runtime.slice(
+        attended,
+        &[0, 0, row_start as i32, 0],
+        &[shape[0], shape[1], row_end as i32, shape[3]],
+        &[1, 1, 1, 1],
+    )?)
+}
+
+fn append_attended_rows(
+    runtime: &MlxRuntime,
+    earlier: Option<MlxArray>,
+    rows: MlxArray,
+) -> Result<MlxArray, MlxRuntimeError> {
+    match earlier {
+        None => Ok(rows),
+        Some(earlier) => Ok(runtime.concatenate_axis(&[&earlier, &rows], 2)?),
+    }
+}
+
+/// The same attention with an explicit chunk width and query-tile grouping.
+///
+/// `query_tiles_per_threadgroup` of 0 keeps every query tile in one
+/// threadgroup. A positive divisor of the tree's tile count stages each key
+/// tile once per group instead, so more threadgroups fit on the GPU at once.
+pub fn launched_row_exact_tree_attention(
+    runtime: &MlxRuntime,
+    kernels: &RowExactTreeAttentionKernels,
+    inputs: &RowExactTreeAttentionInputs<'_>,
+    chunk_key_count: i32,
+    query_tiles_per_threadgroup: i32,
+    prefix_tile_keys: i32,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let shape = validated_launch_shape(
+        inputs,
+        chunk_key_count,
+        query_tiles_per_threadgroup,
+        prefix_tile_keys,
+    )?;
     let packed_queries = packed_queries(runtime, inputs.queries, &shape)?;
     let context_length = runtime.array_from_i32(&[inputs.context_length], &[1])?;
     let scale = runtime.array_from_f32(&[inputs.scale], &[1])?;
@@ -163,13 +329,14 @@ struct TreeAttentionShape {
     row_count: i32,
     padded_vector_count: i32,
     chunk_count: i32,
+    chunk_key_count: i32,
+    prefix_tile_keys: i32,
+    /// Query tiles one threadgroup stages together.
+    tiles_per_threadgroup: i32,
+    tile_group_count: i32,
 }
 
 impl TreeAttentionShape {
-    fn row_tile_count(&self) -> i32 {
-        self.padded_vector_count / TILE_VECTOR_COUNT
-    }
-
     /// Query vectors a key-value head attends for: every row of each of its
     /// query heads.
     fn vector_count(&self) -> i32 {
@@ -199,27 +366,20 @@ fn supported_query_group(query_shape: &[i32], slab_shape: &[i32], row_count: i32
 fn validated_shape(
     inputs: &RowExactTreeAttentionInputs<'_>,
 ) -> Result<TreeAttentionShape, MlxRuntimeError> {
+    validated_launch_shape(inputs, CHUNK_KEY_COUNT, 0, SERVED_PREFIX_TILE_KEYS)
+}
+
+fn validated_launch_shape(
+    inputs: &RowExactTreeAttentionInputs<'_>,
+    chunk_key_count: i32,
+    query_tiles_per_threadgroup: i32,
+    prefix_tile_keys: i32,
+) -> Result<TreeAttentionShape, MlxRuntimeError> {
     let query_shape = inputs.queries.shape();
     let slab_shape = inputs.key_slab.shape();
     let row_count = inputs.row_chains.row_count();
     let query_group = supported_query_group(&query_shape, &slab_shape, row_count).unwrap_or(0);
-    let is_valid = query_shape.len() == 4
-        && slab_shape.len() == 4
-        && query_shape[3] == HEAD_SIZE
-        && slab_shape[3] == HEAD_SIZE
-        && query_shape[2] == row_count
-        && row_count <= MAXIMUM_ROW_COUNT
-        && inputs.value_slab.shape() == slab_shape
-        && slab_shape[1] > 0
-        && query_group > 0
-        && inputs.queries.dtype() == MlxDtype::BFloat16
-        && inputs.key_slab.dtype() == MlxDtype::BFloat16
-        && inputs.value_slab.dtype() == MlxDtype::BFloat16
-        // A chain is never longer than the tree's rows, and the rows are
-        // what the slab holds after the context; `maximum_chain` is padded
-        // to a power of two and may pass the slab's end.
-        && inputs.context_length + row_count <= slab_shape[2];
-    if !is_valid {
+    if !buffers_fit_the_tree(inputs, &query_shape, &slab_shape, row_count, query_group) {
         return Err(attention_error(format!(
             "queries {query_shape:?} and slabs {slab_shape:?} do not fit {row_count} rows \
              after {} context tokens: bf16, head size {HEAD_SIZE}, one of \
@@ -228,14 +388,99 @@ fn validated_shape(
             inputs.context_length
         )));
     }
+    let padded_vector_count = padded_to_whole_tiles(row_count * query_group);
+    let row_tile_count = padded_vector_count / TILE_VECTOR_COUNT;
+    let tiles_per_threadgroup = if query_tiles_per_threadgroup <= 0 {
+        row_tile_count
+    } else {
+        query_tiles_per_threadgroup
+    };
+    if !chunk_and_tiles_divide(
+        chunk_key_count,
+        prefix_tile_keys,
+        tiles_per_threadgroup,
+        row_tile_count,
+    ) {
+        return Err(attention_error(format!(
+            "chunk keys {chunk_key_count} must be a positive multiple of {KEY_TILE_COUNT}, \
+             and query tiles per threadgroup {tiles_per_threadgroup} must divide {row_tile_count}"
+        )));
+    }
     let longest_sequence = inputs.context_length + row_count;
     Ok(TreeAttentionShape {
         key_value_head_count: slab_shape[1],
         query_group,
         row_count,
-        padded_vector_count: padded_to_whole_tiles(row_count * query_group),
-        chunk_count: (longest_sequence + CHUNK_KEY_COUNT - 1) / CHUNK_KEY_COUNT,
+        padded_vector_count,
+        chunk_count: (longest_sequence + chunk_key_count - 1) / chunk_key_count,
+        chunk_key_count,
+        prefix_tile_keys,
+        tiles_per_threadgroup,
+        tile_group_count: row_tile_count / tiles_per_threadgroup,
     })
+}
+
+/// Ranks, head size, dtype and row count the kernel is proven on.
+///
+/// The rank checks come first: the later indexes assume four dimensions.
+fn buffers_fit_the_tree(
+    inputs: &RowExactTreeAttentionInputs<'_>,
+    query_shape: &[i32],
+    slab_shape: &[i32],
+    row_count: i32,
+    query_group: i32,
+) -> bool {
+    ranks_and_head_size(inputs, query_shape, slab_shape, row_count, query_group)
+        && dtypes_are_bfloat16(inputs)
+        && rows_fit_after_the_context(inputs, slab_shape, row_count)
+}
+
+fn ranks_and_head_size(
+    inputs: &RowExactTreeAttentionInputs<'_>,
+    query_shape: &[i32],
+    slab_shape: &[i32],
+    row_count: i32,
+    query_group: i32,
+) -> bool {
+    query_shape.len() == 4
+        && slab_shape.len() == 4
+        && query_shape[3] == HEAD_SIZE
+        && slab_shape[3] == HEAD_SIZE
+        && query_shape[2] == row_count
+        && row_count <= MAXIMUM_ROW_COUNT
+        && inputs.value_slab.shape() == slab_shape
+        && slab_shape[1] > 0
+        && query_group > 0
+}
+
+fn dtypes_are_bfloat16(inputs: &RowExactTreeAttentionInputs<'_>) -> bool {
+    inputs.queries.dtype() == MlxDtype::BFloat16
+        && inputs.key_slab.dtype() == MlxDtype::BFloat16
+        && inputs.value_slab.dtype() == MlxDtype::BFloat16
+}
+
+/// A chain is never longer than the tree's rows, and the rows are what the
+/// slab holds after the context. `maximum_chain` is padded to a power of
+/// two and may pass the slab's end, so the fit uses the row count.
+fn rows_fit_after_the_context(
+    inputs: &RowExactTreeAttentionInputs<'_>,
+    slab_shape: &[i32],
+    row_count: i32,
+) -> bool {
+    inputs.context_length + row_count <= slab_shape[2]
+}
+
+fn chunk_and_tiles_divide(
+    chunk_key_count: i32,
+    prefix_tile_keys: i32,
+    tiles_per_threadgroup: i32,
+    row_tile_count: i32,
+) -> bool {
+    chunk_key_count > 0
+        && chunk_key_count % KEY_TILE_COUNT == 0
+        && (prefix_tile_keys == 64 || prefix_tile_keys == 128)
+        && tiles_per_threadgroup > 0
+        && row_tile_count % tiles_per_threadgroup == 0
 }
 
 /// `[key-value heads, padded vectors, 256]`: each key-value head's vectors
@@ -298,8 +543,8 @@ fn template_arguments(
             dtype: MlxDtype::BFloat16,
         },
         integer_argument("QUERY_GROUP", shape.query_group),
-        integer_argument("ROW_TILES", shape.row_tile_count()),
-        integer_argument("CHUNK_KEYS", CHUNK_KEY_COUNT),
+        integer_argument("ROW_TILES", shape.tiles_per_threadgroup),
+        integer_argument("CHUNK_KEYS", shape.chunk_key_count),
         integer_argument("MAXIMUM_CHAIN", maximum_chain),
     ]
 }
@@ -327,8 +572,10 @@ fn run_partials(
     ];
     let mut output_rows = partial_rows.clone();
     output_rows.push(HEAD_SIZE);
-    let threadgroup_width = 2 * SIMDGROUP_WIDTH * shape.row_tile_count();
-    Ok(runtime.apply_metal_kernel(
+    let threadgroup_width = 2 * SIMDGROUP_WIDTH * shape.tiles_per_threadgroup;
+    let mut partial_templates = template_arguments(shape, inputs.row_chains.maximum_chain());
+    partial_templates.push(integer_argument("PREFIX_KEYS", shape.prefix_tile_keys));
+    let mut outputs = runtime.apply_metal_kernel(
         &kernels.partials,
         &[
             packed_queries,
@@ -344,15 +591,26 @@ fn run_partials(
             MlxMetalKernelOutput::new(output_rows, MlxDtype::Float32),
             MlxMetalKernelOutput::new(partial_rows.clone(), MlxDtype::Float32),
             MlxMetalKernelOutput::new(partial_rows, MlxDtype::Float32),
+            MlxMetalKernelOutput::new(
+                vec![
+                    shape.key_value_head_count * shape.chunk_count * shape.tile_group_count,
+                    2,
+                    shape.prefix_tile_keys,
+                    HEAD_SIZE,
+                ],
+                MlxDtype::BFloat16,
+            ),
         ],
         [
             threadgroup_width * shape.key_value_head_count,
             shape.chunk_count,
-            1,
+            shape.tile_group_count,
         ],
         [threadgroup_width, 1, 1],
-        &template_arguments(shape, inputs.row_chains.maximum_chain()),
-    )?)
+        &partial_templates,
+    )?;
+    outputs.pop();
+    Ok(outputs)
 }
 
 fn run_merge(
