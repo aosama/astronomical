@@ -1,7 +1,7 @@
 import Foundation
 
-/// Which folder each conversation works in, and whether its commands may
-/// use the internet.
+/// Which folder each conversation works in, whether its commands may use
+/// the internet, and which files the person handed over to it.
 ///
 /// A conversation that was never given a folder gets one in
 /// Documents/Astronomical the first time a tool needs it, so a plain
@@ -18,11 +18,20 @@ public final class WorkFolderStore: @unchecked Sendable {
     /// without a sheet. Places that hold secrets and files that run by
     /// themselves are still asked about.
     public var actsWithoutAsking: Bool
+    /// Files the person picked in the open panel for this conversation,
+    /// oldest first, each as its path with links resolved. The pick is the
+    /// person's permission for Astro to read that one file where it is;
+    /// changing it still asks as any file outside the work folder does.
+    public var handedOverFilePaths: [String]
 
-    public init(chosenFolderPath: String? = nil, commandsMayUseInternet: Bool = false, actsWithoutAsking: Bool = false) {
+    public init(
+      chosenFolderPath: String? = nil, commandsMayUseInternet: Bool = false, actsWithoutAsking: Bool = false,
+      handedOverFilePaths: [String] = []
+    ) {
       self.chosenFolderPath = chosenFolderPath
       self.commandsMayUseInternet = commandsMayUseInternet
       self.actsWithoutAsking = actsWithoutAsking
+      self.handedOverFilePaths = handedOverFilePaths
     }
 
     /// Read field by field so a file written before a field existed still
@@ -32,8 +41,15 @@ public final class WorkFolderStore: @unchecked Sendable {
       chosenFolderPath = try fields.decodeIfPresent(String.self, forKey: .chosenFolderPath)
       commandsMayUseInternet = try fields.decodeIfPresent(Bool.self, forKey: .commandsMayUseInternet) ?? false
       actsWithoutAsking = try fields.decodeIfPresent(Bool.self, forKey: .actsWithoutAsking) ?? false
+      handedOverFilePaths = try fields.decodeIfPresent([String].self, forKey: .handedOverFilePaths) ?? []
     }
   }
+
+  /// How many picked files a conversation remembers. A long conversation
+  /// keeps the files it is working on without the settings file growing
+  /// without end; the oldest pick is forgotten first, and picking it again
+  /// brings it back.
+  public static let maximumHandedOverFiles = 50
 
   private let settingsFileURL: URL
   /// Where a conversation that was never given a folder gets one: a place
@@ -67,6 +83,20 @@ public final class WorkFolderStore: @unchecked Sendable {
     settingsByConversation[conversationID] = setting
     try fileManager.createDirectory(at: settingsFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
     try JSONEncoder().encode(settingsByConversation).write(to: settingsFileURL, options: .atomic)
+  }
+
+  /// Remembers a file the person picked for this conversation. Picking a
+  /// file already handed over makes it the newest, so the cap forgets the
+  /// files picked longest ago.
+  public func handOver(resolvedFilePath: String, to conversationID: String) throws {
+    try update(conversationID) { setting in
+      setting.handedOverFilePaths.removeAll { $0 == resolvedFilePath }
+      setting.handedOverFilePaths.append(resolvedFilePath)
+      let excessCount = setting.handedOverFilePaths.count - Self.maximumHandedOverFiles
+      if excessCount > 0 {
+        setting.handedOverFilePaths.removeFirst(excessCount)
+      }
+    }
   }
 
   /// The folder the conversation works in. A conversation never given a

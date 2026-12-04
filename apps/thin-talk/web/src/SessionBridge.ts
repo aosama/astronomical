@@ -174,6 +174,16 @@ export class SessionBridge {
     return SessionBridge.textFieldsOf(await this.call(SessionBridgeOp.SHOW_WORK_FOLDER_MENU, { conversationID }, USER_CHOICE_TIMEOUT_MILLISECONDS));
   }
 
+  /** Shows the host's open panel and hands the picked file over to the
+   * conversation. The answer's `outcome` is `chosen` with the file's `path`
+   * (shortened with `~`), `nothingChosen`, or `unavailable` with a `reason`.
+   * It waits for a person, so it gets the user-choice timeout. */
+  public async chooseFileToHandOver(conversationID: string, kind: "file" | "picture"): Promise<Record<string, string>> {
+    return SessionBridge.textFieldsOf(
+      await this.call(SessionBridgeOp.CHOOSE_FILE_TO_HAND_OVER, { conversationID, kind }, USER_CHOICE_TIMEOUT_MILLISECONDS),
+    );
+  }
+
   /** A host answer's text fields; anything else in it is dropped. */
   private static textFieldsOf(hostAnswer: unknown): Record<string, string> {
     const textFields: Record<string, string> = {};

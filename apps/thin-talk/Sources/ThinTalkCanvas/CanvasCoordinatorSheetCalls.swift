@@ -8,7 +8,9 @@ import ThinTalkCore
 /// task and settle when they are done. They live apart from the coordinator
 /// because they are answered by their own hosts; this only routes.
 extension CanvasCoordinator {
-  static let sheetCallOps: Set<String> = ["connectCodingTool", "useWorkFolderTool", "workFolderState", "showWorkFolderMenu"]
+  static let sheetCallOps: Set<String> = [
+    "connectCodingTool", "useWorkFolderTool", "workFolderState", "showWorkFolderMenu", "chooseFileToHandOver",
+  ]
 
   func handleSheetCall(callID: String, op: String, payloadObject: [String: Any]?) {
     let toolName = payloadObject?["toolName"] as? String ?? ""
@@ -22,6 +24,9 @@ extension CanvasCoordinator {
       case "useWorkFolderTool":
         answer = await self.workFolderToolHost.perform(
           toolName: toolName, arguments: payloadObject?["arguments"] as? [String: Any] ?? [:], conversationID: conversationID, callID: callID)
+      case "chooseFileToHandOver":
+        answer = await self.workFolderToolHost.chooseFileToHandOver(
+          picturesOnly: payloadObject?["kind"] as? String == "picture", conversationID: conversationID, callID: callID)
       case "showWorkFolderMenu":
         if let webView = self.webViewProvider() {
           answer = await self.workFolderToolHost.showFolderMenu(conversationID: conversationID, in: webView)

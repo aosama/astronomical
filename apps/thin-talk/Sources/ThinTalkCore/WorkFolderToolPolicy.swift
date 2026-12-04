@@ -33,6 +33,13 @@ public enum WorkFolderApprovalReason: Equatable, Sendable {
 /// planting a file that runs later outside the sandbox), and real work
 /// rarely needs them. A sheet informs the person; what contains a command
 /// is the sandbox it runs in.
+///
+/// One exception comes before all of that: looking at a file the person
+/// handed over by picking it in the open panel goes ahead, even in a
+/// protected place, because the person chose that file themselves. It is
+/// judged by the path with links resolved, so a link swapped in at the
+/// picked path later does not inherit the permission. Changing a handed-over
+/// file is judged like any other change.
 public enum WorkFolderToolPolicy {
   public enum Decision: Equatable, Sendable {
     case goAhead
@@ -48,8 +55,15 @@ public enum WorkFolderToolPolicy {
     }
   }
 
-  /// `stoppedAsking` is the conversation's "Stop Asking" choice.
-  public static func decision(for subject: WorkFolderApprovalSubject, stoppedAsking: Bool = false) -> Decision {
+  /// `stoppedAsking` is the conversation's "Stop Asking" choice, and
+  /// `handedOverFilePaths` the resolved paths of the files the person picked
+  /// for the conversation.
+  public static func decision(
+    for subject: WorkFolderApprovalSubject, stoppedAsking: Bool = false, handedOverFilePaths: Set<String> = []
+  ) -> Decision {
+    if case .look(let location) = subject, handedOverFilePaths.contains(location.fileURL.path) {
+      return .goAhead
+    }
     if stoppedAsking, !alwaysAsks(subject) {
       return .goAhead
     }

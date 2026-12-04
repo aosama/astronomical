@@ -70,8 +70,21 @@ public struct WorkFolder: Equatable, Sendable {
       let relativePath = String(fileURL.path.dropFirst(rootURL.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
       return relativePath.isEmpty ? "." : relativePath
     }
+    return Self.homeShortenedPath(of: fileURL.path, homeDirectory: homeDirectory)
+  }
+
+  /// A path with `~` for the home folder, as the person reads it and as the
+  /// tools accept it back.
+  public static func homeShortenedPath(of resolvedPath: String, homeDirectory: URL) -> String {
     let homePath = homeDirectory.resolvingSymlinksInPath().path
-    return fileURL.path.hasPrefix(homePath + "/") ? "~" + fileURL.path.dropFirst(homePath.count) : fileURL.path
+    return resolvedPath.hasPrefix(homePath + "/") ? "~" + resolvedPath.dropFirst(homePath.count) : resolvedPath
+  }
+
+  /// A file's path with every link resolved, the form the approval rules
+  /// compare, so a file the person picked is recognised however a tool
+  /// later names it.
+  public static func resolvedPath(of fileURL: URL) -> String {
+    reallyResolved(fileURL.standardizedFileURL).path
   }
 
   /// Follows symbolic links even when the last parts of the path do not

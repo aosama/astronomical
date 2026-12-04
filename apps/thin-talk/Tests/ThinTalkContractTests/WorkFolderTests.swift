@@ -52,6 +52,28 @@ final class WorkFolderTests: XCTestCase {
     }
   }
 
+  func test_should_shorten_a_home_path_with_a_tilde_and_leave_others_whole() {
+    let studentHome = URL(fileURLWithPath: "/Users/student")
+    XCTAssertEqual(WorkFolder.homeShortenedPath(of: "/Users/student/Documents/essay.docx", homeDirectory: studentHome), "~/Documents/essay.docx")
+    XCTAssertEqual(WorkFolder.homeShortenedPath(of: "/Volumes/USB/essay.docx", homeDirectory: studentHome), "/Volumes/USB/essay.docx")
+    XCTAssertEqual(
+      WorkFolder.homeShortenedPath(of: "/Users/student2/essay.docx", homeDirectory: studentHome), "/Users/student2/essay.docx",
+      "a neighbouring home folder with a longer name is not the home folder")
+  }
+
+  func test_should_resolve_a_picked_path_through_its_links_as_the_tools_later_will() throws {
+    let scratchFolder = FileManager.default.temporaryDirectory.appendingPathComponent("resolved-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: scratchFolder) }
+    let realFolder = scratchFolder.appendingPathComponent("real")
+    try FileManager.default.createDirectory(at: realFolder, withIntermediateDirectories: true)
+    try Data("x".utf8).write(to: realFolder.appendingPathComponent("essay.txt"))
+    try FileManager.default.createSymbolicLink(at: scratchFolder.appendingPathComponent("shortcut"), withDestinationURL: realFolder)
+    let pickedThroughLink = WorkFolder.resolvedPath(of: scratchFolder.appendingPathComponent("shortcut/essay.txt"))
+    let namedByATool = workFolder.location(of: realFolder.appendingPathComponent("essay.txt").path, homeDirectory: homeDirectory)
+    XCTAssertEqual(pickedThroughLink, namedByATool.fileURL.path)
+    XCTAssertFalse(pickedThroughLink.contains("shortcut"))
+  }
+
   func test_should_refuse_a_work_folder_where_files_run_by_themselves() {
     for selfRunningFolder in ["Library/LaunchAgents", ".config/git", ".config/fish/functions"] {
       let reason = WorkFolder.reasonNotToWork(in: homeDirectory.appendingPathComponent(selfRunningFolder), homeDirectory: homeDirectory)

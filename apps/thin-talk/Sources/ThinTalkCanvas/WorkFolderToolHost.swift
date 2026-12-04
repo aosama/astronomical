@@ -1,5 +1,6 @@
 import AppKit
 import ThinTalkCore
+import UniformTypeIdentifiers
 
 /// Answers the page's work folder calls: one tool use, or the folder
 /// button's menu.
@@ -106,6 +107,42 @@ final class WorkFolderToolHost {
     try? store.update(conversationID) { $0.chosenFolderPath = chosenURL.path }
   }
 
+  // MARK: - Handing a file over
+
+  /// The paper and eye buttons: the open panel at once, then the picked
+  /// file is handed over to the conversation, so Astro may read it where it
+  /// is without a sheet (the pick is the permission). The answer is
+  /// `chosen` with the file's place as the person reads it, `nothingChosen`
+  /// when the panel was cancelled, or `unavailable` with why.
+  func chooseFileToHandOver(picturesOnly: Bool, conversationID: String, callID: String) async -> [String: String] {
+    guard canReachThePersonsFiles else {
+      return ["outcome": "unavailable", "reason": "this version of Astronomical cannot reach files on this Mac"]
+    }
+    guard !conversationID.isEmpty else { return ["outcome": "unavailable", "reason": "no conversation is open"] }
+    guard let window = windowProvider(), window.isVisible else {
+      return ["outcome": "unavailable", "reason": "the conversation window is closed"]
+    }
+    let openPanel = NSOpenPanel()
+    // Any file for the paper button: `read` decides what it can read, and a
+    // type filter would grey out text files without a known extension.
+    openPanel.allowedContentTypes = picturesOnly ? [.png, .jpeg] : [.data]
+    openPanel.allowsMultipleSelection = false
+    openPanel.canChooseDirectories = false
+    openPanel.message = picturesOnly
+      ? "Choose a photo for Astro to look at. It stays where it is."
+      : "Choose a file for Astro to read. It stays where it is, and Astro asks before changing it."
+    guard let pickedURL = await approvalSheets.choose(with: openPanel, in: window, callID: callID) else {
+      return ["outcome": "nothingChosen"]
+    }
+    let resolvedPath = WorkFolder.resolvedPath(of: pickedURL)
+    do {
+      try store.handOver(resolvedFilePath: resolvedPath, to: conversationID)
+    } catch {
+      return ["outcome": "failed", "reason": "the choice could not be remembered: \(error.localizedDescription)"]
+    }
+    return ["outcome": "chosen", "path": WorkFolder.homeShortenedPath(of: resolvedPath, homeDirectory: homeDirectory)]
+  }
+
   // MARK: - One tool use
 
   /// Runs one tool for the model, start to finish, as the payload the page
@@ -157,9 +194,14 @@ final class WorkFolderToolHost {
   /// the conversation on screen: the page names the conversation a call is
   /// for, and a call naming another conversation must not borrow that
   /// conversation's "Stop Asking". It is asked about instead.
+  /// Files the person picked belong to the conversation they were picked
+  /// in, and are read only for calls naming that conversation.
   private func decision(for request: WorkFolderToolRequest, conversationID: String) -> WorkFolderToolPolicy.Decision {
-    let stoppedAsking = conversationID == shownConversationID && store.setting(for: conversationID).actsWithoutAsking
-    return WorkFolderToolPolicy.decision(for: request.approvalSubject, stoppedAsking: stoppedAsking)
+    let conversationSetting = store.setting(for: conversationID)
+    let stoppedAsking = conversationID == shownConversationID && conversationSetting.actsWithoutAsking
+    return WorkFolderToolPolicy.decision(
+      for: request.approvalSubject, stoppedAsking: stoppedAsking,
+      handedOverFilePaths: Set(conversationSetting.handedOverFilePaths))
   }
 
   private func carryOut(
