@@ -4,8 +4,9 @@
 //! local API client can request the same measurement through
 //! `GET /v1/system/telemetry`. Each platform supplies its readings through
 //! [`SystemTelemetrySource`]: IOKit and the memory-pressure sysctl on macOS,
-//! pressure stall information on Linux. Either reading may be unavailable,
-//! and the response then carries `null` for it.
+//! pressure stall information on Linux, from the daemon's own control group
+//! when it has one so a container's memory limit shows. Either reading may
+//! be unavailable, and the response then carries `null` for it.
 
 use std::future::Future;
 
@@ -16,6 +17,10 @@ use axum::{
 };
 use serde::Serialize;
 
+// Only the Linux source reads it, but it is pure, so it builds and is
+// tested everywhere.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod cgroup_memory_pressure_path;
 #[cfg(target_os = "linux")]
 mod linux_system_telemetry;
 #[cfg(target_os = "macos")]
