@@ -20,7 +20,7 @@ const IMAGE_GENERATION_ROLE = "image_generation";
  * same models the Models page marks on a first visit, with Chat as "Start
  * here". The engine's suggestions for a stronger model stay on that page once
  * a model is already here: a roomy Mac would otherwise be offered the largest
- * ladder model on the very first download. Returns null when the text is not
+ * suggested model on the very first download. Returns null when the text is not
  * a catalog.
  */
 export function parseLibraryStarterPicks(catalogBodyText: string): LibraryStarterPicks | null {

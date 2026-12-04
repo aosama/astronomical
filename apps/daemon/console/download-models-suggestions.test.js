@@ -28,9 +28,9 @@ function entryNamed(modelId, overrides = {}) {
     });
 }
 
-// The shape of the shipped catalog: a small and a large chat model on the
-// ladder, builds of each, and a picture model.
-function ladderCatalog(overridesByModelId = {}) {
+// The shape of the shipped catalog: a small chat and a large coding model the
+// Models page may suggest, builds of each, and a picture model.
+function suggestionCatalog(overridesByModelId = {}) {
     const entryFor = (modelId, fields) => entryNamed(modelId, { ...fields, ...(overridesByModelId[modelId] || {}) });
     return [
         entryFor("Small", { get_started: true, approximate_memory_bytes: gigabytes(6.6), minimum_memory_bytes: gigabytes(1.7) }),
@@ -46,7 +46,7 @@ function ladderCatalog(overridesByModelId = {}) {
 // [tag, model] for each suggestion a Mac with this memory would see.
 test("should_fold_builds_under_their_lead_and_list_a_build_alone_when_its_lead_is_not_listed", () => {
     const scriptContext = createDownloadModelsContext();
-    scriptContext.catalogDocument = { schema_version: 5, entries: ladderCatalog() };
+    scriptContext.catalogDocument = { schema_version: 5, entries: suggestionCatalog() };
     const foldedModelIds = (modelIdsToKeep) => JSON.parse(vm.runInContext(
         `JSON.stringify(downloadModelsFoldedRows(
             downloadModelsCatalogRowsFromDocument(catalogDocument)
@@ -81,14 +81,14 @@ function textsOfClass(rootElement, className) {
 }
 
 test("should_keep_the_first_visit_question_instead_of_suggestions_when_nothing_is_here", () => {
-    const catalogContainer = renderModelsPage(ladderCatalog(), `downloadModelsServingCeilingBytes = ${gigabytes(36.5)};`);
+    const catalogContainer = renderModelsPage(suggestionCatalog(), `downloadModelsServingCeilingBytes = ${gigabytes(36.5)};`);
 
     assert.deepEqual(findRenderedElementsByClass(catalogContainer, "download-models-suggestions"), []);
     assert.deepEqual(textsOfClass(catalogContainer, "download-models-first-visit-title"), ["What would you like to do first?"]);
 });
 
 test("should_fold_builds_behind_a_toggle_that_shows_them_with_what_sets_each_apart", () => {
-    const catalogContainer = renderModelsPage(ladderCatalog({ Small: { ready_on_this_mac: true } }));
+    const catalogContainer = renderModelsPage(suggestionCatalog({ Small: { ready_on_this_mac: true } }));
 
     assert.deepEqual(textsOfClass(catalogContainer, "download-models-row-name").slice(0, 2), ["Small", "Large"]);
     const largeToggle = findRenderedElementsByClass(catalogContainer, "download-models-fold-toggle")[1];
@@ -108,7 +108,7 @@ test("should_fold_builds_behind_a_toggle_that_shows_them_with_what_sets_each_apa
 });
 
 test("should_list_matching_builds_without_a_toggle_while_searching", () => {
-    const catalogContainer = renderModelsPage(ladderCatalog(), 'downloadModelsSearchQuery = "large";');
+    const catalogContainer = renderModelsPage(suggestionCatalog(), 'downloadModelsSearchQuery = "large";');
 
     assert.deepEqual(findRenderedElementsByClass(catalogContainer, "download-models-fold-toggle"), []);
     assert.deepEqual(
@@ -142,7 +142,7 @@ const ENGINE_SUGGESTIONS = [
 
 test("should_show_the_engines_suggestions_once_a_model_is_here_with_only_the_first_get_button_strong", () => {
     const catalogContainer = renderModelsPage(
-        ladderCatalog({ Small: { ready_on_this_mac: true } }),
+        suggestionCatalog({ Small: { ready_on_this_mac: true } }),
         `downloadModelsServingCeilingBytes = ${gigabytes(36.5)};`,
         ENGINE_SUGGESTIONS
     );
@@ -161,7 +161,7 @@ test("should_show_the_engines_suggestions_once_a_model_is_here_with_only_the_fir
 
 test("should_drop_a_suggestion_for_a_model_the_catalog_does_not_list_or_without_words", () => {
     const catalogContainer = renderModelsPage(
-        ladderCatalog({ Small: { ready_on_this_mac: true } }),
+        suggestionCatalog({ Small: { ready_on_this_mac: true } }),
         "",
         [
             engineSuggestion("best_fit", "Unlisted", "Best fit for this Mac", "Not in this catalog."),
@@ -174,8 +174,8 @@ test("should_drop_a_suggestion_for_a_model_the_catalog_does_not_list_or_without_
 });
 
 test("should_show_no_suggestions_section_when_the_engine_suggests_nothing_or_sends_none", () => {
-    const withEmptyList = renderModelsPage(ladderCatalog({ Small: { ready_on_this_mac: true } }), "", []);
-    const withoutField = renderModelsPage(ladderCatalog({ Small: { ready_on_this_mac: true } }), "", undefined);
+    const withEmptyList = renderModelsPage(suggestionCatalog({ Small: { ready_on_this_mac: true } }), "", []);
+    const withoutField = renderModelsPage(suggestionCatalog({ Small: { ready_on_this_mac: true } }), "", undefined);
 
     assert.deepEqual(findRenderedElementsByClass(withEmptyList, "download-models-suggestions"), []);
     assert.deepEqual(findRenderedElementsByClass(withoutField, "download-models-suggestions"), []);

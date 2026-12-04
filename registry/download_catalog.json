@@ -663,6 +663,7 @@
             "approximate_size_bytes": 3612121878,
             "approximate_memory_bytes": 3950528933,
             "role": "chat",
+            "suggested_on_models_page": true,
             "public": true,
             "description": "Prism ML's Ternary Bonsai 2 9B, a Qwen 3.5 9B trained to work with three values in each weight, folded into a 2-bit pack with its vision tower. It reads pictures and text, reasons before answering, and calls tools, and it fits on a Mac with 8 GB of memory. It also ships a small prediction head that can guess the next word while the model writes; it is off by default because it does not speed this model up.",
             "capabilities": {
