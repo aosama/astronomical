@@ -29,6 +29,9 @@ mod check_architecture_family_layer_tests;
 mod check_architecture_test_support;
 #[cfg(test)]
 mod check_architecture_tests;
+mod check_crates_alone;
+#[cfg(test)]
+mod check_crates_alone_tests;
 mod check_duplication;
 #[cfg(test)]
 mod check_duplication_tests;
@@ -220,7 +223,7 @@ fn main() -> ExitCode {
     }
 }
 
-const USAGE: &str = "usage: cargo xtask [--repository-root PATH] app dev | app instance status|start|stop|restart | app package --channel stable|app-store [--signing-identity NAME] | app smoke-test --app-bundle PATH [--real-model MODEL_ID] | app info-plist --channel development|stable|app-store | prewarm-native-build --profile core|core+memory-contract [--profile ...] | release <step> (see scripts/release/README.md) | provision-bindgen-headers [--verify-headers | --print-patch-list] [--cache-dir PATH] [--native-build-store-dir PATH] [--manifest FILE] [--patch-list FILE] [--profile NAME] [--target TRIPLE] | test-run --package NAME (--test TARGET | --lib | --tests) [--features FEATURES] [--release | --profile NAME] [--configuration PATH] [--filter NAME] [--exact] [--ignored] | mlx-c-coverage-inventory | disposable-target --lane NAME -- COMMAND [ARGUMENT ...] | scan-retired-native-output [--target-directory PATH] [--fail-on-found] [EXTRA_SCAN_ROOT ...] | tier-pyramid [--update-baseline] | source-size [--staged] [root] | notices [--check] | native-fingerprint [--source-only] [--explain] [--cache-environment] [--target TARGET_TRIPLE] --profile core|core+memory-contract [root] | commit-identity --staged|--pre-push | classify-scope | check-architecture | check-duplication [--write] [--against REF] [--top N] | check-metal-kernels [--fresh] [--skip-compile] | model-loading-changed PREVIOUS_TAG | check-test-channel-isolation | menu-contracts | lint-acceptance-features | function-length-budget | model-serving-default-features | vendor-thin-talk-assets [--verify-only] | audit-test-declarations | prune-caches [--dry-run] [--repo owner/name] | save-sccache <primary-cache-key> | install-verification-tools [--prefix DIR] | bootstrap-native-dependencies [--cache-dir ABSOLUTE_PATH] [--verify] | convert-laya --checkpoint DIRECTORY --output DIRECTORY | convert-kev --adapter DIRECTORY --base DIRECTORY --output DIRECTORY | replay-expert-misses EVIDENCE_DIRECTORY | opencode-plugin-release-check [--require-on-main] TAG | site-layout [--check] | shared-palette [--check] | check-site-links | skill-site [--check] | usage-report [--repo owner/name] [--catalog PATH] | small-mac-matrix [--base-url URL] [--model ID]... [--mac-gb N]... | measure-speed [--base-url URL] [--temperature T] [--reference-set] [--write-ledger] [MODEL_ID...] | keep-model-cold MODEL_ID [--seconds N] | draft-vocabulary --tokenizer FILE --corpus DIRECTORY [--corpus DIRECTORY ...] [--rows N] --output FILE | release-speed-table --previous VERSION|FILE --current VERSION|FILE | fresh-mac start|stop|screen|click|drag|type|type-secret|key|boot-base RUN ... | check-cargo-citations | selected-cargo --selection all|none|PACKAGES ALIAS [ARGUMENT ...] | lane-cargo ALIAS [ARGUMENT ...]";
+const USAGE: &str = "usage: cargo xtask [--repository-root PATH] app dev | app instance status|start|stop|restart | app package --channel stable|app-store [--signing-identity NAME] | app smoke-test --app-bundle PATH [--real-model MODEL_ID] | app info-plist --channel development|stable|app-store | prewarm-native-build --profile core|core+memory-contract [--profile ...] | release <step> (see scripts/release/README.md) | provision-bindgen-headers [--verify-headers | --print-patch-list] [--cache-dir PATH] [--native-build-store-dir PATH] [--manifest FILE] [--patch-list FILE] [--profile NAME] [--target TRIPLE] | test-run --package NAME (--test TARGET | --lib | --tests) [--features FEATURES] [--release | --profile NAME] [--configuration PATH] [--filter NAME] [--exact] [--ignored] | mlx-c-coverage-inventory | disposable-target --lane NAME -- COMMAND [ARGUMENT ...] | scan-retired-native-output [--target-directory PATH] [--fail-on-found] [EXTRA_SCAN_ROOT ...] | tier-pyramid [--update-baseline] | source-size [--staged] [root] | notices [--check] | native-fingerprint [--source-only] [--explain] [--cache-environment] [--target TARGET_TRIPLE] --profile core|core+memory-contract [root] | commit-identity --staged|--pre-push | classify-scope | check-architecture | check-duplication [--write] [--against REF] [--top N] | check-metal-kernels [--fresh] [--skip-compile] | model-loading-changed PREVIOUS_TAG | check-test-channel-isolation | menu-contracts | lint-acceptance-features | function-length-budget | model-serving-default-features | vendor-thin-talk-assets [--verify-only] | audit-test-declarations | prune-caches [--dry-run] [--repo owner/name] | save-sccache <primary-cache-key> | install-verification-tools [--prefix DIR] | bootstrap-native-dependencies [--cache-dir ABSOLUTE_PATH] [--verify] | convert-laya --checkpoint DIRECTORY --output DIRECTORY | convert-kev --adapter DIRECTORY --base DIRECTORY --output DIRECTORY | replay-expert-misses EVIDENCE_DIRECTORY | opencode-plugin-release-check [--require-on-main] TAG | site-layout [--check] | shared-palette [--check] | check-site-links | skill-site [--check] | usage-report [--repo owner/name] [--catalog PATH] | small-mac-matrix [--base-url URL] [--model ID]... [--mac-gb N]... | measure-speed [--base-url URL] [--temperature T] [--reference-set] [--write-ledger] [MODEL_ID...] | keep-model-cold MODEL_ID [--seconds N] | draft-vocabulary --tokenizer FILE --corpus DIRECTORY [--corpus DIRECTORY ...] [--rows N] --output FILE | release-speed-table --previous VERSION|FILE --current VERSION|FILE | fresh-mac start|stop|screen|click|drag|type|type-secret|key|boot-base RUN ... | check-cargo-citations | check-crates-alone | selected-cargo --selection all|none|PACKAGES ALIAS [ARGUMENT ...] | lane-cargo ALIAS [ARGUMENT ...]";
 
 /// The commands that convert a model checkpoint into the layout Astronomical
 /// serves, dispatched apart from `main` so its match stays within the
@@ -364,6 +367,19 @@ fn run_release_notes_command(arguments: &[String]) -> ExitCode {
 fn run_documentation_check_command(arguments: &[String]) -> ExitCode {
     match arguments.first().map(String::as_str) {
         Some("check-cargo-citations") => run_command(cargo_citations::run(
+            &resolve_repository_root(),
+            &arguments[1..],
+        )),
+        _ => run_nightly_check_command(arguments),
+    }
+}
+
+/// The checks the nightly standalone build runs, dispatched apart from the
+/// commands above so neither match grows. Anything else is not a command,
+/// and gets the usage.
+fn run_nightly_check_command(arguments: &[String]) -> ExitCode {
+    match arguments.first().map(String::as_str) {
+        Some("check-crates-alone") => run_command(check_crates_alone::run(
             &resolve_repository_root(),
             &arguments[1..],
         )),

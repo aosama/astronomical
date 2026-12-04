@@ -34,7 +34,7 @@ pub(crate) fn packages_unbuildable_on_this_host(
     packages_unbuildable_on_host(&workspace_metadata, std::env::consts::OS)
 }
 
-fn read_workspace_metadata(repository_root: &Path) -> Result<Value, String> {
+pub(crate) fn read_workspace_metadata(repository_root: &Path) -> Result<Value, String> {
     let metadata_output = Command::new("cargo")
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .current_dir(repository_root)

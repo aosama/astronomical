@@ -567,6 +567,16 @@ test-quantization-mixture-of-experts = "run -p xtask -- test-run --without-works
 # lint of model-serving and the crates split out of it, with the same host
 # awareness; `cargo xtask lint-acceptance-features` skips on a host that
 # cannot build the acceptance crate.
+# `cargo xtask check-crates-alone` checks every crate under `crates/` on its
+# own (`cargo check -p <crate> --all-targets`), with its default features and
+# again with `direct-mlx` where the crate declares it, so a crate that relies
+# on a feature only a neighbour switches on is found (issue #2536). It runs
+# every check before failing, then names each failing crate, its features and
+# the first error. The nightly standalone build runs it and pull requests do
+# not; run it by hand after splitting or moving crates. About 80 runs:
+# seconds from a warm target; from a cold one the first check builds the
+# shared dependencies. Its tests:
+# `cargo test -p xtask --bin xtask check_crates_alone`.
 # `cargo xtask convert-laya --checkpoint DIRECTORY --output DIRECTORY` converts a
 # PyTorch Laya checkpoint (model.safetensors, rl_agent_config.json,
 # encoder/config.json, tokenizer/) into the MLX layout Astronomical serves:

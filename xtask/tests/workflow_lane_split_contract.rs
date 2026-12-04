@@ -434,8 +434,8 @@ fn packages_in_lane(lane_name: &str) -> Vec<String> {
 /// Both compile with their own features, so they rebuild crates. In the build job
 /// every test lane would wait on them, and removing them outright would lose the proof
 /// that the daemon builds as a release does and the fixture library's tests. The
-/// daemon builds alone once a night; the fixture tests run beside the build job when
-/// the fixture library changes.
+/// daemon builds alone once a night, and every crate is checked alone beside it; the
+/// fixture tests run beside the build job when the fixture library changes.
 #[test]
 fn should_keep_the_standalone_builds_out_of_the_build_job() {
     let workflow = workflow_contract();
@@ -452,6 +452,14 @@ fn should_keep_the_standalone_builds_out_of_the_build_job() {
         run_text_of(daemon_step, "daemon-standalone-build")
             .contains("cargo build --locked --bins -p astronomical-daemon")
     );
+    let crate_check_step = find_step_by_name(
+        &nightly_daemon_steps,
+        "Check each crate on its own features",
+    );
+    assert!(
+        run_text_of(crate_check_step, "crates-alone-check")
+            .contains("cargo xtask check-crates-alone")
+    );
     let parallel_steps = steps_of(required_job(&workflow, "neural-engine"), "neural-engine");
     let fixture_step = find_step_by_name(&parallel_steps, "Run the shared test-fixture unit tests");
     assert!(
@@ -462,6 +470,14 @@ fn should_keep_the_standalone_builds_out_of_the_build_job() {
     let compile_step = find_step_by_name(&build_steps, "Compile integration lane tests");
     let compile_text = run_text_of(compile_step, "compile-integration-tests");
     assert!(!compile_text.contains("--bins"));
+    let pull_request_workflow_text = std::fs::read_to_string(
+        contract_support::repository_root().join(".github/workflows/ci.yml"),
+    )
+    .unwrap();
+    assert!(
+        !pull_request_workflow_text.contains("check-crates-alone"),
+        "checking each crate alone is about 80 cargo runs: it belongs to the night (#2536)"
+    );
     assert!(!compile_text.contains("test-test-harness-fixtures"));
     let parallel_needs = required_field(
         required_job(&workflow, "neural-engine"),
