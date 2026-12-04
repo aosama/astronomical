@@ -1,8 +1,9 @@
 {
   "files": {
-    "SKILL.md": "da3d31f0df329da28aad20ee59b325b5e111674eba509a79c4ce39642ae82f8a",
+    "SKILL.md": "f1bb7788bb0b9aa9be3be71bf9c4a7370d9c8d729c15585dda3ceaf0f0f38080",
     "references/chat-and-pictures.md": "53d969238fdb08d354cfd850eefefc890d45f692c76567187d052fd69e07b846",
     "references/coding-tools.md": "576ff1b743e390197bbe5740a2d4589511daae46c5e6fa1286903d4b5046a098",
+    "references/copilot-cli.md": "725746668a2e4eb1cc480e5eddc03b821a257c5c1854ace970aaa0235b73fc62",
     "references/decision-models.md": "f3fed9c1669e4144f94e216784c6e26c2b295a126030aab27c35a4de0880d9c6",
     "references/getting-started.md": "8202bb225ab88b4300a0d8a3ee8d56ebd00fc2def6f6e7bb3501d9e3d25ec2fe",
     "references/grok-cli.md": "65910991b50b33930b35b205cabecb4acf5729bf5a298b1adea5237f3943b31d",
