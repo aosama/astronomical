@@ -1,29 +1,41 @@
 /* Paper identity: a warm off-white ground, near-black ink and nebula violet
-   for the brand. The ground is light because the first visitor is someone
-   deciding whether an app is friendly enough to install, and a page of dark
-   instrumentation read as a tool for engineers only. Dark is kept for one
-   place, the `.night` band, where the page shows Observatory, which is dark
-   in the app itself. Violet stays on the mark, links and the one primary
-   button, so it keeps meaning "Astronomical" and never "a status". */
+   for the brand. The ground is light by default because the first visitor
+   is someone deciding whether an app is friendly enough to install, and a
+   page of dark instrumentation read as a tool for engineers only. A visitor
+   whose Mac is set to dark gets the same page relit, as the app itself
+   follows the Mac. The `.night` band is dark in either appearance: there the
+   page shows Observatory, which is dark in the app. Violet stays on the
+   mark, links and the one primary button, so it keeps meaning
+   "Astronomical" and never "a status".
+
+   Each colour is written once as light-dark(light, dark), resolved by the
+   element's color-scheme, so the dark page and the `.night` band share one
+   set of dark values and the band only has to say it is dark. */
 
 :root {
-  color-scheme: light;
-  --ground: #f5f4f1;
-  --ground-raised: #ece9e3;
+  color-scheme: light dark;
+  --ground: light-dark(#f5f4f1, #181817);
+  --ground-raised: light-dark(#ece9e3, #201f1d);
+  /* The one card the page most wants read is lifted off the ground. */
+  --ground-lifted: light-dark(#ffffff, #232321);
   /* A pale violet field for large areas; the full accent there would shout. */
-  --accent-wash: #ebe6f6;
+  --accent-wash: light-dark(#ebe6f6, #2a2340);
   --accent-rim: #7d57d6;
-  /* The mark's own violet: 6.2:1 on --ground, so it is safe for link text. */
-  --accent: #6a3fc4;
+  /* The mark's own violet: 6.2:1 on the light ground, so it is safe for link
+     text; the dark ground's lighter violet is 8:1. */
+  --accent: light-dark(#6a3fc4, #a68cff);
+  /* The download's label on the accent: white on #6a3fc4 is 6.6:1, and the
+     dark ground's light violet takes a dark label. */
+  --accent-ink: light-dark(#ffffff, #181817);
   /* Data marks (experts in memory, hatching) stay achromatic so the brand
      colour is never mistaken for a status in telemetry. */
-  --data-mark: #8f8a80;
-  --ink: #1d1c1a;
-  --ink-soft: #4a4741;
-  /* 6.3:1 on --ground: the quietest text still passes for body copy. */
-  --muted: #5f5b54;
-  --line: rgba(29, 28, 26, 0.12);
-  --line-strong: rgba(29, 28, 26, 0.28);
+  --data-mark: light-dark(#8f8a80, #cfcabe);
+  --ink: light-dark(#1d1c1a, #f1efe9);
+  --ink-soft: light-dark(#4a4741, #d8d4cb);
+  /* 6.3:1 on the light ground: the quietest text still passes for body copy. */
+  --muted: light-dark(#5f5b54, #b9b5ac);
+  --line: light-dark(rgba(29, 28, 26, 0.12), #2d2c29);
+  --line-strong: light-dark(rgba(29, 28, 26, 0.28), #3a3935);
   /* One family for headlines and reading: every visitor who can run the
      product is on a Mac, so the system face is both the fastest to load and
      the one the app itself uses. No font is downloaded at all. */
@@ -33,22 +45,9 @@
   --shell: min(1200px, calc(100vw - 64px));
 }
 
-/* The dark band: the same roles, relit, so everything inside it (links,
-   rules, buttons) follows without a second set of rules. */
+/* The dark band: every colour above resolves to its dark value inside it. */
 .night {
   color-scheme: dark;
-  --ground: #181817;
-  --ground-raised: #201f1d;
-  --accent-wash: #2a2340;
-  --accent-rim: #7d57d6;
-  /* 8:1 on the night ground. */
-  --accent: #a68cff;
-  --data-mark: #cfcabe;
-  --ink: #f1efe9;
-  --ink-soft: #d8d4cb;
-  --muted: #b9b5ac;
-  --line: #2d2c29;
-  --line-strong: #3a3935;
   background: var(--ground);
   color: var(--ink);
 }
@@ -219,16 +218,11 @@ code {
   transition: background 160ms ease, color 160ms ease, border-color 160ms ease;
 }
 
-/* The one filled violet thing on a page is the download: white on #6a3fc4
-   is 6.6:1. Inside `.night` the accent is light, so the label turns dark. */
+/* The one filled violet thing on a page is the download. */
 .button-primary {
   border-color: var(--accent);
   background: var(--accent);
-  color: #ffffff;
-}
-
-.night .button-primary {
-  color: #181817;
+  color: var(--accent-ink);
 }
 
 .button-primary:hover {
