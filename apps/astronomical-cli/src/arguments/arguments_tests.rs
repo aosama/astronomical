@@ -81,6 +81,7 @@ fn should_print_help_for_help_flag() {
     );
     assert!(help_text().contains("       astronomical launch opencode [--model MODEL_ID]"));
     assert!(help_text().contains("       astronomical launch codex [--model MODEL_ID]"));
+    assert!(help_text().contains("       astronomical launch copilot [--model MODEL_ID]"));
 }
 
 #[test]

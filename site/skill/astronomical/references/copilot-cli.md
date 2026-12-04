@@ -2,14 +2,28 @@
 
 Copilot CLI is the `copilot` command. It does not read Astronomical's model
 list, and the app's "Chat for setup help" helper does not connect it: that
-helper opens for OpenCode, Pi and Grok CLI only. Copilot points at local
-models through a Bring Your Own Key (BYOK) custom provider written by hand in
+helper opens for OpenCode, Pi and Grok CLI only.
+
+## The quickest way: one session
+
+`astronomical launch copilot` starts Copilot pointed at this Mac for one
+session. It picks a chat model the running app serves (or takes `--model`),
+gives Copilot that model's limits, and changes no file in `~/.copilot`.
+Arguments after `--` go to Copilot unchanged:
+`astronomical launch copilot -- -p "Say hello."` runs one turn and exits.
+
+Prefer it whenever the person just wants to use Copilot on a local model.
+
+## Every session: a provider in `providers.json`
+
+To keep local models in Copilot's `/model` picker for every session, Copilot
+needs a Bring Your Own Key (BYOK) custom provider written by hand in
 `~/.copilot/providers.json`.
 
 That file is the person's Copilot setup. Show the entries you would add, leave
 every other setting as it is, and wait for their yes.
 
-## What the file holds
+### What the file holds
 
 `providers.json` has two lists. The `providers` list says where the models
 live. The `models` list names each model Copilot may send there.
@@ -71,7 +85,7 @@ model whose `supports_tool_calls` is false. Image generation, speech,
 embeddings and decision models stay in Astronomical and do not belong in
 Copilot.
 
-## Get the values from the running app
+### Get the values from the running app
 
 1. Run `astronomical status`. If Astronomical is not running, ask the person
    to open it. Do not start the engine.
@@ -83,7 +97,7 @@ Copilot.
 4. Add one `models` entry per chat model, beside any providers and models
    already in the file.
 
-## Use it
+### Use it
 
 Start a new `copilot` process. An already open session keeps the model list it
 started with. Pick one and it loads, which can take a while; one model is

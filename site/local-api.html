@@ -4,10 +4,10 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Local API | Astronomical</title>
-    <meta name="description" content="Point a coding agent at Astronomical's OpenAI- and Anthropic-compatible loopback API: the OpenCode plugin, one launcher command for OpenCode, Codex, and Claude Code, the address and port for each channel, where the model identifier comes from, the credential field, and copy-paste configuration.">
+    <meta name="description" content="Point a coding agent at Astronomical's OpenAI- and Anthropic-compatible loopback API: the OpenCode plugin, one launcher command for OpenCode, Codex, Claude Code, and GitHub Copilot CLI, the address and port for each channel, where the model identifier comes from, the credential field, and copy-paste configuration.">
     <meta property="og:type" content="website">
     <meta property="og:title" content="Connect a coding agent to Astronomical">
-    <meta property="og:description" content="Point a coding agent at Astronomical's OpenAI- and Anthropic-compatible loopback API: the OpenCode plugin, one launcher command for OpenCode, Codex, and Claude Code, the address and port for each channel, where the model identifier comes from, the credential field, and copy-paste configuration.">
+    <meta property="og:description" content="Point a coding agent at Astronomical's OpenAI- and Anthropic-compatible loopback API: the OpenCode plugin, one launcher command for OpenCode, Codex, Claude Code, and GitHub Copilot CLI, the address and port for each channel, where the model identifier comes from, the credential field, and copy-paste configuration.">
     <meta property="og:url" content="https://getastronomical.com/local-api.html">
     <meta property="og:image" content="https://getastronomical.com/assets/astronomical-social-preview.png">
     <meta name="twitter:card" content="summary_large_image">
@@ -49,7 +49,8 @@
           <p>One command does the configuration below for a single session, without writing your settings files: it finds the running app, picks a chat model that speaks the agent's protocol (or takes <code>--model</code>), and starts the agent pointed at this Mac.</p>
           <pre class="doc-snippet" tabindex="0" aria-label="Launcher commands for the supported coding agents"><code>astronomical launch opencode
 astronomical launch codex
-astronomical launch claude</code></pre>
+astronomical launch claude
+astronomical launch copilot</code></pre>
           <p>Arguments after <code>--</code> go to the agent unchanged, so <code>astronomical launch claude -- -p "Say hello in one short sentence."</code> runs one headless Claude Code turn. A Pi launcher is planned; until then, the Pi configuration below is the working path. The rest of this page is the manual route, for any client the launcher does not cover.</p>
 
           <h2>The address</h2>

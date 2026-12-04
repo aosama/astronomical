@@ -63,18 +63,18 @@ fn should_reject_an_unknown_tool_by_listing_the_supported_tools() {
     let temporary_directory = TempDir::new().expect("temp dir");
     install_fake_codex(temporary_directory.path());
     let error = prepare_session(
-        Some("copilot"),
+        Some("aider"),
         None,
         "127.0.0.1:1".parse().expect("unused port"),
         path_value_of(&temporary_directory),
         false,
         "",
     )
-    .expect_err("copilot is not in this slice");
+    .expect_err("aider is not a registered launch tool");
     assert!(matches!(error, LaunchError::UnknownTool { .. }));
     assert_eq!(
         error.to_string(),
-        "Unknown tool copilot. Supported tools: opencode, codex, claude"
+        "Unknown tool aider. Supported tools: opencode, codex, claude, copilot"
     );
 }
 

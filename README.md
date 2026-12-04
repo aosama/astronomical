@@ -35,6 +35,7 @@ First, add the `astronomical` command to Terminal: click the menu-bar item, clic
     astronomical launch claude
     astronomical launch codex
     astronomical launch opencode
+    astronomical launch copilot
 
 To keep your models in OpenCode's model picker every day, install the plugin: `opencode plugin add opencode-astronomical` ([details](integrations/opencode/README.md)).
 

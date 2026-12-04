@@ -15,6 +15,8 @@ pub const CODEX_SLUG: &str = "codex";
 pub const CODEX_BINARY_NAME: &str = "codex";
 pub const CLAUDE_CODE_SLUG: &str = "claude";
 pub const CLAUDE_CODE_BINARY_NAME: &str = "claude";
+pub const COPILOT_SLUG: &str = "copilot";
+pub const COPILOT_BINARY_NAME: &str = "copilot";
 
 /// The launchable harnesses this registry knows. Exhaustive on purpose:
 /// adding a variant fails to compile until the environment building in
@@ -25,6 +27,7 @@ pub enum LaunchToolKind {
     OpenCode,
     Codex,
     ClaudeCode,
+    Copilot,
 }
 
 /// A supported harness that is present on PATH.
@@ -33,7 +36,7 @@ pub struct ResolvedLaunchTool {
     pub kind: LaunchToolKind,
     pub slug: String,
     /// Human-facing harness name for tool-specific advisories ("OpenCode",
-    /// "Codex", "Claude Code").
+    /// "Codex", "Claude Code", "GitHub Copilot CLI").
     pub display_name: &'static str,
     pub program: PathBuf,
 }
@@ -67,6 +70,11 @@ fn launch_tool_registration(
             CLAUDE_CODE_BINARY_NAME,
             "Claude Code",
         )),
+        Some(COPILOT_SLUG) => Ok((
+            LaunchToolKind::Copilot,
+            COPILOT_BINARY_NAME,
+            "GitHub Copilot CLI",
+        )),
         Some(requested_tool) => Err(LaunchError::UnknownTool {
             requested_tool: requested_tool.to_owned(),
         }),
@@ -78,7 +86,7 @@ fn launch_tool_registration(
 pub fn harness_endpoint(launch_tool_kind: LaunchToolKind) -> &'static str {
     match launch_tool_kind {
         LaunchToolKind::OpenCode => "/v1/chat/completions",
-        LaunchToolKind::Codex => "/v1/responses",
+        LaunchToolKind::Codex | LaunchToolKind::Copilot => "/v1/responses",
         LaunchToolKind::ClaudeCode => "/v1/messages",
     }
 }
@@ -89,6 +97,7 @@ fn missing_tool_error(launch_tool_kind: LaunchToolKind) -> LaunchError {
         LaunchToolKind::Codex => LaunchError::CodexMissing,
         LaunchToolKind::OpenCode => LaunchError::OpenCodeMissing,
         LaunchToolKind::ClaudeCode => LaunchError::ClaudeCodeMissing,
+        LaunchToolKind::Copilot => LaunchError::CopilotMissing,
     }
 }
 

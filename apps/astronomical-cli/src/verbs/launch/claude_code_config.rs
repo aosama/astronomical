@@ -78,25 +78,12 @@ mod tests {
         CLAUDE_CODE_MAX_CONTEXT_TOKENS_VARIABLE, LOCAL_MODEL_ROUTING_VARIABLES,
         claude_code_environment,
     };
-    use crate::verbs::launch::chat_models::InstalledChatModel;
-
-    fn environment_value<'a>(
-        session_environment: &'a [(String, String)],
-        variable_name: &str,
-    ) -> Option<&'a str> {
-        for (environment_name, environment_value) in session_environment {
-            if environment_name == variable_name {
-                return Some(environment_value);
-            }
-        }
-        None
-    }
+    use crate::verbs::launch::{
+        chat_models::InstalledChatModel, session_environment_value as environment_value,
+    };
 
     fn local_model(context_window_tokens: Option<u32>) -> InstalledChatModel {
-        InstalledChatModel {
-            model_id: "local-sonnet-free-model".to_owned(),
-            context_window_tokens,
-        }
+        InstalledChatModel::text_model("local-sonnet-free-model", context_window_tokens)
     }
 
     #[test]

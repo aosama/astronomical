@@ -2,7 +2,6 @@ use std::{
     ffi::OsString,
     io::Cursor,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use astronomical_cli::{
@@ -73,18 +72,6 @@ fn prepare_claude_session(
     )
 }
 
-fn environment_value<'a>(
-    prepared_launch: &'a PreparedLaunch,
-    variable_name: &str,
-) -> Option<&'a str> {
-    for (environment_name, environment_value) in &prepared_launch.extra_environment {
-        if environment_name == variable_name {
-            return Some(environment_value);
-        }
-    }
-    None
-}
-
 #[test]
 fn should_fail_with_the_install_hint_when_claude_code_is_missing() {
     let launch_error = prepare_claude_session(
@@ -133,16 +120,16 @@ fn should_start_claude_code_on_the_local_endpoint_with_the_models_window() {
 
     assert_eq!(prepared_launch.program, fake_claude_code);
     assert_eq!(
-        environment_value(&prepared_launch, ANTHROPIC_BASE_URL_VARIABLE),
+        prepared_launch.environment_value(ANTHROPIC_BASE_URL_VARIABLE),
         Some(format!("http://{}", stub_server.bind_address).as_str())
     );
     assert_eq!(
-        environment_value(&prepared_launch, ANTHROPIC_MODEL_VARIABLE),
+        prepared_launch.environment_value(ANTHROPIC_MODEL_VARIABLE),
         Some("library-chat-model"),
         "the image model is not a Claude Code launch target"
     );
     assert_eq!(
-        environment_value(&prepared_launch, CLAUDE_CODE_MAX_CONTEXT_TOKENS_VARIABLE),
+        prepared_launch.environment_value(CLAUDE_CODE_MAX_CONTEXT_TOKENS_VARIABLE),
         Some("131072")
     );
 }
@@ -162,12 +149,10 @@ fn should_hand_harness_arguments_and_environment_to_the_started_claude_code() {
     )
     .expect("Claude Code launch");
 
-    let mut fake_claude_command = Command::new(&prepared_launch.program);
-    fake_claude_command.args(&prepared_launch.arguments);
-    for (environment_name, environment_value) in &prepared_launch.extra_environment {
-        fake_claude_command.env(environment_name, environment_value);
-    }
-    let command_output = fake_claude_command.output().expect("run fake Claude Code");
+    let command_output = prepared_launch
+        .harness_command()
+        .output()
+        .expect("run fake Claude Code");
 
     assert!(command_output.status.success());
     let printed = String::from_utf8(command_output.stdout).expect("stdout");

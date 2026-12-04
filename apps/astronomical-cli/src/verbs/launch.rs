@@ -6,6 +6,7 @@ use std::{
     io::{BufRead, Write},
     net::SocketAddr,
     path::PathBuf,
+    process::Command,
     time::Duration,
 };
 
@@ -14,6 +15,7 @@ use thiserror::Error;
 mod chat_models;
 pub mod claude_code_config;
 pub mod codex_config;
+pub mod copilot_config;
 mod installed_tools;
 pub mod opencode_config;
 mod picker;
@@ -24,6 +26,7 @@ use self::{
     chat_models::chat_models_from_models_document,
     claude_code_config::claude_code_environment,
     codex_config::{CODEX_HOME_VARIABLE, codex_process_home},
+    copilot_config::{COPILOT_PROVIDERS_CONFIG_VARIABLE, copilot_environment},
     installed_tools::{LaunchToolKind, harness_endpoint, resolve_launch_tool},
     opencode_config::{OPENCODE_CONFIG_CONTENT_VARIABLE, opencode_config_content},
     picker::{select_chat_model, warn_if_context_window_is_narrow},
@@ -52,6 +55,44 @@ pub struct PreparedLaunch {
     /// Arguments passed to the harness unchanged (`astronomical launch TOOL -- ...`).
     pub arguments: Vec<OsString>,
     pub extra_environment: Vec<(String, String)>,
+    /// Inherited variables the harness must not see because they would
+    /// override `extra_environment` (Copilot's `COPILOT_PROVIDERS_CONFIG`).
+    pub removed_environment: Vec<String>,
+}
+
+impl PreparedLaunch {
+    /// The harness process as `main` starts it: its arguments, with the
+    /// overriding variables removed and the session environment set. Tests
+    /// run this same command against a fake harness.
+    pub fn harness_command(&self) -> Command {
+        let mut harness_command = Command::new(&self.program);
+        harness_command.args(&self.arguments);
+        for removed_environment_name in &self.removed_environment {
+            harness_command.env_remove(removed_environment_name);
+        }
+        for (environment_name, environment_value) in &self.extra_environment {
+            harness_command.env(environment_name, environment_value);
+        }
+        harness_command
+    }
+
+    /// The value the session environment gives `variable_name`, if any.
+    pub fn environment_value(&self, variable_name: &str) -> Option<&str> {
+        session_environment_value(&self.extra_environment, variable_name)
+    }
+}
+
+/// Looks one variable up in a session environment.
+pub(crate) fn session_environment_value<'a>(
+    session_environment: &'a [(String, String)],
+    variable_name: &str,
+) -> Option<&'a str> {
+    for (environment_name, environment_value) in session_environment {
+        if environment_name == variable_name {
+            return Some(environment_value);
+        }
+    }
+    None
 }
 
 pub fn prepare_launch(
@@ -97,6 +138,7 @@ pub fn prepare_launch(
         program: resolved_launch_tool.program,
         arguments: launch_arguments.harness_arguments,
         extra_environment,
+        removed_environment: overriding_environment(resolved_launch_tool.kind),
     })
 }
 
@@ -131,6 +173,18 @@ fn session_environment(
             chosen_bind_address,
             selected_chat_model,
         )),
+        LaunchToolKind::Copilot => Ok(copilot_environment(
+            chosen_bind_address,
+            selected_chat_model,
+        )),
+    }
+}
+
+/// Inherited variables a harness reads ahead of the session environment.
+fn overriding_environment(launch_tool_kind: LaunchToolKind) -> Vec<String> {
+    match launch_tool_kind {
+        LaunchToolKind::Copilot => vec![COPILOT_PROVIDERS_CONFIG_VARIABLE.to_owned()],
+        LaunchToolKind::OpenCode | LaunchToolKind::Codex | LaunchToolKind::ClaudeCode => Vec::new(),
     }
 }
 
@@ -177,7 +231,9 @@ pub enum LaunchError {
     CodexMissing,
     #[error("Install Claude Code: curl -fsSL https://claude.ai/install.sh | bash")]
     ClaudeCodeMissing,
-    #[error("Unknown tool {requested_tool}. Supported tools: opencode, codex, claude")]
+    #[error("Install GitHub Copilot CLI: npm install -g @github/copilot")]
+    CopilotMissing,
+    #[error("Unknown tool {requested_tool}. Supported tools: opencode, codex, claude, copilot")]
     UnknownTool { requested_tool: String },
     #[error("Choose a model with --model; several chat models are installed.")]
     ModelPickerRequired,

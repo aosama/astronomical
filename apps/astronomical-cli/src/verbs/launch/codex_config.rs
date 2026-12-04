@@ -128,10 +128,7 @@ mod codex_config_tests {
     use crate::verbs::launch::chat_models::InstalledChatModel;
 
     fn chat_model(context_window_tokens: Option<u32>) -> InstalledChatModel {
-        InstalledChatModel {
-            model_id: "library-chat-model".to_owned(),
-            context_window_tokens,
-        }
+        InstalledChatModel::text_model("library-chat-model", context_window_tokens)
     }
 
     #[test]

@@ -12,6 +12,29 @@ use crate::verbs::launch::LaunchError;
 pub struct InstalledChatModel {
     pub model_id: String,
     pub context_window_tokens: Option<u32>,
+    /// The longest prompt the daemon accepts, which is smaller than the
+    /// window because the reply needs room; harnesses that budget the prompt
+    /// and the reply separately (Copilot CLI) read this rather than the window.
+    pub max_input_tokens: Option<u32>,
+    pub max_output_tokens: Option<u32>,
+    /// Whether the model reads pictures (`input_modalities` holds `image`),
+    /// so a harness that assumes text-only for unknown models can be told.
+    pub accepts_images: bool,
+}
+
+#[cfg(test)]
+impl InstalledChatModel {
+    /// A text-only model with no advertised prompt or reply limits, the
+    /// shape every harness's configuration tests start from.
+    pub(crate) fn text_model(model_id: &str, context_window_tokens: Option<u32>) -> Self {
+        Self {
+            model_id: model_id.to_owned(),
+            context_window_tokens,
+            max_input_tokens: None,
+            max_output_tokens: None,
+            accepts_images: false,
+        }
+    }
 }
 
 /// Keeps advertised order so the picker matches the installed-model listing.
@@ -32,26 +55,33 @@ pub fn chat_models_from_models_document(
         }
         chat_models.push(InstalledChatModel {
             model_id: model_id.to_owned(),
-            context_window_tokens: advertised_context_window(advertised_model),
+            context_window_tokens: advertised_token_count(advertised_model, "context_window"),
+            max_input_tokens: advertised_token_count(advertised_model, "max_input_tokens"),
+            max_output_tokens: advertised_token_count(advertised_model, "max_output_tokens"),
+            accepts_images: advertises_string(advertised_model, "input_modalities", "image"),
         });
     }
     Ok(chat_models)
 }
 
-fn advertised_context_window(advertised_model: &Value) -> Option<u32> {
-    let context_window = advertised_model.get("context_window")?.as_u64()?;
-    u32::try_from(context_window).ok()
+fn advertised_token_count(advertised_model: &Value, field_name: &str) -> Option<u32> {
+    let token_count = advertised_model.get(field_name)?.as_u64()?;
+    u32::try_from(token_count).ok()
 }
 
 fn advertises_endpoint(advertised_model: &Value, harness_endpoint: &str) -> bool {
-    let Some(supported_endpoints) = advertised_model
-        .get("supported_endpoints")
-        .and_then(Value::as_array)
+    advertises_string(advertised_model, "supported_endpoints", harness_endpoint)
+}
+
+/// Whether the model's `field_name` list holds `wanted_entry`; a missing or
+/// malformed list holds nothing.
+fn advertises_string(advertised_model: &Value, field_name: &str, wanted_entry: &str) -> bool {
+    let Some(advertised_entries) = advertised_model.get(field_name).and_then(Value::as_array)
     else {
         return false;
     };
-    for supported_endpoint in supported_endpoints {
-        if supported_endpoint.as_str() == Some(harness_endpoint) {
+    for advertised_entry in advertised_entries {
+        if advertised_entry.as_str() == Some(wanted_entry) {
             return true;
         }
     }
