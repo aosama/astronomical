@@ -168,7 +168,7 @@ fn should_mirror_the_page_rule_for_a_single_codebook_decode_token() {
 }
 
 #[test]
-fn should_allow_prefill_prefetch_for_a_native_bfloat16_layer() {
+fn should_allow_prefill_prefetch_for_an_unquantized_layer() {
     let bfloat16_layer_plan = layer_plan_storing(&[
         ("gate_proj", &["weight"]),
         ("up_proj", &["weight"]),

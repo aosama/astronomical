@@ -81,7 +81,7 @@ fn affine_expert_layer_plan(
 }
 
 /// A plan whose every projection carries a native bfloat16 contract.
-fn native_bfloat16_expert_layer_plan() -> QuantizedExpertLayerPlan {
+fn unquantized_expert_layer_plan() -> QuantizedExpertLayerPlan {
     QuantizedExpertLayerPlan {
         layer_prefix: "model.layers.7.mlp.experts.0".to_owned(),
         tensor_sources: Vec::new(),
@@ -89,7 +89,7 @@ fn native_bfloat16_expert_layer_plan() -> QuantizedExpertLayerPlan {
         expert_capacity: 1,
         quantization_bits: 0,
         quantization_group_size: 0,
-        quantization_mode: QuantizationMode::NativeBfloat16,
+        quantization_mode: QuantizationMode::Unquantized,
     }
 }
 
@@ -338,7 +338,7 @@ fn should_treat_native_and_codebook_expert_plans_as_bfloat16_contracts() {
         shared_expert_down_projection: native_affine_contract(),
         shared_expert_output_gate_projection: native_affine_contract(),
     };
-    let expert_layer_plan = native_bfloat16_expert_layer_plan();
+    let expert_layer_plan = unquantized_expert_layer_plan();
 
     let output_dtype = mixture_of_experts_output_dtype(&flow, &expert_layer_plan).unwrap();
 

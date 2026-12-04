@@ -37,7 +37,7 @@ pub fn quantize_dequantized_bfloat16(
     bit_width: BitWidth,
     group_size: GroupSize,
 ) -> Result<Qwen3_5AffineWeights, QuantizationError> {
-    let Qwen3_5AffineWeights::NativeBfloat16 { weight } = current_weights else {
+    let Qwen3_5AffineWeights::Unquantized { weight } = current_weights else {
         return Err(QuantizationError::ProbeModelFailure {
             description: "the bf16 reference path found a module that is not bf16".to_owned(),
         });
@@ -56,7 +56,7 @@ pub fn quantize_dequantized_bfloat16(
         "cast a probed module back to bf16",
     )?;
     mlx_step(bfloat16_weight.evaluate(), "evaluate a probed module")?;
-    Ok(Qwen3_5AffineWeights::NativeBfloat16 {
+    Ok(Qwen3_5AffineWeights::Unquantized {
         weight: bfloat16_weight,
     })
 }

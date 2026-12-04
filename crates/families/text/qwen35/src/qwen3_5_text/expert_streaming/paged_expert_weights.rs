@@ -5,7 +5,7 @@
 //! gate, up, and down projection component into one owner that can be temporary
 //! for a forward or retained as a complete warm layer.
 //!
-//! Native BFloat16, affine-quantized, and jangtq2 codebook layers deliberately
+//! Unquantized, affine-quantized, and jangtq2 codebook layers deliberately
 //! take different branches. Quantized execution requires the packed weight
 //! *and* its exact scale, bias, bit width, and group size; dropping or
 //! synthesizing any component would alter model precision. Codebook pages are
@@ -58,8 +58,8 @@ fn take_projection(
 ) -> Result<TakenProjection, ExpertPagingError> {
     let quantization_mode = layer_plan.quantization_mode_for_projection(projection_name);
     match quantization_mode {
-        QuantizationMode::NativeBfloat16 => {
-            take_native_bfloat16_projection(loaded_tensors, layer_plan, projection_name)
+        QuantizationMode::Unquantized => {
+            take_unquantized_projection(loaded_tensors, layer_plan, projection_name)
         }
         QuantizationMode::Jangtq2Codebook => {
             take_jangtq2_codebook_projection(loaded_tensors, layer_plan, projection_name)
@@ -70,7 +70,7 @@ fn take_projection(
     }
 }
 
-fn take_native_bfloat16_projection(
+fn take_unquantized_projection(
     loaded_tensors: &mut HashMap<String, MlxArray>,
     layer_plan: &QuantizedExpertLayerPlan,
     projection_name: &str,
@@ -80,7 +80,7 @@ fn take_native_bfloat16_projection(
     // biases here would reject a valid mixed OptiQ source representation.
     let weight = take_tensor(loaded_tensors, &format!("{projection_name}.weight"))?;
     Ok((
-        Qwen3_5AffineWeights::NativeBfloat16 { weight },
+        Qwen3_5AffineWeights::Unquantized { weight },
         jangtq2_qwen35::configuration::Jangtq2CodebookRotation::NoRotation,
     ))
 }

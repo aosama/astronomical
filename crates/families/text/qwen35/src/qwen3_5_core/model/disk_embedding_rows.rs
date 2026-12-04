@@ -148,7 +148,7 @@ impl Qwen3_5DiskEmbeddingRows {
     ) -> Result<MlxArray, TextExecutionError> {
         let packed_rows = read_table_rows(runtime, &self.weight_table, row_selection)?;
         match (bound_embedding_weights, &self.affine_tables) {
-            (Qwen3_5AffineWeights::NativeBfloat16 { .. }, None) => {
+            (Qwen3_5AffineWeights::Unquantized { .. }, None) => {
                 Ok(runtime.take_axis(&packed_rows, selected_row_indices, 0)?)
             }
             (
@@ -190,7 +190,7 @@ pub(super) fn rows_in_bound_embedding_dtype(
     bound_embedding_weights: &Qwen3_5AffineWeights,
 ) -> Result<MlxArray, TextExecutionError> {
     let bound_embedding_dtype = match bound_embedding_weights {
-        Qwen3_5AffineWeights::NativeBfloat16 { weight } => weight.dtype(),
+        Qwen3_5AffineWeights::Unquantized { weight } => weight.dtype(),
         Qwen3_5AffineWeights::Quantized {
             quantization_scales,
             ..

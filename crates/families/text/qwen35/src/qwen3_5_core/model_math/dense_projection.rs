@@ -136,7 +136,7 @@ fn bound_weights_dequantized(
     bound_weights: &Qwen3_5AffineWeights,
 ) -> Option<Result<MlxArray, MlxRuntimeError>> {
     match bound_weights {
-        Qwen3_5AffineWeights::NativeBfloat16 { weight } => {
+        Qwen3_5AffineWeights::Unquantized { weight } => {
             Some(runtime.copy(weight).map_err(MlxRuntimeError::from))
         }
         Qwen3_5AffineWeights::Quantized {
@@ -166,9 +166,7 @@ fn bound_rows_dequantized(
     row_ids: &[i32],
 ) -> Option<Result<MlxArray, MlxRuntimeError>> {
     match bound_weights {
-        Qwen3_5AffineWeights::NativeBfloat16 { weight } => {
-            Some(taken_rows(runtime, weight, row_ids))
-        }
+        Qwen3_5AffineWeights::Unquantized { weight } => Some(taken_rows(runtime, weight, row_ids)),
         Qwen3_5AffineWeights::Quantized {
             packed_weight,
             quantization_scales,

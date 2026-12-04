@@ -465,7 +465,7 @@ impl QuantizedExpertLayerPlan {
         } else if has_affine_companion_tensor {
             QuantizationMode::Affine
         } else {
-            QuantizationMode::NativeBfloat16
+            QuantizationMode::Unquantized
         }
     }
 
@@ -528,8 +528,9 @@ pub enum QuantizationMode {
     /// Standard MLX affine quantization: packed `weight` plus per-group `scales`
     /// and `biases`.
     Affine,
-    /// Plain bfloat16 weight with no companion tensors.
-    NativeBfloat16,
+    /// An unquantized weight (bfloat16, float16 or float32, as stored) with no
+    /// companion tensors.
+    Unquantized,
     /// JANGTQ v2 codebook storage: `tq2_packed` codes plus one float16 `tq2_scales`
     /// row scale, decoded with the odd-cubic codebook. Owned by the jangtq2 family.
     Jangtq2Codebook,

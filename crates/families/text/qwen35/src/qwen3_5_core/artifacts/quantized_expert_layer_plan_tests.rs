@@ -142,7 +142,7 @@ fn should_drain_an_empty_projection_storage_to_no_tensor_sources() {
         quantization_bits: 0,
         quantization_group_size: 0,
         parameter_names: &[],
-        quantization_mode: QuantizationMode::NativeBfloat16,
+        quantization_mode: QuantizationMode::Unquantized,
     };
 
     let drained_tensor_sources = drain_projection_tensor_sources(
@@ -222,15 +222,12 @@ fn should_assemble_a_zero_bit_plan_when_every_projection_is_native() {
     let layer_plan = assemble_expert_layer_plan(
         &plan_inputs,
         vec![native_tensor_source],
-        vec![QuantizationMode::NativeBfloat16],
+        vec![QuantizationMode::Unquantized],
         Vec::new(),
     )
     .expect("unanimous native projections should assemble into a native plan");
 
-    assert_eq!(
-        layer_plan.quantization_mode,
-        QuantizationMode::NativeBfloat16
-    );
+    assert_eq!(layer_plan.quantization_mode, QuantizationMode::Unquantized);
     assert_eq!(layer_plan.quantization_bits, 0);
     assert_eq!(layer_plan.quantization_group_size, 0);
     assert_eq!(layer_plan.expert_capacity, 4);
