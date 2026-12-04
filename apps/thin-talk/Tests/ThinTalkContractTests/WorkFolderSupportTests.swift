@@ -46,6 +46,39 @@ final class WorkFolderToolPolicyTests: XCTestCase {
     XCTAssertEqual(reason(.change(place("~/.astronomical-dev/thin-talk/work-folders.json")), stoppedAsking: true), .changeProtectedPlace)
   }
 
+  func test_should_read_a_handed_over_file_without_asking_even_in_a_protected_place() {
+    let essay = place("~/Documents/English/essay.docx")
+    let pickedKey = place("~/.ssh/config")
+    let handedOver: Set<String> = [essay.fileURL.path, pickedKey.fileURL.path]
+    XCTAssertEqual(WorkFolderToolPolicy.decision(for: .look(essay), handedOverFilePaths: handedOver), .goAhead)
+    XCTAssertEqual(WorkFolderToolPolicy.decision(for: .look(pickedKey), handedOverFilePaths: handedOver), .goAhead)
+    XCTAssertEqual(reason(.look(place("~/Documents/English/notes.docx"))), .readOutsideTheFolder, "only the picked file")
+  }
+
+  func test_should_still_ask_before_changing_a_handed_over_file_outside_the_folder() {
+    let essay = place("~/Documents/English/essay.docx")
+    let decision = WorkFolderToolPolicy.decision(
+      for: .change(essay), stoppedAsking: true, handedOverFilePaths: [essay.fileURL.path])
+    XCTAssertEqual(decision, .ask(.changeOutsideTheFolder, subject: essay.displayedPath))
+  }
+
+  func test_should_not_let_a_link_swapped_in_at_a_handed_over_path_inherit_the_permission() throws {
+    let scratchFolder = FileManager.default.temporaryDirectory.appendingPathComponent("handed-over-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: scratchFolder) }
+    try FileManager.default.createDirectory(at: scratchFolder, withIntermediateDirectories: true)
+    let essayURL = scratchFolder.appendingPathComponent("essay.txt")
+    let elsewhereURL = scratchFolder.appendingPathComponent("elsewhere.txt")
+    try Data("essay".utf8).write(to: essayURL)
+    try Data("elsewhere".utf8).write(to: elsewhereURL)
+    let pickedPath = workFolder.location(of: essayURL.path, homeDirectory: homeDirectory).fileURL.path
+    try FileManager.default.removeItem(at: essayURL)
+    try FileManager.default.createSymbolicLink(at: essayURL, withDestinationURL: elsewhereURL)
+    let swappedIn = workFolder.location(of: essayURL.path, homeDirectory: homeDirectory)
+    XCTAssertEqual(
+      WorkFolderToolPolicy.decision(for: .look(swappedIn), handedOverFilePaths: [pickedPath]),
+      .ask(.readOutsideTheFolder, subject: swappedIn.displayedPath))
+  }
+
   func test_should_not_mistake_a_neighbour_of_a_protected_folder_for_one() {
     XCTAssertFalse(place("~/.sshconfig-notes.txt").isProtected)
     XCTAssertFalse(place("~/Library/KeychainsBackupNotes.txt").isProtected)
@@ -172,6 +205,27 @@ final class WorkFolderStoreTests: XCTestCase {
     XCTAssertEqual(setAsideFiles.count, 1)
     XCTAssertEqual(
       try String(contentsOf: directory.appendingPathComponent(setAsideFiles[0]), encoding: .utf8), #"{"c1": {"chosenFolderPath": "/x""#)
+  }
+
+  func test_should_keep_handed_over_files_with_their_own_conversation_across_instances() throws {
+    try store.handOver(resolvedFilePath: "/Users/student/essay.docx", to: "c1")
+    try store.handOver(resolvedFilePath: "/Users/student/brief.pdf", to: "c1")
+    let reopenedStore = WorkFolderStore(directory: directory)
+    XCTAssertEqual(reopenedStore.setting(for: "c1").handedOverFilePaths, ["/Users/student/essay.docx", "/Users/student/brief.pdf"])
+    XCTAssertEqual(reopenedStore.setting(for: "c2").handedOverFilePaths, [])
+  }
+
+  func test_should_forget_the_oldest_of_fifty_one_handed_over_files_and_renew_a_repeated_pick() throws {
+    for fileNumber in 1...WorkFolderStore.maximumHandedOverFiles + 1 {
+      try store.handOver(resolvedFilePath: "/picked/\(fileNumber).txt", to: "c1")
+    }
+    var handedOverFilePaths = store.setting(for: "c1").handedOverFilePaths
+    XCTAssertEqual(handedOverFilePaths.count, WorkFolderStore.maximumHandedOverFiles)
+    XCTAssertEqual(handedOverFilePaths.first, "/picked/2.txt")
+    try store.handOver(resolvedFilePath: "/picked/2.txt", to: "c1")
+    handedOverFilePaths = store.setting(for: "c1").handedOverFilePaths
+    XCTAssertEqual(handedOverFilePaths.count, WorkFolderStore.maximumHandedOverFiles, "a repeated pick is not counted twice")
+    XCTAssertEqual(handedOverFilePaths.last, "/picked/2.txt")
   }
 
   func test_should_say_a_chosen_folder_is_gone_instead_of_recreating_it() throws {

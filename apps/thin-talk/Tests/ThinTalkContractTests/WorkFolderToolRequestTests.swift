@@ -133,6 +133,30 @@ final class WorkFolderToolHostTests: XCTestCase {
     XCTAssertEqual(otherConversation["outcome"], "unavailable", "another conversation is still asked, and no window can ask here")
   }
 
+  func test_should_read_a_handed_over_file_outside_the_folder_without_a_sheet_and_only_for_its_conversation() async throws {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let briefURL = directory.appendingPathComponent("brief.txt")
+    try Data("Write 500 words on the water cycle.\n".utf8).write(to: briefURL)
+    try WorkFolderStore(directory: directory).handOver(resolvedFilePath: WorkFolder.resolvedPath(of: briefURL), to: "c1")
+    let toolHost = host()
+    let handedOverRead = await toolHost.perform(toolName: "read", arguments: ["path": "~/brief.txt"], conversationID: "c1", callID: "1")
+    XCTAssertEqual(handedOverRead, ["outcome": "done", "text": "Write 500 words on the water cycle.\n"])
+    let otherConversation = await toolHost.perform(toolName: "read", arguments: ["path": "~/brief.txt"], conversationID: "c2", callID: "2")
+    XCTAssertEqual(otherConversation["outcome"], "unavailable", "another conversation is asked, and no window can ask here")
+    let handedOverChange = await toolHost.perform(
+      toolName: "write", arguments: ["path": "~/brief.txt", "content": "x"], conversationID: "c1", callID: "3")
+    XCTAssertEqual(handedOverChange["outcome"], "unavailable", "changing a handed-over file still asks")
+  }
+
+  func test_should_not_show_the_handover_panel_without_a_window_a_conversation_or_reach_to_files() async {
+    let noWindow = await host().chooseFileToHandOver(picturesOnly: false, conversationID: "c1", callID: "1")
+    XCTAssertEqual(noWindow, ["outcome": "unavailable", "reason": "the conversation window is closed"])
+    let noConversation = await host().chooseFileToHandOver(picturesOnly: true, conversationID: "", callID: "2")
+    XCTAssertEqual(noConversation["outcome"], "unavailable")
+    let sandboxed = await host(canReachThePersonsFiles: false).chooseFileToHandOver(picturesOnly: false, conversationID: "c1", callID: "3")
+    XCTAssertEqual(sandboxed["outcome"], "unavailable")
+  }
+
   func test_should_refuse_everything_without_a_conversation_or_in_a_build_that_cannot_reach_files() async {
     let noConversation = await host().perform(toolName: "ls", arguments: [:], conversationID: "", callID: "1")
     XCTAssertEqual(noConversation["outcome"], "unavailable")

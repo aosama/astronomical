@@ -29,6 +29,9 @@ export enum SessionBridgeOp {
   WORK_FOLDER_STATE = "workFolderState",
   /** The folder button's menu: choose a folder or show it in Finder. */
   SHOW_WORK_FOLDER_MENU = "showWorkFolderMenu",
+  /** The paper and eye buttons' open panel: the picked file is handed over
+   * to the conversation, which lets Astro read it where it is. */
+  CHOOSE_FILE_TO_HAND_OVER = "chooseFileToHandOver",
   SHOW_CONVERSATION_MENU = "showConversationMenu",
   /** Asks where to save an exported file and writes it there. */
   SAVE_EXPORT = "saveExport",

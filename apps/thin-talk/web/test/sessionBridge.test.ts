@@ -84,3 +84,26 @@ test("should_time_out_when_the_host_never_answers", async () => {
   const bridge = new SessionBridge(() => undefined, shortCallTimeoutMilliseconds);
   await assert.rejects(bridge.list(), SessionBridgeTimeoutError);
 });
+
+test("should_ask_the_host_to_hand_over_a_picked_file_and_keep_only_its_text_fields", async () => {
+  const { bridge, posted, resolve } = harness();
+  const pending = bridge.chooseFileToHandOver("conversation-1", "picture");
+  assert.equal(posted[0].op, "chooseFileToHandOver");
+  assert.deepEqual(posted[0].payload, { conversationID: "conversation-1", kind: "picture" });
+  resolve(posted[0].callId, { outcome: "chosen", path: "~/Pictures/cat.png", unexpected: 7 });
+  assert.deepEqual(await pending, { outcome: "chosen", path: "~/Pictures/cat.png" });
+});
+
+test("should_answer_with_nothing_but_the_outcome_when_the_panel_is_cancelled", async () => {
+  const { bridge, posted, resolve } = harness();
+  const pending = bridge.chooseFileToHandOver("conversation-1", "file");
+  resolve(posted[0].callId, { outcome: "nothingChosen" });
+  assert.deepEqual(await pending, { outcome: "nothingChosen" });
+});
+
+test("should_read_an_empty_answer_when_the_host_answers_with_no_fields", async () => {
+  const { bridge, posted, resolve } = harness();
+  const pending = bridge.chooseFileToHandOver("", "file");
+  resolve(posted[0].callId, null);
+  assert.deepEqual(await pending, {});
+});
