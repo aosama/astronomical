@@ -26,6 +26,13 @@ public enum WorkFolderToolRequest: Sendable {
       }
       return workFolder.location(of: givenPath, homeDirectory: homeDirectory)
     }
+    // Refused here, before any sheet: asking "Let Astro change…" and then
+    // refusing would leave the person wondering what they agreed to.
+    func changeablePlace(_ argumentName: String) throws -> WorkFolder.Location {
+      let location = try place(argumentName)
+      if let refusalReason = DocumentFormat.reasonNotToChange(location) { throw WorkFolderToolError(refusalReason) }
+      return location
+    }
     func text(_ argumentName: String) throws -> String {
       guard let givenText = arguments[argumentName] as? String else {
         throw WorkFolderToolError("The \(toolName) tool needs \"\(argumentName)\" as text.")
@@ -42,9 +49,9 @@ public enum WorkFolderToolRequest: Sendable {
     case "read":
       self = .read(try place("path"), startingAtLine: wholeNumber("offset"), lineLimit: wholeNumber("limit"))
     case "write":
-      self = .write(try place("path"), content: try text("content"))
+      self = .write(try changeablePlace("path"), content: try text("content"))
     case "edit":
-      self = .edit(try place("path"), replacements: try Self.replacements(from: arguments["edits"]))
+      self = .edit(try changeablePlace("path"), replacements: try Self.replacements(from: arguments["edits"]))
     case "ls":
       self = .list(try place("path", defaultingTo: "."), entryLimit: wholeNumber("limit"))
     case "grep":

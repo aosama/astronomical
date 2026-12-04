@@ -30,7 +30,9 @@ There are also two tools, two hosts (`ThinTalkToolHost` and `WorkFolderToolHost`
 
 This was the first proposal, and it reads well: everything in one place. It fails the most common case. A student who picks `essay.docx` and asks "fix the grammar" expects their essay fixed. With a copy, Astro would edit a different file in a folder they never opened, and the essay they hand in would be unchanged. Copies also double large files, and they go stale when the student keeps editing the original.
 
-Leaving the file in place keeps one copy, and the edit lands where the student looks. Changing a file outside the work folder already asks every time on a sheet that shows the change, so nothing new is needed to keep that safe.
+Leaving the file in place keeps one copy, and a change to a text file lands where the student looks. Changing a file outside the work folder already asks every time on a sheet that shows the change, so nothing new is needed to keep that safe.
+
+A Word document or a PDF is the exception: it is read but never changed (section 3.7). Astro sees only its words, not its fonts, headings, pictures or comments, so "fix the grammar" gives the corrected words in the reply for the student to put into the essay themselves.
 
 ## 3. Design
 
@@ -78,6 +80,17 @@ The panel moves to `WorkFolderToolHost`, next to the rest of the work folder's s
 
 Today, a model without tool calls gets the buttons' starter words and answers that it cannot open files. With this design, the buttons would hand a file over to a turn that cannot read it. So the paper and eye buttons are hidden when the chosen chat model cannot use tools, the same rule that already decides whether the work folder tools are offered (`ToolCatalog.toolsForTurn`).
 
+
+### 3.7 Documents are read, never changed
+
+Found in the live check on 2026-12-04: asked to fix the grammar of a picked `essay.docx`, Astro wrote the corrected words over it as plain text. The file kept its name and was no longer a Word document. `read` turns Word, PDF, RTF and OpenDocument files into their words, and `write` wrote those words back.
+
+Changing a document faithfully needs its own structure: styles, tables, tracked changes, pictures. That is a large piece of engineering which the best office assistants have not finished either, so Astro does not attempt it:
+
+- **The host refuses.** `write` and `edit` of a PDF, Word, RTF, OpenDocument, Pages, Numbers, Keynote, Excel, PowerPoint or ebook file is refused in `WorkFolderToolRequest`, before any sheet (`DocumentFormat`). A sheet asking "Let Astro change…" followed by a refusal would leave the person wondering what they agreed to. The refusal tells the model to give the changed words in its reply, and not to try a command instead.
+- **The model is told first.** The `write`, `edit` and `choose_file` descriptions say these files cannot be changed, so a model usually answers in the reply without trying.
+- **`edit` of a file that is not text no longer points at `write`.** Its old message, "Use write to create it", is what led the model to overwrite the document.
+
 ## 4. Where the code lives
 
 | Piece | Place |
@@ -94,6 +107,7 @@ Today, a model without tool calls gets the buttons' starter words and answers th
   - a handed-over file is read without a sheet;
   - a link later swapped in at that path is not;
   - editing a handed-over file outside the folder still asks;
+  - writing or editing a Word document or a PDF is refused before any sheet, and the document's bytes are unchanged;
   - the oldest of 51 handed-over files is dropped.
 - **Store:** handed-over files survive a restart and stay with their own conversation.
 - **Page, with a fake bridge:**
@@ -102,7 +116,7 @@ Today, a model without tool calls gets the buttons' starter words and answers th
   - `choose_file` returns a Word document's text;
   - a picture for a model that cannot see comes back as a vision model's description, and as a plain sentence when there is none.
 - **Live, in the Development app:**
-  - the paper button with a Word document, then "fix the grammar", which edits the original after its sheet;
+  - the paper button with a Word document, then "fix the grammar", which answers with the corrected words and leaves the document as it was;
   - the eye button with the 9B starter model, which cannot see;
   - a typed "describe a photo I choose".
 

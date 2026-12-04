@@ -186,8 +186,13 @@ public struct WorkFolderFileTools: @unchecked Sendable {
   public func edit(_ location: WorkFolder.Location, replacements: [Replacement]) throws -> String {
     guard !replacements.isEmpty else { throw WorkFolderToolError("No edits were given.") }
     try refuseALink(location)
+    guard fileManager.fileExists(atPath: location.fileURL.path) else {
+      throw WorkFolderToolError("\(location.displayedPath) does not exist. Use write to create it.")
+    }
+    // Pointing at write here once led a model to replace a whole binary file
+    // with text, so a file that is not text is refused with no way round.
     guard let originalText = try? String(contentsOf: location.fileURL, encoding: .utf8) else {
-      throw WorkFolderToolError("\(location.displayedPath) could not be read as text, so it cannot be edited. Use write to create it.")
+      throw WorkFolderToolError("\(location.displayedPath) is not a text file, so it cannot be edited. Nothing was changed.")
     }
     var matchedRanges: [(range: Range<String.Index>, newText: String)] = []
     for (replacementIndex, replacement) in replacements.enumerated() {

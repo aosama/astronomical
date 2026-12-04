@@ -184,6 +184,19 @@ final class WorkFolderFileToolsTests: XCTestCase {
     }
   }
 
+  func test_should_refuse_to_edit_a_missing_file_or_one_that_is_not_text_without_pointing_at_write() throws {
+    let edits: [WorkFolderFileTools.Replacement] = [.init(oldText: "a", newText: "b")]
+    XCTAssertThrowsError(try fileTools.edit(place("absent.txt"), replacements: edits)) {
+      XCTAssertEqual(($0 as? WorkFolderToolError)?.message, "absent.txt does not exist. Use write to create it.")
+    }
+    let pictureBytes = Data([0x89, 0x50, 0x4E, 0x47, 0xFF, 0xFE, 0x00, 0xC3])
+    try pictureBytes.write(to: place("logo.png").fileURL)
+    XCTAssertThrowsError(try fileTools.edit(place("logo.png"), replacements: edits)) {
+      XCTAssertEqual(($0 as? WorkFolderToolError)?.message, "logo.png is not a text file, so it cannot be edited. Nothing was changed.")
+    }
+    XCTAssertEqual(try Data(contentsOf: place("logo.png").fileURL), pictureBytes)
+  }
+
   func test_should_keep_a_scripts_executable_mark_when_it_is_edited() throws {
     _ = try fileTools.write("#!/bin/sh\necho old\n", to: place("run.sh"))
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: place("run.sh").fileURL.path)

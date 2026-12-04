@@ -43,7 +43,7 @@ test("should_hand_over_the_picked_file_then_read_it_and_name_its_place", async (
     { outcome: "done", text: "My summer holiday was" },
   );
   const output = await chooseFileTool(bridge).execute({}, NO_STOP, IN_A_CONVERSATION);
-  assert.equal(output, "The person chose ~/Documents/English/essay.docx. Use that path to read further or change it.\n\nMy summer holiday was");
+  assert.equal(output, "The person chose ~/Documents/English/essay.docx. Use that path to read further. A PDF or Word document cannot be changed: give any changed words in your reply.\n\nMy summer holiday was");
   assert.deepEqual(traffic.handOvers, [{ conversationID: "c1", kind: "file" }]);
   assert.deepEqual(traffic.reads, [{ toolName: "read", toolArguments: { path: "~/Documents/English/essay.docx" } }]);
 });
@@ -54,7 +54,7 @@ test("should_send_a_picked_photo_to_a_vision_model_with_the_question_for_a_model
     { outcome: "done", text: "The picture is attached.", imageBase64: "/9j/", imageMimeType: "image/jpeg" },
   );
   const output = await chooseFileTool(bridge, ["fake-vision-model"]).execute({ question: "What colour is the cat?" }, NO_STOP, IN_A_CONVERSATION);
-  assert.equal(output, "The person chose ~/Pictures/cat.jpg. Use that path to read further or change it.\n\nWhat fake-vision-model sees in ~/Pictures/cat.jpg:\n\n(What colour is the cat?) A cat on a windowsill.");
+  assert.equal(output, "The person chose ~/Pictures/cat.jpg. Use that path to read further. A PDF or Word document cannot be changed: give any changed words in your reply.\n\nWhat fake-vision-model sees in ~/Pictures/cat.jpg:\n\n(What colour is the cat?) A cat on a windowsill.");
 });
 
 test("should_attach_a_picked_photo_for_a_model_that_can_see_and_keep_the_place_line", async () => {
@@ -63,7 +63,7 @@ test("should_attach_a_picked_photo_for_a_model_that_can_see_and_keep_the_place_l
     { outcome: "done", text: "The picture is attached.", imageBase64: "/9j/", imageMimeType: "image/jpeg" },
   );
   const output = (await chooseFileTool(bridge, ["blind-chat-model"]).execute({}, NO_STOP, IN_A_CONVERSATION)) as ToolOutput;
-  assert.equal(output.text, "The person chose ~/Pictures/cat.jpg. Use that path to read further or change it.\n\nThe picture is attached.");
+  assert.equal(output.text, "The person chose ~/Pictures/cat.jpg. Use that path to read further. A PDF or Word document cannot be changed: give any changed words in your reply.\n\nThe picture is attached.");
   assert.deepEqual(output.imageForModel, { base64: "/9j/", mimeType: "image/jpeg" });
 });
 
