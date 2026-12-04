@@ -50,6 +50,8 @@
         return null;
       case "showConversationMenu" /* SHOW_CONVERSATION_MENU */:
         return { choice: "dismissed" };
+      case "chooseFileToHandOver" /* CHOOSE_FILE_TO_HAND_OVER */:
+        return { outcome: "chosen", path: "~/Documents/essay.docx" };
       case "loadPrefs" /* LOAD_PREFS */:
         return adapter.loadPreferences();
       case "savePrefs" /* SAVE_PREFS */:
