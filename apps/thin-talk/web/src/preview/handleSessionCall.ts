@@ -81,6 +81,10 @@ export function handleSessionCall(op: string, payload: unknown, adapter: Session
     case SessionBridgeOp.SHOW_CONVERSATION_MENU:
       // The browser preview has no native menu; the row is left as it was.
       return { choice: "dismissed" };
+    case SessionBridgeOp.CHOOSE_FILE_TO_HAND_OVER:
+      // The browser preview has no open panel; it hands over a sample file so
+      // the eye and paper buttons can be seen filling the message field.
+      return { outcome: "chosen", path: "~/Documents/essay.docx" };
     case SessionBridgeOp.LOAD_PREFS:
       return adapter.loadPreferences();
     case SessionBridgeOp.SAVE_PREFS:

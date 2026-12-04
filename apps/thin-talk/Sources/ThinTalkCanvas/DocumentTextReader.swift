@@ -11,6 +11,10 @@ import PDFKit
 enum DocumentTextReader {
   private static let attributedTextExtensions: Set<String> = ["docx", "doc", "rtf", "rtfd", "odt"]
 
+  /// Every extension read here, which `DocumentFormat` must refuse to change:
+  /// a document read as its words alone would be spoiled by writing them back.
+  static var readExtensions: Set<String> { attributedTextExtensions.union(["pdf"]) }
+
   static func text(of documentURL: URL) -> String? {
     let fileExtension = documentURL.pathExtension.lowercased()
     let documentText: String?

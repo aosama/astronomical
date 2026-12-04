@@ -14,8 +14,11 @@ const CHOOSE_FILE_TOOL_TIMEOUT_MILLISECONDS = 10 * 60_000;
  *
  * The pick is the person's permission to read that file where it is
  * (`WorkFolderToolPolicy`), so reading it needs no sheet, and the result names
- * the file's place so Astro can read on or change it with the other file
- * tools. One call does both, so a small model needs only one step.
+ * the file's place so Astro can read on, or change a text file with the
+ * other file tools. A PDF or Word document is never changed: Astro sees only
+ * its words, so writing them back would spoil it (`DocumentFormat` in the
+ * host refuses), and the changed words go in the reply instead. One call
+ * reads and names the place, so a small model needs only one step.
  */
 export class ChooseFileTool implements ConversationTool {
   public readonly name = "choose_file";
@@ -26,7 +29,7 @@ export class ChooseFileTool implements ConversationTool {
   // use it and to call it straight away, it called the picker in 15 of 16.
   // The engine cannot force a tool call, so the description is the only lever.
   public readonly description =
-    "Opens a panel so the person can choose a file on this Mac (a document, PDF, Word file, photo or any text file) and returns what it contains, as read does. Use it whenever the person wants you to read, summarise, look at or answer questions about a file or photo of theirs and has not given its place. Call it straight away: only this tool can open the panel, so never ask the person in words to choose or send the file first. The result gives the file's place, so you can read further or change it with the other file tools.";
+    "Opens a panel so the person can choose a file on this Mac (a document, PDF, Word file, photo or any text file) and returns what it contains, as read does. Use it whenever the person wants you to read, summarise, look at or answer questions about a file or photo of theirs and has not given its place. Call it straight away: only this tool can open the panel, so never ask the person in words to choose or send the file first. The result gives the file's place, so you can read further, and change a text file with the other file tools; a PDF or Word document cannot be changed, so give the changed words in your reply.";
   public readonly parameters: ToolParametersSchema = {
     type: "object",
     properties: { question: { type: "string", description: "For a photo: what to find out about it; a general description when omitted." } },
@@ -62,7 +65,7 @@ export class ChooseFileTool implements ConversationTool {
   /** Puts the file's place before its contents, so the model can use it with
    * `read`, `edit` and `write`. */
   private static namingThePlace(chosenPath: string, fileOutput: string | ToolOutput): string | ToolOutput {
-    const placeLine = `The person chose ${chosenPath}. Use that path to read further or change it.\n\n`;
+    const placeLine = `The person chose ${chosenPath}. Use that path to read further. A PDF or Word document cannot be changed: give any changed words in your reply.\n\n`;
     if (typeof fileOutput === "string") {
       return placeLine + fileOutput;
     }

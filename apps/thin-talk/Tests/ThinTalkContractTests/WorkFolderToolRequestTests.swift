@@ -65,6 +65,25 @@ final class WorkFolderToolRequestTests: XCTestCase {
       XCTAssertNotNil(refusal("fetch", ["url": badAddress]), badAddress)
     }
   }
+
+  func test_should_refuse_to_change_every_kind_of_document_that_is_read_as_its_words_alone() {
+    for readExtension in DocumentTextReader.readExtensions.sorted() {
+      XCTAssertNotNil(DocumentFormat.plainName(ofDocumentAt: URL(fileURLWithPath: "/tmp/brief.\(readExtension)")), readExtension)
+    }
+    XCTAssertNil(DocumentFormat.plainName(ofDocumentAt: URL(fileURLWithPath: "/tmp/brief.txt")))
+  }
+
+  func test_should_read_a_document_but_refuse_to_write_or_edit_it_before_anyone_is_asked() throws {
+    guard case .read = try request("read", ["path": "~/Downloads/essay.docx"]) else { return XCTFail("a Word document is still read") }
+    let writeRefusal = try XCTUnwrap(refusal("write", ["path": "~/Downloads/essay.docx", "content": "Fixed words."]))
+    XCTAssertTrue(writeRefusal.hasPrefix("~/Downloads/essay.docx is a Word document."), writeRefusal)
+    XCTAssertTrue(writeRefusal.contains("Give the person the changed words in your reply"), writeRefusal)
+    let editRefusal = try XCTUnwrap(refusal("edit", ["path": "Lecture Notes.PDF", "edits": [["oldText": "a", "newText": "b"]]]))
+    XCTAssertTrue(editRefusal.hasPrefix("Lecture Notes.PDF is a PDF."), "the extension is matched in any case: \(editRefusal)")
+    for writablePath in ["notes.txt", "essay.docx.md", "docx", "report.markdown"] {
+      XCTAssertNil(refusal("write", ["path": writablePath, "content": "x"]), writablePath)
+    }
+  }
 }
 
 /// The host's paths that must end without a sheet or a command. The sheets
@@ -146,6 +165,19 @@ final class WorkFolderToolHostTests: XCTestCase {
     let handedOverChange = await toolHost.perform(
       toolName: "write", arguments: ["path": "~/brief.txt", "content": "x"], conversationID: "c1", callID: "3")
     XCTAssertEqual(handedOverChange["outcome"], "unavailable", "changing a handed-over file still asks")
+  }
+
+  func test_should_refuse_to_change_a_handed_over_document_without_showing_a_sheet() async throws {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let essayURL = directory.appendingPathComponent("essay.docx")
+    let originalBytes = Data("the Word file's own bytes".utf8)
+    try originalBytes.write(to: essayURL)
+    try WorkFolderStore(directory: directory).handOver(resolvedFilePath: WorkFolder.resolvedPath(of: essayURL), to: "c1")
+    let change = await host().perform(
+      toolName: "write", arguments: ["path": "~/essay.docx", "content": "Fixed words."], conversationID: "c1", callID: "1")
+    XCTAssertEqual(change["outcome"], "failed", "refused outright, where a sheet would have answered unavailable with no window")
+    XCTAssertTrue(change["reason"]?.hasPrefix("~/essay.docx is a Word document.") == true, change["reason"] ?? "")
+    XCTAssertEqual(try Data(contentsOf: essayURL), originalBytes)
   }
 
   func test_should_not_show_the_handover_panel_without_a_window_a_conversation_or_reach_to_files() async {

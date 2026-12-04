@@ -43,15 +43,18 @@ Names, descriptions and arguments follow Pi 1.7.0.
 
 | Tool | What it does | Limits |
 |---|---|---|
-| `read` | Text files, with `offset` and `limit`; pictures (shown to a model that can see); PDF and Word documents as their text | 2,000 lines or 15 KB a call; pictures up to 8 MB, text files up to 20 MB |
-| `write` | Creates or replaces a file, creating parent folders | |
-| `edit` | Replaces exact text. Every `oldText` must appear exactly once in the original file and edits must not overlap | The file is left untouched unless every edit applies |
+| `read` | Text files, with `offset` and `limit`; pictures, attached for a chat model that can see and described by an installed vision model for one that cannot; PDF and Word documents as their text | 2,000 lines or 15 KB a call; pictures up to 8 MB, text files up to 20 MB |
+| `write` | Creates or replaces a text file, creating parent folders | Refuses PDF, Word and other documents |
+| `edit` | Replaces exact text. Every `oldText` must appear exactly once in the original file and edits must not overlap | The file is left untouched unless every edit applies; refuses PDF, Word and other documents, and any file that is not text |
 | `ls` | Lists a folder, folders marked with `/` | 500 entries |
 | `grep` | Searches file contents, with a file-name filter | 100 matches; skips `.git`, binary and very large files; stops after 20,000 files or 15 s and says so |
 | `bash` | Runs a shell command in the work folder; returns what it printed and its exit code | The last 15 KB; a time limit (120 s, at most 600 s); the reply ends when the command ends, even if it left a program running |
 | `fetch` | Opens one web page and returns its readable text | Reads at most 2 MB and returns at most 15 KB; http and https only; off the main thread, and stopped with the turn |
+| `choose_file` | Opens the open panel, hands the picked file over to the conversation, and returns it as `read` would, with its place | One file a call; the panel waits as long as the person takes |
 
-Reading PDF and Word documents is not something Pi's `read` does. It is added because course material is mostly PDF, and macOS reads both natively.
+Reading PDF and Word documents is not something Pi's `read` does. It is added because course material is mostly PDF, and macOS reads both natively. They are read as their words only, so they are never changed: `write` and `edit` refuse them before any sheet, and the model gives changed words in its reply (`DocumentFormat`; see `thin-talk-one-way-to-read-a-file.md` section 3.7).
+
+`choose_file` is this app's own, and so is a file the person picks staying where it is: the pick is their permission for Astro to read that one file without a sheet, and changing it asks as any file outside the work folder does. The eye and paper buttons open the same panel themselves and put the file's place in the message field. [One way to read a file](thin-talk-one-way-to-read-a-file.md) explains why; it replaced the two picker tools, `read_file` and `describe_image`, that the buttons used before.
 
 ### 3.3 Approvals
 

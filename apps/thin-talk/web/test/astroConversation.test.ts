@@ -74,14 +74,53 @@ test("should_show_the_models_own_name_on_the_model_control", async () => {
   assert.equal(document.querySelector<HTMLButtonElement>("[data-testid=composer-model]")?.title, "fake-chat-model");
 });
 
-test("should_fill_the_message_field_from_a_skill_button_without_sending", async () => {
-  const { daemon } = bootJourney(undefined, { astroProfile: MET_ASTRO_PROFILE });
+test("should_open_the_panel_from_the_eye_button_and_put_the_photos_place_in_the_field_without_sending", async () => {
+  const { daemon, host } = bootJourney(undefined, { astroProfile: MET_ASTRO_PROFILE, models: [TOOL_CAPABLE_MODEL] });
+  host.handedOverFile = { path: "~/Pictures/cat.jpg", text: "" };
   await waitUntilReady();
   assert.equal(document.getElementById("skill-launchers")?.hidden, false);
   document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-look]")!.click();
   const field = document.querySelector<HTMLTextAreaElement>("#composer-input")!;
-  assert.equal(field.value, "Describe a photo I choose.");
+  await waitFor(() => field.value === "Describe this photo: ~/Pictures/cat.jpg", "the photo's place in the field");
+  const handOverRequest = host.receivedRequests.find((request) => request.op === "chooseFileToHandOver");
+  assert.equal((handOverRequest?.payload as { kind: string }).kind, "picture");
   assert.equal(daemon.chatRequestBody(), null);
+});
+
+test("should_hand_over_any_file_from_the_paper_button_and_leave_the_field_alone_when_cancelled", async () => {
+  const { host } = bootJourney(undefined, { astroProfile: MET_ASTRO_PROFILE, models: [TOOL_CAPABLE_MODEL] });
+  await waitUntilReady();
+  const field = document.querySelector<HTMLTextAreaElement>("#composer-input")!;
+  document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-read]")!.click();
+  await waitFor(() => host.receivedRequests.some((request) => request.op === "chooseFileToHandOver"), "the panel to be asked for");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(field.value, "", "a cancelled panel leaves the field as it was");
+  host.handedOverFile = { path: "~/Documents/English/essay.docx", text: "" };
+  document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-read]")!.click();
+  await waitFor(() => field.value === "Summarise this file: ~/Documents/English/essay.docx", "the file's place in the field");
+  const kinds = host.receivedRequests.filter((request) => request.op === "chooseFileToHandOver").map((request) => (request.payload as { kind: string }).kind);
+  assert.deepEqual(kinds, ["file", "file"]);
+});
+
+test("should_add_only_the_files_place_after_words_the_person_already_typed", async () => {
+  const { host } = bootJourney(undefined, { astroProfile: MET_ASTRO_PROFILE, models: [TOOL_CAPABLE_MODEL] });
+  host.handedOverFile = { path: "~/Documents/English/essay.docx", text: "" };
+  await waitUntilReady();
+  const field = document.querySelector<HTMLTextAreaElement>("#composer-input")!;
+  field.value = "Fix the grammar in ";
+  document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-read]")!.click();
+  await waitFor(() => field.value === "Fix the grammar in ~/Documents/English/essay.docx", "only the file's place after the typed words");
+  field.value = "   ";
+  document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-look]")!.click();
+  await waitFor(() => field.value === "Describe this photo: ~/Documents/English/essay.docx", "spaces alone count as an empty field");
+});
+
+test("should_hide_the_eye_and_paper_buttons_for_a_model_that_cannot_use_tools_but_keep_draw", async () => {
+  bootJourney(undefined, { astroProfile: MET_ASTRO_PROFILE });
+  await waitUntilReady();
+  assert.equal(document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-look]")?.hidden, true);
+  assert.equal(document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-read]")?.hidden, true);
+  assert.equal(document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-pictures]")?.hidden, false);
 });
 
 test("should_keep_the_skill_buttons_inside_the_message_field_with_a_name_each", async () => {
