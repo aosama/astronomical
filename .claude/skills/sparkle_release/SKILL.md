@@ -67,7 +67,10 @@ cargo test -p xtask
 cargo test-app-builder
 cargo fmt --all -- --check
 cargo test-integration-and-rest
+cargo xtask lint-acceptance-features
 ```
+
+`cargo xtask lint-acceptance-features` lints the acceptance tests with every feature on, which type-checks the code of the release round trip in section 3 and the other feature-gated journeys. No continuous-integration lane compiles it, on purpose: adding it to GitHub Actions would lengthen every Rust pull request and split the sccache store the lanes share. The pre-commit hook runs the same lint, but a change that never passed through a local commit (a Dependabot pull request, an edit made on GitHub) can still break that code unseen, as happened on 0.2.100's release day (issue #2052). This step finds such a break before the bump merges, while a fix can still go in its own pull request. It takes about half a minute.
 
 The packaging contracts are split three ways: the app icon renderer contract is a Swift program, the release steps' decisions (DMG layout, signatures, notarization plan, installation, publication) are `cargo test -p xtask` unit tests, and the typed `cargo xtask app package` contracts (signing plans, Cargo arguments, bundle layout, plist checks) run as the `cargo test-app-builder` lane, so a release run invokes all three.
 

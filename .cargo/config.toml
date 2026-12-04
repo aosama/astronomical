@@ -541,8 +541,11 @@ test-quantization-mixture-of-experts = "run -p xtask -- test-run --without-works
 # app's Swift contract tests with the Git credential helper cleared.
 # `cargo xtask lint-acceptance-features` lints the acceptance crate's tests
 # with every one of its features on; the pre-commit hook runs it on any
-# staged Rust source, because no default-feature pass and no
-# continuous-integration lane compiles those feature-gated journeys.
+# staged Rust source, and the Sparkle release procedure runs it before the
+# version bump merges, because no default-feature pass and no
+# continuous-integration lane compiles those feature-gated journeys. CI is
+# left out on purpose: the lint would lengthen every Rust pull request and
+# split the lanes' shared sccache store (issue #2073).
 # `cargo xtask function-length-budget` is the pre-commit hook's clippy pass
 # for the 80-line function budget AGENTS.md sets for production and test
 # code alike. It first scans every Rust source without compiling and fails
