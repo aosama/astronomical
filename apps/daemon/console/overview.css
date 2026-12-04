@@ -60,6 +60,15 @@
 .overview-memory-seg[data-limit-part="system"], .overview-memory-swatch[data-limit-part="system"] { background: var(--border-strong); }
 .overview-memory-seg[data-limit-part="rest"], .overview-memory-swatch[data-limit-part="rest"] { background: var(--resident); }
 .overview-memory-swatch[data-limit-part="spare"] { background: var(--panel-2); box-shadow: inset 0 0 0 1px var(--border-strong); }
+/* Neighbouring segments can be as close as 1.0:1 in lightness, so hue alone
+   cannot tell them apart for a reader who does not see it. Two cues that do
+   not depend on hue: a gap in the card's colour marks every boundary, and
+   every other segment in bar order carries a hatch that its legend swatch
+   repeats. This rule follows the colour rules so the hatch layers over them. */
+.overview-memory-seg + .overview-memory-seg { box-shadow: inset 2px 0 0 var(--panel); }
+.overview-memory-seg[data-hatched], .overview-memory-swatch[data-hatched] {
+    background-image: repeating-linear-gradient(135deg, transparent 0 3px, var(--panel) 3px 4px);
+}
 .overview-memory-limit-list { display: grid; gap: 4px; margin: 0; font-size: var(--text-md); }
 .overview-memory-limit-row { display: flex; justify-content: space-between; gap: 12px; }
 .overview-memory-limit-row dt { display: flex; align-items: center; gap: 6px; color: var(--text-dim); }
