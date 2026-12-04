@@ -16,7 +16,8 @@
 //!
 //! The three lengths are chosen to cross the trunk's branches: a short input
 //! that never needs a local-attention mask, one just past the local window,
-//! and a long one.
+//! and a long one. Having several excerpts also lets the journey check that
+//! no vector meets the cosine bound against another excerpt's recording.
 
 use ipc_protocol::{EmbeddingEncodingFormat, EmbeddingsCommand, RequestId};
 use model_serving::{EmbeddingEngine, FamilyEngineSettings, ModernBertEmbeddingEngine};
@@ -33,28 +34,26 @@ const EXCERPT_WORD_COUNTS: [usize; 3] = [8, 120, 600];
 /// The embedding model is about 160 MB; this ceiling leaves ample forward workspace.
 const TEST_MLX_MEMORY_CEILING_BYTES: usize = 4 * 1024 * 1024 * 1024;
 const TEST_MLX_BUFFER_CACHE_LIMIT_BYTES: usize = 512 * 1024 * 1024;
-/// The largest component difference accepted against the recorded vectors.
+/// The largest component difference accepted against the recorded vectors,
+/// on every backend and every graphics processor.
 ///
-/// The vectors are unit length, so components are below 1. They were
-/// recorded on Metal, where the restructured trunk reproduces them exactly,
-/// so Metal keeps a tolerance that only allows for another Apple GPU
-/// rounding the same arithmetic differently.
-///
-/// MLX's CUDA and CPU backends sum the same float32 products in other
-/// orders, and through 22 layers of 8-bit projections that moves components
-/// by up to about 1e-3. Measured on the three excerpts (issue #2699): CUDA
-/// against CPU 1.1e-4 to 1.7e-4, CUDA against the Metal recording 1.6e-4 to
-/// 9.5e-4, CPU against it 1.6e-4 to 8.4e-4, and every pair's cosine at least
-/// 0.999995. No backend is the odd one out, so elsewhere the tolerance is
-/// sized to that spread, and the cosine below does the pinning.
-#[cfg(target_os = "macos")]
-const MAXIMUM_COMPONENT_DIFFERENCE: f32 = 1e-4;
-#[cfg(not(target_os = "macos"))]
+/// The vectors are unit length, so components are below 1. Summing the same
+/// float32 products in another order, through 22 layers of 8-bit
+/// projections, moves components by up to about 1e-3, and every backend and
+/// GPU generation measured so far orders them its own way. Against the
+/// Metal recording (issues #2699 and #2724): CUDA 1.6e-4 to 9.5e-4, MLX's
+/// CPU backend 1.6e-4 to 8.4e-4, and an M5-class Apple GPU 9.5e-4, whose
+/// matrix kernels tile differently from the GPU the vectors were recorded
+/// on. Holding Metal alone to 1e-4 assumed every Apple GPU repeats the
+/// recording's order, which M5 disproved; one bound about twice the widest
+/// measured spread holds for all of them, and the cosine below does the
+/// pinning.
 const MAXIMUM_COMPONENT_DIFFERENCE: f32 = 2e-3;
 /// The smallest cosine accepted between an embedded vector and its
 /// recording: ten times closer to 1 than the backends' measured spread
-/// allows for, and far above what a changed trunk gives (a wrong mask or a
-/// skipped layer turns the vector, not its last digits).
+/// allows for (every pair measured at least 0.999995), and far above what a
+/// changed trunk gives (a wrong mask or a skipped layer turns the vector,
+/// not its last digits).
 const MINIMUM_COSINE_WITH_RECORDING: f64 = 0.99999;
 const RECORDED_VECTORS_JSON: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -133,6 +132,35 @@ async fn should_reproduce_the_embedding_vectors_recorded_before_the_trunk_was_re
         smallest_cosine >= MINIMUM_COSINE_WITH_RECORDING,
         "a vector's cosine with its recording is {smallest_cosine:.9}, below {MINIMUM_COSINE_WITH_RECORDING}"
     );
+    let largest_cosine_with_another_excerpt =
+        largest_cosine_with_another_excerpts_recording(&embedded_vectors, &recorded_vectors);
+    eprintln!(
+        "[modernbert-vectors] largest_cosine_with_another_excerpt={largest_cosine_with_another_excerpt:.9}"
+    );
+    assert!(
+        largest_cosine_with_another_excerpt < MINIMUM_COSINE_WITH_RECORDING,
+        "an excerpt's vector reaches {largest_cosine_with_another_excerpt:.9} against another excerpt's recording, so the cosine bound no longer tells inputs apart"
+    );
+}
+
+/// The largest cosine between an embedded excerpt and the recording of a
+/// different excerpt. It must stay below the bound a vector meets against its
+/// own recording, or that bound would pass a trunk that embeds the wrong text:
+/// this keeps the bound from being loosened until it pins nothing.
+fn largest_cosine_with_another_excerpts_recording(
+    embedded_vectors: &[Vec<f32>],
+    recorded_vectors: &[Vec<f32>],
+) -> f64 {
+    let mut largest_wrong_cosine = f64::MIN;
+    for (embedded_index, embedded_vector) in embedded_vectors.iter().enumerate() {
+        for (recorded_index, recorded_vector) in recorded_vectors.iter().enumerate() {
+            if embedded_index != recorded_index {
+                largest_wrong_cosine =
+                    largest_wrong_cosine.max(cosine(embedded_vector, recorded_vector));
+            }
+        }
+    }
+    largest_wrong_cosine
 }
 
 fn cosine(left_vector: &[f32], right_vector: &[f32]) -> f64 {

@@ -246,9 +246,12 @@ test-packed-expert-gather = "test -p astronomical-acceptance --features mlx --te
 # compares every component against vectors recorded before the trunk was
 # restructured; pass `--configuration PATH` naming a JSON file whose
 # `model_directory` is the nomicai-modernbert-embed-base-8bit folder.
-# It holds Metal, where the vectors were recorded, to 1e-4 per component
-# and other backends to 2e-3 with a cosine of at least 0.99999: the spread
-# measured between MLX's CPU, CUDA and Metal backends (issue #2699).
+# It holds every backend and graphics processor to 2e-3 per component with
+# a cosine of at least 0.99999: the spread measured between MLX's CPU, CUDA
+# and Metal backends (issue #2699) and between Apple GPU generations, an
+# M5-class GPU reaching 9.5e-4 against the recording (issue #2724). It also
+# checks that no excerpt reaches that cosine against another excerpt's
+# recording, so the bound keeps telling inputs apart.
 test-modernbert = "test -p decision-models --features direct-mlx --lib modernbert"
 test-modernbert-embedding-vectors = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter should_reproduce_the_embedding_vectors_recorded_before_the_trunk_was_restructured"
 
