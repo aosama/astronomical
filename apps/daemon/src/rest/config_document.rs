@@ -137,7 +137,7 @@ pub(crate) async fn read_config_document(
         Ok(snapshot) => snapshot,
         Err(configuration_error) => return write_error_response(configuration_error),
     };
-    let schema = match serde_json::from_slice(config::config_schema_bytes()) {
+    let schema = match config::config_schema_for_this_build() {
         Ok(schema) => schema,
         Err(schema_error) => {
             tracing::error!(error = %schema_error, "the bundled configuration schema is invalid");
