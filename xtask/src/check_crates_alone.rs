@@ -28,6 +28,11 @@ use crate::step_log::log_line;
 /// The feature that switches a crate's direct MLX engine code on.
 pub(crate) const DIRECT_MLX_FEATURE: &str = "direct-mlx";
 
+/// How many of cargo's last lines the first failure prints. A failing build
+/// script (a native library that is not provisioned, say) puts its cause
+/// after the error line, which alone says only that the script failed.
+pub(crate) const FAILURE_OUTPUT_TAIL_LINES: usize = 40;
+
 /// How often a long-running check says it is still running.
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -45,11 +50,13 @@ impl CrateCheck {
     }
 }
 
-/// A check that failed, with the line a reader needs first.
+/// A check that failed, with the line a reader needs first and the end of
+/// cargo's output, where a failing build script explains itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FailedCrateCheck {
     pub(crate) crate_check: CrateCheck,
     pub(crate) first_error_line: String,
+    pub(crate) cargo_output_tail: String,
 }
 
 pub fn run(repository_root: &Path, arguments: &[String]) -> Result<(), String> {
@@ -136,9 +143,11 @@ fn run_every_check(
         let check_status = if check_output.status.success() {
             "passed"
         } else {
+            let cargo_stderr = String::from_utf8_lossy(&check_output.stderr);
             failed_checks.push(FailedCrateCheck {
                 crate_check: crate_check.clone(),
-                first_error_line: first_error_line(&String::from_utf8_lossy(&check_output.stderr)),
+                first_error_line: first_error_line(&cargo_stderr),
+                cargo_output_tail: last_lines(&cargo_stderr, FAILURE_OUTPUT_TAIL_LINES),
             });
             "failed"
         };
@@ -213,6 +222,16 @@ pub(crate) fn first_error_line(cargo_stderr: &str) -> String {
     last_written_line.to_owned()
 }
 
+/// The last `line_count` lines of `cargo_stderr`, or all of it when shorter.
+pub(crate) fn last_lines(cargo_stderr: &str, line_count: usize) -> String {
+    let cargo_lines: Vec<&str> = cargo_stderr.lines().collect();
+    let first_kept_line = cargo_lines.len().saturating_sub(line_count);
+    cargo_lines[first_kept_line..].join("\n")
+}
+
+/// Names every failing check, then prints the end of the first one's cargo
+/// output: one night's failures usually share a cause, and the whole output
+/// of every failure would bury it.
 pub(crate) fn report_failures(
     total_checks: usize,
     failed_checks: &[FailedCrateCheck],
@@ -231,6 +250,13 @@ pub(crate) fn report_failures(
             failed_check.first_error_line
         ));
     }
+    let first_failure = &failed_checks[0];
+    log_line(&format!(
+        "check-crates-alone end of cargo's output for package={} features={}:",
+        first_failure.crate_check.package_name,
+        first_failure.crate_check.feature_set_label()
+    ));
+    println!("{}", first_failure.cargo_output_tail);
     Err(format!(
         "{} of {total_checks} crate checks failed; run `cargo check -p <crate> --all-targets` with the features named above to see every error",
         failed_checks.len()

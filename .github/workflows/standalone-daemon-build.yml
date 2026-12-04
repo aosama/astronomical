@@ -49,8 +49,23 @@ jobs:
       - name: Build the daemon on its own features
         run: cargo build --locked --bins -p astronomical-daemon
         timeout-minutes: 15
+      # The daemon build needs no native library, but every direct-mlx
+      # check builds MLX through runtime-integration, which reads the pinned
+      # native archives. A fresh runner has none, so they are downloaded and
+      # digest-checked first, as the macOS build and packaging jobs do; the
+      # first night without this step failed every direct-mlx check in that
+      # build script. graph-host-step and the profiler also compile against
+      # the patched MLX headers, which provision-bindgen-headers extracts,
+      # as the Neural Engine lane does before its kernel check.
+      - name: Provision verified native dependencies
+        if: ${{ !cancelled() }}
+        run: |
+          cargo xtask bootstrap-native-dependencies
+          cargo xtask provision-bindgen-headers
+        timeout-minutes: 10
       # Runs after the daemon build, which leaves the shared dependencies
-      # and the native build behind for these checks to reuse.
+      # behind for these checks to reuse. The first direct-mlx check builds
+      # MLX itself with CMake, which a night has time for.
       - name: Check each crate on its own features
         if: ${{ !cancelled() }}
         run: cargo xtask check-crates-alone

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::check_crates_alone::{
     CrateCheck, DIRECT_MLX_FEATURE, FailedCrateCheck, crate_check_command, crate_checks_to_run,
-    first_error_line, remaining_seconds_estimate, report_failures,
+    first_error_line, last_lines, remaining_seconds_estimate, report_failures,
 };
 
 /// A fictional workspace: two crates under `crates/`, one of them with a
@@ -154,9 +154,19 @@ fn should_fail_naming_how_many_checks_failed_and_pass_when_none_did() {
     let failed_checks = [FailedCrateCheck {
         crate_check: crate_check("qwen35", None),
         first_error_line: "error: could not compile `qwen35`".to_owned(),
+        cargo_output_tail: "error: could not compile `qwen35`".to_owned(),
     }];
 
     assert!(report_failures(82, &[]).is_ok());
     let failure_message = report_failures(82, &failed_checks).unwrap_err();
     assert!(failure_message.starts_with("1 of 82 crate checks failed"));
+}
+
+#[test]
+fn should_keep_only_the_last_lines_of_cargo_output() {
+    let cargo_stderr = "one\ntwo\nthree\nfour";
+
+    assert_eq!(last_lines(cargo_stderr, 2), "three\nfour");
+    assert_eq!(last_lines(cargo_stderr, 10), "one\ntwo\nthree\nfour");
+    assert_eq!(last_lines("", 2), "");
 }
