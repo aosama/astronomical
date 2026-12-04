@@ -1,0 +1,44 @@
+# The palette the chat window and Observatory share: graphite neutrals that
+# lean a hair warm toward the app icon's silver, and the icon's violet as the
+# one accent. `cargo xtask shared-palette` writes these tokens into the marked
+# regions of apps/thin-talk/web/src/tokens.css and apps/daemon/console/console.css,
+# so a value changes here and nowhere else. `cargo xtask shared-palette --check`
+# refuses a stylesheet whose region differs.
+#
+# Only tokens both surfaces use with the same value live here. Each surface
+# keeps its own tokens beside the region: the chat window's lines and fills
+# are the ink at low strength, so one value sits on its sidebar and its
+# surfaces alike, while Observatory's lines are solid colours.
+#
+# Both palettes hold their own contrast contract: text colours keep at least
+# 4.5:1 on every ground, checked by each surface's palette contrast test.
+light:
+  --ground: "#f5f4f1"
+  --surface: "#ffffff"
+  --sunk: "#e8e6e1"
+  --hover: "rgb(28 27 25 / 5%)"
+  --active: "rgb(28 27 25 / 9%)"
+  --ink: "#1c1b19"
+  --ink-2: "#4a4843"
+  --ink-3: "#6a6761"
+  --accent: "#6a3fc4"
+  --accent-ink: "#ffffff"
+  --accent-soft: "#ede8fa"
+  --accent-text: "#5a33b8"
+  --danger: "#b3261e"
+  --danger-soft: "#fbedeb"
+dark:
+  --ground: "#181817"
+  --surface: "#232321"
+  --sunk: "#121211"
+  --hover: "rgb(236 234 228 / 6%)"
+  --active: "rgb(236 234 228 / 11%)"
+  --ink: "#eceae4"
+  --ink-2: "#bdbab2"
+  --ink-3: "#98958d"
+  --accent: "#a68cff"
+  --accent-ink: "#17122b"
+  --accent-soft: "#2a2342"
+  --accent-text: "#b9a4ff"
+  --danger: "#ff9087"
+  --danger-soft: "#3a1d1a"

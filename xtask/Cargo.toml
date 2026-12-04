@@ -42,6 +42,9 @@ syn = { version = "3.0.3", default-features = false, features = ["parsing"] }
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# shared-palette reads apps/shared-palette.yaml, whose comments say why each
+# token is shared; JSON has no comments. Already locked for the workflow tests.
+serde_yaml = "0.9"
 sha2.workspace = true
 # draft-vocabulary tokenizes source code with a model's own tokenizer.json
 # to rank its tokens by frequency.
@@ -49,7 +52,6 @@ tokenizers.workspace = true
 
 [dev-dependencies]
 serial_test.workspace = true
-serde_yaml = "0.9"
 tempfile = "=3.27.0"
 
 [[test]]

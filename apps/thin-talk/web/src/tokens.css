@@ -5,21 +5,18 @@
  * The palette is the app icon's: graphite neutrals that lean a hair warm toward
  * the icon's silver, and its violet as the one accent. No neutral carries blue,
  * because a navy-tinted gray tints everything drawn on it and reads as a
- * different platform's app. The names match Observatory's console.css so the
- * two surfaces read as one product. Text colours hold at least 4.5:1 on
- * --ground, --sidebar, --surface and --sunk in both appearances.
+ * different platform's app. The tokens Observatory shares live in
+ * apps/shared-palette.yaml, and `cargo xtask shared-palette` writes them into
+ * the marked regions below, so the two surfaces read as one product. Text
+ * colours hold at least 4.5:1 on --ground, --sidebar, --surface and --sunk in
+ * both appearances.
  */
 :root {
   color-scheme: light dark;
+  /* Shared palette (light), written by `cargo xtask shared-palette` from apps/shared-palette.yaml: change it there. */
   --ground: #f5f4f1;
-  --sidebar: #ecebe7;
   --surface: #ffffff;
   --sunk: #e8e6e1;
-  /* Lines and fills are the ink colour at low strength rather than solid
-     grays, so one value sits correctly on every surface above. */
-  --line: rgb(28 27 25 / 12%);
-  --line-strong: rgb(28 27 25 / 24%);
-  --fill: rgb(28 27 25 / 5%);
   --hover: rgb(28 27 25 / 5%);
   --active: rgb(28 27 25 / 9%);
   --ink: #1c1b19;
@@ -31,6 +28,13 @@
   --accent-text: #5a33b8;
   --danger: #b3261e;
   --danger-soft: #fbedeb;
+  /* End of the shared palette (light). */
+  --sidebar: #ecebe7;
+  /* Lines and fills are the ink colour at low strength rather than solid
+     grays, so one value sits correctly on every surface above. */
+  --line: rgb(28 27 25 / 12%);
+  --line-strong: rgb(28 27 25 / 24%);
+  --fill: rgb(28 27 25 / 5%);
   --bubble-user: #e8e6e1;
   --popover-shadow: 0 10px 30px rgb(0 0 0 / 14%);
   --syntax-keyword: #b31d28;
@@ -53,13 +57,10 @@
    window's native title bar follows the Mac too and the two must agree. */
 @media (prefers-color-scheme: dark) {
   :root {
+    /* Shared palette (dark), written by `cargo xtask shared-palette` from apps/shared-palette.yaml: change it there. */
     --ground: #181817;
-    --sidebar: #1f1f1d;
     --surface: #232321;
     --sunk: #121211;
-    --line: rgb(236 234 228 / 12%);
-    --line-strong: rgb(236 234 228 / 24%);
-    --fill: rgb(236 234 228 / 7%);
     --hover: rgb(236 234 228 / 6%);
     --active: rgb(236 234 228 / 11%);
     --ink: #eceae4;
@@ -71,6 +72,11 @@
     --accent-text: #b9a4ff;
     --danger: #ff9087;
     --danger-soft: #3a1d1a;
+    /* End of the shared palette (dark). */
+    --sidebar: #1f1f1d;
+    --line: rgb(236 234 228 / 12%);
+    --line-strong: rgb(236 234 228 / 24%);
+    --fill: rgb(236 234 228 / 7%);
     --bubble-user: #2b2b28;
     --popover-shadow: 0 10px 30px rgb(0 0 0 / 45%);
     --syntax-keyword: #ff7b72;

@@ -691,6 +691,12 @@ test-quantization-mixture-of-experts = "run -p xtask -- test-run --without-works
 # nothing and fails on a page whose copy differs; the Configuration contracts
 # CI job runs it.
 #
+# `cargo xtask shared-palette` writes the tokens of apps/shared-palette.yaml
+# into the marked regions of the chat window's tokens.css and Observatory's
+# console.css; change a shared colour there, never in a stylesheet.
+# `cargo xtask shared-palette --check` changes nothing and fails on a region
+# that differs; the pre-commit hook and the Configuration contracts CI job run it.
+#
 # `cargo xtask check-site-links` fails when a relative href or src in any
 # page under site/ names a file that is not published with it (links that
 # leave the site are not fetched); the same CI job runs it.

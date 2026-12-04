@@ -13,6 +13,7 @@ mod site_header_and_footer;
 use std::fs;
 use std::path::Path;
 
+use crate::check_flag::is_check_only;
 use crate::site_pages::{SITE_DIRECTORY, list_site_pages};
 use crate::step_log::log_line;
 
@@ -44,11 +45,7 @@ const SHARED_ELEMENTS: [SharedElement; 2] = [
 ];
 
 pub fn run(repository_root: &Path, arguments: &[String]) -> Result<(), String> {
-    let is_check_only = match arguments {
-        [] => false,
-        [check_flag] if check_flag == "--check" => true,
-        _ => return Err(USAGE.to_owned()),
-    };
+    let is_check_only = is_check_only(arguments, USAGE)?;
     let site_directory = repository_root.join(SITE_DIRECTORY);
     let page_paths = list_site_pages(&site_directory)?;
     let mut drifted_page_paths = Vec::new();
