@@ -4,8 +4,9 @@ import { ConversationSkill, answerSkill, dominantSkill, parseConversationSkill, 
 
 test("should_map_each_skill_bearing_tool_and_leave_the_clock_as_chat", () => {
   assert.equal(skillForToolName("generate_image"), ConversationSkill.PICTURES);
-  assert.equal(skillForToolName("describe_image"), ConversationSkill.LOOK);
-  assert.equal(skillForToolName("read_file"), ConversationSkill.READ);
+  assert.equal(skillForToolName("choose_file"), ConversationSkill.READ);
+  assert.equal(skillForToolName("describe_image"), ConversationSkill.LOOK, "a saved conversation keeps its look");
+  assert.equal(skillForToolName("read_file"), ConversationSkill.READ, "a saved conversation keeps its look");
   assert.equal(skillForToolName("search_conversations"), ConversationSkill.SEARCH);
   assert.equal(skillForToolName("get_current_time"), null);
   assert.equal(skillForToolName(""), null);

@@ -11,6 +11,13 @@ const WORDS_BY_TOOL_NAME: Readonly<Record<string, Record<ToolStepState, string>>
     [ToolStepState.SUCCEEDED]: "Image generated",
     [ToolStepState.FAILED]: "Image generation failed",
   },
+  choose_file: {
+    [ToolStepState.RUNNING]: "Opening the file you choose…",
+    [ToolStepState.SUCCEEDED]: "Read the file you chose",
+    [ToolStepState.FAILED]: "Couldn't read the file",
+  },
+  // The picker tools choose_file replaced, still named in saved
+  // conversations.
   describe_image: {
     [ToolStepState.RUNNING]: "Describing the image…",
     [ToolStepState.SUCCEEDED]: "Described the image",

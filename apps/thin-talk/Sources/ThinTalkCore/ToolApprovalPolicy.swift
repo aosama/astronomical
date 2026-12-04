@@ -5,22 +5,17 @@ import Foundation
 /// conversation.
 ///
 /// The allowlist is fixed here, in native code: the page names the tool it
-/// wants, but only these names can ever reach this policy's sheet or an open
-/// panel, so a page that renders model output cannot invent a new
-/// capability. Connecting a coding tool is the one other thing that asks,
+/// wants, but only these names can ever reach this policy's sheet, so a page
+/// that renders model output cannot invent a new capability. Reading a file
+/// the person picks is a work folder tool (`choose_file`), judged by
+/// `WorkFolderToolPolicy`. Connecting a coding tool is the one other thing that asks,
 /// and it keeps its own fixed list (`CodingTool`) for the same reason. "Allow for
 /// This Conversation" is remembered only while the app runs, so every launch
 /// asks again.
 public struct ToolApprovalPolicy: Sendable {
-  /// The name the approval sheet and the file picker use for the app: the
-  /// one the person installed and sees in the menu bar.
+  /// The name the approval sheet uses for the app: the one the person
+  /// installed and sees in the menu bar.
   public static let applicationName = "Astronomical"
-
-  /// The tools whose open panel is the person's approval. Nothing is read
-  /// until they pick a file there, and Cancel ends the use, so a sheet before
-  /// the panel would ask the same question twice for work that never leaves
-  /// this Mac.
-  public static let toolNamesChosenInOpenPanel: Set<String> = ["read_file", "describe_image"]
 
   /// What each tool that asks first does, completing "Allow Astronomical to
   /// …?". Conversation search has no panel, so this sheet is the person's
@@ -36,17 +31,15 @@ public struct ToolApprovalPolicy: Sendable {
     "search_conversations": "Excerpts from your other conversations are sent to the model on this Mac and saved in this conversation.",
   ]
 
-  /// Every tool the page may use: the open-panel tools and the asking ones.
+  /// Every tool the page may use through this policy.
   public static var allowedToolNames: Set<String> {
-    toolNamesChosenInOpenPanel.union(actionDescriptionsByToolName.keys)
+    Set(actionDescriptionsByToolName.keys)
   }
 
   /// How a request for a tool should be answered before any sheet is shown.
   public enum Decision: Equatable, Sendable {
     /// Not an allowed tool, or no conversation open: refuse.
     case refuse
-    /// The person approves by picking a file in the open panel; no sheet.
-    case chooseInOpenPanel
     /// The user already allowed this tool for this conversation.
     case alreadyAllowed
     /// Ask the user, completing the sheet's question with this description.
@@ -59,9 +52,6 @@ public struct ToolApprovalPolicy: Sendable {
 
   public func decision(toolName: String, conversationID: String) -> Decision {
     guard !conversationID.isEmpty else { return .refuse }
-    if Self.toolNamesChosenInOpenPanel.contains(toolName) {
-      return .chooseInOpenPanel
-    }
     guard let actionDescription = Self.actionDescriptionsByToolName[toolName] else {
       return .refuse
     }

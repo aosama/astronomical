@@ -5,6 +5,7 @@ import { ToolStepState } from "../src/ToolStep";
 
 const KNOWN_TOOLS = [
   "generate_image",
+  "choose_file",
   "describe_image",
   "read_file",
   "search_conversations",

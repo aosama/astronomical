@@ -113,11 +113,21 @@ final class WorkFolderToolHost {
   /// file is handed over to the conversation, so Astro may read it where it
   /// is without a sheet (the pick is the permission). The answer is
   /// `chosen` with the file's place as the person reads it, `nothingChosen`
-  /// when the panel was cancelled, or `unavailable` with why.
+  /// when the person cancelled the panel, `cancelled` when the page stopped,
+  /// or `unavailable` with why.
   func chooseFileToHandOver(picturesOnly: Bool, conversationID: String, callID: String) async -> [String: String] {
-    guard canReachThePersonsFiles else {
-      return ["outcome": "unavailable", "reason": "this version of Astronomical cannot reach files on this Mac"]
+    await approvalSheets.during(callID: callID) {
+      await handOverStoppable(picturesOnly: picturesOnly, conversationID: conversationID, callID: callID)
     }
+  }
+
+  /// A stop from the page (the turn of `choose_file` ending) closes the
+  /// panel and answers `cancelled`.
+  ///
+  /// It works in a sandboxed build too: there the open panel itself gives
+  /// the app the picked file, which is how the Mac App Store version reads a
+  /// document the person chooses.
+  private func handOverStoppable(picturesOnly: Bool, conversationID: String, callID: String) async -> [String: String] {
     guard !conversationID.isEmpty else { return ["outcome": "unavailable", "reason": "no conversation is open"] }
     guard let window = windowProvider(), window.isVisible else {
       return ["outcome": "unavailable", "reason": "the conversation window is closed"]
@@ -132,7 +142,7 @@ final class WorkFolderToolHost {
       ? "Choose a photo for Astro to look at. It stays where it is."
       : "Choose a file for Astro to read. It stays where it is, and Astro asks before changing it."
     guard let pickedURL = await approvalSheets.choose(with: openPanel, in: window, callID: callID) else {
-      return ["outcome": "nothingChosen"]
+      return ["outcome": approvalSheets.wasStopped(callID: callID) ? "cancelled" : "nothingChosen"]
     }
     let resolvedPath = WorkFolder.resolvedPath(of: pickedURL)
     do {
@@ -154,10 +164,10 @@ final class WorkFolderToolHost {
   }
 
   private func performStoppable(toolName: String, arguments: [String: Any], conversationID: String, callID: String) async -> [String: String] {
-    guard canReachThePersonsFiles else {
-      return ["outcome": "unavailable", "reason": "this version of Astronomical cannot reach files or run commands on this Mac"]
-    }
     guard !conversationID.isEmpty else { return ["outcome": "unavailable", "reason": "no conversation is open"] }
+    guard canReachThePersonsFiles else {
+      return await readHandedOverFileOnly(toolName: toolName, arguments: arguments, conversationID: conversationID, callID: callID)
+    }
     do {
       let workFolder = try store.workFolder(for: conversationID)
       let request = try WorkFolderToolRequest(toolName: toolName, arguments: arguments, workFolder: workFolder, homeDirectory: homeDirectory)
@@ -202,6 +212,31 @@ final class WorkFolderToolHost {
     return WorkFolderToolPolicy.decision(
       for: request.approvalSubject, stoppedAsking: stoppedAsking,
       handedOverFilePaths: Set(conversationSetting.handedOverFilePaths))
+  }
+
+  /// A sandboxed build has no work folder and runs no commands: its only
+  /// file tool is reading a file the person handed over in the open panel,
+  /// which the panel lets the app open. Paths are resolved against the
+  /// app's own home folder only to find where they lead; nothing is read
+  /// unless that place is a handed-over file.
+  private func readHandedOverFileOnly(
+    toolName: String, arguments: [String: Any], conversationID: String, callID: String
+  ) async -> [String: String] {
+    let unreachable = ["outcome": "unavailable", "reason": "this version of Astronomical can read only a file the person picks through choose_file"]
+    guard toolName == "read" else { return unreachable }
+    do {
+      let placeResolver = WorkFolder(rootURL: homeDirectory)
+      let request = try WorkFolderToolRequest(toolName: toolName, arguments: arguments, workFolder: placeResolver, homeDirectory: homeDirectory)
+      let handedOverFilePaths = store.setting(for: conversationID).handedOverFilePaths
+      guard case .look(let location) = request.approvalSubject, handedOverFilePaths.contains(location.fileURL.path) else {
+        return unreachable
+      }
+      return try await carryOut(request, in: placeResolver, conversationID: conversationID, callID: callID)
+    } catch let toolError as WorkFolderToolError {
+      return ["outcome": "failed", "reason": toolError.message]
+    } catch {
+      return ["outcome": "failed", "reason": error.localizedDescription]
+    }
   }
 
   private func carryOut(

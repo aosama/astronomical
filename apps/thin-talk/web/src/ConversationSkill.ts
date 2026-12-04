@@ -27,9 +27,12 @@ export const CONVERSATION_SKILL_LABELS: Record<ConversationSkill, string> = {
  * The clock is left out: telling the time is part of chatting. */
 const SKILL_BY_TOOL_NAME: Readonly<Record<string, ConversationSkill>> = {
   generate_image: ConversationSkill.PICTURES,
+  choose_file: ConversationSkill.READ,
+  search_conversations: ConversationSkill.SEARCH,
+  // The picker tools choose_file replaced. Saved conversations still hold
+  // their calls, which keep the skill they showed when they were made.
   describe_image: ConversationSkill.LOOK,
   read_file: ConversationSkill.READ,
-  search_conversations: ConversationSkill.SEARCH,
 };
 
 /** Display maths ($$…$$, \[…\]) or inline \(…\) in the answer. A lone dollar

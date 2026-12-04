@@ -8,8 +8,6 @@ import { SessionStore } from "./SessionStore";
 import { AgentTurnRunner } from "./AgentTurnRunner";
 import { CurrentTimeTool } from "./CurrentTimeTool";
 import { GenerateImageTool } from "./GenerateImageTool";
-import { ReadChosenFileTool } from "./ReadChosenFileTool";
-import { DescribeChosenImageTool } from "./DescribeChosenImageTool";
 import { SearchConversationsTool } from "./SearchConversationsTool";
 import { ToolCatalog } from "./ToolCatalog";
 import { DaemonClient } from "./DaemonClient";
@@ -29,6 +27,7 @@ import { CommunityInviteCard, replyJustFinished } from "./CommunityInviteCard";
 import { DISCORD_INVITE_URL, HELP_URL } from "./ProjectLinks";
 import { SidebarCornerMenu } from "./SidebarCornerMenu";
 import { WorkFolderControl } from "./workfolder/WorkFolderControl";
+import { ImageDescriber } from "./workfolder/ImageDescriber";
 import { workFolderTools } from "./workfolder/WorkFolderTools";
 import { AstronomicalGuideClient } from "./groundcontrol/AstronomicalGuideClient";
 import { CheckAstronomicalTool } from "./groundcontrol/CheckAstronomicalTool";
@@ -252,10 +251,8 @@ export function bootChatClient(): AppShell {
       [groundControl, new AstroRole(new ToolCatalog([
         new CurrentTimeTool(),
         new GenerateImageTool(client, bridge, imageModelDirectory, imageModelSelection, pictureModelGuidance),
-        new ReadChosenFileTool(bridge),
-        new DescribeChosenImageTool(client, bridge),
         new SearchConversationsTool(bridge),
-        ...workFolderTools(bridge),
+        ...workFolderTools(bridge, new ImageDescriber(client)),
       ]))],
       (imageName) => bridge.loadGeneratedImage(imageName),
     ),

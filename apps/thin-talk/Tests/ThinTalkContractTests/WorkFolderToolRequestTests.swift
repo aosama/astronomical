@@ -154,7 +154,28 @@ final class WorkFolderToolHostTests: XCTestCase {
     let noConversation = await host().chooseFileToHandOver(picturesOnly: true, conversationID: "", callID: "2")
     XCTAssertEqual(noConversation["outcome"], "unavailable")
     let sandboxed = await host(canReachThePersonsFiles: false).chooseFileToHandOver(picturesOnly: false, conversationID: "c1", callID: "3")
-    XCTAssertEqual(sandboxed["outcome"], "unavailable")
+    XCTAssertEqual(sandboxed, ["outcome": "unavailable", "reason": "the conversation window is closed"], "a sandboxed build still offers the panel")
+  }
+
+  func test_should_let_a_sandboxed_build_read_only_a_handed_over_file() async throws {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let essayURL = directory.appendingPathComponent("essay.txt")
+    try Data("My summer holiday\n".utf8).write(to: essayURL)
+    try Data("secret\n".utf8).write(to: directory.appendingPathComponent("other.txt"))
+    try WorkFolderStore(directory: directory).handOver(resolvedFilePath: WorkFolder.resolvedPath(of: essayURL), to: "c1")
+    let sandboxedHost = host(canReachThePersonsFiles: false)
+    let handedOverRead = await sandboxedHost.perform(toolName: "read", arguments: ["path": essayURL.path], conversationID: "c1", callID: "1")
+    XCTAssertEqual(handedOverRead, ["outcome": "done", "text": "My summer holiday\n"])
+    for (toolName, arguments) in [
+      ("read", ["path": "other.txt"]), ("read", ["path": essayURL.path]), ("write", ["path": essayURL.path, "content": "x"]),
+      ("bash", ["command": "cat essay.txt"]),
+    ] {
+      let conversationID = toolName == "read" && arguments["path"] == essayURL.path ? "c2" : "c1"
+      let outcome = await sandboxedHost.perform(toolName: toolName, arguments: arguments, conversationID: conversationID, callID: toolName)
+      XCTAssertEqual(outcome["outcome"], "unavailable", "\(toolName) \(arguments) in \(conversationID)")
+    }
+    XCTAssertEqual(try String(contentsOf: essayURL, encoding: .utf8), "My summer holiday\n")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("Documents/Astronomical").path), "no work folder is made")
   }
 
   func test_should_refuse_everything_without_a_conversation_or_in_a_build_that_cannot_reach_files() async {

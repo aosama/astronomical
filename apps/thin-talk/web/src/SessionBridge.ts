@@ -34,9 +34,7 @@ const WORK_FOLDER_TOOL_TIMEOUT_MILLISECONDS = 20 * 60_000;
  * "unavailable" means the user was never asked; "refused" means they said no. */
 export type HostToolUse =
   | { readonly outcome: "approved" }
-  | { readonly outcome: "chosenText"; readonly fileName: string; readonly text: string }
-  | { readonly outcome: "chosenImage"; readonly fileName: string; readonly base64: string; readonly mimeType: "image/png" | "image/jpeg" }
-  | { readonly outcome: "refused" | "nothingChosen" | "cancelled" }
+  | { readonly outcome: "refused" | "cancelled" }
   | { readonly outcome: "unavailable"; readonly reason: string };
 
 /**
@@ -176,12 +174,15 @@ export class SessionBridge {
 
   /** Shows the host's open panel and hands the picked file over to the
    * conversation. The answer's `outcome` is `chosen` with the file's `path`
-   * (shortened with `~`), `nothingChosen`, or `unavailable` with a `reason`.
-   * It waits for a person, so it gets the user-choice timeout. */
-  public async chooseFileToHandOver(conversationID: string, kind: "file" | "picture"): Promise<Record<string, string>> {
-    return SessionBridge.textFieldsOf(
-      await this.call(SessionBridgeOp.CHOOSE_FILE_TO_HAND_OVER, { conversationID, kind }, USER_CHOICE_TIMEOUT_MILLISECONDS),
-    );
+   * (shortened with `~`), `nothingChosen`, `cancelled` once `signal` stops
+   * it, or `unavailable` with a `reason`. It waits for a person, so it gets
+   * the user-choice timeout. */
+  public async chooseFileToHandOver(conversationID: string, kind: "file" | "picture", signal?: AbortSignal): Promise<Record<string, string>> {
+    const payload = { conversationID, kind };
+    const hostAnswer = signal === undefined
+      ? await this.call(SessionBridgeOp.CHOOSE_FILE_TO_HAND_OVER, payload, USER_CHOICE_TIMEOUT_MILLISECONDS)
+      : await this.cancellableCall(SessionBridgeOp.CHOOSE_FILE_TO_HAND_OVER, payload, USER_CHOICE_TIMEOUT_MILLISECONDS, signal);
+    return SessionBridge.textFieldsOf(hostAnswer);
   }
 
   /** A host answer's text fields; anything else in it is dropped. */
@@ -197,23 +198,13 @@ export class SessionBridge {
 
   private static hostToolUseFromPlain(hostAnswer: unknown): HostToolUse {
     const record = typeof hostAnswer === "object" && hostAnswer !== null ? (hostAnswer as Record<string, unknown>) : {};
-    const fileName = record["fileName"];
     switch (record["outcome"]) {
       case "approved":
       case "refused":
-      case "nothingChosen":
       case "cancelled":
         return { outcome: record["outcome"] };
       case "unavailable":
         return { outcome: "unavailable", reason: typeof record["reason"] === "string" ? record["reason"] : "unknown" };
-      case "chosen":
-        if (typeof fileName === "string" && typeof record["text"] === "string") {
-          return { outcome: "chosenText", fileName, text: record["text"] };
-        }
-        if (typeof fileName === "string" && typeof record["base64"] === "string" && (record["mimeType"] === "image/png" || record["mimeType"] === "image/jpeg")) {
-          return { outcome: "chosenImage", fileName, base64: record["base64"], mimeType: record["mimeType"] };
-        }
-        throw new Error("the host returned an unreadable file");
       default:
         throw new Error("the host returned an unknown tool outcome");
     }
