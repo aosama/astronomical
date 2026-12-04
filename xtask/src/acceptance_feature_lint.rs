@@ -1,5 +1,7 @@
 //! `cargo xtask lint-acceptance-features` — lints the acceptance tests with
-//! every feature of their crate switched on. The pre-commit hook runs it.
+//! every feature of their crate switched on. The pre-commit hook runs it, and
+//! so does the Sparkle release procedure before the version bump merges
+//! (issue #2073), for changes that never passed through a local commit.
 //!
 //! The acceptance journeys sit behind features (serving-acceptance,
 //! direct-mlx, performance-measurement and others), so a default-feature
