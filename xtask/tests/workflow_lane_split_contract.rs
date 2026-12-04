@@ -461,6 +461,11 @@ fn should_keep_the_standalone_builds_out_of_the_build_job() {
             .contains("cargo xtask bootstrap-native-dependencies"),
         "every direct-mlx check builds MLX from the pinned native archives"
     );
+    assert!(
+        run_text_of(native_archive_step, "native-archive-provisioning")
+            .contains("cargo xtask provision-bindgen-headers"),
+        "graph-host-step and the profiler compile against the patched MLX headers"
+    );
     let crate_check_step = find_step_by_name(
         &nightly_daemon_steps,
         "Check each crate on its own features",
