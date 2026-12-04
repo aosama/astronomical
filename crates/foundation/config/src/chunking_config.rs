@@ -34,11 +34,11 @@ pub(crate) struct ChunkingConfigFile {
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) multi_token_prediction_draft_tokens: Option<Option<u32>>,
-    // DFlash speculative decoding is disabled by design, so this key is
-    // accepted and deliberately ignored wherever it appears (global or
-    // per-model). The field stays on the parse surface only because this
-    // struct denies unknown fields: a configuration written while DFlash
-    // was enabled must keep parsing. resolve() reads and discards it.
+    // The key is accepted and ignored, globally and per model. Drafting is
+    // chosen by the loaded model and the request, not by this setting. The
+    // field stays on the parse surface only because this struct denies
+    // unknown fields: a configuration that still carries the key must keep
+    // parsing. resolve() reads and discards the value.
     #[serde(
         default,
         deserialize_with = "deserialize_present_nullable_usize",
@@ -276,11 +276,10 @@ impl ChunkingConfig {
     pub(crate) fn resolve(
         configured: &ChunkingConfigFile,
     ) -> Result<Self, AstronomicalConfigError> {
-        // DFlash speculative decoding is disabled by design: the
-        // speculative block length is read here and discarded, so a
-        // configuration that still carries the key parses cleanly and the
-        // value is ignored everywhere (see the field's comment on the
-        // file struct above). Re-enabling is a deliberate design change,
+        // The speculative block length is read and discarded. Drafting does
+        // not consult this key: a configuration that still carries it parses,
+        // and the value is ignored (see the field's comment on the file
+        // struct above). Making the key a live control is a separate change,
         // not a configuration flip.
         let _ignored_speculative_decoding_block_length_tokens =
             configured.speculative_decoding_block_length_tokens;

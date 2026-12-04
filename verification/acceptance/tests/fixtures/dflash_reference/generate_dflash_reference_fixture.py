@@ -18,7 +18,9 @@ Two generations, one fixture each:
   the reference makes the sliding layer causal and the full layer two-way).
 
 Run once per generation, outside the repository's toolchain, with mlx and
-mlx-lm installed (mlx 0.32.4 and mlx-lm 0.31.3 produced the committed files):
+mlx-lm installed (mlx 0.32.4 and mlx-lm 0.31.3 produced the committed files).
+The script forces the CPU device before any random draw or product: the GPU's
+float32 matmul may round, and the contract compares against exact float32.
 
     python generate_dflash_reference_fixture.py GENERATION REFERENCE_MODEL_MLX_PY OUTPUT_DIRECTORY
 
@@ -192,6 +194,10 @@ def checkpoint_tensors(drafter, target) -> dict:
 def main() -> int:
     generation, reference_path, output_directory = sys.argv[1], sys.argv[2], Path(sys.argv[3])
     config_document = CONFIGS[generation]
+    # Exact float32 products. A GPU float32 matmul may use a reduced-precision
+    # path, and the Rust contract now compares against the exact product.
+    mx.set_default_device(mx.cpu)
+    print(f"[dflash-fixture] device={mx.default_device()} generation={generation}", flush=True)
     mx.random.seed(20261115)
     reference = load_reference(reference_path)
     drafter, target = build_drafter(reference, config_document)

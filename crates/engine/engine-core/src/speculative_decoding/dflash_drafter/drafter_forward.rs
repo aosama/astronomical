@@ -2,15 +2,14 @@
 //! through every layer beside the fused target context, and the rows after the
 //! anchor come out normalized, ready for the target's head.
 
-use mlx_bridge::MlxArray;
+use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::drafter_attention::{BlockAttentionRows, attend_block_to_context};
 use super::drafter_configuration::DFlashDrafterConfiguration;
 use super::drafter_context_state::{DrafterContextStates, DrafterLayerContextState};
-use super::drafter_weights::{
-    DFlashDrafterWeights, DrafterLayerWeights, LayerConvolutionWeights, in_bfloat16,
-};
+use super::drafter_linear::DrafterLinear;
+use super::drafter_weights::{DFlashDrafterWeights, DrafterLayerWeights, LayerConvolutionWeights};
 use super::grouped_dynamic_convolution::{convolve_sublayer_input, convolve_sublayer_output};
 
 /// What the drafter borrows from its target: it has no vocabulary of its own.
@@ -47,7 +46,7 @@ pub fn drafted_hidden_rows(
 ) -> Result<MlxArray, MlxRuntimeError> {
     let fused_context_rows =
         fused_target_context(runtime, weights, configuration, target_tap_rows)?;
-    let mut block_rows = embedded_block(runtime, target, block_token_ids)?;
+    let mut block_rows = embedded_block(runtime, weights, target, block_token_ids)?;
     let layer_states = weights.layers.iter().zip(context_states.layers.iter_mut());
     for (layer_index, (layer, context_state)) in layer_states.enumerate() {
         let attention_inputs = LayerAttentionInputs {
@@ -72,11 +71,14 @@ pub fn drafted_hidden_rows(
     )?)
 }
 
-// The drafter runs in bf16, its weights' dtype, whatever its target runs in:
-// a float16 target hands over float16 taps, and a rotated embedding float32
-// rows. The register-ordered matmul reads bf16 rows only, and mixed dtypes
-// would widen every drafter activation to float32. Both entry steps below
-// cast to bf16; bf16 inputs pass untouched.
+// The drafter computes in its weights' own dtype, whatever its target runs
+// in: a float16 target hands over float16 taps, and a rotated embedding
+// float32 rows. A served drafter is bf16, or 4-bit whose products read bf16
+// rows, so those inputs still enter as bf16. The register-ordered matmul
+// reads bf16 only, and a mixed dtype would widen every activation to
+// float32. The reference fixture's weights stay float32 because its oracle
+// was produced with exact float32 products; rounding those inputs to bf16
+// would compare the drafter with different arithmetic.
 
 /// The target's tapped rows fused to the drafter's width and normalized.
 fn fused_target_context(
@@ -85,7 +87,7 @@ fn fused_target_context(
     configuration: &DFlashDrafterConfiguration,
     target_tap_rows: &MlxArray,
 ) -> Result<MlxArray, MlxRuntimeError> {
-    let target_tap_rows = in_bfloat16(runtime, target_tap_rows.retain()?)?;
+    let target_tap_rows = in_weights_dtype(runtime, weights, target_tap_rows.retain()?)?;
     let fused_rows = weights.tap_fusion.forward(runtime, &target_tap_rows)?;
     Ok(runtime.rms_norm(
         &fused_rows,
@@ -94,13 +96,44 @@ fn fused_target_context(
     )?)
 }
 
-/// The block's tokens embedded by the target, in the drafter's bf16.
+/// The block's tokens embedded by the target, in the drafter weights' dtype.
 fn embedded_block(
     runtime: &MlxRuntime,
+    weights: &DFlashDrafterWeights,
     target: &dyn DFlashDraftTarget,
     block_token_ids: &MlxArray,
 ) -> Result<MlxArray, MlxRuntimeError> {
-    in_bfloat16(runtime, target.embedded_rows(runtime, block_token_ids)?)
+    in_weights_dtype(
+        runtime,
+        weights,
+        target.embedded_rows(runtime, block_token_ids)?,
+    )
+}
+
+/// Activations follow the weights: bf16 (and 4-bit, which multiplies bf16
+/// rows) stays bf16, and float32 weights are not rounded before the first layer.
+fn in_weights_dtype(
+    runtime: &MlxRuntime,
+    weights: &DFlashDrafterWeights,
+    tensor: MlxArray,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let computation_dtype = weights_dtype(weights);
+    if tensor.dtype() == computation_dtype {
+        return Ok(tensor);
+    }
+    Ok(runtime.astype(&tensor, computation_dtype)?)
+}
+
+/// Full-precision weights name their own dtype. Packed and register-ordered
+/// linears multiply bf16 rows, so that is the activation dtype even though
+/// the packed bytes are not bf16.
+fn weights_dtype(weights: &DFlashDrafterWeights) -> MlxDtype {
+    match &weights.tap_fusion {
+        DrafterLinear::FullPrecision { transposed_weight } => transposed_weight.dtype(),
+        DrafterLinear::Quantized { .. } | DrafterLinear::RegisterOrdered { .. } => {
+            MlxDtype::BFloat16
+        }
+    }
 }
 
 /// One layer's attention sublayer: the normalized, possibly convolved block

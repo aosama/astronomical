@@ -291,7 +291,7 @@
         },
         "speculative_decoding_block_length_tokens": {
           "title": "Draft block length",
-          "description": "Speculative-decoding block length the resident engine drafts per round when a paired DFlash draft artifact is installed beside the target model; absent keeps classic decoding.",
+          "description": "Accepted and ignored. A configuration may still name a draft block length, and the value changes nothing: drafting is not controlled by this key.",
           "default": null,
           "anyOf": [
             {
@@ -304,7 +304,7 @@
             }
           ],
           "x-astronomical-unit": "tokens",
-          "x-astronomical-explanation": "When a small helper model is installed beside this one, it drafts several words at a time and this model checks them, which can make replies faster. This is how many it drafts per round. Automatic leaves the feature to the app.",
+          "x-astronomical-explanation": "Kept so a configuration that still names a draft block length keeps loading. The value is ignored. Drafting follows the loaded model and the request.",
           "x-astronomical-apply-mode": "model-reload"
         },
         "ssd_prompt_cache_common_prefix_stride_blocks": {

@@ -17,6 +17,7 @@ mod code_signing;
 mod command;
 mod daemon_identity_check;
 mod dev_pipeline;
+mod development_link;
 mod info_plist;
 mod instance_control;
 mod login_launch_check;
@@ -39,6 +40,10 @@ mod app_bundle_tests;
 #[cfg(test)]
 #[path = "app_daemon_identity_check_tests.rs"]
 mod app_daemon_identity_check_tests;
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+#[path = "app_development_link_tests.rs"]
+mod app_development_link_tests;
 #[cfg(test)]
 #[path = "app_export_declaration_tests.rs"]
 mod app_export_declaration_tests;
