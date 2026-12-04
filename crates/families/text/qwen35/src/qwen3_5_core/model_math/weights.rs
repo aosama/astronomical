@@ -607,7 +607,7 @@ pub fn take_quantized_affine_weights(
         });
     }
     if quantization_profile.is_unquantized() {
-        return Ok(Qwen3_5AffineWeights::NativeBfloat16 {
+        return Ok(Qwen3_5AffineWeights::Unquantized {
             weight: take_tensor(bound_tensors, format!("{module_name}.weight"))?,
         });
     }

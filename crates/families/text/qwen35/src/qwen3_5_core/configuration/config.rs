@@ -20,11 +20,12 @@ const EXPECTED_TORCH_DTYPE: &str = "bfloat16";
 
 /// Physical representation of executable model weights.
 ///
-/// Native BF16 tensors use ordinary dense MLX operations. Affine-quantized
+/// Unquantized tensors (bfloat16, float16 or float32 as the artifact stores
+/// them) use ordinary dense MLX operations. Affine-quantized
 /// tensors require packed-weight matrix multiplication with scales and biases.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ModelWeightStorage {
-    NativeBfloat16,
+    Unquantized,
     AffineQuantized,
 }
 
@@ -238,7 +239,7 @@ struct ResolvedQuantization {
 }
 
 /// Resolves quantization from the document's two redundant quantization
-/// blocks: absent both means native bfloat16 storage; present, they must
+/// blocks: absent both means unquantized storage; present, they must
 /// agree (a mismatch means the artifact was assembled from two different
 /// quantization runs), and whichever copy exists is validated against the
 /// text configuration before its profiles and defaults are trusted.
@@ -255,7 +256,7 @@ fn resolved_quantization(
         config_document.quantization.as_ref(),
         config_document.quantization_config.as_ref(),
     ) {
-        (None, None) => (BTreeMap::new(), ModelWeightStorage::NativeBfloat16, 0, 0),
+        (None, None) => (BTreeMap::new(), ModelWeightStorage::Unquantized, 0, 0),
         (quantization, quantization_config) => {
             if let (Some(quantization), Some(quantization_config)) =
                 (quantization, quantization_config)

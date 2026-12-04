@@ -50,7 +50,7 @@ fn should_plan_native_expert_layers_from_unquantized_module_profiles() {
 
     assert_eq!(
         native_layer_plan.quantization_mode,
-        QuantizationMode::NativeBfloat16
+        QuantizationMode::Unquantized
     );
     for projection_name in PROJECTION_NAMES {
         assert_native_program(&native_layer_plan, projection_name);
@@ -119,7 +119,7 @@ fn should_build_layer_plans_for_mixed_storage_across_multiple_layers() {
     assert_eq!(layer_plans.len(), 2);
     assert_eq!(
         layer_plans[0].quantization_mode,
-        QuantizationMode::NativeBfloat16
+        QuantizationMode::Unquantized
     );
     assert_eq!(layer_plans[1].quantization_mode, QuantizationMode::Affine);
     assert!(
@@ -305,7 +305,7 @@ fn should_reject_affine_profiles_when_companion_tensors_are_absent() {
 fn assert_native_program(layer_plan: &QuantizedExpertLayerPlan, projection_name: &str) {
     assert_eq!(
         layer_plan.quantization_mode_for_projection(projection_name),
-        QuantizationMode::NativeBfloat16
+        QuantizationMode::Unquantized
     );
     assert_eq!(
         projection_parameter_names(layer_plan, projection_name),

@@ -363,7 +363,7 @@ impl Qwen3_5ModelBase {
             return compressed_token_lexicon.learned_representations_of(&self.runtime, tokens);
         }
         match token_lexicon {
-            Qwen3_5AffineWeights::NativeBfloat16 { weight } => {
+            Qwen3_5AffineWeights::Unquantized { weight } => {
                 Ok(self.runtime.take_axis(weight, tokens, 0)?)
             }
             Qwen3_5AffineWeights::Jangtq2Codebook { .. } => Err(TextExecutionError::InvalidInput {
@@ -393,8 +393,8 @@ impl Qwen3_5ModelBase {
         affine_weights: &Qwen3_5AffineWeights,
     ) -> Result<MlxArray, TextExecutionError> {
         match affine_weights {
-            Qwen3_5AffineWeights::NativeBfloat16 { weight } => {
-                self.native_bfloat16_linear(activations, weight)
+            Qwen3_5AffineWeights::Unquantized { weight } => {
+                self.unquantized_linear(activations, weight)
             }
             Qwen3_5AffineWeights::Jangtq2Codebook { .. } => Err(TextExecutionError::InvalidInput {
                 description: "jangtq2 codebook pages hold routed experts, never dense linears",
@@ -438,7 +438,7 @@ impl Qwen3_5ModelBase {
         self.bound_linear(rotated_activations.activations(), &rotated.weights)
     }
 
-    fn native_bfloat16_linear(
+    fn unquantized_linear(
         &self,
         activations: &MlxArray,
         weight: &MlxArray,

@@ -74,7 +74,7 @@ fn projection_over(
 ) -> Result<Qwen3_5AffineWeights, MlxRuntimeError> {
     let mut next_array = || arrays.next().ok_or_else(wrong_array_count);
     Ok(match projection {
-        Qwen3_5AffineWeights::NativeBfloat16 { .. } => Qwen3_5AffineWeights::NativeBfloat16 {
+        Qwen3_5AffineWeights::Unquantized { .. } => Qwen3_5AffineWeights::Unquantized {
             weight: next_array()?,
         },
         Qwen3_5AffineWeights::Quantized {
@@ -151,16 +151,16 @@ fn write_projection_into_slot(
 ) -> Result<Qwen3_5AffineWeights, MlxRuntimeError> {
     match (destination, source) {
         (
-            Qwen3_5AffineWeights::NativeBfloat16 {
+            Qwen3_5AffineWeights::Unquantized {
                 weight: dest_weight,
             },
-            Qwen3_5AffineWeights::NativeBfloat16 {
+            Qwen3_5AffineWeights::Unquantized {
                 weight: source_weight,
             },
         ) => {
             let updated =
                 write_row_into_slot(runtime, dest_weight, source_weight, source_row, slot)?;
-            Ok(Qwen3_5AffineWeights::NativeBfloat16 { weight: updated })
+            Ok(Qwen3_5AffineWeights::Unquantized { weight: updated })
         }
         (
             Qwen3_5AffineWeights::Quantized {

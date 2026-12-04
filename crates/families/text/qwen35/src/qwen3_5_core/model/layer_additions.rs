@@ -174,7 +174,7 @@ fn adapter_target_of(
     projection: &Qwen3_5DenseProjection,
 ) -> Result<AdapterTarget, TextExecutionError> {
     let (output_width, input_width) = match &projection.storage {
-        Qwen3_5ProjectionStorage::Bound(Qwen3_5AffineWeights::NativeBfloat16 { weight }) => {
+        Qwen3_5ProjectionStorage::Bound(Qwen3_5AffineWeights::Unquantized { weight }) => {
             let weight_shape = weight.shape();
             (weight_shape[0], weight_shape[1])
         }

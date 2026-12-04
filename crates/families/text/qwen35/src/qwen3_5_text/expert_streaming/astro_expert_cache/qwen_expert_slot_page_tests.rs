@@ -20,7 +20,7 @@ const THREE_BIT_WIDTH: u32 = 3;
 
 /// A native page of `expert_count` experts, four values a projection.
 fn native_page(runtime: &MlxRuntime, expert_count: usize) -> Qwen3_5PagedExpertWeights {
-    let native_projection = |fill: f32| Qwen3_5AffineWeights::NativeBfloat16 {
+    let native_projection = |fill: f32| Qwen3_5AffineWeights::Unquantized {
         weight: runtime
             .array_from_f32(
                 &vec![fill; expert_count * 4],
@@ -231,7 +231,7 @@ fn should_rebuild_a_page_over_its_own_arrays_and_refuse_any_other_count() {
     );
     assert!(matches!(
         rebuilt.gate_projection,
-        Qwen3_5AffineWeights::NativeBfloat16 { .. }
+        Qwen3_5AffineWeights::Unquantized { .. }
     ));
     let too_few = vec![page_arrays[0].retain().expect("the array is retained")];
     assert!(native.with_page_arrays(too_few).is_err());

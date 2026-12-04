@@ -34,40 +34,40 @@ fn should_parse_the_frozen_qwen3_5_moe_text_core_config() {
 }
 
 #[test]
-fn should_parse_a_native_bfloat16_config_without_quantization_metadata() {
-    let mut native_bfloat16_config_document =
+fn should_parse_an_unquantized_config_without_quantization_metadata() {
+    let mut unquantized_config_document =
         serde_json::from_slice::<Value>(&frozen_ornith_1_0_config_bytes())
             .expect("the frozen Ornith 1.0 config should decode as JSON");
-    native_bfloat16_config_document
+    unquantized_config_document
         .as_object_mut()
         .expect("the frozen Ornith 1.0 config should be a JSON object")
         .remove("quantization");
-    native_bfloat16_config_document
+    unquantized_config_document
         .as_object_mut()
         .expect("the frozen Ornith 1.0 config should remain a JSON object")
         .remove("quantization_config");
-    let native_bfloat16_config_bytes = serde_json::to_vec(&native_bfloat16_config_document)
+    let unquantized_config_bytes = serde_json::to_vec(&unquantized_config_document)
         .expect("the native BF16 config should serialize");
 
-    let native_bfloat16_config = Qwen3_5Config::from_json_bytes(&native_bfloat16_config_bytes)
+    let unquantized_config = Qwen3_5Config::from_json_bytes(&unquantized_config_bytes)
         .expect("a native BF16 Qwen3.5-MoE config should not require quantization metadata");
 
-    assert_eq!(native_bfloat16_config.activation_dtype(), "bfloat16");
+    assert_eq!(unquantized_config.activation_dtype(), "bfloat16");
     assert_eq!(
-        native_bfloat16_config.model_weight_storage(),
-        ModelWeightStorage::NativeBfloat16,
+        unquantized_config.model_weight_storage(),
+        ModelWeightStorage::Unquantized,
         "an absent quantization contract must explicitly identify native BF16 storage"
     );
-    let native_bfloat16_tensor_profiles = qwen3_5_language_tensor_profiles(&native_bfloat16_config)
+    let unquantized_tensor_profiles = qwen3_5_language_tensor_profiles(&unquantized_config)
         .expect("the native bfloat16 language tensor profiles should build");
     assert!(
-        native_bfloat16_tensor_profiles
+        unquantized_tensor_profiles
             .iter()
             .any(|tensor_profile| tensor_profile.name == "language_model.lm_head.weight"),
         "native BF16 artifacts must retain their dense weight tensor"
     );
     assert!(
-        !native_bfloat16_tensor_profiles
+        !unquantized_tensor_profiles
             .iter()
             .any(|tensor_profile| tensor_profile.name == "language_model.lm_head.scales"),
         "native BF16 artifacts must not require affine scales"

@@ -44,7 +44,7 @@ pub struct ModuleRestoreToken {
 ///   maps each to the canonical name the artifact uses; fused resident expert
 ///   arrays map to the `switch_mlp.{gate,up,down}_proj` names with the
 ///   `[n_experts, out, in]` logical shape.
-/// - `simulate_quantize_module` on a `NativeBfloat16` weight runs
+/// - `simulate_quantize_module` on a `Unquantized` weight runs
 ///   `quantize_affine` then `dequantize_affine` and swaps the dequantized
 ///   bf16 array in (the bf16-reference path). On a `Quantized` weight whose
 ///   bf16 source is streamed from a sibling directory it re-encodes the

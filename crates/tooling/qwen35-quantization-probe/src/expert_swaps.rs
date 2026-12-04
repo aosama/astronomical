@@ -35,7 +35,7 @@ pub fn router_as_affine_weights(
             mlx_step(affine_weights.retained_reference(), "retain the router")
         }
         Qwen3_5MoERouterGateWeights::Unquantized(unquantized_weight) => {
-            Ok(Qwen3_5AffineWeights::NativeBfloat16 {
+            Ok(Qwen3_5AffineWeights::Unquantized {
                 weight: mlx_step(unquantized_weight.retain(), "retain the router")?,
             })
         }

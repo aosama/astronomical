@@ -256,7 +256,7 @@ fn stored_input_width(
             quantization_bits,
             ..
         } => packed_weight.shape()[1] * 32 / quantization_bits,
-        Qwen3_5AffineWeights::NativeBfloat16 { weight } => weight.shape()[1],
+        Qwen3_5AffineWeights::Unquantized { weight } => weight.shape()[1],
         Qwen3_5AffineWeights::Jangtq2Codebook { .. } => {
             return Err(TextExecutionError::InvalidTensor {
                 tensor_name: weight_name.to_owned(),
@@ -302,7 +302,7 @@ fn narrow_unquantized_projection(
     runtime: &MlxRuntime,
     projection: &mut Qwen3_5DenseProjection,
 ) -> Result<(), TextExecutionError> {
-    if let Qwen3_5ProjectionStorage::Bound(Qwen3_5AffineWeights::NativeBfloat16 { weight }) =
+    if let Qwen3_5ProjectionStorage::Bound(Qwen3_5AffineWeights::Unquantized { weight }) =
         &mut projection.storage
     {
         *weight = narrowed(runtime, weight)?;

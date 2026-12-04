@@ -26,8 +26,8 @@ async fn should_preserve_resident_expert_outputs_after_gate_up_fusion() {
         let compiled_swiglu =
             MlxCompiledSwiGlu::new().expect("the shared SwiGLU graph should compile");
 
-        eprintln!("[resident-gate-up-fusion 1/4] status=progress storage=native_bfloat16");
-        compare_native_bfloat16_routes(&runtime, &compiled_swiglu);
+        eprintln!("[resident-gate-up-fusion 1/4] status=progress storage=unquantized");
+        compare_unquantized_routes(&runtime, &compiled_swiglu);
         eprintln!("[resident-gate-up-fusion 2/4] status=progress storage=affine_quantized");
         compare_affine_quantized_routes(&runtime, &compiled_swiglu);
         eprintln!("[resident-gate-up-fusion 3/4] status=progress phase=exact_parity_confirmed");
@@ -37,7 +37,7 @@ async fn should_preserve_resident_expert_outputs_after_gate_up_fusion() {
     .expect("resident gate/up fusion parity must finish within 115 seconds");
 }
 
-fn compare_native_bfloat16_routes(runtime: &MlxRuntime, compiled_swiglu: &MlxCompiledSwiGlu) {
+fn compare_unquantized_routes(runtime: &MlxRuntime, compiled_swiglu: &MlxCompiledSwiGlu) {
     let gate_weights = native_expert_weights(runtime, 0.0078125, -0.25);
     let up_weights = native_expert_weights(runtime, 0.01171875, 0.125);
     let down_weights = native_down_weights(runtime);
@@ -73,7 +73,7 @@ fn compare_native_bfloat16_routes(runtime: &MlxRuntime, compiled_swiglu: &MlxCom
             runtime,
             &separate_output,
             &fused_output,
-            "native_bfloat16",
+            "unquantized",
             route_case.label,
         );
     }

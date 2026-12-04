@@ -327,10 +327,10 @@ fn should_reject_virtual_intervals_when_covered_byte_count_overflows() {
 /// The tensor sources have non-overlapping payload offsets ranges to satisfy
 /// the validation that source intervals must not overlap.
 #[test]
-fn should_build_a_native_bfloat16_page_with_only_uncompressed_weight_intervals() {
-    let mut native_bfloat16_layer_plan = support::synthetic_layer_plan("native_bfloat16_layer");
-    let native_weight_source = native_bfloat16_layer_plan.tensor_sources.remove(0);
-    native_bfloat16_layer_plan.tensor_sources = vec![QuantizedTensorSource {
+fn should_build_an_unquantized_page_with_only_uncompressed_weight_intervals() {
+    let mut unquantized_layer_plan = support::synthetic_layer_plan("unquantized_layer");
+    let native_weight_source = unquantized_layer_plan.tensor_sources.remove(0);
+    unquantized_layer_plan.tensor_sources = vec![QuantizedTensorSource {
         tensor_name: native_weight_source.tensor_name,
         projection_name: native_weight_source.projection_name,
         parameter_name: "weight".to_owned(),
@@ -345,16 +345,16 @@ fn should_build_a_native_bfloat16_page_with_only_uncompressed_weight_intervals()
         expert_stride_bytes: 8_192,
         expert_capacity: 8,
     }];
-    native_bfloat16_layer_plan.quantization_mode = QuantizationMode::NativeBfloat16;
+    unquantized_layer_plan.quantization_mode = QuantizationMode::Unquantized;
 
-    let native_bfloat16_page_manifest =
-        build_quantized_expert_page_manifest_from_plan(&native_bfloat16_layer_plan, &[1, 3])
+    let unquantized_page_manifest =
+        build_quantized_expert_page_manifest_from_plan(&unquantized_layer_plan, &[1, 3])
             .expect("native BF16 experts should require only their weight intervals");
 
-    assert_eq!(native_bfloat16_page_manifest.payload_byte_count, 16_384);
-    assert_eq!(native_bfloat16_page_manifest.source_manifests.len(), 1);
+    assert_eq!(unquantized_page_manifest.payload_byte_count, 16_384);
+    assert_eq!(unquantized_page_manifest.source_manifests.len(), 1);
     assert_eq!(
-        native_bfloat16_page_manifest.source_manifests[0]
+        unquantized_page_manifest.source_manifests[0]
             .tensor_ranges
             .len(),
         1,
