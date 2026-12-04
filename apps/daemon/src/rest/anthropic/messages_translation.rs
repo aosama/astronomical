@@ -163,7 +163,7 @@ fn append_user_turn(
         match segment {
             AnthropicUserSegmentParts::Text(text) => pending_user_message.texts.push(text),
             AnthropicUserSegmentParts::Image(image) => {
-                pending_user_message.images.push(chat_image_input(&image));
+                pending_user_message.images.push(chat_image_input(image));
             }
             AnthropicUserSegmentParts::ToolResult {
                 tool_use_id,
@@ -177,7 +177,7 @@ fn append_user_turn(
                     content: tool_result_content(text, is_error),
                 });
                 for image in images {
-                    pending_user_message.images.push(chat_image_input(&image));
+                    pending_user_message.images.push(chat_image_input(image));
                 }
             }
         }

@@ -130,7 +130,7 @@ fn translate_response_input_items(
                 flush_pending_assistant_message(chat_messages, &mut pending_assistant_message);
                 chat_messages.push(ChatMessage::User {
                     content,
-                    images: images.iter().map(chat_image_input).collect(),
+                    images: images.into_iter().map(chat_image_input).collect(),
                 });
             }
             OpenAiResponseInputItemParts::AssistantMessage { content } => {
@@ -160,7 +160,7 @@ fn translate_response_input_items(
                 images,
             } => {
                 flush_pending_assistant_message(chat_messages, &mut pending_assistant_message);
-                pending_tool_result_images.hold(&images);
+                pending_tool_result_images.hold(images);
                 chat_messages.push(ChatMessage::Tool {
                     tool_call_id: call_id,
                     content: output,
