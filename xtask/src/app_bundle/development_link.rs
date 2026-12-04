@@ -9,7 +9,10 @@
 //! the Development link.
 
 use std::path::Path;
-#[cfg(test)]
+// The helpers below serve only `app_development_link_tests`, which run on
+// macOS alone: Launch Services exists nowhere else. Gating them on the test
+// build only would leave them dead in Linux test builds, which deny warnings.
+#[cfg(all(test, target_os = "macos"))]
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -19,7 +22,7 @@ use super::tool_command::run_quiet_tool;
 /// Launch Services' registrar. A fixed system path, not a machine layout.
 const LAUNCH_SERVICES_REGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 const HANDLER_QUERY: &str = r#"import AppKit
 let url = URL(string: "astronomical-dev://chat")!
 if let app = NSWorkspace.shared.urlForApplication(toOpen: url) {
@@ -56,7 +59,7 @@ fn force_register_bundle(bundle_path: &Path) -> Result<(), String> {
 /// Removes one bundle from the Launch Services database. The running
 /// Development app is not passed here: the registration check only forgets
 /// the temporary bundles it created.
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) fn unregister_bundle(bundle_path: &Path) -> Result<(), String> {
     run_quiet_tool(
         Command::new(LAUNCH_SERVICES_REGISTER)
@@ -69,7 +72,7 @@ pub(crate) fn unregister_bundle(bundle_path: &Path) -> Result<(), String> {
 /// The bundle Launch Services currently opens for `astronomical-dev://`.
 /// A running copy of the same bundle id can outrank a fresh registration, so
 /// the registration check reads the database directly.
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) fn development_link_handler_path() -> Result<PathBuf, String> {
     let handler_path = run_quiet_tool(Command::new("swift").args(["-e", HANDLER_QUERY]))?;
     Ok(PathBuf::from(handler_path))
@@ -78,14 +81,14 @@ pub(crate) fn development_link_handler_path() -> Result<PathBuf, String> {
 /// The bundle most recently registered as claiming `astronomical-dev`.
 /// Launch Services records that registration even when a running copy keeps
 /// the open-this-link choice until it exits.
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) fn most_recently_registered_development_bundle() -> Result<PathBuf, String> {
     let database_dump = run_quiet_tool(Command::new(LAUNCH_SERVICES_REGISTER).arg("-dump"))?;
     newest_registered_scheme_bundle(&database_dump, "astronomical-dev")
         .ok_or_else(|| "Launch Services has no registered astronomical-dev bundle".to_owned())
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 fn newest_registered_scheme_bundle(database_dump: &str, scheme: &str) -> Option<PathBuf> {
     let mut newest_posix_seconds = 0_i64;
     let mut newest_bundle: Option<PathBuf> = None;
@@ -124,7 +127,7 @@ fn newest_registered_scheme_bundle(database_dump: &str, scheme: &str) -> Option<
     newest_bundle
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 fn remember_newest_claim(
     newest_posix_seconds: &mut i64,
     newest_bundle: &mut Option<PathBuf>,
@@ -145,7 +148,7 @@ fn remember_newest_claim(
     *newest_bundle = Some(PathBuf::from(block_path));
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 fn read_registration_field(
     dump_line: &str,
     scheme: &str,
@@ -163,7 +166,7 @@ fn read_registration_field(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 fn bundle_path_from_dump_field(path_field: &str) -> String {
     let trimmed = path_field.trim();
     match trimmed.rsplit_once(" (") {
@@ -172,14 +175,14 @@ fn bundle_path_from_dump_field(path_field: &str) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 fn posix_seconds(date_field: &str) -> Option<i64> {
     let after_marker = date_field.split("POSIX ").nth(1)?;
     let seconds_text = after_marker.split(',').next()?.trim();
     seconds_text.parse().ok()
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 fn claimed_scheme_line_names(claimed_line: &str, scheme: &str) -> bool {
     let scheme_token = format!("{scheme}:");
     claimed_line
