@@ -20,6 +20,9 @@ pub struct InstalledChatModel {
     /// Whether the model reads pictures (`input_modalities` holds `image`),
     /// so a harness that assumes text-only for unknown models can be told.
     pub accepts_images: bool,
+    /// Whether the model answers with thinking (`supports_reasoning`), so a
+    /// harness that offers thinking levels can offer them for it.
+    pub supports_reasoning: bool,
 }
 
 #[cfg(test)]
@@ -33,6 +36,7 @@ impl InstalledChatModel {
             max_input_tokens: None,
             max_output_tokens: None,
             accepts_images: false,
+            supports_reasoning: false,
         }
     }
 }
@@ -59,6 +63,10 @@ pub fn chat_models_from_models_document(
             max_input_tokens: advertised_token_count(advertised_model, "max_input_tokens"),
             max_output_tokens: advertised_token_count(advertised_model, "max_output_tokens"),
             accepts_images: advertises_string(advertised_model, "input_modalities", "image"),
+            supports_reasoning: advertised_model
+                .get("supports_reasoning")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         });
     }
     Ok(chat_models)

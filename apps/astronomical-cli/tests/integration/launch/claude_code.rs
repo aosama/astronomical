@@ -1,11 +1,10 @@
 use std::{
     ffi::OsString,
-    io::Cursor,
     path::{Path, PathBuf},
 };
 
 use astronomical_cli::{
-    LaunchArguments, LaunchDependencies, LaunchError, PreparedLaunch, prepare_launch,
+    LaunchArguments, LaunchError, PreparedLaunch,
     verbs::launch::claude_code_config::{
         ANTHROPIC_BASE_URL_VARIABLE, ANTHROPIC_MODEL_VARIABLE,
         CLAUDE_CODE_MAX_CONTEXT_TOKENS_VARIABLE,
@@ -13,7 +12,7 @@ use astronomical_cli::{
 };
 use tempfile::TempDir;
 
-use super::launch_session_fixtures::{HTTP_TIMEOUT, install_fake_harness};
+use super::launch_session_fixtures::{install_fake_harness, prepare_session_with_arguments};
 use crate::integration::support::stub_loopback_http::{
     StubAstronomical, chat_completions_only_model_json, chat_models_json, mixed_library_json,
     ready_status_json,
@@ -53,23 +52,18 @@ fn prepare_claude_session(
     path_value: OsString,
     harness_arguments: Vec<OsString>,
 ) -> Result<PreparedLaunch, LaunchError> {
-    let mut stdin = Cursor::new(Vec::new());
-    let mut stderr_bytes = Vec::new();
-    prepare_launch(
+    let (prepared_launch, _stderr_text) = prepare_session_with_arguments(
         LaunchArguments {
             tool_slug: Some("claude".to_owned()),
             model_id: None,
             harness_arguments,
         },
-        LaunchDependencies {
-            candidate_bind_addresses: vec![bind_address],
-            path_value,
-            is_interactive: false,
-            stdin: &mut stdin,
-            stderr: &mut stderr_bytes,
-            http_timeout: HTTP_TIMEOUT,
-        },
-    )
+        bind_address,
+        path_value,
+        false,
+        "",
+    )?;
+    Ok(prepared_launch)
 }
 
 #[test]

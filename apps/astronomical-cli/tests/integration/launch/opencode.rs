@@ -69,7 +69,7 @@ fn should_reject_an_unsupported_tool_name() {
     assert!(matches!(error, LaunchError::UnknownTool { .. }));
     assert_eq!(
         error.to_string(),
-        "Unknown tool aider. Supported tools: opencode, codex, claude, copilot"
+        "Unknown tool aider. Supported tools: opencode, codex, claude, copilot, pi"
     );
 }
 

@@ -21,6 +21,7 @@ fn local_model(
         max_input_tokens,
         max_output_tokens,
         accepts_images,
+        supports_reasoning: true,
     }
 }
 

@@ -17,6 +17,8 @@ pub const CLAUDE_CODE_SLUG: &str = "claude";
 pub const CLAUDE_CODE_BINARY_NAME: &str = "claude";
 pub const COPILOT_SLUG: &str = "copilot";
 pub const COPILOT_BINARY_NAME: &str = "copilot";
+pub const PI_SLUG: &str = "pi";
+pub const PI_BINARY_NAME: &str = "pi";
 
 /// The launchable harnesses this registry knows. Exhaustive on purpose:
 /// adding a variant fails to compile until the environment building in
@@ -28,6 +30,7 @@ pub enum LaunchToolKind {
     Codex,
     ClaudeCode,
     Copilot,
+    Pi,
 }
 
 /// A supported harness that is present on PATH.
@@ -36,7 +39,7 @@ pub struct ResolvedLaunchTool {
     pub kind: LaunchToolKind,
     pub slug: String,
     /// Human-facing harness name for tool-specific advisories ("OpenCode",
-    /// "Codex", "Claude Code", "GitHub Copilot CLI").
+    /// "Codex", "Claude Code", "GitHub Copilot CLI", "Pi").
     pub display_name: &'static str,
     pub program: PathBuf,
 }
@@ -75,6 +78,7 @@ fn launch_tool_registration(
             COPILOT_BINARY_NAME,
             "GitHub Copilot CLI",
         )),
+        Some(PI_SLUG) => Ok((LaunchToolKind::Pi, PI_BINARY_NAME, "Pi")),
         Some(requested_tool) => Err(LaunchError::UnknownTool {
             requested_tool: requested_tool.to_owned(),
         }),
@@ -85,7 +89,7 @@ fn launch_tool_registration(
 /// installed models it can be launched on.
 pub fn harness_endpoint(launch_tool_kind: LaunchToolKind) -> &'static str {
     match launch_tool_kind {
-        LaunchToolKind::OpenCode => "/v1/chat/completions",
+        LaunchToolKind::OpenCode | LaunchToolKind::Pi => "/v1/chat/completions",
         LaunchToolKind::Codex | LaunchToolKind::Copilot => "/v1/responses",
         LaunchToolKind::ClaudeCode => "/v1/messages",
     }
@@ -98,6 +102,7 @@ fn missing_tool_error(launch_tool_kind: LaunchToolKind) -> LaunchError {
         LaunchToolKind::OpenCode => LaunchError::OpenCodeMissing,
         LaunchToolKind::ClaudeCode => LaunchError::ClaudeCodeMissing,
         LaunchToolKind::Copilot => LaunchError::CopilotMissing,
+        LaunchToolKind::Pi => LaunchError::PiMissing,
     }
 }
 

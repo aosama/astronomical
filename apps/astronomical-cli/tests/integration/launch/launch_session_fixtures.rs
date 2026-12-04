@@ -62,14 +62,32 @@ pub fn prepare_session(
     is_interactive: bool,
     stdin_text: &str,
 ) -> Result<(PreparedLaunch, String), LaunchError> {
-    let mut stdin = Cursor::new(stdin_text.as_bytes().to_vec());
-    let mut stderr_bytes = Vec::new();
-    let prepared_launch = prepare_launch(
+    prepare_session_with_arguments(
         LaunchArguments {
             tool_slug: tool_slug.map(str::to_owned),
             model_id: model_id.map(str::to_owned),
             harness_arguments: Vec::new(),
         },
+        bind_address,
+        path_value,
+        is_interactive,
+        stdin_text,
+    )
+}
+
+/// `prepare_session` for a launch that also passes the person's own
+/// arguments after `--`.
+pub fn prepare_session_with_arguments(
+    launch_arguments: LaunchArguments,
+    bind_address: std::net::SocketAddr,
+    path_value: OsString,
+    is_interactive: bool,
+    stdin_text: &str,
+) -> Result<(PreparedLaunch, String), LaunchError> {
+    let mut stdin = Cursor::new(stdin_text.as_bytes().to_vec());
+    let mut stderr_bytes = Vec::new();
+    let prepared_launch = prepare_launch(
+        launch_arguments,
         LaunchDependencies {
             candidate_bind_addresses: vec![bind_address],
             path_value,
