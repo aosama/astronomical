@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SidebarCornerMenu, nameInitial, nextItemIndex } from "../src/SidebarCornerMenu";
+import { DAEMON_BASE_URL, bootJourney, waitUntilReady } from "./support/journey";
 
 interface CornerUnderTest {
   corner: SidebarCornerMenu;
@@ -139,3 +140,17 @@ test("should_find_the_next_item_for_each_key", () => {
   assert.equal(nextItemIndex("a", 2, 5), null);
   assert.equal(nextItemIndex("ArrowDown", 0, 0), null);
 });
+
+test("should_open_the_engines_models_page_from_the_corner_menu_in_the_real_window", async () => {
+  const { host } = bootJourney();
+  await waitUntilReady();
+  const actionsBefore = host.receivedActions.length;
+
+  (document.querySelector('[data-testid="sidebar-corner"]') as HTMLElement).click();
+  (document.querySelector('[data-testid="corner-menu-models"]') as HTMLElement).click();
+
+  const openActions = host.receivedActions.slice(actionsBefore).map((action) => JSON.stringify(action));
+  assert.equal(openActions.length, 1, openActions.join("\n"));
+  assert.match(openActions[0] as string, /openExternal/);
+  assert.ok((openActions[0] as string).includes(`${DAEMON_BASE_URL}/download-models`), openActions[0]);
+}, { timeout: 30_000 });

@@ -108,6 +108,10 @@ export function bootChatClient(): AppShell {
   const windowChrome = new WindowChrome(requireElement<HTMLElement>("#app"));
   windowChrome.applyTitlebarInset(config.titlebarInset);
   const host = new HostChannel();
+  // Every way into the Models page (the composer's panel, the speech
+  // controller, Astro and the sidebar's corner menu) opens it through this
+  // one function, so its address has one owner: `config.modelsPageURL`.
+  const openModelsPage = (): void => host.postAction("openExternal", "", config.modelsPageURL);
   const bridge = new SessionBridge((request) => host.postSessionCall(request));
   const store = new SessionStore(bridge);
   const client = new DaemonClient(config);
@@ -117,7 +121,7 @@ export function bootChatClient(): AppShell {
     output: new SpeechAudioOutput(createWebAudioContext),
     fetchSpokenPiece: (pieceRequest) => speechClient.fetchSpokenPiece(pieceRequest),
     listVoiceModels: () => speechClient.listVoiceModels(),
-    openModelsPage: () => host.postAction("openExternal", "", config.modelsPageURL),
+    openModelsPage,
   });
 
   const trust = new TrustBoundary();
@@ -204,7 +208,7 @@ export function bootChatClient(): AppShell {
           controller.setToolsEnabled(action.detail === "on");
           return;
         case "openModelsPage":
-          host.postAction("openExternal", "", config.modelsPageURL);
+          openModelsPage();
           return;
       }
     },
@@ -299,8 +303,7 @@ export function bootChatClient(): AppShell {
       void controller.refreshInstalledModels();
     },
     restartEngine: config.canRestartEngine ? () => host.requestEngineRestart() : null,
-    // The Observatory is served by the same engine the window talks to.
-    openModelsPage: () => host.postAction("openExternal", "", `${config.daemonBaseURL}/download-models`),
+    openModelsPage,
   });
   wireProblemReports(controller, config, host, astro);
   const workFolderControl = new WorkFolderControl(
@@ -319,7 +322,7 @@ export function bootChatClient(): AppShell {
   });
   groundControlLink.conversationID = () => astro.groundControlConversationID;
   const askGroundControl = wireGroundControl(controller, astro, composerField);
-  wireSidebarCorner(requireElement<HTMLElement>("#sidebar"), astro, host, `${config.daemonBaseURL}/download-models`, askGroundControl);
+  wireSidebarCorner(requireElement<HTMLElement>("#sidebar"), astro, host, openModelsPage, askGroundControl);
   new HostCommandRouter(
     hostCommandHandlers({ controller, transcript, composerField, host, windowChrome, astro, exportLauncher }),
   ).install(window);
@@ -362,13 +365,13 @@ function wireGroundControl(controller: ChatController, astro: AstroCompanion, co
   return () => void openHelperConversation();
 }
 
-function wireSidebarCorner(sidebar: HTMLElement, astro: AstroCompanion, host: HostChannel, modelsPageURL: string, askGroundControl: () => void): void {
+function wireSidebarCorner(sidebar: HTMLElement, astro: AstroCompanion, host: HostChannel, openModelsPage: () => void, askGroundControl: () => void): void {
   const openExternal = (address: string): void => host.postAction("openExternal", "", address);
   const corner = new SidebarCornerMenu({
     document,
     actions: {
       openSettings: () => astro.openSettings(),
-      openModelsPage: () => openExternal(modelsPageURL),
+      openModelsPage,
       askGroundControl,
       openCommunity: () => openExternal(DISCORD_INVITE_URL),
       reportProblem: () => astro.openProblemReport(),
