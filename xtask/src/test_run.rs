@@ -62,6 +62,7 @@ pub(crate) fn refresh_coverage_inventory(repository_root: &Path, arguments: &[St
         filter: Some("should_keep_the_committed_coverage_inventory_current".to_owned()),
         exact: false,
         ignored: false,
+        without_workspace_binaries: false,
         case_budget: None,
     };
     let configuration = TestRunConfiguration {

@@ -61,6 +61,23 @@ fn should_reject_missing_values_conflicting_targets_and_unknown_options() {
 }
 
 #[test]
+fn should_accept_without_workspace_binaries_once_and_refuse_it_twice() {
+    let request = TestRunRequest::parse(&arguments(
+        "--package astronomical-acceptance --test installed_model_contracts --without-workspace-binaries",
+    ))
+    .expect("one skip flag should parse");
+    assert!(request.without_workspace_binaries);
+    let repeated = TestRunRequest::parse(&arguments(
+        "--package astronomical-acceptance --lib --without-workspace-binaries --without-workspace-binaries",
+    ));
+    assert!(
+        repeated
+            .expect_err("a repeated skip flag should be refused")
+            .contains("--without-workspace-binaries conflicts with an earlier selection")
+    );
+}
+
+#[test]
 fn should_require_optimized_builds_for_ignored_performance_measurements() {
     assert!(
         TestRunRequest::parse(&arguments(

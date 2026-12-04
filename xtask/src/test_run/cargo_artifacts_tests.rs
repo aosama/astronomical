@@ -30,6 +30,23 @@ fn should_build_the_selected_profile_and_features_without_executing_tests() {
 }
 
 #[test]
+fn should_skip_the_workspace_binary_stage_only_when_the_flag_is_set() {
+    let skipped = TestRunRequest::parse(&arguments(
+        "--package astronomical-acceptance --test direct_mlx --features direct-mlx --without-workspace-binaries",
+    ))
+    .expect("direct engine request");
+    assert!(workspace_binary_build_arguments(&skipped).is_none());
+    let ordinary = TestRunRequest::parse(&arguments(
+        "--package astronomical-acceptance --test direct_mlx --features direct-mlx",
+    ))
+    .expect("ordinary acceptance request");
+    assert!(workspace_binary_build_arguments(&ordinary).is_some());
+    let end_to_end = TestRunRequest::parse(&arguments("--package astronomical-e2e --tests"))
+        .expect("end-to-end request");
+    assert!(workspace_binary_build_arguments(&end_to_end).is_some());
+}
+
+#[test]
 fn should_not_build_model_workers_for_library_only_tooling_contracts() {
     let request =
         TestRunRequest::parse(&arguments("--package test-harness --lib")).expect("library request");
