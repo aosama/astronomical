@@ -32,6 +32,13 @@ impl DecodedImageInput {
     pub fn decoded_bytes(&self) -> &[u8] {
         &self.decoded_image_bytes
     }
+
+    /// Hands off the MIME type and the decoded bytes. The caller that already
+    /// owns the image moves the allocation instead of copying it.
+    #[must_use]
+    pub fn into_owned_parts(self) -> (String, Vec<u8>) {
+        (self.image_mime_type, self.decoded_image_bytes)
+    }
 }
 
 /// Decodes a pre-validated `data:image/<type>;base64,<payload>` URI into image bytes.

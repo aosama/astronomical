@@ -26,9 +26,12 @@ pub(crate) struct PendingToolResultImages {
 
 impl PendingToolResultImages {
     /// Keeps one tool result's images until its run of tool messages ends.
-    pub(crate) fn hold(&mut self, tool_result_images: &[DecodedImageInput]) {
+    ///
+    /// The images are taken by value so their decoded bytes move into the
+    /// worker form. A slice would force a copy of every image.
+    pub(crate) fn hold(&mut self, tool_result_images: impl IntoIterator<Item = DecodedImageInput>) {
         self.images
-            .extend(tool_result_images.iter().map(chat_image_input));
+            .extend(tool_result_images.into_iter().map(chat_image_input));
     }
 
     /// Called before each translated message: any message that is not a tool
@@ -57,10 +60,14 @@ impl PendingToolResultImages {
 }
 
 /// The worker's form of one decoded request image.
-pub(crate) fn chat_image_input(image: &DecodedImageInput) -> ChatImageInput {
+///
+/// The decoded bytes move. Copying them would duplicate up to the per-image
+/// budget on every request that carries a picture.
+pub(crate) fn chat_image_input(image: DecodedImageInput) -> ChatImageInput {
+    let (mime_type, decoded_bytes) = image.into_owned_parts();
     ChatImageInput {
-        mime_type: image.mime_type().to_owned(),
-        decoded_bytes: image.decoded_bytes().to_vec(),
+        mime_type,
+        decoded_bytes,
     }
 }
 

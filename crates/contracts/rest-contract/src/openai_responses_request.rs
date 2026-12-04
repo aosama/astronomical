@@ -218,6 +218,13 @@ pub enum OpenAiResponsesValidationError {
     UnsupportedReasoningReplay,
     #[error("response input item type '{input_item_type}' is unsupported")]
     UnsupportedInputItem { input_item_type: String },
+    /// A content part inside an item this endpoint does model. The item
+    /// itself parsed; only this part is refused, and the message names it.
+    #[error("input part type '{part_type}' is unsupported in a {container}")]
+    UnsupportedContentPart {
+        part_type: String,
+        container: &'static str,
+    },
     /// An `input_image` part arrived without the inline image it describes.
     #[error("an input_image part needs an image_url holding a data:image/... URI")]
     MissingImageUrl,

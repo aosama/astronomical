@@ -139,7 +139,7 @@ fn translate_messages(messages: Vec<OpenAiChatMessageParts>) -> Vec<ChatMessage>
                 content: tool_result_content,
                 images: tool_result_images,
             } => {
-                pending_tool_result_images.hold(&tool_result_images);
+                pending_tool_result_images.hold(tool_result_images);
                 translated_chat_messages.push(ChatMessage::Tool {
                     tool_call_id,
                     content: tool_result_content,
@@ -196,7 +196,7 @@ fn append_escaped_chronological_system_update(
 }
 
 fn translate_images(images: Vec<rest_contract::DecodedImageInput>) -> Vec<ChatImageInput> {
-    images.iter().map(chat_image_input).collect()
+    images.into_iter().map(chat_image_input).collect()
 }
 
 fn translate_tools(tools: Vec<OpenAiToolDefinitionParts>) -> Vec<ChatToolDefinition> {

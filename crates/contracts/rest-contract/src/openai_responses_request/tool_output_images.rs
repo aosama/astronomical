@@ -172,3 +172,68 @@ fn should_accept_function_call_output_images_exactly_at_the_image_part_budget() 
 
     assert_eq!(tool_output.images().len(), MAX_IMAGE_PARTS_PER_REQUEST);
 }
+
+#[test]
+fn should_name_an_input_file_part_inside_a_function_call_output() {
+    let request = request_with_tool_output(json!([{
+        "type": "input_file",
+        "file_id": "file-abc123"
+    }]));
+
+    let error_text = refused_part_error(request);
+
+    assert!(
+        error_text.contains("input_file"),
+        "the error should name the refused part, got {error_text}"
+    );
+    assert!(error_text.contains("function_call_output"));
+}
+
+#[test]
+fn should_name_a_known_part_that_carries_an_unknown_field() {
+    let request = request_with_tool_output(json!([{
+        "type": "input_text",
+        "text": "Captured the stage.",
+        "annotations": []
+    }]));
+
+    let error_text = refused_part_error(request);
+
+    assert!(
+        error_text.contains("input_text"),
+        "the error should name the part that carried the unknown field, got {error_text}"
+    );
+}
+
+#[test]
+fn should_name_an_input_image_whose_image_url_is_an_object() {
+    let request = request_with_tool_output(json!([{
+        "type": "input_image",
+        "image_url": {"url": format!("data:image/png;base64,{RED_PIXEL_PNG_BASE64}")}
+    }]));
+
+    let error_text = refused_part_error(request);
+
+    assert!(
+        error_text.contains("input_image"),
+        "the error should name the image part, got {error_text}"
+    );
+}
+
+fn refused_part_error(request: OpenAiResponsesRequest) -> String {
+    let validation_error = tool_output_parts(request)
+        .expect_err("a part this endpoint does not model must be refused");
+    let OpenAiResponsesValidationError::UnsupportedContentPart {
+        part_type,
+        container,
+    } = &validation_error
+    else {
+        panic!("expected a part-level refusal, got {validation_error}");
+    };
+    assert_eq!(*container, "function_call_output");
+    assert!(
+        validation_error.to_string().contains(part_type.as_str()),
+        "the client-facing error should contain the part type"
+    );
+    validation_error.to_string()
+}

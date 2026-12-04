@@ -60,7 +60,19 @@ enum OpenAiResponseMessageRole {
 #[serde(untagged)]
 enum OpenAiResponseMessageContent {
     Text(String),
-    Parts(Vec<OpenAiResponseContentPart>),
+    Parts(Vec<OpenAiResponseWireContentPart>),
+}
+
+/// A content part, or the raw object when the part does not match.
+///
+/// The known enum uses `deny_unknown_fields`. An unknown type, an unknown
+/// field, or an `image_url` object fails that enum and would otherwise fail
+/// the whole item. Keeping the raw object lets validation name the part.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(untagged)]
+enum OpenAiResponseWireContentPart {
+    Known(OpenAiResponseContentPart),
+    Unsupported(Value),
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -339,7 +351,7 @@ impl OpenAiResponseMessageInput {
     fn into_parts(self) -> Result<OpenAiResponseInputItemParts, OpenAiResponsesValidationError> {
         match self.role {
             OpenAiResponseMessageRole::User => {
-                let (content, images) = self.content.into_text_and_images()?;
+                let (content, images) = self.content.into_text_and_images("user message")?;
                 Ok(OpenAiResponseInputItemParts::UserMessage { content, images })
             }
             OpenAiResponseMessageRole::System => Ok(OpenAiResponseInputItemParts::SystemMessage {
@@ -367,83 +379,152 @@ impl OpenAiResponseMessageContent {
             Self::Parts(content_parts) => content_parts
                 .iter()
                 .filter(|content_part| {
-                    matches!(content_part, OpenAiResponseContentPart::InputImage { .. })
+                    matches!(
+                        content_part,
+                        OpenAiResponseWireContentPart::Known(
+                            OpenAiResponseContentPart::InputImage { .. }
+                        )
+                    )
                 })
                 .count(),
         }
     }
 
     fn into_text(self) -> Result<String, OpenAiResponsesValidationError> {
+        self.into_text_in("message")
+    }
+
+    fn into_text_in(
+        self,
+        container: &'static str,
+    ) -> Result<String, OpenAiResponsesValidationError> {
         match self {
             Self::Text(content) => Ok(content),
-            Self::Parts(content_parts) => {
-                if content_parts.is_empty() {
-                    return Err(OpenAiResponsesValidationError::EmptyContentParts);
-                }
-                let mut combined_text = String::new();
-                for content_part in content_parts {
-                    match content_part {
-                        OpenAiResponseContentPart::InputText { text }
-                        | OpenAiResponseContentPart::OutputText { text, .. } => {
-                            combined_text.push_str(&text);
-                        }
-                        OpenAiResponseContentPart::InputImage { .. } => {
-                            return Err(
-                                OpenAiResponsesValidationError::ImageInputOutsideUserMessage,
-                            );
-                        }
-                    }
-                }
-                Ok(combined_text)
-            }
+            Self::Parts(content_parts) => combine_text_parts(content_parts, container),
         }
     }
 
     fn into_text_and_images(
         self,
+        container: &'static str,
     ) -> Result<(String, Vec<DecodedImageInput>), OpenAiResponsesValidationError> {
         match self {
             Self::Text(content) => Ok((content, Vec::new())),
-            Self::Parts(content_parts) => {
-                if content_parts.is_empty() {
-                    return Err(OpenAiResponsesValidationError::EmptyContentParts);
-                }
-                let mut combined_text = String::new();
-                let mut decoded_images = Vec::new();
-                for content_part in content_parts {
-                    match content_part {
-                        OpenAiResponseContentPart::InputText { text }
-                        | OpenAiResponseContentPart::OutputText { text, .. } => {
-                            combined_text.push_str(&text);
-                        }
-                        OpenAiResponseContentPart::InputImage {
-                            image_url, file_id, ..
-                        } => {
-                            if file_id.is_some() {
-                                return Err(OpenAiResponsesValidationError::UnsupportedOption {
-                                    option_name: "input_image.file_id",
-                                });
-                            }
-                            let image_url =
-                                image_url.ok_or(OpenAiResponsesValidationError::MissingImageUrl)?;
-                            image_input::validate_image_url_scheme(&image_url)
-                                .map_err(OpenAiResponsesValidationError::ImageInput)?;
-                            decoded_images.push(
-                                image_input::decode_image_url(&image_url)
-                                    .map_err(OpenAiResponsesValidationError::ImageInput)?,
-                            );
-                        }
-                    }
-                }
-                Ok((combined_text, decoded_images))
-            }
+            Self::Parts(content_parts) => combine_text_and_images(content_parts, container),
         }
     }
 }
 
+fn combine_text_parts(
+    content_parts: Vec<OpenAiResponseWireContentPart>,
+    container: &'static str,
+) -> Result<String, OpenAiResponsesValidationError> {
+    if content_parts.is_empty() {
+        return Err(OpenAiResponsesValidationError::EmptyContentParts);
+    }
+    let mut combined_text = String::new();
+    for content_part in content_parts {
+        match classified_content_part(content_part) {
+            ClassifiedContentPart::Text(text) => combined_text.push_str(&text),
+            ClassifiedContentPart::Image { .. } => {
+                return Err(OpenAiResponsesValidationError::ImageInputOutsideUserMessage);
+            }
+            ClassifiedContentPart::Unsupported(part_type) => {
+                return Err(unsupported_content_part(part_type, container));
+            }
+        }
+    }
+    Ok(combined_text)
+}
+
+fn combine_text_and_images(
+    content_parts: Vec<OpenAiResponseWireContentPart>,
+    container: &'static str,
+) -> Result<(String, Vec<DecodedImageInput>), OpenAiResponsesValidationError> {
+    if content_parts.is_empty() {
+        return Err(OpenAiResponsesValidationError::EmptyContentParts);
+    }
+    let mut combined_text = String::new();
+    let mut decoded_images = Vec::new();
+    for content_part in content_parts {
+        match classified_content_part(content_part) {
+            ClassifiedContentPart::Text(text) => combined_text.push_str(&text),
+            ClassifiedContentPart::Image { image_url, file_id } => {
+                decoded_images.push(decode_input_image(image_url, file_id)?);
+            }
+            ClassifiedContentPart::Unsupported(part_type) => {
+                return Err(unsupported_content_part(part_type, container));
+            }
+        }
+    }
+    Ok((combined_text, decoded_images))
+}
+
+fn decode_input_image(
+    image_url: Option<String>,
+    file_id: Option<String>,
+) -> Result<DecodedImageInput, OpenAiResponsesValidationError> {
+    if file_id.is_some() {
+        return Err(OpenAiResponsesValidationError::UnsupportedOption {
+            option_name: "input_image.file_id",
+        });
+    }
+    let image_url = image_url.ok_or(OpenAiResponsesValidationError::MissingImageUrl)?;
+    image_input::validate_image_url_scheme(&image_url)
+        .map_err(OpenAiResponsesValidationError::ImageInput)?;
+    image_input::decode_image_url(&image_url).map_err(OpenAiResponsesValidationError::ImageInput)
+}
+
+fn unsupported_content_part(
+    part_type: String,
+    container: &'static str,
+) -> OpenAiResponsesValidationError {
+    OpenAiResponsesValidationError::UnsupportedContentPart {
+        part_type,
+        container,
+    }
+}
+
+enum ClassifiedContentPart {
+    Text(String),
+    Image {
+        image_url: Option<String>,
+        file_id: Option<String>,
+    },
+    Unsupported(String),
+}
+
+fn classified_content_part(content_part: OpenAiResponseWireContentPart) -> ClassifiedContentPart {
+    match content_part {
+        OpenAiResponseWireContentPart::Known(OpenAiResponseContentPart::InputText { text })
+        | OpenAiResponseWireContentPart::Known(OpenAiResponseContentPart::OutputText {
+            text,
+            ..
+        }) => ClassifiedContentPart::Text(text),
+        OpenAiResponseWireContentPart::Known(OpenAiResponseContentPart::InputImage {
+            image_url,
+            file_id,
+            ..
+        }) => ClassifiedContentPart::Image { image_url, file_id },
+        OpenAiResponseWireContentPart::Unsupported(raw_part) => {
+            ClassifiedContentPart::Unsupported(content_part_type_name(&raw_part))
+        }
+    }
+}
+
+/// The part's `type` when the part itself did not match. A missing type is
+/// reported as `unknown` so the error still names a part.
+fn content_part_type_name(raw_part: &Value) -> String {
+    raw_part
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_owned()
+}
+
 impl OpenAiResponseFunctionCallOutputInput {
     fn into_parts(self) -> Result<OpenAiResponseInputItemParts, OpenAiResponsesValidationError> {
-        let (output, images) = self.output.into_text_and_images()?;
+        let (output, images) = self.output.into_text_and_images("function_call_output")?;
         Ok(OpenAiResponseInputItemParts::FunctionCallOutput {
             call_id: self.call_id,
             output,
