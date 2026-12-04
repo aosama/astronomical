@@ -38,6 +38,9 @@ pub(super) fn test_build_arguments(request: &TestRunRequest) -> Vec<String> {
 }
 
 pub(super) fn workspace_binary_build_arguments(request: &TestRunRequest) -> Option<Vec<String>> {
+    if request.without_workspace_binaries {
+        return None;
+    }
     if !matches!(
         request.package.as_str(),
         "astronomical-acceptance" | "astronomical-e2e"

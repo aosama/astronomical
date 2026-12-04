@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-pub(super) const USAGE: &str = "cargo xtask test-run --package NAME (--test TARGET | --lib | --tests) [--features FEATURES] [--release | --profile NAME] [--configuration PATH] [--filter NAME] [--exact] [--ignored] [--case-budget-seconds SECONDS]";
+pub(super) const USAGE: &str = "cargo xtask test-run --package NAME (--test TARGET | --lib | --tests) [--features FEATURES] [--release | --profile NAME] [--configuration PATH] [--filter NAME] [--exact] [--ignored] [--without-workspace-binaries] [--case-budget-seconds SECONDS]";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum TestTarget {
@@ -23,6 +23,10 @@ pub(super) struct TestRunRequest {
     /// Replaces the default per-case budget for journeys whose measured work is
     /// inherently long, such as loading every program of a 64-layer model.
     pub case_budget: Option<Duration>,
+    /// The caller names a journey that never starts the daemon or the worker.
+    /// Guessing that from the feature list would skip the binaries for a
+    /// neighbour in the same package that still launches them.
+    pub without_workspace_binaries: bool,
 }
 
 /// Selections collected before the request is validated as a whole, so parsing
@@ -37,6 +41,7 @@ struct TestRunSelections {
     filter: Option<String>,
     exact: bool,
     ignored: bool,
+    without_workspace_binaries: Option<bool>,
     case_budget: Option<Duration>,
 }
 
@@ -81,6 +86,9 @@ impl TestRunSelections {
         argument: &str,
         remaining_arguments: &mut impl Iterator<Item = &'a String>,
     ) -> Result<(), String> {
+        if self.apply_switch(argument)? {
+            return Ok(());
+        }
         match argument {
             "--test" => set_once(
                 &mut self.target,
@@ -95,15 +103,27 @@ impl TestRunSelections {
                 next_text(remaining_arguments, argument)?,
                 argument,
             ),
+            _ => Err(format!("unknown or repeated test-run argument: {argument}")),
+        }
+    }
+
+    /// Switches that take no value. A repeated one is refused here so the
+    /// valued options above keep their existing complexity.
+    fn apply_switch(&mut self, argument: &str) -> Result<bool, String> {
+        match argument {
+            "--without-workspace-binaries" => {
+                set_once(&mut self.without_workspace_binaries, true, argument)?;
+                Ok(true)
+            }
             "--exact" if !self.exact => {
                 self.exact = true;
-                Ok(())
+                Ok(true)
             }
             "--ignored" if !self.ignored => {
                 self.ignored = true;
-                Ok(())
+                Ok(true)
             }
-            _ => Err(format!("unknown or repeated test-run argument: {argument}")),
+            _ => Ok(false),
         }
     }
 
@@ -132,6 +152,7 @@ impl TestRunSelections {
             filter: self.filter,
             exact: self.exact,
             ignored: self.ignored,
+            without_workspace_binaries: self.without_workspace_binaries.unwrap_or(false),
             case_budget: self.case_budget,
         })
     }
