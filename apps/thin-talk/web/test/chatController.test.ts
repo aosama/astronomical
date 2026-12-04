@@ -4,9 +4,11 @@ import { ImageModelSelection } from "../src/ImageModelSelection";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AppConfig } from "../src/AppConfig";
-import { ChatController, ENGINE_START_PATIENCE } from "../src/ChatController";
+import { ChatController } from "../src/ChatController";
+import { ENGINE_START_PATIENCE } from "../src/StartUpAttempts";
 import { WAITING_FOR_ENGINE_NOTICE } from "../src/LoadNotice";
 import { ChatMessageState } from "../src/ChatMessageState";
+import type { ComposerState } from "../src/ComposerState";
 import type { ChatStreamer, ChatStreamRequest } from "../src/ChatStreamer";
 import { DaemonClient } from "../src/DaemonClient";
 import { HostChannel } from "../src/HostChannel";
@@ -14,7 +16,8 @@ import { SessionBridge } from "../src/SessionBridge";
 import { SessionStore } from "../src/SessionStore";
 import { ToolStep, ToolStepState } from "../src/ToolStep";
 import { installDom, waitFor } from "./support/dom";
-import { FakeDaemon } from "./support/fakeDaemon";
+import { defaultFakeModel, FakeDaemon } from "./support/fakeDaemon";
+import type { FakeDaemonOptions } from "./support/fakeDaemon";
 import { FAKE_STORED_IMAGE_NAME, FakeSessionHost } from "./support/fakeHost";
 import { DAEMON_BASE_URL } from "./support/journey";
 
@@ -202,13 +205,16 @@ test("should_ignore_an_image_model_that_is_not_installed_without_saving", async 
 
 /** Boots a controller against an engine the test can silence and wake, with
  * retries short enough to watch several of them within a test. */
-function bootControllerWithEngine(engineChannel = "development"): { controller: ChatController; daemon: FakeDaemon } {
+function bootControllerWithEngine(
+  engineChannel = "development",
+  daemonLibrary: Pick<FakeDaemonOptions, "models" | "libraryCatalog"> = {},
+): { controller: ChatController; daemon: FakeDaemon } {
   installDom();
   new FakeSessionHost(
     (callId, payload) => window.__thintalkBridge?.resolve(callId, payload),
     (callId, message) => window.__thintalkBridge?.reject(callId, message),
   ).install();
-  const daemon = new FakeDaemon({ daemonBaseURL: DAEMON_BASE_URL, channel: engineChannel, stateDirectory: "~/.astronomical-dev" });
+  const daemon = new FakeDaemon({ daemonBaseURL: DAEMON_BASE_URL, channel: engineChannel, stateDirectory: "~/.astronomical-dev", ...daemonLibrary });
   daemon.install();
   const config = new AppConfig({ daemonBaseURL: DAEMON_BASE_URL, expectedChannel: "development", expectedStateDirectory: "~/.astronomical-dev" });
   const channel = new HostChannel();
@@ -420,4 +426,85 @@ test("should_keep_the_current_model_when_the_host_names_one_the_engine_does_not_
   await controller.chooseModelFromHost("not-a-served-model");
 
   assert.equal(selectedModelID() ?? "fake-chat-model", "fake-chat-model");
+});
+
+/** A chat model and an image model, with a Library catalog that names both,
+ * so the model descriptions and the image list each have a reason to read it. */
+const CHAT_AND_IMAGE_LIBRARY: Pick<FakeDaemonOptions, "models" | "libraryCatalog"> = {
+  models: [defaultFakeModel(), { id: "flux2-klein-4b-4bit", input_modalities: ["text"], supported_endpoints: ["/v1/images/generations"] }],
+  libraryCatalog: {
+    entries: [
+      { requestable_model_id: "fake-chat-model", approximate_size_bytes: 1024 * 1024 * 1024 },
+      { role: "image_generation", get_started: true, requestable_model_id: "flux2-klein-4b-4bit" },
+    ],
+  },
+};
+
+function catalogReadCount(daemon: FakeDaemon): number {
+  return daemon.requests.filter((request) => request.url.endsWith("/v1/library/catalog")).length;
+}
+
+/** A controller whose start-up reads have all finished, so a test counts only
+ * the reads its own call makes. */
+async function settledControllerWithChatAndImageModels(): Promise<{ controller: ChatController; daemon: FakeDaemon }> {
+  const booted = bootControllerWithEngine("development", CHAT_AND_IMAGE_LIBRARY);
+  await booted.controller.load();
+  await booted.controller.refreshImageModels();
+  return booted;
+}
+
+test("should_read_the_catalog_once_when_the_model_panel_opens", async () => {
+  const { controller, daemon } = await settledControllerWithChatAndImageModels();
+  const readsBefore = catalogReadCount(daemon);
+
+  await controller.refreshImageModels();
+
+  assert.equal(catalogReadCount(daemon) - readsBefore, 1, "the descriptions and the image list share one read");
+});
+
+test("should_read_the_catalog_once_when_a_model_lands", async () => {
+  const { controller, daemon } = await settledControllerWithChatAndImageModels();
+  const readsBefore = catalogReadCount(daemon);
+
+  await controller.refreshInstalledModels();
+
+  assert.equal(catalogReadCount(daemon) - readsBefore, 1, "chat list, image list and descriptions share one read");
+});
+
+test("should_fill_in_model_facts_and_the_image_pick_after_a_model_lands", async () => {
+  const { controller } = await settledControllerWithChatAndImageModels();
+  let latestComposer: ComposerState | null = null;
+  controller.subscribe((publishedState) => { latestComposer = publishedState.composer; });
+
+  await controller.refreshInstalledModels();
+
+  const composer = latestComposer as ComposerState | null;
+  assert.deepEqual(composer?.models.map((model) => model.id), ["fake-chat-model"]);
+  assert.equal(composer?.modelDescriptions.has("fake-chat-model"), true);
+  assert.equal(composer?.imageModels[0]?.isImageGenerationPick, true);
+});
+
+test("should_still_read_the_catalog_when_the_model_panel_opens_with_no_image_model", async () => {
+  const { controller, daemon } = bootControllerWithEngine();
+  await controller.load();
+  await controller.refreshImageModels();
+  const readsBefore = catalogReadCount(daemon);
+
+  await controller.refreshImageModels();
+
+  assert.equal(catalogReadCount(daemon) - readsBefore, 1, "the descriptions still read it; the image list has nothing to name");
+});
+
+test("should_read_the_catalog_once_when_a_model_lands_in_a_window_whose_start_up_failed", async () => {
+  const { controller, daemon } = bootControllerWithEngine("development", CHAT_AND_IMAGE_LIBRARY);
+  daemon.modelsUnreachable = true;
+  await controller.load();
+  daemon.modelsUnreachable = false;
+  const readsBefore = catalogReadCount(daemon);
+
+  await controller.refreshInstalledModels();
+  // The start-up lists the image models without waiting for them; let that finish.
+  await new Promise((resolve) => setTimeout(resolve, 32));
+
+  assert.equal(catalogReadCount(daemon) - readsBefore, 1);
 });

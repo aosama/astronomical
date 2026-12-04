@@ -296,8 +296,7 @@ export function bootChatClient(): AppShell {
     startNewChat: () => controller.newChat(),
     applyPresentation: (persona) => applyAstroPresentation({ appRoot: requireElement<HTMLElement>("#app"), transcript, composer, pictureModelGuidance }, persona),
     onModelInstalled: () => {
-      void controller.refreshChatModels();
-      void controller.refreshImageModels();
+      void controller.refreshInstalledModels();
     },
     restartEngine: config.canRestartEngine ? () => host.requestEngineRestart() : null,
     // The Observatory is served by the same engine the window talks to.
@@ -325,8 +324,7 @@ export function bootChatClient(): AppShell {
     hostCommandHandlers({ controller, transcript, composerField, host, windowChrome, astro, exportLauncher }),
   ).install(window);
   refreshOnReturnToWindow(window, document, () => {
-    void controller.refreshChatModels();
-    void controller.refreshImageModels();
+    void controller.refreshInstalledModels();
     astro.personReturned();
   });
   void controller.load();

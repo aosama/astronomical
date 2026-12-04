@@ -1,6 +1,7 @@
 import type { ExportChoices } from "./export/ExportOptions";
 import { ImageModelDirectory } from "./ImageModelDirectory";
 import { ImageModelSelection } from "./ImageModelSelection";
+import { sharedLibraryCatalogRead } from "./LibraryCatalogRead";
 import { ModelDescriptionDirectory } from "./ModelDescriptionDirectory";
 import { DaemonClient } from "./DaemonClient";
 import type { ChatStreamer } from "./ChatStreamer";
@@ -22,23 +23,13 @@ import { ToolStep, ToolStepState } from "./ToolStep";
 import { describeLoadFailure, loadNoticeAsksForAction, loadNoticeText } from "./LoadNotice";
 import { OtherCopyAnsweredError } from "./OtherCopyAnsweredError";
 import type { LoadPhase } from "./LoadNotice";
+import { StartUpAttempts } from "./StartUpAttempts";
+import type { StartUpOutcome } from "./StartUpAttempts";
 
 /** Extra time before a stall is reported once tools finish: the next model
  * request may first reload the chat model, which an image tool swaps out, and
  * a large model can take longer than the stall timeout to load. */
 const MODEL_RELOAD_GRACE_MILLISECONDS = 120_000;
-
-/**
- * How the window waits for an engine that was not answering when it opened.
- * The engine normally starts within a few seconds, so the first retries are
- * quick; after that a stopped engine is asked rarely, which still brings the
- * window back by itself once the engine returns. Tests shorten these.
- */
-export const ENGINE_START_PATIENCE = {
-  quickRetryMilliseconds: 1_000,
-  quickRetryCount: 30,
-  slowRetryMilliseconds: 5_000,
-};
 
 /**
  * Owns the conversation: asks the turn streamer for each answer, keeps the
@@ -66,9 +57,7 @@ export class ChatController {
   private stallFailure: ChatFailure | null = null;
   private loadPhase: LoadPhase = "idle";
   private loadFailureMessage = "";
-  private loadAttemptInFlight: Promise<void> | null = null;
-  private loadRetryTimer: ReturnType<typeof setTimeout> | null = null;
-  private failedLoadAttemptCount = 0;
+  private readonly startUpAttempts = new StartUpAttempts(() => this.runLoadAttempt());
   private failure: ChatFailure | null = null;
   private models: ChatModel[] = [];
   private selectedModelID: string | null = null;
@@ -114,30 +103,12 @@ export class ChatController {
   public async load(): Promise<void> {
     this.loadPhase = "loading";
     this.publish();
-    await this.attemptLoad();
+    await this.startUpAttempts.attempt();
   }
 
-  /**
-   * One start-up attempt. The window opens with the app, at the same moment
-   * the menu-bar agent starts the engine, so the first attempt can reach a
-   * port nothing listens on yet. A failed attempt is therefore repeated until
-   * the engine answers: without that the window kept "Load failed" and an
-   * empty model list until the app was quit and opened again.
-   *
-   * Attempts made at the same moment share one run, so the retry timer and a
-   * caller such as a model landing never start the session twice.
-   */
-  private attemptLoad(): Promise<void> {
-    if (this.loadAttemptInFlight === null) {
-      this.clearLoadRetry();
-      this.loadAttemptInFlight = this.runLoadAttempt().finally(() => {
-        this.loadAttemptInFlight = null;
-      });
-    }
-    return this.loadAttemptInFlight;
-  }
-
-  private async runLoadAttempt(): Promise<void> {
+  /** One start-up attempt, paced by `startUpAttempts`: it reports whether
+   * asking the engine again later could help. */
+  private async runLoadAttempt(): Promise<StartUpOutcome> {
     try {
       this.preferences = SessionPreferences.fromPlain(await this.bridge.loadPrefs());
     } catch {
@@ -157,12 +128,10 @@ export class ChatController {
       // the engine reported, and another copy holding the address, which the
       // person can quit. An engine whose answer makes no sense will answer
       // the same way every time, so asking again helps nobody.
-      if (error instanceof ChatFailure || error instanceof OtherCopyAnsweredError) {
-        this.scheduleLoadRetry();
-      }
-      return;
+      return error instanceof ChatFailure || error instanceof OtherCopyAnsweredError
+        ? "worth-retrying"
+        : "not-worth-retrying";
     }
-    this.failedLoadAttemptCount = 0;
     try {
       await this.restoreMostRecentSession();
     } catch {
@@ -172,24 +141,7 @@ export class ChatController {
     // Image models and plain model names only decorate the composer, so they
     // are read after chat is ready rather than delaying it.
     void this.refreshImageModels();
-  }
-
-  private scheduleLoadRetry(): void {
-    this.failedLoadAttemptCount += 1;
-    const retryDelayMilliseconds = this.failedLoadAttemptCount <= ENGINE_START_PATIENCE.quickRetryCount
-      ? ENGINE_START_PATIENCE.quickRetryMilliseconds
-      : ENGINE_START_PATIENCE.slowRetryMilliseconds;
-    this.loadRetryTimer = setTimeout(() => {
-      this.loadRetryTimer = null;
-      void this.attemptLoad();
-    }, retryDelayMilliseconds);
-  }
-
-  private clearLoadRetry(): void {
-    if (this.loadRetryTimer !== null) {
-      clearTimeout(this.loadRetryTimer);
-      this.loadRetryTimer = null;
-    }
+    return "started";
   }
 
   private async restoreMostRecentSession(): Promise<void> {
@@ -251,41 +203,70 @@ export class ChatController {
   }
 
   /**
+   * Re-reads the chat models and their Library facts, for a caller that needs
+   * only the chat list (the host naming a model the window does not list yet).
+   */
+  public async refreshChatModels(): Promise<void> {
+    if (await this.relistChatModels()) {
+      void this.modelDescriptionDirectory.refresh();
+    }
+  }
+
+  /**
+   * Re-reads the chat models, the image models and the Library facts after a
+   * model landed or the person came back to the window. The facts and the
+   * image list share one catalog read (issue #2075): calling
+   * `refreshChatModels` and `refreshImageModels` side by side read it twice.
+   * A window whose start-up failed runs only the start-up again, which lists
+   * the image models itself, so that path reads it once too.
+   */
+  public async refreshInstalledModels(): Promise<void> {
+    if (this.loadPhase === "failed") {
+      await this.startUpAttempts.attempt();
+      return;
+    }
+    await Promise.all([this.relistChatModels(), this.refreshImageModels()]);
+  }
+
+  /**
    * Re-reads the chat models after one was installed while the window was
    * open (a chat model Astro downloaded landing). Keeps the current choice when it is still
    * installed; a window that had no model becomes ready to chat. A failed read
-   * keeps the previous list, as the picture list does.
+   * keeps the previous list, as the picture list does. True when the list was
+   * read again here; a start-up run instead reads the Library facts itself.
    */
-  public async refreshChatModels(): Promise<void> {
+  private async relistChatModels(): Promise<boolean> {
     if (this.loadPhase === "failed") {
       // The window never reached the daemon; a model landing means it can
       // now, so the whole start-up runs again rather than half of it.
-      await this.attemptLoad();
-      return;
+      await this.startUpAttempts.attempt();
+      return false;
     }
     if (this.loadPhase !== "ready" && this.loadPhase !== "empty") {
-      return;
+      return false;
     }
     try {
       this.models = await this.client.fetchModels();
     } catch {
-      return;
+      return false;
     }
-    void this.modelDescriptionDirectory.refresh();
     const selectedModelID = this.selectedModelID;
     if (selectedModelID === null || !this.models.some((model) => model.id === selectedModelID)) {
       this.selectedModelID = this.initialModelID();
     }
     this.loadPhase = this.models.length === 0 ? "empty" : "ready";
     this.publish();
+    return true;
   }
 
   /** Lists the installed image models again, for the model panel. A failed
-   * read keeps the last list: the image tool lists them again when it runs. */
+   * read keeps the last list: the image tool lists them again when it runs.
+   * The model descriptions and the image list share one catalog read. */
   public async refreshImageModels(): Promise<void> {
-    void this.modelDescriptionDirectory.refresh();
+    const catalogRead = sharedLibraryCatalogRead(this.client);
+    void this.modelDescriptionDirectory.refresh(catalogRead);
     try {
-      this.imageModelSelection.updateInstalled(await this.imageModelDirectory.load());
+      this.imageModelSelection.updateInstalled(await this.imageModelDirectory.load(undefined, catalogRead));
     } catch {
       // Keep the previous list; the panel is a convenience, not a requirement.
     }
