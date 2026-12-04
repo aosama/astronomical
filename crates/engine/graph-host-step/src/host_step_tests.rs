@@ -26,20 +26,13 @@ pub(crate) fn test_runtime() -> MlxRuntime {
 
 /// Runs `test_body` under each of MLX's two orderings of a host step among
 /// GPU steps: its default, Metal shared events, and then its fast synch.
-fn in_each_ordering(test_name: &str, test_body: fn(&MlxRuntime)) {
-    if skip_without_metal(test_name) {
-        return;
-    }
+fn in_each_ordering(test_body: fn(&MlxRuntime)) {
     let runtime = test_runtime();
     for is_fast_synch in [false, true] {
         set_fast_synch(is_fast_synch);
         test_body(&runtime);
     }
     set_fast_synch(false);
-}
-
-fn skip_without_metal(test_name: &str) -> bool {
-    test_harness::skip_without(test_harness::PlatformRequirement::MetalGpu, test_name)
 }
 
 /// What the test thread can see of a step that runs on another thread.
@@ -146,11 +139,9 @@ fn gpu_step_gpu(
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_run_between_the_gpu_steps_it_reads_and_the_gpu_steps_that_read_it() {
-    in_each_ordering(
-        "should_run_between_the_gpu_steps_it_reads_and_the_gpu_steps_that_read_it",
-        gpu_step_gpu_rounds,
-    );
+    in_each_ordering(gpu_step_gpu_rounds);
 }
 
 fn gpu_step_gpu_rounds(runtime: &MlxRuntime) {
@@ -182,11 +173,9 @@ fn gpu_step_gpu_rounds(runtime: &MlxRuntime) {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_keep_a_step_a_layer_in_order_within_one_evaluation() {
-    in_each_ordering(
-        "should_keep_a_step_a_layer_in_order_within_one_evaluation",
-        a_step_a_layer_in_one_evaluation,
-    );
+    in_each_ordering(a_step_a_layer_in_one_evaluation);
 }
 
 fn a_step_a_layer_in_one_evaluation(runtime: &MlxRuntime) {
@@ -242,11 +231,9 @@ impl HostStep for SlowTripleAndAddOne {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_hold_the_gpu_steps_after_a_slow_step_until_it_has_written() {
-    in_each_ordering(
-        "should_hold_the_gpu_steps_after_a_slow_step_until_it_has_written",
-        gpu_steps_after_slow_steps,
-    );
+    in_each_ordering(gpu_steps_after_slow_steps);
 }
 
 fn gpu_steps_after_slow_steps(runtime: &MlxRuntime) {
@@ -283,10 +270,8 @@ fn gpu_steps_after_slow_steps(runtime: &MlxRuntime) {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_read_a_strided_view_in_row_major_order() {
-    if skip_without_metal("should_read_a_strided_view_in_row_major_order") {
-        return;
-    }
     let runtime = test_runtime();
     let record = Arc::new(StepRecord::default());
     let host_values = ascending_values(10, 16);
@@ -319,11 +304,9 @@ fn should_read_a_strided_view_in_row_major_order() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_fail_the_evaluation_when_the_step_fails_and_serve_the_next_one() {
-    in_each_ordering(
-        "should_fail_the_evaluation_when_the_step_fails_and_serve_the_next_one",
-        failed_steps_then_a_served_one,
-    );
+    in_each_ordering(failed_steps_then_a_served_one);
 }
 
 fn failed_steps_then_a_served_one(runtime: &MlxRuntime) {
@@ -358,10 +341,8 @@ fn failed_steps_then_a_served_one(runtime: &MlxRuntime) {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_drop_a_step_once_when_its_output_is_never_evaluated() {
-    if skip_without_metal("should_drop_a_step_once_when_its_output_is_never_evaluated") {
-        return;
-    }
     let _runtime = test_runtime();
     let record = Arc::new(StepRecord::default());
     let gpu_input = MlxArray::from_i32(&[1, 2, 3, 4], &[4]).expect("input");
@@ -384,10 +365,8 @@ fn should_drop_a_step_once_when_its_output_is_never_evaluated() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_run_a_step_with_no_inputs_and_an_empty_output() {
-    if skip_without_metal("should_run_a_step_with_no_inputs_and_an_empty_output") {
-        return;
-    }
     let _runtime = test_runtime();
     let record = Arc::new(StepRecord::default());
     let step_output = append_host_step(
@@ -428,10 +407,8 @@ impl HostStep for CountsRunsOnly {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_refuse_a_negative_output_dimension_and_drop_the_step() {
-    if skip_without_metal("should_refuse_a_negative_output_dimension_and_drop_the_step") {
-        return;
-    }
     let _runtime = test_runtime();
     let record = Arc::new(StepRecord::default());
 

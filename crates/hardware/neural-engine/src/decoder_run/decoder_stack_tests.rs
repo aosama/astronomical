@@ -4,8 +4,6 @@
 
 use std::path::Path;
 
-use test_harness::{PlatformRequirement, skip_without};
-
 use super::{DecoderStack, LayerPrograms, last_token_column};
 use crate::decoder_run::layer_run_state::LayerRunState;
 use crate::decoder_run::run_error::DecoderRunError;
@@ -47,13 +45,11 @@ fn tiny_stack(directory: &Path) -> DecoderStack {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_end_a_prompt_read_token_by_token_where_blocks_end() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_end_a_prompt_read_token_by_token_where_blocks_end",
-    ) {
-        return;
-    }
     let directory = tempfile::tempdir().expect("a scratch directory");
     let stream_values = residual_stream(4);
     let mut stack = tiny_stack(directory.path());
@@ -83,13 +79,11 @@ fn should_end_a_prompt_read_token_by_token_where_blocks_end() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_keep_every_layers_output_and_end_where_the_plain_read_ends() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_keep_every_layers_output_and_end_where_the_plain_read_ends",
-    ) {
-        return;
-    }
     let directory = tempfile::tempdir().expect("a scratch directory");
     let block = token_block(&residual_stream(2), 2, 0, 2);
     let mut stack = tiny_stack(directory.path());
@@ -106,13 +100,11 @@ fn should_keep_every_layers_output_and_end_where_the_plain_read_ends() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_refuse_a_read_past_the_context_before_any_layer_runs() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_refuse_a_read_past_the_context_before_any_layer_runs",
-    ) {
-        return;
-    }
     let directory = tempfile::tempdir().expect("a scratch directory");
     let stream_values = residual_stream(SLOT_COUNT);
     let mut stack = tiny_stack(directory.path());
@@ -149,13 +141,11 @@ fn should_refuse_a_read_past_the_context_before_any_layer_runs() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_refuse_to_restart_with_states_for_another_number_of_layers() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_refuse_to_restart_with_states_for_another_number_of_layers",
-    ) {
-        return;
-    }
     let directory = tempfile::tempdir().expect("a scratch directory");
     let mut stack = tiny_stack(directory.path());
 

@@ -12,12 +12,9 @@ use crate::kernel_capability::{CustomMetalKernelProbe, KernelCapabilityError};
 /// units). Wrong bits are never acceptable anywhere.
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_give_mlx_bits_or_refuse_a_gpu_that_cannot_run_the_tiled_kernels() {
-    let Some(runtime) = probe_test_runtime(
-        "should_give_mlx_bits_or_refuse_a_gpu_that_cannot_run_the_tiled_kernels",
-    ) else {
-        return;
-    };
+    let runtime = probe_test_runtime();
     for (family, weight_bits) in SORTED_EXPERT_TILED_MATMUL_FAMILIES {
         let probe = SortedExpertTiledMatmulProbe {
             runtime: &runtime,

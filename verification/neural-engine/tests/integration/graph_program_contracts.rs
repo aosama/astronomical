@@ -14,7 +14,6 @@ use neural_engine::documents::mil_graph_operations::{BinaryOperation, Reduction}
 use neural_engine::documents::package_layout::write_named_ml_package;
 use neural_engine::graph_interface::{GraphFeature, GraphInterface};
 use neural_engine::weights::half_precision::{f16_bits_slice_to_f32, f32_slice_to_f16_bits};
-use test_harness::{PlatformRequirement, skip_without};
 
 const CHANNEL_COUNT: usize = 4;
 const TOKEN_COUNT: usize = 3;
@@ -45,31 +44,21 @@ fn two_output_package(directory: &Path) -> (PathBuf, GraphInterface) {
     (package_path, interface)
 }
 
-/// The two-output program loaded on the CPU, or nothing where Core ML does not
-/// exist, in which case `skip_without` has already said the test was skipped.
-fn loaded_on_the_cpu_where_core_ml_exists(
-    test_name: &str,
-    directory: &Path,
-) -> Option<CoreMlGraphProgram> {
-    if skip_without(PlatformRequirement::CoreMl, test_name) {
-        return None;
-    }
+/// The two-output program loaded on the CPU.
+fn loaded_on_the_cpu(directory: &Path) -> CoreMlGraphProgram {
     let (package_path, interface) = two_output_package(directory);
-    Some(
-        CoreMlGraphProgram::load(&package_path, interface, CoreMlComputeUnits::CpuOnly)
-            .expect("Core ML compiles and loads the graph"),
-    )
+    CoreMlGraphProgram::load(&package_path, interface, CoreMlComputeUnits::CpuOnly)
+        .expect("Core ML compiles and loads the graph")
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_run_a_two_input_two_output_graph_on_the_cpu_and_match_the_reference() {
     let model_directory = tempfile::tempdir().expect("a scratch directory");
-    let Some(mut program) = loaded_on_the_cpu_where_core_ml_exists(
-        "should_run_a_two_input_two_output_graph_on_the_cpu_and_match_the_reference",
-        model_directory.path(),
-    ) else {
-        return;
-    };
+    let mut program = loaded_on_the_cpu(model_directory.path());
     // Channel-major: row c holds the three tokens of channel c.
     let mut left_values = Vec::with_capacity(FEATURE_ELEMENT_COUNT);
     for element_index in 0..FEATURE_ELEMENT_COUNT {
@@ -111,14 +100,13 @@ fn should_run_a_two_input_two_output_graph_on_the_cpu_and_match_the_reference() 
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_refuse_an_unknown_feature_or_the_wrong_element_count_both_ways() {
     let model_directory = tempfile::tempdir().expect("a scratch directory");
-    let Some(mut program) = loaded_on_the_cpu_where_core_ml_exists(
-        "should_refuse_an_unknown_feature_or_the_wrong_element_count_both_ways",
-        model_directory.path(),
-    ) else {
-        return;
-    };
+    let mut program = loaded_on_the_cpu(model_directory.path());
     let mut output_values = vec![0_u16; CHANNEL_COUNT + 1];
 
     assert!(matches!(
@@ -147,14 +135,13 @@ fn should_refuse_an_unknown_feature_or_the_wrong_element_count_both_ways() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_name_every_working_operation_in_the_placement_report() {
     let model_directory = tempfile::tempdir().expect("a scratch directory");
-    let Some(mut program) = loaded_on_the_cpu_where_core_ml_exists(
-        "should_name_every_working_operation_in_the_placement_report",
-        model_directory.path(),
-    ) else {
-        return;
-    };
+    let mut program = loaded_on_the_cpu(model_directory.path());
 
     let report = program.placement_report().expect("a compute plan");
 
@@ -169,13 +156,11 @@ fn should_name_every_working_operation_in_the_placement_report() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_refuse_an_interface_that_disagrees_with_the_model() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_refuse_an_interface_that_disagrees_with_the_model",
-    ) {
-        return;
-    }
     let model_directory = tempfile::tempdir().expect("a scratch directory");
     let (package_path, _) = two_output_package(model_directory.path());
     // Same names, but the program's left input is three tokens wide, not four.

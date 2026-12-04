@@ -9,7 +9,6 @@ use neural_engine::core_ml::CoreMlGraphProgram;
 use neural_engine::documents::gated_delta_chunked::chunked_gated_delta_graph;
 use neural_engine::documents::gated_delta_layout::{GatedDeltaChunking, GatedDeltaHeads};
 use neural_engine::documents::gated_delta_step::single_token_gated_delta_graph;
-use test_harness::{PlatformRequirement, skip_without};
 
 use astronomical_neural_engine_research::gated_delta_reference::gated_delta_reference;
 use astronomical_neural_engine_research::numerical_comparison::compare_values;
@@ -58,13 +57,11 @@ fn assert_matches_the_recurrence(
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_match_the_fp32_recurrence_across_three_chunks_from_a_nonzero_state() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_match_the_fp32_recurrence_across_three_chunks_from_a_nonzero_state",
-    ) {
-        return;
-    }
     let model_directory = tempfile::tempdir().expect("a scratch directory");
     let chunking = GatedDeltaChunking::new(SMALL_HEADS, 4, 3).expect("valid");
     let graph = chunked_gated_delta_graph(chunking).expect("the program builds");
@@ -76,13 +73,11 @@ fn should_match_the_fp32_recurrence_across_three_chunks_from_a_nonzero_state() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_match_the_fp32_recurrence_for_one_reply_token() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_match_the_fp32_recurrence_for_one_reply_token",
-    ) {
-        return;
-    }
     let model_directory = tempfile::tempdir().expect("a scratch directory");
     let graph = single_token_gated_delta_graph(SMALL_HEADS).expect("the program builds");
     let mut program = loaded_on_the_cpu(graph, model_directory.path(), "one_token");
@@ -93,13 +88,11 @@ fn should_match_the_fp32_recurrence_for_one_reply_token() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_wipe_the_state_when_every_token_decays_completely() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_wipe_the_state_when_every_token_decays_completely",
-    ) {
-        return;
-    }
     let model_directory = tempfile::tempdir().expect("a scratch directory");
     let chunking = GatedDeltaChunking::new(SMALL_HEADS, 4, 2).expect("valid");
     let graph = chunked_gated_delta_graph(chunking).expect("the program builds");
@@ -113,13 +106,11 @@ fn should_wipe_the_state_when_every_token_decays_completely() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_match_the_fp32_recurrence_for_a_single_chunk() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_match_the_fp32_recurrence_for_a_single_chunk",
-    ) {
-        return;
-    }
     let model_directory = tempfile::tempdir().expect("a scratch directory");
     let chunking = GatedDeltaChunking::new(SMALL_HEADS, 4, 1).expect("valid");
     let graph = chunked_gated_delta_graph(chunking).expect("the program builds");
@@ -133,13 +124,11 @@ fn should_match_the_fp32_recurrence_for_a_single_chunk() {
 /// The prompt program's final state is the reply program's starting state, so a
 /// reply token after an 8-token prompt must match the recurrence over 9 tokens.
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_continue_a_reply_from_the_prompt_programs_final_state() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_continue_a_reply_from_the_prompt_programs_final_state",
-    ) {
-        return;
-    }
     let model_directory = tempfile::tempdir().expect("a scratch directory");
     let chunking = GatedDeltaChunking::new(SMALL_HEADS, 4, 2).expect("valid");
     let prompt_token_count = chunking.token_count();

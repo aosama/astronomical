@@ -2,8 +2,6 @@
 //! layer read in several runs must end where one run over the same tokens
 //! does, which is what carrying its state between programs has to preserve.
 
-use test_harness::{PlatformRequirement, skip_without};
-
 use super::run_layer_program;
 use crate::decoder_run::layer_run_state::LayerRunState;
 use crate::decoder_run::run_error::DecoderRunError;
@@ -15,13 +13,11 @@ use crate::documents::decoder_layer::layer_error::DecoderLayerError;
 use crate::documents::decoder_layer::test_layer_weights::{TINY_MIXER_SHAPE, tiny_attention_shape};
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_end_a_deltanet_layer_read_in_three_runs_where_one_run_ends() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_end_a_deltanet_layer_read_in_three_runs_where_one_run_ends",
-    ) {
-        return;
-    }
     let directory = tempfile::tempdir().expect("a scratch directory");
     let stream_values = residual_stream(4);
     let mut whole_program = deltanet_program(directory.path(), 4);
@@ -62,13 +58,11 @@ fn should_end_a_deltanet_layer_read_in_three_runs_where_one_run_ends() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_end_an_attention_layer_read_over_context_slots_where_one_run_ends() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_end_an_attention_layer_read_over_context_slots_where_one_run_ends",
-    ) {
-        return;
-    }
     let (token_count, slot_count) = (5, 6);
     let directory = tempfile::tempdir().expect("a scratch directory");
     let stream_values = residual_stream(token_count);
@@ -117,13 +111,11 @@ fn should_end_an_attention_layer_read_over_context_slots_where_one_run_ends() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_refuse_a_deltanet_program_handed_an_attention_layers_state() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_refuse_a_deltanet_program_handed_an_attention_layers_state",
-    ) {
-        return;
-    }
     let directory = tempfile::tempdir().expect("a scratch directory");
     let mut program = deltanet_program(directory.path(), 2);
     let mut state = LayerRunState::empty_attention(tiny_attention_shape(4));
@@ -145,13 +137,11 @@ fn should_refuse_a_deltanet_program_handed_an_attention_layers_state() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_refuse_context_slots_of_another_size_than_the_programs() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_refuse_context_slots_of_another_size_than_the_programs",
-    ) {
-        return;
-    }
     let directory = tempfile::tempdir().expect("a scratch directory");
     let mut program = attention_program(directory.path(), 1, 6);
     let mut state = LayerRunState::empty_attention(tiny_attention_shape(4));
@@ -173,13 +163,11 @@ fn should_refuse_context_slots_of_another_size_than_the_programs() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_refuse_a_full_context_before_it_overflows() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_refuse_a_full_context_before_it_overflows",
-    ) {
-        return;
-    }
     let directory = tempfile::tempdir().expect("a scratch directory");
     let mut program = attention_program(directory.path(), 1, 1);
     let mut state = LayerRunState::empty_attention(tiny_attention_shape(1));
@@ -201,13 +189,11 @@ fn should_refuse_a_full_context_before_it_overflows() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_refuse_an_attention_program_handed_a_deltanet_layers_state() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_refuse_an_attention_program_handed_a_deltanet_layers_state",
-    ) {
-        return;
-    }
     let directory = tempfile::tempdir().expect("a scratch directory");
     let mut program = attention_program(directory.path(), 2, 4);
     let mut state = LayerRunState::empty_deltanet(TINY_MIXER_SHAPE);

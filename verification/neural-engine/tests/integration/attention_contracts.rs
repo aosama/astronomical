@@ -19,7 +19,6 @@ use neural_engine::graph_interface::GraphFeature;
 use neural_engine::weights::half_precision::{
     f16_bits_slice_to_f32, f32_slice_to_f16_bits, f32_to_f16_bits,
 };
-use test_harness::{PlatformRequirement, skip_without};
 
 use crate::support::gated_delta_cases::read_named_output;
 use crate::support::graph_program_loading::loaded_on_the_cpu;
@@ -149,13 +148,11 @@ fn context_mask(held_slot_count: usize, slot_count: usize) -> Vec<u16> {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_match_the_fp32_attention_over_a_prompt() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_match_the_fp32_attention_over_a_prompt",
-    ) {
-        return;
-    }
     let token_count = 6;
     let model_directory = tempfile::tempdir().expect("a scratch directory");
     let graph = attention_graph(small_mixer_shape(0), token_count);
@@ -188,13 +185,11 @@ fn should_match_the_fp32_attention_over_a_prompt() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_match_the_fp32_attention_for_a_reply_token_over_partly_empty_slots() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_match_the_fp32_attention_for_a_reply_token_over_partly_empty_slots",
-    ) {
-        return;
-    }
     // Six tokens: five in the context's eight slots, the sixth is the reply.
     let (token_count, slot_count) = (6, 8);
     let model_directory = tempfile::tempdir().expect("a scratch directory");
@@ -253,13 +248,11 @@ fn should_match_the_fp32_attention_for_a_reply_token_over_partly_empty_slots() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_return_the_tokens_own_values_when_every_slot_is_empty() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_return_the_tokens_own_values_when_every_slot_is_empty",
-    ) {
-        return;
-    }
     let slot_count = 4;
     let mixer_shape = small_mixer_shape(slot_count);
     let model_directory = tempfile::tempdir().expect("a scratch directory");
@@ -304,13 +297,11 @@ fn should_return_the_tokens_own_values_when_every_slot_is_empty() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_turn_heads_as_the_fp32_rotary_embedding_does_at_a_later_position() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_turn_heads_as_the_fp32_rotary_embedding_does_at_a_later_position",
-    ) {
-        return;
-    }
     let (token_count, first_position) = (5, 37);
     let mixer_shape = small_mixer_shape(0);
     let model_directory = tempfile::tempdir().expect("a scratch directory");

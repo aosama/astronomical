@@ -99,12 +99,6 @@ fn largest_gap(product: &[f32], exact: &[f64]) -> f64 {
 #[test]
 #[ignore = "runs one float32 product on the GPU after runtime start"]
 fn should_keep_a_multi_row_float32_product_at_float32_precision() {
-    if test_harness::skip_without(
-        test_harness::PlatformRequirement::MetalGpu,
-        "should_keep_a_multi_row_float32_product_at_float32_precision",
-    ) {
-        return;
-    }
     let runtime = crate::MlxRuntime::initialize(
         crate::MlxMemoryLimits::new(1 << 30, 1 << 30).expect("the memory limits are valid"),
     )

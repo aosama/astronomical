@@ -115,13 +115,8 @@ impl MultiExpertPageFixture {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_decode_a_multi_expert_page_identically_to_per_expert_pages() {
-    if test_harness::skip_without(
-        test_harness::PlatformRequirement::MetalGpu,
-        "should_decode_a_multi_expert_page_identically_to_per_expert_pages",
-    ) {
-        return;
-    }
     let runtime = contract_runtime();
     let page_fixture = MultiExpertPageFixture::forty_experts_at_three_bits();
     let decoded_width = page_fixture.decoded_width();
@@ -157,13 +152,8 @@ fn should_decode_a_multi_expert_page_identically_to_per_expert_pages() {
 }
 
 #[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_decode_reference_packed_three_bit_codes_on_mlx() {
-    if test_harness::skip_without(
-        test_harness::PlatformRequirement::MetalGpu,
-        "should_decode_reference_packed_three_bit_codes_on_mlx",
-    ) {
-        return;
-    }
     let runtime = contract_runtime();
     let packed_words = reference_golden_u32_values("pack3_random_words");
     let reference_codes = reference_golden_u32_values("pack3_random_codes");

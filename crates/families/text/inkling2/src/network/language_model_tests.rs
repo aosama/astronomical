@@ -157,18 +157,6 @@ pub(super) fn assert_same_rows(left_rows: &[f32], right_rows: &[f32], feeding: &
     );
 }
 
-/// `gather_qmm` with a global scale has no CPU form in MLX, so these
-/// forwards run only where MLX has a GPU backend.
-pub(super) fn skip_without_mlx_gpu(test_name: &str) -> bool {
-    if cfg!(target_os = "macos") {
-        return false;
-    }
-    println!(
-        "skipped {test_name}: needs MLX's GPU backend; gather_qmm global scale has no CPU form"
-    );
-    true
-}
-
 fn assert_feeding_does_not_matter(shape: &SyntheticShape, folder_name: &str) {
     let runtime = initialize_test_runtime();
     let model = loaded(&runtime, shape, folder_name);
@@ -192,30 +180,31 @@ fn assert_feeding_does_not_matter(shape: &SyntheticShape, folder_name: &str) {
 
 #[test]
 #[file_serial]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs MLX's GPU: gather_qmm global scale"
+)]
 fn should_give_the_same_rows_however_a_looped_pack_is_fed() {
-    if skip_without_mlx_gpu("should_give_the_same_rows_however_a_looped_pack_is_fed") {
-        return;
-    }
     assert_feeding_does_not_matter(&looped_shape(), "looped");
 }
 
 #[test]
 #[file_serial]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs MLX's GPU: gather_qmm global scale"
+)]
 fn should_give_the_same_rows_however_a_pack_without_a_loop_is_fed() {
-    if skip_without_mlx_gpu("should_give_the_same_rows_however_a_pack_without_a_loop_is_fed") {
-        return;
-    }
     assert_feeding_does_not_matter(&unlooped_shape(), "unlooped");
 }
 
 #[test]
 #[file_serial]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs MLX's GPU: gather_qmm global scale"
+)]
 fn should_give_the_same_rows_when_the_core_is_every_layer_and_runs_three_times() {
-    if skip_without_mlx_gpu(
-        "should_give_the_same_rows_when_the_core_is_every_layer_and_runs_three_times",
-    ) {
-        return;
-    }
     let shape = SyntheticShape {
         layer_count: 3,
         core: Some((0, 3, 3)),
@@ -227,10 +216,11 @@ fn should_give_the_same_rows_when_the_core_is_every_layer_and_runs_three_times()
 
 #[test]
 #[file_serial]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs MLX's GPU: gather_qmm global scale"
+)]
 fn should_depend_on_what_came_before() {
-    if skip_without_mlx_gpu("should_depend_on_what_came_before") {
-        return;
-    }
     // Guards the tests above against passing for a model that ignores its
     // memory: the same last tokens after a different start give other rows.
     let runtime = initialize_test_runtime();
@@ -266,10 +256,11 @@ fn should_depend_on_what_came_before() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs MLX's GPU: gather_qmm global scale"
+)]
 fn should_continue_from_a_snapshot_as_from_the_memory_it_copied() {
-    if skip_without_mlx_gpu("should_continue_from_a_snapshot_as_from_the_memory_it_copied") {
-        return;
-    }
     let runtime = initialize_test_runtime();
     let model = loaded(&runtime, &looped_shape(), "snapshot");
     let token_ids = sequence_token_ids();
@@ -419,11 +410,11 @@ fn rows_with_a_picture(
 
 #[test]
 #[file_serial]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs MLX's GPU: gather_qmm global scale"
+)]
 fn should_give_the_same_rows_when_a_pictures_rows_straddle_prompt_chunks() {
-    if skip_without_mlx_gpu("should_give_the_same_rows_when_a_pictures_rows_straddle_prompt_chunks")
-    {
-        return;
-    }
     let runtime = initialize_test_runtime();
     let model = loaded(&runtime, &looped_shape(), "picture-straddle");
     let picture_rows = synthetic_picture_rows(&runtime, 0.0);
@@ -439,10 +430,11 @@ fn should_give_the_same_rows_when_a_pictures_rows_straddle_prompt_chunks() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs MLX's GPU: gather_qmm global scale"
+)]
 fn should_give_other_rows_for_another_picture() {
-    if skip_without_mlx_gpu("should_give_other_rows_for_another_picture") {
-        return;
-    }
     let runtime = initialize_test_runtime();
     let model = loaded(&runtime, &looped_shape(), "picture-differs");
     let first = rows_with_a_picture(
@@ -520,10 +512,11 @@ fn assert_a_restored_memory_continues_as_the_original(
 
 #[test]
 #[file_serial]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs MLX's GPU: gather_qmm global scale"
+)]
 fn should_continue_exactly_after_a_restore_past_a_rolled_window() {
-    if skip_without_mlx_gpu("should_continue_exactly_after_a_restore_past_a_rolled_window") {
-        return;
-    }
     // Sixteen tokens fill and roll the eight-token window; two blocks.
     assert_a_restored_memory_continues_as_the_original(
         &looped_shape(),
@@ -535,10 +528,11 @@ fn should_continue_exactly_after_a_restore_past_a_rolled_window() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs MLX's GPU: gather_qmm global scale"
+)]
 fn should_continue_exactly_after_a_restore_inside_an_unfilled_window() {
-    if skip_without_mlx_gpu("should_continue_exactly_after_a_restore_inside_an_unfilled_window") {
-        return;
-    }
     assert_a_restored_memory_continues_as_the_original(
         &looped_shape(),
         "restore-unfilled",
@@ -549,10 +543,11 @@ fn should_continue_exactly_after_a_restore_inside_an_unfilled_window() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs MLX's GPU: gather_qmm global scale"
+)]
 fn should_continue_exactly_after_a_restore_of_a_window_in_ring_order() {
-    if skip_without_mlx_gpu("should_continue_exactly_after_a_restore_of_a_window_in_ring_order") {
-        return;
-    }
     // Reply tokens after a chunk leave the window in ring order, its next
     // write slot inside it.
     assert_a_restored_memory_continues_as_the_original(
@@ -565,10 +560,11 @@ fn should_continue_exactly_after_a_restore_of_a_window_in_ring_order() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs MLX's GPU: gather_qmm global scale"
+)]
 fn should_continue_exactly_after_a_restore_of_a_pack_without_a_loop() {
-    if skip_without_mlx_gpu("should_continue_exactly_after_a_restore_of_a_pack_without_a_loop") {
-        return;
-    }
     let shape = SyntheticShape {
         layer_count: 3,
         core: None,
@@ -580,10 +576,11 @@ fn should_continue_exactly_after_a_restore_of_a_pack_without_a_loop() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs MLX's GPU: gather_qmm global scale"
+)]
 fn should_refuse_to_restore_from_a_boundary_of_another_token() {
-    if skip_without_mlx_gpu("should_refuse_to_restore_from_a_boundary_of_another_token") {
-        return;
-    }
     let runtime = initialize_test_runtime();
     let model = loaded(&runtime, &looped_shape(), "restore-mismatch");
     let token_ids = sequence_token_ids();
@@ -599,10 +596,11 @@ fn should_refuse_to_restore_from_a_boundary_of_another_token() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs MLX's GPU: gather_qmm global scale"
+)]
 fn should_refuse_a_boundary_put_back_before_its_blocks() {
-    if skip_without_mlx_gpu("should_refuse_a_boundary_put_back_before_its_blocks") {
-        return;
-    }
     let runtime = initialize_test_runtime();
     let model = loaded(&runtime, &looped_shape(), "restore-order");
     let token_ids = sequence_token_ids();

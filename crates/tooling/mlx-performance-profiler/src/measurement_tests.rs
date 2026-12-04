@@ -52,10 +52,6 @@ impl MeasuredJob for FailingJob {
     }
 }
 
-pub(crate) fn skip_without_metal(test_name: &str) -> bool {
-    test_harness::skip_without(test_harness::PlatformRequirement::MetalGpu, test_name)
-}
-
 pub(crate) fn runtime_and_matrices() -> (MlxRuntime, MlxArray, MlxArray) {
     let runtime = MlxRuntime::initialize(
         MlxMemoryLimits::new(MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES)
@@ -93,10 +89,8 @@ pub(crate) fn report_in(directory: &Path) -> ReportLocation<'_> {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_measure_a_job_and_write_its_page_and_node_records() {
-    if skip_without_metal("should_measure_a_job_and_write_its_page_and_node_records") {
-        return;
-    }
     let (runtime, left, right) = runtime_and_matrices();
     let report_directory = tempfile::tempdir().expect("a directory is made");
     let mut job = RepeatedMatmul {
@@ -120,10 +114,8 @@ fn should_measure_a_job_and_write_its_page_and_node_records() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_call_a_job_that_does_eight_times_the_work_slower() {
-    if skip_without_metal("should_call_a_job_that_does_eight_times_the_work_slower") {
-        return;
-    }
     let (runtime, left, right) = runtime_and_matrices();
     let report_directory = tempfile::tempdir().expect("a directory is made");
     let mut one_product = RepeatedMatmul {
@@ -157,10 +149,8 @@ fn should_call_a_job_that_does_eight_times_the_work_slower() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_report_a_jobs_own_reason_when_it_cannot_build_its_graph() {
-    if skip_without_metal("should_report_a_jobs_own_reason_when_it_cannot_build_its_graph") {
-        return;
-    }
     let report_directory = tempfile::tempdir().expect("a directory is made");
 
     let failure = measure_job(&mut FailingJob, report_in(report_directory.path()))
@@ -172,10 +162,8 @@ fn should_report_a_jobs_own_reason_when_it_cannot_build_its_graph() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_refuse_two_jobs_with_one_name_and_a_name_holding_a_nul() {
-    if skip_without_metal("should_refuse_two_jobs_with_one_name_and_a_name_holding_a_nul") {
-        return;
-    }
     let (runtime, left, right) = runtime_and_matrices();
     let report_directory = tempfile::tempdir().expect("a directory is made");
     let mut first = RepeatedMatmul {

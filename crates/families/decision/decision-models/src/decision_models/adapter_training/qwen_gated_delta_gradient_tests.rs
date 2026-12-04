@@ -133,13 +133,8 @@ fn served_and_trainable_gaps(serving_uses_fused_kernel: bool, token_count: i32) 
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_score_exactly_as_the_served_fused_kernel() {
-    if test_harness::skip_without(
-        test_harness::PlatformRequirement::MetalGpu,
-        "should_score_exactly_as_the_served_fused_kernel",
-    ) {
-        return;
-    }
     let (output_gap, state_gap, served_magnitude) =
         served_and_trainable_gaps(true, COMPARED_TOKEN_COUNT);
     // Both run serving's kernel on the same inputs: exactly equal.
@@ -315,13 +310,8 @@ fn assert_gradient_matches(predicted_change: f64, measured_change: f64) {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_match_the_loss_change_along_a_direction_through_the_recurrence() {
-    if test_harness::skip_without(
-        test_harness::PlatformRequirement::MetalGpu,
-        "should_match_the_loss_change_along_a_direction_through_the_recurrence",
-    ) {
-        return;
-    }
     let (predicted_change, measured_change) = predicted_and_measured_change(true);
     assert_gradient_matches(predicted_change, measured_change);
 }
