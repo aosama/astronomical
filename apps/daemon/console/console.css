@@ -2,8 +2,9 @@
    appearance: a graphite ground that leans a hair warm toward the app icon's
    silver, near-white in light mode and near-black in dark mode, and one accent,
    the violet of the app icon, in both. No neutral carries blue: a navy-tinted
-   gray tints everything drawn on it. The chat window's tokens.css holds the
-   same palette under the same names. Violet marks
+   gray tints everything drawn on it. The tokens the chat window's tokens.css
+   shares live in apps/shared-palette.yaml, and `cargo xtask shared-palette`
+   writes them into the marked regions below. Violet marks
    the primary action and live work; it never marks a health state. Health
    states have their own colours and the words beside them carry the meaning.
    The layout is one macOS desktop window: a top bar with the brand, the
@@ -15,11 +16,12 @@
 :root {
     /* Light palette. Every text colour keeps at least 4.5:1 on --ground,
        --surface and --sunk; the dark palette below holds the same contract. */
+    /* Shared palette (light), written by `cargo xtask shared-palette` from apps/shared-palette.yaml: change it there. */
     --ground: #f5f4f1;
     --surface: #ffffff;
     --sunk: #e8e6e1;
-    --line: #dedcd6;
-    --line-strong: #bebbb3;
+    --hover: rgb(28 27 25 / 5%);
+    --active: rgb(28 27 25 / 9%);
     --ink: #1c1b19;
     --ink-2: #4a4843;
     --ink-3: #6a6761;
@@ -29,13 +31,14 @@
     --accent-text: #5a33b8;
     --danger: #b3261e;
     --danger-soft: #fbedeb;
+    /* End of the shared palette (light). */
+    --line: #dedcd6;
+    --line-strong: #bebbb3;
     --data: #185fa8;
     /* Context memory on Overview: a teal beside the data blue, never violet. */
     --memory-context: #0b7563;
     --ok: #166a3f;
     --warn: #8a5a00;
-    --hover: rgba(28, 27, 25, 0.05);
-    --active: rgba(28, 27, 25, 0.09);
     color-scheme: light;
 
     /* Names the per-view stylesheets were written against, kept as aliases so
@@ -83,11 +86,12 @@
    Mac in dark mode (unless the person chose Light), once for a chosen Dark. */
 @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
+        /* Shared palette (dark), written by `cargo xtask shared-palette` from apps/shared-palette.yaml: change it there. */
         --ground: #181817;
         --surface: #232321;
         --sunk: #121211;
-        --line: #2f2f2c;
-        --line-strong: #55534e;
+        --hover: rgb(236 234 228 / 6%);
+        --active: rgb(236 234 228 / 11%);
         --ink: #eceae4;
         --ink-2: #bdbab2;
         --ink-3: #98958d;
@@ -97,21 +101,23 @@
         --accent-text: #b9a4ff;
         --danger: #ff9087;
         --danger-soft: #3a1d1a;
+        /* End of the shared palette (dark). */
+        --line: #2f2f2c;
+        --line-strong: #55534e;
         --data: #6cb8f5;
         --memory-context: #5ee6c4;
         --ok: #5fd39a;
         --warn: #e8b85c;
-        --hover: rgba(236, 234, 228, 0.06);
-        --active: rgba(236, 234, 228, 0.11);
         color-scheme: dark;
     }
 }
 :root[data-theme="dark"] {
+    /* Shared palette (dark), written by `cargo xtask shared-palette` from apps/shared-palette.yaml: change it there. */
     --ground: #181817;
     --surface: #232321;
     --sunk: #121211;
-    --line: #2f2f2c;
-    --line-strong: #55534e;
+    --hover: rgb(236 234 228 / 6%);
+    --active: rgb(236 234 228 / 11%);
     --ink: #eceae4;
     --ink-2: #bdbab2;
     --ink-3: #98958d;
@@ -121,12 +127,13 @@
     --accent-text: #b9a4ff;
     --danger: #ff9087;
     --danger-soft: #3a1d1a;
+    /* End of the shared palette (dark). */
+    --line: #2f2f2c;
+    --line-strong: #55534e;
     --data: #6cb8f5;
     --memory-context: #5ee6c4;
     --ok: #5fd39a;
     --warn: #e8b85c;
-    --hover: rgba(236, 234, 228, 0.06);
-    --active: rgba(236, 234, 228, 0.11);
     color-scheme: dark;
 }
 

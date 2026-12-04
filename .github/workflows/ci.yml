@@ -1007,6 +1007,10 @@ jobs:
           # a page edited by hand fails here until `cargo xtask site-layout`
           # has rewritten it.
           xtask site-layout --check
+          # The chat window and Observatory share one palette source; a
+          # shared token edited in a stylesheet fails here until
+          # `cargo xtask shared-palette` has rewritten it.
+          xtask shared-palette --check
           # The skill published under site/skill must match skill/astronomical;
           # a skill edit fails here until `cargo xtask skill-site` has run. It
           # also checks the skill against the CLI's help and the engine's

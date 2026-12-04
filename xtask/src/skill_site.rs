@@ -19,6 +19,8 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
+use crate::check_flag::is_check_only;
+
 mod cli_references;
 mod embedded_skill_files;
 mod skill_checks;
@@ -36,11 +38,7 @@ const REFERENCES_FOLDER_NAME: &str = "references";
 const USAGE: &str = "usage: cargo xtask skill-site [--check]";
 
 pub fn run(repository_root: &Path, arguments: &[String]) -> Result<(), String> {
-    let is_check_only = match arguments {
-        [] => false,
-        [flag] if flag == "--check" => true,
-        _ => return Err(USAGE.to_owned()),
-    };
+    let is_check_only = is_check_only(arguments, USAGE)?;
     let skill_files = skill_source_files(&repository_root.join(SKILL_SOURCE_DIRECTORY))?;
     let skill_problems = skill_problems(repository_root, &skill_files)?;
     let published_files = published_files(repository_root, skill_files)?;

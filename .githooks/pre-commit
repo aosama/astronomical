@@ -31,6 +31,22 @@ else
     exit 1
 fi
 
+# Shared palette check: HARD FAIL. The chat window's tokens.css and
+# Observatory's console.css carry the tokens of apps/shared-palette.yaml in
+# marked regions; a region edited by hand fails until `cargo xtask
+# shared-palette` has rewritten it. It reads three files, so it runs whenever
+# one of them is staged.
+if git diff --cached --name-only | grep -Eq '^apps/shared-palette\.yaml$|^apps/thin-talk/web/src/tokens\.css$|^apps/daemon/console/console\.css$'; then
+    printf '%s\n' "[pre-commit] status=start check=shared-palette root=${REPOSITORY_ROOT}"
+    if cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- shared-palette --check; then
+        printf '%s\n' "[pre-commit] status=success check=shared-palette"
+    else
+        printf '%s\n' "[pre-commit] status=failed check=shared-palette" >&2
+        printf '%s\n' '[pre-commit] hint=run cargo xtask shared-palette and stage the stylesheets' >&2
+        exit 1
+    fi
+fi
+
 # cargo-crap complexity ratchet: HARD FAIL. The Linux config-contracts lane
 # repeats it against the base commit as a backstop, since hooks can fail to
 # run without a word (a hooks path naming a missing folder). Scores every
