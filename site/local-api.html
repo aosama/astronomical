@@ -4,10 +4,10 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Local API | Astronomical</title>
-    <meta name="description" content="Point a coding agent at Astronomical's OpenAI- and Anthropic-compatible loopback API: the OpenCode plugin, one launcher command for OpenCode, Codex, and Claude Code, the address and port for each channel, where the model identifier comes from, the credential field, and copy-paste configuration.">
+    <meta name="description" content="Point a coding agent at Astronomical's OpenAI- and Anthropic-compatible loopback API: the OpenCode plugin, one launcher command for OpenCode, Codex, Claude Code, GitHub Copilot CLI, and Pi, the address and port for each channel, where the model identifier comes from, the credential field, and copy-paste configuration.">
     <meta property="og:type" content="website">
     <meta property="og:title" content="Connect a coding agent to Astronomical">
-    <meta property="og:description" content="Point a coding agent at Astronomical's OpenAI- and Anthropic-compatible loopback API: the OpenCode plugin, one launcher command for OpenCode, Codex, and Claude Code, the address and port for each channel, where the model identifier comes from, the credential field, and copy-paste configuration.">
+    <meta property="og:description" content="Point a coding agent at Astronomical's OpenAI- and Anthropic-compatible loopback API: the OpenCode plugin, one launcher command for OpenCode, Codex, Claude Code, GitHub Copilot CLI, and Pi, the address and port for each channel, where the model identifier comes from, the credential field, and copy-paste configuration.">
     <meta property="og:url" content="https://getastronomical.com/local-api.html">
     <meta property="og:image" content="https://getastronomical.com/assets/astronomical-social-preview.png">
     <meta name="twitter:card" content="summary_large_image">
@@ -49,8 +49,10 @@
           <p>One command does the configuration below for a single session, without writing your settings files: it finds the running app, picks a chat model that speaks the agent's protocol (or takes <code>--model</code>), and starts the agent pointed at this Mac.</p>
           <pre class="doc-snippet" tabindex="0" aria-label="Launcher commands for the supported coding agents"><code>astronomical launch opencode
 astronomical launch codex
-astronomical launch claude</code></pre>
-          <p>Arguments after <code>--</code> go to the agent unchanged, so <code>astronomical launch claude -- -p "Say hello in one short sentence."</code> runs one headless Claude Code turn. A Pi launcher is planned; until then, the Pi configuration below is the working path. The rest of this page is the manual route, for any client the launcher does not cover.</p>
+astronomical launch claude
+astronomical launch copilot
+astronomical launch pi</code></pre>
+          <p>Arguments after <code>--</code> go to the agent unchanged, so <code>astronomical launch claude -- -p "Say hello in one short sentence."</code> runs one headless Claude Code turn. The rest of this page is the manual route, for any client the launcher does not cover.</p>
 
           <h2>The address</h2>
           <ul>
@@ -98,7 +100,7 @@ astronomical launch claude</code></pre>
           <pre class="doc-snippet" tabindex="0" aria-label="Running one opencode prompt against the local provider"><code>opencode run -m "astronomical/&lt;identifier from /v1/models&gt;" "Say hello in one short sentence."</code></pre>
 
           <h2>Pi</h2>
-          <p>Save this to <code>~/.pi/agent/models.json</code>. Pi expects a placeholder key for a keyless local server, which is what the <code>apiKey</code> field carries here.</p>
+          <p><code>astronomical launch pi</code> connects Pi for one session without this file. To keep the provider for every session, save this to <code>~/.pi/agent/models.json</code>. Pi expects a placeholder key for a keyless local server, which is what the <code>apiKey</code> field carries here.</p>
           <pre class="doc-snippet" tabindex="0" aria-label="Pi configuration for the local Astronomical provider"><code>{
   "providers": {
     "astronomical": {

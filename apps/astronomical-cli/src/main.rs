@@ -6,7 +6,7 @@
 use std::{
     env, io,
     io::{IsTerminal, Write},
-    process::{Command, ExitCode},
+    process::ExitCode,
 };
 
 use astronomical_cli::{
@@ -307,12 +307,7 @@ fn run_launch(launch_arguments: astronomical_cli::LaunchArguments) -> ExitCode {
         }
     };
 
-    let mut command = Command::new(&prepared_launch.program);
-    command.args(&prepared_launch.arguments);
-    for (environment_name, environment_value) in prepared_launch.extra_environment {
-        command.env(environment_name, environment_value);
-    }
-    let exec_error = command.exec();
+    let exec_error = prepared_launch.harness_command().exec();
     eprintln!(
         "{}",
         astronomical_cli::LaunchError::ToolStartFailed {

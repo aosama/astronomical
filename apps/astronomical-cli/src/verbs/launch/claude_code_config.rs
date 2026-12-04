@@ -19,6 +19,10 @@ pub const ANTHROPIC_BASE_URL_VARIABLE: &str = "ANTHROPIC_BASE_URL";
 /// interactive session stops to ask the user to approve a custom key.
 pub const ANTHROPIC_AUTH_TOKEN_VARIABLE: &str = "ANTHROPIC_AUTH_TOKEN";
 pub const LOCAL_AUTH_TOKEN_PLACEHOLDER: &str = "astronomical-local";
+/// Removed from the launched process only: an inherited key would still make
+/// Claude Code stop to ask about a custom key, and would send the person's
+/// real key to the local server.
+pub const ANTHROPIC_API_KEY_VARIABLE: &str = "ANTHROPIC_API_KEY";
 /// The session's main model.
 pub const ANTHROPIC_MODEL_VARIABLE: &str = "ANTHROPIC_MODEL";
 /// The context window Claude Code assumes. It cannot recognize a local model
@@ -78,25 +82,12 @@ mod tests {
         CLAUDE_CODE_MAX_CONTEXT_TOKENS_VARIABLE, LOCAL_MODEL_ROUTING_VARIABLES,
         claude_code_environment,
     };
-    use crate::verbs::launch::chat_models::InstalledChatModel;
-
-    fn environment_value<'a>(
-        session_environment: &'a [(String, String)],
-        variable_name: &str,
-    ) -> Option<&'a str> {
-        for (environment_name, environment_value) in session_environment {
-            if environment_name == variable_name {
-                return Some(environment_value);
-            }
-        }
-        None
-    }
+    use crate::verbs::launch::{
+        chat_models::InstalledChatModel, session_environment_value as environment_value,
+    };
 
     fn local_model(context_window_tokens: Option<u32>) -> InstalledChatModel {
-        InstalledChatModel {
-            model_id: "local-sonnet-free-model".to_owned(),
-            context_window_tokens,
-        }
+        InstalledChatModel::text_model("local-sonnet-free-model", context_window_tokens)
     }
 
     #[test]

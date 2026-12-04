@@ -3,10 +3,11 @@
 //! test cases live here.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io::Cursor,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    process::Command,
     time::Duration,
 };
 
@@ -38,6 +39,17 @@ pub fn install_fake_harness(
     program_path
 }
 
+/// Whether `harness_command` removes `variable_name`, so the started harness
+/// cannot inherit it from the person's shell.
+pub fn removes_inherited_variable(harness_command: &Command, variable_name: &str) -> bool {
+    for (environment_name, environment_value) in harness_command.get_envs() {
+        if environment_name == OsStr::new(variable_name) {
+            return environment_value.is_none();
+        }
+    }
+    false
+}
+
 /// The PATH value that exposes only the fake harness installed in the scratch directory.
 pub fn path_value_of(temporary_directory: &TempDir) -> OsString {
     temporary_directory.path().as_os_str().to_os_string()
@@ -62,14 +74,32 @@ pub fn prepare_session(
     is_interactive: bool,
     stdin_text: &str,
 ) -> Result<(PreparedLaunch, String), LaunchError> {
-    let mut stdin = Cursor::new(stdin_text.as_bytes().to_vec());
-    let mut stderr_bytes = Vec::new();
-    let prepared_launch = prepare_launch(
+    prepare_session_with_arguments(
         LaunchArguments {
             tool_slug: tool_slug.map(str::to_owned),
             model_id: model_id.map(str::to_owned),
             harness_arguments: Vec::new(),
         },
+        bind_address,
+        path_value,
+        is_interactive,
+        stdin_text,
+    )
+}
+
+/// `prepare_session` for a launch that also passes the person's own
+/// arguments after `--`.
+pub fn prepare_session_with_arguments(
+    launch_arguments: LaunchArguments,
+    bind_address: std::net::SocketAddr,
+    path_value: OsString,
+    is_interactive: bool,
+    stdin_text: &str,
+) -> Result<(PreparedLaunch, String), LaunchError> {
+    let mut stdin = Cursor::new(stdin_text.as_bytes().to_vec());
+    let mut stderr_bytes = Vec::new();
+    let prepared_launch = prepare_launch(
+        launch_arguments,
         LaunchDependencies {
             candidate_bind_addresses: vec![bind_address],
             path_value,

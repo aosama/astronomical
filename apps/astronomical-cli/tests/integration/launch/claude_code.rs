@@ -1,20 +1,20 @@
 use std::{
     ffi::OsString,
-    io::Cursor,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use astronomical_cli::{
-    LaunchArguments, LaunchDependencies, LaunchError, PreparedLaunch, prepare_launch,
+    LaunchArguments, LaunchError, PreparedLaunch,
     verbs::launch::claude_code_config::{
-        ANTHROPIC_BASE_URL_VARIABLE, ANTHROPIC_MODEL_VARIABLE,
+        ANTHROPIC_API_KEY_VARIABLE, ANTHROPIC_BASE_URL_VARIABLE, ANTHROPIC_MODEL_VARIABLE,
         CLAUDE_CODE_MAX_CONTEXT_TOKENS_VARIABLE,
     },
 };
 use tempfile::TempDir;
 
-use super::launch_session_fixtures::{HTTP_TIMEOUT, install_fake_harness};
+use super::launch_session_fixtures::{
+    install_fake_harness, prepare_session_with_arguments, removes_inherited_variable,
+};
 use crate::integration::support::stub_loopback_http::{
     StubAstronomical, chat_completions_only_model_json, chat_models_json, mixed_library_json,
     ready_status_json,
@@ -54,35 +54,18 @@ fn prepare_claude_session(
     path_value: OsString,
     harness_arguments: Vec<OsString>,
 ) -> Result<PreparedLaunch, LaunchError> {
-    let mut stdin = Cursor::new(Vec::new());
-    let mut stderr_bytes = Vec::new();
-    prepare_launch(
+    let (prepared_launch, _stderr_text) = prepare_session_with_arguments(
         LaunchArguments {
             tool_slug: Some("claude".to_owned()),
             model_id: None,
             harness_arguments,
         },
-        LaunchDependencies {
-            candidate_bind_addresses: vec![bind_address],
-            path_value,
-            is_interactive: false,
-            stdin: &mut stdin,
-            stderr: &mut stderr_bytes,
-            http_timeout: HTTP_TIMEOUT,
-        },
-    )
-}
-
-fn environment_value<'a>(
-    prepared_launch: &'a PreparedLaunch,
-    variable_name: &str,
-) -> Option<&'a str> {
-    for (environment_name, environment_value) in &prepared_launch.extra_environment {
-        if environment_name == variable_name {
-            return Some(environment_value);
-        }
-    }
-    None
+        bind_address,
+        path_value,
+        false,
+        "",
+    )?;
+    Ok(prepared_launch)
 }
 
 #[test]
@@ -133,16 +116,16 @@ fn should_start_claude_code_on_the_local_endpoint_with_the_models_window() {
 
     assert_eq!(prepared_launch.program, fake_claude_code);
     assert_eq!(
-        environment_value(&prepared_launch, ANTHROPIC_BASE_URL_VARIABLE),
+        prepared_launch.environment_value(ANTHROPIC_BASE_URL_VARIABLE),
         Some(format!("http://{}", stub_server.bind_address).as_str())
     );
     assert_eq!(
-        environment_value(&prepared_launch, ANTHROPIC_MODEL_VARIABLE),
+        prepared_launch.environment_value(ANTHROPIC_MODEL_VARIABLE),
         Some("library-chat-model"),
         "the image model is not a Claude Code launch target"
     );
     assert_eq!(
-        environment_value(&prepared_launch, CLAUDE_CODE_MAX_CONTEXT_TOKENS_VARIABLE),
+        prepared_launch.environment_value(CLAUDE_CODE_MAX_CONTEXT_TOKENS_VARIABLE),
         Some("131072")
     );
 }
@@ -162,13 +145,15 @@ fn should_hand_harness_arguments_and_environment_to_the_started_claude_code() {
     )
     .expect("Claude Code launch");
 
-    let mut fake_claude_command = Command::new(&prepared_launch.program);
-    fake_claude_command.args(&prepared_launch.arguments);
-    for (environment_name, environment_value) in &prepared_launch.extra_environment {
-        fake_claude_command.env(environment_name, environment_value);
-    }
+    let mut fake_claude_command = prepared_launch.harness_command();
+    let is_inherited_key_removed =
+        removes_inherited_variable(&fake_claude_command, ANTHROPIC_API_KEY_VARIABLE);
     let command_output = fake_claude_command.output().expect("run fake Claude Code");
 
+    assert!(
+        is_inherited_key_removed,
+        "an inherited Anthropic key must not reach the local session"
+    );
     assert!(command_output.status.success());
     let printed = String::from_utf8(command_output.stdout).expect("stdout");
     assert!(printed.contains("model=library-chat-model"), "{printed}");

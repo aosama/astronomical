@@ -4,6 +4,8 @@ Usage: astronomical launch [tool]
        astronomical launch opencode [--model MODEL_ID]
        astronomical launch codex [--model MODEL_ID]
        astronomical launch claude [--model MODEL_ID] [-- CLAUDE_ARGUMENT...]
+       astronomical launch copilot [--model MODEL_ID] [-- COPILOT_ARGUMENT...]
+       astronomical launch pi [--model MODEL_ID] [-- PI_ARGUMENT...]
        astronomical respond PROMPT [--text TEXT] [--image PATH]... [--model MODEL_ID]
                                    [--instructions TEXT] [--thinking-budget N] [--schema FILE]
                                    [--no-stream]
@@ -46,8 +48,9 @@ manage model downloads through the daemon, or run ephemeral in-process
 utilities against the instance configuration.
 
 Commands:
-  launch [tool]    Start a supported harness (OpenCode, Codex, or Claude Code in
-                   this release); arguments after -- go to the harness unchanged
+  launch [tool]    Start a supported harness (OpenCode, Codex, Claude Code,
+                   GitHub Copilot CLI, or Pi); arguments after -- go to the
+                   harness unchanged
   respond PROMPT   One-shot chat answer; add --image PATH to send a raster
                    image with the prompt; add --schema FILE to force one
                    JSON object reply; the daemon loads or downloads the

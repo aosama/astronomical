@@ -76,10 +76,8 @@ mod opencode_config_tests {
     use crate::verbs::launch::chat_models::InstalledChatModel;
 
     fn config_document(context_window_tokens: Option<u32>) -> serde_json::Value {
-        let chat_model = InstalledChatModel {
-            model_id: "library-chat-model".to_owned(),
-            context_window_tokens,
-        };
+        let chat_model =
+            InstalledChatModel::text_model("library-chat-model", context_window_tokens);
         let config_text =
             opencode_config_content("127.0.0.1:6733".parse().expect("address"), &chat_model)
                 .expect("config serializes");

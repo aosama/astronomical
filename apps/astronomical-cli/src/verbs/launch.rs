@@ -6,6 +6,7 @@ use std::{
     io::{BufRead, Write},
     net::SocketAddr,
     path::PathBuf,
+    process::Command,
     time::Duration,
 };
 
@@ -14,18 +15,19 @@ use thiserror::Error;
 mod chat_models;
 pub mod claude_code_config;
 pub mod codex_config;
+pub mod copilot_config;
+mod harness_session;
 mod installed_tools;
 pub mod opencode_config;
+pub mod pi_config;
 mod picker;
 
 use crate::{arguments::LaunchArguments, transport::loopback_http::get_loopback_json};
 
 use self::{
     chat_models::chat_models_from_models_document,
-    claude_code_config::claude_code_environment,
-    codex_config::{CODEX_HOME_VARIABLE, codex_process_home},
-    installed_tools::{LaunchToolKind, harness_endpoint, resolve_launch_tool},
-    opencode_config::{OPENCODE_CONFIG_CONTENT_VARIABLE, opencode_config_content},
+    harness_session::harness_session,
+    installed_tools::{harness_endpoint, resolve_launch_tool},
     picker::{select_chat_model, warn_if_context_window_is_narrow},
 };
 
@@ -49,9 +51,49 @@ pub struct LaunchDependencies<'a> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PreparedLaunch {
     pub program: PathBuf,
-    /// Arguments passed to the harness unchanged (`astronomical launch TOOL -- ...`).
+    /// The launch's own arguments (Pi's provider extension and model), then
+    /// the person's, passed unchanged (`astronomical launch TOOL -- ...`).
     pub arguments: Vec<OsString>,
     pub extra_environment: Vec<(String, String)>,
+    /// Inherited variables the harness must not see because they would
+    /// override `extra_environment` (Copilot's other provider variables,
+    /// Claude Code's `ANTHROPIC_API_KEY`).
+    pub removed_environment: Vec<String>,
+}
+
+impl PreparedLaunch {
+    /// The harness process as `main` starts it: its arguments, with the
+    /// overriding variables removed and the session environment set. Tests
+    /// run this same command against a fake harness.
+    pub fn harness_command(&self) -> Command {
+        let mut harness_command = Command::new(&self.program);
+        harness_command.args(&self.arguments);
+        for removed_environment_name in &self.removed_environment {
+            harness_command.env_remove(removed_environment_name);
+        }
+        for (environment_name, environment_value) in &self.extra_environment {
+            harness_command.env(environment_name, environment_value);
+        }
+        harness_command
+    }
+
+    /// The value the session environment gives `variable_name`, if any.
+    pub fn environment_value(&self, variable_name: &str) -> Option<&str> {
+        session_environment_value(&self.extra_environment, variable_name)
+    }
+}
+
+/// Looks one variable up in a session environment.
+pub(crate) fn session_environment_value<'a>(
+    session_environment: &'a [(String, String)],
+    variable_name: &str,
+) -> Option<&'a str> {
+    for (environment_name, environment_value) in session_environment {
+        if environment_name == variable_name {
+            return Some(environment_value);
+        }
+    }
+    None
 }
 
 pub fn prepare_launch(
@@ -88,50 +130,19 @@ pub fn prepare_launch(
         &selected_chat_model,
         launch_dependencies.stderr,
     );
-    let extra_environment = session_environment(
+    let prepared_session = harness_session(
         resolved_launch_tool.kind,
         chosen_bind_address,
         &selected_chat_model,
     )?;
+    let mut arguments = prepared_session.leading_arguments;
+    arguments.extend(launch_arguments.harness_arguments);
     Ok(PreparedLaunch {
         program: resolved_launch_tool.program,
-        arguments: launch_arguments.harness_arguments,
-        extra_environment,
+        arguments,
+        extra_environment: prepared_session.extra_environment,
+        removed_environment: prepared_session.removed_environment,
     })
-}
-
-/// The process-scoped configuration each harness reads, pointing it at the
-/// chosen instance and model without writing the user's harness files.
-fn session_environment(
-    launch_tool_kind: LaunchToolKind,
-    chosen_bind_address: SocketAddr,
-    selected_chat_model: &chat_models::InstalledChatModel,
-) -> Result<Vec<(String, String)>, LaunchError> {
-    match launch_tool_kind {
-        LaunchToolKind::OpenCode => {
-            let config_content = opencode_config_content(chosen_bind_address, selected_chat_model)
-                .map_err(|serialize_error| {
-                    tracing::debug!(error = %serialize_error, "OpenCode config could not be serialized");
-                    LaunchError::OpenCodeConfigFailed
-                })?;
-            Ok(vec![(
-                OPENCODE_CONFIG_CONTENT_VARIABLE.to_owned(),
-                config_content,
-            )])
-        }
-        LaunchToolKind::Codex => {
-            let codex_home = codex_process_home(chosen_bind_address, selected_chat_model)
-                .map_err(|codex_home_error| {
-                    tracing::debug!(error = %codex_home_error, "Codex CODEX_HOME could not be created");
-                    LaunchError::CodexConfigFailed
-                })?;
-            Ok(vec![(CODEX_HOME_VARIABLE.to_owned(), codex_home)])
-        }
-        LaunchToolKind::ClaudeCode => Ok(claude_code_environment(
-            chosen_bind_address,
-            selected_chat_model,
-        )),
-    }
 }
 
 /// Returns the own-channel candidate whose `/v1/status` looks like Astronomical.
@@ -177,7 +188,11 @@ pub enum LaunchError {
     CodexMissing,
     #[error("Install Claude Code: curl -fsSL https://claude.ai/install.sh | bash")]
     ClaudeCodeMissing,
-    #[error("Unknown tool {requested_tool}. Supported tools: opencode, codex, claude")]
+    #[error("Install GitHub Copilot CLI: npm install -g @github/copilot")]
+    CopilotMissing,
+    #[error("Install Pi: curl -fsSL https://pi.dev/install.sh | sh")]
+    PiMissing,
+    #[error("Unknown tool {requested_tool}. Supported tools: opencode, codex, claude, copilot, pi")]
     UnknownTool { requested_tool: String },
     #[error("Choose a model with --model; several chat models are installed.")]
     ModelPickerRequired,
@@ -189,6 +204,8 @@ pub enum LaunchError {
     OpenCodeConfigFailed,
     #[error("could not prepare the Codex session configuration.")]
     CodexConfigFailed,
+    #[error("could not prepare the Pi session configuration.")]
+    PiConfigFailed,
     #[error("failed to start {program:?}: {cause}")]
     ToolStartFailed { program: PathBuf, cause: String },
 }

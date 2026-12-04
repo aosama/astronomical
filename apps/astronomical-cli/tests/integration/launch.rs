@@ -2,5 +2,7 @@
 
 mod claude_code;
 mod codex;
+mod copilot;
 mod launch_session_fixtures;
 mod opencode;
+mod pi;
