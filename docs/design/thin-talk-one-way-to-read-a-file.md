@@ -1,6 +1,6 @@
 # One way to read a file in the chat window
 
-Status: design, written 2026-12-01, not built yet. It follows [Work folder tools for the chat window](thin-talk-work-folder-tools.md).
+Status: built 2026-12-04 (steps 1 to 4 of section 6), written 2026-12-01. It follows [Work folder tools for the chat window](thin-talk-work-folder-tools.md). One addition to the design: in the sandboxed Mac App Store build, which has no work folder, the panel still hands a file over and `read` of a handed-over file is the only file tool, as the old picker tools allowed there.
 
 ## 1. The problem
 
