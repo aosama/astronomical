@@ -52240,15 +52240,6 @@
     },
     {
       "file": "crates/engine/graph-host-step/src/host_step_tests.rs",
-      "function": "skip_without_metal",
-      "line": 41,
-      "cyclomatic": 1.0,
-      "coverage": null,
-      "crap": 2.0,
-      "crate": "graph-host-step"
-    },
-    {
-      "file": "crates/engine/graph-host-step/src/host_step_tests.rs",
       "function": "test_runtime",
       "line": 19,
       "cyclomatic": 1.0,
@@ -79170,15 +79161,6 @@
       "file": "crates/families/text/inkling2/src/network/language_model_tests.rs",
       "function": "sequence_with_a_picture",
       "line": 341,
-      "cyclomatic": 2.0,
-      "coverage": null,
-      "crap": 6.0,
-      "crate": "inkling2"
-    },
-    {
-      "file": "crates/families/text/inkling2/src/network/language_model_tests.rs",
-      "function": "skip_without_mlx_gpu",
-      "line": 162,
       "cyclomatic": 2.0,
       "coverage": null,
       "crap": 6.0,
@@ -125319,42 +125301,6 @@
       "crate": "test-harness"
     },
     {
-      "file": "crates/foundation/test-harness/src/platform_requirement.rs",
-      "function": "PlatformRequirement::description",
-      "line": 54,
-      "cyclomatic": 1.0,
-      "coverage": null,
-      "crap": 2.0,
-      "crate": "test-harness"
-    },
-    {
-      "file": "crates/foundation/test-harness/src/platform_requirement.rs",
-      "function": "PlatformRequirement::is_met",
-      "line": 50,
-      "cyclomatic": 1.0,
-      "coverage": null,
-      "crap": 2.0,
-      "crate": "test-harness"
-    },
-    {
-      "file": "crates/foundation/test-harness/src/platform_requirement.rs",
-      "function": "skip_without",
-      "line": 68,
-      "cyclomatic": 2.0,
-      "coverage": null,
-      "crap": 6.0,
-      "crate": "test-harness"
-    },
-    {
-      "file": "crates/foundation/test-harness/src/platform_requirement_tests.rs",
-      "function": "every_requirement",
-      "line": 42,
-      "cyclomatic": 2.0,
-      "coverage": null,
-      "crap": 6.0,
-      "crate": "test-harness"
-    },
-    {
       "file": "crates/foundation/test-harness/src/sparse_decode_full_fit.rs",
       "function": "attribution_counter",
       "line": 84,
@@ -130371,15 +130317,6 @@
       "file": "crates/tooling/mlx-performance-profiler/src/measurement_tests.rs",
       "function": "runtime_and_matrices",
       "line": 59,
-      "cyclomatic": 1.0,
-      "coverage": null,
-      "crap": 2.0,
-      "crate": "mlx-performance-profiler"
-    },
-    {
-      "file": "crates/tooling/mlx-performance-profiler/src/measurement_tests.rs",
-      "function": "skip_without_metal",
-      "line": 55,
       "cyclomatic": 1.0,
       "coverage": null,
       "crap": 2.0,

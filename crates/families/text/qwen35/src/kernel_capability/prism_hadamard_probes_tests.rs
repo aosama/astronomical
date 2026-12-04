@@ -14,12 +14,9 @@ use crate::qwen3_5_core::model_math::signed_rotation_kernel::is_signed_rotation_
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_give_the_composed_bits_at_every_block_a_pack_may_declare() {
-    let Some(runtime) =
-        probe_test_runtime("should_give_the_composed_bits_at_every_block_a_pack_may_declare")
-    else {
-        return;
-    };
+    let runtime = probe_test_runtime();
     // Only a GPU whose worker probe refuses the kernel may skip: serving then
     // never launches it. Once the probe passes, serving launches the kernel
     // at whatever block the pack declares, so a block that fails to compile
@@ -49,12 +46,9 @@ fn should_give_the_composed_bits_at_every_block_a_pack_may_declare() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_pass_the_worker_probe_or_refuse_a_gpu_that_cannot_run_it() {
-    let Some(runtime) =
-        probe_test_runtime("should_pass_the_worker_probe_or_refuse_a_gpu_that_cannot_run_it")
-    else {
-        return;
-    };
+    let runtime = probe_test_runtime();
     match PrismHadamardSignedRotationProbe::new(&runtime).probe() {
         Ok(()) => {}
         Err(KernelCapabilityError::OutputMismatch { description }) => {

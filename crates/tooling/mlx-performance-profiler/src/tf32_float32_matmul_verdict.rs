@@ -17,7 +17,6 @@ use mlx_c_fork::set_tf32_enabled;
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::file_serial;
 
-use crate::measurement_tests::skip_without_metal;
 use crate::{MeasuredProcedure, ReportLocation, compare_procedures};
 
 const MEMORY_LIMIT_BYTES: usize = 1 << 30;
@@ -257,9 +256,6 @@ fn print_verdict(shape: &TimedShape, comparison: &crate::ProcedureComparison) {
 #[file_serial]
 #[ignore = "times float32 matmul with TF32 allowed and forbidden on the GPU; cargo measure-tf32-float32-matmul-verdict"]
 fn should_report_the_float32_matmul_cost_of_forbidding_tf32() {
-    if skip_without_metal("should_report_the_float32_matmul_cost_of_forbidding_tf32") {
-        return;
-    }
     let runtime = MlxRuntime::initialize(
         MlxMemoryLimits::new(MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES)
             .expect("the memory limits are valid"),

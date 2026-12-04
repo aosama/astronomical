@@ -12,8 +12,7 @@ use super::ExpertPlacement;
 use super::LanguageModel;
 use super::experts::LayerExpertSources;
 use super::language_model_tests::{
-    SEQUENCE_TOKENS, assert_same_rows, fresh_rows, looped_shape, skip_without_mlx_gpu,
-    unlooped_shape,
+    SEQUENCE_TOKENS, assert_same_rows, fresh_rows, looped_shape, unlooped_shape,
 };
 use super::synthetic_pack::{SyntheticShape, write_synthetic_pack};
 
@@ -44,9 +43,6 @@ fn assert_streaming_gives_the_held_rows(
     folder_name: &str,
     held_share_of_the_experts: (u64, u64),
 ) {
-    if skip_without_mlx_gpu(folder_name) {
-        return;
-    }
     let runtime = initialize_test_runtime();
     let pack_directory = write_synthetic_pack(&runtime, shape, folder_name);
     let holding_model =
@@ -81,24 +77,40 @@ fn assert_streaming_gives_the_held_rows(
 
 #[test]
 #[file_serial]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs MLX's GPU: gather_qmm global scale"
+)]
 fn should_give_the_held_rows_when_the_tables_can_hold_every_expert() {
     assert_streaming_gives_the_held_rows(&looped_shape(), "inkling2-streamed-all", (1, 1));
 }
 
 #[test]
 #[file_serial]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs MLX's GPU: gather_qmm global scale"
+)]
 fn should_give_the_held_rows_when_the_tables_hold_a_quarter_of_the_experts() {
     assert_streaming_gives_the_held_rows(&looped_shape(), "inkling2-streamed-quarter", (1, 4));
 }
 
 #[test]
 #[file_serial]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs MLX's GPU: gather_qmm global scale"
+)]
 fn should_give_the_held_rows_when_the_tables_may_hold_nothing() {
     assert_streaming_gives_the_held_rows(&looped_shape(), "inkling2-streamed-none", (0, 1));
 }
 
 #[test]
 #[file_serial]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs MLX's GPU: gather_qmm global scale"
+)]
 fn should_give_the_held_rows_for_a_pack_without_a_loop() {
     assert_streaming_gives_the_held_rows(&unlooped_shape(), "inkling2-streamed-no-loop", (1, 4));
 }

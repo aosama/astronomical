@@ -1,7 +1,5 @@
 use std::path::Path;
 
-use test_harness::{PlatformRequirement, skip_without};
-
 use super::run_stacked_layers;
 use crate::decoder_run::layer_program_run::{RotaryPositions, run_layer_program};
 use crate::decoder_run::layer_run_state::LayerRunState;
@@ -65,13 +63,11 @@ fn one_layer_program(
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_match_two_separate_layers_when_they_share_one_program() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_match_two_separate_layers_when_they_share_one_program",
-    ) {
-        return;
-    }
     let directory = tempfile::tempdir().expect("a scratch directory");
     let first = TinyLayer::new();
     let second = changed_layer();

@@ -2,7 +2,7 @@ use mlx_bridge::MlxArray;
 use runtime_integration::MlxRuntime;
 use serial_test::file_serial;
 
-use crate::measurement_tests::{report_in, runtime_and_matrices, skip_without_metal};
+use crate::measurement_tests::{report_in, runtime_and_matrices};
 use crate::{MeasuredProcedure, Verdict, compare_procedures};
 
 const STEP_COUNT: usize = 32;
@@ -89,11 +89,9 @@ fn product_chain<'runtime>(
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_count_a_wait_a_step_for_a_chain_evaluated_every_step_and_one_for_a_chain_evaluated_once()
 {
-    if skip_without_metal("should_count_a_wait_a_step_for_a_chain_evaluated_every_step") {
-        return;
-    }
     let (runtime, left, right) = runtime_and_matrices();
     let report_directory = tempfile::tempdir().expect("a directory is made");
     let mut every_step = product_chain("every_step", (&runtime, &left, &right), true);
@@ -122,10 +120,8 @@ fn should_count_a_wait_a_step_for_a_chain_evaluated_every_step_and_one_for_a_cha
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_report_a_procedures_own_reason_when_it_cannot_run_or_prepare() {
-    if skip_without_metal("should_report_a_procedures_own_reason_when_it_cannot_run_or_prepare") {
-        return;
-    }
     let (runtime, left, right) = runtime_and_matrices();
     let report_directory = tempfile::tempdir().expect("a directory is made");
     for (fails_in_prepare, expected_reason) in [
@@ -148,10 +144,8 @@ fn should_report_a_procedures_own_reason_when_it_cannot_run_or_prepare() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_refuse_two_procedures_with_one_name() {
-    if skip_without_metal("should_refuse_two_procedures_with_one_name") {
-        return;
-    }
     let (runtime, left, right) = runtime_and_matrices();
     let report_directory = tempfile::tempdir().expect("a directory is made");
     let mut first = product_chain("same", (&runtime, &left, &right), false);

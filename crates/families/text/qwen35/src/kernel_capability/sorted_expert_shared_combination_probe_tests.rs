@@ -66,10 +66,9 @@ fn should_reject_an_empty_probe_output() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_pass_the_probe_on_this_machines_gpu() {
-    let Some(runtime) = probe_test_runtime("should_pass_the_probe_on_this_machines_gpu") else {
-        return;
-    };
+    let runtime = probe_test_runtime();
     assert_eq!(
         SortedExpertSharedCombinationProbe::new(&runtime).probe(),
         Ok(())

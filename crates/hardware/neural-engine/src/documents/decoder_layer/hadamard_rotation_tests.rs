@@ -10,7 +10,6 @@ use crate::graph_interface::GraphFeature;
 use crate::weights::half_precision::{
     f16_bits_slice_to_f32, f32_slice_to_f16_bits, f32_to_f16_bits,
 };
-use test_harness::{PlatformRequirement, skip_without};
 
 #[test]
 fn should_fold_each_blocks_signs_into_the_columns_of_the_hadamard_matrix() {
@@ -103,24 +102,20 @@ fn should_refuse_a_rotation_block_that_is_not_a_power_of_two() {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_match_the_matmul_rotation_on_one_channel_blocks() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_match_the_matmul_rotation_on_one_channel_blocks",
-    ) {
-        return;
-    }
     assert_stages_match_the_matmul(&[0.5, -0.25], &[1.0, -1.0], 1, 1);
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_match_the_matmul_rotation_on_a_short_block() {
-    if skip_without(
-        PlatformRequirement::CoreMl,
-        "should_match_the_matmul_rotation_on_a_short_block",
-    ) {
-        return;
-    }
     // Eight channels, two tokens, channel-major: each channel's tokens are adjacent.
     let activations = [
         0.4, -0.2, 0.7, 0.1, -0.5, 0.3, 0.8, -0.6, 0.2, 0.9, -0.4, 0.15, 0.55, -0.35, 0.05, -0.85,
