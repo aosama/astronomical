@@ -125715,15 +125715,6 @@
       "crate": "neural-engine"
     },
     {
-      "file": "crates/hardware/neural-engine/src/core_ml/error.rs",
-      "function": "native_error_text",
-      "line": 40,
-      "cyclomatic": 1.0,
-      "coverage": null,
-      "crap": 2.0,
-      "crate": "neural-engine"
-    },
-    {
       "file": "crates/hardware/neural-engine/src/core_ml/prediction.rs",
       "function": "CoreMlProgram::begin_prediction",
       "line": 130,
