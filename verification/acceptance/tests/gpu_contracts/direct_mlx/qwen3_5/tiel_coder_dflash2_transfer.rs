@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use serial_test::serial;
 use test_harness::test_run::TestRunContext;
 
+use super::dflash2_draft_tree_support::CODE_CELL;
 use super::dflash2_kept_per_round::{Cell, load_pair_within_active_memory};
-use super::dflash2_tree_oracle::CODE_CELL;
 use super::dflash2_tree_rounds::{MeasuredDecode, measure_plain_decode, measure_tree_decode};
 
 /// Active-memory cap for this sitting. The shared 30 GiB cap holds the
@@ -43,7 +43,7 @@ enum DraftingVerdict {
 }
 
 #[test]
-#[ignore = "loads the configured target and its drafter; run through cargo measure-tiel-dflash2-transfer"]
+#[ignore = "loads the configured target and its drafter; run through cargo measure tiel-dflash2-transfer"]
 #[serial]
 fn should_compare_plain_decode_with_a_three_node_draft_tree_on_the_configured_target() {
     assert!(

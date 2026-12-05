@@ -7,18 +7,18 @@
 //! than the route before it (the sorted-expert matmul for gate and for up,
 //! MLX's compiled SwiGLU, MLX's sorted `gather_qmm` for down), faster in 12
 //! of 12 rounds, with the same down outputs to the bit
-//! (`cargo measure-sorted-expert-tiled-layer-verdict`, M5 Pro, 2026-11-27);
+//! (`cargo measure sorted-expert-tiled-layer-verdict`, M5 Pro, 2026-11-27);
 //! 13.7% less over an 8,192-token chunk. At 6 bits, against MLX's own sorted
 //! route, 26.3% less at 2,048 tokens and 23.3% at 8,192, same bits; a served
 //! 2,048-token chunk of Tiel-Coder 35B-A3B oQ6e ran 7.1% faster with its
-//! final logits unchanged (`cargo measure-sorted-expert-matmul-served-chunk`).
+//! final logits unchanged (`cargo measure sorted-expert-matmul-served-chunk`).
 //! Gate/up tiles widen from 96 to 128 rows once the average rows an expert
 //! reach 96 (Automatic's 4,096-token MoE chunk on M5): −2.5% wall on 6-bit
 //! 35B shapes with the 64-row down tile kept
-//! (`cargo measure-tiel-6bit-tile-rows`). 2-bit group-64 stacks take the same
+//! (`cargo measure tiel-6bit-tile-rows`). 2-bit group-64 stacks take the same
 //! kernels. On Ornith 1.5 122B shapes at 4,096 tokens, four layers took 10.2%
 //! less GPU time than MLX's sorted route, faster in 12 of 12 rounds, with the
-//! same down outputs (`cargo measure-ornith-122b-tiled-expert-verdict`).
+//! same down outputs (`cargo measure ornith-122b-tiled-expert-verdict`).
 //! A draft verify stays on MLX's gather: a served 4-row round has 32
 //! assignments, under the 64-assignment sort floor, and these kernels want
 //! 32 rows an expert on average. The 122B block verify spent about 440 ms

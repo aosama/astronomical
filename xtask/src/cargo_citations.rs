@@ -9,10 +9,10 @@
 //! Only fenced code blocks and inline backtick spans are citations: prose such
 //! as "cargo runs the build" is not a command anyone would copy.
 //!
-//! A citation may name a family of aliases instead of one: `cargo measure-...`
-//! or `cargo measure-*` stands for "any alias that starts with `measure-`",
+//! A citation may name a family of aliases instead of one: `cargo test-...`
+//! or `cargo test-*` stands for "any alias that starts with `test-`",
 //! and holds while at least one alias does. The shell check could not express
-//! that and read the placeholder as a command called `measure`.
+//! that and read the placeholder as a command of its own.
 
 use std::path::Path;
 use std::process::Command;
@@ -63,7 +63,7 @@ const CITABLE_PLUGIN_COMMANDS: [&str; 2] = ["about", "clippy"];
 pub(crate) enum CitedCommand {
     /// `cargo build`: one command, which must exist.
     Exact(String),
-    /// `cargo measure-...`: any alias starting with this text.
+    /// `cargo test-...`: any alias starting with this text.
     AliasFamily(String),
 }
 

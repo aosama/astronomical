@@ -3,45 +3,38 @@
     "models": [
         {
             "model_id": "Ornith-1.5-9B-MLX-4bit-vision",
-            "memory_limits_gb": [],
-            "with_this_macs_own_memory": true,
-            "why": "A small model held fully in memory, as on most Macs: the engine's own speed with nothing streamed and no drafter.",
-            "why_no_other_limit": "One case is enough for it: the memory ladder is told by the 35B below."
+            "smallest_memory_limit_gb": 8,
+            "why": "A small model held in memory, as on most Macs: the engine's own speed with no drafter."
         },
         {
             "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
-            "memory_limits_gb": [8, 16, 24, 32],
-            "with_this_macs_own_memory": true,
-            "why": "A mixture-of-experts model with a DFlash2 drafter, and the home page's memory ladder: under 8 and 16 GB most of its experts are read from the SSD while it writes, and from 24 GB up the whole 22.9 GB model is in memory."
+            "smallest_memory_limit_gb": 8,
+            "why": "A mixture-of-experts model with a DFlash2 drafter, and the home page's memory ladder: under the small limits most of its experts are read from the SSD while it writes."
         },
         {
             "model_id": "Qwen3.8-27B-MLX-4bit-vision-DFLASH2",
-            "memory_limits_gb": [24, 32],
-            "with_this_macs_own_memory": false,
+            "smallest_memory_limit_gb": 24,
             "long_prompt_tokens": 1000,
             "why": "A dense model with a DFlash2 drafter, where drafting is fastest: the case a change of engine must not slow.",
-            "why_no_other_limit": "The maintainer reports it under 24 and 32 GB only: under less it is too slow to be worth using, so the figure would help nobody choose."
+            "why_not_under_less": "Under less than 24 GB it is too slow to be worth using, so the figure would help nobody choose."
         },
         {
             "model_id": "Ornith-1.5-122B-MLX-mixed-2bit-vision-DFLASH2",
-            "memory_limits_gb": [24, 32],
-            "with_this_macs_own_memory": false,
+            "smallest_memory_limit_gb": 24,
             "why": "The largest Ornith with its DFlash2 drafter, streaming experts from the SSD with the drafter loaded.",
-            "why_no_other_limit": "The maintainer reports it under 24 and 32 GB only: under less it is too slow to be worth using, so the figure would help nobody choose."
+            "why_not_under_less": "Under less than 24 GB it is too slow to be worth using, so the figure would help nobody choose."
         },
         {
             "model_id": "Tiel-Coder-35B-A3B-oQ6e-vision-MTP",
-            "memory_limits_gb": [],
-            "with_this_macs_own_memory": true,
-            "why": "A coding model that drafts with the multi-token-prediction head inside its own weight files, scoring drafts over the code draft vocabulary, held fully in memory.",
-            "why_no_other_limit": "One case is enough for it: it stands for the multi-token-prediction head, and the memory ladder is told by the 35B above."
+            "smallest_memory_limit_gb": 24,
+            "why": "A coding model that drafts with the multi-token-prediction head inside its own weight files, scoring drafts over the code draft vocabulary: streamed under 24 GB and held in memory under 32 GB.",
+            "why_not_under_less": "It stands for the multi-token-prediction head; a mixture-of-experts model under less than 24 GB is told by the 35B above."
         },
         {
             "model_id": "Qwen3.8-Flash-Next-4bit-mtp",
-            "memory_limits_gb": [24, 32],
-            "with_this_macs_own_memory": false,
+            "smallest_memory_limit_gb": 24,
             "why": "A model far larger than memory (105 GB on disk) with its own multi-token-prediction head, streamed throughout.",
-            "why_no_other_limit": "The maintainer reports it under 24 and 32 GB only: under less it is too slow to be worth using, so the figure would help nobody choose."
+            "why_not_under_less": "Under less than 24 GB it is too slow to be worth using, so the figure would help nobody choose."
         }
     ]
 }

@@ -10,7 +10,7 @@
 //! round; "faster" or "slower" only when the interval for the median
 //! difference excludes zero.
 //!
-//! Run with `cargo measure-row-exact-attention-verdict`. No model; a few minutes.
+//! Run with `cargo measure row-exact-attention-verdict`. No model; a few minutes.
 
 use std::path::Path;
 
@@ -132,7 +132,7 @@ fn mlx_attention(
 }
 
 #[test]
-#[ignore = "performance measurement on the GPU; run through cargo measure-row-exact-attention-verdict"]
+#[ignore = "performance measurement on the GPU; run through cargo measure row-exact-attention-verdict"]
 #[serial]
 fn should_give_a_verdict_on_row_exact_attention_against_mlx_at_the_dense_targets_shape() {
     let runtime = initialize_runtime();
@@ -225,7 +225,7 @@ fn shared_position_width(context_length: i32, row_count: i32) -> i32 {
 /// the wider chunk is not the default: a tree and its one-row step have to
 /// use the same chunk width or their bits diverge.
 #[test]
-#[ignore = "performance measurement on the GPU; run through cargo measure-row-exact-attention-verdict"]
+#[ignore = "performance measurement on the GPU; run through cargo measure row-exact-attention-verdict"]
 #[serial]
 fn should_race_a_1024_key_chunk_at_the_lengths_that_decided_it() {
     let runtime = initialize_runtime();

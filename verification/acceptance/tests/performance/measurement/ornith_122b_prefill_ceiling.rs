@@ -13,7 +13,7 @@
 //! compares with the arithmetic ceiling. The in-graph window is printed too,
 //! because on a wide multiply the two disagree.
 //!
-//! Run with `cargo measure-ornith-122b-prefill-ceilings`. No model; about
+//! Run with `cargo measure ornith-122b-prefill-ceilings`. No model; about
 //! two minutes.
 
 use std::path::Path;
@@ -130,7 +130,7 @@ pub(super) fn run_dense_projection(
 }
 
 #[test]
-#[ignore = "performance measurement on the GPU; run through cargo measure-ornith-122b-prefill-ceilings"]
+#[ignore = "performance measurement on the GPU; run through cargo measure ornith-122b-prefill-ceilings"]
 #[serial]
 fn should_report_the_ornith_122b_mixed_2bit_prefill_multiply_ceilings() {
     let runtime = initialize_runtime();

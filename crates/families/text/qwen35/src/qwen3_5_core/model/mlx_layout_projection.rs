@@ -6,12 +6,12 @@
 //! pass of 8 to 32 rows took this repository's row-batched kernel instead
 //! (92 to 96 ms). MLX 0.32.5 added its own kernels for 3 to 16 rows: the
 //! same passes now cost 62 ms at 8 rows and 61 ms at 16, and 101 ms at 32
-//! where the row-batched kernel takes 167 (`cargo measure-k-row-verify-cost`),
+//! where the row-batched kernel takes 167 (`cargo measure k-row-verify-cost`),
 //! so every pass goes to MLX.
 //!
 //! MLX's few-row kernels are fast but not row-exact: a row among four or
 //! more differs from the same row alone by a rounding step (`cargo
-//! measure-batched-kernel-row-exactness`). A model whose drafted reply must
+//! measure batched-kernel-row-exactness`). A model whose drafted reply must
 //! equal its plain one converts to register order, which costs the same at
 //! 8 to 16 rows and gives every row its one-row bits (issue #2599).
 

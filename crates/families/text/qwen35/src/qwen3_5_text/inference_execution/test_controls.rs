@@ -82,22 +82,6 @@ impl Qwen3_5EngineState {
         Ok(())
     }
 
-    fn set_every_route_brought_to_the_host_for_tests(
-        &self,
-        is_enabled: bool,
-    ) -> Result<(), InferenceEngineError> {
-        let loaded_model = self
-            .core
-            .model
-            .as_ref()
-            .ok_or_else(|| fatal_engine_error("cannot choose route stops before load"))?;
-        loaded_model
-            .reply_measurement
-            .brings_every_route_to_the_host
-            .set(is_enabled);
-        Ok(())
-    }
-
     fn set_hosted_drafter_writes_replies_for_tests(
         &self,
         is_enabled: bool,
@@ -273,13 +257,6 @@ pub trait Qwen3_5TextEngineTestControls {
         is_serving: bool,
     ) -> Result<(), InferenceEngineError>;
 
-    /// Makes every layer copy its route to the host, even a layer held
-    /// whole, so a measurement can price the stop on its own.
-    async fn set_every_route_brought_to_the_host_for_tests(
-        &self,
-        is_enabled: bool,
-    ) -> Result<(), InferenceEngineError>;
-
     /// Lets a hosted drafter write replies in draft rounds (the default) or
     /// keeps it loaded and silent, so the same engine writes the plain reply
     /// a drafted one is compared with.
@@ -427,16 +404,6 @@ impl Qwen3_5TextEngineTestControls for MlxInferenceEngine<Qwen3_5InferenceExecut
     ) -> Result<(), InferenceEngineError> {
         self.run_owner_test_operation(move |qwen_inference_execution| {
             qwen_inference_execution.set_draft_vocabulary_serving_for_tests(is_serving)
-        })
-        .await
-    }
-
-    async fn set_every_route_brought_to_the_host_for_tests(
-        &self,
-        is_enabled: bool,
-    ) -> Result<(), InferenceEngineError> {
-        self.run_owner_test_operation(move |qwen_inference_execution| {
-            qwen_inference_execution.set_every_route_brought_to_the_host_for_tests(is_enabled)
         })
         .await
     }

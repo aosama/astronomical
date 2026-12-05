@@ -131,7 +131,7 @@ fn layer_indexes_with_cold_experts(cold_expert_ids_by_layer: &[Vec<usize>]) -> V
     assert!(
         !layer_indexes.is_empty(),
         "the macos_file_cache holds every expert page of the model, so there is nothing cold to read; \
-         run a cold probe on this model first (cargo measure-cold-decode-residency-attribution) to evict them"
+         run a cold probe on this model first (cargo measure cold-decode-residency-attribution) to evict them"
     );
     layer_indexes
 }

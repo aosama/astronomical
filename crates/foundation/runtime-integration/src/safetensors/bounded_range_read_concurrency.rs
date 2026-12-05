@@ -192,7 +192,7 @@ static PIECE_READ_POOL: PieceReadPool = PieceReadPool::new();
 /// MLX's Load hands the reader one span per tensor; for a routed page it is
 /// one interval per selected expert. Reading those one after another kept the
 /// SSD at a queue depth of one per tensor. Measured through MLX on one
-/// 8-expert page (`cargo measure-cold-expert-page-reads`), read from the SSD
+/// 8-expert page (`cargo measure cold-expert-page-reads`), read from the SSD
 /// and from the macOS file cache respectively:
 ///
 /// | Model, page size | Serial | This reader |

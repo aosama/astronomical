@@ -6,9 +6,9 @@
 
 use serial_test::serial;
 
+use super::dflash2_draft_tree_support::CODE_CELL;
 use super::dflash2_journey_support::long_code_cell;
 use super::dflash2_kept_per_round::ENGINE_CHILDREN_PER_NODE;
-use super::dflash2_tree_oracle::CODE_CELL;
 use super::dflash2_tree_rounds::{decode_cells_with_trees, report_plain_decode};
 
 /// Node budgets for the depth sweep, from one draft a round to the trained
@@ -20,7 +20,7 @@ const SWEEP_SEED_COUNT: u64 = 2;
 /// every tree size and against chains as deep: where each drafter's kept
 /// tokens stop paying for the rows a round verifies.
 #[test]
-#[ignore = "loads a real target and its drafter; run through cargo measure-dflash2-tree-rounds"]
+#[ignore = "loads a real target and its drafter; run through cargo measure dflash2-tree-rounds"]
 #[serial]
 fn should_sweep_tree_sizes_and_chains_for_code_after_a_short_and_a_long_prompt() {
     for base_cell in [CODE_CELL, long_code_cell("long code 0.7", 700)] {
@@ -45,7 +45,7 @@ fn should_sweep_tree_sizes_and_chains_for_code_after_a_short_and_a_long_prompt()
 /// on code at 0.7 after a short and a long prompt: whether one to three more
 /// nodes keep enough extra tokens to pay for their rows.
 #[test]
-#[ignore = "loads a real target and its drafter; run through cargo measure-dflash2-tree-rounds"]
+#[ignore = "loads a real target and its drafter; run through cargo measure dflash2-tree-rounds"]
 #[serial]
 fn should_compare_three_to_six_node_trees_on_code() {
     for (label, base_cell) in [

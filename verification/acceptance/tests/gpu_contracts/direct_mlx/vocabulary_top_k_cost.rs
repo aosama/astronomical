@@ -9,7 +9,7 @@
 //! `vocabulary_top_k` alone at the row counts a round uses.
 //!
 //! Random bfloat16 logits; no model on disk. Run with
-//! `cargo measure-vocabulary-top-k-cost`. Seconds.
+//! `cargo measure vocabulary-top-k-cost`. Seconds.
 
 use std::time::Instant;
 
@@ -23,7 +23,7 @@ const KEPT_TOKEN_COUNT: i32 = 16;
 const CALLS_A_PASS: usize = 50;
 const TIMED_PASS_COUNT: usize = 11;
 /// Bytes a second the GPU reads in a large one-row multiply on this
-/// machine (`cargo measure-primitive-dispatch-cost`).
+/// machine (`cargo measure primitive-dispatch-cost`).
 const MEASURED_BYTES_A_SECOND: f64 = 290.0e9;
 
 fn top_k_runtime() -> MlxRuntime {

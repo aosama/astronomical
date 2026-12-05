@@ -134,7 +134,7 @@ fn should_ship_clef_flash_as_a_decision_model_with_its_head_and_limit() {
     assert!(description.contains("16,384 tokens") && description.contains("Text only"));
 }
 
-/// Clef's memory figure is the peak `cargo measure-clef-decision-latency`
+/// Clef's memory figure is the peak `cargo measure clef-decision-latency`
 /// printed after requests at the 16,384-token limit, not an estimate from
 /// the weight files. It is more than the files, which a forward pass works
 /// beside.

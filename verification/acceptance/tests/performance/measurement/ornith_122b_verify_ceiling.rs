@@ -10,7 +10,7 @@
 //!    projections (`RowBatchedMatmulKernels`), and a second check of sorted
 //!    2-bit `GatherQMM` at 4 and 8 rows.
 //!
-//! Run with `cargo measure-ornith-122b-verify-ceilings`. Under a minute.
+//! Run with `cargo measure ornith-122b-verify-ceilings`. Under a minute.
 
 use std::path::Path;
 
@@ -143,7 +143,7 @@ impl VerifyMultiplies<'_> {
 }
 
 #[test]
-#[ignore = "performance measurement on the GPU; run through cargo measure-ornith-122b-verify-ceilings"]
+#[ignore = "performance measurement on the GPU; run through cargo measure ornith-122b-verify-ceilings"]
 #[serial]
 fn should_report_the_ornith_122b_mixed_2bit_verify_multiply_ceilings() {
     let runtime = initialize_runtime();

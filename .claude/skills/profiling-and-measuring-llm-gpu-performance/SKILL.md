@@ -1,6 +1,6 @@
 ---
 name: profiling-and-measuring-llm-gpu-performance
-description: How to profile, measure, and explain GPU kernel and LLM inference speed in Astronomical. Use before measuring, comparing, profiling or speeding up anything that touches MLX, Metal kernels, prompt prefill, decode, draft-tree verification, or SSD expert streaming, before adding a timer, counter or measurement alias, and before running any speed test through the app or the REST API. Find the cause with the MLX performance profiler first and keep end-to-end runs for the very last step.
+description: How to profile, measure, and explain GPU kernel and LLM inference speed in Astronomical. Use before measuring, comparing, profiling or speeding up anything that touches MLX, Metal kernels, prompt prefill, decode, draft-tree verification, or SSD expert streaming, before adding a timer, counter or measurement, and before running any speed test through the app or the REST API. Find the cause with the MLX performance profiler first and keep end-to-end runs for the very last step.
 ---
 
 # Profiling and measuring LLM GPU performance: find out why, not only what
@@ -14,6 +14,8 @@ Follow `AGENTS.md` and `docs/glossary.md`; this skill adds how GPU kernel and LL
 A reply is the sum of many parts at different levels: Metal kernels, MLX graph evaluation and primitive dispatch overhead, hand-offs between the host and the GPU, SSD reads for streamed experts, `system_wired_governance` / `astro_expert_cache` memory policy, host bookkeeping, and what stays resident in memory. A timing taken at the REST API or in the app adds all of them together with the machine's temperature, the order of the runs, and the randomness of sampling. No amount of repeating it separates them.
 
 So every question about speed is answered with the **MLX performance profiler** (<https://github.com/aosama/mlx-performance-profiler>), at the level where the time is spent. It is in the repository as the crate `crates/tooling/mlx-performance-profiler`.
+
+Before writing a measurement, run `cargo measure --list`: it prints every measurement the repository already keeps, from `verification/measurements.yaml`, and `cargo measure NAME` runs one. The one you need may exist.
 
 ## Do not measure end to end to find something out
 
@@ -87,7 +89,7 @@ A kernel question never needs a model on disk. A policy question never needs a G
   - `system_wired_governance` eviction and wire-lag logs.
 - **A new way of serving reports itself**: how often it was tried, how often it served, and how often it gave way to the old path, by reason. Something that falls back silently cannot be measured.
 - **A stage must be runnable alone**, from a known starting state, so it can be handed to the profiler. When writing a hot path, write the seam with it.
-- **Measurement code is kept.** A comparison that answered a question becomes a named measurement alias in `.cargo/config.toml`, with a comment saying what it answers and how long it takes, so the answer can be checked again in seconds.
+- **A measurement is kept only while it guards something.** One that is run again whenever the code under it changes is an entry of `verification/measurements.yaml`, with one or two sentences saying what it answers and how long it takes: `cargo measure --list` prints them and `cargo measure NAME` runs one. Never add a cargo alias for it. An experiment that settled its question is deleted with its test once the finding is written where it was used: a code comment beside the constant or kernel it decided, or the dead-ends table of `developing-and-optimizing-gpu-kernels-and-operations`.
 
 ## Where the fix belongs
 

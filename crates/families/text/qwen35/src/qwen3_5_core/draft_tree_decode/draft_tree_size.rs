@@ -28,7 +28,7 @@
 //!   size alone. It waits on a priced round for that query group (#2962).
 //!
 //! What a larger tree keeps on code at temperature 0.7, on the 35B-A3B
-//! OptiQ 4-bit pair (`cargo measure-dflash2-tree-rounds`, the 3- to 6-node
+//! OptiQ 4-bit pair (`cargo measure dflash2-tree-rounds`, the 3- to 6-node
 //! comparison; tokens a round, the bonus token included):
 //!
 //! | Nodes | After a short prompt | After a long prompt |

@@ -162,7 +162,7 @@ fn highest_logit_token(pair: &JourneyPair, logits: &MlxArray) -> u32 {
 /// copies seated from the pair's kept state, the second after the first had
 /// written its rows: every run must choose the same tokens.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-kept-prompt-state"]
+#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure dflash2-kept-prompt-state"]
 #[serial_test::serial]
 fn should_decode_the_same_tokens_from_a_kept_prompt_as_from_a_fresh_read() {
     const GREEDY_STEP_COUNT: usize = 32;

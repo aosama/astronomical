@@ -1,0 +1,285 @@
+# The measurements `cargo measure NAME` runs, and `cargo measure --list` prints.
+#
+# One entry a measurement, stating only what differs: the invocation they
+# share is written once, in xtask/src/measure_catalog.rs. A measurement
+# guards something and is run again when the code under it changes; an
+# experiment that settled its question is deleted with its test, never kept
+# here. Fields: name, description, test (the test target), filter, and when
+# they are not the usual ones: package, lib, features, exact,
+# case_budget_seconds, builds_workspace_binaries.
+measurements:
+  - name: laya-decision-latency
+    description: "Laya decision latency: the median of 20 requests with 1, 5 and 10 questions at the checkpoint's token limit. Asserts nothing; a few seconds after the build."
+    test: "installed_model_contracts"
+    filter: "should_measure_laya_decision_latency_at_the_token_limit"
+  - name: clef-decision-latency
+    description: "Clef decision latency: the median of 3 requests with 1, 5 and 10 questions at the 16,384-token sequence limit, with peak MLX memory. Asserts nothing."
+    test: "installed_model_contracts"
+    filter: "should_measure_clef_decision_latency_at_the_sequence_limit"
+    case_budget_seconds: 1800
+  - name: kev-decision-latency
+    description: "Kev decision latency: one request each with 1, 5 and 10 questions at the 65,536-token state limit, with the prefill rate and peak MLX memory. Up to an hour."
+    test: "installed_model_contracts"
+    filter: "should_measure_kev_decision_latency_at_the_state_limit"
+    case_budget_seconds: 3600
+  - name: memory-fill-speed
+    description: "MLX-only memory-fill speed probe (#2221): times fixed work as MLX fills towards its limit. Needs the memory-contract probe binary; name one test with --filter, since MLX fixes its limit once a process."
+    test: "memory_contracts"
+    features: ["direct-mlx", "mlx-memory-contract-probe"]
+    exact: true
+    case_budget_seconds: 900
+  - name: dflash2-round-cost
+    description: "Where one DFlash2 draft-and-verify round's time goes on the dense 27B pair, stage by stage, beside a plain one-row step. Asserts nothing; about 10 seconds after the pair loads."
+    test: "direct_mlx"
+    filter: "should_measure_where_a_drafted_round_spends_its_time_on_the_27b"
+  - name: dflash2-round-cost-long-prompt
+    description: "The same stage split after the long coding prompt: whether the verify grows with the history. Asserts nothing."
+    test: "direct_mlx"
+    filter: "should_measure_one_drafted_round_after_a_long_prompt"
+    case_budget_seconds: 900
+  - name: dflash2-kept-per-round
+    description: "Tokens kept a verify round by the DFlash2 drafter on the dense 27B pair, on code at temperature 0.7 after a short and a long prompt. Needs about 22 GB free; about a minute."
+    test: "direct_mlx"
+    filter: "dflash2_kept_per_round"
+  - name: dflash2-kept-prompt-state
+    description: "Proves a decode seated from a kept prompt state chooses the same tokens as one that read the prompt itself. Same pair; under a minute."
+    test: "direct_mlx"
+    filter: "kept_prompt_state"
+  - name: dflash2-tree-rounds
+    description: "Draft-tree rounds end to end on the 27B pair: kept a round, decode speed, a round's time by stage, and on a mixture-of-experts target the tree-size ladder. About three minutes, or one test with --filter."
+    test: "direct_mlx"
+    filter: "dflash2_tree_round"
+  - name: tiel-dflash2-transfer
+    description: "Plain one-token decode against the 3-node tree a mixture-of-experts target serves, order flipped after a rest, with a verdict. Needs --configuration naming a target with its drafter in `drafter/`."
+    test: "direct_mlx"
+    filter: "tiel_coder_dflash2_transfer::should_compare_plain_decode_with_a_three_node_draft_tree"
+    case_budget_seconds: 900
+  - name: dflash2-row-exactness
+    description: "Whether a verified draft row gives the target's own one-token step's logits, by chain, tree and layer (#2599). Takes another target with --configuration."
+    test: "direct_mlx"
+    filter: "dflash2_row_exactness"
+  - name: dflash2-verify-pass-profile
+    description: "Where one draft round's verify pass spends its GPU time, kernel by kernel, through the MLX performance profiler (#2601)."
+    test: "direct_mlx"
+    filter: "one_draft_rounds_verify_pass_kernel_by_kernel"
+  - name: batched-kernel-row-exactness
+    description: "Whether MLX's quantized matmul and attention give a row the same bits inside a window of 2 to 16 rows as alone. No model; a few seconds."
+    test: "direct_mlx"
+    filter: "batched_kernel_row_exactness"
+  - name: tree-attention-context-cost
+    description: "MLX attention alone at the 35B-A3B's shape over 1,024 to 65,536 stored keys, with and without a tree verify's mask. No model; seconds."
+    test: "direct_mlx"
+    filter: "tree_attention_context_cost"
+  - name: row-exact-tree-attention
+    description: "The row-exact tree attention kernel: every row equal to its one-row step bit for bit, then its time against MLX's attention over 1,024 to 65,536 keys. No model; seconds."
+    test: "direct_mlx"
+    filter: "row_exact_tree_attention"
+  - name: vocabulary-top-k-cost
+    description: "What finding the best tokens of a vocabulary-wide row costs, one call alone and fifty overlapped, at 1 to 16 rows. No model; seconds."
+    test: "direct_mlx"
+    filter: "vocabulary_top_k_cost"
+  - name: primitive-dispatch-cost
+    description: "What one GPU primitive costs when its tensor is small, and a one-row 4-bit weight multiply at a reply token's shapes: the floor of a token's fixed cost. No model; seconds."
+    test: "direct_mlx"
+    filter: "primitive_dispatch_cost"
+  - name: graph-host-step
+    description: "What looking at each layer's routes on the host costs a streamed reply token: an evaluation ended at every layer against a host step inside the graph. No model; seconds."
+    test: "direct_mlx"
+    filter: "direct_mlx::graph_host_step_cost::should_price_a_host_stop_a_layer_against_a_step_inside_the_graph"
+    exact: true
+  - name: k-row-verify-cost
+    description: "What a verify pass over K drafted rows costs against one row, at the dense 27B's 4-bit projection shapes for K from 1 to 128. Needs about 6 GB of GPU memory; no model; about 15 seconds."
+    test: "performance_measurement"
+    filter: "k_row_verify_cost"
+    features: ["direct-mlx", "performance-measurement"]
+    builds_workspace_binaries: true
+  - name: register-order-verdict
+    description: "MLX's layout against register order at the 27B's projection shapes, as profiler verdicts (#2601). No model; about two minutes."
+    test: "performance_measurement"
+    filter: "register_order_layout_verdict"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 300
+    builds_workspace_binaries: true
+  - name: register-order-slice-verdict
+    description: "How many input slices the register-ordered kernel should split each dense 27B projection into, as profiler verdicts (#2601). No model; twenty seconds."
+    test: "performance_measurement"
+    filter: "each_slice_count_for_the_dense_27b_shapes"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 240
+    builds_workspace_binaries: true
+  - name: row-exact-attention-verdict
+    description: "The dense 27B's full attention at 1, 8 and 16 rows after 2,048 to 61,440 stored tokens, row-exact kernel against MLX (#2601, #2917). No model; a few minutes."
+    test: "performance_measurement"
+    filter: "row_exact_attention_against_mlx"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 600
+    builds_workspace_binaries: true
+  - name: tf32-float32-matmul-verdict
+    description: "What forbidding TF32 costs a float32 matmul, reported by the MLX performance profiler's own test."
+    package: "mlx-performance-profiler"
+    lib: true
+    filter: "should_report_the_float32_matmul_cost_of_forbidding_tf32"
+  - name: sorted-expert-matmul-verdict
+    description: "Astronomical's sorted-expert 4-bit matmul against MLX's gather_qmm at a 35B-A3B prompt chunk's gate and down projections: fails on any differing bit, then a verdict a shape. No model; about a minute."
+    test: "performance_measurement"
+    filter: "sorted_expert_matmul_against_mlx_gather_qmm"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 180
+    builds_workspace_binaries: true
+  - name: sorted-expert-token-rows-verdict
+    description: "A 35B-A3B expert layer's gate and up read straight from the token rows against a sorted copy and MLX's gather_qmm: fails on any differing bit, then a verdict. No model; under a minute."
+    test: "performance_measurement"
+    filter: "gate_and_up_from_token_rows_against_the_sorted_copy"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 120
+    builds_workspace_binaries: true
+  - name: sorted-expert-tiled-layer-verdict
+    description: "A 35B-A3B prompt chunk's routed experts through the tiled sorted-expert kernels against the route each width took before them: fails on any differing bit, then a verdict. No model; under three minutes."
+    test: "performance_measurement"
+    filter: "tiled_routed_experts_against"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 120
+    builds_workspace_binaries: true
+  - name: ornith-122b-tiled-expert-verdict
+    description: "One Ornith 122B mixed-2bit layer's routed experts at 4,096 tokens: the 2-bit tiled kernels against MLX's sorted gather. Fails on any differing bit. No model; about two minutes."
+    test: "performance_measurement"
+    filter: "ornith_122b_2bit_tiled_routed_experts_against"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 180
+    builds_workspace_binaries: true
+  - name: tiel-6bit-tile-rows
+    description: "Tile-schedule races at the 6-bit 35B-A3B's shapes against the served 96-row and 64-row tiles. No model; about a minute."
+    test: "performance_measurement"
+    filter: "6bit_35b_"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 180
+    builds_workspace_binaries: true
+  - name: sorted-expert-matmul-served-chunk
+    description: "A served 2,048-token prompt chunk on an installed mixture-of-experts pack, sorted-expert kernels against MLX's route: fails if the final logits change in any bit, then a verdict. Needs --configuration; about a minute."
+    test: "prism_hadamard"
+    filter: "should_give_a_verdict_on_the_sorted_expert_matmul_in_a_served_chunk$"
+    case_budget_seconds: 240
+  - name: sorted-expert-matmul-served-chunk-4096
+    description: "The same race at a 4,096-token chunk, where gate and up tiles widen to 128 rows. Needs --configuration; about two minutes."
+    test: "prism_hadamard"
+    filter: "served_4096_token_chunk"
+    case_budget_seconds: 240
+  - name: draft-output-head-rows-verdict
+    description: "What a multi-token-prediction head's draft step pays for the 8-bit output head, with a verdict for each way of making it cheaper. No model; about a minute."
+    test: "performance_measurement"
+    filter: "should_give_a_verdict_on_a_cheaper_draft_output_head"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 300
+    builds_workspace_binaries: true
+  - name: ternary-prompt-projection-verdict
+    description: "Where a 2-bit folded ternary projection over a 2,048-token chunk stands against dense float16 arithmetic, at Bonsai 2.5's shapes, with verdicts. No model; about 25 seconds."
+    test: "performance_measurement"
+    filter: "ternary_prompt_projections"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 120
+    builds_workspace_binaries: true
+  - name: ornith-122b-prefill-ceilings
+    description: "Where the Ornith 122B mixed-2bit prompt multiplies sit against the arithmetic and bandwidth ceilings, at 2,048 and 4,096 tokens. No model; about two minutes."
+    test: "performance_measurement"
+    filter: "should_report_the_ornith_122b_mixed_2bit_prefill_multiply_ceilings"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 240
+    builds_workspace_binaries: true
+  - name: ornith-122b-verify-ceilings
+    description: "Where one Ornith 122B decode or draft-verify layer spends its GPU time at 1, 4 and 8 rows. No model; under a minute."
+    test: "performance_measurement"
+    filter: "should_report_the_ornith_122b_mixed_2bit_verify_multiply_ceilings"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 180
+  - name: ornith-35b-kernel-ceilings
+    description: "Kernel ceilings for the 35B-A3B's mixed-precision layer shapes, tiled prefill and verify, through the MLX performance profiler. No model."
+    test: "performance_measurement"
+    filter: "should_profile_ornith_35b_optiq_prefill_and_verify_kernel_ceilings"
+    features: ["direct-mlx", "performance-measurement"]
+  - name: prefill-chunk-breakdown
+    description: "Where one prompt chunk's GPU time goes, kernel by kernel, on one linear-attention and one full-attention layer over 2,048 tokens. Needs --configuration; read the second run; under a minute."
+    test: "prism_hadamard"
+    filter: "should_break_down_one_prompt_chunk_layer_by_kernel"
+    case_budget_seconds: 110
+  - name: prefill-between-layers
+    description: "The time a 512-token prompt chunk spends between its layers, with the GPU's idle time. Meaningful on a dense pack only. Needs --configuration; under a minute."
+    test: "prism_hadamard"
+    filter: "should_measure_the_time_a_chunk_spends_between_layers"
+    case_budget_seconds: 110
+  - name: prefill-served-chunk
+    description: "A served 2,048-token prompt chunk timed whole, with the GPU's busy and idle time and its hand-offs. Needs --configuration; 25 seconds on the 35B-A3B, over two minutes on a dense 27B."
+    test: "prism_hadamard"
+    filter: "should_measure_a_served_chunk_whole"
+    case_budget_seconds: 170
+  - name: paged-prefill
+    description: "The paged prefill measurements of a streamed mixture-of-experts model. Needs --configuration."
+    test: "performance_measurement"
+    filter: "paged_prefill"
+    features: ["direct-mlx", "expert-paging", "performance-measurement"]
+    builds_workspace_binaries: true
+  - name: cold-expert-page-reads
+    description: "Routed-expert page reads from the SSD, not the macos_file_cache, through MLX: the stock page load against five expert-major Atlas read shapes. Needs about 13 GB of scratch space."
+    test: "direct_mlx"
+    filter: "should_time_cold_routed_pages_through_mlx_for_stock_and_atlas_layouts"
+  - name: fetching-layer-stages
+    description: "One fetching layer's work stage by stage on pages the macos_file_cache does not hold, as milliseconds a layer and a token. Same configuration and scratch space as cold-expert-page-reads."
+    test: "direct_mlx"
+    filter: "should_time_one_fetching_layer_stage_by_stage"
+  - name: expert-fetch-size
+    description: "The native record reader filling table slots at fetch sizes of 1 to 16 experts from cold pages: what a request to storage costs against what a byte costs. Same configuration and scratch space."
+    test: "direct_mlx"
+    filter: "should_time_the_native_reader_at_each_fetch_size"
+  - name: decode-residency-attribution
+    description: "Where a streamed reply token's time goes: wall time, route copies to the host and storage reads a token. Use it before and after any residency change. Needs --configuration with the model and its MLX limit."
+    test: "installed_model_contracts"
+    filter: "should_attribute_decode_token_time_to_route_copies_and_storage_reads"
+  - name: cold-decode-residency-attribution
+    description: "The same probe with the model's files kept out of the macos_file_cache for the whole run: what the reads cost on a Mac whose memory is the limit."
+    test: "installed_model_contracts"
+    filter: "should_attribute_decode_token_time_with_a_cold_file_cache"
+  - name: expert-misses
+    description: "Misses of the astro_expert_cache a reply token, on two recorded code workloads at temperature 0.7, writing routes and a case file for the replay lab. Needs --configuration."
+    test: "installed_model_contracts"
+    filter: "should_count_expert_misses_while_recording"
+  - name: dropped-tables-while-drafting
+    description: "Tables the astro_expert_cache drops when a drafted reply is followed by a new prompt, with the governor's account behind each drop. About a minute."
+    test: "installed_model_contracts"
+    filter: "should_count_dropped_tables_while_drafting_as_served"
+    case_budget_seconds: 170
+  - name: expert-misses-speed
+    description: "Expert misses beside decode speed on the same workloads, without recording routes. Needs --configuration."
+    test: "installed_model_contracts"
+    filter: "should_count_expert_misses_and_decode_speed"
+  - name: draft-vocabulary-rounds
+    description: "What the draft vocabulary changes in a drafted reply's rounds, on one loaded model with a multi-token-prediction head. Needs --configuration; several minutes."
+    test: "installed_model_contracts"
+    filter: "should_report_drafted_rounds_with_and_without_the_draft_vocabulary"
+    case_budget_seconds: 700
+  - name: dense-reply-token-verdict
+    description: "What two choices cost a dense model's reply token (#2585), as profiler verdicts: submitting every three layers against one graph a token, and embedding rows from the SSD against the table in memory. Needs --configuration."
+    test: "installed_model_contracts"
+    filter: "should_give_verdicts_on_how_a_dense_reply_token_is_built"
+    case_budget_seconds: 400
+  - name: neural-engine-prompt-reading
+    description: "Neural Engine prompt reading (#2585): a dense model reads a 5,000-token code prompt with its programs attached, then on the GPU alone. Building takes about five minutes with no prepared copy."
+    test: "installed_model_contracts"
+    filter: "should_read_a_long_prompt_with_"
+    case_budget_seconds: 560
+  - name: paging-submission-intervals
+    description: "One cell of the graph-submission interval comparison on a streamed mixture-of-experts model. Needs --configuration with a `paging_experiment` object."
+    test: "performance_measurement"
+    filter: "should_measure_serving_rates_for_the_configured_graph_submission_intervals"
+    features: ["direct-mlx", "expert-paging", "performance-measurement"]
+    builds_workspace_binaries: true
+  - name: prism-shared-core-reply-token
+    description: "Where one reply token of a folded ternary pack goes on the shared core (#2653), as the profiler's page and JSON. Needs --configuration; about a minute."
+    test: "prism_hadamard"
+    filter: "shared_core_reply_token"
+  - name: prism-stacked-sibling-projections
+    description: "Whether one 2-bit matmul over a folded pack's stacked gate and up projections beats one matmul each, as profiler verdicts (#2653). Under a minute."
+    test: "prism_hadamard"
+    filter: "stacked_sibling_projection"
+  - name: dflash2-10gb-stage-breakdown
+    description: "Cold 10 GB DFlash2 stage breakdown on the coding fixture: draft, verify, pick, keep, lookups and astro_expert_cache state. Needs --configuration with the model and its MLX limit."
+    test: "installed_model_contracts"
+    filter: "should_attribute_cold_dflash2_prefill_and_decode_stages_on_coding_fixture"

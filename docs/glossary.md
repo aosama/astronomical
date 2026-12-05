@@ -105,7 +105,7 @@ macOS wires (pins in memory) what the graphics processor works on, and its kerne
 
 - After every measured step the engine reads the system's wired total and moves the ledger account `system_wired_reserve_bytes` by how far the total is over or under the line. The reserve comes out of what would otherwise be kept experts, shrinks to what fits, and is zero on a Mac with room to spare.
 - The memory limit a person sets keeps its full range. Near its top the engine uses a little less than the limit allows, and Observatory shows how much as "Left free for macOS and other apps".
-- The MLX-only probe `cargo measure-memory-fill-speed` measures the line without any Astronomical engine code.
+- The MLX-only probe `cargo measure memory-fill-speed` measures the line without any Astronomical engine code.
 
 ## On screen
 

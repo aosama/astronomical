@@ -10,7 +10,7 @@
 //! another (candidate), at 16 rows and at 1, over sixteen distinct copies so
 //! a pass reads DRAM.
 //!
-//! Run with `cargo measure-register-order-slice-verdict`. No model; about
+//! Run with `cargo measure register-order-slice-verdict`. No model; about
 //! twenty seconds.
 
 use mlx_bridge::MlxArray;
@@ -28,7 +28,7 @@ const SWEPT_ROW_COUNTS: [i32; 2] = [16, 1];
 const REPORT_SUBDIRECTORY: &str = "register-order-slice-verdict";
 
 #[test]
-#[ignore = "performance measurement on the GPU; run through cargo measure-register-order-slice-verdict"]
+#[ignore = "performance measurement on the GPU; run through cargo measure register-order-slice-verdict"]
 #[serial]
 fn should_give_a_verdict_on_each_slice_count_for_the_dense_27b_shapes() {
     let fixture = ProjectionVerdictFixture::prepare(2_601, REPORT_SUBDIRECTORY);

@@ -9,7 +9,7 @@
 // kernel once per row (up to 12 rows) or a 32-row matrix-unit tile with no
 // split along the input, which measured 3.85x one row for 16 rows over the
 // Qwen3.8 27B's projections and 5 to 6x on its narrow 5,120-wide outputs
-// (cargo measure-k-row-verify-cost). This kernel reads each weight group once
+// (cargo measure k-row-verify-cost). This kernel reads each weight group once
 // for all rows and splits long inputs across simdgroups. The matrix units
 // multiply the raw 4-bit codes (uint4b_format, which is MLX's packed nibble
 // order) by the bf16 rows; the affine dequantization is applied after the

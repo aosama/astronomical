@@ -19,9 +19,9 @@
 //! not a measurement; the speed cases serve the long code reply with
 //! attribution off and is the one to read tokens per second from.
 //!
-//! Run the recordings with `cargo measure-expert-misses` and the speed cases
+//! Run the recordings with `cargo measure expert-misses` and the speed cases
 //! (the `macos_file_cache` evicted, then warm) with
-//! `cargo measure-expert-misses-speed`, each with `--configuration PATH`
+//! `cargo measure expert-misses-speed`, each with `--configuration PATH`
 //! whose `model_directory`, `paging_experiment.maximum_mlx_memory_gigabytes`
 //! and optional `evidence_directory` set the case.
 

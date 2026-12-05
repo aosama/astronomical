@@ -1,317 +1,86 @@
 [build]
-# Warnings are defects: every Cargo compilation must fail on the first
-# warning instead of letting it scroll past and rot. `build.warnings` scopes
-# the deny to workspace crates, unlike rustflags = ["-D", "warnings"] which
-# would also hard-fail on any warning emitted by third-party dependencies.
+# Warnings are defects. `build.warnings` denies them in workspace crates only;
+# rustflags `-D warnings` would also fail on third-party crates.
 warnings = "deny"
 
-# Build parallelism deliberately stays at Cargo's default: `build.jobs`
-# defaults to the logical CPU count, so any literal value could only cap
-# parallelism (and would hardwire a machine-specific core count). The
-# nightly parallel rustc front-end was measured and rejected: wall time
-# within noise, higher CPU, and a split of the sccache keys.
-
 [alias]
-# Every alias is written as one string, never as a TOML array. Cargo merges
-# config files from every ancestor directory and JOINS array values across
-# them, while a string from the nearest file replaces the ancestors' value;
-# an array alias would double whenever an ancestor .cargo/config.toml
-# defines the same alias, repeating it into a broken command.
+# Write every alias as one string, never an array: cargo joins arrays across
+# ancestor config files, which would repeat the command.
 #
-# Lane vocabulary: "integration" is the scripted, deterministic test kind
-# (no network, no real model artifacts). Acceptance lanes run real-model
-# journeys — `#[ignore]`d, serial (`--test-threads=1`), Apple-Silicon only —
-# and take an optional `--configuration PATH` for explicit inputs; the
-# per-journey parameters and findings live with those tests, not here.
+# This file holds daily commands, CI lanes and catalog entry points, one short
+# comment each. How to use a test or measurement is documented beside its code.
 
-# Every package's integration_tests binary plus lib unit tests.
-# The lane aliases below list no packages: each package declares its lanes in its
-# own Cargo.toml under [package.metadata.astronomical] test-lanes, and
-# `cargo xtask lane-cargo ALIAS` builds the command from those declarations
-# (issue #2473, Step 6). Adding a crate to a lane edits only that crate's
-# manifest, and a package that declares no lanes fails instead of being skipped.
-# test-integration and the three nextest archives share the integration lane:
-# cargo unifies features per command, so a different list recompiles what the CI
-# build step just compiled (49 crates and about 36 seconds when they differed).
+# Lanes: packages declare theirs in Cargo.toml ([package.metadata.astronomical]
+# test-lanes) and `cargo xtask lane-cargo ALIAS` builds the command.
 test-integration = "xtask lane-cargo test-integration"
 
-# Most of that selection through cargo-nextest (one process per test, so process-global
-# state cannot leak between tests), for local runs; it leaves out the REST contract,
-# E2E and Neural Engine research packages. CI uses the archives below instead.
+# The integration lane through cargo-nextest, one process a test.
 nextest-integration = "xtask lane-cargo nextest-integration"
 
-# Portable nextest archives for the CI build/test split; each selection must
-# stay identical to the selection the compile step builds through the cargo
-# aliases above (the workflow lane contract pins that equality).
+# Portable nextest archives for CI's build/test split.
 nextest-archive-integration = "xtask lane-cargo nextest-archive-integration"
 nextest-archive-rest-api = "xtask lane-cargo nextest-archive-rest-api"
 nextest-archive-e2e = "xtask lane-cargo nextest-archive-e2e"
 
-# The shared fixture registry and leaf-id contracts (test-fixtures), plus the
-# independent FLUX reference-oracle unit coverage (flux-reference-oracle), which
-# pulls in base64/image/sha2 only for this lib build.
+# Shared fixture registry contracts and the FLUX reference-oracle unit tests.
 test-test-harness-fixtures = "test --no-fail-fast -p test-harness --features test-fixtures,flux-reference-oracle --lib"
 
-# The REST contract and daemon rest_api_tests binaries.
+# REST contract and daemon REST tests.
 test-rest-api = "test --no-fail-fast -p rest-contract -p astronomical-daemon --test rest_api_tests"
 
-# The root whole-product journeys (verification/e2e) that spawn the real
-# astronomicald binary; build the daemon first:
-# cargo build --bins -p astronomical-daemon.
+# Whole-product journeys that start the real daemon binary.
 test-e2e = "test --no-fail-fast -p astronomical-e2e --test e2e"
 
-# The macOS packaging contracts of `cargo xtask app package` (signing
-# plans, Cargo arguments, bundle layout, plist checks for every channel, the
-# two-process bundle and its app group); runs in the required macOS CI check.
-# It selects every xtask test module whose name starts with `app_package`, so
-# a new packaging test file must keep that prefix to stay in the lane.
+# macOS packaging contracts of `cargo xtask app package`.
 test-app-builder = "test -p xtask --bin xtask app_package"
 
-# Both lanes together; run this before committing.
+# Integration and REST lanes together.
 test-integration-and-rest = "xtask lane-cargo test-integration-and-rest"
 
-# The decision-model contract crate on its own: typed questions, validation,
-# calibration, typed answers and the Laya prompt layout, pinned to the
-# reference implementation by checked-in golden vectors. Pure Rust with no
-# graphics processor, model or network; about a second to run. The same tests
-# also run in the integration lanes above. The golden vectors are regenerated
-# with crates/contracts/decision-contract/tests/fixtures/generate_laya_golden_reference_vectors.py
-# under a Python environment that has the reference package installed.
+# Decision models: contract crate, calibration and head training, GPU training loop.
 test-decision-contract = "test -p decision-contract"
-# Decision-model calibration and head training on a person's own labelled
-# examples: the examples format, the split by state, temperature fitting,
-# judging each fit and training, the CPU heads that serve as the GPU trainer's
-# oracle, and the proven copy of a model folder. Pure Rust on the CPU with
-# no model or graphics processor; a second or two to run. The
-# `astronomical decision calibrate` and `decision train` verbs drive it end
-# to end.
 test-decision-training = "test -p decision-training"
-# The GPU training loop that runs inside the inference worker: the stepped
-# job (check, train, score), runs and early stopping, each family's final
-# layers' forward and backward pass, the precise (TF32-safe) matrix product,
-# the objective and the anchored optimizer, all against the CPU oracle, plus
-# a synthetic positive control. Needs MLX and the graphics processor (the
-# tests are #[serial]); under a second once built. The whole journey runs
-# live with `astronomical decision train EXAMPLES --output DIR --model ID`
-# against the Development instance.
 test-decision-gpu-training = "test -p decision-models --features direct-mlx --lib decision_models::training"
-# The release of outgrown attention slabs between reply tokens: without it
-# the `mlx_buffer_cache` gains the whole attention state every growth step
-# and wired memory climbs to the system ceiling during a long reply. Needs
-# MLX and the graphics processor (the tests are #[serial]); under a second
-# once built.
+
+# Attention slabs released between reply tokens.
 test-reply-token-reclaim = "test -p text-generation --features direct-mlx --lib reply_token_mlx_buffer_cache_reclaim"
-# Whole-model training (`decision train --whole-model`): MLX's own gradients
-# through every operation Laya's forward pass uses (an 8-bit projection with
-# an add-on, rotary embedding, masked attention, exact GELU), the micro-batch
-# objective against final-layer training's hand-written gradient, the add-on
-# layout and starting values, the add-on path every linear layer takes, and
-# how serving's passes are regrouped so trained scores compare with served
-# ones, and the parts of recomputing layers for a text too long for a pass
-# (issue #2299) that need no model. Needs MLX (#[serial]), on the graphics
-# processor on macOS and the CPU elsewhere; about a second.
-# The whole journey runs live with `astronomical decision train EXAMPLES
-# --whole-model --output DIR --model laya-MLX-8bit` against Development, on
-# at least 1000 labelled questions about 100 states.
-# The linear add-on tests live in model-primitives (issue #2340) and the
-# regrouping of served passes in the laya crate (`served_batches`, since each
-# decision family got its own crate in #2535), so all three packages run with
-# their direct-MLX feature. Filters name modules, not crates: `laya::...`
-# would match nothing inside the laya crate itself (issue #2686).
+
+# Whole-model decision training (`decision train --whole-model`).
 test-decision-whole-model-training = "test -p decision-models -p model-primitives -p laya --features decision-models/direct-mlx,model-primitives/direct-mlx,laya/direct-mlx --lib -- adapter_training linear_adapters decision_adapters served_batches"
 
-# Vision tower journeys against real public Hugging Face repositories: whether a
-# repository has a tower, and whether a tower shares a text model's base. They
-# read headers and a few small tensors, never whole weights, and need the network,
-# so they are #[ignore]d and absent from the lanes above; seconds to run. The unit
-# tests beside the source use small local fixtures and run in the lanes above.
-# Try it by hand with `astronomical vision inspect organization/name`,
-# `astronomical vision match TEXT_MODEL TOWER_MODEL`, and
-# `astronomical vision add TEXT_FOLDER --tower TOWER_MODEL --output DIR`.
+# Vision tower journeys against public Hugging Face repositories (network).
 test-vision-tower-hub = "test -p vision-tower --test integration_tests -- --ignored"
 
-# Dense placement contracts on installed models (issue #1985): the text
-# weights startup placement compares with the MLX limit, on the streamed_dense
-# build and the dense_vision Bonsai 9B pack (each with its vision tower and
-# auxiliary tensors left out). They read headers only, so they take under a second, but need
-# both roles discoverable from the Development model_directories.
+# Dense models on installed packs (#1985, #2568, #2585, #2681): placement, live
+# memory limit, register order, checkpoint parity, prompt memory.
 test-dense-text-weights = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter dense_text_weights"
-
-# Live memory limit during a reply (issue #2681): each guard model replies to a
-# Shakespeare prompt twice, once with its limit fixed and once with it raised
-# between prompt chunks, lowered back after eight tokens and asked to drop to
-# 1 GB after sixteen (refused). The greedy tokens must match, memory must
-# settle under the lowered limit, and the refusal must name the memory needed.
-# Models are the resident_sparse_moe, small_sparse_moe_streaming,
-# streamed_dense and dense_drafting roles; about forty seconds for all four.
 test-live-memory-limit-during-reply = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 240 --filter should_keep_the_greedy_reply_when_the_limit_moves"
-# Kept dense layers in register order (issues #2568, #2585): one load of the
-# Ornith 1.5 9B 4-bit model with half its layers kept answers a Shakespeare prompt
-# before and after the kept layers convert; the replies must begin alike, a layer a
-# forward holds must be left alone, and converting twice must find nothing.
-# About fifteen seconds.
 test-dense-kept-layer-register-order = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter should_begin_the_same_reply_with_kept_layers_in_register_order"
-# The engine's fused expert combination on a served
-# mixture-of-experts model (#2585): one load answers the Shakespeare prompt
-# with the two-step combination and with the fused one; replies and every
-# logit's bits must be equal. Under a minute.
 test-streaming-fused-expert-combination = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter with_the_fused_expert_combination"
-
-# Dense layer-major checkpoint parity (issue #1985): one Shakespeare prompt
-# prefilled layer by layer and chunk by chunk over the engine's span plan, at
-# 0 and 8 kept layers, must publish identical astro SSD prompt cache boundary state at
-# the same positions. About fifteen seconds.
 test-dense-checkpoint-parity = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter should_publish_the_chunk_path_astro_ssd_prompt_cache_state_from_a_layer_major_prefill"
-
-# Expert layer-at-a-time checkpoint parity (issue #2221): one Shakespeare
-# prompt prefilled one layer at a time and chunk by chunk on the
-# small_sparse_moe_streaming model under an 11 GiB limit, with every layer
-# streamed and with the planned layers kept, must publish identical
-# astro SSD prompt cache boundary state, and one layer at a time must read every
-# expert exactly once. A span failed on purpose and run again must leave
-# the same state and read only its own layer again. A prompt with stand-in
-# image embeddings, one image split across two spans, must publish the same
-# state both ways. About fifty seconds.
 test-expert-layer-at-a-time-parity = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter should_publish_the_chunk_path_astro_ssd_prompt_cache_state_reading_experts_one_layer_at_a_time"
-
-# Dense prompt forward memory (issue #1985): one streamed_dense prompt forward,
-# a full 4,096-token chunk and a shorter prompt, with every layer streamed and
-# with seven kept, must peak within the plan's reserve for one streamed
-# forward (two layer slots plus the probed MLX working buffers). About ten seconds.
 test-dense-prompt-forward-memory = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter should_keep_a_streamed_prompt_forward_within_the_planned_reserve"
 
-# Qwen3.8-Flash-Next greedy parity (issue #2533): the
-# lane_mixing_sparse_moe_streaming model on the engine at a 34 GiB
-# limit must choose the reference implementation's greedy tokens for a short
-# Romeo and Juliet prompt and for one past the sparse-attention budget
-# (fixture flash_next_greedy_reference.json). About thirty seconds.
+# Qwen3.8-Flash-Next greedy parity (#2533).
 test-flash-next-parity = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter should_choose_the_reference_greedy_tokens"
 
-# Inkling 2 Mini served by its engine (issue #2775): the family started as
-# the worker starts it, loaded at a 34 GB limit, and asked for greedy
-# replies through the generation loop. A chat question and a 1,300-token
-# prompt (read as chunks of 1,024 and 276) must follow the reference's
-# replies token for token; a reply may part ways only at a step where the
-# reference's top two logits nearly tie, since two correct implementations
-# round those either way. A question about a picture must be written as the
-# reference's prompt tokens and answered as the reference answers it. A
-# question only a declared tool answers must make
-# the model call it, and the tool's answer must come back as text. It then
-# checks the memory limit: a higher one is granted, one below the weights is
-# refused, and a conversation too long to hold under the limit is refused at
-# its start while the engine keeps serving. A second journey saves the long
-# prompt to an astro_ssd_prompt_cache in a temporary folder, asks it again,
-# and requires the restored request to reply exactly as the first did. A
-# third does the same with a picture before the passage: the same picture
-# restores the block and keeps the picture's rows, another restores nothing.
-# A fourth loads under an 8 GB limit, less than half the pack's weights, so
-# the routed experts stream from the SSD with the ones in use held in the
-# astro_expert_cache: the chat, long-prompt, picture and tool replies must
-# follow the same reference, the limit must drop a further gigabyte and
-# still serve, and a 1 GB limit must be refused with the size that works.
-# The fixture inkling2_loop_reference.json is written by
-# generate_inkling2_loop_reference.py beside it, with TF32 off as the
-# runtime has it. About two minutes.
+# Inkling 2 (#2775): served engine, vision reference, the family's own tests.
 test-inkling2-engine = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter inkling2_engine_serving"
-# The published Inkling 2 Mini pack's vision tower against mlx-lm pull
-# request 2086: one drawn picture (in the crate's vision fixtures, with the
-# script that recorded it) must give the reference's rows bit for bit. Reads
-# the installed pack, no download. A few seconds.
 test-inkling2-vision-reference = "test -p inkling2 --features direct-mlx --lib vision_tower_reference -- --ignored"
-# The Inkling 2 family's own tests, GPU ones included: tiny synthetic packs
-# of several loop shapes must give the same rows whole, in chunks and a
-# token at a time, and the same rows again with the experts streamed from
-# the SSD through tables that may hold everything, a quarter or nothing.
-# No model download. A few seconds.
 test-inkling2 = "test -p inkling2 --features direct-mlx --lib"
 
-# The astro_expert_cache tables and their policy (capacity, demand, eviction,
-# trim, prefetch), on a small test page of this crate's own, so they run
-# without any model family (issue #2862). A family's own page and pack reader
-# are tested in its crate: for Qwen, `cargo test -p qwen35 --features
-# direct-mlx --lib expert_streaming`.
-#   cargo test-astro-expert-cache
+# astro_expert_cache tables and policy, without any model family (#2862).
 test-astro-expert-cache = "test -p astro-expert-cache --features direct-mlx --lib"
-# The NVFP4 gather with one weight scale per expert, which Inkling 2's
-# experts need (issue #2775): synthetic experts, no model. Under a second.
+
+# NVFP4 gather with one weight scale an expert (#2775).
 test-packed-expert-gather = "test -p astronomical-acceptance --features mlx --test runtime_direct_mlx packed_expert_gather"
 
-
-# The ModernBERT trunk shared by embeddings and decision models (issue #2032).
-# `test-modernbert` runs its lib tests: pure checks of batching, masks and
-# config forms, plus contracts on a small synthetic ModernBERT built on the
-# graphics processor (a padded row gets the hidden states it gets alone);
-# about three seconds, no installed model. `test-modernbert-embedding-vectors`
-# embeds three Romeo and Juliet excerpts with the real embedding model and
-# compares every component against vectors recorded before the trunk was
-# restructured; pass `--configuration PATH` naming a JSON file whose
-# `model_directory` is the nomicai-modernbert-embed-base-8bit folder.
-# It holds every backend and graphics processor to 2e-3 per component with
-# a cosine of at least 0.99999: the spread measured between MLX's CPU, CUDA
-# and Metal backends (issue #2699) and between Apple GPU generations, an
-# M5-class GPU reaching 9.5e-4 against the recording (issue #2724). It also
-# checks that no excerpt reaches that cosine against another excerpt's
-# recording, so the bound keeps telling inputs apart.
+# ModernBERT trunk shared by embeddings and decision models (#2032).
 test-modernbert = "test -p decision-models --features direct-mlx --lib modernbert"
 test-modernbert-embedding-vectors = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter should_reproduce_the_embedding_vectors_recorded_before_the_trunk_was_restructured"
 
-# The Laya decision-model backend (issue #2032). `test-laya` runs the laya
-# crate's lib tests (artifact, configuration, tokenizer, engine and
-# served-batch checks, plus the decision head on small synthetic weights
-# through MLX) together with those of the decision-models shell and the
-# ModernBERT trunk it runs through; a few seconds, no installed model. It
-# names the laya crate itself because Laya's tests live in a crate of their
-# own (#2535): a filter on decision-models alone runs none of them (issue
-# #2686). The two journeys below load the real 8-bit MLX checkpoints; pass
-# `--configuration PATH` naming a JSON file whose
-# `model_directory` is the MLX Laya repository folder (English checkpoint at
-# its root, `multilingual/` beside it). `test-laya-reference-decisions`
-# compares token sequences exactly and probabilities within 0.05 against the
-# float32 reference recorded in tests/fixtures/laya_reference_decisions.json
-# (regenerate with the script beside it). `test-laya-engine-requests` covers
-# refusals and a request that spans several forward passes. A few seconds each.
-# `test-laya-whole-model-training` (and the Kev and Clef aliases below)
-# trains a family's whole model on a few dozen Romeo states and proves the
-# trainable copy scores exactly as serving does, that a folder with zeroed
-# add-ons serves the shipped scores bit for bit, and that a folder with the
-# trained add-ons serves the trained scores. `--configuration PATH` names a
-# JSON file whose `model_directory` is that family's model folder.
-# `test-kev-whole-model-positive-control` (and the Clef and Laya aliases)
-# trains the whole model on 140 coded lines whose code alone decides the
-# answer and requires 90% right on 30 unseen ones: about a minute and a half
-# on Kev, fifteen on Clef, about four on Laya (its own recipe, issue #2705,
-# which is why its aliases carry a longer case budget). It prints the
-# accuracy on the choosing and unseen lines, each run's summary and the
-# largest trained add-on value, so a run that stopped early reads differently
-# from one that never moved. `test-laya-whole-model-positive-control-balanced`
-# repeats it with half the lines on each option, from another stretch of the
-# play, so nothing the control's own layout fixed is what is learned.
-# `test-laya-whole-model-gradient` proves the backend's backward pass on the
-# real Laya checkpoint before any weight moves: every trainable array's
-# gradient against a central difference of the loss, over one batch of the
-# positive control's lines. It needs the same `--configuration PATH` and
-# takes about five minutes (two forward passes for each of about 250
-# arrays, beside reading 200 lines), hence its 900-second case budget; it
-# prints progress with the time left (issue #2699).
-# `test-laya-whole-model-check-set-training` trains Laya's whole model on a
-# job of the makeup `astronomical decision train --whole-model` sends (the
-# positive control's 200 coded lines plus the command's 120-question check
-# set) and requires the code learned on unseen lines, at least 90% of the
-# check-set answers kept, and at least one pass to clear the MLX buffer cache. On CUDA
-# a graph launch after such a clear crashed until the patch
-# `mlx-0.32.5-cuda-graph-cache-before-pool-trim` (issue #2699); it runs in
-# release, as the worker does, in about seven minutes at Laya's recipe.
-# `test-kev-whole-model-training-speed` (and the Clef and Laya aliases) times
-# a few gradient steps and the scoring on a small job, about twenty seconds,
-# and prints milliseconds per question: the loop to iterate training speed on.
-# `test-clef-whole-model-pass-memory` (and the Kev alias) runs one gradient
-# step on a single text of about 130, 195 and 260 tokens, all inside the
-# pass budget, and prints each step's peak memory above the resident model,
-# under a minute on Clef: how a pass's memory grows with text length.
-# `test-kev-whole-model-layer-recomputation` (and the Clef alias) trains one
-# text longer than the pass budget twice, recomputing each layer and keeping
-# every activation, and requires the same weights and a lower peak: about a
-# minute on Kev 0.8B.
+# Laya, Kev and Clef decision models (#2032): engine, reference parity,
+# whole-model training proofs, training speed and memory.
 test-laya = "test -p decision-models -p laya --features decision-models/direct-mlx,laya/direct-mlx --lib"
 test-laya-reference-decisions = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter laya_reference_decisions"
 test-laya-engine-requests = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter laya_engine_requests"
@@ -331,37 +100,8 @@ test-clef-whole-model-pass-memory = "run -p xtask -- test-run --without-workspac
 test-kev-whole-model-pass-memory = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter whole_model_pass_memory::should_measure_kev_whole_model_pass_memory_by_text_length"
 test-kev-whole-model-layer-recomputation = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter whole_model_layer_recomputation::should_train_a_text_over_the_pass_budget_to_the_same_weights_in_less_memory_on_kev"
 test-clef-whole-model-layer-recomputation = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter whole_model_layer_recomputation::should_train_a_text_over_the_pass_budget_to_the_same_weights_in_less_memory_on_clef"
-# Text to speech: Kokoro-82M and Phonon 31M on MLX. `test-speech` runs the
-# speech lib tests (shared layers, both families' layers on small weights from
-# the Shakespeare fixture, the engines' request checks) in the speech crate,
-# and the worker's speech tests in the serving crate; about a second, no
-# installed model. `test-english-speech-text` runs the pure crates that turn
-# text into what the models read: Kokoro's phonemes and spoken numbers, and
-# the speech contract (request checks, PCM and WAV encoding). The two journeys
-# load a real checkpoint and speak a Romeo and Juliet passage through the
-# speech engine; pass `--configuration PATH` naming a JSON file whose
-# `model_directory` is the model folder (Kokoro: config.json,
-# kokoro-v1_0.safetensors, voices/; Phonon: config.json, model.safetensors,
-# tokenizer.json, default-voice.safetensors) and, to keep the audio as WAV,
-# an `evidence_directory`. A few seconds each; each prints every segment's
-# time. `test-kokoro-reference-speech` (same configuration as Kokoro's) holds
-# the port against the PyTorch reference recorded in
-# `kokoro_reference_speech.json`: frames per token, pitch, energy and loudness;
-# a few seconds. `generate_kokoro_reference_speech.py` beside the fixture
-# says how to record it again. `test-speech-serving` runs how speech is
-# served without a model: the daemon's speech admission (through the
-# worker loop's shared request-kind admission, against the idle-worker
-# fixture), events, model choice and `POST /v1/audio/speech`
-# and IPC journeys (audio in bounded frames, refusals before dispatch), with
-# scripted workers; under a minute. `test-speak-cli` runs `astronomical
-# speak`'s own tests and its journeys against a stub daemon. The chat
-# window's Speak button is not a cargo test: its text, piece, playback and
-# button journeys are part of the web client's suite, `cd apps/thin-talk/web
-# && npm test` (CI's thin-talk-web-tests step), which fakes the speech endpoint
-# and Web Audio; only a rebuilt Development app can show real sound.
-# That suite runs with a 1 GB heap limit (run-tests.mjs): it peaks near 600 MB,
-# so `heap out of memory` there means one test is broken, usually a failing
-# assert that was handed a DOM node, never that the limit is too low.
+
+# Text to speech: engines, English text front end, serving, the speak verb.
 test-speech = "test -p speech -p model-serving --features speech/direct-mlx,model-serving/direct-mlx --lib speech"
 test-english-speech-text = "test -p english-phonemes -p english-number-words -p speech-contract"
 test-kokoro-speech = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter kokoro_speech"
@@ -369,1099 +109,91 @@ test-kokoro-reference-speech = "run -p xtask -- test-run --without-workspace-bin
 test-phonon-speech = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter phonon_speech"
 test-speech-serving = "test -p astronomical-daemon --lib --test rest_api_tests --test integration_tests speech"
 test-speak-cli = "test -p astronomical-cli speak"
-# Laya latency on an optimized build: after one warmup request, the median of
-# 20 requests with 1, 5 and 10 questions, each question filled to the
-# checkpoint's own token limit (512 English, 1,024 multilingual). Decision
-# models generate nothing, so this replaces the usual 10,000-in / 500-out
-# measurement for them. It prints numbers and asserts no threshold; a few
-# seconds after the build.
-measure-laya-decision-latency = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter should_measure_laya_decision_latency_at_the_token_limit"
-# Clef latency on an optimized build: after one warmup request, the median of
-# 3 requests with 1, 5 and 10 questions, each a full 16,384-token sequence (a
-# long Romeo and Juliet state cut to fit). It prints numbers, with progress
-# and an ETA every 5 seconds, and asserts no threshold. Each line also carries
-# the peak MLX memory the process has needed so far; the last one is what the
-# catalog entry records as `approximate_memory_bytes`.
-measure-clef-decision-latency = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 1800 --filter should_measure_clef_decision_latency_at_the_sequence_limit"
-# Kev latency on an optimized build: after one warmup request, one request
-# each with 1, 5 and 10 questions on a Romeo and Juliet state at Kev's
-# 65,536-token state limit, with the state's prefill rate. It prints numbers,
-# with progress and an ETA every 5 seconds, and asserts no threshold. Every
-# request prefills the whole state, so the case budget is an hour, not the
-# default two minutes. Each line also carries the peak MLX memory the process
-# has needed so far; the last one is what a Kev catalog entry records as
-# `approximate_memory_bytes`.
-measure-kev-decision-latency = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 3600 --filter should_measure_kev_decision_latency_at_the_state_limit"
-# The reads a Qwen3.5-based decision model (Kev, Clef) makes from the backbone
-# (issue #2032 phase 6): final hidden states, output-projection rows, and
-# question rows continued from a checkpointed state, each checked against the
-# engine's own vocabulary head or an uninterrupted pass. `model_directory` is
-# an MLX Qwen3.5 model; run it with a quantized and a bfloat16 build, whose
-# output projections are read along different paths.
+
+# Qwen3.5-based decision models (Kev, Clef): backbone reads, engine, reference parity.
 test-qwen-decision-readout = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter qwen_decision_readout"
-# The Kev decision engine (issue #2032 phase 7) on a `cargo xtask convert-kev`
-# output folder given as `model_directory`: an unambiguous question answered
-# correctly, every question independent of the others, and the reference's
-# state limit enforced.
 test-kev-engine-requests = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter kev_engine_requests"
-# Kev parity with Kev's reference scoring (issue #2032 phase 7) on a
-# `cargo xtask convert-kev` output folder given as `model_directory`: every
-# row's tokens identical, probabilities within 0.05 of the float32 reference.
-# Regenerate a fixture with tests/fixtures/generate_kev_reference_decisions.py.
 test-kev-reference-decisions = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter kev_reference_decisions"
-# Clef parity with Clef's reference scoring (issue #2032 phase 8) on the
-# `mlx-community/clef-flash-8bit` folder given as `model_directory`: the
-# sequence's tokens identical, probabilities within 0.05 of a float32
-# reference on the same weights. Regenerate the fixture with
-# tests/fixtures/generate_clef_reference_decisions.py.
 test-clef-reference-decisions = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter clef_reference_decisions"
-# The decisions lane from the outside in (issue #2032): the `astronomical
-# decide` verb against a stub daemon, POST /v1/systemone and the daemon IPC
-# frame against scripted workers, the worker's decisions slot, and discovery
-# of a Laya repository and the checkpoints it bundles. No model is loaded, so
-# these run in the ordinary integration and REST lanes too; the aliases exist
-# to run just this lane while working on it.
+
+# The decisions lane from the outside in: CLI, daemon, worker, discovery.
 test-decide-verb = "test -p astronomical-cli decide"
 test-decisions-daemon = "test -p astronomical-daemon --lib --test integration_tests --test rest_api_tests -- decisions system_one decision_model"
 test-decisions-worker = "test -p model-serving --lib engine_backed_worker::tests::decisions"
 test-laya-discovery = "test -p config --test integration_tests model_discovery::laya"
 
-
-# Quantization lanes (the OptiQ port in crates/tooling/quantization).
-
-# The GPU encoder against the pure reference encoder and the shard-wise
-# requantizer on synthetic sources (two bf16 shards, packed, fused, stacked,
-# FP8); seconds, no model artifacts. Contracts are #[parallel] except the
-# peak-memory one, which is #[serial] because MLX peak memory is
-# process-global.
+# Quantization (the OptiQ port): GPU contracts, real-model journeys, parity,
+# mixture-of-experts probing.
 test-quantization-direct-mlx = "test --no-fail-fast -p quantization -p vision-tower --features direct-mlx --test direct_mlx"
-
-# Real-model conversion, parity, and throughput journeys; append
-# --configuration PATH containing model_directory and, for parity,
-# reference_artifact_path.
 test-quantization-acceptance = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test quantization --ignored"
-
-# Parity with OptiQ on a real base: the structural conversion byte for byte,
-# the calibration sequences token for token, the bit map from OptiQ's own
-# sweep, and the Rust sweep's module ranking. Append --configuration PATH
-# with model_directory (a bfloat16 source) and reference_artifact_path (what
-# crates/tooling/quantization/tests/fixtures/build_optiq_reference_artifacts.py wrote
-# from that source; build_optiq_parity_sources.py makes the source from an
-# installed quantized model). The measured sweep forwards four calibration
-# sequences and takes about three minutes on Qwen3.5 0.8B, hence the
-# fifteen-minute case budget and the optimized build.
 test-quantization-parity = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test quantization --release --ignored --case-budget-seconds 900 --filter python_parity"
-
-# Mixture-of-experts probing on a synthetic model: the router and each
-# routed-expert projection are swapped and exactly restored, and the measured
-# sweep ranks modules like OptiQ's. Append --configuration PATH with
-# model_directory (what build_optiq_synthetic_moe_source.py wrote with
-# --tie-word-embeddings) and reference_artifact_path (what
-# build_optiq_reference_artifacts.py --reference uniform_4bit --methods optiq
-# --skip-low-bit wrote from it). Seconds, not minutes: the model is tiny.
 test-quantization-mixture-of-experts = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test quantization --release --ignored --case-budget-seconds 900 --filter mixture_of_experts_sweep"
 
-# Repository tooling as typed Rust; the subcommand catalog lives in the
-# xtask sources. `cargo xtask app dev` rebuilds the Development app
-# (incremental `app-dev` profile, icon and npm install reused from the previous build, ad-hoc
-# signing) and swaps it in for the running one, opening it in front; `cargo
-# xtask app dev --background` opens it behind every other window instead,
-# without taking the keyboard, for rebuilding while working in another app;
-# `cargo xtask app thin-talk [--background]` builds only the standalone Thin
-# Talk chat app, always against the running Development engine, and opens it
-# (behind other windows with --background): it rebuilds the web client in
-# apps/thin-talk/web first (`npm run build`, `npm ci` only when the lockfile
-# changed), then seconds of Swift instead of an engine rebuild when only the
-# chat window changed;
-# `cargo xtask app draft "<text>"` puts that text in the running Development
-# chat's message field, also in the background and without sending it, so a
-# question can be typed for a live check without taking the keyboard;
-# `cargo xtask app export-to <absolute folder>` has that chat write its next
-# export into the folder under its suggested name with no save panel, which
-# would otherwise come to the front; it holds for one export;
-# both link commands refuse when the Development app is not running, since
-# a link would launch it in front;
-# `cargo xtask app instance
-# status|start|stop|restart` controls that instance headless; `stop` quits
-# the chat app and the menu-bar agent, and `restart` reopens the agent (not
-# the chat window) if it quit one; `cargo xtask
-# app info-plist --channel development|stable|app-store [--agent]` prints the
-# plist a channel's main app would get, or with `--agent` its menu-bar
-# agent's, for inspecting the channel profiles. `cargo xtask app
-# package --channel stable|app-store [--signing-identity NAME]` builds a
-# release bundle from a clean commit in the disposable app-release lane, and
-# `cargo xtask app smoke-test --app-bundle PATH [--real-model MODEL_ID]`
-# launches a built bundle in isolation, then starts its menu-bar agent the
-# way macOS does at login (service label as the first launch argument, root
-# working directory) and requires the agent to bring the engine up. A
-# store bundle is supported: its engine is started only through its agent,
-# and the bundle should sit in the Applications folder, because from a build
-# folder its sandboxed agent did not reach the engine. A store bundle carries
-# no `astronomical` terminal command, which cannot be sandboxed, and both of
-# its applications carry the privacy manifest.
-# `cargo xtask release create-dmg --app-bundle PATH --output PATH` builds the
-# drag-to-Applications image and `cargo xtask release validate-dmg --dmg PATH`
-# proves a notarized image's install journey; `cargo xtask release
-# validate-distribution-app` checks Developer ID signatures and `cargo xtask
-# release notarize-dmg [--timeout-seconds N]` notarizes and staples an image;
-# `cargo xtask release install-stable [--dry-run]` and `build-and-install-stable
-# [--dry-run]` promote Stable to ~/Applications; `cargo xtask release
-# app-store-pkg --app-bundle PATH --installer-identity NAME` wraps an App Store
-# bundle in its signed installer package, and `cargo xtask release
-# app-store-upload --package PATH --api-key ID --api-issuer ID [--upload]`
-# asks App Store Connect to validate that package and sends it only with
-# `--upload` (the API key's private half stays in
-# ~/.appstoreconnect/private_keys); `cargo xtask release prepare-and-publish`
-# and its credential-resolving front door `cargo xtask release prepare-signed`
-# prepare a signed release locally and, with --publish, publish the reviewed
-# directory; `cargo xtask release accept-sparkle-update` proves a signed
-# update installs and relaunches and a corrupted one is rejected (release-only
-# steps).
-# `cargo xtask prewarm-native-build --profile core` builds the pinned native
-# MLX runtime into the machine-wide store before Cargo compiles anything. On
-# Linux it builds MLX's CPU backend instead of Metal (issue #2424), plus
-# MLX's CUDA backend when `nvcc` 12+ is on PATH and `nvidia-smi` reports a GPU
-# of compute capability 7.5+ (issue #2699); then
-# `cargo build -p runtime-integration --features mlx` links against it (see
-# docs/development.md, "Building and testing on Linux" and "With an NVIDIA
-# GPU"). MLX's C, C++ and CUDA compiles go through sccache whenever Cargo's
-# wrapper is sccache, whether `RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` or
-# `build.rustc-wrapper` in a Cargo configuration file names it; each native
-# build prints `[native-build] compiler-launcher=...` saying which, or why
-# none (issue #2714).
-# `cargo xtask native-fingerprint --profile core [--target TRIPLE] [--explain]`
-# prints that build's identity; `--cache-environment` prints it with its store
-# entry directory as `$GITHUB_ENV` lines for workflows that save the entry to the `github_actions_cache`.
-# `cargo xtask check-cargo-citations` fails when Markdown cites a cargo
-# command (in a code fence or a backtick span) that is neither stock cargo nor
-# an alias below; `cargo measure-...` or `cargo measure-*` cites the family of
-# aliases starting with `measure-` and holds while one exists. CI runs it on the
-# Linux configuration-contracts job, with `cargo test -p xtask --test
-# cargo_alias_nested_config_contract`, which proves every alias below expands
-# the same when this file is found twice in cargo's config ancestry.
-# `cargo xtask check-test-channel-isolation` fails when a package test tree
-# reaches for Stable state, and `cargo xtask menu-contracts` runs the menu
-# app's Swift contract tests with the Git credential helper cleared.
-# `cargo xtask lint-acceptance-features` lints the acceptance crate's tests
-# with every one of its features on; the pre-commit hook runs it on any
-# staged Rust source, and the Sparkle release procedure runs it before the
-# version bump merges, because no default-feature pass and no
-# continuous-integration lane compiles those feature-gated journeys. CI is
-# left out on purpose: the lint would lengthen every Rust pull request and
-# split the lanes' shared sccache store (issue #2073).
-# `cargo xtask function-length-budget` is the pre-commit hook's clippy pass
-# for the 80-line function budget AGENTS.md sets for production and test
-# code alike. It first scans every Rust source without compiling and fails
-# on any `allow` or `expect` of clippy::too_many_lines; then it runs
-# `cargo clippy --all-targets -p ...` over only the workspace packages that
-# own the staged Rust files (a lint judges a crate by its own source, so
-# unchanged dependents keep their verdict; it was 36 of a 53-second hook to
-# re-lint them), and the whole workspace when a manifest, Cargo.lock,
-# clippy.toml, the toolchain file or `.cargo/` is staged, when a staged Rust
-# file is outside every package, or when nothing is staged.
-# `cargo xtask function-length-budget --workspace` always lints the whole
-# workspace. On hosts other than macOS it leaves out crates whose manifest
-# lists only macOS under `package.metadata.astronomical` `host-platforms`, and
-# every workspace crate depending on them.
-# `cargo xtask model-serving-default-features` is the hook's default-feature
-# lint of model-serving and the crates split out of it, with the same host
-# awareness; `cargo xtask lint-acceptance-features` skips on a host that
-# cannot build the acceptance crate.
-# `cargo xtask check-crates-alone` checks every crate under `crates/` on its
-# own (`cargo check -p <crate> --all-targets`), with its default features and
-# again with `direct-mlx` where the crate declares it, so a crate that relies
-# on a feature only a neighbour switches on is found (issue #2536). It runs
-# every check before failing, then names each failing crate, its features and
-# the first error. The nightly standalone build runs it and pull requests do
-# not; run it by hand after splitting or moving crates. About 80 runs:
-# seconds from a warm target; from a cold one the first check builds the
-# shared dependencies. Its tests:
-# `cargo test -p xtask --bin xtask check_crates_alone`.
-# `cargo xtask convert-laya --checkpoint DIRECTORY --output DIRECTORY` converts a
-# PyTorch Laya checkpoint (model.safetensors, rl_agent_config.json,
-# encoder/config.json, tokenizer/) into the MLX layout Astronomical serves:
-# linear layers of the encoder and decision head quantized to 8 bits in groups
-# of 32, temperatures moved into config.json, no local paths in any output file.
-# Convert a bundled checkpoint such as `multilingual/` into a matching
-# subfolder of the output, then run `cargo test-laya-reference-decisions` with
-# the output folder as `model_directory` to compare it with the reference.
-# `cargo xtask convert-kev --adapter DIRECTORY --base DIRECTORY --output DIRECTORY`
-# folds a Kev LoRA adapter (adapter_model.safetensors, adapter_config.json,
-# head.pt) into the Qwen3.5 base it names and writes the merged backbone in the
-# base's own layout, the pointer head as kev_head.safetensors and its settings
-# as kev_decision.json. It refuses a base snapshot whose revision differs from
-# the one head.pt was trained on; run `cargo test-kev-engine-requests` with the
-# output folder as `model_directory` to check it answers.
-# `cargo xtask vendor-thin-talk-assets [--verify-only]` vendors and verifies the
-# Thin Talk canvas's pinned offline web assets.
-# `cargo xtask provision-bindgen-headers [--verify-headers]` extracts the
-# pinned, patched MLX and MLX-C headers for bindgen (prewarm runs it first). `cargo xtask audit-test-declarations` walks every crate's
-# tests/ tree and fails when a test file is unreachable from any target
-# through `mod` declarations (the class of silent-orphan bug that once hid
-# seven tests in an undeclared file). `cargo xtask test-run` builds exact
-# Cargo executables and
-# runs each selected test in its own process, with a 120-second budget
-# (--case-budget-seconds replaces it for inherently long measurements),
-# five-second progress, and retained manifests/logs under target/test-runs;
-# serving measurements must use this runner.
-#
-# `--without-workspace-binaries` skips the daemon and worker build. It belongs
-# on a direct engine journey that never starts either process. A journey that
-# launches them, including serving acceptance and performance measurements,
-# leaves the stage in place. The feature list is not a signal: one package
-# holds both kinds of journey.
-#
-# Function-length and complexity enforcement (issue #1637) is pre-commit
-# territory ONLY (policy, 2026-10-31): the hook's clippy pass denies
-# clippy::too_many_lines (the 80-line budget, no exemptions) and
-# `cargo xtask crap-baseline` ratchets complexity against the
-# crap-baseline.json committed at HEAD as a hard failure: a baseline function
-# may not grow past cyclomatic complexity 8 (below that it grows freely, so
-# small helpers can take an early return), and a function the baseline does not list yet may not exceed
-# cyclomatic complexity 15 unless crap-admissions.json names it with a
-# reason. `cargo xtask crap-baseline --write` regenerates the baseline from
-# the current tree only after that check passes, so a plain commit cannot
-# raise a baseline entry and grow its function together (an amend, rebase or
-# squash can; the module doc lists what the gate cannot see).
-# `cargo xtask crap-baseline --against origin/main`, run by the pre-push hook,
-# judges the tree against main's baseline instead, catching a branch built on
-# an older one. GitHub Actions runs both this ratchet and check-duplication
-# on the Linux config-contracts lane against HEAD^1, as the backstop for a
-# checkout whose hooks did not run; it runs no clippy.
-#
-# `cargo xtask check-duplication [--write] [--against REF] [--top N]` is the
-# duplication ratchet of issue #2473 over duplication-baseline.json. A code
-# line counts as repeated when it sits in a run of at least six consecutive
-# code lines (blank and `//` lines dropped, whitespace trimmed, model-family
-# names such as Resident/Streaming or Kev/Clef/Laya masked) that also appears
-# in another file under crates/, apps/, verification/ or xtask/. Production
-# and test files are counted apart, and it prints the area pairs and file
-# pairs that hold the most repeated lines (`--top N`, default 15). Each count
-# may stay or go down against the baseline committed at HEAD (pre-commit) or
-# at `--against origin/main` (pre-push), and the config-contracts lane runs it
-# against HEAD^1; `--write` records lower counts, and only after that check
-# passes. It runs in about three seconds.
-#
-# `cargo xtask check-metal-kernels [--fresh] [--skip-compile]` (issue #2712)
-# checks Astronomical's own Metal kernels without a GPU: every file in a
-# `metal/` folder (and `model-primitives/src/metal_common/`) follows
-# `astro_<scope>_[<owner>_]<operation>[_<variant>]` with the scope its crate
-# gives it, every registered kernel's signature block names its contract and
-# probe, no Rust file declares a kernel from text (`MlxMetalKernel::new`
-# outside `declare_metal_kernel`), no Rust string literal holds C, C++ or
-# Metal program text (a statement line with a C++ or Metal word; the port of
-# MLX's signature writer is the one exception), and every kernel compiles with Apple's
-# offline Metal compiler wrapped exactly as MLX wraps it, for every
-# `@compile-with` instantiation, every way MLX may pass each input, and Metal
-# 4.0 and 4.1. Sources that compiled are remembered under
-# target/metal-kernel-check, so an unchanged tree takes about a second;
-# `--fresh` compiles all (about six seconds), `--skip-compile` runs only the
-# naming and Rust-text checks (the Linux config-contracts lane). It needs the
-# patched MLX sources from `cargo xtask provision-bindgen-headers`. The
-# pre-commit hook runs it when Rust or Metal files are staged.
-#
-# `cargo xtask commit-identity --staged` (pre-commit) and
-# `cargo xtask commit-identity --pre-push` (pre-push, reads git's ref lines on
-# stdin) refuse author, committer, and Co-authored-by emails that are not safe
-# to publish: only the numeric `<id>+<login>@users.noreply.github.com` form,
-# GitHub-owned addresses, `noreply@` service addresses, and reserved fixture
-# domains pass. A login-only no-reply address is refused because GitHub
-# credits it to whichever stranger owns that login.
-#
-# `cargo xtask opencode-plugin-release-check opencode-plugin-vMAJOR.MINOR.PATCH`
-# refuses an OpenCode plugin release whose tag, integrations/opencode/package.json
-# version and CHANGELOG.md heading disagree. With --require-on-main it also
-# refuses a checked-out commit that is not on origin/main; the npm publish
-# workflow always passes it (scripts/release/opencode-plugin.md).
-#
-# The Astronomical skill shipped with the app lives in skill/astronomical (see
-# skill/README.md). The engine compiles the skill in and writes it to the
-# instance's state folder at every start; `cargo test -p astronomical-daemon
-# --lib astronomical_skill` checks that install, refresh and repair work, and
-# that an update from the website installs, is refused when incomplete, and
-# survives a restart.
-# `cargo xtask skill-site` publishes the skill to site/skill with a manifest
-# (version, oldest suitable app version, a SHA-256 per file) that installed
-# apps read about once a day; `cargo xtask skill-site --check` changes nothing
-# and fails when the published copy differs from skill/astronomical. Both also
-# check the skill itself, reading files only: every command, subcommand and
-# flag it names must exist in the CLI's help (the help_text.txt the CLI
-# compiles in), every reference file must be linked from SKILL.md, SKILL.md
-# stays under its line budget, and the engine's EMBEDDED_SKILL_FILES must name
-# exactly the skill's files. That is why a change to skill/ alone skips the
-# macOS lanes (classification `skill_only`).
-#
-# `cargo xtask replay-expert-misses EVIDENCE_DIRECTORY` (alias
-# `cargo replay-expert-misses`) replays the replies `measure-expert-misses`
-# recorded under each astro_expert_cache keeping rule; see that alias.
-#
-# `cargo xtask site-layout` writes the one shared header and footer, defined
-# in xtask/src/site_layout/site_header_and_footer.rs, into every page under site/; edit
-# the menu there, never in a page. `cargo xtask site-layout --check` changes
-# nothing and fails on a page whose copy differs; the Configuration contracts
-# CI job runs it.
-#
-# `cargo xtask shared-palette` writes the tokens of apps/shared-palette.yaml
-# into the marked regions of the chat window's tokens.css and Observatory's
-# console.css; change a shared colour there, never in a stylesheet.
-# `cargo xtask shared-palette --check` changes nothing and fails on a region
-# that differs; the pre-commit hook and the Configuration contracts CI job run it.
-#
-# `cargo xtask check-site-links` fails when a relative href or src in any
-# page under site/ names a file that is not published with it (links that
-# leave the site are not fetched); the same CI job runs it.
-#
-# `cargo xtask model-loading-changed PREVIOUS_TAG` prints
-# `MODEL_LOADING_UNCHANGED=0` when nothing that loads models changed since
-# that tag and `=1` when something did, for the release skill's round trip
-# gate. The watched folders come from `cargo metadata`: every local crate the
-# inference worker reaches through normal or build dependencies, plus the
-# paths in xtask/src/model_loading_changed.rs that still change what a model
-# loads (the quantizer, the vision tower, the native build tool, the
-# third-party pins and patches, the registry), so a split or renamed crate
-# can never drop out of the gate. It lists every watched folder first.
-#
-# `cargo xtask install-verification-tools [--prefix DIR]` installs the pinned
-# cargo-about and sccache prebuilts, SHA-256 verified, into DIR (default
-# `$CARGO_HOME/bin`), and skips any binary already reporting its pinned
-# version. CI points DIR at a folder restored from the `github_actions_cache` so warm runs download nothing.
-#
-# `cargo xtask usage-report [--repo owner/name] [--catalog PATH]` prints what
-# public numbers say about who uses Astronomical (issue #2413, phase 0):
-# installer downloads per release grouped by week, the repository's stars,
-# forks and 14-day traffic, and Hugging Face downloads for every model in
-# registry/download_catalog.json. It reads GitHub through the signed-in `gh`
-# CLI (traffic needs write access) and Hugging Face through `curl`, prints
-# progress to standard error, and ends each table with what its numbers can
-# and cannot tell. `cargo test -p xtask --bin xtask usage_report` runs its
-# tests, which use recorded answers and never the network.
-# `cargo xtask small-mac-matrix [--base-url URL] [--model ID]... [--mac-gb N]...`
-# finds out how models behave on Macs smaller than this one (issue #2413).
-# Against the Development instance only, for each model and each simulated
-# Mac (8, 16, 24 and 32 GB unless --mac-gb names others) it unloads the
-# model, sets the memory limit that Mac would get (two thirds of its memory,
-# an approximation), asks for 8 tokens and records the outcome and time, then
-# puts the limit back. It loads real models on the GPU, so check that
-# Development is idle first and name one small model with --model for a short
-# run. `cargo test -p xtask --bin xtask small_mac_matrix` runs its tests,
-# which never touch an instance.
-# `cargo xtask measure-speed [--base-url URL] [--temperature T]
-# [--reference-set] [--write-ledger] [MODEL_ID...]` measures
-# how fast models reply. Against the Development instance only. A case (a
-# model under one memory limit) is warmed up once, then writes code at
-# temperature 0.7 after a short and a long prompt, 500 tokens out (the one
-# reply size every published figure uses), one reply a task: repeating every
-# task three times made the reference set about ten minutes of waiting for
-# nothing one reply did not say. A case under a memory limit keeps the
-# model's weight files out of the macOS file cache while it replies (the
-# limit caps MLX's memory, not macOS's), so its figure is what a Mac with
-# that much memory does; the ledger records macos_file_cache cold or warm. Name the MODEL_IDs in question rather than running the whole set. It
-# keeps prompt reading, the first token and the reply as
-# a median with its range. A model that drafts writes one unmeasured reply
-# first. --temperature T sets one temperature for all. --reference-set
-# measures the cases in registry/release_speed/reference_set.json (narrowed
-# to any MODEL_IDs named), setting each case's memory limit and restoring
-# the engine's own afterwards. That file alone decides which memory limits
-# a model is measured and reported under: each model lists its limits (rungs
-# of the file's memory_ladder_gb) and says in why_no_other_limit why it
-# skips the rest, and the loader refuses anything else; a long prompt is 5,000 tokens unless the
-# case sets long_prompt_tokens (the dense 27B reads about 330 tokens a
-# second and uses 1,000). A case whose model is missing or whose limit the
-# Mac refuses is reported and skipped. --write-ledger writes them into
-# registry/release_speed/<version>.json, the release speed ledger for the
-# engine's version (a clean build only), with the conditions the engine
-# reported: memory limit, weights in memory or streamed, drafter in use, and
-# for a task whose replies drafted, the rounds a reply, the drafts kept a
-# round and the share of the reply that was kept drafts; and the most MLX
-# memory a reply had in use, read from the engine's status after each reply.
-# The catalog does not copy these figures. Progress and time left print every five seconds;
-# the whole reference set takes about three minutes. It refuses to start until
-# Development's config.json sets "ssd_prompt_cache": {"enabled": false} and
-# "skill": {"declare_to_models": false} (restart it after editing, and put
-# them back afterwards). It loads real models on the GPU, so check
-# Development and Stable are idle first.
-# `cargo xtask keep-model-cold MODEL_ID [--seconds N]` keeps one Development
-# model's weight files out of the macOS file cache for N seconds (120 unless
-# named), printing time left every five seconds, so a reply taken by hand
-# under a memory limit (an Observatory screenshot for the website) is cold
-# the way measure-speed's limited cases are.
-# `cargo xtask release-speed-table [--previous VERSION|FILE --current VERSION|FILE]`
-# prints the "Speed" section of a release's notes from two ledgers (the two
-# newest when none is named): a grid of models against memory limits from
-# the long-prompt task, then the full table folded under it. A limit the
-# reference set leaves out for a model reads "not reported"; a case it lists
-# that the ledger lacks reads "not measured" and is named on standard error. The catalog does not publish those figures.
-# `cargo test -p xtask --bin xtask -- measure_speed release_speed` runs their
-# tests, which never touch an instance.
-# Test impact selection (CI only): `cargo xtask classify-scope` publishes
-# rust_test_selection for a pull request (`all`, `none`, or the affected
-# packages: those owning a changed file or reading it from outside their
-# folder, plus every package depending on them), and the macOS build runs
-# `cargo xtask selected-cargo --selection VALUE ALIAS [ARGUMENT ...]`, which
-# runs a lane alias with its -p packages and --test targets narrowed to that
-# selection, or skips it when nothing is left. Any path it cannot place, a
-# manifest, Cargo.lock, .cargo/ or native inputs selects `all`; the default
-# branch always runs `all`. `cargo test -p xtask --bin xtask
-# rust_test_selection` runs its tests.
-# `cargo xtask fresh-mac ACTION RUN ...` drives a throwaway macOS virtual
-# machine for the fresh-mac-journey skill (.claude/skills/fresh-mac-journey):
-# an agent goes through the first-install journey and explores the app as a
-# newcomer would. `start RUN` clones the clean base VM `fresh-mac-golden`
-# and boots it headless with Tart; `stop RUN` shuts the clone down and
-# deletes it (both refuse the base). `screen RUN NAME`, `click RUN X Y
-# [--double|--right]`, `drag RUN X1 Y1 X2 Y2`, `type RUN TEXT`,
-# `type-secret RUN ACCOUNT_KEY` and `key RUN KEY...` act on its screen over
-# VNC, at points of the half-size screenshot; `--screen NAME [--after
-# SECONDS]` captures after the action into target/fresh-mac/RUN/screens/.
-# `boot-base fresh-mac-golden` boots the base itself, only to rebuild it.
-# Needs Tart and vncdotool; the account values come from
-# ~/.config/astronomical-vm-testing/fresh-mac-golden.env and are never
-# printed. `cargo test -p xtask --bin xtask fresh_mac` runs its tests,
-# which never start a VM.
+# Repository tooling as typed, tested Rust. `cargo xtask` alone prints every
+# command; each command is documented in its module under xtask/src.
 xtask = "run -p xtask --"
 
-# Compile the whole workspace across ALL targets without running anything;
-# the pre-push gate. Run `cargo verify` before every push.
+# Measurements: `cargo measure --list` prints them, `cargo measure NAME` runs
+# one. They are entries of verification/measurements.yaml, never aliases.
+measure = "xtask measure"
+
+# Compile every target without running anything; run before every push.
 verify = "check --workspace --all-targets"
 
-# Visibility audits (issue #1355). Output is a candidate list, never a
-# verdict: confirm any candidate by hand (`git grep -wn "<name>" -- '*.rs'`)
-# before changing visibility, and run them from a checkout with no nested
-# copy of these sources, or the audit reports zero from self-matches.
+# Visibility audits (#1355).
 audit-unused-public-bins = "clippy --workspace --bins -- -A clippy::all -D dead_code_pub_in_binary"
 audit-unused-public-workspace = "workspace-unused-pub"
 
-# Acceptance lanes: one alias per GPU lane, so the packages, features,
-# targets, and the serial rule cannot be forgotten.
-
-# Every acceptance test that takes the shared GPU guard claims Metal wired
-# residency once per process, as the serving worker does at startup, and
-# prints `[direct-mlx-test] wired_residency_claim=...`; without the claim,
-# macOS may compress a large model's weights and a speed number means nothing.
-
-# The model-serving direct-MLX contract suite plus the runtime-integration
-# MLX-C coverage bridge contract (CPU-only) so bridge drift fails the lane.
+# Acceptance lanes: real models, ignored by default, serial, Apple Silicon only.
+# Most take `--configuration PATH`.
 test-direct-mlx = "xtask lane-cargo test-direct-mlx"
 
-# Every native memory-contract phase in one bounded invocation; the probe
-# binary must exist first (see check-mlx-memory-contract).
-# MLX-only memory-fill speed probe (issue #2221): fills MLX with plain tables
-# to a target, then times the same step (gathers, multiplies and page writes
-# into small tables), with no Astronomical engine code. MLX fixes its limit
-# once per process, so pass one test per run after `--exact`. The sweep
-# raises the fill a tenth of a gigabyte at a time under a 36.5 GB limit and
-# prints the memory macOS has wired across the whole system beside each:
-#   cargo measure-memory-fill-speed memory_fill_speed_probe::should_time_fixed_work_as_the_fill_rises_from_34_5_to_36_gb_under_a_36_5_gb_limit
-# The single fills are 35 GB/33.5, 36 GB/34.7, 36.5 GB/35.3 and 36.5 GB/34.7
-# held (`should_time_fixed_work_at_a_..._limit_holding_..._gb`). Needs the
-# GPU free; each run takes under a minute.
-measure-memory-fill-speed = "test --release -p astronomical-acceptance --features direct-mlx,mlx-memory-contract-probe --test memory_contracts -- --ignored --nocapture --test-threads=1 --exact"
-
+# Native MLX memory contracts; build the probe first with check-mlx-memory-contract.
 test-mlx-memory = "test --no-fail-fast -p astronomical-acceptance --features direct-mlx,mlx-memory-contract-probe --test memory_contracts -- --ignored --test-threads=1"
-
-# Compile-only drift gate for the mlx-memory-contract-probe feature world,
-# which sits off every routine graph; API moves under it are caught here in
-# seconds instead of silently drifting.
 check-mlx-memory-contract = "check -p runtime-integration --features mlx-memory-contract-probe --all-targets"
 
-# The whole real-model acceptance package, one selected case per process;
-# append --configuration PATH for explicit model/evidence inputs and
-# --filter NAME to narrow the journeys. Performance measurements are left out
-# on purpose (no performance-measurement feature): they compare strategies on
-# demand and only record numbers, so they belong in `cargo measure-paged-prefill`,
-# not in every regression pass.
+# The whole real-model acceptance package, one case a process.
 test-acceptance = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,serving-acceptance,expert-paging,mlx,mlx-memory-contract-probe --tests --release --ignored"
 
-# The astro_ssd_prompt_cache journeys on Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2
-# (role optiq_ornith_dflash2 in registry/e2e_test_model_names.json). Each case
-# loads that pack, writes a prompt into the astro_ssd_prompt_cache, and checks
-# the next request restores it. The engine binary hosts the DFlash2 drafter and
-# keeps it silent so the comparison judges the stored prompt. The REST binary
-# goes through the worker. Ignored real-model cases; one case is one process.
-# `cargo test-astro-ssd-prompt-cache-engine` and `cargo test-astro-ssd-prompt-cache-rest`.
+# astro_ssd_prompt_cache journeys.
 test-astro-ssd-prompt-cache-engine = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test engine_astro_ssd_prompt_cache --release --ignored"
 test-astro-ssd-prompt-cache-rest = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test astro_ssd_prompt_cache --release --ignored"
-# `astro_ssd_prompt_cache` restore with a 4,096-token prefill chunk (Automatic's
-# M5 MoE in-memory size): write, restore >= 4,096 tokens, identical greedy
-# token. Ornith OptiQ pack. About ten seconds after load.
 test-astro-ssd-prompt-cache-4096-chunk = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test engine_astro_ssd_prompt_cache --release --ignored --case-budget-seconds 180 --filter blocks_at_a_4096_token_prefill_chunk"
 
-# On-demand paged-prefill performance measurements (prefill chunk size and
-# back-to-back residency churn on the large sparse model; issues #1716 and
-# #1717). Each case loads the real model, so run them only when comparing
-# strategies; append --filter NAME to pick cases.
-# A drafted block rewound to its kept rows leaves the target exactly where
-# forwarding only those rows would (small dense Qwen3.5 from the Development
-# library on the streaming model, every kept count 1 to 7, plus a control
-# without the rewind). Seconds.
+# Speculative decoding contracts: rewind, draft-tree verification, DFlash drafters.
 test-drafted-rewind = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter drafted_rewind"
-# A draft tree verified in one pass on the small dense Qwen3.5 on the
-# streaming model: every row's logits match feeding its chain alone, committing
-# a branch leaves the streamed state feeding that branch leaves, and a control
-# that commits the other branch differs. Seconds.
-# `test-configured-streaming-draft-tree-verification --configuration PATH`
-# runs the same contract on the model_directory PATH names, holding each row
-# to that model's own rounding between a three-token chunk and single tokens
-# (1.6 on a 35B-A3B, whose wrong-branch control moves 3.6).
 test-streaming-draft-tree-verification = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter small_model_s_streamed"
 test-configured-streaming-draft-tree-verification = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter configured_model_s_streamed"
-# Gate 2 baseline: where one DFlash2 draft-and-verify round's time goes on the
-# real 27B pair (drafter, draft head, selector, 8-row verify, readback, rewind)
-# beside a plain one-row step. Each stage is timed alone. Asserts nothing;
-# about 10 seconds after the pair loads. Same installed package as the Gate 1 alias.
-measure-dflash2-round-cost = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter should_measure_where_a_drafted_round_spends_its_time_on_the_27b"
-# The same stage split after the long coding prompt (about 5,000 tokens on a
-# mixture-of-experts target). One round, so the prompt is read once. Use it
-# to see whether the verify grows with the history. Asserts nothing.
-measure-dflash2-round-cost-long-prompt = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --case-budget-seconds 900 --filter should_measure_one_drafted_round_after_a_long_prompt"
-# Gate 1 of speculative decoding on the dense Qwen3.8 27B: tokens kept per
-# verify round by the DFlash2 drafter on the real pair: the installed 27B
-# package with its drafter inside (`dense_drafting` in
-# registry/e2e_test_model_names.json, resolved through Development's library;
-# `--configuration PATH` names another, and a `dflash` folder counts as the
-# drafter the same way serving does). The code cell (code completion at
-# 0.7, TensorFold's raw form) and code after a long prompt at 0.7. Needs about
-# 22 GB of free memory; about one minute.
-measure-dflash2-kept-per-round = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter dflash2_kept_per_round"
-# The DFlash2 journeys read a prompt once per loaded pair and seat every
-# later decode of it from the kept decoder state (kept_prompt_state.rs), as
-# the astro_ssd_prompt_cache spares a served request its prompt. This proves
-# the seating: greedy steps after the long code prompt read into a state of its
-# own, then twice from kept copies, must choose the same tokens. Same pair
-# and memory as above; under a minute.
-measure-dflash2-kept-prompt-state = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter kept_prompt_state"
-# Gate 4's first measurement: kept per round if each round verified
-# TensorFold's draft tree (15 nodes, 4 children) instead of one path, on the
-# code cell (code completion at 0.7) and code after a long prompt, greedy
-# and at 0.7.
-# Replays a recorded single-path reference, so it needs no tree forward.
-# Same pair and memory as above; about a minute.
-measure-dflash2-tree-oracle = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter dflash2_tree_oracle"
-# Gate 4 end to end on the 27B pair: every round verifies TensorFold's draft
-# tree in one target pass and commits the kept chain; prints kept per round,
-# decode tok/s and ms a round for the code cell (code completion at 0.7),
-# then where a round's time goes (each stage synced, after
-# a short and a long prompt, and by layer stage). Same pair and memory as
-# above; about three minutes, or one test with --filter NAME. With a
-# mixture-of-experts target (see the configuration note below) it also has:
-# the tree-size ladder against plain one-token steps; code continued after
-# a long prompt (about 2,000 tokens on a dense target, 10,000 on a
-# mixture-of-experts one, `long_code_cell`); synced rounds through the row-exact tree attention
-# kernel and MLX's attention from 14 to 11,292 context tokens (where the
-# kernel starts to pay); trees against chains three and four tokens deep;
-# and the kernel against MLX's bf16 and float32
-# attention over many interleaved seeds, each seed printed, since tokens kept
-# a round vary between sampled texts more than between attention paths.
-# Those are long: pass --exact --filter with the test's full path.
-# The same harness's sweeps for either drafter generation: tree and chain
-# sizes from 1 to 15 drafted tokens for code at 0.7 after a short and after
-# a long prompt, and 3- to 6-node trees on the same two (each case
-# prints kept tokens a round, milliseconds a round and decode tok/s). Pass
-# --exact --filter direct_mlx::qwen3_5::dflash_tree_size_sweeps::should_sweep_tree_sizes_and_chains_for_code_after_a_short_and_a_long_prompt
-# (about 10 minutes) or dflash_tree_size_sweeps::should_compare_three_to_six_node_trees_on_code
-# (about 2 minutes), with --configuration naming a target whose drafter
-# folder holds a DFlash or DFlash2 drafter.
-measure-dflash2-tree-rounds = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter dflash2_tree_round"
-# Catalog-weight transfer sitting: plain one-token decode against the 3-node
-# tree a mixture-of-experts target serves, on the code cell at 0.7, order
-# flipped after a rest; it prints Faster, Slower or InsideTheSpread.
-# --configuration PATH must set model_directory to a folder of the target
-# with its drafter in `drafter/`. The case budget is 900 seconds because the
-# pack loads once and then decodes twice; the default two minutes would kill
-# the load.
-measure-tiel-dflash2-transfer = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --case-budget-seconds 900 --filter tiel_coder_dflash2_transfer::should_compare_plain_decode_with_a_three_node_draft_tree"
-# Whether a verified draft row gives the target's own one-token step's
-# logits: the greedy continuation fed one token a step, as one 16-row chain
-# through the tree verify, and as one plain 16-row forward, with each row's
-# largest logit difference, pick agreement and top-two margin; the same for a
-# 4-row chain after a short and a 10,000-token prompt; a real drafted tree
-# through the row-exact tree attention kernel and through MLX's attention;
-# and, on real data, how many attention outputs each path leaves float32
-# attention's, by tree row and head half; and, layer by layer, where a plain
-# window and a chain through the tree verify first leave the one-token step
-# (issue #2599). Every DFlash2
-# journey above takes another target the same way: append --configuration
-# PATH whose model_directory is a model folder holding its own drafter in a
-# `drafter` folder; without one they load the 27B pair. About a minute.
-measure-dflash2-row-exactness = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter dflash2_row_exactness"
-# Where one draft round's verify pass spends its GPU time, kernel by kernel
-# (#2601): the dense 27B pair's tree after a short code prompt, through the
-# MLX performance profiler, which writes the job's page and per-node JSON.
-measure-dflash2-verify-pass-profile = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter one_draft_rounds_verify_pass_kernel_by_kernel"
-# The rung below it: whether MLX's quantized matmul (4- and 8-bit, group 64,
-# at the 35B-A3B target's widths) and its attention kernel give a row the same
-# bits inside a window of 2, 4, 8 and 16 rows as alone. Random inputs, no
-# model; a few seconds.
-measure-batched-kernel-row-exactness = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter batched_kernel_row_exactness"
-# MLX attention alone at the 35B-A3B target's shape over 1,024 to 65,536
-# stored keys: one row unmasked (a plain step), four rows unmasked, and four
-# rows with a tree verify's additive mask. Seconds.
-measure-tree-attention-context-cost = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter tree_attention_context_cost"
-# The row-exact tree attention kernel (crates/families/text/qwen35/src/qwen3_5_core/model_math/row_exact_tree_attention.rs):
-# every row of a 4-row chain and of a branching tree at the 35B-A3B's shape,
-# and of a 16-row tree at the dense 27B's, must equal its one-row step bit
-# for bit and agree with MLX's masked attention, after short and long
-# contexts and with sharpened queries; then its time against MLX over 1,024
-# to 65,536 keys, and for the dense 27B tree (24 query heads, 4 key-value
-# heads, 16 rows) against MLX's one call and the exact groups of 5 rows at
-# 2,048, 10,240, 20,480, 32,768 and 61,440 keys. Seconds.
-measure-row-exact-tree-attention = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter row_exact_tree_attention"
-# Both DFlash drafter generations against z-lab's own MLX reference: a tiny
-# random drafter of each run through dflash/model_mlx.py for two rounds
-# (fixtures and their generator in
-# verification/acceptance/tests/fixtures/dflash_reference); hidden rows and
-# logits must match, and for DFlash2 the greedy path and kept candidates too.
-# Seconds.
-# The drafter's kept context, held in a slab that grows in place, shows a
-# block the same rows a concatenation does, round after round, past the
-# cut-back of a sliding-window layer to its window. No model. Seconds.
 test-dflash-drafter-context-slab = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter dflash_drafter_context_slab"
-# What loading a real DFlash drafter holds: once with its checkpoint kept
-# through requantizing (the old order, a measurement) and once with it let go
-# after binding (the engine's order), whose peak must stay within what the
-# drafter's load check asks for (#2578). --configuration names a model whose
-# folder holds a `drafter`. Seconds.
 test-dflash-drafter-load-memory = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter dflash_drafter_load_memory"
 test-dflash-drafter-reference = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter dflash_drafter_reference"
-# What a routed-expert projection costs by how its rows are laid out: one row
-# a gathered expert (how a draft round's rows are verified) against several
-# rows on one gathered expert, on random 6-bit weights of the 35B-A3B's
-# expert shape, 40 projections an evaluation. Prices reading each expert once
-# for every row that picked it before any kernel is written. Seconds.
-measure-expert-rows-per-read = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --exact --filter direct_mlx::expert_rows_per_read_cost::should_price_rows_on_one_gathered_expert_against_one_row_a_slot"
-# What it costs a streamed reply token to look at each layer's routes on the
-# host: ending the evaluation at every layer (what the engine does)
-# against a host step inside the graph (crates/engine/graph-host-step), with a
-# pass that never leaves the GPU as the floor. Random float32 tensors in the
-# 35B-A3B's shape, 40 layers a token; the three passes must compute the same
-# token. The step is priced under each of MLX's two orderings of a CPU step
-# among GPU steps: Metal shared events and its fast synch. Seconds.
-# What finding the best tokens of a vocabulary-wide row costs (the drafter's
-# candidates and a sampled verify's top-k), one call alone and fifty
-# overlapped, at 1, 3, 4 and 16 rows, beside reading the rows once. No model.
-# Seconds.
-measure-vocabulary-top-k-cost = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter vocabulary_top_k_cost"
-# Flash-Next's fused lane-mixing kernels (the mix gate, the write-back weights
-# and the write-back) against the composed steps they replace: the same bits
-# on random bfloat16 operands, for one row and for a drafted block's rows. A
-# model turns the kernels on only after the same comparison passes on its
-# GPU. No model. Seconds.
+
+# Kernel exactness contracts against MLX.
 test-fused-lane-mixing = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter fused_lane_mixing"
-# What one GPU primitive costs when its tensor is small: chains of 2,000
-# reshapes, scalar multiplies, sigmoids and casts over a residual-sized vector,
-# each built once and evaluated once, priced a primitive from MLX's own count.
-# A reply token evaluates thousands of them (`gpu_primitives_per_forward` in a
-# reply's stages), so this is the floor of its fixed cost. It also prices a
-# one-row 4-bit weight multiply at the shapes a token runs, alone and as a
-# chain in which each waits for the one before, beside the time its weight
-# bytes need at the GPU's memory bandwidth, and the pieces of a routed expert
-# layer: the gathered multiply over the routed experts and the selection of
-# those experts. No model. Seconds.
-measure-primitive-dispatch-cost = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter primitive_dispatch_cost"
-measure-graph-host-step = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --exact --filter direct_mlx::graph_host_step_cost::should_price_a_host_stop_a_layer_against_a_step_inside_the_graph"
-# The row-batched kernel's GPU contracts: matches MLX's quantized matmul on
-# every 27B shape at 1 to 32 rows, gives each row the same bits alone and
-# inside a 16-row block, and refuses packings it cannot read. Seconds.
 test-row-batched-matmul = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter row_batched_matmul"
-# The register-ordered kernel's GPU contracts: its one-time conversion
-# matches a CPU transcription of TensorFold's regBlock word for word, its
-# values match MLX's quantized matmul on every 27B shape at 1 to 128 rows,
-# each row gets the same bits alone and inside a 128-row dispatch, a prompt
-# chunk comes out with the bits MLX's layout gives (it restores that layout
-# for the pass) while one row fewer keeps the row-exact kernel, and
-# projections sharing one prepared input give the bits each gives alone.
-# Seconds.
 test-register-ordered-matmul = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter register_ordered_matmul"
-# Speculative decoding: what a verify pass over K drafted rows costs against
-# one row. Times the dense Qwen3.8 27B's real 4-bit projection shapes for
-# K = 1 to 128, through MLX's quantized matmul, the row-batched kernel reading
-# MLX's layout, and the register-ordered kernel reading weights converted
-# into TensorFold's order (crates/engine/model-primitives/src/row_batched_matmul), over
-# 16 distinct layers
-# so every pass reads DRAM, plus the 248,320-row output head, then each
-# projection shape on its own. Prints each K's cost against one row and the
-# read rate; asserts nothing. Needs about 6 GB of free GPU memory and no
-# model; runs in about 15 seconds.
-measure-k-row-verify-cost = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --filter k_row_verify_cost"
-# Whether register order costs the rows that are not a draft tree (#2568):
-# the 27B's projection shapes at one row and at a prompt chunk's 2,048 rows,
-# through MLX's layout, the register-ordered kernel, and register-ordered
-# weights restored to MLX's layout for the pass; the three alternated after
-# one dropped round, median and range each. No model; about a minute and a
-# half.
-measure-register-order-served-rows = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 240 --filter should_compare_stock_register_ordered_and_restored_layouts_at_served_row_counts"
-# The same question answered with a verdict (#2601): for each of the 27B's
-# projection shapes at one row, a draft tree's 16 rows, and prompt chunks of
-# 512 and 2,048 rows, MLX's layout against register order as two jobs of the
-# MLX performance profiler: 12 rounds with the order flipped every round, and
-# "faster", "slower" or "within spread" only when the interval for the median
-# difference excludes zero. A chunk restores MLX's layout for the pass, so
-# its cells price that restoration. Writes a comparison page, with the two
-# jobs' execution graphs, and its JSON for every cell under the test's target
-# directory and prints where. No model; about two minutes.
-measure-register-order-verdict = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 300 --filter register_order_layout_verdict"
-# How many input slices the register-ordered kernel should split each dense
-# 27B projection shape into (#2601): each other count against today's,
-# at 16 rows and 1, through the MLX performance profiler. No model; twenty seconds.
-measure-register-order-slice-verdict = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 240 --filter each_slice_count_for_the_dense_27b_shapes"
-# The dense 27B's full attention (#2601, #2917): one row, an 8-row tree and
-# a 16-row tree after 2_048, 8_192, 20_480 and 61_440 stored tokens, over 16
-# layers' distinct slabs, plus the position-keyed chunk width against a fixed
-# 256 in that same sitting. No model; a few minutes.
-measure-row-exact-attention-verdict = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 600 --filter row_exact_attention_against_mlx"
-# What fusing a routed expert's gate and up projections buys at the kernel
-# (#2585): one gathered multiply of the joined weights against two, as two
-# jobs of the MLX performance profiler, at a 35B-A3B layer's shapes, for a
-# reply token's 8 assignments, a draft round's 32 and a prompt chunk's
-# 16,384. Prints a verdict a cell and writes its comparison page. No model;
-# about a minute. The kernel saving does not reach the served engine: a real
-# layer already runs gate and up concurrently (measured 2026-11-27).
-# Astronomical's sorted-expert 4-bit matmul against MLX's gather_qmm at a
-# 35B-A3B prompt chunk's gate and down projections (256 experts, 16,384
-# assignments, uneven routing): fails if any output bit differs from MLX's,
-# then prints the profiler's verdict a shape and writes its comparison page.
-# No model; about a minute.
-# Float32 matmul with TF32 forbidden against TF32 allowed (today's Mac
-# default): the largest error against a float64 product, then the profiler's
-# verdict at a 21-row router product, a prompt-sized router, and a square
-# product large enough to fill the GPU. No model; about a minute.
-measure-tf32-float32-matmul-verdict = "test -p mlx-performance-profiler --features direct-mlx --release --lib -- --ignored --nocapture should_report_the_float32_matmul_cost_of_forbidding_tf32"
-measure-sorted-expert-matmul-verdict = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 180 --filter sorted_expert_matmul_against_mlx_gather_qmm"
-# A 35B-A3B expert layer's gate and up over a prompt chunk read straight from
-# the token rows by Astronomical's sorted-expert matmul, against the engine's
-# way today (a sorted copy of the rows, then MLX's gather_qmm twice): fails if
-# any gate bit differs, then prints the profiler's verdict. No model; under a
-# minute.
-measure-sorted-expert-token-rows-verdict = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 120 --filter gate_and_up_from_token_rows_against_the_sorted_copy"
-# A 35B-A3B prompt chunk's routed experts (2,048 tokens, four layers) through
-# the tiled sorted-expert kernels (gate, up and their SwiGLU in one kernel
-# from the token rows, then a tiled down) against the route each width took
-# before them: at 4 bits the token-row matmul for gate and for up, MLX's
-# compiled SwiGLU and MLX's sorted gather_qmm for down; at 6 bits MLX's own
-# sorted route (the sorted copy, its gather_qmm for gate, up and down, its
-# compiled SwiGLU). Over 2,048-token and 8,192-token chunks. Fails if the down
-# outputs differ in any bit, then prints the profiler's verdict for each width
-# and length. No model; under three minutes.
-measure-sorted-expert-tiled-layer-verdict = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 120 --filter tiled_routed_experts_against"
-# One Ornith 1.5 122B mixed-2bit linear-attention layer's routed experts at
-# 4,096 tokens, four layers: the 2-bit tiled kernels against MLX's sorted
-# gather. Fails if the down outputs differ in any bit, then prints the
-# profiler's verdict. No model; about two minutes.
-measure-ornith-122b-tiled-expert-verdict = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 180 --filter ornith_122b_2bit_tiled_routed_experts_against"
-# Whether 128-row tiles beat the served 96-row gate and 64-row down tiles on
-# one Ornith 1.5 122B mixed-2bit layer's routed experts at 4,096 tokens
-# (about 128 rows an expert), four layers, same bits. The served constants
-# stay 96 and 64. No model; about two minutes.
-measure-ornith-122b-tile-rows = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 180 --filter ornith_122b_2bit_tile_rows_at_4096"
-# The same race with 64-row tiles on both multiplies. The served down tile
-# is already 64, so this asks about the gate and up tile. No model; about
-# two minutes.
-measure-ornith-122b-tile-rows-64 = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 180 --filter ornith_122b_2bit_tile_rows_of_64"
-# 6-bit 35B-A3B (Tiel oQ6e shapes) tile-schedule races against the fixed
-# 96-row gate/up and 64-row down reference: 64/128-row tiles, wide gate with
-# served down, and tiles_per_grid_group 16/64, at 2,048 and 4,096 tokens
-# (and 8,192 for the wide-gate cell). Same bits required. No model; about a
-# minute for the set.
-measure-tiel-6bit-tile-rows = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 180 --filter 6bit_35b_"
-# The tiled sorted-expert kernels' exactness contract against MLX (gate, up
-# and SwiGLU; down) at 2, 4 and 6 bits, on uneven routing, at a 35B-A3B
-# layer and at the Ornith 122B widths, plus the refusals of widths they do
-# not read. Seconds.
 test-sorted-expert-tiled-matmul = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --case-budget-seconds 240 --filter sorted_expert_tiled_matmul"
-# A served 2,048-token prompt chunk on an installed mixture-of-experts pack
-# (a 35B-A3B at 4 or 6 bits), its routed experts through Astronomical's
-# sorted-expert kernels (the tiled ones where the width's probe passed)
-# against MLX's route in one loaded model: fails if the chunk's final logits
-# change in any bit, then prints the profiler's verdict over interleaved
-# rounds. Needs --configuration with model_directory. About a minute.
-measure-sorted-expert-matmul-served-chunk = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test prism_hadamard --release --ignored --case-budget-seconds 240 --filter should_give_a_verdict_on_the_sorted_expert_matmul_in_a_served_chunk$"
-# Same race at Automatic's M5 MoE chunk (4,096 tokens), where gate/up tiles
-# widen to 128 rows; bits must still match MLX. About two minutes on Tiel.
-measure-sorted-expert-matmul-served-chunk-4096 = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test prism_hadamard --release --ignored --case-budget-seconds 240 --filter served_4096_token_chunk"
-# What a multi-token-prediction head's draft step pays for the model's
-# 8-bit output head (Tiel Coder's: 248,320 rows of 2,048, about 500 MB), with
-# a verdict for each way of making it cheaper: only the last kept row
-# through it rather than every kept row, and one row against a 32,768- or
-# 16,384-row drafting vocabulary. No model; about a minute.
-measure-draft-output-head-rows-verdict = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 300 --filter should_give_a_verdict_on_a_cheaper_draft_output_head"
-measure-expert-gate-up-fusion-verdict = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 300 --filter fused_gate_and_up_projection_against_two"
-# Where a 2-bit folded ternary projection over a 2,048-token prompt chunk
-# stands against dense float16 arithmetic: MLX's 2-bit multiply, the weight
-# expanded inside the graph then multiplied dense, and the dense multiply on
-# a weight expanded beforehand, at Bonsai 2.5's shapes, with verdicts. No
-# model; about 25 seconds.
-measure-ternary-prompt-projection-verdict = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 120 --filter ternary_prompt_projections"
-# Where one prompt chunk's GPU time goes, kernel by kernel: one
-# linear-attention and one full-attention layer over 2,048 tokens of a
-# Qwen 3.5 core pack (Bonsai, Ornith), timed by the MLX performance profiler.
-# Each report's "Data and arithmetic" section (profiler 0.7.0) says whether
-# moving data or arithmetic held each kernel back, or neither. The first run
-# after the model was last read pays SSD reads for its weights: read the
-# second. Needs --configuration with model_directory. Under a minute.
-# Where the Ornith 1.5 122B mixed-2bit prompt multiplies sit against the
-# arithmetic and bandwidth ceilings: one linear-attention layer's 2-bit
-# gathered experts and its 4-bit dense projections, at 2,048 and 4,096
-# tokens, timed alone by the MLX performance profiler. No model; about two
-# minutes.
-measure-ornith-122b-prefill-ceilings = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 240 --filter should_report_the_ornith_122b_mixed_2bit_prefill_multiply_ceilings"
-# Where one Ornith 1.5 122B mixed-2bit decode or draft-verify layer spends
-# its GPU time across 1, 4, and 8 rows: unsorted/sorted 2-bit GatherQMM and
-# stock MLX vs register-ordered 4-bit dense projections, timed by the MLX
-# performance profiler. No model; under a minute.
-measure-ornith-122b-verify-ceilings = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 180 --filter should_report_the_ornith_122b_mixed_2bit_verify_multiply_ceilings"
-# GPU kernel ceiling profiler for the 35B-A3B mixed-precision layer shapes
-# (4/4/4, 8/8/8, 4/8/8, 8/4/4 tiled prefill and 8-bit dense / gathered verify)
-# through `mlx-performance-profiler`, rotating across distinct layer weights
-# to defeat L2/SLC masking.
-measure-ornith-35b-kernel-ceilings = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --filter should_profile_ornith_35b_optiq_prefill_and_verify_kernel_ceilings"
-measure-prefill-chunk-breakdown = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test prism_hadamard --release --ignored --case-budget-seconds 110 --filter should_break_down_one_prompt_chunk_layer_by_kernel"
-# The time a prompt chunk spends between its layers: a 512-token chunk whole,
-# against its layers alone, with the GPU's idle time. Meaningful as a
-# subtraction on a dense pack only. Needs --configuration with
-# model_directory. Under a minute.
-measure-prefill-between-layers = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test prism_hadamard --release --ignored --case-budget-seconds 110 --filter should_measure_the_time_a_chunk_spends_between_layers"
-# A served 2,048-token prompt chunk timed whole, with the GPU's busy and
-# idle time and its hand-offs. Needs --configuration with model_directory.
-# About 25 seconds on the 35B-A3B; over two minutes on a dense 27B.
-measure-prefill-served-chunk = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test prism_hadamard --release --ignored --case-budget-seconds 170 --filter should_measure_a_served_chunk_whole"
-# What a reply token saves when register-ordered projections that read the
-# same row share one preparation of it (#2568): stock, each copy preparing
-# its own input, and one preparation for all sixteen copies, alternated for
-# ten rounds on the 27B's shapes. No model; about fifteen seconds.
-measure-register-order-shared-sums = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --filter should_price_one_row_with_the_group_sums_shared"
-measure-paged-prefill = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,expert-paging,performance-measurement --test performance_measurement --release --ignored --filter paged_prefill"
 
-# Routed-expert page reads from the SSD (not the macOS file cache) through MLX: the
-# production stock-safetensors page load, the same page read again warm, and
-# five expert-major Atlas read shapes (records only, records split on the
-# graphics processor, scatter reads, one MLX Load per tensor as serving reads
-# an Atlas today, and one Load whose nine tensors are no-copy views), with the
-# Atlas bytes checked equal to the stock bytes. Layers whose experts differ in
-# shape from most (a mixed-precision model's) are left out of the temporary Atlas. It converts the 16 expert layers least present in the macOS file cache of the
-# installed large sparse MoE model into a temporary Atlas (about 13 GB of
-# scratch space, checked before writing), skips any page `mincore` finds in
-# the macOS file cache, and fails within its 120-second budget when too few
-# pages outside the macOS file cache remain. Append --configuration PATH whose `model_directory`
-# names the model when the Development configuration does not discover it;
-# the streaming-latency probes in the same file honour that override too.
-measure-cold-expert-page-reads = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter should_time_cold_routed_pages_through_mlx_for_stock_and_atlas_layouts"
-# One fetching layer's work stage by stage, each timed alone on pages the
-# macOS file cache does not hold (5 experts, what a reply token misses on a
-# layer of the 4-bit 35B-A3B under a 10 GB limit): today's read through MLX,
-# a read of our own with no MLX (one preadv per record into memory that
-# already exists), a graphics-processor pass over our bytes against MLX's,
-# the copy into table slots, a read straight into tables MLX owns (with
-# threads started for it and through the native record reader, whole and half
-# records), and what stopping the forward to bring a route to the host costs,
-# waiting inside MLX as serving does and polling for the route on a spinning core (`[stop-cost]`). Prints each as milliseconds a layer and a token over 28
-# fetching layers. Same configuration and scratch space as the alias above.
-measure-fetching-layer-stages = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter should_time_one_fetching_layer_stage_by_stage"
-# The native record reader filling table slots at each fetch size (1, 2, 4, 8
-# and 16 experts) from pages the macos_file_cache does not hold: how a fetch's
-# time grows with its size separates what each request to storage costs from
-# what each byte costs. At the size a served fetch has it also times what
-# serving adds: slots scattered over the table, the cold probes' eviction
-# sweep, a millisecond of idleness before the fetch, and that idleness with
-# storage kept awake by another thread and by the reader itself at four paces.
-# It also times records that sit next to each other in the file, which prices
-# ordering records by co-use, and prints what keeping storage awake costs
-# (`[awake-cost]`: pages read a second and processor time, on and off). Same
-# configuration and scratch space as above.
-measure-expert-fetch-size = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter should_time_the_native_reader_at_each_fetch_size"
-
-# An Expert Atlas model (made by `astronomical models convert-atlas`) against
-# the stock checkpoint it came from: both validate, budget memory alike, and
-# load byte-identical routed pages and a complete layer through the
-# production plan builder and page loader. Pass --configuration PATH whose
-# `model_directory` names the Atlas and `reference_artifact_path` its source.
+# Expert streaming on installed models: Atlas pages, direct-read parity, drafted
+# replies, in-graph route lookups, paging parity.
 verify-atlas-model-pages = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter should_load_identical_expert_tensors_from_an_atlas_and_its_stock_source"
-
-# A seeded reply is the same tokens whether its missing experts are read from
-# storage straight into their tables or loaded as a page and copied: serves
-# the 10,000-token Shakespeare request three times on one loaded model
-# (copying, direct, copying again) and asserts the first two replies are
-# equal. Each reply prints a fingerprint of its tokens: run it once on a stock
-# model and once on its Atlas, and equal fingerprints show the Atlas serves the
-# stock model's reply. Same configuration as the alias below.
 verify-direct-expert-read-parity = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter should_write_the_same_reply_whether_experts_are_read_into_tables_or_copied"
-# Where a paged decode token's time goes: one 10,000-token Shakespeare request
-# (after a 500/50 warmup) through the attributed in-process engine, printing
-# per decode token the wall time, the per-layer route copies to the host and
-# the storage reads. Use it before and after any residency-policy change.
-# Pass --configuration PATH whose `model_directory` names the sparse model and
-# whose `paging_experiment.maximum_mlx_memory_gigabytes` sets the MLX limit.
-measure-decode-residency-attribution = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter should_attribute_decode_token_time_to_route_copies_and_storage_reads"
-# The same probe with the model's weight files kept out of the macOS file
-# cache for the whole run: what the reads cost on a Mac whose RAM is the
-# limit, rather than on a larger Mac that keeps the model in the macOS file cache.
-measure-cold-decode-residency-attribution = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter should_attribute_decode_token_time_with_a_cold_file_cache"
-# The warm probe with a route stop at every layer, held whole or not. Under a
-# limit the model fits in, the stops are the only thing added, so the token
-# time less the plain probe's is what the stops cost inside the real forward.
-measure-decode-residency-attribution-every-layer-stops = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter should_attribute_decode_token_time_with_a_route_stop_at_every_layer"
-# The same two probes with a reply token's missing experts loaded as pages
-# and copied into their tables after the forward, the path serving used
-# before experts were read straight into the tables: the comparison.
-measure-decode-residency-attribution-copying = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter should_attribute_decode_token_time_when_experts_are_copied_into_tables"
-measure-cold-decode-residency-attribution-copying = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter should_attribute_decode_token_time_when_experts_are_copied_with_a_cold_file_cache"
-
-# Expert misses of the astro_expert_cache: how many routed experts a reply
-# token needed that were not held in memory, so each was read from storage.
-# Each case loads the sparse model under the configured MLX limit, keeps its
-# files out of the macos_file_cache, serves a 500/50 code warmup and one
-# measured reply, and prints per reply token the misses, hits, megabytes read
-# and read wait from the engine's always-on counters
-# (`[expert-misses] workload=...`), with progress and an ETA while it serves.
-# `measure-expert-misses` runs two recorded workloads at temperature 0.7 (a
-# 5,000-token code continuation and a code review) with attribution on, which makes the engine keep each decode
-# token's route, and writes `<workload>.routes` plus `<workload>.case.json` to
-# `evidence_directory` for the replay lab, the case carrying the engine's own
-# misses per layer and token so `cargo replay-expert-misses` can say whether
-# the lab stands for the engine (its `engine_agreement` rows); its speed is
-# not a measurement.
-# `measure-expert-misses-speed` serves the long code reply with attribution
-# off, once with the macos_file_cache evicted and once warm, and is the one
-# to read decode tokens per second from. Pass
-# --configuration PATH whose `model_directory`, the MLX limit
-# (`paging_experiment.maximum_mlx_memory_gigabytes`, or
-# `maximum_mlx_memory_megabytes` for a finer one such as 18022 for 17.6 GB)
-# and optional `evidence_directory` set the case. Each case runs in about one
-# to two minutes.
-measure-expert-misses = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter should_count_expert_misses_while_recording"
-# Tables the astro_expert_cache drops when a drafted reply is followed by a
-# new prompt: the long code case drafted as served, with a warm
-# macos_file_cache (the cold one's sweeps wire kernel memory and move the
-# reserve for macOS's wired line). Prints table_evictions and the governor's
-# lines naming the account behind each drop. About a minute.
-measure-dropped-tables-while-drafting = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 170 --filter should_count_dropped_tables_while_drafting_as_served"
-measure-expert-misses-speed = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter should_count_expert_misses_and_decode_speed"
-
-# A dense pack's multi-token-prediction head (Ternary Bonsai 2 9B's `mtp/`):
-# one loaded model writes one greedy Romeo and Juliet reply plain, then with
-# one and with three drafted tokens a round, and reports how far each drafted
-# reply agrees with the plain one (`[dense-mtp-proof]` lines). Pass
-# `--configuration PATH` naming the pack's `model_directory`. About a minute.
-# It runs as well on a head fused into a mixture-of-experts checkpoint
-# (`language_model.mtp.*`, Tiel Coder 35B-A3B oQ6e-MTP): there the replies
-# agree for 79 of 96 tokens, then part on a near-tie, as any several-row
-# expert pass rounds differently.
-# What the draft vocabulary changes in a drafted reply's rounds: one loaded
-# model with a multi-token-prediction head writes the same 300-token code
-# reply at temperature 0.7 with its drafts scoring the draft vocabulary's
-# rows of the output head and every row, order flipped over three passes,
-# with one, two and three drafts a round. Prints each way's time a token (the
-# engine's own draft, verify, pick and keep stages over the reply's tokens),
-# tokens a round, drafting and verifying time a round, and how far the two
-# replies agree. Pass --configuration PATH naming the model_directory. About
-# a minute and a half.
-measure-draft-vocabulary-rounds = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 700 --filter should_report_drafted_rounds_with_and_without_the_draft_vocabulary"
 test-dense-mtp-reply = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 300 --filter should_write_the_plain_greedy_reply_when_a_dense_head_drafts"
-# A streamed reply whose layers look their routes up inside each token's graph
-# (the qwen35 family's in_graph_table_serving, on by default for a model that
-# streams experts) against the same reply with every route copied to the
-# host. `test-in-graph-route-lookup` is the proof: one loaded model writes one
-# greedy reply three times (with lookups made to refuse some tokens, with
-# lookups as served, and with every route on the host), the tokens must be
-# the same each time, and the lookups must have served layers and read
-# experts from storage. About fifty seconds.
-# `test-in-graph-drafted-blocks` is the same proof for a model with a
-# multi-token-prediction head: the two in-graph replies draft three tokens a
-# round, so each verified block of four rows has its routes looked up in the
-# graph. The two drafted replies must be the same tokens; against the plain
-# reply they are held to rounding, because a several-row kernel rounds
-# differently from a one-row one, and the journey reports how far they agree.
-# A streamed model packaged with a DFlash drafter, writing replies in draft
-# tree rounds (issue #2330). `test-hosted-drafter-reply` writes one greedy
-# reply with the drafter silent and with it proposing, checks that rounds
-# ran and reports how many tokens the two agree on. A dense model's two
-# replies must be equal (issue #2599); a mixture-of-experts model's part
-# where two tokens are nearly tied, because its several-row expert pass
-# rounds differently.
-# Pass --configuration PATH as for `measure-expert-misses`. About forty
-# seconds.
 test-hosted-drafter-reply = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter drafted_greedy_reply_as_the_plain_reply_begins"
-# Paging must not change the answer: three Shakespeare questions asked twice
-# under a limit that holds the whole model and again under ceilings that force
-# paging, token for token. The three-span question's first paged ask has one
-# prompt span fail on purpose (issue #2221): it must be run again exactly once
-# and leave at least 80% of the kept experts. Each journey spawns its
-# whole-model recording test in a child process (MLX fixes its memory limit
-# once per process) and reads the answers from its standard output.
 test-paging-answer-parity = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --filter should_give_the_whole_model_answer --ignored"
-# One reply page refused for room on purpose, with the drafter silent and
-# with it writing: the forward must run again, the reply must be written to
-# its end, and the silent-drafter answer must not change (issue #2749). About fifteen seconds a case.
 test-refused-reply-page-redo = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --filter reply_page_is_refused_room --ignored"
-# What two choices the text engine makes for a dense model held whole cost a
-# reply token (#2585), as MLX performance profiler verdicts on one loaded
-# model: submitting every three layers against one graph a token, and
-# embedding rows read from the SSD against the table held in memory. Both
-# variants must choose the served greedy tokens. Name a dense model with
-# --configuration; about a minute on a 9B, two on a 27B.
-measure-dense-reply-token-verdict = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 400 --filter should_give_verdicts_on_how_a_dense_reply_token_is_built"
-# Neural Engine prompt reading (#2585): a dense model
-# with every layer kept in memory builds its programs, attaches them, and
-# reads a 5,000-token code prompt; then the same prompt on the GPU alone, a
-# process each. The limit must hold the model and its programs. Building
-# takes about five minutes when macOS holds no prepared copy; progress and
-# time left print every five seconds.
-measure-neural-engine-prompt-reading = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --case-budget-seconds 560 --filter should_read_a_long_prompt_with_"
 test-in-graph-drafted-blocks = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter drafted_blocks_are_looked_up_in_the_graph"
 test-in-graph-route-lookup = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter whichever_way_routes_are_looked_up"
 
-# The replay lab's report: every reply `measure-expert-misses` recorded under
-# EVIDENCE_DIRECTORY is served again, without a GPU, under each keeping rule
-# (least recently and least frequently used, decayed frequency, frequency
-# admission, and Belady's MIN, the bound no rule can beat), with the
-# astro_expert_cache capacity shared across layers and divided by layer as the
-# engine held it when the reply began. Prints misses per reply token per rule
-# and progress with an ETA; runs in seconds. Each line also gives the misses a
-# token over the reply's first 48 tokens and after them: the opening is set by
-# what is held when the reply begins, which no keeping rule changes.
+# The replay lab's report over replies `cargo measure expert-misses` recorded.
 replay-expert-misses = "run -p xtask --release -- replay-expert-misses"
 
-
-# One cell of the SSD-paging graph-submission interval comparison on the
-# 4-bit sparse model: append --configuration PATH whose `paging_experiment`
-# object sets the ceiling, the streaming chunk and the generation interval
-# (the measurement file's header shows the shape). Run it once per interval;
-# each run prints one `[graph-submission-interval]` line.
-measure-paging-submission-intervals = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,expert-paging,performance-measurement --test performance_measurement --release --ignored --filter should_measure_serving_rates_for_the_configured_graph_submission_intervals"
-
-# FLUX.2 Klein REST journeys on real models, for both the BF16 build and the
-# 4-bit MLX build (mlx-community/flux2-klein-4b-4bit): generation and exact
-# repetition, cancellation and reuse, initial noise, and the chat swap. Each
-# journey finds its build through the Development configuration's model
-# directories and fails at discovery when that build is not installed; append
-# --configuration PATH with reference_artifact_path to compare the BF16 image
-# with the independent reference.
+# FLUX.2 Klein REST journeys on real models.
 test-flux2-klein-rest = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test chat_serving --filter flux2_klein_rest --ignored"
-# Folded ternary (Prism-Hadamard) lanes on the shared Qwen 3.5 core:
-# real-pack contracts and upstream greedy parity, serving throughput, and
-# real-worker chat; append --configuration PATH containing model_directory
-# and, for parity, reference_artifact_path. Prism's 2B and 9B packs have no
-# checked-in reference: make one with mlx-vlm 0.7.8 or newer, which loads the
-# pack natively, by feeding the journey's rendered summary prompt and writing
-# {"prompt", "input_ids", "greedy_token_ids"} for 32 greedy tokens. The
-# one-launch signed rotation is proven bit for bit at every Hadamard block a
-# pack may declare (512 to 4096) on this GPU with:
-#   cargo xtask test-run --package qwen35 --features direct-mlx --lib --filter prism_hadamard_probes
+
+# Folded ternary (Prism-Hadamard) packs and Ternary Bonsai 2 (#2763).
 test-prism-hadamard-direct = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test prism_hadamard --ignored"
-# Where one reply token of a folded ternary pack goes on the shared core
-# (#2653): the MLX performance profiler's page and JSON for one token built as
-# one graph, after a 500-token prompt. Name the pack with --configuration.
-# About a minute.
-measure-prism-shared-core-reply-token = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test prism_hadamard --release --filter shared_core_reply_token --ignored"
-# Whether one 2-bit matmul over a folded pack's stacked gate and up
-# projections beats one matmul each, as profiler verdicts on layer 0's real
-# weights, with outputs checked equal (#2653). Under a minute.
-measure-prism-stacked-sibling-projections = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test prism_hadamard --release --filter stacked_sibling_projection --ignored"
 test-prism-hadamard-serving = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test chat_serving --filter should_serve_greedy_and_sampled_chat_completions_from_the_folded_pack --ignored"
-# Ternary Bonsai 2 text and picture replies (issue #2763). Each alias is one
-# journey: thinking off, and the prediction-head draft count left unset.
-# Append --configuration PATH whose model_directory is the installed pack.
-# The optimized build is part of the alias because the journey loads the
-# real weights.
 test-bonsai-2-9b-text = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test chat_serving --release --ignored --case-budget-seconds 1000 --filter should_write_a_greedy_text_reply_from_the_bonsai_2_9b"
 test-bonsai-2-9b-picture = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test chat_serving --release --ignored --case-budget-seconds 1000 --filter should_answer_a_picture_from_the_bonsai_2_9b"
 test-bonsai-2-4b-text = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test chat_serving --release --ignored --case-budget-seconds 1000 --filter should_write_a_greedy_text_reply_from_the_bonsai_2_4b"
@@ -1469,82 +201,18 @@ test-bonsai-2-4b-picture = "run -p xtask -- test-run --package astronomical-acce
 test-bonsai-2-2b-text = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test chat_serving --release --ignored --case-budget-seconds 1000 --filter should_write_a_greedy_text_reply_from_the_bonsai_2_2b"
 test-bonsai-2-2b-picture = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test chat_serving --release --ignored --case-budget-seconds 1000 --filter should_answer_a_picture_from_the_bonsai_2_2b"
 
-# Prefill memory recovery on the largest sparse model (issues #1729, #2217):
-# two real-model REST journeys. One sends a prompt whose first full chunk runs
-# out of memory at a 37 GiB ceiling and requires both requests to be served.
-# The other sends a short request and then a long one at 32 GiB with everyday
-# settings and requires memory in use to be back above half the ceiling while
-# the long prompt is still being read. Needs the GPU free and the model that
-# registry/e2e_test_model_names.json names as largest_sparse_moe_streaming in
-# a folder the Development configuration lists.
+# Prefill memory recovery on the largest sparse model (#1729, #2217).
 test-prefill-memory-recovery = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,serving-acceptance,expert-paging --test expert_paging --release --ignored --filter prefill_memory_recovery_rest_journey"
 
-# `astronomical launch claude` end to end (issue #891): a real daemon on the
-# configured small dense model, the launch verb's preparation, and a headless
-# Claude Code turn. Needs Claude Code on PATH; prints per-stage [timing].
+# `astronomical launch claude` end to end (#891).
 test-claude-code-launch = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test chat_serving --release --ignored --filter should_complete_a_claude_code_turn_on_the_local_model_through_the_launch_verb"
 
-# JANGH2 lanes: plan contracts against real bundles, GPU decode-throughput
-# (memory-traffic bound, so the optimized build is part of the alias; serial
-# by rule), correctness contracts, and serving throughput over the daemon
-# IPC boundary; append --configuration PATH containing model_directory.
+# JANGH2 lanes.
 test-jangtq2-plan = "run -p xtask -- test-run --package qwen35 --features direct-mlx --lib --filter quantized_expert_layer_plan --ignored"
 test-jangtq2-decode-throughput = "test --release --no-fail-fast -p jangtq2-qwen35 --features direct-mlx --test direct_mlx throughput -- --ignored --nocapture --test-threads=1"
 test-jangtq2-direct-mlx = "test --no-fail-fast -p jangtq2-qwen35 --features direct-mlx --lib --test direct_mlx -- --test-threads=1"
 
-# Neural Engine hardware journeys (issue #161), verification/neural-engine: real
-# hardware, optimized build, about twenty minutes in all. Narrow with --filter
-# NAME. The ternary journeys need --configuration PATH whose `model_directory`
-# names the Ternary-Bonsai-2-27B checkpoint (the journeys of issue #2900, which
-# all match --filter bonsai_, name Ternary-Bonsai-2-2B instead: the DeltaNet
-# and full-attention layers and each one's primitives, every layer against the
-# GPU with --filter should_match_the_gpu_on_bonsai_layers, the two ends with
-# --filter should_look_up_and_score_bonsai_tokens, and the whole model reading
-# a prompt and writing a reply with --filter
-# should_read_a_prompt_and_write_a_reply_on_the_neural_engine, about two and a
-# half minutes; should_time_stacked_bonsai_reply_layers_against_one_layer_each
-# times one four-layer DeltaNet reply program against one layer, interleaved,
-# on synthetic weights at the 2B's shapes), and the runner stops at the first
-# failing journey, so a run without --filter needs that configuration too. The
-# 900-second budget exists for the 64-layer load. The catalogue of journeys and
-# their filters is the header of tests/hardware_journeys.rs.
+# Neural Engine (#161): hardware journeys, a real dense model, CI's lane.
 test-neural-engine-journeys = "run -p xtask -- test-run --package astronomical-neural-engine-research --test hardware_journeys --release --ignored --case-budget-seconds 900"
-
-# The opt-in Neural Engine prefill on a real dense artifact: the same loaded
-# model alternating with and without its per-layer programs for three rounds,
-# comparing prefill and decode speed, final logits, and greedy tokens over the
-# Shakespeare fixture. Holds about 20 GiB and takes about six minutes; run it with
-# no model loaded in either instance. Two more journeys share this form:
-# `should_serve_real_dense_prefill_from_kept_programs` measures the production
-# astro Neural Engine program cache, prefill only (run it twice: the first fills that cache, about three
-# minutes, and the second takes about one), and
-# `should_compare_real_answers_across_neural_engine_arms` checks exact answers per
-# engine setup (about eight minutes).
-#
-# `should_measure_peak_program_memory_of_the_smallest_model`, and its `two_billion`
-# and `nine_billion` siblings in `neural_engine_program_memory.rs`, check that what
-# programs measure at load matches what they really hold, on three model sizes. About
-# four to six minutes each, under the same filter form with `--ignored --nocapture`.
-# `should_sweep_the_token_share_of_the_smallest_model`, and its `two_billion` and
-# `nine_billion` siblings, compare shares of a chunk, about ten minutes each.
-# `should_compare_real_chunks_on_the_smallest_model`, and the same two siblings, time
-# neighbouring chunks of real prompts on each engine, two to six minutes each.
 test-neural-engine-real-model = "test --release --no-fail-fast -p astronomical-acceptance --features direct-mlx --test installed_model_contracts should_compare_real_dense_prefill_with_and_without_the_neural_engine -- --ignored --nocapture --test-threads=1"
-
-# The Neural Engine check of CI's `neural-engine` lane: the production crate's
-# unit tests, in seconds and with no native MLX build. CI runs it when
-# crates/hardware/neural-engine changes (or the lockfile, the toolchain or
-# ci.yml), not on every pull request. The research crate is in the
-# integration lane instead, because its journeys link MLX: CI compiles them and
-# runs only what is not #[ignore]d.
 test-neural-engine = "test --no-fail-fast -p neural-engine --all-targets"
-
-# Cold 10 GB DFlash2 stage breakdown on the coding fixture (long 5,000-token
-# prompt and short prompt, temperature 0.7): attributes draft, verify, pick,
-# keep, lookup read/bookkeeping, eval counts, and `astro_expert_cache` state
-# while sweeping `macos_file_cache`. Pass `--configuration PATH` naming the
-# model directory and `maximum_mlx_memory_gigabytes`.
-measure-dflash2-10gb-stage-breakdown = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter should_attribute_cold_dflash2_prefill_and_decode_stages_on_coding_fixture"
-
-
-

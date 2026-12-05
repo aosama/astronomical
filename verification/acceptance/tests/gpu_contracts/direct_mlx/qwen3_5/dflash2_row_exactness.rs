@@ -18,18 +18,18 @@ use model_serving::speculative_decoding::dflash_drafter::DraftTree;
 use model_serving::speculative_decoding::tree_rows::TreeRows;
 use serial_test::serial;
 
+use super::dflash2_draft_tree_support::{CODE_CELL, Drafting, draft_tree, prefill};
 use super::dflash2_journey_support::{
     TargetLogitRows, forward_with_taps, host_values, long_code_cell, long_code_prompt,
 };
 use super::dflash2_kept_per_round::{
     Cell, JourneyPair, load_pair, load_pair_verifying_trees_as_served,
 };
-use super::dflash2_tree_oracle::{CODE_CELL, Drafting, draft_tree, prefill};
 
 const COMPARED_ROW_COUNT: usize = 16;
 
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-row-exactness"]
+#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure dflash2-row-exactness"]
 #[serial]
 fn should_report_how_far_verified_rows_drift_from_the_one_token_step() {
     let mut pair = load_pair();
@@ -43,7 +43,7 @@ fn should_report_how_far_verified_rows_drift_from_the_one_token_step() {
 /// drafts, whose attention runs the row-exact tree kernel, after a short
 /// prompt and after the serving journey's 10,000 tokens.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-row-exactness"]
+#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure dflash2-row-exactness"]
 #[serial]
 fn should_report_how_far_four_row_rounds_drift_after_a_short_and_a_journey_prompt() {
     let mut pair = load_pair();
@@ -61,7 +61,7 @@ fn should_report_how_far_four_row_rounds_drift_after_a_short_and_a_journey_promp
 /// so the rows' logits should too; a row far apart means the kernel reads a
 /// row's keys wrongly in the real model.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-row-exactness"]
+#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure dflash2-row-exactness"]
 #[serial]
 fn should_give_a_real_tree_the_same_logits_through_the_kernel_and_mlx_attention() {
     let mut pair = load_pair();
@@ -117,7 +117,7 @@ fn should_give_a_real_tree_the_same_logits_through_the_kernel_and_mlx_attention(
 /// MLX's bf16 attention, which serving uses, on the same inputs in every
 /// full-attention layer of one real drafted tree's verify.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-row-exactness"]
+#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure dflash2-row-exactness"]
 #[serial]
 fn should_count_where_tree_attention_paths_leave_float32_on_real_data() {
     let mut pair = load_pair_verifying_trees_as_served();

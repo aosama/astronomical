@@ -8,7 +8,7 @@
 //! prework, and MLX's 2-bit matrix-vector rate. The profiler's page and JSON
 //! for one reply token built as one graph say which of these the time is in.
 //!
-//! `cargo measure-prism-shared-core-reply-token --configuration PATH`, where
+//! `cargo measure prism-shared-core-reply-token --configuration PATH`, where
 //! the configuration names a folded pack. About a minute.
 
 use mlx_bridge::MlxArray;

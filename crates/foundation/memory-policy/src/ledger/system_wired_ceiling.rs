@@ -3,7 +3,7 @@
 //! macOS wires the memory the graphics processor works on, and its kernel
 //! publishes how much it will keep wired (`vm.global_user_wire_limit`).
 //! Measured with an MLX-only probe on a 48 GB Mac
-//! (`cargo measure-memory-fill-speed`), whose kernel limit is 37.92 GB:
+//! (`cargo measure memory-fill-speed`), whose kernel limit is 37.92 GB:
 //! fixed work ran at full speed until the memory wired across the whole
 //! system reached about 38.3 GB and slowed from there whatever limit MLX had
 //! been given; a large sparse model's reply ran at less than half speed half

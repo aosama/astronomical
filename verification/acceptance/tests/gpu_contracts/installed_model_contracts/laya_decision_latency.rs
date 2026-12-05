@@ -10,7 +10,7 @@
 //! 10,000 tokens in and 500 out: they generate nothing, and a question reads
 //! at most 512 or 1,024 tokens.
 //!
-//! Run it with `cargo measure-laya-decision-latency --configuration PATH`,
+//! Run it with `cargo measure laya-decision-latency --configuration PATH`,
 //! where the configuration's `model_directory` is the MLX Laya repository
 //! folder. The alias builds optimized code.
 

@@ -15,7 +15,7 @@
 //! memory bandwidth: the multiplies of a small projection are far from that
 //! floor, and a token runs hundreds of them.
 //!
-//! No model on disk. Run with `cargo measure-primitive-dispatch-cost`.
+//! No model on disk. Run with `cargo measure primitive-dispatch-cost`.
 //! Seconds.
 
 use std::time::{Duration, Instant};
@@ -164,7 +164,7 @@ const WEIGHTS_A_SCALE_GROUP: i32 = 64;
 const BITS_A_WEIGHT: i32 = 4;
 const MULTIPLIES_A_PASS: usize = 200;
 /// Weight bytes a second the dense 27B's one-row pass moves: about 15 GB in
-/// 52 ms (`cargo measure-k-row-verify-cost`).
+/// 52 ms (`cargo measure k-row-verify-cost`).
 const MEASURED_BYTES_A_SECOND: f64 = 290.0e9;
 
 /// A one-row projection a reply token runs: `[1, 1, input] -> [1, 1, output]`.

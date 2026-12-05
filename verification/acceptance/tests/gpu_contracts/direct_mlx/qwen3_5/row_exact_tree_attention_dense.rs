@@ -7,7 +7,7 @@
 //! to the plain one (issue #2599), and its timings are what replaced MLX's
 //! attention in exact groups of rows (issue #2601).
 //!
-//! Run with `cargo measure-row-exact-tree-attention`. No model; seconds.
+//! Run with `cargo measure row-exact-tree-attention`. No model; seconds.
 
 use mlx_bridge::MlxDtype;
 use model_serving::RowExactTreeAttentionKernels;
@@ -63,7 +63,7 @@ const DENSE_TREE: [Option<usize>; 16] = [
 /// kernel's exponential runs far from zero, and stay as close to float32
 /// attention as MLX's own bf16 attention does.
 #[test]
-#[ignore = "runs MLX kernels on the GPU; run through cargo measure-row-exact-tree-attention"]
+#[ignore = "runs MLX kernels on the GPU; run through cargo measure row-exact-tree-attention"]
 #[serial]
 fn should_give_every_row_of_a_dense_targets_tree_its_one_row_steps_bits() {
     // 61,440 keys of stored state plus the float32 reference do not fit in
@@ -114,7 +114,7 @@ fn should_give_every_row_of_a_dense_targets_tree_its_one_row_steps_bits() {
 /// An 8-row tree, the block a DFlash-2 drafter was trained on, at a short
 /// prefix and at the two long prefixes where a reply was seen to slow down.
 #[test]
-#[ignore = "runs MLX kernels on the GPU; run through cargo measure-row-exact-tree-attention"]
+#[ignore = "runs MLX kernels on the GPU; run through cargo measure row-exact-tree-attention"]
 #[serial]
 fn should_give_every_row_of_a_dense_eight_row_tree_its_one_row_steps_bits() {
     let runtime = long_context_runtime();
@@ -154,7 +154,7 @@ fn long_context_runtime() -> MlxRuntime {
 /// exact groups of 5 rows it is served in today, against the kernel for one
 /// row and for the tree.
 #[test]
-#[ignore = "runs MLX kernels on the GPU; run through cargo measure-row-exact-tree-attention"]
+#[ignore = "runs MLX kernels on the GPU; run through cargo measure row-exact-tree-attention"]
 #[serial]
 fn should_time_a_dense_targets_tree_against_mlx_one_call_and_exact_groups() {
     const DENSE_FULL_ATTENTION_LAYER_COUNT: f64 = 16.0;
@@ -286,7 +286,7 @@ const WIDE_GROUP_TARGET_SHAPE: AttentionShape = AttentionShape {
 const WIDE_GROUP_FOUR_ROW_TREE: [Option<usize>; 4] = [None, Some(0), Some(0), Some(1)];
 
 #[test]
-#[ignore = "runs MLX kernels on the GPU; run through cargo measure-row-exact-tree-attention"]
+#[ignore = "runs MLX kernels on the GPU; run through cargo measure row-exact-tree-attention"]
 #[serial]
 fn should_give_every_row_of_a_query_group_16_tree_its_one_row_steps_bits() {
     let runtime = long_context_runtime();

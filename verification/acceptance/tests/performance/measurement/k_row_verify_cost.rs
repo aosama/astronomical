@@ -92,7 +92,7 @@ pub(super) fn initialize_runtime() -> MlxRuntime {
 }
 
 #[test]
-#[ignore = "performance measurement on the GPU; run through cargo measure-k-row-verify-cost"]
+#[ignore = "performance measurement on the GPU; run through cargo measure k-row-verify-cost"]
 #[serial]
 fn should_measure_k_row_projection_cost_against_one_row_for_the_dense_27b() {
     let runtime = initialize_runtime();
@@ -168,7 +168,7 @@ pub(super) const PROJECTION_SHAPES: [(i32, i32); 7] = [
 const PER_SHAPE_ROW_COUNTS: [i32; 6] = [1, 8, 12, 13, 16, 32];
 
 #[test]
-#[ignore = "performance measurement on the GPU; run through cargo measure-k-row-verify-cost"]
+#[ignore = "performance measurement on the GPU; run through cargo measure k-row-verify-cost"]
 #[serial]
 fn should_measure_k_row_cost_against_one_row_for_each_projection_shape() {
     let runtime = initialize_runtime();
@@ -606,7 +606,7 @@ const SWEPT_ROW_COUNTS: [i32; 2] = [1, 16];
 /// Ultra, so this times every slice count on this chip, at one row (plain
 /// decode) and 16 (a draft tree), over 16 distinct copies of each shape.
 #[test]
-#[ignore = "performance measurement on the GPU; run through cargo measure-k-row-verify-cost"]
+#[ignore = "performance measurement on the GPU; run through cargo measure k-row-verify-cost"]
 #[serial]
 fn should_sweep_register_ordered_slice_counts_for_each_projection_shape() {
     let runtime = initialize_runtime();

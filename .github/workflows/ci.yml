@@ -996,7 +996,7 @@ jobs:
       - name: Run file contracts
         run: |
           # Every cargo command cited in Markdown must exist; `cargo
-          # measure-...` names a family of aliases.
+          # test-...` names a family of aliases.
           xtask check-cargo-citations
           xtask check-test-channel-isolation
           # Metal kernel naming and no kernel declared from Rust text; the

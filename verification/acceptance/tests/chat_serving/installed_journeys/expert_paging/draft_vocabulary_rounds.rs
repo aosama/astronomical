@@ -14,7 +14,7 @@
 //! are written; the journey prints how far the two replies agree, which
 //! only several-row rounding can shorten.
 //!
-//! Run with `cargo measure-draft-vocabulary-rounds --configuration PATH`,
+//! Run with `cargo measure draft-vocabulary-rounds --configuration PATH`,
 //! whose `model_directory` names a model with a head (Tiel Coder
 //! oQ6e-MTP). About a minute and a half.
 //!

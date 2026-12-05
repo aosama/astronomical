@@ -47,7 +47,7 @@ struct StageTimes {
 }
 
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure-dflash2-round-cost"]
+#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure dflash2-round-cost"]
 #[serial]
 fn should_measure_where_a_drafted_round_spends_its_time_on_the_27b() {
     let pair = load_pair();
@@ -76,7 +76,7 @@ fn should_measure_where_a_drafted_round_spends_its_time_on_the_27b() {
 /// short prompt and 582 ms after 4,969 tokens, so the history is not most of
 /// the pass and the query-group-16 kernel stays unbuilt.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-round-cost-long-prompt"]
+#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure dflash2-round-cost-long-prompt"]
 #[serial]
 fn should_measure_one_drafted_round_after_a_long_prompt() {
     let pair = load_pair();

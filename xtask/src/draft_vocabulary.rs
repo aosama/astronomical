@@ -6,7 +6,7 @@
 //! A drafting head that scores only these rows instead of the whole
 //! vocabulary reads a fraction of the output head's bytes on every draft
 //! step: on Tiel Coder, 32,768 of 248,320 rows took the 8-bit output head
-//! from 2.07 to 0.40 ms (`cargo measure-draft-output-head-rows-verdict`),
+//! from 2.07 to 0.40 ms (`cargo measure draft-output-head-rows-verdict`),
 //! while covering 94 to 99% of held-out code's tokens. The list holds
 //! strings, not ids, so the engine maps it through each model's own
 //! tokenizer and a model whose tokenizer lacks the strings never uses it.

@@ -7,7 +7,7 @@
 //! matmul reads each sorted row from the token's own row through the sort
 //! order, with MLX's bits, so the copy is never made; over four layers of
 //! gate and up it took 13% less GPU time
-//! (`cargo measure-sorted-expert-token-rows-verdict`). The down projection
+//! (`cargo measure sorted-expert-token-rows-verdict`). The down projection
 //! keeps MLX's kernel, which the measurements still found faster there.
 
 use mlx_bridge::MlxArray;

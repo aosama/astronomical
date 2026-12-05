@@ -1,17 +1,9 @@
-//! Gate 4's first measurement: how many tokens a round would keep if it
-//! verified TensorFold's draft tree instead of one path, before any tree
-//! forward exists.
-//!
-//! Neither greedy nor keyed sampling depends on drafting: a keyed sample is
-//! fixed by (seed, position, token), as greedy is by the logits. So each cell
-//! first decodes its reference with a single drafted path, then the oracle
-//! replays it: every round drafts a block, builds the tree from its lattice,
-//! and verifies the reference's own continuation as an ordinary path. The
-//! target's picks along it are the truth, and the round keeps as deep as
-//! that truth runs through the tree, plus the target's next token: exactly
-//! what a tree verify of the same rows keeps. TensorFold's rounds on this
-//! pair kept 6.2 on the code cell (code completion at 0.7). The long code
-//! prompt (a greedy diagnostic and 0.7) is replayed after the code cell.
+//! What the DFlash2 draft-tree journeys share: the code cell they decode, the
+//! prompt read, a drafted block searched into a tree or a single chain, and
+//! the target's own pick from every verified row. Neither greedy nor keyed
+//! sampling depends on drafting (a keyed sample is fixed by seed, position
+//! and token, as greedy is by the logits), which is why the journeys can
+//! compare one way of drafting with another on the same text.
 
 use mlx_bridge::MlxArray;
 use model_serving::RequestDecoderStateStack;
@@ -22,15 +14,12 @@ use model_serving::speculative_decoding::dflash_drafter::{
     tree_block_row_count,
 };
 use model_serving::speculative_decoding::keyed_sampling::{RequestKeyedNoise, keyed_sample};
-use model_serving::speculative_decoding::verification_decision::{
-    TargetDistribution, VerificationDecision,
-};
-use serial_test::serial;
+use model_serving::speculative_decoding::verification_decision::TargetDistribution;
 
-use super::dflash2_journey_support::{host_values, long_code_cell, verify_block_with_taps};
+use super::dflash2_journey_support::host_values;
 use super::dflash2_kept_per_round::{
-    CODE_PROMPT, Cell, ENGINE_CHILDREN_PER_NODE, ENGINE_NODE_BUDGET, JourneyPair, OUTPUT_TOKENS,
-    RoundState, TOP_K, TOP_P_THOUSANDTHS, load_pair, settle_round,
+    CODE_PROMPT, Cell, ENGINE_CHILDREN_PER_NODE, ENGINE_NODE_BUDGET, JourneyPair, RoundState,
+    TOP_K, TOP_P_THOUSANDTHS,
 };
 use super::kept_prompt_state::{ReadPrompt, read_prompt};
 
@@ -40,18 +29,9 @@ pub(super) const FIRST_KEYED_SEED: u64 = 1234;
 /// The one code cell every code journey decodes: a raw completion at 0.7,
 /// the temperature code is served at. The long code cells (`long_code_cell`)
 /// are sized by the target.
-pub(crate) const CODE_CELL: Cell = oracle_cell("code completion 0.7", true, CODE_PROMPT, 700);
+pub(crate) const CODE_CELL: Cell = journey_cell("code completion 0.7", true, CODE_PROMPT, 700);
 
-/// Every cell the oracle replays: the code cell, then the long code prompt
-/// greedy and at 0.7.
-fn oracle_cells() -> Vec<Cell> {
-    let mut cells = vec![CODE_CELL];
-    cells.push(long_code_cell("long code greedy", 0));
-    cells.push(long_code_cell("long code 0.7", 700));
-    cells
-}
-
-const fn oracle_cell(
+const fn journey_cell(
     label: &'static str,
     is_raw_completion: bool,
     prompt: &'static str,
@@ -69,35 +49,6 @@ const fn oracle_cell(
     }
 }
 
-#[test]
-#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure-dflash2-tree-oracle"]
-#[serial]
-fn should_measure_how_many_tokens_a_draft_tree_keeps_per_round_on_recorded_references() {
-    let pair = load_pair();
-    let cells = oracle_cells();
-    for (cell_index, cell) in cells.iter().enumerate() {
-        let reference = decode(&pair, cell, Drafting::SinglePath, &[]);
-        eprintln!(
-            "[dflash2-tree-oracle] {} reference text: {:?}",
-            cell.label,
-            reference_text(&pair, &reference.emitted_token_ids)
-        );
-        let replay = decode(&pair, cell, Drafting::Tree, &reference.emitted_token_ids);
-        eprintln!(
-            "[dflash2-tree-oracle {}/{}] {}: path {:.2} kept per round, tree {:.2} \
-             ({} tokens in {} rounds, {} reference divergences)",
-            cell_index + 1,
-            cells.len(),
-            cell.label,
-            reference.kept_per_round(),
-            replay.kept_per_round(),
-            replay.emitted_token_ids.len() - 1,
-            replay.rounds,
-            replay.reference_divergences,
-        );
-    }
-}
-
 /// How each round drafts: one chain verified as drafted, or the tree with the
 /// recorded reference's continuation verified in its place.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -108,78 +59,6 @@ pub(super) enum Drafting {
     /// stand in for the target's picks, so the count is how many rounds this
     /// drafter and tree need for exactly that text.
     TreeOnForcedText,
-}
-
-pub(super) struct DecodeOutcome {
-    pub(super) rounds: usize,
-    /// The prefill's pick, then every token the rounds kept.
-    pub(super) emitted_token_ids: Vec<u32>,
-    /// Tokens each round kept, the target's own pick included.
-    kept_by_round: Vec<usize>,
-    reference_divergences: usize,
-}
-
-impl DecodeOutcome {
-    fn kept_per_round(&self) -> f64 {
-        (self.emitted_token_ids.len() - 1) as f64 / self.rounds as f64
-    }
-}
-
-/// Decodes one cell. With `Drafting::Tree`, `reference` is the single-path
-/// run's output, whose continuation each round verifies.
-pub(super) fn decode(
-    pair: &JourneyPair,
-    cell: &Cell,
-    drafting: Drafting,
-    reference: &[u32],
-) -> DecodeOutcome {
-    let (mut round, mut decoder_state, first_token_id) = prefill(pair, cell);
-    let first_token_id = if drafting == Drafting::TreeOnForcedText {
-        reference[0]
-    } else {
-        first_token_id
-    };
-    round.last_token_id = first_token_id;
-    let mut outcome = DecodeOutcome {
-        rounds: 0,
-        emitted_token_ids: vec![first_token_id],
-        kept_by_round: Vec::new(),
-        reference_divergences: 0,
-    };
-    let reach = block_row_count(pair, drafting, cell.node_budget) - 1;
-    while outcome.emitted_token_ids.len() <= OUTPUT_TOKENS {
-        let emitted_count = outcome.emitted_token_ids.len();
-        if drafting != Drafting::SinglePath && emitted_count + reach + 1 > reference.len() {
-            break;
-        }
-        let tree = draft_tree(pair, cell, &mut round, drafting);
-        let continuation = match drafting {
-            Drafting::SinglePath => tree.token_ids.clone(),
-            _ => reference[emitted_count..emitted_count + reach].to_vec(),
-        };
-        let forced_picks = if drafting == Drafting::TreeOnForcedText {
-            Some(&reference[emitted_count..=emitted_count + reach])
-        } else {
-            None
-        };
-        let kept = verify_round(
-            pair,
-            cell,
-            (&mut round, &mut decoder_state),
-            &tree,
-            &continuation,
-            forced_picks,
-        );
-        if drafting == Drafting::Tree
-            && kept != reference[emitted_count..emitted_count + kept.len()]
-        {
-            outcome.reference_divergences += 1;
-        }
-        outcome.kept_by_round.push(kept.len());
-        outcome.emitted_token_ids.extend(kept);
-        outcome.rounds += 1;
-    }
-    outcome
 }
 
 /// Reads the prompt, once per pair for a prompt it has read before
@@ -203,51 +82,6 @@ pub(super) fn prefill(
         context_states: DrafterContextStates::new(&pair.drafter_configuration, 0),
     };
     (round, decoder_state, first_token_id)
-}
-
-/// Verifies `continuation` after the anchor, keeps as deep as the target's
-/// picks run through `tree`, and returns the kept tokens.
-fn verify_round(
-    pair: &JourneyPair,
-    cell: &Cell,
-    (round, decoder_state): (&mut RoundState, &mut RequestDecoderStateStack),
-    tree: &DraftTree,
-    continuation: &[u32],
-    forced_picks: Option<&[u32]>,
-) -> Vec<u32> {
-    let mut verified_ids = vec![round.last_token_id];
-    verified_ids.extend_from_slice(continuation);
-    let verified = verify_block_with_taps(
-        &pair.target,
-        &verified_ids,
-        round.fed_token_count,
-        decoder_state,
-        &pair.drafter_configuration.target_tap_layer_ids,
-    );
-    // Row `i` holds the anchor's position plus `i`; its pick takes the next.
-    let mut pick_positions = Vec::with_capacity(verified_ids.len());
-    for row_index in 0..verified_ids.len() as u64 {
-        pick_positions.push(u64::from(round.fed_token_count) + 1 + row_index);
-    }
-    let picks = target_picks(
-        pair,
-        cell,
-        &verified.verification.per_row_logits,
-        &pick_positions,
-    );
-    let picks = match forced_picks {
-        Some(forced_picks) => forced_picks.to_vec(),
-        None => picks,
-    };
-    let kept_draft_count = depth_reached(tree, &picks, continuation);
-    let mut kept = continuation[..kept_draft_count].to_vec();
-    kept.push(picks[kept_draft_count]);
-    let decision = VerificationDecision {
-        kept_draft_count,
-        next_token_id: picks[kept_draft_count],
-    };
-    settle_round(pair, round, decoder_state, verified, decision);
-    kept
 }
 
 /// The target's pick from every row of `logits` [1, rows, vocabulary]: the
@@ -444,40 +278,4 @@ fn search_tree(
         Some(&keyed_noise)
     };
     best_first_draft_tree(lattice, u64::from(round.fed_token_count), &options, noise)
-}
-
-/// How many slots deep the target's picks run through the tree from its
-/// root, never past the verified `continuation`: rows after a pick that
-/// differs from it were computed on the continuation, not on that pick.
-fn depth_reached(tree: &DraftTree, target_picks: &[u32], continuation: &[u32]) -> usize {
-    let mut parent: Option<usize> = None;
-    for (depth, target_pick) in target_picks.iter().take(continuation.len()).enumerate() {
-        if *target_pick != continuation[depth] {
-            return depth;
-        }
-        let mut matching_child = None;
-        for (node_index, node_token) in tree.token_ids.iter().enumerate() {
-            if tree.parent_indices[node_index] == parent && *node_token == *target_pick {
-                matching_child = Some(node_index);
-            }
-        }
-        match matching_child {
-            Some(node_index) => parent = Some(node_index),
-            None => return depth,
-        }
-    }
-    continuation.len()
-}
-
-/// The decoded reference, to see what the cell writes and compare it with
-/// another engine's output for the same prompt.
-fn reference_text(pair: &JourneyPair, token_ids: &[u32]) -> String {
-    let mut decoder = pair.tokenizer.incremental_decoder();
-    let mut text = String::new();
-    for token_id in token_ids {
-        if let Ok(Some(piece)) = decoder.push_token(*token_id) {
-            text.push_str(&piece);
-        }
-    }
-    text
 }

@@ -2,7 +2,7 @@
 //! not take falls back to MLX's attention, so a refusal must be a clean
 //! `false`, never an error halfway through a verify. The kernel's own
 //! arithmetic is held to the one-row step and to float32 attention by
-//! `cargo measure-row-exact-tree-attention`.
+//! `cargo measure row-exact-tree-attention`.
 
 use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};

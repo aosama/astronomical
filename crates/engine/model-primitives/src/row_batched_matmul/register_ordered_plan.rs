@@ -18,7 +18,7 @@ pub const REGISTER_ORDERED_ROWS_PER_DISPATCH: i32 = 128;
 /// MLX's layout. Restoring costs one read and one write of the projection,
 /// the same whatever the rows, so it pays once the rows are many. Dense 27B
 /// shapes on MLX 0.32.5, against MLX's layout
-/// (`cargo measure-register-order-verdict`, twelve interleaved rounds):
+/// (`cargo measure register-order-verdict`, twelve interleaved rounds):
 ///
 /// | Rows  | Register-ordered kernel | Restored for the pass |
 /// |-------|-------------------------|-----------------------|
@@ -44,7 +44,7 @@ pub const REGISTER_BLOCK_WORDS: i32 = 256;
 /// listed take `input_slice_count`. Fused shapes are listed by their fused
 /// width: 6,240 is the DeltaNet z | b | a stack and 2,048 attention's k | v.
 /// Every shape was measured again at a verify pass's 16 rows and at one by
-/// `cargo measure-register-order-slice-verdict` (#2601); the counts that
+/// `cargo measure register-order-slice-verdict` (#2601); the counts that
 /// changed won all or nearly all of twelve interleaved rounds at both: gate
 /// and up 4 (4% faster than 2), down 8 (12% faster than 4 at 16 rows),
 /// 12,288 wide 8 (6% faster than 2), 6,144 wide 1 and 1,024 wide 4 (5%

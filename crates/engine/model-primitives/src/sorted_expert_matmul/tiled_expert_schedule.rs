@@ -34,7 +34,7 @@ pub const GATE_UP_SCHEDULE: TiledExpertSchedule = TiledExpertSchedule {
 /// Gate and up at 128-row tiles. On 6-bit 35B-A3B shapes (Tiel oQ6e) with
 /// 128 rows an expert (Automatic's 4,096-token MoE chunk on M5), this beat
 /// [`GATE_UP_SCHEDULE`] by 2.5% wall / 2.4% GPU with identical bits, faster
-/// in 12 of 12 rounds (`cargo measure-tiel-6bit-tile-rows`, gate128_down64).
+/// in 12 of 12 rounds (`cargo measure tiel-6bit-tile-rows`, gate128_down64).
 /// At 64 rows an expert (2,048 tokens) the same schedule was within spread
 /// to slower, so the served path only picks it from
 /// [`gate_up_schedule_for_average_rows_per_expert`]. That race was 6-bit;

@@ -1,4 +1,4 @@
-//! Serves every reply the engine probe recorded (`cargo measure-expert-misses`)
+//! Serves every reply the engine probe recorded (`cargo measure expert-misses`)
 //! again under each keeping rule and each way of dividing the
 //! `astro_expert_cache`, and prints per reply token the misses each makes and
 //! the layers it served while they were only partly held (each a stop to copy
@@ -75,7 +75,7 @@ fn replay_report(evidence_directory: &Path) -> Result<Vec<String>, String> {
 /// evicted: 22.0 ms over 70.7 misses per Shakespeare token.
 const MEASURED_MISS_MILLISECONDS: f64 = 0.31;
 /// One route copied to the host mid-forward, measured by
-/// `cargo measure-fetching-layer-stages` (issue #2329).
+/// `cargo measure fetching-layer-stages` (issue #2329).
 const MEASURED_ROUTE_STOP_MILLISECONDS: f64 = 0.28;
 
 fn every_rule() -> Vec<Box<dyn KeepingRule>> {

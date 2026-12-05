@@ -63,7 +63,8 @@ use engine_setup::{
 use measure_speed_options::{MeasureSpeedOptions, this_mac};
 use measured_case::MeasuredCase;
 use measurement_cases::{
-    MeasurementCase, MemoryLimitRequest, measurement_cases, refuse_unless_served_as_requested,
+    MeasurementCase, MemoryLimitRequest, WholeModelInMemory, measurement_cases,
+    refuse_unless_served_as_requested, smaller_limit_holding_the_whole_model,
 };
 use speed_catalog::catalog_identity;
 use speed_progress::SpeedProgress;
@@ -71,7 +72,7 @@ use speed_prompts::{SpeedPrompts, SpeedTask};
 use speed_rounds::ModelSpeedRounds;
 
 use crate::release_speed::speed_ledger::{
-    DrafterInUse, MacosFileCache, ReleaseSpeedLedger, write_ledger,
+    DrafterInUse, MacosFileCache, ReleaseSpeedLedger, WeightsPlacement, write_ledger,
 };
 
 const STATUS_PREFIX: &str = "[measure-speed]";
@@ -85,7 +86,7 @@ const MEASURED_OUTPUT_TOKENS: u32 = 500;
 /// A reply that stopped on its own before this many tokens is too short to
 /// time fairly and is left out of the figures.
 const MINIMUM_TIMED_TOKENS: u64 = 100;
-const CATALOG_PATH: &str = "registry/download_catalog.json";
+pub(crate) const CATALOG_PATH: &str = "registry/download_catalog.json";
 
 pub fn run(repository_root: &Path, arguments: &[String]) -> Result<(), String> {
     let measure_speed_options = MeasureSpeedOptions::parse(arguments)?;
@@ -113,7 +114,10 @@ pub fn run(repository_root: &Path, arguments: &[String]) -> Result<(), String> {
 }
 
 /// Measures every case in turn; a case that fails (its model is missing, or
-/// the Mac refuses its memory limit) is reported and the rest still run.
+/// the Mac refuses its memory limit) is reported and the rest still run. A
+/// model's climb up the memory ladder stops at the first limit the engine
+/// served it whole in memory under: the larger limits are reported as
+/// skipped, never measured.
 fn measure_cases(
     measure_speed_options: &MeasureSpeedOptions,
     speed_prompts: &SpeedPrompts,
@@ -121,14 +125,28 @@ fn measure_cases(
 ) -> Vec<MeasuredCase> {
     let speed_progress = SpeedProgress::start(measurement_cases.len() * STEPS_A_CASE);
     let mut measured_cases = Vec::new();
+    let mut whole_models_in_memory: Vec<WholeModelInMemory> = Vec::new();
     for measurement_case in measurement_cases {
+        if let Some(smaller_limit_gb) =
+            smaller_limit_holding_the_whole_model(&whole_models_in_memory, measurement_case)
+        {
+            println!(
+                "{STATUS_PREFIX} skipped model={} memory_limit={:?} reason=the whole model was in memory under {smaller_limit_gb} GB, so more memory changes nothing",
+                measurement_case.model_id, measurement_case.memory_limit_request
+            );
+            speed_progress.skip_steps(STEPS_A_CASE);
+            continue;
+        }
         match measure_one_case(
             measure_speed_options,
             speed_prompts,
             measurement_case,
             &speed_progress,
         ) {
-            Ok(measured_case) => measured_cases.push(measured_case),
+            Ok(measured_case) => {
+                whole_models_in_memory.extend(whole_model_in_memory(&measured_case));
+                measured_cases.push(measured_case);
+            }
             Err(case_error) => println!(
                 "{STATUS_PREFIX} not-measured model={} memory_limit={:?} reason={case_error}",
                 measurement_case.model_id, measurement_case.memory_limit_request
@@ -137,6 +155,19 @@ fn measure_cases(
     }
     speed_progress.finish();
     measured_cases
+}
+
+/// The engine's own word that a case held every weight in memory, under a
+/// named limit: the fact that ends a model's climb up the ladder.
+fn whole_model_in_memory(measured_case: &MeasuredCase) -> Option<WholeModelInMemory> {
+    let served_conditions = &measured_case.served_conditions;
+    if served_conditions.weights_placement != WeightsPlacement::InMemory {
+        return None;
+    }
+    Some(WholeModelInMemory {
+        model_id: measured_case.model_id.clone(),
+        memory_limit_gb: served_conditions.maximum_mlx_memory_gb?,
+    })
 }
 
 /// The warm-up, then one reply a task.

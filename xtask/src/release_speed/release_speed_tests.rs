@@ -33,6 +33,14 @@ fn should_refuse_a_missing_ledger_a_missing_value_or_an_unknown_argument() {
         vec!["--previous", "0.2.134", "--current"],
         vec!["--previous", "0.2.134", "--current", "0.2.135", "--all"],
         vec!["--check-catalog"],
+        vec!["--reference-set", "--previous", "0.2.134"],
+        vec![
+            "--previous",
+            "0.2.134",
+            "--current",
+            "0.2.135",
+            "--reference-set",
+        ],
     ] {
         assert!(
             parse_command(&arguments(&refused_arguments)).is_err(),
@@ -75,5 +83,13 @@ fn should_compare_the_two_newest_ledgers_when_none_is_named() {
     assert_eq!(
         two_newest_versions(repository_root.path()),
         Ok(("0.2.134".to_owned(), "0.2.140".to_owned()))
+    );
+}
+
+#[test]
+fn should_print_the_reference_set_when_asked_for_it_alone() {
+    assert_eq!(
+        parse_command(&arguments(&["--reference-set"])),
+        Ok(ReleaseSpeedCommand::ReferenceSet)
     );
 }

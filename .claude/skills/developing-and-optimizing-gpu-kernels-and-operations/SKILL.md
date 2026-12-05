@@ -42,30 +42,30 @@ For a Qwen3.5 MoE pack such as **Tiel-Coder-35B-A3B-oQ6e-vision-MTP** (oQ6e, vis
 
 **oQ6e Tiel on a probed M5 (held weights, typical 2,048–4,096 spans):** the prompt MoE path prefers the **6-bit tiled astro kernels** when there is no JangTQ2 activation rotation and average rows/expert meet the minimum. It does **not** take the 4-bit-only token-row gate/up split. MLX `gather_qmm` is the fallback, not the default on that Mac.
 
-Standing measurements: `cargo measure-prefill-chunk-breakdown`, `measure-prefill-served-chunk`, `measure-prefill-between-layers`, `measure-sorted-expert-tiled-layer-verdict`, `measure-sorted-expert-matmul-served-chunk` (needs `--configuration` with the pack), `measure-paged-prefill` for SSD streaming.
+Standing measurements: `cargo measure prefill-chunk-breakdown`, `measure prefill-served-chunk`, `measure prefill-between-layers`, `measure sorted-expert-tiled-layer-verdict`, `measure sorted-expert-matmul-served-chunk` (needs `--configuration` with the pack), `measure paged-prefill` for SSD streaming.
 
 ## First: is there anything to win?
 
 Before writing a kernel, find out how far the operation is from its ceiling.
 
-- **Compare the kernel with both ceilings**: arithmetic (TFLOP/s) and memory bandwidth (bytes moved per second). `cargo measure-prefill-chunk-breakdown` reports which one a kernel is near.
+- **Compare the kernel with both ceilings**: arithmetic (TFLOP/s) and memory bandwidth (bytes moved per second). `cargo measure prefill-chunk-breakdown` reports which one a kernel is near.
 - **Read the alone-time, not the in-graph window, when they disagree.** `arithmetic_share` and `limited_by` divide the ceiling by `compute_us`, the GPU window while the node sits in the whole graph. On the wide 2-bit projections that window was about 29 ms because it overlapped the neighbors, so the report said `limited_by: neither` at about half the arithmetic ceiling. The same kernel synchronized alone (`serial_duration_us`) was about 15 ms, 21-25 TFLOP/s. The other trap is a host timer around one `eval`: launch and allocation made the same kernel look like 11-17 TFLOP/s. For a short kernel the alone-time swings the other way, because synchronizing it costs more than the kernel; there `compute_us` was the one that matched the ceiling. Take the reading that matches the arithmetic ceiling's own microseconds, and throw away a verdict that came from the inflated one.
 - **At a ceiling, stop.** Bonsai 2.5 27B's 2-bit prompt projections run at 22-25 TFLOP/s, and the attention projections of Ornith 35B-A3B at about 95% of the arithmetic ceiling. A one-token 4-bit expert multiply reads at 240-255 GB/s, the Mac's bandwidth. No shader beats those numbers. The same band was measured again on the Qwen3.8 27B ternary pack at 2,048 rows: every prompt projection was `affine_qmm_t_nax` with the staged tile (`wm=4`, `wn=1`, `bm=64`, `bn=64`), and the alone-time sat on that ceiling for the wide projections and for the narrow ones.
 - **Below both ceilings is headroom.** Ornith 35B-A3B's gathered expert multiplies were about 80% of a prompt layer and reached only 30-60% of either ceiling. That is where the tiled kernels below won.
 - **Decode on a held model is bandwidth-bound.** A reply token is GPU-busy 96-98% of its time and reads its weights near the bandwidth limit. The multiplier left for replies is drafting, which shares one pass's weight reads across several kept tokens, not a faster kernel.
-- **Small-batch MoE verify (4–8 rows) multiplies are already near bandwidth too.** On Ornith 122B mixed-2bit (`cargo measure-ornith-122b-verify-ceilings`), MLX's 4-bit dense `affine_qmv_nax` is already `limited_by="data_movement"` and nearly flat from 4 to 8 rows (358 vs 362 µs/layer), and MLX's 2-bit routed-expert `affine_gather_qmv_fast` already takes only 11.4–12.1 ms GPU across all 48 layers at 4 rows (with duplicate experts across rows hitting GPU L2/SLC). Check non-multiply overhead, KV slab rereads, and `astro_expert_cache` / memory-governance policy before writing small-batch verify matmul shaders.
+- **Small-batch MoE verify (4–8 rows) multiplies are already near bandwidth too.** On Ornith 122B mixed-2bit (`cargo measure ornith-122b-verify-ceilings`), MLX's 4-bit dense `affine_qmv_nax` is already `limited_by="data_movement"` and nearly flat from 4 to 8 rows (358 vs 362 µs/layer), and MLX's 2-bit routed-expert `affine_gather_qmv_fast` already takes only 11.4–12.1 ms GPU across all 48 layers at 4 rows (with duplicate experts across rows hitting GPU L2/SLC). Check non-multiply overhead, KV slab rereads, and `astro_expert_cache` / memory-governance policy before writing small-batch verify matmul shaders.
 
 ## The lessons that moved the needle
 
 ### 1. Fuse so intermediates never reach memory
 
-The biggest win came from a kernel that computes gate, up and SwiGLU in one pass and writes only the activated row. The two projection outputs never touch device memory. Together with lesson 2, a prompt layer's routed experts took 17.2% less GPU time than the **4-bit** route before it (token-row matmul for gate and up, MLX compiled SwiGLU, MLX sorted `gather_qmm` for down; 12 of 12 rounds, same bits), and a served 2,048-token chunk on that 4-bit path ran about 3.8% faster. At **6 bits**, against MLX's full sorted gather route (the baseline 6-bit used before the tiled kernels shipped), the same kernels took 23-26% less GPU time, and a served 2,048-token **Tiel-Coder oQ6e** chunk ran **7.1%** faster with identical logits (`cargo measure-sorted-expert-matmul-served-chunk`).
+The biggest win came from a kernel that computes gate, up and SwiGLU in one pass and writes only the activated row. The two projection outputs never touch device memory. Together with lesson 2, a prompt layer's routed experts took 17.2% less GPU time than the **4-bit** route before it (token-row matmul for gate and up, MLX compiled SwiGLU, MLX sorted `gather_qmm` for down; 12 of 12 rounds, same bits), and a served 2,048-token chunk on that 4-bit path ran about 3.8% faster. At **6 bits**, against MLX's full sorted gather route (the baseline 6-bit used before the tiled kernels shipped), the same kernels took 23-26% less GPU time, and a served 2,048-token **Tiel-Coder oQ6e** chunk ran **7.1%** faster with identical logits (`cargo measure sorted-expert-matmul-served-chunk`).
 
 Do not conflate those figures: 17.2% / ~3.8% are the 4-bit baseline race; 23-26% / 7.1% are the 6-bit (Tiel) race. Layer GPU time is not served-chunk wall time.
 
 Fusion pays when the fused-away intermediate is large and is written then read straight back. It does not pay when the GPU is already full (see "Ideas that measured as losses").
 
-The same "remove memory traffic" principle applies to **draft-tree full attention**: MLX's vector attention kernel only stays row-exact while `rows × query_group ≤ 32` (`most_tree_rows_an_exact_attention_call_takes`), so wide-GQA models (`query_group = 16`, e.g. Ornith 122B's 32Q/2KV) fall back to 2-row groups and reread the entire KV slab twice at 4 rows (four times at 8 rows). `row_exact_tree_attention` (M5 matrix units, 16 query vectors per tile, `SUPPORTED_QUERY_GROUPS = [6, 8, 16]`, up to 8 tiles) reads the KV slab once for every row while preserving 1-row bit-exactness (`cargo measure-row-exact-tree-attention`).
+The same "remove memory traffic" principle applies to **draft-tree full attention**: MLX's vector attention kernel only stays row-exact while `rows × query_group ≤ 32` (`most_tree_rows_an_exact_attention_call_takes`), so wide-GQA models (`query_group = 16`, e.g. Ornith 122B's 32Q/2KV) fall back to 2-row groups and reread the entire KV slab twice at 4 rows (four times at 8 rows). `row_exact_tree_attention` (M5 matrix units, 16 query vectors per tile, `SUPPORTED_QUERY_GROUPS = [6, 8, 16]`, up to 8 tiles) reads the KV slab once for every row while preserving 1-row bit-exactness (`cargo measure row-exact-tree-attention`).
 
 ### 2. Read through an index instead of copying to reorder
 
@@ -88,7 +88,7 @@ The same arithmetic ran at different speeds depending on how the grid handed out
 | Change | Result |
 |---|---|
 | Gate/up row tiles of 96 rows | Kept for chunks below ~96 rows an expert |
-| Gate/up 128-row tiles + served 64-row down | On 6-bit 35B-A3B (Tiel) at 4,096 tokens / 128 rows an expert: **−2.5% to −3.2%** wall vs 96/64, 11–12 of 12 rounds, same bits (`cargo measure-tiel-6bit-tile-rows`). At 2,048 / 64 rows: **slower** (~+4%); at 8,192: within spread. Served path picks 128 only from `gate_up_schedule_for_average_rows_per_expert` (≥96). Widening both multiplies to 128 was only −1.8%. Served Tiel chunk logits matched MLX at 2,048 and 4,096 (`cargo measure-sorted-expert-matmul-served-chunk` and `cargo measure-sorted-expert-matmul-served-chunk-4096`). |
+| Gate/up 128-row tiles + served 64-row down | On 6-bit 35B-A3B (Tiel) at 4,096 tokens / 128 rows an expert: **−2.5% to −3.2%** wall vs 96/64, 11–12 of 12 rounds, same bits (`cargo measure tiel-6bit-tile-rows`). At 2,048 / 64 rows: **slower** (~+4%); at 8,192: within spread. Served path picks 128 only from `gate_up_schedule_for_average_rows_per_expert` (≥96). Widening both multiplies to 128 was only −1.8%. Served Tiel chunk logits matched MLX at 2,048 and 4,096 (`cargo measure sorted-expert-matmul-served-chunk` and `cargo measure sorted-expert-matmul-served-chunk-4096`). |
 | Row tiles of 128 on a 2,048-token 35B prompt (earlier whole-prompt race) | Slower (6,127-6,335 ms against 5,995 ms), reverted as a global constant |
 | Down projection: 64-row tiles in groups of 32 on the grid's x axis | One layer's routed experts 6.16 ms against 6.43 ms at 2,048 tokens; 19.31 against 20.02 ms at 8,192 |
 | `tiles_per_grid_group` 16 or 64 vs 32 (6-bit 35B at 2,048) | Within spread |
@@ -137,7 +137,7 @@ Do not rebuild these without new evidence.
 | Zero-copy mapped buffers for expert pages | 2.8× slower cold, 2.9× warm | Faulting pages in during the kernel costs more than the copy it saves. |
 | Computing missed experts on the CPU | 0.38 ms an expert on a core against 0.012 ms on the GPU | The read still has to happen; the CPU only adds compute. |
 | Custom grouped small-batch 2-bit routed-expert kernel (4–8 rows, Ornith 122B) | 2.2×–2.8× slower than MLX (26.5–32.2 ms vs 11.4–12.1 ms GPU scaled to 48 layers) | Holding multi-row accumulators + dequantized weights raised register pressure and cut occupancy; MLX's `affine_gather_qmv_fast` already streams near bandwidth and hits GPU L2/SLC on duplicate experts across rows. |
-| Register-ordered dense projections (`RowBatchedMatmulKernels`) on MoE 4-row verify | Tied MLX at 4 rows (352 vs 358 µs/layer), slower at 1 row (`cargo measure-ornith-122b-verify-ceilings`) | MLX's 4-bit `affine_qmv_nax` is already `limited_by="data_movement"` at 4–8 rows; dense-model 16-row wins do not transfer to 4-row MoE verify. |
+| Register-ordered dense projections (`RowBatchedMatmulKernels`) on MoE 4-row verify | Tied MLX at 4 rows (352 vs 358 µs/layer), slower at 1 row (`cargo measure ornith-122b-verify-ceilings`) | MLX's 4-bit `affine_qmv_nax` is already `limited_by="data_movement"` at 4–8 rows; dense-model 16-row wins do not transfer to 4-row MoE verify. |
 
 The pattern: a kernel or primitive measured alone overstates what serving gains. Confirm any fusion through the served engine (`load_paging_experiment_engine` with the profiler's `compare_procedures`) before shipping it.
 
@@ -165,7 +165,7 @@ Follow the bit-exactness reference rules in `profiling-and-measuring-llm-gpu-per
 - Every kernel ships with:
   - its exactness contract (for example `cargo test-sorted-expert-tiled-matmul`);
   - a capability probe where serving depends on it;
-  - a speed verdict kept as a `.cargo/config.toml` alias (for example `cargo measure-sorted-expert-tiled-layer-verdict`), so the answer can be checked again in seconds.
+  - a speed verdict kept as an entry of `verification/measurements.yaml` (for example `cargo measure sorted-expert-tiled-layer-verdict`), so the answer can be checked again in seconds.
 - GPU tests under `crates/` and `apps/` take `#[file_serial]`.
 
 ## Checklist before proposing a kernel or fusion

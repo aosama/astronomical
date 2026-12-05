@@ -5,7 +5,7 @@
 //!
 //! Measured over the 27B's 64 layers on an M5 Pro, the converted projections
 //! cost 59 ms for an 8-row verify pass against MLX's 133 ms, and 57 ms for
-//! one row against MLX's 52 ms (`cargo measure-k-row-verify-cost`). A model
+//! one row against MLX's 52 ms (`cargo measure k-row-verify-cost`). A model
 //! that drafts verifies every step, so it converts; one that decodes a row a
 //! step keeps MLX's layout. This is the layout TensorFold's engine serves the
 //! Qwen 27B from on chips with matrix units.

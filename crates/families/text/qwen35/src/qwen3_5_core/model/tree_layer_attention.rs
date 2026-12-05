@@ -35,7 +35,7 @@ use text_generation::execution_error::{TextExecutionError, invalid_request_decod
 
 /// Context tokens from which a tree's attention goes through the row-exact
 /// kernel. Measured on the 35B-A3B target's 4-row rounds, every stage
-/// synced (`cargo measure-dflash2-tree-rounds`): the kernel's round cost
+/// synced (`cargo measure dflash2-tree-rounds`): the kernel's round cost
 /// 0.4 ms more than MLX's after 14 tokens, the same after 1,241, and 0.9,
 /// 1.3 and 2.1 ms less after 3,400, 6,117 and 11,292; its attention alone
 /// saves about 13 ms a round at 65,536 keys.
@@ -100,7 +100,7 @@ impl Qwen3_5ModelBase {
     /// MLX's attention (2.40 against 2.43 over 24 seeds of a short chat,
     /// 1.90 against 1.99 over 12 seeds after a 10,000-token prompt, both
     /// inside the spread between seeds, which reached a whole token on one
-    /// seed; `cargo measure-dflash2-tree-rounds`). A first comparison over
+    /// seed; `cargo measure dflash2-tree-rounds`). A first comparison over
     /// six seeds read the same spread as a loss.
     pub fn enable_row_exact_tree_attention(&mut self) -> Result<(), TextExecutionError> {
         if row_exact_tree_attention::fits_attention_shape(
@@ -334,7 +334,7 @@ impl Qwen3_5ModelBase {
     /// A tree's attention over the context and each row's ancestors: the
     /// row-exact matrix-unit kernel where it fits, which reads the history
     /// once for all rows (4 rows at 65,536 keys cost 15 ms over 10 layers
-    /// against MLX's 28, `cargo measure-row-exact-tree-attention`), and MLX's
+    /// against MLX's 28, `cargo measure row-exact-tree-attention`), and MLX's
     /// masked attention otherwise.
     fn tree_attention(
         &self,

@@ -24,7 +24,7 @@
 //! down. What MLX cannot do is read the rows without that copy, which is where
 //! the kernel wins (`sorted_expert_token_rows_verdict`).
 //!
-//! Run with `cargo measure-sorted-expert-matmul-verdict`. No model; about a
+//! Run with `cargo measure sorted-expert-matmul-verdict`. No model; about a
 //! minute.
 
 use std::path::Path;
@@ -142,7 +142,7 @@ impl ProjectionFixture<'_> {
 }
 
 #[test]
-#[ignore = "performance measurement on the GPU; run through cargo measure-sorted-expert-matmul-verdict"]
+#[ignore = "performance measurement on the GPU; run through cargo measure sorted-expert-matmul-verdict"]
 #[serial]
 fn should_give_a_verdict_on_the_sorted_expert_matmul_against_mlx_gather_qmm() {
     let runtime = initialize_runtime();
