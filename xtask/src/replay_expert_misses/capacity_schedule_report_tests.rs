@@ -97,12 +97,18 @@ fn should_print_the_schedule_and_every_rule_for_a_recording_with_moments() {
     saved_replay_case.capacity_moments = moments_with_a_release_lag();
     let report_lines = super::report_capacity_schedule(&saved_replay_case);
     assert!(report_lines[0].contains("capacity_schedule moments=4"));
+    // The two windowed schedules are named from the engine's own release-lag
+    // window, so this test follows that constant instead of a figure it once had.
+    let window_milliseconds =
+        memory_policy::ledger::wired_outside_mlx_window::RELEASE_LAG_WINDOW_MILLISECONDS;
+    let one_window_row = format!("schedule=reserve_lowest_of_{window_milliseconds}_ms");
+    let two_windows_row = format!("schedule=reserve_lowest_of_{}_ms", 2 * window_milliseconds);
     for expected_row in [
         "schedule=recorded trim=DropLeastOccupiedLayer",
         "schedule=recorded trim=GiveUpLowestPriorityExpert",
         "schedule=reserve_as_read",
-        "schedule=reserve_lowest_of_300_ms",
-        "schedule=reserve_lowest_of_600_ms",
+        one_window_row.as_str(),
+        two_windows_row.as_str(),
         "schedule=no_reserve",
     ] {
         assert!(
