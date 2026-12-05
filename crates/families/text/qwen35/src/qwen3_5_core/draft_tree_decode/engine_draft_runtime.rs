@@ -22,7 +22,9 @@ use engine_core::speculative_decoding::dflash_drafter::{
     drafter_load_peak_bytes, read_drafter_checkpoint_format,
 };
 
-use super::draft_tree_size::draft_tree_options_for_target;
+use super::draft_tree_size::{
+    DraftTreeTargetShape, draft_tree_options_for_target, query_heads_per_key_value_head,
+};
 use engine_core::speculative_decoding::drafter_discovery::{
     DrafterPairing, is_bundled_drafter_directory, paired_drafter_directory,
 };
@@ -113,13 +115,24 @@ impl Qwen3_5SpeculativeDraftRuntime {
         };
         let drafter_weights =
             load_drafter_weights(model, &drafter_directory, &drafter_configuration)?;
-        let tree_options =
-            draft_tree_options_for_target(model.draft_tree_model_base().config().expert_count());
+        let target_config = model.draft_tree_model_base().config();
+        let tree_shape = DraftTreeTargetShape {
+            expert_count: target_config.expert_count(),
+            query_heads_per_key_value_head: query_heads_per_key_value_head(
+                target_config.query_head_count(),
+                target_config.key_value_head_count(),
+            ),
+            drafter_block_size: u32::try_from(drafter_configuration.block_size).unwrap_or(0),
+        };
+        let tree_options = draft_tree_options_for_target(tree_shape);
         tracing::info!(
             drafter_directory = %drafter_directory.display(),
             drafter_generation = ?drafter_configuration.generation,
             converted_projection_count,
             tree_node_budget = tree_options.node_budget,
+            expert_count = tree_shape.expert_count,
+            query_heads_per_key_value_head = tree_shape.query_heads_per_key_value_head,
+            drafter_block_size = tree_shape.drafter_block_size,
             "decode path: DFlash draft trees"
         );
         Ok(Qwen3_5DraftRuntimeLoadOutcome::Loaded(Box::new(Self {

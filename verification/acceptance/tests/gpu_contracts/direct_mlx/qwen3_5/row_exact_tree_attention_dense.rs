@@ -276,3 +276,46 @@ fn should_time_a_dense_targets_tree_against_mlx_one_call_and_exact_groups() {
         );
     }
 }
+
+/// The 122B-A10B target: 16 query heads a key-value head (32Q / 2KV),
+/// 4-row and 8-row draft trees filling 4 and 8 matrix tiles.
+const WIDE_GROUP_TARGET_SHAPE: AttentionShape = AttentionShape {
+    query_head_count: 32,
+    key_value_head_count: 2,
+};
+const WIDE_GROUP_FOUR_ROW_TREE: [Option<usize>; 4] = [None, Some(0), Some(0), Some(1)];
+
+#[test]
+#[ignore = "runs MLX kernels on the GPU; run through cargo measure-row-exact-tree-attention"]
+#[serial]
+fn should_give_every_row_of_a_query_group_16_tree_its_one_row_steps_bits() {
+    let runtime = long_context_runtime();
+    let kernels = RowExactTreeAttentionKernels::declare().expect("the kernels declare");
+    let trees: [&[Option<usize>]; 2] = [&WIDE_GROUP_FOUR_ROW_TREE, &DENSE_EIGHT_ROW_TREE];
+    for parent_rows in trees {
+        for context_length in [1_000, 5_120] {
+            let case =
+                AttentionCase::random_of_shape(WIDE_GROUP_TARGET_SHAPE, context_length, parent_rows);
+            let tree_output = case.tree_output(&runtime, &kernels);
+            for row in 0..parent_rows.len() {
+                let row_in_tree = row_of(&runtime, &tree_output, row);
+                assert_eq!(
+                    row_in_tree,
+                    case.one_row_step_output(&runtime, &kernels, row),
+                    "group-16 row {row} of {}-row tree at {context_length} keys must equal its one-row step bit for bit",
+                    parent_rows.len(),
+                );
+                let exact = case.reference_row(&runtime, row, MlxDtype::Float32);
+                let kernel_error = largest_difference(&exact, &row_in_tree);
+                let mlx_error = largest_difference(
+                    &exact,
+                    &case.reference_row(&runtime, row, MlxDtype::BFloat16),
+                );
+                assert!(
+                    kernel_error <= mlx_error + MAXIMUM_DIFFERENCE_FROM_MLX,
+                    "group-16 row {row} at {context_length} keys is {kernel_error} from float32 where MLX bf16 is {mlx_error}"
+                );
+            }
+        }
+    }
+}

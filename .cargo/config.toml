@@ -904,7 +904,11 @@ test-configured-streaming-draft-tree-verification = "run -p xtask -- test-run --
 # real 27B pair (drafter, draft head, selector, 8-row verify, readback, rewind)
 # beside a plain one-row step. Each stage is timed alone. Asserts nothing;
 # about 10 seconds after the pair loads. Same installed package as the Gate 1 alias.
-measure-dflash2-round-cost = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter dflash2_round_cost"
+measure-dflash2-round-cost = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --filter should_measure_where_a_drafted_round_spends_its_time_on_the_27b"
+# The same stage split after the long coding prompt (about 5,000 tokens on a
+# mixture-of-experts target). One round, so the prompt is read once. Use it
+# to see whether the verify grows with the history. Asserts nothing.
+measure-dflash2-round-cost-long-prompt = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test direct_mlx --release --ignored --case-budget-seconds 900 --filter should_measure_one_drafted_round_after_a_long_prompt"
 # Gate 1 of speculative decoding on the dense Qwen3.8 27B: tokens kept per
 # verify round by the DFlash2 drafter on the real pair: the installed 27B
 # package with its drafter inside (`dense_drafting` in
@@ -1195,6 +1199,11 @@ measure-ternary-prompt-projection-verdict = "run -p xtask -- test-run --package 
 # tokens, timed alone by the MLX performance profiler. No model; about two
 # minutes.
 measure-ornith-122b-prefill-ceilings = "run -p xtask -- test-run --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 240 --filter should_report_the_ornith_122b_mixed_2bit_prefill_multiply_ceilings"
+# Where one Ornith 1.5 122B mixed-2bit decode or draft-verify layer spends
+# its GPU time across 1, 4, and 8 rows: unsorted/sorted 2-bit GatherQMM and
+# stock MLX vs register-ordered 4-bit dense projections, timed by the MLX
+# performance profiler. No model; under a minute.
+measure-ornith-122b-verify-ceilings = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 180 --filter should_report_the_ornith_122b_mixed_2bit_verify_multiply_ceilings"
 measure-prefill-chunk-breakdown = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test prism_hadamard --release --ignored --case-budget-seconds 110 --filter should_break_down_one_prompt_chunk_layer_by_kernel"
 # The time a prompt chunk spends between its layers: a 512-token chunk whole,
 # against its layers alone, with the GPU's idle time. Meaningful as a

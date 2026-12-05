@@ -19,6 +19,8 @@
 // @compile-with T=bfloat16_t QUERY_GROUP=6 ROW_TILES=6 CHUNK_KEYS=128 MAXIMUM_CHAIN=1
 // @compile-with T=bfloat16_t QUERY_GROUP=6 ROW_TILES=6 CHUNK_KEYS=256 MAXIMUM_CHAIN=1
 // @compile-with T=bfloat16_t QUERY_GROUP=6 ROW_TILES=6 CHUNK_KEYS=512 MAXIMUM_CHAIN=1
+// @compile-with T=bfloat16_t QUERY_GROUP=16 ROW_TILES=4 CHUNK_KEYS=256 MAXIMUM_CHAIN=4
+// @compile-with T=bfloat16_t QUERY_GROUP=16 ROW_TILES=8 CHUNK_KEYS=256 MAXIMUM_CHAIN=8
 // @contract direct_mlx::qwen3_5::row_exact_tree_attention
 // @probe none, no capability probe exists for it yet
 

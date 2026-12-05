@@ -27,22 +27,22 @@ use super::k_row_verify_cost::initialize_runtime;
 use super::sorted_expert_matmul_verdict::routed_expert_ids_for;
 use crate::sorted_expert_fixtures::{quantized_expert_stack, uploaded_stable_routing};
 
-const EXPERT_COUNT: i32 = 256;
-const EXPERTS_A_TOKEN: i32 = 8;
-const HIDDEN_WIDTH: i32 = 3_072;
-const EXPERT_WIDTH: i32 = 1_024;
-const VALUE_WIDTH: i32 = 8_192;
-const QUERY_KEY_VALUE_WIDTH: i32 = 12_288;
-const GROUP_SIZE: i32 = 64;
-const EXPERT_BITS: i32 = 2;
-const DENSE_BITS: i32 = 4;
+pub(super) const EXPERT_COUNT: i32 = 256;
+pub(super) const EXPERTS_A_TOKEN: i32 = 8;
+pub(super) const HIDDEN_WIDTH: i32 = 3_072;
+pub(super) const EXPERT_WIDTH: i32 = 1_024;
+pub(super) const VALUE_WIDTH: i32 = 8_192;
+pub(super) const QUERY_KEY_VALUE_WIDTH: i32 = 12_288;
+pub(super) const GROUP_SIZE: i32 = 64;
+pub(super) const EXPERT_BITS: i32 = 2;
+pub(super) const DENSE_BITS: i32 = 4;
 const TOKEN_COUNTS: [i32; 2] = [2_048, 4_096];
 const REPORT_SUBDIRECTORY: &str = "ornith-122b-prefill-ceiling";
 
-struct PackedWeight {
-    packed: MlxArray,
-    scales: MlxArray,
-    biases: MlxArray,
+pub(super) struct PackedWeight {
+    pub(super) packed: MlxArray,
+    pub(super) scales: MlxArray,
+    pub(super) biases: MlxArray,
 }
 
 struct PromptMultiplies<'runtime> {
@@ -80,35 +80,53 @@ impl MeasuredJob for PromptMultiplies<'_> {
 
 impl PromptMultiplies<'_> {
     fn gathered(&self, weight: &PackedWeight, rows: &MlxArray) -> Result<MlxArray, String> {
-        self.runtime
-            .gather_quantized_matmul_affine(
-                rows,
-                &weight.packed,
-                &weight.scales,
-                &weight.biases,
-                None,
-                Some(self.sorted_expert_ids),
-                true,
-                GROUP_SIZE,
-                EXPERT_BITS,
-                true,
-            )
-            .map_err(|gather_error| gather_error.to_string())
+        run_gathered_expert(self.runtime, weight, rows, self.sorted_expert_ids, true)
     }
 
     fn dense(&self, weight: &PackedWeight, rows: &MlxArray) -> Result<MlxArray, String> {
-        self.runtime
-            .quantized_matmul_affine(
-                rows,
-                &weight.packed,
-                &weight.scales,
-                &weight.biases,
-                true,
-                GROUP_SIZE,
-                DENSE_BITS,
-            )
-            .map_err(|matmul_error| matmul_error.to_string())
+        run_dense_projection(self.runtime, weight, rows)
     }
+}
+
+pub(super) fn run_gathered_expert(
+    runtime: &MlxRuntime,
+    weight: &PackedWeight,
+    rows: &MlxArray,
+    expert_ids: &MlxArray,
+    sorted_indices: bool,
+) -> Result<MlxArray, String> {
+    runtime
+        .gather_quantized_matmul_affine(
+            rows,
+            &weight.packed,
+            &weight.scales,
+            &weight.biases,
+            None,
+            Some(expert_ids),
+            true,
+            GROUP_SIZE,
+            EXPERT_BITS,
+            sorted_indices,
+        )
+        .map_err(|gather_error| gather_error.to_string())
+}
+
+pub(super) fn run_dense_projection(
+    runtime: &MlxRuntime,
+    weight: &PackedWeight,
+    rows: &MlxArray,
+) -> Result<MlxArray, String> {
+    runtime
+        .quantized_matmul_affine(
+            rows,
+            &weight.packed,
+            &weight.scales,
+            &weight.biases,
+            true,
+            GROUP_SIZE,
+            DENSE_BITS,
+        )
+        .map_err(|matmul_error| matmul_error.to_string())
 }
 
 #[test]
@@ -150,7 +168,7 @@ fn layer_weights(runtime: &MlxRuntime, random_key: &MlxArray) -> LayerWeights {
     }
 }
 
-fn expert_weight(
+pub(super) fn expert_weight(
     runtime: &MlxRuntime,
     random_key: &MlxArray,
     output_width: i32,
@@ -169,7 +187,7 @@ fn expert_weight(
     }
 }
 
-fn dense_weight(
+pub(super) fn dense_weight(
     runtime: &MlxRuntime,
     random_key: &MlxArray,
     output_width: i32,
@@ -228,7 +246,7 @@ fn chunk_inputs(runtime: &MlxRuntime, random_key: &MlxArray, token_count: i32) -
     }
 }
 
-fn drawn_rows(runtime: &MlxRuntime, random_key: &MlxArray, shape: &[i32]) -> MlxArray {
+pub(super) fn drawn_rows(runtime: &MlxRuntime, random_key: &MlxArray, shape: &[i32]) -> MlxArray {
     let rows = runtime
         .random_normal(shape, MlxDtype::BFloat16, 0.0, 1.0, random_key)
         .expect("the rows are drawn");
@@ -310,7 +328,7 @@ fn print_kernel_lines(report_path: &Path) {
     }
 }
 
-fn kernel_label(node: &serde_json::Value) -> String {
+pub(super) fn kernel_label(node: &serde_json::Value) -> String {
     let dispatched = node["kernel_dispatches"]
         .as_array()
         .and_then(|dispatches| dispatches.first())

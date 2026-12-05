@@ -82,11 +82,11 @@ const SIMDGROUP_WIDTH: i32 = 32;
 /// Query vectors a matrix tile holds.
 const TILE_VECTOR_COUNT: i32 = 16;
 /// Query heads a key-value head serves, for the targets the kernel is
-/// proven on: 8 on the 35B-A3B and 6 on the dense 27B. A row's vectors are
-/// `rows * group`, packed 16 to a matrix tile, and nothing in a lane's
-/// arithmetic depends on where in a tile its vector sits, so the group only
-/// decides how many tiles a tree fills.
-pub const SUPPORTED_QUERY_GROUPS: [i32; 2] = [6, 8];
+/// proven on: 6 on the dense 27B, 8 on the 35B-A3B, and 16 on the 122B-A10B.
+/// A row's vectors are `rows * group`, packed 16 to a matrix tile, and nothing
+/// in a lane's arithmetic depends on where in a tile its vector sits, so the
+/// group only decides how many tiles a tree fills.
+pub const SUPPORTED_QUERY_GROUPS: [i32; 3] = [6, 8, 16];
 /// Tree rows one dispatch verifies: a dense target's 16-row tree.
 pub const MAXIMUM_ROW_COUNT: i32 = 16;
 /// Matrix tiles of query vectors one dispatch holds: a threadgroup has 64
@@ -144,7 +144,7 @@ pub struct RowExactTreeAttentionInputs<'inputs> {
 }
 
 /// Whether the kernel takes these inputs: bf16 queries and slabs, head size
-/// 256, 6 or 8 query heads a key-value head, at most 16 rows in at most 8
+/// 256, 6, 8, or 16 query heads a key-value head, at most 16 rows in at most 8
 /// matrix tiles, and the rows stored after the context. A caller falls back to MLX's attention otherwise.
 #[must_use]
 pub fn row_exact_tree_attention_accepts(inputs: &RowExactTreeAttentionInputs<'_>) -> bool {

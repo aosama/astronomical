@@ -208,6 +208,27 @@ fn log_stages_over_the_reply(
     );
 }
 
+/// Cumulative in-graph lookup counts since model load: surfaces whether a
+/// slow reply refused in-graph lookups (and why) or dropped tables.
+fn log_in_graph_serving_counts(request_id: u64, counts: crate::InGraphServingCounts) {
+    if counts.attempted_token_count == 0 {
+        return;
+    }
+    tracing::info!(
+        request_id,
+        attempted_token_count = counts.attempted_token_count,
+        refused_token_count = counts.refused_token_count,
+        would_grow_refusal_count = counts.would_grow_refusal_count,
+        cannot_seat_refusal_count = counts.cannot_seat_refusal_count,
+        tables_grown_ahead_count = counts.tables_grown_ahead_count,
+        served_layer_count = counts.served_layer_count,
+        fetching_layer_count = counts.fetching_layer_count,
+        layers_without_a_table = counts.layers_without_a_table,
+        layers_held_whole = counts.layers_held_whole,
+        "in-graph lookup counts"
+    );
+}
+
 /// `total` shared out over the reply's tokens.
 fn per_reply_token(reply_token_count: usize, total: u64) -> f64 {
     total as f64 / reply_token_count as f64
@@ -261,6 +282,7 @@ impl request_end::TextRequestEndHooks for Qwen3_5EngineState {
             && let Some(reply_stages) = model.reply_measurement.stage_tally.end_reply()
         {
             log_stages_over_the_reply(request_id.value(), &reply_stages);
+            log_in_graph_serving_counts(request_id.value(), model.in_graph_table_serving().counts());
         }
         StreamingReplyRecord {
             reply_memory_record,
