@@ -718,6 +718,28 @@
             "upstream_license": "MIT"
         },
         {
+            "huggingface_id": "ahmedihamdy/Ornith-1.5-122B-MLX-mixed-2bit-vision-DFLASH2",
+            "revision": "ee9fdbeafa8c3fb7c3e7f9717deda9f3d04303c6",
+            "summary": "The largest Ornith, with its vision and a draft model built in.",
+            "family": "qwen3_5",
+            "approximate_size_bytes": 41351913316,
+            "approximate_memory_bytes": 42474900658,
+            "minimum_memory_bytes": 5964771764,
+            "role": "chat",
+            "public": true,
+            "description": "The same model as Ornith-1.5-122B-MLX-mixed-2bit, with a small draft model packed in. On a Mac with room for the whole model, the draft model guesses the next few words and the large model checks them all in one step, and every word is still the large model's own choice. With less memory, or whenever guessing does not save time, it runs just like the 2-bit build.",
+            "capabilities": {
+                "supports_reasoning": true,
+                "supports_vision": true,
+                "supports_tool_calls": true,
+                "context_window": 262144
+            },
+            "quantization_label": "Mixed 2/4/8-bit affine, bf16 vision, DFlash2 draft model",
+            "upstream_license": "MIT (model), Apache-2.0 (draft model)",
+            "build_of": "Ornith-1.5-122B-MLX-mixed-2bit",
+            "build_difference": "draft_model"
+        },
+        {
             "huggingface_id": "mlx-community/Qwen3.8-Flash-Next-4bit-mtp",
             "revision": "825df623302aeebc434f44ca9122827b04f9a0f1",
             "summary": "A very large Qwen model that runs from the SSD: slow but capable, text only for now.",
