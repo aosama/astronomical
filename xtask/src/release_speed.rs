@@ -8,6 +8,12 @@
 //! The section is printed, never written: the release procedure pastes it
 //! where it belongs, and nothing in it is typed by hand.
 //!
+//! The reference set (`registry/release_speed/reference_set.json`) decides
+//! which memory limits a model is reported under: a limit it leaves out
+//! reads "not reported" in the grid, and each case it lists that the current
+//! ledger lacks is named on standard error as
+//! `[release-speed-table] not-measured case=...`.
+//!
 //! The catalog does not publish these figures.
 
 #[path = "release_speed/speed_at_a_glance.rs"]
@@ -37,17 +43,37 @@ pub fn run(repository_root: &Path, arguments: &[String]) -> Result<(), String> {
                 Some(ledger_references) => ledger_references,
                 None => two_newest_versions(repository_root)?,
             };
-            let previous_ledger =
-                speed_ledger::read_ledger(&ledger_file(repository_root, &previous_reference))?;
-            let current_ledger =
-                speed_ledger::read_ledger(&ledger_file(repository_root, &current_reference))?;
-            print!(
-                "{}",
-                speed_comparison::release_speed_section(&previous_ledger, &current_ledger)
-            );
-            Ok(())
+            print_speed_table(repository_root, &previous_reference, &current_reference)
         }
     }
+}
+
+/// Prints the section on standard output and the reference cases still to
+/// measure on standard error, so the printed section stays paste-ready.
+fn print_speed_table(
+    repository_root: &Path,
+    previous_reference: &str,
+    current_reference: &str,
+) -> Result<(), String> {
+    let previous_ledger =
+        speed_ledger::read_ledger(&ledger_file(repository_root, previous_reference))?;
+    let current_ledger =
+        speed_ledger::read_ledger(&ledger_file(repository_root, current_reference))?;
+    let reference_cases = crate::measure_speed::reference_set::load_reference_set(repository_root)?;
+    print!(
+        "{}",
+        speed_comparison::release_speed_section(
+            &previous_ledger,
+            &current_ledger,
+            &reference_cases
+        )
+    );
+    for missing_case_name in
+        speed_at_a_glance::reference_cases_without_a_figure(&current_ledger, &reference_cases)
+    {
+        eprintln!("[release-speed-table] not-measured case={missing_case_name}");
+    }
+    Ok(())
 }
 
 fn parse_command(arguments: &[String]) -> Result<ReleaseSpeedCommand, String> {

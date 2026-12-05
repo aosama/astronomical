@@ -38,7 +38,7 @@ mod measured_case;
 #[path = "measure_speed/measurement_cases.rs"]
 mod measurement_cases;
 #[path = "measure_speed/reference_set.rs"]
-mod reference_set;
+pub(crate) mod reference_set;
 #[path = "measure_speed/reply_drafting.rs"]
 mod reply_drafting;
 #[path = "measure_speed/served_conditions.rs"]

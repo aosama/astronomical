@@ -1,119 +1,47 @@
 {
-    "cases": [
+    "memory_ladder_gb": [8, 16, 24, 32],
+    "models": [
         {
             "model_id": "Ornith-1.5-9B-MLX-4bit-vision",
-            "maximum_mlx_memory_gb": null,
-            "why": "A small model held fully in memory, as on most Macs: the engine's own speed with nothing streamed and no drafter."
+            "memory_limits_gb": [],
+            "with_this_macs_own_memory": true,
+            "why": "A small model held fully in memory, as on most Macs: the engine's own speed with nothing streamed and no drafter.",
+            "why_no_other_limit": "One case is enough for it: the memory ladder is told by the 35B below."
         },
         {
             "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
-            "maximum_mlx_memory_gb": 24,
-            "why": "A mixture-of-experts model with a DFlash2 drafter under a 24 GB limit, what a 48 GB Mac can spare: the whole 22.9 GB model fits, the top rung of the home page's memory ladder."
-        },
-        {
-            "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
-            "maximum_mlx_memory_gb": 16,
-            "why": "The same model under a 16 GB limit, what a 32 GB Mac can spare: the middle rung of the home page's memory ladder, streaming experts from the SSD with its drafter loaded."
-        },
-        {
-            "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
-            "maximum_mlx_memory_gb": 8,
-            "why": "The same model inside an 8 GB limit, the case the home page leads with: most of its experts are read from the SSD while it writes."
-        },
-        {
-            "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
-            "maximum_mlx_memory_gb": 32,
-            "why": "The same model under a 32 GB limit: repeats the whole-model-in-memory case so every column of the release speed grid has a measured number, never a dash."
-        },
-        {
-            "model_id": "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
-            "maximum_mlx_memory_gb": null,
-            "why": "The same model with this Mac's own memory: another whole-model-in-memory figure so the No memory limit column is filled for every grid model."
+            "memory_limits_gb": [8, 16, 24, 32],
+            "with_this_macs_own_memory": true,
+            "why": "A mixture-of-experts model with a DFlash2 drafter, and the home page's memory ladder: under 8 and 16 GB most of its experts are read from the SSD while it writes, and from 24 GB up the whole 22.9 GB model is in memory."
         },
         {
             "model_id": "Qwen3.8-27B-MLX-4bit-vision-DFLASH2",
-            "maximum_mlx_memory_gb": null,
+            "memory_limits_gb": [24, 32],
+            "with_this_macs_own_memory": false,
             "long_prompt_tokens": 1000,
-            "why": "A dense model with a DFlash2 drafter held fully in memory, where it drafts fastest: the case a change of engine must not slow."
-        },
-        {
-            "model_id": "Qwen3.8-27B-MLX-4bit-vision-DFLASH2",
-            "maximum_mlx_memory_gb": 32,
-            "long_prompt_tokens": 1000,
-            "why": "The same dense model under a 32 GB limit: fills the release speed grid so readers see a measured tokens-per-second figure, not a dash."
-        },
-        {
-            "model_id": "Qwen3.8-27B-MLX-4bit-vision-DFLASH2",
-            "maximum_mlx_memory_gb": 24,
-            "long_prompt_tokens": 1000,
-            "why": "The same dense model under a 24 GB limit: streams layers from the SSD so a 48 GB Mac's spare-memory ladder has a measured figure."
-        },
-        {
-            "model_id": "Qwen3.8-27B-MLX-4bit-vision-DFLASH2",
-            "maximum_mlx_memory_gb": 16,
-            "long_prompt_tokens": 1000,
-            "why": "The same dense model under a 16 GB limit: streams more of itself from the SSD on a 32 GB Mac's spare-memory rung."
-        },
-        {
-            "model_id": "Qwen3.8-27B-MLX-4bit-vision-DFLASH2",
-            "maximum_mlx_memory_gb": 8,
-            "long_prompt_tokens": 1000,
-            "why": "The same dense model inside an 8 GB limit: the tightest home-page rung, so the grid never leaves this column blank."
+            "why": "A dense model with a DFlash2 drafter, where drafting is fastest: the case a change of engine must not slow.",
+            "why_no_other_limit": "The maintainer reports it under 24 and 32 GB only: under less it is too slow to be worth using, so the figure would help nobody choose."
         },
         {
             "model_id": "Ornith-1.5-122B-MLX-mixed-2bit-vision-DFLASH2",
-            "maximum_mlx_memory_gb": null,
-            "why": "The largest Ornith with its DFlash2 drafter at this Mac's own memory: the whole-model figure for the release speed grid."
-        },
-        {
-            "model_id": "Ornith-1.5-122B-MLX-mixed-2bit-vision-DFLASH2",
-            "maximum_mlx_memory_gb": 32,
-            "why": "The same 122B pack under a 32 GB limit: streams experts from the SSD with its drafter loaded."
-        },
-        {
-            "model_id": "Ornith-1.5-122B-MLX-mixed-2bit-vision-DFLASH2",
-            "maximum_mlx_memory_gb": 24,
-            "why": "The same 122B pack under a 24 GB limit: the top home-page memory ladder rung for a model larger than that spare."
-        },
-        {
-            "model_id": "Ornith-1.5-122B-MLX-mixed-2bit-vision-DFLASH2",
-            "maximum_mlx_memory_gb": 16,
-            "why": "The same 122B pack under a 16 GB limit: the middle home-page memory ladder rung."
-        },
-        {
-            "model_id": "Ornith-1.5-122B-MLX-mixed-2bit-vision-DFLASH2",
-            "maximum_mlx_memory_gb": 8,
-            "why": "The same 122B pack inside an 8 GB limit: the case the home page leads with for a streamed model."
+            "memory_limits_gb": [24, 32],
+            "with_this_macs_own_memory": false,
+            "why": "The largest Ornith with its DFlash2 drafter, streaming experts from the SSD with the drafter loaded.",
+            "why_no_other_limit": "The maintainer reports it under 24 and 32 GB only: under less it is too slow to be worth using, so the figure would help nobody choose."
         },
         {
             "model_id": "Tiel-Coder-35B-A3B-oQ6e-vision-MTP",
-            "maximum_mlx_memory_gb": null,
-            "why": "A coding model that drafts with the multi-token-prediction head inside its own weight files, scoring drafts over the code draft vocabulary, held fully in memory."
+            "memory_limits_gb": [],
+            "with_this_macs_own_memory": true,
+            "why": "A coding model that drafts with the multi-token-prediction head inside its own weight files, scoring drafts over the code draft vocabulary, held fully in memory.",
+            "why_no_other_limit": "One case is enough for it: it stands for the multi-token-prediction head, and the memory ladder is told by the 35B above."
         },
         {
             "model_id": "Qwen3.8-Flash-Next-4bit-mtp",
-            "maximum_mlx_memory_gb": 32,
-            "why": "A model far larger than memory with its own multi-token-prediction head, streamed throughout."
-        },
-        {
-            "model_id": "Qwen3.8-Flash-Next-4bit-mtp",
-            "maximum_mlx_memory_gb": 24,
-            "why": "The same Flash-Next model under a 24 GB limit: fills the release speed grid with a measured tokens-per-second figure."
-        },
-        {
-            "model_id": "Qwen3.8-Flash-Next-4bit-mtp",
-            "maximum_mlx_memory_gb": 16,
-            "why": "The same Flash-Next model under a 16 GB limit: another streamed home-page ladder rung."
-        },
-        {
-            "model_id": "Qwen3.8-Flash-Next-4bit-mtp",
-            "maximum_mlx_memory_gb": 8,
-            "why": "The same Flash-Next model inside an 8 GB limit: the tightest streamed rung so the grid has no blank cell."
-        },
-        {
-            "model_id": "Qwen3.8-Flash-Next-4bit-mtp",
-            "maximum_mlx_memory_gb": null,
-            "why": "The same Flash-Next model at this Mac's own memory: still streams (105 GB on disk), and fills the No memory limit column."
+            "memory_limits_gb": [24, 32],
+            "with_this_macs_own_memory": false,
+            "why": "A model far larger than memory (105 GB on disk) with its own multi-token-prediction head, streamed throughout.",
+            "why_no_other_limit": "The maintainer reports it under 24 and 32 GB only: under less it is too slow to be worth using, so the figure would help nobody choose."
         }
     ]
 }

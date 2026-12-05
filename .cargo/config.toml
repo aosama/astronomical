@@ -761,7 +761,10 @@ test-quantization-mixture-of-experts = "run -p xtask -- test-run --without-works
 # first. --temperature T sets one temperature for all. --reference-set
 # measures the cases in registry/release_speed/reference_set.json (narrowed
 # to any MODEL_IDs named), setting each case's memory limit and restoring
-# the engine's own afterwards; a long prompt is 5,000 tokens unless the
+# the engine's own afterwards. That file alone decides which memory limits
+# a model is measured and reported under: each model lists its limits (rungs
+# of the file's memory_ladder_gb) and says in why_no_other_limit why it
+# skips the rest, and the loader refuses anything else; a long prompt is 5,000 tokens unless the
 # case sets long_prompt_tokens (the dense 27B reads about 330 tokens a
 # second and uses 1,000). A case whose model is missing or whose limit the
 # Mac refuses is reported and skipped. --write-ledger writes them into
@@ -785,7 +788,9 @@ test-quantization-mixture-of-experts = "run -p xtask -- test-run --without-works
 # `cargo xtask release-speed-table [--previous VERSION|FILE --current VERSION|FILE]`
 # prints the "Speed" section of a release's notes from two ledgers (the two
 # newest when none is named): a grid of models against memory limits from
-# the long-prompt task, then the full table folded under it. The catalog does not publish those figures.
+# the long-prompt task, then the full table folded under it. A limit the
+# reference set leaves out for a model reads "not reported"; a case it lists
+# that the ledger lacks reads "not measured" and is named on standard error. The catalog does not publish those figures.
 # `cargo test -p xtask --bin xtask -- measure_speed release_speed` runs their
 # tests, which never touch an instance.
 # Test impact selection (CI only): `cargo xtask classify-scope` publishes

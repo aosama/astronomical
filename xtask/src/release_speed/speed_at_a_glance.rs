@@ -7,12 +7,24 @@
 //! the one workload every limit is measured on, with an arrow where a figure
 //! moved outside its spread since the previous release. Every other figure
 //! stays in the full table below it.
+//!
+//! Which cells hold a figure is decided by the reference set, never here and
+//! never by whoever measures: a limit a model does not list there reads "not
+//! reported", and a case it does list but the ledger lacks reads "not
+//! measured", which a release may not publish.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use super::speed_comparison::matching_measurement;
 use super::speed_ledger::{FigureSpread, MacosFileCache, ReleaseSpeedLedger, SpeedMeasurement};
+use crate::measure_speed::reference_set::ReferenceCase;
+
+/// A limit the reference set leaves out for this model, on purpose.
+const NOT_REPORTED: &str = "not reported";
+/// A case the reference set lists, or a model outside the set, with no
+/// figure in the ledger.
+const NOT_MEASURED: &str = "not measured";
 
 /// The one task every memory limit is measured on.
 const GRID_TASK: &str = "code_long_prompt";
@@ -22,6 +34,7 @@ const GRID_TASK: &str = "code_long_prompt";
 pub fn speed_at_a_glance(
     previous_ledger: &ReleaseSpeedLedger,
     current_ledger: &ReleaseSpeedLedger,
+    reference_cases: &[ReferenceCase],
 ) -> String {
     let grid_measurements: Vec<&SpeedMeasurement> = current_ledger
         .measurements
@@ -41,11 +54,8 @@ pub fn speed_at_a_glance(
                 measurement.model_id == model_id
                     && measurement.maximum_mlx_memory_gb == *memory_column
             });
-            // A release grid cell is a measured figure, never a dash: readers
-            // do not know what "–" means. Measure the missing case before
-            // publishing (see sparkle-release section 2a).
             let cell_text = cell_measurement.map_or_else(
-                || "not measured".to_owned(),
+                || unmeasured_cell(reference_cases, model_id, *memory_column).to_owned(),
                 |measurement| {
                     reply_cell(
                         matching_measurement(previous_ledger, measurement),
@@ -59,7 +69,65 @@ pub fn speed_at_a_glance(
         let _ = writeln!(grid_text, "{row_text}");
     }
     let _ = writeln!(grid_text, "\n{}", legend(&grid_measurements));
+    if grid_text.contains(NOT_REPORTED) {
+        // Readers do not share the author's shorthand, so the grid says what
+        // its one non-figure cell means.
+        let _ = writeln!(
+            grid_text,
+            "\nNot reported: no figure is published for the model under that limit, because it would help nobody choose (too slow to be worth using there, or one case already tells its speed)."
+        );
+    }
     grid_text
+}
+
+/// What a cell without a figure says. A model the reference set does not
+/// hold (two builds compared in one sitting) has no declared limits, so its
+/// gaps read as not measured.
+fn unmeasured_cell(
+    reference_cases: &[ReferenceCase],
+    model_id: &str,
+    memory_column: Option<u64>,
+) -> &'static str {
+    let mut is_model_in_the_set = false;
+    for reference_case in reference_cases {
+        if reference_case.model_id != model_id {
+            continue;
+        }
+        if reference_case.maximum_mlx_memory_gb == memory_column {
+            return NOT_MEASURED;
+        }
+        is_model_in_the_set = true;
+    }
+    if is_model_in_the_set {
+        NOT_REPORTED
+    } else {
+        NOT_MEASURED
+    }
+}
+
+/// The reference cases the ledger has no long-prompt figure for, as "model
+/// at limit": what must still be measured before the grid may be published.
+#[must_use]
+pub fn reference_cases_without_a_figure(
+    current_ledger: &ReleaseSpeedLedger,
+    reference_cases: &[ReferenceCase],
+) -> Vec<String> {
+    let mut missing_case_names = Vec::new();
+    for reference_case in reference_cases {
+        let has_a_figure = current_ledger.measurements.iter().any(|measurement| {
+            measurement.task == GRID_TASK
+                && measurement.model_id == reference_case.model_id
+                && measurement.maximum_mlx_memory_gb == reference_case.maximum_mlx_memory_gb
+        });
+        if !has_a_figure {
+            let limit_name = reference_case.maximum_mlx_memory_gb.map_or_else(
+                || "this Mac's own memory".to_owned(),
+                |memory_gb| format!("{memory_gb} GB"),
+            );
+            missing_case_names.push(format!("{} at {limit_name}", reference_case.model_id));
+        }
+    }
+    missing_case_names
 }
 
 /// Memory limits from smallest to largest, the Mac's own last: the ladder

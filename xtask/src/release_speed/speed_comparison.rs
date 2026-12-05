@@ -23,6 +23,7 @@ use super::speed_ledger::{
     WeightsPlacement,
 };
 use crate::measure_speed::measure_speed_options::describe_mac;
+use crate::measure_speed::reference_set::ReferenceCase;
 
 const BYTES_PER_GIGABYTE: u64 = 1_073_741_824;
 /// Below this, a prompt is read in a fraction of a second and its speed says
@@ -52,10 +53,15 @@ enum FigureUnit {
 pub fn release_speed_section(
     previous_ledger: &ReleaseSpeedLedger,
     current_ledger: &ReleaseSpeedLedger,
+    reference_cases: &[ReferenceCase],
 ) -> String {
     let is_same_machine = previous_ledger.machine == current_ledger.machine;
     let mut section_text = String::from("## Speed\n\n");
-    let glance_text = super::speed_at_a_glance::speed_at_a_glance(previous_ledger, current_ledger);
+    let glance_text = super::speed_at_a_glance::speed_at_a_glance(
+        previous_ledger,
+        current_ledger,
+        reference_cases,
+    );
     if !glance_text.is_empty() {
         let _ = writeln!(
             section_text,
