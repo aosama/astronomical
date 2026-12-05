@@ -1,9 +1,9 @@
-// Helpers of the tiled sorted-expert 2-bit, 4-bit and 6-bit matmuls (the
-// gate/up kernel with its SwiGLU epilogue and the plain kernel the down
-// projection takes). They follow astro_primitive_sorted_expert_matmul.h,
-// whose fragments and matrix-unit operation they reuse. Each width
-// dequantizes here as MLX's own `dequantize` does for that width, so a
-// staged weight is MLX's to the bit.
+// Helpers of the tiled sorted-expert 2-bit, 4-bit, 6-bit and 8-bit matmuls
+// (the gate/up kernel with its SwiGLU epilogue, including mixed 4/8 and 8/4
+// gate/up pairs, and the plain kernel the down projection takes). They follow
+// astro_primitive_sorted_expert_matmul.h, whose fragments and matrix-unit
+// operation they reuse. Each width dequantizes here as MLX's own `dequantize`
+// does for that width, so a staged weight is MLX's to the bit.
 //
 // The schedule follows oMLX's tensor-unit sorted gather_qmm
 // (omlx/patches/m5_gather_qmm_nax.py, Apache-2.0, Copyright the oMLX
@@ -176,6 +176,34 @@ struct HeldHalfGroup<6> {
   }
 };
 
+// 8 bits: 32 bytes, two 128-bit loads. MLX packs four 8-bit unsigned codes per
+// uint32 in little-endian byte order and dequantizes each as bfloat(q * s + b).
+template <>
+struct HeldHalfGroup<8> {
+  vec<uchar, 16> packed_words[2];
+
+  inline void fetch(const device uchar* half_group) thread {
+    packed_words[0] = *(const device vec<uchar, 16>*)half_group;
+    packed_words[1] = *(const device vec<uchar, 16>*)(half_group + 16);
+  }
+
+  inline void dequantize_into(bfloat scale, bfloat bias, threadgroup bfloat* out) const thread {
+    const float s = float(scale), b = float(bias);
+    _Pragma("clang loop unroll(full)")
+    for (short word_index = 0; word_index < 2; word_index++) {
+      _Pragma("clang loop unroll(full)")
+      for (short octet_index = 0; octet_index < 2; octet_index++) {
+        vec<bfloat, 8> weights;
+        _Pragma("clang loop unroll(full)")
+        for (short lane = 0; lane < 8; lane++) {
+          weights[lane] = bfloat(float(packed_words[word_index][8 * octet_index + lane]) * s + b);
+        }
+        *(threadgroup vec<bfloat, 8>*)(out + 16 * word_index + 8 * octet_index) = weights;
+      }
+    }
+  }
+};
+
 // Bytes of one 64-value group of a weight row at BITS bits.
 template <int BITS>
 inline constexpr int group_bytes() {
@@ -203,6 +231,80 @@ struct WeightStepLoader {
 
   inline void store(threadgroup bfloat* weight_buffer) thread {
     held.dequantize_into(held_scale, held_bias, weight_buffer + slot_offset);
+  }
+};
+
+// Loader that selects between GATE_BITS and UP_BITS per simdgroup when a
+// paired gate/up layer mixes quantization widths (for example 4-bit gate with
+// 8-bit up on OptiQ layers 1-2, or 8-bit gate with 4-bit up on layer 3).
+// Because `reads_up` is constant across all 32 lanes of each loader simdgroup,
+// there is zero simdgroup divergence. Uniform widths specialize to a single
+// `WeightStepLoader<BITS>` with identical codegen.
+template <int GATE_BITS, int UP_BITS>
+struct PairWeightStepLoader {
+  bool reads_up;
+  const device uchar* packed;
+  const device bfloat* scales;
+  const device bfloat* biases;
+  int slot_offset;
+  union {
+    HeldHalfGroup<GATE_BITS> gate;
+    HeldHalfGroup<UP_BITS> up;
+  } held;
+  bfloat held_scale;
+  bfloat held_bias;
+
+  inline void init(bool is_up, const device uchar* base_packed, const device bfloat* base_scales,
+                   const device bfloat* base_biases, long weight_row, int k_width,
+                   int half_index, int offset) thread {
+    reads_up = is_up;
+    const int bits = is_up ? UP_BITS : GATE_BITS;
+    const int step_bytes = 8 * bits;
+    packed = base_packed + weight_row * (k_width * bits / 8) + (step_bytes / 2) * half_index;
+    scales = base_scales + weight_row * (k_width / 64);
+    biases = base_biases + weight_row * (k_width / 64);
+    slot_offset = offset;
+  }
+
+  inline void fetch(int step) thread {
+    if (reads_up) {
+      held.up.fetch(packed + step * group_bytes<UP_BITS>());
+    } else {
+      held.gate.fetch(packed + step * group_bytes<GATE_BITS>());
+    }
+    held_scale = scales[step];
+    held_bias = biases[step];
+  }
+
+  inline void store(threadgroup bfloat* weight_buffer) thread {
+    if (reads_up) {
+      held.up.dequantize_into(held_scale, held_bias, weight_buffer + slot_offset);
+    } else {
+      held.gate.dequantize_into(held_scale, held_bias, weight_buffer + slot_offset);
+    }
+  }
+};
+
+template <int BITS>
+struct PairWeightStepLoader<BITS, BITS> {
+  WeightStepLoader<BITS> inner;
+
+  inline void init(bool /*is_up*/, const device uchar* base_packed, const device bfloat* base_scales,
+                   const device bfloat* base_biases, long weight_row, int k_width,
+                   int half_index, int offset) thread {
+    inner.packed = base_packed + weight_row * (k_width * BITS / 8) +
+                   (group_bytes<BITS>() / 2) * half_index;
+    inner.scales = base_scales + weight_row * (k_width / 64);
+    inner.biases = base_biases + weight_row * (k_width / 64);
+    inner.slot_offset = offset;
+  }
+
+  inline void fetch(int step) thread {
+    inner.fetch(step);
+  }
+
+  inline void store(threadgroup bfloat* weight_buffer) thread {
+    inner.store(weight_buffer);
   }
 };
 
