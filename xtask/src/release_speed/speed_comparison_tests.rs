@@ -23,7 +23,9 @@ fn should_state_a_faster_reply_with_its_percentage_when_the_ranges_do_not_overla
     let section_text = release_speed_section(&previous, &current);
 
     assert!(
-        section_text.starts_with("## Speed\n\n| Model | 16 GB |\n|---|---:|\n| Model-A | 65 ↑ |\n"),
+        section_text.starts_with(
+            "## Speed\n\n| Model | 16 GB (tok/s) |\n|---|---:|\n| Model-A | 65 tok/s ↑ |\n"
+        ),
         "{section_text}"
     );
     assert!(section_text.contains(

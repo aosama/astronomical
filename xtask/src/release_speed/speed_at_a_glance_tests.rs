@@ -25,10 +25,19 @@ fn should_lay_out_models_as_rows_and_memory_limits_from_the_tightest_up() {
     let grid_text = speed_at_a_glance(&ledger("0.2.142", Vec::new()), &current);
 
     let grid_lines: Vec<&str> = grid_text.lines().collect();
-    assert_eq!(grid_lines[0], "| Model | 8 GB | 16 GB | No memory limit |");
+    assert_eq!(
+        grid_lines[0],
+        "| Model | 8 GB (tok/s) | 16 GB (tok/s) | No memory limit (tok/s) |"
+    );
     assert_eq!(grid_lines[1], "|---|---:|---:|---:|");
-    assert_eq!(grid_lines[2], "| Model-A | 22 | 40 | 73 |");
-    assert_eq!(grid_lines[3], "| Model-B | – | – | 90 |");
+    assert_eq!(
+        grid_lines[2],
+        "| Model-A | 22 tok/s | 40 tok/s | 73 tok/s |"
+    );
+    assert_eq!(
+        grid_lines[3],
+        "| Model-B | not measured | not measured | 90 tok/s |"
+    );
     assert!(!grid_text.contains("99"), "the short-prompt task stays out");
 }
 
@@ -53,7 +62,7 @@ fn should_mark_only_moves_outside_the_spread_on_the_same_mac() {
 
     let grid_text = speed_at_a_glance(&previous, &current);
     assert!(
-        grid_text.contains("| Model-A | 30 ↑ | 40 ↓ | 71 |"),
+        grid_text.contains("| Model-A | 30 tok/s ↑ | 40 tok/s ↓ | 71 tok/s |"),
         "{grid_text}"
     );
 
@@ -64,7 +73,7 @@ fn should_mark_only_moves_outside_the_spread_on_the_same_mac() {
     };
     let other_mac_text = speed_at_a_glance(&previous, &other_mac);
     assert!(
-        other_mac_text.contains("| Model-A | 30 | 40 | 71 |"),
+        other_mac_text.contains("| Model-A | 30 tok/s | 40 tok/s | 71 tok/s |"),
         "{other_mac_text}"
     );
 }
