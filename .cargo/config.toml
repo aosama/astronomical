@@ -1204,6 +1204,11 @@ measure-ornith-122b-prefill-ceilings = "run -p xtask -- test-run --package astro
 # stock MLX vs register-ordered 4-bit dense projections, timed by the MLX
 # performance profiler. No model; under a minute.
 measure-ornith-122b-verify-ceilings = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --case-budget-seconds 180 --filter should_report_the_ornith_122b_mixed_2bit_verify_multiply_ceilings"
+# GPU kernel ceiling profiler for the 35B-A3B mixed-precision layer shapes
+# (4/4/4, 8/8/8, 4/8/8, 8/4/4 tiled prefill and 8-bit dense / gathered verify)
+# through `mlx-performance-profiler`, rotating across distinct layer weights
+# to defeat L2/SLC masking.
+measure-ornith-35b-kernel-ceilings = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx,performance-measurement --test performance_measurement --release --ignored --filter should_profile_ornith_35b_optiq_prefill_and_verify_kernel_ceilings"
 measure-prefill-chunk-breakdown = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test prism_hadamard --release --ignored --case-budget-seconds 110 --filter should_break_down_one_prompt_chunk_layer_by_kernel"
 # The time a prompt chunk spends between its layers: a 512-token chunk whole,
 # against its layers alone, with the GPU's idle time. Meaningful as a

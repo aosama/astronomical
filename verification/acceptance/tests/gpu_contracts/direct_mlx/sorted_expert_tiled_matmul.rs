@@ -113,6 +113,21 @@ fn should_give_mlx_bits_at_a_35b_a3b_layer_over_an_8192_token_chunk() {
     }
 }
 
+#[test]
+#[ignore = "runs custom Metal kernels on the GPU"]
+#[serial]
+fn should_give_mlx_bits_for_mixed_4_and_8_bit_layers_over_a_2048_token_chunk() {
+    let flat_expert_ids = skewed_flat_expert_ids(2_048, 8, ORNITH_35B_A3B_LAYER.expert_count);
+    for (gate_bits, up_bits, down_bits, seed) in [(4, 8, 8, 2_731), (8, 4, 4, 2_734)] {
+        assert_mixed_layer_matches_mlx(
+            (ORNITH_35B_A3B_LAYER, (gate_bits, up_bits, down_bits)),
+            &flat_expert_ids,
+            8,
+            seed,
+        );
+    }
+}
+
 // --- edge ---
 
 /// Every row on one expert and the others empty: the tile list holds that
@@ -141,7 +156,7 @@ fn should_refuse_an_output_width_the_tiles_do_not_cover() {
 #[test]
 #[ignore = "runs MLX on the GPU"]
 #[serial]
-fn should_refuse_an_eight_bit_stack_instead_of_misreading_it() {
+fn should_refuse_an_eight_bit_stack_when_eight_bit_kernels_were_not_kept() {
     assert!(matches!(
         project_four_rows((8, 128, 128), 8, (2_719, &[4, 6])),
         Err(SortedExpertProjectionError::UnsupportedQuantization { .. })
@@ -226,6 +241,23 @@ fn assert_layer_matches_mlx(
     experts_per_token: i32,
     seed: u64,
 ) {
+    assert_mixed_layer_matches_mlx(
+        (widths, (weight_bits, weight_bits, weight_bits)),
+        flat_expert_ids,
+        experts_per_token,
+        seed,
+    );
+}
+
+/// Draws a layer's gate, up and down stacks at `(gate_bits, up_bits, down_bits)`
+/// and token rows, routes the tokens by `flat_expert_ids`, and asserts that
+/// both kernels give MLX's bits.
+fn assert_mixed_layer_matches_mlx(
+    (widths, (gate_bits, up_bits, down_bits)): (LayerWidths, (i32, i32, i32)),
+    flat_expert_ids: &[i32],
+    experts_per_token: i32,
+    seed: u64,
+) {
     let runtime = initialize_runtime();
     let random_key = runtime.random_key(seed).expect("a key builds");
     let kernels = TiledExpertKernels::declare().expect("the kernels declare");
@@ -234,16 +266,16 @@ fn assert_layer_matches_mlx(
         widths.expert_width,
         widths.hidden_width,
     );
-    let gate = quantized_expert_stack(&runtime, &random_key, gate_up_shape, weight_bits);
+    let gate = quantized_expert_stack(&runtime, &random_key, gate_up_shape, gate_bits);
     let up_key = runtime.random_key(seed + 1).expect("a key builds");
-    let up = quantized_expert_stack(&runtime, &up_key, gate_up_shape, weight_bits);
+    let up = quantized_expert_stack(&runtime, &up_key, gate_up_shape, up_bits);
     let down_key = runtime.random_key(seed + 2).expect("a key builds");
     let down_shape = (
         widths.expert_count,
         widths.hidden_width,
         widths.expert_width,
     );
-    let down = quantized_expert_stack(&runtime, &down_key, down_shape, weight_bits);
+    let down = quantized_expert_stack(&runtime, &down_key, down_shape, down_bits);
     let token_count = flat_expert_ids.len() as i32 / experts_per_token;
     let token_rows =
         standard_normal_rows(&runtime, &random_key, (token_count, widths.hidden_width));
@@ -252,10 +284,14 @@ fn assert_layer_matches_mlx(
     let sorted_rows = runtime
         .take_axis(&token_rows, &sorted_token_indices, 0)
         .expect("the sorted copy is taken");
-    let mlx_routing = (&sorted_expert_ids, weight_bits);
 
-    let mlx_gate = mlx_sorted_gather_qmm(&runtime, &sorted_rows, &gate, mlx_routing);
-    let mlx_up = mlx_sorted_gather_qmm(&runtime, &sorted_rows, &up, mlx_routing);
+    let mlx_gate = mlx_sorted_gather_qmm(
+        &runtime,
+        &sorted_rows,
+        &gate,
+        (&sorted_expert_ids, gate_bits),
+    );
+    let mlx_up = mlx_sorted_gather_qmm(&runtime, &sorted_rows, &up, (&sorted_expert_ids, up_bits));
     let compiled_swiglu = MlxCompiledSwiGlu::new().expect("the SwiGLU compiles");
     let mlx_activated = runtime
         .apply_compiled_swiglu(&compiled_swiglu, &mlx_gate, &mlx_up)
@@ -271,10 +307,15 @@ fn assert_layer_matches_mlx(
     assert_eq!(
         mismatched_values(&runtime, &mlx_activated, &astronomical_activated),
         0,
-        "the {weight_bits}-bit gate/up SwiGLU differs from MLX's"
+        "the ({gate_bits}/{up_bits})-bit gate/up SwiGLU differs from MLX's"
     );
 
-    let mlx_down = mlx_sorted_gather_qmm(&runtime, &mlx_activated, &down, mlx_routing);
+    let mlx_down = mlx_sorted_gather_qmm(
+        &runtime,
+        &mlx_activated,
+        &down,
+        (&sorted_expert_ids, down_bits),
+    );
     let astronomical_down = tiled_sorted_expert_matmul(
         &runtime,
         &kernels,
@@ -286,7 +327,7 @@ fn assert_layer_matches_mlx(
     assert_eq!(
         mismatched_values(&runtime, &mlx_down, &astronomical_down),
         0,
-        "the {weight_bits}-bit down projection differs from MLX's"
+        "the {down_bits}-bit down projection differs from MLX's"
     );
 }
 

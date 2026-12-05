@@ -3,14 +3,17 @@
 //! sorted by expert, with the same bits as MLX's `gather_qmm`.
 //!
 //! `sorted_expert_quantized_matmul` reads 4-bit group-64 stacks. The tiled
-//! kernels in `tiled_expert_projection` read 2-bit, 4-bit and 6-bit group-64
-//! stacks, and they read each row and weight block fewer times.
+//! kernels in `tiled_expert_projection` read 2-bit, 4-bit, 6-bit, and 8-bit
+//! group-64 stacks (including mixed 4/8 and 8/4 gate/up pairs), and they read
+//! each row and weight block fewer times.
 
 pub mod dispatch_plan;
 #[cfg(feature = "direct-mlx")]
 pub mod sorted_expert_quantized_matmul;
 #[cfg(feature = "direct-mlx")]
 pub mod tiled_expert_projection;
+#[cfg(feature = "direct-mlx")]
+mod tiled_expert_schedule;
 
 #[cfg(test)]
 mod dispatch_plan_tests;

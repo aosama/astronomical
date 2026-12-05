@@ -21,6 +21,8 @@ mod ornith_122b_prefill_ceiling;
 #[cfg(feature = "performance-measurement")]
 mod ornith_122b_verify_ceiling;
 #[cfg(feature = "performance-measurement")]
+mod ornith_35b_kernel_ceilings;
+#[cfg(feature = "performance-measurement")]
 mod projection_verdict_support;
 #[cfg(feature = "performance-measurement")]
 mod register_order_layout_verdict;

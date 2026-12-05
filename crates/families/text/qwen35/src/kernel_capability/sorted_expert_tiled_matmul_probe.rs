@@ -37,11 +37,17 @@ pub const SORTED_EXPERT_TILED_MATMUL: CustomMetalKernelFamily =
 pub const SORTED_EXPERT_TILED_MATMUL_6BIT: CustomMetalKernelFamily =
     CustomMetalKernelFamily::new("sorted_expert_tiled_matmul_6bit");
 
+/// Registry identifier of the tiled sorted-expert kernels on 8-bit stacks
+/// (and mixed 4/8, 8/4 paired gate/up stacks).
+pub const SORTED_EXPERT_TILED_MATMUL_8BIT: CustomMetalKernelFamily =
+    CustomMetalKernelFamily::new("sorted_expert_tiled_matmul_8bit");
+
 /// Each family with the weight width it proves.
-pub const SORTED_EXPERT_TILED_MATMUL_FAMILIES: [(CustomMetalKernelFamily, i32); 3] = [
+pub const SORTED_EXPERT_TILED_MATMUL_FAMILIES: [(CustomMetalKernelFamily, i32); 4] = [
     (SORTED_EXPERT_TILED_MATMUL_2BIT, 2),
     (SORTED_EXPERT_TILED_MATMUL, 4),
     (SORTED_EXPERT_TILED_MATMUL_6BIT, 6),
+    (SORTED_EXPERT_TILED_MATMUL_8BIT, 8),
 ];
 
 pub fn capability_probes(runtime: &MlxRuntime) -> Vec<Box<dyn CustomMetalKernelProbe + '_>> {
@@ -76,18 +82,55 @@ impl CustomMetalKernelProbe for SortedExpertTiledMatmulProbe<'_> {
     }
 
     fn probe(&self) -> Result<(), KernelCapabilityError> {
-        let kernels =
-            TiledExpertKernels::declare_for_weight_bits(&[self.weight_bits]).map_err(|error| {
-                KernelCapabilityError::Compilation {
-                    description: error.to_string(),
-                }
-            })?;
-        let (kernel_values, mlx_values) = run_probe_layer(self.runtime, &kernels, self.weight_bits)
-            .map_err(|error| KernelCapabilityError::Execution {
-                description: error.to_string(),
-            })?;
-        exact_bits_verdict(&kernel_values, &mlx_values)
+        let kernels = declare_probe_kernels(self.weight_bits)?;
+        verify_probe_layer_exact(
+            self.runtime,
+            &kernels,
+            (self.weight_bits, self.weight_bits, self.weight_bits),
+        )?;
+        verify_mixed_8bit_probe_layers(self.runtime, &kernels, self.weight_bits)
     }
+}
+
+fn declare_probe_kernels(weight_bits: i32) -> Result<TiledExpertKernels, KernelCapabilityError> {
+    let declared_widths: &[i32] = if weight_bits == 8 {
+        &[4, 8]
+    } else {
+        std::slice::from_ref(&weight_bits)
+    };
+    TiledExpertKernels::declare_for_weight_bits(declared_widths).map_err(|error| {
+        KernelCapabilityError::Compilation {
+            description: error.to_string(),
+        }
+    })
+}
+
+fn verify_probe_layer_exact(
+    runtime: &MlxRuntime,
+    kernels: &TiledExpertKernels,
+    weight_bits: (i32, i32, i32),
+) -> Result<(), KernelCapabilityError> {
+    let (kernel_values, mlx_values) =
+        run_probe_layer(runtime, kernels, weight_bits).map_err(|error| {
+            KernelCapabilityError::Execution {
+                description: error.to_string(),
+            }
+        })?;
+    exact_bits_verdict(&kernel_values, &mlx_values)
+}
+
+fn verify_mixed_8bit_probe_layers(
+    runtime: &MlxRuntime,
+    kernels: &TiledExpertKernels,
+    weight_bits: i32,
+) -> Result<(), KernelCapabilityError> {
+    if weight_bits != 8 {
+        return Ok(());
+    }
+    for mixed_bits in [(4, 8, 8), (8, 4, 4)] {
+        verify_probe_layer_exact(runtime, kernels, mixed_bits)?;
+    }
+    Ok(())
 }
 
 /// A probe expert stack of fixed values, quantized by MLX to `weight_bits`.
@@ -147,7 +190,9 @@ fn kernel_failure(projection_error: impl std::fmt::Display) -> MlxRuntimeError {
 /// The probe layer's inputs: gate, up and down stacks of one weight width,
 /// token rows and the sorted routing (order, tokens, experts).
 struct ProbeLayer {
-    weight_bits: i32,
+    gate_bits: i32,
+    up_bits: i32,
+    down_bits: i32,
     gate: (MlxArray, MlxArray, MlxArray),
     up: (MlxArray, MlxArray, MlxArray),
     down: (MlxArray, MlxArray, MlxArray),
@@ -155,7 +200,10 @@ struct ProbeLayer {
     routing: (MlxArray, MlxArray, MlxArray),
 }
 
-fn probe_layer(runtime: &MlxRuntime, weight_bits: i32) -> Result<ProbeLayer, MlxRuntimeError> {
+fn probe_layer(
+    runtime: &MlxRuntime,
+    (gate_bits, up_bits, down_bits): (i32, i32, i32),
+) -> Result<ProbeLayer, MlxRuntimeError> {
     let token_values: Vec<f32> = (0..(PROBE_TOKEN_COUNT * PROBE_HIDDEN_WIDTH) as usize)
         .map(|index| probe_value(index, 11))
         .collect();
@@ -164,24 +212,26 @@ fn probe_layer(runtime: &MlxRuntime, weight_bits: i32) -> Result<ProbeLayer, Mlx
         MlxDtype::BFloat16,
     )?;
     Ok(ProbeLayer {
-        weight_bits,
+        gate_bits,
+        up_bits,
+        down_bits,
         gate: probe_expert_stack(
             runtime,
             (PROBE_EXPERT_WIDTH, PROBE_HIDDEN_WIDTH),
             7,
-            weight_bits,
+            gate_bits,
         )?,
         up: probe_expert_stack(
             runtime,
             (PROBE_EXPERT_WIDTH, PROBE_HIDDEN_WIDTH),
             5,
-            weight_bits,
+            up_bits,
         )?,
         down: probe_expert_stack(
             runtime,
             (PROBE_HIDDEN_WIDTH, PROBE_EXPERT_WIDTH),
             3,
-            weight_bits,
+            down_bits,
         )?,
         token_rows,
         routing: probe_routing(runtime)?,
@@ -226,23 +276,37 @@ fn kernel_layer_values(
 
 fn mlx_layer_values(runtime: &MlxRuntime, layer: &ProbeLayer) -> Result<Vec<f32>, MlxRuntimeError> {
     let (_, sorted_tokens, sorted_experts) = &layer.routing;
-    let routing = (sorted_experts, layer.weight_bits);
     let sorted_rows = runtime.take_axis(&layer.token_rows, sorted_tokens, 0)?;
     let compiled_swiglu = MlxCompiledSwiGlu::new()?;
     let activated = runtime.apply_compiled_swiglu(
         &compiled_swiglu,
-        &mlx_sorted_projection(runtime, &sorted_rows, &layer.gate, routing)?,
-        &mlx_sorted_projection(runtime, &sorted_rows, &layer.up, routing)?,
+        &mlx_sorted_projection(
+            runtime,
+            &sorted_rows,
+            &layer.gate,
+            (sorted_experts, layer.gate_bits),
+        )?,
+        &mlx_sorted_projection(
+            runtime,
+            &sorted_rows,
+            &layer.up,
+            (sorted_experts, layer.up_bits),
+        )?,
     )?;
-    let down_outputs = mlx_sorted_projection(runtime, &activated, &layer.down, routing)?;
+    let down_outputs = mlx_sorted_projection(
+        runtime,
+        &activated,
+        &layer.down,
+        (sorted_experts, layer.down_bits),
+    )?;
     layer_values(runtime, &activated, &down_outputs)
 }
 
-/// (kernel values, MLX values) for the probe layer at `weight_bits`.
+/// (kernel values, MLX values) for the probe layer at `(gate_bits, up_bits, down_bits)`.
 fn run_probe_layer(
     runtime: &MlxRuntime,
     kernels: &TiledExpertKernels,
-    weight_bits: i32,
+    weight_bits: (i32, i32, i32),
 ) -> Result<(Vec<f32>, Vec<f32>), MlxRuntimeError> {
     let layer = probe_layer(runtime, weight_bits)?;
     Ok((
