@@ -294,8 +294,11 @@ fn should_give_every_row_of_a_query_group_16_tree_its_one_row_steps_bits() {
     let trees: [&[Option<usize>]; 2] = [&WIDE_GROUP_FOUR_ROW_TREE, &DENSE_EIGHT_ROW_TREE];
     for parent_rows in trees {
         for context_length in [1_000, 5_120] {
-            let case =
-                AttentionCase::random_of_shape(WIDE_GROUP_TARGET_SHAPE, context_length, parent_rows);
+            let case = AttentionCase::random_of_shape(
+                WIDE_GROUP_TARGET_SHAPE,
+                context_length,
+                parent_rows,
+            );
             let tree_output = case.tree_output(&runtime, &kernels);
             for row in 0..parent_rows.len() {
                 let row_in_tree = row_of(&runtime, &tree_output, row);

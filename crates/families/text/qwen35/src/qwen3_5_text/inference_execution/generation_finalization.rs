@@ -282,7 +282,10 @@ impl request_end::TextRequestEndHooks for Qwen3_5EngineState {
             && let Some(reply_stages) = model.reply_measurement.stage_tally.end_reply()
         {
             log_stages_over_the_reply(request_id.value(), &reply_stages);
-            log_in_graph_serving_counts(request_id.value(), model.in_graph_table_serving().counts());
+            log_in_graph_serving_counts(
+                request_id.value(),
+                model.in_graph_table_serving().counts(),
+            );
         }
         StreamingReplyRecord {
             reply_memory_record,

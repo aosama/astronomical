@@ -222,21 +222,9 @@ fn build_verify_layer_weights(
             HIDDEN_WIDTH,
             VALUE_WIDTH,
         ),
-        shared_gate: dense_verify_weight(
-            runtime,
-            kernels,
-            random_key,
-            EXPERT_WIDTH,
-            HIDDEN_WIDTH,
-        ),
+        shared_gate: dense_verify_weight(runtime, kernels, random_key, EXPERT_WIDTH, HIDDEN_WIDTH),
         shared_up: dense_verify_weight(runtime, kernels, random_key, EXPERT_WIDTH, HIDDEN_WIDTH),
-        shared_down: dense_verify_weight(
-            runtime,
-            kernels,
-            random_key,
-            HIDDEN_WIDTH,
-            EXPERT_WIDTH,
-        ),
+        shared_down: dense_verify_weight(runtime, kernels, random_key, HIDDEN_WIDTH, EXPERT_WIDTH),
     }
 }
 
@@ -271,8 +259,11 @@ fn build_verify_inputs(
     let value_rows = drawn_rows(runtime, random_key, &[row_count, VALUE_WIDTH]);
     let shared_hidden_rows = drawn_rows(runtime, random_key, &[row_count, EXPERT_WIDTH]);
     let unsorted_gate_rows = drawn_rows(runtime, random_key, &[row_count, 1, 1, HIDDEN_WIDTH]);
-    let unsorted_down_rows =
-        drawn_rows(runtime, random_key, &[row_count, EXPERTS_A_TOKEN, 1, EXPERT_WIDTH]);
+    let unsorted_down_rows = drawn_rows(
+        runtime,
+        random_key,
+        &[row_count, EXPERTS_A_TOKEN, 1, EXPERT_WIDTH],
+    );
     let routed = routed_expert_ids_for(row_count);
     let unsorted_expert_ids = runtime
         .array_from_i32(&routed, &[row_count, EXPERTS_A_TOKEN])
