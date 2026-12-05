@@ -4,40 +4,53 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.145</title>
-            <pubDate>Thu, 03 Dec 2026 20:39:25 -0800</pubDate>
-            <sparkle:version>2779</sparkle:version>
-            <sparkle:shortVersionString>0.2.145</sparkle:shortVersionString>
+            <title>0.2.146</title>
+            <pubDate>Fri, 04 Dec 2026 22:28:01 -0500</pubDate>
+            <sparkle:version>2813</sparkle:version>
+            <sparkle:shortVersionString>0.2.146</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.145).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.146).
 
-## What changed
+## New
 
-- A tool result that contains a part the API does not accept now names that part and the container it arrived in. An image attached to a tool result is moved into the request (#2921).
-- Saving settings while idle unload is left at its default of 60 seconds no longer unloads the model. Changing that setting still reloads it in place (#2392).
-- Mixture-of-experts gate and up tiles widen from 96 to 128 rows on the automatic 4,096-token prompt chunk. The weights are the same bits (#2914).
-- A draft tree reads the prefix it shares with the model from the key and value slabs (#2919).
-- The Astronomical skill, version 10, tells a Grok CLI setup to take each model's context window from `astronomical models list`. `/v1/models` leaves `context_length` empty. Installed apps pick this up without a new app (#2916).
+- **Ornith 1.5 122B with its draft model.** The Models page offers `Ornith-1.5-122B-MLX-mixed-2bit-vision-DFLASH2`: the 2-bit Ornith 1.5 122B with its vision tower and Inco AI's DFlash2 draft model packed in, listed under the 122B. The draft model downloads with it and is used by default; Astronomical prices every drafting round and writes one token at a time whenever drafting does not save time (#2966).
+- **The Ornith 1.5 122B reads pictures**, and its entry now says so (#2961).
+- **`astronomical launch copilot` and `astronomical launch pi`** start GitHub Copilot CLI or Pi on a local chat model with one command, without changing either tool's settings (#2934, #2932).
+- **Astro reads the files you pick where they are**, with the pick as permission; one `choose_file` tool replaces the two pickers, pictures go to a model that can see, and PDF and Word documents are read but never changed (#2950, #2951, #2952).
+- **Bonsai 2 9B is suggested on the Models page**, without changing the first-run pick (#2960).
 
-Research records for Bonsai 2B on the Neural Engine are in the tree. The app does not serve a model that way in this release.
+## Faster and steadier
 
-`cargo xtask test-run` can skip building the daemon and the inference worker for a journey that runs an engine directly (#2720).
+- **Draft trees on the Ornith 122B** are verified by Astronomical's own tree attention kernel instead of falling back to MLX's attention, and the tree size follows the target's shape (#2964).
+- **No more double evictions after macOS releases wired memory.** The memory ledger ignores a wired-memory reading macOS has not refreshed yet and waits one second for a release to settle, so a stale reading can no longer evict 1 to 2 GB of experts (#2964, #2965).
+- The model panel reads the Library catalog once when it opens or when a model lands (#2936).
+- ModernBERT embeddings meet the same accuracy bound on every graphics processor, M5-class Macs included (#2937).
+
+## Look and feel
+
+- The chat window and Observatory share one palette (#2946), Astro's skills share one violet family (#2948), and the overview memory bars carry a cue that does not depend on colour (#2945).
+- The website follows the Mac's light or dark setting (#2949).
+
+## Fixes
+
+- The configuration schema is served with this build's chunk default (#2944).
+- On Linux, memory pressure is read from the daemon's own control group (#2940).
 
 ## Compatibility
 
-No configuration field was added or removed. Existing settings and conversations carry over. macOS 14 or later on Apple silicon, as before.
+Settings, models, conversations, the `astro_ssd_prompt_cache` and the `astro_neural_engine_program_cache` carry over unchanged; no configuration field was removed. macOS 14 or later on Apple silicon.
 
 ## Distribution
 
-Signed with a Developer ID, built with Hardened Runtime, notarized by Apple, and stapled. The Sparkle update feed is signed, and the disk image carries an Ed25519 signature. The disk image is published only after its size and SHA-256 digest match the reviewed build.
+Signed with Developer ID, built with Hardened Runtime, notarized and stapled by Apple. The update feed is signed, and its download carries an Ed25519 signature.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.145/Astronomical-0.2.145-macOS-arm64.dmg" length="29243750" type="application/octet-stream" sparkle:edSignature="xAp06MLOLoSZWBdPjE/DURU6y2ichcv/oGK3T2fNI5qIaHhXOWVtUg8KN97b7lF0BNaXsuKc+9kqRPX1MfAPDA=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.146/Astronomical-0.2.146-macOS-arm64.dmg" length="29255471" type="application/octet-stream" sparkle:edSignature="2dwcVLuQ1RXk6HI5qTaUypEi5Y0rdWpUwDoodaf9V9AnHTlWlMr32WN0XHAe9wiI/jYODXbFoSeWdumFt7HBDQ=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: +FtSm8koL4wwEZMLZHSACblW1IsL6dO2hRGSPMPiYtTl9c4YGBJ8/mxSbR9pHjgFwYxDwPLo+Q8YW8UALxX0CA==
-length: 2941
+edSignature: oDKCQOlfPMeyPSsPKnuB/5qAQDfxcfFqm5SDzexAWn5vbtGeZ257uXcRrkwxxG0xFqFD7GwpoucqR5S15mOYBQ==
+length: 3965
 -->
