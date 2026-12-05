@@ -27,6 +27,8 @@ mod kev_catalog_tests;
 #[cfg(test)]
 mod ornith_122b_catalog_tests;
 #[cfg(test)]
+mod ornith_122b_dflash2_package_tests;
+#[cfg(test)]
 mod publisher_dflash_package_tests;
 
 pub use canonical_path::is_canonical_ascii_path;
