@@ -82,7 +82,7 @@ const SIMDGROUP_WIDTH: i32 = 32;
 /// Query vectors a matrix tile holds.
 const TILE_VECTOR_COUNT: i32 = 16;
 /// Query heads a key-value head serves, for the targets the kernel is
-/// proven on: 6 on the dense 27B, 8 on the 35B-A3B, and 16 on the 122B-A10B.
+/// proven on: 6 on the dense 27B, 8 on the 35B-A3B, and 16 on the Ornith 1.5 122B.
 /// A row's vectors are `rows * group`, packed 16 to a matrix tile, and nothing
 /// in a lane's arithmetic depends on where in a tile its vector sits, so the
 /// group only decides how many tiles a tree fills.

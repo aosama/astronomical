@@ -277,7 +277,7 @@ fn should_time_a_dense_targets_tree_against_mlx_one_call_and_exact_groups() {
     }
 }
 
-/// The 122B-A10B target: 16 query heads a key-value head (32Q / 2KV),
+/// The Ornith 1.5 122B target: 16 query heads a key-value head (32Q / 2KV),
 /// 4-row and 8-row draft trees filling 4 and 8 matrix tiles.
 const WIDE_GROUP_TARGET_SHAPE: AttentionShape = AttentionShape {
     query_head_count: 32,

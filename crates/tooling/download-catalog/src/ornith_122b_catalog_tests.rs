@@ -29,5 +29,9 @@ fn should_offer_the_ornith_122b_as_a_model_that_sees_pictures() {
             !shown_text.contains("text only"),
             "the 122B entry should not describe a vision-capable model as text only"
         );
+        assert!(
+            shown_text.contains("pictures"),
+            "the 122B entry should say it reads pictures"
+        );
     }
 }

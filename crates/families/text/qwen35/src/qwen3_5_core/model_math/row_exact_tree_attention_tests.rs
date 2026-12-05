@@ -214,7 +214,7 @@ fn should_refuse_a_head_size_other_than_256() {
 
 #[test]
 fn should_fit_the_three_attention_shapes_the_kernel_is_proven_on() {
-    // The 35B-A3B (16 query heads on 2), dense 27B (24 on 4), and 122B-A10B (32 on 2).
+    // The 35B-A3B (16 query heads on 2), dense 27B (24 on 4), and Ornith 1.5 122B (32 on 2).
     assert!(fits_attention_shape(256, 16, 2));
     assert!(fits_attention_shape(256, 24, 4));
     assert!(fits_attention_shape(256, 32, 2));

@@ -546,3 +546,50 @@ fn should_ignore_stale_system_wired_reading_when_only_mlx_held_moved() {
     );
     assert_accounts_add_up(stale_after_growth);
 }
+
+fn system_wired_reading(
+    system_wired_bytes: u64,
+    mlx_held_bytes: u64,
+    reading_milliseconds: u64,
+) -> crate::ledger::system_wired_ceiling::SystemWiredReading {
+    crate::ledger::system_wired_ceiling::SystemWiredReading {
+        system_wired_bytes,
+        system_wire_limit_bytes: 18 * GIBIBYTE,
+        mlx_held_bytes,
+        reading_milliseconds,
+    }
+}
+
+/// Positive: a fresh kernel total (it moved with MLX) is applied, so an MLX
+/// growth that macOS has already counted still moves the accounts.
+#[test]
+fn should_apply_a_system_wired_reading_whose_kernel_total_moved() {
+    let mut memory_ledger = ledger_at_16_gibibytes();
+    memory_ledger.observe_system_wired(system_wired_reading(18 * GIBIBYTE, 12 * GIBIBYTE, 0));
+    let refreshed =
+        memory_ledger.observe_system_wired(system_wired_reading(17 * GIBIBYTE, 12 * GIBIBYTE, 100));
+    let baseline_reserve_bytes = ledger_at_16_gibibytes()
+        .observe_system_wired(system_wired_reading(18 * GIBIBYTE, 12 * GIBIBYTE, 0))
+        .system_wired_reserve_bytes;
+    assert_ne!(refreshed.system_wired_reserve_bytes, baseline_reserve_bytes);
+    assert_accounts_add_up(refreshed);
+}
+
+/// Edge: an identical reading, MLX included, is not a stale sample; it is
+/// applied and leaves the reserve where it was.
+#[test]
+fn should_apply_an_identical_system_wired_reading_without_moving_the_reserve() {
+    let mut memory_ledger = ledger_at_16_gibibytes();
+    let first =
+        memory_ledger.observe_system_wired(system_wired_reading(18 * GIBIBYTE, 12 * GIBIBYTE, 0));
+    let repeated = memory_ledger.observe_system_wired(system_wired_reading(
+        18 * GIBIBYTE,
+        12 * GIBIBYTE,
+        2 * crate::ledger::wired_outside_mlx_window::RELEASE_LAG_WINDOW_MILLISECONDS,
+    ));
+    assert_eq!(
+        repeated.system_wired_reserve_bytes,
+        first.system_wired_reserve_bytes
+    );
+    assert_accounts_add_up(repeated);
+}
