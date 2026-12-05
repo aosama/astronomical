@@ -9,28 +9,31 @@
 //! A layer's table is one block of slots, so emptying a slot frees nothing:
 //! giving back part of a layer means building a smaller table that holds only
 //! the experts the layer keeps. Dropping whole layers instead, least occupied
-//! first, left a cache that had grown under a raised limit with some layers
-//! complete and the rest empty after the limit came back down. A reply then
-//! read every empty layer from the SSD on every token, and on the 35B-A3B at
-//! 10.3 GB that needed more memory than the lowered limit left. Keeping each
-//! layer's most-read experts leaves the shape a reply settles into when the
-//! limit never moved: every layer holding its hot experts.
+//! tables instead, least occupied first, left an `astro_expert_cache` that had
+//! grown under a raised limit with some layers complete and the rest empty
+//! after the limit came back down. A reply then read every empty layer from
+//! the SSD on every token, and on the 35B-A3B at 10.3 GB that needed more
+//! memory than the lowered limit left. Keeping each layer's most-read experts
+//! leaves the shape a reply settles into when the limit never moved: every
+//! layer holding its hot experts.
 //!
 //! The slots given back are ranked across all layers by how often the
-//! reply's tokens routed to each expert (the cache's decode demand), then by
-//! this request's prompt demand, then by how often the slot was read. Read
-//! counts alone are not comparable across layers: a layer the prompt seated
-//! whole carries the prompt's many reads on experts no reply token uses, and
-//! ranking by them emptied other layers' hot experts first. Unused slots go
-//! first of all, since they hold no expert. Tables are rebuilt one at a
-//! time after the layers left with nothing are dropped, so the memory a
-//! rebuild needs beside the table it replaces is at most one layer's table.
+//! reply's tokens routed to each expert (the `astro_expert_cache`'s decode
+//! demand), then by this request's prompt demand, then by how often the slot
+//! was read. Read counts alone are not comparable across layers: a layer the
+//! prompt seated whole carries the prompt's many reads on experts no reply
+//! token uses, and ranking by them emptied other layers' hot experts first.
+//! Unused slots go first of all, since they hold no expert. Tables are rebuilt
+//! one at a time after the layers left with nothing are dropped, so the memory
+//! a rebuild needs beside the table it replaces is at most one layer's table.
 
 use engine_core::expert_paging::ExpertSlotPage;
 use engine_core::expert_paging::RetainedExpertReclamation;
 use runtime_integration::MlxRuntime;
 
-use super::slot_writes::materialize_and_detach_table_weights;
+use super::slot_writes::{
+    materialize_and_detach_table_weight_batch, materialize_and_detach_table_weights,
+};
 use super::{AstroExpertCache, ExpertSlotTable};
 
 /// One layer's table as the trim plan sees it.
@@ -52,6 +55,13 @@ pub(super) struct HeldSlotDemand {
     /// This request's prompt routes to the expert, weighted by chunk.
     pub(super) prefill_demand_count: u64,
     pub(super) read_count: u64,
+}
+
+/// One oversize warm table scheduled for decode-handoff trimming.
+struct OversizeLayerTrimCandidate {
+    layer_index: usize,
+    kept_slots: Vec<usize>,
+    rebuilt_table_bytes: u64,
 }
 
 /// What the trim does to one layer's table.
@@ -169,12 +179,12 @@ fn layer_trim_keeping(table_view: &TableTrimView, released_slots: &[usize]) -> L
 }
 
 impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
-    /// Sets how many bytes of experts the cache may keep and gives back what
-    /// no longer fits, keeping every layer's most-demanded experts. A table that
-    /// cannot be rebuilt, because the rebuild would not fit beside it or MLX
-    /// refused it, is dropped instead, and a rebuild that measured larger than
-    /// planned is made up by dropping whole tables, so the cache always ends
-    /// within its capacity.
+    /// Sets how many bytes of experts the `astro_expert_cache` may keep and
+    /// gives back what no longer fits, keeping every layer's most-demanded
+    /// experts. A table that cannot be rebuilt, because the rebuild would not
+    /// fit beside it or MLX refused it, is dropped instead, and a rebuild that
+    /// measured larger than planned is made up by dropping whole tables, so
+    /// the `astro_expert_cache` always ends within its capacity.
     pub fn set_capacity_keeping_hot_experts(
         &mut self,
         runtime: &MlxRuntime,
@@ -213,6 +223,196 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
             released_complete_layer_count: 0,
             released_complete_payload_bytes: 0,
         }
+    }
+
+    /// Rebalances partial warm tables whose slot count exceeds
+    /// `target_slots_by_layer[layer]` by more than `slack_slots`, keeping each
+    /// trimmed layer's highest-demand experts.
+    ///
+    /// Without rebalancing at decode handoff, layers that survived prefill
+    /// keep oversize tables from earlier requests while evicted or high-skew
+    /// layers hit the capacity ceiling and stay starved below their target.
+    /// Rebuilds run in small memory-bounded waves so decode handoff pays a few
+    /// batched GPU evaluations instead of one blocking evaluation per trimmed
+    /// layer.
+    pub fn trim_layers_exceeding_slot_targets(
+        &mut self,
+        runtime: &MlxRuntime,
+        target_slots_by_layer: &[usize],
+        slack_slots: usize,
+    ) -> usize {
+        const MAXIMUM_WAVE_LAYER_COUNT: usize = 4;
+        let trim_candidates =
+            self.collect_oversize_layer_trim_candidates(target_slots_by_layer, slack_slots);
+        if trim_candidates.is_empty() {
+            return 0;
+        }
+        let mut trimmed_layer_count = 0_usize;
+        let mut cursor = 0_usize;
+        while cursor < trim_candidates.len() {
+            let wave_end = self.select_trim_wave_end(
+                runtime,
+                &trim_candidates,
+                cursor,
+                MAXIMUM_WAVE_LAYER_COUNT,
+            );
+            if wave_end == cursor {
+                if self.rebuild_layer_table_keeping(
+                    runtime,
+                    trim_candidates[cursor].layer_index,
+                    &trim_candidates[cursor].kept_slots,
+                ) {
+                    trimmed_layer_count += 1;
+                }
+                cursor += 1;
+                continue;
+            }
+            trimmed_layer_count +=
+                self.rebuild_layer_table_wave(runtime, &trim_candidates[cursor..wave_end]);
+            cursor = wave_end;
+        }
+        trimmed_layer_count
+    }
+
+    fn collect_oversize_layer_trim_candidates(
+        &self,
+        target_slots_by_layer: &[usize],
+        slack_slots: usize,
+    ) -> Vec<OversizeLayerTrimCandidate> {
+        let mut candidates = Vec::new();
+        for (layer_index, &target_slot_count) in target_slots_by_layer.iter().enumerate() {
+            if target_slot_count == 0 {
+                continue;
+            }
+            let Some(Some(table)) = self.tables_by_layer.get(layer_index) else {
+                continue;
+            };
+            if table.slot_count() <= target_slot_count.saturating_add(slack_slots) {
+                continue;
+            }
+            let trim_view = table_trim_view(
+                table,
+                layer_demand_counts(&self.decode_demand_counts_by_layer, layer_index),
+                layer_demand_counts(&self.prefill_demand_counts_by_layer, layer_index),
+            );
+            let mut ranked_slots = trim_view.held_slot_demand;
+            ranked_slots.sort_by(|left, right| {
+                (
+                    right.decode_demand_count,
+                    right.prefill_demand_count,
+                    right.read_count,
+                )
+                    .cmp(&(
+                        left.decode_demand_count,
+                        left.prefill_demand_count,
+                        left.read_count,
+                    ))
+                    .then_with(|| left.slot.cmp(&right.slot))
+            });
+            let mut kept_slots: Vec<usize> = ranked_slots
+                .into_iter()
+                .take(target_slot_count)
+                .map(|held| held.slot)
+                .collect();
+            if kept_slots.is_empty() {
+                continue;
+            }
+            kept_slots.sort_unstable();
+            let rebuilt_table_bytes = trim_view.slot_bytes.saturating_mul(kept_slots.len() as u64);
+            candidates.push(OversizeLayerTrimCandidate {
+                layer_index,
+                kept_slots,
+                rebuilt_table_bytes,
+            });
+        }
+        candidates
+    }
+
+    fn select_trim_wave_end(
+        &self,
+        runtime: &MlxRuntime,
+        candidates: &[OversizeLayerTrimCandidate],
+        wave_start: usize,
+        maximum_wave_layers: usize,
+    ) -> usize {
+        let Ok(memory_snapshot) = runtime.memory_snapshot() else {
+            return wave_start;
+        };
+        let active_memory_bytes = memory_snapshot.active_memory_bytes() as u64;
+        let active_limit_bytes = runtime.memory_limits().active_memory_limit_bytes() as u64;
+        let mut wave_bytes = 0_u64;
+        let mut wave_end = wave_start;
+        while wave_end < candidates.len() && (wave_end - wave_start) < maximum_wave_layers {
+            let next_wave_bytes =
+                wave_bytes.saturating_add(candidates[wave_end].rebuilt_table_bytes);
+            if !rebuild_fits_within(active_memory_bytes, next_wave_bytes, active_limit_bytes) {
+                break;
+            }
+            wave_bytes = next_wave_bytes;
+            wave_end += 1;
+        }
+        wave_end
+    }
+
+    fn rebuild_layer_table_wave(
+        &mut self,
+        runtime: &MlxRuntime,
+        wave: &[OversizeLayerTrimCandidate],
+    ) -> usize {
+        let mut gathered_pages = Vec::with_capacity(wave.len());
+        let mut gathered_indices = Vec::with_capacity(wave.len());
+        for (wave_index, candidate) in wave.iter().enumerate() {
+            let Some(Some(table)) = self.tables_by_layer.get(candidate.layer_index) else {
+                continue;
+            };
+            match table.weights.gather_slots(runtime, &candidate.kept_slots) {
+                Ok(kept_weights) => {
+                    gathered_pages.push(kept_weights);
+                    gathered_indices.push(wave_index);
+                }
+                Err(gather_error) => {
+                    tracing::warn!(
+                        layer_index = candidate.layer_index,
+                        %gather_error,
+                        "the astro_expert_cache could not gather a smaller table during wave rebalance"
+                    );
+                }
+            }
+        }
+        if gathered_pages.is_empty() {
+            return 0;
+        }
+        if let Err(eval_error) = materialize_and_detach_table_weight_batch(runtime, &gathered_pages)
+        {
+            tracing::warn!(
+                %eval_error,
+                "batched warm-table rebalance evaluation failed; falling back to per-layer rebuild"
+            );
+            drop(gathered_pages);
+            let mut trimmed_layer_count = 0_usize;
+            for candidate in wave {
+                if self.rebuild_layer_table_keeping(
+                    runtime,
+                    candidate.layer_index,
+                    &candidate.kept_slots,
+                ) {
+                    trimmed_layer_count += 1;
+                }
+            }
+            return trimmed_layer_count;
+        }
+        let mut trimmed_count = 0_usize;
+        for (kept_weights, wave_index) in gathered_pages.into_iter().zip(gathered_indices) {
+            let candidate = &wave[wave_index];
+            if self.commit_rebuilt_table_slots(
+                candidate.layer_index,
+                kept_weights,
+                &candidate.kept_slots,
+            ) {
+                trimmed_count += 1;
+            }
+        }
+        trimmed_count
     }
 
     fn table_trim_views(&self) -> Vec<Option<TableTrimView>> {
@@ -259,6 +459,18 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
                 );
                 return false;
             }
+        };
+        self.commit_rebuilt_table_slots(layer_index, kept_weights, kept_slots)
+    }
+
+    fn commit_rebuilt_table_slots(
+        &mut self,
+        layer_index: usize,
+        kept_weights: Page,
+        kept_slots: &[usize],
+    ) -> bool {
+        let Some(Some(table)) = self.tables_by_layer.get_mut(layer_index) else {
+            return false;
         };
         let replaced_table_bytes = table.full_padded_payload_bytes;
         install_kept_slots(table, kept_weights, kept_slots);

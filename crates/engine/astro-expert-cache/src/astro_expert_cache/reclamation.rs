@@ -61,17 +61,27 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
     }
 
     fn evict_least_used_table(&mut self) -> bool {
-        let mut fewest: Option<(usize, usize)> = None;
+        // Evict the least occupied table first. When two tables hold the same
+        // number of experts, give up the cheaper layer (smaller bytes/expert)
+        // first so expensive 8-bit layers in mixed-precision models are not
+        // repeatedly dropped and re-read from cold SSD on every prompt start.
+        let mut fewest: Option<(usize, usize, u64)> = None;
         for (layer_index, table) in self.tables_by_layer.iter().enumerate() {
             if let Some(table) = table.as_ref() {
-                let is_smaller = fewest
-                    .is_none_or(|(_, smallest_count)| table.occupied_slot_count < smallest_count);
+                let candidate_key = (table.occupied_slot_count, table.per_expert_payload_bytes);
+                let is_smaller = fewest.is_none_or(|(_, smallest_count, smallest_bytes)| {
+                    candidate_key < (smallest_count, smallest_bytes)
+                });
                 if is_smaller {
-                    fewest = Some((layer_index, table.occupied_slot_count));
+                    fewest = Some((
+                        layer_index,
+                        table.occupied_slot_count,
+                        table.per_expert_payload_bytes,
+                    ));
                 }
             }
         }
-        let Some((layer_index, occupied_slot_count)) = fewest else {
+        let Some((layer_index, occupied_slot_count, _)) = fewest else {
             return false;
         };
         let victim_payload_bytes = self.tables_by_layer[layer_index]

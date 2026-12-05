@@ -46,18 +46,64 @@ pub struct PromptExpertPagesInHand {
     pub(super) held_layer: std::cell::RefCell<Option<HeldPromptExpertLayer>>,
     pub(super) read_ahead_layer:
         std::cell::RefCell<Option<super::prefill_complete_layer_prefetch::PrefetchedCompleteLayer>>,
+    /// Peak bytes of transient operation-local expert weight pages alive during
+    /// any single span of the active prompt layer pass.
+    pub(super) peak_layer_operation_local_streamed_bytes: std::cell::Cell<u64>,
+    /// Running sum of transient operation-local expert weight pages alive in
+    /// the current span of the active prompt layer pass.
+    pub(super) current_span_operation_local_streamed_bytes: std::cell::Cell<u64>,
 }
 
-/// Bytes of the complete expert pages in hand.
+/// Bytes of the expert pages in hand during one prompt layer step.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ExpertPagesInHandBytes {
-    /// The layer being worked on.
+    /// The complete layer being worked on.
     pub held_bytes: u64,
-    /// The layer read ahead, which outlives this layer's step.
+    /// The complete layer read ahead, which outlives this layer's step.
     pub read_ahead_bytes: u64,
+    /// Largest operation-local routed expert page streamed during this layer's
+    /// spans and dropped before the layer completed.
+    pub operation_local_streamed_bytes: u64,
 }
 
 impl Qwen3_5Model {
+    /// Resets the per-layer peak of operation-local streamed expert pages
+    /// before a new prompt layer pass begins.
+    pub(super) fn reset_layer_operation_local_streamed_bytes(&self) {
+        self.prompt_expert_pages_in_hand
+            .peak_layer_operation_local_streamed_bytes
+            .set(0);
+        self.prompt_expert_pages_in_hand
+            .current_span_operation_local_streamed_bytes
+            .set(0);
+    }
+
+    /// Resets the single-span transient weight-page sum before a new span starts
+    /// so multi-span layers take the peak across spans rather than summing
+    /// non-overlapping spans.
+    pub(super) fn begin_span_operation_local_streamed_bytes(&self) {
+        self.prompt_expert_pages_in_hand
+            .current_span_operation_local_streamed_bytes
+            .set(0);
+    }
+
+    /// Records transient operation-local expert weight page bytes alive during
+    /// this prompt layer pass so the layer-end memory step accounts for them as
+    /// in-flight weights rather than MLX working buffers.
+    pub(super) fn note_operation_local_streamed_page_bytes(&self, payload_byte_count: u64) {
+        let span_cell = &self
+            .prompt_expert_pages_in_hand
+            .current_span_operation_local_streamed_bytes;
+        let updated_span_bytes = span_cell.get().saturating_add(payload_byte_count);
+        span_cell.set(updated_span_bytes);
+        let peak_cell = &self
+            .prompt_expert_pages_in_hand
+            .peak_layer_operation_local_streamed_bytes;
+        if updated_span_bytes > peak_cell.get() {
+            peak_cell.set(updated_span_bytes);
+        }
+    }
+
     /// What the pages in hand occupy, for the ledger's slots.
     pub(super) fn expert_pages_in_hand_bytes(&self) -> ExpertPagesInHandBytes {
         ExpertPagesInHandBytes {
@@ -73,6 +119,10 @@ impl Qwen3_5Model {
                 .borrow()
                 .as_ref()
                 .map_or(0, super::prefill_complete_layer_prefetch::PrefetchedCompleteLayer::payload_byte_count),
+            operation_local_streamed_bytes: self
+                .prompt_expert_pages_in_hand
+                .peak_layer_operation_local_streamed_bytes
+                .get(),
         }
     }
 
@@ -181,7 +231,7 @@ impl Qwen3_5Model {
         }
         let expert_capacity = expert_pager.layer_plan(layer_index).ok()?.expert_capacity;
         let complete_expert_ids: Vec<usize> = (0..expert_capacity).collect();
-        match self.stream_expert_page_from_storage(
+        match self.stream_complete_expert_page_reusing_astro_expert_cache(
             expert_pager,
             layer_index,
             &complete_expert_ids,

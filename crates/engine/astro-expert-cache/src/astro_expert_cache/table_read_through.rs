@@ -18,7 +18,7 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::AstroExpertCache;
 use super::direct_fetch::TableFetchReport;
-use super::insert_planning::{grow_table_within_budget, planned_table_growth};
+use super::insert_planning::{grow_table_with_plan, planned_decode_lookup_table_growth};
 use super::slot_writes::RetainedReferenceOk;
 use engine_core::expert_paging::{ExpertSlotFiller, ExpertSlotPage};
 
@@ -261,17 +261,22 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
         if table.occupied_slot_count == 0 || free_slot_count >= free_slot_floor {
             return Ok(false);
         }
-        let Some(grown_resident_payload_bytes) = grow_table_within_budget(
-            runtime,
+        let Some(planned_growth) = planned_decode_lookup_table_growth(
             table,
             resident_payload_bytes,
             astro_expert_cache_ceiling_bytes,
             warm_slot_count,
             free_slot_floor - free_slot_count,
-        )?
-        else {
+        ) else {
             return Ok(false);
         };
+        let grown_resident_payload_bytes = grow_table_with_plan(
+            runtime,
+            table,
+            resident_payload_bytes,
+            astro_expert_cache_ceiling_bytes,
+            planned_growth,
+        )?;
         self.resident_payload_bytes = grown_resident_payload_bytes;
         Ok(true)
     }
@@ -290,7 +295,7 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
         let free_slot_count = table.slot_count() - table.occupied_slot_count;
         let free_slot_deficit = new_expert_count.saturating_sub(free_slot_count);
         free_slot_deficit > 0
-            && planned_table_growth(
+            && planned_decode_lookup_table_growth(
                 table,
                 self.resident_payload_bytes,
                 self.capacity_bytes,

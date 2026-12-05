@@ -48,7 +48,10 @@ pub trait ExpertWeightPage: std::fmt::Debug {
     fn resident_payload_byte_count(&self) -> u64;
 }
 #[cfg(feature = "direct-mlx")]
-pub use bounded_expert_reader::load_quantized_expert_page;
+pub use bounded_expert_reader::{
+    ResidentTensorOverlay, load_quantized_expert_page,
+    load_quantized_expert_page_with_resident_overlay,
+};
 #[cfg(feature = "direct-mlx")]
 pub use expert_slot_arrays::{pad_array_to_warm_capacity, write_row_into_slot};
 #[cfg(feature = "direct-mlx")]

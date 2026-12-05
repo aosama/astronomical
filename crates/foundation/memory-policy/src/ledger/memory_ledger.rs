@@ -51,6 +51,9 @@ pub struct MemoryLedger {
     /// The recent readings of the memory wired outside MLX, so a rise that
     /// lasts no longer than macOS's release lag does not move the reserve.
     wired_outside_mlx_window: WiredOutsideMlxWindow,
+    /// Optional tighter stream-slot reserve for an active short prompt that
+    /// streams only its routed union with no complete-layer read-ahead.
+    prompt_stream_slot_bytes_override: Option<u64>,
 }
 
 impl MemoryLedger {
@@ -71,6 +74,7 @@ impl MemoryLedger {
             latest_system_wired_reading: None,
             latest_system_wired_mlx_held_bytes: None,
             wired_outside_mlx_window: WiredOutsideMlxWindow::default(),
+            prompt_stream_slot_bytes_override: None,
         })
     }
 
@@ -85,6 +89,7 @@ impl MemoryLedger {
             mlx_working_buffer_reserve: self.mlx_working_buffers.reserve_for(self.phase),
             lease_bytes: self.leases.held_bytes(),
             system_wired_reserve_bytes: self.system_wired_reserve_bytes,
+            prompt_stream_slot_bytes_override: self.prompt_stream_slot_bytes_override,
         })
     }
 
@@ -101,6 +106,7 @@ impl MemoryLedger {
             mlx_working_buffer_reserve: self.mlx_working_buffers.reserve_for(phase),
             lease_bytes: self.leases.held_bytes(),
             system_wired_reserve_bytes: self.system_wired_reserve_bytes,
+            prompt_stream_slot_bytes_override: None,
         })
     }
 
@@ -126,7 +132,19 @@ impl MemoryLedger {
 
     /// A request starts with this much stored state to hold.
     pub fn start_request(&mut self, context_bytes: u64) -> LedgerAccounts {
+        self.start_request_with_prompt_stream_slot_bytes(context_bytes, None)
+    }
+
+    /// A request starts with this much stored state to hold and an optional
+    /// tighter stream-slot reserve for a prompt that streams only routed
+    /// experts instead of two complete layers.
+    pub fn start_request_with_prompt_stream_slot_bytes(
+        &mut self,
+        context_bytes: u64,
+        prompt_stream_slot_bytes: Option<u64>,
+    ) -> LedgerAccounts {
         self.context_bytes = context_bytes;
+        self.prompt_stream_slot_bytes_override = prompt_stream_slot_bytes;
         self.accounts()
     }
 
@@ -147,12 +165,16 @@ impl MemoryLedger {
     pub fn finish_request(&mut self, retained_context_bytes: u64) -> LedgerAccounts {
         self.context_bytes = retained_context_bytes;
         self.phase = LedgerPhase::Idle;
+        self.prompt_stream_slot_bytes_override = None;
         self.accounts()
     }
 
     /// The model moves between idle, reading a prompt and writing a reply.
     pub fn enter_phase(&mut self, phase: LedgerPhase) -> LedgerAccounts {
         self.phase = phase;
+        if !matches!(phase, LedgerPhase::ReadingPrompt { .. }) {
+            self.prompt_stream_slot_bytes_override = None;
+        }
         self.accounts()
     }
 

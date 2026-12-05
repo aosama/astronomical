@@ -84,6 +84,28 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
         Some((table.weights.retained_reference_ok(), slot_map))
     }
 
+    /// Returns a borrow of the layer's resident table page and every
+    /// `(expert_id, table_slot)` pair currently held, or `None` when the layer
+    /// has no occupied table. Used by cold prefill to copy warm experts from
+    /// RAM instead of re-reading them from storage.
+    #[must_use]
+    pub fn resident_table_entries(
+        &self,
+        layer_index: usize,
+    ) -> Option<(&Page, Vec<(usize, usize)>)> {
+        let table = self.tables_by_layer.get(layer_index)?.as_ref()?;
+        if table.occupied_slot_count == 0 {
+            return None;
+        }
+        let mut expert_slots: Vec<(usize, usize)> = table
+            .slot_by_expert_id
+            .iter()
+            .map(|(&expert_id, &slot)| (expert_id, slot))
+            .collect();
+        expert_slots.sort_unstable_by_key(|&(expert_id, _)| expert_id);
+        Some((&table.weights, expert_slots))
+    }
+
     /// The layer's table for an optimistic lookup on the graphics processor,
     /// whatever part of the layer it holds, or `None` when the layer has no
     /// table or the table is empty.

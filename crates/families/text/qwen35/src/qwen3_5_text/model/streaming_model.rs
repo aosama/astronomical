@@ -50,11 +50,17 @@ pub struct Qwen3_5TextModel {
     /// What recent reply tokens say about serving the next one optimistically.
     pub(super) optimistic_serving_history:
         super::optimistic_table_serving::OptimisticServingHistory,
-    /// Warm-table slot capacity for decode-time hot-expert warming; zero
-    /// disables warming. The decode handoff derives it from the adaptive
-    /// growth guard's headroom so warming only claims memory the guard can
-    /// spare (issue #372).
+    /// Mean warm-table slot capacity for decode-time hot-expert warming; zero
+    /// disables warming. The decode handoff derives per-layer budgets from the
+    /// governor's reply capacity and demand skew (issue #372).
     pub hot_expert_warm_slot_count: Cell<usize>,
+    /// Per-layer demand-weighted warm-table slot caps; when empty, every layer
+    /// falls back to `hot_expert_warm_slot_count`.
+    pub hot_expert_warm_slot_counts_by_layer: RefCell<Vec<usize>>,
+    /// The `astro_expert_cache` capacity at which `hot_expert_warm_slot_counts_by_layer`
+    /// was last sized, so per-token demand updates do not jitter slot targets
+    /// while capacity is unchanged.
+    pub hot_expert_warm_slot_budget_capacity_bytes: Cell<u64>,
     /// Expert payload bytes streamed from storage for the active request,
     /// written only by `stream_expert_page_from_storage` and read by
     /// `observed_expert_memory_mode` to report the residency actually
@@ -177,14 +183,43 @@ impl Qwen3_5TextModel {
             })
     }
 
-    /// Sets the warm-table slot capacity for decode-time hot-expert warming.
+    /// Sets a uniform warm-table slot capacity for decode-time hot-expert warming.
     pub fn set_hot_expert_warm_slot_count(&self, warm_slot_count: usize) {
         self.hot_expert_warm_slot_count.set(warm_slot_count);
+        self.hot_expert_warm_slot_counts_by_layer
+            .borrow_mut()
+            .clear();
     }
 
-    /// Returns the warm-table slot capacity (zero disables warming).
+    /// Sets per-layer demand-weighted warm-table slot caps and keeps the scalar
+    /// summary and sizing capacity updated.
+    pub fn set_hot_expert_warm_slot_counts_by_layer(
+        &self,
+        warm_slot_counts_by_layer: Vec<usize>,
+        summary_slot_count: usize,
+        sized_at_capacity_bytes: u64,
+    ) {
+        self.hot_expert_warm_slot_count.set(summary_slot_count);
+        self.hot_expert_warm_slot_budget_capacity_bytes
+            .set(sized_at_capacity_bytes);
+        *self.hot_expert_warm_slot_counts_by_layer.borrow_mut() = warm_slot_counts_by_layer;
+    }
+
+    /// Returns the summary warm-table slot capacity (zero disables warming).
     pub fn hot_expert_warm_slot_count(&self) -> usize {
         self.hot_expert_warm_slot_count.get()
+    }
+
+    /// Returns the warm-table slot capacity for `layer_index`.
+    pub fn hot_expert_warm_slot_count_for_layer(&self, layer_index: usize) -> usize {
+        let per_layer_counts = self.hot_expert_warm_slot_counts_by_layer.borrow();
+        if per_layer_counts.is_empty() {
+            return self.hot_expert_warm_slot_count.get();
+        }
+        per_layer_counts
+            .get(layer_index)
+            .copied()
+            .unwrap_or_else(|| self.hot_expert_warm_slot_count.get())
     }
 
     /// Removes one retained expert layer, returning whether it existed.

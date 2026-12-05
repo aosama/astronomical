@@ -6,6 +6,7 @@
 
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
+use super::decayed_frequency::LayerDecayedFrequency;
 use super::decode_astro_expert_cache_policy::{
     DecodeExpertSlotState, MAXIMUM_CANDIDATE_SLOT_REPLACEMENTS_PER_DECODE_STEP,
     available_probationary_slot_count,
@@ -105,8 +106,10 @@ pub(super) fn grow_free_slots_within_budget<Page: ExpertSlotPage>(
 /// incoming set: routed and protected experts are never victims,
 /// prefetched-but-unconsumed experts are never victims, and a decode epoch
 /// bounds and prioritizes replacements per step.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn plan_evictable_slots<Page: ExpertSlotPage>(
     table: &ExpertSlotTable<Page>,
+    layer_decayed_frequency: Option<&LayerDecayedFrequency>,
     expert_ids: &[usize],
     protected_expert_ids: &[usize],
     layer_prefetched_unconsumed_expert_ids: &[usize],
@@ -143,6 +146,15 @@ pub(super) fn plan_evictable_slots<Page: ExpertSlotPage>(
             MAXIMUM_CANDIDATE_SLOT_REPLACEMENTS_PER_DECODE_STEP
                 .saturating_mul(table.decode_step_row_count),
         );
+    } else if let Some(layer_decayed_frequency) = layer_decayed_frequency {
+        evictable_slots.sort_unstable_by(|left_slot, right_slot| {
+            layer_decayed_frequency.compare_eviction_priority(
+                table.expert_id_by_slot[*left_slot],
+                *left_slot,
+                table.expert_id_by_slot[*right_slot],
+                *right_slot,
+            )
+        });
     } else {
         evictable_slots.sort_unstable_by_key(|slot| {
             table
@@ -366,8 +378,7 @@ pub(super) struct PlannedTableGrowth {
 /// The growth `table` would get for `free_slot_deficit` more experts, or
 /// `None` when it stays as it is: it is already as large as the reply's plan
 /// allows, or the added slots do not fit under the `astro_expert_cache`
-/// ceiling. Pure, so a caller that cannot grow a table (a lookup running
-/// inside an evaluation) can ask whether one would be grown.
+/// ceiling. Pure, so callers can inspect growth before allocating.
 pub(super) fn planned_table_growth<Page: ExpertSlotPage>(
     table: &ExpertSlotTable<Page>,
     resident_payload_bytes: u64,
@@ -383,8 +394,6 @@ pub(super) fn planned_table_growth<Page: ExpertSlotPage>(
         .saturating_mul(2)
         .max(table.slot_count() + free_slot_deficit))
     .min(warm_slot_count);
-    // Budget gate before allocation: the per-expert estimate refuses a growth
-    // the ceiling cannot hold without allocating the tensor first.
     let estimated_payload_bytes = table
         .per_expert_payload_bytes
         .saturating_mul(u64::try_from(target_slot_count - table.slot_count()).unwrap_or(0));
@@ -400,27 +409,75 @@ pub(super) fn planned_table_growth<Page: ExpertSlotPage>(
     })
 }
 
-pub(super) fn grow_table_within_budget<Page: ExpertSlotPage>(
-    runtime: &MlxRuntime,
-    table: &mut ExpertSlotTable<Page>,
+/// Growth planner shared by `grow_table_ahead_of_lookups` and
+/// `would_grow_table_for` for decode in-graph lookups.
+///
+/// Caps growth to what fits in the remaining `astro_expert_cache` budget
+/// instead of refusing all-or-nothing, so pre-forward growth (asking for a
+/// multi-row `free_slot_floor`) can never return `None` while an in-graph
+/// lookup (asking for a smaller `missing_expert_count`) sees `Some` and
+/// triggers a `WouldGrow` refusal that discards and reruns the whole forward.
+pub(super) fn planned_decode_lookup_table_growth<Page: ExpertSlotPage>(
+    table: &ExpertSlotTable<Page>,
     resident_payload_bytes: u64,
     astro_expert_cache_ceiling_bytes: u64,
     warm_slot_count: usize,
     free_slot_deficit: usize,
-) -> Result<Option<u64>, MlxRuntimeError> {
-    let Some(PlannedTableGrowth {
+) -> Option<PlannedTableGrowth> {
+    const MINIMUM_PARTIAL_GROWTH_SLOTS: usize = 8;
+    if warm_slot_count == 0 || table.slot_count() >= warm_slot_count {
+        return None;
+    }
+    let desired_slot_count = (table
+        .slot_count()
+        .saturating_mul(2)
+        .max(table.slot_count() + free_slot_deficit))
+    .min(warm_slot_count);
+    let remaining_budget_bytes =
+        astro_expert_cache_ceiling_bytes.saturating_sub(resident_payload_bytes);
+    let target_slot_count = match remaining_budget_bytes.checked_div(table.per_expert_payload_bytes)
+    {
+        None => desired_slot_count,
+        Some(0) => return None,
+        Some(affordable_slots_u64) => {
+            let affordable_new_slots = usize::try_from(affordable_slots_u64).unwrap_or(usize::MAX);
+            let capped_target =
+                desired_slot_count.min(table.slot_count().saturating_add(affordable_new_slots));
+            let added_slots = capped_target.saturating_sub(table.slot_count());
+            // Avoid copying an entire table just to add a tiny sliver unless that
+            // reaches the desired/warm target or we are bootstrapping a tiny table.
+            if capped_target < desired_slot_count
+                && added_slots < MINIMUM_PARTIAL_GROWTH_SLOTS
+                && table.slot_count() >= MINIMUM_PARTIAL_GROWTH_SLOTS
+            {
+                return None;
+            }
+            capped_target
+        }
+    };
+    if target_slot_count <= table.slot_count() {
+        return None;
+    }
+    let estimated_payload_bytes = table
+        .per_expert_payload_bytes
+        .saturating_mul(u64::try_from(target_slot_count - table.slot_count()).unwrap_or(0));
+    Some(PlannedTableGrowth {
+        target_slot_count,
+        estimated_payload_bytes,
+    })
+}
+
+pub(super) fn grow_table_with_plan<Page: ExpertSlotPage>(
+    runtime: &MlxRuntime,
+    table: &mut ExpertSlotTable<Page>,
+    resident_payload_bytes: u64,
+    astro_expert_cache_ceiling_bytes: u64,
+    planned_growth: PlannedTableGrowth,
+) -> Result<u64, MlxRuntimeError> {
+    let PlannedTableGrowth {
         target_slot_count: growth_target_slot_count,
         estimated_payload_bytes: estimated_growth_payload_bytes,
-    }) = planned_table_growth(
-        table,
-        resident_payload_bytes,
-        astro_expert_cache_ceiling_bytes,
-        warm_slot_count,
-        free_slot_deficit,
-    )
-    else {
-        return Ok(None);
-    };
+    } = planned_growth;
     let previous_slot_count = table.slot_count();
     let previous_full_padded_payload_bytes = table.full_padded_payload_bytes;
     let mut grown_weights = table
@@ -450,9 +507,6 @@ pub(super) fn grow_table_within_budget<Page: ExpertSlotPage>(
     if measured_growth_payload_bytes > estimated_growth_payload_bytes
         && projected_resident_payload_bytes > astro_expert_cache_ceiling_bytes
     {
-        // The measured growth exceeded the pre-allocation estimate and no
-        // longer fits. The table itself already grew, so keep the honest
-        // accounting and let the ceiling's own reclamation shed on demand.
         tracing::warn!(
             measured_growth_payload_bytes,
             estimated_growth_payload_bytes,
@@ -476,7 +530,33 @@ pub(super) fn grow_table_within_budget<Page: ExpertSlotPage>(
         measured_growth_payload_bytes,
         "grew a decode warm table for demonstrated demand"
     );
-    Ok(Some(projected_resident_payload_bytes))
+    Ok(projected_resident_payload_bytes)
+}
+
+pub(super) fn grow_table_within_budget<Page: ExpertSlotPage>(
+    runtime: &MlxRuntime,
+    table: &mut ExpertSlotTable<Page>,
+    resident_payload_bytes: u64,
+    astro_expert_cache_ceiling_bytes: u64,
+    warm_slot_count: usize,
+    free_slot_deficit: usize,
+) -> Result<Option<u64>, MlxRuntimeError> {
+    let Some(planned_growth) = planned_table_growth(
+        table,
+        resident_payload_bytes,
+        astro_expert_cache_ceiling_bytes,
+        warm_slot_count,
+        free_slot_deficit,
+    ) else {
+        return Ok(None);
+    };
+    Ok(Some(grow_table_with_plan(
+        runtime,
+        table,
+        resident_payload_bytes,
+        astro_expert_cache_ceiling_bytes,
+        planned_growth,
+    )?))
 }
 
 #[cfg(test)]

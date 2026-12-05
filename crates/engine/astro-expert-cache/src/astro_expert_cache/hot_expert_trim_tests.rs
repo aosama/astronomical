@@ -273,3 +273,43 @@ fn should_drop_every_table_when_the_capacity_falls_to_zero() {
     assert_eq!(astro_expert_cache.occupied_slot_count(0), 0);
     assert_eq!(astro_expert_cache.occupied_slot_count(1), 0);
 }
+
+#[test]
+#[serial_test::file_serial]
+fn should_trim_oversize_layers_keeping_highest_demand_experts_during_rebalance() {
+    let runtime = test_runtime();
+    let mut astro_expert_cache = astro_expert_cache_with_two_warm_layers(&runtime);
+
+    // Layer 0 holds 4 experts; target 2 + slack 1 = 3 < 4 so it trims to [1, 2].
+    // Layer 1 holds 4 experts; target 3 + slack 1 = 4 so it stays untouched.
+    let trimmed_layer_count =
+        astro_expert_cache.trim_layers_exceeding_slot_targets(&runtime, &[2, 3], 1);
+
+    assert_eq!(trimmed_layer_count, 1);
+    assert_eq!(astro_expert_cache.occupied_slot_count(0), 2);
+    assert_eq!(astro_expert_cache.occupied_slot_count(1), 4);
+    let kept_coverage = astro_expert_cache.routed_expert_coverage(0, &[1, 2]);
+    assert_eq!(kept_coverage.retained_expert_ids, vec![1, 2]);
+    let evicted_coverage = astro_expert_cache.routed_expert_coverage(0, &[3, 4]);
+    assert_eq!(evicted_coverage.missing_expert_ids, vec![3, 4]);
+    assert_eq!(
+        astro_expert_cache.statistics().resident_payload_byte_count,
+        sum_of_table_bytes(&astro_expert_cache)
+    );
+}
+
+#[test]
+#[serial_test::file_serial]
+fn should_skip_zero_target_and_within_slack_layers_during_rebalance() {
+    let runtime = test_runtime();
+    let mut astro_expert_cache = astro_expert_cache_with_two_warm_layers(&runtime);
+
+    // Layer 0 target is 0 (negative case: disabled/unplanned target must not drop);
+    // Layer 1 target 3 + slack 1 == 4 (boundary: exact equality must not trigger rebuild).
+    let trimmed_layer_count =
+        astro_expert_cache.trim_layers_exceeding_slot_targets(&runtime, &[0, 3, 2], 1);
+
+    assert_eq!(trimmed_layer_count, 0);
+    assert_eq!(astro_expert_cache.occupied_slot_count(0), 4);
+    assert_eq!(astro_expert_cache.occupied_slot_count(1), 4);
+}

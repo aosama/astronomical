@@ -42,7 +42,10 @@ use crate::{MlxRuntimeError, safetensors::read_metrics::PositionalFileReadMetric
 use mlx_bridge::raw;
 
 use super::bounded_range_read_concurrency::{SourcePiece, read_source_pieces};
-use super::lazy_map::BoundedReadInterval;
+use super::lazy_map::{BoundedReadInterval, ResidentPayloadOverlay};
+use super::resident_payload_overlay::{
+    read_payload_with_resident_overlay, validate_resident_overlay,
+};
 
 /// Label MLX-C can surface for this reader in diagnostics.
 const BOUNDED_READER_LABEL: &[u8] = b"bounded multi-range expert page reader\0";
@@ -54,6 +57,9 @@ pub(super) struct BoundedMultiRangeReaderState {
     /// Sorted by virtual payload offset; the binary search in
     /// `plan_interval_pieces` relies on that ordering.
     intervals: Vec<BoundedReadInterval>,
+    /// Optional resident RAM slices sorted by virtual payload offset that
+    /// supersede storage reads for experts already in `astro_expert_cache`.
+    resident_overlay: ResidentPayloadOverlay,
     total_payload_bytes: u64,
     cursor: Mutex<BoundedReaderCursor>,
     is_good: AtomicBool,
@@ -79,10 +85,11 @@ impl BoundedMultiRangeReaderState {
     /// - **exact payload coverage** — a mismatch with the declared
     ///   `total_payload_bytes` means the synthetic header and the interval
     ///   table disagree, so one of them is stale.
-    pub(super) fn new(
+    pub(super) fn new_with_resident_overlay(
         source_file: File,
         synthetic_header_bytes: Vec<u8>,
         intervals: Vec<BoundedReadInterval>,
+        resident_overlay: ResidentPayloadOverlay,
         total_payload_bytes: u64,
         expert_file_read_metrics: Option<Arc<PositionalFileReadMetrics>>,
     ) -> Result<Self, MlxRuntimeError> {
@@ -124,10 +131,12 @@ impl BoundedMultiRangeReaderState {
                 ),
             });
         }
+        let validated_overlay = validate_resident_overlay(resident_overlay, total_payload_bytes)?;
         Ok(Self {
             source_file,
             synthetic_header_bytes,
             intervals: intervals_sorted_by_virtual_offset,
+            resident_overlay: validated_overlay,
             total_payload_bytes,
             cursor: Mutex::new(BoundedReaderCursor { position_bytes: 0 }),
             is_good: AtomicBool::new(true),
@@ -461,10 +470,10 @@ unsafe fn with_bounded_reader_state<Output>(
 
 /// One source read that fills part of a virtual-payload span.
 #[derive(Debug)]
-struct IntervalPiece {
-    destination_offset: usize,
-    byte_count: usize,
-    source_file_offset: u64,
+pub(super) struct IntervalPiece {
+    pub(super) destination_offset: usize,
+    pub(super) byte_count: usize,
+    pub(super) source_file_offset: u64,
 }
 
 /// Translates one contiguous virtual-payload span into source-file reads and
@@ -484,19 +493,32 @@ fn read_payload_at_offset(
     if byte_count == 0 {
         return true;
     }
-    let payload_was_read = plan_interval_pieces(
-        &reader_state.intervals,
-        destination_offset,
-        byte_count,
-        virtual_payload_offset,
-    )
-    .is_some_and(|interval_pieces| {
-        read_source_pieces(
-            &reader_state.source_file,
-            claim_piece_destinations(destination, &interval_pieces),
-            reader_state.expert_file_read_metrics.as_deref(),
+    let payload_was_read = if reader_state.resident_overlay.slices.is_empty() {
+        plan_interval_pieces(
+            &reader_state.intervals,
+            destination_offset,
+            byte_count,
+            virtual_payload_offset,
         )
-    });
+        .is_some_and(|interval_pieces| {
+            read_source_pieces(
+                &reader_state.source_file,
+                claim_piece_destinations(destination, &interval_pieces),
+                reader_state.expert_file_read_metrics.as_deref(),
+            )
+        })
+    } else {
+        read_payload_with_resident_overlay(
+            &reader_state.source_file,
+            &reader_state.intervals,
+            &reader_state.resident_overlay,
+            reader_state.expert_file_read_metrics.as_deref(),
+            destination,
+            destination_offset,
+            byte_count,
+            virtual_payload_offset,
+        )
+    };
     if !payload_was_read {
         reader_state.is_good.store(false, Ordering::Release);
     }
@@ -507,7 +529,7 @@ fn read_payload_at_offset(
 /// offset lands between intervals or past the last one: impossible after
 /// construction validation, but defensive here so the reader fails rather
 /// than inventing bytes.
-fn plan_interval_pieces(
+pub(super) fn plan_interval_pieces(
     intervals: &[BoundedReadInterval],
     destination_offset: usize,
     byte_count: usize,

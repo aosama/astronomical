@@ -38,13 +38,19 @@ impl Qwen3_5Model {
                 description: "a covered prefill route had no warm-table page",
             });
         }
-        let missing_page = select_streamed_prefill_experts(
-            &self.runtime,
+        let selected_missing_page = self.optional_selected_missing_prefill_page(
             streamed_weights,
             streamed_manifest,
             &route_split.missing_expert_ids,
         )?;
         if route_split.retained_expert_ids.is_empty() {
+            let missing_page = unwrap_or_select_missing_prefill_page(
+                &self.runtime,
+                selected_missing_page,
+                streamed_weights,
+                streamed_manifest,
+                &route_split.missing_expert_ids,
+            )?;
             return manifest_for_assembled_page(
                 expert_capacity,
                 &route_split.retained_expert_ids,
@@ -62,18 +68,40 @@ impl Qwen3_5Model {
                 description: "a retained prefill expert was missing from the warm table",
             });
         };
-        self.record_avoided_resident_page(
-            retained_page.resident_payload_byte_count(),
-            performance_attribution,
-        );
+        let retained_bytes = retained_page.resident_payload_byte_count();
+        self.record_avoided_resident_page(retained_bytes, performance_attribution);
+        self.note_operation_local_streamed_page_bytes(retained_bytes);
+        let missing_page_ref = selected_missing_page.as_ref().unwrap_or(streamed_weights);
         let assembled_page =
-            retained_page.concatenate_expert_pages(&self.runtime, &missing_page)?;
+            retained_page.concatenate_expert_pages(&self.runtime, missing_page_ref)?;
+        self.note_operation_local_streamed_page_bytes(assembled_page.resident_payload_byte_count());
         manifest_for_assembled_page(
             expert_capacity,
             &route_split.retained_expert_ids,
             &route_split.missing_expert_ids,
             assembled_page,
         )
+    }
+
+    /// Selects only the missing subset when `streamed_manifest` holds extra
+    /// experts beyond `missing_expert_ids`, accounting for the transient copy.
+    fn optional_selected_missing_prefill_page(
+        &self,
+        streamed_weights: &Qwen3_5PagedExpertWeights,
+        streamed_manifest: &QuantizedExpertPageManifest,
+        missing_expert_ids: &[usize],
+    ) -> Result<Option<Qwen3_5PagedExpertWeights>, TextExecutionError> {
+        if missing_expert_ids == streamed_manifest.expert_ids {
+            return Ok(None);
+        }
+        let selected_page = select_streamed_prefill_experts(
+            &self.runtime,
+            streamed_weights,
+            streamed_manifest,
+            missing_expert_ids,
+        )?;
+        self.note_operation_local_streamed_page_bytes(selected_page.resident_payload_byte_count());
+        Ok(Some(selected_page))
     }
 
     /// Records storage bytes a RAM serve avoided, in the opt-in attribution
@@ -94,6 +122,24 @@ impl Qwen3_5Model {
         if let Some(expert_pager) = self.expert_pager.as_ref() {
             expert_pager.record_session_avoided_source_bytes(payload_byte_count);
         }
+    }
+}
+
+fn unwrap_or_select_missing_prefill_page(
+    runtime: &runtime_integration::MlxRuntime,
+    selected_missing_page: Option<Qwen3_5PagedExpertWeights>,
+    streamed_weights: &Qwen3_5PagedExpertWeights,
+    streamed_manifest: &QuantizedExpertPageManifest,
+    missing_expert_ids: &[usize],
+) -> Result<Qwen3_5PagedExpertWeights, TextExecutionError> {
+    match selected_missing_page {
+        Some(selected_page) => Ok(selected_page),
+        None => select_streamed_prefill_experts(
+            runtime,
+            streamed_weights,
+            streamed_manifest,
+            missing_expert_ids,
+        ),
     }
 }
 

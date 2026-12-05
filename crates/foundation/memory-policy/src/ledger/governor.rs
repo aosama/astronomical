@@ -285,8 +285,21 @@ impl MemoryGovernor {
     /// A request starts in `phase` with this much stored state to hold: for
     /// a prompt, what the whole prompt will occupy once it is read.
     pub fn start_request(&mut self, phase: LedgerPhase, context_bytes: u64) -> KeptWeightCapacity {
+        self.start_request_with_prompt_stream_slot_bytes(phase, context_bytes, None)
+    }
+
+    /// Like [`Self::start_request`], with an optional tighter stream-slot
+    /// reserve when the prompt is too short to stream complete layers with
+    /// read-ahead.
+    pub fn start_request_with_prompt_stream_slot_bytes(
+        &mut self,
+        phase: LedgerPhase,
+        context_bytes: u64,
+        prompt_stream_slot_bytes: Option<u64>,
+    ) -> KeptWeightCapacity {
         self.worst_readings = WorstReadings::default();
-        self.ledger.start_request(context_bytes);
+        self.ledger
+            .start_request_with_prompt_stream_slot_bytes(context_bytes, prompt_stream_slot_bytes);
         capacity_of(self.ledger.enter_phase(phase))
     }
 

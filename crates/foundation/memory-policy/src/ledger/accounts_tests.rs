@@ -26,6 +26,7 @@ fn inputs_at(limit_bytes: u64) -> AccountInputs {
         mlx_working_buffer_reserve: MlxWorkingBufferReserve::Measured(GIBIBYTE),
         lease_bytes: 0,
         system_wired_reserve_bytes: 0,
+        prompt_stream_slot_bytes_override: None,
     }
 }
 
@@ -282,5 +283,47 @@ fn should_reserve_nothing_for_the_system_on_a_limit_too_small_to_serve_at() {
 
     assert_eq!(accounts.system_wired_reserve_bytes, 0);
     assert!(accounts.shortfall_bytes > 0);
+    assert_accounts_add_up(accounts);
+}
+
+#[test]
+fn should_apply_tighter_prompt_stream_slot_override_while_reading_a_prompt() {
+    let default_accounts = compose_accounts(inputs_at(16 * GIBIBYTE));
+    let short_prompt_accounts = compose_accounts(AccountInputs {
+        prompt_stream_slot_bytes_override: Some(GIBIBYTE / 2),
+        ..inputs_at(16 * GIBIBYTE)
+    });
+
+    assert_eq!(short_prompt_accounts.stream_slot_bytes, GIBIBYTE / 2);
+    assert_eq!(
+        short_prompt_accounts.kept_weight_capacity_bytes
+            - default_accounts.kept_weight_capacity_bytes,
+        2 * GIBIBYTE - GIBIBYTE / 2
+    );
+    assert_accounts_add_up(short_prompt_accounts);
+}
+
+#[test]
+fn should_cap_prompt_stream_slot_override_at_full_reading_slot_bytes() {
+    let accounts = compose_accounts(AccountInputs {
+        prompt_stream_slot_bytes_override: Some(8 * GIBIBYTE),
+        ..inputs_at(16 * GIBIBYTE)
+    });
+
+    assert_eq!(accounts.stream_slot_bytes, 2 * GIBIBYTE);
+    assert_accounts_add_up(accounts);
+}
+
+#[test]
+fn should_ignore_prompt_stream_slot_override_outside_reading_prompt() {
+    let accounts = compose_accounts(AccountInputs {
+        prompt_stream_slot_bytes_override: Some(GIBIBYTE / 2),
+        ..writing_reply_inputs_at(16 * GIBIBYTE)
+    });
+
+    assert_eq!(
+        accounts.stream_slot_bytes,
+        MODEL_SHAPE.writing_reply_stream_slot_bytes
+    );
     assert_accounts_add_up(accounts);
 }

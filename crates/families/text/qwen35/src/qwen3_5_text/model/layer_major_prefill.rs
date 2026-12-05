@@ -328,6 +328,7 @@ impl Qwen3_5Model {
     pub fn discard_expert_state_of_an_unfinished_prompt(&self) {
         self.end_prompt_layer_measurement();
         self.release_held_prompt_expert_layer();
+        self.reset_layer_operation_local_streamed_bytes();
         self.discard_prefill_complete_layer_prefetch();
         self.deferred_expert_demand
             .borrow_mut()
@@ -353,6 +354,7 @@ impl Qwen3_5Model {
                 .map_or(0, |last_span| last_span.end_token),
         )
         .unwrap_or(i32::MAX);
+        self.reset_layer_operation_local_streamed_bytes();
         self.hold_prompt_expert_layer(
             layer_pass.layer_index,
             spans_token_count,
@@ -360,6 +362,7 @@ impl Qwen3_5Model {
         );
         let first_span_index = layer_major_prefill_run.next_span_index;
         for span_index in first_span_index..span_count {
+            self.begin_span_operation_local_streamed_bytes();
             self.set_prefill_demand_assignment_weight_for_residency(span_demand_weight(
                 layer_pass,
                 &layer_major_prefill_run.spans[span_index],

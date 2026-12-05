@@ -21,7 +21,7 @@
 use std::{ffi::CString, fs::File, sync::Arc};
 
 use crate::{
-    MlxRuntimeError,
+    MlxRuntimeError, RetainedEvaluatedArray,
     mlx_runtime::check_status,
     safetensors::bounded_range_reader::{
         BoundedMultiRangeReaderState, OwnedBoundedMultiRangeReader,
@@ -57,6 +57,28 @@ pub struct BoundedReadInterval {
     pub source_byte_count: usize,
 }
 
+/// One sub-range of a virtual safetensors payload satisfied directly from a
+/// resident evaluated MLX array in RAM instead of re-reading from storage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ResidentPayloadSlice {
+    /// Byte offset in the virtual payload where this resident slice starts.
+    pub virtual_payload_offset: u64,
+    /// Index into [`ResidentPayloadOverlay::owners`].
+    pub owner_index: usize,
+    /// Byte offset inside the owning resident array's backing storage.
+    pub owner_byte_offset: usize,
+    /// Number of bytes to copy from the owning resident array.
+    pub byte_count: usize,
+}
+
+/// Resident RAM slices that overlay part of a bounded virtual safetensors
+/// payload so cold prefill reuses experts already sitting in `astro_expert_cache`.
+#[derive(Default)]
+pub struct ResidentPayloadOverlay {
+    pub slices: Vec<ResidentPayloadSlice>,
+    pub owners: Vec<RetainedEvaluatedArray>,
+}
+
 /// Loads safetensors tensors from bounded multi-range reads on a source file.
 ///
 /// Constructs a synthetic safetensors header from the provided header bytes and
@@ -68,18 +90,23 @@ pub struct BoundedReadInterval {
 /// The interval list must be contiguous in virtual payload space (each
 /// interval's virtual_payload_offset equals the sum of all preceding
 /// source_byte_counts) and must not contain overlapping source file ranges.
-pub(crate) fn load_safetensors_from_bounded_ranges(
+/// Loads safetensors tensors from bounded multi-range reads on a source file,
+/// copying any virtual sub-ranges covered by `resident_overlay` straight from
+/// RAM and reading only the remaining bytes from `source_file`.
+pub(crate) fn load_safetensors_from_bounded_ranges_with_resident_overlay(
     source_file: File,
     synthetic_header_bytes: Vec<u8>,
     intervals: Vec<BoundedReadInterval>,
+    resident_overlay: ResidentPayloadOverlay,
     total_payload_bytes: u64,
     stream: &MlxStream,
     expert_file_read_metrics: Option<Arc<PositionalFileReadMetrics>>,
 ) -> Result<SafetensorsLoadResult, MlxRuntimeError> {
-    let reader_state = BoundedMultiRangeReaderState::new(
+    let reader_state = BoundedMultiRangeReaderState::new_with_resident_overlay(
         source_file,
         synthetic_header_bytes,
         intervals,
+        resident_overlay,
         total_payload_bytes,
         expert_file_read_metrics,
     )?;

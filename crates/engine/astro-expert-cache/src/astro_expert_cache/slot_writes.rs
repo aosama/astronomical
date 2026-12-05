@@ -27,8 +27,22 @@ pub fn materialize_and_detach_table_weights<Page: ExpertSlotPage>(
     runtime: &MlxRuntime,
     weights: &Page,
 ) -> Result<(), MlxRuntimeError> {
+    materialize_and_detach_table_weight_batch(runtime, std::slice::from_ref(weights))
+}
+
+/// Evaluates and detaches every array across a batch of warm-table owners in
+/// one GPU synchronization instead of one blocking evaluation per layer.
+pub fn materialize_and_detach_table_weight_batch<Page: ExpertSlotPage>(
+    runtime: &MlxRuntime,
+    weight_pages: &[Page],
+) -> Result<(), MlxRuntimeError> {
+    if weight_pages.is_empty() {
+        return Ok(());
+    }
     let mut array_references = Vec::new();
-    weights.append_page_arrays(&mut array_references);
+    for weights in weight_pages {
+        weights.append_page_arrays(&mut array_references);
+    }
     runtime.evaluate_arrays(&array_references)?;
     for array in array_references {
         mlx_c_fork::detach_array(array).map_err(|error| MlxRuntimeError::RuntimeOperation {

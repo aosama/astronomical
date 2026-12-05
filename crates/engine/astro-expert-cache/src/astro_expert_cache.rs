@@ -18,6 +18,7 @@ pub use direct_fetch::TableFetchReport;
 pub use table_read_through::{PartlyHeldTable, TableNotLookedUp, TableReadThrough, TableRefusal};
 
 mod complete_layer_page;
+mod decayed_frequency;
 mod decode_astro_expert_cache_policy;
 mod demand_history;
 mod demand_phase;
@@ -112,6 +113,7 @@ struct PendingSlotInsert<Page> {
 #[derive(Debug)]
 pub struct AstroExpertCache<Page> {
     tables_by_layer: Vec<Option<ExpertSlotTable<Page>>>,
+    decayed_frequency_by_layer: Vec<decayed_frequency::LayerDecayedFrequency>,
     pending_inserts: Vec<PendingSlotInsert<Page>>,
     /// Per-request prompt-prefill demand counts: what the current request's
     /// route union needs admitted now. Cleared when each request opens its
@@ -175,6 +177,9 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
     ) -> Self {
         Self {
             tables_by_layer: (0..layer_count).map(|_| None).collect(),
+            decayed_frequency_by_layer: (0..layer_count)
+                .map(|_| decayed_frequency::LayerDecayedFrequency::default())
+                .collect(),
             pending_inserts: Vec::new(),
             prefill_demand_counts_by_layer: (0..layer_count).map(|_| Vec::new()).collect(),
             decode_demand_counts_by_layer: (0..layer_count).map(|_| Vec::new()).collect(),
@@ -392,6 +397,9 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
     /// set outlives one-off routing noise.
     /// Records routed reads for the least-frequently-used eviction order.
     pub fn record_routed_reads(&mut self, layer_index: usize, expert_ids: &[usize]) {
+        if let Some(layer_frequency) = self.decayed_frequency_by_layer.get_mut(layer_index) {
+            layer_frequency.record_route_step(expert_ids);
+        }
         let record_candidate_decode_reuse = self.decode_forward_active
             && self.decode_astro_expert_cache_policy
                 == WorkerDecodeAstroExpertCachePolicy::Candidate;

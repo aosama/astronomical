@@ -67,7 +67,7 @@ enum ExpertTableTrim {
     /// Every layer rebuilt holding its most-demanded experts
     /// (`hot_expert_trim`, issue #2681). It costs a copy of each table it
     /// shrinks, so it is paid only when the person changes the limit: whole
-    /// tables there left a lowered cache with layers empty and the reply
+    /// tables there left a lowered `astro_expert_cache` with layers empty and the reply
     /// streaming them on every token.
     KeepEachLayersHotExperts,
 }
@@ -212,23 +212,51 @@ impl Qwen3_5Model {
         // The peak kept for the last request's prompt would otherwise be
         // reported as this request's until its first forward begins.
         self.begin_measuring_a_new_forward();
-        let prompt_context_bytes = prompt_token_count.saturating_mul(
-            self.memory_facts()
-                .model_geometry()
-                .sequence_state_bytes_per_token,
-        );
+        let model_geometry = self.memory_facts().model_geometry();
+        let prompt_context_bytes =
+            prompt_token_count.saturating_mul(model_geometry.sequence_state_bytes_per_token);
+        let prompt_stream_slot_bytes =
+            self.short_prompt_stream_slot_bytes(prompt_token_count, model_geometry);
         let capacity = {
             let mut memory_governor = self.governed_memory.governor.borrow_mut();
             let Some(memory_governor) = memory_governor.as_mut() else {
                 return;
             };
             self.follow_installed_limit(memory_governor);
-            memory_governor.start_request(
+            memory_governor.start_request_with_prompt_stream_slot_bytes(
                 LedgerPhase::ReadingPrompt { span_token_count },
                 prompt_context_bytes,
+                prompt_stream_slot_bytes,
             )
         };
         self.apply_kept_weight_capacity(capacity);
+    }
+
+    /// Tighter stream-slot reserve when a sparse prompt is too short to trigger
+    /// complete-layer streaming and read-ahead.
+    ///
+    /// A short prompt streams only its routed union on one layer at a time with
+    /// no read-ahead layer, so reserving two complete layers (e.g. 1.59 GB on a
+    /// mixed 4/8-bit 35B-A3B) evicted warm `astro_expert_cache` tables for a
+    /// second slot that could never be allocated.
+    fn short_prompt_stream_slot_bytes(
+        &self,
+        prompt_token_count: u64,
+        model_geometry: crate::ModelMemoryGeometry,
+    ) -> Option<u64> {
+        let expert_pager = self.expert_pager.as_ref()?;
+        let smallest_expert_capacity = expert_pager
+            .layer_plans()
+            .iter()
+            .map(|layer_plan| layer_plan.expert_capacity)
+            .min()?;
+        let experts_per_token = usize::try_from(self.config.experts_per_token()).unwrap_or(0);
+        super::prefill_complete_layer_prefetch::sparse_short_prompt_stream_slot_bytes(
+            prompt_token_count,
+            experts_per_token,
+            smallest_expert_capacity,
+            model_geometry,
+        )
     }
 
     /// The prompt is read and the reply begins: one token per step needs far
@@ -343,7 +371,8 @@ impl Qwen3_5Model {
                 },
                 in_flight_weight_bytes: pages_in_hand
                     .held_bytes
-                    .saturating_add(pages_in_hand.read_ahead_bytes),
+                    .saturating_add(pages_in_hand.read_ahead_bytes)
+                    .saturating_add(pages_in_hand.operation_local_streamed_bytes),
                 active_bytes_before_step: active_bytes_before_layer,
                 active_bytes_after_step: active_bytes_after_layer,
                 peak_bytes_during_step: memory_snapshot.peak_memory_bytes() as u64,

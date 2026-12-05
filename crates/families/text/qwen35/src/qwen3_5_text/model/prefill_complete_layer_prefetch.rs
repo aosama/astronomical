@@ -63,6 +63,30 @@ pub fn prefill_chunk_routes_complete_layer(
             >= expert_capacity.saturating_mul(COMPLETE_UNION_ASSIGNMENTS_PER_EXPERT)
 }
 
+/// Sound stream-slot bound for a sparse prompt that will not read complete
+/// layers with read-ahead; `None` when the prompt is long enough to hold a
+/// complete layer plus one read-ahead layer.
+pub(super) fn sparse_short_prompt_stream_slot_bytes(
+    prompt_token_count: u64,
+    experts_per_token: usize,
+    smallest_expert_capacity: usize,
+    model_geometry: crate::ModelMemoryGeometry,
+) -> Option<u64> {
+    let prompt_tokens_i32 = i32::try_from(prompt_token_count).unwrap_or(i32::MAX);
+    if prefill_chunk_routes_complete_layer(
+        prompt_tokens_i32,
+        experts_per_token,
+        smallest_expert_capacity,
+    ) {
+        return None;
+    }
+    Some(
+        prompt_token_count
+            .saturating_mul(model_geometry.largest_routed_expert_page_bytes)
+            .min(model_geometry.largest_complete_expert_layer_bytes),
+    )
+}
+
 /// Whether a layer's complete page could be multiplied as read, judged from
 /// layer geometry alone so an unusable prefetch is never planned.
 ///
@@ -325,7 +349,7 @@ impl Qwen3_5Model {
     ) -> Option<(Qwen3_5PagedExpertWeights, QuantizedExpertPageManifest)> {
         let expert_capacity = expert_pager.layer_plans()[prefetch_layer_index].expert_capacity;
         let complete_expert_ids: Vec<usize> = (0..expert_capacity).collect();
-        match self.stream_expert_page_from_storage(
+        match self.stream_complete_expert_page_reusing_astro_expert_cache(
             expert_pager,
             prefetch_layer_index,
             &complete_expert_ids,
