@@ -183,6 +183,14 @@ function flattenConfigurationValues(configurationValue, pathSoFar, flattenedValu
     return flattenedValues;
 }
 
+function configurationEmptyModelPaths(configurationDocument) {
+    const fileModels = (configurationDocument && configurationDocument.models) || {};
+    return Object.entries(fileModels)
+        .filter(([, modelSettings]) => modelSettings !== null && typeof modelSettings === "object"
+            && !Array.isArray(modelSettings) && Object.keys(modelSettings).length === 0)
+        .map(([modelKey]) => [CONFIGURATION_MODELS_KEY, modelKey]);
+}
+
 function configurationChangedPaths(savedDocument, workingDocument) {
     const savedValues = flattenConfigurationValues(savedDocument, [], new Map());
     const workingValues = flattenConfigurationValues(workingDocument, [], new Map());
@@ -191,6 +199,20 @@ function configurationChangedPaths(savedDocument, workingDocument) {
         if (canonicalConfigurationJson(savedValues.get(pathKey))
             !== canonicalConfigurationJson(workingValues.get(pathKey))) {
             changedPaths.push(JSON.parse(pathKey));
+        }
+    }
+    // Hand-written empty `models.<id>: {}` entries produce no leaf values; track
+    // their removal or addition so the Save bar still appears when cleaning them up.
+    const emptyModelKeys = new Set([
+        ...configurationEmptyModelPaths(savedDocument).map((modelPath) => JSON.stringify(modelPath)),
+        ...configurationEmptyModelPaths(workingDocument).map((modelPath) => JSON.stringify(modelPath)),
+    ]);
+    for (const pathKey of emptyModelKeys) {
+        const modelPath = JSON.parse(pathKey);
+        const savedModelEntry = configurationValueAtPath(savedDocument, modelPath);
+        const workingModelEntry = configurationValueAtPath(workingDocument, modelPath);
+        if (savedModelEntry === undefined || workingModelEntry === undefined) {
+            changedPaths.push(modelPath);
         }
     }
     return changedPaths;
@@ -255,8 +277,15 @@ function configurationEntryKeyForModel(configurationDocument, modelIdentifier) {
     return aliasKeys.length > 0 ? aliasKeys[0] : modelIdentifier;
 }
 
-// The Tuning page's list: every model the daemon discovers, plus any key the file
-// already holds for a model it does not, so no hand-written entry becomes unreachable.
+function configurationHasModelEntry(configurationDocument, modelIdentifier) {
+    const fileModels = (configurationDocument && configurationDocument.models) || {};
+    const entryKey = configurationEntryKeyForModel(configurationDocument, modelIdentifier);
+    return Object.prototype.hasOwnProperty.call(fileModels, entryKey);
+}
+
+// The Tuning page's list: installed models on this Mac first (chat models, then
+// non-chat models), followed by any config.json or freshly added keys for models
+// not currently discovered so no saved entry becomes unreachable.
 // A key that configures a discovered model is that model's row, never a second one.
 function configurationTuningListEntries(discoveredModels, configurationDocument, addedIdentifiers) {
     const fileModels = (configurationDocument && configurationDocument.models) || {};
@@ -272,12 +301,68 @@ function configurationTuningListEntries(discoveredModels, configurationDocument,
             entriesByIdentifier.set(identifier, { id: identifier, isDiscovered: false, servesChat: true });
         }
     }
-    const rankOf = (entry) => (entry.servesChat ? (entry.isDiscovered ? 0 : 1) : 2);
+    const rankOf = (entry) => (entry.isDiscovered ? (entry.servesChat ? 0 : 1) : 2);
     return [...entriesByIdentifier.values()]
         .map((entry) => ({ ...entry,
+            hasFileEntry: configurationHasModelEntry(configurationDocument, entry.id),
             settingCount: countConfigurationLeavesUnder(configurationDocument,
                 [CONFIGURATION_MODELS_KEY, configurationEntryKeyForModel(configurationDocument, entry.id)]) }))
         .sort((first, second) => rankOf(first) - rankOf(second) || first.id.localeCompare(second.id));
+}
+
+// Splits the Tuning list so models on this Mac stay together above a clearly labeled
+// "Not on this Mac" section for leftover or pre-configured config.json entries.
+function configurationTuningListSections(entries) {
+    return {
+        installedEntries: entries.filter((entry) => entry.isDiscovered),
+        notOnThisMacEntries: entries.filter((entry) => !entry.isDiscovered),
+    };
+}
+
+// Opening Tuning lands on the loaded installed chat model, otherwise the first
+// installed chat model, otherwise All models — never an uninstalled config.json entry.
+function configurationDefaultSelectedModel(entries, currentSelectedIdentifier, loadedModelIdentifier) {
+    if (currentSelectedIdentifier === null || entries.some((entry) => entry.id === currentSelectedIdentifier)) {
+        return currentSelectedIdentifier;
+    }
+    const loadedInstalledChatEntry = loadedModelIdentifier !== undefined
+        ? entries.find((entry) => entry.id === loadedModelIdentifier && entry.isDiscovered && entry.servesChat)
+        : undefined;
+    const firstInstalledChatEntry = entries.find((entry) => entry.isDiscovered && entry.servesChat);
+    return (loadedInstalledChatEntry || firstInstalledChatEntry || { id: null }).id;
+}
+
+// Returns the config.json paths for every uninstalled model entry currently stored in
+// the working document, so bulk cleanup stages one undoable edit through the Save bar.
+function configurationNotOnThisMacModelPaths(entries, workingDocument) {
+    return entries
+        .filter((entry) => !entry.isDiscovered && entry.hasFileEntry)
+        .map((entry) => [CONFIGURATION_MODELS_KEY, configurationEntryKeyForModel(workingDocument, entry.id)]);
+}
+
+// Controls the overflow menu's per-model reset/remove action so installed models
+// say "Reset this model" and uninstalled config entries say "Remove saved settings".
+function configurationModelResetMenuState(selectedEntry) {
+    if (!selectedEntry) { return { isHidden: true, label: "Reset this model" }; }
+    if (!selectedEntry.isDiscovered) {
+        return { isHidden: !selectedEntry.hasFileEntry, label: "Remove saved settings" };
+    }
+    return { isHidden: selectedEntry.settingCount === 0, label: "Reset this model" };
+}
+
+// Plain-word explanation and direct cleanup action shown at the top of an uninstalled
+// model's Tuning pane so users immediately know why the entry appears there.
+function configurationUninstalledModelNotice(entry) {
+    if (entry.hasFileEntry) {
+        return {
+            message: "Not on this Mac. Saved settings in config.json — kept in case this model is installed again.",
+            actionLabel: "Remove saved settings",
+        };
+    }
+    return {
+        message: "Not on this Mac yet. Any settings you change here will be saved in config.json and applied if this model is installed.",
+        actionLabel: "Dismiss",
+    };
 }
 
 function configurationModelHasUnsavedEdits(savedDocument, workingDocument, modelIdentifier) {

@@ -308,3 +308,213 @@ test("should_load_an_editor_that_was_never_opened_when_another_control_wrote_the
 
     assert.equal(editorContext.editorLoadCount, 1);
 });
+
+function createFakeElement(elementTag) {
+    const classSet = new Set();
+    const listenersByEvent = new Map();
+    const fakeElement = {
+        tagName: elementTag.toUpperCase(),
+        children: [],
+        attributes: {},
+        textContent: "",
+        hidden: false,
+        disabled: false,
+        title: "",
+        type: "",
+        get className() { return [...classSet].join(" "); },
+        set className(classNameText) {
+            classSet.clear();
+            String(classNameText || "").split(/\s+/).filter(Boolean).forEach((token) => classSet.add(token));
+        },
+        classList: {
+            add(...classTokens) { classTokens.forEach((token) => classSet.add(token)); },
+            toggle(classToken, shouldInclude) {
+                const isPresent = shouldInclude === undefined ? !classSet.has(classToken) : Boolean(shouldInclude);
+                if (isPresent) { classSet.add(classToken); } else { classSet.delete(classToken); }
+            },
+            contains(classToken) { return classSet.has(classToken); },
+        },
+        setAttribute(attributeName, attributeValue) { fakeElement.attributes[attributeName] = String(attributeValue); },
+        append(...childNodes) { fakeElement.children.push(...childNodes); },
+        replaceChildren(...childNodes) { fakeElement.children = [...childNodes]; },
+        addEventListener(eventName, eventHandler) {
+            const eventHandlers = listenersByEvent.get(eventName) || [];
+            eventHandlers.push(eventHandler);
+            listenersByEvent.set(eventName, eventHandlers);
+        },
+        click() {
+            for (const eventHandler of listenersByEvent.get("click") || []) { eventHandler({ target: fakeElement }); }
+        },
+    };
+    return fakeElement;
+}
+
+function findElementsByClass(rootElement, targetClassName, matches = []) {
+    if (rootElement.classList && rootElement.classList.contains(targetClassName)) {
+        matches.push(rootElement);
+    }
+    for (const child of rootElement.children || []) {
+        findElementsByClass(child, targetClassName, matches);
+    }
+    return matches;
+}
+
+function createTuningPageContext(savedDocument, discoveredModels) {
+    const elementsById = new Map();
+    const fakeDocument = {
+        createElement: createFakeElement,
+        getElementById(elementId) {
+            if (elementId === "configuration-memory-control-holder") { return null; }
+            if (!elementsById.has(elementId)) { elementsById.set(elementId, createFakeElement("div")); }
+            return elementsById.get(elementId);
+        },
+        querySelectorAll() { return []; },
+        addEventListener() {},
+    };
+    const tuningContext = vm.createContext({
+        document: fakeDocument,
+        setTimeout,
+        clearTimeout,
+        configurationMemoryControlElement: null,
+        configurationMemoryStatusElement: null,
+        renderConfigurationGroup: (group) => {
+            const groupNode = createFakeElement("section");
+            groupNode.className = "configuration-section";
+            groupNode.textContent = group.title;
+            return groupNode;
+        },
+    });
+    for (const scriptFile of ["configuration-model.js", "configuration-layout.js", "configuration.js", "configuration-pages.js"]) {
+        const scriptPath = path.join(__dirname, scriptFile);
+        vm.runInContext(fs.readFileSync(scriptPath, "utf8"), tuningContext, { filename: scriptPath });
+    }
+    tuningContext.__init = {
+        schema: bundledSchema,
+        savedDocument,
+        discoveredModels,
+    };
+    vm.runInContext(`
+        configurationEditorState.schema = __init.schema;
+        configurationEditorState.savedDocument = __init.savedDocument;
+        configurationEditorState.workingDocument = cloneConfigurationDocument(__init.savedDocument);
+        configurationEditorState.discoveredModels = __init.discoveredModels;
+        renderTuningPage();
+    `, tuningContext);
+    return { tuningContext, elementsById };
+}
+
+test("should_render_not_on_this_mac_section_notice_and_remove_all_when_multiple_stale_entries_exist", () => {
+    const savedDocument = {
+        ...baseDocument,
+        models: {
+            "installed-chat": { generation_defaults: { temperature: 0.6 } },
+            "stale-one": { generation_defaults: { temperature: 0.7 } },
+            "stale-two": { generation_defaults: { temperature: 0.8 } },
+        },
+    };
+    const { tuningContext, elementsById } = createTuningPageContext(
+        savedDocument, [{ id: "installed-chat", servesChat: true }]);
+
+    const tuningList = elementsById.get("tuning-list");
+    const sectionLabels = findElementsByClass(tuningList, "tuning-list-section-label");
+    assert.deepEqual(sectionLabels.map((node) => node.textContent), ["Not on this Mac"]);
+    const removeAllButtons = findElementsByClass(tuningList, "tuning-list-section-action");
+    assert.equal(removeAllButtons.length, 1);
+    assert.equal(removeAllButtons[0].textContent, "Remove all");
+
+    // Selecting an uninstalled entry shows the Not on this Mac notice and updates the ⋯ menu label.
+    vm.runInContext('selectConfigurationModel("stale-one")', tuningContext);
+    const tuningDetail = elementsById.get("tuning-detail");
+    const noticeMessages = findElementsByClass(tuningDetail, "tuning-uninstalled-message");
+    assert.equal(noticeMessages.length, 1);
+    assert.match(noticeMessages[0].textContent, /Not on this Mac/);
+    const noticeActions = findElementsByClass(tuningDetail, "tuning-uninstalled-action");
+    assert.equal(noticeActions[0].textContent, "Remove saved settings");
+    assert.equal(elementsById.get("tuning-reset-model").hidden, false);
+    assert.equal(elementsById.get("tuning-reset-model").textContent, "Remove saved settings");
+
+    // Clicking Remove all removes both stale entries from the working copy while keeping installed-chat.
+    removeAllButtons[0].click();
+    const workingModelKeys = JSON.parse(vm.runInContext(
+        "JSON.stringify(Object.keys(configurationEditorState.workingDocument.models || {}))", tuningContext));
+    assert.deepEqual(workingModelKeys, ["installed-chat"]);
+    assert.equal(findElementsByClass(elementsById.get("tuning-list"), "tuning-list-section-label").length, 0);
+});
+
+test("should_omit_not_on_this_mac_section_when_all_models_are_installed_and_omit_remove_all_for_one_entry", () => {
+    const { elementsById: cleanElements } = createTuningPageContext(
+        baseDocument, [{ id: "installed-chat", servesChat: true }]);
+    assert.equal(findElementsByClass(cleanElements.get("tuning-list"), "tuning-list-section-label").length, 0);
+    assert.equal(findElementsByClass(cleanElements.get("tuning-detail"), "tuning-uninstalled-notice").length, 0);
+
+    const singleStaleDocument = {
+        ...baseDocument,
+        models: { "only-stale": { generation_defaults: { temperature: 0.7 } } },
+    };
+    const { tuningContext, elementsById: singleStaleElements } = createTuningPageContext(
+        singleStaleDocument, [{ id: "installed-chat", servesChat: true }]);
+    assert.equal(findElementsByClass(singleStaleElements.get("tuning-list"), "tuning-list-section-label").length, 1);
+    assert.equal(findElementsByClass(singleStaleElements.get("tuning-list"), "tuning-list-section-action").length, 0);
+
+    // Removing the single stale entry via its detail action clears it from the working document.
+    vm.runInContext('selectConfigurationModel("only-stale")', tuningContext);
+    const removeButton = findElementsByClass(singleStaleElements.get("tuning-detail"), "tuning-uninstalled-action")[0];
+    removeButton.click();
+    assert.equal(vm.runInContext("configurationEditorState.workingDocument.models", tuningContext), undefined);
+});
+
+test("should_dismiss_a_newly_added_unsaved_model_id_without_dirtying_the_document", () => {
+    const { tuningContext, elementsById } = createTuningPageContext(
+        baseDocument, [{ id: "installed-chat", servesChat: true }]);
+    vm.runInContext(`
+        configurationEditorState.addedModelIdentifiers.push("future-model");
+        selectConfigurationModel("future-model");
+    `, tuningContext);
+
+    const dismissButton = findElementsByClass(elementsById.get("tuning-detail"), "tuning-uninstalled-action")[0];
+    assert.equal(dismissButton.textContent, "Dismiss");
+    assert.equal(elementsById.get("tuning-reset-model").hidden, true);
+
+    dismissButton.click();
+    assert.deepEqual(
+        JSON.parse(vm.runInContext("JSON.stringify(configurationEditorState.addedModelIdentifiers)", tuningContext)), []);
+    assert.equal(vm.runInContext("configurationHasUnsavedEdits()", tuningContext), false);
+});
+
+test("should_keep_reset_this_model_for_installed_models_and_restore_removed_entries_on_discard", () => {
+    const savedDocument = {
+        ...baseDocument,
+        models: {
+            "installed-chat": { generation_defaults: { temperature: 0.6 } },
+            "stale-one": { generation_defaults: { temperature: 0.7 } },
+            "stale-two": { generation_defaults: { temperature: 0.8 } },
+        },
+    };
+    const { tuningContext, elementsById } = createTuningPageContext(
+        savedDocument, [{ id: "installed-chat", servesChat: true }]);
+
+    // Installed chat model is auto-selected, has no uninstalled notice, and keeps "Reset this model".
+    assert.equal(findElementsByClass(elementsById.get("tuning-detail"), "tuning-uninstalled-notice").length, 0);
+    assert.equal(elementsById.get("tuning-reset-model").hidden, false);
+    assert.equal(elementsById.get("tuning-reset-model").textContent, "Reset this model");
+
+    // Add a freshly-typed unsaved model ID, then click Remove all: only saved stale entries are removed.
+    vm.runInContext(`
+        configurationEditorState.addedModelIdentifiers.push("unsaved-future-model");
+        renderTuningPage();
+    `, tuningContext);
+    findElementsByClass(elementsById.get("tuning-list"), "tuning-list-section-action")[0].click();
+    assert.deepEqual(
+        JSON.parse(vm.runInContext("JSON.stringify(Object.keys(configurationEditorState.workingDocument.models || {}))", tuningContext)),
+        ["installed-chat"]);
+    assert.deepEqual(
+        JSON.parse(vm.runInContext("JSON.stringify(configurationEditorState.addedModelIdentifiers)", tuningContext)),
+        ["unsaved-future-model"]);
+
+    // Discarding restores both removed uninstalled entries under Not on this Mac.
+    vm.runInContext("discardConfigurationEdits()", tuningContext);
+    assert.deepEqual(
+        JSON.parse(vm.runInContext("JSON.stringify(Object.keys(configurationEditorState.workingDocument.models || {}).sort())", tuningContext)),
+        ["installed-chat", "stale-one", "stale-two"]);
+    assert.equal(findElementsByClass(elementsById.get("tuning-list"), "tuning-list-section-label").length, 1);
+});

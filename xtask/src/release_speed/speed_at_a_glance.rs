@@ -2,8 +2,8 @@
 //! column a memory limit, tokens a second writing code in each cell.
 //!
 //! People read release notes for a model name and a speed, and what sets
-//! Astronomical apart is the memory column: the same model under 8, 12 and
-//! 16 GB. So the grid shows only the reply speed of the long-prompt task,
+//! Astronomical apart is the memory column: the same model under 8, 16 and
+//! 24 GB. So the grid shows only the reply speed of the long-prompt task,
 //! the one workload every limit is measured on, with an arrow where a figure
 //! moved outside its spread since the previous release. Every other figure
 //! stays in the full table below it.
@@ -41,8 +41,11 @@ pub fn speed_at_a_glance(
                 measurement.model_id == model_id
                     && measurement.maximum_mlx_memory_gb == *memory_column
             });
+            // A release grid cell is a measured figure, never a dash: readers
+            // do not know what "–" means. Measure the missing case before
+            // publishing (see sparkle-release section 2a).
             let cell_text = cell_measurement.map_or_else(
-                || "–".to_owned(),
+                || "not measured".to_owned(),
                 |measurement| {
                     reply_cell(
                         matching_measurement(previous_ledger, measurement),
@@ -88,12 +91,13 @@ fn model_rows<'ledger>(grid_measurements: &[&'ledger SpeedMeasurement]) -> Vec<&
 }
 
 fn header_row(memory_columns: &[Option<u64>]) -> String {
+    // Lead with the unit so a casual reader sees "tokens/sec" before any figure.
     let mut header_text = String::from("| Model |");
     let mut divider_text = String::from("|---|");
     for memory_column in memory_columns {
         let column_name = memory_column.map_or_else(
-            || "No memory limit".to_owned(),
-            |memory_gb| format!("{memory_gb} GB"),
+            || "No memory limit (tok/s)".to_owned(),
+            |memory_gb| format!("{memory_gb} GB (tok/s)"),
         );
         let _ = write!(header_text, " {column_name} |");
         divider_text.push_str("---:|");
@@ -114,7 +118,8 @@ fn reply_cell(
     is_same_machine: bool,
 ) -> String {
     let current_spread: &FigureSpread = &current_measurement.figures.reply_tokens_per_second;
-    let figure_text = (current_spread.median.round() as i64).to_string();
+    // Repeat the unit in every cell: column headers alone are easy to miss.
+    let figure_text = format!("{} tok/s", current_spread.median.round() as i64);
     let Some(previous_measurement) = previous_measurement else {
         return figure_text;
     };

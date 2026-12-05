@@ -40,17 +40,10 @@ function configurationTuningEntries() {
         state.addedModelIdentifiers);
 }
 
-// Opening Tuning with a model loaded lands on that model, because it is the one a
-// person is most likely to be tuning; otherwise on the first model that generates text.
 function resolveSelectedConfigurationModel(entries) {
-    const selected = configurationEditorState.selectedModelIdentifier;
-    if (selected === CONFIGURATION_ALL_MODELS_SCOPE || entries.some((entry) => entry.id === selected)) {
-        return selected;
-    }
-    const loadedEntry = typeof loadedModelId !== "undefined"
-        ? entries.find((entry) => entry.id === loadedModelId && entry.servesChat) : undefined;
-    const firstChatEntry = entries.find((entry) => entry.servesChat);
-    return (loadedEntry || firstChatEntry || { id: CONFIGURATION_ALL_MODELS_SCOPE }).id;
+    const currentLoadedIdentifier = typeof loadedModelId !== "undefined" ? loadedModelId : undefined;
+    return configurationDefaultSelectedModel(
+        entries, configurationEditorState.selectedModelIdentifier, currentLoadedIdentifier);
 }
 
 function tuningListButton(label, isSelected, onSelect) {
@@ -97,6 +90,28 @@ function tuningAddModelControl() {
     return addButton;
 }
 
+function renderTuningListEntry(entry, selectedIdentifier) {
+    const button = tuningListButton(entry.id, entry.id === selectedIdentifier,
+        () => selectConfigurationModel(entry.id));
+    button.classList.toggle("is-muted", !entry.isDiscovered || !entry.servesChat);
+    const mark = tuningEntryMark(entry);
+    if (mark) { button.append(mark); }
+    return button;
+}
+
+function renderNotOnThisMacSectionHeader(notOnThisMacEntries) {
+    const header = configurationElement("div", "tuning-list-section-header");
+    header.append(configurationElement("span", "tuning-list-section-label", "Not on this Mac"));
+    const savedNotOnThisMacCount = notOnThisMacEntries.filter((entry) => entry.hasFileEntry).length;
+    if (savedNotOnThisMacCount >= 2) {
+        const removeAllButton = configurationElement("button", "tuning-list-section-action", "Remove all");
+        removeAllButton.type = "button";
+        removeAllButton.addEventListener("click", removeAllNotOnThisMacConfigurationModels);
+        header.append(removeAllButton);
+    }
+    return header;
+}
+
 function renderTuningList(entries, selectedIdentifier) {
     const listContainer = document.getElementById("tuning-list");
     listContainer.replaceChildren();
@@ -105,13 +120,15 @@ function renderTuningList(entries, selectedIdentifier) {
         () => selectConfigurationModel(CONFIGURATION_ALL_MODELS_SCOPE));
     allModelsButton.classList.add("is-all-models");
     listContainer.append(allModelsButton);
-    for (const entry of entries) {
-        const button = tuningListButton(entry.id, entry.id === selectedIdentifier,
-            () => selectConfigurationModel(entry.id));
-        button.classList.toggle("is-muted", !entry.servesChat);
-        const mark = tuningEntryMark(entry);
-        if (mark) { button.append(mark); }
-        listContainer.append(button);
+    const { installedEntries, notOnThisMacEntries } = configurationTuningListSections(entries);
+    for (const entry of installedEntries) {
+        listContainer.append(renderTuningListEntry(entry, selectedIdentifier));
+    }
+    if (notOnThisMacEntries.length > 0) {
+        listContainer.append(renderNotOnThisMacSectionHeader(notOnThisMacEntries));
+        for (const entry of notOnThisMacEntries) {
+            listContainer.append(renderTuningListEntry(entry, selectedIdentifier));
+        }
     }
     listContainer.append(tuningAddModelControl());
 }
@@ -137,8 +154,21 @@ function renderAllModelsDetail(detailContainer, tuningGroups) {
     }
 }
 
+function renderUninstalledModelNotice(entry) {
+    const noticeDetails = configurationUninstalledModelNotice(entry);
+    const notice = configurationElement("div", "tuning-uninstalled-notice");
+    notice.append(configurationElement("p", "tuning-uninstalled-message", noticeDetails.message));
+    const actionButton = configurationButton(
+        noticeDetails.actionLabel, "button-secondary tuning-uninstalled-action", resetSelectedConfigurationModel);
+    notice.append(actionButton);
+    return notice;
+}
+
 function renderModelDetail(detailContainer, entry, tuningGroups) {
     detailContainer.append(configurationElement("h2", "tuning-title", entry.id));
+    if (!entry.isDiscovered) {
+        detailContainer.append(renderUninstalledModelNotice(entry));
+    }
     if (!entry.servesChat && entry.settingCount === 0) {
         detailContainer.append(configurationElement("p", "tuning-empty",
             "Nothing to tune. This model does not generate text."));
@@ -165,13 +195,17 @@ function renderTuningPage() {
     detailContainer.replaceChildren();
     const tuningGroups = configurationPageGroups(configurationEditorState.schema, "tuning");
     const isAllModels = selectedIdentifier === CONFIGURATION_ALL_MODELS_SCOPE;
-    document.getElementById("tuning-reset-model").hidden = isAllModels
-        || !entries.some((entry) => entry.id === selectedIdentifier && entry.settingCount > 0);
+    const selectedEntry = isAllModels
+        ? undefined
+        : entries.find((entry) => entry.id === selectedIdentifier);
+    const resetMenuState = configurationModelResetMenuState(selectedEntry);
+    const resetMenuButton = document.getElementById("tuning-reset-model");
+    resetMenuButton.hidden = resetMenuState.isHidden;
+    resetMenuButton.textContent = resetMenuState.label;
     if (isAllModels) {
         renderAllModelsDetail(detailContainer, tuningGroups);
         return;
     }
-    const selectedEntry = entries.find((entry) => entry.id === selectedIdentifier);
     renderModelDetail(detailContainer, selectedEntry, tuningGroups);
 }
 

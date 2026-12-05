@@ -191,14 +191,19 @@ test("should_write_the_change_count_and_restarts_in_words", () => {
         { countText: "3 changes", detailText: "1 restarts the inference worker · 2 needs an app restart" });
 });
 
-test("should_list_discovered_models_then_file_only_keys_then_models_that_cannot_chat", () => {
+test("should_list_installed_models_before_not_on_this_mac_entries", () => {
     const discovered = [
         { id: "b-chat", servesChat: true }, { id: "a-picture", servesChat: false }, { id: "a-chat", servesChat: true }];
     const document = { ...baseDocument, models: { "hand/written-id": { generation_defaults: { temperature: 0.5 } } } };
     const entries = call("configurationTuningListEntries", discovered, document, ["added-id"]);
-    assert.deepEqual(entries.map((entry) => entry.id), ["a-chat", "b-chat", "added-id", "hand/written-id", "a-picture"]);
-    assert.equal(entries.find((entry) => entry.id === "hand/written-id").isDiscovered, false);
-    assert.equal(entries.find((entry) => entry.id === "hand/written-id").settingCount, 1);
+    assert.deepEqual(entries.map((entry) => entry.id), ["a-chat", "b-chat", "a-picture", "added-id", "hand/written-id"]);
+    const handWrittenEntry = entries.find((entry) => entry.id === "hand/written-id");
+    assert.equal(handWrittenEntry.isDiscovered, false);
+    assert.equal(handWrittenEntry.hasFileEntry, true);
+    assert.equal(handWrittenEntry.settingCount, 1);
+    const addedEntry = entries.find((entry) => entry.id === "added-id");
+    assert.equal(addedEntry.isDiscovered, false);
+    assert.equal(addedEntry.hasFileEntry, false);
 });
 
 test("should_count_zero_settings_for_a_model_the_file_does_not_mention", () => {
@@ -389,4 +394,84 @@ test("should_offer_both_skill_switches_as_live_booleans_that_start_on", () => {
         assert.equal(skillSwitch["x-astronomical-apply-mode"], "live", switchName);
         assert.ok(skillSwitch["x-astronomical-explanation"].length > 20, switchName);
     }
+});
+
+test("should_split_tuning_entries_into_installed_and_not_on_this_mac_sections", () => {
+    const discovered = [{ id: "installed-chat", servesChat: true }, { id: "installed-image", servesChat: false }];
+    const document = { ...baseDocument, models: { "stale-model": { generation_defaults: { temperature: 0.7 } } } };
+    const entries = call("configurationTuningListEntries", discovered, document, []);
+    const sections = call("configurationTuningListSections", entries);
+
+    assert.deepEqual(sections.installedEntries.map((entry) => entry.id), ["installed-chat", "installed-image"]);
+    assert.deepEqual(sections.notOnThisMacEntries.map((entry) => entry.id), ["stale-model"]);
+
+    const installedOnlyEntries = call("configurationTuningListEntries", discovered, baseDocument, []);
+    assert.deepEqual(call("configurationTuningListSections", installedOnlyEntries).notOnThisMacEntries, []);
+});
+
+test("should_never_auto_select_an_uninstalled_model_when_opening_tuning", () => {
+    const staleOnlyDocument = { ...baseDocument, models: { "stale-model": { generation_defaults: { temperature: 0.7 } } } };
+    const staleOnlyEntries = call("configurationTuningListEntries", [], staleOnlyDocument, []);
+    assert.equal(call("configurationDefaultSelectedModel", staleOnlyEntries, undefined, undefined), null);
+    assert.equal(call("configurationDefaultSelectedModel", staleOnlyEntries, undefined, "stale-model"), null);
+    assert.equal(call("configurationDefaultSelectedModel", staleOnlyEntries, "stale-model", undefined), "stale-model");
+
+    const mixedEntries = call("configurationTuningListEntries",
+        [{ id: "alpha-chat", servesChat: true }, { id: "beta-chat", servesChat: true }], staleOnlyDocument, []);
+    assert.equal(call("configurationDefaultSelectedModel", mixedEntries, undefined, "beta-chat"), "beta-chat");
+    assert.equal(call("configurationDefaultSelectedModel", mixedEntries, undefined, undefined), "alpha-chat");
+    assert.equal(call("configurationDefaultSelectedModel", mixedEntries, null, "beta-chat"), null);
+});
+
+test("should_collect_only_saved_uninstalled_model_paths_for_bulk_removal", () => {
+    const discovered = [{ id: "installed-chat", servesChat: true }];
+    const document = {
+        ...baseDocument,
+        models: {
+            "installed-chat": { generation_defaults: { temperature: 0.6 } },
+            "stale-with-settings": { generation_defaults: { temperature: 0.7 } },
+            "stale-empty": {},
+        },
+    };
+    const entries = call("configurationTuningListEntries", discovered, document, ["freshly-added-unsaved"]);
+    const removalPaths = call("configurationNotOnThisMacModelPaths", entries, document);
+
+    assert.deepEqual(removalPaths, [["models", "stale-empty"], ["models", "stale-with-settings"]]);
+});
+
+test("should_count_removing_an_empty_saved_model_entry_as_one_tuning_change", () => {
+    const savedWithEmpty = { ...baseDocument, models: { "empty-ghost": {} } };
+    const summary = call("configurationChangeSummary", bundledSchema, savedWithEmpty, baseDocument);
+    assert.equal(summary.changeCount, 1);
+    assert.deepEqual(summary.editedPages, { settings: false, tuning: true });
+
+    const savedWithValue = { ...baseDocument, models: { "valued-ghost": { generation_defaults: { temperature: 0.7 } } } };
+    const emptiedValue = { ...baseDocument, models: { "valued-ghost": {} } };
+    assert.equal(call("configurationChangeSummary", bundledSchema, savedWithValue, emptiedValue).changeCount, 1);
+});
+
+test("should_label_the_overflow_reset_action_by_whether_the_model_is_installed", () => {
+    assert.deepEqual(call("configurationModelResetMenuState", undefined),
+        { isHidden: true, label: "Reset this model" });
+    assert.deepEqual(call("configurationModelResetMenuState", { isDiscovered: true, hasFileEntry: false, settingCount: 0 }),
+        { isHidden: true, label: "Reset this model" });
+    assert.deepEqual(call("configurationModelResetMenuState", { isDiscovered: true, hasFileEntry: true, settingCount: 2 }),
+        { isHidden: false, label: "Reset this model" });
+    assert.deepEqual(call("configurationModelResetMenuState", { isDiscovered: false, hasFileEntry: true, settingCount: 1 }),
+        { isHidden: false, label: "Remove saved settings" });
+    assert.deepEqual(call("configurationModelResetMenuState", { isDiscovered: false, hasFileEntry: true, settingCount: 0 }),
+        { isHidden: false, label: "Remove saved settings" });
+    assert.deepEqual(call("configurationModelResetMenuState", { isDiscovered: false, hasFileEntry: false, settingCount: 0 }),
+        { isHidden: true, label: "Remove saved settings" });
+});
+
+test("should_describe_uninstalled_model_notices_for_saved_and_newly_added_entries", () => {
+    const savedNotice = call("configurationUninstalledModelNotice", { isDiscovered: false, hasFileEntry: true });
+    assert.match(savedNotice.message, /Not on this Mac/);
+    assert.match(savedNotice.message, /config\.json/);
+    assert.equal(savedNotice.actionLabel, "Remove saved settings");
+
+    const newlyAddedNotice = call("configurationUninstalledModelNotice", { isDiscovered: false, hasFileEntry: false });
+    assert.match(newlyAddedNotice.message, /Not on this Mac yet/);
+    assert.equal(newlyAddedNotice.actionLabel, "Dismiss");
 });

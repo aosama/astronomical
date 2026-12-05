@@ -255,8 +255,29 @@ function discardConfigurationEdits() {
 function resetSelectedConfigurationModel() {
     const modelIdentifier = configurationEditorState.selectedModelIdentifier;
     if (typeof modelIdentifier !== "string") { return; }
+    configurationEditorState.addedModelIdentifiers = configurationEditorState.addedModelIdentifiers
+        .filter((addedIdentifier) => addedIdentifier !== modelIdentifier);
+    if (!configurationHasModelEntry(configurationEditorState.workingDocument, modelIdentifier)) {
+        renderConfigurationPages();
+        updateConfigurationDirtyState();
+        return;
+    }
     removeConfigurationValues([["models",
         configurationEntryKeyForModel(configurationEditorState.workingDocument, modelIdentifier)]]);
+}
+
+function removeAllNotOnThisMacConfigurationModels() {
+    const entries = configurationTuningEntries();
+    const removableEntries = entries.filter((entry) => !entry.isDiscovered && entry.hasFileEntry);
+    const pathsToRemove = configurationNotOnThisMacModelPaths(entries, configurationEditorState.workingDocument);
+    if (pathsToRemove.length === 0) { return; }
+    const removedIdentifiers = new Set([
+        ...removableEntries.map((entry) => entry.id),
+        ...pathsToRemove.map((modelPath) => modelPath[1]),
+    ]);
+    configurationEditorState.addedModelIdentifiers = configurationEditorState.addedModelIdentifiers
+        .filter((addedIdentifier) => !removedIdentifiers.has(addedIdentifier));
+    removeConfigurationValues(pathsToRemove);
 }
 
 // Folder settings show the real path they fall back to, which hangs off this instance's
