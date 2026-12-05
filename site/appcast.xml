@@ -4,53 +4,58 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.146</title>
-            <pubDate>Fri, 04 Dec 2026 22:28:01 -0500</pubDate>
-            <sparkle:version>2813</sparkle:version>
-            <sparkle:shortVersionString>0.2.146</sparkle:shortVersionString>
+            <title>0.2.147</title>
+            <pubDate>Sat, 05 Dec 2026 16:53:51 -0500</pubDate>
+            <sparkle:version>2824</sparkle:version>
+            <sparkle:shortVersionString>0.2.147</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.146).
-
-## New
-
-- **Ornith 1.5 122B with its draft model.** The Models page offers `Ornith-1.5-122B-MLX-mixed-2bit-vision-DFLASH2`: the 2-bit Ornith 1.5 122B with its vision tower and Inco AI's DFlash2 draft model packed in, listed under the 122B. The draft model downloads with it and is used by default; Astronomical prices every drafting round and writes one token at a time whenever drafting does not save time (#2966).
-- **The Ornith 1.5 122B reads pictures**, and its entry now says so (#2961).
-- **`astronomical launch copilot` and `astronomical launch pi`** start GitHub Copilot CLI or Pi on a local chat model with one command, without changing either tool's settings (#2934, #2932).
-- **Astro reads the files you pick where they are**, with the pick as permission; one `choose_file` tool replaces the two pickers, pictures go to a model that can see, and PDF and Word documents are read but never changed (#2950, #2951, #2952).
-- **Bonsai 2 9B is suggested on the Models page**, without changing the first-run pick (#2960).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.147).
 
 ## Faster and steadier
 
-- **Draft trees on the Ornith 122B** are verified by Astronomical's own tree attention kernel instead of falling back to MLX's attention, and the tree size follows the target's shape (#2964).
-- **No more double evictions after macOS releases wired memory.** The memory ledger ignores a wired-memory reading macOS has not refreshed yet and waits one second for a release to settle, so a stale reading can no longer evict 1 to 2 GB of experts (#2964, #2965).
-- The model panel reads the Library catalog once when it opens or when a model lands (#2936).
-- ModernBERT embeddings meet the same accuracy bound on every graphics processor, M5-class Macs included (#2937).
+- **Mixture-of-experts models with a draft model write faster** (#2981, #2991): the draft round's pick of the next token is folded into the verification pass, so a round no longer waits on a second graph evaluation; priced mixture-of-experts targets keep the 3-node (4-row) draft tree that maximizes throughput across streamed and held-in-memory rungs; and one short first reply can no longer switch drafting off for the next sixteen replies.
+- **Prompt reading on 8-bit and mixed 4-bit and 8-bit expert layers** (#2980): four new Metal kernels read prompts through expert layers stored at 8 bits, or with gate and up projections at different widths, as OptiQ packs of the 35B-A3B store them. Each is checked bit for bit against MLX on the graphics processor and behind its own capability probe.
+- **Streaming experts under a small memory limit** (#2982, #2991):
+  - experts already held in the `astro_expert_cache` are copied from memory concurrently with positional SSD gap reads when a whole layer's page is read; large reads are split into 4 MiB pieces on the standing read pool;
+  - the `astro_expert_cache` keeps experts by a frequency that decays, blends lifetime decode demand ahead of one-off prompt bursts when allocating per-layer warm slots, scales decode-handoff rebalance slack with table size, and drops the cheaper table first on equal occupancy;
+  - a full `astro_expert_cache` no longer over-streams unrouted experts on short prompts when layer completion does not fit, cutting Flash-Next short-prompt first-token time by 67%;
+  - streamed complete-layer prompts on giant-layer models (>= 1 GB per layer) lease bounded `mlx_buffer_cache` headroom during prompt reading to eliminate per-layer synchronous GPU drains without displacing warm tables on smaller-layer models;
+  - a lookup table that cannot double now grows by what the remaining budget affords, which ends repeated refused lookups.
+- **Memory accounting fixes** (#2982, #2991): a wired-memory reading macOS has not refreshed is ignored; expert pages a prompt holds only while a layer runs are counted as weights in flight; a short prompt reserves 2x its routed union (capped at two full layers) instead of always reserving two full layers it never streams.
 
 ## Look and feel
 
-- The chat window and Observatory share one palette (#2946), Astro's skills share one violet family (#2948), and the overview memory bars carry a cue that does not depend on colour (#2945).
-- The website follows the Mac's light or dark setting (#2949).
+- **Observatory's Tuning page separates models that are not on this Mac** (#2974, #2975): saved settings for a model that was removed sit under "Not on this Mac", are never selected when the page opens, and can be removed one at a time or all at once, with Save and Discard as before.
+- **The menu-bar popover shows the whole model name** (#2983, #2984): the name has a full-width row of its own beneath the status pill and wraps to at most two lines.
 
-## Fixes
+## Fixes and maintenance
 
-- The configuration schema is served with this build's chunk default (#2944).
-- On Linux, memory pressure is read from the daemon's own control group (#2940).
+- The release speed grid names its unit in every header and cell, and the reference set covers every memory limit the grid shows (#2975).
+- Release speed is measured up a memory ladder of 8, 16, 24 and 32 GB (#2987, #2988, #2991): each model starts at the smallest limit it is worth using under, detects held-in-memory residency from live status telemetry without running the `cold_macos_file_cache` sweeper unnecessarily, and stops at the first limit that holds it whole.
+- Measurements for contributors are listed in one catalog and run with one command (#2963, #2988), in place of 64 command aliases.
+- minimatch 11.0.10 in the OpenCode plugin's development dependencies (#2970); the plugin is released apart from the app.
 
 ## Compatibility
 
-Settings, models, conversations, the `astro_ssd_prompt_cache` and the `astro_neural_engine_program_cache` carry over unchanged; no configuration field was removed. macOS 14 or later on Apple silicon.
+- No configuration field was removed or renamed since 0.2.146; existing settings, models, conversations, the `astro_ssd_prompt_cache`, and the `astro_neural_engine_program_cache` carry over unchanged.
+- macOS 14 or later on Apple silicon.
 
 ## Distribution
 
-Signed with Developer ID, built with Hardened Runtime, notarized and stapled by Apple. The update feed is signed, and its download carries an Ed25519 signature.
+- Signed with Developer ID Application, built with Hardened Runtime, notarized by Apple and stapled, as one bundle holding the chat app and its menu-bar agent.
+- Published on GitHub bound by SHA-256 digest in the release manifest, with a signed Sparkle update feed and Ed25519-signed enclosure.
+
+## Thanks
+
+Every issue this release addresses was opened by the maintainer.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.146/Astronomical-0.2.146-macOS-arm64.dmg" length="29255471" type="application/octet-stream" sparkle:edSignature="2dwcVLuQ1RXk6HI5qTaUypEi5Y0rdWpUwDoodaf9V9AnHTlWlMr32WN0XHAe9wiI/jYODXbFoSeWdumFt7HBDQ=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.147/Astronomical-0.2.147-macOS-arm64.dmg" length="29306408" type="application/octet-stream" sparkle:edSignature="RsZJd2RENm1yx+bknv+UJfofRlJ4lpYjVb8GKDileUuxBhT7UQwfxPeKsgRKSz78C79wHREemgSc0Dj/20TbAg=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: oDKCQOlfPMeyPSsPKnuB/5qAQDfxcfFqm5SDzexAWn5vbtGeZ257uXcRrkwxxG0xFqFD7GwpoucqR5S15mOYBQ==
-length: 3965
+edSignature: 3TTRttcZpdQWM6j0mk90vQFrZ1UyLyis7EHjRsL0oCzKqtX3rhhfEjZsK7EIAs3XAz5W1dn/6ZwHiv6AbsiACw==
+length: 5542
 -->
