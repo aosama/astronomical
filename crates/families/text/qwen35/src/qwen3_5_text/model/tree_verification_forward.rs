@@ -13,12 +13,15 @@
 //! drafted rounds lose on a streamed model before. A pass a lookup refuses
 //! is run again the exact way from the state it began with.
 
-use mlx_bridge::MlxArray;
+use mlx_bridge::{MlxArray, MlxDtype};
 use text_generation::execution_error::TextExecutionError;
 
 use super::streaming_model::Qwen3_5TextModel;
 use crate::qwen3_5_core::configuration::Qwen3_5FeedForwardArchitecture;
-use crate::qwen3_5_core::draft_tree_decode::draft_round_target::{DraftRoundTarget, RoundTree};
+use crate::qwen3_5_core::draft_tree_decode::draft_round_target::{
+    DraftRoundTarget, EvaluatedTargetTokenChoices, RoundTree, VerifiedRoundTree,
+};
+use crate::qwen3_5_core::draft_tree_decode::speculation_session_admission::VerificationTokenChoice;
 use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 use crate::qwen3_5_core::model::draft_tree_verification::{
     DraftTreeTarget, Qwen3_5DraftTreeVerification, TreeLayerFeedForward, TreeLayerWeights,
@@ -173,22 +176,123 @@ impl Qwen3_5TextModel {
             PagedRouteValidationOutcome::MissedExperts => None,
         })
     }
-}
-
-impl DraftRoundTarget for Qwen3_5TextModel {
-    /// A streamed round's tree is evaluated where it is verified: its routes
-    /// are resolved in that evaluation, and a refused pass is run again.
-    fn verify_round_tree(
+    /// Verifies `tree_rows` and evaluates the target's sampling choices and
+    /// requested taps in one GPU evaluation so `pick` performs zero extra syncs.
+    fn verify_and_evaluate_round_tree(
         &self,
         round_tree: RoundTree<'_>,
         request_decoder_state: &mut RequestDecoderStateStack,
-    ) -> Result<Qwen3_5DraftTreeVerification, TextExecutionError> {
-        self.verify_draft_tree_resolving_expert_routes(
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<Option<VerifiedRoundTree>, TextExecutionError> {
+        self.paged_forward_missing_route_collector
+            .set_serves_reply_rows(true);
+        let verification = self.verify_draft_tree(
             round_tree.tree_rows,
             round_tree.anchor_position,
             request_decoder_state,
             round_tree.tap_layer_ids,
-            &mut PerformanceAttribution::disabled(),
+        );
+        self.paged_forward_missing_route_collector
+            .set_serves_reply_rows(false);
+        let verification = verification?;
+        let target_token_choices = build_target_token_choice_arrays(
+            &self.runtime,
+            &verification.per_row_logits,
+            round_tree.target_token_choice,
+        )?;
+        let mut evaluation_arrays = Vec::with_capacity(2 + verification.hidden_state_taps.len());
+        match &target_token_choices {
+            EvaluatedTargetTokenChoices::HighestLogit { argmax_token_ids } => {
+                evaluation_arrays.push(argmax_token_ids);
+            }
+            EvaluatedTargetTokenChoices::TopKTopP {
+                distribution_token_ids,
+                distribution_probabilities,
+            } => {
+                evaluation_arrays.push(distribution_token_ids);
+                evaluation_arrays.push(distribution_probabilities);
+            }
+        }
+        evaluation_arrays.extend(verification.hidden_state_taps.iter());
+        let validation_outcome = self
+            .evaluate_arrays_resolving_paged_routes(&evaluation_arrays, performance_attribution)?;
+        drop(evaluation_arrays);
+        Ok(match validation_outcome {
+            PagedRouteValidationOutcome::CompleteHit => Some(VerifiedRoundTree {
+                verification,
+                target_token_choices,
+            }),
+            PagedRouteValidationOutcome::MissedExperts => None,
+        })
+    }
+}
+
+fn build_target_token_choice_arrays(
+    runtime: &runtime_integration::MlxRuntime,
+    per_row_logits: &MlxArray,
+    target_token_choice: VerificationTokenChoice,
+) -> Result<EvaluatedTargetTokenChoices, TextExecutionError> {
+    match target_token_choice {
+        VerificationTokenChoice::HighestLogit => {
+            let argmax_token_ids =
+                runtime.astype(&runtime.argmax_axis(per_row_logits, -1)?, MlxDtype::UInt32)?;
+            Ok(EvaluatedTargetTokenChoices::HighestLogit { argmax_token_ids })
+        }
+        VerificationTokenChoice::TopKTopP {
+            temperature_thousandths,
+            top_k,
+            top_p_thousandths,
+        } => {
+            let (distribution_token_ids, distribution_probabilities) =
+                crate::gpu_token_sampling::sampling_distribution_rows(
+                    runtime,
+                    per_row_logits,
+                    temperature_thousandths,
+                    top_p_thousandths,
+                    top_k,
+                )
+                .map_err(crate::InferenceEngineError::from)
+                .map_err(sampling_failure)?;
+            Ok(EvaluatedTargetTokenChoices::TopKTopP {
+                distribution_token_ids,
+                distribution_probabilities,
+            })
+        }
+    }
+}
+
+fn sampling_failure(sampling_error: crate::InferenceEngineError) -> TextExecutionError {
+    TextExecutionError::from(runtime_integration::MlxRuntimeError::RuntimeOperation {
+        operation: "read the target's sampling distribution for a draft tree",
+        description: sampling_error.to_string(),
+    })
+}
+
+impl DraftRoundTarget for Qwen3_5TextModel {
+    /// A streamed round's tree is evaluated where it is verified: its routes
+    /// and sampling choices are resolved in that one evaluation, and a refused
+    /// pass is run again.
+    fn verify_round_tree(
+        &self,
+        round_tree: RoundTree<'_>,
+        request_decoder_state: &mut RequestDecoderStateStack,
+    ) -> Result<VerifiedRoundTree, TextExecutionError> {
+        let mut performance_attribution = PerformanceAttribution::disabled();
+        self.serve_reply_rows_resolving_expert_routes(
+            round_tree.tree_rows.row_count(),
+            request_decoder_state,
+            |request_decoder_state| {
+                self.verify_and_evaluate_round_tree(
+                    RoundTree {
+                        tree_rows: round_tree.tree_rows,
+                        anchor_position: round_tree.anchor_position,
+                        tap_layer_ids: round_tree.tap_layer_ids,
+                        target_token_choice: round_tree.target_token_choice,
+                    },
+                    request_decoder_state,
+                    &mut performance_attribution,
+                )
+            },
         )
     }
 

@@ -35,11 +35,14 @@ fn should_move_a_tenth_of_the_way_to_each_new_step() {
     );
 }
 
-/// 40 ms a round over 10 ms a token: a round breaks even at four tokens.
+/// 40 ms a round over 10 ms a token: a round breaks even at four tokens,
+/// with enough plain-token samples for lockout decisions to be settled.
 fn costs_breaking_even_at_four_tokens() -> DraftRoundCosts {
     let costs = DraftRoundCosts::default();
     costs.record_round(Duration::from_millis(40));
-    costs.record_plain_token(Duration::from_millis(10));
+    for _ in 0..8 {
+        costs.record_plain_token(Duration::from_millis(10));
+    }
     costs
 }
 
@@ -68,10 +71,31 @@ fn should_not_try_rounds_that_never_decided_near_the_break_even() {
 fn should_try_again_after_sixteen_replies_without_rounds() {
     let costs = costs_breaking_even_at_four_tokens();
     costs.record_tokens_a_round(2.5);
+    costs.record_tokens_a_round(2.4);
     let mut tries = Vec::new();
     for _ in 0..32 {
         tries.push(costs.should_a_reply_try_rounds());
     }
     assert_eq!(tries.iter().filter(|tried| **tried).count(), 2);
     assert!(tries[15] && tries[31]);
+}
+
+#[test]
+fn should_not_lock_out_rounds_after_single_warmup_plain_token_or_single_count() {
+    let single_plain_sample = DraftRoundCosts::default();
+    single_plain_sample.record_round(Duration::from_millis(77));
+    single_plain_sample.record_plain_token(Duration::from_millis(33));
+    single_plain_sample.record_tokens_a_round(1.625);
+    single_plain_sample.record_tokens_a_round(1.625);
+    assert!(
+        single_plain_sample.should_a_reply_try_rounds(),
+        "a single plain-token timing sample must not lock out future replies"
+    );
+
+    let single_round_count = costs_breaking_even_at_four_tokens();
+    single_round_count.record_tokens_a_round(1.625);
+    assert!(
+        single_round_count.should_a_reply_try_rounds(),
+        "a single warmup 16-round count must not lock out the next reply"
+    );
 }

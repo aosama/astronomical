@@ -1,7 +1,9 @@
 //! What a drafted round needs from the model it drafts for.
 
+use mlx_bridge::MlxArray;
 use text_generation::execution_error::TextExecutionError;
 
+use super::speculation_session_admission::VerificationTokenChoice;
 use crate::qwen3_5_core::model::draft_tree_verification::{
     DraftTreeTarget, Qwen3_5DraftTreeVerification,
 };
@@ -15,6 +17,28 @@ pub struct RoundTree<'round> {
     pub anchor_position: u32,
     /// The layers whose hidden rows the drafter reads next round.
     pub tap_layer_ids: &'round [i32],
+    /// How the target chooses its token after every verified row, folded into
+    /// the verify pass's single evaluation so picking needs no extra GPU wait.
+    pub target_token_choice: VerificationTokenChoice,
+}
+
+/// Already-evaluated sampling arrays produced inside the verify pass's single
+/// GPU evaluation.
+pub enum EvaluatedTargetTokenChoices {
+    /// `[1, rows]` uint32 argmax token ids.
+    HighestLogit { argmax_token_ids: MlxArray },
+    /// `[1, rows, top_k]` uint32 ids and float32 probabilities.
+    TopKTopP {
+        distribution_token_ids: MlxArray,
+        distribution_probabilities: MlxArray,
+    },
+}
+
+/// What one verified draft tree returns to the round: the target state and
+/// taps to commit, plus the already-evaluated sampling arrays for `pick`.
+pub struct VerifiedRoundTree {
+    pub verification: Qwen3_5DraftTreeVerification,
+    pub target_token_choices: EvaluatedTargetTokenChoices,
 }
 
 /// A model a session can decode in drafted rounds: a draft tree's target,
@@ -27,7 +51,7 @@ pub trait DraftRoundTarget: DraftTreeTarget + Sized {
         &self,
         round_tree: RoundTree<'_>,
         request_decoder_state: &mut RequestDecoderStateStack,
-    ) -> Result<Qwen3_5DraftTreeVerification, TextExecutionError>;
+    ) -> Result<VerifiedRoundTree, TextExecutionError>;
 
     /// Declares the kernels a drafted round needs and converts what this
     /// model converts for it: the count of projections converted, or
