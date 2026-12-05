@@ -162,67 +162,18 @@ impl Qwen3_5Model {
     fn assemble_loaded_model(
         runtime: MlxRuntime,
         chunking: super::TextModelChunkingConfiguration,
-        loaded_stages: LoadedModelStages,
+        mut loaded_stages: LoadedModelStages,
     ) -> Self {
-        let LoadedModelStages {
-            bound_sources,
-            astro_decoder_state_cache_layout,
-            ngram_table,
-            startup_kernels,
-            streaming_expert_budget,
-        } = loaded_stages;
-        let BoundModelSources {
-            config,
-            weights,
-            vision_model,
-            disk_embedding_rows,
-            dense_layer_streamer,
-            expert_pager,
-            astro_expert_cache,
-            expert_kernels,
-            signed_rotation_kernel,
-        } = bound_sources;
-        let StartupKernelResources {
-            invariant_linear_scales,
-            kernel_verdicts,
-            compiled_swiglu,
-            compiled_elementwise_graphs,
-        } = startup_kernels;
+        let expert_pager = loaded_stages.bound_sources.expert_pager.take();
+        let dense_layer_streamer = loaded_stages.bound_sources.dense_layer_streamer.take();
+        let astro_expert_cache = loaded_stages.bound_sources.astro_expert_cache.take();
+        let fused_jangtq2_gathered_projection_kernel = loaded_stages
+            .streaming_expert_budget
+            .fused_jangtq2_gathered_projection_kernel
+            .take();
+        let base = Self::assemble_model_base(runtime, chunking, loaded_stages);
         Self {
-            base: Qwen3_5ModelBase {
-                runtime,
-                config,
-                astro_decoder_state_cache_layout,
-                weights,
-                disk_embedding_rows,
-                ngram_table,
-                vision_model,
-                memory_facts: RefCell::new(streaming_expert_budget.memory_facts),
-                gated_delta_kernel: kernel_verdicts.gated_delta_kernel,
-                gated_delta_checkpoint_kernel: kernel_verdicts.gated_delta_checkpoint_kernel,
-                gdn_decode_prework_kernel: kernel_verdicts.gdn_decode_prework_kernel,
-                optional_accelerators: accelerators_with(
-                    expert_kernels.sorted_shared_combination,
-                    (
-                        expert_kernels.sorted_expert_matmul,
-                        expert_kernels.sorted_expert_tiled,
-                    ),
-                    signed_rotation_kernel,
-                ),
-                sorted_expert_weighted_sum_kernel: expert_kernels.sorted_weighted_sum,
-                compiled_swiglu,
-                compiled_elementwise_graphs,
-                chunking,
-                inverse_linear_head_dimension_scale: invariant_linear_scales
-                    .inverse_linear_head_dimension_scale,
-                inverse_square_root_linear_head_dimension_scale: invariant_linear_scales
-                    .inverse_square_root_linear_head_dimension_scale,
-                query_normalization_scale_weight: invariant_linear_scales
-                    .query_normalization_scale_weight,
-                key_normalization_scale_weight: invariant_linear_scales
-                    .key_normalization_scale_weight,
-                layer_additions: RefCell::new(None),
-            },
+            base,
             direct_expert_fetching: DirectExpertFetching::open(expert_pager.as_ref()),
             expert_pager,
             dense_layer_streamer,
@@ -236,12 +187,66 @@ impl Qwen3_5Model {
             paged_forward_missing_route_collector:
                 crate::qwen3_5_text::PagedForwardMissingRouteCollector::default(),
             hot_expert_warm_slot_count: std::cell::Cell::new(0),
+            hot_expert_warm_slot_counts_by_layer: RefCell::new(Vec::new()),
+            hot_expert_warm_slot_budget_capacity_bytes: std::cell::Cell::new(0),
             optimistic_serving_history: Default::default(),
             request_expert_storage_read_tally: Default::default(),
             governed_memory: Default::default(),
             probed_prompt_layer_mlx_working_buffers: std::cell::Cell::new(None),
-            fused_jangtq2_gathered_projection_kernel: streaming_expert_budget
-                .fused_jangtq2_gathered_projection_kernel,
+            fused_jangtq2_gathered_projection_kernel,
+        }
+    }
+
+    fn assemble_model_base(
+        runtime: MlxRuntime,
+        chunking: super::TextModelChunkingConfiguration,
+        loaded_stages: LoadedModelStages,
+    ) -> Qwen3_5ModelBase {
+        let LoadedModelStages {
+            bound_sources,
+            astro_decoder_state_cache_layout,
+            ngram_table,
+            startup_kernels,
+            streaming_expert_budget,
+        } = loaded_stages;
+        let StartupKernelResources {
+            invariant_linear_scales,
+            kernel_verdicts,
+            compiled_swiglu,
+            compiled_elementwise_graphs,
+        } = startup_kernels;
+        Qwen3_5ModelBase {
+            runtime,
+            config: bound_sources.config,
+            astro_decoder_state_cache_layout,
+            weights: bound_sources.weights,
+            disk_embedding_rows: bound_sources.disk_embedding_rows,
+            ngram_table,
+            vision_model: bound_sources.vision_model,
+            memory_facts: RefCell::new(streaming_expert_budget.memory_facts),
+            gated_delta_kernel: kernel_verdicts.gated_delta_kernel,
+            gated_delta_checkpoint_kernel: kernel_verdicts.gated_delta_checkpoint_kernel,
+            gdn_decode_prework_kernel: kernel_verdicts.gdn_decode_prework_kernel,
+            optional_accelerators: accelerators_with(
+                bound_sources.expert_kernels.sorted_shared_combination,
+                (
+                    bound_sources.expert_kernels.sorted_expert_matmul,
+                    bound_sources.expert_kernels.sorted_expert_tiled,
+                ),
+                bound_sources.signed_rotation_kernel,
+            ),
+            sorted_expert_weighted_sum_kernel: bound_sources.expert_kernels.sorted_weighted_sum,
+            compiled_swiglu,
+            compiled_elementwise_graphs,
+            chunking,
+            inverse_linear_head_dimension_scale: invariant_linear_scales
+                .inverse_linear_head_dimension_scale,
+            inverse_square_root_linear_head_dimension_scale: invariant_linear_scales
+                .inverse_square_root_linear_head_dimension_scale,
+            query_normalization_scale_weight: invariant_linear_scales
+                .query_normalization_scale_weight,
+            key_normalization_scale_weight: invariant_linear_scales.key_normalization_scale_weight,
+            layer_additions: RefCell::new(None),
         }
     }
 }

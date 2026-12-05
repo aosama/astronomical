@@ -27,12 +27,24 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use runtime_integration::PositionalFileReadMetrics;
+use runtime_integration::{
+    PositionalFileReadMetrics, ResidentPayloadOverlay, ResidentPayloadSlice, RetainedEvaluatedArray,
+};
 
 use super::quantized_expert_manifest::{
     ExpertManifestError, QuantizedExpertPageManifest, QuantizedExpertShardManifest,
 };
 use mlx_bridge::MlxArray;
+
+/// Resident table tensors already sitting in `astro_expert_cache` that can
+/// fulfill matching expert rows from RAM instead of reading storage.
+pub struct ResidentTensorOverlay {
+    /// Evaluated, row-contiguous warm-table tensors keyed by `"<proj>.<param>"`
+    /// (matching `QuantizedExpertTensorRange::tensor_name`).
+    pub resident_arrays_by_tensor_name: HashMap<String, RetainedEvaluatedArray>,
+    /// `(global_expert_id, warm_table_slot)` pairs resident in those arrays.
+    pub resident_expert_slots: Vec<(usize, usize)>,
+}
 
 /// Loads only the validated tensor ranges described by one expert-page manifest.
 ///
@@ -43,15 +55,33 @@ pub fn load_quantized_expert_page(
     page_manifest: &QuantizedExpertPageManifest,
     expert_file_read_metrics: Option<Arc<PositionalFileReadMetrics>>,
 ) -> Result<HashMap<String, MlxArray>, ExpertManifestError> {
-    // One logical page may span several SafeTensors shards. Merge their tensors
-    // only after each shard has independently passed bounded-header construction.
-    // Duplicate names indicate an invalid manifest: silently replacing an array
-    // here could pair one projection's weight with another projection's metadata.
+    let (loaded_tensors, _) = load_quantized_expert_page_with_resident_overlay(
+        runtime,
+        page_manifest,
+        None,
+        expert_file_read_metrics,
+    )?;
+    Ok(loaded_tensors)
+}
+
+/// Like [`load_quantized_expert_page`], copying any expert rows present in
+/// `resident_overlay` directly from RAM and returning `(tensors, avoided_bytes)`.
+pub fn load_quantized_expert_page_with_resident_overlay(
+    runtime: &runtime_integration::MlxRuntime,
+    page_manifest: &QuantizedExpertPageManifest,
+    resident_overlay: Option<&ResidentTensorOverlay>,
+    expert_file_read_metrics: Option<Arc<PositionalFileReadMetrics>>,
+) -> Result<(HashMap<String, MlxArray>, u64), ExpertManifestError> {
     let mut loaded_tensors = HashMap::new();
+    let mut total_avoided_bytes = 0_u64;
     for source_manifest in &page_manifest.source_manifests {
+        let (shard_overlay, shard_avoided_bytes) =
+            build_shard_resident_overlay(page_manifest, source_manifest, resident_overlay)?;
+        total_avoided_bytes = total_avoided_bytes.saturating_add(shard_avoided_bytes);
         let shard_tensors = load_shard_manifest(
             runtime,
             source_manifest,
+            shard_overlay,
             expert_file_read_metrics.as_ref().map(Arc::clone),
         )?;
         for (tensor_name, tensor) in shard_tensors {
@@ -62,21 +92,80 @@ pub fn load_quantized_expert_page(
             }
         }
     }
-    Ok(loaded_tensors)
+    Ok((loaded_tensors, total_avoided_bytes))
+}
+
+fn build_shard_resident_overlay(
+    page_manifest: &QuantizedExpertPageManifest,
+    source_manifest: &QuantizedExpertShardManifest,
+    resident_overlay: Option<&ResidentTensorOverlay>,
+) -> Result<(ResidentPayloadOverlay, u64), ExpertManifestError> {
+    let Some(resident_overlay) = resident_overlay else {
+        return Ok((ResidentPayloadOverlay::default(), 0));
+    };
+    let page_expert_count = page_manifest.expert_ids.len();
+    if page_expert_count == 0 || resident_overlay.resident_expert_slots.is_empty() {
+        return Ok((ResidentPayloadOverlay::default(), 0));
+    }
+    let mut owners = Vec::new();
+    let mut slices = Vec::new();
+    let mut avoided_bytes = 0_u64;
+    for tensor_range in &source_manifest.tensor_ranges {
+        let Some(resident_array) = resident_overlay
+            .resident_arrays_by_tensor_name
+            .get(&tensor_range.tensor_name)
+        else {
+            continue;
+        };
+        if tensor_range.byte_count % page_expert_count != 0 {
+            continue;
+        }
+        let bytes_per_expert = tensor_range.byte_count / page_expert_count;
+        if bytes_per_expert == 0 {
+            continue;
+        }
+        let cloned_owner = RetainedEvaluatedArray::retain_from_shared(resident_array);
+        let owner_byte_len = cloned_owner.as_bytes().len();
+        let owner_index = owners.len();
+        let mut added_any_slice = false;
+        for &(expert_id, table_slot) in &resident_overlay.resident_expert_slots {
+            let Some(&page_slot_u32) = page_manifest.page_slot_by_global_expert_id.get(expert_id)
+            else {
+                continue;
+            };
+            if page_slot_u32 == u32::MAX {
+                continue;
+            }
+            let owner_byte_offset = table_slot.saturating_mul(bytes_per_expert);
+            if owner_byte_offset.saturating_add(bytes_per_expert) > owner_byte_len {
+                continue;
+            }
+            let virtual_payload_offset = tensor_range
+                .virtual_payload_offset
+                .saturating_add((page_slot_u32 as u64).saturating_mul(bytes_per_expert as u64));
+            slices.push(ResidentPayloadSlice {
+                virtual_payload_offset,
+                owner_index,
+                owner_byte_offset,
+                byte_count: bytes_per_expert,
+            });
+            avoided_bytes = avoided_bytes.saturating_add(bytes_per_expert as u64);
+            added_any_slice = true;
+        }
+        if added_any_slice {
+            owners.push(cloned_owner);
+        }
+    }
+    Ok((ResidentPayloadOverlay { slices, owners }, avoided_bytes))
 }
 
 fn load_shard_manifest(
     runtime: &runtime_integration::MlxRuntime,
     source_manifest: &QuantizedExpertShardManifest,
+    shard_resident_overlay: ResidentPayloadOverlay,
     expert_file_read_metrics: Option<Arc<PositionalFileReadMetrics>>,
 ) -> Result<HashMap<String, MlxArray>, ExpertManifestError> {
-    // The synthetic header names only selected tensors and rebases them into a
-    // dense virtual address space. `source_intervals` below is the translation
-    // table from that virtual space back to disjoint offsets in the real shard.
     let synthetic_header_bytes = source_manifest.rebased_safetensors_header()?;
-    // Open a fresh descriptor for this lazy load. The runtime retains the file for
-    // as long as arrays can still trigger reads, so this local variable going out
-    // of scope does not invalidate deferred MLX evaluation.
     let source_file = std::fs::File::open(&source_manifest.source_file).map_err(|source| {
         ExpertManifestError::SafetensorsHeader(
             super::safetensors_header::SafetensorsHeaderError::Io(source),
@@ -92,10 +181,11 @@ fn load_shard_manifest(
         })
         .collect();
     let load_result = runtime
-        .load_safetensors_from_bounded_ranges(
+        .load_safetensors_from_bounded_ranges_with_resident_overlay(
             source_file,
             synthetic_header_bytes,
             source_intervals,
+            shard_resident_overlay,
             source_manifest.payload_byte_count,
             expert_file_read_metrics,
         )

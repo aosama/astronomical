@@ -63,3 +63,4 @@ mod piece_read_pool;
 pub mod read_metrics;
 #[cfg(test)]
 mod read_metrics_tests;
+mod resident_payload_overlay;

@@ -1,0 +1,225 @@
+//! Where a streamed DFlash2 reply's time goes under a configured MLX memory
+//! limit with a cold `macos_file_cache` on the coding fixture (matching
+//! `cargo xtask measure-speed` prompts at temperature 0.7).
+
+use std::time::Duration;
+
+use ipc_protocol::RequestId;
+use model_serving::Qwen3_5TextEngineTestControls;
+use serial_test::serial;
+use tokio::time::timeout;
+
+use super::cold_macos_file_cache::ColdMacosFileCache;
+use super::streamed_reply_requests::{code_prompt_token_ids, last_reply_stage_counts};
+use crate::serving_acceptance::support::performance_attribution::{
+    GenerationSampling, PagingExperimentEngine, RequestAttribution, load_paging_experiment_engine,
+    run_generation_with_request_attribution,
+};
+
+const WARMUP_REQUEST_ID: RequestId = RequestId::new(98_901);
+const CALIBRATION_REQUEST_ID: RequestId = RequestId::new(98_902);
+const LONG_CODE_REQUEST_ID: RequestId = RequestId::new(98_903);
+const SHORT_CODE_REQUEST_ID: RequestId = RequestId::new(98_904);
+const WARMUP_PROMPT_TOKENS: usize = 500;
+const CALIBRATION_PROMPT_TOKENS: usize = 128;
+const LONG_PROMPT_TOKENS: usize = 5_000;
+const SHORT_PROMPT_TOKENS: usize = 128;
+const WARMUP_OUTPUT_TOKENS: u16 = 50;
+const CALIBRATION_OUTPUT_TOKENS: u16 = 200;
+const MEASURED_OUTPUT_TOKENS: u16 = 500;
+const BYTES_PER_GB: f64 = 1_073_741_824.0;
+const BYTES_PER_MIB: f64 = 1_048_576.0;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(240);
+
+#[tokio::test]
+#[ignore = "measures cold 10 GB prefill and steady-state DFlash2 decode stage breakdown on the coding fixture"]
+#[serial]
+async fn should_attribute_cold_dflash2_prefill_and_decode_stages_on_coding_fixture() {
+    timeout(PROBE_TIMEOUT, measure_cold_dflash2_stages())
+        .await
+        .expect("the cold DFlash2 stage breakdown probe must finish within 240 seconds");
+}
+
+async fn measure_cold_dflash2_stages() {
+    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
+    enable_draft_and_memory_logging();
+    let mut paging_engine = load_paging_experiment_engine("dflash2_10gb_load").await;
+    let cold_macos_file_cache = ColdMacosFileCache::start(&paging_engine.model_directory);
+    serve_chat_phase(
+        &mut paging_engine,
+        WARMUP_REQUEST_ID,
+        WARMUP_PROMPT_TOKENS,
+        WARMUP_OUTPUT_TOKENS,
+        "warmup",
+    )
+    .await;
+    serve_chat_phase(
+        &mut paging_engine,
+        CALIBRATION_REQUEST_ID,
+        CALIBRATION_PROMPT_TOKENS,
+        CALIBRATION_OUTPUT_TOKENS,
+        "calibration",
+    )
+    .await;
+    serve_and_report_phase(
+        &mut paging_engine,
+        LONG_CODE_REQUEST_ID,
+        LONG_PROMPT_TOKENS,
+        MEASURED_OUTPUT_TOKENS,
+        "long_code_5000",
+    )
+    .await;
+    serve_and_report_phase(
+        &mut paging_engine,
+        SHORT_CODE_REQUEST_ID,
+        SHORT_PROMPT_TOKENS,
+        MEASURED_OUTPUT_TOKENS,
+        "short_code",
+    )
+    .await;
+    eprintln!(
+        "[dflash2-10gb] macos_file_cache_sweeps={}",
+        cold_macos_file_cache.finish()
+    );
+}
+
+async fn serve_chat_phase(
+    paging_engine: &mut PagingExperimentEngine,
+    request_id: RequestId,
+    prompt_token_count: usize,
+    output_token_count: u16,
+    phase_name: &str,
+) -> Vec<u32> {
+    let prompt_token_ids = code_prompt_token_ids(
+        &paging_engine.model_directory,
+        request_id,
+        prompt_token_count,
+        output_token_count,
+    );
+    run_generation_with_request_attribution(
+        &mut paging_engine.engine,
+        request_id,
+        &prompt_token_ids,
+        phase_name,
+        output_token_count,
+        &paging_engine.end_of_sequence_token_ids,
+        GenerationSampling::SeededForCode,
+        RequestAttribution::Disabled,
+    )
+    .await
+}
+
+async fn serve_and_report_phase(
+    paging_engine: &mut PagingExperimentEngine,
+    request_id: RequestId,
+    prompt_token_count: usize,
+    output_token_count: u16,
+    phase_name: &str,
+) {
+    let _ = paging_engine
+        .engine
+        .take_direct_expert_fetch_counts_for_tests()
+        .await;
+    let evictions_before = paging_engine
+        .engine
+        .astro_expert_cache_statistics_for_tests()
+        .await
+        .expect("astro_expert_cache stats before")
+        .eviction_count;
+    let generated_tokens = serve_chat_phase(
+        paging_engine,
+        request_id,
+        prompt_token_count,
+        output_token_count,
+        phase_name,
+    )
+    .await;
+    report_phase_telemetry(
+        paging_engine,
+        phase_name,
+        generated_tokens.len(),
+        evictions_before,
+    )
+    .await;
+}
+
+async fn report_phase_telemetry(
+    paging_engine: &PagingExperimentEngine,
+    phase_name: &str,
+    reply_token_count: usize,
+    evictions_before: u64,
+) {
+    let stage_counts = last_reply_stage_counts(paging_engine).await;
+    let fetch_counts = paging_engine
+        .engine
+        .take_direct_expert_fetch_counts_for_tests()
+        .await
+        .expect("direct fetch counts");
+    let in_graph_counts = paging_engine
+        .engine
+        .in_graph_serving_counts_for_tests()
+        .await
+        .expect("in-graph counts");
+    let astro_expert_cache_statistics = paging_engine
+        .engine
+        .astro_expert_cache_statistics_for_tests()
+        .await
+        .expect("astro_expert_cache stats after");
+    let rounds = stage_counts.draft_round_count.max(1) as f64;
+    let tokens = reply_token_count.max(1) as f64;
+    eprintln!(
+        "[dflash2-10gb] phase={phase_name} reply_tokens={reply_token_count} forwards={} rows={} draft_rounds={} tokens_per_forward={:.2}",
+        stage_counts.reply_forward_count,
+        stage_counts.reply_row_count,
+        stage_counts.draft_round_count,
+        tokens / stage_counts.reply_forward_count.max(1) as f64,
+    );
+    eprintln!(
+        "[dflash2-10gb] phase={phase_name} per_round_ms: draft={:.2} verify={:.2} pick={:.2} keep={:.2} | lookup_read={:.2} lookup_bookkeeping={:.2} | evals(d/v/p/k)={:.1}/{:.1}/{:.1}/{:.1}",
+        stage_counts.draft_nanoseconds as f64 / 1e6 / rounds,
+        stage_counts.verify_nanoseconds as f64 / 1e6 / rounds,
+        stage_counts.pick_nanoseconds as f64 / 1e6 / rounds,
+        stage_counts.keep_nanoseconds as f64 / 1e6 / rounds,
+        stage_counts.lookup_storage_read_nanoseconds as f64 / 1e6 / rounds,
+        stage_counts.lookup_bookkeeping_nanoseconds() as f64 / 1e6 / rounds,
+        stage_counts.draft_blocking_evaluations as f64 / rounds,
+        stage_counts.verify_blocking_evaluations as f64 / rounds,
+        stage_counts.pick_blocking_evaluations as f64 / rounds,
+        stage_counts.keep_blocking_evaluations as f64 / rounds,
+    );
+    eprintln!(
+        "[dflash2-10gb] phase={phase_name} per_token_fetch: layers={:.1} experts={:.1} mib={:.1} read_ms={:.2} total_ms={:.2} table_refused={} | in_graph_cum: attempted={} refused={} grown={}",
+        fetch_counts.fetched_into_table_layer_count as f64 / tokens,
+        fetch_counts.fetched_into_table_expert_count as f64 / tokens,
+        fetch_counts.fetched_into_table_bytes as f64 / BYTES_PER_MIB / tokens,
+        fetch_counts.storage_read_nanoseconds as f64 / 1e6 / tokens,
+        fetch_counts.direct_fetch_nanoseconds as f64 / 1e6 / tokens,
+        fetch_counts.table_could_not_take_them_count,
+        in_graph_counts.attempted_token_count,
+        in_graph_counts.refused_token_count,
+        in_graph_counts.tables_grown_ahead_count,
+    );
+    eprintln!(
+        "[dflash2-10gb] phase={phase_name} astro_expert_cache: resident_experts={} resident_gb={:.2} warm_tables={} table_evictions={} hand_offs={:?}",
+        astro_expert_cache_statistics.entry_count,
+        astro_expert_cache_statistics.resident_payload_byte_count as f64 / BYTES_PER_GB,
+        astro_expert_cache_statistics.partial_layer_count,
+        astro_expert_cache_statistics
+            .eviction_count
+            .saturating_sub(evictions_before),
+        stage_counts.hand_offs,
+    );
+}
+
+fn enable_draft_and_memory_logging() {
+    let filter = tracing_subscriber::EnvFilter::new(
+        "qwen35::qwen3_5_text::inference_execution::draft_round_payoff=info,\
+         qwen35::qwen3_5_text::model::draft_round_costs=info,\
+         qwen35::qwen3_5_text::model::capacity_reporting=info,\
+         qwen35::qwen3_5_text::inference_execution::decode_expert_memory_handoff=info",
+    );
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .try_init();
+}

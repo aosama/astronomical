@@ -467,3 +467,46 @@ fn should_serve_a_block_of_rows_reading_each_missing_expert_once() {
         );
     }
 }
+
+#[test]
+#[file_serial]
+fn should_grow_into_partial_remaining_budget_so_next_lookup_does_not_refuse_would_grow() {
+    let ExpertStorage {
+        runtime,
+        plan,
+        filler,
+        expert_file: _expert_file,
+    } = expert_storage();
+    let mut astro_expert_cache = cache_holding_experts_zero_and_one(&runtime, 4);
+    let two_slot_bytes = astro_expert_cache.statistics().resident_payload_byte_count;
+    let one_slot_bytes = two_slot_bytes / 2;
+    // Leave budget for exactly ONE extra slot (3 total), fewer than the
+    // 4-slot free_slot_floor asked ahead of a multi-row verify pass.
+    astro_expert_cache.set_capacity(two_slot_bytes + one_slot_bytes);
+    assert!(
+        astro_expert_cache
+            .grow_table_ahead_of_lookups(&runtime, 0, 4, 4)
+            .expect("partial growth should succeed"),
+        "pre-forward growth must claim the affordable slot instead of refusing all-or-nothing"
+    );
+    assert_eq!(astro_expert_cache.table_slot_count(0), Some(3));
+    let mut table_slots = vec![[0xFF_u8; 4]; 2];
+    let read_through = astro_expert_cache
+        .read_route_through_table(
+            &runtime,
+            0,
+            plan.expert_capacity,
+            &assignments(&[2, 3]),
+            4,
+            &LayerSlotStorageFiller {
+                slot_filler: &filler,
+                layer_plan: &plan,
+            },
+            &mut table_slots,
+        )
+        .expect("the lookup runs");
+    assert!(
+        read_through.is_ok(),
+        "once remaining budget is claimed ahead of the forward, the lookup must not refuse with WouldGrow: {read_through:?}"
+    );
+}

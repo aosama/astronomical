@@ -2,14 +2,18 @@
 //! expert pages, so every read is tallied for the observed residency label
 //! and filed under the engine's real serving phase.
 
+use std::collections::HashMap;
+
 use super::streaming_model::Qwen3_5TextModel;
 use crate::PerformanceAttribution;
+use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
 use crate::qwen3_5_text::expert_streaming::ExpertPagingError;
 use crate::qwen3_5_text::expert_streaming::expert_pager::{
     Qwen3_5ExpertPager, Qwen3_5ExpertStreamingRequestShape, Qwen3_5PagedExpertWeights,
 };
-use engine_core::expert_paging::QuantizedExpertPageManifest;
+use engine_core::expert_paging::{QuantizedExpertPageManifest, ResidentTensorOverlay};
 use model_primitives::serving_phase::SessionStreamingPhase;
+use runtime_integration::RetainedEvaluatedArray;
 
 impl Qwen3_5TextModel {
     /// Streams the selected expert page from storage and records its payload
@@ -63,6 +67,70 @@ impl Qwen3_5TextModel {
         Ok((streamed_expert_weights, streamed_page_manifest))
     }
 
+    /// Streams a complete prefill expert page while copying any experts already
+    /// sitting in `astro_expert_cache` straight from RAM instead of re-reading
+    /// them from cold storage.
+    pub(super) fn stream_complete_expert_page_reusing_astro_expert_cache(
+        &self,
+        expert_pager: &Qwen3_5ExpertPager,
+        layer_index: usize,
+        expert_ids: &[usize],
+        request_shape: Qwen3_5ExpertStreamingRequestShape,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<(Qwen3_5PagedExpertWeights, QuantizedExpertPageManifest), ExpertPagingError> {
+        let resident_overlay = self.resident_overlay_for_layer(layer_index);
+        let serving_phase = self.current_serving_phase(request_shape.route_token_count);
+        let (streamed_expert_weights, streamed_page_manifest, avoided_resident_bytes) =
+            expert_pager.stream_selected_expert_page_from_ssd_with_overlay(
+                &self.runtime,
+                layer_index,
+                expert_ids,
+                resident_overlay.as_ref(),
+                request_shape,
+                serving_phase,
+                performance_attribution,
+            )?;
+        self.request_expert_storage_read_tally.record_streamed_page(
+            streamed_page_manifest
+                .payload_byte_count
+                .saturating_sub(avoided_resident_bytes),
+        );
+        if avoided_resident_bytes > 0 {
+            self.record_avoided_resident_page(avoided_resident_bytes, performance_attribution);
+        }
+        Ok((streamed_expert_weights, streamed_page_manifest))
+    }
+
+    fn resident_overlay_for_layer(&self, layer_index: usize) -> Option<ResidentTensorOverlay> {
+        let astro_expert_cache = self.astro_expert_cache.as_ref()?;
+        let borrowed_astro_expert_cache = astro_expert_cache.borrow();
+        let (resident_page, resident_expert_slots) =
+            borrowed_astro_expert_cache.resident_table_entries(layer_index)?;
+        let mut resident_arrays_by_tensor_name = HashMap::with_capacity(9);
+        for (projection_name, projection) in [
+            ("gate_proj", &resident_page.gate_projection),
+            ("up_proj", &resident_page.up_projection),
+            ("down_proj", &resident_page.down_projection),
+        ] {
+            let (packed_weight, quantization_scales, quantization_biases) =
+                quantized_projection_arrays(projection)?;
+            for (tensor_suffix, array) in [
+                ("weight", packed_weight),
+                ("scales", quantization_scales),
+                ("biases", quantization_biases),
+            ] {
+                resident_arrays_by_tensor_name.insert(
+                    format!("{projection_name}.{tensor_suffix}"),
+                    RetainedEvaluatedArray::retain_from(array).ok()?,
+                );
+            }
+        }
+        Some(ResidentTensorOverlay {
+            resident_arrays_by_tensor_name,
+            resident_expert_slots,
+        })
+    }
+
     /// The engine's serving phase at this storage read.
     ///
     /// The astro expert cache's demand phase is the real phase state: each request
@@ -109,5 +177,23 @@ fn fallback_serving_phase_from_route_token_count(route_token_count: i32) -> Sess
         SessionStreamingPhase::Prefill
     } else {
         SessionStreamingPhase::Decode
+    }
+}
+
+fn quantized_projection_arrays(
+    projection: &Qwen3_5AffineWeights,
+) -> Option<(
+    &mlx_bridge::MlxArray,
+    &mlx_bridge::MlxArray,
+    &mlx_bridge::MlxArray,
+)> {
+    match projection {
+        Qwen3_5AffineWeights::Quantized {
+            packed_weight,
+            quantization_scales,
+            quantization_biases,
+            ..
+        } => Some((packed_weight, quantization_scales, quantization_biases)),
+        _ => None,
     }
 }

@@ -1529,5 +1529,12 @@ test-neural-engine-real-model = "test --release --no-fail-fast -p astronomical-a
 # runs only what is not #[ignore]d.
 test-neural-engine = "test --no-fail-fast -p neural-engine --all-targets"
 
+# Cold 10 GB DFlash2 stage breakdown on the coding fixture (long 5,000-token
+# prompt and short prompt, temperature 0.7): attributes draft, verify, pick,
+# keep, lookup read/bookkeeping, eval counts, and `astro_expert_cache` state
+# while sweeping `macos_file_cache`. Pass `--configuration PATH` naming the
+# model directory and `maximum_mlx_memory_gigabytes`.
+measure-dflash2-10gb-stage-breakdown = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter should_attribute_cold_dflash2_prefill_and_decode_stages_on_coding_fixture"
+
 
 

@@ -357,7 +357,7 @@ impl Qwen3_5Model {
     /// The rule a fetch from the model's thread applies: a layer the reply's
     /// plan keeps nothing new on is not refilled behind it.
     pub(super) fn keeps_reply_experts_on(&self, layer_index: usize) -> bool {
-        self.hot_expert_warm_slot_count() > 0
+        self.hot_expert_warm_slot_count_for_layer(layer_index) > 0
             && should_commit_mandatory_routed_page(
                 1,
                 true,
@@ -389,21 +389,33 @@ impl Qwen3_5Model {
         let Some((astro_expert_cache, expert_pager)) = self.expert_tables_and_pager() else {
             return;
         };
-        let warm_slot_count = self.hot_expert_warm_slot_count();
         let experts_per_token =
             usize::try_from(self.config.experts_per_token()).unwrap_or(usize::MAX);
         let free_slot_floor = experts_per_token.saturating_mul(reply_row_count);
+        let mut grew_any_table = false;
         for (layer_index, layer_plan) in expert_pager.layer_plans().iter().enumerate() {
             if !self.keeps_reply_experts_on(layer_index) {
                 continue;
             }
+            let warm_slot_count = self.hot_expert_warm_slot_count_for_layer(layer_index);
             let growth = astro_expert_cache.borrow_mut().grow_table_ahead_of_lookups(
                 &self.runtime,
                 layer_index,
                 warm_slot_count.min(layer_plan.expert_capacity),
                 free_slot_floor,
             );
+            if matches!(growth, Ok(true)) {
+                grew_any_table = true;
+            }
             self.count_table_growth(layer_index, growth);
+        }
+        // Pre-forward table growth allocates a temporary replacement buffer
+        // beside the old table and drops the old table synchronously before the
+        // forward graph is built. Resetting peak here prevents that one-time
+        // resize transient from being permanently charged to decode
+        // `mlx_working_buffer_bytes` (and doubled into `mlx_buffer_cache_bytes`).
+        if grew_any_table {
+            let _ = self.runtime.reset_peak_memory();
         }
     }
 
@@ -431,9 +443,10 @@ impl Qwen3_5Model {
         };
         let mut state_before_exact_rerun = None;
         loop {
-            if state_before_in_graph_attempt.is_some() {
-                self.begin_in_graph_forward(reply_row_count);
-            }
+            self.prepare_reply_rows_attempt(
+                state_before_in_graph_attempt.is_some(),
+                reply_row_count,
+            );
             self.reply_measurement
                 .stage_tally
                 .record_forward(reply_row_count);
@@ -457,6 +470,22 @@ impl Qwen3_5Model {
             };
             state_before_exact_rerun =
                 self.restore_for_exact_rerun(request_decoder_state, state_before)?;
+        }
+    }
+
+    /// Prepares the tables for one attempt of `reply_row_count` reply rows:
+    /// opens an in-graph window or grows undersized tables ahead of an exact
+    /// reply forward so mid-forward table-copy transients do not inflate decode
+    /// `mlx_working_buffer_bytes`.
+    fn prepare_reply_rows_attempt(&self, is_in_graph_attempt: bool, reply_row_count: usize) {
+        if is_in_graph_attempt {
+            self.begin_in_graph_forward(reply_row_count);
+        } else if self
+            .in_graph_table_serving()
+            .grows_tables_ahead_of_lookups
+            .get()
+        {
+            self.grow_tables_ahead_of_lookups(reply_row_count);
         }
     }
 
@@ -519,7 +548,9 @@ impl Qwen3_5Model {
                 Arc::clone(&in_graph_serving.window),
                 layer_index,
                 InGraphLookupTable {
-                    warm_slot_count: self.hot_expert_warm_slot_count().min(expert_capacity),
+                    warm_slot_count: self
+                        .hot_expert_warm_slot_count_for_layer(layer_index)
+                        .min(expert_capacity),
                     slot_count_when_built: partly_held_table.slot_count,
                 },
                 Arc::clone(&outcome),

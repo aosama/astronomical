@@ -106,20 +106,24 @@ impl Qwen3_5EngineState {
     }
 
     /// Tells the memory governor a request starts reading its prompt, in
-    /// spans of at most the configured chunk.
+    /// spans of at most the configured chunk or the prompt itself when shorter.
     fn govern_request_start(&self, inference_request: &TextInferenceRequest) {
         let Some(model) = self.core.model.as_ref() else {
             return;
         };
-        model.govern_request_start(
-            u64::try_from(inference_request.input_token_ids().len()).unwrap_or(u64::MAX),
-            u32::try_from(
-                self.core
-                    .prompt_processing_chunk_sizer
-                    .maximum_prompt_processing_chunk_size_tokens(),
-            )
-            .unwrap_or(u32::MAX),
-        );
+        let prompt_token_count =
+            u64::try_from(inference_request.input_token_ids().len()).unwrap_or(u64::MAX);
+        let maximum_chunk_tokens = u32::try_from(
+            self.core
+                .prompt_processing_chunk_sizer
+                .maximum_prompt_processing_chunk_size_tokens(),
+        )
+        .unwrap_or(u32::MAX);
+        let effective_span_token_count =
+            u32::try_from(prompt_token_count.min(u64::from(maximum_chunk_tokens)))
+                .unwrap_or(maximum_chunk_tokens)
+                .max(1);
+        model.govern_request_start(prompt_token_count, effective_span_token_count);
     }
 
     /// Builds the request's thinking-budget state machine through the shared

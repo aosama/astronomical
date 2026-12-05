@@ -255,6 +255,7 @@ impl Qwen3_5Model {
             serving_phase,
             performance_attribution,
         )?;
+        self.note_operation_local_streamed_page_bytes(streamed_manifest.payload_byte_count);
         if let Some(astro_expert_cache) = self.astro_expert_cache.as_ref() {
             astro_expert_cache.borrow_mut().record_disk_load(
                 complete_expert_ids.len(),
@@ -322,14 +323,10 @@ impl Qwen3_5Model {
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<(Qwen3_5PagedExpertWeights, QuantizedExpertPageManifest), TextExecutionError> {
         let expert_capacity = expert_pager.layer_plan(layer_index)?.expert_capacity;
-        // Multi-token chunks consult the warm table before touching storage:
-        // streaming only the route's missing experts and growing the table
-        // turns every later chunk into a table hit. Streaming the whole union
-        // re-read experts already in RAM on every chunk — the 2026-10-23
-        // flights held ~17 GB of partial tables yet still read 27.8 GB per
-        // request. When the plan funds the layer's complete claim, the first
-        // read extends to every non-resident expert. A ceiling that refuses
-        // that insert is remembered, and later chunks read only routed misses.
+        // Multi-token chunks consult the warm table before touching storage so
+        // only missing experts stream and later chunks hit the table. When the
+        // plan funds the complete layer, the first read extends to all
+        // non-resident experts; a refused completion falls back to routed misses.
         if route_token_count > 1
             && let Some(warm_table_page) = self.serve_multi_token_route_from_warm_table(
                 expert_pager,
@@ -353,12 +350,13 @@ impl Qwen3_5Model {
             },
             performance_attribution,
         )?;
+        self.note_operation_local_streamed_page_bytes(streamed_manifest.payload_byte_count);
         if let Some(astro_expert_cache) = self.astro_expert_cache.as_ref() {
             astro_expert_cache.borrow_mut().record_disk_load(
                 routed_expert_ids.len(),
                 streamed_manifest.source_manifests.len(),
             );
-            let warm_slot_count = self.hot_expert_warm_slot_count();
+            let warm_slot_count = self.hot_expert_warm_slot_count_for_layer(layer_index);
             let (resident_expert_count, layer_has_complete_table) = {
                 let borrowed_astro_expert_cache = astro_expert_cache.borrow();
                 (
@@ -547,6 +545,7 @@ impl Qwen3_5Model {
             },
             performance_attribution,
         )?;
+        self.note_operation_local_streamed_page_bytes(streamed_manifest.payload_byte_count);
         let Some(astro_expert_cache) = self.astro_expert_cache.as_ref() else {
             return Ok((streamed_weights, streamed_manifest));
         };
@@ -616,6 +615,7 @@ impl Qwen3_5Model {
         // the attribution counter and the session counter equal, where the
         // session side previously missed these covered routes entirely
         // (issue #1715).
+        self.note_operation_local_streamed_page_bytes(subset_page.1.payload_byte_count);
         self.record_avoided_resident_page(
             subset_page.1.payload_byte_count,
             performance_attribution,

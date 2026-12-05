@@ -8,6 +8,7 @@ use super::astro_expert_cache_tests::{
 };
 use super::*;
 use crate::astro_expert_cache::test_expert_page::{TestAstroExpertCache, TestExpertPage};
+use engine_core::expert_paging::ExpertWeightPage;
 // Both tests sample the process-global MLX allocator (active-memory bytes)
 // and assert exact deltas with a tight slack. serial_test's lock does not
 // fence unannotated tests, so serializing only these two is not enough:
@@ -186,4 +187,31 @@ fn should_leave_an_astro_expert_cache_that_read_nothing_at_zero_reads() {
     let mut astro_expert_cache = TestAstroExpertCache::new(1);
     astro_expert_cache.forget_disk_loads_made_while_loading();
     assert_eq!(astro_expert_cache.statistics().disk_page_load_count, 0);
+}
+
+#[test]
+#[serial_test::file_serial]
+fn should_evict_cheaper_table_before_expensive_table_on_equal_occupancy() {
+    let runtime = test_runtime();
+    let mut astro_expert_cache = TestAstroExpertCache::new(2);
+    astro_expert_cache.set_capacity(1024 * 1024 * 1024);
+    // Layer 0 is expensive (wide 2048 elements/expert), layer 1 is cheaper (512 elements/expert),
+    // both holding exactly 2 experts.
+    let expensive_layer_weights = TestExpertPage::filled(&runtime, 2, 2048);
+    let cheaper_layer_weights = TestExpertPage::filled(&runtime, 2, 512);
+    astro_expert_cache
+        .insert_streamed_experts(&runtime, 0, &[1, 2], &expensive_layer_weights, &[], 8)
+        .expect("expensive layer seats");
+    astro_expert_cache
+        .insert_streamed_experts(&runtime, 1, &[1, 2], &cheaper_layer_weights, &[], 8)
+        .expect("cheaper layer seats");
+    let expensive_table_bytes = expensive_layer_weights.resident_payload_byte_count();
+
+    // Trim to exactly the expensive table's bytes: tie-break must evict the cheaper layer 1
+    // rather than dropping expensive layer 0 first.
+    let reclamation = astro_expert_cache.set_capacity(expensive_table_bytes);
+
+    assert_eq!(reclamation.released_partial_layer_count, 1);
+    assert_eq!(astro_expert_cache.occupied_slot_count(0), 2);
+    assert_eq!(astro_expert_cache.occupied_slot_count(1), 0);
 }

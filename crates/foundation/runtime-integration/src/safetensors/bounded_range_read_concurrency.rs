@@ -6,25 +6,22 @@
 //! pointer MLX passed to the vtable callback), so it cannot copy into an
 //! intermediate buffer first. Every worker therefore reads positionally
 //! straight into a disjoint slice of that destination, and the callback does
-//! not return until every worker is done with it. Two shapes of parallelism
-//! follow:
-//!
-//! - **One large interval** is partitioned across scoped workers
-//!   (`read_source_interval`); `thread::scope` joins them before returning.
-//! - **One span made of many intervals** — MLX asks for one span per tensor,
-//!   and a routed page's span holds one interval per run of selected
-//!   experts — has its pieces read by the calling thread plus long-lived
-//!   threads of `piece_read_pool` (`read_source_pieces`), whose completion
-//!   guard waits for every piece before returning.
+//! not return until every worker is done with it. Every span is partitioned
+//! into flat contiguous pieces (splitting any interval larger than
+//! `LARGE_INTERVAL_SLICE_BYTES` = 4 MiB) and read by the calling thread plus
+//! long-lived threads of `PIECE_READ_POOL` (`read_source_pieces`), whose
+//! completion guard waits for every piece before returning.
 //!
 //! # The measured numbers behind the constants
 //!
 //! Both constants below are conclusions, not guesses (measured on Apple
 //! Silicon with direct-MLX streaming probes):
 //!
-//! - `PARALLEL_READ_MINIMUM_BYTES` (32 MiB, MLX's own threshold with four
-//!   readers): matching the boundary avoids paying thread setup for routed
-//!   expert pages while retaining large-layer parallelism.
+//! - `LARGE_INTERVAL_SLICE_BYTES` (4 MiB): flat partitioning through the
+//!   long-lived `PIECE_READ_POOL` avoids `thread::scope` spawns while feeding
+//!   the NVMe queue with deep 4 MiB parallel positional reads, including
+//!   partial-layer prefill spans split around resident `astro_expert_cache`
+//!   RAM overlay slices.
 //! - `MAXIMUM_CONCURRENT_POSITIONAL_READ_COUNT` = 16: four concurrent
 //!   positional reads cap unpressured expert streaming at roughly 14 GB/s
 //!   while sixteen reach roughly 23 GB/s, and under seated-expert memory
@@ -54,10 +51,12 @@ pub(super) use super::piece_read_pool::SourcePiece;
 use super::piece_read_pool::{PieceReadPool, read_pieces_with_pool_helpers};
 use crate::safetensors::read_metrics::PositionalFileReadMetrics;
 
-// MLX's path reader uses this threshold and four readers. Matching the threshold
-// boundary keeps one routed interval on a single read while retaining
-// large-layer parallelism.
-const PARALLEL_READ_MINIMUM_BYTES: usize = 1 << 25;
+// Partition large contiguous tensor reads into ~4 MiB pieces on the long-lived
+// `PIECE_READ_POOL` (up to 16 workers) instead of spawning 5 scoped threads at
+// 32 MiB. A 134 MiB 4-bit expert weight tensor now saturates all 16 NVMe
+// queues with zero OS thread spawn overhead, and 8.4 MiB scale/bias tensors
+// read across 3 queues instead of 1.
+const PARALLEL_READ_MINIMUM_BYTES: usize = 1 << 22;
 // See the module documentation for the measurements behind this value.
 const MAXIMUM_CONCURRENT_POSITIONAL_READ_COUNT: usize = 16;
 static POSITIONAL_READ_CONCURRENCY_LIMITER: OnceLock<PositionalReadConcurrencyLimiter> =
@@ -114,64 +113,52 @@ impl Drop for PositionalReadPermit<'_> {
     }
 }
 
-/// Reads one source interval, partitioning large spans across scoped workers.
-///
-/// Returns `true` only when every partition read exactly; a single failed
-/// partition fails the whole interval so the caller can latch its error
-/// state, and a panicked partition worker is reported as a failed read
-/// (`unwrap_or(false)`) rather than propagated. Small spans take the direct
-/// path — the partitioning and permit machinery would cost more than the read
-/// itself.
+/// Splits any piece larger than `PARALLEL_READ_MINIMUM_BYTES` into flat
+/// sub-pieces so both single-interval and multi-interval spans saturate the
+/// long-lived `PIECE_READ_POOL` in one non-nested pass with zero thread spawns.
+fn partition_large_pieces<'destination>(
+    source_pieces: Vec<SourcePiece<'destination>>,
+    maximum_read_concurrency: usize,
+) -> Vec<SourcePiece<'destination>> {
+    let mut flat_pieces = Vec::with_capacity(source_pieces.len());
+    for source_piece in source_pieces {
+        let partition_count = source_piece
+            .destination
+            .len()
+            .div_ceil(PARALLEL_READ_MINIMUM_BYTES)
+            .min(maximum_read_concurrency);
+        if partition_count <= 1 {
+            flat_pieces.push(source_piece);
+            continue;
+        }
+        let bytes_per_partition = source_piece.destination.len().div_ceil(partition_count);
+        let mut current_offset = source_piece.source_file_offset;
+        for destination_partition in source_piece.destination.chunks_mut(bytes_per_partition) {
+            let partition_len = destination_partition.len();
+            flat_pieces.push(SourcePiece {
+                destination: destination_partition,
+                source_file_offset: current_offset,
+            });
+            current_offset += partition_len as u64;
+        }
+    }
+    flat_pieces
+}
+
+/// Performs one permit-bounded positional read with metrics.
+#[cfg(test)]
 pub(super) fn read_source_interval(
     source_file: &File,
     destination: &mut [u8],
     source_offset: u64,
     positional_file_read_metrics: Option<&PositionalFileReadMetrics>,
 ) -> bool {
-    let read_partition_count = destination
-        .len()
-        .div_ceil(PARALLEL_READ_MINIMUM_BYTES)
-        .min(positional_read_concurrency_limiter().maximum_concurrent_read_count);
-    if read_partition_count <= 1 {
-        return measure_source_read(
-            source_file,
-            destination,
-            source_offset,
-            positional_file_read_metrics,
-        );
-    }
-
-    let bytes_per_partition = destination.len().div_ceil(read_partition_count);
-    thread::scope(|scope| {
-        // Each worker reads its slice positionally; `scope` joins them all
-        // before the destination escapes this function back to the vtable
-        // caller, which is what makes borrowing MLX's storage sound.
-        let partition_read_tasks = destination
-            .chunks_mut(bytes_per_partition)
-            .enumerate()
-            .map(|(partition_index, destination_partition)| {
-                let partition_source_offset =
-                    source_offset + (partition_index * bytes_per_partition) as u64;
-                scope.spawn(move || {
-                    measure_source_read(
-                        source_file,
-                        destination_partition,
-                        partition_source_offset,
-                        positional_file_read_metrics,
-                    )
-                })
-            })
-            .collect::<Vec<_>>();
-        // fold, not all(): every spawned read task must be joined even when
-        // one already failed — all() short-circuits and would leak the
-        // remaining threads unjoined.
-        #[allow(clippy::unnecessary_fold)]
-        partition_read_tasks
-            .into_iter()
-            .fold(true, |all_reads_succeeded, read_task| {
-                read_task.join().unwrap_or(false) && all_reads_succeeded
-            })
-    })
+    measure_source_read(
+        source_file,
+        destination,
+        source_offset,
+        positional_file_read_metrics,
+    )
 }
 
 /// Performs one permit-bounded positional read with metrics.
@@ -222,14 +209,14 @@ pub(super) fn read_source_pieces(
     source_pieces: Vec<SourcePiece<'_>>,
     positional_file_read_metrics: Option<&PositionalFileReadMetrics>,
 ) -> bool {
-    let worker_count = piece_worker_count(
-        source_pieces.len(),
-        positional_read_concurrency_limiter().maximum_concurrent_read_count,
-    );
+    let maximum_read_concurrency =
+        positional_read_concurrency_limiter().maximum_concurrent_read_count;
+    let flat_pieces = partition_large_pieces(source_pieces, maximum_read_concurrency);
+    let worker_count = piece_worker_count(flat_pieces.len(), maximum_read_concurrency);
     if worker_count <= 1 {
         let mut all_pieces_read = true;
-        for source_piece in source_pieces {
-            all_pieces_read &= read_source_interval(
+        for source_piece in flat_pieces {
+            all_pieces_read &= measure_source_read(
                 source_file,
                 source_piece.destination,
                 source_piece.source_file_offset,
@@ -238,14 +225,14 @@ pub(super) fn read_source_pieces(
         }
         return all_pieces_read;
     }
-    PIECE_READ_POOL.start_once(positional_read_concurrency_limiter().maximum_concurrent_read_count);
+    PIECE_READ_POOL.start_once(maximum_read_concurrency);
     read_pieces_with_pool_helpers(
         &PIECE_READ_POOL,
         source_file,
-        source_pieces,
+        flat_pieces,
         positional_file_read_metrics,
         worker_count - 1,
-        read_source_interval,
+        measure_source_read,
     )
 }
 

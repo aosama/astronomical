@@ -25,6 +25,10 @@ pub(super) struct AccountInputs {
     /// What the system's wired ceiling asks to be left unused; see
     /// `system_wired_ceiling`.
     pub(super) system_wired_reserve_bytes: u64,
+    /// Optional tighter stream-slot bound for a short prompt that does not
+    /// stream complete layers with read-ahead. Never exceeds the model's
+    /// full `reading_prompt_stream_slot_bytes`.
+    pub(super) prompt_stream_slot_bytes_override: Option<u64>,
 }
 
 /// Every account under the limit at one instant.
@@ -124,7 +128,19 @@ pub(super) const fn compose_accounts(account_inputs: AccountInputs) -> LedgerAcc
         .saturating_add(account_inputs.context_bytes)
         .saturating_add(account_inputs.lease_bytes)
         .saturating_add(margin_bytes);
-    let stream_slot_bytes = model_shape.stream_slot_bytes_for(account_inputs.phase);
+    let stream_slot_bytes = match (
+        account_inputs.phase,
+        account_inputs.prompt_stream_slot_bytes_override,
+    ) {
+        (LedgerPhase::ReadingPrompt { .. }, Some(override_bytes)) => {
+            if override_bytes < model_shape.reading_prompt_stream_slot_bytes {
+                override_bytes
+            } else {
+                model_shape.reading_prompt_stream_slot_bytes
+            }
+        }
+        _ => model_shape.stream_slot_bytes_for(account_inputs.phase),
+    };
     let mut accounts = LedgerAccounts {
         limit_bytes: account_inputs.limit_bytes,
         core_weight_bytes: model_shape.core_weight_bytes,
@@ -148,7 +164,7 @@ pub(super) const fn compose_accounts(account_inputs: AccountInputs) -> LedgerAcc
     accounts.mlx_working_buffer_bytes = mlx_working_buffer_bytes;
     let needed_before_optional_room_bytes = fixed_bytes.saturating_add(mlx_working_buffer_bytes);
     // The reserve comes first: room that is not kept wired is no use to the
-    // buffer cache either.
+    // `mlx_buffer_cache` either.
     accounts.system_wired_reserve_bytes = fitting_optional_room_bytes(
         account_inputs.system_wired_reserve_bytes,
         accounts.limit_bytes,
@@ -185,13 +201,13 @@ pub(super) const fn compose_accounts(account_inputs: AccountInputs) -> LedgerAcc
 ///
 /// When a reply step finishes, MLX keeps its buffers in the
 /// `mlx_buffer_cache` and hands them to the next layer, which asks for the
-/// same sizes. MLX releases cached buffers once memory in use plus the cache
-/// reaches its collection line, so a plan that fills the limit with kept
-/// experts leaves the cache empty and every token allocates its buffers
-/// afresh. Measured on a 48 GB Mac: a 122B model replied at 28 to 30 tokens
-/// per second with room for the cache and at 10 to 11 without it. One reply
-/// step's working buffers is what one layer hands to the next, so that is
-/// the room set aside.
+/// same sizes. MLX releases cached buffers once memory in use plus the
+/// `mlx_buffer_cache` reaches its collection line, so a plan that fills the
+/// limit with kept experts leaves the `mlx_buffer_cache` empty and every token
+/// allocates its buffers afresh. Measured on a 48 GB Mac: a 122B model replied
+/// at 28 to 30 tokens per second with room for the `mlx_buffer_cache` and at
+/// 10 to 11 without it. One reply step's working buffers is what one layer
+/// hands to the next, so that is the room set aside.
 ///
 /// Reading a prompt sets nothing aside yet: its working buffers are many
 /// times larger, and what they would cost the prompt's kept layers has not

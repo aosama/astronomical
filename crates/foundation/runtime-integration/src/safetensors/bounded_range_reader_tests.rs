@@ -1,8 +1,13 @@
 //! Span planning for the bounded multi-range reader: how one virtual span
 //! MLX asks for is cut into per-interval source reads.
 
+use super::super::resident_payload_overlay::{
+    claim_disjoint_piece_destinations, validate_resident_overlay, validate_resident_overlay_slices,
+};
 use super::{IntervalPiece, plan_interval_pieces};
-use crate::safetensors::lazy_map::BoundedReadInterval;
+use crate::safetensors::lazy_map::{
+    BoundedReadInterval, ResidentPayloadOverlay, ResidentPayloadSlice,
+};
 
 /// Three intervals tiling a 60-byte virtual payload from scattered source
 /// offsets, the shape a routed page of three experts produces.
@@ -110,4 +115,122 @@ fn should_end_a_span_exactly_on_an_interval_boundary() {
     let interval_pieces =
         plan_interval_pieces(&three_scattered_intervals(), 0, 20, 20).expect("the span is covered");
     assert_eq!(piece_triples(&interval_pieces), vec![(0, 20, 5_000)]);
+}
+
+#[test]
+fn should_claim_disjoint_destinations_skipping_resident_gaps() {
+    let mut destination = vec![0xAA_u8; 32];
+    let file_pieces = vec![
+        IntervalPiece {
+            destination_offset: 0,
+            byte_count: 6,
+            source_file_offset: 100,
+        },
+        IntervalPiece {
+            destination_offset: 14,
+            byte_count: 8,
+            source_file_offset: 200,
+        },
+        IntervalPiece {
+            destination_offset: 28,
+            byte_count: 4,
+            source_file_offset: 300,
+        },
+    ];
+    let claimed = claim_disjoint_piece_destinations(&mut destination, &file_pieces);
+    assert_eq!(claimed.len(), 3);
+    assert_eq!(claimed[0].source_file_offset, 100);
+    assert_eq!(claimed[0].destination.len(), 6);
+    assert_eq!(claimed[1].source_file_offset, 200);
+    assert_eq!(claimed[1].destination.len(), 8);
+    assert_eq!(claimed[2].source_file_offset, 300);
+    assert_eq!(claimed[2].destination.len(), 4);
+}
+
+#[test]
+fn should_accept_empty_resident_overlay_and_drop_zero_byte_slices() {
+    let overlay = ResidentPayloadOverlay {
+        slices: vec![ResidentPayloadSlice {
+            virtual_payload_offset: 0,
+            owner_index: 99,
+            owner_byte_offset: 0,
+            byte_count: 0,
+        }],
+        owners: Vec::new(),
+    };
+    let validated = validate_resident_overlay(overlay, 64).expect("empty overlay should validate");
+    assert!(validated.slices.is_empty());
+}
+
+#[test]
+fn should_reject_resident_overlay_slice_with_missing_owner() {
+    let overlay = ResidentPayloadOverlay {
+        slices: vec![ResidentPayloadSlice {
+            virtual_payload_offset: 0,
+            owner_index: 0,
+            owner_byte_offset: 0,
+            byte_count: 16,
+        }],
+        owners: Vec::new(),
+    };
+    assert!(validate_resident_overlay(overlay, 64).is_err());
+}
+
+#[test]
+fn should_sort_valid_disjoint_resident_overlay_slices_by_virtual_offset() {
+    let mut slices = vec![
+        ResidentPayloadSlice {
+            virtual_payload_offset: 32,
+            owner_index: 0,
+            owner_byte_offset: 16,
+            byte_count: 16,
+        },
+        ResidentPayloadSlice {
+            virtual_payload_offset: 0,
+            owner_index: 0,
+            owner_byte_offset: 0,
+            byte_count: 16,
+        },
+    ];
+    validate_resident_overlay_slices(&mut slices, &[32], 64).expect("disjoint overlay validates");
+    assert_eq!(slices.len(), 2);
+    assert_eq!(slices[0].virtual_payload_offset, 0);
+    assert_eq!(slices[1].virtual_payload_offset, 32);
+}
+
+#[test]
+fn should_reject_overlapping_and_out_of_bounds_resident_overlay_slices() {
+    let mut overlapping_slices = vec![
+        ResidentPayloadSlice {
+            virtual_payload_offset: 0,
+            owner_index: 0,
+            owner_byte_offset: 0,
+            byte_count: 20,
+        },
+        ResidentPayloadSlice {
+            virtual_payload_offset: 16,
+            owner_index: 0,
+            owner_byte_offset: 0,
+            byte_count: 16,
+        },
+    ];
+    assert!(validate_resident_overlay_slices(&mut overlapping_slices, &[32], 64).is_err());
+
+    let mut out_of_virtual_bounds_slices = vec![ResidentPayloadSlice {
+        virtual_payload_offset: 56,
+        owner_index: 0,
+        owner_byte_offset: 0,
+        byte_count: 16,
+    }];
+    assert!(
+        validate_resident_overlay_slices(&mut out_of_virtual_bounds_slices, &[32], 64).is_err()
+    );
+
+    let mut out_of_owner_bounds_slices = vec![ResidentPayloadSlice {
+        virtual_payload_offset: 0,
+        owner_index: 0,
+        owner_byte_offset: 20,
+        byte_count: 16,
+    }];
+    assert!(validate_resident_overlay_slices(&mut out_of_owner_bounds_slices, &[32], 64).is_err());
 }

@@ -21,7 +21,7 @@ use std::fs::File;
 
 use crate::{
     BoundedReadInterval, MlxRuntime, MlxRuntimeError, MlxSafetensors, PositionalFileReadMetrics,
-    SafetensorsLoadResult,
+    ResidentPayloadOverlay, SafetensorsLoadResult,
 };
 use mlx_bridge::MlxStream;
 
@@ -55,14 +55,34 @@ impl MlxRuntime {
         total_payload_bytes: u64,
         expert_file_read_metrics: Option<std::sync::Arc<PositionalFileReadMetrics>>,
     ) -> Result<SafetensorsLoadResult, MlxRuntimeError> {
-        // A dedicated CPU stream keeps header materialization off the
-        // graphics-processor stream; no kernel work is needed to interpret
-        // safetensors bytes.
-        let stream = MlxStream::default_cpu()?;
-        crate::safetensors::lazy_map::load_safetensors_from_bounded_ranges(
+        self.load_safetensors_from_bounded_ranges_with_resident_overlay(
             source_file,
             synthetic_header_bytes,
             intervals,
+            ResidentPayloadOverlay::default(),
+            total_payload_bytes,
+            expert_file_read_metrics,
+        )
+    }
+
+    /// Like [`Self::load_safetensors_from_bounded_ranges`], copying any virtual
+    /// sub-ranges present in `resident_overlay` directly from RAM and reading
+    /// only the uncovered bytes from `source_file`.
+    pub fn load_safetensors_from_bounded_ranges_with_resident_overlay(
+        &self,
+        source_file: File,
+        synthetic_header_bytes: Vec<u8>,
+        intervals: Vec<BoundedReadInterval>,
+        resident_overlay: ResidentPayloadOverlay,
+        total_payload_bytes: u64,
+        expert_file_read_metrics: Option<std::sync::Arc<PositionalFileReadMetrics>>,
+    ) -> Result<SafetensorsLoadResult, MlxRuntimeError> {
+        let stream = MlxStream::default_cpu()?;
+        crate::safetensors::lazy_map::load_safetensors_from_bounded_ranges_with_resident_overlay(
+            source_file,
+            synthetic_header_bytes,
+            intervals,
+            resident_overlay,
             total_payload_bytes,
             &stream,
             expert_file_read_metrics,

@@ -88,15 +88,45 @@ impl Qwen3_5EngineState {
             model,
             usize::try_from(model.config.experts_per_token()).unwrap_or(1),
         );
-        let hot_expert_warm_slot_count = decode_warm_slot_count(model);
-        model.set_hot_expert_warm_slot_count(hot_expert_warm_slot_count);
-        tracing::info!(
-            request_id = request_id.value(),
-            hot_expert_warm_slot_count,
-            "decode hot-expert warm capacity decided at handoff"
-        );
+        install_and_rebalance_decode_warm_slot_budgets(request_id, model);
         Ok(())
     }
+}
+
+/// Computes per-layer warm-slot budgets at decode handoff, installs them on
+/// `model`, and trims any oversize warm tables beyond the rebalance slack.
+fn install_and_rebalance_decode_warm_slot_budgets(request_id: RequestId, model: &Qwen3_5Model) {
+    let per_layer_warm_slots = decode_warm_slot_counts_by_layer(model);
+    let hot_expert_warm_slot_count = summary_warm_slot_count(&per_layer_warm_slots);
+    model.set_hot_expert_warm_slot_counts_by_layer(
+        per_layer_warm_slots.clone(),
+        hot_expert_warm_slot_count,
+        model.kept_expert_capacity_bytes(),
+    );
+    let rebalanced_layer_count =
+        model
+            .astro_expert_cache
+            .as_ref()
+            .map_or(0, |astro_expert_cache| {
+                astro_expert_cache
+                    .borrow_mut()
+                    .trim_layers_exceeding_slot_targets(
+                        &model.runtime,
+                        &per_layer_warm_slots,
+                        DECODE_HANDOFF_REBALANCE_SLACK_SLOTS,
+                    )
+            });
+    if rebalanced_layer_count > 0 {
+        let _ = model.runtime.reset_peak_memory();
+    }
+    tracing::info!(
+        request_id = request_id.value(),
+        hot_expert_warm_slot_count,
+        rebalanced_layer_count,
+        min_layer_warm_slots = per_layer_warm_slots.iter().copied().min().unwrap_or(0),
+        max_layer_warm_slots = per_layer_warm_slots.iter().copied().max().unwrap_or(0),
+        "decode hot-expert warm capacity decided at handoff"
+    );
 }
 
 /// Plans which expert layers the reply keeps, and forgets any plan when
@@ -155,43 +185,94 @@ fn seat_planned_complete_layers_and_report(
     }
 }
 
-/// Sizes the hot-expert tables from the room the astro expert cache has left (issue
-/// #372).
-///
-/// The astro expert cache's capacity for the reply phase, less what it already keeps,
-/// divided across the sparse layers the tables may cover. With room to
-/// spare the tables run at the full policy size; with little they run
-/// narrower or not at all, because tables that do not fit would only be
-/// evicted and read again.
-///
-/// This runs at the reply's start and after every reply step, so the tables
-/// follow the capacity as the governor's reply-step measurement settles
-/// (issue #512).
-pub(in crate::qwen3_5_text) fn decode_warm_slot_count(model: &Qwen3_5Model) -> usize {
-    let warm_budget_bytes = decode_warm_budget_bytes(model);
-    let Some(layer_geometry) = decode_warm_layer_geometry(model) else {
-        return 0;
+/// Slack above a layer's per-layer target before decode handoff trims an
+/// oversize surviving table to free room for skewed or evicted layers.
+/// Measured on 10 GB cold 35B-A3B: slack 12 left surviving tables oversize
+/// enough to cause 94 `table_refused` events (`42.91 tok/s`), whereas slack 4
+/// trimmed them at handoff (`table_refused = 8`, `43.99 tok/s`).
+const DECODE_HANDOFF_REBALANCE_SLACK_SLOTS: usize = 4;
+
+/// Computes demand-weighted warm-slot caps for every sparse layer within the
+/// room left in `astro_expert_cache` for partial tables.
+pub(in crate::qwen3_5_text) fn decode_warm_slot_counts_by_layer(
+    model: &Qwen3_5Model,
+) -> Vec<usize> {
+    let Some(expert_pager) = model.expert_pager.as_ref() else {
+        return Vec::new();
     };
-    if layer_geometry.expert_capacity == 0 || layer_geometry.per_expert_payload_bytes == 0 {
-        return 0;
+    let layer_plans = expert_pager.layer_plans();
+    if layer_plans.is_empty() {
+        return Vec::new();
     }
-    let warm_capacity = crate::hot_expert_warm_slot_count(layer_geometry.expert_capacity);
-    let complete_layer_count = stable_complete_layer_count(model, layer_geometry.expert_capacity);
-    let unseated_sparse_layer_count = layer_geometry
-        .sparse_layer_count
-        .saturating_sub(complete_layer_count);
-    // The warm capacity scales down to what the room left in the astro expert cache
-    // affords across the unseated layers; zero disables warming.
-    let budget_affordable_capacity = budget_affordable_slot_count(
+    // Reserve 2% headroom below the byte capacity so table padding and
+    // alignment never push resident bytes into `table_refused` during in-graph
+    // lookup growth.
+    let warm_budget_bytes = decode_warm_budget_bytes(model).saturating_mul(98) / 100;
+    let (prefill_demand_by_layer, decode_demand_by_layer, complete_flags) =
+        per_layer_demand_and_completion(model, layer_plans);
+    let mut layer_inputs = Vec::with_capacity(layer_plans.len());
+    for (layer_index, layer_plan) in layer_plans.iter().enumerate() {
+        let per_expert_payload_bytes =
+            crate::qwen3_5_text::expert_streaming::retained_expert_layer_page_payload_bytes(
+                layer_plan, 1,
+            )
+            .unwrap_or(0);
+        layer_inputs.push(super::per_layer_warm_slot_budget::LayerWarmBudgetInput {
+            expert_capacity: layer_plan.expert_capacity,
+            per_expert_payload_bytes,
+            is_complete_layer: complete_flags[layer_index],
+            prefill_demand_counts: prefill_demand_by_layer
+                .get(layer_index)
+                .map_or(&[], Vec::as_slice),
+            decode_demand_counts: decode_demand_by_layer
+                .get(layer_index)
+                .map_or(&[], Vec::as_slice),
+        });
+    }
+    let experts_per_token = usize::try_from(model.config.experts_per_token()).unwrap_or(1);
+    super::per_layer_warm_slot_budget::allocate_per_layer_warm_slots(
         warm_budget_bytes,
-        layer_geometry.per_expert_payload_bytes,
-        unseated_sparse_layer_count,
-    );
-    warm_capacity.min(budget_affordable_capacity)
+        &layer_inputs,
+        crate::minimum_decode_warm_slot_count(experts_per_token),
+    )
+}
+
+/// Mean nonzero per-layer warm-slot cap, for telemetry and fallback callers.
+pub(in crate::qwen3_5_text) fn summary_warm_slot_count(per_layer_warm_slots: &[usize]) -> usize {
+    let mut nonzero_count = 0_usize;
+    let mut total_slots = 0_usize;
+    for &slot_count in per_layer_warm_slots {
+        if slot_count > 0 {
+            nonzero_count += 1;
+            total_slots = total_slots.saturating_add(slot_count);
+        }
+    }
+    total_slots.checked_div(nonzero_count).unwrap_or(0)
+}
+
+fn per_layer_demand_and_completion(
+    model: &Qwen3_5Model,
+    layer_plans: &[engine_core::expert_paging::QuantizedExpertLayerPlan],
+) -> (Vec<Vec<u64>>, Vec<Vec<u64>>, Vec<bool>) {
+    let Some(astro_expert_cache) = model.astro_expert_cache.as_ref() else {
+        return (Vec::new(), Vec::new(), vec![false; layer_plans.len()]);
+    };
+    let borrowed_cache = astro_expert_cache.borrow();
+    let (prefill_demand_by_layer, decode_demand_by_layer) = borrowed_cache.demand_counts_snapshot();
+    let mut complete_flags = Vec::with_capacity(layer_plans.len());
+    for (layer_index, layer_plan) in layer_plans.iter().enumerate() {
+        complete_flags
+            .push(borrowed_cache.has_complete_layer(layer_index, layer_plan.expert_capacity));
+    }
+    (
+        prefill_demand_by_layer,
+        decode_demand_by_layer,
+        complete_flags,
+    )
 }
 
 /// The first sparse layer plan's paging geometry, shared by the decode
-/// warm-sizing decisions so they all price bytes from the same layer.
+/// warm-floor enforcement so it prices bytes consistently.
 struct DecodeWarmLayerGeometry {
     expert_capacity: usize,
     per_expert_payload_bytes: u64,
@@ -221,47 +302,6 @@ fn decode_warm_layer_geometry(model: &Qwen3_5Model) -> Option<DecodeWarmLayerGeo
         per_expert_payload_bytes,
         sparse_layer_count: expert_pager.layer_count(),
     })
-}
-
-/// Counts the sparse layers seated as stable complete layers: the layers
-/// whose experts are already fully resident, so warm tables would duplicate
-/// them. Layers without retained-expert seating report zero.
-fn stable_complete_layer_count(model: &Qwen3_5Model, expert_capacity: usize) -> usize {
-    let Some(astro_expert_cache) = model.astro_expert_cache.as_ref() else {
-        return 0;
-    };
-    let topology_snapshot = astro_expert_cache
-        .borrow()
-        .topology_snapshot(expert_capacity);
-    let mut complete_layer_count = 0;
-    for residency in topology_snapshot {
-        if residency.class == crate::RetainedExpertPageClass::StableCompleteLayer {
-            complete_layer_count += 1;
-        }
-    }
-    complete_layer_count
-}
-
-/// The warm-table slot count the warm budget affords across every unseated
-/// sparse layer: the budget divided by one layer's warm payload.
-///
-/// Zero unseated layers (or a zero per-expert payload) disables warming,
-/// because there is nothing left to warm; the division never rounds up into
-/// bytes the guard has not released.
-fn budget_affordable_slot_count(
-    warm_budget_bytes: u64,
-    per_expert_payload_bytes: u64,
-    unseated_sparse_layer_count: usize,
-) -> usize {
-    if unseated_sparse_layer_count == 0 || per_expert_payload_bytes == 0 {
-        return 0;
-    }
-    let per_layer_warm_bytes = u128::from(per_expert_payload_bytes)
-        .saturating_mul(u128::try_from(unseated_sparse_layer_count).unwrap_or(u128::MAX));
-    let affordable_slots = u128::from(warm_budget_bytes)
-        .checked_div(per_layer_warm_bytes)
-        .unwrap_or(0);
-    usize::try_from(affordable_slots).unwrap_or(usize::MAX)
 }
 
 /// The room the warm tables share: the capacity the memory governor set for
@@ -318,7 +358,10 @@ fn enforce_decode_warm_slot_floor(
     {
         return;
     }
-    let warm_budget_bytes = decode_warm_budget_bytes(model);
+    // Reserve 2% headroom below the byte capacity so table padding and
+    // alignment never push resident bytes into `table_refused` during in-graph
+    // lookup growth.
+    let warm_budget_bytes = decode_warm_budget_bytes(model).saturating_mul(98) / 100;
     let retained_topology_snapshot = match model.astro_expert_cache.as_ref() {
         Some(astro_expert_cache) => astro_expert_cache
             .borrow()
@@ -382,54 +425,14 @@ fn cap_complete_layer_seating_to_decode_warm_floor(
                         .map_or(0, |geometry| geometry.expert_capacity),
                 )
             });
-    let warm_budget_bytes = decode_warm_budget_bytes(model);
+    // Reserve 2% headroom below the byte capacity so table padding and
+    // alignment never push resident bytes into `table_refused` during in-graph
+    // lookup growth.
+    let warm_budget_bytes = decode_warm_budget_bytes(model).saturating_mul(98) / 100;
     crate::memory::decode_seating::complete_layers_within_decode_warm_budget(
         &geometries,
         &current_residencies,
         planned_complete_layer_indexes_to_seat,
         warm_budget_bytes,
     )
-}
-
-#[cfg(test)]
-mod budget_affordable_slot_count_tests {
-    use super::budget_affordable_slot_count;
-
-    #[test]
-    fn should_size_slots_to_the_budget_across_every_unseated_layer() {
-        // 1000 warm bytes across 10 unseated layers, one expert priced at
-        // 10 bytes: 100 bytes per layer affords 10 warm slots.
-        assert_eq!(budget_affordable_slot_count(1_000, 10, 10), 10);
-    }
-
-    #[test]
-    fn should_seat_exactly_one_layer_when_the_budget_divides_evenly() {
-        assert_eq!(budget_affordable_slot_count(100, 10, 10), 1);
-    }
-
-    #[test]
-    fn should_floor_to_zero_when_the_budget_cannot_seat_one_layer() {
-        assert_eq!(budget_affordable_slot_count(99, 10, 10), 0);
-    }
-
-    #[test]
-    fn should_disable_warming_when_no_layers_remain_unseated() {
-        assert_eq!(budget_affordable_slot_count(1_000, 10, 0), 0);
-    }
-
-    #[test]
-    fn should_disable_warming_when_the_payload_price_is_zero() {
-        assert_eq!(budget_affordable_slot_count(1_000, 0, 10), 0);
-    }
-
-    #[test]
-    fn should_report_zero_for_a_budget_dwarfed_by_extreme_geometry() {
-        // u64::MAX warm bytes cannot seat even one expert per layer once
-        // every layer prices at u64::MAX bytes: the per-layer product
-        // approaches the u128 ceiling and the division floors to zero.
-        assert_eq!(
-            budget_affordable_slot_count(u64::MAX, u64::MAX, usize::MAX),
-            0
-        );
-    }
 }

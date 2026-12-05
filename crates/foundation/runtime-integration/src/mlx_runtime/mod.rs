@@ -61,7 +61,7 @@ pub(crate) use metallib::{configure_metallib_path, configured_metallib_path};
 
 // Re-exported for the crate root: the device probe is part of the runtime's
 // public diagnostic surface even though it never needs a full MlxRuntime.
-pub use array_storage::evaluated_array_storage_mut;
+pub use array_storage::{RetainedEvaluatedArray, evaluated_array_storage_mut};
 // Metal's recommended working set is the only device figure the runtime
 // reads, and a Linux build has no GPU device to ask, so the probe exists on
 // macOS only; callers there get a compile error rather than a run-time MLX

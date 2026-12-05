@@ -13,8 +13,9 @@ use super::{ExpertPagingError, Qwen3_5ExpertPager, Qwen3_5PagedExpertWeights};
 use crate::memory::{StreamedPageSourcePlan, record_streamed_page_source_plan_in_both_ledgers};
 use crate::qwen3_5_text::expert_streaming::paged_expert_weights;
 use engine_core::expert_paging::{
-    QuantizedExpertPageManifest, build_quantized_expert_page_manifest_from_plan,
-    load_quantized_expert_page,
+    QuantizedExpertPageManifest, ResidentTensorOverlay,
+    build_quantized_expert_page_manifest_from_plan,
+    load_quantized_expert_page_with_resident_overlay,
 };
 use model_primitives::serving_phase::SessionStreamingPhase;
 
@@ -40,8 +41,33 @@ impl Qwen3_5ExpertPager {
         serving_phase: SessionStreamingPhase,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<(Qwen3_5PagedExpertWeights, QuantizedExpertPageManifest), ExpertPagingError> {
-        // `layer_plan` is startup-validated immutable geometry. Building a page
-        // manifest from it is pure planning and performs no model-payload I/O.
+        let (weights, manifest, _) = self.stream_selected_expert_page_from_ssd_with_overlay(
+            runtime,
+            layer_index,
+            expert_ids,
+            None,
+            request_shape,
+            serving_phase,
+            performance_attribution,
+        )?;
+        Ok((weights, manifest))
+    }
+
+    /// Like [`Self::stream_selected_expert_page_from_ssd`], copying any expert
+    /// rows present in `resident_overlay` directly from RAM and returning
+    /// `(weights, manifest, avoided_resident_bytes)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn stream_selected_expert_page_from_ssd_with_overlay(
+        &self,
+        runtime: &runtime_integration::MlxRuntime,
+        layer_index: usize,
+        expert_ids: &[usize],
+        resident_overlay: Option<&ResidentTensorOverlay>,
+        request_shape: Qwen3_5ExpertStreamingRequestShape,
+        serving_phase: SessionStreamingPhase,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<(Qwen3_5PagedExpertWeights, QuantizedExpertPageManifest, u64), ExpertPagingError>
+    {
         let layer_plan = self.layer_plan(layer_index)?;
         let page_manifest = build_quantized_expert_page_manifest_from_plan(layer_plan, expert_ids)?;
         let decoded_codebook_weight_shapes =
@@ -67,21 +93,20 @@ impl Qwen3_5ExpertPager {
         )?;
         let expert_read_metrics =
             self.expert_read_metrics_for_streamed_page(performance_attribution);
-        // The physical-read baseline must precede the first expert read so the
-        // session's physical figure covers exactly the expert-streaming era.
         self.ensure_session_process_io_baseline();
         let read_elapsed_before_load_nanoseconds = self
             .session_read_metrics
             .borrow()
             .snapshot()
             .total_read_elapsed_nanoseconds;
-        let mut loaded_tensors = performance_attribution
+        let (mut loaded_tensors, avoided_resident_bytes) = performance_attribution
             .measure_operation(
                 PerformanceOperation::RustExpertStreamingLayerPreparation,
                 |_performance_attribution| {
-                    load_quantized_expert_page(
+                    load_quantized_expert_page_with_resident_overlay(
                         runtime,
                         &page_manifest,
+                        resident_overlay,
                         Some(std::sync::Arc::clone(&expert_read_metrics)),
                     )
                 },
@@ -89,8 +114,6 @@ impl Qwen3_5ExpertPager {
             .map_err(|error| ExpertPagingError::Runtime {
                 description: error.to_string(),
             })?;
-        // This conversion consumes named tensors from the map. Any absent weight,
-        // scale, or bias fails before model execution can observe a partial page.
         let streamed_weights =
             paged_expert_weights::build_paged_expert_weights(&mut loaded_tensors, layer_plan)?;
         self.record_streamed_page_session_evidence(
@@ -101,14 +124,13 @@ impl Qwen3_5ExpertPager {
             read_elapsed_before_load_nanoseconds,
             performance_attribution,
         );
-        // This counter is logical selected payload. Positional-read counters and
-        // process-attributed physical I/O answer different questions and remain
-        // separate in performance reports.
         performance_attribution.record_counter(
             PerformanceCounter::RustExpertStreamingPayloadByteCount,
-            page_manifest.payload_byte_count,
+            page_manifest
+                .payload_byte_count
+                .saturating_sub(avoided_resident_bytes),
         );
-        Ok((streamed_weights, page_manifest))
+        Ok((streamed_weights, page_manifest, avoided_resident_bytes))
     }
 
     /// Refuses this page once when a test armed the refusal and a reply is

@@ -3,6 +3,7 @@ mod compact_prefill;
 mod decode_residency_attribution;
 mod decode_retention;
 mod dense_mtp_reply_exactness;
+mod dflash2_10gb_stage_breakdown;
 mod direct_expert_read_parity;
 mod draft_vocabulary_rounds;
 mod expert_miss_count;

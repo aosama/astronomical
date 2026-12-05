@@ -92,7 +92,7 @@ impl Qwen3_5Model {
                 .record_outcome(DirectExpertFetchOutcome::NoDirectReader);
             return Ok(false);
         }
-        let warm_slot_count = self.hot_expert_warm_slot_count();
+        let warm_slot_count = self.hot_expert_warm_slot_count_for_layer(layer_index);
         // The same rule that decides whether a streamed page's experts are
         // kept: a layer the plan leaves absent is not refilled behind it.
         let keeps_decode_experts = should_commit_mandatory_routed_page(

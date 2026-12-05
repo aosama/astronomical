@@ -149,9 +149,26 @@ pub(in crate::qwen3_5_text) fn measure_completed_forward(
 /// frozen at the first size kept the tables churning while the capacity
 /// admitted gigabytes more. Every completed reply step re-sizes here.
 fn resize_hot_expert_tables_to_the_capacity(model: &Qwen3_5Model) {
-    let hot_expert_warm_slot_count =
-        super::decode_expert_memory_handoff::decode_warm_slot_count(model);
-    if hot_expert_warm_slot_count != model.hot_expert_warm_slot_count() {
-        model.set_hot_expert_warm_slot_count(hot_expert_warm_slot_count);
+    // Only recompute per-layer warm slot targets when the governor actually
+    // moved the `astro_expert_cache` capacity. Recomputing on every token while
+    // capacity is unchanged jitters targets by 1-2 slots as decode demand
+    // ticks, triggering repeated table growth refusals during in-graph serving.
+    let current_capacity_bytes = model.kept_expert_capacity_bytes();
+    if current_capacity_bytes == model.hot_expert_warm_slot_budget_capacity_bytes.get()
+        && !model
+            .hot_expert_warm_slot_counts_by_layer
+            .borrow()
+            .is_empty()
+    {
+        return;
     }
+    let per_layer_warm_slots =
+        super::decode_expert_memory_handoff::decode_warm_slot_counts_by_layer(model);
+    let summary_slot_count =
+        super::decode_expert_memory_handoff::summary_warm_slot_count(&per_layer_warm_slots);
+    model.set_hot_expert_warm_slot_counts_by_layer(
+        per_layer_warm_slots,
+        summary_slot_count,
+        current_capacity_bytes,
+    );
 }

@@ -224,8 +224,10 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
         // undercounting here would let later can_admit checks overfill the
         // ceiling.
         self.resident_payload_bytes = resident_payload_bytes;
+        let layer_decayed_frequency = self.decayed_frequency_by_layer.get(layer_index);
         let evictable_slots = plan_evictable_slots(
             table,
+            layer_decayed_frequency,
             expert_ids,
             protected_expert_ids,
             layer_prefetched_unconsumed_expert_ids,
