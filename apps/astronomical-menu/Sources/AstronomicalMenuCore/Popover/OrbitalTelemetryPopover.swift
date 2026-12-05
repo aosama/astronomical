@@ -55,7 +55,7 @@ struct OrbitalTelemetryPopover: View {
   var body: some View {
     let statusDocument = telemetryStore.statusDocument
     VStack(alignment: .leading, spacing: 10) {
-      modelHeader(statusDocument)
+      PopoverModelHeader(applicationIdentity: applicationIdentity, statusDocument: statusDocument)
       HStack(alignment: .top, spacing: 16) {
         summaryMetric("Size on disk", statusDocument.modelDiskSizeTitle)
         residencySummary(statusDocument)
@@ -85,48 +85,6 @@ struct OrbitalTelemetryPopover: View {
     .padding(PopoverLayout.edgePadding).frame(width: PopoverLayout.width).background(
       orbitalTelemetryBackgroundColor(colorScheme: colorScheme)
     )
-  }
-
-  private func modelHeader(_ statusDocument: DaemonStatusDocument) -> some View {
-    HStack(alignment: .top) {
-      VStack(alignment: .leading, spacing: 4) {
-        HStack(spacing: 6) {
-          Text("ASTRONOMICAL").font(PopoverTypography.boldCaption).tracking(2).foregroundStyle(
-            applicationIdentity.channel == .development ? .orange : AstronomicalBrandPalette.accentColor)
-          Text(applicationIdentity.channel.displayName.uppercased())
-            .font(PopoverTypography.semiboldCaption)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(
-              applicationIdentity.channel == .development
-                ? Color.orange.opacity(0.2) : AstronomicalBrandPalette.accentColor.opacity(0.2),
-              in: Capsule())
-        }
-        HStack(alignment: .center, spacing: 6) {
-          Text(modelHeadline(statusDocument))
-            .font(PopoverTypography.headline)
-            .lineLimit(1)
-        }
-      }
-      Spacer()
-      Text(statusDocument.phaseTitle)
-        .font(PopoverTypography.semiboldCaption)
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .background(
-          statusDocument.isActive || statusDocument.isLoadingModel
-            ? AstronomicalBrandPalette.accentColor.opacity(0.2) : Color.secondary.opacity(0.15), in: Capsule())
-    }
-  }
-
-  /// A load in flight names the model being loaded, which is not yet the ready one.
-  private func modelHeadline(_ statusDocument: DaemonStatusDocument) -> String {
-    if let modelLoadInFlight = statusDocument.modelLoadInFlight {
-      return modelLoadInFlight.headlineTitle
-    }
-    if let readyModelIdentifier = statusDocument.readyModelIdentifier {
-      return readyModelIdentifier
-    }
-    return "No model resident"
   }
 
   @ViewBuilder
