@@ -1,9 +1,8 @@
 //! MLX's layout against register order, with a verdict (issue #2601).
 //!
-//! `register_order_served_rows_cost` prints a median and a range for each
-//! layout and leaves the reader to judge whether two medians a few percent
-//! apart differ. This journey hands the same two passes to the MLX
-//! performance profiler as two jobs: it runs them in twelve rounds with the
+//! Two medians a few percent apart do not say whether two layouts differ.
+//! This journey hands the two passes to the MLX performance profiler as two
+//! jobs: it runs them in twelve rounds with the
 //! order flipped every round, takes the difference round by round so drift
 //! on the machine lands on both, and says "faster" or "slower" only when the
 //! interval for the median difference excludes zero.
@@ -16,7 +15,7 @@
 //! Asserts nothing; prints each cell's verdict and writes its comparison
 //! page and JSON.
 //!
-//! Run with `cargo measure-register-order-verdict`. No model; about two
+//! Run with `cargo measure register-order-verdict`. No model; about two
 //! minutes.
 
 use std::path::Path;
@@ -40,7 +39,7 @@ const SERVED_ROW_COUNTS: [i32; 4] = [1, 16, 512, 2_048];
 const REPORT_SUBDIRECTORY: &str = "register-order-layout-verdict";
 
 #[test]
-#[ignore = "performance measurement on the GPU; run through cargo measure-register-order-verdict"]
+#[ignore = "performance measurement on the GPU; run through cargo measure register-order-verdict"]
 #[serial]
 fn should_give_a_verdict_on_register_order_against_mlx_layout_at_served_row_counts() {
     let fixture = ProjectionVerdictFixture::prepare(1234, REPORT_SUBDIRECTORY);

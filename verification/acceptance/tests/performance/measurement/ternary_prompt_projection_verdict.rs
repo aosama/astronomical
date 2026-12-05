@@ -3,7 +3,7 @@
 //!
 //! On Ternary Bonsai 2.5 more than 90% of a prompt chunk's GPU time is
 //! MLX's 2-bit quantized multiply (`affine_qmm_t_nax`, measured by
-//! `cargo measure-prism-prefill-chunk-breakdown`), at about 25 to 27
+//! `cargo measure prefill-chunk-breakdown`), at about 25 to 27
 //! TFLOP/s. This prices two other ways of the same projection against it,
 //! as jobs of the MLX performance profiler:
 //!
@@ -17,7 +17,7 @@
 //! of 128, float16 activations), four distinct copies a job so a pass reads
 //! DRAM as a forward does. Asserts nothing; prints a verdict a cell.
 //!
-//! Run with `cargo measure-ternary-prompt-projection-verdict`. No model;
+//! Run with `cargo measure ternary-prompt-projection-verdict`. No model;
 //! about a minute.
 
 use std::path::Path;
@@ -116,7 +116,7 @@ impl ProjectionPass<'_> {
 }
 
 #[test]
-#[ignore = "performance measurement on the GPU; run through cargo measure-ternary-prompt-projection-verdict"]
+#[ignore = "performance measurement on the GPU; run through cargo measure ternary-prompt-projection-verdict"]
 #[serial]
 fn should_give_a_verdict_on_ternary_prompt_projections_against_dense_arithmetic() {
     let runtime = initialize_runtime();

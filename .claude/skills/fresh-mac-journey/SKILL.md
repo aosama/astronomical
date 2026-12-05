@@ -30,7 +30,7 @@ Check, and stop to tell the person if any is missing:
 
 ## Driving the VM
 
-Every step goes through `cargo xtask fresh-mac` (the `xtask` comment in `.cargo/config.toml` lists every action). The loop is always: act, capture, read the capture, decide.
+Every step goes through `cargo xtask fresh-mac` (`cargo xtask` alone prints every action, and `xtask/src/fresh_mac.rs` documents them). The loop is always: act, capture, read the capture, decide.
 
 ```bash
 cargo xtask fresh-mac start journey-YYYY-MM-DD --screen 00-desktop --after 30

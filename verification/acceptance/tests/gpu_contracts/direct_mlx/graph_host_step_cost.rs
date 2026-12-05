@@ -22,7 +22,7 @@
 //! waits a layer however many kernels read the rows. Each pass prints the
 //! waits MLX counted a layer beside its time.
 //!
-//! Run with `cargo measure-graph-host-step`. Seconds.
+//! Run with `cargo measure graph-host-step`. Seconds.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

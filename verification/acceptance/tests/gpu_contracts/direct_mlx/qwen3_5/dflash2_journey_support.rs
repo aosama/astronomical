@@ -207,7 +207,7 @@ pub(crate) fn long_code_cell(
         minimum_kept_per_round: 0.0,
         node_budget: super::dflash2_kept_per_round::ENGINE_NODE_BUDGET,
         children_per_node: super::dflash2_kept_per_round::ENGINE_CHILDREN_PER_NODE,
-        keyed_seed: super::dflash2_tree_oracle::FIRST_KEYED_SEED,
+        keyed_seed: super::dflash2_draft_tree_support::FIRST_KEYED_SEED,
     }
 }
 

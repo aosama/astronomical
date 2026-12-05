@@ -148917,7 +148917,7 @@
       "crate": "astronomical-acceptance"
     },
     {
-      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_tree_oracle.rs",
+      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_draft_tree_support.rs",
       "function": "DecodeOutcome::kept_per_round",
       "line": 123,
       "cyclomatic": 1.0,
@@ -148926,7 +148926,7 @@
       "crate": "astronomical-acceptance"
     },
     {
-      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_tree_oracle.rs",
+      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_draft_tree_support.rs",
       "function": "block_lattice",
       "line": 316,
       "cyclomatic": 3.0,
@@ -148935,7 +148935,7 @@
       "crate": "astronomical-acceptance"
     },
     {
-      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_tree_oracle.rs",
+      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_draft_tree_support.rs",
       "function": "block_row_count",
       "line": 377,
       "cyclomatic": 2.0,
@@ -148944,7 +148944,7 @@
       "crate": "astronomical-acceptance"
     },
     {
-      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_tree_oracle.rs",
+      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_draft_tree_support.rs",
       "function": "decode",
       "line": 130,
       "cyclomatic": 10.0,
@@ -148953,7 +148953,7 @@
       "crate": "astronomical-acceptance"
     },
     {
-      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_tree_oracle.rs",
+      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_draft_tree_support.rs",
       "function": "depth_reached",
       "line": 452,
       "cyclomatic": 8.0,
@@ -148962,7 +148962,7 @@
       "crate": "astronomical-acceptance"
     },
     {
-      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_tree_oracle.rs",
+      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_draft_tree_support.rs",
       "function": "draft_tree",
       "line": 303,
       "cyclomatic": 1.0,
@@ -148971,7 +148971,7 @@
       "crate": "astronomical-acceptance"
     },
     {
-      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_tree_oracle.rs",
+      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_draft_tree_support.rs",
       "function": "drafted_block",
       "line": 387,
       "cyclomatic": 1.0,
@@ -148980,7 +148980,7 @@
       "crate": "astronomical-acceptance"
     },
     {
-      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_tree_oracle.rs",
+      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_draft_tree_support.rs",
       "function": "oracle_cell",
       "line": 54,
       "cyclomatic": 1.0,
@@ -148989,7 +148989,7 @@
       "crate": "astronomical-acceptance"
     },
     {
-      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_tree_oracle.rs",
+      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_draft_tree_support.rs",
       "function": "oracle_cells",
       "line": 47,
       "cyclomatic": 1.0,
@@ -148998,7 +148998,7 @@
       "crate": "astronomical-acceptance"
     },
     {
-      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_tree_oracle.rs",
+      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_draft_tree_support.rs",
       "function": "prefill",
       "line": 188,
       "cyclomatic": 1.0,
@@ -149007,7 +149007,7 @@
       "crate": "astronomical-acceptance"
     },
     {
-      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_tree_oracle.rs",
+      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_draft_tree_support.rs",
       "function": "reference_text",
       "line": 474,
       "cyclomatic": 3.0,
@@ -149016,7 +149016,7 @@
       "crate": "astronomical-acceptance"
     },
     {
-      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_tree_oracle.rs",
+      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_draft_tree_support.rs",
       "function": "search_tree",
       "line": 421,
       "cyclomatic": 3.0,
@@ -149025,7 +149025,7 @@
       "crate": "astronomical-acceptance"
     },
     {
-      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_tree_oracle.rs",
+      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_draft_tree_support.rs",
       "function": "staged_draft_tree",
       "line": 349,
       "cyclomatic": 1.0,
@@ -149034,7 +149034,7 @@
       "crate": "astronomical-acceptance"
     },
     {
-      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_tree_oracle.rs",
+      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_draft_tree_support.rs",
       "function": "target_picks",
       "line": 256,
       "cyclomatic": 3.0,
@@ -149043,7 +149043,7 @@
       "crate": "astronomical-acceptance"
     },
     {
-      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_tree_oracle.rs",
+      "file": "verification/acceptance/tests/gpu_contracts/direct_mlx/qwen3_5/dflash2_draft_tree_support.rs",
       "function": "verify_round",
       "line": 210,
       "cyclomatic": 4.0,

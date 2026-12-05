@@ -9,7 +9,7 @@
 //!   rounding.
 //!
 //! Then a timing ladder over 1,024 to 65,536 keys against MLX, run through
-//! `cargo measure-row-exact-tree-attention`.
+//! `cargo measure row-exact-tree-attention`.
 
 use std::time::Instant;
 
@@ -58,7 +58,7 @@ const TREE_SHAPES: [(&str, [Option<usize>; TREE_ROW_COUNT]); 2] = [
 ];
 
 #[test]
-#[ignore = "runs MLX kernels on the GPU; run through cargo measure-row-exact-tree-attention"]
+#[ignore = "runs MLX kernels on the GPU; run through cargo measure row-exact-tree-attention"]
 #[serial]
 fn should_give_every_tree_row_its_one_row_steps_bits_and_agree_with_mlx() {
     let runtime = direct_mlx_runtime();
@@ -93,7 +93,7 @@ fn should_give_every_tree_row_its_one_row_steps_bits_and_agree_with_mlx() {
 /// from flat to sharply peaked attention (queries scaled up), so a precision
 /// loss in either shows apart from the other's.
 #[test]
-#[ignore = "runs MLX kernels on the GPU; run through cargo measure-row-exact-tree-attention"]
+#[ignore = "runs MLX kernels on the GPU; run through cargo measure row-exact-tree-attention"]
 #[serial]
 fn should_report_accuracy_against_float32_attention_as_attention_sharpens() {
     let runtime = direct_mlx_runtime();
@@ -131,7 +131,7 @@ fn should_report_accuracy_against_float32_attention_as_attention_sharpens() {
 /// step's, and an error against float32 attention no worse than MLX's own
 /// bf16 attention by more than bf16 rounding.
 #[test]
-#[ignore = "runs MLX kernels on the GPU; run through cargo measure-row-exact-tree-attention"]
+#[ignore = "runs MLX kernels on the GPU; run through cargo measure row-exact-tree-attention"]
 #[serial]
 fn should_keep_every_tree_row_its_one_row_steps_bits_as_attention_sharpens() {
     let runtime = direct_mlx_runtime();
@@ -491,7 +491,7 @@ impl SplitMix64 {
 }
 
 #[test]
-#[ignore = "runs MLX kernels on the GPU; run through cargo measure-row-exact-tree-attention"]
+#[ignore = "runs MLX kernels on the GPU; run through cargo measure row-exact-tree-attention"]
 #[serial]
 fn should_time_row_exact_tree_attention_against_mlx_as_the_context_grows() {
     let runtime = direct_mlx_runtime();

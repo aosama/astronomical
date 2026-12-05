@@ -134,7 +134,7 @@ Entitlements live in `scripts/internal/entitlements/`:
 
 ## Build, run and test
 
-All commands run from the repository root. `.cargo/config.toml` documents each under the `xtask` alias.
+All commands run from the repository root. `cargo xtask` alone prints each one's usage, and its module under `xtask/src` documents it.
 
 1. **Build** from a clean tree (the build number is the commit count, so uncommitted work is refused):
    `cargo xtask app package --channel app-store --signing-identity "$DISTRIBUTION_IDENTITY"`

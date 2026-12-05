@@ -7,7 +7,7 @@
 //! experts that was 0.99 ms to read and 0.45 ms to copy. Here the bytes are
 //! read once, by the native record reader, into the table's own storage,
 //! which the graphics processor then multiplies from: 0.81 ms, no arrays
-//! built, no copy (`cargo measure-fetching-layer-stages`).
+//! built, no copy (`cargo measure fetching-layer-stages`).
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -34,7 +34,7 @@ const RECORD_READER_HELPER_THREAD_COUNT: u32 = 14;
 /// A drive left alone for a millisecond answers its next request more
 /// slowly, and a reply token's fetches come about a millisecond apart.
 /// Measured on a four-expert fetch after an idle millisecond
-/// (`cargo measure-expert-fetch-size`): 0.81 ms left alone, 0.68 ms with one
+/// (`cargo measure expert-fetch-size`): 0.81 ms left alone, 0.68 ms with one
 /// 16 KiB page read every 100 microseconds, 0.76 ms every 250 and 0.80 ms
 /// every 500, so the drive goes quiet after roughly 100 to 200 microseconds.
 /// The cost, measured by the same alias over two seconds of fetches a

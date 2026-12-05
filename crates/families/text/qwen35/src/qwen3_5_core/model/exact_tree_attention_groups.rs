@@ -25,7 +25,7 @@ const MLX_VECTOR_ATTENTION_MOST_ROWS: u32 = 8;
 /// The most query rows one call of MLX's attention scores with the bits a
 /// one-row step gives: as many as still take the kernel a one-row step
 /// takes. 5 on the dense 27B (6 query heads a key-value head), 4 on the
-/// 35B-A3B (8). The by-layer journeys of `cargo measure-dflash2-row-exactness`
+/// 35B-A3B (8). The by-layer journeys of `cargo measure dflash2-row-exactness`
 /// read a 16-row tree bit-equal to the one-token step in groups of 4 and 5
 /// on the dense 27B, and not in groups of 6 or 8.
 #[must_use]
@@ -57,7 +57,7 @@ impl Qwen3_5ModelBase {
     /// against one: the verify pass cost 88 ms a round against 79 after a
     /// 2,000-token prompt, and over the 16 attention layers alone 34.6 ms
     /// against 19.2 at 2,048 keys and 61.7 against 33.9 at 10,240
-    /// (`cargo measure-row-exact-tree-attention`). The row-exact kernel
+    /// (`cargo measure row-exact-tree-attention`). The row-exact kernel
     /// costs 11.0 and 18.1 ms there, which is why a target it serves does
     /// not come this way.
     pub(super) fn masked_attention_in_exact_row_groups(

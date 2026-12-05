@@ -16,7 +16,7 @@
 //!   one row against the 32,768 or 16,384 rows a draft would score.
 //!
 //! Asserts nothing; prints each cell's verdict and writes its comparison
-//! page and JSON. Run with `cargo measure-draft-output-head-rows-verdict`.
+//! page and JSON. Run with `cargo measure draft-output-head-rows-verdict`.
 //! No model; about a minute.
 
 use std::path::Path;
@@ -97,7 +97,7 @@ struct OutputHeadCell<'fixture> {
 }
 
 #[test]
-#[ignore = "performance measurement on the GPU; run through cargo measure-draft-output-head-rows-verdict"]
+#[ignore = "performance measurement on the GPU; run through cargo measure draft-output-head-rows-verdict"]
 #[serial]
 fn should_give_a_verdict_on_a_cheaper_draft_output_head() {
     let runtime = initialize_runtime();

@@ -6,7 +6,7 @@
 //! array built to carry them. Measured on a five-expert page read from
 //! storage: 0.89 ms straight into a table's storage, against 0.99 ms through
 //! MLX's loader plus 0.45 ms to copy the page into the table
-//! (`cargo measure-fetching-layer-stages`), and a pass over the rows costs
+//! (`cargo measure fetching-layer-stages`), and a pass over the rows costs
 //! the same either way.
 
 use mlx_bridge::MlxArray;

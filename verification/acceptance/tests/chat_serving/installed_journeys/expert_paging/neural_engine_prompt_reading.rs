@@ -10,7 +10,7 @@
 //! holds no prepared copy, and their memory is measured after half a minute
 //! of an idle GPU.
 //!
-//! `cargo measure-neural-engine-prompt-reading --configuration PATH`.
+//! `cargo measure neural-engine-prompt-reading --configuration PATH`.
 //! In each `phase=long_prompt_read_` line, `request_elapsed_seconds` less
 //! `generation_elapsed_seconds` is the time to the first token.
 

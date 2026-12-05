@@ -9,7 +9,7 @@
 //! and up weights and one real activation row, and the profiler checks that
 //! both give the same outputs.
 //!
-//! `cargo measure-prism-stacked-sibling-projections --configuration PATH`,
+//! `cargo measure prism-stacked-sibling-projections --configuration PATH`,
 //! where the configuration names a folded pack. Under a minute.
 
 use mlx_bridge::MlxArray;

@@ -1,6 +1,7 @@
 //! What one run measures: each named model under the engine's current memory
 //! limit, or the reference set's cases, each under its own limit, narrowed to
-//! the named models when any are named.
+//! the named models when any are named; and where a model's climb up the
+//! memory ladder stops.
 
 use std::path::Path;
 
@@ -41,7 +42,7 @@ pub fn measurement_cases(
         return Ok(named_cases);
     }
     reference_cases_for(
-        load_reference_set(repository_root)?,
+        load_reference_set(repository_root)?.cases,
         &measure_speed_options.model_ids,
     )
 }
@@ -77,6 +78,37 @@ pub fn reference_cases_for(
         }
     }
     Ok(chosen_cases)
+}
+
+/// A model the engine served whole in memory, and the limit it did so under.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WholeModelInMemory {
+    pub model_id: String,
+    pub memory_limit_gb: u64,
+}
+
+/// The smaller limit that already held this case's whole model in memory, if
+/// one was measured in this run. More memory then changes nothing: the
+/// figure would repeat, so the case is not measured and the release grid
+/// points it at that smaller limit. Reference cases climb the ladder model
+/// by model, which is what makes the smaller limit come first.
+#[must_use]
+pub fn smaller_limit_holding_the_whole_model(
+    whole_models_in_memory: &[WholeModelInMemory],
+    measurement_case: &MeasurementCase,
+) -> Option<u64> {
+    let MemoryLimitRequest::ServeUnder(Some(requested_gb)) = measurement_case.memory_limit_request
+    else {
+        return None;
+    };
+    for whole_model_in_memory in whole_models_in_memory {
+        if whole_model_in_memory.model_id == measurement_case.model_id
+            && whole_model_in_memory.memory_limit_gb < requested_gb
+        {
+            return Some(whole_model_in_memory.memory_limit_gb);
+        }
+    }
+    None
 }
 
 /// A reference case is recorded under the limit it asked for, so the limit

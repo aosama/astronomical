@@ -44,7 +44,7 @@
 //! one-token step still ask for that fixed width together.
 //!
 //! Earlier versions, all exact, were set aside on speed, measured with
-//! `cargo measure-row-exact-tree-attention` at 65,536 keys over 10 layers:
+//! `cargo measure row-exact-tree-attention` at 65,536 keys over 10 layers:
 //! a simdgroup per query head on the vector units matched MLX for one row
 //! (11.5 ms) but cost 2.7 times that for four; 8x8 `simdgroup_matrix`
 //! fragments ran 105 ms for four rows, their multiplies waiting on each

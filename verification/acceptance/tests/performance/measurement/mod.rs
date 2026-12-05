@@ -1,7 +1,6 @@
 #[cfg(feature = "performance-measurement")]
 mod draft_output_head_rows_verdict;
 #[cfg(feature = "performance-measurement")]
-mod expert_gate_up_fusion_verdict;
 #[cfg(feature = "performance-measurement")]
 mod k_row_fused_projection_cost;
 #[cfg(feature = "performance-measurement")]
@@ -27,11 +26,12 @@ mod projection_verdict_support;
 #[cfg(feature = "performance-measurement")]
 mod register_order_layout_verdict;
 #[cfg(feature = "performance-measurement")]
-mod register_order_served_rows_cost;
 #[cfg(feature = "performance-measurement")]
 mod register_order_slice_verdict;
 #[cfg(feature = "performance-measurement")]
 mod row_exact_attention_verdict;
+#[cfg(feature = "performance-measurement")]
+mod six_bit_tile_schedule_races;
 #[cfg(feature = "performance-measurement")]
 mod sorted_expert_matmul_verdict;
 #[cfg(feature = "performance-measurement")]

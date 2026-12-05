@@ -9,7 +9,7 @@
 //! deliberate exception is the warm stock shape: the same stock page read
 //! again at once, which is what a page the `macos_file_cache` still holds costs.
 //!
-//! Run it with `cargo measure-cold-expert-page-reads` (see `.cargo/config.toml`).
+//! Run it with `cargo measure cold-expert-page-reads` (see `.cargo/config.toml`).
 
 mod atlas_conversion;
 mod cold_page_plan;

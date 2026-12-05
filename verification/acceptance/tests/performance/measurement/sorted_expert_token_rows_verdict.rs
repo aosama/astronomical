@@ -20,7 +20,7 @@
 //! less GPU time (18.0 against 20.8 ms for four layers), faster in 12 of 12
 //! rounds both times.
 //!
-//! Run with `cargo measure-sorted-expert-token-rows-verdict`. No model; under
+//! Run with `cargo measure sorted-expert-token-rows-verdict`. No model; under
 //! a minute.
 
 use std::path::Path;
@@ -151,7 +151,7 @@ impl TokenRowsFixture<'_> {
 }
 
 #[test]
-#[ignore = "performance measurement on the GPU; run through cargo measure-sorted-expert-token-rows-verdict"]
+#[ignore = "performance measurement on the GPU; run through cargo measure sorted-expert-token-rows-verdict"]
 #[serial]
 fn should_give_a_verdict_on_gate_and_up_from_token_rows_against_the_sorted_copy() {
     let runtime = initialize_runtime();

@@ -6,7 +6,7 @@
 //! has three weight multiplies and 38 small steps around them, and each of
 //! the two write-backs is 8 more. A small primitive costs 0.3 to 1.9
 //! microseconds whatever its tensor holds
-//! (`cargo measure-primitive-dispatch-cost`), so the small steps are a
+//! (`cargo measure primitive-dispatch-cost`), so the small steps are a
 //! fixed cost every token pays. These kernels do three of those chains in
 //! one launch each:
 //!

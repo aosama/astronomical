@@ -4,7 +4,7 @@
 //! performance profiler. Prints the pass's median and GPU time and writes the
 //! job's page, with its execution graph, and its per-kernel JSON.
 //!
-//! Run with `cargo measure-dflash2-verify-pass-profile`; append
+//! Run with `cargo measure dflash2-verify-pass-profile`; append
 //! `--configuration PATH` naming another target with its drafter.
 
 use std::path::Path;
@@ -16,8 +16,8 @@ use model_serving::speculative_decoding::tree_rows::TreeRows;
 use model_serving::{Qwen3_5TextModel, RequestDecoderStateStack};
 use serial_test::serial;
 
+use super::dflash2_draft_tree_support::{CODE_CELL, Drafting, draft_tree, prefill};
 use super::dflash2_kept_per_round::load_pair_verifying_trees_as_served;
-use super::dflash2_tree_oracle::{CODE_CELL, Drafting, draft_tree, prefill};
 
 const REPORT_SUBDIRECTORY: &str = "dflash2-verify-pass-profile";
 
@@ -61,7 +61,7 @@ impl MeasuredJob for VerifyPass<'_> {
 }
 
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-verify-pass-profile"]
+#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure dflash2-verify-pass-profile"]
 #[serial]
 fn should_profile_one_draft_rounds_verify_pass_kernel_by_kernel() {
     let mut pair = load_pair_verifying_trees_as_served();

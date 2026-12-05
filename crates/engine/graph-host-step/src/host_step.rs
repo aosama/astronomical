@@ -107,7 +107,7 @@ unsafe extern "C" {
 /// about as much as ending the evaluation would: 173 microseconds a layer
 /// against 163 for a host stop. Its fast synch is a spin-wait on memory the
 /// GPU and the host share: 9 microseconds a layer
-/// (`cargo measure-graph-host-step`). Fast synch keeps one processor core
+/// (`cargo measure graph-host-step`). Fast synch keeps one processor core
 /// and one GPU kernel spinning while each waits for the other, so a caller
 /// turns it on for work that stops at the host often and leaves MLX's
 /// default otherwise. MLX itself falls back to events on a GPU without

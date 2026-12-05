@@ -20,7 +20,7 @@ fn should_state_a_faster_reply_with_its_percentage_when_the_ranges_do_not_overla
         vec![measurement("Model-A", "code_long_prompt", 65.0)],
     );
 
-    let section_text = release_speed_section(&previous, &current);
+    let section_text = release_speed_section(&previous, &current, &[]);
 
     assert!(
         section_text.starts_with(
@@ -53,7 +53,7 @@ fn should_state_a_slower_reply_the_same_way_as_a_faster_one() {
         vec![measurement("Model-A", "code_long_prompt", 55.0)],
     );
 
-    let section_text = release_speed_section(&previous, &current);
+    let section_text = release_speed_section(&previous, &current, &[]);
 
     assert!(row_for(&section_text, "Model-A").ends_with("| 65 → 55 (-15%) | – |"));
 }
@@ -69,7 +69,7 @@ fn should_call_a_difference_inside_the_spread_unchanged() {
         vec![measurement("Model-A", "code_long_prompt", 57.0)],
     );
 
-    let section_text = release_speed_section(&previous, &current);
+    let section_text = release_speed_section(&previous, &current, &[]);
 
     assert!(row_for(&section_text, "Model-A").ends_with("| 57 (unchanged) | – |"));
 }
@@ -86,7 +86,7 @@ fn should_print_no_percentages_when_the_macs_differ() {
     );
     current.machine.chip = "M4".to_owned();
 
-    let section_text = release_speed_section(&previous, &current);
+    let section_text = release_speed_section(&previous, &current, &[]);
 
     assert!(section_text.contains(
         "The previous figures were taken on a Mac with an M5 Pro and 48 GB, so no change is stated."
@@ -105,7 +105,7 @@ fn should_label_new_workloads_and_list_ones_no_longer_measured() {
         vec![measurement("Model-New", "code_long_prompt", 40.0)],
     );
 
-    let section_text = release_speed_section(&previous, &current);
+    let section_text = release_speed_section(&previous, &current, &[]);
 
     assert!(row_for(&section_text, "Model-New").ends_with("| 40 (new) | – |"));
     assert!(section_text.contains(
@@ -125,7 +125,7 @@ fn should_not_compare_a_repackaged_model_or_another_memory_limit() {
     other_limit.maximum_mlx_memory_gb = None;
     let current = ledger("0.2.135", vec![repackaged, other_limit]);
 
-    let section_text = release_speed_section(&previous, &current);
+    let section_text = release_speed_section(&previous, &current, &[]);
 
     let new_row_count = section_text
         .lines()
@@ -152,7 +152,7 @@ fn should_say_when_a_model_starts_or_stops_drafting() {
     let previous = ledger("0.2.134", vec![plain_before, drafting_before]);
     let current = ledger("0.2.135", vec![drafting_now, plain_now]);
 
-    let section_text = release_speed_section(&previous, &current);
+    let section_text = release_speed_section(&previous, &current, &[]);
 
     assert!(row_for(&section_text, "Model-Starts").contains("prompt, now drafting with DFlash2 |"));
     assert!(row_for(&section_text, "Model-Stops").contains("prompt, no longer drafting |"));
@@ -166,7 +166,7 @@ fn should_show_no_prompt_reading_speed_for_a_short_prompt() {
     let previous = ledger("0.2.134", vec![short_prompt.clone()]);
     let current = ledger("0.2.135", vec![short_prompt]);
 
-    let section_text = release_speed_section(&previous, &current);
+    let section_text = release_speed_section(&previous, &current, &[]);
 
     assert!(
         row_for(&section_text, "Model-A").contains(
@@ -194,7 +194,7 @@ fn should_state_a_change_in_peak_memory_in_gb_with_its_percentage() {
     let previous = ledger("0.2.134", vec![measurement_with_peak(55.0, 16.0)]);
     let current = ledger("0.2.135", vec![measurement_with_peak(55.0, 12.0)]);
 
-    let section_text = release_speed_section(&previous, &current);
+    let section_text = release_speed_section(&previous, &current, &[]);
 
     assert!(
         row_for(&section_text, "Model-A").ends_with("| 16.0 GB → 12.0 GB (-25%) |"),
@@ -207,7 +207,7 @@ fn should_call_peak_memory_inside_the_spread_unchanged() {
     let previous = ledger("0.2.134", vec![measurement_with_peak(55.0, 16.0)]);
     let current = ledger("0.2.135", vec![measurement_with_peak(55.0, 16.05)]);
 
-    let section_text = release_speed_section(&previous, &current);
+    let section_text = release_speed_section(&previous, &current, &[]);
 
     assert!(
         row_for(&section_text, "Model-A").ends_with("GB (unchanged) |"),
@@ -224,7 +224,7 @@ fn should_print_peak_memory_alone_when_the_previous_release_did_not_measure_it()
     );
     let current = ledger("0.2.135", vec![measurement_with_peak(55.0, 12.0)]);
 
-    let section_text = release_speed_section(&previous, &current);
+    let section_text = release_speed_section(&previous, &current, &[]);
 
     assert!(
         row_for(&section_text, "Model-A").ends_with("| 12.0 GB |"),
@@ -242,7 +242,7 @@ fn should_not_compare_long_prompts_of_different_lengths() {
     halved_prompt.figures.prompt_tokens = 5_096;
     let current = ledger("0.2.135", vec![halved_prompt]);
 
-    let section_text = release_speed_section(&previous, &current);
+    let section_text = release_speed_section(&previous, &current, &[]);
 
     let halved_row = row_for(&section_text, "Model-A");
     assert!(halved_row.contains("after a 5,000-token prompt"));
@@ -263,9 +263,10 @@ fn should_compare_long_prompts_a_tenth_apart_and_not_further() {
     let mut just_past_a_tenth = measurement("Model-A", "code_long_prompt", 60.0);
     just_past_a_tenth.figures.prompt_tokens = 9_107;
 
-    let compared_text = release_speed_section(&previous, &ledger("0.2.135", vec![a_tenth_shorter]));
+    let compared_text =
+        release_speed_section(&previous, &ledger("0.2.135", vec![a_tenth_shorter]), &[]);
     let separate_text =
-        release_speed_section(&previous, &ledger("0.2.135", vec![just_past_a_tenth]));
+        release_speed_section(&previous, &ledger("0.2.135", vec![just_past_a_tenth]), &[]);
 
     assert!(row_for(&compared_text, "Model-A").ends_with("| 40 → 60 (+50%) | – |"));
     assert!(row_for(&separate_text, "Model-A").ends_with("| 60 (new) | – |"));
@@ -280,7 +281,8 @@ fn should_never_compare_a_short_prompt_with_a_long_one() {
     let mut short_prompt = measurement("Model-A", "code_long_prompt", 60.0);
     short_prompt.figures.prompt_tokens = 499;
 
-    let section_text = release_speed_section(&previous, &ledger("0.2.135", vec![short_prompt]));
+    let section_text =
+        release_speed_section(&previous, &ledger("0.2.135", vec![short_prompt]), &[]);
 
     assert!(row_for(&section_text, "Model-A").ends_with("| 60 (new) | – |"));
 }
@@ -295,7 +297,7 @@ fn should_say_one_reply_a_task_when_each_task_was_measured_once() {
     measured_once.figures.round_count = 1;
     let current = ledger("0.2.135", vec![measured_once]);
 
-    let section_text = release_speed_section(&previous, &current);
+    let section_text = release_speed_section(&previous, &current, &[]);
 
     assert!(section_text.contains("code at temperature 0.7, one reply a task. A change"));
     assert!(!section_text.contains("median shown"));
@@ -309,7 +311,7 @@ fn should_name_code_as_the_work_even_when_a_release_measured_nothing() {
     );
     let nothing_measured = ledger("0.2.135", Vec::new());
 
-    let section_text = release_speed_section(&previous, &nothing_measured);
+    let section_text = release_speed_section(&previous, &nothing_measured, &[]);
 
     assert!(section_text.contains("Replies of 0 tokens, code, "));
     assert!(!section_text.contains("essay"));

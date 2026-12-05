@@ -10,7 +10,7 @@
 //! for one inexact call. The row-exact kernel costs 11.0 and 18.1 ms for the
 //! tree and is the same arithmetic for one row, so it serves both. Its one
 //! row costs more than MLX's (8.1 against 6.4 ms at 2,048 keys, 7.9 against
-//! 5.5 at 10,240; `cargo measure-row-exact-tree-attention`), which a dense
+//! 5.5 at 10,240; `cargo measure row-exact-tree-attention`), which a dense
 //! target that hosts a drafter pays on the tokens it does not draft.
 //!
 //! A mixture-of-experts target keeps MLX's attention for its one-token

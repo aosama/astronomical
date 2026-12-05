@@ -33,6 +33,7 @@
 
 - Code is the only work measured: a measured reply is code written at temperature 0.7, after a short prompt or a long one cut from the coding fixture. No essay, story, chat or temperature 1.0 speed or kept-token figure is measured, recorded or published. A greedy run is a labelled diagnostic, never a figure.
 - A minimal warmup run should be performed before the actual test.
+- A measurement that is run again whenever the code under it changes is an entry of `verification/measurements.yaml`: `cargo measure --list` prints them and `cargo measure NAME` runs one. Never add a cargo alias for a measurement. An experiment that settled its question is deleted with its test once its finding is written where it was used.
 - The astro SSD prompt cache must be disabled during performance throughput tests and measurements FOR PROMPT-PREFILL measurements only .. for DECODE having SSD cache saves time and is desired.
 - The skill declaration (`skill.declare_to_models`) must be disabled during performance throughput tests and measurements, because it adds tokens to every prompt.
 
@@ -50,7 +51,7 @@
 
 ## Repository Tooling Lives In xtask
 
-- `<repo-root>/xtask` exists so that repository tooling is typed, unit-tested Rust invoked as `cargo xtask <command>` instead of untested shell, with each subcommand keeping the output lines and exit codes of the shell tool it replaced so hooks and CI steps survive unchanged. Whenever you add or change such tooling, put it in xtask as a new or extended subcommand with its tests and document the invocation in the `xtask` alias comment of `.cargo/config.toml`;
+- `<repo-root>/xtask` exists so that repository tooling is typed, unit-tested Rust invoked as `cargo xtask <command>` instead of untested shell, with each subcommand keeping the output lines and exit codes of the shell tool it replaced so hooks and CI steps survive unchanged. Whenever you add or change such tooling, put it in xtask as a new or extended subcommand with its tests and document the invocation in the command's own module and in the usage `cargo xtask` prints, never in `.cargo/config.toml`, which holds one short comment a group of aliases;
 - This repo prefers <repo-root>/xtask convention versus shell scripts, shell scripts are highly discouraged and the repo is moving off of shell scripts and reducing their usage.
 
 ## One Gigabyte Everywhere
@@ -68,5 +69,5 @@
 - Pins and patches are under "<repo-root>/third-party".
 - Supported models are under "<repo-root>/registry".
 - Performance measurements tests are under "<repo-root>/verification".
-- Release speed is recorded in one ledger file a release under "<repo-root>/registry/release_speed", written only by `cargo xtask measure-speed --reference-set --write-ledger`.
+- Release speed is recorded in one ledger file a release under "<repo-root>/registry/release_speed", written only by `cargo xtask measure-speed --reference-set --write-ledger`. Which models are measured, and under which memory limits, is decided only by `registry/release_speed/reference_set.json`: print it with `cargo xtask release-speed-table --reference-set` and never answer that question from memory or add a case by hand.
 - There is no requirements for phone browsing for the web user interface, this is a macos desktop only codebase.

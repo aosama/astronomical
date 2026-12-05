@@ -56,7 +56,7 @@ impl MtpHeadKind {
     /// oQ6e, held whole, code at 0.7 took 11.96 ms a token with one draft
     /// over the whole output head, 11.31 with one over the draft
     /// vocabulary, 10.15 with two and 10.78 with three
-    /// (`cargo measure-draft-vocabulary-rounds`): the draft vocabulary cut a
+    /// (`cargo measure draft-vocabulary-rounds`): the draft vocabulary cut a
     /// draft step from about 3.0 to 1.1 ms, which is what lets a second
     /// draft pay for the expert row it adds to the verify, and a third
     /// costs more than the 0.4 tokens a round it keeps.

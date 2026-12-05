@@ -8,7 +8,7 @@
 //! The profiler interleaves twelve rounds and flips the order. The accuracy
 //! lines are printed before the timed rounds.
 //!
-//! Run with `cargo measure-tf32-float32-matmul-verdict`. About a minute.
+//! Run with `cargo measure tf32-float32-matmul-verdict`. About a minute.
 
 use std::path::PathBuf;
 
@@ -254,7 +254,7 @@ fn print_verdict(shape: &TimedShape, comparison: &crate::ProcedureComparison) {
 
 #[test]
 #[file_serial]
-#[ignore = "times float32 matmul with TF32 allowed and forbidden on the GPU; cargo measure-tf32-float32-matmul-verdict"]
+#[ignore = "times float32 matmul with TF32 allowed and forbidden on the GPU; cargo measure tf32-float32-matmul-verdict"]
 fn should_report_the_float32_matmul_cost_of_forbidding_tf32() {
     let runtime = MlxRuntime::initialize(
         MlxMemoryLimits::new(MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES)

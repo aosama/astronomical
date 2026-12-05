@@ -14,11 +14,11 @@ use model_serving::RequestDecoderStateStack;
 use model_serving::speculative_decoding::tree_rows::TreeRows;
 use serial_test::serial;
 
+use super::dflash2_draft_tree_support::{CODE_CELL, prefill, target_picks};
 use super::dflash2_journey_support::{
     TargetLogitRows, forward_with_taps, long_code_cell, long_code_prompt,
 };
 use super::dflash2_kept_per_round::{Cell, JourneyPair, RoundState, load_pair};
-use super::dflash2_tree_oracle::{CODE_CELL, prefill, target_picks};
 use super::dflash2_tree_rounds::kept_tap_rows;
 
 const BREAKDOWN_ROUND_COUNT: usize = 24;
@@ -34,7 +34,7 @@ const BREAKDOWN_STAGES: [&str; 7] = [
 ];
 
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure-dflash2-tree-rounds"]
+#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure dflash2-tree-rounds"]
 #[serial]
 fn should_measure_where_a_tree_round_spends_its_time() {
     let mut pair = load_pair();
@@ -68,7 +68,7 @@ fn source_prefix(character_count: usize) -> &'static str {
 /// it; the 27B served a 10,011-token prompt at 35.7 tok/s against 46 on a
 /// short one, and this is where the difference shows.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure-dflash2-tree-rounds"]
+#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure dflash2-tree-rounds"]
 #[serial]
 fn should_measure_where_a_tree_round_spends_its_time_after_a_long_prompt() {
     let mut pair = load_pair();
@@ -86,7 +86,7 @@ fn should_measure_where_a_tree_round_spends_its_time_after_a_long_prompt() {
 /// with the 4-row tree a mixture-of-experts target drafts with, so a
 /// round's growth with the prompt is placed on its stage.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-tree-rounds"]
+#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure dflash2-tree-rounds"]
 #[serial]
 fn should_measure_where_a_small_tree_round_spends_its_time_after_a_journey_prompt() {
     let mut pair = load_pair();
@@ -133,7 +133,7 @@ fn should_measure_where_a_small_tree_round_spends_its_time_after_a_journey_promp
 /// values): one row and sixteen rows, after a short and a long prompt. Each
 /// verify keeps only its anchor, so the context grows a token a round.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure-dflash2-tree-rounds"]
+#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure dflash2-tree-rounds"]
 #[serial]
 fn should_separate_a_long_contexts_attention_work_from_copies_of_its_keys() {
     use model_serving::speculative_decoding::dflash_drafter::DraftTree;
@@ -237,7 +237,7 @@ fn timed_tree_round(
     let runtime = pair.target.runtime();
     let mut stage_times = Vec::with_capacity(BREAKDOWN_STAGES.len());
     let mut stage_started_at = Instant::now();
-    let staged = super::dflash2_tree_oracle::staged_draft_tree(pair, cell, round);
+    let staged = super::dflash2_draft_tree_support::staged_draft_tree(pair, cell, round);
     stage_times.push(staged.drafter_milliseconds);
     stage_times.push(staged.lattice_milliseconds);
     stage_times.push(staged.search_milliseconds);
@@ -332,7 +332,7 @@ const CHAIN_COMPARISON_ROUNDS: usize = 12;
 /// a chain-shaped 16-row tree against the plain 16-row forward, alternating
 /// in one process so drift hits both alike, each from a fresh prefill.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure-dflash2-tree-rounds"]
+#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure dflash2-tree-rounds"]
 #[serial]
 fn should_compare_a_chain_tree_verify_with_the_plain_forward_over_as_many_rows() {
     use model_serving::speculative_decoding::dflash_drafter::DraftTree;
@@ -403,10 +403,10 @@ fn should_compare_a_chain_tree_verify_with_the_plain_forward_over_as_many_rows()
 
 /// Where a plain 16-row forward spends its GPU time, stage by stage, from
 /// the engine's own per-stage evaluation boundaries: the rungs between the
-/// projection ladder (`cargo measure-k-row-verify-cost`) and a whole pass.
+/// projection ladder (`cargo measure k-row-verify-cost`) and a whole pass.
 /// Every boundary is a GPU wait, so the stages sum to more than a fused pass.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure-dflash2-tree-rounds"]
+#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure dflash2-tree-rounds"]
 #[serial]
 fn should_attribute_a_sixteen_row_forward_to_its_layer_stages() {
     use model_serving::{PerformanceAttribution, PerformanceOperation};
@@ -484,7 +484,7 @@ fn should_attribute_a_sixteen_row_forward_to_its_layer_stages() {
 /// after a short prompt and after one longer than the drafter's window:
 /// only then is the longer block a pure addition.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure-dflash2-tree-rounds"]
+#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure dflash2-tree-rounds"]
 #[serial]
 fn should_leave_the_trained_rows_unchanged_when_the_block_is_longer() {
     use model_serving::speculative_decoding::dflash_drafter::{

@@ -39,7 +39,7 @@ struct ProjectionLayer {
 }
 
 #[test]
-#[ignore = "performance measurement on the GPU; run through cargo measure-k-row-verify-cost"]
+#[ignore = "performance measurement on the GPU; run through cargo measure k-row-verify-cost"]
 #[serial]
 fn should_price_fused_projections_and_shared_group_sums_on_the_register_kernel() {
     let runtime = initialize_runtime();
@@ -238,7 +238,7 @@ const SMALL_OPERATIONS_PER_LAYER: [usize; 3] = [0, 12, 24];
 /// layer interleaves its norms, activations and residual adds. The slope
 /// over the count is the cost of one small dispatch in a pass.
 #[test]
-#[ignore = "performance measurement on the GPU; run through cargo measure-k-row-verify-cost"]
+#[ignore = "performance measurement on the GPU; run through cargo measure k-row-verify-cost"]
 #[serial]
 fn should_price_one_small_operation_between_projections() {
     let runtime = initialize_runtime();

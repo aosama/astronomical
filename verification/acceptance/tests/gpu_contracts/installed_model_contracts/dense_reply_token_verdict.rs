@@ -10,7 +10,7 @@
 //! after a Shakespeare prompt, eight greedy reply tokens a run. The greedy
 //! tokens of every variant must match the served ones exactly.
 //!
-//! `cargo measure-dense-reply-token-verdict --configuration PATH`, where the
+//! `cargo measure dense-reply-token-verdict --configuration PATH`, where the
 //! configuration names a dense model. About a minute on a 9B, two on a 27B.
 
 use std::cell::RefCell;

@@ -11,7 +11,7 @@
 //! still fill the GPU: with one threadgroup a row, a call on a draft
 //! round's 3 or 4 rows ran 3 or 4 threadgroups and took about 0.75 ms
 //! alone, where reading the rows once takes 5 microseconds
-//! (`cargo measure-vocabulary-top-k-cost`). In each threadgroup every
+//! (`cargo measure vocabulary-top-k-cost`). In each threadgroup every
 //! thread keeps the best `K` of its strided share in registers, each
 //! simdgroup merges its 32 lists by `K` rounds of `simd_max`, and the first
 //! simdgroup merges the 8 simdgroups' lists the same way, writing the

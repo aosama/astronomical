@@ -47,7 +47,7 @@ const SPECULATIVE_OUTPUT_TOKEN_COUNT: u64 = 64;
 const DRAFT_RESIDENCY_HEADROOM_BYTES: u64 = 2_000_000_000;
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "written for the in-memory engine's speculative block-length wiring, which went with the removed in-memory engine (#2585); the engine drafts with DFlash2 trees, measured by cargo measure-dflash2-kept-per-round, so this journey cannot pass as written"]
+#[ignore = "written for the in-memory engine's speculative block-length wiring, which went with the removed in-memory engine (#2585); the engine drafts with DFlash2 trees, measured by cargo measure dflash2-kept-per-round, so this journey cannot pass as written"]
 #[serial]
 async fn should_serve_a_chat_through_speculative_decoding_with_the_paired_draft() {
     timeout(
@@ -59,7 +59,7 @@ async fn should_serve_a_chat_through_speculative_decoding_with_the_paired_draft(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "written for the in-memory engine's speculative block-length wiring, which went with the removed in-memory engine (#2585); the engine drafts with DFlash2 trees, measured by cargo measure-dflash2-kept-per-round, so this journey cannot pass as written"]
+#[ignore = "written for the in-memory engine's speculative block-length wiring, which went with the removed in-memory engine (#2585); the engine drafts with DFlash2 trees, measured by cargo measure dflash2-kept-per-round, so this journey cannot pass as written"]
 #[serial]
 async fn should_serve_a_sampled_chat_through_speculative_decoding() {
     timeout(

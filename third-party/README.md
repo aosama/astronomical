@@ -104,7 +104,7 @@ MLX patches (`mlx-0.32.5-*.patch`):
   GPU steps with a fence, and has two kinds: Metal shared events, or a
   spin-wait on shared memory it calls fast synch. A host step inside a graph
   (`crates/engine/graph-host-step`) costs about 9 microseconds a layer with
-  fast synch and about 170 without (`cargo measure-graph-host-step`). The
+  fast synch and about 170 without (`cargo measure graph-host-step`). The
   patch ends a fast-synch wait when the command buffer that should have
   published the awaited value fails: upstream's CPU stream would spin on it
   forever, where the patched one lets the evaluation report the failure.
@@ -399,7 +399,7 @@ app bundle, which is why it has no entry in `THIRD_PARTY_NOTICES`.
 
 It measures one MLX job node by node, and compares two implementations of
 one job over twelve interleaved rounds with a verdict
-(`cargo measure-register-order-verdict` is the first journey built on it).
+(`cargo measure register-order-verdict` is the first journey built on it).
 Every page it writes opens the job's execution graph as an interactive view:
 each operation coloured by where its time went, a hot path, and a large job
 shown as its stages. Since 0.7.0 each report also says, for every operation

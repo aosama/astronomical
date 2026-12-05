@@ -3,7 +3,7 @@
 //! record of how many output elements the row-exact kernel and MLX's bf16
 //! attention each leave from it. The acceptance journeys use them to tell a
 //! kernel's precision from the spread between sampled texts (`cargo
-//! measure-dflash2-row-exactness`, `cargo measure-dflash2-tree-rounds`);
+//! measure dflash2-row-exactness`, `cargo measure dflash2-tree-rounds`);
 //! serving never turns them on.
 
 use mlx_bridge::MlxArray;

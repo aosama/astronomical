@@ -6,7 +6,7 @@
 //! 32,768 most frequent tokens of public source code
 //! (`registry/draft_vocabulary/code_tokens.json`, built by `cargo xtask
 //! draft-vocabulary`) cover 93 to 99% of held-out code, and scoring only
-//! those rows took 0.40 ms (`cargo measure-draft-output-head-rows-verdict`).
+//! those rows took 0.40 ms (`cargo measure draft-output-head-rows-verdict`).
 //!
 //! Only the drafts use these rows. The target still scores every row of its
 //! output head and picks every token itself, so a draft outside them is a

@@ -141,7 +141,7 @@ pub(super) fn forward_prepared_chunk(
 
 #[test]
 #[serial]
-#[ignore = "loads an installed Qwen 3.5 core pack on the GPU; run through cargo measure-prefill-chunk-breakdown with model_directory configured"]
+#[ignore = "loads an installed Qwen 3.5 core pack on the GPU; run through cargo measure prefill-chunk-breakdown with model_directory configured"]
 fn should_break_down_one_prompt_chunk_layer_by_kernel() {
     let shared_core = loaded_shared_core(&pack_directory());
     let chunk_token_ids = chunk_token_ids(PREFILL_CHUNK_TOKENS);
@@ -160,7 +160,7 @@ fn should_break_down_one_prompt_chunk_layer_by_kernel() {
 
 #[test]
 #[serial]
-#[ignore = "loads an installed Qwen 3.5 core pack on the GPU; run through cargo measure-prefill-between-layers with model_directory configured"]
+#[ignore = "loads an installed Qwen 3.5 core pack on the GPU; run through cargo measure prefill-between-layers with model_directory configured"]
 /// The chunk's time less its layers' times is the time between layers only
 /// on a dense pack. A mixture-of-experts layer timed alone pays its expert
 /// page load and a route stop that serving hides behind its read-ahead, so on
@@ -192,7 +192,7 @@ fn should_measure_the_time_a_chunk_spends_between_layers() {
 
 #[test]
 #[serial]
-#[ignore = "loads an installed pack on the GPU; run through cargo measure-prefill-served-chunk with model_directory configured"]
+#[ignore = "loads an installed pack on the GPU; run through cargo measure prefill-served-chunk with model_directory configured"]
 fn should_measure_a_served_chunk_whole() {
     let shared_core = loaded_shared_core(&pack_directory());
     let chunk_token_ids = chunk_token_ids(PREFILL_CHUNK_TOKENS);

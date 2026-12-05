@@ -15,7 +15,7 @@
 //! that total beside each fill.
 //!
 //! MLX fixes its memory limit once per process, so every fill is its own
-//! test and is run on its own (`cargo measure-memory-fill-speed`).
+//! test and is run on its own (`cargo measure memory-fill-speed`).
 
 use std::time::Instant;
 

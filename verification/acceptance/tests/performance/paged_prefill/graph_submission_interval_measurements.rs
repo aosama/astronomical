@@ -1,5 +1,5 @@
 //! **Performance measurement — run on demand, not in regression runs.**
-//! Run with `cargo measure-paging-submission-intervals --configuration PATH`
+//! Run with `cargo measure paging-submission-intervals --configuration PATH`
 //! when choosing the `experimental_ssd_paging_generation_graph_submission_layer_interval`
 //! default; the regression lane (`cargo test-acceptance`) does not build this
 //! target's measurements.

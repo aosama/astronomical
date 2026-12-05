@@ -94,7 +94,7 @@ pub struct ExpertStack<'stack> {
     pub biases: &'stack MlxArray,
 }
 
-/// The layout the measurements chose (`cargo measure-sorted-expert-matmul-verdict`):
+/// The layout the measurements chose (`cargo measure sorted-expert-matmul-verdict`):
 /// 128 columns, staged rows and 96 rows a pass took the least GPU time on a
 /// 35B-A3B gate projection over a prompt chunk.
 pub const SORTED_EXPERT_LAYOUT: SortedExpertLayout = SortedExpertLayout {
@@ -229,7 +229,7 @@ pub fn sorted_expert_quantized_matmul_from_token_rows(
 
 /// The token-row variant reads its rows through the sort only while staging
 /// them, so it always stages, whatever `SORTED_EXPERT_LAYOUT` becomes. Served
-/// on the 35B-A3B (`cargo measure-sorted-expert-matmul-served-chunk`), 96-row
+/// on the 35B-A3B (`cargo measure sorted-expert-matmul-served-chunk`), 96-row
 /// tiles split across threadgroups read a 2,048-token chunk 1.0% faster than
 /// MLX's route (11 of 12 rounds); 64-row tiles were within the spread and a
 /// two-simdgroup tile 4% slower.

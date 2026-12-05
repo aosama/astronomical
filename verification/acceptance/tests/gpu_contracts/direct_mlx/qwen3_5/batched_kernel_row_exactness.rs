@@ -36,7 +36,7 @@ const HEAD_SIZE: i32 = 256;
 const STORED_KEY_COUNT: i32 = 1_024;
 
 #[test]
-#[ignore = "runs MLX kernels on the GPU; run through cargo measure-batched-kernel-row-exactness"]
+#[ignore = "runs MLX kernels on the GPU; run through cargo measure batched-kernel-row-exactness"]
 #[serial]
 fn should_report_how_far_a_quantized_matmul_row_drifts_inside_a_window() {
     let runtime = direct_mlx_runtime();
@@ -64,7 +64,7 @@ fn should_report_how_far_a_quantized_matmul_row_drifts_inside_a_window() {
 }
 
 #[test]
-#[ignore = "runs MLX kernels on the GPU; run through cargo measure-batched-kernel-row-exactness"]
+#[ignore = "runs MLX kernels on the GPU; run through cargo measure batched-kernel-row-exactness"]
 #[serial]
 fn should_report_how_far_an_attention_row_drifts_inside_a_window() {
     let runtime = direct_mlx_runtime();

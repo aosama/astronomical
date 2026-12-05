@@ -9,10 +9,10 @@
 
 use serial_test::serial;
 
+use super::dflash2_draft_tree_support::{CODE_CELL, prefill};
 use super::dflash2_journey_support::{TargetLogitRows, forward_with_taps, host_values};
 use super::dflash2_kept_per_round::{JourneyPair, load_pair};
 use super::dflash2_row_exactness::verify_chain;
-use super::dflash2_tree_oracle::{CODE_CELL, prefill};
 
 const LONGEST_WINDOW_ROW_COUNT: usize = 16;
 const WINDOW_ROW_COUNTS: [usize; 2] = [4, 16];
@@ -23,7 +23,7 @@ const FULL_ATTENTION_INTERVAL: usize = 4;
 type LayerRows = Vec<Vec<Vec<f32>>>;
 
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-row-exactness"]
+#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure dflash2-row-exactness"]
 #[serial]
 fn should_locate_the_layer_where_window_rows_first_leave_the_one_token_step() {
     let pair = load_pair();
@@ -47,7 +47,7 @@ fn should_locate_the_layer_where_window_rows_first_leave_the_one_token_step() {
 /// the chain is not puts the drift in the tree's own steps (its DeltaNet
 /// replay of a row's ancestors, its masked attention), not in the row count.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-row-exactness"]
+#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure dflash2-row-exactness"]
 #[serial]
 fn should_locate_the_layer_where_tree_rows_first_leave_the_one_token_step() {
     let mut pair = load_pair();

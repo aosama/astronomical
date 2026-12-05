@@ -108,7 +108,7 @@ fn kept_per_round_cells() -> Vec<Cell> {
     vec![
         Cell {
             keyed_seed: SAMPLING_SEED,
-            ..super::dflash2_tree_oracle::CODE_CELL
+            ..super::dflash2_draft_tree_support::CODE_CELL
         },
         Cell {
             keyed_seed: SAMPLING_SEED,
@@ -132,7 +132,7 @@ pub(crate) struct JourneyPair {
 }
 
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure-dflash2-kept-per-round"]
+#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure dflash2-kept-per-round"]
 #[serial]
 fn should_keep_as_many_drafted_tokens_per_round_as_z_labs_reference() {
     let journey_started_at = Instant::now();
@@ -562,7 +562,10 @@ fn should_decode_the_code_cell_and_greedy_cells_once_and_sampled_long_prompts_at
         "a zero count stays zero"
     );
     assert_eq!(greedy_long_prompt.seed_count(3), 1);
-    assert_eq!(super::dflash2_tree_oracle::CODE_CELL.seed_count(3), 1);
+    assert_eq!(
+        super::dflash2_draft_tree_support::CODE_CELL.seed_count(3),
+        1
+    );
 }
 
 #[cfg(test)]

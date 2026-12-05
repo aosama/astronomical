@@ -13,7 +13,7 @@
 //! Decision models are measured this way and not with the repository's usual
 //! 10,000 tokens in and 500 out: they generate nothing.
 //!
-//! Run it with `cargo measure-clef-decision-latency --configuration PATH`,
+//! Run it with `cargo measure clef-decision-latency --configuration PATH`,
 //! where the configuration's `model_directory` is the Clef build's folder.
 //! The alias builds optimized code.
 

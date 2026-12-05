@@ -5,7 +5,7 @@
 //! The register-ordered kernel gives a row the same bits whatever rows share
 //! its call, where MLX's quantized matmul rounds a row among four or more
 //! differently from the same row alone; at a tree's row count the two cost
-//! the same since MLX 0.32.5 (`cargo measure-k-row-verify-cost`). The
+//! the same since MLX 0.32.5 (`cargo measure k-row-verify-cost`). The
 //! conversion is applied to each layer the streamer keeps when the drafter
 //! binds, so a model with every layer kept verifies the same way.
 //!

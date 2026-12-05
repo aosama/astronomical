@@ -21,20 +21,20 @@ use model_serving::speculative_decoding::dflash_drafter::DraftTreeOptions;
 use model_serving::speculative_decoding::tree_rows::TreeRows;
 use serial_test::serial;
 
+use super::dflash2_draft_tree_support::{
+    CODE_CELL, Drafting, FIRST_KEYED_SEED, draft_tree, prefill, target_picks,
+};
 use super::dflash2_journey_support::{TargetLogitRows, forward_with_taps, long_code_cell};
 use super::dflash2_kept_per_round::{
     Cell, ENGINE_CHILDREN_PER_NODE, ENGINE_NODE_BUDGET, JourneyPair, OUTPUT_TOKENS, RoundState,
     load_pair,
-};
-use super::dflash2_tree_oracle::{
-    CODE_CELL, Drafting, FIRST_KEYED_SEED, draft_tree, prefill, target_picks,
 };
 
 /// Seeds pooled for a sampled cell, as TensorFold's three repetitions.
 const SAMPLED_SEED_COUNT: u64 = 3;
 
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure-dflash2-tree-rounds"]
+#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure dflash2-tree-rounds"]
 #[serial]
 fn should_decode_code_cells_with_draft_trees_verified_in_one_target_pass() {
     decode_cells_with_trees(&[CODE_CELL], 1);
@@ -43,7 +43,7 @@ fn should_decode_code_cells_with_draft_trees_verified_in_one_target_pass() {
 /// Code continued after a long prompt, sampled: the cell work in a large
 /// file lands in, where every verified row attends to the whole prompt.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure-dflash2-tree-rounds"]
+#[ignore = "loads a real target and its DFlash2 drafter (the 27B pair unless configured); run through cargo measure dflash2-tree-rounds"]
 #[serial]
 fn should_decode_code_after_a_long_prompt_with_draft_trees() {
     // One seed: every decode reads the long prompt again.
@@ -62,7 +62,7 @@ const LADDER_SEED_COUNT: u64 = 2;
 /// grows with its rows while the tokens it keeps level off; this finds the
 /// size where the two meet. One process, smallest first.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-tree-rounds"]
+#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure dflash2-tree-rounds"]
 #[serial]
 fn should_decode_long_code_at_a_ladder_of_tree_sizes() {
     report_plain_decode(&long_code_cell("long code 0.7", 700), LADDER_SEED_COUNT);
@@ -82,7 +82,7 @@ fn should_decode_long_code_at_a_ladder_of_tree_sizes() {
 /// keeps the short prompt's gain, the serving loop loses it; if it does not,
 /// the long prompt does.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-tree-rounds"]
+#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure dflash2-tree-rounds"]
 #[serial]
 fn should_decode_code_after_a_journey_sized_prompt_plain_and_with_small_trees() {
     let mut cell = long_code_cell("long code 0.7", 700);
@@ -110,7 +110,7 @@ const KERNEL_COMPARISON_SEED_COUNT: u64 = 6;
 /// attention kernel and with MLX's masked attention, seeds pooled, in one
 /// process.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-tree-rounds"]
+#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure dflash2-tree-rounds"]
 #[serial]
 fn should_compare_the_tree_attention_kernel_with_mlx_after_a_journey_sized_prompt() {
     let mut cell = long_code_cell("long code 0.7", 700);
@@ -128,7 +128,7 @@ fn should_compare_the_tree_attention_kernel_with_mlx_after_a_journey_sized_promp
 
 /// The same comparison on the long code prompt at every seed.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-tree-rounds"]
+#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure dflash2-tree-rounds"]
 #[serial]
 fn should_compare_the_tree_attention_kernel_with_mlx_after_a_short_prompt() {
     let mut cell = long_code_cell("long code 0.7", 700);
@@ -182,7 +182,7 @@ const JOURNEY_NOISE_CHECK_SEED_COUNT: u64 = 12;
 /// The kernel against serving's attention over many seeds of the long code prompt, each seed printed, to tell the kernel's effect on kept
 /// tokens from the spread between sampled texts.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-tree-rounds"]
+#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure dflash2-tree-rounds"]
 #[serial]
 fn should_tell_the_kernels_effect_on_kept_tokens_from_the_spread_between_seeds() {
     let mut cell = long_code_cell("long code 0.7", 700);
@@ -260,7 +260,7 @@ const DEPTH_COMPARISON_SEED_COUNT: u64 = 16;
 /// chain (one candidate a node, always depth 4), each seed through all three,
 /// with plain one-token steps as the baseline.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-tree-rounds"]
+#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure dflash2-tree-rounds"]
 #[serial]
 fn should_compare_drafting_three_and_four_tokens_ahead() {
     report_plain_decode(
@@ -287,7 +287,7 @@ fn should_compare_drafting_three_and_four_tokens_ahead() {
 /// round's own token), the tree spending nodes on alternatives where the
 /// drafter is unsure.
 #[test]
-#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-tree-rounds"]
+#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure dflash2-tree-rounds"]
 #[serial]
 fn should_compare_a_three_node_tree_with_a_three_node_chain() {
     let mut cells = Vec::new();

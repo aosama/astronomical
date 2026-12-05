@@ -42,7 +42,7 @@ fn should_state_kevs_token_limit_and_that_a_longer_text_is_refused() {
     assert!(description.contains("refused, not cut"));
 }
 
-/// The memory figure is the peak `cargo measure-kev-decision-latency`
+/// The memory figure is the peak `cargo measure kev-decision-latency`
 /// printed at the 65,536-token state limit, not an estimate from the weight
 /// files, and it is more than the files, which a forward pass works beside.
 #[test]

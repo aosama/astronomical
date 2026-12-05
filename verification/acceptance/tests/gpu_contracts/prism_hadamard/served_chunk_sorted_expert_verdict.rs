@@ -16,7 +16,7 @@
 //! already overlap, so the kernel's 13% at the multiply becomes about 1% of
 //! the chunk.
 //!
-//! Run with `cargo measure-sorted-expert-matmul-served-chunk --configuration
+//! Run with `cargo measure sorted-expert-matmul-served-chunk --configuration
 //! PATH` (a `model_directory` of a 4-bit mixture-of-experts pack). About a
 //! minute.
 
@@ -84,7 +84,7 @@ impl ServedChunk<'_> {
 
 #[test]
 #[serial]
-#[ignore = "loads an installed mixture-of-experts pack on the GPU; run through cargo measure-sorted-expert-matmul-served-chunk with model_directory configured"]
+#[ignore = "loads an installed mixture-of-experts pack on the GPU; run through cargo measure sorted-expert-matmul-served-chunk with model_directory configured"]
 fn should_give_a_verdict_on_the_sorted_expert_matmul_in_a_served_chunk() {
     run_served_chunk_verdict(PREFILL_CHUNK_TOKENS, "served-chunk");
 }
@@ -94,7 +94,7 @@ fn should_give_a_verdict_on_the_sorted_expert_matmul_in_a_served_chunk() {
 /// match MLX's route bit for bit on that path.
 #[test]
 #[serial]
-#[ignore = "loads an installed mixture-of-experts pack on the GPU; run through cargo measure-sorted-expert-matmul-served-chunk-4096 with model_directory configured"]
+#[ignore = "loads an installed mixture-of-experts pack on the GPU; run through cargo measure sorted-expert-matmul-served-chunk-4096 with model_directory configured"]
 fn should_give_a_verdict_on_the_sorted_expert_matmul_in_a_served_4096_token_chunk() {
     run_served_chunk_verdict(4_096, "served-chunk-4096");
 }

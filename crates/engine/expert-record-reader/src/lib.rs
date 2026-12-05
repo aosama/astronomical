@@ -4,7 +4,7 @@
 //! tokens. Measured on a layer's fetch of five experts, reading through
 //! MLX's loader and then copying into the table that keeps them cost 1.47
 //! ms; one scatter read per record straight into that table cost 0.89 ms
-//! (`cargo measure-fetching-layer-stages`). This crate is that read: a record
+//! (`cargo measure fetching-layer-stages`). This crate is that read: a record
 //! is one contiguous span of a file, and one `preadv` fills a list of
 //! destinations from it in order, so each tensor of an expert lands where it
 //! is used. A batch of records is read from the calling thread and the

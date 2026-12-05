@@ -28,7 +28,7 @@ const TIMED_REPETITIONS: usize = 30;
 const FULL_ATTENTION_LAYER_COUNT: f64 = 10.0;
 
 #[test]
-#[ignore = "runs MLX kernels on the GPU; run through cargo measure-tree-attention-context-cost"]
+#[ignore = "runs MLX kernels on the GPU; run through cargo measure tree-attention-context-cost"]
 #[serial]
 fn should_time_tree_attention_against_the_plain_step_as_the_context_grows() {
     let runtime = direct_mlx_runtime();
