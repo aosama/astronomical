@@ -1,17 +1,14 @@
 //! Selects retained or streamed expert pages for mixture-of-experts forwards.
 
 use super::prefill_partial_layer_read::{
-    prefill_read_expert_ids, prefill_storage_read_scope, should_remember_prefill_completion_refusal,
+    prefill_read_expert_ids, should_remember_prefill_completion_refusal,
 };
 use crate::qwen3_5_text::expert_streaming::expert_pager::{
     Qwen3_5ExpertPager, Qwen3_5ExpertStreamingRequestShape, Qwen3_5PagedExpertWeights,
 };
 use crate::qwen3_5_text::expert_streaming::{PageManifestHandouts, RoutedExpertCoverage};
 use crate::qwen3_5_text::model::Qwen3_5Model;
-use crate::{
-    PerformanceAttribution, PerformanceCounter, should_commit_mandatory_complete_layer,
-    should_complete_partial_layer_in_phase,
-};
+use crate::{PerformanceAttribution, PerformanceCounter, should_commit_mandatory_complete_layer};
 use engine_core::expert_paging::{ExpertWeightPage, QuantizedExpertPageManifest};
 use model_primitives::serving_phase::SessionStreamingPhase;
 use text_generation::execution_error::TextExecutionError;
@@ -494,34 +491,6 @@ impl Qwen3_5Model {
         Ok(Some(assembled_page))
     }
 
-    /// Whether this chunk may still try to finish the layer in one read. A
-    /// drafted reply forward reaches here too; the engine's real phase, not
-    /// the route's token count, tells the policy which it is (issue #1715).
-    fn prefill_partial_read_scope(
-        &self,
-        layer_index: usize,
-        route_token_count: i32,
-        expert_capacity: usize,
-        production_default_paging: bool,
-    ) -> super::prefill_partial_layer_read::PrefillStorageReadScope {
-        let mut resident_expert_count = 0;
-        if let Some(astro_expert_cache) = self.astro_expert_cache.as_ref() {
-            resident_expert_count = astro_expert_cache.borrow().occupied_slot_count(layer_index);
-        }
-        let completion_is_funded = should_complete_partial_layer_in_phase(
-            memory_phase_of_serving_phase(self.current_serving_phase(route_token_count)),
-            production_default_paging,
-            self.expert_layer_state(layer_index),
-            resident_expert_count,
-            expert_capacity,
-        );
-        let layer_completion_was_refused = self
-            .prefill_layer_completion_refused
-            .borrow()
-            .was_refused(layer_index);
-        prefill_storage_read_scope(completion_is_funded, layer_completion_was_refused)
-    }
-
     /// Streams the chosen ids, offers them to the warm table, and reports a
     /// completion that actually seated.
     #[allow(clippy::too_many_arguments)]
@@ -689,12 +658,4 @@ fn route_coverage_with_prefetch_accounting(
         );
     }
     route_coverage
-}
-
-/// The memory policy's name for the engine's serving phase.
-const fn memory_phase_of_serving_phase(serving_phase: SessionStreamingPhase) -> crate::MemoryPhase {
-    match serving_phase {
-        SessionStreamingPhase::Prefill => crate::MemoryPhase::Prefill,
-        SessionStreamingPhase::Decode => crate::MemoryPhase::Decode,
-    }
 }

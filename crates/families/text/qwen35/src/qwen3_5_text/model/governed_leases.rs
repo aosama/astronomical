@@ -11,6 +11,44 @@ use memory_policy::ledger::{LeasePurpose, MemoryGovernor};
 
 use super::Qwen3_5Model;
 
+/// Minimum complete expert-layer size (`1 GB`) at which freeing one layer into
+/// `mlx_buffer_cache` while reading the next layer ahead pushes total memory
+/// past the ceiling into per-layer `ClearMlxBufferCacheThenAdmit` GPU drains.
+/// Smaller layers (e.g. 0.46–0.80 GB on 35B/122B) fit without draining, so
+/// leasing prompt headroom there only evicts warm tables and slows decode.
+const LARGE_STREAMED_LAYER_HEADROOM_THRESHOLD_BYTES: u64 = 1 << 30;
+
+/// Maximum share of `astro_expert_cache` capacity (`1/8` = 12.5%) that prompt
+/// read-ahead `mlx_buffer_cache` headroom may displace, preventing tight
+/// memory limits from evicting a large fraction of warm tables before prefill.
+const PROMPT_HEADROOM_MAX_CAPACITY_SHARE_DIVISOR: u64 = 8;
+
+/// Computes the `mlx_buffer_cache` headroom lease for a streamed complete-layer
+/// prompt with giant layers (`>= 1 GB/layer`), capped at `1/8` of the initial
+/// `astro_expert_cache` capacity. Returns `0` when the model fits whole in
+/// memory (`stream_slot_bytes == 0`), has smaller layers, or has no spare
+/// `astro_expert_cache` capacity.
+pub(super) const fn prompt_read_ahead_mlx_buffer_cache_headroom_bytes(
+    stream_slot_bytes: u64,
+    initial_kept_weight_capacity_bytes: u64,
+    mlx_working_buffer_bytes: u64,
+    largest_complete_expert_layer_bytes: u64,
+) -> u64 {
+    if stream_slot_bytes == 0
+        || initial_kept_weight_capacity_bytes == 0
+        || largest_complete_expert_layer_bytes < LARGE_STREAMED_LAYER_HEADROOM_THRESHOLD_BYTES
+    {
+        return 0;
+    }
+    let max_affordable_headroom_bytes =
+        initial_kept_weight_capacity_bytes / PROMPT_HEADROOM_MAX_CAPACITY_SHARE_DIVISOR;
+    if mlx_working_buffer_bytes < max_affordable_headroom_bytes {
+        mlx_working_buffer_bytes
+    } else {
+        max_affordable_headroom_bytes
+    }
+}
+
 impl Qwen3_5Model {
     /// Publishing astro SSD prompt cache blocks needs `workspace_bytes` more than is
     /// free. Leases them until the next forward completes, has the astro expert cache
@@ -103,6 +141,54 @@ impl Qwen3_5Model {
     pub(super) fn give_back_restore_workspace_lease(&self, memory_governor: &mut MemoryGovernor) {
         if let Some(restore_lease) = self.governed_memory.restore_workspace_lease.take() {
             let _ = memory_governor.give_back_lease(restore_lease);
+        }
+    }
+
+    /// Leases one prompt step's `mlx_working_buffers` as `mlx_buffer_cache`
+    /// headroom while a streamed complete-layer prompt with giant layers
+    /// (`>= 1 GB/layer`, e.g. 512-expert Flash-Next) runs async read-ahead.
+    ///
+    /// Models that fit whole in memory (`stream_slot_bytes == 0`), smaller-layer
+    /// models, or tight limits where the lease would displace more than 1/8 of
+    /// `astro_expert_cache` lease nothing or clamp to 1/8 so warm decode tables
+    /// stay intact.
+    pub(super) fn lease_prompt_read_ahead_mlx_buffer_cache_headroom(
+        &self,
+        memory_governor: &mut MemoryGovernor,
+        initial_capacity: memory_policy::ledger::KeptWeightCapacity,
+        largest_complete_expert_layer_bytes: u64,
+    ) -> memory_policy::ledger::KeptWeightCapacity {
+        let accounts = memory_governor.accounts();
+        let headroom_bytes = prompt_read_ahead_mlx_buffer_cache_headroom_bytes(
+            accounts.stream_slot_bytes,
+            initial_capacity.bytes(),
+            accounts.mlx_working_buffer_bytes,
+            largest_complete_expert_layer_bytes,
+        );
+        if headroom_bytes == 0 {
+            return initial_capacity;
+        }
+        let (headroom_lease, updated_capacity) = memory_governor.grant_lease(
+            LeasePurpose::PromptReadAheadMlxBufferCacheHeadroom,
+            headroom_bytes,
+        );
+        self.governed_memory
+            .prompt_mlx_buffer_cache_headroom_lease
+            .set(Some(headroom_lease));
+        updated_capacity
+    }
+
+    /// Gives back any active streamed-prompt `mlx_buffer_cache` headroom lease.
+    pub(super) fn give_back_prompt_mlx_buffer_cache_headroom_lease(
+        &self,
+        memory_governor: &mut MemoryGovernor,
+    ) {
+        if let Some(headroom_lease) = self
+            .governed_memory
+            .prompt_mlx_buffer_cache_headroom_lease
+            .take()
+        {
+            let _ = memory_governor.give_back_lease(headroom_lease);
         }
     }
 

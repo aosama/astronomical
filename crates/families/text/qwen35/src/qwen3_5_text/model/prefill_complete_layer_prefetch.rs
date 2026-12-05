@@ -64,8 +64,14 @@ pub fn prefill_chunk_routes_complete_layer(
 }
 
 /// Sound stream-slot bound for a sparse prompt that will not read complete
-/// layers with read-ahead; `None` when the prompt is long enough to hold a
-/// complete layer plus one read-ahead layer.
+/// layers with read-ahead; `None` when the prompt's transient streamed plus
+/// assembled pages reach the full two-layer prompt stream-slot reserve.
+///
+/// Partial-page assembly (`prefill_partial_page`) holds the streamed missing
+/// experts, the gathered retained subset, and the concatenated assembled page
+/// concurrently (~2× the routed union), so reserving only 1× under-reserves by
+/// up to a full layer and pushes short prompts into MLX's 95% `mlx_buffer_cache`
+/// collection line or memory-limit recovery.
 pub(super) fn sparse_short_prompt_stream_slot_bytes(
     prompt_token_count: u64,
     experts_per_token: usize,
@@ -80,11 +86,14 @@ pub(super) fn sparse_short_prompt_stream_slot_bytes(
     ) {
         return None;
     }
-    Some(
-        prompt_token_count
-            .saturating_mul(model_geometry.largest_routed_expert_page_bytes)
-            .min(model_geometry.largest_complete_expert_layer_bytes),
-    )
+    let routed_union_bytes = prompt_token_count
+        .saturating_mul(model_geometry.largest_routed_expert_page_bytes)
+        .min(model_geometry.largest_complete_expert_layer_bytes);
+    let two_layer_slot_bytes = model_geometry
+        .largest_complete_expert_layer_bytes
+        .saturating_mul(2);
+    let transient_assembly_bytes = routed_union_bytes.saturating_mul(2);
+    (transient_assembly_bytes < two_layer_slot_bytes).then_some(transient_assembly_bytes)
 }
 
 /// Whether a layer's complete page could be multiplied as read, judged from
@@ -143,6 +152,33 @@ impl PrefetchedCompleteLayer {
 }
 
 impl Qwen3_5Model {
+    /// Tighter stream-slot reserve when a sparse prompt is too short to trigger
+    /// complete-layer streaming and read-ahead.
+    ///
+    /// A short prompt streams only its routed union on one layer at a time with
+    /// no read-ahead layer, so reserving two complete layers (e.g. 1.59 GB on a
+    /// mixed 4/8-bit 35B-A3B) evicted warm `astro_expert_cache` tables for a
+    /// second slot that could never be allocated.
+    pub(super) fn short_prompt_stream_slot_bytes(
+        &self,
+        prompt_token_count: u64,
+        model_geometry: crate::ModelMemoryGeometry,
+    ) -> Option<u64> {
+        let expert_pager = self.expert_pager.as_ref()?;
+        let smallest_expert_capacity = expert_pager
+            .layer_plans()
+            .iter()
+            .map(|layer_plan| layer_plan.expert_capacity)
+            .min()?;
+        let experts_per_token = usize::try_from(self.config.experts_per_token()).unwrap_or(0);
+        sparse_short_prompt_stream_slot_bytes(
+            prompt_token_count,
+            experts_per_token,
+            smallest_expert_capacity,
+            model_geometry,
+        )
+    }
+
     /// Whether a forward that routes `route_token_count` tokens reads this
     /// layer's complete page from storage: the tokens reach every expert,
     /// the page multiplies as read, the astro expert cache does not already keep the

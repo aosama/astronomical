@@ -5,7 +5,10 @@ use super::super::astro_expert_cache_tests::{
     EXPERT_CAPACITY, STREAMED_PER_EXPERT_PAYLOAD_BYTES, WARM_SLOT_COUNT,
     streamed_weights_for_expert_count, test_runtime,
 };
-use super::{HeldSlotDemand, LayerTrim, TableTrimView, plan_hot_expert_trim, rebuild_fits_within};
+use super::{
+    HeldSlotDemand, LayerTrim, TableTrimView, effective_rebalance_slack_slots,
+    plan_hot_expert_trim, rebuild_fits_within,
+};
 use crate::astro_expert_cache::test_expert_page::TestAstroExpertCache;
 
 const SLOT_BYTES: u64 = 100;
@@ -107,6 +110,18 @@ fn should_rebuild_a_table_that_fits_beside_the_old_one_exactly() {
 fn should_drop_instead_of_rebuilding_a_table_that_would_cross_the_limit() {
     assert!(!rebuild_fits_within(901, 100, 1_000));
     assert!(!rebuild_fits_within(u64::MAX, 1, u64::MAX));
+}
+
+#[test]
+fn should_scale_rebalance_slack_with_table_size_above_minimum_floor() {
+    // Small tables keep the minimum floor (12 / 6 = 2 < 4).
+    assert_eq!(effective_rebalance_slack_slots(0, 4), 4);
+    assert_eq!(effective_rebalance_slack_slots(12, 4), 4);
+    // Boundary at 24 slots: 24 / 6 == 4; at 30 slots proportional slack (5) wins.
+    assert_eq!(effective_rebalance_slack_slots(24, 4), 4);
+    assert_eq!(effective_rebalance_slack_slots(30, 4), 5);
+    // Large 180-slot warm table gets 30 slots (16.7%) slack.
+    assert_eq!(effective_rebalance_slack_slots(180, 4), 30);
 }
 
 #[test]

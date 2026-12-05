@@ -10,16 +10,15 @@
 //!   so a plain step is already expensive and extra rows are nearly free.
 //!   TensorFold's 15-node tree serves the 27B.
 //! - A mixture-of-experts target whose full attention has 6 or 8 query heads
-//!   per key-value head was priced on the 35B-A3B under both 10 GB cold
-//!   `macos_file_cache` streaming and held-in-memory serving. The row-exact
-//!   tree attention kernel supports up to `MAXIMUM_ROW_TILE_COUNT * 16`
-//!   vectors (16 rows for query group 8). Across 3-, 4-, 5- and 6-node trees
-//!   at temperature 0.7 on code, a 4-node tree (5 rows) raises short-prompt
-//!   cold throughput (45.1 vs 42.9–44.0 tok/s at 3 nodes) while keeping
-//!   long-prompt throughput at its peak (31.2 tok/s) and holding the lowest
-//!   cold storage read time per token, whereas 5- and 6-node trees raise
-//!   verify working-buffer and stream-slot overhead and slow long-prompt
-//!   replies. That shape therefore drafts a 4-node tree: a 5-row round.
+//!   per key-value head was priced on the 35B-A3B across 8 GB, 16 GB and 24 GB
+//!   under cold `macos_file_cache` streaming and held-in-memory serving. The
+//!   row-exact tree attention kernel supports up to `MAXIMUM_ROW_TILE_COUNT * 16`
+//!   vectors (16 rows for query group 8). While a 4-node tree (5 rows) slightly
+//!   helps 8–10 GB cold short prompts, it expands the per-round routed expert
+//!   union by ~25% and increases verify cost, regressing 16 GB short decode by
+//!   13% (60.2 vs 69.5 tok/s), 16 GB long decode by 11% (52.4 vs 58.6 tok/s),
+//!   and 24 GB held-in-memory long decode by 11% (82.1 vs 92.1 tok/s). That
+//!   shape therefore keeps a 3-node tree: a 4-row round.
 //! - Any other query group keeps that same 3-node budget and names the
 //!   35B-A3B as the shape it is borrowing. The Ornith 122B is in this set:
 //!   32 query heads over 2 key-value heads (a group of 16, which the row-exact
@@ -50,8 +49,8 @@
 
 use engine_core::speculative_decoding::dflash_drafter::DraftTreeOptions;
 
-/// Nodes past the anchor for a priced mixture-of-experts target: a 5-row round.
-pub const MIXTURE_OF_EXPERTS_NODE_BUDGET: usize = 4;
+/// Nodes past the anchor for a priced mixture-of-experts target: a 4-row round.
+pub const MIXTURE_OF_EXPERTS_NODE_BUDGET: usize = 3;
 
 /// Query groups whose mixture-of-experts tree was priced on the 35B-A3B.
 const PRICED_MIXTURE_OF_EXPERTS_QUERY_GROUPS: [u32; 2] = [6, 8];

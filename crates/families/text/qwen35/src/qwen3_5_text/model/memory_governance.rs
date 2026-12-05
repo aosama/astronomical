@@ -44,6 +44,12 @@ pub struct GovernedMemory {
     /// Room leased for blocks read back from the `astro_ssd_prompt_cache`, until they
     /// have joined the request's stored state.
     pub(super) restore_workspace_lease: std::cell::Cell<Option<memory_policy::ledger::LeaseId>>,
+    /// Room leased for `mlx_buffer_cache` during a streamed complete-layer
+    /// prompt so async read-ahead does not hit `ClearMlxBufferCacheThenAdmit`
+    /// synchronous GPU drains; returned as soon as the reply begins or the
+    /// request ends.
+    pub(super) prompt_mlx_buffer_cache_headroom_lease:
+        std::cell::Cell<Option<memory_policy::ledger::LeaseId>>,
     /// What MLX held at the last layer boundary of a prompt that is being
     /// measured one layer at a time; `None` outside such a prompt.
     pub(super) prompt_layer_boundary_active_bytes: std::cell::Cell<Option<u64>>,
@@ -223,40 +229,23 @@ impl Qwen3_5Model {
                 return;
             };
             self.follow_installed_limit(memory_governor);
-            memory_governor.start_request_with_prompt_stream_slot_bytes(
+            self.give_back_prompt_mlx_buffer_cache_headroom_lease(memory_governor);
+            let initial_capacity = memory_governor.start_request_with_prompt_stream_slot_bytes(
                 LedgerPhase::ReadingPrompt { span_token_count },
                 prompt_context_bytes,
                 prompt_stream_slot_bytes,
-            )
+            );
+            if prompt_stream_slot_bytes.is_none() {
+                self.lease_prompt_read_ahead_mlx_buffer_cache_headroom(
+                    memory_governor,
+                    initial_capacity,
+                    model_geometry.largest_complete_expert_layer_bytes,
+                )
+            } else {
+                initial_capacity
+            }
         };
         self.apply_kept_weight_capacity(capacity);
-    }
-
-    /// Tighter stream-slot reserve when a sparse prompt is too short to trigger
-    /// complete-layer streaming and read-ahead.
-    ///
-    /// A short prompt streams only its routed union on one layer at a time with
-    /// no read-ahead layer, so reserving two complete layers (e.g. 1.59 GB on a
-    /// mixed 4/8-bit 35B-A3B) evicted warm `astro_expert_cache` tables for a
-    /// second slot that could never be allocated.
-    fn short_prompt_stream_slot_bytes(
-        &self,
-        prompt_token_count: u64,
-        model_geometry: crate::ModelMemoryGeometry,
-    ) -> Option<u64> {
-        let expert_pager = self.expert_pager.as_ref()?;
-        let smallest_expert_capacity = expert_pager
-            .layer_plans()
-            .iter()
-            .map(|layer_plan| layer_plan.expert_capacity)
-            .min()?;
-        let experts_per_token = usize::try_from(self.config.experts_per_token()).unwrap_or(0);
-        super::prefill_complete_layer_prefetch::sparse_short_prompt_stream_slot_bytes(
-            prompt_token_count,
-            experts_per_token,
-            smallest_expert_capacity,
-            model_geometry,
-        )
     }
 
     /// The prompt is read and the reply begins: one token per step needs far
@@ -267,6 +256,7 @@ impl Qwen3_5Model {
             let Some(memory_governor) = memory_governor.as_mut() else {
                 return;
             };
+            self.give_back_prompt_mlx_buffer_cache_headroom_lease(memory_governor);
             memory_governor.enter_phase(LedgerPhase::WritingReply)
         };
         self.apply_kept_weight_capacity(capacity);
@@ -531,6 +521,7 @@ impl Qwen3_5Model {
             }
             self.give_back_publication_workspace(memory_governor);
             self.give_back_restore_workspace_lease(memory_governor);
+            self.give_back_prompt_mlx_buffer_cache_headroom_lease(memory_governor);
             if let Some(ledger_reading) = memory_governor.latest_reading() {
                 tracing::info!(
                     request_id,

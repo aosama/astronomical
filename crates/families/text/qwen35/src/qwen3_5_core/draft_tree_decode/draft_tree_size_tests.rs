@@ -27,11 +27,11 @@ fn should_keep_the_default_fifteen_node_tree_for_a_dense_target() {
 }
 
 #[test]
-fn should_verify_a_five_row_tree_for_a_priced_mixture_of_experts_target() {
+fn should_verify_a_four_row_tree_for_a_priced_mixture_of_experts_target() {
     let priced_mixture = shape(256, 8, 16);
     let options = draft_tree_options_for_target(priced_mixture);
     assert_eq!(options.node_budget, MIXTURE_OF_EXPERTS_NODE_BUDGET);
-    assert_eq!(options.node_budget + 1, 5);
+    assert_eq!(options.node_budget + 1, 4);
 }
 
 /// The 122B's query group of 16 has no priced round, so it keeps the 35B-A3B

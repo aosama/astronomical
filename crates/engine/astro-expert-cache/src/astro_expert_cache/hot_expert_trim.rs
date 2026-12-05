@@ -287,7 +287,9 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
             let Some(Some(table)) = self.tables_by_layer.get(layer_index) else {
                 continue;
             };
-            if table.slot_count() <= target_slot_count.saturating_add(slack_slots) {
+            let effective_slack_slots =
+                effective_rebalance_slack_slots(target_slot_count, slack_slots);
+            if table.slot_count() <= target_slot_count.saturating_add(effective_slack_slots) {
                 continue;
             }
             let trim_view = table_trim_view(
@@ -531,6 +533,22 @@ fn rebuild_fits_beside_the_old_table(runtime: &MlxRuntime, rebuilt_table_bytes: 
         rebuilt_table_bytes,
         runtime.memory_limits().active_memory_limit_bytes() as u64,
     )
+}
+
+/// Scales decode-handoff rebalance slack proportionally with table size
+/// (16.7%, floored at `minimum_slack_slots`) so large warm tables (e.g. 185
+/// slots on 512-expert models) skip marginal synchronous GPU rebuilds while
+/// tight low-memory tables still trim excess.
+pub(super) const fn effective_rebalance_slack_slots(
+    target_slot_count: usize,
+    minimum_slack_slots: usize,
+) -> usize {
+    let proportional_slack_slots = target_slot_count / 6;
+    if proportional_slack_slots > minimum_slack_slots {
+        proportional_slack_slots
+    } else {
+        minimum_slack_slots
+    }
 }
 
 /// Pure: whether a rebuilt table of `rebuilt_table_bytes`, allocated while

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
 
 struct ProgressState {
-    total_steps: usize,
+    total_steps: AtomicUsize,
     completed_steps: AtomicUsize,
     stage_text: Mutex<String>,
     is_finished: AtomicBool,
@@ -25,7 +25,7 @@ pub struct SpeedProgress {
 impl SpeedProgress {
     pub fn start(total_steps: usize) -> Self {
         let progress_state = Arc::new(ProgressState {
-            total_steps: total_steps.max(1),
+            total_steps: AtomicUsize::new(total_steps.max(1)),
             completed_steps: AtomicUsize::new(0),
             stage_text: Mutex::new("starting".to_owned()),
             is_finished: AtomicBool::new(false),
@@ -57,6 +57,15 @@ impl SpeedProgress {
             .fetch_add(step_count, Ordering::Relaxed);
     }
 
+    /// Adds extra steps to the total when a case must be re-measured (for
+    /// example, switching a limited case to cold `macos_file_cache`), keeping
+    /// reported progress within `0..=100%`.
+    pub fn add_steps(&self, additional_steps: usize) {
+        self.progress_state
+            .total_steps
+            .fetch_add(additional_steps, Ordering::Relaxed);
+    }
+
     pub fn finish(mut self) {
         self.progress_state
             .is_finished
@@ -84,10 +93,11 @@ fn report_until_finished(progress_state: &ProgressState) {
 
 fn progress_line(progress_state: &ProgressState) -> String {
     let completed_steps = progress_state.completed_steps.load(Ordering::Relaxed);
+    let total_steps = progress_state.total_steps.load(Ordering::Relaxed).max(1);
     let elapsed_seconds = progress_state.started_at.elapsed().as_secs();
-    let percent_done = completed_steps * 100 / progress_state.total_steps;
+    let percent_done = completed_steps.min(total_steps) * 100 / total_steps;
     let eta_text = (completed_steps > 0).then(|| {
-        let remaining_steps = progress_state.total_steps.saturating_sub(completed_steps) as u64;
+        let remaining_steps = total_steps.saturating_sub(completed_steps) as u64;
         format!(
             "{}",
             elapsed_seconds * remaining_steps / completed_steps as u64
@@ -99,8 +109,7 @@ fn progress_line(progress_state: &ProgressState) -> String {
         .map(|stage| stage.clone())
         .unwrap_or_default();
     format!(
-        "[measure-speed] progress={percent_done}% step={completed_steps}/{} elapsed_seconds={elapsed_seconds} eta_seconds={} stage={stage_text}",
-        progress_state.total_steps,
+        "[measure-speed] progress={percent_done}% step={completed_steps}/{total_steps} elapsed_seconds={elapsed_seconds} eta_seconds={} stage={stage_text}",
         eta_text.unwrap_or_else(|| "unknown".to_owned()),
     )
 }

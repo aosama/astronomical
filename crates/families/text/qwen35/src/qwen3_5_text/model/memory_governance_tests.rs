@@ -1,5 +1,6 @@
 use memory_policy::ledger::LedgerPhase;
 
+use super::super::governed_leases::prompt_read_ahead_mlx_buffer_cache_headroom_bytes;
 use super::super::prefill_complete_layer_prefetch::sparse_short_prompt_stream_slot_bytes;
 use super::{larger_of_what_was_measured, ledger_phase_for};
 use crate::{MemoryPhase, ModelMemoryGeometry};
@@ -71,18 +72,77 @@ fn ornith_like_geometry() -> ModelMemoryGeometry {
 #[test]
 fn should_scale_stream_slot_for_very_short_sparse_prompts() {
     let geometry = ornith_like_geometry();
+    // Reserves 2x the routed union so missing + retained + assembled buffers fit concurrently.
     assert_eq!(
         sparse_short_prompt_stream_slot_bytes(10, 8, 256, geometry),
-        Some(10 * geometry.largest_routed_expert_page_bytes)
+        Some(20 * geometry.largest_routed_expert_page_bytes)
     );
 }
 
 #[test]
-fn should_cap_short_sparse_prompt_stream_slot_at_one_complete_layer() {
+fn should_use_full_two_slot_reserve_once_short_prompt_union_reaches_one_complete_layer() {
     let geometry = ornith_like_geometry();
+    // 31 tokens stays just below one complete layer (31/32), so 2x transient
+    // assembly stays below the two-layer reserve. At 32 tokens the routed union
+    // reaches one full layer and 2x transient assembly matches the full reserve.
     assert_eq!(
-        sparse_short_prompt_stream_slot_bytes(64, 8, 256, geometry),
-        Some(geometry.largest_complete_expert_layer_bytes)
+        sparse_short_prompt_stream_slot_bytes(31, 8, 256, geometry),
+        Some(62 * geometry.largest_routed_expert_page_bytes)
+    );
+    assert_eq!(
+        sparse_short_prompt_stream_slot_bytes(32, 8, 256, geometry),
+        None
+    );
+}
+
+#[test]
+fn should_gate_and_cap_prompt_read_ahead_mlx_buffer_cache_headroom_lease() {
+    let one_gb = 1_u64 << 30;
+    let working_buffer_bytes = 2_000_u64 << 20;
+    let initial_capacity_bytes = 24_u64 << 30;
+    // Negative: held-in-memory (zero stream slot), zero capacity, or layer < 1 GB.
+    assert_eq!(
+        prompt_read_ahead_mlx_buffer_cache_headroom_bytes(
+            0,
+            initial_capacity_bytes,
+            working_buffer_bytes,
+            one_gb
+        ),
+        0
+    );
+    assert_eq!(
+        prompt_read_ahead_mlx_buffer_cache_headroom_bytes(1, 0, working_buffer_bytes, one_gb),
+        0
+    );
+    assert_eq!(
+        prompt_read_ahead_mlx_buffer_cache_headroom_bytes(
+            1,
+            initial_capacity_bytes,
+            working_buffer_bytes,
+            one_gb - 1
+        ),
+        0
+    );
+    // Positive: giant layer >= 1 GB leases working buffers when within 1/8 capacity.
+    assert_eq!(
+        prompt_read_ahead_mlx_buffer_cache_headroom_bytes(
+            1,
+            initial_capacity_bytes,
+            working_buffer_bytes,
+            one_gb
+        ),
+        working_buffer_bytes
+    );
+    // Boundary: tight capacity clamps lease at 1/8 of initial astro_expert_cache capacity.
+    let tight_capacity_bytes = 8_u64 << 30;
+    assert_eq!(
+        prompt_read_ahead_mlx_buffer_cache_headroom_bytes(
+            1,
+            tight_capacity_bytes,
+            working_buffer_bytes,
+            one_gb
+        ),
+        tight_capacity_bytes / 8
     );
 }
 

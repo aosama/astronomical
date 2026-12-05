@@ -116,3 +116,71 @@ fn should_never_exceed_warm_budget_bytes_on_mixed_precision_layers() {
         "skewed 8-bit layer should receive its hot experts despite higher per-expert bytes: {slots:?}"
     );
 }
+
+#[test]
+fn should_not_let_a_long_prompt_drown_out_lifetime_decode_demand() {
+    // Decode concentrates heavily in layer 0 (6 hot experts); a 10x-larger
+    // prefill burst concentrates in layer 1 (6 hot experts). Normalized
+    // blending (75% decode / 25% prefill) must give layer 0 the extra slot
+    // ahead of layer 1 instead of letting prefill drown out decode demand.
+    let mut skewed_decode_layer_0 = vec![0_u64; 16];
+    for count in skewed_decode_layer_0.iter_mut().take(6) {
+        *count = 200;
+    }
+    let flat_decode_layer_1 = vec![50_u64; 16];
+    let flat_prefill_layer_0 = vec![500_u64; 16];
+    let mut skewed_prefill_layer_1 = vec![0_u64; 16];
+    for count in skewed_prefill_layer_1.iter_mut().take(6) {
+        *count = 2_000;
+    }
+    let layers = [
+        LayerWarmBudgetInput {
+            expert_capacity: 16,
+            per_expert_payload_bytes: 100,
+            is_complete_layer: false,
+            prefill_demand_counts: &flat_prefill_layer_0,
+            decode_demand_counts: &skewed_decode_layer_0,
+        },
+        LayerWarmBudgetInput {
+            expert_capacity: 16,
+            per_expert_payload_bytes: 100,
+            is_complete_layer: false,
+            prefill_demand_counts: &skewed_prefill_layer_1,
+            decode_demand_counts: &flat_decode_layer_1,
+        },
+    ];
+
+    let slots = allocate_per_layer_warm_slots(800, &layers, 2);
+    assert!(
+        slots[0] > slots[1],
+        "decode-skewed layer 0 must stay ahead of prefill-skewed layer 1: {slots:?}"
+    );
+}
+
+#[test]
+fn should_allocate_slots_from_decode_demand_alone_when_prefill_history_is_empty() {
+    let mut skewed_decode_layer_0 = vec![0_u64; 16];
+    for count in skewed_decode_layer_0.iter_mut().take(6) {
+        *count = 500;
+    }
+    let flat_decode_layer_1 = vec![100_u64; 16];
+    let layers = [
+        LayerWarmBudgetInput {
+            expert_capacity: 16,
+            per_expert_payload_bytes: 100,
+            is_complete_layer: false,
+            prefill_demand_counts: &[],
+            decode_demand_counts: &skewed_decode_layer_0,
+        },
+        LayerWarmBudgetInput {
+            expert_capacity: 16,
+            per_expert_payload_bytes: 100,
+            is_complete_layer: false,
+            prefill_demand_counts: &[],
+            decode_demand_counts: &flat_decode_layer_1,
+        },
+    ];
+
+    let slots = allocate_per_layer_warm_slots(800, &layers, 2);
+    assert_eq!(slots, vec![5, 3]);
+}

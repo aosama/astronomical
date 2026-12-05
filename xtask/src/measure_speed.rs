@@ -210,7 +210,7 @@ fn measure_one_case(
             return Err(warmup_error);
         }
     };
-    let cold_macos_file_cache = start_cold_macos_file_cache(&served_conditions, model_id)
+    let mut cold_macos_file_cache = start_cold_macos_file_cache(&served_conditions, model_id)
         .inspect_err(|_| speed_progress.skip_steps(STEPS_A_CASE - 1))?;
     let mut measured_case = MeasuredCase {
         model_id: model_id.clone(),
@@ -230,7 +230,16 @@ fn measure_one_case(
         speed_prompts,
         &mut measured_case,
         speed_progress,
-    );
+    )
+    .and_then(|()| {
+        maybe_remeasure_under_cold_macos_file_cache(
+            measure_speed_options,
+            speed_prompts,
+            &mut measured_case,
+            &mut cold_macos_file_cache,
+            speed_progress,
+        )
+    });
     if let Some(cold_macos_file_cache) = cold_macos_file_cache {
         println!(
             "{STATUS_PREFIX} macos_file_cache=cold model={model_id} sweeps={}",
@@ -246,15 +255,61 @@ fn measure_one_case(
     Ok(measured_case)
 }
 
-/// A case served under a memory limit is measured with the model's files
-/// kept out of the `macos_file_cache`, or its figure would be what the
-/// limit does on a Mac with memory to spare (`cold_macos_file_cache`). A
-/// case at the Mac's own limit holds every weight and needs none.
+/// Re-runs a limited case under cold `macos_file_cache` when it appeared
+/// `InMemory` after warm-up but a measured reply streamed weights from storage.
+fn maybe_remeasure_under_cold_macos_file_cache(
+    measure_speed_options: &MeasureSpeedOptions,
+    speed_prompts: &SpeedPrompts,
+    measured_case: &mut MeasuredCase,
+    cold_macos_file_cache: &mut Option<cold_macos_file_cache::ColdMacosFileCache>,
+    speed_progress: &SpeedProgress,
+) -> Result<(), String> {
+    if !needs_cold_macos_file_cache_remeasure(
+        cold_macos_file_cache.is_some(),
+        &measured_case.served_conditions,
+    ) {
+        return Ok(());
+    }
+    *cold_macos_file_cache =
+        start_cold_macos_file_cache(&measured_case.served_conditions, &measured_case.model_id)?;
+    measured_case.macos_file_cache = MacosFileCache::Cold;
+    measured_case.speed_rounds = ModelSpeedRounds::default();
+    speed_progress.add_steps(SpeedTask::ALL.len());
+    measure_each_task_once(
+        measure_speed_options,
+        speed_prompts,
+        measured_case,
+        speed_progress,
+    )
+}
+
+/// Pure: whether a completed limited case that skipped `cold_macos_file_cache`
+/// must be re-measured because a reply ended up streaming weights from storage.
+const fn needs_cold_macos_file_cache_remeasure(
+    ran_cold_macos_file_cache: bool,
+    served_conditions: &served_conditions::ServedConditions,
+) -> bool {
+    !ran_cold_macos_file_cache
+        && served_conditions.maximum_mlx_memory_gb.is_some()
+        && matches!(
+            served_conditions.weights_placement,
+            WeightsPlacement::Streamed
+        )
+}
+
+/// A streamed case served under a memory limit is measured with the model's
+/// files kept out of the `macos_file_cache`, or its figure would be what the
+/// limit does on a Mac with memory to spare (`cold_macos_file_cache`). A case
+/// that holds every weight in memory reads nothing from storage and skips the
+/// sweeper so 100 Hz `msync(MS_INVALIDATE)` VM lock contention does not
+/// artificially throttle held-in-memory GPU execution.
 fn start_cold_macos_file_cache(
     served_conditions: &served_conditions::ServedConditions,
     model_id: &str,
 ) -> Result<Option<cold_macos_file_cache::ColdMacosFileCache>, String> {
-    if served_conditions.maximum_mlx_memory_gb.is_none() {
+    if served_conditions.maximum_mlx_memory_gb.is_none()
+        || served_conditions.weights_placement == WeightsPlacement::InMemory
+    {
         return Ok(None);
     }
     let home_directory = std::env::var_os("HOME")
@@ -369,13 +424,18 @@ fn measure_one_reply(
         MEASURED_OUTPUT_TOKENS,
         measured_case.task_temperature(speed_task),
     )?;
-    // Status still holds this reply's peak: the engine publishes it before
-    // it ends the reply's stream, and the next request has not started.
-    reply_measurement.peak_mlx_memory_bytes =
-        engine_requests::fetch_status(&measure_speed_options.base_url)
-            .ok()
-            .as_ref()
-            .and_then(served_conditions::last_reply_peak_mlx_memory_bytes);
+    // Status still holds this reply's peak and observed residency mode: the
+    // engine publishes both before ending the reply's stream, and the next
+    // request has not started. If any measured reply streamed weights from the
+    // SSD (for instance, a long prompt evicting layers that fit during warm-up),
+    // record the case as streamed so higher memory rungs are not skipped.
+    if let Ok(status_document) = engine_requests::fetch_status(&measure_speed_options.base_url) {
+        reply_measurement.peak_mlx_memory_bytes =
+            served_conditions::last_reply_peak_mlx_memory_bytes(&status_document);
+        if served_conditions::last_reply_streamed_weights(&status_document) {
+            measured_case.served_conditions.weights_placement = WeightsPlacement::Streamed;
+        }
+    }
     println!(
         "{STATUS_PREFIX} reply model={model_id} task={} {}",
         speed_task.catalog_field(),

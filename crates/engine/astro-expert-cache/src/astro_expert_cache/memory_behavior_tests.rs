@@ -215,3 +215,28 @@ fn should_evict_cheaper_table_before_expensive_table_on_equal_occupancy() {
     assert_eq!(astro_expert_cache.occupied_slot_count(0), 2);
     assert_eq!(astro_expert_cache.occupied_slot_count(1), 0);
 }
+
+#[test]
+#[serial_test::file_serial]
+fn should_report_whether_layer_completion_fits_remaining_astro_expert_cache_capacity() {
+    let runtime = test_runtime();
+    let mut astro_expert_cache = TestAstroExpertCache::new(2);
+    let expert_capacity = 8_usize;
+    let initial_weights = streamed_weights_for_expert_count(&runtime, 2);
+    let exact_complete_bytes =
+        u64::try_from(expert_capacity).unwrap() * STREAMED_PER_EXPERT_PAYLOAD_BYTES;
+
+    // Negative: absent layer cannot complete.
+    astro_expert_cache.set_capacity(exact_complete_bytes);
+    assert!(!astro_expert_cache.can_fit_layer_completion(0, expert_capacity));
+
+    // Seed layer 0 with 2 experts: completing to 8 experts needs 6 more slots.
+    astro_expert_cache
+        .insert_streamed_experts(&runtime, 0, &[0, 1], &initial_weights, &[], 8)
+        .expect("layer 0 seeds");
+    // Boundary: exact capacity fits.
+    assert!(astro_expert_cache.can_fit_layer_completion(0, expert_capacity));
+    // Negative: one byte below exact capacity does not fit.
+    astro_expert_cache.set_capacity(exact_complete_bytes - 1);
+    assert!(!astro_expert_cache.can_fit_layer_completion(0, expert_capacity));
+}
