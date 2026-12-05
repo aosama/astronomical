@@ -506,7 +506,7 @@ fn should_take_room_from_kept_weights_once_more_wiring_outside_mlx_outlasts_the_
         6 * GIBIBYTE,
     ));
     let lasting = memory_ledger.observe_system_wired(reading_with_wired_outside_mlx(
-        400,
+        100 + crate::ledger::wired_outside_mlx_window::RELEASE_LAG_WINDOW_MILLISECONDS,
         12 * GIBIBYTE,
         6 * GIBIBYTE,
     ));
@@ -516,4 +516,33 @@ fn should_take_room_from_kept_weights_once_more_wiring_outside_mlx_outlasts_the_
         "wiring another application keeps must be planned around: {lasting:?}"
     );
     assert_accounts_add_up(lasting);
+}
+
+#[test]
+fn should_ignore_stale_system_wired_reading_when_only_mlx_held_moved() {
+    let mut memory_ledger = ledger_at_16_gibibytes();
+    let baseline = memory_ledger.observe_system_wired(
+        crate::ledger::system_wired_ceiling::SystemWiredReading {
+            system_wired_bytes: 18 * GIBIBYTE,
+            system_wire_limit_bytes: 18 * GIBIBYTE,
+            mlx_held_bytes: 12 * GIBIBYTE,
+            reading_milliseconds: 0,
+        },
+    );
+    assert!(baseline.system_wired_reserve_bytes > 0);
+    // MLX allocates 1 GiB before macOS refreshes `system_wired_bytes`: the
+    // reserve must not falsely drop to hand out phantom capacity.
+    let stale_after_growth = memory_ledger.observe_system_wired(
+        crate::ledger::system_wired_ceiling::SystemWiredReading {
+            system_wired_bytes: 18 * GIBIBYTE,
+            system_wire_limit_bytes: 18 * GIBIBYTE,
+            mlx_held_bytes: 13 * GIBIBYTE,
+            reading_milliseconds: 100,
+        },
+    );
+    assert_eq!(
+        stale_after_growth.system_wired_reserve_bytes,
+        baseline.system_wired_reserve_bytes
+    );
+    assert_accounts_add_up(stale_after_growth);
 }

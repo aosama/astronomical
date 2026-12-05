@@ -17,10 +17,12 @@ use model_serving::speculative_decoding::dflash_drafter::{
 use serial_test::serial;
 
 use super::dflash2_journey_support::{
-    TargetForward, TargetLogitRows, forward_with_taps, host_values, tap_rows,
+    TargetForward, TargetLogitRows, forward_with_taps, host_values, long_code_prompt, tap_rows,
     verify_block_with_taps,
 };
-use super::dflash2_kept_per_round::{JourneyPair, load_pair, prompt_token_ids};
+use super::dflash2_kept_per_round::{
+    JourneyPair, completion_token_ids, load_pair, prompt_token_ids,
+};
 
 const MEASURED_ROUND_COUNT: usize = 12;
 const WARM_UP_ROUND_COUNT: usize = 2;
@@ -65,6 +67,22 @@ fn should_measure_where_a_drafted_round_spends_its_time_on_the_27b() {
         );
     }
     report(&mut times);
+}
+
+/// One round after the long coding prompt. A short prompt's history is too
+/// small to show a per-row attention reread; this says whether the verify
+/// grows with the prompt. One round, because each round reads the prompt again.
+/// On the Ornith 122B the verify without per-row state was 420 ms after a
+/// short prompt and 582 ms after 4,969 tokens, so the history is not most of
+/// the pass and the query-group-16 kernel stays unbuilt.
+#[test]
+#[ignore = "loads a real target and its DFlash2 drafter; run through cargo measure-dflash2-round-cost-long-prompt"]
+#[serial]
+fn should_measure_one_drafted_round_after_a_long_prompt() {
+    let pair = load_pair();
+    let prompt = completion_token_ids(&pair, long_code_prompt());
+    eprintln!("[dflash2-round-cost] long_prompt_tokens={}", prompt.len());
+    print_one_round(&time_one_round(&pair, &prompt));
 }
 
 impl StageTimes {
@@ -296,8 +314,8 @@ fn evaluate(runtime: &runtime_integration::MlxRuntime, arrays: &[&MlxArray]) {
         .expect("the stage evaluates");
 }
 
-fn report(times: &mut StageTimes) {
-    let labels = [
+fn stage_labels() -> [&'static str; 7] {
+    [
         "plain one-row decode step",
         "drafter pass (4-bit, 8 rows)",
         "target head on 7 draft rows",
@@ -305,7 +323,25 @@ fn report(times: &mut StageTimes) {
         "target verify, 8 rows + row states",
         "verify logits readback (argmax)",
         "rewind to 4 kept rows (no rerun)",
-    ];
+    ]
+}
+
+fn print_one_round(stage_times: &[Duration; 8]) {
+    for (label, stage_time) in stage_labels().into_iter().zip(stage_times) {
+        eprintln!(
+            "[dflash2-round-cost] {label:<38} {:7.1} ms",
+            stage_time.as_secs_f64() * 1000.0
+        );
+    }
+    eprintln!(
+        "[dflash2-round-cost] {:<38} {:7.1} ms (diagnostic, not in the total)",
+        "target verify, 8 rows, no row states",
+        stage_times[7].as_secs_f64() * 1000.0
+    );
+}
+
+fn report(times: &mut StageTimes) {
+    let labels = stage_labels();
     let mut round_total = Duration::ZERO;
     for (label, stage_times) in labels.iter().zip(times.all_mut()) {
         stage_times.sort();

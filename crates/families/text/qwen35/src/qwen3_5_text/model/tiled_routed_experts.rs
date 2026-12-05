@@ -19,6 +19,10 @@
 //! kernels. On Ornith 1.5 122B shapes at 4,096 tokens, four layers took 10.2%
 //! less GPU time than MLX's sorted route, faster in 12 of 12 rounds, with the
 //! same down outputs (`cargo measure-ornith-122b-tiled-expert-verdict`).
+//! A draft verify stays on MLX's gather: a served 4-row round has 32
+//! assignments, under the 64-assignment sort floor, and these kernels want
+//! 32 rows an expert on average. The 122B block verify spent about 440 ms
+//! there, against an 8 ms drafter pass.
 
 use mlx_bridge::MlxArray;
 use text_generation::execution_error::TextExecutionError;

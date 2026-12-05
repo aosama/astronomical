@@ -19,6 +19,8 @@ pub(crate) mod model_process_metrics;
 #[cfg(feature = "performance-measurement")]
 mod ornith_122b_prefill_ceiling;
 #[cfg(feature = "performance-measurement")]
+mod ornith_122b_verify_ceiling;
+#[cfg(feature = "performance-measurement")]
 mod projection_verdict_support;
 #[cfg(feature = "performance-measurement")]
 mod register_order_layout_verdict;

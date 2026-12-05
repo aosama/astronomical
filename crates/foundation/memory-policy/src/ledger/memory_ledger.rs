@@ -44,6 +44,10 @@ pub struct MemoryLedger {
     /// The last reading of the system's wired total and the kernel's wire
     /// limit; `None` before any reading.
     latest_system_wired_reading: Option<(u64, u64)>,
+    /// What MLX held at the last accepted system-wired reading; used to detect
+    /// an unrefreshed macOS `host_statistics64` sample where `system_wired_bytes`
+    /// stayed bit-for-bit identical while MLX allocated or freed memory.
+    latest_system_wired_mlx_held_bytes: Option<u64>,
     /// The recent readings of the memory wired outside MLX, so a rise that
     /// lasts no longer than macOS's release lag does not move the reserve.
     wired_outside_mlx_window: WiredOutsideMlxWindow,
@@ -65,6 +69,7 @@ impl MemoryLedger {
             leases: LeaseBook::default(),
             system_wired_reserve_bytes: 0,
             latest_system_wired_reading: None,
+            latest_system_wired_mlx_held_bytes: None,
             wired_outside_mlx_window: WiredOutsideMlxWindow::default(),
         })
     }
@@ -167,6 +172,22 @@ impl MemoryLedger {
     /// Moves the system wired reserve after a reading of the memory macOS
     /// has wired across the whole system.
     pub fn observe_system_wired(&mut self, reading: SystemWiredReading) -> LedgerAccounts {
+        // macOS `host_statistics64` refreshes `wire_count` lazily (~500-1000 ms
+        // under load). When `system_wired_bytes` is bit-for-bit identical to
+        // the previous sample while `mlx_held_bytes` moved, subtracting the new
+        // MLX total from the stale kernel total produces `-delta(mlx_held)` as
+        // phantom changes in `wired_outside_mlx`: an MLX growth drops the
+        // reserve and creates phantom capacity, which then explodes into
+        // whole-table evictions when the kernel counter refreshes a second
+        // later. Skip stale samples until the kernel counter ticks.
+        if let (Some((previous_wired_bytes, _)), Some(previous_mlx_held_bytes)) = (
+            self.latest_system_wired_reading,
+            self.latest_system_wired_mlx_held_bytes,
+        ) && reading.system_wired_bytes == previous_wired_bytes
+            && reading.mlx_held_bytes != previous_mlx_held_bytes
+        {
+            return self.accounts();
+        }
         // Both terms see the steady reading: a release's inflated readings
         // would otherwise still grow the reserve through the over-the-line
         // term.
@@ -189,6 +210,7 @@ impl MemoryLedger {
         .min(self.limit_bytes);
         self.latest_system_wired_reading =
             Some((reading.system_wired_bytes, reading.system_wire_limit_bytes));
+        self.latest_system_wired_mlx_held_bytes = Some(reading.mlx_held_bytes);
         self.accounts()
     }
 

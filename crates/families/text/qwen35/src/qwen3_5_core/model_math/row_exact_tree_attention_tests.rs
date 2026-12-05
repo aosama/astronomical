@@ -158,9 +158,35 @@ fn should_refuse_a_slab_without_room_for_every_row() {
 
 #[test]
 #[file_serial]
-fn should_refuse_a_query_group_other_than_six_or_eight() {
+fn should_refuse_an_unsupported_query_group() {
     let shapes = Shapes {
         query_heads: 8,
+        ..Shapes::fitting()
+    };
+    assert!(!shapes.accepted(&test_runtime()));
+}
+
+/// Edge: 8 rows of 16 query heads fill all 8 matrix tiles a threadgroup holds.
+#[test]
+#[file_serial]
+fn should_accept_query_group_16_up_to_eight_rows() {
+    let shapes = Shapes {
+        query_heads: 16 * KEY_VALUE_HEAD_COUNT,
+        rows: 8,
+        slab_capacity: CONTEXT_LENGTH + 8,
+        ..Shapes::fitting()
+    };
+    assert!(shapes.accepted(&test_runtime()));
+}
+
+/// Negative boundary: 9 rows of 16 query heads need 9 matrix tiles, exceeding the 8-tile cap.
+#[test]
+#[file_serial]
+fn should_refuse_query_group_16_above_eight_rows() {
+    let shapes = Shapes {
+        query_heads: 16 * KEY_VALUE_HEAD_COUNT,
+        rows: 9,
+        slab_capacity: CONTEXT_LENGTH + 9,
         ..Shapes::fitting()
     };
     assert!(!shapes.accepted(&test_runtime()));
@@ -187,10 +213,11 @@ fn should_refuse_a_head_size_other_than_256() {
 }
 
 #[test]
-fn should_fit_the_two_attention_shapes_the_kernel_is_proven_on() {
-    // The 35B-A3B (16 query heads on 2) and the dense 27B (24 on 4).
+fn should_fit_the_three_attention_shapes_the_kernel_is_proven_on() {
+    // The 35B-A3B (16 query heads on 2), dense 27B (24 on 4), and 122B-A10B (32 on 2).
     assert!(fits_attention_shape(256, 16, 2));
     assert!(fits_attention_shape(256, 24, 4));
+    assert!(fits_attention_shape(256, 32, 2));
 }
 
 #[test]

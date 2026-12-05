@@ -19,9 +19,14 @@
 
 use std::collections::VecDeque;
 
-/// Longer than the largest release lag measured (258 ms), with room to
-/// spare for a busier Mac.
-pub const RELEASE_LAG_WINDOW_MILLISECONDS: u64 = 300;
+/// Longer than macOS's `host_statistics64` wire-release lag under active GPU
+/// and SSD load: while an idle release probe settled within 258 ms, live
+/// streaming decode logs showed `system_wired_bytes` remaining unchanged for
+/// 355–717 ms after a table eviction and `mlx_buffer_cache` clear, which caused a
+/// 300 ms window to expire mid-release and double-evict 1–2 GB of expert
+/// tables. One second outlasts the kernel's update lag while still reacting
+/// within a second when another application genuinely wires memory.
+pub const RELEASE_LAG_WINDOW_MILLISECONDS: u64 = 1_000;
 
 /// The recent readings of the memory wired outside MLX.
 #[derive(Clone, Debug, Eq, PartialEq)]
