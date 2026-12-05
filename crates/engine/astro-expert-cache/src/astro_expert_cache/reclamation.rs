@@ -60,6 +60,27 @@ impl<Page: ExpertSlotPage> AstroExpertCache<Page> {
             <= self.capacity_bytes
     }
 
+    /// Whether growing `layer_index`'s existing warm table to hold all
+    /// `expert_capacity` experts fits inside the remaining `astro_expert_cache`
+    /// capacity. Callers check this before issuing a full-remainder prefill
+    /// read so a full `astro_expert_cache` does not stream unrouted experts
+    /// only to discard them when table growth is refused.
+    #[must_use]
+    pub fn can_fit_layer_completion(&self, layer_index: usize, expert_capacity: usize) -> bool {
+        let Some(table) = self
+            .tables_by_layer
+            .get(layer_index)
+            .and_then(Option::as_ref)
+        else {
+            return false;
+        };
+        let additional_slot_count = expert_capacity.saturating_sub(table.slot_count());
+        let additional_payload_bytes = table
+            .per_expert_payload_bytes
+            .saturating_mul(u64::try_from(additional_slot_count).unwrap_or(u64::MAX));
+        self.can_admit(additional_payload_bytes)
+    }
+
     fn evict_least_used_table(&mut self) -> bool {
         // Evict the least occupied table first. When two tables hold the same
         // number of experts, give up the cheaper layer (smaller bytes/expert)

@@ -7,16 +7,55 @@
 //! multiplies, so the page contains only the routed union.
 
 use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
-use crate::{PerformanceAttribution, PerformanceCounter};
+use crate::{PerformanceAttribution, PerformanceCounter, should_complete_partial_layer_in_phase};
 use engine_core::expert_paging::{ExpertWeightPage, QuantizedExpertPageManifest};
+use model_primitives::serving_phase::SessionStreamingPhase;
 use text_generation::execution_error::TextExecutionError;
 
 use super::Qwen3_5Model;
 use super::prefill_partial_layer_read::{
-    assembled_prefill_expert_order, page_slots_for_expert_ids, split_prefill_route,
+    PrefillStorageReadScope, assembled_prefill_expert_order, page_slots_for_expert_ids,
+    prefill_storage_read_scope, split_prefill_route,
 };
 
 impl Qwen3_5Model {
+    /// Whether this chunk may still try to finish the layer in one read. A
+    /// drafted reply forward reaches here too; the engine's real phase, not
+    /// the route's token count, tells the policy which it is (issue #1715).
+    pub(super) fn prefill_partial_read_scope(
+        &self,
+        layer_index: usize,
+        route_token_count: i32,
+        expert_capacity: usize,
+        production_default_paging: bool,
+    ) -> PrefillStorageReadScope {
+        let (resident_expert_count, completion_fits_capacity) =
+            match self.astro_expert_cache.as_ref() {
+                Some(astro_expert_cache) => {
+                    let borrowed_astro_expert_cache = astro_expert_cache.borrow();
+                    (
+                        borrowed_astro_expert_cache.occupied_slot_count(layer_index),
+                        borrowed_astro_expert_cache
+                            .can_fit_layer_completion(layer_index, expert_capacity),
+                    )
+                }
+                None => (0, false),
+            };
+        let completion_is_funded = completion_fits_capacity
+            && should_complete_partial_layer_in_phase(
+                memory_phase_of_serving_phase(self.current_serving_phase(route_token_count)),
+                production_default_paging,
+                self.expert_layer_state(layer_index),
+                resident_expert_count,
+                expert_capacity,
+            );
+        let layer_completion_was_refused = self
+            .prefill_layer_completion_refused
+            .borrow()
+            .was_refused(layer_index);
+        prefill_storage_read_scope(completion_is_funded, layer_completion_was_refused)
+    }
+
     /// Assembles the routed union without another storage read.
     ///
     /// The retained half is counted as a read the table avoided. The missing
@@ -184,4 +223,12 @@ fn manifest_for_assembled_page(
             payload_byte_count,
         },
     ))
+}
+
+/// The memory policy's name for the engine's serving phase.
+const fn memory_phase_of_serving_phase(serving_phase: SessionStreamingPhase) -> crate::MemoryPhase {
+    match serving_phase {
+        SessionStreamingPhase::Prefill => crate::MemoryPhase::Prefill,
+        SessionStreamingPhase::Decode => crate::MemoryPhase::Decode,
+    }
 }

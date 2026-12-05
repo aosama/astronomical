@@ -1,6 +1,9 @@
 use serde_json::json;
 
-use super::{ServedConditions, last_reply_peak_mlx_memory_bytes, served_conditions};
+use super::{
+    ServedConditions, last_reply_peak_mlx_memory_bytes, last_reply_streamed_weights,
+    served_conditions,
+};
 use crate::release_speed::speed_ledger::{DrafterInUse, WeightsPlacement};
 
 const SIXTEEN_GB_BYTES: u64 = 16 * 1_073_741_824;
@@ -114,4 +117,54 @@ fn should_read_the_last_replys_peak_memory_and_none_from_an_engine_that_reports_
         last_reply_peak_mlx_memory_bytes(&serde_json::json!({})),
         None
     );
+}
+
+#[test]
+fn should_treat_fully_seated_expert_residency_as_in_memory_after_cold_warmup() {
+    let mut fully_seated_after_warmup = status_serving("Model-A");
+    fully_seated_after_warmup["expert_memory_mode"] = json!("hybrid");
+    fully_seated_after_warmup["expert_residency"] = json!({
+        "complete_expert_payload_byte_count": 20_000_000_000_u64,
+        "resident_expert_payload_bytes": 20_000_000_000_u64,
+    });
+    let mut partially_seated = fully_seated_after_warmup.clone();
+    partially_seated["expert_residency"]["resident_expert_payload_bytes"] =
+        json!(19_999_999_999_u64);
+    let mut dense_fully_seated = status_serving("Model-A");
+    dense_fully_seated["expert_memory_mode"] = json!("hybrid");
+    dense_fully_seated["expert_residency"] = json!({
+        "dense_layers": {
+            "decoder_layer_count": 32,
+            "kept_layer_count": 32,
+            "streamed_layer_payload_bytes": 0,
+        }
+    });
+    let mut dense_streaming = dense_fully_seated.clone();
+    dense_streaming["expert_residency"]["dense_layers"]["streamed_layer_payload_bytes"] =
+        json!(1_048_576_u64);
+
+    assert_eq!(
+        placement_of(&fully_seated_after_warmup),
+        WeightsPlacement::InMemory
+    );
+    assert_eq!(placement_of(&partially_seated), WeightsPlacement::Streamed);
+    assert_eq!(
+        placement_of(&dense_fully_seated),
+        WeightsPlacement::InMemory
+    );
+    assert_eq!(placement_of(&dense_streaming), WeightsPlacement::Streamed);
+}
+
+#[test]
+fn should_detect_when_a_measured_reply_streamed_weights_from_storage() {
+    assert!(last_reply_streamed_weights(&json!({
+        "expert_memory_mode": "hybrid"
+    })));
+    assert!(last_reply_streamed_weights(&json!({
+        "expert_memory_mode": "paged"
+    })));
+    assert!(!last_reply_streamed_weights(&json!({
+        "expert_memory_mode": "resident"
+    })));
+    assert!(!last_reply_streamed_weights(&json!({})));
 }

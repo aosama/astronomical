@@ -26,6 +26,10 @@ pub enum LeasePurpose {
     /// Extra room for redoing one layer step that hit the limit, held only
     /// until the redone step has been measured.
     RedoHeadroom,
+    /// Headroom for `mlx_buffer_cache` while a streamed complete-layer prompt
+    /// overlaps async read-ahead with GPU execution, held until the reply
+    /// begins or the request ends.
+    PromptReadAheadMlxBufferCacheHeadroom,
 }
 
 /// The leases granted and not yet given back.
@@ -64,11 +68,16 @@ impl LeaseBook {
     }
 
     /// Bytes of the held leases that stand for memory really in use: every
-    /// lease except a redo's headroom, which is room and not an allocation.
+    /// lease except headroom leases (`RedoHeadroom` and
+    /// `PromptReadAheadMlxBufferCacheHeadroom`), which reserve room rather than
+    /// active allocations.
     #[must_use]
     pub fn allocated_bytes(&self) -> u64 {
         self.held_bytes()
             .saturating_sub(self.held_bytes_for(LeasePurpose::RedoHeadroom))
+            .saturating_sub(
+                self.held_bytes_for(LeasePurpose::PromptReadAheadMlxBufferCacheHeadroom),
+            )
     }
 
     /// Bytes of the leases currently held for one purpose.

@@ -55,12 +55,30 @@ pub fn last_reply_peak_mlx_memory_bytes(status_document: &Value) -> Option<u64> 
     status_document["last_reply_peak_mlx_memory_bytes"].as_u64()
 }
 
+/// Whether the last completed reply streamed weights from storage according to
+/// the engine's request-scoped `expert_memory_mode`.
+#[must_use]
+pub fn last_reply_streamed_weights(status_document: &Value) -> bool {
+    matches!(
+        status_document["expert_memory_mode"].as_str(),
+        Some("hybrid" | "paged")
+    )
+}
+
 /// The engine reports how the loaded model's weights are held: `resident`
 /// when all of them are in memory (a dense model reports it too), `hybrid` or
-/// `paged` when some stream from the SSD. An engine that reports no mode is
-/// judged by the model's size against the limit, which is when the engine
-/// would serve it from the SSD.
+/// `paged` when the last reply streamed from the SSD.
+///
+/// Right after the cold-load warm-up reply, a sparse model that seated 100% of
+/// its layers into `astro_expert_cache` still reports `expert_memory_mode =
+/// "hybrid"` because the warm-up reply itself read those layers from storage to
+/// populate RAM. Checking `expert_residency` detects that every weight is now
+/// seated in memory; `measure_one_reply` then downgrades back to `Streamed` if
+/// any measured reply actually streams from storage.
 fn weights_placement(status_document: &Value, mlx_memory_limit_bytes: u64) -> WeightsPlacement {
+    if all_weights_currently_resident(&status_document["expert_residency"]) {
+        return WeightsPlacement::InMemory;
+    }
     match status_document["expert_memory_mode"].as_str() {
         Some("resident") => WeightsPlacement::InMemory,
         Some(_) => WeightsPlacement::Streamed,
@@ -72,6 +90,30 @@ fn weights_placement(status_document: &Value, mlx_memory_limit_bytes: u64) -> We
         }
         None => WeightsPlacement::InMemory,
     }
+}
+
+/// True when the engine's live residency telemetry shows every sparse expert
+/// layer or every dense decoder layer seated in memory.
+fn all_weights_currently_resident(expert_residency: &Value) -> bool {
+    if let Some(dense_layers) = expert_residency["dense_layers"].as_object() {
+        let decoder_layer_count = dense_layers
+            .get("decoder_layer_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let streamed_layer_payload_bytes = dense_layers
+            .get("streamed_layer_payload_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(u64::MAX);
+        return decoder_layer_count > 0 && streamed_layer_payload_bytes == 0;
+    }
+    let complete_expert_payload_bytes = expert_residency["complete_expert_payload_byte_count"]
+        .as_u64()
+        .unwrap_or(0);
+    let resident_expert_payload_bytes = expert_residency["resident_expert_payload_bytes"]
+        .as_u64()
+        .unwrap_or(0);
+    complete_expert_payload_bytes > 0
+        && resident_expert_payload_bytes >= complete_expert_payload_bytes
 }
 
 /// Only a drafter the engine loaded and drafts with counts; one that is

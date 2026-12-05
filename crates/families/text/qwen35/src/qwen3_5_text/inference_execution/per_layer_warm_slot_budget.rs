@@ -101,14 +101,27 @@ fn assign_floor_slots(
     remaining_budget_bytes
 }
 
+/// Weight given to lifetime decode demand when both decode and prefill demand
+/// exist. Warm tables exist to serve decode; blending normalized distributions
+/// prevents a single long prompt (e.g. 5,000 tokens × 10 experts = 50,000
+/// assignments) from drowning out decode demand 10:1 and whipsawing per-layer
+/// targets into expensive GPU table rebuilds during decode handoff.
+const DECODE_DEMAND_BLEND_WEIGHT: f64 = 0.75;
+const PREFILL_DEMAND_BLEND_WEIGHT: f64 = 0.25;
+
 fn smoothed_descending_hit_probabilities(layer: &LayerWarmBudgetInput<'_>) -> Vec<f64> {
     if layer.is_complete_layer || layer.expert_capacity == 0 || layer.per_expert_payload_bytes == 0
     {
         return Vec::new();
     }
-    let mut combined_counts = vec![0_u64; layer.expert_capacity];
-    let mut total_demand = 0_u64;
-    for (expert_id, count) in combined_counts.iter_mut().enumerate() {
+    let prefill_total =
+        sum_bounded_demand_counts(layer.prefill_demand_counts, layer.expert_capacity);
+    let decode_total = sum_bounded_demand_counts(layer.decode_demand_counts, layer.expert_capacity);
+    let expert_capacity_mass = layer.expert_capacity as f64;
+    let prefill_mass = (prefill_total as f64) + expert_capacity_mass;
+    let decode_mass = (decode_total as f64) + expert_capacity_mass;
+    let mut probabilities = Vec::with_capacity(layer.expert_capacity);
+    for expert_id in 0..layer.expert_capacity {
         let prefill_count = layer
             .prefill_demand_counts
             .get(expert_id)
@@ -119,17 +132,28 @@ fn smoothed_descending_hit_probabilities(layer: &LayerWarmBudgetInput<'_>) -> Ve
             .get(expert_id)
             .copied()
             .unwrap_or(0);
-        let expert_demand = prefill_count.saturating_add(decode_count);
-        *count = expert_demand;
-        total_demand = total_demand.saturating_add(expert_demand);
+        let expert_probability = if decode_total == 0 {
+            ((prefill_count as f64) + 1.0) / prefill_mass
+        } else if prefill_total == 0 {
+            ((decode_count as f64) + 1.0) / decode_mass
+        } else {
+            let decode_probability = ((decode_count as f64) + 1.0) / decode_mass;
+            let prefill_probability = ((prefill_count as f64) + 1.0) / prefill_mass;
+            DECODE_DEMAND_BLEND_WEIGHT * decode_probability
+                + PREFILL_DEMAND_BLEND_WEIGHT * prefill_probability
+        };
+        probabilities.push(expert_probability);
     }
-    let total_mass = (total_demand as f64) + (layer.expert_capacity as f64);
-    let mut probabilities: Vec<f64> = combined_counts
-        .into_iter()
-        .map(|expert_demand| ((expert_demand as f64) + 1.0) / total_mass)
-        .collect();
     probabilities.sort_by(|left, right| right.total_cmp(left));
     probabilities
+}
+
+fn sum_bounded_demand_counts(demand_counts: &[u64], expert_capacity: usize) -> u64 {
+    let mut total_demand = 0_u64;
+    for &expert_demand in demand_counts.iter().take(expert_capacity) {
+        total_demand = total_demand.saturating_add(expert_demand);
+    }
+    total_demand
 }
 
 fn distribute_remaining_budget_greedily(

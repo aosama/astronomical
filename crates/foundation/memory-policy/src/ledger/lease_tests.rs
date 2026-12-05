@@ -60,10 +60,11 @@ fn should_saturate_instead_of_wrapping_on_absurd_lease_sizes() {
 }
 
 #[test]
-fn should_not_count_redo_headroom_as_memory_in_use() {
+fn should_not_count_headroom_leases_as_memory_in_use() {
     let mut lease_book = LeaseBook::default();
     lease_book.grant(LeasePurpose::VisionTower, 900);
     lease_book.grant(LeasePurpose::RedoHeadroom, 500);
-    assert_eq!(lease_book.held_bytes(), 1_400);
+    lease_book.grant(LeasePurpose::PromptReadAheadMlxBufferCacheHeadroom, 600);
+    assert_eq!(lease_book.held_bytes(), 2_000);
     assert_eq!(lease_book.allocated_bytes(), 900);
 }
