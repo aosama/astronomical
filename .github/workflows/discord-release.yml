@@ -49,7 +49,8 @@ jobs:
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json name,body,url > release.json
           jq -r .body release.json \
             | awk '/^## Speed[[:space:]]*$/ { print "## Speed"; print ""; print "How fast each measured model runs, against the previous release, is in the table on the release page."; print ""; in_speed = 1; next } in_speed && /^## / { in_speed = 0 } !in_speed { print }' \
-            | sed -E 's/^#{1,6}[[:space:]]+(.*)$/**\1**/' | head -c 3800 > release-notes.md
+            | sed -E 's/^#{1,6}[[:space:]]+(.*)$/**\1**/' > release-notes-full.md
+          head -c 3800 release-notes-full.md > release-notes.md
           {
             echo "name=$(jq -r .name release.json)"
             echo "url=$(jq -r .url release.json)"
