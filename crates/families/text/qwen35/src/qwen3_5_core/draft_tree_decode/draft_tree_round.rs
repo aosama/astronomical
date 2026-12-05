@@ -16,7 +16,7 @@ use mlx_bridge::MlxArray;
 
 use text_generation::execution_error::TextExecutionError;
 
-use super::draft_round_target::{DraftRoundTarget, RoundTree};
+use super::draft_round_target::{DraftRoundTarget, EvaluatedTargetTokenChoices, RoundTree};
 use engine_core::speculative_decoding::dflash_drafter::{
     DFlashDraftTarget, DraftLattice, DraftTreeOptions, DrafterContextStates, KeyedNoise,
     best_first_draft_tree, draft_lattice, drafted_hidden_rows, head_only_draft_lattice,
@@ -230,22 +230,22 @@ pub fn run_draft_tree_round<Target: DraftRoundTarget>(
     let tree_rows = drafted_tree_rows(model, draft_runtime, draft_session, round_request)?;
     let drafted = StageMark::now();
     let tap_layer_ids = &draft_runtime.drafter_configuration.target_tap_layer_ids;
-    let verification = model.verify_round_tree(
+    let verified_round = model.verify_round_tree(
         RoundTree {
             tree_rows: &tree_rows,
             anchor_position: round_request.context_length_tokens,
             tap_layer_ids,
+            target_token_choice: round_request.target_token_choice,
         },
         request_decoder_state,
     )?;
     let verified = StageMark::now();
-    let picks = target_picks(
-        model,
-        &verification.per_row_logits,
+    let picks = target_picks_from_evaluated(
+        &verified_round.target_token_choices,
         &tree_rows.positions(anchor_position),
-        round_request.target_token_choice,
         draft_session.keyed_seed,
     )?;
+    let verification = verified_round.verification;
     let picked = StageMark::now();
     let kept = tree_rows.kept_chain(&picks);
     let mut kept_row_ids = Vec::with_capacity(kept.rows.len());
@@ -395,44 +395,27 @@ fn drafted_lattice<Target: DraftRoundTarget>(
     Ok(lattice)
 }
 
-/// The target's pick after every row of `per_row_logits` [1, rows, V]: the
-/// argmax, or the keyed sample at the position after the row's own.
-fn target_picks<Target: DraftRoundTarget>(
-    model: &Target,
-    per_row_logits: &MlxArray,
+/// The target's pick after every verified row, read directly from arrays
+/// already evaluated during `verify_round_tree` (zero extra GPU syncs).
+fn target_picks_from_evaluated(
+    target_token_choices: &EvaluatedTargetTokenChoices,
     row_positions: &[i32],
-    target_token_choice: VerificationTokenChoice,
     keyed_seed: u64,
 ) -> Result<Vec<u32>, TextExecutionError> {
-    let runtime = model.draft_tree_model_base().runtime();
-    let (temperature_thousandths, top_k, top_p_thousandths) = match target_token_choice {
-        VerificationTokenChoice::HighestLogit => {
-            let argmax = runtime.astype(
-                &runtime.argmax_axis(per_row_logits, -1)?,
-                mlx_bridge::MlxDtype::UInt32,
-            )?;
-            runtime.evaluate_arrays(&[&argmax])?;
-            return Ok(argmax.to_vec_u32()?);
+    let (distribution_token_ids, distribution_probabilities) = match target_token_choices {
+        EvaluatedTargetTokenChoices::HighestLogit { argmax_token_ids } => {
+            return Ok(argmax_token_ids.to_vec_u32()?);
         }
-        VerificationTokenChoice::TopKTopP {
-            temperature_thousandths,
-            top_k,
-            top_p_thousandths,
-        } => (temperature_thousandths, top_k, top_p_thousandths),
+        EvaluatedTargetTokenChoices::TopKTopP {
+            distribution_token_ids,
+            distribution_probabilities,
+        } => (distribution_token_ids, distribution_probabilities),
     };
-    let (distribution_ids, distribution_probabilities) =
-        crate::gpu_token_sampling::sampling_distribution_rows(
-            runtime,
-            per_row_logits,
-            temperature_thousandths,
-            top_p_thousandths,
-            top_k,
-        )
-        .map_err(crate::InferenceEngineError::from)
-        .map_err(sampling_failure)?;
-    runtime.evaluate_arrays(&[&distribution_ids, &distribution_probabilities])?;
-    let kept_ids = distribution_ids.to_vec_u32()?;
-    let kept_probabilities = runtime.array_to_vec_f32(&distribution_probabilities)?;
+    let kept_ids = distribution_token_ids.to_vec_u32()?;
+    // `sampling_distribution_rows` already produces Float32 probabilities and
+    // `verify_round_tree` already evaluated them, so `.to_vec_f32()` reads the
+    // host buffer directly without triggering another blocking GPU evaluation.
+    let kept_probabilities = distribution_probabilities.to_vec_f32()?;
     let kept_per_row = kept_ids.len() / row_positions.len();
     let mut picks = Vec::with_capacity(row_positions.len());
     for (row_index, row_position) in row_positions.iter().enumerate() {
@@ -450,11 +433,4 @@ fn target_picks<Target: DraftRoundTarget>(
         picks.push(pick);
     }
     Ok(picks)
-}
-
-fn sampling_failure(sampling_error: crate::InferenceEngineError) -> TextExecutionError {
-    TextExecutionError::from(runtime_integration::MlxRuntimeError::RuntimeOperation {
-        operation: "read the target's sampling distribution for a draft tree",
-        description: sampling_error.to_string(),
-    })
 }

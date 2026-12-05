@@ -21,20 +21,35 @@ const BREAK_EVEN_TOLERANCE: f64 = 1.1;
 /// Replies written plain before rounds are tried again, in case what is
 /// being written now keeps more than anything before it did.
 const REPLIES_BETWEEN_NEW_TRIES: u32 = 16;
+/// Minimum plain-token timing samples before the break-even ratio is trusted
+/// to skip drafting on a new reply. A short warmup can end with just one plain
+/// token sample, whose cold-`astro_expert_cache` noise produced a bogus
+/// break-even and locked out speculative decoding for the next 16 replies.
+const MINIMUM_PLAIN_TOKEN_SAMPLES_FOR_LOCKOUT: u32 = 8;
+/// Minimum 16-round counts before locking out future replies, so a single short
+/// warmup reply with low acceptance does not suppress drafting on subsequent
+/// high-acceptance replies.
+const MINIMUM_ROUND_COUNTS_FOR_LOCKOUT: u32 = 2;
 
 /// Smoothed seconds of a plain reply token and of a draft round, and the
 /// most tokens a round its rounds have decided.
 #[derive(Debug, Default)]
 pub struct DraftRoundCosts {
     plain_token_seconds: Cell<Option<f64>>,
+    plain_token_sample_count: Cell<u32>,
     round_seconds: Cell<Option<f64>>,
     most_tokens_a_round: Cell<Option<f64>>,
+    tokens_a_round_sample_count: Cell<u32>,
     replies_since_rounds_were_tried: Cell<u32>,
 }
 
 impl DraftRoundCosts {
     pub fn record_plain_token(&self, elapsed: Duration) {
         record(&self.plain_token_seconds, elapsed);
+        if !elapsed.is_zero() {
+            self.plain_token_sample_count
+                .set(self.plain_token_sample_count.get().saturating_add(1));
+        }
     }
 
     pub fn record_round(&self, elapsed: Duration) {
@@ -46,6 +61,8 @@ impl DraftRoundCosts {
         let most_so_far = self.most_tokens_a_round.get().unwrap_or(0.0);
         self.most_tokens_a_round
             .set(Some(most_so_far.max(tokens_a_round)));
+        self.tokens_a_round_sample_count
+            .set(self.tokens_a_round_sample_count.get().saturating_add(1));
     }
 
     /// Whether a new reply should try rounds. It should not when the
@@ -55,6 +72,11 @@ impl DraftRoundCosts {
     /// reply to learn that again cost each reply about two seconds. Such a
     /// model still tries once every few replies.
     pub fn should_a_reply_try_rounds(&self) -> bool {
+        if self.plain_token_sample_count.get() < MINIMUM_PLAIN_TOKEN_SAMPLES_FOR_LOCKOUT
+            || self.tokens_a_round_sample_count.get() < MINIMUM_ROUND_COUNTS_FOR_LOCKOUT
+        {
+            return true;
+        }
         let (Some(break_even), Some(most_tokens_a_round)) = (
             self.break_even_tokens_a_round(),
             self.most_tokens_a_round.get(),
