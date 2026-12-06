@@ -1,7 +1,8 @@
 use super::dispatch_plan::{RowBatchedDispatchRefusal, input_slice_count};
 use super::register_ordered_plan::{
-    REGISTER_ORDERED_ROWS_PER_DISPATCH, RegisterOrderedDispatchPlan,
-    register_order_conversion_grid, register_ordered_slice_count,
+    REGISTER_ORDERED_ROWS_PER_DISPATCH, RegisterOrderedDispatchPlan, RegisterOrderedFormat,
+    register_order_conversion_grid, register_order_conversion_grid_for_format,
+    register_ordered_slice_count, register_ordered_slice_count_for_format,
 };
 
 #[test]
@@ -78,4 +79,45 @@ fn should_keep_a_reply_token_and_a_draft_tree_on_the_register_ordered_kernel() {
 fn should_start_restoring_at_exactly_the_measured_row_count() {
     assert!(!super::register_ordered_plan::pass_restores_mlx_layout(511));
     assert!(super::register_ordered_plan::pass_restores_mlx_layout(512));
+}
+
+#[test]
+fn should_plan_two_bit_group_128_grids_and_reject_unaligned_input_widths() {
+    assert_eq!(
+        RegisterOrderedFormat::from_quantization(2, 128),
+        Some(RegisterOrderedFormat::TwoBitGroup128)
+    );
+    assert_eq!(RegisterOrderedFormat::from_quantization(2, 64), None);
+    let plan = RegisterOrderedDispatchPlan::plan_for_format(
+        16,
+        17408,
+        5120,
+        2,
+        RegisterOrderedFormat::TwoBitGroup128,
+    )
+    .expect("two-bit 16-row plan");
+    assert_eq!(plan.padded_row_count, 16);
+    assert_eq!(plan.group_sum_grid, [40, 16, 1]);
+    assert_eq!(
+        register_order_conversion_grid_for_format(
+            1024,
+            5120,
+            RegisterOrderedFormat::TwoBitGroup128
+        ),
+        ([32 * 40 * 256, 1, 1], [256, 1, 1])
+    );
+    assert_eq!(
+        RegisterOrderedDispatchPlan::plan_for_format(
+            8,
+            5120,
+            64,
+            1,
+            RegisterOrderedFormat::TwoBitGroup128
+        ),
+        Err(RowBatchedDispatchRefusal::InputWidth { input_width: 64 })
+    );
+    assert!(
+        register_ordered_slice_count_for_format(5120, 17408, RegisterOrderedFormat::TwoBitGroup128)
+            >= 4
+    );
 }

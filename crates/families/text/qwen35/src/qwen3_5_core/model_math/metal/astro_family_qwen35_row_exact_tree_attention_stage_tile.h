@@ -4,8 +4,8 @@
 
 // Pointer types are template parameters: MLX may place a small input in the
 // constant address space and a large one in device memory.
-template <typename SlabPointer, typename LengthsPointer, typename ChainsPointer>
-inline void stage_tile(threadgroup bfloat* staged_tile, SlabPointer slab,
+template <typename T, typename SlabPointer, typename LengthsPointer, typename ChainsPointer>
+inline void stage_tile(threadgroup T* staged_tile, SlabPointer slab,
     size_t head_offset, int tile_start, int context, bool shared_tile, int source_row,
     LengthsPointer chain_lengths, ChainsPointer row_chains, int maximum_chain,
     int thread_index, int thread_count) {
@@ -21,10 +21,10 @@ inline void stage_tile(threadgroup bfloat* staged_tile, SlabPointer slab,
     } else if (!shared_tile && logical_key < context + chain_lengths[source_row]) {
       physical_key = context + row_chains[source_row * maximum_chain + (logical_key - context)];
     }
-    vec<bfloat, 8> values = vec<bfloat, 8>(bfloat(0.0f));
+    vec<T, 8> values = vec<T, 8>(T(0.0f));
     if (physical_key >= 0) {
-      values = *(const device vec<bfloat, 8>*)(slab + head_offset + (size_t)physical_key * head_size + column);
+      values = *(const device vec<T, 8>*)(slab + head_offset + (size_t)physical_key * head_size + column);
     }
-    *(threadgroup vec<bfloat, 8>*)(staged_tile + tile_key * head_size + column) = values;
+    *(threadgroup vec<T, 8>*)(staged_tile + tile_key * head_size + column) = values;
   }
 }

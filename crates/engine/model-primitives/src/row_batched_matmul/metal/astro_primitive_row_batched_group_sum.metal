@@ -1,16 +1,19 @@
 // The per-group sums of the rows a row-batched projection reads: X [M, K]
-// bf16 in, XS [K / GS, MP] float32 out, the sum of each row over each group;
-// rows from M up to the padded MP are zero. Every projection reading the same
-// rows shares them, since the affine dequantization is applied after the
-// product: y += scale * (x . q) + bias * sum(x).
+// half or bf16 in, XS [K / GS, MP] float32 out, the sum of each row over each
+// group; rows from M up to the padded MP are zero. Every projection reading
+// the same rows shares them, since the affine dequantization is applied after
+// the product: y += scale * (x . q) + bias * sum(x).
 //
-// @input X bfloat16_t
+// @input X T
 // @input row_dimensions int32_t always-small
 // @output XS float
+// @template T typename
 // @template K int
 // @template GS int
-// @compile-with K=5120 GS=64
-// @compile-with K=64 GS=64
+// @compile-with T=bfloat16_t K=5120 GS=64
+// @compile-with T=bfloat16_t K=64 GS=64
+// @compile-with T=float16_t K=5120 GS=128
+// @compile-with T=float16_t K=128 GS=128
 // @contract direct_mlx::row_batched_matmul
 // @probe row_batched_matmul
 

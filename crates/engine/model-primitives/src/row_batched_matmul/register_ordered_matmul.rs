@@ -1,6 +1,7 @@
-//! A 4-bit affine projection over 1 to 128 token rows from a weight converted
-//! once into the register order TensorFold's `tf_lane_reg` reads (see
-//! `metal/astro_primitive_register_ordered_matmul_4bit.metal`).
+//! A 4-bit group-64 or 2-bit group-128 affine projection over 1 to 128 token
+//! rows from a weight converted once into the register order the matrix-unit
+//! kernels read (see `metal/astro_primitive_register_ordered_matmul_4bit.metal`
+//! and `metal/astro_primitive_register_ordered_matmul_2bit.metal`).
 //!
 //! The converted weight replaces MLX's packed one rather than sitting beside
 //! it: the codes take the same bytes, and scale and bias pairs the same bytes
@@ -10,25 +11,27 @@
 use mlx_bridge::{MlxArray, MlxDtype, MlxMetalKernelOutput};
 use runtime_integration::MlxRuntime;
 
-use super::dispatch_plan::{OUTPUT_COLUMNS_PER_SIMDGROUP, QUANTIZATION_GROUP_SIZE};
+use super::dispatch_plan::OUTPUT_COLUMNS_PER_SIMDGROUP;
 use super::register_order_restoration::restored_layout_matmul;
 use super::register_ordered_plan::{
     REGISTER_BLOCK_WORDS, REGISTER_ORDERED_ROWS_PER_DISPATCH, RegisterOrderedDispatchPlan,
-    pass_restores_mlx_layout, register_order_conversion_grid, register_ordered_slice_count,
+    RegisterOrderedFormat, pass_restores_mlx_layout, register_order_conversion_grid_for_format,
+    register_ordered_slice_count_for_format,
 };
 use super::row_batched_quantized_matmul::{
-    GroupSumLayout, RowBatchedMatmulKernels, RowBatchedProjectionError, check_quantization,
-    group_sums, integer,
+    GroupSumLayout, RowBatchedMatmulKernels, RowBatchedProjectionError,
+    check_quantization_for_format, dtype, format_supports_parameter_dtype, group_sums, integer,
 };
 
-/// One projection's 4-bit codes in register order with its scale and bias
-/// words, and the input slices every call of it takes.
+/// One projection's quantized codes in register order with its scale and bias
+/// words, packing format, parameter dtype, and the input slices every call of
+/// it takes.
 #[derive(Debug)]
 pub struct RegisterOrderedWeight {
-    /// One 256-word block per 32-column tile and 64-value group, tile-major.
+    /// One 256-word block per 32-column tile and quantization group, tile-major.
     pub codes: MlxArray,
-    /// `[input / 64, output]` uint32: the bf16 scale in the low half, the bf16
-    /// bias in the high half.
+    /// `[input / group_size, output]` uint32: the scale in the low half and
+    /// the bias in the high half, in `parameter_dtype` bit representation.
     pub scale_bias_words: MlxArray,
     /// Columns the kernel computes: a whole number of 32-column tiles.
     pub output_width: i32,
@@ -37,11 +40,13 @@ pub struct RegisterOrderedWeight {
     pub logical_output_width: i32,
     pub input_width: i32,
     pub input_slice_count: i32,
+    pub format: RegisterOrderedFormat,
+    pub parameter_dtype: MlxDtype,
 }
 
 impl RegisterOrderedWeight {
-    /// Converts MLX's packed 4-bit, group-64 weight [output, input / 8] with
-    /// its bf16 scales and biases [output, input / 64]. The result is lazy;
+    /// Converts MLX's packed 4-bit, group-64 weight `[output, input / 8]` with
+    /// its bf16 scales and biases `[output, input / 64]`. The result is lazy;
     /// the caller evaluates it and may then drop the MLX arrays.
     pub fn convert(
         runtime: &MlxRuntime,
@@ -50,15 +55,44 @@ impl RegisterOrderedWeight {
         scales: &MlxArray,
         biases: &MlxArray,
     ) -> Result<Self, RowBatchedProjectionError> {
+        Self::convert_with_format(
+            runtime,
+            kernels,
+            packed_weight,
+            scales,
+            biases,
+            RegisterOrderedFormat::FourBitGroup64,
+        )
+    }
+
+    /// Converts MLX's packed weight in `format` (`FourBitGroup64` bf16 or
+    /// `TwoBitGroup128` fp16/bf16) into register order.
+    pub fn convert_with_format(
+        runtime: &MlxRuntime,
+        kernels: &RowBatchedMatmulKernels,
+        packed_weight: &MlxArray,
+        scales: &MlxArray,
+        biases: &MlxArray,
+        format: RegisterOrderedFormat,
+    ) -> Result<Self, RowBatchedProjectionError> {
         let logical_output_width = packed_weight.shape().first().copied().unwrap_or(0);
         let tiled = TiledRows::padded(runtime, [packed_weight, scales, biases])?;
         let [packed_weight, scales, biases] = [&tiled.packed_weight, &tiled.scales, &tiled.biases];
-        let (output_width, input_width) = check_quantization(packed_weight, scales, biases)?;
-        let group_count = input_width / QUANTIZATION_GROUP_SIZE;
+        let (output_width, input_width, parameter_dtype) =
+            check_quantization_for_format(packed_weight, scales, biases, format)?;
+        let group_count = input_width / format.group_size();
         let block_count = (output_width / OUTPUT_COLUMNS_PER_SIMDGROUP) * group_count;
-        let (grid, threadgroup) = register_order_conversion_grid(output_width, input_width);
+        let (grid, threadgroup) =
+            register_order_conversion_grid_for_format(output_width, input_width, format);
+        let (kernel, template_arguments) = conversion_kernel_and_templates(
+            kernels,
+            format,
+            parameter_dtype,
+            output_width,
+            input_width,
+        );
         let mut outputs = runtime.apply_metal_kernel(
-            &kernels.register_order_conversion,
+            kernel,
             &[packed_weight, scales, biases],
             &[
                 MlxMetalKernelOutput::new(
@@ -69,7 +103,7 @@ impl RegisterOrderedWeight {
             ],
             grid,
             threadgroup,
-            &[integer("N", output_width), integer("K", input_width)],
+            &template_arguments,
         )?;
         let scale_bias_words = outputs
             .pop()
@@ -83,8 +117,40 @@ impl RegisterOrderedWeight {
             output_width,
             logical_output_width,
             input_width,
-            input_slice_count: register_ordered_slice_count(output_width, input_width),
+            input_slice_count: register_ordered_slice_count_for_format(
+                output_width,
+                input_width,
+                format,
+            ),
+            format,
+            parameter_dtype,
         })
+    }
+}
+
+fn conversion_kernel_and_templates(
+    kernels: &RowBatchedMatmulKernels,
+    format: RegisterOrderedFormat,
+    parameter_dtype: MlxDtype,
+    output_width: i32,
+    input_width: i32,
+) -> (
+    &mlx_bridge::MlxMetalKernel,
+    Vec<mlx_bridge::MlxMetalKernelTemplateArgument>,
+) {
+    match format {
+        RegisterOrderedFormat::FourBitGroup64 => (
+            &kernels.register_order_conversion,
+            vec![integer("N", output_width), integer("K", input_width)],
+        ),
+        RegisterOrderedFormat::TwoBitGroup128 => (
+            &kernels.register_order_conversion_2bit,
+            vec![
+                dtype("T", parameter_dtype),
+                integer("N", output_width),
+                integer("K", input_width),
+            ],
+        ),
     }
 }
 
@@ -151,30 +217,49 @@ pub struct ProjectionInput {
     leading_shape: Vec<i32>,
     row_count: i32,
     input_width: i32,
+    format: RegisterOrderedFormat,
+    row_dtype: MlxDtype,
 }
 
 impl ProjectionInput {
-    /// `rows` [..., input] bf16, 1 to 128 rows.
+    /// `rows` [..., input] bf16, 1 to 128 rows, prepared for 4-bit group-64.
     pub fn prepare(
         runtime: &MlxRuntime,
         kernels: &RowBatchedMatmulKernels,
         rows: &MlxArray,
     ) -> Result<Self, RowBatchedProjectionError> {
+        Self::prepare_for_format(
+            runtime,
+            kernels,
+            rows,
+            RegisterOrderedFormat::FourBitGroup64,
+        )
+    }
+
+    /// `rows` [..., input], 1 to 128 rows, prepared for `format` (`bf16` for
+    /// 4-bit group-64, `fp16` or `bf16` for 2-bit group-128).
+    pub fn prepare_for_format(
+        runtime: &MlxRuntime,
+        kernels: &RowBatchedMatmulKernels,
+        rows: &MlxArray,
+        format: RegisterOrderedFormat,
+    ) -> Result<Self, RowBatchedProjectionError> {
         let rows_shape = rows.shape();
         let input_width = *rows_shape.last().unwrap_or(&0);
-        if rows.dtype() != MlxDtype::BFloat16 || input_width <= 0 {
+        let row_dtype = rows.dtype();
+        if !format_supports_parameter_dtype(format, row_dtype) || input_width <= 0 {
             return Err(RowBatchedProjectionError::UnsupportedQuantization {
                 description: format!(
-                    "rows are {:?} {rows_shape:?}, expected bf16 rows",
-                    rows.dtype()
+                    "rows are {row_dtype:?} {rows_shape:?}, unsupported for {format:?}"
                 ),
             });
         }
         let leading_shape = rows_shape[..rows_shape.len() - 1].to_vec();
         let row_count: i32 = leading_shape.iter().product();
-        // The sums' layout depends on the rows and input width only, so any
-        // output width that tiles plans them the same.
-        let sums_plan = RegisterOrderedDispatchPlan::plan(row_count, 32, input_width, 1)?;
+        // The sums' layout depends on the rows, input width, and group size
+        // only, so any output width that tiles plans them the same.
+        let sums_plan =
+            RegisterOrderedDispatchPlan::plan_for_format(row_count, 32, input_width, 1, format)?;
         // The kernels index the rows' memory directly, so the rows go in
         // with whatever leading shape they have: no reshape node a call.
         let flat_rows = rows.retain()?;
@@ -191,6 +276,7 @@ impl ProjectionInput {
                 threadgroup: sums_plan.group_sum_threadgroup,
             },
             input_width,
+            format.group_size(),
         )?;
         Ok(Self {
             flat_rows,
@@ -199,12 +285,41 @@ impl ProjectionInput {
             leading_shape,
             row_count,
             input_width,
+            format,
+            row_dtype,
         })
+    }
+
+    /// Builds a prepared input from rotated rows and group sums already
+    /// produced together by a fused upstream kernel (such as signed Hadamard
+    /// rotation with fused group sums), deriving shape and dtype metadata from
+    /// `flat_rows` so callers cannot pass mismatched dimensions.
+    pub fn from_precomputed(
+        flat_rows: MlxArray,
+        group_sums: MlxArray,
+        row_dimensions: MlxArray,
+        format: RegisterOrderedFormat,
+    ) -> Self {
+        let rows_shape = flat_rows.shape();
+        let input_width = *rows_shape.last().unwrap_or(&0);
+        let leading_shape = rows_shape[..rows_shape.len().saturating_sub(1)].to_vec();
+        let row_count: i32 = leading_shape.iter().product();
+        let row_dtype = flat_rows.dtype();
+        Self {
+            flat_rows,
+            group_sums,
+            row_dimensions,
+            leading_shape,
+            row_count,
+            input_width,
+            format,
+            row_dtype,
+        }
     }
 }
 
-/// `rows` [..., input] bf16 projected through `weight`: [..., output] bf16,
-/// as MLX's `quantized_matmul` with `transpose = true` returns it. The leading
+/// `rows` [..., input] projected through `weight`: [..., output], as MLX's
+/// `quantized_matmul` with `transpose = true` returns it. The leading
 /// dimensions may hold 1 to 128 rows.
 pub fn register_ordered_matmul(
     runtime: &MlxRuntime,
@@ -212,7 +327,7 @@ pub fn register_ordered_matmul(
     rows: &MlxArray,
     weight: &RegisterOrderedWeight,
 ) -> Result<MlxArray, RowBatchedProjectionError> {
-    let input = ProjectionInput::prepare(runtime, kernels, rows)?;
+    let input = ProjectionInput::prepare_for_format(runtime, kernels, rows, weight.format)?;
     register_ordered_projection(runtime, kernels, &input, weight)
 }
 
@@ -235,7 +350,7 @@ pub fn register_ordered_matmul_any_rows(
         return register_ordered_matmul(runtime, kernels, rows, weight);
     }
     if pass_restores_mlx_layout(row_count) {
-        return restored_layout_matmul(runtime, rows, weight);
+        return restored_layout_matmul(runtime, kernels, rows, weight);
     }
     register_ordered_matmul_in_dispatches(runtime, kernels, rows, weight)
 }
@@ -275,31 +390,50 @@ fn register_ordered_matmul_in_dispatches(
     Ok(runtime.reshape(&projected, &output_shape)?)
 }
 
-/// A prepared input projected through `weight`: [..., output] bf16.
+fn validate_projection_input(
+    input: &ProjectionInput,
+    weight: &RegisterOrderedWeight,
+) -> Result<(), RowBatchedProjectionError> {
+    if input.input_width != weight.input_width
+        || input.format != weight.format
+        || input.row_dtype != weight.parameter_dtype
+    {
+        return Err(RowBatchedProjectionError::UnsupportedQuantization {
+            description: format!(
+                "input is {:?} {:?} width {}, weight expects {:?} {:?} width {}",
+                input.format,
+                input.row_dtype,
+                input.input_width,
+                weight.format,
+                weight.parameter_dtype,
+                weight.input_width
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// A prepared input projected through `weight`: [..., output] in the weight's
+/// parameter dtype.
 pub fn register_ordered_projection(
     runtime: &MlxRuntime,
     kernels: &RowBatchedMatmulKernels,
     input: &ProjectionInput,
     weight: &RegisterOrderedWeight,
 ) -> Result<MlxArray, RowBatchedProjectionError> {
-    if input.input_width != weight.input_width {
-        return Err(RowBatchedProjectionError::UnsupportedQuantization {
-            description: format!(
-                "rows are {} wide, the weight reads {}",
-                input.input_width, weight.input_width
-            ),
-        });
-    }
-    let dispatch_plan = RegisterOrderedDispatchPlan::plan(
+    validate_projection_input(input, weight)?;
+    let dispatch_plan = RegisterOrderedDispatchPlan::plan_for_format(
         input.row_count,
         weight.output_width,
         weight.input_width,
         weight.input_slice_count,
+        weight.format,
     )?;
     let mut computed_shape = input.leading_shape.clone();
     computed_shape.push(weight.output_width);
+    let (kernel, template_arguments) = projection_kernel_and_templates(kernels, weight);
     let mut outputs = runtime.apply_metal_kernel(
-        &kernels.register_ordered_matmul,
+        kernel,
         &[
             &input.flat_rows,
             &input.group_sums,
@@ -309,15 +443,11 @@ pub fn register_ordered_projection(
         ],
         &[MlxMetalKernelOutput::new(
             computed_shape.clone(),
-            MlxDtype::BFloat16,
+            weight.parameter_dtype,
         )],
         dispatch_plan.grid,
         dispatch_plan.threadgroup,
-        &[
-            integer("N", weight.output_width),
-            integer("K", weight.input_width),
-            integer("SK", weight.input_slice_count),
-        ],
+        &template_arguments,
     )?;
     let projected = outputs
         .pop()
@@ -331,4 +461,32 @@ pub fn register_ordered_projection(
     let starts = vec![0; logical_shape.len()];
     let strides = vec![1; logical_shape.len()];
     Ok(runtime.slice(&projected, &starts, &logical_shape, &strides)?)
+}
+
+fn projection_kernel_and_templates<'kernels>(
+    kernels: &'kernels RowBatchedMatmulKernels,
+    weight: &RegisterOrderedWeight,
+) -> (
+    &'kernels mlx_bridge::MlxMetalKernel,
+    Vec<mlx_bridge::MlxMetalKernelTemplateArgument>,
+) {
+    match weight.format {
+        RegisterOrderedFormat::FourBitGroup64 => (
+            &kernels.register_ordered_matmul,
+            vec![
+                integer("N", weight.output_width),
+                integer("K", weight.input_width),
+                integer("SK", weight.input_slice_count),
+            ],
+        ),
+        RegisterOrderedFormat::TwoBitGroup128 => (
+            &kernels.register_ordered_matmul_2bit,
+            vec![
+                dtype("T", weight.parameter_dtype),
+                integer("N", weight.output_width),
+                integer("K", weight.input_width),
+                integer("SK", weight.input_slice_count),
+            ],
+        ),
+    }
 }

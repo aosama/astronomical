@@ -5,8 +5,8 @@
 
 use mlx_bridge::{MlxArray, MlxDtype};
 use model_serving::row_batched_matmul::{
-    ProjectionInput, RegisterOrderedWeight, RowBatchedMatmulKernels, register_ordered_matmul,
-    register_ordered_matmul_any_rows, register_ordered_projection,
+    ProjectionInput, RegisterOrderedFormat, RegisterOrderedWeight, RowBatchedMatmulKernels,
+    register_ordered_matmul, register_ordered_matmul_any_rows, register_ordered_projection,
 };
 use runtime_integration::MlxRuntime;
 use serial_test::serial;
@@ -459,4 +459,148 @@ fn should_give_the_same_bits_when_projections_share_one_prepared_input() {
             "a weight reading 6,144 inputs must refuse sums of 5,120"
         );
     }
+}
+
+fn two_bit_shape_fixture(
+    runtime: &MlxRuntime,
+    random_key: &MlxArray,
+    output_width: i32,
+    input_width: i32,
+    parameter_dtype: MlxDtype,
+) -> ShapeFixture {
+    let dense = runtime
+        .random_normal(
+            &[output_width, input_width],
+            parameter_dtype,
+            0.0,
+            1.0 / (input_width as f32).sqrt(),
+            random_key,
+        )
+        .expect("dense 2-bit source builds");
+    let (packed_weight, scales, biases) = runtime
+        .quantize_affine(&dense, 128, 2)
+        .expect("2-bit group-128 quantization runs");
+    runtime
+        .evaluate_arrays(&[&packed_weight, &scales, &biases])
+        .expect("2-bit fixture evaluates");
+    ShapeFixture {
+        packed_weight,
+        scales,
+        biases,
+    }
+}
+
+#[test]
+#[ignore = "runs custom Metal kernels on the GPU"]
+#[serial]
+fn should_match_mlx_and_round_trip_two_bit_group_128_for_float16_and_bfloat16() {
+    let runtime = initialize_runtime();
+    let kernels = RowBatchedMatmulKernels::declare().expect("the kernels are declared");
+    let random_key = runtime.random_key(71).expect("a key builds");
+    for parameter_dtype in [MlxDtype::Float16, MlxDtype::BFloat16] {
+        for (output_width, input_width) in [(1024, 5120), (5120, 6144), (17408, 5120)] {
+            assert_two_bit_shape_parity(
+                &runtime,
+                &kernels,
+                &random_key,
+                output_width,
+                input_width,
+                parameter_dtype,
+            );
+        }
+    }
+}
+
+fn assert_two_bit_shape_parity(
+    runtime: &MlxRuntime,
+    kernels: &RowBatchedMatmulKernels,
+    random_key: &MlxArray,
+    output_width: i32,
+    input_width: i32,
+    parameter_dtype: MlxDtype,
+) {
+    let fixture = two_bit_shape_fixture(
+        runtime,
+        random_key,
+        output_width,
+        input_width,
+        parameter_dtype,
+    );
+    let weight = RegisterOrderedWeight::convert_with_format(
+        runtime,
+        kernels,
+        &fixture.packed_weight,
+        &fixture.scales,
+        &fixture.biases,
+        RegisterOrderedFormat::TwoBitGroup128,
+    )
+    .expect("2-bit weight converts");
+    runtime
+        .evaluate_arrays(&[&weight.codes, &weight.scale_bias_words])
+        .expect("2-bit converted weight materializes");
+    assert_two_bit_restoration_round_trip(runtime, &fixture, &weight);
+    let rows = runtime
+        .random_normal(&[16, input_width], parameter_dtype, 0.0, 1.0, random_key)
+        .expect("rows build");
+    let own_output =
+        register_ordered_matmul(runtime, kernels, &rows, &weight).expect("2-bit matmul runs");
+    let mlx_output = runtime
+        .quantized_matmul_affine_on_platform(
+            &rows,
+            &fixture.packed_weight,
+            &fixture.scales,
+            &fixture.biases,
+            true,
+            128,
+            2,
+        )
+        .expect("MLX 2-bit matmul runs");
+    let own_values = values(runtime, &own_output);
+    let mlx_values = values(runtime, &mlx_output);
+    let difference = OutputDifference::between(&own_values, &mlx_values);
+    let similarity = cosine_similarity(&own_values, &mlx_values);
+    assert!(
+        difference.largest_difference_over_rms <= MAXIMUM_DIFFERENCE_OVER_RMS
+            && similarity >= MINIMUM_COSINE_SIMILARITY,
+        "2-bit {parameter_dtype:?} ({output_width}, {input_width}): max/rms={} cosine={similarity}",
+        difference.largest_difference_over_rms
+    );
+    let single_row = runtime
+        .slice(&rows, &[3, 0], &[4, input_width], &[1, 1])
+        .expect("single row slices");
+    let single_output =
+        register_ordered_matmul(runtime, kernels, &single_row, &weight).expect("single row runs");
+    let row_slice = runtime
+        .slice(&own_output, &[3, 0], &[4, output_width], &[1, 1])
+        .expect("batch row slices");
+    assert_eq!(
+        bf16_bits(runtime, &single_output),
+        bf16_bits(runtime, &row_slice),
+        "2-bit row 3 must be bit-identical between 1-row and 16-row calls"
+    );
+}
+
+fn assert_two_bit_restoration_round_trip(
+    runtime: &MlxRuntime,
+    fixture: &ShapeFixture,
+    weight: &RegisterOrderedWeight,
+) {
+    let restored = weight
+        .restored_mlx_layout(runtime)
+        .expect("2-bit weight restores");
+    assert_eq!(
+        restored.packed_weight.to_vec_u32().expect("restored words"),
+        fixture.packed_weight.to_vec_u32().expect("source words"),
+        "2-bit packed words round-trip bit-exact"
+    );
+    assert_eq!(
+        bf16_bits(runtime, &restored.scales),
+        bf16_bits(runtime, &fixture.scales),
+        "2-bit scales round-trip bit-exact"
+    );
+    assert_eq!(
+        bf16_bits(runtime, &restored.biases),
+        bf16_bits(runtime, &fixture.biases),
+        "2-bit biases round-trip bit-exact"
+    );
 }

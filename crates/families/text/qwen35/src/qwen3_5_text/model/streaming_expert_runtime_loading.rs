@@ -148,7 +148,9 @@ pub(super) fn accelerators_with(
         Option<crate::sorted_expert_matmul::SortedExpertMatmulKernels>,
         Option<crate::sorted_expert_matmul::TiledExpertKernels>,
     ),
-    signed_hadamard_rotation_kernel: Option<MlxMetalKernel>,
+    signed_hadamard_rotation_kernel: Option<
+        crate::qwen3_5_core::model_math::signed_rotation_kernel::SignedRotationKernels,
+    >,
 ) -> crate::qwen3_5_core::model::base::Qwen3_5OptionalAccelerators {
     crate::qwen3_5_core::model::base::Qwen3_5OptionalAccelerators {
         sorted_expert_shared_combination_kernel,

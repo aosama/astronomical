@@ -3,8 +3,50 @@
 
 use super::dispatch_plan::{
     OUTPUT_COLUMNS_PER_SIMDGROUP, QUANTIZATION_GROUP_SIZE, RowBatchedDispatchRefusal,
-    check_weight_shape, input_slice_count,
+    check_weight_shape_for_group_size, input_slice_count, input_slice_count_for_group_size,
 };
+
+/// Which affine quantization packing a register-ordered weight uses. Both
+/// packings store one 32-column tile and one quantization group in 256 uint32
+/// words, so the register block size is identical while group size and code
+/// width differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegisterOrderedFormat {
+    FourBitGroup64,
+    TwoBitGroup128,
+}
+
+impl RegisterOrderedFormat {
+    #[must_use]
+    pub const fn bits(self) -> i32 {
+        match self {
+            Self::FourBitGroup64 => 4,
+            Self::TwoBitGroup128 => 2,
+        }
+    }
+
+    #[must_use]
+    pub const fn group_size(self) -> i32 {
+        match self {
+            Self::FourBitGroup64 => QUANTIZATION_GROUP_SIZE,
+            Self::TwoBitGroup128 => 128,
+        }
+    }
+
+    #[must_use]
+    pub const fn values_per_word(self) -> i32 {
+        32 / self.bits()
+    }
+
+    #[must_use]
+    pub const fn from_quantization(bits: i32, group_size: i32) -> Option<Self> {
+        match (bits, group_size) {
+            (4, 64) => Some(Self::FourBitGroup64),
+            (2, 128) => Some(Self::TwoBitGroup128),
+            _ => None,
+        }
+    }
+}
 
 /// Rows one dispatch takes: eight 16-row blocks on the grid's second axis.
 /// TensorFold's figure (`reg_rows`); a prompt chunk with more rows takes
@@ -61,7 +103,7 @@ const MEASURED_SLICE_COUNTS: [(i32, i32, i32); 9] = [
     (1024, 5120, 4),
 ];
 
-/// The input slices a register-ordered weight of this shape always takes.
+/// The input slices a 4-bit register-ordered weight of this shape always takes.
 /// It depends on the shape only, so a row's bits are the same at every row
 /// count, one-row decode steps included.
 pub fn register_ordered_slice_count(output_width: i32, input_width: i32) -> i32 {
@@ -71,6 +113,27 @@ pub fn register_ordered_slice_count(output_width: i32, input_width: i32) -> i32 
         }
     }
     input_slice_count(output_width, input_width)
+}
+
+/// The input slices a register-ordered weight of `format` and shape always
+/// takes. 2-bit group-128 has half as many groups per input width as 4-bit
+/// group-64, so `input_slice_count_for_group_size` already selects the fastest
+/// measured splits on M5 Pro across all seven dense 27B shapes (`17408x5120 -> 2`,
+/// `5120x17408 -> 8`, `10240x5120 -> 4`, `6144x5120 -> 4`, `5120x6144 -> 4`,
+/// `12288x5120 -> 4`, `1024x5120 -> 4`).
+pub fn register_ordered_slice_count_for_format(
+    output_width: i32,
+    input_width: i32,
+    format: RegisterOrderedFormat,
+) -> i32 {
+    match format {
+        RegisterOrderedFormat::FourBitGroup64 => {
+            register_ordered_slice_count(output_width, input_width)
+        }
+        RegisterOrderedFormat::TwoBitGroup128 => {
+            input_slice_count_for_group_size(output_width, input_width, format.group_size())
+        }
+    }
 }
 
 /// Everything one dispatch needs, from the shape, the slices and the rows.
@@ -91,13 +154,29 @@ impl RegisterOrderedDispatchPlan {
         input_width: i32,
         input_slice_count: i32,
     ) -> Result<Self, RowBatchedDispatchRefusal> {
+        Self::plan_for_format(
+            row_count,
+            output_width,
+            input_width,
+            input_slice_count,
+            RegisterOrderedFormat::FourBitGroup64,
+        )
+    }
+
+    pub fn plan_for_format(
+        row_count: i32,
+        output_width: i32,
+        input_width: i32,
+        input_slice_count: i32,
+        format: RegisterOrderedFormat,
+    ) -> Result<Self, RowBatchedDispatchRefusal> {
         if !(1..=REGISTER_ORDERED_ROWS_PER_DISPATCH).contains(&row_count) {
             return Err(RowBatchedDispatchRefusal::RowCount { row_count });
         }
-        check_weight_shape(output_width, input_width)?;
+        check_weight_shape_for_group_size(output_width, input_width, format.group_size())?;
         let row_block_count = (row_count + ROW_BLOCK_HEIGHT - 1) / ROW_BLOCK_HEIGHT;
         let column_tile_count = output_width / OUTPUT_COLUMNS_PER_SIMDGROUP;
-        let group_count = input_width / QUANTIZATION_GROUP_SIZE;
+        let group_count = input_width / format.group_size();
         Ok(Self {
             padded_row_count: row_block_count * ROW_BLOCK_HEIGHT,
             grid: [
@@ -112,10 +191,25 @@ impl RegisterOrderedDispatchPlan {
     }
 }
 
-/// The conversion's grid: one 256-thread threadgroup per tile and group.
+/// The conversion's grid for 4-bit group-64: one 256-thread threadgroup per
+/// tile and group.
 pub fn register_order_conversion_grid(output_width: i32, input_width: i32) -> ([i32; 3], [i32; 3]) {
+    register_order_conversion_grid_for_format(
+        output_width,
+        input_width,
+        RegisterOrderedFormat::FourBitGroup64,
+    )
+}
+
+/// The conversion's grid for `format`: one 256-thread threadgroup per tile
+/// and quantization group.
+pub fn register_order_conversion_grid_for_format(
+    output_width: i32,
+    input_width: i32,
+    format: RegisterOrderedFormat,
+) -> ([i32; 3], [i32; 3]) {
     let block_count =
-        (output_width / OUTPUT_COLUMNS_PER_SIMDGROUP) * (input_width / QUANTIZATION_GROUP_SIZE);
+        (output_width / OUTPUT_COLUMNS_PER_SIMDGROUP) * (input_width / format.group_size());
     (
         [block_count * REGISTER_BLOCK_WORDS, 1, 1],
         [REGISTER_BLOCK_WORDS, 1, 1],
