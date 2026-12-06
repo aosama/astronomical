@@ -1,16 +1,12 @@
-//! The ML Program building blocks every model document shares: the program
-//! envelope, the convolution that does the projecting, and the small constants
-//! around it. Keeping them apart from any one document lets a new model shape
-//! reuse them without depending on another shape's encoder.
+//! The low-level MIL wire helpers shared by [`super::mil_graph::MilGraph`]: the
+//! program envelope, constant emission, weight-blob references, and the shared
+//! lookup-table weight decoder.
 
-use crate::documents::model_interface::{
-    ACTIVATIONS_FEATURE_NAME, ModelDocumentError, PROJECTED_FEATURE_NAME,
-};
-use crate::program_shape::ProgramShape;
+use crate::documents::model_interface::ModelDocumentError;
 use crate::weights::shared_lookup_tables::{LOOKUP_TABLE_ENTRY_COUNT, SharedLookupTables};
 use crate::wire::mil_program::{
-    MilDataType, MilOperation, append_map_entry, blob_file_tensor_value, int32_tensor_value,
-    named_value_type, string_scalar_value, tensor_value_type,
+    MilDataType, MilOperation, append_map_entry, blob_file_tensor_value, named_value_type,
+    tensor_value_type,
 };
 use crate::wire::protobuf::{append_bytes_field, append_string_field, append_varint_field};
 use crate::wire::weight_blob::WeightBlobFile;
@@ -23,52 +19,6 @@ const MAIN_FUNCTION_NAME: &str = "main";
 
 /// Where the program expects its weights, relative to the model package.
 const WEIGHT_BLOB_FILE_NAME: &str = "@model_path/weights/weight.bin";
-
-// A 1 × 1 kernel with unit stride and no padding is exactly a matrix
-// multiply over channels; these are the values Apple's converter writes as
-// conv defaults, emitted once and shared by every part.
-const CONVOLUTION_PARAMETER_CONSTANTS: [&str; 5] = [
-    "conv_strides",
-    "conv_pad_type",
-    "conv_pad",
-    "conv_dilations",
-    "conv_groups",
-];
-
-pub(crate) fn convolution_parameter_constants() -> Vec<Vec<u8>> {
-    vec![
-        constant_operation(
-            "conv_strides",
-            &int32_tensor_value(&[1, 1], &[2]),
-            MilDataType::Int32,
-            &[2],
-        ),
-        constant_operation(
-            "conv_pad_type",
-            &string_scalar_value("valid"),
-            MilDataType::String,
-            &[],
-        ),
-        constant_operation(
-            "conv_pad",
-            &int32_tensor_value(&[0, 0, 0, 0], &[4]),
-            MilDataType::Int32,
-            &[4],
-        ),
-        constant_operation(
-            "conv_dilations",
-            &int32_tensor_value(&[1, 1], &[2]),
-            MilDataType::Int32,
-            &[2],
-        ),
-        constant_operation(
-            "conv_groups",
-            &int32_tensor_value(&[1], &[]),
-            MilDataType::Int32,
-            &[],
-        ),
-    ]
-}
 
 pub(crate) fn constant_operation(
     constant_name: &str,
@@ -101,8 +51,7 @@ pub(crate) enum LookupTableWeightShape {
 }
 
 /// `constexpr_lut_to_dense` over 8-bit codes, with one table per
-/// `rows_per_table` rows spanning the whole weight. Both the MLP stages and the
-/// graph builder store ternary weights this way, so the encoder lives here.
+/// `rows_per_table` rows spanning the whole weight.
 pub(crate) fn shared_lookup_table_operation(
     weight_name: &str,
     tables: &SharedLookupTables,
@@ -148,74 +97,6 @@ pub(crate) fn shared_lookup_table_operation(
         .into_bytes())
 }
 
-pub(crate) fn convolution_operation(
-    shape: ProgramShape,
-    input_name: &str,
-    weight_name: &str,
-    output_name: &str,
-) -> Vec<u8> {
-    let mut convolution = MilOperation::new("conv", output_name)
-        .input_named("x", input_name)
-        .input_named("weight", weight_name);
-    for (parameter_name, constant_name) in ["strides", "pad_type", "pad", "dilations", "groups"]
-        .iter()
-        .zip(CONVOLUTION_PARAMETER_CONSTANTS)
-    {
-        convolution = convolution.input_named(parameter_name, constant_name);
-    }
-    convolution
-        .output(
-            output_name,
-            &activation_type(shape.output_channels(), shape.token_count()),
-        )
-        .into_bytes()
-}
-
-/// `partial_0 + partial_1 + …` as a chain of binary adds ending in
-/// `final_output_name`; MIL's `add` takes exactly two operands.
-pub(crate) fn contraction_sum_operations(
-    shape: ProgramShape,
-    partial_projection_names: &[String],
-    sum_name_prefix: &str,
-    final_output_name: &str,
-) -> Vec<Vec<u8>> {
-    let projected_type = activation_type(shape.output_channels(), shape.token_count());
-    let mut operations = Vec::new();
-    let mut running_sum_name = partial_projection_names[0].clone();
-    for (part_index, partial_projection_name) in partial_projection_names.iter().enumerate().skip(1)
-    {
-        let sum_name = if part_index + 1 == partial_projection_names.len() {
-            final_output_name.to_owned()
-        } else {
-            format!("{sum_name_prefix}_{part_index}")
-        };
-        operations.push(
-            MilOperation::new("add", &sum_name)
-                .input_named("x", &running_sum_name)
-                .input_named("y", partial_projection_name)
-                .output(&sum_name, &projected_type)
-                .into_bytes(),
-        );
-        running_sum_name = sum_name;
-    }
-    operations
-}
-
-pub(crate) fn activation_type(channel_count: usize, token_count: usize) -> Vec<u8> {
-    tensor_value_type(MilDataType::Float16, &[1, channel_count, 1, token_count])
-}
-
-pub(crate) fn program(shape: ProgramShape, operations: &[Vec<u8>]) -> Vec<u8> {
-    ml_program_envelope(
-        &[(
-            ACTIVATIONS_FEATURE_NAME,
-            activation_type(shape.input_channels(), shape.token_count()),
-        )],
-        &[PROJECTED_FEATURE_NAME],
-        operations,
-    )
-}
-
 /// One `main` function taking `function_inputs` (name and value type) and
 /// returning `output_names` from a block of `operations`.
 pub(crate) fn ml_program_envelope(
@@ -240,24 +121,6 @@ pub(crate) fn ml_program_envelope(
     append_varint_field(&mut program, 1, 1);
     append_map_entry(&mut program, 2, MAIN_FUNCTION_NAME, &function);
     program
-}
-
-pub(crate) fn split_axis_constant(axis_name: &str) -> Vec<u8> {
-    constant_operation(
-        axis_name,
-        &int32_tensor_value(&[1], &[]),
-        MilDataType::Int32,
-        &[],
-    )
-}
-
-pub(crate) fn split_count_constant(count_name: &str, split_count: usize) -> Vec<u8> {
-    constant_operation(
-        count_name,
-        &int32_tensor_value(&[split_count as i32], &[]),
-        MilDataType::Int32,
-        &[],
-    )
 }
 
 #[cfg(test)]

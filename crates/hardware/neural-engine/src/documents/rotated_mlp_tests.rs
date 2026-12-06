@@ -60,17 +60,18 @@ fn should_rotate_the_gated_activations_before_the_down_projection() {
     )
     .expect("the MLP encodes");
 
-    for expected_name in [
-        b"gate_silu".as_slice(),
-        b"signed_gated",
-        b"rotated_block_3",
+    for expected_operation in [
+        b"sigmoid".as_slice(),
+        b"mul",
+        b"split",
+        b"conv",
         b"concat",
         b"constexpr_lut_to_dense",
     ] {
         assert!(
-            contains_subsequence(&package.model_document, expected_name),
+            contains_subsequence(&package.model_document, expected_operation),
             "missing {}",
-            String::from_utf8_lossy(expected_name)
+            String::from_utf8_lossy(expected_operation)
         );
     }
 }

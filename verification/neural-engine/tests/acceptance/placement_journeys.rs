@@ -3,10 +3,13 @@
 
 use neural_engine::core_ml::compute_device_report::report_compute_devices;
 use neural_engine::core_ml::{ComputePlacement, CoreMlComputeUnits};
+use neural_engine::documents::mlp::MlpFp16Weights;
+use neural_engine::program_shape::ProgramShape;
 use serial_test::serial;
 
 use crate::support::journey_constants::MINIMUM_COSINE_SIMILARITY;
 use crate::support::measured_projection::{ProjectionEvidence, measure_projection, print_evidence};
+use crate::support::program_loading::load_ml_program_mlp;
 use crate::support::projection_fixture::ProjectionFixture;
 
 fn assert_numerically_sound(evidence: &ProjectionEvidence) {
@@ -70,4 +73,42 @@ fn should_place_the_projection_on_the_gpu_when_the_neural_engine_is_excluded() {
 
     assert_eq!(evidence.placement.preferred, ComputePlacement::Gpu);
     assert_numerically_sound(&evidence);
+}
+
+#[test]
+#[serial(neural_engine)]
+#[ignore = "verifies a whole split MLP built via MilGraph runs entirely on the real Neural Engine"]
+fn should_place_a_split_whole_mlp_entirely_on_the_neural_engine() {
+    const HIDDEN_CHANNELS: usize = 512;
+    const INTERMEDIATE_CHANNELS: usize = 1024;
+    const TOKEN_COUNT: usize = 64;
+    const CONTRACTION_PART_WIDTH: usize = 256;
+    let shape =
+        ProgramShape::new(HIDDEN_CHANNELS, HIDDEN_CHANNELS, TOKEN_COUNT).expect("valid shape");
+    let gate_and_up = vec![0x3400_u16; 2 * INTERMEDIATE_CHANNELS * HIDDEN_CHANNELS];
+    let down = vec![0x3400_u16; HIDDEN_CHANNELS * INTERMEDIATE_CHANNELS];
+    let package_directory = tempfile::tempdir().expect("a scratch directory");
+
+    let mlp_weights = MlpFp16Weights {
+        gate_and_up: &gate_and_up,
+        down: &down,
+    };
+    let program = load_ml_program_mlp(
+        shape,
+        INTERMEDIATE_CHANNELS,
+        mlp_weights,
+        CONTRACTION_PART_WIDTH,
+        CoreMlComputeUnits::CpuAndNeuralEngine,
+        package_directory.path(),
+    )
+    .expect("the split MLP loads on the Neural Engine");
+
+    let placement = program.placement();
+    eprintln!("[neural-engine-journey] split whole MLP placement: {placement:?}");
+    assert_eq!(placement.preferred, ComputePlacement::NeuralEngine);
+    assert!(placement.neural_engine_supported);
+    assert_eq!(
+        placement.operations_off_neural_engine, 0,
+        "every MLP operation must stay on the Neural Engine: {placement:?}"
+    );
 }

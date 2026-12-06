@@ -1,5 +1,8 @@
 //! Which compute devices Core ML can see.
 
+// Queries the native Core ML bridge for the host's compute device inventory.
+#![allow(unsafe_code)]
+
 use crate::core_ml::ffi::{NativeComputeDeviceReport, astronomical_core_ml_report_compute_devices};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

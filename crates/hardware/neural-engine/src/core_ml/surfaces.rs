@@ -1,34 +1,39 @@
 //! The IOSurfaces a loaded model reads from and writes to: host copies in and
-//! out, and a locked view of the output that hands it on without a copy.
+//! out, and a locked view of an output surface that hands it on without a copy.
+
+// Calls the native Core ML bridge to lock and unlock IOSurface-backed buffers.
+#![allow(unsafe_code)]
 
 use std::ffi::c_void;
 
 use super::error::CoreMlProgramError;
+use super::graph_program::{CoreMlGraphProgram, known_feature_index};
 use super::program::CoreMlProgram;
 use crate::core_ml::ffi::{
-    astronomical_core_ml_program_lock_output, astronomical_core_ml_program_read_output,
-    astronomical_core_ml_program_unlock_output, astronomical_core_ml_program_write_input,
+    astronomical_core_ml_graph_lock_output, astronomical_core_ml_graph_unlock_output,
 };
+use crate::documents::model_interface::{ACTIVATIONS_FEATURE_NAME, PROJECTED_FEATURE_NAME};
 
-/// The output IOSurface, locked for reading until this guard drops.
+/// An output IOSurface, locked for reading until this guard drops.
 ///
 /// Rung 4 of issue #161 hands this memory to MLX without a host copy, because
 /// a fused projection's output runs to tens of megabytes per chunk. The
 /// borrow keeps a new prediction from rewriting the surface while it is read.
 pub struct LockedOutputSurface<'program> {
-    program: &'program CoreMlProgram,
+    program: &'program CoreMlGraphProgram,
+    output_index: i32,
+    width: usize,
     base_address: *const c_void,
     bytes_per_row: usize,
 }
 
 impl LockedOutputSurface<'_> {
-    /// The first fp16 value of `[output_channels][tokens]`, or `None` when
+    /// The first fp16 value of `[output_channels][width]`, or `None` when
     /// the surface pads its rows and so cannot be read as one contiguous
     /// array. Dereferencing it is valid only while this guard is alive.
     #[must_use]
     pub fn contiguous_fp16_values(&self) -> Option<*const u16> {
-        let row_bytes = self.program.shape.token_count() * size_of::<u16>();
-        (self.bytes_per_row == row_bytes).then_some(self.base_address.cast())
+        is_contiguous_fp16_row(self.width, self.bytes_per_row).then_some(self.base_address.cast())
     }
 }
 
@@ -37,21 +42,31 @@ impl Drop for LockedOutputSurface<'_> {
         // SAFETY: this guard holds the lock taken in `lock_output_surface` on
         // a handle that its borrow keeps alive, and releases it exactly once.
         unsafe {
-            astronomical_core_ml_program_unlock_output(self.program.native_program.as_ptr());
+            astronomical_core_ml_graph_unlock_output(
+                self.program.native_program.as_ptr().cast_const(),
+                self.output_index,
+            );
         }
     }
 }
 
-impl CoreMlProgram {
-    /// Locks the output IOSurface for reading without a host copy.
-    pub fn lock_output_surface(&self) -> Result<LockedOutputSurface<'_>, CoreMlProgramError> {
+impl CoreMlGraphProgram {
+    /// Locks the named output IOSurface for reading without a host copy.
+    pub fn lock_output_surface(
+        &self,
+        name: &str,
+    ) -> Result<LockedOutputSurface<'_>, CoreMlProgramError> {
+        let output_index = known_feature_index(self.interface.output_index(name), name)?;
+        let width = self.interface.outputs()[output_index].width();
         let mut base_address = std::ptr::null();
         let mut bytes_per_row = 0_u64;
-        // SAFETY: the handle is live and both out-pointers are valid and
-        // exclusive; the bridge refuses while a prediction is in flight.
+        // SAFETY: the handle is live, the output index is in range, and both
+        // out-pointers are valid and exclusive; the bridge refuses while a
+        // prediction is in flight.
         let status = unsafe {
-            astronomical_core_ml_program_lock_output(
-                self.native_program.as_ptr(),
+            astronomical_core_ml_graph_lock_output(
+                self.native_program.as_ptr().cast_const(),
+                output_index as i32,
                 &mut base_address,
                 &mut bytes_per_row,
             )
@@ -61,9 +76,19 @@ impl CoreMlProgram {
         }
         Ok(LockedOutputSurface {
             program: self,
+            output_index: output_index as i32,
+            width,
             base_address,
             bytes_per_row: bytes_per_row as usize,
         })
+    }
+}
+
+impl CoreMlProgram {
+    /// Locks the `projected` output IOSurface for reading without a host copy.
+    pub fn lock_output_surface(&self) -> Result<LockedOutputSurface<'_>, CoreMlProgramError> {
+        self.graph_program
+            .lock_output_surface(PROJECTED_FEATURE_NAME)
     }
 
     /// Copies fp16 activations (`[input_channels][tokens]`) into the input
@@ -72,53 +97,22 @@ impl CoreMlProgram {
         &mut self,
         fp16_activations: &[u16],
     ) -> Result<(), CoreMlProgramError> {
-        check_element_count(
-            self.shape.activation_element_count(),
-            fp16_activations.len(),
-        )?;
-        // SAFETY: the slice holds exactly the element count the surface was
-        // created for, and the bridge only reads from it.
-        let status = unsafe {
-            astronomical_core_ml_program_write_input(
-                self.native_program.as_ptr(),
-                fp16_activations.as_ptr(),
-                fp16_activations.len() as u64,
-            )
-        };
-        if status == 0 {
-            Ok(())
-        } else {
-            Err(CoreMlProgramError::SurfaceCopy)
-        }
+        self.graph_program
+            .write_input(ACTIVATIONS_FEATURE_NAME, fp16_activations)
     }
 
     /// Copies the fp16 result (`[output_channels][tokens]`) out of the output
     /// IOSurface.
     pub fn read_projected(&self) -> Result<Vec<u16>, CoreMlProgramError> {
         let mut fp16_projected = vec![0_u16; self.shape.projected_element_count()];
-        // SAFETY: the buffer holds exactly the surface's element count and
-        // the bridge writes only within it.
-        let status = unsafe {
-            astronomical_core_ml_program_read_output(
-                self.native_program.as_ptr(),
-                fp16_projected.as_mut_ptr(),
-                fp16_projected.len() as u64,
-            )
-        };
-        if status == 0 {
-            Ok(fp16_projected)
-        } else {
-            Err(CoreMlProgramError::SurfaceCopy)
-        }
+        self.graph_program
+            .read_output(PROJECTED_FEATURE_NAME, &mut fp16_projected)?;
+        Ok(fp16_projected)
     }
 }
 
-fn check_element_count(expected: usize, actual: usize) -> Result<(), CoreMlProgramError> {
-    if expected == actual {
-        Ok(())
-    } else {
-        Err(CoreMlProgramError::ElementCountMismatch { expected, actual })
-    }
+fn is_contiguous_fp16_row(width: usize, bytes_per_row: usize) -> bool {
+    bytes_per_row == width * size_of::<u16>()
 }
 
 #[cfg(test)]

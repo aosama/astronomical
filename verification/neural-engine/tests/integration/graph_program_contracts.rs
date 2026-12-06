@@ -7,6 +7,7 @@
 //! independent of the Neural Engine, so they hold on any Mac.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram, CoreMlProgramError};
 use neural_engine::documents::mil_graph::MilGraph;
@@ -51,15 +52,8 @@ fn loaded_on_the_cpu(directory: &Path) -> CoreMlGraphProgram {
         .expect("Core ML compiles and loads the graph")
 }
 
-#[test]
-#[cfg_attr(
-    not(target_os = "macos"),
-    ignore = "needs Core ML, which only macOS has"
-)]
-fn should_run_a_two_input_two_output_graph_on_the_cpu_and_match_the_reference() {
-    let model_directory = tempfile::tempdir().expect("a scratch directory");
-    let mut program = loaded_on_the_cpu(model_directory.path());
-    // Channel-major: row c holds the three tokens of channel c.
+/// Writes the sample channel-major inputs shared by sync and async CPU contracts.
+fn write_sample_inputs(program: &mut CoreMlGraphProgram) {
     let mut left_values = Vec::with_capacity(FEATURE_ELEMENT_COUNT);
     for element_index in 0..FEATURE_ELEMENT_COUNT {
         left_values.push(element_index as f32 * 0.25);
@@ -71,9 +65,9 @@ fn should_run_a_two_input_two_output_graph_on_the_cpu_and_match_the_reference() 
     program
         .write_input("right", &f32_slice_to_f16_bits(&right_values))
         .expect("twelve values fit");
+}
 
-    program.predict().expect("the prediction runs");
-
+fn assert_sample_token_sum(program: &CoreMlGraphProgram) {
     let mut token_sum_bits = vec![0_u16; CHANNEL_COUNT];
     program
         .read_output("token_sum", &mut token_sum_bits)
@@ -82,6 +76,21 @@ fn should_run_a_two_input_two_output_graph_on_the_cpu_and_match_the_reference() 
         f16_bits_slice_to_f32(&token_sum_bits),
         vec![0.75, 3.0, 5.25, 7.5]
     );
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
+fn should_run_a_two_input_two_output_graph_on_the_cpu_and_match_the_reference() {
+    let model_directory = tempfile::tempdir().expect("a scratch directory");
+    let mut program = loaded_on_the_cpu(model_directory.path());
+    write_sample_inputs(&mut program);
+
+    program.predict().expect("the prediction runs");
+
+    assert_sample_token_sum(&program);
     let mut softmax_bits = vec![0_u16; FEATURE_ELEMENT_COUNT];
     program
         .read_output("channel_softmax", &mut softmax_bits)
@@ -180,4 +189,54 @@ fn should_refuse_an_interface_that_disagrees_with_the_model() {
         CoreMlGraphProgram::load(&package_path, wider_interface, CoreMlComputeUnits::CpuOnly);
 
     assert!(matches!(load_result, Err(CoreMlProgramError::Load(_))));
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
+fn should_support_async_prediction_surface_locking_and_compiled_file_management() {
+    let model_directory = tempfile::tempdir().expect("a scratch directory");
+    let kept_directory = tempfile::tempdir().expect("a destination directory");
+    let kept_path = kept_directory.path().join("kept_graph.mlmodelc");
+    let mut program = loaded_on_the_cpu(model_directory.path());
+    write_sample_inputs(&mut program);
+
+    program
+        .predict_within(Duration::from_secs(30))
+        .expect("asynchronous prediction succeeds");
+
+    assert_sample_token_sum(&program);
+    assert!(matches!(
+        program.lock_output_surface("unknown_output"),
+        Err(CoreMlProgramError::UnknownFeature(_))
+    ));
+    let locked_surface = program
+        .lock_output_surface("token_sum")
+        .expect("known output locks");
+    drop(locked_surface);
+
+    let interface = program.interface().clone();
+    program
+        .keep_compiled_model_files_at(&kept_path)
+        .expect("compiled graph moves to destination");
+    assert!(kept_path.is_dir());
+    assert!(program.compiled_model_files_path().is_none());
+    assert!(matches!(
+        program.keep_compiled_model_files_at(&kept_directory.path().join("second.mlmodelc")),
+        Err(CoreMlProgramError::NoCompiledModelFiles)
+    ));
+    program.discard_compiled_model_files();
+    program
+        .predict_within(Duration::from_secs(30))
+        .expect("program remains usable after moving its compiled copy");
+
+    let mut reloaded = CoreMlGraphProgram::load(&kept_path, interface, CoreMlComputeUnits::CpuOnly)
+        .expect("kept compiled graph reloads");
+    assert!(reloaded.compiled_model_files_path().is_none());
+    assert!(matches!(
+        reloaded.keep_compiled_model_files_at(&kept_directory.path().join("third.mlmodelc")),
+        Err(CoreMlProgramError::NoCompiledModelFiles)
+    ));
 }

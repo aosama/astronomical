@@ -1,4 +1,4 @@
-// Helpers both Core ML bridges share; see core_ml_common.h.
+// Shared Core ML bridge helpers and standalone utilities; see core_ml_common.h.
 //
 // Apple exposes model compilation and compute-plan loading only through
 // completion handlers, so those two calls use a block plus a semaphore to
@@ -166,4 +166,69 @@ int32_t astronomical_copy_surface_rows(CVPixelBufferRef pixel_buffer, uint16_t *
   }
   CVPixelBufferUnlockBaseAddress(pixel_buffer, lock_flags);
   return 0;
+}
+
+int32_t astronomical_core_ml_report_compute_devices(AstronomicalComputeDeviceReport *report) {
+  if (report == NULL) {
+    return -1;
+  }
+  memset(report, 0, sizeof(*report));
+  @autoreleasepool {
+    for (id<MLComputeDeviceProtocol> device in MLAllComputeDevices()) {
+      switch (astronomical_placement_of_device(device)) {
+        case ASTRONOMICAL_PLACEMENT_NEURAL_ENGINE:
+          report->neural_engine_count += 1;
+          report->neural_engine_core_count +=
+              (int32_t)((MLNeuralEngineComputeDevice *)device).totalCoreCount;
+          break;
+        case ASTRONOMICAL_PLACEMENT_GPU:
+          report->gpu_count += 1;
+          break;
+        case ASTRONOMICAL_PLACEMENT_CPU:
+          report->cpu_count += 1;
+          break;
+        default:
+          break;
+      }
+    }
+  }
+  return 0;
+}
+
+// Compiles a package and leaves the result at `destination_path` without loading
+// it. macOS keeps its own Neural Engine compilation keyed by the compiled model's
+// path, so a program meant to be kept must be loaded for the first time where it
+// will stay; loading it from the temporary directory first would pay that cost
+// twice.
+int32_t astronomical_core_ml_compile_model_to(const char *package_path, const char *destination_path,
+                                              char *error_message, uint32_t error_capacity) {
+  @autoreleasepool {
+    NSError *error = nil;
+    NSURL *package_url = astronomical_file_url_from_utf8(package_path, &error);
+    NSURL *destination_url =
+        package_url == nil ? nil : astronomical_file_url_from_utf8(destination_path, &error);
+    if (package_url == nil || destination_url == nil) {
+      astronomical_copy_error(error_message, error_capacity,
+                              error.localizedDescription ?: @"invalid model path");
+      return -1;
+    }
+    NSURL *compiled_url = astronomical_compile_model(package_url, &error);
+    if (compiled_url == nil) {
+      astronomical_copy_error(error_message, error_capacity,
+                              error.localizedDescription ?: @"failed to compile the Core ML model");
+      return -1;
+    }
+    NSFileManager *file_manager = [NSFileManager defaultManager];
+    [file_manager removeItemAtURL:destination_url error:nil];
+    if (![file_manager moveItemAtURL:compiled_url toURL:destination_url error:&error]) {
+      // Only the compiled model is ours to remove: Core ML chooses the folder it
+      // sits in, and that folder can be shared with everything else in the
+      // temporary directory.
+      [file_manager removeItemAtURL:compiled_url error:nil];
+      astronomical_copy_error(error_message, error_capacity,
+                              error.localizedDescription ?: @"failed to keep the compiled model");
+      return -1;
+    }
+    return 0;
+  }
 }

@@ -1,5 +1,8 @@
 //! What can go wrong in the runtime, and reading the bridge's error messages.
 
+// Reads NUL-terminated error buffers populated by the native Core ML bridge.
+#![allow(unsafe_code)]
+
 use std::ffi::{CStr, c_char};
 use std::time::Duration;
 

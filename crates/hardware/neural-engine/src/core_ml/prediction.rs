@@ -1,15 +1,18 @@
 //! Running a loaded model, synchronously or on its own dispatch queue.
 
+// Invokes synchronous and asynchronous prediction symbols on the native bridge.
+#![allow(unsafe_code)]
+
 use std::ffi::c_char;
 use std::time::Duration;
 
 use super::error::{CoreMlProgramError, NATIVE_ERROR_CAPACITY, nul_terminated_text};
+use super::graph_program::CoreMlGraphProgram;
 use super::native_calls::timed_native_prediction;
 use super::program::CoreMlProgram;
 use crate::core_ml::ffi::{
-    astronomical_core_ml_program_begin_predict,
-    astronomical_core_ml_program_copy_asynchronous_error,
-    astronomical_core_ml_program_finish_predict, astronomical_core_ml_program_predict,
+    astronomical_core_ml_graph_begin_predict, astronomical_core_ml_graph_copy_asynchronous_error,
+    astronomical_core_ml_graph_finish_predict, astronomical_core_ml_graph_predict,
 };
 
 /// A prediction running on the program's own dispatch queue while the
@@ -19,7 +22,7 @@ use crate::core_ml::ffi::{
 /// rewritten or read until the prediction is finished; dropping the guard
 /// without finishing waits for the prediction rather than abandoning it.
 pub struct PendingPrediction<'program> {
-    program: &'program mut CoreMlProgram,
+    program: &'program mut CoreMlGraphProgram,
     is_finished: bool,
 }
 
@@ -31,7 +34,7 @@ impl PendingPrediction<'_> {
         // SAFETY: the handle is live (borrowed from the program) and the
         // out-pointer is valid and exclusive.
         let status = unsafe {
-            astronomical_core_ml_program_finish_predict(
+            astronomical_core_ml_graph_finish_predict(
                 self.program.native_program.as_ptr(),
                 timeout_nanoseconds,
                 &mut elapsed_nanoseconds,
@@ -55,7 +58,7 @@ impl PendingPrediction<'_> {
                 // SAFETY: the prediction has finished, so nothing else writes the error
                 // it copies, and the buffer is writable for its full stated capacity.
                 unsafe {
-                    astronomical_core_ml_program_copy_asynchronous_error(
+                    astronomical_core_ml_graph_copy_asynchronous_error(
                         self.program.native_program.as_ptr().cast_const(),
                         native_error.as_mut_ptr(),
                         NATIVE_ERROR_CAPACITY as u32,
@@ -78,7 +81,7 @@ impl Drop for PendingPrediction<'_> {
         // SAFETY: as in `finish`; an unbounded wait is the only sound choice
         // here, because the surfaces must not be touched while in flight.
         unsafe {
-            astronomical_core_ml_program_finish_predict(
+            astronomical_core_ml_graph_finish_predict(
                 self.program.native_program.as_ptr(),
                 u64::MAX,
                 &mut elapsed_nanoseconds,
@@ -87,17 +90,47 @@ impl Drop for PendingPrediction<'_> {
     }
 }
 
+impl CoreMlGraphProgram {
+    /// Runs one prediction over the current inputs and returns Core ML's time.
+    pub fn predict(&mut self) -> Result<Duration, CoreMlProgramError> {
+        timed_native_prediction(astronomical_core_ml_graph_predict, self.native_program)
+    }
+
+    /// One prediction that gives up after `timeout`, for a thread something else
+    /// will eventually wait on. A plain [`Self::predict`] on a wedged Neural
+    /// Engine never returns, which would hang whatever joins that thread.
+    pub fn predict_within(&mut self, timeout: Duration) -> Result<Duration, CoreMlProgramError> {
+        self.begin_prediction()?.finish(timeout)
+    }
+
+    /// Starts a prediction on the program's dispatch queue and returns at
+    /// once, so the caller's thread is free to drive the GPU meanwhile.
+    pub fn begin_prediction(&mut self) -> Result<PendingPrediction<'_>, CoreMlProgramError> {
+        // SAFETY: the handle is live; the bridge refuses a second start while
+        // one is in flight, and the returned guard prevents that from Rust.
+        let status =
+            unsafe { astronomical_core_ml_graph_begin_predict(self.native_program.as_ptr()) };
+        if status != 0 {
+            return Err(CoreMlProgramError::PredictionStart);
+        }
+        Ok(PendingPrediction {
+            program: self,
+            is_finished: false,
+        })
+    }
+}
+
 impl CoreMlProgram {
     /// Runs one prediction and returns Core ML's wall time for it alone.
     pub fn predict(&mut self) -> Result<Duration, CoreMlProgramError> {
-        timed_native_prediction(astronomical_core_ml_program_predict, self.native_program)
+        self.graph_program.predict()
     }
 
     /// One prediction that gives up after `timeout`, for a thread something else will
     /// eventually wait on. A plain [`Self::predict`] on a wedged Neural Engine never
     /// returns, which would hang whatever joins that thread.
     pub fn predict_within(&mut self, timeout: Duration) -> Result<Duration, CoreMlProgramError> {
-        self.begin_prediction()?.finish(timeout)
+        self.graph_program.predict_within(timeout)
     }
 
     /// Runs the program once on zeros, which wires its weights like any other input.
@@ -111,16 +144,6 @@ impl CoreMlProgram {
     /// Starts a prediction on the program's dispatch queue and returns at
     /// once, so the caller's thread is free to drive the GPU meanwhile.
     pub fn begin_prediction(&mut self) -> Result<PendingPrediction<'_>, CoreMlProgramError> {
-        // SAFETY: the handle is live; the bridge refuses a second start while
-        // one is in flight, and the returned guard prevents that from Rust.
-        let status =
-            unsafe { astronomical_core_ml_program_begin_predict(self.native_program.as_ptr()) };
-        if status != 0 {
-            return Err(CoreMlProgramError::PredictionStart);
-        }
-        Ok(PendingPrediction {
-            program: self,
-            is_finished: false,
-        })
+        self.graph_program.begin_prediction()
     }
 }

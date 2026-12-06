@@ -25,16 +25,8 @@ default = []
 # graph already links the native MLX build this needs.
 mlx-hand-off = ["dep:mlx-bridge"]
 
-[lints.rust]
-# This crate exists to contain the Core ML and IOSurface foreign surface for the
-# Neural Engine; every unsafe block carries a SAFETY argument and every native
-# handle has exactly one RAII owner.
-unsafe_code = "allow"
-unused_must_use = "deny"
-
-[lints.clippy]
-all = { level = "warn", priority = -1 }
-too_many_lines = "deny"
+[lints]
+workspace = true
 
 [dependencies]
 mlx-bridge = { workspace = true, optional = true }

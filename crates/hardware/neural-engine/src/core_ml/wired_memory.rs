@@ -5,6 +5,9 @@
 //! across a whole set's first runs measures that set on this Mac, this macOS and this
 //! weight form, so no ratio has to be assumed for any of them.
 
+// Queries the native Mach kernel helper for system wired memory bytes.
+#![allow(unsafe_code)]
+
 unsafe extern "C" {
     // native/system_wired_memory.c: zero when the kernel query fails.
     fn astronomical_system_wired_bytes() -> u64;

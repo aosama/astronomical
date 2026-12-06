@@ -8,7 +8,6 @@
 //! project, no extra toolchain step.
 
 fn main() {
-    println!("cargo:rerun-if-changed=native/core_ml_bridge.m");
     println!("cargo:rerun-if-changed=native/core_ml_common.h");
     println!("cargo:rerun-if-changed=native/core_ml_common.m");
     println!("cargo:rerun-if-changed=native/core_ml_graph_bridge.m");
@@ -29,7 +28,6 @@ fn main() {
 fn compile_core_ml_bridge() {
     cc::Build::new()
         .file("native/core_ml_common.m")
-        .file("native/core_ml_bridge.m")
         .file("native/core_ml_graph_bridge.m")
         .file("native/system_wired_memory.c")
         .flag("-fobjc-arc")

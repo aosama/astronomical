@@ -1,24 +1,17 @@
 //! One projection of an MLP chain, cut into contraction parts, and the `silu`
-//! gating between projections. Both whole-MLP documents are built from these.
+//! gating between projections. Both whole-MLP documents are built on `MilGraph`
+//! from these stages.
 
-use crate::documents::mil_operations::{
-    LookupTableWeightShape, activation_type, constant_operation, contraction_sum_operations,
-    convolution_operation, shared_lookup_table_operation, split_axis_constant,
-    split_count_constant, weight_blob_value,
-};
+use crate::documents::mil_graph::{GraphValue, MilGraph, MilGraphError};
+use crate::documents::mil_graph_operations::{BinaryOperation, UnaryOperation};
 use crate::documents::model_interface::ModelDocumentError;
+use crate::documents::projection::sum_partial_outputs;
 use crate::program_shape::ProgramShape;
 use crate::weights::row_major_block::row_block;
 use crate::weights::shared_lookup_tables::SharedLookupTables;
-use crate::wire::mil_program::{MilDataType, MilOperation};
-use crate::wire::weight_blob::WeightBlobFile;
 
-pub(crate) const GATE_AND_UP_NAME: &str = "gate_and_up";
-const GATE_NAME: &str = "gate";
-const UP_NAME: &str = "up";
-const SIGMOID_NAME: &str = "gate_sigmoid";
-const SILU_NAME: &str = "gate_silu";
-pub(crate) const GATED_NAME: &str = "gated";
+const CHANNEL_AXIS: usize = 1;
+const ZERO_PADDING: [usize; 4] = [0, 0, 0, 0];
 
 /// How a stage stores each part's weights in the program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,9 +25,6 @@ pub enum StageWeightEncoding {
 
 /// One projection of the chain, cut into contraction parts.
 pub(crate) struct ProjectionStage<'stage> {
-    pub(crate) stage_name: &'stage str,
-    pub(crate) input_name: &'stage str,
-    pub(crate) output_name: &'stage str,
     pub(crate) shape: ProgramShape,
     pub(crate) fp16_weights: &'stage [u16],
     pub(crate) part_count: usize,
@@ -70,42 +60,11 @@ pub(crate) fn validated_stage_shape(
     Ok(stage_shape)
 }
 
-fn part_input_names(stage: &ProjectionStage<'_>) -> Vec<String> {
-    if stage.part_count == 1 {
-        return vec![stage.input_name.to_owned()];
-    }
-    let mut part_names = Vec::with_capacity(stage.part_count);
-    for part_index in 0..stage.part_count {
-        part_names.push(format!("{}_input_{part_index}", stage.stage_name));
-    }
-    part_names
-}
-
-fn stage_split_operations(stage: &ProjectionStage<'_>, part_inputs: &[String]) -> Vec<Vec<u8>> {
-    let count_name = format!("{}_split_count", stage.stage_name);
-    let axis_name = format!("{}_split_axis", stage.stage_name);
-    let part_width = stage.shape.input_channels() / stage.part_count;
-    let part_type = activation_type(part_width, stage.shape.token_count());
-    let mut split_operation = MilOperation::new("split", &format!("{}_split", stage.stage_name))
-        .input_named("x", stage.input_name)
-        .input_named("num_splits", &count_name)
-        .input_named("axis", &axis_name);
-    for part_input in part_inputs {
-        split_operation = split_operation.output(part_input, &part_type);
-    }
-    vec![
-        split_count_constant(&count_name, stage.part_count),
-        split_axis_constant(&axis_name),
-        split_operation.into_bytes(),
-    ]
-}
-
-fn stage_part_weight(
+fn encode_stage_part_weight(
+    graph: &mut MilGraph,
     stage: &ProjectionStage<'_>,
     part_index: usize,
-    weight_name: &str,
-    weight_blob_file: &mut WeightBlobFile,
-) -> Result<Vec<u8>, ModelDocumentError> {
+) -> Result<GraphValue, ModelDocumentError> {
     let part_width = stage.shape.input_channels() / stage.part_count;
     let part_weights = row_block(
         stage.fp16_weights,
@@ -120,94 +79,57 @@ fn stage_part_weight(
             part_width,
             rows_per_table,
         )?;
-        return shared_lookup_table_operation(
-            weight_name,
-            &tables,
-            LookupTableWeightShape::ConvolutionKernel,
-            weight_blob_file,
-        );
+        return match graph.lookup_table_weight(&tables) {
+            Ok(weight_value) => Ok(weight_value),
+            Err(MilGraphError::Weights(weight_error)) => Err(weight_error),
+            Err(unexpected_error) => {
+                unreachable!("validated shared lookup tables cannot fail: {unexpected_error}")
+            }
+        };
     }
-    let weight_dimensions = [stage.shape.output_channels(), part_width, 1, 1];
-    let blob_offset = weight_blob_file.append_fp16(&part_weights);
-    Ok(constant_operation(
-        weight_name,
-        &weight_blob_value(MilDataType::Float16, &weight_dimensions, blob_offset),
-        MilDataType::Float16,
-        &weight_dimensions,
-    ))
+    Ok(graph
+        .fp16_weight_blob(
+            &[stage.shape.output_channels(), part_width, 1, 1],
+            &part_weights,
+        )
+        .expect("validated part weights match the kernel shape"))
 }
 
-pub(crate) fn projection_stage_operations(
+pub(crate) fn encode_projection_stage(
+    graph: &mut MilGraph,
+    input: &GraphValue,
     stage: &ProjectionStage<'_>,
-    weight_blob_file: &mut WeightBlobFile,
-) -> Result<Vec<Vec<u8>>, ModelDocumentError> {
-    let part_inputs = part_input_names(stage);
-    let mut operations = Vec::new();
-    if stage.part_count > 1 {
-        operations.extend(stage_split_operations(stage, &part_inputs));
-    }
-    let mut partial_projection_names = Vec::with_capacity(stage.part_count);
+) -> Result<GraphValue, ModelDocumentError> {
+    let part_inputs = graph
+        .split(input, CHANNEL_AXIS, stage.part_count)
+        .expect("validated stage part_count divides input channels");
+    let mut partial_outputs = Vec::with_capacity(stage.part_count);
     for (part_index, part_input) in part_inputs.iter().enumerate() {
-        let weight_name = format!("{}_weight_{part_index}", stage.stage_name);
-        operations.push(stage_part_weight(
-            stage,
-            part_index,
-            &weight_name,
-            weight_blob_file,
-        )?);
-        let partial_projection_name = if stage.part_count == 1 {
-            stage.output_name.to_owned()
-        } else {
-            format!("{}_partial_{part_index}", stage.stage_name)
-        };
-        operations.push(convolution_operation(
-            stage.shape,
-            part_input,
-            &weight_name,
-            &partial_projection_name,
-        ));
-        partial_projection_names.push(partial_projection_name);
+        let part_weight = encode_stage_part_weight(graph, stage, part_index)?;
+        let partial_output = graph
+            .convolution(part_input, &part_weight, ZERO_PADDING, 1)
+            .expect("stage input and 1x1 weight dimensions match");
+        partial_outputs.push(partial_output);
     }
-    operations.extend(contraction_sum_operations(
-        stage.shape,
-        &partial_projection_names,
-        &format!("{}_sum", stage.stage_name),
-        stage.output_name,
-    ));
-    Ok(operations)
+    Ok(sum_partial_outputs(graph, &partial_outputs))
 }
 
 /// Splits the fused result, then computes `gate · sigmoid(gate) · up`.
-pub(crate) fn silu_gating_operations(
-    intermediate_channels: usize,
-    token_count: usize,
-) -> Vec<Vec<u8>> {
-    let intermediate_type = activation_type(intermediate_channels, token_count);
-    vec![
-        split_count_constant("gate_up_split_count", 2),
-        split_axis_constant("gate_up_split_axis"),
-        MilOperation::new("split", "gate_up_split")
-            .input_named("x", GATE_AND_UP_NAME)
-            .input_named("num_splits", "gate_up_split_count")
-            .input_named("axis", "gate_up_split_axis")
-            .output(GATE_NAME, &intermediate_type)
-            .output(UP_NAME, &intermediate_type)
-            .into_bytes(),
-        MilOperation::new("sigmoid", SIGMOID_NAME)
-            .input_named("x", GATE_NAME)
-            .output(SIGMOID_NAME, &intermediate_type)
-            .into_bytes(),
-        MilOperation::new("mul", SILU_NAME)
-            .input_named("x", GATE_NAME)
-            .input_named("y", SIGMOID_NAME)
-            .output(SILU_NAME, &intermediate_type)
-            .into_bytes(),
-        MilOperation::new("mul", GATED_NAME)
-            .input_named("x", SILU_NAME)
-            .input_named("y", UP_NAME)
-            .output(GATED_NAME, &intermediate_type)
-            .into_bytes(),
-    ]
+pub(crate) fn encode_silu_gating(graph: &mut MilGraph, gate_and_up: &GraphValue) -> GraphValue {
+    let gate_and_up_parts = graph
+        .split(gate_and_up, CHANNEL_AXIS, 2)
+        .expect("fused gate_and_up has 2 * intermediate channels");
+    let gate = &gate_and_up_parts[0];
+    let up = &gate_and_up_parts[1];
+    let gate_sigmoid = graph
+        .unary(UnaryOperation::Sigmoid, gate)
+        .expect("sigmoid preserves gate shape");
+    let gate_silu = graph
+        .binary(BinaryOperation::Multiply, gate, &gate_sigmoid)
+        .expect("gate and sigmoid share identical shape");
+    graph
+        .binary(BinaryOperation::Multiply, &gate_silu, up)
+        .expect("silu(gate) and up share identical shape")
 }
 
 #[cfg(test)]

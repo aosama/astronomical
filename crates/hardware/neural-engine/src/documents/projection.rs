@@ -19,20 +19,19 @@
 //! rows (one table per row runs about 14 times slower), so the 4-bit
 //! checkpoint's own 64-input blocks cannot stay 4-bit on the Neural Engine.
 
-use crate::documents::mil_operations::{
-    SPECIFICATION_VERSION, activation_type, constant_operation, contraction_sum_operations,
-    convolution_operation, convolution_parameter_constants, program, weight_blob_value,
-};
+use crate::documents::mil_graph::{GraphValue, MilGraph};
+use crate::documents::mil_graph_operations::BinaryOperation;
 use crate::documents::model_interface::{
-    ACTIVATIONS_FEATURE_NAME, ModelDocumentError, PROJECTED_FEATURE_NAME, model_description,
+    ACTIVATIONS_FEATURE_NAME, ModelDocumentError, PROJECTED_FEATURE_NAME,
 };
 use crate::documents::package_layout::MlProgramPackageContents;
+use crate::graph_interface::GraphFeature;
 use crate::program_shape::ProgramShape;
 use crate::weights::affine_quantized::AffineQuantizedWeights;
 use crate::weights::row_major_block::row_block;
-use crate::wire::mil_program::{MilDataType, MilOperation, int32_tensor_value, tensor_value_type};
-use crate::wire::protobuf::{append_bytes_field, append_varint_field};
-use crate::wire::weight_blob::WeightBlobFile;
+
+const CHANNEL_AXIS: usize = 1;
+const ZERO_PADDING: [usize; 4] = [0, 0, 0, 0];
 
 /// The weights an ML Program projection is built from.
 #[derive(Clone, Copy, Debug)]
@@ -54,21 +53,28 @@ pub fn encode_ml_program_projection(
     contraction_part_count: usize,
 ) -> Result<MlProgramPackageContents, ModelDocumentError> {
     validate_weights(shape, weights, contraction_part_count)?;
-    let mut weight_blob_file = WeightBlobFile::new();
-    let operations = projection_operations(
+    let mut graph = MilGraph::new();
+    let activations_feature = GraphFeature::new(
+        ACTIVATIONS_FEATURE_NAME,
+        shape.input_channels(),
+        shape.token_count(),
+    )
+    .expect("ProgramShape guarantees positive dimensions that fit Core ML");
+    let activations = graph.input(activations_feature);
+    let projected = encode_projection_graph(
+        &mut graph,
+        &activations,
         shape,
         weights,
         contraction_part_count,
-        &mut weight_blob_file,
     );
-    let mut model_document = Vec::new();
-    append_varint_field(&mut model_document, 1, SPECIFICATION_VERSION);
-    append_bytes_field(&mut model_document, 2, &model_description(shape));
-    append_bytes_field(&mut model_document, 502, &program(shape, &operations));
-    Ok(MlProgramPackageContents {
-        model_document,
-        weight_blob_file: weight_blob_file.into_bytes(),
-    })
+    graph
+        .output(PROJECTED_FEATURE_NAME, &projected)
+        .expect("projection output matches the declared feature shape");
+    let (_interface, package_contents) = graph
+        .finish()
+        .expect("validated projection graph produces a valid ML Program");
+    Ok(package_contents)
 }
 
 fn validate_weights(
@@ -132,110 +138,36 @@ fn validate_quantized_weights(
     Ok(())
 }
 
-fn projection_operations(
+fn encode_projection_graph(
+    graph: &mut MilGraph,
+    activations: &GraphValue,
     shape: ProgramShape,
     weights: MlProgramWeights<'_>,
     contraction_part_count: usize,
-    weight_blob_file: &mut WeightBlobFile,
-) -> Vec<Vec<u8>> {
-    let mut operations = convolution_parameter_constants();
+) -> GraphValue {
     let part_width = shape.input_channels() / contraction_part_count;
-    if contraction_part_count > 1 {
-        operations.extend(contraction_split_operations(shape, contraction_part_count));
+    let part_inputs = graph
+        .split(activations, CHANNEL_AXIS, contraction_part_count)
+        .expect("validated contraction_part_count divides input channels");
+    let mut partial_outputs = Vec::with_capacity(contraction_part_count);
+    for (part_index, part_input) in part_inputs.iter().enumerate() {
+        let part_weight =
+            encode_part_weight(graph, shape, weights, part_index * part_width, part_width);
+        let partial_output = graph
+            .convolution(part_input, &part_weight, ZERO_PADDING, 1)
+            .expect("part input and 1x1 weight dimensions match");
+        partial_outputs.push(partial_output);
     }
-    let mut partial_projection_names = Vec::with_capacity(contraction_part_count);
-    for (part_index, part_input_name) in part_input_names(contraction_part_count).iter().enumerate()
-    {
-        let weight_name = format!("weight_part_{part_index}");
-        operations.push(part_weight_operation(
-            &weight_name,
-            shape,
-            weights,
-            part_index * part_width,
-            part_width,
-            weight_blob_file,
-        ));
-        let partial_projection_name = partial_projection_name(part_index, contraction_part_count);
-        operations.push(convolution_operation(
-            shape,
-            part_input_name,
-            &weight_name,
-            &partial_projection_name,
-        ));
-        partial_projection_names.push(partial_projection_name);
-    }
-    operations.extend(contraction_sum_operations(
-        shape,
-        &partial_projection_names,
-        "contraction_sum",
-        PROJECTED_FEATURE_NAME,
-    ));
-    operations
+    sum_partial_outputs(graph, &partial_outputs)
 }
 
-fn activations_part_name(part_index: usize) -> String {
-    format!("activations_part_{part_index}")
-}
-
-/// What each part's convolution reads: the whole input when the contraction
-/// is not split, otherwise the matching output of the split.
-fn part_input_names(contraction_part_count: usize) -> Vec<String> {
-    if contraction_part_count == 1 {
-        return vec![ACTIVATIONS_FEATURE_NAME.to_owned()];
-    }
-    (0..contraction_part_count)
-        .map(activations_part_name)
-        .collect()
-}
-
-/// A lone convolution writes the model output directly; split parts write
-/// partial sums for the add chain.
-fn partial_projection_name(part_index: usize, contraction_part_count: usize) -> String {
-    if contraction_part_count == 1 {
-        PROJECTED_FEATURE_NAME.to_owned()
-    } else {
-        format!("partial_projection_{part_index}")
-    }
-}
-
-fn contraction_split_operations(
-    shape: ProgramShape,
-    contraction_part_count: usize,
-) -> Vec<Vec<u8>> {
-    let part_width = shape.input_channels() / contraction_part_count;
-    let part_type = activation_type(part_width, shape.token_count());
-    let mut split_operation = MilOperation::new("split", "contraction_split")
-        .input_named("x", ACTIVATIONS_FEATURE_NAME)
-        .input_named("num_splits", "split_count")
-        .input_named("axis", "split_axis");
-    for part_index in 0..contraction_part_count {
-        split_operation = split_operation.output(&activations_part_name(part_index), &part_type);
-    }
-    vec![
-        constant_operation(
-            "split_count",
-            &int32_tensor_value(&[contraction_part_count as i32], &[]),
-            MilDataType::Int32,
-            &[],
-        ),
-        constant_operation(
-            "split_axis",
-            &int32_tensor_value(&[1], &[]),
-            MilDataType::Int32,
-            &[],
-        ),
-        split_operation.into_bytes(),
-    ]
-}
-
-fn part_weight_operation(
-    weight_name: &str,
+fn encode_part_weight(
+    graph: &mut MilGraph,
     shape: ProgramShape,
     weights: MlProgramWeights<'_>,
     first_input_channel: usize,
     part_width: usize,
-    weight_blob_file: &mut WeightBlobFile,
-) -> Vec<u8> {
+) -> GraphValue {
     match weights {
         MlProgramWeights::Fp16(fp16_weights) => {
             let part_weights = row_block(
@@ -244,131 +176,32 @@ fn part_weight_operation(
                 first_input_channel,
                 part_width,
             );
-            let weight_dimensions = [shape.output_channels(), part_width, 1, 1];
-            let blob_offset = weight_blob_file.append_fp16(&part_weights);
-            constant_operation(
-                weight_name,
-                &weight_blob_value(MilDataType::Float16, &weight_dimensions, blob_offset),
-                MilDataType::Float16,
-                &weight_dimensions,
-            )
+            graph
+                .fp16_weight_blob(&[shape.output_channels(), part_width, 1, 1], &part_weights)
+                .expect("part weights match the part convolution kernel shape")
         }
         MlProgramWeights::BlockwiseShiftScale(quantized_weights) => {
             let part_weights = quantized_weights.contraction_part(first_input_channel, part_width);
-            blockwise_shift_scale_operation(weight_name, &part_weights, weight_blob_file)
+            graph.blockwise_shift_scale_weight(&part_weights)
         }
         MlProgramWeights::LookupTable(quantized_weights) => {
             let part_weights = quantized_weights.contraction_part(first_input_channel, part_width);
-            lookup_table_operation(weight_name, &part_weights, weight_blob_file)
+            graph.affine_lookup_table_weight(&part_weights)
         }
     }
 }
 
-fn weight_dimensions_of(part_weights: &AffineQuantizedWeights) -> [usize; 4] {
-    [
-        part_weights.output_channels(),
-        part_weights.input_channels(),
-        1,
-        1,
-    ]
-}
-
-/// One entry per quantization block, laid out like the weight so each
-/// dimension divides the weight's: `[O / block rows, I / block columns, 1, 1]`.
-fn block_grid_dimensions_of(part_weights: &AffineQuantizedWeights) -> [usize; 4] {
-    let [block_rows, blocks_per_row] = part_weights.block_grid();
-    [block_rows, blocks_per_row, 1, 1]
-}
-
-/// Appends the codes at their own width and returns their MIL type and blob
-/// offset.
-fn append_codes(
-    part_weights: &AffineQuantizedWeights,
-    weight_blob_file: &mut WeightBlobFile,
-) -> (MilDataType, u64) {
-    if part_weights.layout().code_bits == 8 {
-        (
-            MilDataType::UnsignedInt8,
-            weight_blob_file.append_uint8(part_weights.codes()),
-        )
-    } else {
-        (
-            MilDataType::UnsignedInt4,
-            weight_blob_file.append_uint4(part_weights.codes()),
-        )
+pub(crate) fn sum_partial_outputs(
+    graph: &mut MilGraph,
+    partial_outputs: &[GraphValue],
+) -> GraphValue {
+    let mut running_sum = partial_outputs[0].clone();
+    for partial_output in &partial_outputs[1..] {
+        running_sum = graph
+            .binary(BinaryOperation::Add, &running_sum, partial_output)
+            .expect("partial projection outputs share identical shape");
     }
-}
-
-/// `constexpr_lut_to_dense`: indices `[O, I, 1, 1]` and a lookup table of
-/// rank two higher, `[O / block rows, I / block columns, 1, 1, entries, 1]`,
-/// whose leading dimensions divide the indices' so each table covers one
-/// quantization block.
-fn lookup_table_operation(
-    weight_name: &str,
-    part_weights: &AffineQuantizedWeights,
-    weight_blob_file: &mut WeightBlobFile,
-) -> Vec<u8> {
-    let weight_dimensions = weight_dimensions_of(part_weights);
-    let [block_rows, blocks_per_row, ..] = block_grid_dimensions_of(part_weights);
-    let lookup_table_dimensions = [
-        block_rows,
-        blocks_per_row,
-        1,
-        1,
-        part_weights.layout().code_count(),
-        1,
-    ];
-    let (indices_type, indices_offset) = append_codes(part_weights, weight_blob_file);
-    let lookup_table_offset =
-        weight_blob_file.append_fp16(&part_weights.block_lookup_tables_fp16());
-    MilOperation::new("constexpr_lut_to_dense", weight_name)
-        .input_value(
-            "indices",
-            &weight_blob_value(indices_type, &weight_dimensions, indices_offset),
-        )
-        .input_value(
-            "lut",
-            &weight_blob_value(
-                MilDataType::Float16,
-                &lookup_table_dimensions,
-                lookup_table_offset,
-            ),
-        )
-        .output(
-            weight_name,
-            &tensor_value_type(MilDataType::Float16, &weight_dimensions),
-        )
-        .into_bytes()
-}
-
-fn blockwise_shift_scale_operation(
-    weight_name: &str,
-    part_weights: &AffineQuantizedWeights,
-    weight_blob_file: &mut WeightBlobFile,
-) -> Vec<u8> {
-    let weight_dimensions = weight_dimensions_of(part_weights);
-    let block_grid_dimensions = block_grid_dimensions_of(part_weights);
-    let (codes_type, codes_offset) = append_codes(part_weights, weight_blob_file);
-    let scales_offset = weight_blob_file.append_fp16(part_weights.fp16_scales());
-    let offsets_offset = weight_blob_file.append_fp16(&part_weights.shift_scale_offsets_fp16());
-    MilOperation::new("constexpr_blockwise_shift_scale", weight_name)
-        .input_value(
-            "data",
-            &weight_blob_value(codes_type, &weight_dimensions, codes_offset),
-        )
-        .input_value(
-            "scale",
-            &weight_blob_value(MilDataType::Float16, &block_grid_dimensions, scales_offset),
-        )
-        .input_value(
-            "offset",
-            &weight_blob_value(MilDataType::Float16, &block_grid_dimensions, offsets_offset),
-        )
-        .output(
-            weight_name,
-            &tensor_value_type(MilDataType::Float16, &weight_dimensions),
-        )
-        .into_bytes()
+    running_sum
 }
 
 #[cfg(test)]

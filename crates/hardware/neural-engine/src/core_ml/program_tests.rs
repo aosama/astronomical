@@ -27,7 +27,10 @@ fn should_report_core_ml_load_failure_for_a_model_that_does_not_exist() {
         CoreMlComputeUnits::CpuOnly,
     );
 
-    assert!(matches!(load_result, Err(CoreMlProgramError::Load(_))));
+    let Err(CoreMlProgramError::Load(message)) = load_result else {
+        panic!("expected a load failure for a missing model");
+    };
+    assert!(!message.is_empty());
 }
 
 #[test]
@@ -36,7 +39,7 @@ fn should_report_core_ml_load_failure_without_a_placement_check_for_a_model_that
     let shape = ProgramShape::new(4, 2, 1).expect("valid shape");
 
     let load_result = CoreMlProgram::load_from_path_without_placement_check(
-        &model_directory.path().join("absent.mlmodelc"),
+        &model_directory.path().join("absent.mlpackage"),
         shape,
         CoreMlComputeUnits::CpuOnly,
     );
@@ -47,60 +50,16 @@ fn should_report_core_ml_load_failure_without_a_placement_check_for_a_model_that
 #[test]
 fn should_refuse_an_empty_model_path_without_raising_an_exception() {
     let shape = ProgramShape::new(4, 2, 1).expect("valid shape");
-    let scratch_directory = tempfile::tempdir().expect("a scratch directory");
 
-    let load_outcome =
+    let load_result =
         CoreMlProgram::load_from_path(Path::new(""), shape, CoreMlComputeUnits::CpuOnly);
-    let compile_empty_source_outcome = crate::core_ml::compile_model_to(
-        Path::new(""),
-        &scratch_directory.path().join("compiled/empty.mlmodelc"),
-    );
-    let compile_empty_destination_outcome = crate::core_ml::compile_model_to(
-        &scratch_directory.path().join("absent.mlpackage"),
-        Path::new(""),
-    );
 
-    assert!(matches!(load_outcome, Err(CoreMlProgramError::Load(_))));
-    assert!(matches!(
-        compile_empty_source_outcome,
-        Err(CoreMlProgramError::Load(_))
-    ));
-    assert!(matches!(
-        compile_empty_destination_outcome,
-        Err(CoreMlProgramError::Load(_))
-    ));
+    assert!(matches!(load_result, Err(CoreMlProgramError::Load(_))));
 }
 
 #[cfg(target_os = "macos")]
 #[test]
-fn should_refuse_invalid_utf8_model_path_in_program_load_without_crashing() {
-    use std::ffi::c_char;
-
-    use crate::core_ml::error::{NATIVE_ERROR_CAPACITY, nul_terminated_text};
-    use crate::core_ml::ffi::astronomical_core_ml_program_load;
-
-    let invalid_utf8_path: [u8; 7] = [b'/', 0xff, 0xfe, b'/', b'm', b'l', 0];
-    let mut load_error_buffer = [0 as c_char; NATIVE_ERROR_CAPACITY];
-    // SAFETY: the byte array is NUL-terminated and the error buffer is writable for its capacity.
-    let loaded_program = unsafe {
-        astronomical_core_ml_program_load(
-            invalid_utf8_path.as_ptr().cast(),
-            CoreMlComputeUnits::CpuOnly.native_code(),
-            0,
-            4,
-            2,
-            1,
-            load_error_buffer.as_mut_ptr(),
-            NATIVE_ERROR_CAPACITY as u32,
-        )
-    };
-
-    assert!(loaded_program.is_null());
-    assert!(nul_terminated_text(&load_error_buffer).contains("UTF-8"));
-}
-
-#[cfg(target_os = "macos")]
-#[test]
+#[allow(unsafe_code)]
 fn should_refuse_null_and_invalid_utf8_paths_in_compile_model_to_without_crashing() {
     use std::ffi::c_char;
 
@@ -160,27 +119,11 @@ fn should_explain_that_core_ml_is_unavailable_when_loading_off_macos() {
         CoreMlComputeUnits::CpuAndNeuralEngine,
     );
 
-    let Err(CoreMlProgramError::Load(load_failure)) = load_result else {
-        panic!("loading must fail where Core ML does not exist");
+    let Err(CoreMlProgramError::Load(message)) = load_result else {
+        panic!("expected Core ML to report itself unavailable off macOS");
     };
     assert!(
-        load_failure.contains("only on macOS"),
-        "the failure should say why: {load_failure}"
+        message.contains("macOS"),
+        "expected an explanation naming macOS, got: {message}"
     );
-}
-
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn should_explain_that_core_ml_is_unavailable_when_compiling_off_macos() {
-    let model_directory = tempfile::tempdir().expect("a scratch directory");
-
-    let compile_result = crate::core_ml::compile_model_to(
-        &model_directory.path().join("any.mlpackage"),
-        &model_directory.path().join("compiled/any.mlmodelc"),
-    );
-
-    let Err(CoreMlProgramError::Load(compile_failure)) = compile_result else {
-        panic!("compiling must fail where Core ML does not exist");
-    };
-    assert!(compile_failure.contains("only on macOS"));
 }

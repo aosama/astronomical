@@ -19,29 +19,22 @@
 //! so this program is an approximation of the checkpoint's arithmetic. The
 //! journeys measure how close it comes against the GPU.
 
-use crate::documents::mil_operations::{
-    SPECIFICATION_VERSION, activation_type, constant_operation, convolution_operation,
-    convolution_parameter_constants, program, split_axis_constant, split_count_constant,
-    weight_blob_value,
-};
+use crate::documents::mil_graph::{GraphValue, MilGraph};
+use crate::documents::mil_graph_operations::BinaryOperation;
 use crate::documents::mlp_stages::{
-    GATE_AND_UP_NAME, GATED_NAME, ProjectionStage, StageWeightEncoding,
-    projection_stage_operations, silu_gating_operations, validated_stage_shape,
+    ProjectionStage, StageWeightEncoding, encode_projection_stage, encode_silu_gating,
+    validated_stage_shape,
 };
 use crate::documents::model_interface::{
-    ACTIVATIONS_FEATURE_NAME, ModelDocumentError, PROJECTED_FEATURE_NAME, model_description,
+    ACTIVATIONS_FEATURE_NAME, ModelDocumentError, PROJECTED_FEATURE_NAME,
 };
 use crate::documents::package_layout::MlProgramPackageContents;
+use crate::graph_interface::GraphFeature;
 use crate::program_shape::ProgramShape;
 use crate::weights::half_precision::f32_to_f16_bits;
-use crate::wire::mil_program::{MilDataType, MilOperation, bool_scalar_value};
-use crate::wire::protobuf::{append_bytes_field, append_varint_field};
-use crate::wire::weight_blob::WeightBlobFile;
 
-const SIGNS_NAME: &str = "rotation_signs";
-const SIGNED_NAME: &str = "signed_gated";
-const ROTATED_NAME: &str = "rotated_gated";
-const HADAMARD_WEIGHT_NAME: &str = "hadamard_weight";
+const CHANNEL_AXIS: usize = 1;
+const ZERO_PADDING: [usize; 4] = [0, 0, 0, 0];
 
 /// The shape of one rotated MLP program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,50 +101,41 @@ pub fn encode_ml_program_rotated_mlp(
         weights.down,
         part_width,
     )?;
-    let mut weight_blob_file = WeightBlobFile::new();
-    let mut operations = convolution_parameter_constants();
-    operations.extend(projection_stage_operations(
+    let mut graph = MilGraph::new();
+    let activations_feature =
+        GraphFeature::new(ACTIVATIONS_FEATURE_NAME, hidden_channels, token_count)
+            .expect("ProgramShape guarantees positive dimensions that fit Core ML");
+    let activations = graph.input(activations_feature);
+    let gate_and_up = encode_projection_stage(
+        &mut graph,
+        &activations,
         &ProjectionStage {
-            stage_name: GATE_AND_UP_NAME,
-            input_name: ACTIVATIONS_FEATURE_NAME,
-            output_name: GATE_AND_UP_NAME,
             shape: gate_and_up_shape,
             fp16_weights: weights.gate_and_up,
             part_count: hidden_channels / part_width,
             weight_encoding: layout.weight_encoding,
         },
-        &mut weight_blob_file,
-    )?);
-    operations.extend(silu_gating_operations(intermediate_channels, token_count));
-    operations.extend(rotation_operations(
-        layout,
-        weights.intermediate_signs,
-        &mut weight_blob_file,
-    ));
-    operations.extend(projection_stage_operations(
+    )?;
+    let gated = encode_silu_gating(&mut graph, &gate_and_up);
+    let rotated_gated =
+        encode_rotation_stage(&mut graph, &gated, layout, weights.intermediate_signs);
+    let projected = encode_projection_stage(
+        &mut graph,
+        &rotated_gated,
         &ProjectionStage {
-            stage_name: "down",
-            input_name: ROTATED_NAME,
-            output_name: PROJECTED_FEATURE_NAME,
             shape: down_shape,
             fp16_weights: weights.down,
             part_count: intermediate_channels / part_width,
             weight_encoding: layout.weight_encoding,
         },
-        &mut weight_blob_file,
-    )?);
-    let mut model_document = Vec::new();
-    append_varint_field(&mut model_document, 1, SPECIFICATION_VERSION);
-    append_bytes_field(&mut model_document, 2, &model_description(layout.shape));
-    append_bytes_field(
-        &mut model_document,
-        502,
-        &program(layout.shape, &operations),
-    );
-    Ok(MlProgramPackageContents {
-        model_document,
-        weight_blob_file: weight_blob_file.into_bytes(),
-    })
+    )?;
+    graph
+        .output(PROJECTED_FEATURE_NAME, &projected)
+        .expect("rotated MLP output matches the declared feature shape");
+    let (_interface, package_contents) = graph
+        .finish()
+        .expect("validated rotated MLP graph produces a valid ML Program");
+    Ok(package_contents)
 }
 
 fn validate_rotation(
@@ -178,93 +162,46 @@ fn validate_rotation(
 }
 
 /// Signs, then one convolution per Hadamard block, then the concatenation.
-fn rotation_operations(
+fn encode_rotation_stage(
+    graph: &mut MilGraph,
+    gated: &GraphValue,
     layout: RotatedMlpLayout,
     intermediate_signs: &[u16],
-    weight_blob_file: &mut WeightBlobFile,
-) -> Vec<Vec<u8>> {
-    let token_count = layout.shape.token_count();
-    let intermediate_channels = layout.intermediate_channels;
+) -> GraphValue {
     let block_size = layout.rotation_block_size;
-    let block_count = intermediate_channels / block_size;
-    let intermediate_type = activation_type(intermediate_channels, token_count);
-    let block_type = activation_type(block_size, token_count);
-    let block_shape = ProgramShape::new(block_size, block_size, token_count)
-        .expect("the block size and token count were validated as non-zero");
-    let mut operations = rotation_constant_operations(layout, intermediate_signs, weight_blob_file);
-    operations.push(
-        MilOperation::new("mul", SIGNED_NAME)
-            .input_named("x", GATED_NAME)
-            .input_named("y", SIGNS_NAME)
-            .output(SIGNED_NAME, &intermediate_type)
-            .into_bytes(),
-    );
-    let mut block_split = MilOperation::new("split", "rotation_split")
-        .input_named("x", SIGNED_NAME)
-        .input_named("num_splits", "rotation_split_count")
-        .input_named("axis", "rotation_split_axis");
-    let mut rotated_block_names = Vec::with_capacity(block_count);
-    let mut block_convolutions = Vec::with_capacity(block_count);
-    for block_index in 0..block_count {
-        let block_name = format!("signed_block_{block_index}");
-        let rotated_block_name = format!("rotated_block_{block_index}");
-        block_split = block_split.output(&block_name, &block_type);
-        block_convolutions.push(convolution_operation(
-            block_shape,
-            &block_name,
-            HADAMARD_WEIGHT_NAME,
-            &rotated_block_name,
-        ));
-        rotated_block_names.push(rotated_block_name);
+    let block_count = layout.intermediate_channels / block_size;
+    let signs = graph
+        .fp16_weight_blob(&[1, layout.intermediate_channels, 1, 1], intermediate_signs)
+        .expect("validated signs match intermediate channels");
+    let hadamard_weight = graph
+        .fp16_weight_blob(
+            &[block_size, block_size, 1, 1],
+            &normalized_hadamard_fp16(block_size),
+        )
+        .expect("Hadamard matrix matches block_size x block_size");
+    let signed_gated = graph
+        .binary(BinaryOperation::Multiply, gated, &signs)
+        .expect("signs broadcast over gated activations");
+    let signed_blocks = graph
+        .split(&signed_gated, CHANNEL_AXIS, block_count)
+        .expect("validated rotation block_size divides intermediate channels");
+    let mut rotated_blocks = Vec::with_capacity(block_count);
+    for signed_block in &signed_blocks {
+        let rotated_block = graph
+            .convolution(signed_block, &hadamard_weight, ZERO_PADDING, 1)
+            .expect("Hadamard kernel matches block channels");
+        rotated_blocks.push(rotated_block);
     }
-    operations.push(block_split.into_bytes());
-    operations.extend(block_convolutions);
-    operations.push(
-        MilOperation::new("concat", ROTATED_NAME)
-            .input_named_list("values", &rotated_block_names)
-            .input_named("axis", "rotation_split_axis")
-            .input_named("interleave", "rotation_concat_interleave")
-            .output(ROTATED_NAME, &intermediate_type)
-            .into_bytes(),
-    );
-    operations
-}
-
-fn rotation_constant_operations(
-    layout: RotatedMlpLayout,
-    intermediate_signs: &[u16],
-    weight_blob_file: &mut WeightBlobFile,
-) -> Vec<Vec<u8>> {
-    let block_size = layout.rotation_block_size;
-    let sign_dimensions = [1, layout.intermediate_channels, 1, 1];
-    let hadamard_dimensions = [block_size, block_size, 1, 1];
-    let signs_offset = weight_blob_file.append_fp16(intermediate_signs);
-    let hadamard_offset = weight_blob_file.append_fp16(&normalized_hadamard_fp16(block_size));
-    vec![
-        constant_operation(
-            SIGNS_NAME,
-            &weight_blob_value(MilDataType::Float16, &sign_dimensions, signs_offset),
-            MilDataType::Float16,
-            &sign_dimensions,
-        ),
-        constant_operation(
-            HADAMARD_WEIGHT_NAME,
-            &weight_blob_value(MilDataType::Float16, &hadamard_dimensions, hadamard_offset),
-            MilDataType::Float16,
-            &hadamard_dimensions,
-        ),
-        split_count_constant(
-            "rotation_split_count",
-            layout.intermediate_channels / block_size,
-        ),
-        split_axis_constant("rotation_split_axis"),
-        constant_operation(
-            "rotation_concat_interleave",
-            &bool_scalar_value(false),
-            MilDataType::Bool,
-            &[],
-        ),
-    ]
+    if rotated_blocks.len() == 1 {
+        return rotated_blocks.remove(0);
+    }
+    let mut rotated_block_refs = Vec::with_capacity(rotated_blocks.len());
+    for rotated_block in &rotated_blocks {
+        rotated_block_refs.push(rotated_block);
+    }
+    graph
+        .concat(&rotated_block_refs, CHANNEL_AXIS)
+        .expect("rotated Hadamard blocks concatenate back to intermediate channels")
 }
 
 #[cfg(test)]

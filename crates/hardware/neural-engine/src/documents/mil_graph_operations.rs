@@ -8,12 +8,16 @@ use super::mil_graph::{GraphValue, MilGraph, MilGraphError};
 use super::mil_graph_shapes::GraphShapeError;
 use super::mil_graph_shapes::{
     broadcast_dimensions, concatenated_dimensions, convolution_dimensions, matmul_dimensions,
-    reduced_dimensions, reshaped_dimensions, resolved_axis, sliced_dimensions,
+    reduced_dimensions, reshaped_dimensions, resolved_axis, sliced_dimensions, split_dimensions,
     transposed_dimensions,
 };
-use super::mil_operations::{LookupTableWeightShape, shared_lookup_table_operation};
+use super::mil_operations::{
+    LookupTableWeightShape, shared_lookup_table_operation, weight_blob_value,
+};
+use crate::weights::affine_quantized::AffineQuantizedWeights;
 use crate::weights::shared_lookup_tables::SharedLookupTables;
 use crate::wire::mil_program::{MilDataType, MilOperation, tensor_value_type};
+use crate::wire::weight_blob::WeightBlobFile;
 
 /// Elementwise operations taking `x` and `y` with broadcasting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,6 +272,39 @@ impl MilGraph {
         self.slice(x, &begin, &size)
     }
 
+    /// Splits `x` into `split_count` equal parts along `axis`.
+    pub fn split(
+        &mut self,
+        x: &GraphValue,
+        axis: usize,
+        split_count: usize,
+    ) -> Result<Vec<GraphValue>, MilGraphError> {
+        let part_dimensions = split_dimensions("split", x.dimensions(), axis, split_count)?;
+        if split_count == 1 {
+            return Ok(vec![x.clone()]);
+        }
+        let split_count_constant = self.size_scalar_constant(split_count)?;
+        let axis_constant = self.size_scalar_constant(axis)?;
+        let operation_name = self.fresh_name();
+        let part_type = tensor_value_type(x.data_type(), &part_dimensions);
+        let mut operation = MilOperation::new("split", &operation_name)
+            .input_named("x", x.name())
+            .input_named("num_splits", &split_count_constant)
+            .input_named("axis", &axis_constant);
+        let mut split_parts = Vec::with_capacity(split_count);
+        for _ in 0..split_count {
+            let part_name = self.fresh_name();
+            operation = operation.output(&part_name, &part_type);
+            split_parts.push(GraphValue::new(
+                part_name,
+                x.data_type(),
+                part_dimensions.clone(),
+            ));
+        }
+        self.push_operation(operation.into_bytes());
+        Ok(split_parts)
+    }
+
     pub fn concat(
         &mut self,
         parts: &[&GraphValue],
@@ -339,7 +376,12 @@ impl MilGraph {
         let output_dimensions =
             convolution_dimensions("conv", x.dimensions(), weight.dimensions(), padding, groups)?;
         let strides_constant = self.int32_list_constant(&[1, 1]);
-        let pad_type_constant = self.string_constant("custom");
+        let pad_type = if padding == [0, 0, 0, 0] {
+            "valid"
+        } else {
+            "custom"
+        };
+        let pad_type_constant = self.string_constant(pad_type);
         let pad_constant = self.size_list_constant(&padding)?;
         let dilations_constant = self.int32_list_constant(&[1, 1]);
         let groups_constant = self.size_scalar_constant(groups)?;
@@ -430,6 +472,107 @@ impl MilGraph {
         ))
     }
 
+    /// A `[output, input, 1, 1]` convolution weight decoded from affine-quantized
+    /// codes and one per-block lookup table (`constexpr_lut_to_dense`).
+    pub fn affine_lookup_table_weight(
+        &mut self,
+        part_weights: &AffineQuantizedWeights,
+    ) -> GraphValue {
+        let weight_name = self.fresh_name();
+        let weight_dimensions = [
+            part_weights.output_channels(),
+            part_weights.input_channels(),
+            1,
+            1,
+        ];
+        let [block_rows, blocks_per_row] = part_weights.block_grid();
+        let lookup_table_dimensions = [
+            block_rows,
+            blocks_per_row,
+            1,
+            1,
+            part_weights.layout().code_count(),
+            1,
+        ];
+        let (indices_type, indices_offset) =
+            append_affine_codes(part_weights, self.weight_blob_file());
+        let lookup_table_offset = self
+            .weight_blob_file()
+            .append_fp16(&part_weights.block_lookup_tables_fp16());
+        let operation = MilOperation::new("constexpr_lut_to_dense", &weight_name)
+            .input_value(
+                "indices",
+                &weight_blob_value(indices_type, &weight_dimensions, indices_offset),
+            )
+            .input_value(
+                "lut",
+                &weight_blob_value(
+                    MilDataType::Float16,
+                    &lookup_table_dimensions,
+                    lookup_table_offset,
+                ),
+            )
+            .output(
+                &weight_name,
+                &tensor_value_type(MilDataType::Float16, &weight_dimensions),
+            )
+            .into_bytes();
+        self.push_operation(operation);
+        GraphValue::new(
+            weight_name,
+            MilDataType::Float16,
+            weight_dimensions.to_vec(),
+        )
+    }
+
+    /// A `[output, input, 1, 1]` convolution weight decoded from affine-quantized
+    /// codes with per-block scales and offsets (`constexpr_blockwise_shift_scale`).
+    pub fn blockwise_shift_scale_weight(
+        &mut self,
+        part_weights: &AffineQuantizedWeights,
+    ) -> GraphValue {
+        let weight_name = self.fresh_name();
+        let weight_dimensions = [
+            part_weights.output_channels(),
+            part_weights.input_channels(),
+            1,
+            1,
+        ];
+        let [block_rows, blocks_per_row] = part_weights.block_grid();
+        let block_grid_dimensions = [block_rows, blocks_per_row, 1, 1];
+        let (codes_type, codes_offset) = append_affine_codes(part_weights, self.weight_blob_file());
+        let scales_offset = self
+            .weight_blob_file()
+            .append_fp16(part_weights.fp16_scales());
+        let offsets_offset = self
+            .weight_blob_file()
+            .append_fp16(&part_weights.shift_scale_offsets_fp16());
+        let operation = MilOperation::new("constexpr_blockwise_shift_scale", &weight_name)
+            .input_value(
+                "data",
+                &weight_blob_value(codes_type, &weight_dimensions, codes_offset),
+            )
+            .input_value(
+                "scale",
+                &weight_blob_value(MilDataType::Float16, &block_grid_dimensions, scales_offset),
+            )
+            .input_value(
+                "offset",
+                &weight_blob_value(MilDataType::Float16, &block_grid_dimensions, offsets_offset),
+            )
+            .output(
+                &weight_name,
+                &tensor_value_type(MilDataType::Float16, &weight_dimensions),
+            )
+            .into_bytes();
+        self.push_operation(operation);
+        GraphValue::new(
+            weight_name,
+            MilDataType::Float16,
+            weight_dimensions.to_vec(),
+        )
+    }
+
     /// Writes one operation, named by its fresh output, binding each parameter to
     /// a value or constant made earlier.
     fn emit(
@@ -447,6 +590,23 @@ impl MilGraph {
         let operation = operation.output(&output_name, &tensor_value_type(data_type, &dimensions));
         self.push_operation(operation.into_bytes());
         GraphValue::new(output_name, data_type, dimensions)
+    }
+}
+
+fn append_affine_codes(
+    part_weights: &AffineQuantizedWeights,
+    weight_blob_file: &mut WeightBlobFile,
+) -> (MilDataType, u64) {
+    if part_weights.layout().code_bits == 8 {
+        (
+            MilDataType::UnsignedInt8,
+            weight_blob_file.append_uint8(part_weights.codes()),
+        )
+    } else {
+        (
+            MilDataType::UnsignedInt4,
+            weight_blob_file.append_uint4(part_weights.codes()),
+        )
     }
 }
 

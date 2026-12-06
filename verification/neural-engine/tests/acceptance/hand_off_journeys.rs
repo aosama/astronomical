@@ -62,6 +62,7 @@ struct HandOffArrays<'arrays> {
 /// Whether MLX kept the surface's own memory rather than silently copying,
 /// which it does when Metal refuses to map the pointer. Timing alone could
 /// not tell these apart, and the zero-copy arm would report a copy's cost.
+#[allow(unsafe_code)]
 fn surface_stays_mapped(runtime: &MlxRuntime, projection: &CoreMlProgram) -> bool {
     let token_count = projection.token_count() as i32;
     let surface = projection.lock_output_surface().expect("the surface locks");
@@ -465,6 +466,7 @@ fn cpu_only_projection(fixture: &ProjectionFixture, directory: &std::path::Path)
 #[test]
 #[serial(neural_engine)]
 #[ignore = "loads a small Core ML projection to inspect its output surface"]
+#[allow(unsafe_code)]
 fn should_read_the_same_values_through_the_locked_surface_as_by_copy() {
     let fixture = ProjectionFixture::with_shape(8, 4, 2048);
     let directory = tempfile::tempdir().expect("a scratch directory");

@@ -7,9 +7,6 @@
 //! leaves the temporary directory and the program's next prediction returns
 //! the same values as the one before.
 
-use std::fs;
-use std::path::Path;
-
 use astronomical_neural_engine_research::numerical_comparison::compare_values;
 use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlProgram};
 use neural_engine::documents::projection::MlProgramWeights;
@@ -30,33 +27,15 @@ const OUTPUT_CHANNELS: usize = 256;
 const TOKEN_COUNT: usize = 64;
 const SINGLE_CONTRACTION_PART: usize = 1;
 const WEIGHT_SEED: u64 = 0x5eed_d15c;
-/// What Core ML names the compiled copy of `projection.mlpackage`.
-const COMPILED_MODEL_PREFIX: &str = "projection_";
-const COMPILED_MODEL_EXTENSION: &str = "mlmodelc";
-
-fn compiled_model_count(temporary_directory: &Path) -> usize {
-    let mut compiled_model_count = 0;
-    for entry in fs::read_dir(temporary_directory).expect("the temporary directory lists") {
-        let entry_name = entry.expect("the entry reads").file_name();
-        let entry_name = entry_name.to_string_lossy();
-        if entry_name.starts_with(COMPILED_MODEL_PREFIX)
-            && entry_name.ends_with(COMPILED_MODEL_EXTENSION)
-        {
-            compiled_model_count += 1;
-        }
-    }
-    compiled_model_count
-}
 
 fn predicted_values(projection: &mut CoreMlProgram) -> Vec<u16> {
     projection.predict().expect("the prediction runs");
     projection.read_projected().expect("the result reads")
 }
 
-#[test]
-#[serial(neural_engine)]
-#[ignore = "loads one small program on the real Neural Engine and removes its compiled copy"]
-fn should_keep_predicting_after_discarding_the_compiled_model() {
+fn load_seeded_projection(
+    package_directory: &std::path::Path,
+) -> (ProjectionFixture, CoreMlProgram) {
     let shape =
         ProgramShape::new(INPUT_CHANNELS, OUTPUT_CHANNELS, TOKEN_COUNT).expect("valid shape");
     let fp16_weights = f32_slice_to_f16_bits(&bell_shaped_values(
@@ -65,34 +44,46 @@ fn should_keep_predicting_after_discarding_the_compiled_model() {
         PROJECTION_WEIGHT_STANDARD_DEVIATION,
     ));
     let fixture = ProjectionFixture::with_fp16_weights(shape, fp16_weights);
-    let temporary_directory = std::env::temp_dir();
-    let package_directory = tempfile::tempdir().expect("a scratch directory for the model");
-    let count_before_load = compiled_model_count(&temporary_directory);
-
     let mut projection = load_ml_program(
         shape,
         MlProgramWeights::Fp16(&fixture.fp16_weights),
         CoreMlComputeUnits::CpuAndNeuralEngine,
         SINGLE_CONTRACTION_PART,
-        package_directory.path(),
+        package_directory,
     )
     .expect("the program loads");
     projection
         .write_activations(&fixture.fp16_activations)
         .expect("the activations fit");
+    (fixture, projection)
+}
+
+#[test]
+#[serial(neural_engine)]
+#[ignore = "loads one small program on the real Neural Engine and removes its compiled copy"]
+fn should_keep_predicting_after_discarding_the_compiled_model() {
+    let package_directory = tempfile::tempdir().expect("a scratch directory for the model");
+    let (fixture, mut projection) = load_seeded_projection(package_directory.path());
     let values_with_files = predicted_values(&mut projection);
-    assert_eq!(
-        compiled_model_count(&temporary_directory),
-        count_before_load + 1,
-        "loading writes one compiled copy into the temporary directory"
+    let compiled_model_path = projection
+        .compiled_model_files_path()
+        .expect("loading from a package owns a compiled copy on disk");
+    assert!(
+        compiled_model_path.is_dir(),
+        "compiled model copy must exist on disk before discard: {}",
+        compiled_model_path.display()
     );
 
     drop(package_directory);
     projection.discard_compiled_model_files();
-    assert_eq!(
-        compiled_model_count(&temporary_directory),
-        count_before_load,
-        "the compiled copy leaves the temporary directory"
+    assert!(
+        !compiled_model_path.exists(),
+        "the compiled copy must leave disk after discard: {}",
+        compiled_model_path.display()
+    );
+    assert!(
+        projection.compiled_model_files_path().is_none(),
+        "discard clears ownership of the compiled copy"
     );
     let values_without_files = predicted_values(&mut projection);
     assert_eq!(
@@ -111,9 +102,9 @@ fn should_keep_predicting_after_discarding_the_compiled_model() {
     )
     .expect("same length");
     eprintln!(
-        "[neural-engine-journey] discard journey: cosine {:.8} against the fp32 reference, {} compiled copies in the temporary directory",
+        "[neural-engine-journey] discard journey: cosine {:.8} against the fp32 reference, removed {}",
         comparison.cosine_similarity,
-        compiled_model_count(&temporary_directory),
+        compiled_model_path.display(),
     );
     assert!(comparison.cosine_similarity >= MINIMUM_COSINE_SIMILARITY);
     assert_eq!(comparison.non_finite_candidate_count, 0);
@@ -123,31 +114,14 @@ fn should_keep_predicting_after_discarding_the_compiled_model() {
 #[serial(neural_engine)]
 #[ignore = "keeps one small program's compiled copy and loads it again on the Neural Engine"]
 fn should_predict_the_same_values_from_a_kept_compiled_model() {
-    let shape =
-        ProgramShape::new(INPUT_CHANNELS, OUTPUT_CHANNELS, TOKEN_COUNT).expect("valid shape");
-    let fp16_weights = f32_slice_to_f16_bits(&bell_shaped_values(
-        WEIGHT_SEED,
-        shape.weight_element_count(),
-        PROJECTION_WEIGHT_STANDARD_DEVIATION,
-    ));
-    let fixture = ProjectionFixture::with_fp16_weights(shape, fp16_weights);
     let package_directory = tempfile::tempdir().expect("a scratch directory for the model");
     let astro_neural_engine_program_cache_directory =
         tempfile::tempdir().expect("a scratch directory for the astro Neural Engine program cache");
     let kept_model_path = astro_neural_engine_program_cache_directory
         .path()
         .join("kept.mlmodelc");
-    let mut projection = load_ml_program(
-        shape,
-        MlProgramWeights::Fp16(&fixture.fp16_weights),
-        CoreMlComputeUnits::CpuAndNeuralEngine,
-        SINGLE_CONTRACTION_PART,
-        package_directory.path(),
-    )
-    .expect("the program loads");
-    projection
-        .write_activations(&fixture.fp16_activations)
-        .expect("the activations fit");
+    let (fixture, mut projection) = load_seeded_projection(package_directory.path());
+    let shape = fixture.shape;
     let values_before = predicted_values(&mut projection);
 
     projection

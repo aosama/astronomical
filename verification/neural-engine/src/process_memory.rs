@@ -5,6 +5,9 @@
 //! evidence is the growth of the process footprint across a load, with the
 //! system wired count beside it as a cross-check.
 
+// Queries macOS Mach process-memory helpers through C FFI.
+#![allow(unsafe_code)]
+
 unsafe extern "C" {
     // native/process_memory.c: zero when the kernel query fails.
     fn astronomical_process_physical_footprint_bytes() -> u64;
