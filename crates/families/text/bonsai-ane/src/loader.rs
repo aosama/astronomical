@@ -48,28 +48,42 @@ pub struct LoadedBonsaiAneModel {
     pub lexicon: PackedTernaryLexicon,
 }
 
-/// Loads all pre-compiled `.mlmodelc` chunks, the vocabulary output head, and
-/// `embed_tokens.bin` from `bundle_directory` in parallel across threads.
+/// Loads all pre-compiled `.mlmodelc` chunk functions, the vocabulary output
+/// head, and `embed_tokens.bin` from `bundle_directory` in parallel across
+/// threads so even a cold `coreml_model_cache` specialization finishes quickly.
 pub fn load_bonsai_ane_bundle(
     bundle_directory: &Path,
 ) -> Result<LoadedBonsaiAneModel, BonsaiAneLoadError> {
     let manifest = BonsaiAneManifest::read_from_directory(bundle_directory)?;
     let (chunks, output_head, lexicon) = std::thread::scope(|scope| {
-        let mut chunk_handles = Vec::with_capacity(manifest.chunks.len());
+        let mut chunk_bucket_handles = Vec::with_capacity(manifest.chunks.len());
         for chunk_entry in &manifest.chunks {
-            let chunk_manifest = &manifest;
-            chunk_handles.push(
-                scope.spawn(move || load_one_chunk(bundle_directory, chunk_manifest, chunk_entry)),
-            );
+            let mut width_handles = Vec::with_capacity(manifest.function_widths.len());
+            for &token_count in &manifest.function_widths {
+                let chunk_manifest = &manifest;
+                width_handles.push(scope.spawn(move || {
+                    load_one_chunk_bucket(
+                        bundle_directory,
+                        chunk_manifest,
+                        chunk_entry,
+                        token_count,
+                    )
+                }));
+            }
+            chunk_bucket_handles.push(width_handles);
         }
         let head_manifest = &manifest;
         let head_handle = scope.spawn(move || load_output_head(bundle_directory, head_manifest));
         let lexicon_path = bundle_directory.join(&manifest.embed_tokens_file);
         let lexicon_result = PackedTernaryLexicon::read_from_file(&lexicon_path);
-        let mut loaded_chunks = Vec::with_capacity(chunk_handles.len());
-        for handle in chunk_handles {
-            let chunk = handle.join().expect("chunk loader thread panicked")?;
-            loaded_chunks.push(chunk);
+        let mut loaded_chunks = Vec::with_capacity(chunk_bucket_handles.len());
+        for width_handles in chunk_bucket_handles {
+            let mut buckets = Vec::with_capacity(width_handles.len());
+            for handle in width_handles {
+                let bucket = handle.join().expect("chunk loader thread panicked")?;
+                buckets.push(bucket);
+            }
+            loaded_chunks.push(StatefulChunk::new(buckets)?);
         }
         let head = head_handle.join().expect("head loader thread panicked")?;
         let lexicon = lexicon_result?;
@@ -90,38 +104,35 @@ pub fn load_bonsai_ane_bundle(
     })
 }
 
-fn load_one_chunk(
+fn load_one_chunk_bucket(
     bundle_directory: &Path,
     manifest: &BonsaiAneManifest,
     chunk_entry: &BonsaiAneChunkEntry,
-) -> Result<StatefulChunk, BonsaiAneLoadError> {
+    token_count: usize,
+) -> Result<StatefulChunkBucket, BonsaiAneLoadError> {
     let chunk_path = bundle_directory.join(&chunk_entry.file_name);
     let layer_kinds = convert_layer_kinds(&chunk_entry.layer_kinds);
     let deltanet_shape = deltanet_shape_from_manifest(manifest);
     let attention_shape = attention_shape_from_manifest(manifest);
-    let mut buckets = Vec::with_capacity(manifest.function_widths.len());
-    for &token_count in &manifest.function_widths {
-        let layer_shape = decoder_layer_shape_from_manifest(manifest, token_count);
-        let interface = stateful_chunk_function_interface(
-            layer_shape,
-            deltanet_shape,
-            attention_shape,
-            &layer_kinds,
-            manifest.publish_recurrence_output_for_multi_token,
-        )?;
-        let function_name = function_name_for_width(token_count);
-        let program = CoreMlGraphProgram::load_function(
-            &chunk_path,
-            Some(&function_name),
-            interface,
-            CoreMlComputeUnits::CpuAndNeuralEngine,
-        )?;
-        buckets.push(StatefulChunkBucket {
-            token_count,
-            program,
-        });
-    }
-    Ok(StatefulChunk::new(buckets)?)
+    let layer_shape = decoder_layer_shape_from_manifest(manifest, token_count);
+    let interface = stateful_chunk_function_interface(
+        layer_shape,
+        deltanet_shape,
+        attention_shape,
+        &layer_kinds,
+        manifest.publish_recurrence_output_for_multi_token,
+    )?;
+    let function_name = function_name_for_width(token_count);
+    let program = CoreMlGraphProgram::load_function(
+        &chunk_path,
+        Some(&function_name),
+        interface,
+        CoreMlComputeUnits::CpuAndNeuralEngine,
+    )?;
+    Ok(StatefulChunkBucket {
+        token_count,
+        program,
+    })
 }
 
 fn load_output_head(

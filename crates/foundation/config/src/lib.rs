@@ -95,7 +95,9 @@ pub use model_family_registry::{
     phonon_speech_capabilities, required_shard_file_names, verify_flux2_klein_model_directory,
     verify_qwen_image_21_model_directory,
 };
-pub use resolved_model_config::{DEFAULT_MAXIMUM_OUTPUT_TOKENS, ResolvedModelConfig};
+pub use resolved_model_config::{
+    DEFAULT_MAXIMUM_OUTPUT_TOKENS, ResolvedModelConfig, default_maximum_output_tokens_for_context,
+};
 
 use config_document::UserConfigFile;
 
