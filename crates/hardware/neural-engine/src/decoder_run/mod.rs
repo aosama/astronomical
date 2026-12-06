@@ -16,3 +16,5 @@ pub mod stateful_decoder_stack;
 mod tiny_layer_programs;
 pub mod token_embedding;
 pub mod token_sampling;
+pub mod vision_encoder_runner;
+pub mod vision_position_table;

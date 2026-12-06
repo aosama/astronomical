@@ -51,6 +51,7 @@ pub fn start_bonsai_ane_chat(
             context_window,
             max_output_tokens,
         },
+        manifest.vision.as_ref(),
     )?;
     let eos_token_ids = generation_processor.eos_token_ids().to_vec();
     let model_directory = chat_start.model_directory;

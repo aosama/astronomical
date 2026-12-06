@@ -4,8 +4,10 @@ use ipc_protocol::{
 };
 use serde_json::json;
 
-use super::{BonsaiAneReplyReader, convert_messages};
+use super::{convert_messages, expand_image_pad_tokens};
+use crate::reply_reader::BonsaiAneReplyReader;
 use crate::tool_calls::DeclaredToolSchemas;
+use text_generation::{ImageGrid, ProcessedImage};
 
 fn declared_image_tool() -> DeclaredToolSchemas {
     DeclaredToolSchemas::from_definitions(&[ChatToolDefinition {
@@ -143,10 +145,32 @@ fn should_convert_assistant_tool_calls_and_tool_result_messages() {
             content: r#"{"saved":"lighthouse.png"}"#.to_owned(),
         },
     ];
-    let converted = convert_messages(&messages).unwrap();
+    let (converted, images) = convert_messages(&messages, None).unwrap();
+    assert!(images.is_empty());
     assert_eq!(converted.len(), 3);
     assert_eq!(converted[1].role, "assistant");
     assert_eq!(converted[1].tool_calls.len(), 1);
     assert_eq!(converted[2].role, "tool");
     assert_eq!(converted[2].content, r#"{"saved":"lighthouse.png"}"#);
+}
+
+#[test]
+fn should_expand_image_pad_tokens_for_processed_images() {
+    let fake_image = ProcessedImage {
+        encoded_image_sha256: [0_u8; 32],
+        pixel_values: Vec::new(),
+        pixel_values_row_count: 16,
+        pixel_values_column_count: 1536,
+        image_grid: ImageGrid {
+            temporal_patch_count: 1,
+            height_patch_count: 4,
+            width_patch_count: 4,
+        },
+        resized_height_pixels: 64,
+        resized_width_pixels: 64,
+        image_token_count_after_spatial_merge: 4,
+    };
+    let expanded =
+        expand_image_pad_tokens(&[10, 248_056, 20], &[fake_image], Some(248_056)).unwrap();
+    assert_eq!(expanded, vec![10, 248_056, 248_056, 248_056, 248_056, 20]);
 }

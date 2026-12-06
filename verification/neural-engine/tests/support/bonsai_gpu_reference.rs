@@ -9,12 +9,13 @@
 
 use std::time::Instant;
 
-use mlx_bridge::{MlxArray, MlxDtype};
+use mlx_bridge::{MlxArray, MlxCompiledElementwiseGraphs, MlxDtype};
 use neural_engine::decoder_run::token_sampling::most_likely_token;
 use qwen35::qwen3_5_text::model::RequestDecoderStateStack;
 use qwen35::{Qwen3_5ArtifactValidator, Qwen3_5TextModel, TextModelChunkingConfiguration};
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use test_harness::test_run::TestRunContext;
+use text_generation::ProcessedImage;
 
 use super::bonsai_layer_programs::LAYER_COUNT;
 use super::bonsai_tokenizer::{BonsaiTokenizer, MAXIMUM_OUTPUT_TOKENS};
@@ -192,6 +193,33 @@ impl BonsaiGpuReference {
             .to_vec_f32()
             .expect("the logits read back");
         (self.host_values(&hidden_states), host_logits)
+    }
+
+    /// Runs the GPU Qwen3.5 vision tower on `processed_image`, returning
+    /// row-major `[merged_patches][2048]` f32 embeddings and elapsed seconds.
+    pub(crate) fn vision_embeddings(&self, processed_image: &ProcessedImage) -> (Vec<f32>, f64) {
+        let vision = self
+            .model
+            .vision_model()
+            .expect("the Bonsai 2B checkpoint includes a vision tower");
+        let graphs =
+            MlxCompiledElementwiseGraphs::new().expect("compiled elementwise graphs initialize");
+        let started = Instant::now();
+        let embeddings = vision
+            .forward(
+                self.model.runtime(),
+                &graphs,
+                std::slice::from_ref(processed_image),
+            )
+            .expect("the GPU vision tower runs");
+        let values = self
+            .model
+            .runtime()
+            .astype(&embeddings, MlxDtype::Float32)
+            .expect("vision embeddings convert to f32")
+            .to_vec_f32()
+            .expect("vision embeddings read back");
+        (values, started.elapsed().as_secs_f64())
     }
 
     /// `[1, tokens, hidden]` hidden states as channel-major f32 on the host,

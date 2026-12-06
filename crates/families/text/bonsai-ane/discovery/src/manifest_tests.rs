@@ -39,6 +39,7 @@ pub(crate) fn sample_manifest() -> BonsaiAneManifest {
                 BonsaiAneLayerKind::Attention,
             ],
         }],
+        vision: None,
     }
 }
 
@@ -75,5 +76,34 @@ fn should_reject_path_traversal_wrong_version_and_missing_width_one() {
     assert!(matches!(
         missing_reply.validate(),
         Err(BonsaiAneManifestError::InvalidField { .. })
+    ));
+}
+
+#[test]
+fn should_validate_optional_vision_manifest_fields() {
+    let mut with_vision = sample_manifest();
+    let vision_json = r#"{
+        "vision_tower_file": "vision_tower.mlmodelc",
+        "pos_embed_file": "vision_pos_embed.bin",
+        "patch_size": 16, "temporal_patch_size": 2, "spatial_merge_size": 2,
+        "in_channels": 3, "hidden_channels": 1024, "head_count": 16,
+        "intermediate_channels": 4096, "depth": 24, "output_channels": 2048,
+        "layer_norm_epsilon": 1e-6, "position_embedding_grid_side": 48,
+        "patch_buckets": [256, 576, 1024], "image_pad_token_id": 248056
+    }"#;
+    with_vision.vision = Some(serde_json::from_str(vision_json).unwrap());
+    assert!(with_vision.validate().is_ok());
+
+    with_vision.vision.as_mut().unwrap().patch_buckets = vec![255];
+    assert!(matches!(
+        with_vision.validate(),
+        Err(BonsaiAneManifestError::InvalidField { .. })
+    ));
+
+    with_vision.vision.as_mut().unwrap().patch_buckets = vec![256];
+    with_vision.vision.as_mut().unwrap().vision_tower_file = "../escape.mlmodelc".to_owned();
+    assert!(matches!(
+        with_vision.validate(),
+        Err(BonsaiAneManifestError::UnsafeFileName { .. })
     ));
 }

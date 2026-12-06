@@ -436,18 +436,18 @@
         },
         {
             "huggingface_id": "ahmedihamdy/Ternary-Bonsai-2-2B-ANE",
-            "revision": "9ccd0e3c8d4abcbb9166590c8a319464d3512a67",
-            "summary": "A 2B model pre-compiled to run 100% on the Apple Neural Engine, leaving the GPU free.",
+            "revision": "60e059a7390119de76af15a07966f4dca7aca3d7",
+            "summary": "A 2B multimodal model pre-compiled to run 100% on the Apple Neural Engine, leaving the GPU free.",
             "family": "bonsai_ane",
-            "approximate_size_bytes": 2121838852,
-            "approximate_memory_bytes": 2469606195,
+            "approximate_size_bytes": 2785537245,
+            "approximate_memory_bytes": 3133304588,
             "role": "chat",
             "public": true,
             "experimental": true,
-            "description": "Prism ML's Ternary Bonsai 2 2B, pre-compiled ahead of time into Core ML multifunction programs with persistent MLState so every decoder layer and the vocabulary head execute on the Apple Neural Engine with zero GPU usage. Text only (no vision yet) with reasoning, tool calling, an 8,192-token context window, and sub-second warm load.",
+            "description": "Prism ML's Ternary Bonsai 2 2B, pre-compiled ahead of time into Core ML multifunction programs with persistent MLState so every decoder layer, the vocabulary head, and the 24-block Vision Transformer tower execute on the Apple Neural Engine with zero GPU usage. Supports text, image reading (vision tower loaded lazily on demand), reasoning, tool calling, an 8,192-token context window, and sub-second warm load.",
             "capabilities": {
                 "supports_reasoning": true,
-                "supports_vision": false,
+                "supports_vision": true,
                 "supports_tool_calls": true,
                 "context_window": 8192
             },
@@ -464,7 +464,9 @@
                 "generation_config.json",
                 "output_head.mlmodelc/",
                 "tokenizer.json",
-                "tokenizer_config.json"
+                "tokenizer_config.json",
+                "vision_pos_embed.bin",
+                "vision_tower.mlmodelc/"
             ],
             "quantization_label": "8-bit lookup-table ternary (Core ML ANE multifunction + MLState)",
             "upstream_license": "Apache-2.0"

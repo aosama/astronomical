@@ -18,11 +18,13 @@ workspace = true
 bonsai-ane-discovery = { path = "discovery" }
 chat-template = { path = "../../../foundation/chat-template" }
 engine-core = { path = "../../../engine/engine-core" }
+image.workspace = true
 ipc-protocol = { path = "../../../contracts/ipc-protocol" }
 minijinja.workspace = true
 neural-engine = { path = "../../../hardware/neural-engine" }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 text-generation = { path = "../text-generation" }
 thiserror.workspace = true
 tokenizers.workspace = true

@@ -86,6 +86,14 @@ impl StatefulChunk {
     }
 }
 
+/// Row-major fp16 visual embeddings spliced into `<|image_pad|>` columns of
+/// the first decoder chunk's input surface during prompt prefill.
+pub struct VisualTokenSplice<'a> {
+    pub image_pad_token_id: u32,
+    pub visual_embeddings_fp16: &'a [u16],
+    pub consumed_visual_tokens: usize,
+}
+
 /// Pure Neural Engine autoregressive decoder runner: stacked stateful chunks
 /// chained zero-copy into the vocabulary output head.
 pub struct StatefulDecoderStack {
@@ -159,6 +167,18 @@ impl StatefulDecoderStack {
         token_ids: &[u32],
         lexicon: &PackedTernaryLexicon,
     ) -> Result<usize, DecoderRunError> {
+        self.ingest_prompt_tokens_with_visual_splice(token_ids, lexicon, None)
+    }
+
+    /// Runs `token_ids` through the decoder stack using the largest supported
+    /// prompt buckets first, overwriting every `image_pad_token_id` column in
+    /// `chunk_00`'s hidden-state input with the next row of `visual_splice`.
+    pub fn ingest_prompt_tokens_with_visual_splice(
+        &mut self,
+        token_ids: &[u32],
+        lexicon: &PackedTernaryLexicon,
+        mut visual_splice: Option<&mut VisualTokenSplice<'_>>,
+    ) -> Result<usize, DecoderRunError> {
         if token_ids.is_empty() {
             return Ok(0);
         }
@@ -169,10 +189,19 @@ impl StatefulDecoderStack {
             let remaining = token_ids.len() - cursor;
             let step_width = largest_fitting_width(&self.widths_descending, remaining);
             let element_count = self.config.hidden_channels * step_width;
+            let step_tokens = &token_ids[cursor..cursor + step_width];
             lexicon.write_channel_major_meanings(
-                &token_ids[cursor..cursor + step_width],
+                step_tokens,
                 &mut self.prompt_scratch_fp16[..element_count],
             )?;
+            if let Some(splice) = visual_splice.as_deref_mut() {
+                overwrite_visual_columns(
+                    step_tokens,
+                    self.config.hidden_channels,
+                    &mut self.prompt_scratch_fp16[..element_count],
+                    splice,
+                )?;
+            }
             self.run_width_step(step_width)?;
             cursor += step_width;
             last_width = step_width;
@@ -393,6 +422,34 @@ fn alias_chunk_surfaces(
         &last_chunk.buckets[reply_bucket_index].program,
         LAYER_OUTPUTS_NAME,
     )?;
+    Ok(())
+}
+
+fn overwrite_visual_columns(
+    step_tokens: &[u32],
+    hidden_channels: usize,
+    channel_major_scratch: &mut [u16],
+    splice: &mut VisualTokenSplice<'_>,
+) -> Result<(), DecoderRunError> {
+    let step_width = step_tokens.len();
+    let available_tokens = splice.visual_embeddings_fp16.len() / hidden_channels;
+    for (column_index, &token_id) in step_tokens.iter().enumerate() {
+        if token_id != splice.image_pad_token_id {
+            continue;
+        }
+        if splice.consumed_visual_tokens >= available_tokens {
+            return Err(DecoderRunError::VisualEmbeddingCountMismatch {
+                consumed: splice.consumed_visual_tokens + 1,
+                available: available_tokens,
+            });
+        }
+        let row_start = splice.consumed_visual_tokens * hidden_channels;
+        let visual_row = &splice.visual_embeddings_fp16[row_start..row_start + hidden_channels];
+        for (channel_index, &half_bits) in visual_row.iter().enumerate() {
+            channel_major_scratch[channel_index * step_width + column_index] = half_bits;
+        }
+        splice.consumed_visual_tokens += 1;
+    }
     Ok(())
 }
 

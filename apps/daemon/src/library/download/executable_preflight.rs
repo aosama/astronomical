@@ -294,6 +294,24 @@ fn validate_bonsai_ane_manifest_shape(
             "pure-ANE bundle is missing one or more compiled chunk directories".to_owned(),
         ));
     }
+    if let Some(vision) = ane_document.get("vision").and_then(Value::as_object) {
+        let tower_dir = vision
+            .get("vision_tower_file")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let pos_file = vision
+            .get("pos_embed_file")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !manifest_contains_directory(manifest_file_paths, tower_dir)
+            || !manifest_file_paths.contains(pos_file)
+        {
+            return Err(DownloadExecutablePreflightError::NotExecutable(
+                "pure-ANE bundle declares vision but is missing vision_tower or pos_embed"
+                    .to_owned(),
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -526,5 +544,37 @@ mod tests {
             Err(DownloadExecutablePreflightError::NotExecutable(reason))
                 if reason.contains("model_type")
         ));
+    }
+
+    #[test]
+    fn should_reject_bonsai_ane_manifest_missing_declared_vision_files() {
+        let ane_manifest = json!({
+            "format_version": 1,
+            "architecture": "bonsai_ane",
+            "embed_tokens_file": "embed_tokens.bin",
+            "output_head_file": "output_head.mlmodelc",
+            "chunks": [{"file_name": "chunk_00.mlmodelc", "layer_kinds": ["deltanet"]}],
+            "vision": {
+                "vision_tower_file": "vision_tower.mlmodelc",
+                "pos_embed_file": "vision_pos_embed.bin"
+            }
+        });
+        let files_without_vision = BTreeSet::from([
+            "tokenizer.json".to_owned(),
+            "embed_tokens.bin".to_owned(),
+            "output_head.mlmodelc/model.mil".to_owned(),
+            "chunk_00.mlmodelc/model.mil".to_owned(),
+        ]);
+        assert!(matches!(
+            super::validate_bonsai_ane_manifest_shape(&files_without_vision, &ane_manifest),
+            Err(DownloadExecutablePreflightError::NotExecutable(reason))
+                if reason.contains("vision_tower")
+        ));
+        let mut files_with_vision = files_without_vision;
+        files_with_vision.insert("vision_tower.mlmodelc/model.mil".to_owned());
+        files_with_vision.insert("vision_pos_embed.bin".to_owned());
+        assert!(
+            super::validate_bonsai_ane_manifest_shape(&files_with_vision, &ane_manifest).is_ok()
+        );
     }
 }

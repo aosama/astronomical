@@ -4,6 +4,7 @@ use thiserror::Error;
 
 use super::packed_ternary_lexicon::PackedTernaryLexiconError;
 use super::token_sampling::TokenSamplingError;
+use super::vision_position_table::VisionPositionTableError;
 use crate::core_ml::CoreMlProgramError;
 use crate::documents::decoder_layer::layer_error::DecoderLayerError;
 
@@ -17,6 +18,12 @@ pub enum DecoderRunError {
     Sampling(#[from] TokenSamplingError),
     #[error(transparent)]
     Lexicon(#[from] PackedTernaryLexiconError),
+    #[error(transparent)]
+    VisionPosition(#[from] VisionPositionTableError),
+    #[error("vision encoder failed: {0}")]
+    Vision(String),
+    #[error("visual token splice ran out of embeddings at visual token {consumed} of {available}")]
+    VisualEmbeddingCountMismatch { consumed: usize, available: usize },
     #[error("a stateful decoder stack requires at least one chunk")]
     EmptyChunkStack,
     #[error("chunk {chunk_index} has token widths {actual_widths:?}, expected {expected_widths:?}")]
