@@ -30,6 +30,11 @@ fn should_discover_complete_bonsai_ane_bundle_and_measure_size() {
     let discovered = discover_bonsai_ane_model(directory.path(), "bonsai-ane-test").unwrap();
     assert_eq!(discovered.model_family, BONSAI_ANE_MODEL_FAMILY);
     assert_eq!(discovered.model_size_bytes, 64 + 128 + 256);
+    assert!(matches!(
+        discovered.capabilities,
+        model_discovery::ModelCapabilities::Chat(ref chat)
+            if chat.context_window == 8192 && chat.max_output_tokens == 2048
+    ));
 }
 
 #[test]
