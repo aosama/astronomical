@@ -5,7 +5,7 @@ description: Prepare, sign, notarize, publish and activate one Astronomical Stab
 
 # Release Astronomical Stable through Sparkle
 
-Release the version the user named. If they named none, ask for a numeric `MAJOR.MINOR.PATCH`; never infer it. Then use the confirmed value as `VERSION` and `TAG="v${VERSION}"`, and require it to be newer than the latest semantic release tag. Asking for a release authorizes the release work, but you must stop once after local artifact review and obtain the user's explicit approval before pushing the tag or publishing. Approval the user gave in advance for this release counts; the review itself still happens, and its results still go in your report.
+Default to incrementing the patch number of the latest semantic release tag (`MAJOR.MINOR.(PATCH + 1)`) unless the user explicitly names a different numeric `MAJOR.MINOR.PATCH` version. Use that value as `VERSION` and `TAG="v${VERSION}"`, and require it to be newer than the latest semantic release tag. Asking for a release authorizes the full release through publication and feed activation without a separate human approval pause; section 4's local artifact validation still runs in full before pushing the tag, blocks publication on any failure, and its results still go in your report.
 
 ## Non-negotiable rules
 
@@ -15,7 +15,7 @@ Release the version the user named. If they named none, ask for a numeric `MAJOR
 - Use only `cargo xtask release prepare-signed` to prepare or publish distribution artifacts. It is the credential-resolving front door of `cargo xtask release prepare-and-publish`, which takes the signing identity, team ID, and notary profile as explicit flags instead.
 - Never manually edit `site/appcast.xml`; it is a signed generated artifact.
 - Never move or replace a pushed release tag. Fix forward with a new patch version.
-- Read this whole procedure before the first step. Do not push the tag before section 4 passes, even when approval was given in advance: a pushed tag can never move, so anything section 3 or 4 finds afterwards costs a patch version.
+- Read this whole procedure before the first step. Do not push the tag before section 4 passes: a pushed tag can never move, so anything section 3 or 4 finds afterwards costs a patch version.
 - The app bundle holds two applications: the main app (`Contents/MacOS/astronomical-app`, the chat window, which owns Sparkle) and the menu-bar agent nested at `Contents/Library/LoginItems/Astronomical Agent.app` (which owns the engine). Both are signed, checked and notarized as one bundle by the commands below; never sign, staple or ship either on its own.
 - Do not promote the real release into `~/Applications` or launch it. Temporary mounting and copying by the DMG validation inside `cargo xtask release prepare-signed`, and installation and launch of the fictional fixture under `target/` by `cargo xtask release accept-sparkle-update`, are required isolated validation—not installation of the release. The developer must later receive the real app through the same public download or Sparkle update journey as every user.
 - Every test must use its built-in timeout of at most 120 seconds. The Sparkle acceptance's 120-second budget covers the acceptance itself; resolving its Swift and Xcode tools beforehand reports its own progress. The notarization operation is not a test and uses `cargo xtask release notarize-dmg`'s 180-second default, overridable with `--timeout-seconds N`.
@@ -147,7 +147,7 @@ cargo xtask app package --channel app-store --signing-identity "$DISTRIBUTION_ID
 
 `DISTRIBUTION_IDENTITY` is the Keychain identity whose quoted name starts with `Apple Distribution:` (the `macos-appstore-release` skill lists the store credentials). The build uploads nothing and changes nothing in the worktree. It ends with the store bundle check: both applications sandboxed, the engine and worker inheriting, no Sparkle, no terminal command, the privacy manifest, the export declaration, and an engine that belongs to this commit. A nonzero exit stops the release here, before any tag exists; fix the cause through its own pull request and start this section again. If this Mac has no distribution identity, stop and tell the user: do not skip the step. A store release, when the user asks for one, builds the bundle again from the tag through the `macos-appstore-release` skill; this run only proves the channel still builds and is not a store release.
 
-6. Create a local lightweight tag with `git tag "$TAG"`. Do not push it until the publication approval gate passes.
+6. Create a local lightweight tag with `git tag "$TAG"`. Do not push it until section 4's local artifact validation passes.
 7. Prepare the release:
 
 ```sh
@@ -158,7 +158,7 @@ cargo xtask release prepare-signed \
 
 This authoritative command resolves the credential map, then signs inside-out (nested Sparkle code, the menu-bar agent's executable and its bundle, then the main bundle's executables), signs the app with Hardened Runtime and timestamps, creates and signs the DMG, submits it to Apple, staples and validates the ticket, validates the mounted installation layout, Sparkle-signs the final stapled bytes, signs the feed, and writes `target/releases/${TAG}/release-manifest.json`. Because it waits for Apple's `Accepted` verdict and validates the mounted DMG itself, section 4 does not repeat those checks. This output is long and carries the notarization submission ID that section 4 requires; if you background the run, keep its log so that ID and the final `Prepared signed release` line stay retrievable.
 
-## 4. Mandatory publication approval gate
+## 4. Mandatory local artifact validation
 
 Validate `target/releases/${TAG}` without changing it:
 
@@ -169,11 +169,11 @@ Validate `target/releases/${TAG}` without changing it:
 - Appcast XML is valid and contains `$VERSION`, a build number greater than the previous release, macOS `14.0` and above, `arm64`, the exact GitHub release URL, an enclosure Ed25519 signature, and a signed-feed envelope.
 - The prepared directory contains exactly the DMG, copied Markdown notes, `appcast.xml`, and `release-manifest.json`.
 
-Report only the version, commit, artifact names, sizes, digests, and validation outcomes, including the outcome of section 3's store bundle build. Ask the user to approve publication, unless they already approved this release in advance; either way, report these results. Do not push the tag or mutate GitHub release state until approved.
+Record the version, commit, artifact names, sizes, digests, and validation outcomes (including the outcome of section 3's store bundle build) for your report. Once every check above passes, proceed directly to section 5. If any check fails, stop immediately without pushing the tag or mutating GitHub release state.
 
 ## 5. Publish the reviewed bytes
 
-After approval, push the already-reviewed immutable tag first; the publish preflight requires that the remote tag already resolves to the prepared commit:
+Once section 4 passes, push the already-reviewed immutable tag first; the publish preflight requires that the remote tag already resolves to the prepared commit:
 
 ```sh
 git push origin "refs/tags/${TAG}"
@@ -241,7 +241,7 @@ This procedure ends at section 7. Shipping the same version to the Mac App Store
 
 ## Failure rules
 
-- Before tag push: fix the cause, move only an invalid `target/releases/${TAG}` to the Trash after explicit user approval, recreate the local tag only if its commit is wrong, and prepare again.
+- Before tag push: fix the cause, move only an invalid `target/releases/${TAG}` to the Trash, recreate the local tag only if its commit is wrong, and prepare again.
 - After tag push: never move the tag; withhold appcast activation and fix forward with a new patch release.
 - Interrupted matching draft publication: rerun the same `--publish` command; it safely resumes the draft.
 - A GitHub HTTP 404 from `verify-remote-release-tag` means the reviewed tag has not been pushed yet; push that exact local tag, never recreate or move it.
