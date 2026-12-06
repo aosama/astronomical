@@ -163,11 +163,13 @@ fi
 
 # Model-serving and the crates split out of it (issue #2340) on their
 # own, default features (issue #1719). The workspace pass above unifies
-# features, which switches direct-mlx on for both and hides dead code that
-# only the direct-MLX engines use; that drift once broke the plain
-# `cargo test -p model-serving` lane. Gated on staged paths of
-# either crate so other commits never pay the second feature world.
-if git diff --cached --name-only | grep -Eq '^crates/(model-serving|model-primitives|speech|artifact-validation|image-generation|engine-core|qwen35|qwen35-quantization-probe|decision-models)/'; then
+# features, which switches direct-mlx on for these crates and hides dead code
+# that only the direct-MLX engines use; that drift once broke the plain
+# `cargo test -p model-serving` lane. Gated on staged paths of those crates
+# so other commits never pay the second feature world. Kept in sync with
+# `DEFAULT_WORLD_PACKAGES` and `QUANTIZATION_PROBE_PACKAGE` by
+# `xtask/src/model_serving_default_features_tests.rs` (issue #3005).
+if git diff --cached --name-only | grep -Eq '^crates/(engine/(model-serving|model-primitives|engine-core)|foundation/artifact-validation|families/(speech/speech|image/image-generation|text/qwen35|decision/decision-models)|tooling/qwen35-quantization-probe)/'; then
     printf '%s\n' "[pre-commit] status=start check=model-serving-default-features root=${REPOSITORY_ROOT}"
     default_features_started_epoch_seconds="$(date +%s)"
     # `cargo xtask model-serving-default-features` lints the crates in their
