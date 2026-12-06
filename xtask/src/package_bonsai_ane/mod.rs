@@ -7,5 +7,6 @@ mod layer_encoder;
 mod packager;
 #[cfg(test)]
 mod packager_tests;
+mod vision_encoder;
 
 pub use packager::run;

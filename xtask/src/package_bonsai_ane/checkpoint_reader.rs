@@ -20,6 +20,22 @@ const CODES_PER_PACKED_WORD: usize = 32 / CODE_BITS;
 pub(crate) const BLOCK_INPUT_COLUMNS: usize = 128;
 pub(crate) const DEFAULT_ROTATION_BLOCK_SIZE: usize = 512;
 
+/// Vision tower hyperparameters parsed from `vision_config` in `config.json`.
+#[derive(Clone, Debug)]
+pub(crate) struct SourceVisionConfig {
+    pub(crate) patch_size: usize,
+    pub(crate) temporal_patch_size: usize,
+    pub(crate) spatial_merge_size: usize,
+    pub(crate) in_channels: usize,
+    pub(crate) hidden_channels: usize,
+    pub(crate) head_count: usize,
+    pub(crate) intermediate_channels: usize,
+    pub(crate) depth: usize,
+    pub(crate) output_channels: usize,
+    pub(crate) position_embedding_grid_side: usize,
+    pub(crate) image_pad_token_id: u32,
+}
+
 /// Architecture hyperparameters parsed from the source checkpoint's `config.json`.
 #[derive(Clone, Debug)]
 pub(crate) struct SourceModelConfig {
@@ -38,6 +54,7 @@ pub(crate) struct SourceModelConfig {
     pub(crate) attention_head_dimension: usize,
     pub(crate) attention_rotary_dimension: usize,
     pub(crate) layer_kinds: Vec<BonsaiAneLayerKind>,
+    pub(crate) vision: Option<SourceVisionConfig>,
 }
 
 impl SourceModelConfig {
@@ -59,6 +76,7 @@ impl SourceModelConfig {
             .and_then(|entry| entry["block"].as_u64())
             .map_or(DEFAULT_ROTATION_BLOCK_SIZE, |block| block as usize);
         let layer_kinds = parse_layer_kinds(text)?;
+        let vision = parse_vision_config(&root)?;
         Ok(Self {
             hidden_channels: read_usize(text, "hidden_size")?,
             intermediate_channels: read_usize(text, "intermediate_size")?,
@@ -77,8 +95,49 @@ impl SourceModelConfig {
             attention_head_dimension: head_dimension,
             attention_rotary_dimension,
             layer_kinds,
+            vision,
         })
     }
+}
+
+fn parse_vision_config(root: &Value) -> Result<Option<SourceVisionConfig>, String> {
+    let vision = &root["vision_config"];
+    if !vision.is_object() {
+        return Ok(None);
+    }
+    let num_pos = read_section_usize(vision, "vision_config", "num_position_embeddings")?;
+    let grid_side = (num_pos as f64).sqrt().round() as usize;
+    if grid_side * grid_side != num_pos {
+        return Err(format!(
+            "vision_config.num_position_embeddings ({num_pos}) is not a perfect square"
+        ));
+    }
+    let image_pad_token_id = root["image_token_id"]
+        .as_u64()
+        .and_then(|id| u32::try_from(id).ok())
+        .ok_or_else(|| "source config.json is missing integer field image_token_id".to_owned())?;
+    Ok(Some(SourceVisionConfig {
+        patch_size: read_section_usize(vision, "vision_config", "patch_size")?,
+        temporal_patch_size: read_section_usize(vision, "vision_config", "temporal_patch_size")?,
+        spatial_merge_size: read_section_usize(vision, "vision_config", "spatial_merge_size")?,
+        in_channels: read_section_usize(vision, "vision_config", "in_channels")?,
+        hidden_channels: read_section_usize(vision, "vision_config", "hidden_size")?,
+        head_count: read_section_usize(vision, "vision_config", "num_heads")?,
+        intermediate_channels: read_section_usize(vision, "vision_config", "intermediate_size")?,
+        depth: read_section_usize(vision, "vision_config", "depth")?,
+        output_channels: read_section_usize(vision, "vision_config", "out_hidden_size")?,
+        position_embedding_grid_side: grid_side,
+        image_pad_token_id,
+    }))
+}
+
+fn read_section_usize(object: &Value, section: &str, field_name: &str) -> Result<usize, String> {
+    object[field_name]
+        .as_u64()
+        .map(|number| number as usize)
+        .ok_or_else(|| {
+            format!("source config.json is missing integer field {section}.{field_name}")
+        })
 }
 
 fn read_usize(object: &Value, field_name: &str) -> Result<usize, String> {
@@ -210,6 +269,38 @@ impl SourceCheckpoint {
         self.tensor_values(&format!(
             "{LAYER_TENSOR_PREFIX}.{layer_index}.{tensor_path}"
         ))
+    }
+
+    pub(crate) fn has_tensor(&self, tensor_name: &str) -> bool {
+        self.header.get(tensor_name).is_some()
+    }
+
+    pub(crate) fn tensor_fp16_bits(
+        &mut self,
+        tensor_name: &str,
+    ) -> Result<(Vec<u16>, Vec<usize>), String> {
+        let stored_type = self.header[tensor_name]["dtype"]
+            .as_str()
+            .ok_or_else(|| format!("missing dtype for tensor {tensor_name}"))?
+            .to_owned();
+        let (tensor_bytes, shape) = self.tensor_bytes(tensor_name)?;
+        let fp16_bits = match stored_type.as_str() {
+            "F16" => little_endian_u16s(&tensor_bytes),
+            "F32" => little_endian_f32s(&tensor_bytes)
+                .into_iter()
+                .map(f32_to_f16_bits)
+                .collect(),
+            "BF16" => bf16_bytes_to_f32(&tensor_bytes)
+                .into_iter()
+                .map(f32_to_f16_bits)
+                .collect(),
+            other => {
+                return Err(format!(
+                    "unsupported dtype {other} for tensor {tensor_name}"
+                ));
+            }
+        };
+        Ok((fp16_bits, shape))
     }
 
     pub(crate) fn tensor_values(&mut self, tensor_name: &str) -> Result<Vec<f32>, String> {

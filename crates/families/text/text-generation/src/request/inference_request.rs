@@ -287,8 +287,6 @@ impl TextInferenceRequest {
         &self.processed_visual_images
     }
 
-    /// Transfers processed images into request-owned inference state without copying pixels.
-    #[cfg(feature = "direct-mlx")]
     /// Returns the tokenizer-validated image-pad token identifier, if attached.
     #[must_use]
     pub const fn image_pad_token_id(&self) -> Option<u32> {

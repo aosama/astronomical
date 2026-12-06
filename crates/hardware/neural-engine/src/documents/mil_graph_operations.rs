@@ -81,6 +81,24 @@ pub enum Reduction {
     Max,
 }
 
+/// Approximation mode for MIL's `gelu` activation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GeluMode {
+    /// Exact error-function GELU (`0.5 * x * (1 + erf(x / sqrt(2)))`).
+    Exact,
+    /// PyTorch tanh GELU approximation (`0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))`).
+    TanhApproximation,
+}
+
+impl GeluMode {
+    fn mode_name(self) -> &'static str {
+        match self {
+            Self::Exact => "EXACT",
+            Self::TanhApproximation => "TANH_APPROXIMATION",
+        }
+    }
+}
+
 impl Reduction {
     fn operator_name(self) -> &'static str {
         match self {
@@ -123,6 +141,18 @@ impl MilGraph {
         Ok(self.emit(
             operator_name,
             &[("x", x.name())],
+            x.data_type(),
+            x.dimensions().to_vec(),
+        ))
+    }
+
+    /// Gaussian Error Linear Unit (`gelu`) with either exact `erf` or PyTorch
+    /// `tanh` approximation.
+    pub fn gelu(&mut self, x: &GraphValue, mode: GeluMode) -> Result<GraphValue, MilGraphError> {
+        let mode_constant = self.string_constant(mode.mode_name());
+        Ok(self.emit(
+            "gelu",
+            &[("x", x.name()), ("mode", &mode_constant)],
             x.data_type(),
             x.dimensions().to_vec(),
         ))

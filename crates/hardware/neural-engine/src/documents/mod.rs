@@ -20,4 +20,6 @@ pub mod model_interface;
 pub mod package_layout;
 pub mod projection;
 pub mod rotated_mlp;
+pub mod vision_tower;
+pub mod vision_tower_weights;
 pub mod vocabulary_head;

@@ -21,6 +21,7 @@ use ipc_protocol::{
     NeuralEnginePrefillStatus, RequestId, WorkerPromptWorkReuse,
 };
 use neural_engine::decoder_run::locked_surface_sampling::SamplingParameters;
+use neural_engine::decoder_run::stateful_decoder_stack::VisualTokenSplice;
 use neural_engine::decoder_run::token_sampling::SeededDraws;
 use text_generation::{TextInferenceRequest, TextSamplingStrategy};
 
@@ -33,6 +34,9 @@ struct ActiveAneRequest {
     request_id: RequestId,
     prompt_tokens: Vec<u32>,
     prompt_cursor: usize,
+    visual_embeddings_fp16: Vec<u16>,
+    visual_token_cursor: usize,
+    image_pad_token_id: Option<u32>,
     prefill_finished: bool,
     pending_first_token: Option<u32>,
     last_emitted_token: Option<u32>,
@@ -97,10 +101,30 @@ impl BonsaiAneInferenceExecution {
         let is_final_prompt_chunk = active.prompt_cursor + step_len == active.prompt_tokens.len();
         let prompt_slice =
             &active.prompt_tokens[active.prompt_cursor..active.prompt_cursor + step_len];
-        let last_width = loaded
-            .stack
-            .ingest_prompt_tokens(prompt_slice, &loaded.lexicon)
-            .map_err(run_error_to_fatal)?;
+        let last_width = if let Some(image_pad_token_id) = active.image_pad_token_id
+            && !active.visual_embeddings_fp16.is_empty()
+        {
+            let mut splice = VisualTokenSplice {
+                image_pad_token_id,
+                visual_embeddings_fp16: &active.visual_embeddings_fp16,
+                consumed_visual_tokens: active.visual_token_cursor,
+            };
+            let width = loaded
+                .stack
+                .ingest_prompt_tokens_with_visual_splice(
+                    prompt_slice,
+                    &loaded.lexicon,
+                    Some(&mut splice),
+                )
+                .map_err(run_error_to_fatal)?;
+            active.visual_token_cursor = splice.consumed_visual_tokens;
+            width
+        } else {
+            loaded
+                .stack
+                .ingest_prompt_tokens(prompt_slice, &loaded.lexicon)
+                .map_err(run_error_to_fatal)?
+        };
         if is_final_prompt_chunk {
             loaded
                 .stack
@@ -267,11 +291,16 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
         }
         let loaded = self.loaded_mut()?;
         loaded.stack.restart().map_err(run_error_to_fatal)?;
+        let visual_embeddings_fp16 = encode_request_images(loaded, &inference_request)?;
+        let image_pad_token_id = inference_request.image_pad_token_id();
         let (sampling, seed) = sampling_from_strategy(inference_request.sampling_strategy());
         self.active_request = Some(ActiveAneRequest {
             request_id: inference_request.request_id(),
             prompt_tokens: inference_request.input_token_ids().to_vec(),
             prompt_cursor: 0,
+            visual_embeddings_fp16,
+            visual_token_cursor: 0,
+            image_pad_token_id,
             prefill_finished: false,
             pending_first_token: None,
             last_emitted_token: None,
@@ -362,6 +391,32 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
             None,
         ))
     }
+}
+
+fn encode_request_images(
+    loaded: &mut LoadedBonsaiAneModel,
+    inference_request: &TextInferenceRequest,
+) -> Result<Vec<u16>, InferenceEngineError> {
+    if !inference_request.has_processed_visual_images() {
+        return Ok(Vec::new());
+    }
+    let Some(vision_encoder) = loaded.vision_encoder.as_mut() else {
+        return Err(InferenceEngineError::Fatal {
+            reason: "pure Neural Engine bundle does not include a compiled vision tower".to_owned(),
+        });
+    };
+    let mut combined_fp16 = Vec::new();
+    for processed_image in inference_request.processed_visual_images() {
+        let encoded = vision_encoder
+            .encode_image_patches(
+                &processed_image.pixel_values,
+                processed_image.image_grid.height_patch_count as usize,
+                processed_image.image_grid.width_patch_count as usize,
+            )
+            .map_err(run_error_to_fatal)?;
+        combined_fp16.extend_from_slice(&encoded);
+    }
+    Ok(combined_fp16)
 }
 
 fn sampling_from_strategy(strategy: TextSamplingStrategy) -> (SamplingParameters, u64) {

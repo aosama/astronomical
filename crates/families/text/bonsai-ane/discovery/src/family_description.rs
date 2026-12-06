@@ -52,11 +52,17 @@ pub fn discover_bonsai_ane_model(
             return None;
         }
     }
+    if let Some(vision) = &manifest.vision
+        && (!model_directory.join(&vision.vision_tower_file).is_dir()
+            || !model_directory.join(&vision.pos_embed_file).is_file())
+    {
+        return None;
+    }
     let manifest_bytes = fs::read(model_directory.join(BONSAI_ANE_MANIFEST_FILE_NAME)).ok()?;
     let (provider_model_id, revision) =
         provenance_or_config_revision(model_directory, &manifest_bytes);
     let context_window = u32::try_from(manifest.context_slots).ok()?;
-    let capabilities = bonsai_ane_capabilities(context_window);
+    let capabilities = bonsai_ane_capabilities(context_window, manifest.vision.is_some());
     let model_size_bytes = bundle_size_bytes(model_directory, &manifest);
     Some(DiscoveredModel {
         model_id: model_id.to_owned(),
@@ -70,7 +76,7 @@ pub fn discover_bonsai_ane_model(
     })
 }
 
-fn bonsai_ane_capabilities(context_window: u32) -> ModelCapabilities {
+fn bonsai_ane_capabilities(context_window: u32, supports_vision: bool) -> ModelCapabilities {
     let max_input_tokens = context_window.saturating_sub(1);
     // Reserve a quarter of the fixed ANE context window for default replies
     // (2,048 of 8,192 tokens), matching Qwen3.5's 1:3 ratio so callers that
@@ -81,7 +87,7 @@ fn bonsai_ane_capabilities(context_window: u32) -> ModelCapabilities {
         context_window,
         max_input_tokens,
         max_output_tokens,
-        supports_vision: false,
+        supports_vision,
         supports_reasoning: true,
         supports_tool_calls: true,
     })
@@ -95,6 +101,10 @@ pub fn bundle_size_bytes(model_directory: &Path, manifest: &BonsaiAneManifest) -
     total_bytes += file_or_tree_bytes(&model_directory.join(&manifest.output_head_file));
     for chunk in &manifest.chunks {
         total_bytes += file_or_tree_bytes(&model_directory.join(&chunk.file_name));
+    }
+    if let Some(vision) = &manifest.vision {
+        total_bytes += file_or_tree_bytes(&model_directory.join(&vision.vision_tower_file));
+        total_bytes += file_or_tree_bytes(&model_directory.join(&vision.pos_embed_file));
     }
     total_bytes
 }

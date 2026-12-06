@@ -89,7 +89,7 @@ fn should_offer_the_experimental_pure_ane_bonsai_2b_bundle() {
     assert!(!ane_entry.get_started());
     assert!(!ane_entry.suggested_on_models_page());
     assert!(ane_entry.capabilities().supports_reasoning);
-    assert!(!ane_entry.capabilities().supports_vision);
+    assert!(ane_entry.capabilities().supports_vision);
     assert!(ane_entry.capabilities().supports_tool_calls);
     assert_eq!(ane_entry.capabilities().context_window, Some(8192));
     let selection = ane_entry.download_path_selection();
@@ -99,6 +99,8 @@ fn should_offer_the_experimental_pure_ane_bonsai_2b_bundle() {
         "chunk_00.mlmodelc/model.mil",
         "chunk_01.mlmodelc/model.mil",
         "output_head.mlmodelc/model.mil",
+        "vision_pos_embed.bin",
+        "vision_tower.mlmodelc/model.mil",
         "tokenizer.json",
     ] {
         assert!(selection.includes(required), "{required}");

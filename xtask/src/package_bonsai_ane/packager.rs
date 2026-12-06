@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use bonsai_ane_discovery::{
     BONSAI_ANE_ARCHITECTURE, BONSAI_ANE_FORMAT_VERSION, BonsaiAneChunkEntry, BonsaiAneLayerKind,
-    BonsaiAneManifest, bundle_size_bytes, function_name_for_width,
+    BonsaiAneManifest, BonsaiAneVisionManifest, bundle_size_bytes, function_name_for_width,
 };
 use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram};
 use neural_engine::decoder_run::packed_ternary_lexicon::{
@@ -26,6 +26,7 @@ use super::layer_encoder::{
     LEXICON_SLICE_COUNT, RECURRENCE_CHUNK_TOKENS, attention_mixer_shape, compile_output_head,
     compile_stateful_chunk, decoder_layer_shape, deltanet_mixer_shape, read_encoded_layer,
 };
+use super::vision_encoder::{package_vision_tower, verify_vision_placement};
 
 const USAGE: &str = "usage: cargo xtask package-bonsai-ane --source DIRECTORY --output DIRECTORY [--context-slots N] [--layers-per-chunk N] [--lut-bits 8|6|4] [--verify-placement]";
 const DEFAULT_CONTEXT_SLOTS: usize = 8192;
@@ -153,11 +154,13 @@ fn package_bundle(invocation: &PackageBonsaiAneInvocation) -> Result<(), String>
     let model_config = SourceModelConfig::read(&invocation.source_directory)?;
     let total_layers = model_config.layer_kinds.len();
     let chunk_count = total_layers.div_ceil(invocation.layers_per_chunk);
-    let total_units = 2 + total_layers + chunk_count;
+    let mut checkpoint = SourceCheckpoint::open(&invocation.source_directory)?;
+    let has_vision_weights = model_config.vision.is_some()
+        && checkpoint.has_tensor("vision_tower.patch_embed.proj.weight");
+    let total_units = 2 + total_layers + chunk_count + usize::from(has_vision_weights);
     let mut completed_units = 0_usize;
 
     let staging_directory = prepare_staging_directory(&invocation.output_directory)?;
-    let mut checkpoint = SourceCheckpoint::open(&invocation.source_directory)?;
     report_progress("start", completed_units, total_units, started);
 
     let head_merges = package_lexicon_and_head(
@@ -178,10 +181,25 @@ fn package_bundle(invocation: &PackageBonsaiAneInvocation) -> Result<(), String>
         total_units,
         started,
     )?;
+    let vision_manifest = package_optional_vision_tower(
+        &mut checkpoint,
+        &model_config,
+        has_vision_weights,
+        &staging_directory,
+        &invocation.output_directory,
+        &mut completed_units,
+        total_units,
+        started,
+    )?;
 
     let _ = fs::remove_dir_all(&staging_directory);
     copy_source_metadata_files(&invocation.source_directory, &invocation.output_directory)?;
-    let manifest = build_manifest(&model_config, invocation.context_slots, chunk_entries);
+    let manifest = build_manifest(
+        &model_config,
+        invocation.context_slots,
+        chunk_entries,
+        vision_manifest,
+    );
     manifest
         .write_to_directory(&invocation.output_directory)
         .map_err(|error| format!("failed to write astronomical-ane-model.json: {error}"))?;
@@ -204,6 +222,45 @@ fn package_bundle(invocation: &PackageBonsaiAneInvocation) -> Result<(), String>
         manifest.chunks.len(),
     );
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn package_optional_vision_tower(
+    checkpoint: &mut SourceCheckpoint,
+    model_config: &SourceModelConfig,
+    has_vision_weights: bool,
+    staging_directory: &Path,
+    output_directory: &Path,
+    completed_units: &mut usize,
+    total_units: usize,
+    started: Instant,
+) -> Result<Option<BonsaiAneVisionManifest>, String> {
+    if !has_vision_weights {
+        return Ok(None);
+    }
+    let vision_config = model_config.vision.as_ref().expect("vision config checked");
+    let compiled_vision = with_heartbeat(
+        "compile-vision-tower",
+        *completed_units,
+        total_units,
+        started,
+        || {
+            package_vision_tower(
+                checkpoint,
+                vision_config,
+                staging_directory,
+                output_directory,
+            )
+        },
+    )?;
+    *completed_units += 1;
+    report_progress(
+        "compiled-vision-tower",
+        *completed_units,
+        total_units,
+        started,
+    );
+    Ok(Some(compiled_vision))
 }
 
 fn prepare_staging_directory(output_directory: &Path) -> Result<PathBuf, String> {
@@ -350,6 +407,7 @@ fn build_manifest(
     model_config: &SourceModelConfig,
     context_slots: usize,
     chunks: Vec<BonsaiAneChunkEntry>,
+    vision: Option<BonsaiAneVisionManifest>,
 ) -> BonsaiAneManifest {
     BonsaiAneManifest {
         format_version: BONSAI_ANE_FORMAT_VERSION,
@@ -378,6 +436,7 @@ fn build_manifest(
         output_head_file: "output_head.mlmodelc".to_owned(),
         embed_tokens_file: "embed_tokens.bin".to_owned(),
         chunks,
+        vision,
     }
 }
 
@@ -408,6 +467,9 @@ fn verify_zero_ops_off_ane(
     verify_head_placement(bundle_directory, manifest)?;
     for chunk in &manifest.chunks {
         verify_chunk_placement(bundle_directory, model_config, manifest, chunk, started)?;
+    }
+    if let Some(vision) = &manifest.vision {
+        verify_vision_placement(bundle_directory, vision, started)?;
     }
     Ok(())
 }

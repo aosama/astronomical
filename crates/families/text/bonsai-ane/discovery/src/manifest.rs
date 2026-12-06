@@ -40,6 +40,34 @@ pub struct BonsaiAneChunkEntry {
     pub layer_kinds: Vec<BonsaiAneLayerKind>,
 }
 
+/// Optional pre-compiled pure-ANE Vision Transformer metadata inside the bundle.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BonsaiAneVisionManifest {
+    pub vision_tower_file: String,
+    pub pos_embed_file: String,
+    pub patch_size: usize,
+    pub temporal_patch_size: usize,
+    pub spatial_merge_size: usize,
+    pub in_channels: usize,
+    pub hidden_channels: usize,
+    pub head_count: usize,
+    pub intermediate_channels: usize,
+    pub depth: usize,
+    pub output_channels: usize,
+    pub layer_norm_epsilon: f32,
+    pub position_embedding_grid_side: usize,
+    pub patch_buckets: Vec<usize>,
+    pub image_pad_token_id: u32,
+}
+
+impl BonsaiAneVisionManifest {
+    /// Flattened channel count of one spatiotemporal image patch (`C * T * P * P`).
+    #[must_use]
+    pub const fn patch_input_channels(&self) -> usize {
+        self.in_channels * self.temporal_patch_size * self.patch_size * self.patch_size
+    }
+}
+
 /// Self-describing metadata for a pre-compiled pure-ANE Ternary-Bonsai bundle.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BonsaiAneManifest {
@@ -69,6 +97,8 @@ pub struct BonsaiAneManifest {
     pub output_head_file: String,
     pub embed_tokens_file: String,
     pub chunks: Vec<BonsaiAneChunkEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision: Option<BonsaiAneVisionManifest>,
 }
 
 /// Why a bundle manifest could not be read or accepted.
@@ -195,8 +225,51 @@ impl BonsaiAneManifest {
                 });
             }
         }
+        if let Some(vision) = &self.vision {
+            validate_vision_manifest(vision, self.hidden_channels)?;
+        }
         Ok(())
     }
+}
+
+fn validate_vision_manifest(
+    vision: &BonsaiAneVisionManifest,
+    decoder_hidden_channels: usize,
+) -> Result<(), BonsaiAneManifestError> {
+    validate_single_segment_name(&vision.vision_tower_file)?;
+    validate_single_segment_name(&vision.pos_embed_file)?;
+    let positive_fields = [
+        vision.patch_size,
+        vision.temporal_patch_size,
+        vision.spatial_merge_size,
+        vision.in_channels,
+        vision.hidden_channels,
+        vision.head_count,
+        vision.intermediate_channels,
+        vision.depth,
+        vision.output_channels,
+        vision.position_embedding_grid_side,
+    ];
+    if positive_fields.contains(&0)
+        || !vision.hidden_channels.is_multiple_of(vision.head_count)
+        || vision.output_channels != decoder_hidden_channels
+    {
+        return Err(BonsaiAneManifestError::InvalidField {
+            reason: "vision manifest dimensions are invalid or do not match decoder hidden_channels",
+        });
+    }
+    let merge_area = vision.spatial_merge_size * vision.spatial_merge_size;
+    if vision.patch_buckets.is_empty()
+        || vision
+            .patch_buckets
+            .iter()
+            .any(|&bucket| bucket == 0 || !bucket.is_multiple_of(merge_area))
+    {
+        return Err(BonsaiAneManifestError::InvalidField {
+            reason: "vision patch_buckets must be non-empty multiples of spatial_merge_size^2",
+        });
+    }
+    Ok(())
 }
 
 fn validate_single_segment_name(file_name: &str) -> Result<(), BonsaiAneManifestError> {

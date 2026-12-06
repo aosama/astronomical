@@ -1,0 +1,256 @@
+//! Pure Apple Neural Engine Vision Transformer runner with lazy per-bucket
+//! loading and exact padding-mask isolation.
+//!
+//! Each patch-count bucket (`patches_256`, `patches_576`, `patches_1024`, ...)
+//! is loaded on demand the first time an image selects it, so text-only
+//! sessions spend zero load time and zero memory on the vision tower.
+
+use std::path::{Path, PathBuf};
+
+use super::run_error::DecoderRunError;
+use super::vision_position_table::{VisionPositionTable, write_vision_rotary_tables_fp16};
+use crate::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram};
+use crate::documents::vision_tower::{
+    VISION_ATTENTION_MASK_NAME, VISION_EMBEDDINGS_OUTPUT_NAME, VISION_MASKED_ATTENTION_SCORE,
+    VISION_PATCH_INPUTS_NAME, VISION_POSITION_EMBEDDINGS_NAME, VISION_ROTARY_COSINES_NAME,
+    VISION_ROTARY_SINES_NAME, VisionTowerShape, vision_function_name_for_patches,
+    vision_tower_function_interface,
+};
+use crate::weights::half_precision::f32_to_f16_bits;
+
+struct VisionBucketSlot {
+    patch_count: usize,
+    program: Option<CoreMlGraphProgram>,
+}
+
+/// Runs a pre-compiled `vision_tower.mlmodelc` multifunction bundle on the
+/// Apple Neural Engine, returning row-major fp16 visual embeddings ready to
+/// splice into [`super::stateful_decoder_stack::StatefulDecoderStack`].
+pub struct VisionEncoderRunner {
+    vision_tower_path: PathBuf,
+    shape: VisionTowerShape,
+    compute_units: CoreMlComputeUnits,
+    position_table: VisionPositionTable,
+    buckets: Vec<VisionBucketSlot>,
+}
+
+impl VisionEncoderRunner {
+    /// Opens `vision_pos_embed.bin` and prepares lazy bucket slots for
+    /// `vision_tower.mlmodelc` without loading any Core ML function yet.
+    pub fn open(
+        vision_tower_path: PathBuf,
+        position_table_path: &Path,
+        shape: VisionTowerShape,
+        mut patch_buckets: Vec<usize>,
+        compute_units: CoreMlComputeUnits,
+    ) -> Result<Self, DecoderRunError> {
+        if patch_buckets.is_empty() {
+            return Err(DecoderRunError::Vision(
+                "vision encoder requires at least one patch bucket".to_owned(),
+            ));
+        }
+        patch_buckets.sort_unstable();
+        patch_buckets.dedup();
+        let position_table = VisionPositionTable::read_from_file(position_table_path)?;
+        if position_table.hidden_channels() != shape.hidden_channels {
+            return Err(DecoderRunError::Vision(format!(
+                "vision position table hidden_channels {} does not match tower {}",
+                position_table.hidden_channels(),
+                shape.hidden_channels,
+            )));
+        }
+        let mut buckets = Vec::with_capacity(patch_buckets.len());
+        for patch_count in patch_buckets {
+            buckets.push(VisionBucketSlot {
+                patch_count,
+                program: None,
+            });
+        }
+        Ok(Self {
+            vision_tower_path,
+            shape,
+            compute_units,
+            position_table,
+            buckets,
+        })
+    }
+
+    #[must_use]
+    pub const fn shape(&self) -> VisionTowerShape {
+        self.shape
+    }
+
+    #[must_use]
+    pub fn max_patch_count(&self) -> usize {
+        self.buckets.last().map_or(0, |slot| slot.patch_count)
+    }
+
+    /// Encodes one preprocessed image whose patch rows are laid out as
+    /// `[actual_patches][patch_input_channels]` in Qwen3-VL block-major order.
+    ///
+    /// Returns row-major fp16 embeddings `[actual_patches / merge_area][output_channels]`.
+    pub fn encode_image_patches(
+        &mut self,
+        patch_rows_f32: &[f32],
+        grid_height: usize,
+        grid_width: usize,
+    ) -> Result<Vec<u16>, DecoderRunError> {
+        let actual_patches = grid_height * grid_width;
+        let expected_inputs = actual_patches * self.shape.patch_input_channels;
+        if patch_rows_f32.len() != expected_inputs {
+            return Err(DecoderRunError::Vision(format!(
+                "expected {expected_inputs} patch values for {grid_height}x{grid_width} grid, got {}",
+                patch_rows_f32.len(),
+            )));
+        }
+        let slot_index = self.select_bucket_index(actual_patches)?;
+        let bucket_patches = self.buckets[slot_index].patch_count;
+        let shape = self.shape;
+
+        let patch_buffer = pack_channel_major_patches_fp16(
+            patch_rows_f32,
+            actual_patches,
+            shape.patch_input_channels,
+            bucket_patches,
+        );
+        let mut pos_buffer = vec![0_u16; shape.hidden_channels * bucket_patches];
+        self.position_table.interpolate_channel_major_fp16(
+            grid_height,
+            grid_width,
+            shape.spatial_merge_size,
+            bucket_patches,
+            &mut pos_buffer,
+        )?;
+        let mut cosines = vec![0_u16; shape.head_dimension() * bucket_patches];
+        let mut sines = vec![0_u16; shape.head_dimension() * bucket_patches];
+        write_vision_rotary_tables_fp16(
+            grid_height,
+            grid_width,
+            shape.spatial_merge_size,
+            shape.head_dimension(),
+            bucket_patches,
+            &mut cosines,
+            &mut sines,
+        )?;
+        let mask_buffer = build_attention_mask_fp16(actual_patches, bucket_patches);
+
+        let program = self.ensure_bucket_loaded(slot_index)?;
+        program.write_input(VISION_PATCH_INPUTS_NAME, &patch_buffer)?;
+        program.write_input(VISION_POSITION_EMBEDDINGS_NAME, &pos_buffer)?;
+        program.write_input(VISION_ROTARY_COSINES_NAME, &cosines)?;
+        program.write_input(VISION_ROTARY_SINES_NAME, &sines)?;
+        program.write_input(VISION_ATTENTION_MASK_NAME, &mask_buffer)?;
+        program.predict()?;
+
+        let bucket_merged = bucket_patches / shape.spatial_merge_area();
+        let actual_merged = actual_patches / shape.spatial_merge_area();
+        let mut output_channel_major = vec![0_u16; shape.output_channels * bucket_merged];
+        program.read_output(VISION_EMBEDDINGS_OUTPUT_NAME, &mut output_channel_major)?;
+        Ok(unpack_row_major_visual_embeddings(
+            &output_channel_major,
+            shape.output_channels,
+            bucket_merged,
+            actual_merged,
+        ))
+    }
+
+    /// Loads `bucket_patches` if needed and reports how many operations Core ML
+    /// placed off the Apple Neural Engine.
+    pub fn operations_off_neural_engine_for_bucket(
+        &mut self,
+        bucket_patches: usize,
+    ) -> Result<usize, DecoderRunError> {
+        let Some(slot_index) = self
+            .buckets
+            .iter()
+            .position(|slot| slot.patch_count == bucket_patches)
+        else {
+            return Err(DecoderRunError::Vision(format!(
+                "unknown vision patch bucket {bucket_patches}"
+            )));
+        };
+        let program = self.ensure_bucket_loaded(slot_index)?;
+        Ok(program
+            .placement_report()?
+            .operations_off_neural_engine()
+            .len())
+    }
+
+    fn select_bucket_index(&self, actual_patches: usize) -> Result<usize, DecoderRunError> {
+        for (slot_index, slot) in self.buckets.iter().enumerate() {
+            if slot.patch_count >= actual_patches {
+                return Ok(slot_index);
+            }
+        }
+        Err(DecoderRunError::Vision(format!(
+            "image needs {actual_patches} patches which exceeds maximum vision bucket {}",
+            self.max_patch_count(),
+        )))
+    }
+
+    fn ensure_bucket_loaded(
+        &mut self,
+        slot_index: usize,
+    ) -> Result<&mut CoreMlGraphProgram, DecoderRunError> {
+        let patch_count = self.buckets[slot_index].patch_count;
+        if self.buckets[slot_index].program.is_none() {
+            let interface = vision_tower_function_interface(self.shape, patch_count)
+                .map_err(|error| DecoderRunError::Vision(error.to_string()))?;
+            let function_name = vision_function_name_for_patches(patch_count);
+            let program = CoreMlGraphProgram::load_function(
+                &self.vision_tower_path,
+                Some(&function_name),
+                interface,
+                self.compute_units,
+            )?;
+            self.buckets[slot_index].program = Some(program);
+        }
+        Ok(self.buckets[slot_index]
+            .program
+            .as_mut()
+            .expect("bucket loaded above"))
+    }
+}
+
+fn pack_channel_major_patches_fp16(
+    patch_rows_f32: &[f32],
+    actual_patches: usize,
+    patch_input_channels: usize,
+    bucket_patches: usize,
+) -> Vec<u16> {
+    let mut channel_major = vec![0_u16; patch_input_channels * bucket_patches];
+    for patch_index in 0..actual_patches {
+        let row_start = patch_index * patch_input_channels;
+        for channel_index in 0..patch_input_channels {
+            channel_major[channel_index * bucket_patches + patch_index] =
+                f32_to_f16_bits(patch_rows_f32[row_start + channel_index]);
+        }
+    }
+    channel_major
+}
+
+fn build_attention_mask_fp16(actual_patches: usize, bucket_patches: usize) -> Vec<u16> {
+    let masked_bits = f32_to_f16_bits(VISION_MASKED_ATTENTION_SCORE);
+    let mut mask = vec![masked_bits; bucket_patches];
+    for slot in &mut mask[..actual_patches] {
+        *slot = 0;
+    }
+    mask
+}
+
+fn unpack_row_major_visual_embeddings(
+    channel_major: &[u16],
+    output_channels: usize,
+    bucket_merged: usize,
+    actual_merged: usize,
+) -> Vec<u16> {
+    let mut row_major = vec![0_u16; actual_merged * output_channels];
+    for token_index in 0..actual_merged {
+        let row_start = token_index * output_channels;
+        for channel_index in 0..output_channels {
+            row_major[row_start + channel_index] =
+                channel_major[channel_index * bucket_merged + token_index];
+        }
+    }
+    row_major
+}

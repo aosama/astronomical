@@ -40,10 +40,12 @@ bonsai-ane = { path = "../../crates/families/text/bonsai-ane" }
 bonsai-ane-discovery = { path = "../../crates/families/text/bonsai-ane/discovery" }
 engine-core = { path = "../../crates/engine/engine-core" }
 # The chat request the whole-model journey renders its prompt from.
+image.workspace = true
 ipc-protocol = { path = "../../crates/contracts/ipc-protocol", features = ["test-support"] }
 serde_json.workspace = true
 serial_test.workspace = true
 tempfile = "=3.27.0"
+text-generation = { path = "../../crates/families/text/text-generation" }
 
 # Real-hardware journeys, `#[ignore]`d. `cargo test-neural-engine-journeys` runs
 # each in its own process. CI compiles them and runs only what is not ignored.

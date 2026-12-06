@@ -5,7 +5,7 @@ use std::path::Path;
 
 use bonsai_ane_discovery::{
     BonsaiAneChunkEntry, BonsaiAneLayerKind, BonsaiAneManifest, BonsaiAneManifestError,
-    function_name_for_width,
+    BonsaiAneVisionManifest, function_name_for_width,
 };
 use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram, CoreMlProgramError};
 use neural_engine::decoder_run::packed_ternary_lexicon::{
@@ -15,6 +15,7 @@ use neural_engine::decoder_run::run_error::DecoderRunError;
 use neural_engine::decoder_run::stateful_decoder_stack::{
     StatefulChunk, StatefulChunkBucket, StatefulDecoderStack, StatefulStackConfig,
 };
+use neural_engine::decoder_run::vision_encoder_runner::VisionEncoderRunner;
 use neural_engine::documents::decoder_layer::layer_error::DecoderLayerError;
 use neural_engine::documents::decoder_layer::layer_shape::{
     AttentionMixerShape, DecoderLayerShape, DeltaNetMixerShape,
@@ -23,6 +24,7 @@ use neural_engine::documents::decoder_layer::stateful_decoder::{
     DecoderLayerKind, stateful_chunk_function_interface,
 };
 use neural_engine::documents::gated_delta_layout::GatedDeltaHeads;
+use neural_engine::documents::vision_tower::VisionTowerShape;
 use neural_engine::documents::vocabulary_head::vocabulary_head_interface;
 use thiserror::Error;
 
@@ -46,6 +48,7 @@ pub struct LoadedBonsaiAneModel {
     pub manifest: BonsaiAneManifest,
     pub stack: StatefulDecoderStack,
     pub lexicon: PackedTernaryLexicon,
+    pub vision_encoder: Option<VisionEncoderRunner>,
 }
 
 /// Loads all pre-compiled `.mlmodelc` chunk functions, the vocabulary output
@@ -97,11 +100,38 @@ pub fn load_bonsai_ane_bundle(
         rotary_base: manifest.rotary_base,
     };
     let stack = StatefulDecoderStack::new(chunks, output_head, stack_config)?;
+    let vision_encoder = match &manifest.vision {
+        Some(vision) => Some(open_vision_encoder(bundle_directory, vision)?),
+        None => None,
+    };
     Ok(LoadedBonsaiAneModel {
         manifest,
         stack,
         lexicon,
+        vision_encoder,
     })
+}
+
+fn open_vision_encoder(
+    bundle_directory: &Path,
+    vision: &BonsaiAneVisionManifest,
+) -> Result<VisionEncoderRunner, BonsaiAneLoadError> {
+    let shape = VisionTowerShape::new(
+        vision.patch_input_channels(),
+        vision.hidden_channels,
+        vision.head_count,
+        vision.intermediate_channels,
+        vision.spatial_merge_size,
+        vision.output_channels,
+        vision.layer_norm_epsilon,
+    );
+    Ok(VisionEncoderRunner::open(
+        bundle_directory.join(&vision.vision_tower_file),
+        &bundle_directory.join(&vision.pos_embed_file),
+        shape,
+        vision.patch_buckets.clone(),
+        CoreMlComputeUnits::CpuAndNeuralEngine,
+    )?)
 }
 
 fn load_one_chunk_bucket(
