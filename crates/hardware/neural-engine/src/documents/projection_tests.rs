@@ -208,22 +208,24 @@ fn should_split_the_contraction_into_summed_part_convolutions() {
         encode_ml_program_projection(shape, MlProgramWeights::BlockwiseShiftScale(&weights), 4)
             .expect("program encodes");
 
-    for expected_name in [
-        "contraction_split".as_bytes(),
-        b"activations_part_3",
-        b"weight_part_3",
-        b"partial_projection_3",
-        b"contraction_sum_2",
+    for expected_operation in [
+        b"split".as_slice(),
+        b"constexpr_blockwise_shift_scale",
+        b"conv",
+        b"add",
+        b"projected",
     ] {
-        assert!(contains_subsequence(
-            &contents.model_document,
-            expected_name
-        ));
+        assert!(
+            contains_subsequence(&contents.model_document, expected_operation),
+            "missing {}",
+            String::from_utf8_lossy(expected_operation)
+        );
     }
-    assert!(!contains_subsequence(
-        &contents.model_document,
-        b"contraction_sum_3"
-    ));
+    // 4 parts each append codes (128 B), scales (64 B), offsets (64 B) behind 64-byte headers.
+    assert_eq!(
+        contents.weight_blob_file.len(),
+        64 + 4 * ((64 + 128) + (64 + 64) + (64 + 64))
+    );
 }
 
 #[test]
@@ -238,14 +240,8 @@ fn should_leave_out_the_split_for_a_single_convolution() {
     )
     .expect("program encodes");
 
-    assert!(!contains_subsequence(
-        &contents.model_document,
-        b"contraction_split"
-    ));
-    assert!(!contains_subsequence(
-        &contents.model_document,
-        b"partial_projection"
-    ));
+    assert!(!contains_subsequence(&contents.model_document, b"split"));
+    assert!(!contains_subsequence(&contents.model_document, b"add"));
 }
 
 #[test]
@@ -284,10 +280,8 @@ fn should_store_each_parts_fp16_columns_in_part_order() {
         &contents.weight_blob_file[256..260],
         &[0x00, 0x42, 0x00, 0x44]
     );
-    assert!(contains_subsequence(
-        &contents.model_document,
-        b"partial_projection_1"
-    ));
+    assert!(contains_subsequence(&contents.model_document, b"split"));
+    assert!(contains_subsequence(&contents.model_document, b"add"));
 }
 
 #[test]
@@ -306,7 +300,7 @@ fn should_split_a_lookup_table_program_into_one_table_set_per_part() {
     );
     assert!(contains_subsequence(
         &contents.model_document,
-        b"weight_part_1"
+        b"constexpr_lut_to_dense"
     ));
 }
 

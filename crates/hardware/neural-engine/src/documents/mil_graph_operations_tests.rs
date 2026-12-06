@@ -230,3 +230,72 @@ fn should_refuse_a_parameter_larger_than_int32() {
     );
     assert!(graph.size_scalar_constant(i32::MAX as usize).is_ok());
 }
+
+#[test]
+fn should_split_channels_into_equal_parts_and_skip_single_part_split() {
+    let (mut graph, hidden_states) = graph_with_input(16, 8);
+    let single_parts = graph
+        .split(&hidden_states, 1, 1)
+        .expect("single-part split is a no-op");
+    assert_eq!(single_parts, vec![hidden_states.clone()]);
+    assert_eq!(graph.operation_count(), 0);
+
+    let split_parts = graph
+        .split(&hidden_states, 1, 4)
+        .expect("four equal channel parts");
+    assert_eq!(split_parts.len(), 4);
+    for split_part in &split_parts {
+        assert_eq!(split_part.dimensions(), &[1, 4, 1, 8]);
+    }
+}
+
+#[test]
+fn should_refuse_splitting_into_zero_or_uneven_parts() {
+    let (mut graph, hidden_states) = graph_with_input(16, 8);
+
+    assert!(matches!(
+        graph.split(&hidden_states, 1, 0),
+        Err(MilGraphError::Shape(GraphShapeError::Mismatch { .. }))
+    ));
+    assert!(matches!(
+        graph.split(&hidden_states, 1, 3),
+        Err(MilGraphError::Shape(GraphShapeError::Mismatch { .. }))
+    ));
+    assert!(matches!(
+        graph.split(&hidden_states, 4, 2),
+        Err(MilGraphError::Shape(GraphShapeError::AxisOutOfRange { .. }))
+    ));
+}
+
+#[test]
+fn should_store_small_fp16_weight_blobs_in_the_blob_file() {
+    let (mut graph, hidden_states) = graph_with_input(2, 1);
+    let weight = graph
+        .fp16_weight_blob(&[1, 2, 1, 1], &[0x3c00, 0xc100])
+        .expect("two weights match shape");
+    let projected = graph
+        .convolution(&hidden_states, &weight, [0, 0, 0, 0], 1)
+        .expect("1x1 conv fits");
+    graph.output("projected", &projected).expect("valid output");
+    let (_interface, contents) = graph.finish().expect("valid program");
+
+    assert!(contents.weight_blob_file.len() >= 128 + 4);
+    assert_eq!(
+        &contents.weight_blob_file[128..132],
+        &[0x00, 0x3c, 0x00, 0xc1]
+    );
+}
+
+#[test]
+fn should_refuse_fp16_weight_blob_with_mismatched_element_count() {
+    let mut graph = MilGraph::new();
+
+    assert!(matches!(
+        graph.fp16_weight_blob(&[2, 2, 1, 1], &[0x3c00; 3]),
+        Err(MilGraphError::ConstantValueCount {
+            expected: 4,
+            actual: 3,
+            ..
+        })
+    ));
+}

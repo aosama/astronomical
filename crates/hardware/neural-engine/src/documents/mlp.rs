@@ -14,20 +14,17 @@
 //! Neural Engine runs a 2,048-deep contraction at 18.6 TFLOP/s and a 4,096-deep
 //! one at 9.7 (shape sweep, issue #161).
 
-use crate::documents::mil_operations::{
-    SPECIFICATION_VERSION, convolution_parameter_constants, program,
-};
+use crate::documents::mil_graph::MilGraph;
 use crate::documents::mlp_stages::{
-    GATE_AND_UP_NAME, GATED_NAME, ProjectionStage, StageWeightEncoding,
-    projection_stage_operations, silu_gating_operations, validated_stage_shape,
+    ProjectionStage, StageWeightEncoding, encode_projection_stage, encode_silu_gating,
+    validated_stage_shape,
 };
 use crate::documents::model_interface::{
-    ACTIVATIONS_FEATURE_NAME, ModelDocumentError, PROJECTED_FEATURE_NAME, model_description,
+    ACTIVATIONS_FEATURE_NAME, ModelDocumentError, PROJECTED_FEATURE_NAME,
 };
 use crate::documents::package_layout::MlProgramPackageContents;
+use crate::graph_interface::GraphFeature;
 use crate::program_shape::ProgramShape;
-use crate::wire::protobuf::{append_bytes_field, append_varint_field};
-use crate::wire::weight_blob::WeightBlobFile;
 
 /// The fp16 weights of one MLP, row-major `[output][input]`.
 #[derive(Clone, Copy, Debug)]
@@ -89,44 +86,42 @@ pub fn encode_ml_program_mlp_with_encoding(
         weights.down,
         contraction_part_width,
     )?;
-    let mut weight_blob_file = WeightBlobFile::new();
-    let mut operations = convolution_parameter_constants();
-    operations.extend(projection_stage_operations(
+    let mut graph = MilGraph::new();
+    let activations_feature = GraphFeature::new(
+        ACTIVATIONS_FEATURE_NAME,
+        hidden_channels,
+        shape.token_count(),
+    )
+    .expect("ProgramShape guarantees positive dimensions that fit Core ML");
+    let activations = graph.input(activations_feature);
+    let gate_and_up = encode_projection_stage(
+        &mut graph,
+        &activations,
         &ProjectionStage {
-            stage_name: GATE_AND_UP_NAME,
-            input_name: ACTIVATIONS_FEATURE_NAME,
-            output_name: GATE_AND_UP_NAME,
             shape: gate_and_up_shape,
             fp16_weights: weights.gate_and_up,
             part_count: hidden_channels / contraction_part_width,
             weight_encoding,
         },
-        &mut weight_blob_file,
-    )?);
-    operations.extend(silu_gating_operations(
-        intermediate_channels,
-        shape.token_count(),
-    ));
-    operations.extend(projection_stage_operations(
+    )?;
+    let gated = encode_silu_gating(&mut graph, &gate_and_up);
+    let projected = encode_projection_stage(
+        &mut graph,
+        &gated,
         &ProjectionStage {
-            stage_name: "down",
-            input_name: GATED_NAME,
-            output_name: PROJECTED_FEATURE_NAME,
             shape: down_shape,
             fp16_weights: weights.down,
             part_count: intermediate_channels / contraction_part_width,
             weight_encoding,
         },
-        &mut weight_blob_file,
-    )?);
-    let mut model_document = Vec::new();
-    append_varint_field(&mut model_document, 1, SPECIFICATION_VERSION);
-    append_bytes_field(&mut model_document, 2, &model_description(shape));
-    append_bytes_field(&mut model_document, 502, &program(shape, &operations));
-    Ok(MlProgramPackageContents {
-        model_document,
-        weight_blob_file: weight_blob_file.into_bytes(),
-    })
+    )?;
+    graph
+        .output(PROJECTED_FEATURE_NAME, &projected)
+        .expect("MLP output matches the declared feature shape");
+    let (_interface, package_contents) = graph
+        .finish()
+        .expect("validated MLP graph produces a valid ML Program");
+    Ok(package_contents)
 }
 
 #[cfg(test)]

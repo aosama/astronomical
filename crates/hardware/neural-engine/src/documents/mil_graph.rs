@@ -1,12 +1,12 @@
-//! A typed builder for ML Programs with many inputs, outputs and operations,
-//! such as a whole decoder layer (issue #2900).
+//! A typed builder for ML Programs with one or many inputs, outputs and
+//! operations, shared by single projections, whole MLPs, and whole decoder
+//! layers (issues #2900, #2999).
 //!
-//! The projection and MLP documents are fixed chains written by hand. A decoder
-//! layer has hundreds of operations, so this builder hands out typed values,
-//! writes each operation's parameter constants itself, works out every output
-//! shape (see `mil_graph_shapes`) and keeps the weights in one blob file. The
-//! operations live in `mil_graph_operations`; this file holds the program's
-//! envelope, its constants and its inputs and outputs.
+//! This builder hands out typed values, writes each operation's parameter
+//! constants itself, works out every output shape (see `mil_graph_shapes`) and
+//! keeps the weights in one blob file. The operations live in
+//! `mil_graph_operations`; this file holds the program's envelope, its
+//! constants and its inputs and outputs.
 
 use thiserror::Error;
 
@@ -230,21 +230,34 @@ impl MilGraph {
         dimensions: &[usize],
         fp16_values: &[u16],
     ) -> Result<GraphValue, MilGraphError> {
-        let expected_element_count: usize = dimensions.iter().product();
-        if fp16_values.len() != expected_element_count {
-            return Err(MilGraphError::ConstantValueCount {
-                dimensions: dimensions.to_vec(),
-                expected: expected_element_count,
-                actual: fp16_values.len(),
-            });
+        let expected_element_count = validated_constant_element_count(dimensions, fp16_values)?;
+        if expected_element_count <= LARGEST_IMMEDIATE_ELEMENT_COUNT {
+            let constant_name = self.fresh_name();
+            self.operations.push(constant_operation(
+                &constant_name,
+                &fp16_tensor_value(fp16_values, dimensions),
+                MilDataType::Float16,
+                dimensions,
+            ));
+            return Ok(GraphValue::new(
+                constant_name,
+                MilDataType::Float16,
+                dimensions.to_vec(),
+            ));
         }
+        self.fp16_weight_blob(dimensions, fp16_values)
+    }
+
+    /// An fp16 weight tensor stored in the weight blob file regardless of size.
+    pub fn fp16_weight_blob(
+        &mut self,
+        dimensions: &[usize],
+        fp16_values: &[u16],
+    ) -> Result<GraphValue, MilGraphError> {
+        validated_constant_element_count(dimensions, fp16_values)?;
         let constant_name = self.fresh_name();
-        let encoded_value = if expected_element_count <= LARGEST_IMMEDIATE_ELEMENT_COUNT {
-            fp16_tensor_value(fp16_values, dimensions)
-        } else {
-            let blob_offset = self.weight_blob_file.append_fp16(fp16_values);
-            weight_blob_value(MilDataType::Float16, dimensions, blob_offset)
-        };
+        let blob_offset = self.weight_blob_file.append_fp16(fp16_values);
+        let encoded_value = weight_blob_value(MilDataType::Float16, dimensions, blob_offset);
         self.operations.push(constant_operation(
             &constant_name,
             &encoded_value,
@@ -329,6 +342,21 @@ impl MilGraph {
     pub(crate) fn push_operation(&mut self, encoded_operation: Vec<u8>) {
         self.operations.push(encoded_operation);
     }
+}
+
+fn validated_constant_element_count(
+    dimensions: &[usize],
+    fp16_values: &[u16],
+) -> Result<usize, MilGraphError> {
+    let expected_element_count: usize = dimensions.iter().product();
+    if fp16_values.len() != expected_element_count {
+        return Err(MilGraphError::ConstantValueCount {
+            dimensions: dimensions.to_vec(),
+            expected: expected_element_count,
+            actual: fp16_values.len(),
+        });
+    }
+    Ok(expected_element_count)
 }
 
 fn int32_parameter(size: usize) -> Result<i32, MilGraphError> {

@@ -1,7 +1,7 @@
 use super::{
     GraphShapeError, broadcast_dimensions, concatenated_dimensions, convolution_dimensions,
     matmul_dimensions, reduced_dimensions, reshaped_dimensions, resolved_axis, sliced_dimensions,
-    transposed_dimensions,
+    split_dimensions, transposed_dimensions,
 };
 
 #[test]
@@ -142,4 +142,36 @@ fn should_size_a_grouped_pointwise_convolution() {
 fn should_refuse_a_convolution_whose_groups_do_not_divide_the_channels() {
     assert!(convolution_dimensions("conv", &[1, 10, 1, 8], &[10, 3, 1, 1], [0; 4], 3).is_err());
     assert!(convolution_dimensions("conv", &[1, 10, 1, 8], &[10, 10, 1, 1], [0; 4], 0).is_err());
+}
+
+#[test]
+fn should_split_an_axis_into_equal_parts() {
+    assert_eq!(
+        split_dimensions("split", &[1, 16, 1, 8], 1, 4),
+        Ok(vec![1, 4, 1, 8])
+    );
+    assert_eq!(
+        split_dimensions("split", &[1, 16, 1, 8], 1, 1),
+        Ok(vec![1, 16, 1, 8])
+    );
+}
+
+#[test]
+fn should_refuse_invalid_split_axes_and_uneven_split_counts() {
+    assert!(matches!(
+        split_dimensions("split", &[1, 16, 1, 8], 4, 2),
+        Err(GraphShapeError::AxisOutOfRange {
+            axis: 4,
+            rank: 4,
+            ..
+        })
+    ));
+    assert!(matches!(
+        split_dimensions("split", &[1, 16, 1, 8], 1, 0),
+        Err(GraphShapeError::Mismatch { .. })
+    ));
+    assert!(matches!(
+        split_dimensions("split", &[1, 16, 1, 8], 1, 3),
+        Err(GraphShapeError::Mismatch { .. })
+    ));
 }

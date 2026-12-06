@@ -70,6 +70,7 @@ fn should_refuse_an_empty_model_path_when_loading_a_graph() {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[allow(unsafe_code)]
 fn should_refuse_invalid_utf8_model_path_in_graph_load_without_crashing() {
     use std::ffi::c_char;
 

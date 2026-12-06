@@ -42,18 +42,18 @@ fn should_write_the_gated_chain_with_each_contraction_split_into_parts() {
     )
     .expect("the MLP encodes");
 
-    for expected_name in [
-        b"sigmoid".as_slice(),
-        b"gate_silu",
-        b"gated",
-        b"gate_and_up_partial_1",
-        b"down_partial_3",
-        b"down_sum_2",
+    for expected_operation in [
+        b"split".as_slice(),
+        b"conv",
+        b"add",
+        b"sigmoid",
+        b"mul",
+        b"projected",
     ] {
         assert!(
-            contains_subsequence(&package.model_document, expected_name),
+            contains_subsequence(&package.model_document, expected_operation),
             "missing {}",
-            String::from_utf8_lossy(expected_name)
+            String::from_utf8_lossy(expected_operation)
         );
     }
 }
@@ -88,10 +88,7 @@ fn should_write_one_convolution_per_stage_when_a_part_spans_the_whole_contractio
     )
     .expect("the MLP encodes");
 
-    assert!(!contains_subsequence(
-        &package.model_document,
-        b"down_partial"
-    ));
+    assert!(!contains_subsequence(&package.model_document, b"add"));
     assert!(contains_subsequence(&package.model_document, b"sigmoid"));
 }
 

@@ -195,6 +195,34 @@ pub fn sliced_dimensions(
     Ok(size.to_vec())
 }
 
+/// `split` into `split_count` equal parts along `axis`.
+pub fn split_dimensions(
+    operation: &str,
+    dimensions: &[usize],
+    axis: usize,
+    split_count: usize,
+) -> Result<Vec<usize>, GraphShapeError> {
+    if axis >= dimensions.len() {
+        return Err(GraphShapeError::AxisOutOfRange {
+            operation: operation.to_owned(),
+            axis: i32::try_from(axis).unwrap_or(i32::MAX),
+            rank: dimensions.len(),
+        });
+    }
+    if split_count == 0 || !dimensions[axis].is_multiple_of(split_count) {
+        return Err(mismatch(
+            operation,
+            &format!(
+                "axis {axis} of length {} does not divide into {split_count} equal parts",
+                dimensions[axis]
+            ),
+        ));
+    }
+    let mut part_dimensions = dimensions.to_vec();
+    part_dimensions[axis] /= split_count;
+    Ok(part_dimensions)
+}
+
 /// `concat` along `axis`; every other axis must agree.
 pub fn concatenated_dimensions(
     operation: &str,

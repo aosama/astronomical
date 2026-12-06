@@ -7,7 +7,7 @@
 
 use thiserror::Error;
 
-use crate::graph_interface::GraphInterface;
+use crate::graph_interface::{GraphFeature, GraphInterface};
 use crate::program_shape::ProgramShape;
 use crate::wire::protobuf::{append_bytes_field, append_string_field, append_varint_field};
 
@@ -63,30 +63,31 @@ pub enum ModelDocumentError {
     },
 }
 
+/// The single-feature `activations` -> `projected` interface shared by
+/// projection and whole-MLP programs.
+#[must_use]
+pub(crate) fn single_projection_interface(shape: ProgramShape) -> GraphInterface {
+    let activations = GraphFeature::new(
+        ACTIVATIONS_FEATURE_NAME,
+        shape.input_channels(),
+        shape.token_count(),
+    )
+    .expect("ProgramShape guarantees positive dimensions that fit Core ML");
+    let projected = GraphFeature::new(
+        PROJECTED_FEATURE_NAME,
+        shape.output_channels(),
+        shape.token_count(),
+    )
+    .expect("ProgramShape guarantees positive dimensions that fit Core ML");
+    GraphInterface::new(vec![activations], vec![projected])
+        .expect("activations and projected are distinct non-empty features")
+}
+
 /// The `ModelDescription` declaring the fp16 `activations` input and
 /// `projected` output.
 #[must_use]
 pub fn model_description(shape: ProgramShape) -> Vec<u8> {
-    let mut description = Vec::new();
-    append_bytes_field(
-        &mut description,
-        1,
-        &fp16_feature(
-            ACTIVATIONS_FEATURE_NAME,
-            shape.input_channels(),
-            shape.token_count(),
-        ),
-    );
-    append_bytes_field(
-        &mut description,
-        10,
-        &fp16_feature(
-            PROJECTED_FEATURE_NAME,
-            shape.output_channels(),
-            shape.token_count(),
-        ),
-    );
-    description
+    graph_model_description(&single_projection_interface(shape))
 }
 
 /// The `ModelDescription` of a graph program: every input, then every output, as

@@ -1,19 +1,14 @@
-// Core ML bridge for programs with many named inputs and outputs (issue #2900).
+// Unified Core ML bridge for single-feature and many-feature programs
+// (issues #161, #2900, #2999).
 //
-// Unlike the projection bridge, this one has no in-flight guard: it offers no
-// asynchronous prediction, and the Rust owner takes `&mut self` for every call,
-// so two calls on one program can never overlap.
-//
-// The projection bridge in core_ml_bridge.m serves a program with one
-// `activations` input and one `projected` output. A whole decoder layer needs
-// more: the hidden states, its recurrent state, its key/value store and a mask
-// come in, and the new hidden states and new state go out. Every feature here
-// is still an fp16 [1, channels, 1, width] tensor on its own IOSurface, the
-// layout the Neural Engine reads and writes without a conversion.
+// Only public Core ML API is used. Every input and output feature is an fp16
+// [1, channels, 1, width] tensor backed by its own IOSurface, the layout the
+// Neural Engine reads and writes directly without host conversions.
 //
 // The program is an Objective-C object handed to Rust as a retained opaque
-// pointer, so ARC owns the model, its surfaces' wrappers and the feature
-// dictionaries; only the CVPixelBuffers need releasing by hand.
+// pointer, so ARC owns the model, its surface wrappers, its feature
+// dictionaries and its asynchronous prediction queue; only the CVPixelBuffers
+// need releasing by hand.
 
 #import "core_ml_common.h"
 
@@ -48,10 +43,35 @@
 @property(nonatomic, strong) MLPredictionOptions *predictionOptions;
 @property(nonatomic) double compileSeconds;
 @property(nonatomic) double modelLoadSeconds;
+// Asynchronous prediction: one serial queue per program, so a started
+// prediction runs off the caller's thread while the caller drives MLX.
+@property(nonatomic, strong) dispatch_queue_t predictionQueue;
+@property(nonatomic, strong) dispatch_semaphore_t predictionFinished;
+@property(nonatomic) int32_t predictionInFlight;
+// Written on the prediction queue before signaling predictionFinished and read
+// only after waiting on that semaphore, so accesses never overlap.
+@property(nonatomic, copy) NSString *asynchronousError;
+@property(nonatomic) int32_t asynchronousStatus;
+@property(nonatomic) uint64_t asynchronousElapsedNanoseconds;
 @end
 
 @implementation AstronomicalGraphProgram
+- (instancetype)init {
+  self = [super init];
+  if (self != nil) {
+    _predictionQueue =
+        dispatch_queue_create("astronomical.core-ml.program", DISPATCH_QUEUE_SERIAL);
+    _predictionFinished = dispatch_semaphore_create(0);
+  }
+  return self;
+}
+
 - (void)dealloc {
+  // A prediction still running would write into surfaces about to be freed.
+  if (_predictionInFlight) {
+    dispatch_semaphore_wait(_predictionFinished, DISPATCH_TIME_FOREVER);
+    _predictionInFlight = 0;
+  }
   // A compiled copy made from a package belongs to this program alone.
   if (_compiledModelUrl != nil) {
     [[NSFileManager defaultManager] removeItemAtURL:_compiledModelUrl error:nil];
@@ -158,6 +178,9 @@ static int32_t astronomical_graph_bind_features(AstronomicalGraphProgram *progra
 
 static int32_t astronomical_graph_load_model(AstronomicalGraphProgram *program, NSURL *model_url,
                                              int32_t compute_units_code, NSError **error_out) {
+  // An already compiled program belongs to whoever kept it, so it is loaded
+  // where it is and `compiledModelUrl` stays nil: release must not remove a
+  // copy held in the `astro_neural_engine_program_cache`.
   NSURL *compiled_url = model_url;
   if (![model_url.pathExtension isEqualToString:@"mlmodelc"]) {
     CFAbsoluteTime compile_started_at = CFAbsoluteTimeGetCurrent();
@@ -224,6 +247,14 @@ static AstronomicalGraphFeature *astronomical_graph_feature_at(
   return expected_count == element_count ? feature : nil;
 }
 
+static AstronomicalGraphFeature *astronomical_graph_output_at(
+    AstronomicalGraphProgram *program, int32_t output_index) {
+  if (output_index < 0 || (NSUInteger)output_index >= program.outputs.count) {
+    return nil;
+  }
+  return program.outputs[(NSUInteger)output_index];
+}
+
 int32_t astronomical_core_ml_graph_write_input(void *program_handle, int32_t input_index,
                                                const uint16_t *fp16_values,
                                                uint64_t element_count) {
@@ -231,6 +262,9 @@ int32_t astronomical_core_ml_graph_write_input(void *program_handle, int32_t inp
     return -1;
   }
   AstronomicalGraphProgram *program = (__bridge AstronomicalGraphProgram *)program_handle;
+  if (program.predictionInFlight) {
+    return -1;
+  }
   AstronomicalGraphFeature *input =
       astronomical_graph_feature_at(program.inputs, input_index, element_count);
   if (input == nil) {
@@ -240,12 +274,15 @@ int32_t astronomical_core_ml_graph_write_input(void *program_handle, int32_t inp
                                         input.width, 1);
 }
 
-int32_t astronomical_core_ml_graph_read_output(void *program_handle, int32_t output_index,
+int32_t astronomical_core_ml_graph_read_output(const void *program_handle, int32_t output_index,
                                                uint16_t *fp16_values, uint64_t element_count) {
   if (program_handle == NULL || fp16_values == NULL) {
     return -1;
   }
   AstronomicalGraphProgram *program = (__bridge AstronomicalGraphProgram *)program_handle;
+  if (program.predictionInFlight) {
+    return -1;
+  }
   AstronomicalGraphFeature *output =
       astronomical_graph_feature_at(program.outputs, output_index, element_count);
   if (output == nil) {
@@ -255,39 +292,185 @@ int32_t astronomical_core_ml_graph_read_output(void *program_handle, int32_t out
                                         output.width, 0);
 }
 
+int32_t astronomical_core_ml_graph_lock_output(const void *program_handle, int32_t output_index,
+                                               const void **base_address,
+                                               uint64_t *bytes_per_row) {
+  if (program_handle == NULL || base_address == NULL || bytes_per_row == NULL) {
+    return -1;
+  }
+  AstronomicalGraphProgram *program = (__bridge AstronomicalGraphProgram *)program_handle;
+  if (program.predictionInFlight) {
+    return -1;
+  }
+  AstronomicalGraphFeature *output = astronomical_graph_output_at(program, output_index);
+  if (output == nil) {
+    return -1;
+  }
+  if (CVPixelBufferLockBaseAddress(output.surface, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+    return -1;
+  }
+  *base_address = CVPixelBufferGetBaseAddress(output.surface);
+  *bytes_per_row = (uint64_t)CVPixelBufferGetBytesPerRow(output.surface);
+  return 0;
+}
+
+void astronomical_core_ml_graph_unlock_output(const void *program_handle, int32_t output_index) {
+  if (program_handle == NULL) {
+    return;
+  }
+  AstronomicalGraphProgram *program = (__bridge AstronomicalGraphProgram *)program_handle;
+  AstronomicalGraphFeature *output = astronomical_graph_output_at(program, output_index);
+  if (output == nil) {
+    return;
+  }
+  CVPixelBufferUnlockBaseAddress(output.surface, kCVPixelBufferLock_ReadOnly);
+}
+
+static int32_t astronomical_run_graph_prediction(AstronomicalGraphProgram *program,
+                                                 uint64_t *elapsed_nanoseconds,
+                                                 NSError **error_out) {
+  uint64_t started_at = astronomical_monotonic_nanoseconds();
+  id<MLFeatureProvider> prediction = [program.model predictionFromFeatures:program.inputFeatures
+                                                                   options:program.predictionOptions
+                                                                     error:error_out];
+  *elapsed_nanoseconds = astronomical_monotonic_nanoseconds() - started_at;
+  if (prediction == nil) {
+    return -1;
+  }
+  // Core ML may decline an output backing and hand back an array of its own;
+  // reading the surface would then return the previous prediction's values.
+  for (AstronomicalGraphFeature *output in program.outputs) {
+    MLMultiArray *returned_array =
+        [prediction featureValueForName:output.featureName].multiArrayValue;
+    if (returned_array == nil || returned_array.pixelBuffer != output.surface) {
+      *error_out = astronomical_bridge_error(
+          [NSString stringWithFormat:@"Core ML did not write %@ into its surface",
+                                     output.featureName]);
+      return -1;
+    }
+  }
+  return 0;
+}
+
 int32_t astronomical_core_ml_graph_predict(void *program_handle, uint64_t *elapsed_nanoseconds,
                                            char *error_message, uint32_t error_capacity) {
   if (program_handle == NULL || elapsed_nanoseconds == NULL) {
     astronomical_copy_error(error_message, error_capacity, @"invalid prediction arguments");
     return -1;
   }
+  AstronomicalGraphProgram *program = (__bridge AstronomicalGraphProgram *)program_handle;
+  if (program.predictionInFlight) {
+    astronomical_copy_error(error_message, error_capacity, @"a prediction is already in flight");
+    return -1;
+  }
   @autoreleasepool {
-    AstronomicalGraphProgram *program = (__bridge AstronomicalGraphProgram *)program_handle;
     NSError *error = nil;
-    uint64_t started_at = astronomical_monotonic_nanoseconds();
-    id<MLFeatureProvider> prediction = [program.model predictionFromFeatures:program.inputFeatures
-                                                                     options:program.predictionOptions
-                                                                       error:&error];
-    *elapsed_nanoseconds = astronomical_monotonic_nanoseconds() - started_at;
-    if (prediction == nil) {
+    if (astronomical_run_graph_prediction(program, elapsed_nanoseconds, &error) != 0) {
       astronomical_copy_error(error_message, error_capacity,
                               error.localizedDescription ?: @"Core ML prediction failed");
       return -1;
     }
-    // Core ML may decline an output backing and hand back an array of its own;
-    // reading the surface would then return the previous prediction's values.
-    for (AstronomicalGraphFeature *output in program.outputs) {
-      MLMultiArray *returned_array =
-          [prediction featureValueForName:output.featureName].multiArrayValue;
-      if (returned_array.pixelBuffer != output.surface) {
-        astronomical_copy_error(
-            error_message, error_capacity,
-            [NSString stringWithFormat:@"Core ML did not write %@ into its surface",
-                                       output.featureName]);
-        return -1;
-      }
-    }
     return 0;
+  }
+}
+
+// Runs on the program's serial queue; dispatch_async_f takes a plain C function
+// and a context pointer, so no block is needed here.
+static void astronomical_run_asynchronous_graph_prediction(void *context) {
+  AstronomicalGraphProgram *program = (__bridge AstronomicalGraphProgram *)context;
+  @autoreleasepool {
+    NSError *error = nil;
+    uint64_t elapsed_nanoseconds = 0;
+    program.asynchronousError = nil;
+    program.asynchronousStatus =
+        astronomical_run_graph_prediction(program, &elapsed_nanoseconds, &error);
+    program.asynchronousElapsedNanoseconds = elapsed_nanoseconds;
+    if (program.asynchronousStatus != 0) {
+      program.asynchronousError = error.localizedDescription ?: @"Core ML prediction failed";
+    }
+  }
+  dispatch_semaphore_signal(program.predictionFinished);
+}
+
+int32_t astronomical_core_ml_graph_begin_predict(void *program_handle) {
+  if (program_handle == NULL) {
+    return -1;
+  }
+  AstronomicalGraphProgram *program = (__bridge AstronomicalGraphProgram *)program_handle;
+  if (program.predictionInFlight || program.predictionQueue == nil
+      || program.predictionFinished == nil) {
+    return -1;
+  }
+  program.predictionInFlight = 1;
+  dispatch_async_f(program.predictionQueue, program_handle,
+                   astronomical_run_asynchronous_graph_prediction);
+  return 0;
+}
+
+// Returns 0 when the started prediction succeeded, -1 when it failed, and -2
+// when it is still running after the timeout (it stays in flight).
+int32_t astronomical_core_ml_graph_finish_predict(void *program_handle,
+                                                  uint64_t timeout_nanoseconds,
+                                                  uint64_t *elapsed_nanoseconds) {
+  if (program_handle == NULL || elapsed_nanoseconds == NULL) {
+    return -1;
+  }
+  AstronomicalGraphProgram *program = (__bridge AstronomicalGraphProgram *)program_handle;
+  if (!program.predictionInFlight) {
+    return -1;
+  }
+  // A timeout beyond the signed range means "wait without limit"; casting it
+  // would wrap negative and time out immediately.
+  dispatch_time_t deadline = timeout_nanoseconds > (uint64_t)INT64_MAX
+                                 ? DISPATCH_TIME_FOREVER
+                                 : dispatch_time(DISPATCH_TIME_NOW, (int64_t)timeout_nanoseconds);
+  if (dispatch_semaphore_wait(program.predictionFinished, deadline) != 0) {
+    return -2;
+  }
+  program.predictionInFlight = 0;
+  *elapsed_nanoseconds = program.asynchronousElapsedNanoseconds;
+  return program.asynchronousStatus;
+}
+
+void astronomical_core_ml_graph_copy_asynchronous_error(const void *program_handle,
+                                                        char *error_buffer,
+                                                        uint32_t error_capacity) {
+  if (program_handle == NULL || error_buffer == NULL || error_capacity == 0) {
+    return;
+  }
+  AstronomicalGraphProgram *program = (__bridge AstronomicalGraphProgram *)program_handle;
+  astronomical_copy_error(error_buffer, error_capacity,
+                          program.asynchronousError ?: @"Core ML prediction failed");
+}
+
+int32_t astronomical_core_ml_graph_compiled_model_path(const void *program_handle,
+                                                       char *path_buffer, uint32_t path_capacity) {
+  if (program_handle == NULL || path_buffer == NULL || path_capacity == 0) {
+    return -1;
+  }
+  AstronomicalGraphProgram *program = (__bridge AstronomicalGraphProgram *)program_handle;
+  if (program.compiledModelUrl == nil) {
+    return -1;
+  }
+  const char *compiled_path = program.compiledModelUrl.fileSystemRepresentation;
+  if (compiled_path == NULL || strlen(compiled_path) >= path_capacity) {
+    return -1;
+  }
+  strlcpy(path_buffer, compiled_path, path_capacity);
+  return 0;
+}
+
+void astronomical_core_ml_graph_discard_compiled_model(void *program_handle) {
+  if (program_handle == NULL) {
+    return;
+  }
+  @autoreleasepool {
+    AstronomicalGraphProgram *program = (__bridge AstronomicalGraphProgram *)program_handle;
+    if (program.compiledModelUrl == nil) {
+      return;
+    }
+    [[NSFileManager defaultManager] removeItemAtURL:program.compiledModelUrl error:nil];
+    program.compiledModelUrl = nil;
   }
 }
 
@@ -305,8 +488,8 @@ static const char *astronomical_placement_label(int32_t placement) {
 }
 
 // One line per operation that does work:
-// "<preferred device>\t<neural engine supported 0|1>\t<cost>\t<operator>\t<output>".
-// Whether the Neural Engine could run an operation is reported apart from where
+// "<preferred device>\t<neural engine supported 0|1>\t<gpu supported 0|1>\t<cpu supported 0|1>\t<cost>\t<operator>\t<output>".
+// Whether each compute device can run an operation is reported apart from where
 // Core ML put it, because Core ML also keeps work the Neural Engine supports on
 // the CPU when it judges the program too small to be worth the trip.
 // `const` and `constexpr_*` operations report no usage and are left out, as
@@ -328,15 +511,19 @@ static NSString *astronomical_graph_placement_lines(MLComputePlan *plan) {
     MLComputePlanCost *cost = [plan estimatedCostOfMLProgramOperation:operation];
     NSString *output_name = operation.outputs.firstObject.name ?: @"";
     int neural_engine_supported = 0;
+    int gpu_supported = 0;
+    int cpu_supported = 0;
     for (id<MLComputeDeviceProtocol> device in usage.supportedComputeDevices) {
-      neural_engine_supported |=
-          astronomical_placement_of_device(device) == ASTRONOMICAL_PLACEMENT_NEURAL_ENGINE;
+      int32_t device_placement = astronomical_placement_of_device(device);
+      neural_engine_supported |= device_placement == ASTRONOMICAL_PLACEMENT_NEURAL_ENGINE;
+      gpu_supported |= device_placement == ASTRONOMICAL_PLACEMENT_GPU;
+      cpu_supported |= device_placement == ASTRONOMICAL_PLACEMENT_CPU;
     }
-    [report appendFormat:@"%s\t%d\t%.6f\t%@\t%@\n",
+    [report appendFormat:@"%s\t%d\t%d\t%d\t%.6f\t%@\t%@\n",
                          astronomical_placement_label(
                              astronomical_placement_of_device(usage.preferredComputeDevice)),
-                         neural_engine_supported, cost == nil ? 0.0 : cost.weight,
-                         operation.operatorName, output_name];
+                         neural_engine_supported, gpu_supported, cpu_supported,
+                         cost == nil ? 0.0 : cost.weight, operation.operatorName, output_name];
   }
   return report;
 }
@@ -379,13 +566,13 @@ int32_t astronomical_core_ml_graph_placement_report(void *program_handle, char *
   }
 }
 
-double astronomical_core_ml_graph_compile_seconds(void *program_handle) {
+double astronomical_core_ml_graph_compile_seconds(const void *program_handle) {
   return program_handle == NULL
              ? 0.0
              : ((__bridge AstronomicalGraphProgram *)program_handle).compileSeconds;
 }
 
-double astronomical_core_ml_graph_model_load_seconds(void *program_handle) {
+double astronomical_core_ml_graph_model_load_seconds(const void *program_handle) {
   return program_handle == NULL
              ? 0.0
              : ((__bridge AstronomicalGraphProgram *)program_handle).modelLoadSeconds;

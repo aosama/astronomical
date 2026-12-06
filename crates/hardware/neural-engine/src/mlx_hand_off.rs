@@ -5,6 +5,9 @@
 //! This is the crate's only MLX-facing code, and it holds the raw MLX calls so
 //! that serving, which denies unsafe code, can stay safe.
 
+// Bridges MLX C array storage pointers and locked Core ML IOSurfaces.
+#![allow(unsafe_code)]
+
 use std::ffi::c_void;
 
 use mlx_bridge::{MlxArray, MlxBindingsContext, MlxCError, MlxDtype, raw};

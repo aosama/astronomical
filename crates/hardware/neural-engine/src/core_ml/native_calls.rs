@@ -1,6 +1,9 @@
 //! The steps every bridge owner repeats around a foreign call: a path made safe
 //! to hand over, a returned handle checked, and a timed prediction read back.
 
+// Invokes foreign Core ML prediction entry points through validated pointers.
+#![allow(unsafe_code)]
+
 use std::ffi::{CString, c_char};
 use std::path::Path;
 use std::ptr::NonNull;

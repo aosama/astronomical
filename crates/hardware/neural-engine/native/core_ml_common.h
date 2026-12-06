@@ -1,9 +1,5 @@
-// Helpers both Core ML bridges share: the single-feature projection bridge
-// (core_ml_bridge.m) and the many-feature graph bridge (core_ml_graph_bridge.m).
-//
-// They live in one file so compiling a model, mapping compute units, reading a
-// compute plan and moving fp16 rows in and out of an IOSurface are written once;
-// each bridge keeps only the bookkeeping of its own program shape.
+// Shared Core ML bridge helpers and standalone utilities (compute device
+// inventory and ahead-of-time model compilation) used by core_ml_graph_bridge.m.
 
 #ifndef ASTRONOMICAL_CORE_ML_COMMON_H
 #define ASTRONOMICAL_CORE_ML_COMMON_H
@@ -19,6 +15,13 @@ enum {
   ASTRONOMICAL_PLACEMENT_GPU = 2,
   ASTRONOMICAL_PLACEMENT_NEURAL_ENGINE = 3,
 };
+
+typedef struct {
+  int32_t neural_engine_count;
+  int32_t neural_engine_core_count;
+  int32_t gpu_count;
+  int32_t cpu_count;
+} AstronomicalComputeDeviceReport;
 
 uint64_t astronomical_monotonic_nanoseconds(void);
 
@@ -47,5 +50,10 @@ MLMultiArray *astronomical_channels_by_tokens_array(CVPixelBufferRef pixel_buffe
 int32_t astronomical_copy_surface_rows(CVPixelBufferRef pixel_buffer, uint16_t *host_values,
                                        int32_t row_count, int32_t column_count,
                                        int32_t copy_into_surface);
+
+int32_t astronomical_core_ml_report_compute_devices(AstronomicalComputeDeviceReport *report);
+
+int32_t astronomical_core_ml_compile_model_to(const char *package_path, const char *destination_path,
+                                              char *error_message, uint32_t error_capacity);
 
 #endif

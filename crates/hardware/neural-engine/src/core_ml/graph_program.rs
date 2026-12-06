@@ -1,25 +1,27 @@
-//! A program with many named fp16 inputs and outputs, such as a whole decoder
-//! layer, loaded into Core ML for chosen compute units (issue #2900).
+//! A Core ML program with one or many named fp16 inputs and outputs, loaded for
+//! chosen compute units (issues #2900, #2999).
 //!
-//! Unlike [`super::CoreMlProgram`], which serves one projection with one input and
-//! one output, this owner binds an IOSurface to every feature of a
-//! [`GraphInterface`] and names each operation's placement on request.
+//! This owner binds an IOSurface to every feature of a [`GraphInterface`],
+//! validates the model's declared interface at load time, and exposes
+//! synchronous or asynchronous prediction, zero-copy output locking, compiled
+//! model file management, and per-operation `MLComputePlan` reporting.
+
+// Owns and drives a native Core ML graph handle across C FFI.
+#![allow(unsafe_code)]
 
 use std::ffi::{CString, c_char};
 use std::path::Path;
 use std::ptr::NonNull;
-use std::time::Duration;
 
 use super::compute_units::CoreMlComputeUnits;
 use super::error::{CoreMlProgramError, NATIVE_ERROR_CAPACITY, nul_terminated_text};
 use super::graph_placement::GraphPlacementReport;
-use super::native_calls::{loaded_handle, native_path_text, timed_native_prediction};
+use super::native_calls::{loaded_handle, native_path_text};
 use crate::core_ml::ffi::{
     NativeCoreMlGraphProgram, astronomical_core_ml_graph_compile_seconds,
     astronomical_core_ml_graph_load, astronomical_core_ml_graph_model_load_seconds,
-    astronomical_core_ml_graph_placement_report, astronomical_core_ml_graph_predict,
-    astronomical_core_ml_graph_read_output, astronomical_core_ml_graph_release,
-    astronomical_core_ml_graph_write_input,
+    astronomical_core_ml_graph_placement_report, astronomical_core_ml_graph_read_output,
+    astronomical_core_ml_graph_release, astronomical_core_ml_graph_write_input,
 };
 use crate::graph_interface::GraphInterface;
 
@@ -35,14 +37,18 @@ pub struct GraphLoadPhaseSeconds {
 }
 
 pub struct CoreMlGraphProgram {
-    native_program: NonNull<NativeCoreMlGraphProgram>,
-    interface: GraphInterface,
+    pub(super) native_program: NonNull<NativeCoreMlGraphProgram>,
+    pub(super) interface: GraphInterface,
+    /// An asynchronous prediction never returned within its timeout, so the
+    /// native program is still in flight and must not be released. Leaking it
+    /// is far safer than freeing active IOSurfaces or hanging a request.
+    pub(super) is_abandoned: bool,
 }
 
 // SAFETY: the handle has one owner and moves between threads with it; Core ML
-// models have no thread affinity, and every call takes this owner by reference
-// or by mutable reference, so calls cannot overlap without `Sync`, which this
-// type does not implement.
+// models and the bridge's serial dispatch queue have no thread affinity, and
+// every call takes this owner by reference or mutable reference, so calls
+// cannot overlap without `Sync`, which this type does not implement.
 unsafe impl Send for CoreMlGraphProgram {}
 
 impl std::fmt::Debug for CoreMlGraphProgram {
@@ -99,6 +105,7 @@ impl CoreMlGraphProgram {
         Ok(Self {
             native_program: loaded_handle(native_program, &native_error)?,
             interface,
+            is_abandoned: false,
         })
     }
 
@@ -140,7 +147,7 @@ impl CoreMlGraphProgram {
 
     /// Copies the named output's surface, channel-major, into `fp16_values`.
     pub fn read_output(
-        &mut self,
+        &self,
         name: &str,
         fp16_values: &mut [u16],
     ) -> Result<(), CoreMlProgramError> {
@@ -152,10 +159,12 @@ impl CoreMlGraphProgram {
                 actual: fp16_values.len(),
             });
         }
-        // SAFETY: as for write_input, with a writable slice of the exact size.
+        // SAFETY: the handle is live and not Sync (and any PendingPrediction
+        // borrows &mut self), the index is in range, and the writable slice
+        // holds the exact feature element count.
         let copy_status = unsafe {
             astronomical_core_ml_graph_read_output(
-                self.native_program.as_ptr(),
+                self.native_program.as_ptr().cast_const(),
                 output_index as i32,
                 fp16_values.as_mut_ptr(),
                 fp16_values.len() as u64,
@@ -168,15 +177,10 @@ impl CoreMlGraphProgram {
         }
     }
 
-    /// Runs one prediction over the current inputs and returns Core ML's time.
-    pub fn predict(&mut self) -> Result<Duration, CoreMlProgramError> {
-        timed_native_prediction(astronomical_core_ml_graph_predict, self.native_program)
-    }
-
     /// How long Core ML spent compiling the package and then loading it.
     #[must_use]
     pub fn load_phase_seconds(&self) -> GraphLoadPhaseSeconds {
-        let native_program = self.native_program.as_ptr();
+        let native_program = self.native_program.as_ptr().cast_const();
         // SAFETY: the handle is valid for this borrow and these only read two doubles.
         unsafe {
             GraphLoadPhaseSeconds {
@@ -220,7 +224,7 @@ impl CoreMlGraphProgram {
     }
 }
 
-fn known_feature_index(
+pub(super) fn known_feature_index(
     feature_index: Option<usize>,
     name: &str,
 ) -> Result<usize, CoreMlProgramError> {
@@ -232,6 +236,9 @@ fn known_feature_index(
 
 impl Drop for CoreMlGraphProgram {
     fn drop(&mut self) {
+        if self.is_abandoned {
+            return;
+        }
         // SAFETY: the handle came from the bridge's load function and is
         // released exactly once, here.
         unsafe { astronomical_core_ml_graph_release(self.native_program.as_ptr()) }

@@ -310,7 +310,7 @@ fn should_match_the_reference_with_asynchronous_prediction_writing_the_output_su
     not(target_os = "macos"),
     ignore = "needs Core ML, which only macOS has"
 )]
-fn should_fail_sync_and_async_prediction_when_core_ml_does_not_write_the_projected_surface() {
+fn should_reject_at_load_when_projected_output_feature_is_missing() {
     let model_directory = tempfile::tempdir().expect("a scratch directory");
     let mut graph = MilGraph::new();
     let activations =
@@ -327,23 +327,19 @@ fn should_fail_sync_and_async_prediction_when_core_ml_does_not_write_the_project
             .expect("package writes");
     let sigmoid_program_shape =
         ProgramShape::new(INPUT_CHANNELS, INPUT_CHANNELS, TOKEN_COUNT).expect("valid shape");
-    let mut program = CoreMlProgram::load_from_path_without_placement_check(
+
+    let load_outcome = CoreMlProgram::load_from_path_without_placement_check(
         &package_path,
         sigmoid_program_shape,
         CoreMlComputeUnits::CpuOnly,
-    )
-    .expect("program loads before prediction checks outputBackings");
-
-    let sync_outcome = program.predict();
-    assert!(
-        matches!(sync_outcome, Err(CoreMlProgramError::Prediction(_))),
-        "synchronous prediction must fail when projected is absent: {sync_outcome:?}"
     );
 
-    let async_outcome = program.predict_within(Duration::from_secs(30));
+    let Err(CoreMlProgramError::Load(load_message)) = load_outcome else {
+        panic!("expected interface mismatch load failure, got {load_outcome:?}");
+    };
     assert!(
-        matches!(async_outcome, Err(CoreMlProgramError::Prediction(_))),
-        "asynchronous prediction must fail when projected is absent: {async_outcome:?}"
+        load_message.contains("projected"),
+        "expected missing projected feature error, got: {load_message}"
     );
 }
 
@@ -352,7 +348,7 @@ fn should_fail_sync_and_async_prediction_when_core_ml_does_not_write_the_project
     not(target_os = "macos"),
     ignore = "needs Core ML, which only macOS has"
 )]
-fn should_fail_prediction_when_core_ml_declines_a_mismatched_output_backing() {
+fn should_reject_at_load_when_projected_output_shape_mismatches() {
     let model_directory = tempfile::tempdir().expect("a scratch directory");
     let weights = projection_weights();
     let fp16_weights = f32_slice_to_f16_bits(&weights);
@@ -368,43 +364,22 @@ fn should_fail_prediction_when_core_ml_declines_a_mismatched_output_backing() {
         &package_contents,
     )
     .expect("package writes");
-    // Program writes [1, 4, 1, 2] to "projected", while the bridge allocates an [1, 8, 1, 2] surface.
+    // Program writes [1, 4, 1, 2] to "projected", while the caller requests [1, 8, 1, 2].
     let wider_output_shape =
         ProgramShape::new(INPUT_CHANNELS, OUTPUT_CHANNELS * 2, TOKEN_COUNT).expect("valid shape");
-    let mut program = CoreMlProgram::load_from_path_without_placement_check(
+
+    let load_outcome = CoreMlProgram::load_from_path_without_placement_check(
         &package_path,
         wider_output_shape,
         CoreMlComputeUnits::CpuOnly,
-    )
-    .expect("program loads with wider output surface");
-
-    let sync_error = program
-        .predict()
-        .expect_err("synchronous prediction must fail when Core ML declines the output backing");
-    let async_error = program
-        .predict_within(Duration::from_secs(30))
-        .expect_err("asynchronous prediction must fail when Core ML declines the output backing");
-    let CoreMlProgramError::Prediction(sync_message) = sync_error else {
-        panic!("expected prediction error, got {sync_error:?}");
-    };
-    let CoreMlProgramError::Prediction(async_message) = async_error else {
-        panic!("expected prediction error, got {async_error:?}");
-    };
-    assert!(
-        matches!(
-            sync_message.as_str(),
-            message if message.contains("does not match the shape")
-                || message.contains("did not write projected into its surface")
-        ),
-        "unexpected sync failure message: {sync_message}"
     );
+
+    let Err(CoreMlProgramError::Load(load_message)) = load_outcome else {
+        panic!("expected shape mismatch load failure, got {load_outcome:?}");
+    };
     assert!(
-        matches!(
-            async_message.as_str(),
-            message if message.contains("does not match the shape")
-                || message.contains("did not write projected into its surface")
-        ),
-        "unexpected async failure message: {async_message}"
+        load_message.contains("projected"),
+        "expected mismatched projected shape error, got: {load_message}"
     );
 }
 

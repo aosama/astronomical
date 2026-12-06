@@ -6,6 +6,9 @@
 //! product is computed by a plain loop with the same fp32 accumulation, so
 //! the bench's numeric checks still run there.
 
+// Invokes macOS Accelerate's `cblas_sgemm` foreign BLAS routine on validated slices.
+#![allow(unsafe_code)]
+
 use neural_engine::program_shape::ProgramShape;
 
 use thiserror::Error;
