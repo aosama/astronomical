@@ -93,3 +93,13 @@ fn should_count_a_short_program_word_only_when_it_stands_alone() {
         "program_text_fixtures/standalone_uint3_statement.txt"
     )));
 }
+
+#[test]
+fn should_ignore_non_string_literals_and_still_detect_raw_string_program_text() {
+    assert_eq!(
+        program_text_lines(include_str!(
+            "program_text_fixtures/non_string_and_raw_literals.txt"
+        )),
+        [5]
+    );
+}

@@ -143,7 +143,13 @@ fn collect_program_text_lines(token_stream: TokenStream, program_text_lines: &mu
                 }
             }
             TokenTree::Literal(literal) => {
-                let Ok(string_literal) = syn::parse_str::<syn::LitStr>(&literal.to_string()) else {
+                // Skip numeric, char, byte and C-string literals before invoking
+                // syn::parse_str::<syn::LitStr> across thousands of Rust files.
+                let literal_text = literal.to_string();
+                if !is_string_literal_token(&literal_text) {
+                    continue;
+                }
+                let Ok(string_literal) = syn::parse_str::<syn::LitStr>(&literal_text) else {
                     continue;
                 };
                 if is_program_text(&string_literal.value()) {
@@ -153,6 +159,12 @@ fn collect_program_text_lines(token_stream: TokenStream, program_text_lines: &mu
             TokenTree::Ident(_) | TokenTree::Punct(_) => {}
         }
     }
+}
+
+/// Every Rust `LitStr` begins with `"` or `r` (raw strings); rejecting other
+/// literal tokens up front avoids parsing every number and char literal.
+fn is_string_literal_token(literal_text: &str) -> bool {
+    literal_text.starts_with('"') || literal_text.starts_with('r')
 }
 
 /// `#[doc = "…"]`, which the lexer makes of a doc comment: prose for
