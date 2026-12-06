@@ -12,19 +12,20 @@ const OBSERVATORY_PATH_MAP = {
     overview: "/overview",
     chat: "/chat",
     experts: "/experts",
+    models: "/models",
     "download-models": "/download-models",
     connect: "/connect",
-    settings: "/settings",
-    tuning: "/tuning"
+    settings: "/settings"
 };
 
 // Retired addresses still open the page that replaced them: the Model page was
-// folded into Overview, the Library page was renamed Download Models and later Models (keeping its route), the
-// Configuration page was split into Settings (the whole instance) and Tuning (one model), and the
-// Memory page was merged into Under the hood.
+// folded into Overview, /library opens Download, /tuning opens Models (which now
+// holds downloaded models and per-model settings), /configuration opens Settings,
+// and /memory opens Under the hood.
 const OBSERVATORY_RETIRED_PATH_DESTINATIONS = {
     "/model": "overview",
     "/library": "download-models",
+    "/tuning": "models",
     "/configuration": "settings",
     "/memory": "experts"
 };
@@ -165,9 +166,17 @@ async function pollStatus() {
         const data = await response.json();
         renderApplicationIdentity(data.application);
         renderStatusHeader(data);
+        const previousLoadedModelId = loadedModelId;
         loadedModelId = data.ready_model_id || null;
         loadedDraftModel = data.draft_model || null;
         loadedReplyDrafting = (data.drafting && data.drafting.last_reply) || null;
+        if (previousLoadedModelId !== loadedModelId
+            && typeof configurationEditorState !== "undefined"
+            && configurationEditorState.schema !== null
+            && configurationEditorState.workingDocument !== null
+            && typeof renderTuningPage === "function") {
+            renderTuningPage();
+        }
         renderOverviewNow(data);
         renderOverviewNextStep();
         renderOverviewMemory(data);

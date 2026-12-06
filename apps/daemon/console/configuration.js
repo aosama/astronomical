@@ -22,6 +22,12 @@ const configurationEditorState = {
     discoveredModels: [],
     addedModelIdentifiers: [],
     selectedModelIdentifier: undefined,
+    isDrawerOpen: false,
+    installedSearchQuery: "",
+    installedKindFilter: "all",
+    installedCustomizedOnly: false,
+    installedSortKey: "default",
+    installedSortAscending: true,
     isAdvancedOpen: false,
     invalidSettings: new Map(),
     isBusy: false,
@@ -336,17 +342,89 @@ function wireConfigurationEditor() {
     document.addEventListener("click", (clickEvent) => {
         if (!clickEvent.target.closest(".configuration-label-cell")) { closeConfigurationExplanations(); }
     });
-    document.addEventListener("keydown", (keyEvent) => { if (keyEvent.key === "Escape") { closeConfigurationMenus(); closeConfigurationExplanations(); } });
-    document.querySelectorAll('[data-observatory-destination="settings"], [data-observatory-destination="tuning"]')
+    document.addEventListener("keydown", (keyEvent) => {
+        if (keyEvent.key !== "Escape") { return; }
+        const hadOpenOverlays = document.querySelector(".configuration-menu:not([hidden]), .configuration-label-cell.is-open");
+        closeConfigurationMenus();
+        closeConfigurationExplanations();
+        if (!hadOpenOverlays && configurationEditorState.isDrawerOpen) {
+            closeModelsConfigurationDrawer();
+        }
+    });
+    const drawerBackdrop = document.getElementById("models-drawer-backdrop");
+    if (drawerBackdrop) {
+        drawerBackdrop.addEventListener("click", closeModelsConfigurationDrawer);
+    }
+    const defaultsButton = document.getElementById("models-defaults-button");
+    if (defaultsButton) {
+        defaultsButton.addEventListener("click", () => openModelsConfigurationDrawer(CONFIGURATION_ALL_MODELS_SCOPE));
+    }
+    const installedSearchInput = document.getElementById("models-installed-search");
+    if (installedSearchInput) {
+        installedSearchInput.addEventListener("input", () => {
+            configurationEditorState.installedSearchQuery = installedSearchInput.value.trim().toLowerCase();
+            if (configurationEditorState.schema !== null && configurationEditorState.workingDocument !== null) {
+                renderTuningPage();
+            }
+        });
+    }
+    const customizedOnlyInput = document.getElementById("models-customized-only");
+    if (customizedOnlyInput) {
+        customizedOnlyInput.addEventListener("change", () => {
+            configurationEditorState.installedCustomizedOnly = customizedOnlyInput.checked;
+            if (configurationEditorState.schema !== null && configurationEditorState.workingDocument !== null) {
+                renderTuningPage();
+            }
+        });
+    }
+    document.querySelectorAll('[data-observatory-destination="settings"], [data-observatory-destination="models"]')
         .forEach((navigationButton) => {
-            // Moving between the two pages must keep unsaved edits, since they share one
+            // Moving between Settings and Models must keep unsaved edits, since they share one
             // working copy; only an unedited editor reloads from the file.
             navigationButton.addEventListener("click", refreshConfigurationDocumentIfUnedited);
         });
+    document.querySelectorAll("[data-observatory-destination]").forEach((navigationButton) => {
+        if (navigationButton.dataset.observatoryDestination !== "models") {
+            navigationButton.addEventListener("click", closeModelsConfigurationDrawer);
+        }
+    });
     document.addEventListener("observatory:config-file-written", refreshConfigurationDocumentIfUnedited);
-    // Reads the views, not the address, so a retired address such as /configuration
-    // that opens Settings loads the editor whatever ran first at startup.
-    if (!document.getElementById("settings-view").hidden || !document.getElementById("tuning-view").hidden) {
+    // Reads the views, not the address, so a retired address such as /configuration or /tuning
+    // loads the editor whatever ran first at startup.
+    const settingsView = document.getElementById("settings-view");
+    const modelsView = document.getElementById("models-view");
+    if ((settingsView && !settingsView.hidden) || (modelsView && !modelsView.hidden)) {
         void loadConfigurationDocument();
+    }
+}
+
+function openModelsConfigurationDrawer(modelIdentifier) {
+    configurationEditorState.selectedModelIdentifier = modelIdentifier;
+    configurationEditorState.isDrawerOpen = true;
+    if (configurationEditorState.schema !== null && configurationEditorState.workingDocument !== null) {
+        renderTuningPage();
+    }
+}
+
+function closeModelsConfigurationDrawer() {
+    if (!configurationEditorState.isDrawerOpen) { return; }
+    configurationEditorState.isDrawerOpen = false;
+    if (typeof closeConfigurationExplanations === "function") {
+        closeConfigurationExplanations();
+    }
+    syncModelsDrawerVisibility();
+}
+
+// Jumps from the Download page to the Models page with a specific downloaded model's
+// configuration drawer opened immediately.
+function openObservatoryModelsPageForModel(modelIdentifier) {
+    configurationEditorState.selectedModelIdentifier = modelIdentifier;
+    configurationEditorState.isDrawerOpen = true;
+    const modelsNavButton = document.querySelector('[data-observatory-destination="models"]');
+    if (modelsNavButton) {
+        modelsNavButton.click();
+    }
+    if (configurationEditorState.schema !== null && configurationEditorState.workingDocument !== null) {
+        renderTuningPage();
     }
 }

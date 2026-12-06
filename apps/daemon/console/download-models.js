@@ -28,14 +28,19 @@ let downloadModelsPollingTimer = null;
 let downloadModelsRefreshPromise = null;
 let downloadModelsProgressSample = null;
 let downloadModelsMeasuredBytesPerSecond = null;
-// What the Add a model list shows: the lowercase search query and the section
-// filter ("all" or a section key).
+// What the Download catalog table shows: search query, kind filter, checkboxes, and sort.
 let downloadModelsSearchQuery = "";
 let downloadModelsActiveFilter = "all";
-// The model whose details are open, by its model ID, or null.
+let downloadModelsFitsOnly = false;
+let downloadModelsNotInstalledOnly = false;
+let downloadModelsSortKey = "name";
+let downloadModelsSortAscending = true;
+// The model whose inline specs row is open, by its model ID, or null.
 let downloadModelsExpandedModelId = null;
-// Lead model IDs whose other builds are shown under them; folded by default.
+// Kept for backwards compatibility with any caller; flat catalog no longer folds builds.
 let downloadModelsUnfoldedLeadIds = [];
+// Tracks installed model names to refresh the Models page table and drawer when downloads finish or removals occur.
+let downloadModelsLastInstalledSignature = null;
 // Serving memory ceiling from /v1/status: the limit the engine loads models
 // within, which can sit below the machine's RAM when the user configured a lower
 // maximum. Null means unknown, and the cards then show no fit label rather than a guess.
@@ -121,6 +126,10 @@ function renderDownloadModelsCatalogDocument(catalogDocument, catalogContainer) 
         downloadModelsCurrentDownload,
         downloadModelsSearchQuery,
         downloadModelsActiveFilter,
+        downloadModelsFitsOnly,
+        downloadModelsNotInstalledOnly,
+        downloadModelsSortKey,
+        downloadModelsSortAscending,
         downloadModelsExpandedModelId,
         downloadModelsUnfoldedLeadIds,
         downloadModelsInstalledSortKey,
@@ -174,8 +183,30 @@ function renderDownloadModelsCatalogDocument(catalogDocument, catalogContainer) 
     // the container, so the id lookup resolves the fresh input the user is
     // meant to keep typing into.
     restoreDownloadModelsSearchSnapshot(searchSnapshot);
+    syncInstalledModelsPageFromCatalog(catalogRows);
     downloadModelsRenderedStateOutcome = "ready";
     return "ready";
+}
+
+function syncInstalledModelsPageFromCatalog(catalogRows) {
+    if (typeof configurationEditorState === "undefined") return;
+    const installedSignature = catalogRows
+        .filter(isDownloadModelsRowOnThisMac)
+        .map(downloadModelsRowName)
+        .sort()
+        .join("|");
+    const installedChanged = downloadModelsLastInstalledSignature !== null
+        && downloadModelsLastInstalledSignature !== installedSignature;
+    downloadModelsLastInstalledSignature = installedSignature;
+    if (installedChanged && typeof refreshConfigurationDocumentIfUnedited === "function") {
+        refreshConfigurationDocumentIfUnedited();
+        return;
+    }
+    if (configurationEditorState.schema !== null
+        && configurationEditorState.workingDocument !== null
+        && typeof renderTuningPage === "function") {
+        renderTuningPage();
+    }
 }
 
 // The catalog as the render fingerprint sees it. Free disk space moves with

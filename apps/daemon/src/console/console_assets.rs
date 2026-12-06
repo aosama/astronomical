@@ -42,6 +42,7 @@ const CONFIGURATION_LAYOUT_JS: &str = include_str!("../../console/configuration-
 const CONFIGURATION_JS: &str = include_str!("../../console/configuration.js");
 const CONFIGURATION_CONTROLS_JS: &str = include_str!("../../console/configuration-controls.js");
 const CONFIGURATION_PAGES_JS: &str = include_str!("../../console/configuration-pages.js");
+const MODELS_DRAWER_JS: &str = include_str!("../../console/models-drawer.js");
 const CONFIGURATION_CSS: &str = include_str!("../../console/configuration.css");
 const CONSOLE_CSS: &str = include_str!("../../console/console.css");
 const DOWNLOAD_MODELS_CSS: &str = include_str!("../../console/download-models.css");
@@ -72,14 +73,17 @@ where
         // The Memory page was merged into Under the hood; its old address still
         // serves the shell, and console.js opens Under the hood from it.
         .route("/memory", get(console_index))
+        .route("/models", get(console_index))
         .route("/download-models", get(console_index))
-        // The page was renamed Download Models; its old address still serves
-        // the shell, and console.js opens the renamed page from it.
+        // The page was renamed Download; its old address still serves
+        // the shell, and console.js opens the Download page from it.
         .route("/library", get(console_index))
         .route("/connect", get(console_index))
         .route("/settings", get(console_index))
+        // Per-model configuration moved onto /models; /tuning still serves the
+        // shell and console.js opens /models from it.
         .route("/tuning", get(console_index))
-        // The Configuration page was split into Settings and Tuning; its old address
+        // The Configuration page was split into Settings and Models; its old address
         // still serves the shell, and console.js opens Settings from it.
         .route("/configuration", get(console_index))
 }
@@ -99,6 +103,7 @@ where
             get(configuration_controls_script),
         )
         .route("/configuration-pages.js", get(configuration_pages_script))
+        .route("/models-drawer.js", get(models_drawer_script))
         .route("/configuration.css", get(configuration_stylesheet))
         .route("/console.js", get(console_script))
         .route("/appearance.js", get(appearance_script))
@@ -293,6 +298,10 @@ pub(crate) async fn configuration_controls_script() -> Response {
 
 pub(crate) async fn configuration_pages_script() -> Response {
     embedded_text_response(CONFIGURATION_PAGES_JS, JAVASCRIPT_CONTENT_TYPE)
+}
+
+pub(crate) async fn models_drawer_script() -> Response {
+    embedded_text_response(MODELS_DRAWER_JS, JAVASCRIPT_CONTENT_TYPE)
 }
 
 pub(crate) async fn configuration_stylesheet() -> Response {

@@ -13,6 +13,8 @@ const {
     vm
 } = require("./download-models-test-support.js");
 
+// Renders the installed-section removal surface alongside the page-level notice
+// so every removal confirmation, refusal, and focus contract is verified directly.
 function renderMoreModels(catalogEntries, removalNotice = null, confirmingModelId = null, inFlightModelId = null) {
     const scriptContext = createDownloadModelsContext();
     const downloadModelsDocument = createDownloadModelsDocument();
@@ -27,6 +29,18 @@ function renderMoreModels(catalogEntries, removalNotice = null, confirmingModelI
          downloadModelsRemovalNotice = removalNoticeForTest;
          downloadModelsRemovalConfirmingId = confirmingModelIdForTest;
          downloadModelsRemovalInFlightId = inFlightModelIdForTest;
+         function renderDownloadModelsCatalogDocument(doc) {
+             const catalogRows = downloadModelsCatalogRowsFromDocument(doc);
+             const sections = [];
+             const installedSection = createDownloadModelsInstalledSection(
+                 catalogRows.filter(isDownloadModelsRowOnThisMac),
+                 downloadModelsActiveDownloadRow(catalogRows)
+             );
+             if (installedSection) sections.push(installedSection);
+             const pageNotice = createDownloadModelsRemovalNotice(catalogRows);
+             if (pageNotice) sections.push(pageNotice);
+             document.getElementById("download-models-catalog").replaceChildren(...sections);
+         }
          renderDownloadModelsCatalogDocument(catalogDocument);`,
         scriptContext
     );
@@ -199,6 +213,16 @@ test("should_redraw_the_card_when_only_the_removal_question_opens_in_a_page_alre
     vm.runInContext(
         `
          downloadModelsCatalogDocument = catalogDocument;
+         function renderDownloadModelsCatalogDocument(doc) {
+             const catalogRows = downloadModelsCatalogRowsFromDocument(doc);
+             const installedSection = createDownloadModelsInstalledSection(
+                 catalogRows.filter(isDownloadModelsRowOnThisMac),
+                 downloadModelsActiveDownloadRow(catalogRows)
+             );
+             document.getElementById("download-models-catalog").replaceChildren(
+                 ...(installedSection ? [installedSection] : [])
+             );
+         }
          renderDownloadModelsCatalogDocument(catalogDocument);
          downloadModelsRemovalConfirmingId = "astronomical-test/downloaded";
          renderDownloadModelsCatalogDocument(catalogDocument);`,
@@ -265,6 +289,16 @@ test("should_describe_both_answers_by_the_question_and_focus_keep_when_asked", a
     vm.runInContext(
         `
          downloadModelsCatalogDocument = catalogDocument;
+         function renderDownloadModelsCatalogDocument(doc) {
+             const catalogRows = downloadModelsCatalogRowsFromDocument(doc);
+             const installedSection = createDownloadModelsInstalledSection(
+                 catalogRows.filter(isDownloadModelsRowOnThisMac),
+                 downloadModelsActiveDownloadRow(catalogRows)
+             );
+             document.getElementById("download-models-catalog").replaceChildren(
+                 ...(installedSection ? [installedSection] : [])
+             );
+         }
          renderDownloadModelsCatalogDocument(catalogDocument);
          askToRemoveDownloadModelsModel({ huggingfaceId: "astronomical-test/downloaded" });`,
         scriptContext
@@ -314,6 +348,18 @@ function renderWithState(catalogEntries, stateScript) {
         `
          downloadModelsCatalogDocument = catalogDocument;
          ${stateScript}
+         function renderDownloadModelsCatalogDocument(doc) {
+             const catalogRows = downloadModelsCatalogRowsFromDocument(doc);
+             const sections = [];
+             const installedSection = createDownloadModelsInstalledSection(
+                 catalogRows.filter(isDownloadModelsRowOnThisMac),
+                 downloadModelsActiveDownloadRow(catalogRows)
+             );
+             if (installedSection) sections.push(installedSection);
+             const pageNotice = createDownloadModelsRemovalNotice(catalogRows);
+             if (pageNotice) sections.push(pageNotice);
+             document.getElementById("download-models-catalog").replaceChildren(...sections);
+         }
          renderDownloadModelsCatalogDocument(catalogDocument);`,
         scriptContext
     );

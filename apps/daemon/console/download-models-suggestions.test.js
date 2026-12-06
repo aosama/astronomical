@@ -1,6 +1,6 @@
-// Models page suggestion tests: how the engine's suggestions are shown, and how
-// the builds of one model fold under their lead. Which models are suggested is
-// decided and tested in the download-catalog crate (model_suggestions_tests.rs).
+// Download page unopinionated / ungrouped tests: even when the catalog carries
+// legacy suggestions, get_started picks, or build_of links, the Download page
+// renders every model flat without starter cards, suggestion cards, or fold toggles.
 
 const {
     assert,
@@ -15,7 +15,6 @@ const {
 
 const GIGABYTE = 1073741824;
 
-// Catalog byte counts are whole numbers; the fixtures speak in gigabytes.
 function gigabytes(gigabyteCount) {
     return Math.round(gigabyteCount * GIGABYTE);
 }
@@ -28,9 +27,7 @@ function entryNamed(modelId, overrides = {}) {
     });
 }
 
-// The shape of the shipped catalog: a small chat and a large coding model the
-// Models page may suggest, builds of each, and a picture model.
-function suggestionCatalog(overridesByModelId = {}) {
+function catalogWithBuildsAndPicks(overridesByModelId = {}) {
     const entryFor = (modelId, fields) => entryNamed(modelId, { ...fields, ...(overridesByModelId[modelId] || {}) });
     return [
         entryFor("Small", { get_started: true, approximate_memory_bytes: gigabytes(6.6), minimum_memory_bytes: gigabytes(1.7) }),
@@ -38,31 +35,11 @@ function suggestionCatalog(overridesByModelId = {}) {
         entryFor("Large", { role: "coding", get_started: true, approximate_memory_bytes: gigabytes(23), minimum_memory_bytes: gigabytes(4.1) }),
         entryFor("Large-draft", { approximate_memory_bytes: gigabytes(24), build_of: "Large", build_difference: "draft_model" }),
         entryFor("Large-6bit", { approximate_memory_bytes: gigabytes(28.3), build_of: "Large", build_difference: "more_detail" }),
-        entryFor("Large-8bit", { approximate_memory_bytes: gigabytes(36.4), build_of: "Large", build_difference: "more_detail" }),
         entryFor("Painter", { role: "image_generation", get_started: true, approximate_memory_bytes: gigabytes(6.2) })
     ];
 }
 
-// [tag, model] for each suggestion a Mac with this memory would see.
-test("should_fold_builds_under_their_lead_and_list_a_build_alone_when_its_lead_is_not_listed", () => {
-    const scriptContext = createDownloadModelsContext();
-    scriptContext.catalogDocument = { schema_version: 5, entries: suggestionCatalog() };
-    const foldedModelIds = (modelIdsToKeep) => JSON.parse(vm.runInContext(
-        `JSON.stringify(downloadModelsFoldedRows(
-            downloadModelsCatalogRowsFromDocument(catalogDocument)
-                .filter((catalogRow) => ${JSON.stringify(modelIdsToKeep)}.includes(catalogRow.modelId))
-         ).map((foldedRow) => [foldedRow.catalogRow.modelId, foldedRow.buildRows.map((buildRow) => buildRow.modelId)]))`,
-        scriptContext
-    ));
-
-    assert.deepEqual(foldedModelIds(["Small", "Small-6bit", "Large", "Large-draft", "Large-6bit"]), [
-        ["Small", ["Small-6bit"]],
-        ["Large", ["Large-draft", "Large-6bit"]]
-    ]);
-    assert.deepEqual(foldedModelIds(["Large-6bit"]), [["Large-6bit", []]], "a search can match a build alone");
-});
-
-function renderModelsPage(catalogEntries, pageStateScript = "", suggestions = []) {
+function renderDownloadPage(catalogEntries, pageStateScript = "", suggestions = []) {
     const scriptContext = createDownloadModelsContext();
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
@@ -80,46 +57,66 @@ function textsOfClass(rootElement, className) {
     return findRenderedElementsByClass(rootElement, className).map((element) => element.textContent);
 }
 
-test("should_keep_the_first_visit_question_instead_of_suggestions_when_nothing_is_here", () => {
-    const catalogContainer = renderModelsPage(suggestionCatalog(), `downloadModelsServingCeilingBytes = ${gigabytes(36.5)};`);
+test("should_fold_builds_under_their_lead_and_list_a_build_alone_when_its_lead_is_not_listed", () => {
+    const scriptContext = createDownloadModelsContext();
+    scriptContext.catalogDocument = { schema_version: 5, entries: catalogWithBuildsAndPicks() };
+    const foldedModelIds = (modelIdsToKeep) => JSON.parse(vm.runInContext(
+        `JSON.stringify(downloadModelsFoldedRows(
+            downloadModelsCatalogRowsFromDocument(catalogDocument)
+                .filter((catalogRow) => ${JSON.stringify(modelIdsToKeep)}.includes(catalogRow.modelId))
+         ).map((foldedRow) => [foldedRow.catalogRow.modelId, foldedRow.buildRows.map((buildRow) => buildRow.modelId)]))`,
+        scriptContext
+    ));
 
+    assert.deepEqual(foldedModelIds(["Small", "Small-6bit", "Large", "Large-draft", "Large-6bit"]), [
+        ["Small", ["Small-6bit"]],
+        ["Large", ["Large-draft", "Large-6bit"]]
+    ]);
+    assert.deepEqual(foldedModelIds(["Large-6bit"]), [["Large-6bit", []]]);
+});
+
+test("should_render_no_first_visit_starter_cards_or_suggestions_when_nothing_is_installed", () => {
+    const catalogContainer = renderDownloadPage(
+        catalogWithBuildsAndPicks(),
+        `downloadModelsServingCeilingBytes = ${gigabytes(36.5)};`,
+        [{ kind: "best_fit", huggingface_id: "astronomical-test/Small", model_id: "Small", tag: "Pick", reason: "Fits." }]
+    );
+
+    assert.deepEqual(findRenderedElementsByClass(catalogContainer, "download-models-first-visit"), []);
     assert.deepEqual(findRenderedElementsByClass(catalogContainer, "download-models-suggestions"), []);
-    assert.deepEqual(textsOfClass(catalogContainer, "download-models-first-visit-title"), ["What would you like to do first?"]);
+    assert.equal(findRenderedElementsByClass(catalogContainer, "download-models-table-row").length, 6);
 });
 
-test("should_fold_builds_behind_a_toggle_that_shows_them_with_what_sets_each_apart", () => {
-    const catalogContainer = renderModelsPage(suggestionCatalog({ Small: { ready_on_this_mac: true } }));
+test("should_render_all_builds_flat_with_no_fold_toggles_and_no_suggestion_cards", () => {
+    const catalogContainer = renderDownloadPage(
+        catalogWithBuildsAndPicks({ Small: { ready_on_this_mac: true } }),
+        `downloadModelsServingCeilingBytes = ${gigabytes(36.5)};`,
+        [
+            { kind: "stronger", huggingface_id: "astronomical-test/Large", model_id: "Large", tag: "A stronger model", reason: "Larger." },
+            { kind: "pictures", huggingface_id: "astronomical-test/Painter", model_id: "Painter", tag: "Make pictures", reason: "Pictures." }
+        ]
+    );
 
-    assert.deepEqual(textsOfClass(catalogContainer, "download-models-row-name").slice(0, 2), ["Small", "Large"]);
-    const largeToggle = findRenderedElementsByClass(catalogContainer, "download-models-fold-toggle")[1];
-    assert.equal(largeToggle.textContent, "Show 3 other builds of this model");
-    assert.equal(largeToggle.attributes["aria-expanded"], "false");
-
-    for (const clickListener of largeToggle.listeners.click) clickListener();
-
+    assert.deepEqual(findRenderedElementsByClass(catalogContainer, "download-models-fold-toggle"), []);
+    assert.deepEqual(findRenderedElementsByClass(catalogContainer, "download-models-suggestions"), []);
     assert.deepEqual(
-        textsOfClass(catalogContainer, "download-models-row-difference"),
-        ["Draft model built in · 1.0 GB more memory", "More detail kept · 5.3 GB more memory", "More detail kept · 13.4 GB more memory"]
-    );
-    assert.equal(
-        findRenderedElementsByClass(catalogContainer, "download-models-fold-toggle")[1].textContent,
-        "Hide 3 other builds of this model"
+        textsOfClass(catalogContainer, "download-models-table-name"),
+        ["Large", "Large-6bit", "Large-draft", "Painter", "Small", "Small-6bit"]
     );
 });
 
-test("should_list_matching_builds_without_a_toggle_while_searching", () => {
-    const catalogContainer = renderModelsPage(suggestionCatalog(), 'downloadModelsSearchQuery = "large";');
+test("should_filter_matching_models_flat_while_searching_without_grouping", () => {
+    const catalogContainer = renderDownloadPage(catalogWithBuildsAndPicks(), 'downloadModelsSearchQuery = "large";');
 
     assert.deepEqual(findRenderedElementsByClass(catalogContainer, "download-models-fold-toggle"), []);
     assert.deepEqual(
-        textsOfClass(catalogContainer, "download-models-row-name"),
-        ["Large", "Large-draft", "Large-6bit", "Large-8bit"]
+        textsOfClass(catalogContainer, "download-models-table-name"),
+        ["Large", "Large-6bit", "Large-draft"]
     );
-    assert.equal(renderedTexts(catalogContainer).includes("Draft model built in · 1.0 GB more memory"), true);
 });
 
 test("should_list_a_models_size_and_memory_without_a_speed", () => {
-    const catalogContainer = renderModelsPage(
+    const catalogContainer = renderDownloadPage(
         [entryNamed("Measured", {})],
         'downloadModelsExpandedModelId = "Measured";'
     );
@@ -127,56 +124,4 @@ test("should_list_a_models_size_and_memory_without_a_speed", () => {
 
     assert.equal(detailTexts.includes("tokens a second"), false);
     assert.equal(detailTexts.includes("Memory while running"), true);
-});
-
-
-function engineSuggestion(kind, modelId, tag, reason) {
-    return { kind, huggingface_id: "astronomical-test/" + modelId, model_id: modelId, tag, reason };
-}
-
-const ENGINE_SUGGESTIONS = [
-    engineSuggestion("stronger", "Large", "A stronger model", "Better at hard questions and code than Small."),
-    engineSuggestion("more_detail", "Large-6bit", "Closer to the original", "The same model as Large with more detail kept."),
-    engineSuggestion("pictures", "Painter", "Make pictures", "You have no picture model yet.")
-];
-
-test("should_show_the_engines_suggestions_once_a_model_is_here_with_only_the_first_get_button_strong", () => {
-    const catalogContainer = renderModelsPage(
-        suggestionCatalog({ Small: { ready_on_this_mac: true } }),
-        `downloadModelsServingCeilingBytes = ${gigabytes(36.5)};`,
-        ENGINE_SUGGESTIONS
-    );
-    const suggestionCards = findRenderedElementsByClass(catalogContainer, "download-models-suggestion-card");
-
-    assert.deepEqual(textsOfClass(catalogContainer, "download-models-suggestions-title"), ["Suggested for this Mac"]);
-    assert.deepEqual(textsOfClass(catalogContainer, "download-models-suggestion-tag"), ["A stronger model", "Closer to the original", "Make pictures"]);
-    assert.deepEqual(textsOfClass(catalogContainer, "download-models-suggestion-model"), ["Large", "Large-6bit", "Painter"]);
-    assert.deepEqual(textsOfClass(catalogContainer, "download-models-suggestion-reason")[0], "Better at hard questions and code than Small.");
-    assert.deepEqual(
-        suggestionCards.map((suggestionCard) => findRenderedElementsByClass(suggestionCard, "button-primary").length),
-        [1, 0, 0]
-    );
-    assert.equal(findRenderedElementsByClass(catalogContainer, "button-primary").length, 1, "the list's Get buttons stay quiet");
-});
-
-test("should_drop_a_suggestion_for_a_model_the_catalog_does_not_list_or_without_words", () => {
-    const catalogContainer = renderModelsPage(
-        suggestionCatalog({ Small: { ready_on_this_mac: true } }),
-        "",
-        [
-            engineSuggestion("best_fit", "Unlisted", "Best fit for this Mac", "Not in this catalog."),
-            { kind: "pictures", huggingface_id: "astronomical-test/Painter", model_id: "Painter", tag: 7, reason: "No tag." },
-            ENGINE_SUGGESTIONS[0]
-        ]
-    );
-
-    assert.deepEqual(textsOfClass(catalogContainer, "download-models-suggestion-model"), ["Large"]);
-});
-
-test("should_show_no_suggestions_section_when_the_engine_suggests_nothing_or_sends_none", () => {
-    const withEmptyList = renderModelsPage(suggestionCatalog({ Small: { ready_on_this_mac: true } }), "", []);
-    const withoutField = renderModelsPage(suggestionCatalog({ Small: { ready_on_this_mac: true } }), "", undefined);
-
-    assert.deepEqual(findRenderedElementsByClass(withEmptyList, "download-models-suggestions"), []);
-    assert.deepEqual(findRenderedElementsByClass(withoutField, "download-models-suggestions"), []);
 });

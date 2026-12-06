@@ -464,14 +464,19 @@ async fn should_serve_the_memory_limit_control_beside_the_settings_view() {
 }
 
 #[tokio::test]
-async fn should_serve_settings_and_tuning_in_place_of_one_configuration_page() {
+async fn should_serve_settings_and_models_in_place_of_tuning_and_configuration() {
+    let application = astronomical_daemon::build_application(ScriptedExecutor::ready(Vec::new()));
+    let models_response = get_response(&application, "/models").await;
+    assert_eq!(models_response.status(), StatusCode::OK);
     let shell_text = observatory_shell_text().await;
 
     for expected_marker in [
         "data-observatory-view=\"settings\"",
         "data-observatory-destination=\"settings\"",
-        "data-observatory-view=\"tuning\"",
-        "data-observatory-destination=\"tuning\"",
+        "data-observatory-view=\"models\"",
+        "data-observatory-destination=\"models\"",
+        "data-observatory-view=\"download-models\"",
+        "data-observatory-destination=\"download-models\"",
     ] {
         assert!(
             shell_text.contains(expected_marker),
@@ -481,6 +486,8 @@ async fn should_serve_settings_and_tuning_in_place_of_one_configuration_page() {
     for retired_marker in [
         "data-observatory-view=\"configuration\"",
         "data-observatory-destination=\"configuration\"",
+        "data-observatory-view=\"tuning\"",
+        "data-observatory-destination=\"tuning\"",
         "id=\"control-reload\"",
         "id=\"control-stop\"",
     ] {

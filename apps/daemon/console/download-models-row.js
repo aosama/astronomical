@@ -181,3 +181,154 @@ async function copyDownloadModelsTextToClipboard(copiedText) {
         // Clipboard may be unavailable without a secure context or user gesture.
     }
 }
+
+// One flat table row (plus optional inline specs row) on the Download page.
+function createDownloadModelsTableRowElements(catalogRow) {
+    const isExpanded = downloadModelsExpandedModelId === catalogRow.modelId;
+    const tableRow = createDownloadModelsElement(
+        "tr",
+        isExpanded ? "download-models-table-row is-expanded" : "download-models-table-row"
+    );
+    tableRow.id = "download-models-row-" + catalogRow.modelId;
+
+    const modelCell = createDownloadModelsElement("td", "download-models-col-name");
+    const nameButton = createDownloadModelsElement(
+        "button",
+        "download-models-table-name",
+        downloadModelsRowName(catalogRow)
+    );
+    nameButton.type = "button";
+    nameButton.setAttribute("aria-expanded", String(isExpanded));
+    nameButton.addEventListener("click", () => {
+        downloadModelsExpandedModelId = isExpanded ? null : catalogRow.modelId;
+        renderDownloadModelsCatalogDocument(downloadModelsCatalogDocument);
+    });
+    const metaLine = createDownloadModelsElement("div", "download-models-table-meta");
+    const publisherText = downloadModelsPublisher(catalogRow);
+    if (publisherText) {
+        metaLine.appendChild(createDownloadModelsElement("span", "download-models-table-publisher", publisherText));
+    }
+    for (const tagText of downloadModelsFactualTags(catalogRow)) {
+        metaLine.appendChild(createDownloadModelsElement("span", "download-models-table-tag", tagText));
+    }
+    modelCell.replaceChildren(nameButton, metaLine);
+
+    const kindCell = createDownloadModelsElement("td", "download-models-col-kind", downloadModelsKindLabel(catalogRow));
+    const precisionCell = createDownloadModelsElement(
+        "td",
+        "download-models-col-precision",
+        downloadModelsShortPrecisionLabel(catalogRow)
+    );
+
+    const ramCell = createDownloadModelsElement("td", "download-models-col-ram");
+    const fitMeter = createDownloadModelsFitMeter(catalogRow);
+    if (fitMeter) {
+        ramCell.appendChild(fitMeter);
+    } else {
+        ramCell.textContent = formatDownloadModelsCardSize(catalogRow.approximateMemoryBytes);
+    }
+
+    const diskCell = createDownloadModelsElement(
+        "td",
+        "download-models-col-disk",
+        formatDownloadModelsCardSize(catalogRow.approximateSizeBytes)
+    );
+
+    const actionCell = createDownloadModelsElement("td", "download-models-col-action");
+    actionCell.appendChild(createDownloadModelsCatalogTableAction(catalogRow));
+
+    tableRow.replaceChildren(modelCell, kindCell, precisionCell, ramCell, diskCell, actionCell);
+    if (!isExpanded) return [tableRow];
+    return [tableRow, createDownloadModelsTableDetailsRow(catalogRow)];
+}
+
+function createDownloadModelsCatalogTableAction(catalogRow) {
+    if (isDownloadModelsRowOnThisMac(catalogRow)) {
+        const configureButton = createDownloadModelsElement(
+            "button",
+            "button button-secondary download-models-configure-link",
+            "✓ Configure →"
+        );
+        configureButton.type = "button";
+        configureButton.addEventListener("click", () => {
+            if (typeof openObservatoryModelsPageForModel === "function") {
+                openObservatoryModelsPageForModel(downloadModelsRowName(catalogRow));
+            }
+        });
+        return configureButton;
+    }
+    const waitingPosition = downloadModelsWaitingPosition(catalogRow.huggingfaceId);
+    if (waitingPosition !== null) {
+        return createDownloadModelsElement(
+            "span", "download-models-row-status", downloadModelsWaitingStatusText(waitingPosition)
+        );
+    }
+    const downloadState = downloadModelsRowDownloadState(catalogRow);
+    if (downloadState && downloadState !== "idle") {
+        return createDownloadModelsElement(
+            "span", "download-models-row-status", downloadModelsRowStatusText(catalogRow, downloadState)
+        );
+    }
+    const getButton = downloadModelsActionButton(
+        "Get", "start", catalogRow.huggingfaceId, "download-models-download-button"
+    );
+    if (typeof focusDownloadModelsRemovalControlIfRequested === "function") {
+        focusDownloadModelsRemovalControlIfRequested(catalogRow, "download", getButton);
+    }
+    return getButton;
+}
+
+function createDownloadModelsTableDetailsRow(catalogRow) {
+    const detailsRow = createDownloadModelsElement("tr", "download-models-table-details-row");
+    const detailsCell = document.createElement("td");
+    detailsCell.colSpan = 6;
+    const container = createDownloadModelsElement("div", "download-models-table-details");
+
+    const factEntries = [
+        ["Precision", catalogRow.quantizationLabel || "—"],
+        ["Memory while running", formatDownloadModelsCardSize(catalogRow.approximateMemoryBytes)],
+        ["Streaming floor", catalogRow.minimumMemoryBytes ? formatDownloadModelsCardSize(catalogRow.minimumMemoryBytes) : "None (must fit in RAM)"],
+        ["Download", formatDownloadModelsCardSize(catalogRow.approximateSizeBytes)]
+    ];
+    if (catalogRow.contextWindow) {
+        factEntries.push(["Context", catalogRow.contextWindow.toLocaleString("en-US") + " tokens"]);
+    }
+    if (catalogRow.upstreamLicense) {
+        factEntries.push(["License", catalogRow.upstreamLicense]);
+    }
+    factEntries.push(["Hugging Face", catalogRow.huggingfaceId]);
+    const destinationPath = downloadModelsDestinationPath(catalogRow);
+    if (destinationPath) {
+        factEntries.push([catalogRow.readyOnThisMac ? "Saved in" : "Will be saved in", destinationPath]);
+    }
+
+    const factList = createDownloadModelsElement("dl", "download-models-fact-list");
+    for (const [factLabel, factValue] of factEntries) {
+        factList.appendChild(createDownloadModelsElement("dt", "", factLabel));
+        factList.appendChild(createDownloadModelsElement("dd", "", factValue));
+    }
+
+    const actions = createDownloadModelsElement("div", "download-models-location-actions");
+    const copyIdButton = createDownloadModelsElement("button", "button button-secondary", "Copy model ID");
+    copyIdButton.type = "button";
+    copyIdButton.addEventListener("click", () => {
+        void copyDownloadModelsTextToClipboard(downloadModelsRowName(catalogRow));
+        copyIdButton.textContent = "Copied";
+        setTimeout(() => { copyIdButton.textContent = "Copy model ID"; }, 1400);
+    });
+    actions.appendChild(copyIdButton);
+    if (typeof openDownloadModelsOnHuggingFace === "function") {
+        const hfButton = createDownloadModelsElement("button", "button button-secondary", "Open on Hugging Face");
+        hfButton.type = "button";
+        hfButton.addEventListener("click", () => openDownloadModelsOnHuggingFace(catalogRow));
+        actions.appendChild(hfButton);
+    }
+    if (catalogRow.readyOnThisMac) {
+        actions.appendChild(createDownloadModelsRevealButton(catalogRow.huggingfaceId));
+    }
+
+    container.replaceChildren(factList, actions);
+    detailsCell.appendChild(container);
+    detailsRow.appendChild(detailsCell);
+    return detailsRow;
+}

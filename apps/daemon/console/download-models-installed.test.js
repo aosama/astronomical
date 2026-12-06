@@ -131,8 +131,33 @@ test("should_show_no_banner_when_nothing_is_downloading_or_the_model_is_already_
     assert.deepEqual(findRenderedElementsByClass(readyContainer, "download-models-banner"), []);
 });
 
+// Renders the standalone installed-section helper (On this Mac) directly,
+// because /download-models now renders only active transfers and the flat
+// download catalog while downloaded models live on /models.
+function renderInstalledSection(currentDownload, catalogEntries = [validCatalogEntry({ model_id: "Talker" })], stateScript = "") {
+    const scriptContext = createDownloadModelsContext();
+    const downloadModelsDocument = createDownloadModelsDocument();
+    scriptContext.document = downloadModelsDocument;
+    scriptContext.catalogDocument = { schema_version: 5, entries: catalogEntries };
+    scriptContext.currentDownload = currentDownload;
+    vm.runInContext(
+        `downloadModelsCatalogDocument = catalogDocument;
+         downloadModelsCurrentDownload = currentDownload;
+         ${stateScript}
+         const catalogRows = downloadModelsCatalogRowsFromDocument(catalogDocument);
+         const installedSection = createDownloadModelsInstalledSection(
+             catalogRows.filter(isDownloadModelsRowOnThisMac),
+             downloadModelsActiveDownloadRow(catalogRows)
+         );
+         downloadModelsDocumentContainer = document.getElementById("download-models-catalog");
+         downloadModelsDocumentContainer.replaceChildren(...(installedSection ? [installedSection] : []));`,
+        scriptContext
+    );
+    return downloadModelsDocument.catalogContainer;
+}
+
 test("should_put_the_banner_above_the_models_already_here_and_total_only_those", () => {
-    const catalogContainer = renderWithDownload(
+    const catalogContainer = renderInstalledSection(
         { huggingface_id: DOWNLOADING_MODEL_ID, state: "downloading", bytes_completed: 1, bytes_total: 2 },
         [
             validCatalogEntry({ model_id: "Talker" }),
@@ -153,7 +178,7 @@ test("should_put_the_banner_above_the_models_already_here_and_total_only_those",
 // The row's visible actions, then its ⋯ menu's items with the menu open.
 function installedActionLabelsFor(entryOverrides) {
     const catalogEntry = validCatalogEntry({ ready_on_this_mac: true, ...entryOverrides });
-    const catalogContainer = renderWithDownload(
+    const catalogContainer = renderInstalledSection(
         { state: "idle" }, [catalogEntry], `downloadModelsOpenMenuHuggingfaceId = ${JSON.stringify(catalogEntry.huggingface_id)};`
     );
     return {
@@ -259,7 +284,7 @@ test("should_not_hand_off_when_this_channel_has_no_thin_talk_link", () => {
 
 
 test("should_show_each_models_kind_icon_size_and_in_memory_status_under_column_names", () => {
-    const catalogContainer = renderWithDownload(
+    const catalogContainer = renderInstalledSection(
         { state: "idle" },
         [
             validCatalogEntry({ huggingface_id: "astronomical-test/Talker", model_id: "Talker", ready_on_this_mac: true, approximate_size_bytes: 6 * GIGABYTE }),
@@ -278,7 +303,7 @@ test("should_show_each_models_kind_icon_size_and_in_memory_status_under_column_n
 });
 
 test("should_sort_by_a_clicked_column_and_reverse_on_a_second_click", () => {
-    const catalogContainer = renderWithDownload(
+    const catalogContainer = renderInstalledSection(
         { state: "idle" },
         [
             validCatalogEntry({ huggingface_id: "astronomical-test/Small", model_id: "Small", ready_on_this_mac: true, approximate_size_bytes: GIGABYTE }),
@@ -296,7 +321,7 @@ test("should_say_where_a_hugging_face_copy_lives_and_explain_it_once_under_the_l
         ready_on_this_mac: true, removable_from_disk: false,
         destination_directory: "/Users/example/.cache/huggingface/hub/models--example--model/snapshots/abc"
     });
-    const catalogContainer = renderWithDownload(
+    const catalogContainer = renderInstalledSection(
         { state: "idle" }, [catalogEntry], `downloadModelsOpenMenuHuggingfaceId = ${JSON.stringify(catalogEntry.huggingface_id)};`
     );
 
@@ -306,7 +331,7 @@ test("should_say_where_a_hugging_face_copy_lives_and_explain_it_once_under_the_l
 });
 
 test("should_say_a_model_carries_a_draft_model_before_it_loads", () => {
-    const catalogContainer = renderWithDownload(
+    const catalogContainer = renderInstalledSection(
         { state: "idle" },
         [
             validCatalogEntry({ huggingface_id: "astronomical-test/Drafter", model_id: "Drafter", ready_on_this_mac: true, bundled_drafter: "dflash" }),
@@ -318,7 +343,7 @@ test("should_say_a_model_carries_a_draft_model_before_it_loads", () => {
 });
 
 test("should_show_the_loaded_models_last_reply_kept_share_while_it_drafts", () => {
-    const catalogContainer = renderWithDownload(
+    const catalogContainer = renderInstalledSection(
         { state: "idle" },
         [validCatalogEntry({ huggingface_id: "astronomical-test/Drafter", model_id: "Drafter", ready_on_this_mac: true, bundled_drafter: "dflash2" })],
         `loadedModelId = "Drafter";
@@ -330,7 +355,7 @@ test("should_show_the_loaded_models_last_reply_kept_share_while_it_drafts", () =
 });
 
 test("should_give_the_reason_a_loaded_models_draft_model_is_not_in_use", () => {
-    const catalogContainer = renderWithDownload(
+    const catalogContainer = renderInstalledSection(
         { state: "idle" },
         [validCatalogEntry({ huggingface_id: "astronomical-test/Drafter", model_id: "Drafter", ready_on_this_mac: true, bundled_drafter: "dflash" })],
         `loadedModelId = "Drafter";
@@ -343,7 +368,7 @@ test("should_give_the_reason_a_loaded_models_draft_model_is_not_in_use", () => {
 });
 
 test("should_show_a_library_drafter_for_the_loaded_model_without_one_of_its_own", () => {
-    const catalogContainer = renderWithDownload(
+    const catalogContainer = renderInstalledSection(
         { state: "idle" },
         [validCatalogEntry({ huggingface_id: "astronomical-test/Borrower", model_id: "Borrower", ready_on_this_mac: true })],
         `loadedModelId = "Borrower";
@@ -354,7 +379,7 @@ test("should_show_a_library_drafter_for_the_loaded_model_without_one_of_its_own"
 });
 
 test("should_say_nothing_for_a_loaded_model_without_any_drafter", () => {
-    const catalogContainer = renderWithDownload(
+    const catalogContainer = renderInstalledSection(
         { state: "idle" },
         [validCatalogEntry({ huggingface_id: "astronomical-test/Plain", model_id: "Plain", ready_on_this_mac: true })],
         `loadedModelId = "Plain";
@@ -365,7 +390,7 @@ test("should_say_nothing_for_a_loaded_model_without_any_drafter", () => {
 });
 
 test("should_ignore_an_unknown_drafter_kind_from_the_catalog", () => {
-    const catalogContainer = renderWithDownload(
+    const catalogContainer = renderInstalledSection(
         { state: "idle" },
         [validCatalogEntry({ huggingface_id: "astronomical-test/Odd", model_id: "Odd", ready_on_this_mac: true, bundled_drafter: "medusa" })]
     );
@@ -380,7 +405,18 @@ function renderIconsWithContext(catalogEntries, contextAdditions = {}) {
     Object.assign(scriptContext, contextAdditions);
     scriptContext.catalogDocument = { schema_version: 5, entries: catalogEntries };
     vm.runInContext(
-        `downloadModelsCatalogDocument = catalogDocument; renderDownloadModelsCatalogDocument(catalogDocument)`,
+        `downloadModelsCatalogDocument = catalogDocument;
+         function renderDownloadModelsCatalogDocument(doc) {
+             const catalogRows = downloadModelsCatalogRowsFromDocument(doc);
+             const installedSection = createDownloadModelsInstalledSection(
+                 catalogRows.filter(isDownloadModelsRowOnThisMac),
+                 downloadModelsActiveDownloadRow(catalogRows)
+             );
+             document.getElementById("download-models-catalog").replaceChildren(
+                 ...(installedSection ? [installedSection] : [])
+             );
+         }
+         renderDownloadModelsCatalogDocument(catalogDocument);`,
         scriptContext
     );
     return { scriptContext, catalogContainer: downloadModelsDocument.catalogContainer };

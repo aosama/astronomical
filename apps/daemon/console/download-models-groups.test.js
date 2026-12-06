@@ -134,19 +134,28 @@ test("should_judge_fit_at_the_exact_memory_boundary_and_stream_only_with_a_measu
     assert.equal(fitOutcome(wholeModel, 0), null, "an unknown ceiling claims nothing");
 });
 
-test("should_word_every_fit_outcome_as_running_and_show_memory_use_when_it_fits", () => {
+test("should_word_every_fit_outcome_neutrally_and_show_memory_size_with_mode", () => {
     const scriptContext = createDownloadModelsContext();
     const fitCopy = JSON.parse(JSON.stringify(vm.runInContext("DOWNLOAD_MODELS_FIT_COPY", scriptContext)));
-    const fitLabel = (approximateMemoryBytes, servingCeilingBytes) => {
-        scriptContext.catalogRow = { approximateMemoryBytes, minimumMemoryBytes: null };
-        return vm.runInContext(`downloadModelsFitLabel(catalogRow, ${servingCeilingBytes})`, scriptContext);
+    const fitLabel = (approximateMemoryBytes, servingCeilingBytes, minimumMemoryBytes = null, isUserLimit = false) => {
+        scriptContext.catalogRow = { approximateMemoryBytes, minimumMemoryBytes };
+        return vm.runInContext(
+            `downloadModelsFitLabel(catalogRow, ${servingCeilingBytes}, ${isUserLimit})`,
+            scriptContext
+        );
     };
 
-    assert.equal(fitCopy.fits.label, "Fits in memory");
-    assert.match(fitCopy.slow.explanation, /still runs/, "the Mac's size never stops a model");
-    assert.equal(fitLabel(23 * GIGABYTE, 36.5 * GIGABYTE), "23.0 of 36.5 GB memory");
-    assert.equal(fitLabel(36.5 * GIGABYTE, 36.5 * GIGABYTE), "36.5 of 36.5 GB memory", "equal to the ceiling fits");
-    assert.equal(fitLabel(37 * GIGABYTE, 36.5 * GIGABYTE), "Very slow here");
+    for (const outcomeCopy of Object.values(fitCopy)) {
+        assert.doesNotMatch(outcomeCopy.label, /slow/i, "no negative speed wording in labels");
+        assert.doesNotMatch(outcomeCopy.explanation, /slower|long waits/i, "no negative speed wording in explanations");
+    }
+    assert.equal(fitCopy.fits.label, "In memory");
+    assert.equal(fitCopy.streams.label, "Streams from SSD");
+    assert.equal(fitLabel(23 * GIGABYTE, 36.5 * GIGABYTE), "23.0 of 36.5 GB");
+    assert.equal(fitLabel(36.5 * GIGABYTE, 36.5 * GIGABYTE), "36.5 of 36.5 GB", "equal to the ceiling fits");
+    assert.equal(fitLabel(37 * GIGABYTE, 36.5 * GIGABYTE, 4 * GIGABYTE), "37.0 GB · Streams from SSD");
+    assert.equal(fitLabel(37 * GIGABYTE, 36.5 * GIGABYTE), "37.0 GB · Exceeds RAM");
+    assert.equal(fitLabel(37 * GIGABYTE, 36.5 * GIGABYTE, null, true), "37.0 GB · Above limit");
 });
 
 test("should_fill_the_memory_bar_by_share_and_keep_a_sliver_for_tiny_models", () => {
@@ -265,4 +274,54 @@ test("should_offer_a_chip_only_for_sections_that_have_models_in_page_order", () 
 
     assert.deepEqual(chipLabels("catalogRows"), ["All", "Chat", "Read aloud", "Decisions", "Experimental"]);
     assert.deepEqual(chipLabels("[]"), ["All"], "an empty catalog still offers All");
+});
+
+test("should_extract_short_precision_and_factual_tags_without_opinionated_badges", () => {
+    const scriptContext = createDownloadModelsContext();
+    const shortPrecision = (quantizationLabel) => {
+        scriptContext.row = { quantizationLabel };
+        return vm.runInContext("downloadModelsShortPrecisionLabel(row)", scriptContext);
+    };
+    assert.equal(shortPrecision("BF16 (unquantized)"), "BF16");
+    assert.equal(shortPrecision("MLX 6-bit (affine, group 64), bf16 vision, DFlash2 draft model"), "6-bit");
+    assert.equal(shortPrecision("OptiQ 4/8-bit (affine, group 64) with a DFlash2 draft model"), "OptiQ 4/8-bit");
+    assert.equal(shortPrecision("Mixed-precision 2/4/8-bit"), "Mixed 2/4/8-bit");
+    assert.equal(shortPrecision(""), "—");
+
+    scriptContext.row = {
+        role: "coding",
+        modelId: "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
+        supportsVision: true,
+        supportsToolCalls: true,
+        bundledDrafter: "dflash2",
+        quantizationLabel: "OptiQ 4/8-bit",
+        minimumMemoryBytes: 4 * GIGABYTE,
+        experimental: false
+    };
+    const factualTags = JSON.parse(JSON.stringify(vm.runInContext("downloadModelsFactualTags(row)", scriptContext)));
+    assert.deepEqual(factualTags, ["Coding", "Vision", "Tools", "DFlash2"]);
+    assert.equal(factualTags.includes("SSD stream"), false, "RAM column owns streaming mode");
+});
+
+test("should_filter_and_sort_flat_catalog_table_rows_across_kinds_ram_and_installation_state", () => {
+    const scriptContext = createDownloadModelsContext();
+    scriptContext.catalogRows = catalogRowsFrom(scriptContext, [
+        modelNamed("Zeta-Chat", 12, { approximate_memory_bytes: 14 * GIGABYTE, ready_on_this_mac: true }),
+        modelNamed("Alpha-Pic", 4, { role: "image_generation", approximate_memory_bytes: 6 * GIGABYTE }),
+        modelNamed("Beta-Large", 30, { approximate_memory_bytes: 40 * GIGABYTE, minimum_memory_bytes: 4 * GIGABYTE })
+    ]);
+    const idsFor = (options) => JSON.parse(JSON.stringify(vm.runInContext(
+        `downloadModelsCatalogTableRows(catalogRows, ${JSON.stringify(options)}).map((row) => row.modelId)`,
+        scriptContext
+    )));
+
+    assert.deepEqual(idsFor({ sortKey: "name", sortAscending: true }), ["Alpha-Pic", "Beta-Large", "Zeta-Chat"]);
+    assert.deepEqual(idsFor({ sortKey: "ram", sortAscending: false }), ["Beta-Large", "Zeta-Chat", "Alpha-Pic"]);
+    assert.deepEqual(idsFor({ activeKind: "pictures" }), ["Alpha-Pic"]);
+    assert.deepEqual(idsFor({ notInstalledOnly: true }), ["Alpha-Pic", "Beta-Large"]);
+    assert.deepEqual(
+        idsFor({ fitsOnly: true, servingCeilingBytes: 20 * GIGABYTE }),
+        ["Alpha-Pic", "Zeta-Chat"]
+    );
+    assert.deepEqual(idsFor({ searchQuery: "ssd streaming" }), ["Beta-Large"]);
 });
