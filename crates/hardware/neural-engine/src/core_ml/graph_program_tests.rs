@@ -56,3 +56,46 @@ fn should_report_a_load_failure_for_a_model_that_does_not_exist() {
 
     assert!(matches!(load_result, Err(CoreMlProgramError::Load(_))));
 }
+
+#[test]
+fn should_refuse_an_empty_model_path_when_loading_a_graph() {
+    let load_outcome = CoreMlGraphProgram::load(
+        Path::new(""),
+        one_in_one_out_interface(),
+        CoreMlComputeUnits::CpuOnly,
+    );
+
+    assert!(matches!(load_outcome, Err(CoreMlProgramError::Load(_))));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn should_refuse_invalid_utf8_model_path_in_graph_load_without_crashing() {
+    use std::ffi::c_char;
+
+    use crate::core_ml::error::{NATIVE_ERROR_CAPACITY, nul_terminated_text};
+    use crate::core_ml::ffi::astronomical_core_ml_graph_load;
+
+    let invalid_utf8_path: [u8; 7] = [b'/', 0xff, 0xfe, b'/', b'm', b'l', 0];
+    let feature_names = [c"hidden_states".as_ptr(), c"next_hidden_states".as_ptr()];
+    let feature_channels = [4_i32, 4_i32];
+    let feature_widths = [2_i32, 2_i32];
+    let mut load_error_buffer = [0 as c_char; NATIVE_ERROR_CAPACITY];
+    // SAFETY: all arrays hold 2 valid entries matching input_count + output_count and the path is NUL-terminated.
+    let loaded_graph = unsafe {
+        astronomical_core_ml_graph_load(
+            invalid_utf8_path.as_ptr().cast(),
+            CoreMlComputeUnits::CpuOnly.native_code(),
+            feature_names.as_ptr(),
+            feature_channels.as_ptr(),
+            feature_widths.as_ptr(),
+            1,
+            1,
+            load_error_buffer.as_mut_ptr(),
+            NATIVE_ERROR_CAPACITY as u32,
+        )
+    };
+
+    assert!(loaded_graph.is_null());
+    assert!(nul_terminated_text(&load_error_buffer).contains("UTF-8"));
+}

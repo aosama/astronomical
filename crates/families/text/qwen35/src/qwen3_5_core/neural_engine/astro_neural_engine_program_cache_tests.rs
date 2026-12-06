@@ -247,3 +247,23 @@ fn should_remove_a_kept_program_that_cannot_load_together_with_its_record() {
         PlacementCheck::Required
     );
 }
+
+#[test]
+fn should_fail_without_astro_neural_engine_program_cache_when_no_package_is_provided() {
+    let build_job = ProgramBuildJob {
+        identity: ProgramIdentity {
+            family: NeuralEngineProgramFamily::Mlp,
+            decoder_layer_index: 3,
+        },
+        shape: ProgramShape::new(64, 64, 64).expect("a valid shape"),
+        kept_program_path: None,
+        package: None,
+    };
+
+    let build_outcome = CoreMlProgramBuilder.build(&build_job);
+
+    assert!(matches!(
+        build_outcome,
+        ProgramBuildOutcome::Failed("no package exists for the Core ML program")
+    ));
+}

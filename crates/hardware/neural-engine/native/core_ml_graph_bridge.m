@@ -67,7 +67,15 @@ static NSArray<AstronomicalGraphFeature *> *astronomical_graph_features(
   for (int32_t feature_index = first_index; feature_index < first_index + feature_count;
        feature_index++) {
     AstronomicalGraphFeature *feature = [[AstronomicalGraphFeature alloc] init];
+    if (feature_names[feature_index] == NULL) {
+      *error_out = astronomical_bridge_error(@"graph feature name is null");
+      return nil;
+    }
     feature.featureName = [NSString stringWithUTF8String:feature_names[feature_index]];
+    if (feature.featureName == nil) {
+      *error_out = astronomical_bridge_error(@"graph feature name is not valid UTF-8");
+      return nil;
+    }
     feature.channelCount = feature_channels[feature_index];
     feature.width = feature_widths[feature_index];
     feature.surface = astronomical_create_fp16_surface(feature.channelCount, feature.width);
@@ -185,12 +193,15 @@ void *astronomical_core_ml_graph_load(const char *model_path, int32_t compute_un
   @autoreleasepool {
     AstronomicalGraphProgram *program = [[AstronomicalGraphProgram alloc] init];
     NSError *error = nil;
-    NSURL *model_url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:model_path]];
-    if (astronomical_graph_load_model(program, model_url, compute_units_code, &error) == 0) {
+    NSURL *model_url = astronomical_file_url_from_utf8(model_path, &error);
+    if (model_url != nil
+        && astronomical_graph_load_model(program, model_url, compute_units_code, &error) == 0) {
       program.inputs = astronomical_graph_features(feature_names, feature_channels, feature_widths,
                                                    0, input_count, &error);
-      program.outputs = astronomical_graph_features(feature_names, feature_channels, feature_widths,
-                                                    input_count, output_count, &error);
+      if (program.inputs != nil) {
+        program.outputs = astronomical_graph_features(
+            feature_names, feature_channels, feature_widths, input_count, output_count, &error);
+      }
     }
     if (program.inputs == nil || program.outputs == nil
         || astronomical_graph_check_interface(program, &error) != 0
