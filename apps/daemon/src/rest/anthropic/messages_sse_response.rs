@@ -20,7 +20,9 @@ pub(crate) fn create_streaming_response(
         (stream_event_receiver, stream_encoder, initial_events),
         next_serialized_stream_event,
     );
-    Sse::new(message_event_stream).into_response()
+    Sse::new(message_event_stream)
+        .keep_alive(crate::rest::sse_keep_alive::chat_stream_keep_alive())
+        .into_response()
 }
 
 type MessageStreamState = (

@@ -40,11 +40,17 @@ export function isWaitingForFirstWords(state: ChatSurfaceState): boolean {
 export class ModelLoadNotice {
   private readonly isModelLoading: () => Promise<boolean>;
   private readonly transcriptElement: HTMLElement;
+  private readonly onModelLoading: (() => void) | undefined;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
 
-  public constructor(init: { isModelLoading: () => Promise<boolean>; transcriptElement: HTMLElement }) {
+  public constructor(init: {
+    isModelLoading: () => Promise<boolean>;
+    transcriptElement: HTMLElement;
+    onModelLoading?: () => void;
+  }) {
     this.isModelLoading = init.isModelLoading;
     this.transcriptElement = init.transcriptElement;
+    this.onModelLoading = init.onModelLoading;
   }
 
   /** Starts asking while an answer's first words are awaited, and stops
@@ -66,6 +72,9 @@ export class ModelLoadNotice {
     const isLoading = await this.isModelLoading().catch(() => false);
     if (this.pollTimer !== null) {
       this.transcriptElement.classList.toggle(MODEL_LOADING_CLASS, isLoading);
+      if (isLoading) {
+        this.onModelLoading?.();
+      }
     }
   }
 }

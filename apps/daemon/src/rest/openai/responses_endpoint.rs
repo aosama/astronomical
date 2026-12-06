@@ -411,7 +411,9 @@ fn create_streaming_response(
             }
         },
     );
-    Sse::new(response_event_stream).into_response()
+    Sse::new(response_event_stream)
+        .keep_alive(crate::rest::sse_keep_alive::chat_stream_keep_alive())
+        .into_response()
 }
 
 fn serialize_stream_event(

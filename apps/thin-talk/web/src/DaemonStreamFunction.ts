@@ -26,15 +26,22 @@ export class DaemonStreamFunction {
   private readonly client: DaemonClient;
   private readonly turnLifetimeSignal: AbortSignal;
   private readonly temperature: number | null;
+  private readonly onActivity: (() => void) | undefined;
   private failure: ChatFailure | null = null;
 
   /** `turnLifetimeSignal` fires when the turn that owns this function ends,
    * so a daemon request can never outlive its turn even when Pi stops
    * listening without aborting the request itself. */
-  public constructor(client: DaemonClient, turnLifetimeSignal: AbortSignal, temperature: number | null = null) {
+  public constructor(
+    client: DaemonClient,
+    turnLifetimeSignal: AbortSignal,
+    temperature: number | null = null,
+    onActivity?: () => void,
+  ) {
     this.client = client;
     this.turnLifetimeSignal = turnLifetimeSignal;
     this.temperature = temperature;
+    this.onActivity = onActivity;
   }
 
   /** The classified failure behind the most recent `error` event, if any. */
@@ -73,7 +80,7 @@ export class DaemonStreamFunction {
       if (this.temperature !== null) {
         requestBody.temperature = this.temperature;
       }
-      await this.client.streamChatCompletion(requestBody, requestSignal, (chunk) => assembler.apply(chunk));
+      await this.client.streamChatCompletion(requestBody, requestSignal, (chunk) => assembler.apply(chunk), this.onActivity);
       if (requestSignal.aborted) {
         assembler.fail("aborted", "Stopped by the user.");
         return;

@@ -394,6 +394,43 @@ impl StatefulDecoderStack {
         }
         let specs = collect_lazy_bucket_specs(&self.chunks, bucket_index)?;
         let loaded_programs = load_bucket_specs_in_parallel(&specs)?;
+        self.install_loaded_bucket(bucket_index, loaded_programs)
+    }
+
+    /// Collects lazy load descriptors for every distinct requested width whose
+    /// bucket is not yet resident, so callers can compile multiple buckets (and
+    /// a vision tower) concurrently in one thread scope.
+    pub fn unloaded_bucket_specs_for_widths(
+        &self,
+        widths: &[usize],
+    ) -> Result<Vec<(usize, Vec<LazyChunkBucketSpec>)>, DecoderRunError> {
+        let mut pending = Vec::new();
+        for &width in widths {
+            let Some(bucket_index) = self.chunks[0].bucket_index(width) else {
+                continue;
+            };
+            if self.chunks[0].buckets[bucket_index].is_loaded() {
+                continue;
+            }
+            if pending
+                .iter()
+                .any(|(seen_index, _)| *seen_index == bucket_index)
+            {
+                continue;
+            }
+            let specs = collect_lazy_bucket_specs(&self.chunks, bucket_index)?;
+            pending.push((bucket_index, specs));
+        }
+        Ok(pending)
+    }
+
+    /// Installs programs loaded from [`Self::unloaded_bucket_specs_for_widths`]
+    /// into `bucket_index` and binds their zero-copy IOSurface aliases.
+    pub fn install_loaded_bucket(
+        &mut self,
+        bucket_index: usize,
+        loaded_programs: Vec<CoreMlGraphProgram>,
+    ) -> Result<(), DecoderRunError> {
         for (chunk, program) in self.chunks.iter_mut().zip(loaded_programs) {
             chunk.buckets[bucket_index].program = Some(program);
         }
@@ -487,20 +524,25 @@ fn collect_lazy_bucket_specs(
     Ok(specs)
 }
 
+/// Loads one deferred chunk bucket program from its descriptor.
+pub fn load_lazy_chunk_bucket_spec(
+    spec: &LazyChunkBucketSpec,
+) -> Result<CoreMlGraphProgram, DecoderRunError> {
+    Ok(CoreMlGraphProgram::load_function(
+        &spec.chunk_path,
+        Some(&spec.function_name),
+        spec.interface.clone(),
+        spec.compute_units,
+    )?)
+}
+
 fn load_bucket_specs_in_parallel(
     specs: &[LazyChunkBucketSpec],
 ) -> Result<Vec<CoreMlGraphProgram>, DecoderRunError> {
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(specs.len());
         for spec in specs {
-            handles.push(scope.spawn(move || {
-                CoreMlGraphProgram::load_function(
-                    &spec.chunk_path,
-                    Some(&spec.function_name),
-                    spec.interface.clone(),
-                    spec.compute_units,
-                )
-            }));
+            handles.push(scope.spawn(move || load_lazy_chunk_bucket_spec(spec)));
         }
         let mut loaded = Vec::with_capacity(handles.len());
         for handle in handles {

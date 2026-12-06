@@ -455,7 +455,9 @@ fn create_streaming_response(
         },
     );
 
-    Sse::new(sse_event_stream).into_response()
+    Sse::new(sse_event_stream)
+        .keep_alive(crate::rest::sse_keep_alive::chat_stream_keep_alive())
+        .into_response()
 }
 
 /// Renders a chat contract rejection as HTTP 413 when it is a portable-budget

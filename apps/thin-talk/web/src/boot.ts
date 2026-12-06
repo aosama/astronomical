@@ -264,6 +264,7 @@ export function bootChatClient(): AppShell {
   const modelLoadNotice = new ModelLoadNotice({
     isModelLoading: () => client.isModelLoading(),
     transcriptElement: requireElement<HTMLElement>("#transcript"),
+    onModelLoading: () => controller.noteModelLoadingActivity(),
   });
   controller.subscribe((publishedState) => modelLoadNotice.setWaitingForFirstWords(isWaitingForFirstWords(publishedState)));
   // Buttons follow the speech state, and wait while an answer is written,

@@ -516,13 +516,14 @@ export class ChatController {
         conversationID: this.store.activeSessionID(),
         messages: this.log.requestMessages(),
         toolsEnabled: this.preferences.toolsEnabled,
-        modelSupportsToolCalls: this.selectedModelSupportsToolCalls(),
-        modelAcceptsImages: this.selectedModelAcceptsImages(),
-        contextWindowTokens: this.selectedModelContextWindowTokens(),
+        modelSupportsToolCalls: this.selectedModel()?.supportsToolCalls === true,
+        modelAcceptsImages: this.selectedModel()?.supportsVision === true,
+        contextWindowTokens: this.selectedModel()?.contextWindowTokens ?? null,
         onText: (delta) => this.ingestDelta(delta, (text) => this.log.applyTextDelta(text)),
         onReasoning: (delta) => this.ingestDelta(delta, (text) => this.log.applyReasoningDelta(text)),
         onToolStep: (toolStep) => this.ingestToolStep(toolStep),
         onQueuedMessageAnswered: (queuedMessageID) => this.ingestQueuedMessageAnswer(queuedMessageID),
+        onActivity: () => this.watchdog.activity(),
         signal: streamAbort.signal,
       });
       this.watchdog.stop();
@@ -586,19 +587,15 @@ export class ChatController {
     this.publish();
   }
 
-  private selectedModelContextWindowTokens(): number | null {
-    const selectedModel = this.models.find((model) => model.id === this.selectedModelID);
-    return selectedModel != null ? selectedModel.contextWindowTokens : null;
+  private selectedModel(): ChatModel | undefined {
+    return this.models.find((model) => model.id === this.selectedModelID);
   }
 
-  private selectedModelAcceptsImages(): boolean {
-    const selectedModel = this.models.find((model) => model.id === this.selectedModelID);
-    return selectedModel != null && selectedModel.supportsVision;
-  }
-
-  private selectedModelSupportsToolCalls(): boolean {
-    const selectedModel = this.models.find((model) => model.id === this.selectedModelID);
-    return selectedModel != null && selectedModel.supportsToolCalls;
+  /** Keeps the stall watchdog alive while `/v1/status` reports an active load. */
+  public noteModelLoadingActivity(): void {
+    if (this.isStreaming) {
+      this.watchdog.activity();
+    }
   }
 
   private ingestDelta(delta: string, apply: (text: string) => void): void {
@@ -679,7 +676,7 @@ export class ChatController {
       models: this.models,
       selectedModelID: this.selectedModelID,
       toolsEnabled: this.preferences.toolsEnabled,
-      toolsAvailable: this.selectedModelSupportsToolCalls(),
+      toolsAvailable: this.selectedModel()?.supportsToolCalls === true,
       imageModels: this.imageModelSelection.installed,
       selectedImageModelID: this.selectedImageModelID(),
       modelDescriptions: this.modelDescriptionDirectory.descriptions,

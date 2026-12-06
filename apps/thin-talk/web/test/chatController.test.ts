@@ -96,6 +96,69 @@ test("should_not_report_a_stall_while_a_tool_runs_past_the_stall_timeout", async
   assert.equal(latestMessages[1]?.markdown, "Here is your rose.");
 }, { timeout: 30_000 });
 
+/** A turn that waits well past the stall timeout while delivering keep-alive
+ * activity callbacks (simulating SSE keep-alives during ANE compilation or
+ * long-prompt prefill), then streams its reply. */
+class KeepAliveCompilingStreamer implements ChatStreamer {
+  public readonly stallTimeoutMilliseconds = SHORT_STALL_TIMEOUT_MILLISECONDS;
+
+  public queueUserMessage(): boolean {
+    return false;
+  }
+
+  public async streamChat(request: ChatStreamRequest): Promise<void> {
+    for (let tick = 0; tick < 6; tick += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (request.signal.aborted) {
+        return;
+      }
+      request.onActivity?.();
+    }
+    request.onText("Compiled and answered.");
+  }
+}
+
+test("should_not_report_a_stall_while_keep_alive_activity_continues_past_the_timeout", async () => {
+  const { controller } = await bootController(new KeepAliveCompilingStreamer());
+  let latestMessages: { state: ChatMessageState; markdown: string }[] = [];
+  let latestFailure: string | null = null;
+  controller.subscribe((state) => {
+    latestMessages = state.transcript.messages.map((message) => ({ state: message.state, markdown: message.markdown }));
+    latestFailure = state.composer.failure != null ? state.composer.failure.message : null;
+  });
+  controller.send("hi");
+  await waitFor(() => latestMessages[1]?.state === ChatMessageState.COMPLETE, "the keep-alive answer to complete");
+  assert.equal(latestFailure, null, "keep-alive activity must keep the stall watchdog alive");
+  assert.equal(latestMessages[1]?.markdown, "Compiled and answered.");
+}, { timeout: 30_000 });
+
+/** A silent turn that neither emits activity nor tokens, proving genuine
+ * stalls still abort and surface the stall banner. */
+class SilentHungStreamer implements ChatStreamer {
+  public readonly stallTimeoutMilliseconds = SHORT_STALL_TIMEOUT_MILLISECONDS;
+
+  public queueUserMessage(): boolean {
+    return false;
+  }
+
+  public async streamChat(request: ChatStreamRequest): Promise<void> {
+    await new Promise<void>((resolve) => {
+      request.signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+  }
+}
+
+test("should_still_report_a_stall_when_a_stream_goes_completely_silent", async () => {
+  const { controller } = await bootController(new SilentHungStreamer());
+  let latestFailureHeadline: string | null = null;
+  controller.subscribe((state) => {
+    latestFailureHeadline = state.composer.failure != null ? state.composer.failure.message : null;
+  });
+  controller.send("hi");
+  await waitFor(() => latestFailureHeadline !== null, "a genuinely silent stream to stall");
+  assert.equal(latestFailureHeadline, "The reply stopped arriving.");
+}, { timeout: 30_000 });
+
 test("should_delete_a_conversations_generated_images_with_it", async () => {
   const { controller, host } = await bootController();
   let activeSessionID: string | null = null;

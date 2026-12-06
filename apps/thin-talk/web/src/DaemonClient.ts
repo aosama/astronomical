@@ -294,6 +294,7 @@ export class DaemonClient {
     requestBody: ChatCompletionRequestBody,
     signal: AbortSignal,
     onChunk: (chunk: ChatCompletionChunk) => void,
+    onActivity?: () => void,
   ): Promise<void> {
     let response: Response;
     try {
@@ -316,13 +317,15 @@ export class DaemonClient {
       const reason = ChatFailureClassifier.reasonFromErrorDocument(bodyText);
       throw new ChatFailure(ChatFailureClassifier.classifyErrorDocument(response.status, bodyText), reason, ChatFailureClassifier.guidanceFromErrorDocument(bodyText));
     }
-    await DaemonClient.consumeServerSentEvents(response, signal, onChunk);
+    onActivity?.();
+    await DaemonClient.consumeServerSentEvents(response, signal, onChunk, onActivity);
   }
 
   private static async consumeServerSentEvents(
     response: Response,
     signal: AbortSignal,
     onChunk: (chunk: ChatCompletionChunk) => void,
+    onActivity?: () => void,
   ): Promise<void> {
     const reader = response.body?.getReader();
     if (!reader) {
@@ -337,6 +340,9 @@ export class DaemonClient {
         if (read.done) {
           isStreamFinished = true;
           break;
+        }
+        if (read.value.byteLength > 0) {
+          onActivity?.();
         }
         unterminatedLine += decoder.decode(read.value, { stream: true });
         const completeLines = unterminatedLine.split("\n");

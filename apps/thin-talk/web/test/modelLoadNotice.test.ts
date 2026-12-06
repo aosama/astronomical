@@ -70,6 +70,35 @@ test("should_mark_the_transcript_while_a_model_loads_and_clear_it_when_words_arr
   assert.equal(statusRequests, requestsWhenStopped, "nothing is asked once the words arrived");
 });
 
+test("should_notify_onModelLoading_only_while_the_engine_reports_a_load", async (testContext) => {
+  testContext.mock.timers.enable({ apis: ["setInterval"] });
+  const transcriptElement = document.createElement("main");
+  let isLoading = true;
+  let loadHeartbeats = 0;
+  const notice = new ModelLoadNotice({
+    isModelLoading: async () => isLoading,
+    transcriptElement,
+    onModelLoading: () => {
+      loadHeartbeats += 1;
+    },
+  });
+
+  notice.setWaitingForFirstWords(true);
+  await settle();
+  assert.equal(loadHeartbeats, 1);
+
+  testContext.mock.timers.tick(STATUS_POLL_MILLISECONDS);
+  await settle();
+  assert.equal(loadHeartbeats, 2);
+
+  isLoading = false;
+  testContext.mock.timers.tick(STATUS_POLL_MILLISECONDS);
+  await settle();
+  assert.equal(loadHeartbeats, 2, "once loading ends, no further loading heartbeats fire");
+
+  notice.setWaitingForFirstWords(false);
+});
+
 test("should_ask_once_per_interval_however_often_the_state_is_published", async (testContext) => {
   testContext.mock.timers.enable({ apis: ["setInterval"] });
   let statusRequests = 0;

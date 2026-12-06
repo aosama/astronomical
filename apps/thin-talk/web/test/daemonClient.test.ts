@@ -127,3 +127,41 @@ test("should_report_a_model_load_only_while_the_status_names_one", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test("should_report_activity_on_sse_keep_alive_comments_before_tokens_arrive", async () => {
+  const originalFetch = globalThis.fetch;
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(": keep-alive\n\n"));
+      controller.enqueue(encoder.encode(": keep-alive\n\n"));
+      controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n'));
+      controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+      controller.close();
+    },
+  });
+  globalThis.fetch = (async () =>
+    new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } })) as unknown as typeof fetch;
+
+  try {
+    const client = daemonClient();
+    let activityCalls = 0;
+    const contentDeltas: string[] = [];
+    await client.streamChatCompletion(
+      { model: "Ternary-Bonsai-2-2B-ANE", stream: true, messages: [{ role: "user", content: "hi" }] },
+      new AbortController().signal,
+      (chunk) => {
+        if (chunk.textDelta.length > 0) {
+          contentDeltas.push(chunk.textDelta);
+        }
+      },
+      () => {
+        activityCalls += 1;
+      },
+    );
+    assert.ok(activityCalls >= 3, `expected header + keep-alive activity callbacks, got ${activityCalls}`);
+    assert.deepEqual(contentDeltas, ["Hi"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
