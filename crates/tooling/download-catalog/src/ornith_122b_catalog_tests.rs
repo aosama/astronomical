@@ -14,7 +14,7 @@ fn should_offer_the_ornith_122b_as_a_model_that_sees_pictures() {
         DownloadCatalog::load_bundled().expect("the shipped bundled catalog should parse");
     let ornith_122b_entry = shipped_entry(
         &download_catalog,
-        "araysuter/Ornith-1.5-122B-MLX-mixed-2bit",
+        "ahmedihamdy/Ornith-1.5-122B-MLX-mixed-2bit-vision-DFLASH2",
     );
 
     assert!(ornith_122b_entry.capabilities().supports_vision);

@@ -1,10 +1,18 @@
 // Astronomical Observatory configuration pages: draws the Settings page (settings
-// that apply to the whole instance) and the Tuning page (a model list beside the
-// chosen model's settings) from the schema's layout. Both pages read and write the
-// one working copy owned by configuration.js, so an edit on either is saved together.
+// that apply to the whole instance) and the Models page (a full-width local model
+// manager table paired with a slide-over configuration drawer). Both pages read and
+// write the one working copy owned by configuration.js, so edits save together.
 
 const CONFIGURATION_ALL_MODELS_SCOPE = null;
 const CONFIGURATION_ADVANCED_TIERS = ["advanced", "diagnostic"];
+
+const MODELS_TABLE_COLUMNS = [
+    { key: "name", label: "Model", className: "download-models-col-name" },
+    { key: "kind", label: "Kind", className: "download-models-col-kind" },
+    { key: "precision", label: "Precision", className: "download-models-col-precision" },
+    { key: "ram", label: "RAM", className: "download-models-col-ram" },
+    { key: "disk", label: "Disk", className: "download-models-col-disk" }
+];
 
 // The memory control is static markup that memory-control.js wired once, and the page
 // redraws its rows. The control is lifted out on first draw and set back into each new
@@ -46,35 +54,447 @@ function resolveSelectedConfigurationModel(entries) {
         entries, configurationEditorState.selectedModelIdentifier, currentLoadedIdentifier);
 }
 
-function tuningListButton(label, isSelected, onSelect) {
-    const button = configurationElement("button", "tuning-list-item");
-    button.type = "button";
-    button.setAttribute("aria-current", String(isSelected));
-    button.append(configurationElement("span", "", label));
-    button.addEventListener("click", onSelect);
-    return button;
-}
-
 function selectConfigurationModel(modelIdentifier) {
     configurationEditorState.selectedModelIdentifier = modelIdentifier;
+    configurationEditorState.isDrawerOpen = true;
     renderTuningPage();
 }
 
-function tuningEntryMark(entry) {
-    const state = configurationEditorState;
-    if (configurationModelHasUnsavedEdits(state.savedDocument, state.workingDocument, entry.id)) {
+function syncModelsDrawerVisibility() {
+    const drawer = document.getElementById("models-drawer");
+    const backdrop = document.getElementById("models-drawer-backdrop");
+    const isOpen = Boolean(configurationEditorState.isDrawerOpen);
+    if (drawer) { drawer.hidden = !isOpen; }
+    if (backdrop) { backdrop.hidden = !isOpen; }
+}
+
+function catalogRowForInstalledModel(modelIdentifier) {
+    if (typeof downloadModelsCatalogDocument === "undefined" || !downloadModelsCatalogDocument) {
+        return null;
+    }
+    const catalogRows = typeof downloadModelsCatalogRowsFromDocument === "function"
+        ? downloadModelsCatalogRowsFromDocument(downloadModelsCatalogDocument)
+        : null;
+    if (!Array.isArray(catalogRows)) { return null; }
+    return catalogRows.find((catalogRow) =>
+        downloadModelsRowName(catalogRow) === modelIdentifier || catalogRow.modelId === modelIdentifier
+    ) || null;
+}
+
+function installedEntryKindKey(entry, catalogRow) {
+    if (catalogRow && typeof downloadModelsKindKey === "function") {
+        return downloadModelsKindKey(catalogRow);
+    }
+    return entry.servesChat ? "chat" : "other";
+}
+
+function installedEntryKindLabel(entry, catalogRow) {
+    if (catalogRow && typeof downloadModelsKindLabel === "function") {
+        return downloadModelsKindLabel(catalogRow);
+    }
+    return entry.servesChat ? "Chat" : "Model";
+}
+
+function installedEntryPrecisionLabel(catalogRow) {
+    if (catalogRow && typeof downloadModelsShortPrecisionLabel === "function") {
+        return downloadModelsShortPrecisionLabel(catalogRow);
+    }
+    return "—";
+}
+
+function isInstalledEntryLoaded(entry) {
+    return typeof loadedModelId === "string" && loadedModelId === entry.id;
+}
+
+function isInstalledEntryEdited(entry) {
+    return configurationModelHasUnsavedEdits(
+        configurationEditorState.savedDocument, configurationEditorState.workingDocument, entry.id);
+}
+
+function renderModelsPageSummaryAndNotice(installedEntries) {
+    const summaryElement = document.getElementById("models-page-summary");
+    if (summaryElement) {
+        let totalDiskBytes = 0;
+        let countedBytes = false;
+        let loadedCount = 0;
+        for (const entry of installedEntries) {
+            if (isInstalledEntryLoaded(entry)) { loadedCount += 1; }
+            const catalogRow = catalogRowForInstalledModel(entry.id);
+            if (catalogRow && catalogRow.approximateSizeBytes > 0) {
+                totalDiskBytes += catalogRow.approximateSizeBytes;
+                countedBytes = true;
+            }
+        }
+        const summaryParts = [
+            installedEntries.length === 1 ? "1 downloaded model" : `${installedEntries.length} downloaded models`
+        ];
+        if (countedBytes && typeof formatDownloadModelsCardSize === "function") {
+            summaryParts.push(`${formatDownloadModelsCardSize(totalDiskBytes)} on disk`);
+        }
+        if (loadedCount > 0) {
+            summaryParts.push(`${loadedCount} in memory`);
+        }
+        summaryElement.textContent = summaryParts.join(" · ");
+    }
+    renderModelsPageRemovalNotice();
+}
+
+function renderModelsPageRemovalNotice() {
+    const noticeElement = document.getElementById("models-page-notice");
+    if (!noticeElement) { return; }
+    const catalogRows = typeof downloadModelsCatalogDocument !== "undefined" && downloadModelsCatalogDocument
+        && typeof downloadModelsCatalogRowsFromDocument === "function"
+        ? downloadModelsCatalogRowsFromDocument(downloadModelsCatalogDocument)
+        : null;
+    const removalNotice = Array.isArray(catalogRows) && typeof createDownloadModelsRemovalNotice === "function"
+        ? createDownloadModelsRemovalNotice(catalogRows)
+        : null;
+    if (removalNotice) {
+        noticeElement.replaceChildren(removalNotice);
+        noticeElement.hidden = false;
+    } else {
+        noticeElement.replaceChildren();
+        noticeElement.hidden = true;
+    }
+}
+
+function renderModelsToolbar(installedEntries) {
+    const toolbar = document.getElementById("models-toolbar");
+    if (!toolbar) { return; }
+    toolbar.hidden = installedEntries.length === 0;
+    if (installedEntries.length === 0) { return; }
+
+    const chipsContainer = document.getElementById("models-kind-chips");
+    if (chipsContainer) {
+        const occupiedKindKeys = new Set(installedEntries.map((entry) =>
+            installedEntryKindKey(entry, catalogRowForInstalledModel(entry.id))));
+        const kindChips = [{ key: "all", label: "All" }];
+        const allKinds = typeof DOWNLOAD_MODELS_FLAT_KINDS !== "undefined" ? DOWNLOAD_MODELS_FLAT_KINDS : [];
+        for (const kind of allKinds) {
+            if (occupiedKindKeys.has(kind.key)) { kindChips.push(kind); }
+        }
+        if (occupiedKindKeys.has("other")) { kindChips.push({ key: "other", label: "Other" }); }
+        if (!kindChips.some((chip) => chip.key === configurationEditorState.installedKindFilter)) {
+            configurationEditorState.installedKindFilter = "all";
+        }
+        chipsContainer.replaceChildren(...kindChips.map(createInstalledKindChip));
+    }
+
+    const customizedWrap = document.getElementById("models-customized-toggle-wrap");
+    const customizedInput = document.getElementById("models-customized-only");
+    const hasCustomizedModel = installedEntries.some((entry) => entry.settingCount > 0 || isInstalledEntryEdited(entry));
+    if (customizedWrap) { customizedWrap.hidden = !hasCustomizedModel; }
+    if (!hasCustomizedModel && configurationEditorState.installedCustomizedOnly) {
+        configurationEditorState.installedCustomizedOnly = false;
+        if (customizedInput) { customizedInput.checked = false; }
+    }
+}
+
+function createInstalledKindChip(kindChip) {
+    const isPressed = configurationEditorState.installedKindFilter === kindChip.key;
+    const button = configurationElement(
+        "button",
+        isPressed ? "download-models-chip download-models-chip-pressed" : "download-models-chip",
+        kindChip.label
+    );
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(isPressed));
+    button.addEventListener("click", () => {
+        configurationEditorState.installedKindFilter = kindChip.key;
+        renderTuningPage();
+    });
+    return button;
+}
+
+function installedEntryMatchesFilters(entry, catalogRow) {
+    const activeKind = configurationEditorState.installedKindFilter || "all";
+    if (activeKind !== "all" && installedEntryKindKey(entry, catalogRow) !== activeKind) {
+        return false;
+    }
+    if (configurationEditorState.installedCustomizedOnly
+        && entry.settingCount === 0 && !isInstalledEntryEdited(entry)) {
+        return false;
+    }
+    const searchQuery = configurationEditorState.installedSearchQuery || "";
+    if (!searchQuery) { return true; }
+    const kindTitle = installedEntryKindLabel(entry, catalogRow);
+    const precisionText = catalogRow && catalogRow.quantizationLabel ? catalogRow.quantizationLabel : "";
+    const publisherText = catalogRow && typeof downloadModelsPublisher === "function"
+        ? downloadModelsPublisher(catalogRow) : "";
+    const tagText = catalogRow && typeof downloadModelsFactualTags === "function"
+        ? downloadModelsFactualTags(catalogRow).join(" ") : "";
+    return `${entry.id} ${kindTitle} ${precisionText} ${publisherText} ${tagText}`.toLowerCase().includes(searchQuery);
+}
+
+function compareInstalledEntries(firstEntry, secondEntry) {
+    const sortKey = configurationEditorState.installedSortKey || "default";
+    const direction = configurationEditorState.installedSortAscending ? 1 : -1;
+    const firstRow = catalogRowForInstalledModel(firstEntry.id);
+    const secondRow = catalogRowForInstalledModel(secondEntry.id);
+    if (sortKey === "default") {
+        const firstLoadedRank = isInstalledEntryLoaded(firstEntry) ? 0 : 1;
+        const secondLoadedRank = isInstalledEntryLoaded(secondEntry) ? 0 : 1;
+        return (firstLoadedRank - secondLoadedRank)
+            || firstEntry.id.localeCompare(secondEntry.id, undefined, { sensitivity: "base" });
+    }
+    let comparison = 0;
+    if (sortKey === "ram") {
+        comparison = (firstRow ? firstRow.approximateMemoryBytes : 0) - (secondRow ? secondRow.approximateMemoryBytes : 0);
+    } else if (sortKey === "disk") {
+        comparison = (firstRow ? firstRow.approximateSizeBytes : 0) - (secondRow ? secondRow.approximateSizeBytes : 0);
+    } else if (sortKey === "kind") {
+        comparison = installedEntryKindLabel(firstEntry, firstRow).localeCompare(installedEntryKindLabel(secondEntry, secondRow));
+    } else if (sortKey === "precision") {
+        comparison = installedEntryPrecisionLabel(firstRow).localeCompare(installedEntryPrecisionLabel(secondRow));
+    } else {
+        comparison = firstEntry.id.localeCompare(secondEntry.id, undefined, { sensitivity: "base" });
+    }
+    return (comparison * direction)
+        || firstEntry.id.localeCompare(secondEntry.id, undefined, { sensitivity: "base" });
+}
+
+function toggleInstalledModelsSort(columnKey) {
+    if (configurationEditorState.installedSortKey === columnKey) {
+        configurationEditorState.installedSortAscending = !configurationEditorState.installedSortAscending;
+    } else {
+        configurationEditorState.installedSortKey = columnKey;
+        configurationEditorState.installedSortAscending = columnKey !== "ram" && columnKey !== "disk";
+    }
+    renderTuningPage();
+}
+
+function createInstalledTableHeader() {
+    const thead = document.createElement("thead");
+    const headerRow = document.createElement("tr");
+    for (const column of MODELS_TABLE_COLUMNS) {
+        const headerCell = configurationElement("th", column.className);
+        const isSorted = configurationEditorState.installedSortKey === column.key;
+        const arrow = isSorted ? (configurationEditorState.installedSortAscending ? " ↑" : " ↓") : "";
+        headerCell.setAttribute("aria-sort", isSorted ? (configurationEditorState.installedSortAscending ? "ascending" : "descending") : "none");
+        const sortButton = configurationElement(
+            "button",
+            isSorted ? "download-models-sort-btn is-sorted" : "download-models-sort-btn",
+            column.label + arrow
+        );
+        sortButton.type = "button";
+        sortButton.addEventListener("click", () => toggleInstalledModelsSort(column.key));
+        headerCell.append(sortButton);
+        headerRow.append(headerCell);
+    }
+    headerRow.append(configurationElement("th", "models-col-actions", "Actions"));
+    thead.append(headerRow);
+    return thead;
+}
+
+function createInlineCopyIdButton(modelIdentifier) {
+    const copyButton = configurationElement("button", "models-inline-copy", "Copy");
+    copyButton.type = "button";
+    copyButton.title = `Copy model ID (${modelIdentifier})`;
+    copyButton.setAttribute("aria-label", `Copy model ID ${modelIdentifier}`);
+    copyButton.addEventListener("click", (clickEvent) => {
+        clickEvent.stopPropagation();
+        if (typeof copyDownloadModelsTextToClipboard === "function") {
+            void copyDownloadModelsTextToClipboard(modelIdentifier);
+        }
+        copyButton.textContent = "Copied";
+        copyButton.classList.add("is-copied");
+        setTimeout(() => {
+            copyButton.textContent = "Copy";
+            copyButton.classList.remove("is-copied");
+        }, 1400);
+    });
+    return copyButton;
+}
+
+function createInstalledModelNameCell(entry, catalogRow) {
+    const modelCell = configurationElement("td", "download-models-col-name");
+    const titleLine = configurationElement("div", "models-table-title-line");
+    const nameButton = configurationElement("button", "download-models-table-name", entry.id);
+    nameButton.type = "button";
+    nameButton.addEventListener("click", () => selectConfigurationModel(entry.id));
+    titleLine.append(nameButton, createInlineCopyIdButton(entry.id));
+    if (isInstalledEntryLoaded(entry)) {
+        titleLine.append(configurationElement("span", "download-models-in-memory", "In memory"));
+    }
+    if (isInstalledEntryEdited(entry)) {
         const editDot = configurationElement("i", "tuning-list-edit-dot");
         editDot.title = "Unsaved changes";
-        return editDot;
+        titleLine.append(editDot);
+    } else if (entry.settingCount > 0) {
+        titleLine.append(configurationElement("span", "models-custom-pill", `${entry.settingCount} custom`));
     }
-    return entry.settingCount > 0 ? configurationElement("span", "tuning-list-count", String(entry.settingCount)) : null;
+
+    const metaLine = configurationElement("div", "download-models-table-meta");
+    const publisherText = catalogRow && typeof downloadModelsPublisher === "function"
+        ? downloadModelsPublisher(catalogRow) : "";
+    if (publisherText) {
+        metaLine.append(configurationElement("span", "download-models-table-publisher", publisherText));
+    }
+    if (catalogRow && typeof downloadModelsFactualTags === "function") {
+        for (const tagText of downloadModelsFactualTags(catalogRow)) {
+            metaLine.append(configurationElement("span", "download-models-table-tag", tagText));
+        }
+    }
+    if (catalogRow && typeof isDownloadModelsRowInHuggingFaceFolder === "function"
+        && isDownloadModelsRowInHuggingFaceFolder(catalogRow)) {
+        metaLine.append(configurationElement("span", "download-models-table-tag", "HF folder"));
+    } else if (!catalogRow) {
+        metaLine.append(configurationElement("span", "download-models-table-tag", "Local folder"));
+    }
+    modelCell.append(titleLine, metaLine);
+    return modelCell;
+}
+
+function createInstalledModelRamCell(catalogRow) {
+    const ramCell = configurationElement("td", "download-models-col-ram");
+    if (!catalogRow) {
+        ramCell.textContent = "—";
+        return ramCell;
+    }
+    const fitMeter = typeof createDownloadModelsFitMeter === "function"
+        ? createDownloadModelsFitMeter(catalogRow) : null;
+    if (fitMeter) {
+        ramCell.append(fitMeter);
+    } else if (typeof formatDownloadModelsCardSize === "function") {
+        ramCell.textContent = formatDownloadModelsCardSize(catalogRow.approximateMemoryBytes);
+    } else {
+        ramCell.textContent = "—";
+    }
+    return ramCell;
+}
+
+function createInstalledModelRowActions(entry, catalogRow) {
+    const actionCell = configurationElement("td", "models-col-actions");
+    const actionGroup = configurationElement("div", "models-row-actions");
+    if (entry.servesChat && typeof openThinTalkFromDownloadModels === "function") {
+        actionGroup.append(configurationButton("Chat", "button-secondary models-row-btn",
+            () => openThinTalkFromDownloadModels(entry.id)));
+    } else if (catalogRow && catalogRow.supportsSpeech && typeof toggleDownloadModelsVoiceSample === "function") {
+        const phase = downloadModelsVoiceSamplePhase(catalogRow.huggingfaceId);
+        const voiceLabel = phase === "playing" ? "Stop" : phase === "loading" ? "Loading…" : "Play";
+        actionGroup.append(configurationButton(voiceLabel, "button-secondary models-row-btn",
+            () => { void toggleDownloadModelsVoiceSample(catalogRow); }));
+    }
+    const configureButton = configurationButton("Configure", "button-secondary models-row-btn",
+        () => selectConfigurationModel(entry.id));
+    if (configurationEditorState.isDrawerOpen && configurationEditorState.selectedModelIdentifier === entry.id) {
+        configureButton.classList.add("is-active");
+    }
+    actionGroup.append(configureButton);
+    if (catalogRow && typeof canRemoveDownloadModelsModelFromDisk === "function"
+        && canRemoveDownloadModelsModelFromDisk(catalogRow)) {
+        const trashButton = configurationElement("button", "models-row-trash", "Trash");
+        trashButton.type = "button";
+        trashButton.title = `Move ${entry.id} to Trash`;
+        trashButton.disabled = typeof downloadModelsRemovalInFlightId !== "undefined"
+            && downloadModelsRemovalInFlightId !== null;
+        trashButton.addEventListener("click", () => askToRemoveDownloadModelsModel(catalogRow));
+        if (typeof focusDownloadModelsRemovalControlIfRequested === "function") {
+            focusDownloadModelsRemovalControlIfRequested(catalogRow, "remove", trashButton);
+        }
+        actionGroup.append(trashButton);
+    }
+    actionCell.append(actionGroup);
+    return actionCell;
+}
+
+function createInstalledModelTableRows(entry) {
+    const catalogRow = catalogRowForInstalledModel(entry.id);
+    const isSelected = configurationEditorState.isDrawerOpen
+        && configurationEditorState.selectedModelIdentifier === entry.id;
+    const tableRow = configurationElement(
+        "tr",
+        isSelected ? "download-models-table-row is-expanded" : "download-models-table-row"
+    );
+    const kindCell = configurationElement("td", "download-models-col-kind", installedEntryKindLabel(entry, catalogRow));
+    const precisionCell = configurationElement("td", "download-models-col-precision", installedEntryPrecisionLabel(catalogRow));
+    const diskText = catalogRow && typeof formatDownloadModelsCardSize === "function"
+        ? formatDownloadModelsCardSize(catalogRow.approximateSizeBytes) : "—";
+    const diskCell = configurationElement("td", "download-models-col-disk", diskText);
+    tableRow.append(
+        createInstalledModelNameCell(entry, catalogRow),
+        kindCell,
+        precisionCell,
+        createInstalledModelRamCell(catalogRow),
+        diskCell,
+        createInstalledModelRowActions(entry, catalogRow)
+    );
+    const renderedRows = [tableRow];
+    if (catalogRow && !configurationEditorState.isDrawerOpen) {
+        const removalStrip = typeof createDownloadModelsRemovalStrip === "function"
+            ? createDownloadModelsRemovalStrip(catalogRow) : null;
+        const refusalText = typeof downloadModelsRemovalNoticeFor === "function"
+            ? downloadModelsRemovalNoticeFor(catalogRow) : null;
+        if (removalStrip || refusalText) {
+            const subRow = configurationElement("tr", "models-table-removal-row");
+            const subCell = document.createElement("td");
+            subCell.colSpan = 6;
+            if (removalStrip) { subCell.append(removalStrip); }
+            if (refusalText && typeof createDownloadModelsNotice === "function") {
+                subCell.append(createDownloadModelsNotice(refusalText));
+            }
+            subRow.append(subCell);
+            renderedRows.push(subRow);
+        }
+    }
+    return renderedRows;
+}
+
+function createInstalledModelsEmptyState() {
+    const emptyCard = configurationElement("div", "models-empty-card");
+    emptyCard.append(
+        configurationElement("h3", "models-empty-title", "No downloaded models yet"),
+        configurationElement("p", "models-empty-copy",
+            "Download a model to run it locally on this Mac and configure its per-model settings here.")
+    );
+    const browseButton = configurationElement("button", "button button-primary", "Browse & download models");
+    browseButton.type = "button";
+    browseButton.dataset.observatoryOpens = "download-models";
+    browseButton.addEventListener("click", () => {
+        const downloadNav = document.querySelector('[data-observatory-destination="download-models"]');
+        if (downloadNav) { downloadNav.click(); }
+    });
+    emptyCard.append(browseButton);
+    return emptyCard;
+}
+
+function renderNotOnThisMacCard(notOnThisMacEntries) {
+    const card = configurationElement("section", "models-uninstalled-card");
+    const header = configurationElement("div", "tuning-list-section-header models-uninstalled-header");
+    header.append(configurationElement("span", "tuning-list-section-label", "Not on this Mac"));
+    const savedNotOnThisMacCount = notOnThisMacEntries.filter((entry) => entry.hasFileEntry).length;
+    if (savedNotOnThisMacCount >= 2) {
+        const removeAllButton = configurationElement("button", "tuning-list-section-action", "Remove all");
+        removeAllButton.type = "button";
+        removeAllButton.addEventListener("click", removeAllNotOnThisMacConfigurationModels);
+        header.append(removeAllButton);
+    }
+    card.append(header);
+    const chipList = configurationElement("div", "models-uninstalled-list");
+    for (const entry of notOnThisMacEntries) {
+        const chipButton = configurationElement("button", "models-uninstalled-chip");
+        chipButton.type = "button";
+        chipButton.append(configurationElement("span", "models-uninstalled-chip-name", entry.id));
+        if (isInstalledEntryEdited(entry)) {
+            const editDot = configurationElement("i", "tuning-list-edit-dot");
+            editDot.title = "Unsaved changes";
+            chipButton.append(editDot);
+        } else if (entry.settingCount > 0) {
+            chipButton.append(configurationElement("span", "tuning-list-count", `${entry.settingCount}`));
+        }
+        chipButton.addEventListener("click", () => selectConfigurationModel(entry.id));
+        chipList.append(chipButton);
+    }
+    card.append(chipList);
+    return card;
 }
 
 function tuningAddModelControl() {
-    const addButton = configurationElement("button", "tuning-list-add", "+ Add by model ID");
+    const footer = configurationElement("div", "models-manager-footer");
+    const addButton = configurationElement("button", "tuning-list-add", "+ Pre-configure by model ID");
     addButton.type = "button";
     addButton.addEventListener("click", () => {
-        const input = configurationElement("input", "configuration-input");
+        const input = configurationElement("input", "configuration-input models-add-id-input");
         input.placeholder = "Model ID, then Enter";
         input.setAttribute("aria-label", "Add settings for a model by its ID");
         input.addEventListener("keydown", (keyEvent) => {
@@ -87,110 +507,65 @@ function tuningAddModelControl() {
         addButton.replaceWith(input);
         input.focus();
     });
-    return addButton;
+    footer.append(addButton);
+    return footer;
 }
 
-function renderTuningListEntry(entry, selectedIdentifier) {
-    const button = tuningListButton(entry.id, entry.id === selectedIdentifier,
-        () => selectConfigurationModel(entry.id));
-    button.classList.toggle("is-muted", !entry.isDiscovered || !entry.servesChat);
-    const mark = tuningEntryMark(entry);
-    if (mark) { button.append(mark); }
-    return button;
-}
-
-function renderNotOnThisMacSectionHeader(notOnThisMacEntries) {
-    const header = configurationElement("div", "tuning-list-section-header");
-    header.append(configurationElement("span", "tuning-list-section-label", "Not on this Mac"));
-    const savedNotOnThisMacCount = notOnThisMacEntries.filter((entry) => entry.hasFileEntry).length;
-    if (savedNotOnThisMacCount >= 2) {
-        const removeAllButton = configurationElement("button", "tuning-list-section-action", "Remove all");
-        removeAllButton.type = "button";
-        removeAllButton.addEventListener("click", removeAllNotOnThisMacConfigurationModels);
-        header.append(removeAllButton);
-    }
-    return header;
-}
-
-function renderTuningList(entries, selectedIdentifier) {
+function renderTuningList(entries) {
     const listContainer = document.getElementById("tuning-list");
     listContainer.replaceChildren();
-    const allModelsButton = tuningListButton("All models",
-        selectedIdentifier === CONFIGURATION_ALL_MODELS_SCOPE,
-        () => selectConfigurationModel(CONFIGURATION_ALL_MODELS_SCOPE));
-    allModelsButton.classList.add("is-all-models");
-    listContainer.append(allModelsButton);
     const { installedEntries, notOnThisMacEntries } = configurationTuningListSections(entries);
-    for (const entry of installedEntries) {
-        listContainer.append(renderTuningListEntry(entry, selectedIdentifier));
-    }
-    if (notOnThisMacEntries.length > 0) {
-        listContainer.append(renderNotOnThisMacSectionHeader(notOnThisMacEntries));
-        for (const entry of notOnThisMacEntries) {
-            listContainer.append(renderTuningListEntry(entry, selectedIdentifier));
+    renderModelsPageSummaryAndNotice(installedEntries);
+    renderModelsToolbar(installedEntries);
+    syncDefaultSettingsButtonState();
+
+    if (installedEntries.length === 0) {
+        listContainer.append(createInstalledModelsEmptyState());
+    } else {
+        const visibleEntries = installedEntries
+            .filter((entry) => installedEntryMatchesFilters(entry, catalogRowForInstalledModel(entry.id)))
+            .sort(compareInstalledEntries);
+        if (visibleEntries.length === 0) {
+            listContainer.append(configurationElement("p", "download-models-no-matches",
+                "No downloaded models match those filters."));
+        } else {
+            const surface = configurationElement("div", "download-models-table-surface");
+            const table = configurationElement("table", "download-models-table models-table");
+            const tbody = document.createElement("tbody");
+            tbody.replaceChildren(...visibleEntries.flatMap(createInstalledModelTableRows));
+            table.append(createInstalledTableHeader(), tbody);
+            surface.append(table);
+            listContainer.append(surface);
         }
+    }
+    const searchQuery = configurationEditorState.installedSearchQuery || "";
+    if (notOnThisMacEntries.length > 0 && !searchQuery) {
+        listContainer.append(renderNotOnThisMacCard(notOnThisMacEntries));
     }
     listContainer.append(tuningAddModelControl());
 }
 
-function tuningAdvancedToggle() {
-    const toggle = configurationElement("button", "tuning-advanced-toggle", "Advanced");
-    toggle.type = "button";
-    toggle.setAttribute("aria-expanded", String(configurationEditorState.isAdvancedOpen));
-    toggle.addEventListener("click", () => {
-        configurationEditorState.isAdvancedOpen = !configurationEditorState.isAdvancedOpen;
-        renderTuningPage();
-    });
-    return toggle;
-}
-
-function renderAllModelsDetail(detailContainer, tuningGroups) {
-    detailContainer.append(configurationElement("h2", "tuning-title is-prose", "All models"));
-    detailContainer.append(configurationElement("p", "tuning-subtitle",
-        "Every model starts from these. A model's own value wins."));
-    const scope = { modelIdentifier: CONFIGURATION_ALL_MODELS_SCOPE, isLoadedModel: false };
-    for (const group of configurationGroupsForAllModels(configurationEditorState.schema, tuningGroups)) {
-        detailContainer.append(renderConfigurationGroup(group, scope));
-    }
-}
-
-function renderUninstalledModelNotice(entry) {
-    const noticeDetails = configurationUninstalledModelNotice(entry);
-    const notice = configurationElement("div", "tuning-uninstalled-notice");
-    notice.append(configurationElement("p", "tuning-uninstalled-message", noticeDetails.message));
-    const actionButton = configurationButton(
-        noticeDetails.actionLabel, "button-secondary tuning-uninstalled-action", resetSelectedConfigurationModel);
-    notice.append(actionButton);
-    return notice;
-}
-
-function renderModelDetail(detailContainer, entry, tuningGroups) {
-    detailContainer.append(configurationElement("h2", "tuning-title", entry.id));
-    if (!entry.isDiscovered) {
-        detailContainer.append(renderUninstalledModelNotice(entry));
-    }
-    if (!entry.servesChat && entry.settingCount === 0) {
-        detailContainer.append(configurationElement("p", "tuning-empty",
-            "Nothing to tune. This model does not generate text."));
-        return;
-    }
-    const isLoadedModel = typeof loadedModelId !== "undefined" && entry.id === loadedModelId;
-    const scope = { modelIdentifier: configurationEntryKeyForModel(configurationEditorState.workingDocument, entry.id),
-        isLoadedModel };
-    const isAdvancedGroup = (group) => CONFIGURATION_ADVANCED_TIERS.includes(group.tier);
-    tuningGroups.filter((group) => !isAdvancedGroup(group))
-        .forEach((group) => detailContainer.append(renderConfigurationGroup(group, scope)));
-    detailContainer.append(tuningAdvancedToggle());
-    if (!configurationEditorState.isAdvancedOpen) { return; }
-    tuningGroups.filter(isAdvancedGroup)
-        .forEach((group) => detailContainer.append(renderConfigurationGroup(group, scope)));
+function syncDefaultSettingsButtonState() {
+    const defaultsButton = document.getElementById("models-defaults-button");
+    if (!defaultsButton || !configurationEditorState.schema) { return; }
+    const defaultPaths = configurationDefaultsForAllModels(configurationEditorState.schema);
+    const hasUnsavedDefaultEdit = configurationChangedPaths(
+        configurationEditorState.savedDocument, configurationEditorState.workingDocument
+    ).some((changedPath) => changedPath[0] !== CONFIGURATION_MODELS_KEY && defaultPaths.has(changedPath.join(".")));
+    defaultsButton.classList.toggle("is-edited", hasUnsavedDefaultEdit);
 }
 
 function renderTuningPage() {
     const entries = configurationTuningEntries();
+    const previouslySelected = configurationEditorState.selectedModelIdentifier;
     const selectedIdentifier = resolveSelectedConfigurationModel(entries);
+    if (configurationEditorState.isDrawerOpen
+        && typeof previouslySelected === "string"
+        && selectedIdentifier !== previouslySelected) {
+        configurationEditorState.isDrawerOpen = false;
+    }
     configurationEditorState.selectedModelIdentifier = selectedIdentifier;
-    renderTuningList(entries, selectedIdentifier);
+    renderTuningList(entries);
     const detailContainer = document.getElementById("tuning-detail");
     detailContainer.replaceChildren();
     const tuningGroups = configurationPageGroups(configurationEditorState.schema, "tuning");
@@ -204,9 +579,10 @@ function renderTuningPage() {
     resetMenuButton.textContent = resetMenuState.label;
     if (isAllModels) {
         renderAllModelsDetail(detailContainer, tuningGroups);
-        return;
+    } else if (selectedEntry) {
+        renderModelDetail(detailContainer, selectedEntry, tuningGroups);
     }
-    renderModelDetail(detailContainer, selectedEntry, tuningGroups);
+    syncModelsDrawerVisibility();
 }
 
 function renderConfigurationPages() {

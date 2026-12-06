@@ -17,7 +17,7 @@ const DOWNLOAD_MODELS_SECTIONS = [
     { key: "voice", title: "Read aloud", note: "Read text aloud, for the terminal and other programs." },
     { key: "decisions", title: "Decisions", note: "Answer a question with one of a few set answers, for other programs. You do not chat with these." },
     { key: "search", title: "Text search", note: "Find passages that mean the same thing, for other features. You do not chat with these." },
-    { key: "experimental", title: "Experimental", note: "Early builds that may be slower or less reliable." }
+    { key: "experimental", title: "Experimental", note: "Early preview builds." }
 ];
 const DOWNLOAD_MODELS_SECTION_KEY_BY_ROLE = {
     chat: "chat",
@@ -27,27 +27,25 @@ const DOWNLOAD_MODELS_SECTION_KEY_BY_ROLE = {
     decision: "decisions",
     helper: "search"
 };
-// How a model runs here. A model that fits shows how much of the memory it
-// uses, which tells two models apart where one word for both could not; the
-// others are worded as speed because that is what the person feels. No outcome
-// ever blocks a download: the Mac's size never stops a model (#1902), so the
-// weakest label still says it runs.
+// How a model runs on this Mac, stated factually by execution mode rather than
+// judging speed. No outcome ever blocks a download: the Mac's memory size never
+// prevents trying a model (#1902).
 const DOWNLOAD_MODELS_FIT_COPY = {
     fits: {
-        label: "Fits in memory",
-        explanation: "It runs entirely in the memory this Mac gives to models."
+        label: "In memory",
+        explanation: "Runs entirely in the memory this Mac gives to models."
     },
     streams: {
-        label: "Runs, but slower",
-        explanation: "It is bigger than this Mac's memory for models, so part of it is read from the SSD while it answers."
+        label: "Streams from SSD",
+        explanation: "Runs with Astronomical SSD streaming, keeping active layers in memory and loading the rest from your SSD on demand."
     },
     slow: {
-        label: "Very slow here",
-        explanation: "It is much bigger than this Mac's memory for models. It still runs, with long waits between words."
+        label: "Exceeds RAM",
+        explanation: "Needs more memory than this Mac gives to models and does not have an SSD streaming layout."
     },
     "over-your-limit": {
-        label: "Above your memory limit",
-        explanation: "It needs more memory than the maximum you set under Configuration. Raise that maximum to run it."
+        label: "Above limit",
+        explanation: "Needs more memory than the maximum you set under Settings. Raise that maximum to run it."
     }
 };
 const DOWNLOAD_MODELS_ABILITIES = [
@@ -136,14 +134,15 @@ function downloadModelsFitLabel(catalogRow, servingCeilingBytes, ceilingIsUserLi
     const fitOutcome = downloadModelsFitOutcome(catalogRow, servingCeilingBytes, ceilingIsUserLimit);
     if (fitOutcome === null) return null;
     if (fitOutcome === "fits") return downloadModelsMemoryUseText(catalogRow, servingCeilingBytes);
-    return DOWNLOAD_MODELS_FIT_COPY[fitOutcome].label;
+    return formatDownloadModelsCardSize(catalogRow.approximateMemoryBytes)
+        + " · " + DOWNLOAD_MODELS_FIT_COPY[fitOutcome].label;
 }
 
-// "23.0 of 36.5 GB memory": the model's memory beside what this Mac gives to
-// models, both in the 2^30-byte gigabytes the menu bar shows.
+// "23.0 of 36.5 GB": the model's memory beside what this Mac gives to models,
+// both in the 2^30-byte gigabytes the menu bar shows.
 function downloadModelsMemoryUseText(catalogRow, servingCeilingBytes) {
     return formatDownloadModelsGigabyteCount(catalogRow.approximateMemoryBytes)
-        + " of " + formatDownloadModelsCardSize(servingCeilingBytes) + " memory";
+        + " of " + formatDownloadModelsCardSize(servingCeilingBytes);
 }
 
 // How much of the bar a model fills: its share of the memory when it fits, the
@@ -196,4 +195,128 @@ function formatDownloadModelsFreeDiskText(freeBytes) {
 // The number alone, for a phrase that names the unit once ("9.2 of 21.9 GB").
 function formatDownloadModelsGigabyteCount(byteCount) {
     return (byteCount / 1073741824).toFixed(1);
+}
+
+// Flat, factual capability kinds for the ungrouped Download table.
+const DOWNLOAD_MODELS_FLAT_KINDS = [
+    { key: "chat", label: "Chat" },
+    { key: "pictures", label: "Pictures" },
+    { key: "speech", label: "Speech" },
+    { key: "decisions", label: "Decisions" },
+    { key: "embeddings", label: "Embeddings" }
+];
+const DOWNLOAD_MODELS_KIND_KEY_BY_ROLE = {
+    chat: "chat",
+    coding: "chat",
+    image_generation: "pictures",
+    speech: "speech",
+    decision: "decisions",
+    helper: "embeddings"
+};
+
+function downloadModelsKindKey(catalogRow) {
+    return DOWNLOAD_MODELS_KIND_KEY_BY_ROLE[catalogRow.role] || "chat";
+}
+
+function downloadModelsKindLabel(catalogRow) {
+    const kindKey = downloadModelsKindKey(catalogRow);
+    const kindEntry = DOWNLOAD_MODELS_FLAT_KINDS.find((kind) => kind.key === kindKey);
+    return kindEntry ? kindEntry.label : kindKey;
+}
+
+function downloadModelsKindFilterChips(catalogRows) {
+    const occupiedKeys = new Set(catalogRows.map(downloadModelsKindKey));
+    return [{ key: "all", label: "All" }].concat(
+        DOWNLOAD_MODELS_FLAT_KINDS.filter((kind) => occupiedKeys.has(kind.key))
+    );
+}
+
+function downloadModelsPublisher(catalogRow) {
+    if (typeof catalogRow.huggingfaceId !== "string") return "";
+    const slashIndex = catalogRow.huggingfaceId.indexOf("/");
+    return slashIndex > 0 ? catalogRow.huggingfaceId.slice(0, slashIndex) : "";
+}
+
+// Compact factual precision label for the table column; full quantization_label
+// stays visible in the expanded specs row.
+function downloadModelsShortPrecisionLabel(catalogRow) {
+    const rawLabel = (catalogRow.quantizationLabel || "").trim();
+    if (!rawLabel) return "—";
+    const lowerLabel = rawLabel.toLowerCase();
+    if (lowerLabel.startsWith("bf16")) return "BF16";
+    if (lowerLabel.includes("32-bit float")) return "FP32";
+    if (lowerLabel.includes("2-bit ternary")) return "2-bit ternary";
+    if (lowerLabel.includes("mixed-precision 2/4/8") || lowerLabel.includes("mixed 2/4/8")) return "Mixed 2/4/8-bit";
+    if (lowerLabel.includes("oq6e")) return "oQ6e 6/8-bit";
+    const avgMatch = rawLabel.match(/([0-9]+(?:\.[0-9]+)?)\s*bits?\s*avg/i);
+    if (lowerLabel.includes("optiq") && avgMatch) return "OptiQ " + avgMatch[1] + " bpw";
+    if (lowerLabel.includes("optiq")) return "OptiQ 4/8-bit";
+    const bitMatch = rawLabel.match(/\b(\d+)-bit\b/i);
+    if (bitMatch) return bitMatch[1] + "-bit";
+    return rawLabel.split(",")[0].trim();
+}
+
+// Objective, non-redundant capability tags shown beside the publisher under Model.
+function downloadModelsFactualTags(catalogRow) {
+    const tags = [];
+    if (catalogRow.role === "coding") tags.push("Coding");
+    if (downloadModelsKindKey(catalogRow) === "chat") {
+        if (catalogRow.supportsVision) tags.push("Vision");
+        else tags.push("Text only");
+        if (catalogRow.supportsToolCalls) tags.push("Tools");
+    }
+    if (catalogRow.bundledDrafter === "dflash2") tags.push("DFlash2");
+    else if (catalogRow.bundledDrafter === "dflash") tags.push("DFlash");
+    else if (/\bmtp\b/i.test(catalogRow.modelId || "")) tags.push("MTP");
+    if (/atlas/i.test(catalogRow.quantizationLabel || "")) tags.push("Atlas");
+    if (catalogRow.experimental) tags.push("Experimental");
+    return tags;
+}
+
+function downloadModelsCatalogTableRows(catalogRows, options) {
+    const {
+        activeKind = "all",
+        fitsOnly = false,
+        notInstalledOnly = false,
+        searchQuery = "",
+        sortKey = "name",
+        sortAscending = true,
+        servingCeilingBytes = null
+    } = options || {};
+    const filteredRows = catalogRows.filter((catalogRow) => {
+        if (activeKind !== "all" && downloadModelsKindKey(catalogRow) !== activeKind) return false;
+        if (fitsOnly && servingCeilingBytes > 0 && catalogRow.approximateMemoryBytes > servingCeilingBytes) return false;
+        if (notInstalledOnly && isDownloadModelsRowOnThisMac(catalogRow)) return false;
+        if (!searchQuery) return true;
+        const searchableText = [
+            downloadModelsRowName(catalogRow),
+            catalogRow.modelId,
+            catalogRow.huggingfaceId,
+            downloadModelsKindLabel(catalogRow),
+            catalogRow.quantizationLabel || "",
+            catalogRow.upstreamLicense || "",
+            catalogRow.minimumMemoryBytes !== null ? "ssd streaming" : "",
+            ...downloadModelsFactualTags(catalogRow)
+        ].join(" ").toLowerCase();
+        return searchableText.includes(searchQuery);
+    });
+    const direction = sortAscending ? 1 : -1;
+    return [...filteredRows].sort((leftRow, rightRow) => {
+        let comparison = 0;
+        if (sortKey === "ram") {
+            comparison = leftRow.approximateMemoryBytes - rightRow.approximateMemoryBytes;
+        } else if (sortKey === "disk") {
+            comparison = leftRow.approximateSizeBytes - rightRow.approximateSizeBytes;
+        } else if (sortKey === "kind") {
+            comparison = downloadModelsKindLabel(leftRow).localeCompare(downloadModelsKindLabel(rightRow));
+        } else if (sortKey === "precision") {
+            comparison = downloadModelsShortPrecisionLabel(leftRow).localeCompare(downloadModelsShortPrecisionLabel(rightRow));
+        } else {
+            comparison = downloadModelsRowName(leftRow).localeCompare(
+                downloadModelsRowName(rightRow), undefined, { sensitivity: "base" }
+            );
+        }
+        return (comparison * direction)
+            || downloadModelsRowName(leftRow).localeCompare(downloadModelsRowName(rightRow), undefined, { sensitivity: "base" });
+    });
 }

@@ -21,27 +21,31 @@ function createDownloadModelsParagraph(className, text) {
 }
 
 function createDownloadModelsPageSections(catalogRows) {
-    const installedRows = catalogRows.filter(isDownloadModelsRowOnThisMac);
     const activeDownloadRow = downloadModelsActiveDownloadRow(catalogRows);
-    const hasModelsOrDownload = installedRows.length > 0 || activeDownloadRow !== null
-        || hasDownloadModelsQueueEntries();
-    const pageSections = [
-        hasModelsOrDownload
-            ? createDownloadModelsInstalledSection(installedRows, activeDownloadRow, catalogRows)
-            : createDownloadModelsFirstVisitSection(catalogRows)
-    ];
-    // A first visit already asks what to do first; suggestions start once a
-    // model is here, when the question becomes what would be better.
-    const suggestionsSection = hasModelsOrDownload ? createDownloadModelsSuggestionsSection(catalogRows) : null;
-    if (suggestionsSection) pageSections.push(suggestionsSection);
+    const pageSections = [];
     const linkedSection = createDownloadModelsLinkedSection(catalogRows);
-    if (linkedSection) pageSections.unshift(linkedSection);
+    if (linkedSection) pageSections.push(linkedSection);
+    if (activeDownloadRow !== null || hasDownloadModelsQueueEntries()) {
+        pageSections.push(createDownloadModelsActiveTransferSection(activeDownloadRow, catalogRows));
+    }
     const removalNotice = createDownloadModelsRemovalNotice(catalogRows);
     if (removalNotice) pageSections.push(removalNotice);
     const queueNotice = createDownloadModelsQueueNotice();
     if (queueNotice) pageSections.push(queueNotice);
-    pageSections.push(createDownloadModelsAddSection(downloadModelsRowsInPageOrder(catalogRows)));
+    pageSections.push(createDownloadModelsAddSection(catalogRows));
     return pageSections;
+}
+
+function createDownloadModelsActiveTransferSection(activeDownloadRow, catalogRows) {
+    const section = createDownloadModelsElement("section", "download-models-active-transfers");
+    const list = createDownloadModelsElement("div", "download-models-list");
+    const transferElements = [];
+    if (activeDownloadRow) transferElements.push(createDownloadModelsDownloadBanner(activeDownloadRow));
+    const queueList = createDownloadModelsQueueList(catalogRows);
+    if (queueList) transferElements.push(queueList);
+    list.replaceChildren(...transferElements);
+    section.replaceChildren(list);
+    return section;
 }
 
 // After a move to the Trash the model has no line under On this Mac left to
@@ -149,28 +153,94 @@ function createDownloadModelsSuggestionCard(suggestion, isFirst) {
     return card;
 }
 
+const DOWNLOAD_MODELS_TABLE_SORT_COLUMNS = [
+    { key: "name", label: "Model", align: "left" },
+    { key: "kind", label: "Kind", align: "left" },
+    { key: "precision", label: "Precision", align: "left" },
+    { key: "ram", label: "RAM", align: "left" },
+    { key: "disk", label: "Disk", align: "right" }
+];
+
 function createDownloadModelsAddSection(catalogRows) {
     const section = createDownloadModelsElement("section", "download-models-add");
-    const filterChips = downloadModelsFilterChips(catalogRows);
-    // A chip whose section emptied (its last model removed) falls back to All.
+    const filterChips = downloadModelsKindFilterChips(catalogRows);
     const activeFilterKey = filterChips.some((filterChip) => filterChip.key === downloadModelsActiveFilter)
         ? downloadModelsActiveFilter
         : "all";
-    const visibleSectionKeys = downloadModelsVisibleSectionKeys(activeFilterKey, downloadModelsSearchQuery);
-    const sectionElements = DOWNLOAD_MODELS_SECTIONS
-        .filter((catalogSection) => visibleSectionKeys.includes(catalogSection.key))
-        .map((catalogSection) => createDownloadModelsCatalogSection(catalogSection, catalogRows))
-        .filter((sectionElement) => sectionElement !== null);
-    const sectionChildren = [createDownloadModelsAddHeading(), createDownloadModelsFilterBar(filterChips, activeFilterKey)];
-    sectionChildren.push(...sectionElements);
-    if (sectionElements.length === 0) {
+    const visibleRows = downloadModelsCatalogTableRows(catalogRows, {
+        activeKind: activeFilterKey,
+        fitsOnly: downloadModelsFitsOnly,
+        notInstalledOnly: downloadModelsNotInstalledOnly,
+        searchQuery: downloadModelsSearchQuery,
+        sortKey: downloadModelsSortKey,
+        sortAscending: downloadModelsSortAscending,
+        servingCeilingBytes: downloadModelsServingCeilingBytes
+    });
+    const sectionChildren = [
+        createDownloadModelsAddHeading(),
+        createDownloadModelsFilterBar(filterChips, activeFilterKey),
+        createDownloadModelsTableSummaryLine(visibleRows.length, catalogRows.length)
+    ];
+    if (visibleRows.length === 0) {
         sectionChildren.push(createDownloadModelsParagraph(
             "download-models-no-matches",
-            "No model matches that search. Try a shorter word, or clear it to see everything."
+            "No catalog models match the current filter."
         ));
+    } else {
+        sectionChildren.push(createDownloadModelsFlatTable(visibleRows));
     }
     section.replaceChildren(...sectionChildren);
     return section;
+}
+
+function createDownloadModelsTableSummaryLine(visibleCount, totalCount) {
+    const summaryLine = createDownloadModelsElement("div", "download-models-table-summary");
+    summaryLine.replaceChildren(
+        createDownloadModelsElement("span", "", `Showing ${visibleCount} of ${totalCount} catalog models`),
+        createDownloadModelsElement("span", "", "Click any column header to sort · Click a model for source & specs")
+    );
+    return summaryLine;
+}
+
+function createDownloadModelsFlatTable(visibleRows) {
+    const tableSurface = createDownloadModelsElement("div", "download-models-table-surface");
+    const table = createDownloadModelsElement("table", "download-models-table");
+    const thead = document.createElement("thead");
+    const headerRow = document.createElement("tr");
+    for (const sortColumn of DOWNLOAD_MODELS_TABLE_SORT_COLUMNS) {
+        const headerCell = createDownloadModelsElement("th", "download-models-col-" + sortColumn.key);
+        const isSorted = downloadModelsSortKey === sortColumn.key;
+        const arrow = isSorted ? (downloadModelsSortAscending ? " ↑" : " ↓") : "";
+        headerCell.setAttribute("aria-sort", isSorted ? (downloadModelsSortAscending ? "ascending" : "descending") : "none");
+        const sortButton = createDownloadModelsElement(
+            "button",
+            isSorted ? "download-models-sort-btn is-sorted" : "download-models-sort-btn",
+            sortColumn.label + arrow
+        );
+        sortButton.type = "button";
+        sortButton.addEventListener("click", () => {
+            if (downloadModelsSortKey === sortColumn.key) {
+                downloadModelsSortAscending = !downloadModelsSortAscending;
+            } else {
+                downloadModelsSortKey = sortColumn.key;
+                downloadModelsSortAscending = true;
+            }
+            renderDownloadModelsCatalogDocument(downloadModelsCatalogDocument);
+        });
+        headerCell.appendChild(sortButton);
+        headerRow.appendChild(headerCell);
+    }
+    headerRow.appendChild(createDownloadModelsElement("th", "download-models-col-action", "Action"));
+    thead.appendChild(headerRow);
+    const tbody = document.createElement("tbody");
+    for (const catalogRow of visibleRows) {
+        for (const rowElement of createDownloadModelsTableRowElements(catalogRow)) {
+            tbody.appendChild(rowElement);
+        }
+    }
+    table.replaceChildren(thead, tbody);
+    tableSurface.appendChild(table);
+    return tableSurface;
 }
 
 // The memory figure sits beside the list because it is what every memory bar
@@ -178,7 +248,7 @@ function createDownloadModelsAddSection(catalogRows) {
 // limit a download meets.
 function createDownloadModelsAddHeading() {
     const heading = createDownloadModelsElement("div", "download-models-section-heading");
-    const headingChildren = [createDownloadModelsElement("h3", "", "Add a model")];
+    const headingChildren = [];
     const metaText = downloadModelsAddHeadingMetaText(downloadModelsServingCeilingBytes, downloadModelsFreeDiskBytes());
     if (metaText) {
         headingChildren.push(createDownloadModelsElement("span", "download-models-section-meta", metaText));
@@ -199,33 +269,57 @@ function downloadModelsAddHeadingMetaText(servingCeilingBytes, freeDiskBytes) {
     return metaParts.join(" · ");
 }
 
+function createDownloadModelsFilterToggle(labelText, isChecked, onToggle) {
+    const label = createDownloadModelsElement("label", "download-models-filter-toggle");
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = isChecked;
+    checkbox.addEventListener("change", () => {
+        onToggle(checkbox.checked);
+        renderDownloadModelsCatalogDocument(downloadModelsCatalogDocument);
+    });
+    label.replaceChildren(checkbox, createDownloadModelsElement("span", "", labelText));
+    return label;
+}
+
 function createDownloadModelsFilterBar(filterChips, activeFilterKey) {
     const filterBar = createDownloadModelsElement("div", "download-models-filter-bar");
     const chipGroup = createDownloadModelsElement("div", "download-models-chips");
     chipGroup.setAttribute("role", "group");
-    chipGroup.setAttribute("aria-label", "What do you want to do?");
+    chipGroup.setAttribute("aria-label", "Filter by kind");
     chipGroup.replaceChildren(...filterChips.map(
         (filterChip) => createDownloadModelsFilterChip(filterChip, activeFilterKey)
+    ));
+    const rightControls = createDownloadModelsElement("div", "download-models-filter-right");
+    if (downloadModelsServingCeilingBytes > 0) {
+        rightControls.appendChild(createDownloadModelsFilterToggle(
+            "Fits in RAM",
+            downloadModelsFitsOnly,
+            (checked) => { downloadModelsFitsOnly = checked; }
+        ));
+    }
+    rightControls.appendChild(createDownloadModelsFilterToggle(
+        "Not installed",
+        downloadModelsNotInstalledOnly,
+        (checked) => { downloadModelsNotInstalledOnly = checked; }
     ));
     const searchInput = createDownloadModelsElement("input", "download-models-search");
     searchInput.id = "download-models-search";
     searchInput.type = "search";
-    searchInput.placeholder = "Search";
+    searchInput.placeholder = "Search model ID, publisher, precision…";
     searchInput.setAttribute("aria-label", "Search models");
-    // The state stores only the lowercase query used for matching; the input
-    // keeps the exact text the person is typing.
     const previousSearchInput = document.getElementById("download-models-search");
     searchInput.value = previousSearchInput ? previousSearchInput.value : downloadModelsSearchQuery;
-    filterBar.replaceChildren(chipGroup, searchInput);
-    // Wire after insertion so the coordinator's listener attaches to the input
-    // that is in the page.
+    rightControls.appendChild(searchInput);
+    filterBar.replaceChildren(chipGroup, rightControls);
     setTimeout(wireDownloadModelsControls, 0);
     return filterBar;
 }
 
-// While a search is active no chip is pressed: the search spans every section.
+// Keeps the active kind filter pressed even while searching, matching how
+// downloadModelsCatalogTableRows combines activeKind and searchQuery.
 function createDownloadModelsFilterChip(filterDefinition, activeFilterKey) {
-    const isPressed = activeFilterKey === filterDefinition.key && !downloadModelsSearchQuery;
+    const isPressed = activeFilterKey === filterDefinition.key;
     const chip = createDownloadModelsElement(
         "button",
         isPressed ? "download-models-chip download-models-chip-pressed" : "download-models-chip",
@@ -262,9 +356,9 @@ function createDownloadModelsCatalogSection(catalogSection, catalogRows) {
 
 
 // A bar for the share of this Mac's model memory the model uses, plus the
-// words: "23.0 of 36.5 GB memory" when it fits, what happens when it does not.
-// A model that does not fit draws a full, hollow bar, so the verdict never
-// rests on colour.
+// factual label: "23.0 of 36.5 GB" when it fits, "<size> GB · Streams from SSD"
+// with a striped accent bar when streaming, or "<size> GB · Exceeds RAM" /
+// "Above limit" with a hollow bar when it exceeds the ceiling without streaming.
 function createDownloadModelsFitMeter(catalogRow) {
     const fitOutcome = downloadModelsFitOutcome(
         catalogRow, downloadModelsServingCeilingBytes, downloadModelsCeilingIsUserLimit

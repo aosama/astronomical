@@ -310,8 +310,9 @@ test("maps every observatory destination to a stable URL path", () => {
     assert.equal(pathMap.memory, undefined, "the Memory page was merged into Under the hood");
     assert.equal(pathMap.cache, undefined);
     assert.equal(pathMap.model, undefined, "the Model page was folded into Overview");
+    assert.equal(pathMap.models, "/models");
     assert.equal(pathMap.settings, "/settings");
-    assert.equal(pathMap.tuning, "/tuning");
+    assert.equal(pathMap.tuning, undefined, "per-model configuration moved onto Models");
     assert.equal(pathMap.configuration, undefined, "the Configuration page was split into Settings and Tuning");
 });
 
@@ -328,8 +329,9 @@ test("maps every observatory URL path back to its destination", () => {
     assert.equal(reverseMap["/memory"], undefined, "the retired path is resolved separately");
     assert.equal(reverseMap["/cache"], undefined);
     assert.equal(reverseMap["/model"], undefined, "the retired path is resolved separately");
+    assert.equal(reverseMap["/models"], "models");
     assert.equal(reverseMap["/settings"], "settings");
-    assert.equal(reverseMap["/tuning"], "tuning");
+    assert.equal(reverseMap["/tuning"], undefined, "the retired path is resolved separately");
     assert.equal(reverseMap["/configuration"], undefined, "the retired path is resolved separately");
 });
 

@@ -564,62 +564,66 @@ fn should_keep_the_ternary_qwen3_8_27b_build_for_small_memory_macs() {
 /// reserves must count the drafter on top of its plain twin. When the drafter
 /// cannot load (no M5 GPU, or a memory limit with no room for it) the model
 /// decodes exactly like its twin, so it streams from the same memory floor.
+fn assert_standalone_dflash2_package(
+    package_huggingface_id: &str,
+    pinned_revision: &str,
+    vision_tower_path: &str,
+) {
+    let download_catalog =
+        DownloadCatalog::load_bundled().expect("the shipped bundled catalog should parse");
+    let package_entry = shipped_entry(&download_catalog, package_huggingface_id);
+    assert_eq!(package_entry.family().as_str(), "qwen3_5");
+    assert_eq!(package_entry.revision(), pinned_revision);
+    assert!(!package_entry.experimental());
+    assert!(package_entry.capabilities().supports_vision);
+    let selection = package_entry.download_path_selection();
+    assert!(selection.includes("drafter/model.safetensors"));
+    assert!(selection.includes("drafter/config.json"));
+    assert!(selection.includes(vision_tower_path));
+    assert!(package_entry.minimum_memory_bytes().is_some());
+}
+
 #[test]
 fn should_ship_the_optiq_dflash2_package_with_its_bundled_drafter() {
-    assert_dflash2_package_matches_its_plain_twin(DFlash2PackageExpectation {
-        package_huggingface_id: "ahmedihamdy/Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
-        plain_twin_huggingface_id: "mlx-community/Ornith-1.5-35B-A3B-OptiQ-4bit",
-        pinned_revision: "28c5203a83fa7bc39b3363b870273c23f6bcf04e",
-        vision_tower_path: "optiq/optiq_vision.safetensors",
-    });
+    assert_standalone_dflash2_package(
+        "ahmedihamdy/Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
+        "28c5203a83fa7bc39b3363b870273c23f6bcf04e",
+        "optiq/optiq_vision.safetensors",
+    );
 }
 
 #[test]
 fn should_ship_the_6bit_vision_dflash2_package_with_its_bundled_drafter() {
-    assert_dflash2_package_matches_its_plain_twin(DFlash2PackageExpectation {
-        package_huggingface_id: "ahmedihamdy/Ornith-1.5-35B-A3B-MLX-6bit-vision-DFLASH2",
-        plain_twin_huggingface_id: "ahmedihamdy/Ornith-1.5-35B-A3B-MLX-6bit-vision",
-        pinned_revision: "0af05d417d9e886cf7ae5b85cc0f2417ff994f50",
-        vision_tower_path: "model-vision.safetensors",
-    });
+    assert_standalone_dflash2_package(
+        "ahmedihamdy/Ornith-1.5-35B-A3B-MLX-6bit-vision-DFLASH2",
+        "0af05d417d9e886cf7ae5b85cc0f2417ff994f50",
+        "model-vision.safetensors",
+    );
 }
 
 #[test]
 fn should_ship_the_8bit_vision_dflash2_package_with_its_bundled_drafter() {
-    assert_dflash2_package_matches_its_plain_twin(DFlash2PackageExpectation {
-        package_huggingface_id: "ahmedihamdy/Ornith-1.5-35B-A3B-MLX-8bit-vision-DFLASH2",
-        plain_twin_huggingface_id: "ahmedihamdy/Ornith-1.5-35B-A3B-MLX-8bit-vision",
-        pinned_revision: "73cb28bdf5ad151ddddefdfd5e4635117e1fbef7",
-        vision_tower_path: "model-vision.safetensors",
-    });
-}
-
-struct DFlash2PackageExpectation {
-    package_huggingface_id: &'static str,
-    plain_twin_huggingface_id: &'static str,
-    pinned_revision: &'static str,
-    vision_tower_path: &'static str,
-}
-
-fn assert_dflash2_package_matches_its_plain_twin(expectation: DFlash2PackageExpectation) {
     const DRAFTER_WEIGHTS_BYTES: u64 = 1_052_513_488;
+    let package_id = "ahmedihamdy/Ornith-1.5-35B-A3B-MLX-8bit-vision-DFLASH2";
+    assert_standalone_dflash2_package(
+        package_id,
+        "73cb28bdf5ad151ddddefdfd5e4635117e1fbef7",
+        "model-vision.safetensors",
+    );
     let download_catalog =
         DownloadCatalog::load_bundled().expect("the shipped bundled catalog should parse");
-    let package_entry = shipped_entry(&download_catalog, expectation.package_huggingface_id);
-    let plain_twin_entry = shipped_entry(&download_catalog, expectation.plain_twin_huggingface_id);
+    let package_entry = shipped_entry(&download_catalog, package_id);
+    let plain_twin_entry = shipped_entry(
+        &download_catalog,
+        "ahmedihamdy/Ornith-1.5-35B-A3B-MLX-8bit-vision-astro-atlas-streaming",
+    );
 
     assert_eq!(package_entry.role(), plain_twin_entry.role());
-    assert_eq!(package_entry.family().as_str(), "qwen3_5");
-    assert_eq!(package_entry.revision(), expectation.pinned_revision);
-    assert!(!package_entry.experimental() && !package_entry.get_started());
+    assert!(!package_entry.get_started());
     assert_eq!(
         package_entry.capabilities(),
         plain_twin_entry.capabilities()
     );
-    let selection = package_entry.download_path_selection();
-    assert!(selection.includes("drafter/model.safetensors"));
-    assert!(selection.includes("drafter/config.json"));
-    assert!(selection.includes(expectation.vision_tower_path));
     assert!(
         package_entry.approximate_size_bytes()
             >= plain_twin_entry.approximate_size_bytes() + DRAFTER_WEIGHTS_BYTES
@@ -661,7 +665,7 @@ fn should_ship_the_eight_bit_vision_atlas_as_its_source_laid_out_for_streaming()
     );
     let source_entry = shipped_entry(
         &download_catalog,
-        "ahmedihamdy/Ornith-1.5-35B-A3B-MLX-8bit-vision",
+        "ahmedihamdy/Ornith-1.5-35B-A3B-MLX-8bit-vision-DFLASH2",
     );
 
     assert_eq!(atlas_entry.role(), source_entry.role());

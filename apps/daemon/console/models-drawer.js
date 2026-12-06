@@ -1,0 +1,208 @@
+// Astronomical Observatory Models configuration drawer: renders the right-side
+// slide-over sheet for either All models (global defaults) or a single model's
+// overview, quick actions, specs grid, and schema-driven settings.
+
+function tuningAdvancedToggle() {
+    const toggle = configurationElement("button", "tuning-advanced-toggle", "Advanced");
+    toggle.type = "button";
+    toggle.setAttribute("aria-expanded", String(configurationEditorState.isAdvancedOpen));
+    toggle.addEventListener("click", () => {
+        configurationEditorState.isAdvancedOpen = !configurationEditorState.isAdvancedOpen;
+        renderTuningPage();
+    });
+    return toggle;
+}
+
+function buildDrawerHeader(eyebrowText, titleText, isLoaded, actionsElement) {
+    const header = configurationElement("div", "models-drawer-header");
+    const topBar = configurationElement("div", "models-drawer-header-top");
+    const titleGroup = configurationElement("div", "models-drawer-title-group");
+    titleGroup.append(configurationElement("p", "models-drawer-eyebrow", eyebrowText));
+    const titleRow = configurationElement("div", "models-detail-title-row");
+    const heading = configurationElement("h2", "tuning-title models-detail-title", titleText);
+    heading.id = "models-drawer-heading";
+    if (eyebrowText === "DEFAULT SETTINGS") { heading.classList.add("is-prose"); }
+    titleRow.append(heading);
+    if (isLoaded) {
+        titleRow.append(configurationElement("span", "download-models-in-memory", "In memory"));
+    }
+    titleGroup.append(titleRow);
+    const closeButton = configurationElement("button", "models-drawer-close", "✕");
+    closeButton.type = "button";
+    closeButton.setAttribute("aria-label", "Close settings drawer");
+    closeButton.addEventListener("click", closeModelsConfigurationDrawer);
+    topBar.append(titleGroup, closeButton);
+    header.append(topBar);
+    if (actionsElement) { header.append(actionsElement); }
+    return header;
+}
+
+function renderAllModelsDetail(detailContainer, tuningGroups) {
+    detailContainer.append(buildDrawerHeader("DEFAULT SETTINGS", "All models", false, null));
+    const body = configurationElement("div", "models-drawer-body");
+    body.append(configurationElement("p", "tuning-subtitle models-drawer-subtitle",
+        "Every model starts from these values. Any setting you change on a specific model overrides it."));
+    const scope = { modelIdentifier: CONFIGURATION_ALL_MODELS_SCOPE, isLoadedModel: false };
+    for (const group of configurationGroupsForAllModels(configurationEditorState.schema, tuningGroups)) {
+        body.append(renderConfigurationGroup(group, scope));
+    }
+    detailContainer.append(body);
+}
+
+function renderUninstalledModelNotice(entry) {
+    const noticeDetails = configurationUninstalledModelNotice(entry);
+    const notice = configurationElement("div", "tuning-uninstalled-notice");
+    notice.append(configurationElement("p", "tuning-uninstalled-message", noticeDetails.message));
+    const actionButton = configurationButton(
+        noticeDetails.actionLabel, "button-secondary tuning-uninstalled-action", resetSelectedConfigurationModel);
+    notice.append(actionButton);
+    return notice;
+}
+
+function buildInstalledModelActions(entry, catalogRow) {
+    const actionsRow = configurationElement("div", "models-detail-actions");
+    if (entry.servesChat && typeof openThinTalkFromDownloadModels === "function") {
+        actionsRow.append(configurationButton("Open in Chat", "button-primary",
+            () => openThinTalkFromDownloadModels(entry.id)));
+    } else if (catalogRow && catalogRow.supportsSpeech && typeof toggleDownloadModelsVoiceSample === "function") {
+        const phase = downloadModelsVoiceSamplePhase(catalogRow.huggingfaceId);
+        const voiceLabel = phase === "playing" ? "Stop sample" : phase === "loading" ? "Loading sample…" : "Play sample";
+        actionsRow.append(configurationButton(voiceLabel, "button-primary",
+            () => { void toggleDownloadModelsVoiceSample(catalogRow); }));
+    }
+    const copyButton = configurationButton("Copy ID", "button-secondary", () => {
+        if (typeof copyDownloadModelsTextToClipboard === "function") {
+            void copyDownloadModelsTextToClipboard(entry.id);
+        }
+        copyButton.textContent = "Copied";
+        setTimeout(() => { copyButton.textContent = "Copy ID"; }, 1400);
+    });
+    actionsRow.append(copyButton);
+    if (catalogRow && typeof revealDownloadModelsModelInFinder === "function") {
+        const finderButton = configurationButton("Show in Finder", "button-secondary", async () => {
+            const revealed = await revealDownloadModelsModelInFinder(catalogRow.huggingfaceId);
+            if (!revealed) { finderButton.textContent = "Could not open Finder"; }
+        });
+        actionsRow.append(finderButton);
+    }
+    if (catalogRow && typeof openDownloadModelsOnHuggingFace === "function") {
+        actionsRow.append(configurationButton("Hugging Face", "button-secondary",
+            () => openDownloadModelsOnHuggingFace(catalogRow)));
+    }
+    if (entry.settingCount > 0) {
+        actionsRow.append(configurationButton("Reset settings", "button-secondary", resetSelectedConfigurationModel));
+    }
+    if (catalogRow && typeof canRemoveDownloadModelsModelFromDisk === "function"
+        && canRemoveDownloadModelsModelFromDisk(catalogRow)) {
+        const trashButton = configurationButton("Move to Trash…", "button-secondary models-detail-danger",
+            () => askToRemoveDownloadModelsModel(catalogRow));
+        trashButton.disabled = typeof downloadModelsRemovalInFlightId !== "undefined"
+            && downloadModelsRemovalInFlightId !== null;
+        actionsRow.append(trashButton);
+    }
+    return actionsRow;
+}
+
+function buildInstalledModelSpecTile(label, primaryValue, secondaryValue) {
+    const tile = configurationElement("div", "models-spec-tile");
+    tile.append(
+        configurationElement("span", "models-spec-label", label),
+        configurationElement("span", "models-spec-value", primaryValue)
+    );
+    if (secondaryValue) {
+        tile.append(configurationElement("span", "models-spec-sub", secondaryValue));
+    }
+    return tile;
+}
+
+function buildInstalledModelSpecsGrid(catalogRow) {
+    const grid = configurationElement("div", "models-specs-grid");
+    const ceilingBytes = typeof downloadModelsServingCeilingBytes === "number"
+        ? downloadModelsServingCeilingBytes : null;
+    const isUserLimit = typeof downloadModelsCeilingIsUserLimit === "boolean"
+        ? downloadModelsCeilingIsUserLimit : false;
+    const fitLabel = ceilingBytes && typeof downloadModelsFitLabel === "function"
+        ? downloadModelsFitLabel(catalogRow, ceilingBytes, isUserLimit)
+        : formatDownloadModelsCardSize(catalogRow.approximateMemoryBytes);
+    const streamNote = catalogRow.minimumMemoryBytes
+        ? `Streams from ${formatDownloadModelsCardSize(catalogRow.minimumMemoryBytes)}`
+        : "Resident in RAM";
+    const sourcePath = typeof downloadModelsDestinationPath === "function"
+        ? downloadModelsDestinationPath(catalogRow) : "";
+    const sourceLabel = typeof isDownloadModelsRowInHuggingFaceFolder === "function"
+        && isDownloadModelsRowInHuggingFaceFolder(catalogRow)
+        ? "Shared Hugging Face folder"
+        : (sourcePath || "Local model folder");
+    const precisionText = catalogRow.quantizationLabel || "—";
+    const kindText = typeof downloadModelsKindLabel === "function" ? downloadModelsKindLabel(catalogRow) : "";
+    const contextText = catalogRow.contextWindow
+        ? `${catalogRow.contextWindow.toLocaleString("en-US")} tokens`
+        : (catalogRow.upstreamLicense || "—");
+    grid.append(
+        buildInstalledModelSpecTile("Memory", fitLabel || "—", streamNote),
+        buildInstalledModelSpecTile("Disk", formatDownloadModelsCardSize(catalogRow.approximateSizeBytes), sourceLabel),
+        buildInstalledModelSpecTile("Precision", precisionText, kindText),
+        buildInstalledModelSpecTile("Source", catalogRow.huggingfaceId, contextText)
+    );
+    return grid;
+}
+
+function appendDrawerModelOverview(bodyContainer, entry, catalogRow) {
+    if (catalogRow && typeof createDownloadModelsRemovalStrip === "function") {
+        const removalStrip = createDownloadModelsRemovalStrip(catalogRow);
+        if (removalStrip) { bodyContainer.append(removalStrip); }
+    }
+    if (catalogRow && typeof downloadModelsRemovalNoticeFor === "function") {
+        const refusalText = downloadModelsRemovalNoticeFor(catalogRow);
+        if (refusalText) { bodyContainer.append(createDownloadModelsNotice(refusalText)); }
+    }
+    if (catalogRow && typeof downloadModelsDrafterLine === "function") {
+        const drafterLine = downloadModelsDrafterLine(catalogRow);
+        if (drafterLine) {
+            bodyContainer.append(configurationElement("p", "models-detail-subnote", drafterLine));
+        }
+    }
+    if (catalogRow && typeof isDownloadModelsRowInHuggingFaceFolder === "function"
+        && isDownloadModelsRowInHuggingFaceFolder(catalogRow)) {
+        bodyContainer.append(configurationElement("p", "models-detail-subnote",
+            "Managed in your shared Hugging Face folder (remove in Finder so other apps keep working)."));
+    }
+    if (catalogRow) { bodyContainer.append(buildInstalledModelSpecsGrid(catalogRow)); }
+}
+
+function renderModelDetail(detailContainer, entry, tuningGroups) {
+    const catalogRow = entry.isDiscovered ? catalogRowForInstalledModel(entry.id) : null;
+    const actionsRow = entry.isDiscovered ? buildInstalledModelActions(entry, catalogRow) : null;
+    detailContainer.append(buildDrawerHeader(
+        entry.isDiscovered ? "MODEL SETTINGS" : "SAVED SETTINGS",
+        entry.id,
+        isInstalledEntryLoaded(entry),
+        actionsRow
+    ));
+    const body = configurationElement("div", "models-drawer-body");
+    if (entry.isDiscovered) {
+        appendDrawerModelOverview(body, entry, catalogRow);
+    } else {
+        body.append(renderUninstalledModelNotice(entry));
+    }
+    if (!entry.servesChat && entry.settingCount === 0) {
+        body.append(configurationElement("p", "tuning-empty",
+            "No per-model generation settings apply to this model."));
+        detailContainer.append(body);
+        return;
+    }
+    const isLoadedModel = isInstalledEntryLoaded(entry);
+    const scope = {
+        modelIdentifier: configurationEntryKeyForModel(configurationEditorState.workingDocument, entry.id),
+        isLoadedModel
+    };
+    const isAdvancedGroup = (group) => CONFIGURATION_ADVANCED_TIERS.includes(group.tier);
+    tuningGroups.filter((group) => !isAdvancedGroup(group))
+        .forEach((group) => body.append(renderConfigurationGroup(group, scope)));
+    body.append(tuningAdvancedToggle());
+    if (configurationEditorState.isAdvancedOpen) {
+        tuningGroups.filter(isAdvancedGroup)
+            .forEach((group) => body.append(renderConfigurationGroup(group, scope)));
+    }
+    detailContainer.append(body);
+}

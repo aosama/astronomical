@@ -1,11 +1,10 @@
-// Models page tests: what a first visit shows, the Add a model list with its
-// filter chips and search, and one model row, named by its model ID, with its details.
+// Download page tests: flat, ungrouped sortable catalog table, filter chips,
+// search, active transfer/queue states, inline specs row, and neutral memory labels.
 
 const {
     assert,
     createDownloadModelsContext,
     createDownloadModelsDocument,
-    findRenderedElement,
     findRenderedElementsByClass,
     renderedTexts,
     test,
@@ -15,9 +14,7 @@ const {
 
 const GIGABYTE = 1073741824;
 
-// Renders a catalog with explicit page state, so each test states the exact
-// inputs it depends on instead of inheriting defaults.
-function renderModelsPage(catalogEntries, pageStateScript = "") {
+function renderDownloadPage(catalogEntries, pageStateScript = "") {
     const scriptContext = createDownloadModelsContext();
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
@@ -39,8 +36,6 @@ function clickRendered(renderedElement) {
     for (const clickListener of renderedElement.listeners.click) clickListener();
 }
 
-// A fixture model named by its model ID, which is the leaf of its Hugging
-// Face identity exactly as the daemon publishes it.
 function entryNamed(modelId, overrides = {}) {
     return validCatalogEntry({
         huggingface_id: "astronomical-test/" + modelId,
@@ -49,106 +44,120 @@ function entryNamed(modelId, overrides = {}) {
     });
 }
 
-const STARTER_ENTRIES = [
+const MIXED_CATALOG_ENTRIES = [
     entryNamed("Coder", { role: "coding", get_started: true, approximate_size_bytes: 22 * GIGABYTE }),
     entryNamed("Painter", { role: "image_generation", get_started: true, approximate_size_bytes: 4 * GIGABYTE }),
     entryNamed("Talker", { role: "chat", get_started: true, approximate_size_bytes: 6 * GIGABYTE }),
     entryNamed("Other-talker", { role: "chat" })
 ];
 
-test("should_ask_what_to_do_first_and_offer_the_three_starters_when_nothing_is_on_this_mac", () => {
-    const { downloadModelsDocument, renderedState } = renderModelsPage(STARTER_ENTRIES);
+test("should_render_a_flat_catalog_table_without_starter_cards_or_on_this_mac_section", () => {
+    const { downloadModelsDocument, renderedState } = renderDownloadPage(MIXED_CATALOG_ENTRIES);
     const catalogContainer = downloadModelsDocument.catalogContainer;
 
     assert.equal(renderedState, "ready");
-    assert.deepEqual(textsOfClass(catalogContainer, "download-models-first-visit-title"), ["What would you like to do first?"]);
-    assert.deepEqual(textsOfClass(catalogContainer, "download-models-starter-title"), ["Chat", "Make pictures", "Write code"]);
-    assert.deepEqual(textsOfClass(catalogContainer, "download-models-starter-model"), ["Talker", "Painter", "Coder"]);
-    assert.deepEqual(textsOfClass(catalogContainer, "download-models-installed"), [], "no On this Mac section yet");
-});
-
-test("should_mark_only_the_first_starter_as_the_place_to_start_and_put_the_size_on_each_button", () => {
-    const { downloadModelsDocument } = renderModelsPage(STARTER_ENTRIES);
-    const starterCards = findRenderedElementsByClass(downloadModelsDocument.catalogContainer, "download-models-starter-card");
-
-    assert.deepEqual(starterCards.map((starterCard) => textsOfClass(starterCard, "download-models-starter-tag")), [["Start here"], [], []]);
+    assert.deepEqual(findRenderedElementsByClass(catalogContainer, "download-models-first-visit"), []);
+    assert.deepEqual(findRenderedElementsByClass(catalogContainer, "download-models-installed"), []);
     assert.deepEqual(
-        starterCards.map((starterCard) => textsOfClass(starterCard, "download-models-download-button")[0]),
-        ["Get · 6.0 GB", "Get · 4.0 GB", "Get · 22.0 GB"]
+        textsOfClass(catalogContainer, "download-models-table-name"),
+        ["Coder", "Other-talker", "Painter", "Talker"]
     );
 });
 
-test("should_skip_a_starter_whose_role_has_no_get_started_pick", () => {
-    const { downloadModelsDocument } = renderModelsPage([STARTER_ENTRIES[2], STARTER_ENTRIES[3]]);
-
-    assert.deepEqual(textsOfClass(downloadModelsDocument.catalogContainer, "download-models-starter-title"), ["Chat"]);
-});
-
-test("should_replace_the_first_visit_question_with_on_this_mac_once_a_model_is_here", () => {
-    const { downloadModelsDocument } = renderModelsPage([
-        entryNamed("Talker", { get_started: true, ready_on_this_mac: true }),
-        entryNamed("Other-talker")
-    ]);
-    const catalogContainer = downloadModelsDocument.catalogContainer;
-
-    assert.deepEqual(findRenderedElementsByClass(catalogContainer, "download-models-first-visit"), []);
-    assert.deepEqual(textsOfClass(catalogContainer, "download-models-installed-name"), ["Talker"]);
-});
-
-test("should_press_exactly_one_chip_and_none_while_a_search_spans_every_section", () => {
-    const filtered = renderModelsPage([entryNamed("Talker")], `downloadModelsActiveFilter = "chat";`);
-    const searching = renderModelsPage(
+test("should_keep_only_the_active_kind_chip_pressed_and_filter_rows_by_kind_and_search", () => {
+    const filtered = renderDownloadPage(
+        [entryNamed("Talker"), entryNamed("Painter", { role: "image_generation" })],
+        `downloadModelsActiveFilter = "chat";`
+    );
+    const searching = renderDownloadPage(
         [entryNamed("Talker"), entryNamed("Old", { experimental: true })],
-        `downloadModelsActiveFilter = "chat"; downloadModelsSearchQuery = "old";`
+        `downloadModelsActiveFilter = "all"; downloadModelsSearchQuery = "old";`
     );
 
     assert.deepEqual(textsOfClass(filtered.downloadModelsDocument.catalogContainer, "download-models-chip-pressed"), ["Chat"]);
-    assert.deepEqual(textsOfClass(searching.downloadModelsDocument.catalogContainer, "download-models-chip-pressed"), []);
-    assert.deepEqual(
-        textsOfClass(searching.downloadModelsDocument.catalogContainer, "download-models-row-name"), ["Old"],
-        "the search reaches a model in another section"
-    );
+    assert.deepEqual(textsOfClass(filtered.downloadModelsDocument.catalogContainer, "download-models-table-name"), ["Talker"]);
+    assert.deepEqual(textsOfClass(searching.downloadModelsDocument.catalogContainer, "download-models-table-name"), ["Old"]);
 });
 
-test("should_say_nothing_matches_instead_of_showing_an_empty_list", () => {
-    const { downloadModelsDocument } = renderModelsPage([entryNamed("Talker")], `downloadModelsSearchQuery = "zebra";`);
+test("should_say_nothing_matches_instead_of_showing_an_empty_table", () => {
+    const { downloadModelsDocument } = renderDownloadPage([entryNamed("Talker")], `downloadModelsSearchQuery = "zebra";`);
     const catalogContainer = downloadModelsDocument.catalogContainer;
 
-    assert.deepEqual(findRenderedElementsByClass(catalogContainer, "download-models-row"), []);
+    assert.deepEqual(findRenderedElementsByClass(catalogContainer, "download-models-table-row"), []);
     assert.equal(textsOfClass(catalogContainer, "download-models-no-matches").length, 1);
 });
 
-test("should_show_one_row_per_model_named_by_its_model_id_with_no_version_picker", () => {
-    const { downloadModelsDocument } = renderModelsPage([
-        entryNamed("Talker-9B-6bit", { approximate_size_bytes: 8 * GIGABYTE }),
-        entryNamed("Talker-9B-4bit", { approximate_size_bytes: 6 * GIGABYTE }),
-        entryNamed("Solo")
-    ]);
-    const catalogContainer = downloadModelsDocument.catalogContainer;
-    const modelRows = findRenderedElementsByClass(catalogContainer, "download-models-row");
+test("should_show_one_flat_table_row_per_model_and_sort_by_clicked_column", () => {
+    const ascending = renderDownloadPage(
+        [
+            entryNamed("Zeta-Small", { approximate_size_bytes: Math.round(3.7 * GIGABYTE) }),
+            entryNamed("Alpha-Large", { approximate_size_bytes: 8 * GIGABYTE }),
+            entryNamed("Mid-Size", { approximate_size_bytes: 6 * GIGABYTE })
+        ],
+        `downloadModelsSortKey = "disk"; downloadModelsSortAscending = true;`
+    );
+    const catalogContainer = ascending.downloadModelsDocument.catalogContainer;
+    const modelRows = findRenderedElementsByClass(catalogContainer, "download-models-table-row");
 
     assert.deepEqual(
-        modelRows.map((modelRow) => textsOfClass(modelRow, "download-models-row-name")[0]),
-        ["Solo", "Talker-9B-4bit", "Talker-9B-6bit"],
-        "two builds of one family are two rows, smallest first, each under the name the terminal accepts"
+        modelRows.map((modelRow) => textsOfClass(modelRow, "download-models-table-name")[0]),
+        ["Zeta-Small", "Mid-Size", "Alpha-Large"]
     );
     assert.deepEqual(
         modelRows.map((modelRow) => textsOfClass(modelRow, "download-models-download-button")),
-        [["Get · 3.7 GB"], ["Get · 6.0 GB"], ["Get · 8.0 GB"]]
+        [["Get"], ["Get"], ["Get"]]
     );
     assert.deepEqual(findRenderedElementsByClass(catalogContainer, "download-models-version-picker"), []);
+
+    const descending = renderDownloadPage(
+        [
+            entryNamed("Zeta-Small", { approximate_size_bytes: Math.round(3.7 * GIGABYTE) }),
+            entryNamed("Alpha-Large", { approximate_size_bytes: 8 * GIGABYTE }),
+            entryNamed("Mid-Size", { approximate_size_bytes: 6 * GIGABYTE })
+        ],
+        `downloadModelsSortKey = "disk"; downloadModelsSortAscending = false;`
+    );
+    assert.deepEqual(
+        textsOfClass(descending.downloadModelsDocument.catalogContainer, "download-models-table-name"),
+        ["Alpha-Large", "Mid-Size", "Zeta-Small"]
+    );
 });
 
-test("should_show_a_model_on_this_mac_as_here_instead_of_offering_get", () => {
-    const { downloadModelsDocument } = renderModelsPage([entryNamed("Talker", { ready_on_this_mac: true })]);
-    const modelRow = findRenderedElementsByClass(downloadModelsDocument.catalogContainer, "download-models-row")[0];
+test("should_filter_download_table_by_fits_in_ram_and_not_installed_toggles", () => {
+    const entries = [
+        entryNamed("Installed-Small", { approximate_memory_bytes: 4 * GIGABYTE, ready_on_this_mac: true }),
+        entryNamed("Available-Small", { approximate_memory_bytes: 6 * GIGABYTE }),
+        entryNamed("Available-Streaming", { approximate_memory_bytes: 20 * GIGABYTE, minimum_memory_bytes: 4 * GIGABYTE })
+    ];
+    const fitsOnly = renderDownloadPage(
+        entries,
+        `downloadModelsServingCeilingBytes = ${8 * GIGABYTE}; downloadModelsFitsOnly = true;`
+    );
+    assert.deepEqual(
+        textsOfClass(fitsOnly.downloadModelsDocument.catalogContainer, "download-models-table-name"),
+        ["Available-Small", "Installed-Small"]
+    );
 
-    assert.deepEqual(textsOfClass(modelRow, "download-models-row-status"), ["On this Mac"]);
+    const notInstalledOnly = renderDownloadPage(
+        entries,
+        `downloadModelsServingCeilingBytes = ${8 * GIGABYTE}; downloadModelsNotInstalledOnly = true;`
+    );
+    assert.deepEqual(
+        textsOfClass(notInstalledOnly.downloadModelsDocument.catalogContainer, "download-models-table-name"),
+        ["Available-Small", "Available-Streaming"]
+    );
+});
+
+test("should_show_configure_link_for_a_model_already_on_this_mac_instead_of_get", () => {
+    const { downloadModelsDocument } = renderDownloadPage([entryNamed("Talker", { ready_on_this_mac: true })]);
+    const modelRow = findRenderedElementsByClass(downloadModelsDocument.catalogContainer, "download-models-table-row")[0];
+
+    assert.deepEqual(textsOfClass(modelRow, "download-models-configure-link"), ["✓ Configure →"]);
     assert.deepEqual(textsOfClass(modelRow, "download-models-download-button"), []);
 });
 
 test("should_keep_get_usable_while_another_model_downloads_so_it_can_join_the_list", () => {
-    const { downloadModelsDocument } = renderModelsPage(
+    const { downloadModelsDocument } = renderDownloadPage(
         [entryNamed("Talker"), entryNamed("Painter", { role: "image_generation" })],
         `downloadModelsCurrentDownload = { huggingface_id: "astronomical-test/Talker", state: "downloading", bytes_total: 10, bytes_completed: 4 };`
     );
@@ -161,7 +170,7 @@ test("should_keep_get_usable_while_another_model_downloads_so_it_can_join_the_li
 });
 
 test("should_show_a_waiting_model_with_its_place_in_line_instead_of_get", () => {
-    const { downloadModelsDocument } = renderModelsPage(
+    const { downloadModelsDocument } = renderDownloadPage(
         [entryNamed("Talker"), entryNamed("Painter", { role: "image_generation" })],
         `downloadModelsCurrentDownload = {
             huggingface_id: "astronomical-test/Talker", state: "downloading", bytes_total: 10, bytes_completed: 4,
@@ -173,14 +182,14 @@ test("should_show_a_waiting_model_with_its_place_in_line_instead_of_get", () => 
     assert.deepEqual(findRenderedElementsByClass(catalogContainer, "download-models-download-button"), []);
     assert.deepEqual(
         textsOfClass(catalogContainer, "download-models-row-status"),
-        ["Downloading · 40%", "Waiting · 2nd in line"]
+        ["Waiting · 2nd in line", "Downloading · 40%"]
     );
     assert.deepEqual(textsOfClass(catalogContainer, "download-models-queue-summary"), ["1 model waiting · 2.0 GB"]);
     assert.equal(findRenderedElementsByClass(catalogContainer, "download-models-queue-remove").length, 1);
 });
 
 test("should_list_a_model_that_could_not_finish_with_try_again_and_remove", () => {
-    const { downloadModelsDocument } = renderModelsPage(
+    const { downloadModelsDocument } = renderDownloadPage(
         [entryNamed("Talker"), entryNamed("Painter", { role: "image_generation" })],
         `downloadModelsCurrentDownload = {
             huggingface_id: "astronomical-test/Talker", state: "downloading", bytes_total: 10, bytes_completed: 4,
@@ -197,7 +206,7 @@ test("should_list_a_model_that_could_not_finish_with_try_again_and_remove", () =
 });
 
 test("should_show_get_and_no_list_when_nothing_is_downloading_or_listed", () => {
-    const { downloadModelsDocument } = renderModelsPage([entryNamed("Talker")]);
+    const { downloadModelsDocument } = renderDownloadPage([entryNamed("Talker")]);
     const catalogContainer = downloadModelsDocument.catalogContainer;
 
     assert.deepEqual(
@@ -207,29 +216,31 @@ test("should_show_get_and_no_list_when_nothing_is_downloading_or_listed", () => 
     assert.deepEqual(findRenderedElementsByClass(catalogContainer, "download-models-queue"), []);
 });
 
-test("should_show_memory_use_for_a_model_that_fits_and_words_for_one_that_does_not", () => {
-    const { downloadModelsDocument } = renderModelsPage(
+test("should_show_memory_use_and_neutral_streaming_or_ram_labels_on_each_row", () => {
+    const { downloadModelsDocument } = renderDownloadPage(
         [
             entryNamed("Small", { approximate_memory_bytes: 4 * GIGABYTE }),
             entryNamed("Streaming", { approximate_memory_bytes: 20 * GIGABYTE, minimum_memory_bytes: 4 * GIGABYTE }),
             entryNamed("Huge", { approximate_memory_bytes: 20 * GIGABYTE })
         ],
-        `downloadModelsServingCeilingBytes = ${8 * GIGABYTE};`
+        `downloadModelsServingCeilingBytes = ${8 * GIGABYTE};
+         downloadModelsSortKey = "name";
+         downloadModelsSortAscending = true;`
     );
     const catalogContainer = downloadModelsDocument.catalogContainer;
 
     assert.deepEqual(
         textsOfClass(catalogContainer, "download-models-fit-label"),
-        ["4.0 of 8.0 GB memory", "Runs, but slower", "Very slow here"]
+        ["20.0 GB · Exceeds RAM", "4.0 of 8.0 GB", "20.0 GB · Streams from SSD"]
     );
     assert.deepEqual(
         findRenderedElementsByClass(catalogContainer, "download-models-fit-bar-fill").map((barFill) => barFill.style.width),
-        ["50%", "100%", "100%"]
+        ["100%", "50%", "100%"]
     );
 });
 
 test("should_put_free_disk_space_beside_the_memory_figure_when_the_daemon_reports_it", () => {
-    const { downloadModelsDocument } = renderModelsPage(
+    const { downloadModelsDocument } = renderDownloadPage(
         [entryNamed("Talker")],
         `downloadModelsServingCeilingBytes = ${36.5 * GIGABYTE};
          downloadModelsCatalogDocument = { ...catalogDocument, models_directory_free_bytes: ${Math.round(362.9 * GIGABYTE)} };`
@@ -256,33 +267,30 @@ test("should_word_free_disk_space_alone_and_leave_out_a_malformed_figure", () =>
 });
 
 test("should_show_no_speed_meter_and_no_memory_figure_while_the_ceiling_is_unknown", () => {
-    const { downloadModelsDocument } = renderModelsPage([entryNamed("Talker")]);
+    const { downloadModelsDocument } = renderDownloadPage([entryNamed("Talker")]);
     const catalogContainer = downloadModelsDocument.catalogContainer;
 
     assert.deepEqual(findRenderedElementsByClass(catalogContainer, "download-models-fit"), []);
     assert.deepEqual(findRenderedElementsByClass(catalogContainer, "download-models-section-meta"), []);
 });
 
-test("should_open_the_details_from_the_name_and_keep_the_technical_facts_inside_them", () => {
-    const { downloadModelsDocument } = renderModelsPage([entryNamed("Talker")]);
+test("should_open_inline_specs_from_the_model_name_and_keep_technical_facts_inside_them", () => {
+    const { downloadModelsDocument } = renderDownloadPage([entryNamed("Talker")]);
     const catalogContainer = downloadModelsDocument.catalogContainer;
     const collapsedTexts = renderedTexts(catalogContainer);
-    assert.equal(collapsedTexts.includes("astronomical-test/Talker"), false, "the source stays out of the plain row");
-    assert.equal(collapsedTexts.includes("Talker"), true, "the row shows the model ID");
+    assert.equal(collapsedTexts.includes("astronomical-test/Talker"), false, "full repo ID stays in expanded specs");
+    assert.equal(collapsedTexts.includes("Talker"), true, "row shows the model ID");
 
-    const nameButton = findRenderedElementsByClass(catalogContainer, "download-models-row-name")[0];
+    const nameButton = findRenderedElementsByClass(catalogContainer, "download-models-table-name")[0];
     assert.equal(nameButton.attributes["aria-expanded"], "false");
     clickRendered(nameButton);
 
     const expandedTexts = renderedTexts(catalogContainer);
-    for (const technicalFact of ["Downloaded from", "astronomical-test/Talker", "6-bit affine (group 64)", "MIT", "About 25,000 words per conversation"]) {
+    for (const technicalFact of ["Hugging Face", "astronomical-test/Talker", "6-bit affine (group 64)", "MIT", "32,768 tokens"]) {
         assert.equal(expandedTexts.includes(technicalFact), true, technicalFact);
     }
-    for (const retiredLabel of ["Full name", "Published as"]) {
-        assert.equal(expandedTexts.includes(retiredLabel), false, retiredLabel + " named a second name");
-    }
     assert.equal(
-        findRenderedElementsByClass(catalogContainer, "download-models-row-name")[0].attributes["aria-expanded"], "true"
+        findRenderedElementsByClass(catalogContainer, "download-models-table-name")[0].attributes["aria-expanded"], "true"
     );
 });
 
@@ -350,40 +358,30 @@ test("should_treat_only_a_configured_maximum_below_the_machine_as_a_user_limit",
     );
 });
 
-test("should_list_every_kind_of_model_under_all_with_a_chip_each", () => {
-    const { downloadModelsDocument } = renderModelsPage([
+test("should_offer_kind_filter_chips_only_for_occupied_kinds_and_fall_back_to_all", () => {
+    const allKinds = renderDownloadPage([
         entryNamed("Talker"),
         entryNamed("Coder", { role: "coding" }),
         entryNamed("Painter", { role: "image_generation" }),
         entryNamed("Reader", { role: "speech" }),
         entryNamed("Decider", { role: "decision" }),
         entryNamed("Searcher", { role: "helper" }),
-        entryNamed("Early", { experimental: true }),
-        entryNamed("Old")
+        entryNamed("Early", { experimental: true })
     ]);
-    const catalogContainer = downloadModelsDocument.catalogContainer;
-    const sectionTitles = findRenderedElementsByClass(catalogContainer, "download-models-group-heading")
-        .map((groupHeading) => groupHeading.children[0].textContent);
-
-    assert.deepEqual(sectionTitles, ["Chat", "Pictures", "Read aloud", "Decisions", "Text search", "Experimental"]);
     assert.deepEqual(
-        textsOfClass(catalogContainer, "download-models-chip"),
-        ["All", "Chat", "Pictures", "Read aloud", "Decisions", "Text search", "Experimental"]
+        textsOfClass(allKinds.downloadModelsDocument.catalogContainer, "download-models-chip"),
+        ["All", "Chat", "Pictures", "Speech", "Decisions", "Embeddings"]
     );
-    assert.deepEqual(findRenderedElementsByClass(catalogContainer, "download-models-show-more"), [], "nothing hides behind More");
-});
+    assert.deepEqual(findRenderedElementsByClass(allKinds.downloadModelsDocument.catalogContainer, "download-models-group-heading"), []);
 
-test("should_show_one_section_for_its_chip_and_fall_back_to_all_when_that_section_is_empty", () => {
-    const decisionsOnly = renderModelsPage(
+    const decisionsOnly = renderDownloadPage(
         [entryNamed("Talker"), entryNamed("Decider", { role: "decision" })],
         `downloadModelsActiveFilter = "decisions";`
     );
-    const emptiedSection = renderModelsPage([entryNamed("Talker")], `downloadModelsActiveFilter = "decisions";`);
-    const sectionTitlesOf = (rendered) => findRenderedElementsByClass(rendered.downloadModelsDocument.catalogContainer, "download-models-group-heading")
-        .map((groupHeading) => groupHeading.children[0].textContent);
+    const emptiedKind = renderDownloadPage([entryNamed("Talker")], `downloadModelsActiveFilter = "decisions";`);
 
-    assert.deepEqual(sectionTitlesOf(decisionsOnly), ["Decisions"]);
+    assert.deepEqual(textsOfClass(decisionsOnly.downloadModelsDocument.catalogContainer, "download-models-table-name"), ["Decider"]);
     assert.deepEqual(textsOfClass(decisionsOnly.downloadModelsDocument.catalogContainer, "download-models-chip-pressed"), ["Decisions"]);
-    assert.deepEqual(sectionTitlesOf(emptiedSection), ["Chat"]);
-    assert.deepEqual(textsOfClass(emptiedSection.downloadModelsDocument.catalogContainer, "download-models-chip-pressed"), ["All"]);
+    assert.deepEqual(textsOfClass(emptiedKind.downloadModelsDocument.catalogContainer, "download-models-table-name"), ["Talker"]);
+    assert.deepEqual(textsOfClass(emptiedKind.downloadModelsDocument.catalogContainer, "download-models-chip-pressed"), ["All"]);
 });

@@ -242,20 +242,23 @@ test("should_never_write_markup_from_configuration_values", () => {
 test("should_load_the_page_scripts_before_the_console_script_that_wires_them", () => {
     const shell = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
     for (const scriptName of ["configuration-model", "configuration-layout", "configuration",
-        "configuration-controls", "configuration-pages"]) {
+        "configuration-controls", "models-drawer", "configuration-pages"]) {
         assert.ok(shell.indexOf(`/${scriptName}.js`) !== -1, scriptName);
         assert.ok(shell.indexOf(`/${scriptName}.js`) < shell.indexOf("/console.js"), scriptName);
     }
     assert.ok(shell.indexOf("/configuration-model.js") < shell.indexOf("/configuration-layout.js"));
 });
 
-test("should_open_settings_and_tuning_from_the_top_bar_and_keep_the_old_address_working", () => {
+test("should_open_settings_and_models_from_the_top_bar_and_keep_retired_addresses_working", () => {
     const shell = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
     const consoleScript = fs.readFileSync(path.join(__dirname, "console.js"), "utf8");
     assert.ok(shell.includes('data-observatory-destination="settings"'));
-    assert.ok(shell.includes('data-observatory-destination="tuning"'));
+    assert.ok(shell.includes('data-observatory-destination="models"'));
+    assert.ok(shell.includes('data-observatory-destination="download-models"'));
     assert.equal(shell.includes('data-observatory-destination="configuration"'), false);
+    assert.equal(shell.includes('data-observatory-destination="tuning"'), false);
     assert.match(consoleScript, /"\/configuration": "settings"/);
+    assert.match(consoleScript, /"\/tuning": "models"/);
 });
 
 test("should_leave_the_memory_limit_row_to_its_dedicated_live_control", () => {
@@ -384,7 +387,7 @@ function createTuningPageContext(savedDocument, discoveredModels) {
             return groupNode;
         },
     });
-    for (const scriptFile of ["configuration-model.js", "configuration-layout.js", "configuration.js", "configuration-pages.js"]) {
+    for (const scriptFile of ["configuration-model.js", "configuration-layout.js", "configuration.js", "models-drawer.js", "configuration-pages.js"]) {
         const scriptPath = path.join(__dirname, scriptFile);
         vm.runInContext(fs.readFileSync(scriptPath, "utf8"), tuningContext, { filename: scriptPath });
     }
@@ -517,4 +520,79 @@ test("should_keep_reset_this_model_for_installed_models_and_restore_removed_entr
         JSON.parse(vm.runInContext("JSON.stringify(Object.keys(configurationEditorState.workingDocument.models || {}).sort())", tuningContext)),
         ["installed-chat", "stale-one", "stale-two"]);
     assert.equal(findElementsByClass(elementsById.get("tuning-list"), "tuning-list-section-label").length, 1);
+});
+
+test("should_keep_the_models_drawer_closed_until_a_model_or_default_settings_is_opened", () => {
+    const { tuningContext, elementsById } = createTuningPageContext(
+        baseDocument,
+        [
+            { id: "Alpha-4bit", servesChat: true },
+            { id: "Beta-8bit", servesChat: true },
+        ]
+    );
+    const drawer = { hidden: true };
+    const backdrop = { hidden: true };
+    elementsById.set("models-drawer", drawer);
+    elementsById.set("models-drawer-backdrop", backdrop);
+    vm.runInContext("renderTuningPage()", tuningContext);
+
+    assert.equal(drawer.hidden, true, "drawer stays closed on initial visit to /models");
+    assert.equal(backdrop.hidden, true);
+    assert.deepEqual(
+        findElementsByClass(elementsById.get("tuning-list"), "download-models-table-name")
+            .map((nameElement) => nameElement.textContent),
+        ["Alpha-4bit", "Beta-8bit"]
+    );
+
+    vm.runInContext('openModelsConfigurationDrawer("Beta-8bit")', tuningContext);
+    assert.equal(drawer.hidden, false);
+    assert.equal(backdrop.hidden, false);
+    assert.equal(
+        findElementsByClass(elementsById.get("tuning-detail"), "models-detail-title")[0].textContent,
+        "Beta-8bit"
+    );
+
+    vm.runInContext("openModelsConfigurationDrawer(CONFIGURATION_ALL_MODELS_SCOPE)", tuningContext);
+    assert.equal(drawer.hidden, false);
+    assert.equal(
+        findElementsByClass(elementsById.get("tuning-detail"), "models-drawer-eyebrow")[0].textContent,
+        "DEFAULT SETTINGS"
+    );
+    assert.equal(
+        findElementsByClass(elementsById.get("tuning-detail"), "models-detail-title")[0].textContent,
+        "All models"
+    );
+
+    vm.runInContext('openModelsConfigurationDrawer("Beta-8bit"); configurationEditorState.discoveredModels = [{ id: "Alpha-4bit", servesChat: true }]; renderTuningPage();', tuningContext);
+    assert.equal(drawer.hidden, true, "drawer closes if its open model is removed from disk");
+
+    vm.runInContext("closeModelsConfigurationDrawer()", tuningContext);
+    assert.equal(drawer.hidden, true);
+    assert.equal(backdrop.hidden, true);
+});
+
+test("should_filter_and_sort_installed_models_in_the_full_width_table", () => {
+    const savedDocument = {
+        ...baseDocument,
+        models: { "Beta-8bit": { generation_defaults: { temperature: 0.4 } } },
+    };
+    const { tuningContext, elementsById } = createTuningPageContext(
+        savedDocument,
+        [
+            { id: "Alpha-4bit", servesChat: true },
+            { id: "Beta-8bit", servesChat: true },
+        ]
+    );
+    const renderedNames = () => findElementsByClass(elementsById.get("tuning-list"), "download-models-table-name")
+        .map((nameElement) => nameElement.textContent);
+
+    vm.runInContext('configurationEditorState.installedCustomizedOnly = true; renderTuningPage();', tuningContext);
+    assert.deepEqual(renderedNames(), ["Beta-8bit"], "customized-only hides uncustomized models");
+
+    vm.runInContext('configurationEditorState.installedCustomizedOnly = false; configurationEditorState.installedSearchQuery = "nomatch"; renderTuningPage();', tuningContext);
+    assert.deepEqual(renderedNames(), []);
+    assert.equal(findElementsByClass(elementsById.get("tuning-list"), "download-models-no-matches").length, 1);
+
+    vm.runInContext('configurationEditorState.installedSearchQuery = ""; toggleInstalledModelsSort("name"); toggleInstalledModelsSort("name");', tuningContext);
+    assert.deepEqual(renderedNames(), ["Beta-8bit", "Alpha-4bit"], "second click reverses alphabetical sort");
 });

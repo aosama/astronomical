@@ -207,13 +207,10 @@ fn should_link_every_bundled_build_to_a_lead_in_the_chat_list() {
         })
         .collect();
 
-    assert_eq!(builds_with_leads.len(), 13);
-    assert!(builds_with_leads.iter().all(|(_, lead_model_id)| {
-        [
-            "Ornith-1.5-9B-MLX-4bit-vision",
-            "Ornith-1.5-35B-A3B-OptiQ-4bit",
-            "Ornith-1.5-122B-MLX-mixed-2bit",
-        ]
-        .contains(lead_model_id)
-    }));
+    assert_eq!(builds_with_leads.len(), 1);
+    assert!(
+        builds_with_leads
+            .iter()
+            .all(|(_, lead_model_id)| *lead_model_id == "Ornith-1.5-9B-MLX-4bit-vision")
+    );
 }
