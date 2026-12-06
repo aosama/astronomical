@@ -262,9 +262,10 @@ struct BoundModelSources {
     expert_pager: Option<Qwen3_5ExpertPager>,
     astro_expert_cache: Option<RefCell<qwen3_5_text::AstroExpertCache>>,
     expert_kernels: ExpertCombinationKernels,
-    /// A folded ternary pack's one-launch signed rotation, when this GPU
+    /// A folded ternary pack's one-launch signed rotation kernels, when this GPU
     /// passed its probe; `None` for every other model.
-    signed_rotation_kernel: Option<mlx_bridge::MlxMetalKernel>,
+    signed_rotation_kernel:
+        Option<crate::qwen3_5_core::model_math::signed_rotation_kernel::SignedRotationKernels>,
 }
 
 /// The kernels, compiled graphs and invariant scales every forward reuses,
@@ -545,6 +546,6 @@ fn folded_signed_rotation_kernel(
         &crate::qwen3_5_core::model_math::folded_ternary_weights::FoldedTernaryRotations,
     >,
     performance_attribution: &mut PerformanceAttribution,
-) -> Option<mlx_bridge::MlxMetalKernel> {
+) -> Option<crate::qwen3_5_core::model_math::signed_rotation_kernel::SignedRotationKernels> {
     folded_ternary_rotations?.signed_rotation_kernel(runtime, performance_attribution)
 }

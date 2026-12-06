@@ -31,6 +31,7 @@
 // @compile-with T=bfloat16_t QUERY_GROUP=8 ROW_TILES=2 CHUNK_KEYS=512 MAXIMUM_CHAIN=4 PREFIX_KEYS=64
 // @compile-with T=bfloat16_t QUERY_GROUP=6 ROW_TILES=6 CHUNK_KEYS=128 MAXIMUM_CHAIN=1 PREFIX_KEYS=64
 // @compile-with T=bfloat16_t QUERY_GROUP=6 ROW_TILES=6 CHUNK_KEYS=256 MAXIMUM_CHAIN=1 PREFIX_KEYS=64
+// @compile-with T=float16_t QUERY_GROUP=6 ROW_TILES=6 CHUNK_KEYS=256 MAXIMUM_CHAIN=1 PREFIX_KEYS=64
 // @compile-with T=bfloat16_t QUERY_GROUP=6 ROW_TILES=6 CHUNK_KEYS=512 MAXIMUM_CHAIN=1 PREFIX_KEYS=64
 // @compile-with T=bfloat16_t QUERY_GROUP=16 ROW_TILES=4 CHUNK_KEYS=256 MAXIMUM_CHAIN=4 PREFIX_KEYS=64
 // @compile-with T=bfloat16_t QUERY_GROUP=16 ROW_TILES=8 CHUNK_KEYS=256 MAXIMUM_CHAIN=8 PREFIX_KEYS=64
@@ -86,12 +87,12 @@
   const int first_key = chunk * CHUNK_KEYS;
   const int chunk_end = min(first_key + CHUNK_KEYS, longest_seen);
 
-  threadgroup bfloat staged_tile[tile_keys * head_size];
+  threadgroup T staged_tile[tile_keys * head_size];
   threadgroup half probability_type_holder[16 * tile_keys];
-  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> query_tensor(
-      (device bfloat*)packed_queries + (int64_t)key_value_head * padded_vectors * head_size,
+  tensor<device T, dextents<int32_t, 2>, tensor_inline> query_tensor(
+      (device T*)packed_queries + (int64_t)key_value_head * padded_vectors * head_size,
       dextents<int32_t, 2>(head_size, padded_vectors));
-  tensor<threadgroup bfloat, dextents<int32_t, 2>, tensor_inline> tile_tensor(
+  tensor<threadgroup T, dextents<int32_t, 2>, tensor_inline> tile_tensor(
       staged_tile, dextents<int32_t, 2>(head_size, tile_keys));
   tensor<threadgroup half, dextents<int32_t, 2>, tensor_inline> probability_tensor(
       probability_type_holder, dextents<int32_t, 2>(tile_keys, 16));
@@ -112,23 +113,23 @@
   const int key_value_head_count = key_slab_shape[1];
   const int scratch_slot = chunk * key_value_head_count + key_value_head;
   const int prefix_span = PREFIX_KEYS * head_size;
-  device bfloat* scratch_keys = (device bfloat*)prefix_scratch + (size_t)scratch_slot * 2 * prefix_span;
-  device bfloat* scratch_values = scratch_keys + prefix_span;
+  device T* scratch_keys = (device T*)prefix_scratch + (size_t)scratch_slot * 2 * prefix_span;
+  device T* scratch_values = scratch_keys + prefix_span;
   constexpr auto prefix_score_descriptor = matmul2d_descriptor(
       16, PREFIX_KEYS, head_size, false, true, false, matmul2d_descriptor::mode::multiply);
   constexpr auto prefix_output_descriptor = matmul2d_descriptor(
       16, 128, PREFIX_KEYS, false, false, false, matmul2d_descriptor::mode::multiply_accumulate);
   matmul2d<prefix_score_descriptor, execution_simdgroup> prefix_score_operation;
   matmul2d<prefix_output_descriptor, execution_simdgroup> prefix_output_operation;
-  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> device_keys(
-      (device bfloat*)key_slab + head_offset, dextents<int32_t, 2>(head_size, capacity),
+  tensor<device T, dextents<int32_t, 2>, tensor_inline> device_keys(
+      (device T*)key_slab + head_offset, dextents<int32_t, 2>(head_size, capacity),
       array<int32_t, 2>({1, head_size}));
-  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> device_values(
-      (device bfloat*)value_slab + head_offset, dextents<int32_t, 2>(head_size, capacity),
+  tensor<device T, dextents<int32_t, 2>, tensor_inline> device_values(
+      (device T*)value_slab + head_offset, dextents<int32_t, 2>(head_size, capacity),
       array<int32_t, 2>({1, head_size}));
-  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> scratch_key_tensor(
+  tensor<device T, dextents<int32_t, 2>, tensor_inline> scratch_key_tensor(
       scratch_keys, dextents<int32_t, 2>(head_size, PREFIX_KEYS), array<int32_t, 2>({1, head_size}));
-  tensor<device bfloat, dextents<int32_t, 2>, tensor_inline> scratch_value_tensor(
+  tensor<device T, dextents<int32_t, 2>, tensor_inline> scratch_value_tensor(
       scratch_values, dextents<int32_t, 2>(head_size, PREFIX_KEYS), array<int32_t, 2>({1, head_size}));
   auto prefix_value_origin = device_values.slice(upper_half ? 128 : 0, 0);
   auto prefix_rows = prefix_output_operation.template get_destination_cooperative_tensor<
@@ -186,7 +187,7 @@
       prefix_rows[element] *= (element & 4) ? second_rescale : first_rescale;
     }
     auto probability_input = prefix_output_operation.template get_left_input_cooperative_tensor<
-        half, bfloat, float>(probabilities);
+        half, T, float>(probabilities);
     auto value_tile = device_values.slice(upper_half ? 128 : 0, tile_start);
     prefix_output_operation.run(probability_input, value_tile, prefix_rows);
   }
@@ -205,17 +206,17 @@
           else if (logical_key < context + chain_lengths[pass]) {
             physical_key = context + row_chains[pass * MAXIMUM_CHAIN + (logical_key - context)];
           }
-          vec<bfloat, 8> gathered = vec<bfloat, 8>(bfloat(0.0f));
+          vec<T, 8> gathered = vec<T, 8>(T(0.0f));
           if (physical_key >= 0) {
-            gathered = *(const device vec<bfloat, 8>*)(key_slab + head_offset + (size_t)physical_key * head_size + column);
+            gathered = *(const device vec<T, 8>*)(key_slab + head_offset + (size_t)physical_key * head_size + column);
           }
-          *(device vec<bfloat, 8>*)(scratch_keys + tile_key * head_size + column) = gathered;
+          *(device vec<T, 8>*)(scratch_keys + tile_key * head_size + column) = gathered;
           if (physical_key >= 0) {
-            gathered = *(const device vec<bfloat, 8>*)(value_slab + head_offset + (size_t)physical_key * head_size + column);
+            gathered = *(const device vec<T, 8>*)(value_slab + head_offset + (size_t)physical_key * head_size + column);
           } else {
-            gathered = vec<bfloat, 8>(bfloat(0.0f));
+            gathered = vec<T, 8>(T(0.0f));
           }
-          *(device vec<bfloat, 8>*)(scratch_values + tile_key * head_size + column) = gathered;
+          *(device vec<T, 8>*)(scratch_values + tile_key * head_size + column) = gathered;
         }
         threadgroup_barrier(mem_flags::mem_device);
         const bool tile_in_pass = pass >= tile_first_row && pass <= tile_last_row;
@@ -279,7 +280,7 @@
             }
           }
           auto probability_input = prefix_output_operation.template get_left_input_cooperative_tensor<
-              half, bfloat, float>(probabilities);
+              half, T, float>(probabilities);
           auto gathered_values = scratch_value_tensor.slice(upper_half ? 128 : 0, 0);
           prefix_output_operation.run(probability_input, gathered_values, prefix_rows);
         }
@@ -355,7 +356,7 @@
         for (int element = 0; element < 64; ++element) output[element] *= (element & 4) ? second_rescale : first_rescale;
       }
       auto probability_input = output_operation.template get_left_input_cooperative_tensor<
-          half, bfloat, float>(probabilities);
+          half, T, float>(probabilities);
       threadgroup_barrier(mem_flags::mem_threadgroup);
       stage_tile(staged_tile, value_slab, head_offset, tile_start, context, shared_tile,
           pass, chain_lengths, row_chains, MAXIMUM_CHAIN, thread_index, thread_count);

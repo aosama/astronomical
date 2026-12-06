@@ -322,3 +322,95 @@ fn should_give_every_row_of_a_query_group_16_tree_its_one_row_steps_bits() {
         }
     }
 }
+
+/// A Float16 dense 27B target (such as folded ternary Bonsai 2.5 27B) uses the
+/// same row-exact tree attention kernel on float16 slabs: every row of its
+/// 16-row tree must match its one-row step bit-for-bit and agree with float32.
+#[test]
+#[ignore = "runs MLX kernels on the GPU; run through cargo measure row-exact-tree-attention"]
+#[serial]
+fn should_give_every_row_of_a_float16_dense_targets_tree_its_one_row_steps_bits() {
+    let runtime = long_context_runtime();
+    let kernels = RowExactTreeAttentionKernels::declare().expect("the kernels declare");
+    for context_length in [1_000, 5_120] {
+        let case = AttentionCase::random_of_shape(DENSE_TARGET_SHAPE, context_length, &DENSE_TREE);
+        let row_count = DENSE_TREE.len() as i32;
+        let slab_length = context_length + row_count;
+        let queries = float16_array(
+            &runtime,
+            &case.queries,
+            &[1, DENSE_TARGET_SHAPE.query_head_count, row_count, HEAD_SIZE],
+        );
+        let key_slab = float16_array(
+            &runtime,
+            &case.keys,
+            &[
+                1,
+                DENSE_TARGET_SHAPE.key_value_head_count,
+                slab_length,
+                HEAD_SIZE,
+            ],
+        );
+        let value_slab = float16_array(
+            &runtime,
+            &case.values,
+            &[
+                1,
+                DENSE_TARGET_SHAPE.key_value_head_count,
+                slab_length,
+                HEAD_SIZE,
+            ],
+        );
+        let tree_output = attend(
+            &runtime,
+            &kernels,
+            &queries,
+            &key_slab,
+            &value_slab,
+            context_length,
+            &DENSE_TREE,
+        );
+        let single_query = runtime
+            .slice(
+                &queries,
+                &[0, 0, 0, 0],
+                &[1, DENSE_TARGET_SHAPE.query_head_count, 1, HEAD_SIZE],
+                &[1, 1, 1, 1],
+            )
+            .expect("anchor query");
+        let single_output = attend(
+            &runtime,
+            &kernels,
+            &single_query,
+            &key_slab,
+            &value_slab,
+            context_length,
+            &[None],
+        );
+        assert_eq!(
+            row_of(&runtime, &tree_output, 0),
+            row_of(&runtime, &single_output, 0),
+            "float16 dense tree anchor row at {context_length} keys must match its one-row step bit for bit"
+        );
+        for row in 0..DENSE_TREE.len() {
+            let row_in_tree = row_of(&runtime, &tree_output, row);
+            let exact = case.reference_row(&runtime, row, MlxDtype::Float32);
+            let kernel_error = largest_difference(&exact, &row_in_tree);
+            let mlx_error = largest_difference(
+                &exact,
+                &case.reference_row(&runtime, row, MlxDtype::Float16),
+            );
+            assert!(
+                kernel_error <= mlx_error + MAXIMUM_DIFFERENCE_FROM_MLX,
+                "float16 dense tree row {row} at {context_length} keys is {kernel_error} from float32 where MLX fp16 is {mlx_error}"
+            );
+        }
+    }
+}
+
+fn float16_array(runtime: &MlxRuntime, values: &[f32], shape: &[i32]) -> mlx_bridge::MlxArray {
+    let float32 = runtime.array_from_f32(values, shape).expect("f32 builds");
+    runtime
+        .astype(&float32, MlxDtype::Float16)
+        .expect("fp16 casts")
+}

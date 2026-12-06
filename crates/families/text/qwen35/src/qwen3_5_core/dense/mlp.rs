@@ -55,10 +55,9 @@ impl Qwen3_5ModelBase {
         normalized_attention: &MlxArray,
         dense_mlp_weights: &Qwen3_5DenseMlpWeights,
     ) -> Result<MlxArray, TextExecutionError> {
-        let gate_activations =
-            self.quantized_linear(normalized_attention, &dense_mlp_weights.gate_projection)?;
-        let up_activations =
-            self.quantized_linear(normalized_attention, &dense_mlp_weights.up_projection)?;
+        let shared_input = self.shared_projection_source(normalized_attention);
+        let gate_activations = shared_input.project(&dense_mlp_weights.gate_projection)?;
+        let up_activations = shared_input.project(&dense_mlp_weights.up_projection)?;
         let activated_intermediate_states = self.runtime.apply_compiled_swiglu(
             &self.compiled_swiglu,
             &gate_activations,

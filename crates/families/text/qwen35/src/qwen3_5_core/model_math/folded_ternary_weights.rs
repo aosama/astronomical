@@ -181,7 +181,7 @@ impl FoldedTernaryRotations {
         &self,
         runtime: &MlxRuntime,
         performance_attribution: &mut crate::PerformanceAttribution,
-    ) -> Option<mlx_bridge::MlxMetalKernel> {
+    ) -> Option<super::signed_rotation_kernel::SignedRotationKernels> {
         let kernel_capabilities = crate::kernel_capability::worker_process_kernel_capabilities(
             runtime,
             performance_attribution,
@@ -193,9 +193,9 @@ impl FoldedTernaryRotations {
             tracing::info!("the signed Hadamard rotation stays on the composed MLX route");
             return None;
         }
-        super::signed_rotation_kernel::signed_rotation_kernel(self.block_size)
+        super::signed_rotation_kernel::SignedRotationKernels::for_block_size(self.block_size)
             .inspect_err(|build_error| {
-                tracing::warn!(%build_error, "the signed Hadamard rotation kernel did not build; the composed route serves");
+                tracing::warn!(%build_error, "the signed Hadamard rotation kernels did not build; the composed route serves");
             })
             .ok()
     }

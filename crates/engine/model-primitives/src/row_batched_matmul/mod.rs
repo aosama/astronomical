@@ -29,7 +29,10 @@ pub use register_ordered_matmul::{
     ProjectionInput, RegisterOrderedWeight, register_ordered_matmul,
     register_ordered_matmul_any_rows, register_ordered_projection,
 };
-pub use register_ordered_plan::{REGISTER_ORDERED_ROWS_PER_DISPATCH, register_ordered_slice_count};
+pub use register_ordered_plan::{
+    REGISTER_ORDERED_ROWS_PER_DISPATCH, RegisterOrderedFormat, register_ordered_slice_count,
+    register_ordered_slice_count_for_format,
+};
 #[cfg(feature = "direct-mlx")]
 pub use row_batched_quantized_matmul::{
     RowBatchedMatmulKernels, RowBatchedProjectionError, row_batched_quantized_matmul,

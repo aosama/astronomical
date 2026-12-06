@@ -19,6 +19,12 @@
             "why_not_under_less": "Under less than 24 GB it is too slow to be worth using, so the figure would help nobody choose."
         },
         {
+            "model_id": "Ternary-Bonsai-2.5-27B-MLX-2bit-vision-DFLASH2",
+            "smallest_memory_limit_gb": 16,
+            "why": "A folded ternary dense 27B model (2-bit group-128 with signed Hadamard rotations) and a DFlash2 drafter, held whole in 16 GB: the 2-bit register-ordered matmul and fused rotation path.",
+            "why_not_under_less": "Under 8 GB a dense 27B model streams layers from the SSD too slowly to be worth using."
+        },
+        {
             "model_id": "Ornith-1.5-122B-MLX-mixed-2bit-vision-DFLASH2",
             "smallest_memory_limit_gb": 24,
             "why": "The largest Ornith with its DFlash2 drafter, streaming experts from the SSD with the drafter loaded.",

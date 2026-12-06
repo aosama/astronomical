@@ -25,6 +25,7 @@
 //! journey is the end-to-end witness. The Metal is in
 //! `metal/astro_family_qwen35_signed_hadamard_rotation.metal`.
 
+use metal_kernel_declarations::MetalKernelSource;
 use mlx_bridge::{
     MlxArray, MlxCError, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput,
     MlxMetalKernelTemplateArgument,
@@ -32,7 +33,28 @@ use mlx_bridge::{
 use model_primitives::metal_kernel_declaration::{declare_metal_kernel, float_define};
 use runtime_integration::MlxRuntime;
 
-use crate::metal_kernels::ASTRO_FAMILY_QWEN35_SIGNED_HADAMARD_ROTATION;
+use crate::metal_kernels::{
+    ASTRO_FAMILY_QWEN35_SIGNED_HADAMARD_ROTATION,
+    ASTRO_FAMILY_QWEN35_SIGNED_HADAMARD_ROTATION_GROUP_SUM,
+};
+
+/// Both signed Hadamard rotation kernels for one block size: the standalone
+/// rotation used for large prompt chunks and unbound weights, and the fused
+/// rotation-plus-group-sums kernel used for register-ordered projections.
+#[derive(Debug)]
+pub struct SignedRotationKernels {
+    pub rotate: MlxMetalKernel,
+    pub rotate_with_group_sums: MlxMetalKernel,
+}
+
+impl SignedRotationKernels {
+    pub fn for_block_size(block_size: u32) -> Result<Self, MlxCError> {
+        Ok(Self {
+            rotate: signed_rotation_kernel(block_size)?,
+            rotate_with_group_sums: signed_rotation_group_sum_kernel(block_size)?,
+        })
+    }
+}
 
 /// MLX's largest butterfly radix, which the kernel's `max_radix` repeats; the
 /// block must be at least one radix wide so every pass uses the same radix
@@ -58,6 +80,21 @@ pub fn is_signed_rotation_eligible(block_size: u32) -> bool {
 /// arguments carry no floats; the literal round-trips the exact float32 the
 /// composed route hands MLX's kernel.
 pub fn signed_rotation_kernel(block_size: u32) -> Result<MlxMetalKernel, MlxCError> {
+    declare_signed_rotation_kernel(block_size, &ASTRO_FAMILY_QWEN35_SIGNED_HADAMARD_ROTATION)
+}
+
+/// Builds the fused rotation-plus-group-sums kernel for one block size.
+pub fn signed_rotation_group_sum_kernel(block_size: u32) -> Result<MlxMetalKernel, MlxCError> {
+    declare_signed_rotation_kernel(
+        block_size,
+        &ASTRO_FAMILY_QWEN35_SIGNED_HADAMARD_ROTATION_GROUP_SUM,
+    )
+}
+
+fn declare_signed_rotation_kernel(
+    block_size: u32,
+    declaration: &MetalKernelSource,
+) -> Result<MlxMetalKernel, MlxCError> {
     if !is_signed_rotation_eligible(block_size) {
         return Err(MlxCError {
             operation: OPERATION,
@@ -67,14 +104,88 @@ pub fn signed_rotation_kernel(block_size: u32) -> Result<MlxMetalKernel, MlxCErr
         });
     }
     let scale = 1.0 / (block_size as f32).sqrt();
-    declare_metal_kernel(
-        &ASTRO_FAMILY_QWEN35_SIGNED_HADAMARD_ROTATION,
-        &[float_define("SIGNED_ROTATION_SCALE", scale)],
+    declare_metal_kernel(declaration, &[float_define("SIGNED_ROTATION_SCALE", scale)]).map_err(
+        |declaration_error| MlxCError {
+            operation: OPERATION,
+            description: declaration_error.to_string(),
+        },
     )
-    .map_err(|declaration_error| MlxCError {
+}
+
+/// True when the fused rotation-plus-group-sums kernel can compute both the
+/// rotated activations and their `group_size`-wide group sums in one launch.
+pub fn is_signed_rotation_group_sum_eligible(block_size: u32, group_size: i32) -> bool {
+    is_signed_rotation_eligible(block_size)
+        && group_size >= MAX_RADIX
+        && (block_size as i32) % group_size == 0
+}
+
+/// Row padding and block/group geometry for one fused signed rotation +
+/// group-sums launch.
+pub struct FusedRotationGroupSumLayout<'layout> {
+    pub row_dimensions: &'layout MlxArray,
+    pub padded_row_count: i32,
+    pub block_size: u32,
+    pub group_size: i32,
+}
+
+/// Rotates every row of `activations` and computes their per-group sums
+/// `[width / group_size, padded_row_count]` float32 in one Metal launch.
+pub fn apply_signed_rotation_with_group_sums(
+    runtime: &MlxRuntime,
+    kernel: &MlxMetalKernel,
+    activations: &MlxArray,
+    signs: &MlxArray,
+    layout: FusedRotationGroupSumLayout<'_>,
+) -> Result<(MlxArray, MlxArray), MlxCError> {
+    if !is_signed_rotation_group_sum_eligible(layout.block_size, layout.group_size) {
+        return Err(MlxCError {
+            operation: OPERATION,
+            description: format!(
+                "block size {} and group size {} are ineligible for fused rotation+group_sum",
+                layout.block_size, layout.group_size
+            ),
+        });
+    }
+    let (activation_shape, width) =
+        validated_rotation_inputs(activations, signs, layout.block_size)?;
+    let block = layout.block_size as i32;
+    let blocks_per_row = width / block;
+    let group_count = width / layout.group_size;
+    let threads_per_block = block / MAX_RADIX;
+    let mut template_arguments =
+        base_rotation_template_arguments(activations.dtype(), block, blocks_per_row);
+    template_arguments.push(MlxMetalKernelTemplateArgument::Integer {
+        name: "GS",
+        integer_template_argument: layout.group_size,
+    });
+    let mut outputs = runtime.apply_metal_kernel(
+        kernel,
+        &[activations, signs, layout.row_dimensions],
+        &[
+            MlxMetalKernelOutput::new(activation_shape, activations.dtype()),
+            MlxMetalKernelOutput::new(
+                vec![group_count, layout.padded_row_count],
+                MlxDtype::Float32,
+            ),
+        ],
+        [
+            threads_per_block,
+            layout.padded_row_count * blocks_per_row,
+            1,
+        ],
+        [threads_per_block, 1, 1],
+        &template_arguments,
+    )?;
+    let group_sums = outputs.pop().ok_or_else(|| MlxCError {
         operation: OPERATION,
-        description: declaration_error.to_string(),
-    })
+        description: "the fused rotation+group_sum kernel returned no group_sums".to_owned(),
+    })?;
+    let rotated = outputs.pop().ok_or_else(|| MlxCError {
+        operation: OPERATION,
+        description: "the fused rotation+group_sum kernel returned no rotated output".to_owned(),
+    })?;
+    Ok((rotated, group_sums))
 }
 
 /// Rotates every row of `activations` (last axis `width`, a multiple of the
@@ -87,6 +198,53 @@ pub fn apply_signed_rotation(
     signs: &MlxArray,
     block_size: u32,
 ) -> Result<MlxArray, MlxCError> {
+    let (activation_shape, width) = validated_rotation_inputs(activations, signs, block_size)?;
+    let block = block_size as i32;
+    let row_count: i32 = activation_shape[..activation_shape.len() - 1]
+        .iter()
+        .product();
+    let blocks_per_row = width / block;
+    let block_row_count = row_count * blocks_per_row;
+    let threads_per_block = block / MAX_RADIX;
+    let template_arguments =
+        base_rotation_template_arguments(activations.dtype(), block, blocks_per_row);
+    let mut outputs = runtime.apply_metal_kernel(
+        kernel,
+        &[activations, signs],
+        &[MlxMetalKernelOutput::new(
+            activation_shape,
+            activations.dtype(),
+        )],
+        [threads_per_block, block_row_count, 1],
+        [threads_per_block, 1, 1],
+        &template_arguments,
+    )?;
+    outputs.pop().ok_or_else(|| MlxCError {
+        operation: OPERATION,
+        description: "the fused rotation kernel returned no output".to_owned(),
+    })
+}
+
+fn base_rotation_template_arguments(
+    activation_dtype: MlxDtype,
+    block: i32,
+    blocks_per_row: i32,
+) -> Vec<MlxMetalKernelTemplateArgument> {
+    vec![
+        model_primitives::metal_kernel_template::dtype("T", activation_dtype),
+        model_primitives::metal_kernel_template::integer(
+            "LOG_BLOCK",
+            block.trailing_zeros() as i32,
+        ),
+        model_primitives::metal_kernel_template::integer("BLOCKS_PER_ROW", blocks_per_row),
+    ]
+}
+
+fn validated_rotation_inputs(
+    activations: &MlxArray,
+    signs: &MlxArray,
+    block_size: u32,
+) -> Result<(Vec<i32>, i32), MlxCError> {
     let activation_shape = activations.shape();
     let width = *activation_shape.last().ok_or_else(|| MlxCError {
         operation: OPERATION,
@@ -105,37 +263,24 @@ pub fn apply_signed_rotation(
             description: "signs must be a float32 vector of the activation width".to_owned(),
         });
     }
-    let row_count: i32 = activation_shape[..activation_shape.len() - 1]
-        .iter()
-        .product();
-    let block_row_count = row_count * (width / block);
-    let threads_per_block = block / MAX_RADIX;
-    let mut outputs = runtime.apply_metal_kernel(
-        kernel,
-        &[activations, signs],
-        &[MlxMetalKernelOutput::new(
-            activation_shape.clone(),
-            activations.dtype(),
-        )],
-        [threads_per_block, block_row_count, 1],
-        [threads_per_block, 1, 1],
-        &[
-            MlxMetalKernelTemplateArgument::Dtype {
-                name: "T",
-                dtype: activations.dtype(),
-            },
-            MlxMetalKernelTemplateArgument::Integer {
-                name: "LOG_BLOCK",
-                integer_template_argument: block.trailing_zeros() as i32,
-            },
-            MlxMetalKernelTemplateArgument::Integer {
-                name: "BLOCKS_PER_ROW",
-                integer_template_argument: width / block,
-            },
-        ],
-    )?;
-    outputs.pop().ok_or_else(|| MlxCError {
-        operation: OPERATION,
-        description: "the fused rotation kernel returned no output".to_owned(),
-    })
+    Ok((activation_shape, width))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_signed_rotation_group_sum_eligible;
+
+    #[test]
+    fn should_check_fused_rotation_group_sum_eligibility_boundaries() {
+        // Positive and boundary cases.
+        assert!(is_signed_rotation_group_sum_eligible(1024, 128));
+        assert!(is_signed_rotation_group_sum_eligible(128, 128));
+        assert!(is_signed_rotation_group_sum_eligible(16, 16));
+        assert!(is_signed_rotation_group_sum_eligible(8192, 128));
+        // Negative cases: group larger than block, non-dividing group, below radix, above stage max.
+        assert!(!is_signed_rotation_group_sum_eligible(64, 128));
+        assert!(!is_signed_rotation_group_sum_eligible(1024, 96));
+        assert!(!is_signed_rotation_group_sum_eligible(1024, 8));
+        assert!(!is_signed_rotation_group_sum_eligible(16384, 128));
+    }
 }

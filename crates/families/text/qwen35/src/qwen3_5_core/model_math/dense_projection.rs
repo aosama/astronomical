@@ -13,11 +13,7 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::decoder_layer_weights::Qwen3_5AffineWeights;
 use super::hadamard_rotation::HadamardRotation;
-use crate::row_batched_matmul::{RegisterOrderedWeight, RestoredMlxRows};
-
-/// The register-ordered matmul reads 4-bit codes in groups of 64 only.
-const REGISTER_ORDERED_BITS: i32 = 4;
-const REGISTER_ORDERED_GROUP_SIZE: i32 = 64;
+use crate::row_batched_matmul::{RegisterOrderedFormat, RegisterOrderedWeight, RestoredMlxRows};
 
 /// A dense projection: its weights, and the module name the artifact
 /// ships them under (`language_model.model.layers.3.linear_attn.in_proj_qkv`).
@@ -32,17 +28,20 @@ pub struct Qwen3_5DenseProjection {
 /// How a dense projection's weights are held.
 #[derive(Debug)]
 pub enum Qwen3_5ProjectionStorage {
-    /// The module as bound: bf16, MLX's affine packing, or a codebook.
+    /// The module as bound: bf16/fp16, MLX's affine packing, or a codebook.
     Bound(Qwen3_5AffineWeights),
-    /// A 4-bit, group-64 module converted into register order. It replaces
-    /// the bound arrays, so every row count of it multiplies through the
-    /// register-ordered matmul, prompt chunks included.
+    /// A 4-bit group-64 or 2-bit group-128 module converted into register
+    /// order. It replaces the bound arrays, so every row count of it
+    /// multiplies through the register-ordered matmul, prompt chunks included.
     RegisterOrdered(RegisterOrderedWeight),
     /// A folded ternary pack's module: its weights were rotated offline, so
     /// its input goes through the pack's signed block Hadamard rotation
-    /// before MLX's affine matmul. It is never converted into register
-    /// order, whose kernel would multiply the unrotated input.
+    /// before MLX's affine matmul.
     HadamardRotated(HadamardRotatedWeights),
+    /// A folded ternary pack's 2-bit group-128 (or 4-bit group-64) module
+    /// converted into register order, keeping its signed block Hadamard
+    /// rotation so the input is rotated before the register-ordered matmul.
+    HadamardRotatedRegisterOrdered(HadamardRotatedRegisterOrderedWeights),
 }
 
 /// A module stored in a rotated basis, and the rotation its input takes.
@@ -51,6 +50,14 @@ pub struct HadamardRotatedWeights {
     pub weights: Qwen3_5AffineWeights,
     /// The rotation at this module's input width, shared by every module
     /// of that width.
+    pub rotation: Rc<HadamardRotation>,
+}
+
+/// A rotated module whose quantized weights have been converted into register
+/// order, retaining the shared input rotation.
+#[derive(Debug)]
+pub struct HadamardRotatedRegisterOrderedWeights {
+    pub weight: RegisterOrderedWeight,
     pub rotation: Rc<HadamardRotation>,
 }
 
@@ -71,7 +78,8 @@ impl Qwen3_5DenseProjection {
         match &self.storage {
             Qwen3_5ProjectionStorage::Bound(bound_weights) => Some(bound_weights),
             Qwen3_5ProjectionStorage::RegisterOrdered(_)
-            | Qwen3_5ProjectionStorage::HadamardRotated(_) => None,
+            | Qwen3_5ProjectionStorage::HadamardRotated(_)
+            | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_) => None,
         }
     }
 
@@ -81,7 +89,22 @@ impl Qwen3_5DenseProjection {
         match &self.storage {
             Qwen3_5ProjectionStorage::Bound(bound_weights) => Some(bound_weights),
             Qwen3_5ProjectionStorage::HadamardRotated(rotated) => Some(&rotated.weights),
-            Qwen3_5ProjectionStorage::RegisterOrdered(_) => None,
+            Qwen3_5ProjectionStorage::RegisterOrdered(_)
+            | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_) => None,
+        }
+    }
+
+    /// The scale/bias parameter dtype when this projection is stored in
+    /// register order (plain or Hadamard-rotated).
+    pub fn register_ordered_parameter_dtype(&self) -> Option<mlx_bridge::MlxDtype> {
+        match &self.storage {
+            Qwen3_5ProjectionStorage::RegisterOrdered(converted) => Some(converted.parameter_dtype),
+            Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(rotated) => {
+                Some(rotated.weight.parameter_dtype)
+            }
+            Qwen3_5ProjectionStorage::Bound(_) | Qwen3_5ProjectionStorage::HadamardRotated(_) => {
+                None
+            }
         }
     }
 
@@ -91,18 +114,27 @@ impl Qwen3_5DenseProjection {
         match &mut self.storage {
             Qwen3_5ProjectionStorage::Bound(bound_weights) => Some(bound_weights),
             Qwen3_5ProjectionStorage::RegisterOrdered(_)
-            | Qwen3_5ProjectionStorage::HadamardRotated(_) => None,
+            | Qwen3_5ProjectionStorage::HadamardRotated(_)
+            | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_) => None,
         }
     }
 
     pub fn append_array_references<'weights>(&'weights self, arrays: &mut Vec<&'weights MlxArray>) {
-        if let Qwen3_5ProjectionStorage::RegisterOrdered(converted) = &self.storage {
-            arrays.push(&converted.codes);
-            arrays.push(&converted.scale_bias_words);
-            return;
-        }
-        if let Some(stored_weights) = self.stored_affine_weights() {
-            stored_weights.append_array_references(arrays);
+        match &self.storage {
+            Qwen3_5ProjectionStorage::RegisterOrdered(converted) => {
+                arrays.push(&converted.codes);
+                arrays.push(&converted.scale_bias_words);
+            }
+            Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(rotated) => {
+                arrays.push(&rotated.weight.codes);
+                arrays.push(&rotated.weight.scale_bias_words);
+            }
+            Qwen3_5ProjectionStorage::Bound(bound_weights) => {
+                bound_weights.append_array_references(arrays);
+            }
+            Qwen3_5ProjectionStorage::HadamardRotated(rotated) => {
+                rotated.weights.append_array_references(arrays);
+            }
         }
     }
 
@@ -217,7 +249,7 @@ fn converted_dequantized(
     let restored = converted
         .restored_mlx_layout(runtime)
         .map_err(restoration_failure)?;
-    dequantize_restored(runtime, &restored)
+    dequantize_restored(runtime, &restored, converted.format)
 }
 
 fn converted_rows_dequantized(
@@ -228,19 +260,20 @@ fn converted_rows_dequantized(
     let restored = converted
         .restored_rows(runtime, row_ids)
         .map_err(restoration_failure)?;
-    dequantize_restored(runtime, &restored)
+    dequantize_restored(runtime, &restored, converted.format)
 }
 
 fn dequantize_restored(
     runtime: &MlxRuntime,
     restored: &RestoredMlxRows,
+    format: RegisterOrderedFormat,
 ) -> Result<MlxArray, MlxRuntimeError> {
     Ok(runtime.dequantize_affine(
         &restored.packed_weight,
         &restored.scales,
         &restored.biases,
-        REGISTER_ORDERED_GROUP_SIZE,
-        REGISTER_ORDERED_BITS,
+        format.group_size(),
+        format.bits(),
     )?)
 }
 

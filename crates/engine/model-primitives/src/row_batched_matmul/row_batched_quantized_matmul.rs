@@ -10,24 +10,37 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::dispatch_plan::{
     OUTPUT_COLUMNS_PER_SIMDGROUP, QUANTIZATION_GROUP_SIZE, RowBatchedDispatchPlan,
-    RowBatchedDispatchRefusal, check_weight_shape,
+    RowBatchedDispatchRefusal, check_weight_shape_for_group_size,
 };
+use super::register_ordered_plan::RegisterOrderedFormat;
 use crate::metal_kernel_declaration::declare_metal_kernel;
 use crate::metal_kernels::{
-    ASTRO_PRIMITIVE_REGISTER_ORDER_CONVERSION_4BIT, ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_4BIT,
-    ASTRO_PRIMITIVE_ROW_BATCHED_GROUP_SUM, ASTRO_PRIMITIVE_ROW_BATCHED_MATMUL_4BIT,
+    ASTRO_PRIMITIVE_REGISTER_ORDER_CONVERSION_2BIT, ASTRO_PRIMITIVE_REGISTER_ORDER_CONVERSION_4BIT,
+    ASTRO_PRIMITIVE_REGISTER_ORDER_RESTORATION_2BIT,
+    ASTRO_PRIMITIVE_REGISTER_ORDER_RESTORATION_4BIT, ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_2BIT,
+    ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_4BIT, ASTRO_PRIMITIVE_ROW_BATCHED_GROUP_SUM,
+    ASTRO_PRIMITIVE_ROW_BATCHED_MATMUL_4BIT,
 };
 
-/// The two kernels, declared once and shared by every projection.
+/// The row-batched and register-ordered kernels, declared once and shared by
+/// every projection.
 pub struct RowBatchedMatmulKernels {
     group_sum: MlxMetalKernel,
     matmul: MlxMetalKernel,
     pub register_order_conversion: MlxMetalKernel,
     pub register_ordered_matmul: MlxMetalKernel,
+    pub register_order_conversion_2bit: MlxMetalKernel,
+    pub register_ordered_matmul_2bit: MlxMetalKernel,
+    pub register_order_restoration_4bit: MlxMetalKernel,
+    pub register_order_restoration_2bit: MlxMetalKernel,
     /// `[rows, padded rows]` int32 arrays already uploaded, by row count: a
     /// pass makes hundreds of projection calls at one row count, and each
     /// upload is a host-to-GPU round the CPU pays while the GPU waits.
     row_dimension_arrays: std::cell::RefCell<std::collections::HashMap<(i32, i32), MlxArray>>,
+    /// Identity `[0, 1, ..., tile_count - 1]` int32 arrays already uploaded,
+    /// keyed by `tile_count`: prompt chunks restore hundreds of projections
+    /// per chunk across only a handful of distinct tile counts.
+    identity_tile_id_arrays: std::cell::RefCell<std::collections::HashMap<i32, MlxArray>>,
 }
 
 /// The kernel handles are opaque MLX objects; a model that holds them only
@@ -44,19 +57,43 @@ impl RowBatchedMatmulKernels {
     /// units too: it is not a capability check, and serving must prove the
     /// kernel by evaluating it before routing rows to it.
     pub fn declare() -> Result<Self, MlxRuntimeError> {
+        let (group_sum, matmul, register_order_conversion, register_ordered_matmul) =
+            declare_four_bit_kernels()?;
+        let (
+            register_order_conversion_2bit,
+            register_ordered_matmul_2bit,
+            register_order_restoration_4bit,
+            register_order_restoration_2bit,
+        ) = declare_two_bit_and_restoration_kernels()?;
         Ok(Self {
-            group_sum: declare_metal_kernel(&ASTRO_PRIMITIVE_ROW_BATCHED_GROUP_SUM, &[])?,
-            matmul: declare_metal_kernel(&ASTRO_PRIMITIVE_ROW_BATCHED_MATMUL_4BIT, &[])?,
-            register_order_conversion: declare_metal_kernel(
-                &ASTRO_PRIMITIVE_REGISTER_ORDER_CONVERSION_4BIT,
-                &[],
-            )?,
-            register_ordered_matmul: declare_metal_kernel(
-                &ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_4BIT,
-                &[],
-            )?,
+            group_sum,
+            matmul,
+            register_order_conversion,
+            register_ordered_matmul,
+            register_order_conversion_2bit,
+            register_ordered_matmul_2bit,
+            register_order_restoration_4bit,
+            register_order_restoration_2bit,
             row_dimension_arrays: std::cell::RefCell::default(),
+            identity_tile_id_arrays: std::cell::RefCell::default(),
         })
+    }
+
+    /// The `[0, 1, ..., tile_count - 1]` int32 array full-weight restoration
+    /// reads, uploaded once per distinct tile count.
+    pub fn identity_tile_ids(
+        &self,
+        runtime: &MlxRuntime,
+        tile_count: i32,
+    ) -> Result<MlxArray, MlxRuntimeError> {
+        let mut uploaded = self.identity_tile_id_arrays.borrow_mut();
+        if let Some(tile_ids) = uploaded.get(&tile_count) {
+            return Ok(tile_ids.retain()?);
+        }
+        let indices: Vec<i32> = (0..tile_count).collect();
+        let tile_ids = runtime.array_from_i32(&indices, &[tile_count])?;
+        uploaded.insert(tile_count, tile_ids.retain()?);
+        Ok(tile_ids)
     }
 
     /// The `[row_count, padded_row_count]` array the kernels read, uploaded
@@ -75,6 +112,40 @@ impl RowBatchedMatmulKernels {
         uploaded.insert((row_count, padded_row_count), row_dimensions.retain()?);
         Ok(row_dimensions)
     }
+}
+
+fn declare_four_bit_kernels() -> Result<
+    (
+        MlxMetalKernel,
+        MlxMetalKernel,
+        MlxMetalKernel,
+        MlxMetalKernel,
+    ),
+    MlxRuntimeError,
+> {
+    Ok((
+        declare_metal_kernel(&ASTRO_PRIMITIVE_ROW_BATCHED_GROUP_SUM, &[])?,
+        declare_metal_kernel(&ASTRO_PRIMITIVE_ROW_BATCHED_MATMUL_4BIT, &[])?,
+        declare_metal_kernel(&ASTRO_PRIMITIVE_REGISTER_ORDER_CONVERSION_4BIT, &[])?,
+        declare_metal_kernel(&ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_4BIT, &[])?,
+    ))
+}
+
+fn declare_two_bit_and_restoration_kernels() -> Result<
+    (
+        MlxMetalKernel,
+        MlxMetalKernel,
+        MlxMetalKernel,
+        MlxMetalKernel,
+    ),
+    MlxRuntimeError,
+> {
+    Ok((
+        declare_metal_kernel(&ASTRO_PRIMITIVE_REGISTER_ORDER_CONVERSION_2BIT, &[])?,
+        declare_metal_kernel(&ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_2BIT, &[])?,
+        declare_metal_kernel(&ASTRO_PRIMITIVE_REGISTER_ORDER_RESTORATION_4BIT, &[])?,
+        declare_metal_kernel(&ASTRO_PRIMITIVE_REGISTER_ORDER_RESTORATION_2BIT, &[])?,
+    ))
 }
 
 /// `rows` [..., input] bf16 times MLX's packed 4-bit, group-64 `packed_weight`
@@ -113,6 +184,7 @@ pub fn row_batched_quantized_matmul(
             threadgroup: dispatch_plan.group_sum_threadgroup,
         },
         input_width,
+        QUANTIZATION_GROUP_SIZE,
     )?;
     let mut outputs = runtime.apply_metal_kernel(
         &kernels.matmul,
@@ -175,8 +247,8 @@ pub struct GroupSumLayout {
     pub threadgroup: [i32; 3],
 }
 
-/// Each row's sum over each 64-value group, `[input / 64, padded rows]`
-/// float32, zero past the real rows.
+/// Each row's sum over each `group_size`-value group,
+/// `[input / group_size, padded rows]` float32, zero past the real rows.
 pub fn group_sums(
     runtime: &MlxRuntime,
     kernels: &RowBatchedMatmulKernels,
@@ -184,8 +256,9 @@ pub fn group_sums(
     row_dimensions: &MlxArray,
     layout: GroupSumLayout,
     input_width: i32,
+    group_size: i32,
 ) -> Result<MlxArray, RowBatchedProjectionError> {
-    let group_count = input_width / QUANTIZATION_GROUP_SIZE;
+    let group_count = input_width / group_size;
     let mut outputs = runtime.apply_metal_kernel(
         &kernels.group_sum,
         &[flat_rows, row_dimensions],
@@ -196,8 +269,9 @@ pub fn group_sums(
         layout.grid,
         layout.threadgroup,
         &[
+            dtype("T", flat_rows.dtype()),
             integer("K", input_width),
-            integer("GS", QUANTIZATION_GROUP_SIZE),
+            integer("GS", group_size),
         ],
     )?;
     outputs
@@ -205,7 +279,7 @@ pub fn group_sums(
         .ok_or(RowBatchedProjectionError::MissingOutput)
 }
 
-pub use crate::metal_kernel_template::integer;
+pub use crate::metal_kernel_template::{dtype, integer};
 
 /// Why a row-batched projection call failed.
 #[derive(Debug, thiserror::Error)]
@@ -219,21 +293,37 @@ pub enum RowBatchedProjectionError {
     #[error("the row-batched kernel returned no output")]
     MissingOutput,
     #[error(
-        "the row-batched kernel reads only 4-bit, group-64 weights with bf16 scales: {description}"
+        "the row-batched kernel reads only 4-bit group-64 (bf16) or 2-bit group-128 (fp16/bf16) weights: {description}"
     )]
     UnsupportedQuantization { description: String },
 }
 
 /// The `(output, input)` widths of a 4-bit, group-64 projection with bf16
-/// scales and biases, or why the tensors are some other packing. The word
-/// count alone cannot tell 4-bit group 64 from other packings (8-bit has
-/// twice the words, group 32 twice the scales), so the scales' shape and every
-/// dtype are checked and anything else is refused rather than misread.
+/// scales and biases, or why the tensors are some other packing.
 pub fn check_quantization(
     packed_weight: &MlxArray,
     scales: &MlxArray,
     biases: &MlxArray,
 ) -> Result<(i32, i32), RowBatchedProjectionError> {
+    let (output_width, input_width, _) = check_quantization_for_format(
+        packed_weight,
+        scales,
+        biases,
+        RegisterOrderedFormat::FourBitGroup64,
+    )?;
+    Ok((output_width, input_width))
+}
+
+/// The `(output, input, parameter_dtype)` of a projection matching `format`,
+/// or why the tensors do not match it. Both 4-bit group-64 (bf16 scales) and
+/// 2-bit group-128 (fp16 or bf16 scales) have 8 packed words per group, so
+/// callers state the format explicitly and every shape and dtype is verified.
+pub fn check_quantization_for_format(
+    packed_weight: &MlxArray,
+    scales: &MlxArray,
+    biases: &MlxArray,
+    format: RegisterOrderedFormat,
+) -> Result<(i32, i32, MlxDtype), RowBatchedProjectionError> {
     let weight_shape = packed_weight.shape();
     if packed_weight.dtype() != MlxDtype::UInt32 || weight_shape.len() != 2 {
         return Err(unsupported(format!(
@@ -241,20 +331,38 @@ pub fn check_quantization(
             packed_weight.dtype()
         )));
     }
+    let parameter_dtype = scales.dtype();
+    if !format_supports_parameter_dtype(format, parameter_dtype) {
+        return Err(unsupported(format!(
+            "scales are {parameter_dtype:?}, not supported for {format:?}"
+        )));
+    }
     let output_width = weight_shape[0];
-    let input_width = weight_shape[1] * 8;
-    let expected_scale_shape = vec![output_width, input_width / QUANTIZATION_GROUP_SIZE];
+    let input_width = weight_shape[1] * format.values_per_word();
+    let expected_scale_shape = vec![output_width, input_width / format.group_size()];
     for (tensor_role, tensor) in [("scales", scales), ("biases", biases)] {
-        if tensor.dtype() != MlxDtype::BFloat16 || tensor.shape() != expected_scale_shape {
+        if tensor.dtype() != parameter_dtype || tensor.shape() != expected_scale_shape {
             return Err(unsupported(format!(
-                "{tensor_role} are {:?} {:?}, expected bf16 {expected_scale_shape:?}",
+                "{tensor_role} are {:?} {:?}, expected {parameter_dtype:?} {expected_scale_shape:?}",
                 tensor.dtype(),
                 tensor.shape()
             )));
         }
     }
-    check_weight_shape(output_width, input_width)?;
-    Ok((output_width, input_width))
+    check_weight_shape_for_group_size(output_width, input_width, format.group_size())?;
+    Ok((output_width, input_width, parameter_dtype))
+}
+
+pub(super) fn format_supports_parameter_dtype(
+    format: RegisterOrderedFormat,
+    parameter_dtype: MlxDtype,
+) -> bool {
+    match format {
+        RegisterOrderedFormat::FourBitGroup64 => parameter_dtype == MlxDtype::BFloat16,
+        RegisterOrderedFormat::TwoBitGroup128 => {
+            matches!(parameter_dtype, MlxDtype::Float16 | MlxDtype::BFloat16)
+        }
+    }
 }
 
 fn unsupported(description: String) -> RowBatchedProjectionError {

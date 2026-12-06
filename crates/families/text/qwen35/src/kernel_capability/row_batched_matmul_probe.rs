@@ -1,4 +1,5 @@
-//! Bounded capability probe for the register-ordered 4-bit matmul.
+//! Bounded capability probe for the register-ordered 4-bit group-64 and
+//! 2-bit group-128 matmul kernels.
 //!
 //! The kernel needs the M5 GPU's matrix units (Metal Performance
 //! Primitives); MLX compiles its source only when it first runs, so only an
@@ -16,7 +17,7 @@ use super::{
     CustomMetalKernelFamily, CustomMetalKernelProbe, KernelCapabilityError, validate_probe_outputs,
 };
 use crate::row_batched_matmul::{
-    RegisterOrderedWeight, RowBatchedMatmulKernels, register_ordered_matmul,
+    RegisterOrderedFormat, RegisterOrderedWeight, RowBatchedMatmulKernels, register_ordered_matmul,
 };
 
 /// Registry identifier of the row-batched 4-bit matmul.
@@ -30,10 +31,29 @@ pub fn capability_probes(runtime: &MlxRuntime) -> Vec<Box<dyn CustomMetalKernelP
 const PROBE_ROW_COUNT: usize = 6;
 const PROBE_OUTPUT_WIDTH: usize = 32;
 const PROBE_INPUT_WIDTH: usize = 256;
-const PROBE_GROUP_COUNT: usize = PROBE_INPUT_WIDTH / 64;
-/// Each probe row reads these input positions, one in each of three groups.
-const PROBE_ROW_ONE_OFFSETS: [usize; 3] = [0, 64, 128];
-const PROBE_BIAS: f32 = -8.0;
+struct FormatProbeSpec {
+    format: RegisterOrderedFormat,
+    parameter_dtype: MlxDtype,
+    column_multiplier: usize,
+    bias: f32,
+    one_offsets: &'static [usize],
+}
+
+const FOUR_BIT_PROBE: FormatProbeSpec = FormatProbeSpec {
+    format: RegisterOrderedFormat::FourBitGroup64,
+    parameter_dtype: MlxDtype::BFloat16,
+    column_multiplier: 7,
+    bias: -8.0,
+    one_offsets: &[0, 64, 128],
+};
+
+const TWO_BIT_PROBE: FormatProbeSpec = FormatProbeSpec {
+    format: RegisterOrderedFormat::TwoBitGroup128,
+    parameter_dtype: MlxDtype::Float16,
+    column_multiplier: 5,
+    bias: -2.0,
+    one_offsets: &[0, 128],
+};
 
 struct RowBatchedMatmulProbe<'runtime> {
     runtime: &'runtime MlxRuntime,
@@ -50,39 +70,31 @@ impl CustomMetalKernelProbe for RowBatchedMatmulProbe<'_> {
                 description: error.to_string(),
             }
         })?;
-        let probe_output = run_probe_projection(self.runtime, &kernels).map_err(|error| {
-            KernelCapabilityError::Execution {
-                description: error.to_string(),
-            }
-        })?;
-        validate_probe_outputs(&probe_output, &expected_probe_outputs())
+        for spec in [&FOUR_BIT_PROBE, &TWO_BIT_PROBE] {
+            let probe_output =
+                run_format_probe_projection(self.runtime, &kernels, spec).map_err(|error| {
+                    KernelCapabilityError::Execution {
+                        description: error.to_string(),
+                    }
+                })?;
+            validate_probe_outputs(&probe_output, &expected_format_probe_outputs(spec))?;
+        }
+        Ok(())
     }
 }
 
-/// The 4-bit code of output column `column` at input `input_index`.
-fn probe_code(column: usize, input_index: usize) -> u32 {
-    ((column * 7 + input_index * 3) % 16) as u32
+fn format_probe_code(spec: &FormatProbeSpec, column: usize, input_index: usize) -> u32 {
+    let modulus = 1usize << spec.format.bits();
+    ((column * spec.column_multiplier + input_index * 3) % modulus) as u32
 }
 
-/// Row `row` has a one at each `PROBE_ROW_ONE_OFFSETS` position shifted by `row`.
-fn probe_row_value(row: usize, input_index: usize) -> f32 {
-    if PROBE_ROW_ONE_OFFSETS
-        .iter()
-        .any(|offset| offset + row == input_index)
-    {
-        1.0
-    } else {
-        0.0
-    }
-}
-
-fn expected_probe_outputs() -> Vec<f32> {
+fn expected_format_probe_outputs(spec: &FormatProbeSpec) -> Vec<f32> {
     let mut expected = Vec::with_capacity(PROBE_ROW_COUNT * PROBE_OUTPUT_WIDTH);
     for row in 0..PROBE_ROW_COUNT {
         for column in 0..PROBE_OUTPUT_WIDTH {
             let mut output = 0.0;
-            for offset in PROBE_ROW_ONE_OFFSETS {
-                output += probe_code(column, offset + row) as f32 + PROBE_BIAS;
+            for &offset in spec.one_offsets {
+                output += format_probe_code(spec, column, offset + row) as f32 + spec.bias;
             }
             expected.push(output);
         }
@@ -90,31 +102,38 @@ fn expected_probe_outputs() -> Vec<f32> {
     expected
 }
 
-fn run_probe_projection(
+fn run_format_probe_projection(
     runtime: &MlxRuntime,
     kernels: &RowBatchedMatmulKernels,
+    spec: &FormatProbeSpec,
 ) -> Result<Vec<f32>, MlxRuntimeError> {
-    let mut packed_words = Vec::with_capacity(PROBE_OUTPUT_WIDTH * PROBE_INPUT_WIDTH / 8);
+    let values_per_word = spec.format.values_per_word() as usize;
+    let bits = spec.format.bits() as usize;
+    let words_per_row = PROBE_INPUT_WIDTH / values_per_word;
+    let mut packed_words = Vec::with_capacity(PROBE_OUTPUT_WIDTH * words_per_row);
     for column in 0..PROBE_OUTPUT_WIDTH {
-        for word_index in 0..PROBE_INPUT_WIDTH / 8 {
+        for word_index in 0..words_per_row {
             let mut word = 0_u32;
-            for nibble in 0..8 {
-                word |= probe_code(column, word_index * 8 + nibble) << (4 * nibble);
+            for code_slot in 0..values_per_word {
+                let code =
+                    format_probe_code(spec, column, word_index * values_per_word + code_slot);
+                word |= code << (bits * code_slot);
             }
             packed_words.push(word);
         }
     }
     let packed_weight = runtime.array_from_u32(
         &packed_words,
-        &[PROBE_OUTPUT_WIDTH as i32, (PROBE_INPUT_WIDTH / 8) as i32],
+        &[PROBE_OUTPUT_WIDTH as i32, words_per_row as i32],
     )?;
-    let scale_shape = [PROBE_OUTPUT_WIDTH as i32, PROBE_GROUP_COUNT as i32];
-    let scales = bf16_filled(runtime, 1.0, &scale_shape)?;
-    let biases = bf16_filled(runtime, PROBE_BIAS, &scale_shape)?;
-    let mut row_values = Vec::with_capacity(PROBE_ROW_COUNT * PROBE_INPUT_WIDTH);
+    let group_count = PROBE_INPUT_WIDTH / spec.format.group_size() as usize;
+    let scale_shape = [PROBE_OUTPUT_WIDTH as i32, group_count as i32];
+    let scales = dtype_filled(runtime, 1.0, &scale_shape, spec.parameter_dtype)?;
+    let biases = dtype_filled(runtime, spec.bias, &scale_shape, spec.parameter_dtype)?;
+    let mut row_values = vec![0.0_f32; PROBE_ROW_COUNT * PROBE_INPUT_WIDTH];
     for row in 0..PROBE_ROW_COUNT {
-        for input_index in 0..PROBE_INPUT_WIDTH {
-            row_values.push(probe_row_value(row, input_index));
+        for &offset in spec.one_offsets {
+            row_values[row * PROBE_INPUT_WIDTH + offset + row] = 1.0;
         }
     }
     let rows = runtime.astype(
@@ -122,24 +141,31 @@ fn run_probe_projection(
             &row_values,
             &[PROBE_ROW_COUNT as i32, PROBE_INPUT_WIDTH as i32],
         )?,
-        MlxDtype::BFloat16,
+        spec.parameter_dtype,
     )?;
-    let converted =
-        RegisterOrderedWeight::convert(runtime, kernels, &packed_weight, &scales, &biases)
-            .map_err(probe_failure)?;
+    let converted = RegisterOrderedWeight::convert_with_format(
+        runtime,
+        kernels,
+        &packed_weight,
+        &scales,
+        &biases,
+        spec.format,
+    )
+    .map_err(probe_failure)?;
     let projected =
         register_ordered_matmul(runtime, kernels, &rows, &converted).map_err(probe_failure)?;
     Ok(runtime.array_to_vec_f32(&runtime.astype(&projected, MlxDtype::Float32)?)?)
 }
 
-fn bf16_filled(
+fn dtype_filled(
     runtime: &MlxRuntime,
     value: f32,
     shape: &[i32],
+    target_dtype: MlxDtype,
 ) -> Result<MlxArray, MlxRuntimeError> {
     let element_count: i32 = shape.iter().product();
     let values = vec![value; element_count as usize];
-    Ok(runtime.astype(&runtime.array_from_f32(&values, shape)?, MlxDtype::BFloat16)?)
+    Ok(runtime.astype(&runtime.array_from_f32(&values, shape)?, target_dtype)?)
 }
 
 fn probe_failure(

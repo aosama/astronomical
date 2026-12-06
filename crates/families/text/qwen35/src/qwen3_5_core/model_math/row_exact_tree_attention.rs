@@ -431,7 +431,7 @@ fn buffers_fit_the_tree(
     query_group: i32,
 ) -> bool {
     ranks_and_head_size(inputs, query_shape, slab_shape, row_count, query_group)
-        && dtypes_are_bfloat16(inputs)
+        && dtypes_are_supported_half_precision(inputs)
         && rows_fit_after_the_context(inputs, slab_shape, row_count)
 }
 
@@ -453,10 +453,11 @@ fn ranks_and_head_size(
         && query_group > 0
 }
 
-fn dtypes_are_bfloat16(inputs: &RowExactTreeAttentionInputs<'_>) -> bool {
-    inputs.queries.dtype() == MlxDtype::BFloat16
-        && inputs.key_slab.dtype() == MlxDtype::BFloat16
-        && inputs.value_slab.dtype() == MlxDtype::BFloat16
+fn dtypes_are_supported_half_precision(inputs: &RowExactTreeAttentionInputs<'_>) -> bool {
+    let activation_dtype = inputs.queries.dtype();
+    matches!(activation_dtype, MlxDtype::BFloat16 | MlxDtype::Float16)
+        && inputs.key_slab.dtype() == activation_dtype
+        && inputs.value_slab.dtype() == activation_dtype
 }
 
 /// A chain is never longer than the tree's rows, and the rows are what the
@@ -505,7 +506,7 @@ fn packed_queries(
             shape.padded_vector_count - vector_count,
             HEAD_SIZE,
         ],
-        MlxDtype::BFloat16,
+        queries.dtype(),
     )?;
     Ok(runtime.concatenate_axis(&[&packed, &padding], 1)?)
 }
@@ -536,12 +537,10 @@ fn queries_row_by_row(
 fn template_arguments(
     shape: &TreeAttentionShape,
     maximum_chain: i32,
+    activation_dtype: MlxDtype,
 ) -> Vec<MlxMetalKernelTemplateArgument> {
     vec![
-        MlxMetalKernelTemplateArgument::Dtype {
-            name: "T",
-            dtype: MlxDtype::BFloat16,
-        },
+        model_primitives::metal_kernel_template::dtype("T", activation_dtype),
         integer_argument("QUERY_GROUP", shape.query_group),
         integer_argument("ROW_TILES", shape.tiles_per_threadgroup),
         integer_argument("CHUNK_KEYS", shape.chunk_key_count),
@@ -572,8 +571,10 @@ fn run_partials(
     ];
     let mut output_rows = partial_rows.clone();
     output_rows.push(HEAD_SIZE);
+    let activation_dtype = inputs.queries.dtype();
     let threadgroup_width = 2 * SIMDGROUP_WIDTH * shape.tiles_per_threadgroup;
-    let mut partial_templates = template_arguments(shape, inputs.row_chains.maximum_chain());
+    let mut partial_templates =
+        template_arguments(shape, inputs.row_chains.maximum_chain(), activation_dtype);
     partial_templates.push(integer_argument("PREFIX_KEYS", shape.prefix_tile_keys));
     let mut outputs = runtime.apply_metal_kernel(
         &kernels.partials,
@@ -598,7 +599,7 @@ fn run_partials(
                     shape.prefix_tile_keys,
                     HEAD_SIZE,
                 ],
-                MlxDtype::BFloat16,
+                activation_dtype,
             ),
         ],
         [
@@ -626,6 +627,7 @@ fn run_merge(
             "the partials pass returned the wrong number of outputs".to_owned(),
         ));
     };
+    let activation_dtype = inputs.queries.dtype();
     let vector_count = shape.vector_count();
     let mut outputs = runtime.apply_metal_kernel(
         &kernels.merge,
@@ -638,7 +640,7 @@ fn run_merge(
         ],
         &[MlxMetalKernelOutput::new(
             inputs.queries.shape(),
-            MlxDtype::BFloat16,
+            activation_dtype,
         )],
         [
             SIMDGROUP_WIDTH * vector_count,
@@ -646,7 +648,7 @@ fn run_merge(
             1,
         ],
         [SIMDGROUP_WIDTH, 1, 1],
-        &template_arguments(shape, inputs.row_chains.maximum_chain()),
+        &template_arguments(shape, inputs.row_chains.maximum_chain(), activation_dtype),
     )?;
     outputs
         .pop()
