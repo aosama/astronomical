@@ -308,7 +308,7 @@ impl CoreMlProgramBuilder {
         ProgramBuildOutcome::NeedsPackageOutsideAstroNeuralEngineProgramCache
     }
 
-    fn build_bypassing_macos_file_cache(
+    fn build_without_astro_neural_engine_program_cache(
         build_job: &ProgramBuildJob,
     ) -> ProgramBuildOutcome<CoreMlProgram> {
         let Some(package) = &build_job.package else {
@@ -356,7 +356,7 @@ impl ProgramBuilder for CoreMlProgramBuilder {
     fn build(&self, build_job: &ProgramBuildJob) -> ProgramBuildOutcome<CoreMlProgram> {
         match &build_job.kept_program_path {
             Some(kept_program_path) => Self::build_kept(build_job, kept_program_path),
-            None => Self::build_bypassing_macos_file_cache(build_job),
+            None => Self::build_without_astro_neural_engine_program_cache(build_job),
         }
     }
 }

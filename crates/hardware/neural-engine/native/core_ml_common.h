@@ -26,6 +26,8 @@ void astronomical_copy_error(char *error_message, uint32_t capacity, NSString *m
 
 NSError *astronomical_bridge_error(NSString *description);
 
+NSURL *astronomical_file_url_from_utf8(const char *path, NSError **error_out);
+
 int32_t astronomical_placement_of_device(id<MLComputeDeviceProtocol> device);
 
 MLComputeUnits astronomical_compute_units(int32_t compute_units_code);

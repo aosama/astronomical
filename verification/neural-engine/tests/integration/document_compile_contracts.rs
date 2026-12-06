@@ -4,13 +4,19 @@
 //! Core ML itself refuses would pass them. Limiting these to CPU compute units
 //! keeps the contract independent of the Neural Engine, so it holds on any Mac.
 
+use std::time::Duration;
+
 use astronomical_neural_engine_research::accelerate_reference::reference_projection;
 use astronomical_neural_engine_research::numerical_comparison::compare_values;
-use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlProgram};
+use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlProgram, CoreMlProgramError};
+use neural_engine::documents::mil_graph::MilGraph;
+use neural_engine::documents::mil_graph_operations::UnaryOperation;
 use neural_engine::documents::mlp::MlpFp16Weights;
 use neural_engine::documents::mlp_stages::StageWeightEncoding;
+use neural_engine::documents::package_layout::write_named_ml_package;
 use neural_engine::documents::projection::MlProgramWeights;
 use neural_engine::documents::rotated_mlp::{RotatedMlpLayout, RotatedMlpWeights};
+use neural_engine::graph_interface::GraphFeature;
 use neural_engine::program_shape::ProgramShape;
 use neural_engine::weights::affine_quantized::{AffineQuantizedWeights, QuantizationLayout};
 use neural_engine::weights::half_precision::{
@@ -261,4 +267,204 @@ fn should_load_a_program_compiled_earlier_and_leave_its_files_in_place() {
     drop(program);
 
     assert!(kept_program_path.is_dir());
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
+fn should_match_the_reference_with_asynchronous_prediction_writing_the_output_surface() {
+    let model_directory = tempfile::tempdir().expect("a scratch directory");
+    let weights = projection_weights();
+    let fp16_weights = f32_slice_to_f16_bits(&weights);
+    let mut program = load_ml_program(
+        projection_shape(),
+        MlProgramWeights::Fp16(&fp16_weights),
+        CoreMlComputeUnits::CpuOnly,
+        SINGLE_CONTRACTION_PART,
+        model_directory.path(),
+    )
+    .expect("Core ML accepts the program");
+    let activations = unit_activations(INPUT_CHANNELS);
+    program
+        .write_activations(&f32_slice_to_f16_bits(&activations))
+        .expect("activations fit the input surface");
+
+    program
+        .predict_within(Duration::from_secs(30))
+        .expect("asynchronous prediction writes into the output surface");
+
+    let projected = f16_bits_slice_to_f32(&program.read_projected().expect("output reads back"));
+    let reference = reference_projection(projection_shape(), &weights, &activations)
+        .expect("reference sizes match");
+    let comparison = compare_values(&reference, &projected).expect("matching output length");
+    assert!(
+        comparison.cosine_similarity >= MINIMUM_COSINE_SIMILARITY,
+        "asynchronous Core ML result drifted from reference: {comparison:?}"
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
+fn should_fail_sync_and_async_prediction_when_core_ml_does_not_write_the_projected_surface() {
+    let model_directory = tempfile::tempdir().expect("a scratch directory");
+    let mut graph = MilGraph::new();
+    let activations =
+        graph.input(GraphFeature::new("activations", INPUT_CHANNELS, TOKEN_COUNT).expect("valid"));
+    let other_output = graph
+        .unary(UnaryOperation::Sigmoid, &activations)
+        .expect("valid unary op");
+    graph
+        .output("other_output", &other_output)
+        .expect("feature shaped");
+    let (_interface, contents) = graph.finish().expect("complete program");
+    let package_path =
+        write_named_ml_package(model_directory.path(), "wrong_output_name", &contents)
+            .expect("package writes");
+    let sigmoid_program_shape =
+        ProgramShape::new(INPUT_CHANNELS, INPUT_CHANNELS, TOKEN_COUNT).expect("valid shape");
+    let mut program = CoreMlProgram::load_from_path_without_placement_check(
+        &package_path,
+        sigmoid_program_shape,
+        CoreMlComputeUnits::CpuOnly,
+    )
+    .expect("program loads before prediction checks outputBackings");
+
+    let sync_outcome = program.predict();
+    assert!(
+        matches!(sync_outcome, Err(CoreMlProgramError::Prediction(_))),
+        "synchronous prediction must fail when projected is absent: {sync_outcome:?}"
+    );
+
+    let async_outcome = program.predict_within(Duration::from_secs(30));
+    assert!(
+        matches!(async_outcome, Err(CoreMlProgramError::Prediction(_))),
+        "asynchronous prediction must fail when projected is absent: {async_outcome:?}"
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
+fn should_fail_prediction_when_core_ml_declines_a_mismatched_output_backing() {
+    let model_directory = tempfile::tempdir().expect("a scratch directory");
+    let weights = projection_weights();
+    let fp16_weights = f32_slice_to_f16_bits(&weights);
+    let package_contents = neural_engine::documents::projection::encode_ml_program_projection(
+        projection_shape(),
+        MlProgramWeights::Fp16(&fp16_weights),
+        SINGLE_CONTRACTION_PART,
+    )
+    .expect("projection encodes");
+    let package_path = write_named_ml_package(
+        model_directory.path(),
+        "mismatched_backing",
+        &package_contents,
+    )
+    .expect("package writes");
+    // Program writes [1, 4, 1, 2] to "projected", while the bridge allocates an [1, 8, 1, 2] surface.
+    let wider_output_shape =
+        ProgramShape::new(INPUT_CHANNELS, OUTPUT_CHANNELS * 2, TOKEN_COUNT).expect("valid shape");
+    let mut program = CoreMlProgram::load_from_path_without_placement_check(
+        &package_path,
+        wider_output_shape,
+        CoreMlComputeUnits::CpuOnly,
+    )
+    .expect("program loads with wider output surface");
+
+    let sync_error = program
+        .predict()
+        .expect_err("synchronous prediction must fail when Core ML declines the output backing");
+    let async_error = program
+        .predict_within(Duration::from_secs(30))
+        .expect_err("asynchronous prediction must fail when Core ML declines the output backing");
+    let CoreMlProgramError::Prediction(sync_message) = sync_error else {
+        panic!("expected prediction error, got {sync_error:?}");
+    };
+    let CoreMlProgramError::Prediction(async_message) = async_error else {
+        panic!("expected prediction error, got {async_error:?}");
+    };
+    assert!(
+        matches!(
+            sync_message.as_str(),
+            message if message.contains("does not match the shape")
+                || message.contains("did not write projected into its surface")
+        ),
+        "unexpected sync failure message: {sync_message}"
+    );
+    assert!(
+        matches!(
+            async_message.as_str(),
+            message if message.contains("does not match the shape")
+                || message.contains("did not write projected into its surface")
+        ),
+        "unexpected async failure message: {async_message}"
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
+fn should_verify_projected_backing_identity_on_passthrough_graph() {
+    let model_directory = tempfile::tempdir().expect("a scratch directory");
+    let mut graph = MilGraph::new();
+    let activations =
+        graph.input(GraphFeature::new("activations", INPUT_CHANNELS, TOKEN_COUNT).expect("valid"));
+    graph
+        .output("projected", &activations)
+        .expect("feature shaped");
+    let (_interface, contents) = graph.finish().expect("complete program");
+    let package_path =
+        write_named_ml_package(model_directory.path(), "passthrough_projected", &contents)
+            .expect("package writes");
+    let passthrough_shape =
+        ProgramShape::new(INPUT_CHANNELS, INPUT_CHANNELS, TOKEN_COUNT).expect("valid shape");
+    let mut program = CoreMlProgram::load_from_path_without_placement_check(
+        &package_path,
+        passthrough_shape,
+        CoreMlComputeUnits::CpuOnly,
+    )
+    .expect("passthrough program loads");
+    let input_activations = unit_activations(INPUT_CHANNELS);
+    program
+        .write_activations(&f32_slice_to_f16_bits(&input_activations))
+        .expect("activations fit");
+
+    // On a zero-op passthrough Core ML may return the input buffer instead of
+    // writing output_pixel_buffer; either it honors the output backing or the
+    // bridge must reject it with the surface-backing error rather than reading zeros.
+    let expected_fp16_values = f16_bits_slice_to_f32(&f32_slice_to_f16_bits(&input_activations));
+    let sync_outcome = program.predict();
+    assert_passthrough_prediction_outcome(&program, sync_outcome, &expected_fp16_values);
+    let async_outcome = program.predict_within(Duration::from_secs(30));
+    assert_passthrough_prediction_outcome(&program, async_outcome, &expected_fp16_values);
+}
+
+fn assert_passthrough_prediction_outcome(
+    program: &CoreMlProgram,
+    prediction_outcome: Result<Duration, CoreMlProgramError>,
+    expected_fp16_values: &[f32],
+) {
+    match prediction_outcome {
+        Ok(_) => {
+            let projected =
+                f16_bits_slice_to_f32(&program.read_projected().expect("output reads back"));
+            assert_eq!(projected, expected_fp16_values);
+        }
+        Err(CoreMlProgramError::Prediction(message)) => {
+            assert!(
+                message.contains("did not write projected into its surface"),
+                "unexpected passthrough prediction error: {message}"
+            );
+        }
+        Err(other_error) => panic!("unexpected error variant: {other_error:?}"),
+    }
 }

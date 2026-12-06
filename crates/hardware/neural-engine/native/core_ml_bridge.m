@@ -159,6 +159,12 @@ static int32_t astronomical_bind_surfaces(AstronomicalCoreMlProgram *projection,
       projection->input_pixel_buffer, projection->input_channels, projection->token_count);
   projection->output_array = astronomical_channels_by_tokens_array(
       projection->output_pixel_buffer, projection->output_channels, projection->token_count);
+  // A nil array would raise NSInvalidArgumentException inside the Objective-C
+  // dictionary literal below and terminate the worker instead of falling back to the GPU.
+  if (projection->input_array == nil || projection->output_array == nil) {
+    *error_out = astronomical_bridge_error(@"could not wrap the program's memory surfaces");
+    return -1;
+  }
   projection->input_features = [[MLDictionaryFeatureProvider alloc]
       initWithDictionary:@{@"activations" : projection->input_array}
                    error:error_out];
@@ -276,6 +282,13 @@ AstronomicalCoreMlProgram *astronomical_core_ml_program_load(
     return NULL;
   }
   @autoreleasepool {
+    NSError *error = nil;
+    NSURL *model_url = astronomical_file_url_from_utf8(model_path, &error);
+    if (model_url == nil) {
+      astronomical_copy_error(error_message, error_capacity,
+                              error.localizedDescription ?: @"invalid model path");
+      return NULL;
+    }
     AstronomicalCoreMlProgram *projection = calloc(1, sizeof(AstronomicalCoreMlProgram));
     if (projection == NULL) {
       astronomical_copy_error(error_message, error_capacity, @"out of memory");
@@ -287,8 +300,6 @@ AstronomicalCoreMlProgram *astronomical_core_ml_program_load(
     projection->prediction_queue =
         dispatch_queue_create("astronomical.core-ml.projection", DISPATCH_QUEUE_SERIAL);
     projection->prediction_finished = dispatch_semaphore_create(0);
-    NSError *error = nil;
-    NSURL *model_url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:model_path]];
     if (astronomical_load_model(projection, model_url, compute_units_code, checks_placement, &error) != 0
         || astronomical_bind_surfaces(projection, &error) != 0) {
       astronomical_copy_error(error_message, error_capacity,
@@ -358,7 +369,17 @@ static int32_t astronomical_run_prediction(AstronomicalCoreMlProgram *projection
                                                                        options:projection->prediction_options
                                                                          error:error_out];
   *elapsed_nanoseconds = astronomical_monotonic_nanoseconds() - started_at;
-  return prediction == nil ? -1 : 0;
+  if (prediction == nil) {
+    return -1;
+  }
+  // Core ML may decline an output backing and hand back an array of its own;
+  // reading the surface would then return the previous prediction's values.
+  MLMultiArray *returned_array = [prediction featureValueForName:@"projected"].multiArrayValue;
+  if (returned_array == nil || returned_array.pixelBuffer != projection->output_pixel_buffer) {
+    *error_out = astronomical_bridge_error(@"Core ML did not write projected into its surface");
+    return -1;
+  }
+  return 0;
 }
 
 int32_t astronomical_core_ml_program_predict(AstronomicalCoreMlProgram *projection,
@@ -385,12 +406,13 @@ static void astronomical_run_asynchronous_prediction(void *context) {
   AstronomicalCoreMlProgram *projection = context;
   @autoreleasepool {
     NSError *error = nil;
+    projection->asynchronous_error[0] = '\0';
     projection->asynchronous_status =
         astronomical_run_prediction(projection, &projection->asynchronous_elapsed_nanoseconds, &error);
-    if (projection->asynchronous_status != 0 && error != nil) {
-      NSString *description = error.localizedDescription ?: @"Core ML prediction failed";
-      strlcpy(projection->asynchronous_error, description.UTF8String,
-              sizeof(projection->asynchronous_error));
+    if (projection->asynchronous_status != 0) {
+      astronomical_copy_error(projection->asynchronous_error,
+                              sizeof(projection->asynchronous_error),
+                              error.localizedDescription ?: @"Core ML prediction failed");
     }
   }
   dispatch_semaphore_signal(projection->prediction_finished);
@@ -442,9 +464,14 @@ int32_t astronomical_core_ml_compile_model_to(const char *package_path, const ch
                                               char *error_message, uint32_t error_capacity) {
   @autoreleasepool {
     NSError *error = nil;
-    NSURL *package_url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:package_path]];
+    NSURL *package_url = astronomical_file_url_from_utf8(package_path, &error);
     NSURL *destination_url =
-        [NSURL fileURLWithPath:[NSString stringWithUTF8String:destination_path]];
+        package_url == nil ? nil : astronomical_file_url_from_utf8(destination_path, &error);
+    if (package_url == nil || destination_url == nil) {
+      astronomical_copy_error(error_message, error_capacity,
+                              error.localizedDescription ?: @"invalid model path");
+      return -1;
+    }
     NSURL *compiled_url = astronomical_compile_model(package_url, &error);
     if (compiled_url == nil) {
       astronomical_copy_error(error_message, error_capacity,

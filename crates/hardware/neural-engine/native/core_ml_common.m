@@ -32,6 +32,25 @@ NSError *astronomical_bridge_error(NSString *description) {
                          userInfo:@{NSLocalizedDescriptionKey : description}];
 }
 
+// Guards NSString/NSURL construction so a null, empty, or invalid UTF-8 C path
+// becomes a typed NSError instead of raising an uncaught NSInvalidArgumentException.
+NSURL *astronomical_file_url_from_utf8(const char *path, NSError **error_out) {
+  if (path == NULL || path[0] == '\0') {
+    if (error_out != NULL) {
+      *error_out = astronomical_bridge_error(@"model path is empty or null");
+    }
+    return nil;
+  }
+  NSString *path_string = [NSString stringWithUTF8String:path];
+  if (path_string == nil) {
+    if (error_out != NULL) {
+      *error_out = astronomical_bridge_error(@"model path is not valid UTF-8");
+    }
+    return nil;
+  }
+  return [NSURL fileURLWithPath:path_string];
+}
+
 int32_t astronomical_placement_of_device(id<MLComputeDeviceProtocol> device) {
   if ([(id)device isKindOfClass:[MLNeuralEngineComputeDevice class]]) {
     return ASTRONOMICAL_PLACEMENT_NEURAL_ENGINE;
