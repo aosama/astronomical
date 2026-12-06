@@ -4,33 +4,33 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.150</title>
-            <pubDate>Sun, 06 Dec 2026 12:41:50 -0500</pubDate>
-            <sparkle:version>2840</sparkle:version>
-            <sparkle:shortVersionString>0.2.150</sparkle:shortVersionString>
+            <title>0.2.151</title>
+            <pubDate>Sun, 06 Dec 2026 15:19:02 -0500</pubDate>
+            <sparkle:version>2844</sparkle:version>
+            <sparkle:shortVersionString>0.2.151</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[## Speed
+            <description sparkle:format="markdown"><![CDATA[## What's Changed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.150).
+### Neural Engine reliability & live compilation status
 
-## What's Changed
+- **Prevent cold Neural Engine chat stalls (#3025, #3026):** Added 5-second SSE keep-alive heartbeats across `/v1/chat/completions`, `/v1/responses`, and `/v1/messages`, wired stream-activity and model-compilation liveness into the chat stall watchdog, and parallelized cold Neural Engine prompt and vision bucket compilation in `bonsai-ane`.
+- **Truthful compilation and prompt-preparation status (#3025, #3026):** Reported Neural Engine compilation progress (`Compiling …%` / `Compiling for Neural Engine`) for both initial bundle loads and lazy prompt/vision buckets across the menu bar, popover, Observatory, and chat. Stopped labeling non-`astro_ssd_prompt_cache` prompt preparation as `"Restoring prompt cache"` by exposing `astro_ssd_prompt_cache.active` on `/v1/status` and displaying `"Preparing…"` / `"Preparing prompt"` instead.
 
-- **2-bit group-128 register-ordered Metal matmul (`Float16` and `BFloat16`) (#3018):** Added first-class Metal kernels for 2-bit register-order weight conversion, zero-shift fp16-exponent register-ordered matmul, and on-the-fly MLX-layout restoration for large prompt chunks, templated row-batched group sums on `float16_t` and `bfloat16_t`, and eliminated `Float32` promotion on `BFloat16` drafter → `Float16` target `lm_head` handoffs.
-- **Fused signed Hadamard rotation with group sums and sibling input sharing (#3018):** Added a single-pass Metal kernel that computes rotated activations and per-group sums together, and shared one prepared input across `gate`/`up`, `qkv`/`z`, and `q`/`k`/`v` sibling projections to reduce GPU launch overhead and eliminate redundant rotations.
-- **`Float16` row-exact tree attention (#3018):** Enabled `Float16` in the row-exact tree attention Metal kernels so `Float16` dense targets avoid the multi-pass long-context attention fallback during DFlash2 draft verification.
-- **Release speed reference set (#3018):** Added `Ternary-Bonsai-2.5-27B-MLX-2bit-vision-DFLASH2` starting at the 16 GB memory limit.
+### Contributors
 
-## Compatibility & Upgrades
+- Thanks to @aosama for reporting #3025 and verifying the live Neural Engine experience.
 
-- **Platform:** macOS 14.0+ on Apple Silicon (`arm64`).
-- **Preserved state:** Existing configuration, conversations, and downloaded models are preserved across upgrades with no configuration schema changes.
-- **Distribution:** Signed with a Developer ID Application certificate (Hardened Runtime and secure timestamps), notarized and stapled by Apple, and delivered through the signed Sparkle update feed.
+## Compatibility & Distribution
+
+- Requires Apple Silicon macOS 14.0 or newer (`arm64`).
+- Preserves existing configuration (`~/.astronomical/config.json`), installed models, conversations, and `astro_ssd_prompt_cache` state.
+- Distributed as a Developer ID signed and Apple notarized disk image (`Astronomical-0.2.151-macOS-arm64.dmg`) and delivered through the signed Sparkle update feed.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.150/Astronomical-0.2.150-macOS-arm64.dmg" length="29945557" type="application/octet-stream" sparkle:edSignature="puYi6JC/6dKEhGqtbiqfOJ0X29p398VQavNIDCkPnb0ZfSyylpQxQYMOZ09wbk7SfAcWBJ3qM51fQoKg4pCbDw=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.151/Astronomical-0.2.151-macOS-arm64.dmg" length="29983451" type="application/octet-stream" sparkle:edSignature="q4a6vvUKYds/vufPaNCWmyCB211qjs2IaThnG08nc/3UJY6d4LZgdFMSrYBQmPkc+LRB1iThlHxm3X++JTieDw=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: wnma6J7FSNaj7MJq9H+oGh5b4b6+Z3xaB8TVWXyLj+x+6hk3SdUE+dSncNCEMTLZ0Z2dgxOAlUifM4DlthAUCQ==
-length: 3015
+edSignature: NVgsfMN13DTayIbgjvrO1hxKtMUnZ9xm3k++e3yvURCFLuDAb3Ob8ya+f1ExAonYdS2EiqcPU//5PYaomkXOAQ==
+length: 2652
 -->
