@@ -56,7 +56,10 @@ fn warm_up_bundle(
     prompt_tokens: &[u32],
 ) -> Result<(), Box<dyn Error>> {
     model.stack.restart()?;
-    let warm_len = prompt_tokens.len().min(128);
+    // Warm every declared width bucket (e.g. 128 + 32 + 1 = 161 tokens) so
+    // timed prompt measurements reflect steady-state latency rather than one-time
+    // lazy Core ML function loads.
+    let warm_len = prompt_tokens.len().min(161);
     let last_width = model
         .stack
         .ingest_prompt_tokens(&prompt_tokens[..warm_len], &model.lexicon)?;
@@ -253,7 +256,12 @@ fn should_benchmark_packaged_bonsai_ane_bundle_against_gpu() -> Result<(), Box<d
 
     let tokenizer = BonsaiTokenizer::load();
     let baseline_prompt = tokenizer.fixture_question_tokens(QUESTION, BASELINE_PROMPT_TOKENS);
+    let warm_started = Instant::now();
     warm_up_bundle(&mut model, &baseline_prompt)?;
+    eprintln!(
+        "[{LOG_LABEL}] warmup (incl. lazy prompt bucket load) took {:.2}s",
+        warm_started.elapsed().as_secs_f64()
+    );
 
     let baseline_reply = run_timed_reply(&mut model, &tokenizer, &baseline_prompt, true)?;
     let (base_dec_tps, base_dec_ms) = summarize_decode(&baseline_reply.decode_token_seconds);

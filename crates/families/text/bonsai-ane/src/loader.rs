@@ -13,7 +13,8 @@ use neural_engine::decoder_run::packed_ternary_lexicon::{
 };
 use neural_engine::decoder_run::run_error::DecoderRunError;
 use neural_engine::decoder_run::stateful_decoder_stack::{
-    StatefulChunk, StatefulChunkBucket, StatefulDecoderStack, StatefulStackConfig,
+    LazyChunkBucketSpec, StatefulChunk, StatefulChunkBucket, StatefulDecoderStack,
+    StatefulStackConfig,
 };
 use neural_engine::decoder_run::vision_encoder_runner::VisionEncoderRunner;
 use neural_engine::documents::decoder_layer::layer_error::DecoderLayerError;
@@ -51,40 +52,45 @@ pub struct LoadedBonsaiAneModel {
     pub vision_encoder: Option<VisionEncoderRunner>,
 }
 
-/// Loads all pre-compiled `.mlmodelc` chunk functions, the vocabulary output
-/// head, and `embed_tokens.bin` from `bundle_directory` in parallel across
-/// threads so even a cold `coreml_model_cache` specialization finishes quickly.
+/// Loads the single-token (`reply_1`) function of every chunk, the vocabulary
+/// output head, and `embed_tokens.bin` in parallel across threads. Multi-token
+/// prompt buckets (`prompt_128`, `prompt_32`, ...) and `vision_tower.mlmodelc`
+/// are deferred until first use so cold `coreml_model_cache` specialization
+/// finishes well within the daemon's startup budget and warm loads stay sub-second.
 pub fn load_bonsai_ane_bundle(
     bundle_directory: &Path,
 ) -> Result<LoadedBonsaiAneModel, BonsaiAneLoadError> {
     let manifest = BonsaiAneManifest::read_from_directory(bundle_directory)?;
     let (chunks, output_head, lexicon) = std::thread::scope(|scope| {
-        let mut chunk_bucket_handles = Vec::with_capacity(manifest.chunks.len());
+        let mut reply_handles = Vec::with_capacity(manifest.chunks.len());
         for chunk_entry in &manifest.chunks {
-            let mut width_handles = Vec::with_capacity(manifest.function_widths.len());
-            for &token_count in &manifest.function_widths {
-                let chunk_manifest = &manifest;
-                width_handles.push(scope.spawn(move || {
-                    load_one_chunk_bucket(
-                        bundle_directory,
-                        chunk_manifest,
-                        chunk_entry,
-                        token_count,
-                    )
-                }));
-            }
-            chunk_bucket_handles.push(width_handles);
+            let chunk_manifest = &manifest;
+            reply_handles.push(
+                scope.spawn(move || {
+                    load_reply_bucket(bundle_directory, chunk_manifest, chunk_entry)
+                }),
+            );
         }
         let head_manifest = &manifest;
         let head_handle = scope.spawn(move || load_output_head(bundle_directory, head_manifest));
         let lexicon_path = bundle_directory.join(&manifest.embed_tokens_file);
         let lexicon_result = PackedTernaryLexicon::read_from_file(&lexicon_path);
-        let mut loaded_chunks = Vec::with_capacity(chunk_bucket_handles.len());
-        for width_handles in chunk_bucket_handles {
-            let mut buckets = Vec::with_capacity(width_handles.len());
-            for handle in width_handles {
-                let bucket = handle.join().expect("chunk loader thread panicked")?;
-                buckets.push(bucket);
+
+        let mut loaded_chunks = Vec::with_capacity(manifest.chunks.len());
+        for (chunk_entry, handle) in manifest.chunks.iter().zip(reply_handles) {
+            let reply_bucket = handle.join().expect("chunk loader thread panicked")?;
+            let mut buckets = Vec::with_capacity(manifest.function_widths.len());
+            buckets.push(reply_bucket);
+            for &token_count in &manifest.function_widths {
+                if token_count == 1 {
+                    continue;
+                }
+                buckets.push(build_lazy_bucket(
+                    bundle_directory,
+                    &manifest,
+                    chunk_entry,
+                    token_count,
+                )?);
             }
             loaded_chunks.push(StatefulChunk::new(buckets)?);
         }
@@ -134,12 +140,37 @@ fn open_vision_encoder(
     )?)
 }
 
-fn load_one_chunk_bucket(
+fn load_reply_bucket(
+    bundle_directory: &Path,
+    manifest: &BonsaiAneManifest,
+    chunk_entry: &BonsaiAneChunkEntry,
+) -> Result<StatefulChunkBucket, BonsaiAneLoadError> {
+    let spec = build_bucket_spec(bundle_directory, manifest, chunk_entry, 1)?;
+    let program = CoreMlGraphProgram::load_function(
+        &spec.chunk_path,
+        Some(&spec.function_name),
+        spec.interface,
+        spec.compute_units,
+    )?;
+    Ok(StatefulChunkBucket::loaded(1, program))
+}
+
+fn build_lazy_bucket(
     bundle_directory: &Path,
     manifest: &BonsaiAneManifest,
     chunk_entry: &BonsaiAneChunkEntry,
     token_count: usize,
 ) -> Result<StatefulChunkBucket, BonsaiAneLoadError> {
+    let spec = build_bucket_spec(bundle_directory, manifest, chunk_entry, token_count)?;
+    Ok(StatefulChunkBucket::lazy(token_count, spec))
+}
+
+fn build_bucket_spec(
+    bundle_directory: &Path,
+    manifest: &BonsaiAneManifest,
+    chunk_entry: &BonsaiAneChunkEntry,
+    token_count: usize,
+) -> Result<LazyChunkBucketSpec, BonsaiAneLoadError> {
     let chunk_path = bundle_directory.join(&chunk_entry.file_name);
     let layer_kinds = convert_layer_kinds(&chunk_entry.layer_kinds);
     let deltanet_shape = deltanet_shape_from_manifest(manifest);
@@ -152,16 +183,11 @@ fn load_one_chunk_bucket(
         &layer_kinds,
         manifest.publish_recurrence_output_for_multi_token,
     )?;
-    let function_name = function_name_for_width(token_count);
-    let program = CoreMlGraphProgram::load_function(
-        &chunk_path,
-        Some(&function_name),
+    Ok(LazyChunkBucketSpec {
+        chunk_path,
+        function_name: function_name_for_width(token_count),
         interface,
-        CoreMlComputeUnits::CpuAndNeuralEngine,
-    )?;
-    Ok(StatefulChunkBucket {
-        token_count,
-        program,
+        compute_units: CoreMlComputeUnits::CpuAndNeuralEngine,
     })
 }
 
