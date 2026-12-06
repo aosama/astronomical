@@ -127,4 +127,31 @@ final class ModelLoadInFlightPresentationTests: XCTestCase {
     XCTAssertFalse(degenerateDocument.showsProgressBar)
     XCTAssertNil(degenerateDocument.menuBarGlyph(engineIsDown: false).completedProgressStepCount)
   }
+
+  func test_should_name_neural_engine_compilation_stage_instead_of_generic_loading() throws {
+    let compilingDocument = try statusDocument(
+      status: "ready",
+      activity: "prompt_processing",
+      modelLoadInFlightJSON:
+        #"{"model_id":"Ternary-Bonsai-2-2B-ANE","stage":"compiling_neural_engine","completed_units":3,"total_units":4,"elapsed_millis":18500}"#)
+
+    XCTAssertEqual(compilingDocument.modelLoadInFlight?.headlineTitle, "Compiling Ternary-Bonsai-2-2B-ANE")
+    XCTAssertEqual(compilingDocument.menuBarActivityTitle, "Compiling 75%")
+    XCTAssertEqual(compilingDocument.phaseTitle, "Compiling")
+    XCTAssertEqual(compilingDocument.flightTitle, "Compiling for Neural Engine · 75%")
+    XCTAssertEqual(compilingDocument.progressTitle, "75% · 3 / 4")
+    XCTAssertEqual(compilingDocument.elapsedTimeTitle, "18.5 s")
+    XCTAssertTrue(compilingDocument.showsProgressBar)
+
+    let indeterminateCompilingDocument = try statusDocument(
+      status: "loading",
+      modelLoadInFlightJSON:
+        #"{"model_id":null,"stage":"compiling_neural_engine"}"#)
+
+    XCTAssertEqual(indeterminateCompilingDocument.modelLoadInFlight?.headlineTitle, "Compiling a model")
+    XCTAssertEqual(indeterminateCompilingDocument.menuBarActivityTitle, "Compiling…")
+    XCTAssertEqual(indeterminateCompilingDocument.flightTitle, "Compiling for Neural Engine")
+    XCTAssertEqual(indeterminateCompilingDocument.progressTitle, "Compiling for Neural Engine")
+    XCTAssertFalse(indeterminateCompilingDocument.showsProgressBar)
+  }
 }

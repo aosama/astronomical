@@ -2,7 +2,7 @@ use std::future::Future;
 
 use crate::InferenceEngineError;
 use ipc_protocol::{
-    ExpertMemoryMode, NeuralEnginePrefillStatus, RequestId,
+    ExpertMemoryMode, ModelLoadStage, NeuralEnginePrefillStatus, RequestId,
     WorkerAstroSsdPromptCacheRequestDiagnostics, WorkerEvent, WorkerPromptProcessingPhase,
     WorkerPromptWorkReuse,
 };
@@ -18,6 +18,7 @@ pub struct LoadProgressUpdate {
     pub completed_units: u32,
     pub total_units: u32,
     pub elapsed_millis: u64,
+    pub stage: Option<ModelLoadStage>,
 }
 
 /// Optional non-blocking sink handed to [`MlxInferenceExecution::load_with_progress`].
@@ -50,11 +51,32 @@ impl LoadProgressReporter {
     }
 
     pub fn report(&self, completed_units: u32, total_units: u32, elapsed_millis: u64) {
+        self.report_with_stage(completed_units, total_units, elapsed_millis, None);
+    }
+
+    pub fn report_stage(
+        &self,
+        completed_units: u32,
+        total_units: u32,
+        elapsed_millis: u64,
+        stage: ModelLoadStage,
+    ) {
+        self.report_with_stage(completed_units, total_units, elapsed_millis, Some(stage));
+    }
+
+    fn report_with_stage(
+        &self,
+        completed_units: u32,
+        total_units: u32,
+        elapsed_millis: u64,
+        stage: Option<ModelLoadStage>,
+    ) {
         if let Some(sender) = &self.sender {
             let _ = sender.send(LoadProgressUpdate {
                 completed_units,
                 total_units,
                 elapsed_millis,
+                stage,
             });
         }
     }
@@ -84,6 +106,18 @@ pub trait InferenceEngine {
         &mut self,
         inference_request: Self::Request,
     ) -> impl Future<Output = Result<EngineGenerationStart, InferenceEngineError>> + Send;
+
+    /// Creates one engine-side request while optionally streaming discrete
+    /// preparation or compilation progress updates (e.g. cold Neural Engine
+    /// bucket compilation on first use).
+    fn start_generation_with_progress(
+        &mut self,
+        inference_request: Self::Request,
+        progress_sender: Option<tokio::sync::mpsc::UnboundedSender<LoadProgressUpdate>>,
+    ) -> impl Future<Output = Result<EngineGenerationStart, InferenceEngineError>> + Send {
+        drop(progress_sender);
+        self.start_generation(inference_request)
+    }
 
     /// Advances one bounded prefill or generated-token boundary.
     fn decode_next_token(
@@ -188,6 +222,16 @@ pub trait MlxInferenceExecution: 'static {
         &mut self,
         inference_request: Self::Request,
     ) -> Result<EngineGenerationStart, InferenceEngineError>;
+
+    /// Starts one prepared request while reporting discrete compilation or
+    /// preparation progress ticks when lazy resources must be built first.
+    fn start_generation_with_progress(
+        &mut self,
+        inference_request: Self::Request,
+        _progress: &LoadProgressReporter,
+    ) -> Result<EngineGenerationStart, InferenceEngineError> {
+        self.start_generation(inference_request)
+    }
 
     /// Advances one bounded prompt-processing or token-generation boundary.
     fn decode_next_token(

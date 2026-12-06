@@ -104,10 +104,20 @@ where
         &mut self,
         inference_request: Self::Request,
     ) -> Result<EngineGenerationStart, InferenceEngineError> {
+        self.start_generation_with_progress(inference_request, None)
+            .await
+    }
+
+    async fn start_generation_with_progress(
+        &mut self,
+        inference_request: Self::Request,
+        progress_sender: Option<tokio::sync::mpsc::UnboundedSender<LoadProgressUpdate>>,
+    ) -> Result<EngineGenerationStart, InferenceEngineError> {
         let (completion_sender, completion_receiver) = oneshot::channel();
         self.send_command(MlxInferenceCommand::StartGeneration {
             inference_request,
             completion_sender,
+            progress_sender,
         })?;
         receive_owner_result(completion_receiver).await
     }
@@ -247,6 +257,7 @@ where
     StartGeneration {
         inference_request: Execution::Request,
         completion_sender: OwnerResultSender<EngineGenerationStart>,
+        progress_sender: Option<tokio::sync::mpsc::UnboundedSender<LoadProgressUpdate>>,
     },
     DecodeNextToken {
         request_id: RequestId,
@@ -307,9 +318,11 @@ fn run_mlx_owner<Execution>(
             MlxInferenceCommand::StartGeneration {
                 inference_request,
                 completion_sender,
+                progress_sender,
             } => {
+                let reporter = LoadProgressReporter::from_optional_sender(progress_sender);
                 let _receiver_was_dropped = completion_sender
-                    .send(execution.start_generation(inference_request))
+                    .send(execution.start_generation_with_progress(inference_request, &reporter))
                     .is_err();
             }
             MlxInferenceCommand::DecodeNextToken {

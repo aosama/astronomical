@@ -16,7 +16,29 @@ use crate::documents::vision_tower::{
     VISION_ROTARY_SINES_NAME, VisionTowerShape, vision_function_name_for_patches,
     vision_tower_function_interface,
 };
+use crate::graph_interface::GraphInterface;
 use crate::weights::half_precision::f32_to_f16_bits;
+
+/// Deferred descriptor for loading one vision-tower patch bucket on first use.
+#[derive(Clone, Debug)]
+pub struct LazyVisionBucketSpec {
+    pub vision_tower_path: PathBuf,
+    pub function_name: String,
+    pub interface: GraphInterface,
+    pub compute_units: CoreMlComputeUnits,
+}
+
+/// Loads one deferred vision-tower patch bucket from its descriptor.
+pub fn load_lazy_vision_bucket_spec(
+    spec: &LazyVisionBucketSpec,
+) -> Result<CoreMlGraphProgram, DecoderRunError> {
+    Ok(CoreMlGraphProgram::load_function(
+        &spec.vision_tower_path,
+        Some(&spec.function_name),
+        spec.interface.clone(),
+        spec.compute_units,
+    )?)
+}
 
 struct VisionBucketSlot {
     patch_count: usize,
@@ -188,21 +210,57 @@ impl VisionEncoderRunner {
         )))
     }
 
+    /// Collects lazy load descriptors for every distinct patch bucket required
+    /// by `patch_counts` that is not yet resident, so callers can compile cold
+    /// vision buckets concurrently alongside cold decoder prefill buckets.
+    pub fn unloaded_bucket_specs_for_patch_counts(
+        &self,
+        patch_counts: &[usize],
+    ) -> Result<Vec<(usize, LazyVisionBucketSpec)>, DecoderRunError> {
+        let mut pending = Vec::new();
+        for &actual_patches in patch_counts {
+            let slot_index = self.select_bucket_index(actual_patches)?;
+            if self.buckets[slot_index].program.is_some() {
+                continue;
+            }
+            if pending
+                .iter()
+                .any(|(seen_slot, _)| *seen_slot == slot_index)
+            {
+                continue;
+            }
+            pending.push((slot_index, self.build_bucket_spec(slot_index)?));
+        }
+        Ok(pending)
+    }
+
+    /// Installs a program loaded from [`Self::unloaded_bucket_specs_for_patch_counts`].
+    pub fn install_loaded_bucket(&mut self, slot_index: usize, program: CoreMlGraphProgram) {
+        self.buckets[slot_index].program = Some(program);
+    }
+
+    fn build_bucket_spec(
+        &self,
+        slot_index: usize,
+    ) -> Result<LazyVisionBucketSpec, DecoderRunError> {
+        let patch_count = self.buckets[slot_index].patch_count;
+        let interface = vision_tower_function_interface(self.shape, patch_count)
+            .map_err(|error| DecoderRunError::Vision(error.to_string()))?;
+        Ok(LazyVisionBucketSpec {
+            vision_tower_path: self.vision_tower_path.clone(),
+            function_name: vision_function_name_for_patches(patch_count),
+            interface,
+            compute_units: self.compute_units,
+        })
+    }
+
     fn ensure_bucket_loaded(
         &mut self,
         slot_index: usize,
     ) -> Result<&mut CoreMlGraphProgram, DecoderRunError> {
-        let patch_count = self.buckets[slot_index].patch_count;
         if self.buckets[slot_index].program.is_none() {
-            let interface = vision_tower_function_interface(self.shape, patch_count)
-                .map_err(|error| DecoderRunError::Vision(error.to_string()))?;
-            let function_name = vision_function_name_for_patches(patch_count);
-            let program = CoreMlGraphProgram::load_function(
-                &self.vision_tower_path,
-                Some(&function_name),
-                interface,
-                self.compute_units,
-            )?;
+            let spec = self.build_bucket_spec(slot_index)?;
+            let program = load_lazy_vision_bucket_spec(&spec)?;
             self.buckets[slot_index].program = Some(program);
         }
         Ok(self.buckets[slot_index]

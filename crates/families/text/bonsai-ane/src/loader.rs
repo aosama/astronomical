@@ -10,6 +10,7 @@ use bonsai_ane_discovery::{
     BonsaiAneVisionManifest, function_name_for_width,
 };
 use engine_core::inference_engine::LoadProgressReporter;
+use ipc_protocol::ModelLoadStage;
 use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram, CoreMlProgramError};
 use neural_engine::decoder_run::packed_ternary_lexicon::{
     PackedTernaryLexicon, PackedTernaryLexiconError,
@@ -55,10 +56,10 @@ pub struct LoadedBonsaiAneModel {
     pub vision_encoder: Option<VisionEncoderRunner>,
 }
 
-/// Tracks completed bundle-loading units across parallel Core ML loader threads
-/// so the daemon and menu bar can display live percentage progress during cold
-/// `coreml_model_cache` specialization.
-struct BundleLoadProgress<'a> {
+/// Tracks completed Neural Engine compilation units across parallel Core ML
+/// loader threads so the daemon and menu bar can display live percentage
+/// progress during cold `coreml_model_cache` specialization.
+pub(crate) struct BundleLoadProgress<'a> {
     reporter: Option<&'a LoadProgressReporter>,
     completed_units: AtomicU32,
     total_units: u32,
@@ -66,7 +67,7 @@ struct BundleLoadProgress<'a> {
 }
 
 impl<'a> BundleLoadProgress<'a> {
-    fn new(reporter: Option<&'a LoadProgressReporter>, total_units: u32) -> Self {
+    pub(crate) fn new(reporter: Option<&'a LoadProgressReporter>, total_units: u32) -> Self {
         Self {
             reporter,
             completed_units: AtomicU32::new(0),
@@ -75,11 +76,11 @@ impl<'a> BundleLoadProgress<'a> {
         }
     }
 
-    fn emit_started(&self) {
+    pub(crate) fn emit_started(&self) {
         self.emit(0);
     }
 
-    fn mark_unit_completed(&self) {
+    pub(crate) fn mark_unit_completed(&self) {
         let completed_units = self.completed_units.fetch_add(1, Ordering::AcqRel) + 1;
         self.emit(completed_units);
     }
@@ -88,7 +89,12 @@ impl<'a> BundleLoadProgress<'a> {
         if let Some(reporter) = self.reporter {
             let elapsed_millis =
                 u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-            reporter.report(completed_units, self.total_units, elapsed_millis);
+            reporter.report_stage(
+                completed_units,
+                self.total_units,
+                elapsed_millis,
+                ModelLoadStage::CompilingNeuralEngine,
+            );
         }
     }
 }
@@ -357,6 +363,10 @@ mod tests {
         let mut completed_counts = Vec::new();
         while let Ok(progress_update) = progress_receiver.try_recv() {
             assert_eq!(progress_update.total_units, 4);
+            assert_eq!(
+                progress_update.stage,
+                Some(ipc_protocol::ModelLoadStage::CompilingNeuralEngine)
+            );
             completed_counts.push(progress_update.completed_units);
         }
         assert_eq!(completed_counts, vec![0, 1, 2]);

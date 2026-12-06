@@ -123,7 +123,7 @@ pub use model_load_failure_identity::{
     PROCESSOR_INITIALIZATION_FAILED_REASON, QWEN_ENGINE_INITIALIZATION_FAILED_REASON,
     RESIDENCY_ADMISSION_FAILED_REASON, identify_model_load_failure,
 };
-pub use model_load_in_flight::ModelLoadInFlight;
+pub use model_load_in_flight::{ModelLoadInFlight, ModelLoadStage};
 pub use neural_engine_chunk_report::{NeuralEngineChunkPlacement, NeuralEngineChunkReport};
 pub use neural_engine_prefill_status::NeuralEnginePrefillStatus;
 pub use prompt_processing_chunk_report::{

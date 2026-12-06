@@ -26,6 +26,11 @@ export interface ChatStreamRequest {
   /** Called when the turn starts answering a message queued while it ran,
    * so the conversation can close the current answer and open the next. */
   onQueuedMessageAnswered: (queuedMessageID: string) => void;
+  /** Called whenever the backend reports liveness on the active stream
+   * (response headers, SSE keep-alive comments, or chunks) before tokens begin
+   * arriving, so long prompt prefill or Neural Engine compilation does not trip
+   * the client stall watchdog. */
+  onActivity?: () => void;
   signal: AbortSignal;
 }
 

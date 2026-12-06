@@ -3,11 +3,15 @@ use engine_core::inference_engine::{
     EngineGenerationStart, EngineLoadResult, GeneratedToken, GenerationFinalization,
     InferenceEngine, InferenceEngineError, LoadProgressUpdate,
 };
-use ipc_protocol::{ModelLoadInFlight, ProtocolReader, ProtocolWriter, RequestId, WorkerEvent};
+use ipc_protocol::{
+    ModelLoadInFlight, ModelLoadStage, ProtocolReader, ProtocolWriter, RequestId, WorkerEvent,
+};
 use tokio::io::duplex;
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::{announce_load_started, load_engine_reporting_progress};
+use super::{
+    announce_load_started, load_engine_reporting_progress, start_generation_reporting_progress,
+};
 
 const LOADING_MODEL_ID: &str = "loading-model";
 
@@ -53,7 +57,25 @@ impl InferenceEngine for ProgressReportingEngine {
         &mut self,
         _request: UnusedLoadTestRequest,
     ) -> Result<EngineGenerationStart, InferenceEngineError> {
-        unreachable!("load announcement tests do not start generation")
+        tokio::task::yield_now().await;
+        if self.should_fail {
+            return Err(InferenceEngineError::EngineBusy);
+        }
+        Ok(EngineGenerationStart::new(0))
+    }
+
+    async fn start_generation_with_progress(
+        &mut self,
+        request: UnusedLoadTestRequest,
+        progress_sender: Option<UnboundedSender<LoadProgressUpdate>>,
+    ) -> Result<EngineGenerationStart, InferenceEngineError> {
+        if let Some(sender) = progress_sender {
+            for update in &self.updates {
+                let _ = sender.send(*update);
+            }
+            drop(sender);
+        }
+        self.start_generation(request).await
     }
 
     async fn decode_next_token(
@@ -160,16 +182,19 @@ async fn should_forward_discrete_load_progress_updates_to_the_daemon() {
                 completed_units: 0,
                 total_units: 4,
                 elapsed_millis: 0,
+                stage: Some(ModelLoadStage::CompilingNeuralEngine),
             },
             LoadProgressUpdate {
                 completed_units: 2,
                 total_units: 4,
                 elapsed_millis: 1_500,
+                stage: Some(ModelLoadStage::CompilingNeuralEngine),
             },
             LoadProgressUpdate {
                 completed_units: 4,
                 total_units: 4,
                 elapsed_millis: 3_000,
+                stage: None,
             },
         ],
         should_fail: false,
@@ -182,8 +207,12 @@ async fn should_forward_discrete_load_progress_updates_to_the_daemon() {
         reports,
         vec![
             ModelLoadInFlight::for_model(LOADING_MODEL_ID),
-            ModelLoadInFlight::for_model(LOADING_MODEL_ID).with_progress(0, 4, 0),
-            ModelLoadInFlight::for_model(LOADING_MODEL_ID).with_progress(2, 4, 1_500),
+            ModelLoadInFlight::for_model(LOADING_MODEL_ID)
+                .with_stage(ModelLoadStage::CompilingNeuralEngine)
+                .with_progress(0, 4, 0),
+            ModelLoadInFlight::for_model(LOADING_MODEL_ID)
+                .with_stage(ModelLoadStage::CompilingNeuralEngine)
+                .with_progress(2, 4, 1_500),
             ModelLoadInFlight::for_model(LOADING_MODEL_ID).with_progress(4, 4, 3_000),
         ]
     );
@@ -212,6 +241,7 @@ async fn should_propagate_load_failure_after_forwarding_partial_progress() {
             completed_units: 1,
             total_units: 4,
             elapsed_millis: 400,
+            stage: None,
         }],
         should_fail: true,
     };
@@ -226,4 +256,91 @@ async fn should_propagate_load_failure_after_forwarding_partial_progress() {
             ModelLoadInFlight::for_model(LOADING_MODEL_ID).with_progress(1, 4, 400),
         ]
     );
+}
+
+async fn collect_start_generation_reports(
+    engine: &mut ProgressReportingEngine,
+    model_id: Option<&str>,
+) -> (
+    Result<EngineGenerationStart, InferenceEngineError>,
+    Vec<ModelLoadInFlight>,
+) {
+    let (event_writer_transport, event_reader_transport) = duplex(64 * 1024);
+    let mut event_writer = ProtocolWriter::new(event_writer_transport);
+    let start_outcome = start_generation_reporting_progress(
+        engine,
+        UnusedLoadTestRequest,
+        model_id,
+        &mut event_writer,
+    )
+    .await
+    .expect("transport stays open");
+    drop(event_writer);
+
+    let mut event_reader = ProtocolReader::new(event_reader_transport);
+    let mut reports = Vec::new();
+    while let Some(event) = event_reader
+        .next_event()
+        .await
+        .expect("events decode cleanly")
+    {
+        match event {
+            WorkerEvent::ModelLoadInFlight {
+                model_load_in_flight,
+            } => reports.push(model_load_in_flight),
+            unexpected_event => panic!("unexpected event: {unexpected_event:?}"),
+        }
+    }
+    (start_outcome, reports)
+}
+
+#[tokio::test]
+async fn should_forward_lazy_compilation_progress_during_start_generation() {
+    let mut engine = ProgressReportingEngine {
+        updates: vec![
+            LoadProgressUpdate {
+                completed_units: 0,
+                total_units: 5,
+                elapsed_millis: 0,
+                stage: Some(ModelLoadStage::CompilingNeuralEngine),
+            },
+            LoadProgressUpdate {
+                completed_units: 5,
+                total_units: 5,
+                elapsed_millis: 12_000,
+                stage: Some(ModelLoadStage::CompilingNeuralEngine),
+            },
+        ],
+        should_fail: false,
+    };
+
+    let (start_outcome, reports) =
+        collect_start_generation_reports(&mut engine, Some(LOADING_MODEL_ID)).await;
+
+    assert!(start_outcome.is_ok());
+    assert_eq!(
+        reports,
+        vec![
+            ModelLoadInFlight::for_model(LOADING_MODEL_ID)
+                .with_stage(ModelLoadStage::CompilingNeuralEngine)
+                .with_progress(0, 5, 0),
+            ModelLoadInFlight::for_model(LOADING_MODEL_ID)
+                .with_stage(ModelLoadStage::CompilingNeuralEngine)
+                .with_progress(5, 5, 12_000),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn should_emit_no_load_events_when_start_generation_is_warm() {
+    let mut engine = ProgressReportingEngine {
+        updates: Vec::new(),
+        should_fail: false,
+    };
+
+    let (start_outcome, reports) =
+        collect_start_generation_reports(&mut engine, Some(LOADING_MODEL_ID)).await;
+
+    assert!(start_outcome.is_ok());
+    assert!(reports.is_empty());
 }

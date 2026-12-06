@@ -114,15 +114,60 @@ test("should_read_the_current_library_download", async () => {
 });
 
 test("should_report_a_model_load_only_while_the_status_names_one", async () => {
-  const statusBodies = ['{"activity":"idle","model_load_in_flight":{"model_id":"Example-9B"}}', '{"activity":"idle","model_load_in_flight":null}', '{"activity":"idle"}', "[]"];
+  const statusBodies = [
+    '{"activity":"idle","model_load_in_flight":{"model_id":"Example-9B"}}',
+    '{"activity":"prompt_processing","model_load_in_flight":{"model_id":"Ternary-Bonsai-2-2B-ANE","stage":"compiling_neural_engine"}}',
+    '{"activity":"idle","model_load_in_flight":null}',
+    '{"activity":"idle"}',
+    "[]",
+  ];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async () => new Response(statusBodies.shift() ?? "{}", { status: 200 })) as typeof fetch;
   try {
     const client = daemonClient();
-    assert.equal(await client.isModelLoading(), true);
+    assert.equal(await client.modelLoadActivity(), "loading");
+    assert.equal(await client.modelLoadActivity(), "compiling");
     assert.equal(await client.isModelLoading(), false);
     assert.equal(await client.isModelLoading(), false, "an engine that does not report loads");
     assert.equal(await client.isModelLoading(), false, "a status that is not an object");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("should_report_activity_on_sse_keep_alive_comments_before_tokens_arrive", async () => {
+  const originalFetch = globalThis.fetch;
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(": keep-alive\n\n"));
+      controller.enqueue(encoder.encode(": keep-alive\n\n"));
+      controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n'));
+      controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+      controller.close();
+    },
+  });
+  globalThis.fetch = (async () =>
+    new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } })) as unknown as typeof fetch;
+
+  try {
+    const client = daemonClient();
+    let activityCalls = 0;
+    const contentDeltas: string[] = [];
+    await client.streamChatCompletion(
+      { model: "Ternary-Bonsai-2-2B-ANE", stream: true, messages: [{ role: "user", content: "hi" }] },
+      new AbortController().signal,
+      (chunk) => {
+        if (chunk.textDelta.length > 0) {
+          contentDeltas.push(chunk.textDelta);
+        }
+      },
+      () => {
+        activityCalls += 1;
+      },
+    );
+    assert.ok(activityCalls >= 3, `expected header + keep-alive activity callbacks, got ${activityCalls}`);
+    assert.deepEqual(contentDeltas, ["Hi"]);
   } finally {
     globalThis.fetch = originalFetch;
   }

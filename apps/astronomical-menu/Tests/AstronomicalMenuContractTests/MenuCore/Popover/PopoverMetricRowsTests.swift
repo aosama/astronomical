@@ -136,9 +136,17 @@ final class PopoverMetricRowsTests: XCTestCase {
   }
 
   func test_should_keep_one_line_height_without_a_bar_during_a_astro_ssd_prompt_cache_restore() throws {
-    let astroSsdPromptCacheRestore = try statusDocument(#"{"status":"ready","activity":"prompt_processing"}"#)
+    let astroSsdPromptCacheRestore = try statusDocument(
+      #"{"status":"ready","activity":"prompt_processing","astro_ssd_prompt_cache":{"active":true}}"#)
     XCTAssertFalse(astroSsdPromptCacheRestore.showsProgressBar)
     assertOneMetricLineTall(astroSsdPromptCacheRestore)
+  }
+
+  func test_should_keep_one_line_height_without_a_bar_while_preparing_a_prompt() throws {
+    let preparingPrompt = try statusDocument(
+      #"{"status":"ready","activity":"prompt_processing","astro_ssd_prompt_cache":{"active":false}}"#)
+    XCTAssertFalse(preparingPrompt.showsProgressBar)
+    assertOneMetricLineTall(preparingPrompt)
   }
 
   func test_should_keep_one_line_height_while_drawing_the_bar_for_image_denoising() throws {

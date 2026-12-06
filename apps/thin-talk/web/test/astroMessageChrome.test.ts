@@ -39,7 +39,7 @@ test("should_name_astro_and_tag_the_answer_with_its_skill", () => {
 test("should_say_what_astro_is_doing_in_plain_words_and_keep_failed_plain", () => {
   const thinking = answer(ChatMessageState.STREAMING, "");
   const chrome = new AstroMessageChrome(ASTRO_PERSONA, escapeHtml);
-  assert.match(chrome.assistantHeaderHtml(thinking), /<span class="message__state-words">thinking…<\/span><span class="message__loading-words">loading the model…<\/span><span class="message__streaming-caret"><\/span>/);
+  assert.match(chrome.assistantHeaderHtml(thinking), /<span class="message__state-words">thinking…<\/span><span class="message__loading-words">loading the model…<\/span><span class="message__compiling-words">compiling for Neural Engine…<\/span><span class="message__streaming-caret"><\/span>/);
   assert.match(chrome.assistantHeaderHtml(answer(ChatMessageState.FAILED, "")), />failed</);
   assert.doesNotMatch(chrome.assistantHeaderHtml(thinking), /astro-avatar|astro-galaxy|<svg|<img/, "no mark is drawn beside an answer");
 });

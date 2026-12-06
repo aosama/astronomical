@@ -260,6 +260,7 @@ fn attach_serving_and_astro_ssd_prompt_cache_facts(
         "misses": astro_ssd_prompt_cache_summary.misses,
         "tokens_saved": astro_ssd_prompt_cache_summary.tokens_saved,
         "hit_rate": astro_ssd_prompt_cache_summary.hit_rate(),
+        "active": worker_health_snapshot.astro_ssd_prompt_cache_stats.is_some(),
     });
 }
 

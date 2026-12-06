@@ -109,3 +109,56 @@ fn should_refuse_to_split_a_request_without_messages() {
         Err(OpenAiChatCompletionValidationError::EmptyMessages)
     ));
 }
+
+#[tokio::test(start_paused = true)]
+async fn should_emit_sse_keep_alive_comments_while_waiting_for_slow_prefill_or_compilation() {
+    use futures_util::StreamExt;
+
+    use crate::ChatGenerationStreamEvent;
+    use crate::rest::openai::chat_stream::OpenAiChatStreamEncoder;
+    use crate::rest::sse_keep_alive::SSE_KEEP_ALIVE_INTERVAL_SECONDS;
+
+    let (stream_sender, stream_receiver) = tokio::sync::mpsc::channel(8);
+    let response = super::create_streaming_response(
+        stream_receiver,
+        OpenAiChatStreamEncoder::new(
+            1,
+            "chatcmpl-keepalive-1".to_owned(),
+            1_700_000_000,
+            "Ternary-Bonsai-2-2B-ANE".to_owned(),
+            false,
+            false,
+        ),
+    );
+    let mut data_stream = response.into_body().into_data_stream();
+    let initial_bytes = data_stream
+        .next()
+        .await
+        .expect("initial role chunk should exist")
+        .expect("initial role chunk should read");
+    let initial_text =
+        String::from_utf8(initial_bytes.to_vec()).expect("initial chunk should be UTF-8");
+    assert!(initial_text.contains("\"role\":\"assistant\""));
+
+    tokio::time::advance(std::time::Duration::from_secs(
+        SSE_KEEP_ALIVE_INTERVAL_SECONDS + 1,
+    ))
+    .await;
+    let keep_alive_bytes = data_stream
+        .next()
+        .await
+        .expect("keep-alive chunk should arrive during silent prefill")
+        .expect("keep-alive chunk should read");
+    let keep_alive_text =
+        String::from_utf8(keep_alive_bytes.to_vec()).expect("keep-alive chunk should be UTF-8");
+    assert!(
+        keep_alive_text.starts_with(": keep-alive"),
+        "expected SSE keep-alive comment, got: {keep_alive_text:?}"
+    );
+
+    stream_sender
+        .send(ChatGenerationStreamEvent::TextFragment("ok".to_owned()))
+        .await
+        .expect("text fragment should send");
+    drop(stream_sender);
+}

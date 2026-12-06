@@ -1,15 +1,17 @@
-//! Tells the daemon a load has started and forwards discrete progress updates
-//! so the menu bar and popover show live completion percentage and elapsed time.
+//! Tells the daemon a load or cold bucket compilation has started and
+//! forwards discrete progress updates so the menu bar and popover show live
+//! completion percentage and elapsed time.
 
+use std::future::Future;
 use std::time::{Duration, Instant};
 
-use engine_core::inference_engine::{EngineLoadResult, LoadProgressUpdate};
+use engine_core::inference_engine::{EngineGenerationStart, EngineLoadResult, LoadProgressUpdate};
 use ipc_protocol::{ModelLoadInFlight, ProtocolWriter, WorkerEvent};
 use tokio::io::AsyncWrite;
-use tokio::sync::mpsc::unbounded_channel;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::support::WorkerRuntimeError;
-use crate::InferenceEngine;
+use crate::{InferenceEngine, InferenceEngineError};
 
 const LOAD_ELAPSED_HEARTBEAT: Duration = Duration::from_secs(1);
 
@@ -37,16 +39,48 @@ pub(super) async fn load_engine_reporting_progress<Engine, WriteTransport>(
     engine: &mut Engine,
     model_id: Option<&str>,
     event_writer: &mut ProtocolWriter<WriteTransport>,
-) -> Result<Result<EngineLoadResult, crate::InferenceEngineError>, WorkerRuntimeError>
+) -> Result<Result<EngineLoadResult, InferenceEngineError>, WorkerRuntimeError>
 where
     Engine: InferenceEngine,
     WriteTransport: AsyncWrite + Unpin,
 {
     announce_load_started(model_id, event_writer).await?;
-    let load_started_at = Instant::now();
-    let (progress_sender, mut progress_receiver) = unbounded_channel::<LoadProgressUpdate>();
+    let (progress_sender, progress_receiver) = unbounded_channel::<LoadProgressUpdate>();
     let load_future = engine.load_with_progress(Some(progress_sender));
-    tokio::pin!(load_future);
+    drive_future_reporting_progress(load_future, model_id, progress_receiver, event_writer).await
+}
+
+/// Runs `engine.start_generation_with_progress` and forwards any discrete
+/// compilation ticks (such as cold Neural Engine prompt or vision bucket
+/// specialization) without emitting anything on the warm fast path.
+pub(super) async fn start_generation_reporting_progress<Engine, WriteTransport>(
+    engine: &mut Engine,
+    inference_request: Engine::Request,
+    model_id: Option<&str>,
+    event_writer: &mut ProtocolWriter<WriteTransport>,
+) -> Result<Result<EngineGenerationStart, InferenceEngineError>, WorkerRuntimeError>
+where
+    Engine: InferenceEngine,
+    WriteTransport: AsyncWrite + Unpin,
+{
+    let (progress_sender, progress_receiver) = unbounded_channel::<LoadProgressUpdate>();
+    let start_future =
+        engine.start_generation_with_progress(inference_request, Some(progress_sender));
+    drive_future_reporting_progress(start_future, model_id, progress_receiver, event_writer).await
+}
+
+async fn drive_future_reporting_progress<Output, Operation, WriteTransport>(
+    operation: Operation,
+    model_id: Option<&str>,
+    mut progress_receiver: UnboundedReceiver<LoadProgressUpdate>,
+    event_writer: &mut ProtocolWriter<WriteTransport>,
+) -> Result<Output, WorkerRuntimeError>
+where
+    Operation: Future<Output = Output>,
+    WriteTransport: AsyncWrite + Unpin,
+{
+    let started_at = Instant::now();
+    tokio::pin!(operation);
 
     let mut heartbeat = tokio::time::interval(LOAD_ELAPSED_HEARTBEAT);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -66,16 +100,16 @@ where
                     None => progress_channel_closed = true,
                 }
             }
-            load_outcome = &mut load_future => {
+            operation_outcome = &mut operation => {
                 while let Ok(progress_update) = progress_receiver.try_recv() {
                     send_progress_report(model_id, progress_update, event_writer).await?;
                 }
-                return Ok(load_outcome);
+                return Ok(operation_outcome);
             }
             _ = heartbeat.tick(), if latest_progress.is_some() => {
                 if let Some(mut progress_update) = latest_progress {
                     progress_update.elapsed_millis =
-                        u64::try_from(load_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                        u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
                     send_progress_report(model_id, progress_update, event_writer).await?;
                 }
             }
@@ -91,11 +125,14 @@ async fn send_progress_report<WriteTransport>(
 where
     WriteTransport: AsyncWrite + Unpin,
 {
-    let progress_report = base_load_report(model_id).with_progress(
+    let mut progress_report = base_load_report(model_id).with_progress(
         progress_update.completed_units,
         progress_update.total_units,
         progress_update.elapsed_millis,
     );
+    if let Some(stage) = progress_update.stage {
+        progress_report = progress_report.with_stage(stage);
+    }
     event_writer
         .send_event(&WorkerEvent::ModelLoadInFlight {
             model_load_in_flight: progress_report,

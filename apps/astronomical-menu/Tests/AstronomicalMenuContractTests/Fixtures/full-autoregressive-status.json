@@ -141,6 +141,7 @@
   "menu_bar_shows_technical_details": false,
   "mlx_memory_snapshot": null,
   "astro_ssd_prompt_cache": {
+    "active": false,
     "hit_rate": 0.0,
     "hits": 0,
     "misses": 0,

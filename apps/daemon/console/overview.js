@@ -83,17 +83,15 @@ function overviewNowPresentation(statusDocument) {
     }
     const modelTitle = statusDocument.ready_model_id || "No model loaded";
     const progress = statusDocument.progress;
-    if (progress) {
-        return overviewWorkingPresentation(statusDocument, progress, modelTitle);
-    }
-    // A swap keeps the old model ready while the new one loads, so a load in
-    // flight counts as loading whatever the status word says.
+    // A swap keeps the old model ready while the new one loads, and cold
+    // Neural Engine bucket compilation reports through model_load_in_flight, so
+    // an in-flight load or compilation overrides the idle/working fallback.
     const loadInFlight = statusDocument.model_load_in_flight;
     if (statusDocument.status === "loading" || loadInFlight) {
-        return { state: "loading", stateLabel: "Loading", modelTitle: loadInFlight?.model_id || modelTitle,
-            fillPercent: 0,
-            detail: loadInFlight ? "Loading the model into memory." : "Starting the model worker.",
-            unloadText: "" };
+        return overviewLoadInFlightPresentation(loadInFlight, modelTitle);
+    }
+    if (progress) {
+        return overviewWorkingPresentation(statusDocument, progress, modelTitle);
     }
     if (statusDocument.status === "unavailable") {
         return { state: "unavailable", stateLabel: "Unavailable", modelTitle, fillPercent: 0,
@@ -105,6 +103,32 @@ function overviewNowPresentation(statusDocument) {
     }
     return { state: "idle", stateLabel: "Idle", modelTitle, fillPercent: 0,
         detail: "Ready for the next request.", unloadText: overviewUnloadText(statusDocument.idle_model_unload) };
+}
+
+function overviewLoadInFlightPresentation(loadInFlight, fallbackModelTitle) {
+    const isCompiling = loadInFlight?.stage === "compiling_neural_engine";
+    const stateLabel = isCompiling ? "Compiling" : "Loading";
+    const modelTitle = loadInFlight?.model_id || fallbackModelTitle;
+    const totalUnits = loadInFlight?.total_units || 0;
+    const completedUnits = Math.min(Math.max(loadInFlight?.completed_units || 0, 0), totalUnits);
+    const fillPercent = totalUnits > 0 ? Math.min(100, (completedUnits / totalUnits) * 100) : 0;
+    const baseDetail = !loadInFlight
+        ? "Starting the model worker."
+        : isCompiling
+            ? "Compiling for Neural Engine"
+            : "Loading the model into memory.";
+    if (totalUnits > 0) {
+        const percentage = Math.floor(fillPercent);
+        const elapsedSuffix = typeof loadInFlight.elapsed_millis === "number"
+            ? " · " + formatOverviewSeconds(loadInFlight.elapsed_millis) : "";
+        return {
+            state: "loading", stateLabel, modelTitle, fillPercent,
+            detail: (isCompiling ? "Compiling for Neural Engine · " : "Loading · ")
+                + percentage + "% (" + completedUnits + " / " + totalUnits + ")" + elapsedSuffix,
+            unloadText: ""
+        };
+    }
+    return { state: "loading", stateLabel, modelTitle, fillPercent: 0, detail: baseDetail, unloadText: "" };
 }
 
 // Minutes read better than "Unloads in 1742 s" once the span is long.

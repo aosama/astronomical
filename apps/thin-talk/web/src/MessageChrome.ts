@@ -44,11 +44,19 @@ const VISIBLE_STATE_LABELS: Record<string, string> = {
  * swapping by a class on the transcript changes the words without drawing
  * the conversation again. Both arguments are fixed text, never model output.
  */
-export function stateWordsHtml(stateWords: string, modelLoadingWords: string | null): string {
+export function stateWordsHtml(
+  stateWords: string,
+  modelLoadingWords: string | null,
+  modelCompilingWords = "compiling for Neural Engine…",
+): string {
   if (modelLoadingWords === null) {
     return stateWords;
   }
-  return `<span class="message__state-words">${stateWords}</span><span class="message__loading-words">${modelLoadingWords}</span>`;
+  return (
+    `<span class="message__state-words">${stateWords}</span>` +
+    `<span class="message__loading-words">${modelLoadingWords}</span>` +
+    `<span class="message__compiling-words">${modelCompilingWords}</span>`
+  );
 }
 
 /** Plain Thin Talk: "You" and "Assistant", and tool steps by their labels. */

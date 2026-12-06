@@ -149,7 +149,7 @@ fn apply_health_publication_event(
         // The dispatch match routes nothing else here, so what remains is a
         // model-state report.
         model_state_event => {
-            apply_model_state_event(model_state_event, health_snapshot);
+            apply_model_state_event(model_state_event, health_snapshot, active_request.is_some());
             Ok(())
         }
     }
@@ -232,6 +232,7 @@ fn apply_memory_limit_event(
 fn apply_model_state_event(
     model_state_event: WorkerEvent,
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
+    has_active_request: bool,
 ) {
     match model_state_event {
         WorkerEvent::ExpertMemoryModeChanged { expert_memory_mode } => {
@@ -243,12 +244,16 @@ fn apply_model_state_event(
         WorkerEvent::ModelLoadInFlight {
             model_load_in_flight,
         } => {
-            // The worker has already dropped the previous model and its programs, so
-            // what it last said about them no longer describes anything.
-            publish_neural_engine_prefill(health_snapshot, None);
-            publish_draft_model(health_snapshot, None);
-            publish_custom_metal_kernels(health_snapshot, None);
-            publish_prompt_processing_chunk(health_snapshot, None);
+            // During startup or a model swap (no active request), the worker has
+            // already dropped the previous model and its programs. During an
+            // active request, the same model is compiling lazy Neural Engine
+            // buckets on demand, so its loaded model metadata stays intact.
+            if !has_active_request {
+                publish_neural_engine_prefill(health_snapshot, None);
+                publish_draft_model(health_snapshot, None);
+                publish_custom_metal_kernels(health_snapshot, None);
+                publish_prompt_processing_chunk(health_snapshot, None);
+            }
             publish_model_load_in_flight(health_snapshot, Some(model_load_in_flight));
         }
         // `apply_health_publication_event` routes only the model-state events

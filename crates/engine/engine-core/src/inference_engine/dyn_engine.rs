@@ -39,6 +39,12 @@ pub trait DynInferenceEngine<Request>: Send {
         inference_request: Request,
     ) -> EngineFuture<'_, EngineGenerationStart>;
 
+    fn start_generation_with_progress_boxed(
+        &mut self,
+        inference_request: Request,
+        progress_sender: Option<tokio::sync::mpsc::UnboundedSender<LoadProgressUpdate>>,
+    ) -> EngineFuture<'_, EngineGenerationStart>;
+
     fn decode_next_token_boxed(
         &mut self,
         request_id: RequestId,
@@ -94,6 +100,14 @@ where
         inference_request: Engine::Request,
     ) -> EngineFuture<'_, EngineGenerationStart> {
         Box::pin(self.start_generation(inference_request))
+    }
+
+    fn start_generation_with_progress_boxed(
+        &mut self,
+        inference_request: Engine::Request,
+        progress_sender: Option<tokio::sync::mpsc::UnboundedSender<LoadProgressUpdate>>,
+    ) -> EngineFuture<'_, EngineGenerationStart> {
+        Box::pin(self.start_generation_with_progress(inference_request, progress_sender))
     }
 
     fn decode_next_token_boxed(
@@ -172,6 +186,15 @@ where
         inference_request: Request,
     ) -> impl Future<Output = Result<EngineGenerationStart, InferenceEngineError>> + Send {
         self.as_mut().start_generation_boxed(inference_request)
+    }
+
+    fn start_generation_with_progress(
+        &mut self,
+        inference_request: Request,
+        progress_sender: Option<tokio::sync::mpsc::UnboundedSender<LoadProgressUpdate>>,
+    ) -> impl Future<Output = Result<EngineGenerationStart, InferenceEngineError>> + Send {
+        self.as_mut()
+            .start_generation_with_progress_boxed(inference_request, progress_sender)
     }
 
     fn decode_next_token(

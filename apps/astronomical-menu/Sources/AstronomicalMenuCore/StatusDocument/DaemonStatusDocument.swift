@@ -207,7 +207,12 @@ struct DaemonStatusDocument: Codable, Equatable {
   let menuBarShowsProgressAndSpeed: Bool
   /// The person's choice from config.json: whether the popover shows its technical rows.
   let menuBarShowsTechnicalDetails: Bool
+  let astroSsdPromptCache: AstroSsdPromptCache?
   let servingSession: ServingSession
+
+  struct AstroSsdPromptCache: Codable, Equatable {
+    let active: Bool?
+  }
 
   struct ExpertPlacementCopy: Codable, Equatable {
     let stockSentence: String?
@@ -237,6 +242,7 @@ struct DaemonStatusDocument: Codable, Equatable {
     case mlxMemoryLimitError = "mlx_memory_limit_error"
     case menuBarShowsProgressAndSpeed = "menu_bar_shows_progress_and_speed"
     case menuBarShowsTechnicalDetails = "menu_bar_shows_technical_details"
+    case astroSsdPromptCache = "astro_ssd_prompt_cache"
     case servingSession = "serving_session"
   }
 
@@ -301,6 +307,8 @@ struct DaemonStatusDocument: Codable, Equatable {
       try container.decodeIfPresent(Bool.self, forKey: .menuBarShowsProgressAndSpeed) ?? false
     menuBarShowsTechnicalDetails =
       try container.decodeIfPresent(Bool.self, forKey: .menuBarShowsTechnicalDetails) ?? false
+    astroSsdPromptCache = try container.decodeIfPresent(
+      AstroSsdPromptCache.self, forKey: .astroSsdPromptCache)
     let decodedServingSession = try container.decodeIfPresent(
       ServingSession.self, forKey: .servingSession)
     if let decodedServingSession {
@@ -334,6 +342,7 @@ struct DaemonStatusDocument: Codable, Equatable {
     mlxMemoryLimitError: String? = nil,
     menuBarShowsProgressAndSpeed: Bool = false,
     menuBarShowsTechnicalDetails: Bool = false,
+    astroSsdPromptCache: AstroSsdPromptCache? = nil,
     servingSession: ServingSession
   ) {
     self.application = application
@@ -359,6 +368,7 @@ struct DaemonStatusDocument: Codable, Equatable {
     self.mlxMemoryLimitError = mlxMemoryLimitError
     self.menuBarShowsProgressAndSpeed = menuBarShowsProgressAndSpeed
     self.menuBarShowsTechnicalDetails = menuBarShowsTechnicalDetails
+    self.astroSsdPromptCache = astroSsdPromptCache
     self.servingSession = servingSession
   }
 

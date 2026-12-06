@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MODEL_LOADING_CLASS, ModelLoadNotice, STATUS_POLL_MILLISECONDS, isWaitingForFirstWords } from "../src/ModelLoadNotice";
+import { MODEL_COMPILING_CLASS, MODEL_LOADING_CLASS, ModelLoadNotice, STATUS_POLL_MILLISECONDS, isWaitingForFirstWords } from "../src/ModelLoadNotice";
 import type { ChatSurfaceState } from "../src/ChatSurfaceState";
 import { ChatMessageState } from "../src/ChatMessageState";
 import { ChatRole } from "../src/ChatRole";
@@ -68,6 +68,35 @@ test("should_mark_the_transcript_while_a_model_loads_and_clear_it_when_words_arr
   testContext.mock.timers.tick(6000);
   await settle();
   assert.equal(statusRequests, requestsWhenStopped, "nothing is asked once the words arrived");
+});
+
+test("should_notify_onModelLoading_only_while_the_engine_reports_a_load", async (testContext) => {
+  testContext.mock.timers.enable({ apis: ["setInterval"] });
+  const transcriptElement = document.createElement("main");
+  let isLoading = true;
+  let loadHeartbeats = 0;
+  const notice = new ModelLoadNotice({
+    isModelLoading: async () => isLoading,
+    transcriptElement,
+    onModelLoading: () => {
+      loadHeartbeats += 1;
+    },
+  });
+
+  notice.setWaitingForFirstWords(true);
+  await settle();
+  assert.equal(loadHeartbeats, 1);
+
+  testContext.mock.timers.tick(STATUS_POLL_MILLISECONDS);
+  await settle();
+  assert.equal(loadHeartbeats, 2);
+
+  isLoading = false;
+  testContext.mock.timers.tick(STATUS_POLL_MILLISECONDS);
+  await settle();
+  assert.equal(loadHeartbeats, 2, "once loading ends, no further loading heartbeats fire");
+
+  notice.setWaitingForFirstWords(false);
 });
 
 test("should_ask_once_per_interval_however_often_the_state_is_published", async (testContext) => {
@@ -158,7 +187,29 @@ test("should_never_mark_the_real_page_as_loading_when_the_engine_reports_none", 
 test("should_swap_thinking_for_the_loading_words_on_the_newest_answer_only", () => {
   const transcriptStylesheet = fs.readFileSync(path.join(__dirname, "..", "src", "transcript.css"), "utf8").replace(/\s+/g, " ");
 
-  assert.match(transcriptStylesheet, /\.message__loading-words \{ display: none; \}/);
-  assert.match(transcriptStylesheet, /\.transcript--model-loading \.message--latest \.message__state-words \{ display: none; \}/);
+  assert.match(transcriptStylesheet, /\.message__loading-words, \.message__compiling-words \{ display: none; \}/);
+  assert.match(transcriptStylesheet, /\.transcript--model-loading \.message--latest \.message__state-words, \.transcript--model-compiling \.message--latest \.message__state-words \{ display: none; \}/);
   assert.match(transcriptStylesheet, /\.transcript--model-loading \.message--latest \.message__loading-words \{ display: inline; \}/);
+  assert.match(transcriptStylesheet, /\.transcript--model-compiling \.message--latest \.message__compiling-words \{ display: inline; \}/);
+});
+
+test("should_mark_the_transcript_as_compiling_and_notify_activity_for_neural_engine_compilation", async () => {
+  const transcriptElement = document.createElement("main");
+  let activityTicks = 0;
+  const notice = new ModelLoadNotice({
+    readModelLoadActivity: async () => "compiling",
+    transcriptElement,
+    onModelLoading: () => {
+      activityTicks += 1;
+    },
+  });
+
+  notice.setWaitingForFirstWords(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(transcriptElement.classList.contains(MODEL_COMPILING_CLASS), true);
+  assert.equal(transcriptElement.classList.contains(MODEL_LOADING_CLASS), false);
+  assert.ok(activityTicks >= 1);
+
+  notice.setWaitingForFirstWords(false);
+  assert.equal(transcriptElement.classList.contains(MODEL_COMPILING_CLASS), false);
 });

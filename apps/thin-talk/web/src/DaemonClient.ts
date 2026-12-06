@@ -85,11 +85,29 @@ export class DaemonClient {
     return reportedStatus != null ? reportedStatus : "unknown";
   }
 
-  /** Whether the engine is loading a model right now, from the same status
-   * the handshake reads. */
-  public async isModelLoading(): Promise<boolean> {
+  /** Whether the engine is loading or compiling a model right now, from the
+   * same status the handshake reads. */
+  public async modelLoadActivity(): Promise<"none" | "loading" | "compiling"> {
     const status: unknown = JSON.parse(await this.requestText("/v1/status"));
-    return typeof status === "object" && status !== null && (status as Record<string, unknown>)["model_load_in_flight"] != null;
+    if (typeof status !== "object" || status === null) {
+      return "none";
+    }
+    const loadInFlight = (status as Record<string, unknown>)["model_load_in_flight"];
+    if (loadInFlight == null) {
+      return "none";
+    }
+    if (
+      typeof loadInFlight === "object" &&
+      (loadInFlight as Record<string, unknown>)["stage"] === "compiling_neural_engine"
+    ) {
+      return "compiling";
+    }
+    return "loading";
+  }
+
+  /** Whether the engine is loading or compiling a model right now. */
+  public async isModelLoading(): Promise<boolean> {
+    return (await this.modelLoadActivity()) !== "none";
   }
 
   /** Returns the chat-capable models discovered on this channel. */
@@ -294,6 +312,7 @@ export class DaemonClient {
     requestBody: ChatCompletionRequestBody,
     signal: AbortSignal,
     onChunk: (chunk: ChatCompletionChunk) => void,
+    onActivity?: () => void,
   ): Promise<void> {
     let response: Response;
     try {
@@ -316,13 +335,15 @@ export class DaemonClient {
       const reason = ChatFailureClassifier.reasonFromErrorDocument(bodyText);
       throw new ChatFailure(ChatFailureClassifier.classifyErrorDocument(response.status, bodyText), reason, ChatFailureClassifier.guidanceFromErrorDocument(bodyText));
     }
-    await DaemonClient.consumeServerSentEvents(response, signal, onChunk);
+    onActivity?.();
+    await DaemonClient.consumeServerSentEvents(response, signal, onChunk, onActivity);
   }
 
   private static async consumeServerSentEvents(
     response: Response,
     signal: AbortSignal,
     onChunk: (chunk: ChatCompletionChunk) => void,
+    onActivity?: () => void,
   ): Promise<void> {
     const reader = response.body?.getReader();
     if (!reader) {
@@ -337,6 +358,9 @@ export class DaemonClient {
         if (read.done) {
           isStreamFinished = true;
           break;
+        }
+        if (read.value.byteLength > 0) {
+          onActivity?.();
         }
         unterminatedLine += decoder.decode(read.value, { stream: true });
         const completeLines = unterminatedLine.split("\n");

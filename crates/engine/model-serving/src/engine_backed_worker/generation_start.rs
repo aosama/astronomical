@@ -3,11 +3,12 @@ use ipc_protocol::{ChatGenerationFailureReason, ProtocolWriter, WorkerEvent};
 use tokio::io::AsyncWrite;
 
 use super::fatal;
+use super::load_announcement::start_generation_reporting_progress;
 use super::support::{ActiveEngineGeneration, WorkerRuntimeError};
+use crate::InferenceEngineError;
 use crate::inference_engine::contract::EngineGenerationStart;
 use crate::inference_engine::contract::PreparedInferenceRequest;
 use crate::model_generation_processor::{ModelGenerationProcessor, PreparedModelGeneration};
-use crate::{InferenceEngine, InferenceEngineError};
 
 use super::{EngineBackedWorker, LoadedRuntime};
 
@@ -30,38 +31,16 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         let prompt_token_count = protocol_prompt_token_count(
             prepared_generation.inference_request.prompt_token_count(),
         )?;
-        let inference_request = prepared_generation.inference_request;
-        let generation_start_result = {
-            let Some(LoadedRuntime::Autoregressive(loaded_model)) = self.loaded_runtime.as_mut()
-            else {
-                return Err(WorkerRuntimeError::InferenceEngineGenerationFailed {
-                    reason: "the loaded model was removed before generation started".to_owned(),
-                });
-            };
-            loaded_model
-                .engine
-                .start_generation(inference_request)
-                .await
-        };
-        let generation_start = match generation_start_result {
-            Ok(generation_start) => generation_start,
-            Err(InferenceEngineError::EngineBusy) => {
-                event_writer
-                    .send_event(&WorkerEvent::Failed {
-                        request_id,
-                        reason: ChatGenerationFailureReason::EngineBusy,
-                    })
-                    .await?;
-                return Ok(None);
-            }
-            Err(InferenceEngineError::InvalidRequest { reason }) => {
-                Self::send_invalid_request_failure(request_id, reason, event_writer).await?;
-                return Ok(None);
-            }
-            Err(engine_error) => {
-                return fatal::report_fatal_engine_error(request_id, engine_error, event_writer)
-                    .await;
-            }
+        let Some(generation_start) = self
+            .start_loaded_engine_generation(
+                request_id,
+                prepared_generation.inference_request,
+                &generation_command.model,
+                event_writer,
+            )
+            .await?
+        else {
+            return Ok(None);
         };
 
         self.emit_startup_events_and_assemble_generation(
@@ -73,6 +52,69 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             event_writer,
         )
         .await
+    }
+
+    async fn start_loaded_engine_generation<WriteTransport>(
+        &mut self,
+        request_id: ipc_protocol::RequestId,
+        inference_request: InferenceRequestOf<Engines>,
+        model_id: &str,
+        event_writer: &mut ProtocolWriter<WriteTransport>,
+    ) -> Result<Option<EngineGenerationStart>, WorkerRuntimeError>
+    where
+        WriteTransport: AsyncWrite + Unpin,
+    {
+        let Some(LoadedRuntime::Autoregressive(loaded_model)) = self.loaded_runtime.as_mut() else {
+            return Err(WorkerRuntimeError::InferenceEngineGenerationFailed {
+                reason: "the loaded model was removed before generation started".to_owned(),
+            });
+        };
+        let generation_start_result = start_generation_reporting_progress(
+            &mut loaded_model.engine,
+            inference_request,
+            Some(model_id),
+            event_writer,
+        )
+        .await?;
+        match generation_start_result {
+            Ok(generation_start) => Ok(Some(generation_start)),
+            Err(engine_error) => {
+                Self::report_generation_start_error(request_id, engine_error, event_writer).await?;
+                Ok(None)
+            }
+        }
+    }
+
+    async fn report_generation_start_error<WriteTransport>(
+        request_id: ipc_protocol::RequestId,
+        engine_error: InferenceEngineError,
+        event_writer: &mut ProtocolWriter<WriteTransport>,
+    ) -> Result<(), WorkerRuntimeError>
+    where
+        WriteTransport: AsyncWrite + Unpin,
+    {
+        match engine_error {
+            InferenceEngineError::EngineBusy => {
+                event_writer
+                    .send_event(&WorkerEvent::Failed {
+                        request_id,
+                        reason: ChatGenerationFailureReason::EngineBusy,
+                    })
+                    .await?;
+            }
+            InferenceEngineError::InvalidRequest { reason } => {
+                Self::send_invalid_request_failure(request_id, reason, event_writer).await?;
+            }
+            fatal_engine_error => {
+                fatal::report_fatal_engine_error::<WriteTransport, ()>(
+                    request_id,
+                    fatal_engine_error,
+                    event_writer,
+                )
+                .await?;
+            }
+        }
+        Ok(())
     }
 
     /// Validates the command, proves the loaded runtime is autoregressive,

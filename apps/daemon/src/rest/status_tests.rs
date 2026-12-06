@@ -89,6 +89,44 @@ fn should_stop_the_prompt_clock_at_the_measured_time_once_every_prompt_token_is_
 }
 
 #[test]
+fn should_report_astro_ssd_prompt_cache_inactive_when_worker_emitted_no_stats() {
+    let snapshot = crate::WorkerHealthSnapshot::ready_without_model(1);
+    let mut status_json = serde_json::json!({});
+
+    super::attach_serving_and_astro_ssd_prompt_cache_facts(&mut status_json, &snapshot);
+
+    assert_eq!(status_json["astro_ssd_prompt_cache"]["active"], false);
+}
+
+#[test]
+fn should_report_astro_ssd_prompt_cache_active_when_worker_emitted_stats() {
+    let mut snapshot = crate::WorkerHealthSnapshot::ready_without_model(1);
+    snapshot.astro_ssd_prompt_cache_stats =
+        Some(ipc_protocol::WorkerEvent::AstroSsdPromptCacheStats {
+            astro_ssd_prompt_cache_hits: 3,
+            astro_ssd_prompt_cache_misses: 1,
+            astro_ssd_prompt_cache_tokens_saved: 512,
+            astro_ssd_prompt_cache_block_token_count: 256,
+            astro_ssd_prompt_cache_sequence_state_block_count: 2,
+            astro_ssd_prompt_cache_boundary_state_snapshot_count: 1,
+            astro_ssd_prompt_cache_visual_embedding_count: 0,
+            astro_ssd_prompt_cache_total_size_bytes: 1_024,
+            astro_ssd_prompt_cache_visual_embedding_total_size_bytes: 0,
+            astro_ssd_prompt_cache_maximum_size_bytes: 4_096,
+            astro_ssd_prompt_cache_visual_embedding_hits: 0,
+            astro_ssd_prompt_cache_visual_embedding_misses: 0,
+            astro_ssd_prompt_cache_visual_embedding_rows_loaded: 0,
+            astro_ssd_prompt_cache_partial_tail_hits: 0,
+        });
+    let mut status_json = serde_json::json!({});
+
+    super::attach_serving_and_astro_ssd_prompt_cache_facts(&mut status_json, &snapshot);
+
+    assert_eq!(status_json["astro_ssd_prompt_cache"]["active"], true);
+    assert_eq!(status_json["astro_ssd_prompt_cache"]["hits"], 3);
+}
+
+#[test]
 fn should_never_report_less_than_the_measured_prompt_time() {
     let request_elapsed = std::time::Duration::from_millis(500);
     assert_eq!(

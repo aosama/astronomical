@@ -94,7 +94,7 @@ export class AgentTurnRunner implements ChatStreamer {
     // busy. This turn-scoped signal is aborted once the run ends, whatever
     // ended it, so no daemon request outlives its turn.
     const turnLifetime = new AbortController();
-    const streamFunction = new DaemonStreamFunction(this.client, turnLifetime.signal, turnSetup.temperature);
+    const streamFunction = new DaemonStreamFunction(this.client, turnLifetime.signal, turnSetup.temperature, request.onActivity);
     const turnProgress: TurnProgress = {
       toolSteps: new ToolStepTracker((toolName) => turnSetup.toolCatalog.labelFor(toolName)),
       paragraphBreakPending: false,
