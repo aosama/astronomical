@@ -1,4 +1,8 @@
-use super::largest_fitting_width;
+use std::path::PathBuf;
+
+use super::{LazyChunkBucketSpec, StatefulChunk, StatefulChunkBucket, largest_fitting_width};
+use crate::core_ml::CoreMlComputeUnits;
+use crate::decoder_run::run_error::DecoderRunError;
 use crate::documents::decoder_layer::layer_shape::{
     AttentionMixerShape, DecoderLayerShape, DeltaNetMixerShape,
 };
@@ -70,4 +74,19 @@ fn should_declare_slot_major_kv_state_and_reject_empty_chunk_or_bad_head_slices(
     assert!(vocabulary_head_interface(64, 1, 100, 3).is_err());
     let head_interface = vocabulary_head_interface(64, 1, 100, 4).unwrap();
     assert_eq!(head_interface.outputs().len(), 4);
+
+    let lazy_bucket = StatefulChunkBucket::lazy(
+        1,
+        LazyChunkBucketSpec {
+            chunk_path: PathBuf::from("chunk_00.mlmodelc"),
+            function_name: "reply_1".to_owned(),
+            interface,
+            compute_units: CoreMlComputeUnits::CpuOnly,
+        },
+    );
+    assert!(!lazy_bucket.is_loaded());
+    assert!(matches!(
+        StatefulChunk::new(vec![lazy_bucket]),
+        Err(DecoderRunError::MissingSingleTokenFunction)
+    ));
 }

@@ -28,7 +28,7 @@ use super::layer_encoder::{
 };
 use super::vision_encoder::{package_vision_tower, verify_vision_placement};
 
-const USAGE: &str = "usage: cargo xtask package-bonsai-ane --source DIRECTORY --output DIRECTORY [--context-slots N] [--layers-per-chunk N] [--lut-bits 8|6|4] [--verify-placement]";
+const USAGE: &str = "usage: cargo xtask package-bonsai-ane --source DIRECTORY --output DIRECTORY [--context-slots N] [--layers-per-chunk N] [--widths 128,1] [--lut-bits 8|6|4] [--verify-placement]";
 const DEFAULT_CONTEXT_SLOTS: usize = 8192;
 const DEFAULT_LAYERS_PER_CHUNK: usize = 12;
 const DEFAULT_FUNCTION_WIDTHS: [usize; 3] = [128, 32, 1];
@@ -53,6 +53,7 @@ pub(crate) struct PackageBonsaiAneInvocation {
     pub(crate) output_directory: PathBuf,
     pub(crate) context_slots: usize,
     pub(crate) layers_per_chunk: usize,
+    pub(crate) function_widths: Vec<usize>,
     pub(crate) lut_bits: LookupTableBits,
     pub(crate) verify_placement: bool,
 }
@@ -62,6 +63,7 @@ struct ParsedInvocationBuilder {
     output_directory: Option<PathBuf>,
     context_slots: usize,
     layers_per_chunk: usize,
+    function_widths: Vec<usize>,
     lut_bits: LookupTableBits,
     verify_placement: bool,
 }
@@ -73,6 +75,7 @@ impl ParsedInvocationBuilder {
             output_directory: None,
             context_slots: DEFAULT_CONTEXT_SLOTS,
             layers_per_chunk: DEFAULT_LAYERS_PER_CHUNK,
+            function_widths: DEFAULT_FUNCTION_WIDTHS.to_vec(),
             lut_bits: LookupTableBits::Bits8,
             verify_placement: false,
         }
@@ -104,6 +107,7 @@ impl ParsedInvocationBuilder {
             "--layers-per-chunk" => {
                 self.layers_per_chunk = parse_positive_usize(next_value(arg_iter, flag)?, flag)?
             }
+            "--widths" => self.function_widths = parse_widths(next_value(arg_iter, flag)?)?,
             "--lut-bits" => self.lut_bits = parse_lut_bits(next_value(arg_iter, flag)?)?,
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -127,6 +131,7 @@ impl ParsedInvocationBuilder {
             output_directory,
             context_slots: self.context_slots,
             layers_per_chunk: self.layers_per_chunk,
+            function_widths: self.function_widths,
             lut_bits: self.lut_bits,
             verify_placement: self.verify_placement,
         })
@@ -197,6 +202,7 @@ fn package_bundle(invocation: &PackageBonsaiAneInvocation) -> Result<(), String>
     let manifest = build_manifest(
         &model_config,
         invocation.context_slots,
+        &invocation.function_widths,
         chunk_entries,
         vision_manifest,
     );
@@ -380,7 +386,7 @@ fn package_all_chunks(
                 compile_stateful_chunk(
                     model_config,
                     invocation.context_slots,
-                    &DEFAULT_FUNCTION_WIDTHS,
+                    &invocation.function_widths,
                     &encoded_layers,
                     &chunk_stem,
                     staging_directory,
@@ -406,6 +412,7 @@ fn package_all_chunks(
 fn build_manifest(
     model_config: &SourceModelConfig,
     context_slots: usize,
+    function_widths: &[usize],
     chunks: Vec<BonsaiAneChunkEntry>,
     vision: Option<BonsaiAneVisionManifest>,
 ) -> BonsaiAneManifest {
@@ -431,7 +438,7 @@ fn build_manifest(
         attention_key_value_heads: model_config.attention_key_value_heads,
         attention_head_dimension: model_config.attention_head_dimension,
         attention_rotary_dimension: model_config.attention_rotary_dimension,
-        function_widths: DEFAULT_FUNCTION_WIDTHS.to_vec(),
+        function_widths: function_widths.to_vec(),
         publish_recurrence_output_for_multi_token: true,
         output_head_file: "output_head.mlmodelc".to_owned(),
         embed_tokens_file: "embed_tokens.bin".to_owned(),
@@ -631,6 +638,21 @@ fn parse_positive_usize(raw: &str, flag: &str) -> Result<usize, String> {
         return Err(format!("{flag} must be greater than zero\n{USAGE}"));
     }
     Ok(parsed)
+}
+
+fn parse_widths(raw: &str) -> Result<Vec<usize>, String> {
+    let mut widths = Vec::new();
+    for segment in raw.split(',') {
+        let parsed = parse_positive_usize(segment.trim(), "--widths")?;
+        if !widths.contains(&parsed) {
+            widths.push(parsed);
+        }
+    }
+    widths.sort_by_key(|&width| std::cmp::Reverse(width));
+    if !widths.contains(&1) {
+        return Err(format!("--widths must include 1\n{USAGE}"));
+    }
+    Ok(widths)
 }
 
 fn parse_lut_bits(raw: &str) -> Result<LookupTableBits, String> {

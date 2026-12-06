@@ -18,6 +18,7 @@ fn should_parse_defaults_and_optional_flags_for_package_bonsai_ane() {
     assert_eq!(parsed.output_directory, PathBuf::from("out_dir"));
     assert_eq!(parsed.context_slots, 8192);
     assert_eq!(parsed.layers_per_chunk, 12);
+    assert_eq!(parsed.function_widths, vec![128, 32, 1]);
     assert_eq!(parsed.lut_bits, LookupTableBits::Bits8);
     assert!(!parsed.verify_placement);
 
@@ -30,6 +31,8 @@ fn should_parse_defaults_and_optional_flags_for_package_bonsai_ane() {
         "4096",
         "--layers-per-chunk",
         "6",
+        "--widths",
+        "1,128,128",
         "--lut-bits",
         "6",
         "--verify-placement",
@@ -37,6 +40,7 @@ fn should_parse_defaults_and_optional_flags_for_package_bonsai_ane() {
     .unwrap();
     assert_eq!(custom.context_slots, 4096);
     assert_eq!(custom.layers_per_chunk, 6);
+    assert_eq!(custom.function_widths, vec![128, 1]);
     assert_eq!(custom.lut_bits, LookupTableBits::Bits6);
     assert!(custom.verify_placement);
 }
@@ -44,6 +48,12 @@ fn should_parse_defaults_and_optional_flags_for_package_bonsai_ane() {
 #[test]
 fn should_reject_missing_directories_unaligned_context_and_bad_lut_bits() {
     assert!(PackageBonsaiAneInvocation::parse(&strings(&["--source", "src_dir"])).is_err());
+    assert!(
+        PackageBonsaiAneInvocation::parse(&strings(&[
+            "--source", "src_dir", "--output", "out_dir", "--widths", "128,32",
+        ]))
+        .is_err()
+    );
     assert!(
         PackageBonsaiAneInvocation::parse(&strings(&[
             "--source",
