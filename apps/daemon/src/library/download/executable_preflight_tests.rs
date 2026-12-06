@@ -296,6 +296,69 @@ async fn should_transfer_a_valid_qwen_manifest_past_the_gate() {
     .expect("valid manifest journey should remain bounded");
 }
 
+#[tokio::test]
+async fn should_transfer_a_valid_bonsai_ane_manifest_past_the_gate() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let transport = Arc::new(MetadataCountingTransport::new([
+            repository_metadata_response(),
+            bonsai_ane_tree_response(true),
+            bonsai_ane_manifest_response(),
+        ]));
+        let journey = DownloadJourney::new(transport.clone()).await;
+
+        journey.start_download_and_await_transfer_attempt().await;
+
+        assert!(transport.payload_request_count() >= 1);
+    })
+    .await
+    .expect("valid pure-ANE manifest journey should remain bounded");
+}
+
+#[tokio::test]
+async fn should_reject_a_bonsai_ane_manifest_missing_compiled_chunk_before_transfer() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let transport = Arc::new(MetadataCountingTransport::new([
+            repository_metadata_response(),
+            bonsai_ane_tree_response(false),
+            bonsai_ane_manifest_response(),
+        ]));
+        let journey = DownloadJourney::new(transport.clone()).await;
+
+        journey
+            .start_download_and_await_failure()
+            .await
+            .expect_public_error(DownloadJobPublicErrorCode::ModelNotExecutable);
+
+        assert_eq!(transport.payload_request_count(), 0);
+    })
+    .await
+    .expect("incomplete pure-ANE manifest rejection should remain bounded");
+}
+
+fn bonsai_ane_tree_response(include_chunk: bool) -> HubHttpResponse {
+    let mut entries = vec![
+        serde_json::json!({"type":"file","size":10,"path":"astronomical-ane-model.json","oid":GIT_BLOB_SHA1}),
+        serde_json::json!({"type":"file","size":9,"path":"config.json","oid":GIT_BLOB_SHA1}),
+        serde_json::json!({"type":"file","size":12,"path":"tokenizer.json","oid":GIT_BLOB_SHA1}),
+        serde_json::json!({"type":"file","size":16,"path":"embed_tokens.bin","oid":GIT_BLOB_SHA1}),
+        serde_json::json!({"type":"file","size":8,"path":"output_head.mlmodelc/model.mil","oid":GIT_BLOB_SHA1}),
+    ];
+    if include_chunk {
+        entries.push(serde_json::json!({"type":"file","size":8,"path":"chunk_00.mlmodelc/model.mil","oid":GIT_BLOB_SHA1}));
+    }
+    tree_response(serde_json::Value::Array(entries))
+}
+
+fn bonsai_ane_manifest_response() -> HubHttpResponse {
+    json_response(serde_json::json!({
+        "format_version": 1,
+        "architecture": "bonsai_ane",
+        "embed_tokens_file": "embed_tokens.bin",
+        "output_head_file": "output_head.mlmodelc",
+        "chunks": [{"file_name": "chunk_00.mlmodelc"}]
+    }))
+}
+
 struct DownloadJourney {
     /// Keeps the temporary state directory alive for the whole journey; dropping it would
     /// delete the job store underneath the coordinator's background task.
