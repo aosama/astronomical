@@ -1,0 +1,227 @@
+{
+  "astronomical_version": "0.2.150",
+  "source_commit": "cb8e6160cf74",
+  "measured_on_date": "2026-12-06",
+  "machine": {
+    "chip": "M5 Pro",
+    "memory_bytes": 51539607552
+  },
+  "measurements": [
+    {
+      "model_id": "Qwen3.8-27B-MLX-4bit-vision-DFLASH2",
+      "model_revision": "3ea6c842336d4a78cdeea6ffaf6908efc906bee1",
+      "maximum_mlx_memory_gb": 24,
+      "mlx_memory_limit_bytes": 25769803776,
+      "weights_placement": "in_memory",
+      "drafter": "dflash2",
+      "multi_token_prediction_draft_tokens": null,
+      "task": "code_long_prompt",
+      "temperature": 0.7,
+      "reply_tokens_requested": 500,
+      "macos_file_cache": "warm",
+      "figures": {
+        "round_count": 1,
+        "prompt_tokens": 1060,
+        "prefill_tokens_per_second": {
+          "median": 392.36,
+          "lowest": 392.36,
+          "highest": 392.36
+        },
+        "seconds_to_first_token": {
+          "median": 2.7,
+          "lowest": 2.7,
+          "highest": 2.7
+        },
+        "reply_tokens_per_second": {
+          "median": 53.4,
+          "lowest": 53.4,
+          "highest": 53.4
+        },
+        "drafting": {
+          "rounds_a_reply": {
+            "median": 106.0,
+            "lowest": 106.0,
+            "highest": 106.0
+          },
+          "kept_drafts_a_round": {
+            "median": 3.72,
+            "lowest": 3.72,
+            "highest": 3.72
+          },
+          "drafted_share_of_reply": {
+            "median": 0.79,
+            "lowest": 0.79,
+            "highest": 0.79
+          }
+        },
+        "peak_mlx_memory_bytes": {
+          "median": 16415968266.0,
+          "lowest": 16415968266.0,
+          "highest": 16415968266.0
+        }
+      }
+    },
+    {
+      "model_id": "Qwen3.8-27B-MLX-4bit-vision-DFLASH2",
+      "model_revision": "3ea6c842336d4a78cdeea6ffaf6908efc906bee1",
+      "maximum_mlx_memory_gb": 24,
+      "mlx_memory_limit_bytes": 25769803776,
+      "weights_placement": "in_memory",
+      "drafter": "dflash2",
+      "multi_token_prediction_draft_tokens": null,
+      "task": "code_short_prompt",
+      "temperature": 0.7,
+      "reply_tokens_requested": 500,
+      "macos_file_cache": "warm",
+      "figures": {
+        "round_count": 1,
+        "prompt_tokens": 27,
+        "prefill_tokens_per_second": {
+          "median": 123.6,
+          "lowest": 123.6,
+          "highest": 123.6
+        },
+        "seconds_to_first_token": {
+          "median": 0.22,
+          "lowest": 0.22,
+          "highest": 0.22
+        },
+        "reply_tokens_per_second": {
+          "median": 59.26,
+          "lowest": 59.26,
+          "highest": 59.26
+        },
+        "drafting": {
+          "rounds_a_reply": {
+            "median": 98.0,
+            "lowest": 98.0,
+            "highest": 98.0
+          },
+          "kept_drafts_a_round": {
+            "median": 4.1,
+            "lowest": 4.1,
+            "highest": 4.1
+          },
+          "drafted_share_of_reply": {
+            "median": 0.8,
+            "lowest": 0.8,
+            "highest": 0.8
+          }
+        },
+        "peak_mlx_memory_bytes": {
+          "median": 16057005714.0,
+          "lowest": 16057005714.0,
+          "highest": 16057005714.0
+        }
+      }
+    },
+    {
+      "model_id": "Ternary-Bonsai-2.5-27B-MLX-2bit-vision-DFLASH2",
+      "model_revision": "281b55883c801633002c9d7c6fdee17cf4c7c547",
+      "maximum_mlx_memory_gb": 16,
+      "mlx_memory_limit_bytes": 17179869184,
+      "weights_placement": "in_memory",
+      "drafter": "dflash2",
+      "multi_token_prediction_draft_tokens": null,
+      "task": "code_long_prompt",
+      "temperature": 0.7,
+      "reply_tokens_requested": 500,
+      "macos_file_cache": "warm",
+      "figures": {
+        "round_count": 1,
+        "prompt_tokens": 5007,
+        "prefill_tokens_per_second": {
+          "median": 370.58,
+          "lowest": 370.58,
+          "highest": 370.58
+        },
+        "seconds_to_first_token": {
+          "median": 13.51,
+          "lowest": 13.51,
+          "highest": 13.51
+        },
+        "reply_tokens_per_second": {
+          "median": 56.22,
+          "lowest": 56.22,
+          "highest": 56.22
+        },
+        "drafting": {
+          "rounds_a_reply": {
+            "median": 121.0,
+            "lowest": 121.0,
+            "highest": 121.0
+          },
+          "kept_drafts_a_round": {
+            "median": 3.13,
+            "lowest": 3.13,
+            "highest": 3.13
+          },
+          "drafted_share_of_reply": {
+            "median": 0.76,
+            "lowest": 0.76,
+            "highest": 0.76
+          }
+        },
+        "peak_mlx_memory_bytes": {
+          "median": 9856724438.0,
+          "lowest": 9856724438.0,
+          "highest": 9856724438.0
+        }
+      }
+    },
+    {
+      "model_id": "Ternary-Bonsai-2.5-27B-MLX-2bit-vision-DFLASH2",
+      "model_revision": "281b55883c801633002c9d7c6fdee17cf4c7c547",
+      "maximum_mlx_memory_gb": 16,
+      "mlx_memory_limit_bytes": 17179869184,
+      "weights_placement": "in_memory",
+      "drafter": "dflash2",
+      "multi_token_prediction_draft_tokens": null,
+      "task": "code_short_prompt",
+      "temperature": 0.7,
+      "reply_tokens_requested": 500,
+      "macos_file_cache": "warm",
+      "figures": {
+        "round_count": 1,
+        "prompt_tokens": 27,
+        "prefill_tokens_per_second": {
+          "median": 144.12,
+          "lowest": 144.12,
+          "highest": 144.12
+        },
+        "seconds_to_first_token": {
+          "median": 0.19,
+          "lowest": 0.19,
+          "highest": 0.19
+        },
+        "reply_tokens_per_second": {
+          "median": 68.81,
+          "lowest": 68.81,
+          "highest": 68.81
+        },
+        "drafting": {
+          "rounds_a_reply": {
+            "median": 108.0,
+            "lowest": 108.0,
+            "highest": 108.0
+          },
+          "kept_drafts_a_round": {
+            "median": 3.63,
+            "lowest": 3.63,
+            "highest": 3.63
+          },
+          "drafted_share_of_reply": {
+            "median": 0.78,
+            "lowest": 0.78,
+            "highest": 0.78
+          }
+        },
+        "peak_mlx_memory_bytes": {
+          "median": 8925029144.0,
+          "lowest": 8925029144.0,
+          "highest": 8925029144.0
+        }
+      }
+    }
+  ]
+}
