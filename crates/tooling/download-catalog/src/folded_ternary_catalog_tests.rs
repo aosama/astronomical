@@ -90,7 +90,7 @@ fn should_offer_the_experimental_pure_ane_bonsai_2b_bundle() {
     assert!(!ane_entry.suggested_on_models_page());
     assert!(ane_entry.capabilities().supports_reasoning);
     assert!(!ane_entry.capabilities().supports_vision);
-    assert!(!ane_entry.capabilities().supports_tool_calls);
+    assert!(ane_entry.capabilities().supports_tool_calls);
     assert_eq!(ane_entry.capabilities().context_window, Some(8192));
     let selection = ane_entry.download_path_selection();
     for required in [

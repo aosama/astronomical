@@ -624,11 +624,11 @@
             "role": "chat",
             "public": true,
             "experimental": true,
-            "description": "Prism ML's Ternary Bonsai 2 2B, pre-compiled ahead of time into Core ML multifunction programs with persistent MLState so every decoder layer and the vocabulary head execute on the Apple Neural Engine with zero GPU usage. Text only (no vision or tool calls yet) with an 8,192-token context window, reasoning support, and sub-second warm load.",
+            "description": "Prism ML's Ternary Bonsai 2 2B, pre-compiled ahead of time into Core ML multifunction programs with persistent MLState so every decoder layer and the vocabulary head execute on the Apple Neural Engine with zero GPU usage. Text only (no vision yet) with reasoning, tool calling, an 8,192-token context window, and sub-second warm load.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": false,
-                "supports_tool_calls": false,
+                "supports_tool_calls": true,
                 "context_window": 8192
             },
             "included_paths": [

@@ -83,7 +83,7 @@ fn bonsai_ane_capabilities(context_window: u32) -> ModelCapabilities {
         max_output_tokens,
         supports_vision: false,
         supports_reasoning: true,
-        supports_tool_calls: false,
+        supports_tool_calls: true,
     })
 }
 

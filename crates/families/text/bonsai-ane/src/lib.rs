@@ -6,6 +6,7 @@ mod chat;
 mod engine;
 mod loader;
 mod startup;
+mod tool_calls;
 
 pub use chat::{
     BonsaiAneChatError, BonsaiAneGenerationProcessor, BonsaiAneReplyReader, BonsaiAneRequestLimits,
