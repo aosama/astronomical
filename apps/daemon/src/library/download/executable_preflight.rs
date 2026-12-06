@@ -24,6 +24,7 @@ use crate::library::{HuggingFaceHub, HuggingFaceHubError, HuggingFaceManifest};
 /// Diffusers pipelines carry both files; disk discovery classifies `model_index.json` first, and
 /// the gate must apply that same precedence or it could reject an executable pipeline.
 const PIPELINE_INDEX_FILE_PATH: &str = "model_index.json";
+const BONSAI_ANE_MANIFEST_FILE_PATH: &str = "astronomical-ane-model.json";
 const CONFIG_FILE_PATH: &str = "config.json";
 /// The voice a Kokoro request without one is spoken in; a download without
 /// it would offer a different default than the catalog describes.
@@ -67,6 +68,11 @@ impl DownloadExecutablePreflight {
             .iter()
             .map(|manifest_file| manifest_file.relative_path().to_owned())
             .collect::<BTreeSet<_>>();
+        if manifest_file_paths.contains(BONSAI_ANE_MANIFEST_FILE_PATH) {
+            return self
+                .validate_bonsai_ane_artifact(manifest, &manifest_file_paths)
+                .await;
+        }
         if manifest_file_paths.contains(PIPELINE_INDEX_FILE_PATH) {
             return self.validate_pipeline_artifact(manifest).await;
         }
@@ -114,6 +120,28 @@ impl DownloadExecutablePreflight {
             classify_mflux_transformer_index_bytes(&transformer_index_bytes),
             Ok(Some(_))
         ))
+    }
+
+    async fn validate_bonsai_ane_artifact(
+        &self,
+        manifest: &HuggingFaceManifest,
+        manifest_file_paths: &BTreeSet<String>,
+    ) -> Result<(), DownloadExecutablePreflightError> {
+        let ane_manifest_bytes = self
+            .hub
+            .fetch_bounded_repository_file(
+                manifest.repository_id(),
+                manifest.revision(),
+                BONSAI_ANE_MANIFEST_FILE_PATH,
+            )
+            .await?;
+        let ane_document =
+            serde_json::from_slice::<Value>(&ane_manifest_bytes).map_err(|source| {
+                DownloadExecutablePreflightError::NotExecutable(format!(
+                    "astronomical-ane-model.json is not valid JSON: {source}"
+                ))
+            })?;
+        validate_bonsai_ane_manifest_shape(manifest_file_paths, &ane_document)
     }
 
     /// Pipeline artifacts classify from the index document alone; deeper directory evidence
@@ -227,6 +255,74 @@ impl DownloadExecutablePreflight {
             .await?;
         validate_qwen_shard_inventory(manifest_file_paths, &index_bytes)
     }
+}
+
+fn validate_bonsai_ane_manifest_shape(
+    manifest_file_paths: &BTreeSet<String>,
+    ane_document: &Value,
+) -> Result<(), DownloadExecutablePreflightError> {
+    let valid_header = ane_document.get("format_version").and_then(Value::as_u64) == Some(1)
+        && ane_document.get("architecture").and_then(Value::as_str) == Some("bonsai_ane");
+    if !valid_header {
+        return Err(DownloadExecutablePreflightError::NotExecutable(
+            "astronomical-ane-model.json does not describe a supported pure-ANE bundle".to_owned(),
+        ));
+    }
+    let embed_file = ane_document
+        .get("embed_tokens_file")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let head_dir = ane_document
+        .get("output_head_file")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !manifest_file_paths.contains(QWEN_TOKENIZER_FILE_PATH)
+        || !manifest_file_paths.contains(embed_file)
+        || !manifest_contains_directory(manifest_file_paths, head_dir)
+    {
+        return Err(DownloadExecutablePreflightError::NotExecutable(
+            "pure-ANE bundle is missing tokenizer, packed lexicon, or output_head".to_owned(),
+        ));
+    }
+    let Some(chunks) = ane_document.get("chunks").and_then(Value::as_array) else {
+        return Err(DownloadExecutablePreflightError::NotExecutable(
+            "pure-ANE bundle manifest has no chunks list".to_owned(),
+        ));
+    };
+    if chunks.is_empty() || !all_ane_chunks_present(manifest_file_paths, chunks) {
+        return Err(DownloadExecutablePreflightError::NotExecutable(
+            "pure-ANE bundle is missing one or more compiled chunk directories".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn manifest_contains_directory(
+    manifest_file_paths: &BTreeSet<String>,
+    directory_name: &str,
+) -> bool {
+    if directory_name.is_empty() {
+        return false;
+    }
+    let prefix = format!("{directory_name}/");
+    for path in manifest_file_paths {
+        if path.starts_with(&prefix) {
+            return true;
+        }
+    }
+    false
+}
+
+fn all_ane_chunks_present(manifest_file_paths: &BTreeSet<String>, chunks: &[Value]) -> bool {
+    for chunk in chunks {
+        let Some(file_name) = chunk.get("file_name").and_then(Value::as_str) else {
+            return false;
+        };
+        if !manifest_contains_directory(manifest_file_paths, file_name) {
+            return false;
+        }
+    }
+    true
 }
 
 fn unclassifiable_manifest_reason(has_quantized_transformer_index: bool) -> &'static str {

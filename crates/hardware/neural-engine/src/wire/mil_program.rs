@@ -21,6 +21,7 @@ pub enum MilDataType {
     Int32 = 23,
     UnsignedInt8 = 31,
     UnsignedInt4 = 35,
+    UnsignedInt6 = 38,
 }
 
 impl MilDataType {
@@ -45,6 +46,21 @@ pub fn tensor_value_type(data_type: MilDataType, dimensions: &[usize]) -> Vec<u8
     }
     let mut value_type = Vec::new();
     append_bytes_field(&mut value_type, 1, &tensor_type);
+    value_type
+}
+
+/// A `ValueType` holding a persistent state tensor of `data_type` with
+/// constant `dimensions` (`MILSpec.StateType` wrapping a `TensorType`).
+#[must_use]
+pub fn state_value_type(data_type: MilDataType, dimensions: &[usize]) -> Vec<u8> {
+    let mut state_type = Vec::new();
+    append_bytes_field(
+        &mut state_type,
+        1,
+        &tensor_value_type(data_type, dimensions),
+    );
+    let mut value_type = Vec::new();
+    append_bytes_field(&mut value_type, 5, &state_type);
     value_type
 }
 
@@ -91,13 +107,21 @@ pub fn fp16_tensor_value(fp16_values: &[u16], dimensions: &[usize]) -> Vec<u8> {
 /// An immediate scalar bool.
 #[must_use]
 pub fn bool_scalar_value(bool_value: bool) -> Vec<u8> {
+    bool_tensor_value(&[bool_value], &[])
+}
+
+/// An immediate rank-1 (or, with no `dimensions`, scalar) bool tensor.
+#[must_use]
+pub fn bool_tensor_value(bool_values: &[bool], dimensions: &[usize]) -> Vec<u8> {
     let mut packed_varints = Vec::new();
-    append_varint(&mut packed_varints, u64::from(bool_value));
+    for bool_value in bool_values {
+        append_varint(&mut packed_varints, u64::from(*bool_value));
+    }
     let mut repeated_bools = Vec::new();
     append_bytes_field(&mut repeated_bools, 1, &packed_varints);
     let mut tensor_value = Vec::new();
     append_bytes_field(&mut tensor_value, 3, &repeated_bools);
-    immediate_tensor_value(MilDataType::Bool, &[], &tensor_value)
+    immediate_tensor_value(MilDataType::Bool, dimensions, &tensor_value)
 }
 
 /// An immediate scalar string.

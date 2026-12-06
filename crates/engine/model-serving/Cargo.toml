@@ -35,6 +35,7 @@ engine-core = { path = "../engine-core" }
 # The Qwen 3.5 family, which the decision models score on and the worker
 # serves.
 qwen35 = { path = "../../families/text/qwen35" }
+bonsai-ane = { path = "../../families/text/bonsai-ane" }
 inkling2 = { path = "../../families/text/inkling2" }
 # The decision and embedding seams, and the decision families.
 decision-models = { path = "../../families/decision/decision-models" }

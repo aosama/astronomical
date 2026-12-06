@@ -26,6 +26,15 @@ pub enum CoreMlProgramError {
     SurfaceCopy,
     #[error("the output IOSurface could not be locked for reading")]
     SurfaceLock,
+    #[error("could not alias input {input_name:?} to output {output_name:?}")]
+    SurfaceAlias {
+        input_name: String,
+        output_name: String,
+    },
+    #[error("Core ML could not allocate model state: {0}")]
+    StateAllocation(String),
+    #[error("Core ML state operation failed for {0:?}")]
+    StateAccess(String),
     #[error("Core ML prediction failed: {0}")]
     Prediction(String),
     #[error("the asynchronous prediction could not start")]

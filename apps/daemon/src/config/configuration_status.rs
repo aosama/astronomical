@@ -200,11 +200,10 @@ fn ready_model_summary(
                     .map(u32::from)
             }),
             default: configured_policy.map(|policy| {
-                config::DEFAULT_MAXIMUM_OUTPUT_TOKENS.min(
+                config::default_maximum_output_tokens_for_context(
                     policy
                         .configured_maximum_context_tokens
-                        .unwrap_or(policy.default_maximum_context_tokens)
-                        .saturating_sub(1),
+                        .unwrap_or(policy.default_maximum_context_tokens),
                 )
             }),
             effective: resolved_policy

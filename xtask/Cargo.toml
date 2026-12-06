@@ -22,6 +22,8 @@ workspace = true
 
 [dependencies]
 memory-policy = { path = "../crates/foundation/memory-policy" }
+bonsai-ane-discovery = { path = "../crates/families/text/bonsai-ane/discovery" }
+neural-engine = { path = "../crates/hardware/neural-engine" }
 native-identity = { path = "../crates/foundation/native-identity" }
 test-harness = { path = "../crates/foundation/test-harness" }
 lowercase-hex = { path = "../crates/foundation/lowercase-hex" }

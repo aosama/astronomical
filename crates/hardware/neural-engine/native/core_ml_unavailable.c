@@ -45,6 +45,33 @@ int32_t astronomical_core_ml_compile_model_to(const char *package_path,
   return -1;
 }
 
+void *astronomical_core_ml_graph_load_function(
+    const char *model_path, const char *function_name, int32_t compute_units_code,
+    const char *const *feature_names, const int32_t *feature_channels,
+    const int32_t *feature_widths, int32_t input_count, int32_t output_count,
+    const char *const *int32_input_names, const int32_t *int32_input_lengths,
+    int32_t int32_input_count, const char *const *state_names, const int32_t *state_channels,
+    const int32_t *state_widths, int32_t state_count, char *error_message,
+    uint32_t error_capacity) {
+  (void)model_path;
+  (void)function_name;
+  (void)compute_units_code;
+  (void)feature_names;
+  (void)feature_channels;
+  (void)feature_widths;
+  (void)input_count;
+  (void)output_count;
+  (void)int32_input_names;
+  (void)int32_input_lengths;
+  (void)int32_input_count;
+  (void)state_names;
+  (void)state_channels;
+  (void)state_widths;
+  (void)state_count;
+  write_unavailable_message(error_message, error_capacity);
+  return NULL;
+}
+
 void *astronomical_core_ml_graph_load(const char *model_path, int32_t compute_units_code,
                                       const char *const *feature_names,
                                       const int32_t *feature_channels,
@@ -60,6 +87,77 @@ void *astronomical_core_ml_graph_load(const char *model_path, int32_t compute_un
   (void)output_count;
   write_unavailable_message(error_message, error_capacity);
   return NULL;
+}
+
+int32_t astronomical_core_ml_graph_write_int32_input(void *program, int32_t int32_input_index,
+                                                     const int32_t *int32_values,
+                                                     uint64_t element_count) {
+  (void)program;
+  (void)int32_input_index;
+  (void)int32_values;
+  (void)element_count;
+  return -1;
+}
+
+int32_t astronomical_core_ml_graph_alias_input_to_output(void *consumer,
+                                                         int32_t consumer_input_index,
+                                                         const void *producer,
+                                                         int32_t producer_output_index) {
+  (void)consumer;
+  (void)consumer_input_index;
+  (void)producer;
+  (void)producer_output_index;
+  return -1;
+}
+
+void *astronomical_core_ml_state_create(const void *program, char *error_message,
+                                        uint32_t error_capacity) {
+  (void)program;
+  write_unavailable_message(error_message, error_capacity);
+  return NULL;
+}
+
+int32_t astronomical_core_ml_state_zero(void *state, const char *const *state_names,
+                                        int32_t state_count) {
+  (void)state;
+  (void)state_names;
+  (void)state_count;
+  return -1;
+}
+
+int32_t astronomical_core_ml_state_read_fp16(const void *state, const char *state_name,
+                                             uint16_t *fp16_values, int32_t channel_count,
+                                             int32_t width) {
+  (void)state;
+  (void)state_name;
+  (void)fp16_values;
+  (void)channel_count;
+  (void)width;
+  return -1;
+}
+
+int32_t astronomical_core_ml_state_write_fp16(void *state, const char *state_name,
+                                              const uint16_t *fp16_values, int32_t channel_count,
+                                              int32_t width) {
+  (void)state;
+  (void)state_name;
+  (void)fp16_values;
+  (void)channel_count;
+  (void)width;
+  return -1;
+}
+
+void astronomical_core_ml_state_release(void *state) { (void)state; }
+
+int32_t astronomical_core_ml_graph_predict_with_state(void *program, void *state,
+                                                      uint64_t *elapsed_nanoseconds,
+                                                      char *error_message,
+                                                      uint32_t error_capacity) {
+  (void)program;
+  (void)state;
+  (void)elapsed_nanoseconds;
+  write_unavailable_message(error_message, error_capacity);
+  return -1;
 }
 
 int32_t astronomical_core_ml_graph_write_input(void *program, int32_t input_index,

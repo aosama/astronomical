@@ -1,0 +1,414 @@
+//! Owner-thread execution engine for pure Apple Neural Engine Ternary-Bonsai.
+//!
+//! Runs 100% on the Apple Neural Engine via [`StatefulDecoderStack`] with zero
+//! MLX or GPU allocations. Prompt prefill advances one width bucket per
+//! `decode_next_token` tick so callers receive streaming progress and can
+//! cancel mid-prompt; decode emits one token per tick via zero-copy aliased
+//! IOSurfaces and locked-surface sampling.
+
+use std::path::PathBuf;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use bonsai_ane_discovery::bundle_size_bytes;
+use engine_core::inference_engine::{
+    EngineGenerationStart, EngineLoadResult, GeneratedToken, GenerationFinalization,
+    InferenceEngineError, MlxInferenceExecution,
+};
+use engine_core::memory::telemetry::MlxMemoryLimitAdjustment;
+use engine_core::mlx_inference_engine::MlxInferenceEngine;
+use ipc_protocol::{
+    ExpertMemoryMode, NeuralEngineChunkPlacement, NeuralEngineChunkReport,
+    NeuralEnginePrefillStatus, RequestId, WorkerPromptWorkReuse,
+};
+use neural_engine::decoder_run::locked_surface_sampling::SamplingParameters;
+use neural_engine::decoder_run::token_sampling::SeededDraws;
+use text_generation::{TextInferenceRequest, TextSamplingStrategy};
+
+use crate::loader::{LoadedBonsaiAneModel, load_bonsai_ane_bundle};
+
+/// The engine handle held by the worker.
+pub type BonsaiAneTextEngine = MlxInferenceEngine<BonsaiAneInferenceExecution>;
+
+struct ActiveAneRequest {
+    request_id: RequestId,
+    prompt_tokens: Vec<u32>,
+    prompt_cursor: usize,
+    prefill_finished: bool,
+    pending_first_token: Option<u32>,
+    last_emitted_token: Option<u32>,
+    generated_count: u16,
+    max_output_tokens: u16,
+    sampling: SamplingParameters,
+    draws: SeededDraws,
+    emitted_first_decode_latency: bool,
+}
+
+/// Synchronous owner-thread execution state for a pure-ANE Ternary-Bonsai model.
+pub struct BonsaiAneInferenceExecution {
+    model_directory: PathBuf,
+    eos_token_ids: Vec<u32>,
+    loaded: Option<LoadedBonsaiAneModel>,
+    active_request: Option<ActiveAneRequest>,
+}
+
+impl BonsaiAneInferenceExecution {
+    #[must_use]
+    pub fn new(model_directory: PathBuf, eos_token_ids: Vec<u32>) -> Self {
+        Self {
+            model_directory,
+            eos_token_ids,
+            loaded: None,
+            active_request: None,
+        }
+    }
+
+    fn loaded_mut(&mut self) -> Result<&mut LoadedBonsaiAneModel, InferenceEngineError> {
+        self.loaded
+            .as_mut()
+            .ok_or_else(|| InferenceEngineError::Fatal {
+                reason: "pure Neural Engine model is not loaded".to_owned(),
+            })
+    }
+
+    fn advance_one_prefill_step(
+        &mut self,
+        request_id: RequestId,
+    ) -> Result<GeneratedToken, InferenceEngineError> {
+        let started = Instant::now();
+        let loaded = self
+            .loaded
+            .as_mut()
+            .ok_or_else(|| InferenceEngineError::Fatal {
+                reason: "pure Neural Engine model is not loaded".to_owned(),
+            })?;
+        let active = self
+            .active_request
+            .as_mut()
+            .ok_or_else(|| InferenceEngineError::Fatal {
+                reason: "no active pure Neural Engine request".to_owned(),
+            })?;
+        if active.request_id != request_id {
+            return Err(InferenceEngineError::Fatal {
+                reason: "request id does not match active pure Neural Engine request".to_owned(),
+            });
+        }
+        let remaining = active.prompt_tokens.len() - active.prompt_cursor;
+        let step_len = largest_step_len(loaded.stack.supported_widths(), remaining);
+        let is_final_prompt_chunk = active.prompt_cursor + step_len == active.prompt_tokens.len();
+        let prompt_slice =
+            &active.prompt_tokens[active.prompt_cursor..active.prompt_cursor + step_len];
+        let last_width = loaded
+            .stack
+            .ingest_prompt_tokens(prompt_slice, &loaded.lexicon)
+            .map_err(run_error_to_fatal)?;
+        if is_final_prompt_chunk {
+            loaded
+                .stack
+                .predict_head_from_last_step(last_width)
+                .map_err(run_error_to_fatal)?;
+            let first_token = loaded
+                .stack
+                .sample_next_token(active.sampling, &mut active.draws)
+                .map_err(run_error_to_fatal)?;
+            active.prefill_finished = true;
+            active.pending_first_token = Some(first_token);
+        }
+        active.prompt_cursor += step_len;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        Ok(GeneratedToken::PrefillProgress {
+            processed_token_count: step_len as u32,
+            elapsed_millis: elapsed_ms,
+            forward_prefill_chunk_elapsed_millis: elapsed_ms,
+            completed_prefill_chunk_tokens: step_len as u32,
+            mlx_memory_telemetry: None,
+            expert_residency_telemetry: None,
+            expert_memory_mode: None,
+            prompt_work_reuse: WorkerPromptWorkReuse::default(),
+            astro_ssd_prompt_cache_diagnostics: None,
+            neural_engine_chunk: Some(NeuralEngineChunkReport {
+                placement: NeuralEngineChunkPlacement::BothEngines,
+                chunk_token_count: step_len as u32,
+                neural_engine_token_count: step_len as u32,
+                elapsed_millis: elapsed_ms,
+                is_prompt_warm: true,
+            }),
+            prompt_layer_progress: None,
+        })
+    }
+
+    fn advance_one_decode_token(
+        &mut self,
+        request_id: RequestId,
+    ) -> Result<GeneratedToken, InferenceEngineError> {
+        let started = Instant::now();
+        let (token_id, is_terminal, first_decode_elapsed) = {
+            let active =
+                self.active_request
+                    .as_mut()
+                    .ok_or_else(|| InferenceEngineError::Fatal {
+                        reason: format!("no active request {request_id:?}"),
+                    })?;
+            if active.request_id != request_id {
+                return Err(InferenceEngineError::Fatal {
+                    reason: "decode requested for non-active request id".to_owned(),
+                });
+            }
+            let next_token = if let Some(first) = active.pending_first_token.take() {
+                first
+            } else {
+                let prev_token =
+                    active
+                        .last_emitted_token
+                        .ok_or_else(|| InferenceEngineError::Fatal {
+                            reason: "decode requested before prompt produced an initial token"
+                                .to_owned(),
+                        })?;
+                let loaded = self
+                    .loaded
+                    .as_mut()
+                    .ok_or_else(|| InferenceEngineError::Fatal {
+                        reason: "pure Neural Engine model is not loaded".to_owned(),
+                    })?;
+                loaded
+                    .stack
+                    .step_decode_token(
+                        prev_token,
+                        &loaded.lexicon,
+                        active.sampling,
+                        &mut active.draws,
+                    )
+                    .map_err(run_error_to_fatal)?
+            };
+            active.generated_count = active.generated_count.saturating_add(1);
+            active.last_emitted_token = Some(next_token);
+            let is_eos = self.eos_token_ids.contains(&next_token);
+            let hit_budget = active.generated_count >= active.max_output_tokens;
+            let loaded = self.loaded.as_ref().expect("loaded model present");
+            let hit_context = loaded.stack.position() >= loaded.stack.context_slots();
+            let first_latency = if !active.emitted_first_decode_latency {
+                active.emitted_first_decode_latency = true;
+                Some(started.elapsed().as_millis() as u64)
+            } else {
+                None
+            };
+            (
+                next_token,
+                is_eos || hit_budget || hit_context,
+                first_latency,
+            )
+        };
+        let generation_finalization = if is_terminal {
+            self.active_request = None;
+            Some(Box::new(GenerationFinalization::default()))
+        } else {
+            None
+        };
+        Ok(GeneratedToken::TokenId {
+            token_id,
+            is_reasoning_token: false,
+            expert_memory_mode: None,
+            mlx_memory_telemetry: None,
+            first_decode_forward_elapsed_millis: first_decode_elapsed,
+            generation_finalization,
+        })
+    }
+
+    fn active_request_mut(
+        &mut self,
+        request_id: RequestId,
+    ) -> Result<&mut ActiveAneRequest, InferenceEngineError> {
+        let active = self
+            .active_request
+            .as_mut()
+            .ok_or_else(|| InferenceEngineError::Fatal {
+                reason: "no active pure Neural Engine request".to_owned(),
+            })?;
+        if active.request_id != request_id {
+            return Err(InferenceEngineError::Fatal {
+                reason: "request id does not match active pure Neural Engine request".to_owned(),
+            });
+        }
+        Ok(active)
+    }
+}
+
+impl MlxInferenceExecution for BonsaiAneInferenceExecution {
+    type Request = TextInferenceRequest;
+
+    fn load(&mut self) -> Result<EngineLoadResult, InferenceEngineError> {
+        let model = load_bonsai_ane_bundle(&self.model_directory).map_err(|failure| {
+            InferenceEngineError::Fatal {
+                reason: format!("failed to load pure Neural Engine bundle: {failure}"),
+            }
+        })?;
+        let layer_count = model.manifest.total_layer_count() as u32;
+        let max_width = model.stack.supported_widths().first().copied().unwrap_or(1) as u32;
+        let bundle_bytes = bundle_size_bytes(&self.model_directory, &model.manifest);
+        self.loaded = Some(model);
+        Ok(EngineLoadResult::new()
+            .with_minimum_mlx_memory_ceiling_bytes(1)
+            .with_neural_engine_prefill_status(NeuralEnginePrefillStatus::Active {
+                layer_program_count: layer_count,
+                neural_engine_tokens_per_chunk: max_width,
+                chunk_token_count: max_width,
+                measured_memory_bytes: bundle_bytes,
+                measured_speed_percent: None,
+            }))
+    }
+
+    fn start_generation(
+        &mut self,
+        inference_request: TextInferenceRequest,
+    ) -> Result<EngineGenerationStart, InferenceEngineError> {
+        if inference_request.input_token_ids().is_empty() {
+            return Err(InferenceEngineError::Fatal {
+                reason: "prompt must contain at least one token".to_owned(),
+            });
+        }
+        let loaded = self.loaded_mut()?;
+        loaded.stack.restart().map_err(run_error_to_fatal)?;
+        let (sampling, seed) = sampling_from_strategy(inference_request.sampling_strategy());
+        self.active_request = Some(ActiveAneRequest {
+            request_id: inference_request.request_id(),
+            prompt_tokens: inference_request.input_token_ids().to_vec(),
+            prompt_cursor: 0,
+            prefill_finished: false,
+            pending_first_token: None,
+            last_emitted_token: None,
+            generated_count: 0,
+            max_output_tokens: inference_request.max_output_tokens(),
+            sampling,
+            draws: SeededDraws::from_seed(seed),
+            emitted_first_decode_latency: false,
+        });
+        Ok(EngineGenerationStart::new(0))
+    }
+
+    fn decode_next_token(
+        &mut self,
+        request_id: RequestId,
+    ) -> Result<GeneratedToken, InferenceEngineError> {
+        let prefill_finished = self.active_request_mut(request_id)?.prefill_finished;
+        if !prefill_finished {
+            return self.advance_one_prefill_step(request_id);
+        }
+        self.advance_one_decode_token(request_id)
+    }
+
+    fn inject_input_tokens(
+        &mut self,
+        request_id: RequestId,
+        input_token_ids: Vec<u32>,
+    ) -> Result<(), InferenceEngineError> {
+        let active = self
+            .active_request
+            .as_mut()
+            .ok_or_else(|| InferenceEngineError::Fatal {
+                reason: "no active pure Neural Engine request".to_owned(),
+            })?;
+        if active.request_id != request_id {
+            return Err(InferenceEngineError::Fatal {
+                reason: "request id does not match active pure Neural Engine request".to_owned(),
+            });
+        }
+        let loaded = self
+            .loaded
+            .as_mut()
+            .ok_or_else(|| InferenceEngineError::Fatal {
+                reason: "pure Neural Engine model is not loaded".to_owned(),
+            })?;
+        let last_width = loaded
+            .stack
+            .ingest_prompt_tokens(&input_token_ids, &loaded.lexicon)
+            .map_err(run_error_to_fatal)?;
+        if last_width > 0 {
+            loaded
+                .stack
+                .predict_head_from_last_step(last_width)
+                .map_err(run_error_to_fatal)?;
+            let next_token = loaded
+                .stack
+                .sample_next_token(active.sampling, &mut active.draws)
+                .map_err(run_error_to_fatal)?;
+            active.pending_first_token = Some(next_token);
+        }
+        Ok(())
+    }
+
+    fn cancel_generation(
+        &mut self,
+        request_id: RequestId,
+    ) -> Result<GenerationFinalization, InferenceEngineError> {
+        if let Some(active) = &self.active_request
+            && active.request_id == request_id
+        {
+            self.active_request = None;
+            if let Some(loaded) = self.loaded.as_mut() {
+                let _ = loaded.stack.restart();
+            }
+        }
+        Ok(GenerationFinalization::default())
+    }
+
+    fn update_mlx_memory_limit(
+        &mut self,
+        requested_mlx_memory_ceiling_bytes: u64,
+    ) -> Result<MlxMemoryLimitAdjustment, InferenceEngineError> {
+        Ok(MlxMemoryLimitAdjustment::new(
+            requested_mlx_memory_ceiling_bytes,
+            0,
+            1,
+            ExpertMemoryMode::Resident,
+            None,
+        ))
+    }
+}
+
+fn sampling_from_strategy(strategy: TextSamplingStrategy) -> (SamplingParameters, u64) {
+    match strategy {
+        TextSamplingStrategy::HighestLogit => (SamplingParameters::greedy(), 0),
+        TextSamplingStrategy::TopKTopP {
+            temperature_thousandths,
+            top_k,
+            top_p_thousandths,
+            seed,
+        } => {
+            let resolved_seed = seed.unwrap_or_else(default_time_seed);
+            (
+                SamplingParameters {
+                    temperature: f32::from(temperature_thousandths) / 1_000.0,
+                    top_p: f32::from(top_p_thousandths) / 1_000.0,
+                    top_k: usize::from(top_k),
+                },
+                resolved_seed,
+            )
+        }
+    }
+}
+
+fn default_time_seed() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(1, |elapsed| elapsed.as_nanos() as u64)
+}
+
+fn largest_step_len(widths_descending: &[usize], remaining: usize) -> usize {
+    for &width in widths_descending {
+        if width <= remaining {
+            return width;
+        }
+    }
+    1
+}
+
+fn run_error_to_fatal(
+    error: neural_engine::decoder_run::run_error::DecoderRunError,
+) -> InferenceEngineError {
+    InferenceEngineError::Fatal {
+        reason: error.to_string(),
+    }
+}
+
+#[cfg(test)]
+#[path = "engine_tests.rs"]
+mod tests;

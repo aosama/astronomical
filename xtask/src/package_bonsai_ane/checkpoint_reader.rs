@@ -1,0 +1,297 @@
+//! Reads Prism Ternary-Bonsai-2-2B weights and architecture config from a
+//! source checkpoint directory (`model.safetensors` + `config.json`).
+
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
+use bonsai_ane_discovery::BonsaiAneLayerKind;
+use neural_engine::weights::half_precision::{
+    f16_bits_slice_to_f32, f16_bits_to_f32, f32_to_f16_bits,
+};
+use serde_json::Value;
+
+const WEIGHTS_FILE_NAME: &str = "model.safetensors";
+const LAYER_TENSOR_PREFIX: &str = "language_model.model.layers";
+const SAFETENSORS_LENGTH_PREFIX_BYTES: u64 = 8;
+const CODE_BITS: usize = 2;
+const CODE_MASK: u32 = 0b11;
+const CODES_PER_PACKED_WORD: usize = 32 / CODE_BITS;
+pub(crate) const BLOCK_INPUT_COLUMNS: usize = 128;
+pub(crate) const DEFAULT_ROTATION_BLOCK_SIZE: usize = 512;
+
+/// Architecture hyperparameters parsed from the source checkpoint's `config.json`.
+#[derive(Clone, Debug)]
+pub(crate) struct SourceModelConfig {
+    pub(crate) hidden_channels: usize,
+    pub(crate) intermediate_channels: usize,
+    pub(crate) vocabulary_size: usize,
+    pub(crate) rms_norm_epsilon: f32,
+    pub(crate) rotation_block_size: usize,
+    pub(crate) rotary_base: f32,
+    pub(crate) deltanet_head_count: usize,
+    pub(crate) deltanet_key_dimension: usize,
+    pub(crate) deltanet_value_dimension: usize,
+    pub(crate) deltanet_conv_kernel_width: usize,
+    pub(crate) attention_query_heads: usize,
+    pub(crate) attention_key_value_heads: usize,
+    pub(crate) attention_head_dimension: usize,
+    pub(crate) attention_rotary_dimension: usize,
+    pub(crate) layer_kinds: Vec<BonsaiAneLayerKind>,
+}
+
+impl SourceModelConfig {
+    pub(crate) fn read(source_directory: &Path) -> Result<Self, String> {
+        let config_bytes = fs::read(source_directory.join("config.json"))
+            .map_err(|error| format!("failed to read source config.json: {error}"))?;
+        let root: Value = serde_json::from_slice(&config_bytes)
+            .map_err(|error| format!("failed to parse source config.json: {error}"))?;
+        let text = &root["text_config"];
+        let head_dimension = read_usize(text, "head_dim")?;
+        let partial_rotary_factor = text["rope_parameters"]["partial_rotary_factor"]
+            .as_f64()
+            .unwrap_or(0.25);
+        let attention_rotary_dimension =
+            ((head_dimension as f64) * partial_rotary_factor).round() as usize;
+        let rotation_block_size = root["modules"]
+            .as_array()
+            .and_then(|modules| modules.first())
+            .and_then(|entry| entry["block"].as_u64())
+            .map_or(DEFAULT_ROTATION_BLOCK_SIZE, |block| block as usize);
+        let layer_kinds = parse_layer_kinds(text)?;
+        Ok(Self {
+            hidden_channels: read_usize(text, "hidden_size")?,
+            intermediate_channels: read_usize(text, "intermediate_size")?,
+            vocabulary_size: read_usize(text, "vocab_size")?,
+            rms_norm_epsilon: text["rms_norm_eps"].as_f64().unwrap_or(1.0e-6) as f32,
+            rotation_block_size,
+            rotary_base: text["rope_parameters"]["rope_theta"]
+                .as_f64()
+                .unwrap_or(10_000_000.0) as f32,
+            deltanet_head_count: read_usize(text, "linear_num_value_heads")?,
+            deltanet_key_dimension: read_usize(text, "linear_key_head_dim")?,
+            deltanet_value_dimension: read_usize(text, "linear_value_head_dim")?,
+            deltanet_conv_kernel_width: read_usize(text, "linear_conv_kernel_dim")?,
+            attention_query_heads: read_usize(text, "num_attention_heads")?,
+            attention_key_value_heads: read_usize(text, "num_key_value_heads")?,
+            attention_head_dimension: head_dimension,
+            attention_rotary_dimension,
+            layer_kinds,
+        })
+    }
+}
+
+fn read_usize(object: &Value, field_name: &str) -> Result<usize, String> {
+    object[field_name]
+        .as_u64()
+        .map(|number| number as usize)
+        .ok_or_else(|| {
+            format!("source config.json is missing integer field text_config.{field_name}")
+        })
+}
+
+fn parse_layer_kinds(text_config: &Value) -> Result<Vec<BonsaiAneLayerKind>, String> {
+    let raw_types = text_config["layer_types"]
+        .as_array()
+        .ok_or_else(|| "source config.json is missing text_config.layer_types".to_owned())?;
+    let mut kinds = Vec::with_capacity(raw_types.len());
+    for entry in raw_types {
+        match entry.as_str() {
+            Some("linear_attention") => kinds.push(BonsaiAneLayerKind::Deltanet),
+            Some("full_attention") => kinds.push(BonsaiAneLayerKind::Attention),
+            other => {
+                return Err(format!("unsupported layer type {other:?} in config.json"));
+            }
+        }
+    }
+    if kinds.is_empty() {
+        return Err("source config.json declares zero decoder layers".to_owned());
+    }
+    Ok(kinds)
+}
+
+/// One packed ternary projection `[row_count][input_channels]`.
+pub(crate) struct TernaryProjection {
+    pub(crate) row_count: usize,
+    pub(crate) input_channels: usize,
+    pub(crate) packed_codes: Vec<u32>,
+    pub(crate) fp16_scales: Vec<u16>,
+    pub(crate) fp16_biases: Vec<u16>,
+    pub(crate) signs: Vec<f32>,
+}
+
+impl TernaryProjection {
+    pub(crate) fn fp16_weights(&self) -> Vec<u16> {
+        self.fp16_weights_of_rows(0, self.row_count)
+    }
+
+    pub(crate) fn fp16_weights_of_rows(&self, first_row: usize, row_count: usize) -> Vec<u16> {
+        let blocks_per_row = self.input_channels / BLOCK_INPUT_COLUMNS;
+        let words_per_row = self.input_channels / CODES_PER_PACKED_WORD;
+        let mut fp16_weights = Vec::with_capacity(row_count * self.input_channels);
+        for row_index in first_row..first_row + row_count {
+            let word_row_start = row_index * words_per_row;
+            let block_row_start = row_index * blocks_per_row;
+            for input_channel in 0..self.input_channels {
+                let word =
+                    self.packed_codes[word_row_start + input_channel / CODES_PER_PACKED_WORD];
+                let code =
+                    (word >> (CODE_BITS * (input_channel % CODES_PER_PACKED_WORD))) & CODE_MASK;
+                let block_index = block_row_start + input_channel / BLOCK_INPUT_COLUMNS;
+                let scale = f16_bits_to_f32(self.fp16_scales[block_index]);
+                let bias = f16_bits_to_f32(self.fp16_biases[block_index]);
+                fp16_weights.push(f32_to_f16_bits(scale * code as f32 + bias));
+            }
+        }
+        fp16_weights
+    }
+}
+
+/// Open `model.safetensors` reader with parsed JSON tensor index.
+pub(crate) struct SourceCheckpoint {
+    weights_file: File,
+    tensor_data_start: u64,
+    header: Value,
+}
+
+impl SourceCheckpoint {
+    pub(crate) fn open(source_directory: &Path) -> Result<Self, String> {
+        let weights_path = source_directory.join(WEIGHTS_FILE_NAME);
+        let mut weights_file = File::open(&weights_path)
+            .map_err(|error| format!("failed to open source weights file: {error}"))?;
+        let mut length_prefix = [0_u8; SAFETENSORS_LENGTH_PREFIX_BYTES as usize];
+        weights_file
+            .read_exact(&mut length_prefix)
+            .map_err(|error| format!("failed to read safetensors header length: {error}"))?;
+        let header_byte_count = u64::from_le_bytes(length_prefix);
+        let mut header_bytes = vec![0_u8; header_byte_count as usize];
+        weights_file
+            .read_exact(&mut header_bytes)
+            .map_err(|error| format!("failed to read safetensors header bytes: {error}"))?;
+        let header: Value = serde_json::from_slice(&header_bytes)
+            .map_err(|error| format!("failed to parse safetensors header JSON: {error}"))?;
+        Ok(Self {
+            weights_file,
+            tensor_data_start: SAFETENSORS_LENGTH_PREFIX_BYTES + header_byte_count,
+            header,
+        })
+    }
+
+    pub(crate) fn projection(
+        &mut self,
+        layer_index: usize,
+        module_path: &str,
+    ) -> Result<TernaryProjection, String> {
+        self.projection_named(&format!(
+            "{LAYER_TENSOR_PREFIX}.{layer_index}.{module_path}"
+        ))
+    }
+
+    pub(crate) fn projection_named(&mut self, prefix: &str) -> Result<TernaryProjection, String> {
+        let (packed_bytes, packed_shape) = self.tensor_bytes(&format!("{prefix}.weight"))?;
+        let (scale_bytes, _) = self.tensor_bytes(&format!("{prefix}.scales"))?;
+        let (bias_bytes, _) = self.tensor_bytes(&format!("{prefix}.biases"))?;
+        let (sign_bytes, sign_shape) = self.tensor_bytes(&format!("{prefix}.signs"))?;
+        Ok(TernaryProjection {
+            row_count: packed_shape[0],
+            input_channels: sign_shape[0],
+            packed_codes: little_endian_u32s(&packed_bytes),
+            fp16_scales: little_endian_u16s(&scale_bytes),
+            fp16_biases: little_endian_u16s(&bias_bytes),
+            signs: little_endian_f32s(&sign_bytes),
+        })
+    }
+
+    pub(crate) fn layer_values(
+        &mut self,
+        layer_index: usize,
+        tensor_path: &str,
+    ) -> Result<Vec<f32>, String> {
+        self.tensor_values(&format!(
+            "{LAYER_TENSOR_PREFIX}.{layer_index}.{tensor_path}"
+        ))
+    }
+
+    pub(crate) fn tensor_values(&mut self, tensor_name: &str) -> Result<Vec<f32>, String> {
+        let stored_type = self.header[tensor_name]["dtype"]
+            .as_str()
+            .ok_or_else(|| format!("missing dtype for tensor {tensor_name}"))?
+            .to_owned();
+        let (tensor_bytes, _) = self.tensor_bytes(tensor_name)?;
+        match stored_type.as_str() {
+            "F32" => Ok(little_endian_f32s(&tensor_bytes)),
+            "F16" => Ok(f16_bits_slice_to_f32(&little_endian_u16s(&tensor_bytes))),
+            "BF16" => Ok(bf16_bytes_to_f32(&tensor_bytes)),
+            other => Err(format!(
+                "unsupported dtype {other} for tensor {tensor_name}"
+            )),
+        }
+    }
+
+    fn tensor_bytes(&mut self, tensor_name: &str) -> Result<(Vec<u8>, Vec<usize>), String> {
+        let entry = &self.header[tensor_name];
+        let offsets = entry["data_offsets"]
+            .as_array()
+            .ok_or_else(|| format!("missing tensor {tensor_name} in model.safetensors"))?;
+        let start = offsets[0]
+            .as_u64()
+            .ok_or_else(|| format!("invalid start offset for {tensor_name}"))?;
+        let end = offsets[1]
+            .as_u64()
+            .ok_or_else(|| format!("invalid end offset for {tensor_name}"))?;
+        let shape_values = entry["shape"]
+            .as_array()
+            .ok_or_else(|| format!("missing shape for {tensor_name}"))?;
+        let mut shape = Vec::with_capacity(shape_values.len());
+        for dimension in shape_values {
+            shape.push(
+                dimension
+                    .as_u64()
+                    .ok_or_else(|| format!("invalid shape entry for {tensor_name}"))?
+                    as usize,
+            );
+        }
+        let byte_count = (end - start) as usize;
+        let mut raw_bytes = vec![0_u8; byte_count];
+        self.weights_file
+            .seek(SeekFrom::Start(self.tensor_data_start + start))
+            .map_err(|error| format!("failed to seek to tensor {tensor_name}: {error}"))?;
+        self.weights_file
+            .read_exact(&mut raw_bytes)
+            .map_err(|error| format!("failed to read tensor {tensor_name}: {error}"))?;
+        Ok((raw_bytes, shape))
+    }
+}
+
+fn little_endian_u32s(raw_bytes: &[u8]) -> Vec<u32> {
+    let mut words = Vec::with_capacity(raw_bytes.len() / 4);
+    for &chunk in raw_bytes.as_chunks::<4>().0 {
+        words.push(u32::from_le_bytes(chunk));
+    }
+    words
+}
+
+fn little_endian_u16s(raw_bytes: &[u8]) -> Vec<u16> {
+    let mut halves = Vec::with_capacity(raw_bytes.len() / 2);
+    for &chunk in raw_bytes.as_chunks::<2>().0 {
+        halves.push(u16::from_le_bytes(chunk));
+    }
+    halves
+}
+
+fn little_endian_f32s(raw_bytes: &[u8]) -> Vec<f32> {
+    let mut floats = Vec::with_capacity(raw_bytes.len() / 4);
+    for &chunk in raw_bytes.as_chunks::<4>().0 {
+        floats.push(f32::from_le_bytes(chunk));
+    }
+    floats
+}
+
+fn bf16_bytes_to_f32(raw_bytes: &[u8]) -> Vec<f32> {
+    let mut floats = Vec::with_capacity(raw_bytes.len() / 2);
+    for &chunk in raw_bytes.as_chunks::<2>().0 {
+        let bits = u32::from(u16::from_le_bytes(chunk)) << 16;
+        floats.push(f32::from_bits(bits));
+    }
+    floats
+}

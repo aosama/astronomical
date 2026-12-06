@@ -49,10 +49,11 @@ fn should_offer_bonsai_2_5_as_the_only_27b_bonsai() {
     );
 }
 
-/// Bonsai 2.5 is the 27B. The smaller packs are Bonsai 2, and these four
-/// identities are the whole Bonsai lineup the catalog offers.
+/// Bonsai 2.5 is the 27B, the smaller MLX packs are Bonsai 2, and the
+/// experimental pre-compiled pure-ANE 2B joins them as the complete Bonsai
+/// lineup the catalog offers.
 #[test]
-fn should_offer_only_the_four_bonsai_packs() {
+fn should_offer_only_the_shipped_bonsai_packs() {
     let download_catalog =
         DownloadCatalog::load_bundled().expect("the shipped bundled catalog should parse");
     let mut bonsai_ids: Vec<&str> = download_catalog
@@ -65,12 +66,43 @@ fn should_offer_only_the_four_bonsai_packs() {
     assert_eq!(
         bonsai_ids,
         [
+            "ahmedihamdy/Ternary-Bonsai-2-2B-ANE",
             "ahmedihamdy/Ternary-Bonsai-2.5-27B-MLX-2bit-vision-DFLASH2",
             "prism-ml/Ternary-Bonsai-2-2B-mlx-2bit",
             "prism-ml/Ternary-Bonsai-2-4B-mlx-2bit",
             "prism-ml/Ternary-Bonsai-2-9B-mlx-2bit",
         ]
     );
+}
+
+/// The pre-compiled pure-ANE Ternary Bonsai 2 2B bundle ships as an
+/// experimental chat model with an 8,192-token context window and selects its
+/// `.mlmodelc` directories, packed lexicon, and manifest.
+#[test]
+fn should_offer_the_experimental_pure_ane_bonsai_2b_bundle() {
+    let download_catalog =
+        DownloadCatalog::load_bundled().expect("the shipped bundled catalog should parse");
+    let ane_entry = shipped_entry(&download_catalog, "ahmedihamdy/Ternary-Bonsai-2-2B-ANE");
+    assert_eq!(ane_entry.family().as_str(), "bonsai_ane");
+    assert_eq!(ane_entry.revision().len(), 40);
+    assert!(ane_entry.experimental());
+    assert!(!ane_entry.get_started());
+    assert!(!ane_entry.suggested_on_models_page());
+    assert!(ane_entry.capabilities().supports_reasoning);
+    assert!(!ane_entry.capabilities().supports_vision);
+    assert!(ane_entry.capabilities().supports_tool_calls);
+    assert_eq!(ane_entry.capabilities().context_window, Some(8192));
+    let selection = ane_entry.download_path_selection();
+    for required in [
+        "astronomical-ane-model.json",
+        "embed_tokens.bin",
+        "chunk_00.mlmodelc/model.mil",
+        "chunk_01.mlmodelc/model.mil",
+        "output_head.mlmodelc/model.mil",
+        "tokenizer.json",
+    ] {
+        assert!(selection.includes(required), "{required}");
+    }
 }
 
 /// The Get started chat pick is Ternary Bonsai 2 2B. The Library and the

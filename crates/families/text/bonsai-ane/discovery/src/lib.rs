@@ -1,0 +1,15 @@
+//! How discovery recognizes a pre-compiled pure Apple Neural Engine
+//! Ternary-Bonsai bundle. It never links MLX or Core ML.
+
+mod family_description;
+mod manifest;
+
+pub use family_description::{
+    BONSAI_ANE_FAMILY_DESCRIPTION, BONSAI_ANE_MODEL_FAMILY, bundle_size_bytes,
+    discover_bonsai_ane_model, recognizes_bonsai_ane_directory,
+};
+pub use manifest::{
+    BONSAI_ANE_ARCHITECTURE, BONSAI_ANE_FORMAT_VERSION, BONSAI_ANE_MANIFEST_FILE_NAME,
+    BonsaiAneChunkEntry, BonsaiAneLayerKind, BonsaiAneManifest, BonsaiAneManifestError,
+    function_name_for_width,
+};

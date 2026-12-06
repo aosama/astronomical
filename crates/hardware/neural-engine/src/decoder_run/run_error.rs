@@ -2,6 +2,8 @@
 
 use thiserror::Error;
 
+use super::packed_ternary_lexicon::PackedTernaryLexiconError;
+use super::token_sampling::TokenSamplingError;
 use crate::core_ml::CoreMlProgramError;
 use crate::documents::decoder_layer::layer_error::DecoderLayerError;
 
@@ -11,6 +13,20 @@ pub enum DecoderRunError {
     CoreMl(#[from] CoreMlProgramError),
     #[error(transparent)]
     Layer(#[from] DecoderLayerError),
+    #[error(transparent)]
+    Sampling(#[from] TokenSamplingError),
+    #[error(transparent)]
+    Lexicon(#[from] PackedTernaryLexiconError),
+    #[error("a stateful decoder stack requires at least one chunk")]
+    EmptyChunkStack,
+    #[error("chunk {chunk_index} has token widths {actual_widths:?}, expected {expected_widths:?}")]
+    MismatchedChunkWidths {
+        chunk_index: usize,
+        expected_widths: Vec<usize>,
+        actual_widths: Vec<usize>,
+    },
+    #[error("stateful decoder chunks must include a single-token (width 1) function")]
+    MissingSingleTokenFunction,
     #[error("the program has no {feature_name} output")]
     MissingOutput { feature_name: &'static str },
     #[error("the program has no feature {feature_name}")]

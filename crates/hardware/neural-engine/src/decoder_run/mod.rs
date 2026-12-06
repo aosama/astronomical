@@ -7,8 +7,11 @@
 pub mod decoder_stack;
 pub mod layer_program_run;
 pub mod layer_run_state;
+pub mod locked_surface_sampling;
+pub mod packed_ternary_lexicon;
 pub mod run_error;
 pub mod stacked_layer_run;
+pub mod stateful_decoder_stack;
 #[cfg(test)]
 mod tiny_layer_programs;
 pub mod token_embedding;

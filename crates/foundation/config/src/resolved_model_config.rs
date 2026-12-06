@@ -7,6 +7,34 @@ use crate::config_document::ModelConfigFile;
 /// Internal output default used when a model has no configured preference.
 pub const DEFAULT_MAXIMUM_OUTPUT_TOKENS: u32 = 20_480;
 
+/// Default reply budget when the user did not configure `maximum_output_tokens`.
+///
+/// Models with generous context (>= 2 * `DEFAULT_MAXIMUM_OUTPUT_TOKENS`) use
+/// `DEFAULT_MAXIMUM_OUTPUT_TOKENS` (20,480). Smaller-context models (such as
+/// 8,192-slot pure-ANE bundles) reserve a quarter of their context window for
+/// default replies so callers that omit `max_tokens` (Thin Talk, CLI `respond`)
+/// always retain three quarters of the window for the prompt rather than
+/// overflowing context on every request.
+#[must_use]
+pub const fn default_maximum_output_tokens_for_context(
+    effective_maximum_context_tokens: u32,
+) -> u32 {
+    let maximum_possible = effective_maximum_context_tokens.saturating_sub(1);
+    if effective_maximum_context_tokens >= DEFAULT_MAXIMUM_OUTPUT_TOKENS.saturating_mul(2) {
+        return if DEFAULT_MAXIMUM_OUTPUT_TOKENS < maximum_possible {
+            DEFAULT_MAXIMUM_OUTPUT_TOKENS
+        } else {
+            maximum_possible
+        };
+    }
+    let quarter_context = effective_maximum_context_tokens / 4;
+    if quarter_context > 0 && quarter_context < maximum_possible {
+        quarter_context
+    } else {
+        maximum_possible
+    }
+}
+
 /// Complete config-owned policy after global and per-model inheritance.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedModelConfig {
@@ -63,11 +91,10 @@ impl ResolvedModelConfig {
         );
         Ok(Self {
             maximum_context_tokens,
-            // The internal default is policy, not an explicit user demand, so tiny
-            // artifacts retain one prompt token instead of becoming undiscoverable.
+            // The internal default is policy, not an explicit user demand, so small-context
+            // models leave room for prompts instead of consuming context_window - 1 by default.
             maximum_output_tokens: configured_maximum_output_tokens.unwrap_or_else(|| {
-                DEFAULT_MAXIMUM_OUTPUT_TOKENS
-                    .min(effective_maximum_context_tokens.saturating_sub(1))
+                default_maximum_output_tokens_for_context(effective_maximum_context_tokens)
             }),
             configured_maximum_output_tokens,
             temperature: generation_defaults.and_then(|defaults| defaults.temperature),

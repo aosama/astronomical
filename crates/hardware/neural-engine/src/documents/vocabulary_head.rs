@@ -18,7 +18,7 @@ use super::decoder_layer::layer_shape::DecoderLayerShape;
 use super::decoder_layer::root_mean_square_norm::weighted_root_mean_square_norm;
 use super::decoder_layer::ternary_projection::lookup_table_projection;
 use super::mil_graph::MilGraph;
-use crate::graph_interface::GraphFeature;
+use crate::graph_interface::{GraphFeature, GraphInterface};
 use crate::weights::shared_lookup_tables::SharedLookupTables;
 
 pub const FINAL_HIDDEN_STATES_NAME: &str = "final_hidden_states";
@@ -43,11 +43,49 @@ pub fn logits_slice_name(slice_index: usize) -> String {
     format!("logits_slice_{slice_index}")
 }
 
+/// Reconstructs the [`GraphInterface`] declared by a pre-compiled vocabulary
+/// head without rebuilding its MIL graph.
+pub fn vocabulary_head_interface(
+    hidden_channels: usize,
+    token_count: usize,
+    vocabulary_size: usize,
+    slice_count: usize,
+) -> Result<GraphInterface, DecoderLayerError> {
+    if slice_count == 0 || !vocabulary_size.is_multiple_of(slice_count) {
+        return Err(DecoderLayerError::NoLexiconSlices);
+    }
+    let slice_token_count = vocabulary_size / slice_count;
+    let inputs = vec![GraphFeature::new(
+        FINAL_HIDDEN_STATES_NAME,
+        hidden_channels,
+        token_count,
+    )?];
+    let mut outputs = Vec::with_capacity(slice_count);
+    for slice_index in 0..slice_count {
+        outputs.push(GraphFeature::new(
+            &logits_slice_name(slice_index),
+            slice_token_count,
+            token_count,
+        )?);
+    }
+    Ok(GraphInterface::new(inputs, outputs)?)
+}
+
 /// Writes the head for `layer_shape.token_count` tokens of the last layer's
 /// output, one `[1, slice tokens, 1, tokens]` output a lexicon slice.
 pub fn vocabulary_head_graph(
     layer_shape: DecoderLayerShape,
     weights: &VocabularyHeadWeights<'_>,
+) -> Result<MilGraph, DecoderLayerError> {
+    vocabulary_head_graph_with_projections(layer_shape, weights, false)
+}
+
+/// Same as [`vocabulary_head_graph`], with a choice of 1x1 convolution or
+/// matmul for the lexicon slice projections.
+pub fn vocabulary_head_graph_with_projections(
+    layer_shape: DecoderLayerShape,
+    weights: &VocabularyHeadWeights<'_>,
+    use_convolution_projections: bool,
 ) -> Result<MilGraph, DecoderLayerError> {
     expect_length(
         "final norm gain",
@@ -58,6 +96,9 @@ pub fn vocabulary_head_graph(
         return Err(DecoderLayerError::NoLexiconSlices);
     }
     let mut graph = MilGraph::new();
+    if use_convolution_projections {
+        graph.use_convolution_projections();
+    }
     let final_hidden_states = graph.input(GraphFeature::new(
         FINAL_HIDDEN_STATES_NAME,
         layer_shape.hidden_channels,

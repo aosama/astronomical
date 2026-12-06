@@ -26,6 +26,21 @@ void astronomical_copy_error(char *error_message, uint32_t capacity, NSString *m
   error_message[capacity - 1] = '\0';
 }
 
+NSString *astronomical_full_error_description(NSError *error, NSString *fallback) {
+  if (error == nil) {
+    return fallback;
+  }
+  NSMutableString *full = [NSMutableString stringWithString:error.localizedDescription ?: fallback];
+  NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
+  while (underlying != nil) {
+    if (underlying.localizedDescription != nil) {
+      [full appendFormat:@" | %@", underlying.localizedDescription];
+    }
+    underlying = underlying.userInfo[NSUnderlyingErrorKey];
+  }
+  return full;
+}
+
 NSError *astronomical_bridge_error(NSString *description) {
   return [NSError errorWithDomain:@"AstronomicalCoreMl"
                              code:1

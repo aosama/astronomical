@@ -124,10 +124,15 @@ fn should_clamp_the_internal_output_default_for_a_small_context() {
 
     let model_config = astronomical_config
         .resolved_model_config("small-model", 2_048)
-        .expect("the internal default should not make a small model undiscoverable");
+        .expect("the internal default should leave prompt room on small-context models");
 
-    assert_eq!(model_config.maximum_output_tokens(), 2_047);
+    assert_eq!(model_config.maximum_output_tokens(), 512);
     assert!(!model_config.has_explicit_maximum_output_tokens());
+
+    let ane_model_config = astronomical_config
+        .resolved_model_config("ane-8k-model", 8_192)
+        .expect("an 8k model should default to a quarter-context reply budget");
+    assert_eq!(ane_model_config.maximum_output_tokens(), 2_048);
 }
 
 #[test]

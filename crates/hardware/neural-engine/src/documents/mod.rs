@@ -11,6 +11,8 @@ pub mod gated_delta_step;
 pub mod mil_graph;
 pub mod mil_graph_operations;
 pub mod mil_graph_shapes;
+pub mod mil_graph_state_operations;
+pub mod mil_multi_function;
 mod mil_operations;
 pub mod mlp;
 pub mod mlp_stages;

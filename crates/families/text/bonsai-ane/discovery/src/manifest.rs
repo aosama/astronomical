@@ -1,0 +1,222 @@
+//! Manifest describing a pre-compiled pure Apple Neural Engine Ternary-Bonsai
+//! model bundle (`astronomical-ane-model.json`).
+//!
+//! All file references inside the manifest are single-segment relative names
+//! within the bundle folder so a packaged model is portable across machines
+//! and contains no local workstation paths.
+
+use std::fs;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+pub const BONSAI_ANE_MANIFEST_FILE_NAME: &str = "astronomical-ane-model.json";
+pub const BONSAI_ANE_FORMAT_VERSION: u32 = 1;
+pub const BONSAI_ANE_ARCHITECTURE: &str = "bonsai_ane";
+
+/// Canonical MIL function name for a chunk's token width.
+#[must_use]
+pub fn function_name_for_width(token_count: usize) -> String {
+    if token_count == 1 {
+        "reply_1".to_owned()
+    } else {
+        format!("prompt_{token_count}")
+    }
+}
+
+/// Decoder layer kind recorded inside each chunk entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BonsaiAneLayerKind {
+    Deltanet,
+    Attention,
+}
+
+/// One pre-compiled multifunction `.mlmodelc` chunk inside the bundle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BonsaiAneChunkEntry {
+    pub file_name: String,
+    pub layer_kinds: Vec<BonsaiAneLayerKind>,
+}
+
+/// Self-describing metadata for a pre-compiled pure-ANE Ternary-Bonsai bundle.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BonsaiAneManifest {
+    pub format_version: u32,
+    pub architecture: String,
+    pub model_name: String,
+    pub hidden_channels: usize,
+    pub intermediate_channels: usize,
+    pub vocabulary_size: usize,
+    pub lexicon_slice_count: usize,
+    pub context_slots: usize,
+    pub rms_norm_epsilon: f32,
+    pub rotation_block_size: usize,
+    pub rotary_pair_count: usize,
+    pub rotary_base: f32,
+    pub deltanet_head_count: usize,
+    pub deltanet_key_dimension: usize,
+    pub deltanet_value_dimension: usize,
+    pub deltanet_conv_kernel_width: usize,
+    pub deltanet_recurrence_chunk_tokens: usize,
+    pub attention_query_heads: usize,
+    pub attention_key_value_heads: usize,
+    pub attention_head_dimension: usize,
+    pub attention_rotary_dimension: usize,
+    pub function_widths: Vec<usize>,
+    pub publish_recurrence_output_for_multi_token: bool,
+    pub output_head_file: String,
+    pub embed_tokens_file: String,
+    pub chunks: Vec<BonsaiAneChunkEntry>,
+}
+
+/// Why a bundle manifest could not be read or accepted.
+#[derive(Debug, Error)]
+pub enum BonsaiAneManifestError {
+    #[error("failed to read or write bundle manifest: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("invalid JSON in bundle manifest: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("unsupported bundle manifest format version {version}")]
+    UnsupportedVersion { version: u32 },
+    #[error("unsupported bundle architecture {architecture}")]
+    UnsupportedArchitecture { architecture: String },
+    #[error("invalid bundle manifest field: {reason}")]
+    InvalidField { reason: &'static str },
+    #[error("unsafe relative path {file_name:?} in bundle manifest")]
+    UnsafeFileName { file_name: String },
+}
+
+impl BonsaiAneManifest {
+    /// Reads and validates `astronomical-ane-model.json` from `bundle_directory`.
+    pub fn read_from_directory(bundle_directory: &Path) -> Result<Self, BonsaiAneManifestError> {
+        let manifest_path = bundle_directory.join(BONSAI_ANE_MANIFEST_FILE_NAME);
+        let manifest_bytes = fs::read(manifest_path)?;
+        let manifest: Self = serde_json::from_slice(&manifest_bytes)?;
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
+    /// Validates and writes `astronomical-ane-model.json` into `bundle_directory`.
+    pub fn write_to_directory(
+        &self,
+        bundle_directory: &Path,
+    ) -> Result<(), BonsaiAneManifestError> {
+        self.validate()?;
+        let manifest_path = bundle_directory.join(BONSAI_ANE_MANIFEST_FILE_NAME);
+        let formatted_json = serde_json::to_string_pretty(self)?;
+        fs::write(manifest_path, formatted_json)?;
+        Ok(())
+    }
+
+    /// Total decoder layers across all pre-compiled chunks.
+    #[must_use]
+    pub fn total_layer_count(&self) -> usize {
+        let mut count = 0;
+        for chunk in &self.chunks {
+            count += chunk.layer_kinds.len();
+        }
+        count
+    }
+
+    /// Checks every numeric invariant and rejects any path traversal or nested
+    /// directory reference inside manifest file names.
+    pub fn validate(&self) -> Result<(), BonsaiAneManifestError> {
+        if self.format_version != BONSAI_ANE_FORMAT_VERSION {
+            return Err(BonsaiAneManifestError::UnsupportedVersion {
+                version: self.format_version,
+            });
+        }
+        if self.architecture != BONSAI_ANE_ARCHITECTURE {
+            return Err(BonsaiAneManifestError::UnsupportedArchitecture {
+                architecture: self.architecture.clone(),
+            });
+        }
+        self.validate_dimensions()?;
+        self.validate_files()?;
+        Ok(())
+    }
+
+    fn validate_dimensions(&self) -> Result<(), BonsaiAneManifestError> {
+        let positive_dimensions = [
+            self.hidden_channels,
+            self.intermediate_channels,
+            self.vocabulary_size,
+            self.lexicon_slice_count,
+            self.context_slots,
+            self.rotary_pair_count,
+            self.deltanet_head_count,
+            self.deltanet_key_dimension,
+            self.deltanet_value_dimension,
+            self.deltanet_recurrence_chunk_tokens,
+            self.attention_query_heads,
+            self.attention_key_value_heads,
+            self.attention_head_dimension,
+            self.attention_rotary_dimension,
+        ];
+        let dimensions_valid = !positive_dimensions.contains(&0)
+            && self.rotation_block_size.is_power_of_two()
+            && self.deltanet_conv_kernel_width > 1;
+        if !dimensions_valid {
+            return Err(BonsaiAneManifestError::InvalidField {
+                reason: "model dimensions must be strictly positive",
+            });
+        }
+        if !self
+            .vocabulary_size
+            .is_multiple_of(self.lexicon_slice_count)
+        {
+            return Err(BonsaiAneManifestError::InvalidField {
+                reason: "vocabulary_size must divide evenly by lexicon_slice_count",
+            });
+        }
+        if !self.function_widths.contains(&1) {
+            return Err(BonsaiAneManifestError::InvalidField {
+                reason: "function_widths must include single-token width 1",
+            });
+        }
+        if self.chunks.is_empty() {
+            return Err(BonsaiAneManifestError::InvalidField {
+                reason: "chunks must contain at least one pre-compiled chunk",
+            });
+        }
+        Ok(())
+    }
+
+    fn validate_files(&self) -> Result<(), BonsaiAneManifestError> {
+        validate_single_segment_name(&self.output_head_file)?;
+        validate_single_segment_name(&self.embed_tokens_file)?;
+        for chunk in &self.chunks {
+            validate_single_segment_name(&chunk.file_name)?;
+            if chunk.layer_kinds.is_empty() {
+                return Err(BonsaiAneManifestError::InvalidField {
+                    reason: "every chunk must list at least one layer",
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_single_segment_name(file_name: &str) -> Result<(), BonsaiAneManifestError> {
+    let is_safe = !file_name.is_empty()
+        && file_name != "."
+        && file_name != ".."
+        && !file_name.contains('/')
+        && !file_name.contains('\\')
+        && !file_name.contains('\0');
+    if !is_safe {
+        return Err(BonsaiAneManifestError::UnsafeFileName {
+            file_name: file_name.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "manifest_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::sample_manifest as sample_manifest_for_tests;

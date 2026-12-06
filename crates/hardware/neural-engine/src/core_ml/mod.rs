@@ -12,6 +12,7 @@ mod graph_program;
 mod native_calls;
 mod prediction;
 mod program;
+mod state;
 mod surfaces;
 mod wired_memory;
 
@@ -22,5 +23,6 @@ pub use graph_placement::{GraphPlacementReport, OperationPlacement};
 pub use graph_program::{CoreMlGraphProgram, GraphLoadPhaseSeconds};
 pub use prediction::PendingPrediction;
 pub use program::CoreMlProgram;
+pub use state::CoreMlState;
 pub use surfaces::LockedOutputSurface;
 pub use wired_memory::{system_wired_bytes, wired_growth_bytes};

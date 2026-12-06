@@ -66,7 +66,7 @@ pub fn amplified_lookup_table_projection(
     Ok(graph.scale(&amplified_projection, 1.0 / SMALL_INPUT_GAIN)?)
 }
 
-/// One contraction part's matmul over its slice of the inputs.
+/// One contraction part's matmul (or 1x1 convolution) over its slice of the inputs.
 fn part_projection(
     graph: &mut MilGraph,
     x: &GraphValue,
@@ -79,6 +79,10 @@ fn part_projection(
         first_input_channel,
         part_tables.input_channels,
     )?;
+    if graph.uses_convolution_projections() {
+        let part_weight = graph.lookup_table_weight(part_tables)?;
+        return Ok(graph.convolution(&part_inputs, &part_weight, [0, 0, 0, 0], 1)?);
+    }
     let part_weight = graph.lookup_table_matrix(part_tables)?;
     channel_major_matmul(graph, &part_weight, &part_inputs)
 }

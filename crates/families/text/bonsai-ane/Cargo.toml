@@ -1,0 +1,33 @@
+[package]
+name = "bonsai-ane"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+# Pure Apple Neural Engine chat family: runs completely without MLX or GPU.
+[package.metadata.astronomical]
+test-lanes = ["integration", "integration-and-rest", "nextest"]
+
+[lints]
+workspace = true
+
+[dependencies]
+bonsai-ane-discovery = { path = "discovery" }
+chat-template = { path = "../../../foundation/chat-template" }
+engine-core = { path = "../../../engine/engine-core" }
+ipc-protocol = { path = "../../../contracts/ipc-protocol" }
+minijinja.workspace = true
+neural-engine = { path = "../../../hardware/neural-engine" }
+serde.workspace = true
+serde_json.workspace = true
+text-generation = { path = "../text-generation" }
+thiserror.workspace = true
+tokenizers.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+ipc-protocol = { path = "../../../contracts/ipc-protocol", features = ["test-support"] }
+tempfile = "=3.27.0"

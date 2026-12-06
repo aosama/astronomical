@@ -10,7 +10,9 @@
 fn main() {
     println!("cargo:rerun-if-changed=native/core_ml_common.h");
     println!("cargo:rerun-if-changed=native/core_ml_common.m");
+    println!("cargo:rerun-if-changed=native/core_ml_graph_internal.h");
     println!("cargo:rerun-if-changed=native/core_ml_graph_bridge.m");
+    println!("cargo:rerun-if-changed=native/core_ml_state_and_placement.m");
     println!("cargo:rerun-if-changed=native/system_wired_memory.c");
     println!("cargo:rerun-if-changed=native/core_ml_unavailable.c");
     // Core ML exists only on macOS. Elsewhere the crate links a bridge that
@@ -29,6 +31,7 @@ fn compile_core_ml_bridge() {
     cc::Build::new()
         .file("native/core_ml_common.m")
         .file("native/core_ml_graph_bridge.m")
+        .file("native/core_ml_state_and_placement.m")
         .file("native/system_wired_memory.c")
         .flag("-fobjc-arc")
         .flag("-fmodules")

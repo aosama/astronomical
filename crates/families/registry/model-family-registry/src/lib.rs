@@ -19,6 +19,10 @@ mod registered_model_families;
 
 // Each family's own names (its constant, file names, folder checks),
 // re-exported so `config` and the daemon keep one path to them.
+pub use bonsai_ane_discovery::{
+    BONSAI_ANE_FAMILY_DESCRIPTION, BONSAI_ANE_MANIFEST_FILE_NAME, BONSAI_ANE_MODEL_FAMILY,
+    BonsaiAneManifest, discover_bonsai_ane_model, recognizes_bonsai_ane_directory,
+};
 pub use clef_discovery::{CLEF_FAMILY_DESCRIPTION, CLEF_MODEL_FAMILY, discover_clef_model};
 pub use flux2_klein_discovery::{
     FLUX2_KLEIN_FAMILY_DESCRIPTION, FLUX2_KLEIN_MLX_4BIT_TRANSFORMER_INDEX_FILE_NAME,

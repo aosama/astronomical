@@ -1,0 +1,27 @@
+[package]
+name = "bonsai-ane-discovery"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+# The test lanes this package runs in. `cargo xtask lane-cargo` builds each
+# lane's command from these declarations, so no alias lists packages by hand.
+[package.metadata.astronomical]
+test-lanes = ["integration", "integration-and-rest", "nextest"]
+
+[lints]
+workspace = true
+
+# How discovery recognizes a pre-compiled pure-ANE Ternary-Bonsai bundle. It
+# builds on model-discovery and links neither MLX nor Core ML.
+[dependencies]
+model-discovery = { path = "../../../../foundation/model-discovery" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "=3.27.0"

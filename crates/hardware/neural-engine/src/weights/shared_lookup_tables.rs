@@ -12,10 +12,30 @@
 use crate::documents::model_interface::ModelDocumentError;
 use crate::weights::half_precision::{f16_bits_to_f32, f32_to_f16_bits};
 
-/// Entries in every table, the only size an 8-bit code can address.
+/// Entries in an 8-bit table.
 pub const LOOKUP_TABLE_ENTRY_COUNT: usize = 256;
 const FP16_BIT_PATTERN_COUNT: usize = 1 << 16;
 const FP16_SIGN_BIT: u16 = 0x8000;
+
+/// Bit width of lookup-table indices supported by Core ML's
+/// `constexpr_lut_to_dense` on the Neural Engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LookupTableBits {
+    Bits4,
+    Bits6,
+    Bits8,
+}
+
+impl LookupTableBits {
+    #[must_use]
+    pub const fn entry_count(self) -> usize {
+        match self {
+            Self::Bits4 => 16,
+            Self::Bits6 => 64,
+            Self::Bits8 => 256,
+        }
+    }
+}
 
 /// Row-major `[output_channels][input_channels]` codes, with one padded table
 /// per `rows_per_table` rows.
@@ -24,6 +44,7 @@ pub struct SharedLookupTables {
     pub output_channels: usize,
     pub input_channels: usize,
     pub rows_per_table: usize,
+    pub code_bits: LookupTableBits,
     pub codes: Vec<u8>,
     pub fp16_tables: Vec<u16>,
     /// Weights whose value moved because their table overflowed.
@@ -35,6 +56,19 @@ pub struct SharedLookupTables {
 struct ValueGroup {
     first_sortable: u16,
     last_sortable: u16,
+    occurrence_count: u64,
+    weighted_sum: f64,
+    is_pinned_zero: bool,
+}
+
+impl ValueGroup {
+    fn weighted_mean(self) -> f64 {
+        if self.is_pinned_zero || self.occurrence_count == 0 {
+            0.0
+        } else {
+            self.weighted_sum / self.occurrence_count as f64
+        }
+    }
 }
 
 /// Reused across tables so a part with thousands of tables allocates once.
@@ -52,20 +86,36 @@ impl SharedLookupTables {
         input_channels: usize,
         rows_per_table: usize,
     ) -> Result<Self, ModelDocumentError> {
+        Self::from_fp16_weights_with_bits(
+            fp16_weights,
+            output_channels,
+            input_channels,
+            rows_per_table,
+            LookupTableBits::Bits8,
+        )
+    }
+
+    pub fn from_fp16_weights_with_bits(
+        fp16_weights: &[u16],
+        output_channels: usize,
+        input_channels: usize,
+        rows_per_table: usize,
+        code_bits: LookupTableBits,
+    ) -> Result<Self, ModelDocumentError> {
         validate_shape(
             fp16_weights.len(),
             output_channels,
             input_channels,
             rows_per_table,
         )?;
+        let entry_count = code_bits.entry_count();
         let mut encoded = Self {
             output_channels,
             input_channels,
             rows_per_table,
+            code_bits,
             codes: vec![0; fp16_weights.len()],
-            fp16_tables: Vec::with_capacity(
-                output_channels / rows_per_table * LOOKUP_TABLE_ENTRY_COUNT,
-            ),
+            fp16_tables: Vec::with_capacity(output_channels / rows_per_table * entry_count),
             merged_weight_count: 0,
         };
         let mut scratch = TableScratch {
@@ -84,6 +134,7 @@ impl SharedLookupTables {
                 table_weights,
                 table_codes,
                 &mut encoded.fp16_tables,
+                entry_count,
                 &mut scratch,
             );
         }
@@ -93,13 +144,12 @@ impl SharedLookupTables {
     /// The fp16 weights the tables reconstruct, row-major.
     #[must_use]
     pub fn reconstructed_fp16(&self) -> Vec<u16> {
+        let entry_count = self.code_bits.entry_count();
         let table_weight_count = self.rows_per_table * self.input_channels;
         let mut reconstructed = Vec::with_capacity(self.codes.len());
         for (weight_index, code) in self.codes.iter().enumerate() {
             let table_index = weight_index / table_weight_count;
-            reconstructed.push(
-                self.fp16_tables[table_index * LOOKUP_TABLE_ENTRY_COUNT + usize::from(*code)],
-            );
+            reconstructed.push(self.fp16_tables[table_index * entry_count + usize::from(*code)]);
         }
         reconstructed
     }
@@ -132,10 +182,15 @@ fn encode_one_table(
     table_weights: &[u16],
     table_codes: &mut [u8],
     fp16_tables: &mut Vec<u16>,
+    entry_count: usize,
     scratch: &mut TableScratch,
 ) -> usize {
     collect_distinct_values(table_weights, scratch);
-    let groups = groups_within_table_capacity(&scratch.distinct_sortable);
+    let groups = groups_within_table_capacity(
+        &scratch.distinct_sortable,
+        &scratch.occurrence_counts,
+        entry_count,
+    );
     let mut merged_weight_count = 0;
     let first_entry = fp16_tables.len();
     for (code, group) in groups.iter().enumerate() {
@@ -151,7 +206,7 @@ fn encode_one_table(
     }
     // Core ML requires every table to hold exactly 2^bits entries; the padding
     // is never indexed because no code reaches it.
-    fp16_tables.resize(first_entry + LOOKUP_TABLE_ENTRY_COUNT, 0);
+    fp16_tables.resize(first_entry + entry_count, 0);
     for (weight_code, fp16_weight) in table_codes.iter_mut().zip(table_weights) {
         *weight_code = scratch.sortable_to_code[usize::from(sortable_fp16(*fp16_weight))];
     }
@@ -180,46 +235,63 @@ fn clear_scratch(scratch: &mut TableScratch) {
     scratch.distinct_sortable.clear();
 }
 
-/// Merges the two closest neighbours until the table has room. Tables overflow
-/// by a few dozen values at most, so a rescan per merge stays cheap and keeps
-/// this simpler than a priority queue.
-fn groups_within_table_capacity(distinct_sortable: &[u16]) -> Vec<ValueGroup> {
+/// Merges neighbouring clusters with the smallest Ward squared-error increase
+/// until the table fits `entry_count`. Exact zero weights stay pinned as their
+/// own cluster so ternary sparsity is never biased by nearby non-zero scales.
+fn groups_within_table_capacity(
+    distinct_sortable: &[u16],
+    occurrence_counts: &[u32],
+    entry_count: usize,
+) -> Vec<ValueGroup> {
     let mut groups = Vec::with_capacity(distinct_sortable.len());
     for sortable_value in distinct_sortable {
+        let count = u64::from(occurrence_counts[usize::from(*sortable_value)]);
+        let numeric_value = f64::from(value_of_sortable(*sortable_value));
         groups.push(ValueGroup {
             first_sortable: *sortable_value,
             last_sortable: *sortable_value,
+            occurrence_count: count,
+            weighted_sum: numeric_value * count as f64,
+            is_pinned_zero: numeric_value == 0.0,
         });
     }
-    while groups.len() > LOOKUP_TABLE_ENTRY_COUNT {
-        let merge_index = closest_neighbour_index(&groups);
-        groups[merge_index].last_sortable = groups[merge_index + 1].last_sortable;
+    while groups.len() > entry_count {
+        let merge_index = lowest_error_merge_index(&groups);
+        let right = groups[merge_index + 1];
+        groups[merge_index].last_sortable = right.last_sortable;
+        groups[merge_index].occurrence_count += right.occurrence_count;
+        groups[merge_index].weighted_sum += right.weighted_sum;
+        groups[merge_index].is_pinned_zero = false;
         groups.remove(merge_index + 1);
     }
     groups
 }
 
-fn closest_neighbour_index(groups: &[ValueGroup]) -> usize {
-    let mut closest_index = 0;
-    let mut closest_gap = f32::INFINITY;
+fn lowest_error_merge_index(groups: &[ValueGroup]) -> usize {
+    let mut best_index = 0;
+    let mut best_cost = f64::INFINITY;
     for (group_index, neighbours) in groups.windows(2).enumerate() {
-        let gap = value_of_sortable(neighbours[1].first_sortable)
-            - value_of_sortable(neighbours[0].last_sortable);
-        if gap < closest_gap {
-            closest_gap = gap;
-            closest_index = group_index;
+        if neighbours[0].is_pinned_zero || neighbours[1].is_pinned_zero {
+            continue;
+        }
+        let left_count = neighbours[0].occurrence_count as f64;
+        let right_count = neighbours[1].occurrence_count as f64;
+        let mean_gap = neighbours[1].weighted_mean() - neighbours[0].weighted_mean();
+        let ward_cost =
+            (left_count * right_count / (left_count + right_count)) * mean_gap * mean_gap;
+        if ward_cost < best_cost {
+            best_cost = ward_cost;
+            best_index = group_index;
         }
     }
-    closest_index
+    best_index
 }
 
 fn group_entry_fp16(group: ValueGroup) -> u16 {
     if group.first_sortable == group.last_sortable {
         return unsortable_fp16(group.first_sortable);
     }
-    let midpoint =
-        (value_of_sortable(group.first_sortable) + value_of_sortable(group.last_sortable)) / 2.0;
-    f32_to_f16_bits(midpoint)
+    f32_to_f16_bits(group.weighted_mean() as f32)
 }
 
 fn value_of_sortable(sortable_value: u16) -> f32 {

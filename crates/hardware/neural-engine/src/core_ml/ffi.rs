@@ -24,6 +24,12 @@ pub struct NativeCoreMlGraphProgram {
     _opaque: [u8; 0],
 }
 
+/// Opaque owner of a Core ML `MLState` instance.
+#[repr(C)]
+pub struct NativeCoreMlState {
+    _opaque: [u8; 0],
+}
+
 unsafe extern "C" {
     pub fn astronomical_core_ml_report_compute_devices(
         report: *mut NativeComputeDeviceReport,
@@ -36,6 +42,28 @@ unsafe extern "C" {
         error_capacity: u32,
     ) -> i32;
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn astronomical_core_ml_graph_load_function(
+        model_path: *const c_char,
+        function_name: *const c_char,
+        compute_units_code: i32,
+        feature_names: *const *const c_char,
+        feature_channels: *const i32,
+        feature_widths: *const i32,
+        input_count: i32,
+        output_count: i32,
+        int32_input_names: *const *const c_char,
+        int32_input_lengths: *const i32,
+        int32_input_count: i32,
+        state_names: *const *const c_char,
+        state_channels: *const i32,
+        state_widths: *const i32,
+        state_count: i32,
+        error_message: *mut c_char,
+        error_capacity: u32,
+    ) -> *mut NativeCoreMlGraphProgram;
+
+    #[cfg(test)]
     pub fn astronomical_core_ml_graph_load(
         model_path: *const c_char,
         compute_units_code: i32,
@@ -53,6 +81,58 @@ unsafe extern "C" {
         input_index: i32,
         fp16_values: *const u16,
         element_count: u64,
+    ) -> i32;
+
+    pub fn astronomical_core_ml_graph_write_int32_input(
+        program: *mut NativeCoreMlGraphProgram,
+        int32_input_index: i32,
+        int32_values: *const i32,
+        element_count: u64,
+    ) -> i32;
+
+    pub fn astronomical_core_ml_graph_alias_input_to_output(
+        consumer: *mut NativeCoreMlGraphProgram,
+        consumer_input_index: i32,
+        producer: *const NativeCoreMlGraphProgram,
+        producer_output_index: i32,
+    ) -> i32;
+
+    pub fn astronomical_core_ml_state_create(
+        program: *const NativeCoreMlGraphProgram,
+        error_message: *mut c_char,
+        error_capacity: u32,
+    ) -> *mut NativeCoreMlState;
+
+    pub fn astronomical_core_ml_state_zero(
+        state: *mut NativeCoreMlState,
+        state_names: *const *const c_char,
+        state_count: i32,
+    ) -> i32;
+
+    pub fn astronomical_core_ml_state_read_fp16(
+        state: *const NativeCoreMlState,
+        state_name: *const c_char,
+        fp16_values: *mut u16,
+        channel_count: i32,
+        width: i32,
+    ) -> i32;
+
+    pub fn astronomical_core_ml_state_write_fp16(
+        state: *mut NativeCoreMlState,
+        state_name: *const c_char,
+        fp16_values: *const u16,
+        channel_count: i32,
+        width: i32,
+    ) -> i32;
+
+    pub fn astronomical_core_ml_state_release(state: *mut NativeCoreMlState);
+
+    pub fn astronomical_core_ml_graph_predict_with_state(
+        program: *mut NativeCoreMlGraphProgram,
+        state: *mut NativeCoreMlState,
+        elapsed_nanoseconds: *mut u64,
+        error_message: *mut c_char,
+        error_capacity: u32,
     ) -> i32;
 
     pub fn astronomical_core_ml_graph_read_output(
