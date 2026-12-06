@@ -13,7 +13,8 @@ use tokio::sync::oneshot;
 
 use crate::inference_engine::{
     EngineGenerationStart, EngineLoadResult, GeneratedToken, GenerationFinalization,
-    InferenceEngine, InferenceEngineError, MlxInferenceExecution,
+    InferenceEngine, InferenceEngineError, LoadProgressReporter, LoadProgressUpdate,
+    MlxInferenceExecution,
 };
 use crate::memory::telemetry::MlxMemoryLimitAdjustment;
 use crate::memory::telemetry::MlxMemoryTelemetry;
@@ -84,8 +85,18 @@ where
     type Request = Execution::Request;
 
     async fn load(&mut self) -> Result<EngineLoadResult, InferenceEngineError> {
+        self.load_with_progress(None).await
+    }
+
+    async fn load_with_progress(
+        &mut self,
+        progress_sender: Option<tokio::sync::mpsc::UnboundedSender<LoadProgressUpdate>>,
+    ) -> Result<EngineLoadResult, InferenceEngineError> {
         let (completion_sender, completion_receiver) = oneshot::channel();
-        self.send_command(MlxInferenceCommand::Load(completion_sender))?;
+        self.send_command(MlxInferenceCommand::Load {
+            completion_sender,
+            progress_sender,
+        })?;
         receive_owner_result(completion_receiver).await
     }
 
@@ -229,7 +240,10 @@ enum MlxInferenceCommand<Execution>
 where
     Execution: MlxInferenceExecution,
 {
-    Load(OwnerResultSender<EngineLoadResult>),
+    Load {
+        completion_sender: OwnerResultSender<EngineLoadResult>,
+        progress_sender: Option<tokio::sync::mpsc::UnboundedSender<LoadProgressUpdate>>,
+    },
     StartGeneration {
         inference_request: Execution::Request,
         completion_sender: OwnerResultSender<EngineGenerationStart>,
@@ -281,8 +295,14 @@ fn run_mlx_owner<Execution>(
 {
     while let Ok(inference_command) = command_receiver.recv() {
         match inference_command {
-            MlxInferenceCommand::Load(completion_sender) => {
-                let _receiver_was_dropped = completion_sender.send(execution.load()).is_err();
+            MlxInferenceCommand::Load {
+                completion_sender,
+                progress_sender,
+            } => {
+                let reporter = LoadProgressReporter::from_optional_sender(progress_sender);
+                let _receiver_was_dropped = completion_sender
+                    .send(execution.load_with_progress(&reporter))
+                    .is_err();
             }
             MlxInferenceCommand::StartGeneration {
                 inference_request,
@@ -373,7 +393,7 @@ fn serve_maintenance_command<Execution>(
         }
         // `run_mlx_owner` serves these itself. Named rather than a catch-all, so a new
         // command cannot be silently ignored here.
-        MlxInferenceCommand::Load(_)
+        MlxInferenceCommand::Load { .. }
         | MlxInferenceCommand::StartGeneration { .. }
         | MlxInferenceCommand::DecodeNextToken { .. }
         | MlxInferenceCommand::InjectInputTokens { .. }

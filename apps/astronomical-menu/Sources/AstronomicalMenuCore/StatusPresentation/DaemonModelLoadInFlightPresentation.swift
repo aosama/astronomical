@@ -9,11 +9,45 @@ extension DaemonStatusDocument.ModelLoadInFlight {
     return "Loading \(modelIdentifier)"
   }
 
-  var menuBarTitle: String { "Loading model" }
+  /// Fraction of discrete load units completed when the engine reports them.
+  var completionFraction: Double? {
+    guard let completedUnits, let totalUnits, totalUnits > 0 else { return nil }
+    let clampedCompletedUnits = min(max(completedUnits, 0), totalUnits)
+    return Double(clampedCompletedUnits) / Double(totalUnits)
+  }
+
+  var completionPercentage: Int? {
+    guard let completionFraction else { return nil }
+    return Int((completionFraction * 100).rounded(.down))
+  }
+
+  var hasDeterminateProgress: Bool { completionFraction != nil }
+
+  var menuBarTitle: String {
+    guard let completionPercentage else { return "Loading model" }
+    return "Loading \(steadyWidthCount(completionPercentage, minimumDigitCount: 2))%"
+  }
+
   var phaseTitle: String { "Loading" }
-  var flightTitle: String { "Loading the model" }
-  var progressTitle: String { "Loading the model" }
+
+  var flightTitle: String {
+    guard let completionPercentage else { return "Loading the model" }
+    return "Loading the model · \(completionPercentage)%"
+  }
+
+  var progressTitle: String {
+    guard let completionPercentage, let completedUnits, let totalUnits, totalUnits > 0 else {
+      return "Loading the model"
+    }
+    let clampedCompletedUnits = min(max(completedUnits, 0), totalUnits)
+    return "\(completionPercentage)% · \(clampedCompletedUnits) / \(totalUnits)"
+  }
+
   var elapsedTimeMetricTitle: String { "Elapsed" }
-  // A load reports no clock, and a frozen "0.0 s" would read as a stuck load.
-  var elapsedTimeTitle: String { "In progress" }
+
+  // A load without progress reports no clock, and a frozen "0.0 s" would read as stuck.
+  var elapsedTimeTitle: String {
+    guard let elapsedMilliseconds, elapsedMilliseconds >= 0 else { return "In progress" }
+    return String(format: "%.1f s", Double(elapsedMilliseconds) / 1_000)
+  }
 }

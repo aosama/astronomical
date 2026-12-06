@@ -12,6 +12,54 @@ use crate::memory::telemetry::MlxMemoryLimitAdjustment;
 use crate::memory::telemetry::MlxMemoryTelemetry;
 pub use memory_policy::telemetry::ExpertResidencyTelemetry;
 
+/// Incremental progress emitted by an engine while loading weights or compiling programs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadProgressUpdate {
+    pub completed_units: u32,
+    pub total_units: u32,
+    pub elapsed_millis: u64,
+}
+
+/// Optional non-blocking sink handed to [`MlxInferenceExecution::load_with_progress`].
+#[derive(Clone, Default)]
+pub struct LoadProgressReporter {
+    sender: Option<tokio::sync::mpsc::UnboundedSender<LoadProgressUpdate>>,
+}
+
+impl LoadProgressReporter {
+    #[must_use]
+    pub fn from_optional_sender(
+        sender: Option<tokio::sync::mpsc::UnboundedSender<LoadProgressUpdate>>,
+    ) -> Self {
+        Self { sender }
+    }
+
+    /// Creates a connected reporter and receiver pair for observing load progress updates.
+    #[must_use]
+    pub fn channel() -> (
+        Self,
+        tokio::sync::mpsc::UnboundedReceiver<LoadProgressUpdate>,
+    ) {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        (
+            Self {
+                sender: Some(sender),
+            },
+            receiver,
+        )
+    }
+
+    pub fn report(&self, completed_units: u32, total_units: u32, elapsed_millis: u64) {
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(LoadProgressUpdate {
+                completed_units,
+                total_units,
+                elapsed_millis,
+            });
+        }
+    }
+}
+
 /// Asynchronous inference-engine contract that keeps runtime-affine work off Tokio threads.
 pub trait InferenceEngine {
     /// Architecture-specific prepared input accepted by this engine.
@@ -21,6 +69,15 @@ pub trait InferenceEngine {
     fn load(
         &mut self,
     ) -> impl Future<Output = Result<EngineLoadResult, InferenceEngineError>> + Send;
+
+    /// Loads engine resources while optionally streaming discrete load progress updates.
+    fn load_with_progress(
+        &mut self,
+        progress_sender: Option<tokio::sync::mpsc::UnboundedSender<LoadProgressUpdate>>,
+    ) -> impl Future<Output = Result<EngineLoadResult, InferenceEngineError>> + Send {
+        drop(progress_sender);
+        self.load()
+    }
 
     /// Creates one engine-side request after prompt preprocessing and capacity reservation.
     fn start_generation(
@@ -117,6 +174,14 @@ pub trait MlxInferenceExecution: 'static {
 
     /// Loads model resources on the owning MLX thread.
     fn load(&mut self) -> Result<EngineLoadResult, InferenceEngineError>;
+
+    /// Loads model resources while reporting discrete progress ticks.
+    fn load_with_progress(
+        &mut self,
+        _progress: &LoadProgressReporter,
+    ) -> Result<EngineLoadResult, InferenceEngineError> {
+        self.load()
+    }
 
     /// Starts one prepared request.
     fn start_generation(

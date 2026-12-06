@@ -2,11 +2,14 @@
 //! reconstructing every chunk's Core ML interface from `astronomical-ane-model.json`.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Instant;
 
 use bonsai_ane_discovery::{
     BonsaiAneChunkEntry, BonsaiAneLayerKind, BonsaiAneManifest, BonsaiAneManifestError,
     BonsaiAneVisionManifest, function_name_for_width,
 };
+use engine_core::inference_engine::LoadProgressReporter;
 use neural_engine::core_ml::{CoreMlComputeUnits, CoreMlGraphProgram, CoreMlProgramError};
 use neural_engine::decoder_run::packed_ternary_lexicon::{
     PackedTernaryLexicon, PackedTernaryLexiconError,
@@ -52,6 +55,44 @@ pub struct LoadedBonsaiAneModel {
     pub vision_encoder: Option<VisionEncoderRunner>,
 }
 
+/// Tracks completed bundle-loading units across parallel Core ML loader threads
+/// so the daemon and menu bar can display live percentage progress during cold
+/// `coreml_model_cache` specialization.
+struct BundleLoadProgress<'a> {
+    reporter: Option<&'a LoadProgressReporter>,
+    completed_units: AtomicU32,
+    total_units: u32,
+    started_at: Instant,
+}
+
+impl<'a> BundleLoadProgress<'a> {
+    fn new(reporter: Option<&'a LoadProgressReporter>, total_units: u32) -> Self {
+        Self {
+            reporter,
+            completed_units: AtomicU32::new(0),
+            total_units,
+            started_at: Instant::now(),
+        }
+    }
+
+    fn emit_started(&self) {
+        self.emit(0);
+    }
+
+    fn mark_unit_completed(&self) {
+        let completed_units = self.completed_units.fetch_add(1, Ordering::AcqRel) + 1;
+        self.emit(completed_units);
+    }
+
+    fn emit(&self, completed_units: u32) {
+        if let Some(reporter) = self.reporter {
+            let elapsed_millis =
+                u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            reporter.report(completed_units, self.total_units, elapsed_millis);
+        }
+    }
+}
+
 /// Loads the single-token (`reply_1`) function of every chunk, the vocabulary
 /// output head, and `embed_tokens.bin` in parallel across threads. Multi-token
 /// prompt buckets (`prompt_128`, `prompt_32`, ...) and `vision_tower.mlmodelc`
@@ -60,44 +101,23 @@ pub struct LoadedBonsaiAneModel {
 pub fn load_bonsai_ane_bundle(
     bundle_directory: &Path,
 ) -> Result<LoadedBonsaiAneModel, BonsaiAneLoadError> {
-    let manifest = BonsaiAneManifest::read_from_directory(bundle_directory)?;
-    let (chunks, output_head, lexicon) = std::thread::scope(|scope| {
-        let mut reply_handles = Vec::with_capacity(manifest.chunks.len());
-        for chunk_entry in &manifest.chunks {
-            let chunk_manifest = &manifest;
-            reply_handles.push(
-                scope.spawn(move || {
-                    load_reply_bucket(bundle_directory, chunk_manifest, chunk_entry)
-                }),
-            );
-        }
-        let head_manifest = &manifest;
-        let head_handle = scope.spawn(move || load_output_head(bundle_directory, head_manifest));
-        let lexicon_path = bundle_directory.join(&manifest.embed_tokens_file);
-        let lexicon_result = PackedTernaryLexicon::read_from_file(&lexicon_path);
+    load_bonsai_ane_bundle_with_progress(bundle_directory, None)
+}
 
-        let mut loaded_chunks = Vec::with_capacity(manifest.chunks.len());
-        for (chunk_entry, handle) in manifest.chunks.iter().zip(reply_handles) {
-            let reply_bucket = handle.join().expect("chunk loader thread panicked")?;
-            let mut buckets = Vec::with_capacity(manifest.function_widths.len());
-            buckets.push(reply_bucket);
-            for &token_count in &manifest.function_widths {
-                if token_count == 1 {
-                    continue;
-                }
-                buckets.push(build_lazy_bucket(
-                    bundle_directory,
-                    &manifest,
-                    chunk_entry,
-                    token_count,
-                )?);
-            }
-            loaded_chunks.push(StatefulChunk::new(buckets)?);
-        }
-        let head = head_handle.join().expect("head loader thread panicked")?;
-        let lexicon = lexicon_result?;
-        Ok::<_, BonsaiAneLoadError>((loaded_chunks, head, lexicon))
-    })?;
+/// Loads a pre-compiled pure-ANE bundle while reporting each completed parallel
+/// unit (`embed_tokens.bin`, each chunk's `reply_1`, and `output_head`) to
+/// `progress` when provided.
+pub fn load_bonsai_ane_bundle_with_progress(
+    bundle_directory: &Path,
+    progress: Option<&LoadProgressReporter>,
+) -> Result<LoadedBonsaiAneModel, BonsaiAneLoadError> {
+    let manifest = BonsaiAneManifest::read_from_directory(bundle_directory)?;
+    let total_units = u32::try_from(manifest.chunks.len().saturating_add(2)).unwrap_or(u32::MAX);
+    let load_progress = BundleLoadProgress::new(progress, total_units);
+    load_progress.emit_started();
+
+    let (chunks, output_head, lexicon) =
+        load_bundle_components(bundle_directory, &manifest, &load_progress)?;
     let stack_config = StatefulStackConfig {
         hidden_channels: manifest.hidden_channels,
         lexicon_slice_count: manifest.lexicon_slice_count,
@@ -116,6 +136,69 @@ pub fn load_bonsai_ane_bundle(
         lexicon,
         vision_encoder,
     })
+}
+
+fn load_bundle_components(
+    bundle_directory: &Path,
+    manifest: &BonsaiAneManifest,
+    load_progress: &BundleLoadProgress<'_>,
+) -> Result<(Vec<StatefulChunk>, CoreMlGraphProgram, PackedTernaryLexicon), BonsaiAneLoadError> {
+    std::thread::scope(|scope| {
+        let mut reply_handles = Vec::with_capacity(manifest.chunks.len());
+        for chunk_entry in &manifest.chunks {
+            reply_handles.push(scope.spawn(move || {
+                let reply_bucket = load_reply_bucket(bundle_directory, manifest, chunk_entry)?;
+                load_progress.mark_unit_completed();
+                Ok::<_, BonsaiAneLoadError>(reply_bucket)
+            }));
+        }
+        let head_handle = scope.spawn(move || {
+            let head_program = load_output_head(bundle_directory, manifest)?;
+            load_progress.mark_unit_completed();
+            Ok::<_, BonsaiAneLoadError>(head_program)
+        });
+        let lexicon_path = bundle_directory.join(&manifest.embed_tokens_file);
+        let loaded_lexicon = PackedTernaryLexicon::read_from_file(&lexicon_path);
+        if loaded_lexicon.is_ok() {
+            load_progress.mark_unit_completed();
+        }
+
+        let mut loaded_chunks = Vec::with_capacity(manifest.chunks.len());
+        for (chunk_entry, handle) in manifest.chunks.iter().zip(reply_handles) {
+            let reply_bucket = handle.join().expect("chunk loader thread panicked")?;
+            loaded_chunks.push(assemble_stateful_chunk(
+                bundle_directory,
+                manifest,
+                chunk_entry,
+                reply_bucket,
+            )?);
+        }
+        let output_head = head_handle.join().expect("head loader thread panicked")?;
+        let lexicon = loaded_lexicon?;
+        Ok((loaded_chunks, output_head, lexicon))
+    })
+}
+
+fn assemble_stateful_chunk(
+    bundle_directory: &Path,
+    manifest: &BonsaiAneManifest,
+    chunk_entry: &BonsaiAneChunkEntry,
+    reply_bucket: StatefulChunkBucket,
+) -> Result<StatefulChunk, BonsaiAneLoadError> {
+    let mut buckets = Vec::with_capacity(manifest.function_widths.len());
+    buckets.push(reply_bucket);
+    for &token_count in &manifest.function_widths {
+        if token_count == 1 {
+            continue;
+        }
+        buckets.push(build_lazy_bucket(
+            bundle_directory,
+            manifest,
+            chunk_entry,
+            token_count,
+        )?);
+    }
+    Ok(StatefulChunk::new(buckets)?)
 }
 
 fn open_vision_encoder(
@@ -252,5 +335,44 @@ fn attention_shape_from_manifest(manifest: &BonsaiAneManifest) -> AttentionMixer
         head_dimension: manifest.attention_head_dimension,
         rotary_dimension: manifest.attention_rotary_dimension,
         context_token_count: manifest.context_slots,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{BundleLoadProgress, load_bonsai_ane_bundle_with_progress};
+    use engine_core::inference_engine::LoadProgressReporter;
+
+    #[test]
+    fn should_emit_monotonic_bundle_load_progress_units() {
+        let (reporter, mut progress_receiver) = LoadProgressReporter::channel();
+        let tracker = BundleLoadProgress::new(Some(&reporter), 4);
+
+        tracker.emit_started();
+        tracker.mark_unit_completed();
+        tracker.mark_unit_completed();
+
+        let mut completed_counts = Vec::new();
+        while let Ok(progress_update) = progress_receiver.try_recv() {
+            assert_eq!(progress_update.total_units, 4);
+            completed_counts.push(progress_update.completed_units);
+        }
+        assert_eq!(completed_counts, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn should_allow_progress_tracking_without_a_reporter() {
+        let tracker = BundleLoadProgress::new(None, 2);
+        tracker.emit_started();
+        tracker.mark_unit_completed();
+        tracker.mark_unit_completed();
+    }
+
+    #[test]
+    fn should_fail_cleanly_when_bundle_directory_is_missing() {
+        let missing_bundle = Path::new("/nonexistent/bonsai-ane-bundle");
+        assert!(load_bonsai_ane_bundle_with_progress(missing_bundle, None).is_err());
     }
 }

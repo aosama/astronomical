@@ -1,15 +1,20 @@
-//! Tells the daemon a load has started, so its status can name the model during a
-//! wait that can otherwise read as nothing happening.
+//! Tells the daemon a load has started and forwards discrete progress updates
+//! so the menu bar and popover show live completion percentage and elapsed time.
 
+use std::time::{Duration, Instant};
+
+use engine_core::inference_engine::{EngineLoadResult, LoadProgressUpdate};
 use ipc_protocol::{ModelLoadInFlight, ProtocolWriter, WorkerEvent};
 use tokio::io::AsyncWrite;
+use tokio::sync::mpsc::unbounded_channel;
 
 use super::support::WorkerRuntimeError;
+use crate::InferenceEngine;
+
+const LOAD_ELAPSED_HEARTBEAT: Duration = Duration::from_secs(1);
 
 /// Tells the daemon a load has begun, before the first byte is read, so the
-/// status surface shows the model as loading at once. The initial load and a
-/// requested swap are the only loads a worker makes, and both happen between
-/// requests.
+/// status surface shows the model as loading at once.
 pub(super) async fn announce_load_started<WriteTransport>(
     model_id: Option<&str>,
     event_writer: &mut ProtocolWriter<WriteTransport>,
@@ -17,16 +22,93 @@ pub(super) async fn announce_load_started<WriteTransport>(
 where
     WriteTransport: AsyncWrite + Unpin,
 {
-    let opening_report = match model_id {
-        Some(model_id) => ModelLoadInFlight::for_model(model_id),
-        None => ModelLoadInFlight::unnamed(),
-    };
+    let opening_report = base_load_report(model_id);
     event_writer
         .send_event(&WorkerEvent::ModelLoadInFlight {
             model_load_in_flight: opening_report,
         })
         .await?;
     Ok(())
+}
+
+/// Announces load start, runs `engine.load_with_progress`, and forwards every
+/// discrete completion tick plus a 1-second elapsed heartbeat to the daemon.
+pub(super) async fn load_engine_reporting_progress<Engine, WriteTransport>(
+    engine: &mut Engine,
+    model_id: Option<&str>,
+    event_writer: &mut ProtocolWriter<WriteTransport>,
+) -> Result<Result<EngineLoadResult, crate::InferenceEngineError>, WorkerRuntimeError>
+where
+    Engine: InferenceEngine,
+    WriteTransport: AsyncWrite + Unpin,
+{
+    announce_load_started(model_id, event_writer).await?;
+    let load_started_at = Instant::now();
+    let (progress_sender, mut progress_receiver) = unbounded_channel::<LoadProgressUpdate>();
+    let load_future = engine.load_with_progress(Some(progress_sender));
+    tokio::pin!(load_future);
+
+    let mut heartbeat = tokio::time::interval(LOAD_ELAPSED_HEARTBEAT);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let _ = heartbeat.tick().await;
+    let mut latest_progress: Option<LoadProgressUpdate> = None;
+    let mut progress_channel_closed = false;
+
+    loop {
+        tokio::select! {
+            biased;
+            maybe_progress_update = progress_receiver.recv(), if !progress_channel_closed => {
+                match maybe_progress_update {
+                    Some(progress_update) => {
+                        latest_progress = Some(progress_update);
+                        send_progress_report(model_id, progress_update, event_writer).await?;
+                    }
+                    None => progress_channel_closed = true,
+                }
+            }
+            load_outcome = &mut load_future => {
+                while let Ok(progress_update) = progress_receiver.try_recv() {
+                    send_progress_report(model_id, progress_update, event_writer).await?;
+                }
+                return Ok(load_outcome);
+            }
+            _ = heartbeat.tick(), if latest_progress.is_some() => {
+                if let Some(mut progress_update) = latest_progress {
+                    progress_update.elapsed_millis =
+                        u64::try_from(load_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    send_progress_report(model_id, progress_update, event_writer).await?;
+                }
+            }
+        }
+    }
+}
+
+async fn send_progress_report<WriteTransport>(
+    model_id: Option<&str>,
+    progress_update: LoadProgressUpdate,
+    event_writer: &mut ProtocolWriter<WriteTransport>,
+) -> Result<(), WorkerRuntimeError>
+where
+    WriteTransport: AsyncWrite + Unpin,
+{
+    let progress_report = base_load_report(model_id).with_progress(
+        progress_update.completed_units,
+        progress_update.total_units,
+        progress_update.elapsed_millis,
+    );
+    event_writer
+        .send_event(&WorkerEvent::ModelLoadInFlight {
+            model_load_in_flight: progress_report,
+        })
+        .await?;
+    Ok(())
+}
+
+fn base_load_report(model_id: Option<&str>) -> ModelLoadInFlight {
+    match model_id {
+        Some(model_id) => ModelLoadInFlight::for_model(model_id),
+        None => ModelLoadInFlight::unnamed(),
+    }
 }
 
 #[cfg(test)]

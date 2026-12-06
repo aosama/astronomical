@@ -16,7 +16,7 @@ use ipc_protocol::{NeuralEnginePrefillStatus, RequestId, WorkerEvent};
 
 use super::contract::{
     EngineGenerationStart, GeneratedToken, GenerationFinalization, InferenceEngine,
-    PreparedInferenceRequest,
+    LoadProgressUpdate, PreparedInferenceRequest,
 };
 use super::{EngineLoadResult, InferenceEngineError};
 use crate::memory::telemetry::{MlxMemoryLimitAdjustment, MlxMemoryTelemetry};
@@ -28,6 +28,11 @@ pub type EngineFuture<'engine, Output> =
 /// `InferenceEngine` with boxed futures, so it can be a trait object.
 pub trait DynInferenceEngine<Request>: Send {
     fn load_boxed(&mut self) -> EngineFuture<'_, EngineLoadResult>;
+
+    fn load_with_progress_boxed(
+        &mut self,
+        progress_sender: Option<tokio::sync::mpsc::UnboundedSender<LoadProgressUpdate>>,
+    ) -> EngineFuture<'_, EngineLoadResult>;
 
     fn start_generation_boxed(
         &mut self,
@@ -75,6 +80,13 @@ where
 {
     fn load_boxed(&mut self) -> EngineFuture<'_, EngineLoadResult> {
         Box::pin(self.load())
+    }
+
+    fn load_with_progress_boxed(
+        &mut self,
+        progress_sender: Option<tokio::sync::mpsc::UnboundedSender<LoadProgressUpdate>>,
+    ) -> EngineFuture<'_, EngineLoadResult> {
+        Box::pin(self.load_with_progress(progress_sender))
     }
 
     fn start_generation_boxed(
@@ -146,6 +158,13 @@ where
         &mut self,
     ) -> impl Future<Output = Result<EngineLoadResult, InferenceEngineError>> + Send {
         self.as_mut().load_boxed()
+    }
+
+    fn load_with_progress(
+        &mut self,
+        progress_sender: Option<tokio::sync::mpsc::UnboundedSender<LoadProgressUpdate>>,
+    ) -> impl Future<Output = Result<EngineLoadResult, InferenceEngineError>> + Send {
+        self.as_mut().load_with_progress_boxed(progress_sender)
     }
 
     fn start_generation(

@@ -170,11 +170,11 @@ extension DaemonStatusDocument {
 
   /// Whether the popover draws its progress bar. It does when there is a
   /// completion fraction, and while idle, where an empty bar keeps the section
-  /// readable. It does not during a model load, an astro SSD prompt cache restore, a
-  /// generation against the default budget, or an image phase other than
-  /// denoising: the Flight and Progress rows describe those instead.
+  /// readable. It does not during an unmeasured model load, an astro SSD prompt
+  /// cache restore, a generation against the default budget, or an image phase
+  /// other than denoising: the Flight and Progress rows describe those instead.
   var showsProgressBar: Bool {
-    if isLoadingModel { return false }
+    if let modelLoadInFlight { return modelLoadInFlight.hasDeterminateProgress }
     if isRestoringAstroSsdPromptCache { return false }
     guard let progress else { return true }
     // A generation against the endpoint's default budget has no meaningful
@@ -186,6 +186,11 @@ extension DaemonStatusDocument {
   }
 
   var progressCompletedUnitCount: UInt32 {
+    if let modelLoadInFlight, modelLoadInFlight.hasDeterminateProgress,
+      let completedUnits = modelLoadInFlight.completedUnits
+    {
+      return UInt32(max(0, completedUnits))
+    }
     guard let progress else { return 0 }
     if progress.isCountedInLayers, let completedLayerCount = progress.completedLayerCount {
       return completedLayerCount
@@ -193,6 +198,11 @@ extension DaemonStatusDocument {
     return progress.completedUnitCount
   }
   var progressTotalUnitCount: UInt32 {
+    if let modelLoadInFlight, modelLoadInFlight.hasDeterminateProgress,
+      let totalUnits = modelLoadInFlight.totalUnits
+    {
+      return UInt32(max(1, totalUnits))
+    }
     guard let progress else { return 1 }
     if progress.isCountedInLayers, let totalLayerCount = progress.totalLayerCount {
       return max(1, totalLayerCount)

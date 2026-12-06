@@ -9,7 +9,7 @@ use ipc_protocol::{
 };
 use tokio::io::AsyncWrite;
 
-use super::load_announcement::announce_load_started;
+use super::load_announcement::load_engine_reporting_progress;
 use super::support::{ModelFactory, ModelFactoryRuntime, WorkerRuntimeError};
 use super::{EngineBackedWorker, LoadedModel, LoadedRuntime};
 use crate::model_generation_processor::ModelGenerationProcessor;
@@ -26,8 +26,10 @@ where
     Engine: InferenceEngine,
     WriteTransport: AsyncWrite + Unpin,
 {
-    announce_load_started(Some(model_configuration.model_id()), event_writer).await?;
-    match engine.load().await {
+    let load_outcome =
+        load_engine_reporting_progress(engine, Some(model_configuration.model_id()), event_writer)
+            .await?;
+    match load_outcome {
         Ok(engine_load_result) => Ok(engine_load_result),
         Err(engine_error) => {
             tracing::error!(model_directory = ?model_configuration.model_id(), error = %engine_error, "model engine load failed after swap creation");
