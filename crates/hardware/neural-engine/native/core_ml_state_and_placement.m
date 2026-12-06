@@ -1,0 +1,311 @@
+// Core ML persistent MLState lifecycle, stateful prediction, and MLComputePlan
+// placement reporting for `AstronomicalGraphProgram`.
+
+#import "core_ml_graph_internal.h"
+
+#import <string.h>
+
+void *astronomical_core_ml_state_create(const void *program_handle, char *error_message,
+                                        uint32_t error_capacity) {
+  if (program_handle == NULL) {
+    astronomical_copy_error(error_message, error_capacity, @"program handle is null");
+    return NULL;
+  }
+  @autoreleasepool {
+    if (@available(macOS 15.0, *)) {
+      AstronomicalGraphProgram *program = (__bridge AstronomicalGraphProgram *)program_handle;
+      MLState *state = [program.model newState];
+      if (state == nil) {
+        astronomical_copy_error(error_message, error_capacity,
+                                @"failed to allocate Core ML model state");
+        return NULL;
+      }
+      return (__bridge_retained void *)state;
+    }
+    astronomical_copy_error(error_message, error_capacity, @"Core ML state requires macOS 15");
+    return NULL;
+  }
+}
+
+int32_t astronomical_core_ml_state_zero(void *state_handle, const char *const *state_names,
+                                        int32_t state_count) {
+  if (state_handle == NULL || (state_count > 0 && state_names == NULL) || state_count < 0) {
+    return -1;
+  }
+  @autoreleasepool {
+    if (@available(macOS 15.0, *)) {
+      MLState *state = (__bridge MLState *)state_handle;
+      for (int32_t state_index = 0; state_index < state_count; state_index++) {
+        if (state_names[state_index] == NULL) {
+          return -1;
+        }
+        NSString *name = [NSString stringWithUTF8String:state_names[state_index]];
+        if (name == nil) {
+          return -1;
+        }
+        [state getMultiArrayForStateNamed:name
+                                  handler:^(MLMultiArray *buffer) {
+                                    [buffer getMutableBytesWithHandler:^(
+                                                void *mutable_bytes, NSInteger size,
+                                                NSArray<NSNumber *> *strides) {
+                                      (void)strides;
+                                      if (mutable_bytes != NULL && size > 0) {
+                                        memset(mutable_bytes, 0, (size_t)size);
+                                      }
+                                    }];
+                                  }];
+      }
+      return 0;
+    }
+    return -1;
+  }
+}
+
+int32_t astronomical_core_ml_state_read_fp16(const void *state_handle, const char *state_name,
+                                             uint16_t *fp16_values, int32_t channel_count,
+                                             int32_t width) {
+  if (state_handle == NULL || state_name == NULL || fp16_values == NULL || channel_count <= 0
+      || width <= 0) {
+    return -1;
+  }
+  @autoreleasepool {
+    if (@available(macOS 15.0, *)) {
+      MLState *state = (__bridge MLState *)state_handle;
+      NSString *name = [NSString stringWithUTF8String:state_name];
+      if (name == nil) {
+        return -1;
+      }
+      __block int32_t status = 0;
+      [state getMultiArrayForStateNamed:name
+                                handler:^(MLMultiArray *buffer) {
+                                  if (buffer.shape.count != 4 || buffer.shape[0].intValue != 1
+                                      || buffer.shape[1].intValue != channel_count
+                                      || buffer.shape[2].intValue != 1
+                                      || buffer.shape[3].intValue != width
+                                      || buffer.dataType != MLMultiArrayDataTypeFloat16) {
+                                    status = -1;
+                                    return;
+                                  }
+                                  NSInteger channel_stride = buffer.strides[1].integerValue;
+                                  NSInteger column_stride = buffer.strides[3].integerValue;
+                                  [buffer getBytesWithHandler:^(const void *bytes, NSInteger size) {
+                                    (void)size;
+                                    const uint16_t *source = (const uint16_t *)bytes;
+                                    for (int32_t row = 0; row < channel_count; row++) {
+                                      const uint16_t *source_row =
+                                          source + (size_t)row * (size_t)channel_stride;
+                                      uint16_t *dest_row = fp16_values + (size_t)row * (size_t)width;
+                                      if (column_stride == 1) {
+                                        memcpy(dest_row, source_row,
+                                               (size_t)width * sizeof(uint16_t));
+                                      } else {
+                                        for (int32_t col = 0; col < width; col++) {
+                                          dest_row[col] =
+                                              source_row[(size_t)col * (size_t)column_stride];
+                                        }
+                                      }
+                                    }
+                                  }];
+                                }];
+      return status;
+    }
+    return -1;
+  }
+}
+
+int32_t astronomical_core_ml_state_write_fp16(void *state_handle, const char *state_name,
+                                              const uint16_t *fp16_values, int32_t channel_count,
+                                              int32_t width) {
+  if (state_handle == NULL || state_name == NULL || fp16_values == NULL || channel_count <= 0
+      || width <= 0) {
+    return -1;
+  }
+  @autoreleasepool {
+    if (@available(macOS 15.0, *)) {
+      MLState *state = (__bridge MLState *)state_handle;
+      NSString *name = [NSString stringWithUTF8String:state_name];
+      if (name == nil) {
+        return -1;
+      }
+      __block int32_t status = 0;
+      [state getMultiArrayForStateNamed:name
+                                handler:^(MLMultiArray *buffer) {
+                                  if (buffer.shape.count != 4 || buffer.shape[0].intValue != 1
+                                      || buffer.shape[1].intValue != channel_count
+                                      || buffer.shape[2].intValue != 1
+                                      || buffer.shape[3].intValue != width
+                                      || buffer.dataType != MLMultiArrayDataTypeFloat16) {
+                                    status = -1;
+                                    return;
+                                  }
+                                  [buffer getMutableBytesWithHandler:^(
+                                              void *mutable_bytes, NSInteger size,
+                                              NSArray<NSNumber *> *strides) {
+                                    (void)size;
+                                    NSInteger channel_stride = strides[1].integerValue;
+                                    NSInteger column_stride = strides[3].integerValue;
+                                    uint16_t *destination = (uint16_t *)mutable_bytes;
+                                    for (int32_t row = 0; row < channel_count; row++) {
+                                      uint16_t *dest_row =
+                                          destination + (size_t)row * (size_t)channel_stride;
+                                      const uint16_t *source_row =
+                                          fp16_values + (size_t)row * (size_t)width;
+                                      if (column_stride == 1) {
+                                        memcpy(dest_row, source_row,
+                                               (size_t)width * sizeof(uint16_t));
+                                      } else {
+                                        for (int32_t col = 0; col < width; col++) {
+                                          dest_row[(size_t)col * (size_t)column_stride] =
+                                              source_row[col];
+                                        }
+                                      }
+                                    }
+                                  }];
+                                }];
+      return status;
+    }
+    return -1;
+  }
+}
+
+void astronomical_core_ml_state_release(void *state_handle) {
+  if (state_handle == NULL) {
+    return;
+  }
+  CFRelease(state_handle);
+}
+
+int32_t astronomical_core_ml_graph_predict_with_state(void *program_handle, void *state_handle,
+                                                      uint64_t *elapsed_nanoseconds,
+                                                      char *error_message,
+                                                      uint32_t error_capacity) {
+  if (program_handle == NULL || state_handle == NULL || elapsed_nanoseconds == NULL) {
+    astronomical_copy_error(error_message, error_capacity,
+                            @"invalid stateful prediction arguments");
+    return -1;
+  }
+  AstronomicalGraphProgram *program = (__bridge AstronomicalGraphProgram *)program_handle;
+  if (program.predictionInFlight) {
+    astronomical_copy_error(error_message, error_capacity, @"a prediction is already in flight");
+    return -1;
+  }
+  @autoreleasepool {
+    if (@available(macOS 15.0, *)) {
+      MLState *state = (__bridge MLState *)state_handle;
+      NSError *error = nil;
+      uint64_t started_at = astronomical_monotonic_nanoseconds();
+      id<MLFeatureProvider> prediction =
+          [program.model predictionFromFeatures:program.inputFeatures
+                                     usingState:state
+                                        options:program.predictionOptions
+                                          error:&error];
+      *elapsed_nanoseconds = astronomical_monotonic_nanoseconds() - started_at;
+      if (prediction == nil
+          || astronomical_verify_output_backings(program, prediction, &error) != 0) {
+        astronomical_copy_error(
+            error_message, error_capacity,
+            astronomical_full_error_description(error, @"Core ML stateful prediction failed"));
+        return -1;
+      }
+      return 0;
+    }
+    astronomical_copy_error(error_message, error_capacity,
+                            @"Core ML stateful prediction requires macOS 15");
+    return -1;
+  }
+}
+
+static const char *astronomical_placement_label(int32_t placement) {
+  switch (placement) {
+    case ASTRONOMICAL_PLACEMENT_NEURAL_ENGINE:
+      return "neural_engine";
+    case ASTRONOMICAL_PLACEMENT_GPU:
+      return "gpu";
+    case ASTRONOMICAL_PLACEMENT_CPU:
+      return "cpu";
+    default:
+      return "unknown";
+  }
+}
+
+// One line per operation that does work:
+// "<preferred device>\t<neural engine supported 0|1>\t<gpu supported 0|1>\t<cpu supported 0|1>\t<cost>\t<operator>\t<output>".
+// Whether each compute device can run an operation is reported apart from where
+// Core ML put it, because Core ML also keeps work the Neural Engine supports on
+// the CPU when it judges the program too small to be worth the trip.
+// `const` and `constexpr_*` operations report no usage and are left out, as
+// they hold weights rather than run.
+// Returns nil when the plan has no matching ML Program function, which must not
+// read as a report with nothing off the Neural Engine.
+API_AVAILABLE(macos(14.4))
+static NSString *astronomical_graph_placement_lines(MLComputePlan *plan, NSString *function_name) {
+  NSString *target_function = function_name ?: @"main";
+  MLModelStructureProgramFunction *function =
+      plan.modelStructure.program.functions[target_function];
+  if (function == nil) {
+    return nil;
+  }
+  NSMutableString *report = [NSMutableString string];
+  for (MLModelStructureProgramOperation *operation in function.block.operations) {
+    MLComputePlanDeviceUsage *usage = [plan computeDeviceUsageForMLProgramOperation:operation];
+    if (usage == nil) {
+      continue;
+    }
+    MLComputePlanCost *cost = [plan estimatedCostOfMLProgramOperation:operation];
+    NSString *output_name = operation.outputs.firstObject.name ?: @"";
+    int neural_engine_supported = 0;
+    int gpu_supported = 0;
+    int cpu_supported = 0;
+    for (id<MLComputeDeviceProtocol> device in usage.supportedComputeDevices) {
+      int32_t device_placement = astronomical_placement_of_device(device);
+      neural_engine_supported |= device_placement == ASTRONOMICAL_PLACEMENT_NEURAL_ENGINE;
+      gpu_supported |= device_placement == ASTRONOMICAL_PLACEMENT_GPU;
+      cpu_supported |= device_placement == ASTRONOMICAL_PLACEMENT_CPU;
+    }
+    [report appendFormat:@"%s\t%d\t%d\t%d\t%.6f\t%@\t%@\n",
+                         astronomical_placement_label(
+                             astronomical_placement_of_device(usage.preferredComputeDevice)),
+                         neural_engine_supported, gpu_supported, cpu_supported,
+                         cost == nil ? 0.0 : cost.weight, operation.operatorName, output_name];
+  }
+  return report;
+}
+
+// Writes the placement of every working operation into `report`. Returns 0, -1
+// when Core ML gave no plan (the reason is in `report`), or -2 when the report
+// does not fit, with the needed size in `needed_capacity`.
+int32_t astronomical_core_ml_graph_placement_report(void *program_handle, char *report,
+                                                    uint32_t report_capacity,
+                                                    uint64_t *needed_capacity) {
+  if (program_handle == NULL || report == NULL || report_capacity == 0 || needed_capacity == NULL) {
+    return -1;
+  }
+  @autoreleasepool {
+    AstronomicalGraphProgram *program = (__bridge AstronomicalGraphProgram *)program_handle;
+    if (@available(macOS 14.4, *)) {
+      NSError *error = nil;
+      MLComputePlan *plan =
+          astronomical_load_compute_plan(program.loadedModelUrl, program.configuration, &error);
+      if (plan == nil) {
+        astronomical_copy_error(report, report_capacity, error.localizedDescription);
+        return -1;
+      }
+      NSString *placement_lines =
+          astronomical_graph_placement_lines(plan, program.functionName);
+      if (placement_lines == nil) {
+        astronomical_copy_error(report, report_capacity,
+                                @"the compute plan has no matching ML Program function");
+        return -1;
+      }
+      const char *report_text = placement_lines.UTF8String;
+      *needed_capacity = (uint64_t)strlen(report_text) + 1;
+      if (*needed_capacity > report_capacity) {
+        return -2;
+      }
+      memcpy(report, report_text, (size_t)*needed_capacity);
+      return 0;
+    }
+    astronomical_copy_error(report, report_capacity, @"compute plans need macOS 14.4");
+    return -1;
+  }
+}

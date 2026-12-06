@@ -221,7 +221,10 @@ dependencies = [
 name = "astronomical-neural-engine-research"
 version = "0.2.147"
 dependencies = [
+ "bonsai-ane",
+ "bonsai-ane-discovery",
  "cc",
+ "engine-core",
  "ipc-protocol",
  "mlx-bridge",
  "neural-engine",
@@ -361,6 +364,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
+]
+
+[[package]]
+name = "bonsai-ane"
+version = "0.2.147"
+dependencies = [
+ "bonsai-ane-discovery",
+ "chat-template",
+ "engine-core",
+ "ipc-protocol",
+ "minijinja",
+ "neural-engine",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "text-generation",
+ "thiserror",
+ "tokenizers",
+ "tracing",
+]
+
+[[package]]
+name = "bonsai-ane-discovery"
+version = "0.2.147"
+dependencies = [
+ "model-discovery",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
@@ -1716,6 +1749,7 @@ dependencies = [
 name = "model-family-registry"
 version = "0.2.147"
 dependencies = [
+ "bonsai-ane-discovery",
  "clef-discovery",
  "flux2-klein-discovery",
  "inkling2-discovery",
@@ -1754,6 +1788,7 @@ name = "model-serving"
 version = "0.2.147"
 dependencies = [
  "artifact-validation",
+ "bonsai-ane",
  "clef",
  "config",
  "decision-contract",
@@ -3531,12 +3566,14 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 name = "xtask"
 version = "0.2.147"
 dependencies = [
+ "bonsai-ane-discovery",
  "libc",
  "lowercase-hex",
  "memory-policy",
  "metal-kernel-declarations",
  "native-build-orchestration",
  "native-identity",
+ "neural-engine",
  "proc-macro2",
  "serde",
  "serde_json",

@@ -575,7 +575,7 @@ impl MilGraph {
 
     /// Writes one operation, named by its fresh output, binding each parameter to
     /// a value or constant made earlier.
-    fn emit(
+    pub(super) fn emit(
         &mut self,
         operator_name: &str,
         arguments: &[(&str, &str)],

@@ -3,7 +3,7 @@
 //! lookup-table weight decoder.
 
 use crate::documents::model_interface::ModelDocumentError;
-use crate::weights::shared_lookup_tables::{LOOKUP_TABLE_ENTRY_COUNT, SharedLookupTables};
+use crate::weights::shared_lookup_tables::{LookupTableBits, SharedLookupTables};
 use crate::wire::mil_program::{
     MilDataType, MilOperation, append_map_entry, blob_file_tensor_value, named_value_type,
     tensor_value_type,
@@ -67,24 +67,38 @@ pub(crate) fn shared_lookup_table_operation(
         });
     }
     let table_count = tables.output_channels / tables.rows_per_table;
+    let entry_count = tables.code_bits.entry_count();
     // The table tensor has the weight's rank plus two: one table per row group
     // along the first axis, every other weight axis shared, then the entries.
     let (weight_dimensions, table_dimensions) = match weight_shape {
         LookupTableWeightShape::ConvolutionKernel => (
             vec![tables.output_channels, tables.input_channels, 1, 1],
-            vec![table_count, 1, 1, 1, LOOKUP_TABLE_ENTRY_COUNT, 1],
+            vec![table_count, 1, 1, 1, entry_count, 1],
         ),
         LookupTableWeightShape::Matrix => (
             vec![tables.output_channels, tables.input_channels],
-            vec![table_count, 1, LOOKUP_TABLE_ENTRY_COUNT, 1],
+            vec![table_count, 1, entry_count, 1],
         ),
     };
-    let codes_offset = weight_blob_file.append_uint8(&tables.codes);
+    let (code_type, codes_offset) = match tables.code_bits {
+        LookupTableBits::Bits4 => (
+            MilDataType::UnsignedInt4,
+            weight_blob_file.append_uint4(&tables.codes),
+        ),
+        LookupTableBits::Bits6 => (
+            MilDataType::UnsignedInt6,
+            weight_blob_file.append_uint6(&tables.codes),
+        ),
+        LookupTableBits::Bits8 => (
+            MilDataType::UnsignedInt8,
+            weight_blob_file.append_uint8(&tables.codes),
+        ),
+    };
     let tables_offset = weight_blob_file.append_fp16(&tables.fp16_tables);
     Ok(MilOperation::new("constexpr_lut_to_dense", weight_name)
         .input_value(
             "indices",
-            &weight_blob_value(MilDataType::UnsignedInt8, &weight_dimensions, codes_offset),
+            &weight_blob_value(code_type, &weight_dimensions, codes_offset),
         )
         .input_value(
             "lut",
@@ -97,6 +111,14 @@ pub(crate) fn shared_lookup_table_operation(
         .into_bytes())
 }
 
+/// One function inside a `MILSpec.Program`.
+pub(crate) struct MilFunctionBody<'function> {
+    pub(crate) name: &'function str,
+    pub(crate) inputs: &'function [(&'function str, Vec<u8>)],
+    pub(crate) output_names: &'function [&'function str],
+    pub(crate) operations: &'function [Vec<u8>],
+}
+
 /// One `main` function taking `function_inputs` (name and value type) and
 /// returning `output_names` from a block of `operations`.
 pub(crate) fn ml_program_envelope(
@@ -104,23 +126,40 @@ pub(crate) fn ml_program_envelope(
     output_names: &[&str],
     operations: &[Vec<u8>],
 ) -> Vec<u8> {
+    ml_program_functions_envelope(&[MilFunctionBody {
+        name: MAIN_FUNCTION_NAME,
+        inputs: function_inputs,
+        output_names,
+        operations,
+    }])
+}
+
+/// Encodes one or more named functions into a single `MILSpec.Program`.
+pub(crate) fn ml_program_functions_envelope(functions: &[MilFunctionBody<'_>]) -> Vec<u8> {
+    let mut program = Vec::new();
+    append_varint_field(&mut program, 1, 1);
+    for function_body in functions {
+        let encoded_function = encode_mil_function(function_body);
+        append_map_entry(&mut program, 2, function_body.name, &encoded_function);
+    }
+    program
+}
+
+fn encode_mil_function(function_body: &MilFunctionBody<'_>) -> Vec<u8> {
     let mut block = Vec::new();
-    for output_name in output_names {
+    for output_name in function_body.output_names {
         append_string_field(&mut block, 2, output_name);
     }
-    for operation in operations {
+    for operation in function_body.operations {
         append_bytes_field(&mut block, 3, operation);
     }
     let mut function = Vec::new();
-    for (input_name, input_type) in function_inputs {
+    for (input_name, input_type) in function_body.inputs {
         append_bytes_field(&mut function, 1, &named_value_type(input_name, input_type));
     }
     append_string_field(&mut function, 2, OPSET_NAME);
     append_map_entry(&mut function, 3, OPSET_NAME, &block);
-    let mut program = Vec::new();
-    append_varint_field(&mut program, 1, 1);
-    append_map_entry(&mut program, 2, MAIN_FUNCTION_NAME, &function);
-    program
+    function
 }
 
 #[cfg(test)]

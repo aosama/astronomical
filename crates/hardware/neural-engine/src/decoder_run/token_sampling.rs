@@ -12,6 +12,8 @@ pub enum TokenSamplingError {
     NoLogits,
     #[error("temperature {temperature} is not a positive finite number")]
     TemperatureNotPositive { temperature: f32 },
+    #[error("top_p {top_p} must be finite and within (0.0, 1.0]")]
+    InvalidTopP { top_p: f32 },
     #[error("logit {token_index} is not finite")]
     LogitNotFinite { token_index: usize },
 }

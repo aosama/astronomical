@@ -8,6 +8,9 @@
 //! rather than inline in the program because Core ML memory-maps this file,
 //! and because inline immediate values have no sub-byte (4-bit) encoding.
 
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 const STORAGE_ALIGNMENT_BYTES: usize = 64;
 const STORAGE_FORMAT_VERSION: u32 = 2;
 const BLOB_METADATA_SENTINEL: u32 = 0xDEAD_BEEF;
@@ -20,6 +23,7 @@ pub enum BlobElementType {
     Float16,
     UnsignedInt8,
     UnsignedInt4,
+    UnsignedInt6,
 }
 
 impl BlobElementType {
@@ -28,14 +32,32 @@ impl BlobElementType {
             Self::Float16 => 1,
             Self::UnsignedInt8 => 3,
             Self::UnsignedInt4 => 11,
+            Self::UnsignedInt6 => 13,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct BlobContentKey {
+    element_type: u32,
+    byte_length: usize,
+    unused_bits: u64,
+    content_hash: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RecordedBlob {
+    metadata_offset: u64,
+    data_offset: usize,
+    byte_length: usize,
 }
 
 /// Accumulates blobs and produces the finished file bytes.
 pub struct WeightBlobFile {
     file_bytes: Vec<u8>,
     blob_count: u32,
+    deduplicate_blobs: bool,
+    recorded_blobs: HashMap<BlobContentKey, Vec<RecordedBlob>>,
 }
 
 impl Default for WeightBlobFile {
@@ -50,6 +72,21 @@ impl WeightBlobFile {
         Self {
             file_bytes: vec![0; HEADER_BYTES],
             blob_count: 0,
+            deduplicate_blobs: false,
+            recorded_blobs: HashMap::new(),
+        }
+    }
+
+    /// Accumulates blobs while sharing identical entries across functions in a
+    /// multifunction ML Program so every function points to the same offset in
+    /// `weights/weight.bin`.
+    #[must_use]
+    pub fn new_deduplicated() -> Self {
+        Self {
+            file_bytes: vec![0; HEADER_BYTES],
+            blob_count: 0,
+            deduplicate_blobs: true,
+            recorded_blobs: HashMap::new(),
         }
     }
 
@@ -78,6 +115,26 @@ impl WeightBlobFile {
         )
     }
 
+    /// Appends 6-bit codes (each `0..=63`), packed four values per three bytes.
+    pub fn append_uint6(&mut self, codes: &[u8]) -> u64 {
+        let remaining_bits = (codes.len() * 6) % 8;
+        let unused_bits = if remaining_bits == 0 {
+            0
+        } else {
+            (8 - remaining_bits) as u64
+        };
+        self.append_blob(
+            BlobElementType::UnsignedInt6,
+            &pack_uint6_low_bits_first(codes),
+            unused_bits,
+        )
+    }
+
+    #[must_use]
+    pub fn blob_count(&self) -> u32 {
+        self.blob_count
+    }
+
     #[must_use]
     pub fn into_bytes(mut self) -> Vec<u8> {
         self.file_bytes[0..4].copy_from_slice(&self.blob_count.to_le_bytes());
@@ -86,6 +143,44 @@ impl WeightBlobFile {
     }
 
     fn append_blob(
+        &mut self,
+        element_type: BlobElementType,
+        blob_bytes: &[u8],
+        unused_bits: u64,
+    ) -> u64 {
+        if self.deduplicate_blobs {
+            let content_key = blob_content_key(element_type, blob_bytes, unused_bits);
+            if let Some(existing_offset) = self.existing_blob_offset(content_key, blob_bytes) {
+                return existing_offset;
+            }
+            let metadata_offset = self.write_blob_record(element_type, blob_bytes, unused_bits);
+            let data_offset = metadata_offset as usize + METADATA_BYTES;
+            self.recorded_blobs
+                .entry(content_key)
+                .or_default()
+                .push(RecordedBlob {
+                    metadata_offset,
+                    data_offset,
+                    byte_length: blob_bytes.len(),
+                });
+            return metadata_offset;
+        }
+        self.write_blob_record(element_type, blob_bytes, unused_bits)
+    }
+
+    fn existing_blob_offset(&self, content_key: BlobContentKey, blob_bytes: &[u8]) -> Option<u64> {
+        let candidates = self.recorded_blobs.get(&content_key)?;
+        for recorded in candidates {
+            let recorded_slice =
+                &self.file_bytes[recorded.data_offset..recorded.data_offset + recorded.byte_length];
+            if recorded_slice == blob_bytes {
+                return Some(recorded.metadata_offset);
+            }
+        }
+        None
+    }
+
+    fn write_blob_record(
         &mut self,
         element_type: BlobElementType,
         blob_bytes: &[u8],
@@ -110,6 +205,41 @@ impl WeightBlobFile {
         self.blob_count += 1;
         metadata_offset as u64
     }
+}
+
+fn blob_content_key(
+    element_type: BlobElementType,
+    blob_bytes: &[u8],
+    unused_bits: u64,
+) -> BlobContentKey {
+    let mut hasher = DefaultHasher::new();
+    blob_bytes.hash(&mut hasher);
+    BlobContentKey {
+        element_type: element_type.storage_code(),
+        byte_length: blob_bytes.len(),
+        unused_bits,
+        content_hash: hasher.finish(),
+    }
+}
+
+/// Packs 6-bit unsigned codes LSB-first into consecutive bytes, matching
+/// `MILBlob::PackUInt8Span<UInt6>`.
+#[must_use]
+pub fn pack_uint6_low_bits_first(codes: &[u8]) -> Vec<u8> {
+    let packed_byte_count = (codes.len() * 6).div_ceil(8);
+    let mut packed_bytes = vec![0_u8; packed_byte_count];
+    for (code_index, code) in codes.iter().enumerate() {
+        let masked_code = u16::from(*code & 0x3f);
+        let bit_offset = code_index * 6;
+        let byte_index = bit_offset / 8;
+        let shift = bit_offset % 8;
+        let shifted = masked_code << shift;
+        packed_bytes[byte_index] |= (shifted & 0xff) as u8;
+        if shift > 2 {
+            packed_bytes[byte_index + 1] |= (shifted >> 8) as u8;
+        }
+    }
+    packed_bytes
 }
 
 /// Element `n` occupies bits `4·(n mod 2)` of byte `n / 2`, the order

@@ -10,9 +10,11 @@ use super::error::{CoreMlProgramError, NATIVE_ERROR_CAPACITY, nul_terminated_tex
 use super::graph_program::CoreMlGraphProgram;
 use super::native_calls::timed_native_prediction;
 use super::program::CoreMlProgram;
+use super::state::CoreMlState;
 use crate::core_ml::ffi::{
     astronomical_core_ml_graph_begin_predict, astronomical_core_ml_graph_copy_asynchronous_error,
     astronomical_core_ml_graph_finish_predict, astronomical_core_ml_graph_predict,
+    astronomical_core_ml_graph_predict_with_state,
 };
 
 /// A prediction running on the program's own dispatch queue while the
@@ -94,6 +96,33 @@ impl CoreMlGraphProgram {
     /// Runs one prediction over the current inputs and returns Core ML's time.
     pub fn predict(&mut self) -> Result<Duration, CoreMlProgramError> {
         timed_native_prediction(astronomical_core_ml_graph_predict, self.native_program)
+    }
+
+    /// Runs one stateful prediction using `state` and returns Core ML's time.
+    pub fn predict_with_state(
+        &mut self,
+        state: &mut CoreMlState,
+    ) -> Result<Duration, CoreMlProgramError> {
+        let mut elapsed_nanoseconds = 0_u64;
+        let mut native_error = [0 as c_char; NATIVE_ERROR_CAPACITY];
+        // SAFETY: both handles are live and exclusively borrowed, so no other
+        // prediction or state access can overlap this call.
+        let prediction_status = unsafe {
+            astronomical_core_ml_graph_predict_with_state(
+                self.native_program.as_ptr(),
+                state.native_state.as_ptr(),
+                &mut elapsed_nanoseconds,
+                native_error.as_mut_ptr(),
+                NATIVE_ERROR_CAPACITY as u32,
+            )
+        };
+        if prediction_status == 0 {
+            Ok(Duration::from_nanos(elapsed_nanoseconds))
+        } else {
+            Err(CoreMlProgramError::Prediction(nul_terminated_text(
+                &native_error,
+            )))
+        }
     }
 
     /// One prediction that gives up after `timeout`, for a thread something else

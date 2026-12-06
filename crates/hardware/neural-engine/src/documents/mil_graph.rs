@@ -16,11 +16,13 @@ use super::mil_operations::{
 };
 use super::model_interface::{ModelDocumentError, graph_model_description};
 use super::package_layout::MlProgramPackageContents;
-use crate::graph_interface::{GraphFeature, GraphInterface, GraphInterfaceError};
+use crate::graph_interface::{
+    GraphFeature, GraphInt32Input, GraphInterface, GraphInterfaceError, GraphState,
+};
 use crate::weights::half_precision::f32_to_f16_bits;
 use crate::wire::mil_program::{
-    MilDataType, MilOperation, bool_scalar_value, fp16_tensor_value, int32_tensor_value,
-    string_scalar_value, tensor_value_type,
+    MilDataType, MilOperation, bool_scalar_value, bool_tensor_value, fp16_tensor_value,
+    int32_tensor_value, state_value_type, string_scalar_value, tensor_value_type,
 };
 use crate::wire::protobuf::{append_bytes_field, append_varint_field};
 use crate::wire::weight_blob::WeightBlobFile;
@@ -71,6 +73,25 @@ impl GraphValue {
     }
 }
 
+/// A handle to a persistent fp16 `MLState` tensor declared on a [`MilGraph`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphStateHandle {
+    name: String,
+    dimensions: [usize; 4],
+}
+
+impl GraphStateHandle {
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[must_use]
+    pub fn dimensions(&self) -> &[usize] {
+        &self.dimensions
+    }
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum MilGraphError {
     #[error(transparent)]
@@ -92,6 +113,20 @@ pub enum MilGraphError {
         name: String,
         dimensions: Vec<usize>,
     },
+    #[error("state {name:?} expects fp16 tensor of shape {expected:?}, got {actual:?}")]
+    StateShapeMismatch {
+        name: String,
+        expected: Vec<usize>,
+        actual: Vec<usize>,
+    },
+    #[error(
+        "slice_update requires rank-{expected_rank} int32 bounds, got begin {begin_dimensions:?} and end {end_dimensions:?}"
+    )]
+    InvalidSliceUpdateBounds {
+        expected_rank: usize,
+        begin_dimensions: Vec<usize>,
+        end_dimensions: Vec<usize>,
+    },
 }
 
 /// An ML Program under construction. Values are named `v<number>` in the order
@@ -100,12 +135,16 @@ pub struct MilGraph {
     operations: Vec<Vec<u8>>,
     weight_blob_file: WeightBlobFile,
     inputs: Vec<GraphFeature>,
+    int32_inputs: Vec<GraphInt32Input>,
+    states: Vec<GraphState>,
     outputs: Vec<GraphFeature>,
     next_value_number: usize,
     /// Forces add/subtract stages even when the matmul is faster.
     staged_hadamard: bool,
     /// Forces the matmul even for one token, where the stages are faster.
     matmul_hadamard: bool,
+    /// Emits ternary lookup-table projections as 1x1 convolutions instead of matmuls.
+    convolution_projections: bool,
 }
 
 impl Default for MilGraph {
@@ -117,15 +156,36 @@ impl Default for MilGraph {
 impl MilGraph {
     #[must_use]
     pub fn new() -> Self {
+        Self::with_weight_blob_file(WeightBlobFile::new())
+    }
+
+    /// Starts a graph that appends its weights to an existing `WeightBlobFile`,
+    /// allowing several functions in one multifunction package to share blobs.
+    #[must_use]
+    pub fn with_weight_blob_file(weight_blob_file: WeightBlobFile) -> Self {
         Self {
             operations: Vec::new(),
-            weight_blob_file: WeightBlobFile::new(),
+            weight_blob_file,
             inputs: Vec::new(),
+            int32_inputs: Vec::new(),
+            states: Vec::new(),
             outputs: Vec::new(),
             next_value_number: 0,
             staged_hadamard: false,
             matmul_hadamard: false,
+            convolution_projections: false,
         }
+    }
+
+    /// Writes ternary lookup-table projections as 1x1 convolutions over
+    /// `[1, channels, 1, tokens]` instead of 2D matmuls.
+    pub fn use_convolution_projections(&mut self) {
+        self.convolution_projections = true;
+    }
+
+    #[must_use]
+    pub(crate) fn uses_convolution_projections(&self) -> bool {
+        self.convolution_projections
     }
 
     /// Writes later Hadamard rotations as add/subtract stages.
@@ -162,6 +222,28 @@ impl MilGraph {
         input_value
     }
 
+    /// Declares a rank-1 `[length]` int32 input and returns its value.
+    pub fn int32_input(&mut self, input: GraphInt32Input) -> GraphValue {
+        let input_value = GraphValue {
+            name: input.name().to_owned(),
+            data_type: MilDataType::Int32,
+            dimensions: vec![input.length()],
+        };
+        self.int32_inputs.push(input);
+        input_value
+    }
+
+    /// Declares a persistent fp16 `[1, channels, 1, width]` `MLState` tensor
+    /// and returns a handle for [`Self::read_state`] and [`Self::write_state`].
+    pub fn state(&mut self, state: GraphState) -> GraphStateHandle {
+        let handle = GraphStateHandle {
+            name: state.name().to_owned(),
+            dimensions: state.dimensions(),
+        };
+        self.states.push(state);
+        handle
+    }
+
     /// Declares `value` as the output feature `feature_name`.
     pub fn output(&mut self, feature_name: &str, value: &GraphValue) -> Result<(), MilGraphError> {
         let [1, channel_count, 1, width] = value.dimensions[..] else {
@@ -191,20 +273,35 @@ impl MilGraph {
 
     /// The written program and the interface the bridge binds to it.
     pub fn finish(self) -> Result<(GraphInterface, MlProgramPackageContents), MilGraphError> {
-        let interface = GraphInterface::new(self.inputs, self.outputs)?;
+        let (interface, operations, weight_blob_file) = self.into_function_parts()?;
         let mut model_document = Vec::new();
         append_varint_field(&mut model_document, 1, SPECIFICATION_VERSION);
         append_bytes_field(&mut model_document, 2, &graph_model_description(&interface));
         append_bytes_field(
             &mut model_document,
             502,
-            &graph_program(&interface, &self.operations),
+            &graph_program(&interface, &operations),
         );
         let contents = MlProgramPackageContents {
             model_document,
-            weight_blob_file: self.weight_blob_file.into_bytes(),
+            weight_blob_file: weight_blob_file.into_bytes(),
         };
         Ok((interface, contents))
+    }
+
+    /// Validates this graph as one MIL function and returns its interface,
+    /// encoded operations, and accumulated weight blob file so a multifunction
+    /// program can reuse the same weight blob across functions.
+    pub(crate) fn into_function_parts(
+        self,
+    ) -> Result<(GraphInterface, Vec<Vec<u8>>, WeightBlobFile), MilGraphError> {
+        let interface = GraphInterface::with_int32_inputs_and_states(
+            self.inputs,
+            self.int32_inputs,
+            self.states,
+            self.outputs,
+        )?;
+        Ok((interface, self.operations, self.weight_blob_file))
     }
 
     #[must_use]
@@ -318,6 +415,17 @@ impl MilGraph {
         constant_name
     }
 
+    pub(crate) fn bool_list_constant(&mut self, bool_values: &[bool]) -> String {
+        let constant_name = self.fresh_name();
+        self.operations.push(constant_operation(
+            &constant_name,
+            &bool_tensor_value(bool_values, &[bool_values.len()]),
+            MilDataType::Bool,
+            &[bool_values.len()],
+        ));
+        constant_name
+    }
+
     pub(crate) fn string_constant(&mut self, text: &str) -> String {
         let constant_name = self.fresh_name();
         self.operations.push(constant_operation(
@@ -366,7 +474,7 @@ fn int32_parameter(size: usize) -> Result<i32, MilGraphError> {
     }
 }
 
-fn graph_program(interface: &GraphInterface, operations: &[Vec<u8>]) -> Vec<u8> {
+pub(crate) fn function_input_specs(interface: &GraphInterface) -> Vec<(&str, Vec<u8>)> {
     let mut function_inputs = Vec::new();
     for input in interface.inputs() {
         function_inputs.push((
@@ -374,6 +482,23 @@ fn graph_program(interface: &GraphInterface, operations: &[Vec<u8>]) -> Vec<u8> 
             tensor_value_type(MilDataType::Float16, &input.dimensions()),
         ));
     }
+    for int32_input in interface.int32_inputs() {
+        function_inputs.push((
+            int32_input.name(),
+            tensor_value_type(MilDataType::Int32, &[int32_input.length()]),
+        ));
+    }
+    for state in interface.states() {
+        function_inputs.push((
+            state.name(),
+            state_value_type(MilDataType::Float16, &state.dimensions()),
+        ));
+    }
+    function_inputs
+}
+
+fn graph_program(interface: &GraphInterface, operations: &[Vec<u8>]) -> Vec<u8> {
+    let function_inputs = function_input_specs(interface);
     let mut output_names = Vec::new();
     for output in interface.outputs() {
         output_names.push(output.name());

@@ -276,6 +276,7 @@ fn attention_over_context(
             CONTEXT_SLOT_COUNT,
         )?,
         mask: primitive_input(&mut graph, "context_mask", CONTEXT_SLOT_COUNT, 1)?,
+        keys_and_values_are_slot_major: false,
     };
     let attended = attended_values(
         &mut graph,

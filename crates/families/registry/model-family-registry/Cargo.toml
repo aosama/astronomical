@@ -23,6 +23,7 @@ workspace = true
 model-discovery = { path = "../../../foundation/model-discovery" }
 # Each family's discovery crate, in the family's own folder.
 qwen35-discovery = { path = "../../text/qwen35/discovery" }
+bonsai-ane-discovery = { path = "../../text/bonsai-ane/discovery" }
 inkling2-discovery = { path = "../../text/inkling2/discovery" }
 flux2-klein-discovery = { path = "../../image/flux2-klein/discovery" }
 qwen-image-21-discovery = { path = "../../image/qwen-image-21/discovery" }

@@ -17,6 +17,8 @@ use crate::{Qwen3_5GenerationProcessor, TextInferenceRequest};
 type Qwen3_5RequestOutput = <Qwen3_5GenerationProcessor as ModelGenerationProcessor>::RequestOutput;
 type Inkling2RequestOutput =
     <::inkling2::Inkling2GenerationProcessor as ModelGenerationProcessor>::RequestOutput;
+type BonsaiAneRequestOutput =
+    <::bonsai_ane::BonsaiAneGenerationProcessor as ModelGenerationProcessor>::RequestOutput;
 
 /// A request ready for the engine, or why it was refused.
 type PreparedChatGeneration = Result<
@@ -31,6 +33,7 @@ pub enum ChatGenerationProcessor {
     /// The Qwen 3.5 processor, which Prism Hadamard packs share.
     Qwen3_5(Box<Qwen3_5GenerationProcessor>),
     Inkling2(Box<::inkling2::Inkling2GenerationProcessor>),
+    BonsaiAne(Box<::bonsai_ane::BonsaiAneGenerationProcessor>),
 }
 
 /// One request's reply state, in the format of the family that prepared it.
@@ -38,6 +41,7 @@ pub enum ChatRequestOutput {
     /// Boxed: far larger than the other family's state.
     Qwen3_5(Box<Qwen3_5RequestOutput>),
     Inkling2(Inkling2RequestOutput),
+    BonsaiAne(BonsaiAneRequestOutput),
 }
 
 impl ModelGenerationProcessor for ChatGenerationProcessor {
@@ -48,6 +52,7 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
         match self {
             Self::Qwen3_5(processor) => processor.ready_event(),
             Self::Inkling2(processor) => processor.ready_event(),
+            Self::BonsaiAne(processor) => processor.ready_event(),
         }
     }
 
@@ -59,6 +64,9 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
             Self::Inkling2(processor) => processor
                 .prepare_chat_generation(command)
                 .map(inkling2_prepared_generation),
+            Self::BonsaiAne(processor) => processor
+                .prepare_chat_generation(command)
+                .map(bonsai_ane_prepared_generation),
         }
     }
 
@@ -66,6 +74,7 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
         match self {
             Self::Qwen3_5(processor) => processor.is_end_of_sequence_token(generated_token_id),
             Self::Inkling2(processor) => processor.is_end_of_sequence_token(generated_token_id),
+            Self::BonsaiAne(processor) => processor.is_end_of_sequence_token(generated_token_id),
         }
     }
 
@@ -81,6 +90,9 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
             (Self::Inkling2(processor), ChatRequestOutput::Inkling2(request_output)) => {
                 processor.translate_generated_token(request_output, generated_token_id)
             }
+            (Self::BonsaiAne(processor), ChatRequestOutput::BonsaiAne(request_output)) => {
+                processor.translate_generated_token(request_output, generated_token_id)
+            }
             _ => Err(reply_state_of_another_family()),
         }
     }
@@ -94,6 +106,9 @@ impl ModelGenerationProcessor for ChatGenerationProcessor {
                 processor.finish_request_output(request_output)
             }
             (Self::Inkling2(processor), ChatRequestOutput::Inkling2(request_output)) => {
+                processor.finish_request_output(request_output)
+            }
+            (Self::BonsaiAne(processor), ChatRequestOutput::BonsaiAne(request_output)) => {
                 processor.finish_request_output(request_output)
             }
             _ => Err(reply_state_of_another_family()),
@@ -116,6 +131,15 @@ fn inkling2_prepared_generation(
     PreparedModelGeneration::new(
         prepared.inference_request,
         ChatRequestOutput::Inkling2(prepared.request_output),
+    )
+}
+
+fn bonsai_ane_prepared_generation(
+    prepared: PreparedModelGeneration<TextInferenceRequest, BonsaiAneRequestOutput>,
+) -> PreparedModelGeneration<TextInferenceRequest, ChatRequestOutput> {
+    PreparedModelGeneration::new(
+        prepared.inference_request,
+        ChatRequestOutput::BonsaiAne(prepared.request_output),
     )
 }
 

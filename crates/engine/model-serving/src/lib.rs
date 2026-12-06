@@ -57,7 +57,8 @@ pub use ::qwen35::*;
 mod chat_family;
 #[cfg(feature = "direct-mlx")]
 pub use chat_family::{
-    ChatFamilyConstruction, ChatRuntimeParts, Inkling2ChatFamily, Qwen3_5ChatFamily,
+    BonsaiAneChatFamily, ChatFamilyConstruction, ChatRuntimeParts, Inkling2ChatFamily,
+    Qwen3_5ChatFamily,
 };
 #[cfg(feature = "direct-mlx")]
 mod chat_generation_processor;

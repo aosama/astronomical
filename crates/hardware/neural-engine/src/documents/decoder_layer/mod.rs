@@ -19,6 +19,7 @@ pub mod layer_shape;
 pub mod root_mean_square_norm;
 pub mod rotary_position;
 pub mod stacked_decoder;
+pub mod stateful_decoder;
 pub mod ternary_projection;
 #[cfg(test)]
 pub(crate) mod test_layer_weights;

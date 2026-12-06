@@ -5,3 +5,4 @@ mod attention_contracts;
 mod document_compile_contracts;
 mod gated_delta_contracts;
 mod graph_program_contracts;
+mod multifunction_state_contracts;

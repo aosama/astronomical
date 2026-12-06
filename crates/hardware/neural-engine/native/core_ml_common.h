@@ -27,6 +27,8 @@ uint64_t astronomical_monotonic_nanoseconds(void);
 
 void astronomical_copy_error(char *error_message, uint32_t capacity, NSString *message);
 
+NSString *astronomical_full_error_description(NSError *error, NSString *fallback);
+
 NSError *astronomical_bridge_error(NSString *description);
 
 NSURL *astronomical_file_url_from_utf8(const char *path, NSError **error_out);

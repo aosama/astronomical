@@ -411,3 +411,51 @@ A DeltaNet layer rotates four times: three blocks over 2,048 channels and one ov
 | 512 tokens | 11.57 ms (11.51 to 11.66) | 12.17 ms (12.11 to 12.32) |
 
 One token is a reply, and the add/subtract form is what that program now writes. A 512-token block is a prompt chunk, and it keeps the matmul. The rotations on their own, with no layer around them, tell a different story and are the wrong program to judge: at one token Core ML kept all 272 butterfly operations on the CPU (0.13 ms against 0.48 ms for the matmul, which did stay on the Neural Engine), and at 512 tokens the matmul was 1.13 ms against 2.05 ms. Inside the layer the butterfly stays on the Neural Engine, which is why the layer row is the one that counts. The whole-model logits were not remeasured after the switch.
+
+## Stateful multifunction chunks, projection sweep, and pre-compiled bundle
+
+Built directly on macOS 15 Core ML multifunction ML Programs (`ModelDescription.functions`), persistent `MLState`, zero-copy IOSurface chaining across chunks and into the output head, locked-surface sampling, and ahead-of-time compilation (`cargo xtask package-bonsai-ane`). Every benchmarked function ran with zero operations off the Neural Engine (`off_ane = 0`).
+
+### 1. Projection operator and lookup-table width sweep (Layer 0 and Output Head)
+
+Measured on real Ternary-Bonsai-2-2B weights (medians of 10 predictions after 3 warm-ups):
+
+| Module & variant | Compiled size | `off_ane` | `prompt_512` | `reply_1` / head | Cosine vs fp32 ref |
+| --- | ---: | :---: | ---: | ---: | ---: |
+| DeltaNet L0 `lut8_r8_matmul` | 66.7 MiB | (0, 0) | 11.65 ms | 0.75 ms | 0.999999 |
+| DeltaNet L0 `lut8_r8_conv` | 66.7 MiB | (0, 0) | 11.64 ms | 0.79 ms | 0.999999 |
+| DeltaNet L0 `lut6_r8_matmul` | 51.4 MiB | (0, 0) | 11.53 ms | 0.77 ms | 0.999994 |
+| DeltaNet L0 `lut4_r8_matmul` | 37.1 MiB | (0, 0) | 11.44 ms | 0.76 ms | 0.999792 |
+| DeltaNet L0 `lut4_r4_conv` | 37.2 MiB | (0, 0) | 17.34 ms | 0.89 ms | 0.999865 |
+| Output head `lut8_r8_matmul` | 500.2 MiB | 0 | — | 3.66 ms | 0.999999 (top-1 match) |
+| Output head `lut8_r8_conv` | 500.2 MiB | 0 | — | 3.78 ms | 0.999999 (top-1 match) |
+| Output head `lut6_r8_conv` | 367.6 MiB | 0 | — | 3.79 ms | 0.999995 (top-1 match) |
+| Output head `lut4_r8_conv` | 243.5 MiB | 0 | — | 3.75 ms | 0.999855 (top-1 match) |
+
+`matmul` beat `1x1 conv` on both single-token DeltaNet (`0.75 ms` vs `0.79 ms`) and the output head (`3.66 ms` vs `3.78 ms`), and `rows_per_table = 8` strongly outperformed `4`. `Bits8` preserves near-exact accuracy (`0.999999` per layer) while staying well under 2 GB for the whole pre-compiled model once weights are deduplicated across functions.
+
+### 2. Chunk depth, prompt width, and `MLState` layout findings
+
+Four Apple Neural Engine hardware constraints were established empirically on real hardware:
+
+- Every `MLState` tensor's last dimension must be a multiple of 32 fp16 elements (64-byte IOSurface row alignment). DeltaNet's `[1, 6144, 1, 3]` convolution window is stored as `[1, 576, 1, 32]` and reshaped in-graph.
+- Every `write_state` must be followed by a live `read_state` connected to a graph output (`state_sync` `[1, 1, 1, 1]`), and multi-token DeltaNet graphs must publish `recurrence_out_i` so Core ML keeps the chunked scan in one ANE partition.
+- `slice_update` along the last axis enforces the same 64-byte (32-fp16-element) DMA alignment and rejects odd offsets with `ANE Code=34`. Storing attention KV state slot-major as `[1, context_slots, 1, 2 * kv_channels]` (`[1, 8192, 1, 1024]`) puts every token slot on its own 2,048-byte (64-byte-aligned) row, allowing axis-1 `slice_update` at every arbitrary slot `0..8191` in `0.15 ms` with zero masked full-buffer rewrites (saving `~4.3 ms/tok` over a masked fp16 blend at 8,192 slots).
+- Sweeping prompt widths on a 12-layer chunk (`4,096` slots, `Bits8`, `matmul`) showed `prompt_128` (`24.81 ms` -> `2,580 tok/s` projected across 24L) beat `prompt_512` (`138.84 ms` -> `1,844 tok/s`), `prompt_256` (`54.13 ms` -> `2,365 tok/s`), and `prompt_64` (`14.36 ms` -> `2,229 tok/s`) because two 64-token DeltaNet chunks stay resident inside on-chip ANE SRAM.
+
+### 3. Whole-model pre-compiled pure-ANE bundle (`8,192` context slots)
+
+Packaged with `cargo xtask package-bonsai-ane --context-slots 8192 --layers-per-chunk 12 --lut-bits 8 --verify-placement` (2 × 12-layer multifunction chunks with `[128, 32, 1]` width functions + `output_head.mlmodelc` + packed ternary `embed_tokens.bin`), measured by `should_benchmark_packaged_bonsai_ane_bundle_against_gpu` on the coding fixture at temperature 0.7:
+
+| Metric | Previous 49-program stateless baseline (`#2900`, 2,048 slots) | New pre-compiled stateful bundle (`8,192` slots) | Change |
+| --- | --- | --- | --- |
+| Disk footprint | 3.71 GB | 1.96 GB | −47% |
+| Context window | 2,048 tokens | 8,192 tokens | 4× larger |
+| Operations off Neural Engine | 0 | 0 (all 6 chunk functions + head) | 100% ANE |
+| Warm load time (parallel) | ~4 s (4 of 49 programs only) | 0.65 s (entire 24L + head) | Whole model < 1 s |
+| 1,548-token coding prompt prefill | 1,314 tok/s | 1,586 tok/s (0.976 s) | +21% |
+| 5,004-token long coding prompt prefill | did not fit (2,048 limit) | 1,866 tok/s (2.682 s) | Fits natively |
+| Short coding prompt (65 tokens) TTFT | — | 88.4 ms (736 tok/s) | Sub-100 ms |
+| Reply decode (temp 0.7, end-to-end incl. sampling) | 32.7 tok/s (30.6 ms/tok); 33.8 tok/s read-alone | 45.0 tok/s (22.24 ms/tok) | +38% end-to-end |
+| Prompt-end logit cosine vs GPU | 0.999935 | 0.999985 | Closer to GPU |
+| Greedy top-1 agreement vs GPU | — | 33 / 33 (100%) | Exact match |

@@ -30,6 +30,10 @@
         Speech(build_speech_runtime::<model_serving::PhononSpeechFamily>)
     ),
     model_family!(
+        BONSAI_ANE_FAMILY_DESCRIPTION,
+        Chat(build_chat_runtime::<model_serving::BonsaiAneChatFamily>)
+    ),
+    model_family!(
         QWEN3_5_FAMILY_DESCRIPTION,
         Chat(build_chat_runtime::<model_serving::Qwen3_5ChatFamily>)
     ),

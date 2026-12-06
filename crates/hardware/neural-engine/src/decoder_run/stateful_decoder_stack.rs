@@ -1,0 +1,412 @@
+//! Stateful multifunction Neural Engine decoder runner with zero-copy
+//! IOSurface chaining between chunks and into the vocabulary output head.
+//!
+//! Each chunk holds one shared [`CoreMlState`] and a set of width-specialized
+//! functions (`prompt_128`, `prompt_64`, `prompt_16`, `reply_1`). Adjacent
+//! chunks alias `layer_outputs` directly onto the next chunk's `hidden_states`,
+//! and the final chunk's `reply_1` aliases directly onto the vocabulary head's
+//! `final_hidden_states`, eliminating host memory copies across the stack.
+
+use super::locked_surface_sampling::{SamplingParameters, sample_from_output_head};
+use super::packed_ternary_lexicon::PackedTernaryLexicon;
+use super::run_error::DecoderRunError;
+use super::token_sampling::SeededDraws;
+use crate::core_ml::{CoreMlGraphProgram, CoreMlState};
+use crate::documents::decoder_layer::attention_layer::{ROTARY_COSINES_NAME, ROTARY_SINES_NAME};
+use crate::documents::decoder_layer::causal_attention::{CONTEXT_MASK_NAME, MASKED_SCORE};
+use crate::documents::decoder_layer::deltanet_layer::{HIDDEN_STATES_NAME, LAYER_OUTPUTS_NAME};
+use crate::documents::decoder_layer::rotary_position::rotary_tables;
+use crate::documents::decoder_layer::stateful_decoder::SLOT_START_NAME;
+use crate::documents::vocabulary_head::{FINAL_HIDDEN_STATES_NAME, logits_slice_name};
+use crate::weights::half_precision::{
+    f16_bits_slice_to_f32, f32_slice_to_f16_bits, f32_to_f16_bits,
+};
+
+/// Shape and rotary parameters shared across every chunk in a stateful stack.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StatefulStackConfig {
+    pub hidden_channels: usize,
+    pub lexicon_slice_count: usize,
+    pub context_slots: usize,
+    pub rotary_pair_count: usize,
+    pub rotary_base: f32,
+}
+
+/// One width-specialized function loaded from a chunk's multifunction package.
+pub struct StatefulChunkBucket {
+    pub token_count: usize,
+    pub program: CoreMlGraphProgram,
+}
+
+/// One stacked chunk of decoder layers sharing a single persistent `MLState`.
+pub struct StatefulChunk {
+    buckets: Vec<StatefulChunkBucket>,
+    state: CoreMlState,
+    has_attention: bool,
+}
+
+impl StatefulChunk {
+    /// Wraps `buckets` (one per supported token width) and allocates their
+    /// shared zero-initialized [`CoreMlState`].
+    pub fn new(mut buckets: Vec<StatefulChunkBucket>) -> Result<Self, DecoderRunError> {
+        if buckets.is_empty() {
+            return Err(DecoderRunError::MissingSingleTokenFunction);
+        }
+        buckets.sort_by_key(|bucket| std::cmp::Reverse(bucket.token_count));
+        let state = buckets[0].program.new_state()?;
+        let has_attention = buckets[0]
+            .program
+            .interface()
+            .input_index(ROTARY_COSINES_NAME)
+            .is_some();
+        Ok(Self {
+            buckets,
+            state,
+            has_attention,
+        })
+    }
+
+    #[must_use]
+    pub fn widths(&self) -> Vec<usize> {
+        let mut widths = Vec::with_capacity(self.buckets.len());
+        for bucket in &self.buckets {
+            widths.push(bucket.token_count);
+        }
+        widths
+    }
+
+    #[must_use]
+    pub fn bucket_index(&self, token_count: usize) -> Option<usize> {
+        for (bucket_index, bucket) in self.buckets.iter().enumerate() {
+            if bucket.token_count == token_count {
+                return Some(bucket_index);
+            }
+        }
+        None
+    }
+}
+
+/// Pure Neural Engine autoregressive decoder runner: stacked stateful chunks
+/// chained zero-copy into the vocabulary output head.
+pub struct StatefulDecoderStack {
+    chunks: Vec<StatefulChunk>,
+    output_head: CoreMlGraphProgram,
+    config: StatefulStackConfig,
+    widths_descending: Vec<usize>,
+    position: usize,
+    context_mask_fp16: Vec<u16>,
+    prompt_scratch_fp16: Vec<u16>,
+    single_hidden_scratch_fp16: Vec<u16>,
+}
+
+impl StatefulDecoderStack {
+    /// Validates chunk width consistency, binds zero-copy IOSurface aliases
+    /// between adjacent chunks and from the final chunk into `output_head`,
+    /// and pre-allocates reusable host scratch buffers.
+    pub fn new(
+        mut chunks: Vec<StatefulChunk>,
+        mut output_head: CoreMlGraphProgram,
+        config: StatefulStackConfig,
+    ) -> Result<Self, DecoderRunError> {
+        let widths_descending = validate_chunk_widths(&chunks)?;
+        alias_chunk_surfaces(&mut chunks, &mut output_head)?;
+        let max_width = widths_descending[0];
+        let masked_bits = f32_to_f16_bits(MASKED_SCORE);
+        Ok(Self {
+            chunks,
+            output_head,
+            config,
+            widths_descending,
+            position: 0,
+            context_mask_fp16: vec![masked_bits; config.context_slots],
+            prompt_scratch_fp16: vec![0_u16; config.hidden_channels * max_width],
+            single_hidden_scratch_fp16: vec![0_u16; config.hidden_channels],
+        })
+    }
+
+    #[must_use]
+    pub fn position(&self) -> usize {
+        self.position
+    }
+
+    #[must_use]
+    pub fn context_slots(&self) -> usize {
+        self.config.context_slots
+    }
+
+    #[must_use]
+    pub fn supported_widths(&self) -> &[usize] {
+        &self.widths_descending
+    }
+
+    /// Zeroes every chunk's `MLState` and resets the context mask and position
+    /// to 0 so the next conversation starts clean with zero reallocation.
+    pub fn restart(&mut self) -> Result<(), DecoderRunError> {
+        for chunk in &mut self.chunks {
+            chunk.state.zero_all()?;
+        }
+        self.position = 0;
+        self.context_mask_fp16.fill(f32_to_f16_bits(MASKED_SCORE));
+        Ok(())
+    }
+
+    /// Runs `token_ids` through the decoder stack using the largest supported
+    /// prompt buckets first (`128`, `64`, `16`, `1`), returning the token width
+    /// of the final step so [`Self::predict_head_from_last_step`] knows where
+    /// the last token's hidden state resides.
+    pub fn ingest_prompt_tokens(
+        &mut self,
+        token_ids: &[u32],
+        lexicon: &PackedTernaryLexicon,
+    ) -> Result<usize, DecoderRunError> {
+        if token_ids.is_empty() {
+            return Ok(0);
+        }
+        self.check_capacity(token_ids.len())?;
+        let mut cursor = 0_usize;
+        let mut last_width = 0_usize;
+        while cursor < token_ids.len() {
+            let remaining = token_ids.len() - cursor;
+            let step_width = largest_fitting_width(&self.widths_descending, remaining);
+            let element_count = self.config.hidden_channels * step_width;
+            lexicon.write_channel_major_meanings(
+                &token_ids[cursor..cursor + step_width],
+                &mut self.prompt_scratch_fp16[..element_count],
+            )?;
+            self.run_width_step(step_width)?;
+            cursor += step_width;
+            last_width = step_width;
+        }
+        Ok(last_width)
+    }
+
+    /// Runs the vocabulary output head on the last token produced by
+    /// [`Self::ingest_prompt_tokens`]. When `last_step_width == 1`, the final
+    /// chunk's `reply_1` surface is already aliased into `output_head` with
+    /// zero host copy; for wider buckets only the single final column (4 KB)
+    /// is read from the locked output surface.
+    pub fn predict_head_from_last_step(
+        &mut self,
+        last_step_width: usize,
+    ) -> Result<(), DecoderRunError> {
+        if last_step_width > 1 {
+            let last_chunk = self.chunks.last().ok_or(DecoderRunError::EmptyChunkStack)?;
+            let bucket_index = last_chunk
+                .bucket_index(last_step_width)
+                .ok_or(DecoderRunError::MissingSingleTokenFunction)?;
+            let locked = last_chunk.buckets[bucket_index]
+                .program
+                .lock_output_surface(LAYER_OUTPUTS_NAME)?;
+            locked.copy_column(last_step_width - 1, &mut self.single_hidden_scratch_fp16);
+            drop(locked);
+            self.output_head
+                .write_input(FINAL_HIDDEN_STATES_NAME, &self.single_hidden_scratch_fp16)?;
+        }
+        self.output_head.predict()?;
+        Ok(())
+    }
+
+    /// Samples one token directly from the locked output-head IOSurfaces after
+    /// [`Self::predict_head_from_last_step`] or [`Self::step_decode_without_sampling`].
+    pub fn sample_next_token(
+        &self,
+        sampling: SamplingParameters,
+        draws: &mut SeededDraws,
+    ) -> Result<u32, DecoderRunError> {
+        sample_from_output_head(
+            &self.output_head,
+            self.config.lexicon_slice_count,
+            0,
+            sampling,
+            draws,
+        )
+    }
+
+    /// Runs one autoregressive decode token through every chunk and the output
+    /// head via zero-copy aliased IOSurfaces, then samples the next token
+    /// directly from locked output-head surfaces.
+    pub fn step_decode_token(
+        &mut self,
+        token_id: u32,
+        lexicon: &PackedTernaryLexicon,
+        sampling: SamplingParameters,
+        draws: &mut SeededDraws,
+    ) -> Result<u32, DecoderRunError> {
+        self.step_decode_without_sampling(token_id, lexicon)?;
+        self.sample_next_token(sampling, draws)
+    }
+
+    /// Runs one decode token through all chunks and `output_head` without
+    /// sampling, useful when a test wants to inspect full fp32 logits.
+    pub fn step_decode_without_sampling(
+        &mut self,
+        token_id: u32,
+        lexicon: &PackedTernaryLexicon,
+    ) -> Result<(), DecoderRunError> {
+        self.check_capacity(1)?;
+        lexicon.write_channel_major_meanings(
+            &[token_id],
+            &mut self.prompt_scratch_fp16[..self.config.hidden_channels],
+        )?;
+        self.run_width_step(1)?;
+        self.output_head.predict()?;
+        Ok(())
+    }
+
+    /// Copies all vocabulary logits from `output_head` into f32 for accuracy
+    /// verification against the GPU reference. Not used in the hot decode path.
+    pub fn read_output_head_logits(&self) -> Result<Vec<f32>, DecoderRunError> {
+        let slice_count = self.config.lexicon_slice_count;
+        let first_name = logits_slice_name(0);
+        let slice_length = self
+            .output_head
+            .interface()
+            .output_index(&first_name)
+            .map(|index| self.output_head.interface().outputs()[index].channel_count())
+            .ok_or(DecoderRunError::MissingNamedFeature {
+                feature_name: first_name,
+            })?;
+        let mut all_logits = Vec::with_capacity(slice_length * slice_count);
+        let mut slice_buffer = vec![0_u16; slice_length];
+        for slice_index in 0..slice_count {
+            let output_name = logits_slice_name(slice_index);
+            self.output_head
+                .read_output(&output_name, &mut slice_buffer)?;
+            all_logits.extend(f16_bits_slice_to_f32(&slice_buffer));
+        }
+        Ok(all_logits)
+    }
+
+    /// Checks every loaded function in every chunk plus `output_head` and
+    /// returns the total count of operations placed off the Neural Engine.
+    pub fn total_operations_off_neural_engine(&mut self) -> Result<usize, DecoderRunError> {
+        let mut off_count = self
+            .output_head
+            .placement_report()?
+            .operations_off_neural_engine()
+            .len();
+        for chunk in &mut self.chunks {
+            for bucket in &mut chunk.buckets {
+                off_count += bucket
+                    .program
+                    .placement_report()?
+                    .operations_off_neural_engine()
+                    .len();
+            }
+        }
+        Ok(off_count)
+    }
+
+    fn check_capacity(&self, add_tokens: usize) -> Result<(), DecoderRunError> {
+        if self.position + add_tokens > self.config.context_slots {
+            return Err(DecoderRunError::ContextFull {
+                held_token_count: self.position,
+                read_token_count: add_tokens,
+                slot_count: self.config.context_slots,
+            });
+        }
+        Ok(())
+    }
+
+    fn run_width_step(&mut self, step_width: usize) -> Result<(), DecoderRunError> {
+        let bucket_index = self.chunks[0]
+            .bucket_index(step_width)
+            .ok_or(DecoderRunError::MissingSingleTokenFunction)?;
+        let element_count = self.config.hidden_channels * step_width;
+        self.chunks[0].buckets[bucket_index].program.write_input(
+            HIDDEN_STATES_NAME,
+            &self.prompt_scratch_fp16[..element_count],
+        )?;
+        let tables = rotary_tables(
+            self.position,
+            step_width,
+            self.config.rotary_pair_count,
+            self.config.rotary_base,
+        );
+        let cosines_fp16 = f32_slice_to_f16_bits(&tables.cosines);
+        let sines_fp16 = f32_slice_to_f16_bits(&tables.sines);
+        let slot_start = [self.position as i32];
+        for chunk in &mut self.chunks {
+            let program = &mut chunk.buckets[bucket_index].program;
+            if chunk.has_attention {
+                program.write_input(ROTARY_COSINES_NAME, &cosines_fp16)?;
+                program.write_input(ROTARY_SINES_NAME, &sines_fp16)?;
+                program.write_input(CONTEXT_MASK_NAME, &self.context_mask_fp16)?;
+                program.write_int32_input(SLOT_START_NAME, &slot_start)?;
+            }
+            program.predict_with_state(&mut chunk.state)?;
+        }
+        for slot in &mut self.context_mask_fp16[self.position..self.position + step_width] {
+            *slot = 0;
+        }
+        self.position += step_width;
+        Ok(())
+    }
+}
+
+fn validate_chunk_widths(chunks: &[StatefulChunk]) -> Result<Vec<usize>, DecoderRunError> {
+    let Some(first_chunk) = chunks.first() else {
+        return Err(DecoderRunError::EmptyChunkStack);
+    };
+    let expected_widths = first_chunk.widths();
+    if !expected_widths.contains(&1) {
+        return Err(DecoderRunError::MissingSingleTokenFunction);
+    }
+    for (chunk_index, chunk) in chunks.iter().enumerate().skip(1) {
+        let actual_widths = chunk.widths();
+        if actual_widths != expected_widths {
+            return Err(DecoderRunError::MismatchedChunkWidths {
+                chunk_index,
+                expected_widths,
+                actual_widths,
+            });
+        }
+    }
+    Ok(expected_widths)
+}
+
+fn alias_chunk_surfaces(
+    chunks: &mut [StatefulChunk],
+    output_head: &mut CoreMlGraphProgram,
+) -> Result<(), DecoderRunError> {
+    let bucket_count = chunks[0].buckets.len();
+    for chunk_index in 1..chunks.len() {
+        let (earlier, later) = chunks.split_at_mut(chunk_index);
+        let producer_chunk = &earlier[chunk_index - 1];
+        let consumer_chunk = &mut later[0];
+        for bucket_index in 0..bucket_count {
+            consumer_chunk.buckets[bucket_index]
+                .program
+                .alias_input_to_output(
+                    HIDDEN_STATES_NAME,
+                    &producer_chunk.buckets[bucket_index].program,
+                    LAYER_OUTPUTS_NAME,
+                )?;
+        }
+    }
+    let last_chunk = &chunks[chunks.len() - 1];
+    let reply_bucket_index = last_chunk
+        .bucket_index(1)
+        .ok_or(DecoderRunError::MissingSingleTokenFunction)?;
+    output_head.alias_input_to_output(
+        FINAL_HIDDEN_STATES_NAME,
+        &last_chunk.buckets[reply_bucket_index].program,
+        LAYER_OUTPUTS_NAME,
+    )?;
+    Ok(())
+}
+
+/// Picks the largest supported bucket width `<= remaining_tokens` (assuming
+/// `widths_descending` is sorted largest-first and ends with `1`).
+pub(crate) fn largest_fitting_width(widths_descending: &[usize], remaining_tokens: usize) -> usize {
+    for &width in widths_descending {
+        if width <= remaining_tokens {
+            return width;
+        }
+    }
+    1
+}
+
+#[cfg(test)]
+#[path = "stateful_decoder_stack_tests.rs"]
+mod tests;

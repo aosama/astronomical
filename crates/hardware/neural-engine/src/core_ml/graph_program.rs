@@ -17,11 +17,13 @@ use super::compute_units::CoreMlComputeUnits;
 use super::error::{CoreMlProgramError, NATIVE_ERROR_CAPACITY, nul_terminated_text};
 use super::graph_placement::GraphPlacementReport;
 use super::native_calls::{loaded_handle, native_path_text};
+use super::state::CoreMlState;
 use crate::core_ml::ffi::{
-    NativeCoreMlGraphProgram, astronomical_core_ml_graph_compile_seconds,
-    astronomical_core_ml_graph_load, astronomical_core_ml_graph_model_load_seconds,
-    astronomical_core_ml_graph_placement_report, astronomical_core_ml_graph_read_output,
-    astronomical_core_ml_graph_release, astronomical_core_ml_graph_write_input,
+    NativeCoreMlGraphProgram, astronomical_core_ml_graph_alias_input_to_output,
+    astronomical_core_ml_graph_compile_seconds, astronomical_core_ml_graph_load_function,
+    astronomical_core_ml_graph_model_load_seconds, astronomical_core_ml_graph_placement_report,
+    astronomical_core_ml_graph_read_output, astronomical_core_ml_graph_release,
+    astronomical_core_ml_graph_write_input, astronomical_core_ml_graph_write_int32_input,
 };
 use crate::graph_interface::GraphInterface;
 
@@ -68,36 +70,54 @@ impl CoreMlGraphProgram {
         interface: GraphInterface,
         compute_units: CoreMlComputeUnits,
     ) -> Result<Self, CoreMlProgramError> {
+        Self::load_function(model_path, None, interface, compute_units)
+    }
+
+    /// Loads one named function from a multifunction `.mlpackage` or `.mlmodelc`
+    /// (or the default function when `function_name` is `None`), checking that
+    /// the function declares the exact inputs, int32 inputs, states, and outputs
+    /// of `interface`.
+    pub fn load_function(
+        model_path: &Path,
+        function_name: Option<&str>,
+        interface: GraphInterface,
+        compute_units: CoreMlComputeUnits,
+    ) -> Result<Self, CoreMlProgramError> {
         let model_path_text = native_path_text(model_path)?;
-        let mut feature_name_texts = Vec::new();
-        let mut feature_channels = Vec::new();
-        let mut feature_widths = Vec::new();
-        for feature in interface.inputs().iter().chain(interface.outputs()) {
-            let Ok(feature_name_text) = CString::new(feature.name()) else {
-                return Err(CoreMlProgramError::FeatureName(feature.name().to_owned()));
-            };
-            feature_name_texts.push(feature_name_text);
-            // GraphFeature guarantees both fit in i32.
-            feature_channels.push(feature.channel_count() as i32);
-            feature_widths.push(feature.width() as i32);
-        }
-        let mut feature_name_pointers = Vec::new();
-        for feature_name_text in &feature_name_texts {
-            feature_name_pointers.push(feature_name_text.as_ptr());
-        }
+        let function_name_text = match function_name {
+            Some(name) => match CString::new(name) {
+                Ok(text) => Some(text),
+                Err(_) => return Err(CoreMlProgramError::FeatureName(name.to_owned())),
+            },
+            None => None,
+        };
+        let function_name_ptr = match &function_name_text {
+            Some(text) => text.as_ptr(),
+            None => std::ptr::null(),
+        };
+        let fp16_arrays = NativeFeatureArrays::from_fp16(&interface)?;
+        let int32_arrays = NativeInt32Arrays::from_interface(&interface)?;
+        let state_arrays = NativeFeatureArrays::from_states(&interface)?;
         let mut native_error = [0 as c_char; NATIVE_ERROR_CAPACITY];
-        // SAFETY: every string is NUL-terminated and outlives the call, the three
-        // feature arrays hold inputs-then-outputs in the counts passed, and the
-        // error buffer is writable for its stated capacity.
+        // SAFETY: every C string array outlives the FFI call and matches its
+        // passed count; `native_error` is writable for `NATIVE_ERROR_CAPACITY`.
         let native_program = unsafe {
-            astronomical_core_ml_graph_load(
+            astronomical_core_ml_graph_load_function(
                 model_path_text.as_ptr(),
+                function_name_ptr,
                 compute_units.native_code(),
-                feature_name_pointers.as_ptr(),
-                feature_channels.as_ptr(),
-                feature_widths.as_ptr(),
+                fp16_arrays.name_pointers_ptr(),
+                fp16_arrays.channels_ptr(),
+                fp16_arrays.widths_ptr(),
                 interface.inputs().len() as i32,
                 interface.outputs().len() as i32,
+                int32_arrays.name_pointers_ptr(),
+                int32_arrays.lengths_ptr(),
+                interface.int32_inputs().len() as i32,
+                state_arrays.name_pointers_ptr(),
+                state_arrays.channels_ptr(),
+                state_arrays.widths_ptr(),
+                interface.states().len() as i32,
                 native_error.as_mut_ptr(),
                 NATIVE_ERROR_CAPACITY as u32,
             )
@@ -107,6 +127,80 @@ impl CoreMlGraphProgram {
             interface,
             is_abandoned: false,
         })
+    }
+
+    /// Allocates a fresh zero-initialized `MLState` for this program's declared
+    /// state tensors.
+    pub fn new_state(&self) -> Result<CoreMlState, CoreMlProgramError> {
+        CoreMlState::new_for_program(self)
+    }
+
+    /// Copies int32 values into the named rank-1 int32 input.
+    pub fn write_int32_input(
+        &mut self,
+        name: &str,
+        int32_values: &[i32],
+    ) -> Result<(), CoreMlProgramError> {
+        let input_index = known_feature_index(self.interface.int32_input_index(name), name)?;
+        let expected_length = self.interface.int32_inputs()[input_index].length();
+        if int32_values.len() != expected_length {
+            return Err(CoreMlProgramError::ElementCountMismatch {
+                expected: expected_length,
+                actual: int32_values.len(),
+            });
+        }
+        // SAFETY: the handle is live, `input_index` is valid, and `int32_values`
+        // holds `expected_length` elements.
+        let copy_status = unsafe {
+            astronomical_core_ml_graph_write_int32_input(
+                self.native_program.as_ptr(),
+                input_index as i32,
+                int32_values.as_ptr(),
+                int32_values.len() as u64,
+            )
+        };
+        if copy_status == 0 {
+            Ok(())
+        } else {
+            Err(CoreMlProgramError::SurfaceCopy)
+        }
+    }
+
+    /// Binds `consumer_input_name` on this program directly to the IOSurface
+    /// backing `producer_output_name` on `producer`, eliminating host copies
+    /// between chained Neural Engine programs.
+    pub fn alias_input_to_output(
+        &mut self,
+        consumer_input_name: &str,
+        producer: &CoreMlGraphProgram,
+        producer_output_name: &str,
+    ) -> Result<(), CoreMlProgramError> {
+        let consumer_input_index = known_feature_index(
+            self.interface.input_index(consumer_input_name),
+            consumer_input_name,
+        )?;
+        let producer_output_index = known_feature_index(
+            producer.interface.output_index(producer_output_name),
+            producer_output_name,
+        )?;
+        // SAFETY: both program handles are live and neither has a prediction in
+        // flight because `self` is borrowed mutably and `producer` immutably.
+        let alias_status = unsafe {
+            astronomical_core_ml_graph_alias_input_to_output(
+                self.native_program.as_ptr(),
+                consumer_input_index as i32,
+                producer.native_program.as_ptr().cast_const(),
+                producer_output_index as i32,
+            )
+        };
+        if alias_status == 0 {
+            Ok(())
+        } else {
+            Err(CoreMlProgramError::SurfaceAlias {
+                input_name: consumer_input_name.to_owned(),
+                output_name: producer_output_name.to_owned(),
+            })
+        }
     }
 
     #[must_use]
@@ -220,6 +314,127 @@ impl CoreMlGraphProgram {
                     )));
                 }
             }
+        }
+    }
+}
+
+struct NativeFeatureArrays {
+    _name_texts: Vec<CString>,
+    name_pointers: Vec<*const c_char>,
+    channels: Vec<i32>,
+    widths: Vec<i32>,
+}
+
+impl NativeFeatureArrays {
+    fn from_fp16(interface: &GraphInterface) -> Result<Self, CoreMlProgramError> {
+        let mut name_texts = Vec::new();
+        let mut channels = Vec::new();
+        let mut widths = Vec::new();
+        for feature in interface.inputs().iter().chain(interface.outputs()) {
+            let Ok(name_text) = CString::new(feature.name()) else {
+                return Err(CoreMlProgramError::FeatureName(feature.name().to_owned()));
+            };
+            name_texts.push(name_text);
+            channels.push(feature.channel_count() as i32);
+            widths.push(feature.width() as i32);
+        }
+        Ok(Self::finish(name_texts, channels, widths))
+    }
+
+    fn from_states(interface: &GraphInterface) -> Result<Self, CoreMlProgramError> {
+        let mut name_texts = Vec::new();
+        let mut channels = Vec::new();
+        let mut widths = Vec::new();
+        for state in interface.states() {
+            let Ok(name_text) = CString::new(state.name()) else {
+                return Err(CoreMlProgramError::FeatureName(state.name().to_owned()));
+            };
+            name_texts.push(name_text);
+            channels.push(state.channel_count() as i32);
+            widths.push(state.width() as i32);
+        }
+        Ok(Self::finish(name_texts, channels, widths))
+    }
+
+    fn finish(name_texts: Vec<CString>, channels: Vec<i32>, widths: Vec<i32>) -> Self {
+        let mut name_pointers = Vec::with_capacity(name_texts.len());
+        for name_text in &name_texts {
+            name_pointers.push(name_text.as_ptr());
+        }
+        Self {
+            _name_texts: name_texts,
+            name_pointers,
+            channels,
+            widths,
+        }
+    }
+
+    fn name_pointers_ptr(&self) -> *const *const c_char {
+        if self.name_pointers.is_empty() {
+            std::ptr::null()
+        } else {
+            self.name_pointers.as_ptr()
+        }
+    }
+
+    fn channels_ptr(&self) -> *const i32 {
+        if self.channels.is_empty() {
+            std::ptr::null()
+        } else {
+            self.channels.as_ptr()
+        }
+    }
+
+    fn widths_ptr(&self) -> *const i32 {
+        if self.widths.is_empty() {
+            std::ptr::null()
+        } else {
+            self.widths.as_ptr()
+        }
+    }
+}
+
+struct NativeInt32Arrays {
+    _name_texts: Vec<CString>,
+    name_pointers: Vec<*const c_char>,
+    lengths: Vec<i32>,
+}
+
+impl NativeInt32Arrays {
+    fn from_interface(interface: &GraphInterface) -> Result<Self, CoreMlProgramError> {
+        let mut name_texts = Vec::new();
+        let mut lengths = Vec::new();
+        for input in interface.int32_inputs() {
+            let Ok(name_text) = CString::new(input.name()) else {
+                return Err(CoreMlProgramError::FeatureName(input.name().to_owned()));
+            };
+            name_texts.push(name_text);
+            lengths.push(input.length() as i32);
+        }
+        let mut name_pointers = Vec::with_capacity(name_texts.len());
+        for name_text in &name_texts {
+            name_pointers.push(name_text.as_ptr());
+        }
+        Ok(Self {
+            _name_texts: name_texts,
+            name_pointers,
+            lengths,
+        })
+    }
+
+    fn name_pointers_ptr(&self) -> *const *const c_char {
+        if self.name_pointers.is_empty() {
+            std::ptr::null()
+        } else {
+            self.name_pointers.as_ptr()
+        }
+    }
+
+    fn lengths_ptr(&self) -> *const i32 {
+        if self.lengths.is_empty() {
+            std::ptr::null()
+        } else {
+            self.lengths.as_ptr()
         }
     }
 }

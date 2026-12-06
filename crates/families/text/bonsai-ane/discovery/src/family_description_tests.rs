@@ -1,0 +1,45 @@
+use std::fs;
+
+use super::{BONSAI_ANE_MODEL_FAMILY, discover_bonsai_ane_model, recognizes_bonsai_ane_directory};
+use crate::manifest::sample_manifest_for_tests;
+
+fn write_bundle_fixture(directory: &std::path::Path) {
+    let manifest = sample_manifest_for_tests();
+    manifest.write_to_directory(directory).unwrap();
+    fs::write(directory.join("tokenizer.json"), b"{}").unwrap();
+    fs::write(directory.join("embed_tokens.bin"), vec![0_u8; 64]).unwrap();
+    fs::create_dir(directory.join("output_head.mlmodelc")).unwrap();
+    fs::write(
+        directory.join("output_head.mlmodelc").join("weights.bin"),
+        vec![0_u8; 128],
+    )
+    .unwrap();
+    fs::create_dir(directory.join("chunk_00.mlmodelc")).unwrap();
+    fs::write(
+        directory.join("chunk_00.mlmodelc").join("weights.bin"),
+        vec![0_u8; 256],
+    )
+    .unwrap();
+}
+
+#[test]
+fn should_discover_complete_bonsai_ane_bundle_and_measure_size() {
+    let directory = tempfile::tempdir().unwrap();
+    write_bundle_fixture(directory.path());
+    assert!(recognizes_bonsai_ane_directory(directory.path()));
+    let discovered = discover_bonsai_ane_model(directory.path(), "bonsai-ane-test").unwrap();
+    assert_eq!(discovered.model_family, BONSAI_ANE_MODEL_FAMILY);
+    assert_eq!(discovered.model_size_bytes, 64 + 128 + 256);
+}
+
+#[test]
+fn should_ignore_incomplete_or_unmarked_directory() {
+    let empty_dir = tempfile::tempdir().unwrap();
+    assert!(!recognizes_bonsai_ane_directory(empty_dir.path()));
+    assert!(discover_bonsai_ane_model(empty_dir.path(), "empty").is_none());
+
+    let incomplete_dir = tempfile::tempdir().unwrap();
+    write_bundle_fixture(incomplete_dir.path());
+    fs::remove_dir_all(incomplete_dir.path().join("chunk_00.mlmodelc")).unwrap();
+    assert!(discover_bonsai_ane_model(incomplete_dir.path(), "incomplete").is_none());
+}

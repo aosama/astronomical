@@ -1,3 +1,4 @@
+mod bonsai_ane_bundle_journeys;
 mod bonsai_attention_layer_journeys;
 mod bonsai_attention_primitive_journeys;
 mod bonsai_decoder_layer_journeys;

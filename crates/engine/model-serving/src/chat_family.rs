@@ -141,3 +141,51 @@ fn inkling2_runtime_parts(startup: ::inkling2::Inkling2ChatStartup) -> ChatRunti
 fn inkling2_failure_reason(startup_error: ::inkling2::Inkling2StartupError) -> String {
     startup_error.to_string()
 }
+
+/// Pure Apple Neural Engine Ternary-Bonsai chat family: runs completely on
+/// pre-compiled Core ML multifunction `MLState` programs without using MLX or GPU.
+pub struct BonsaiAneChatFamily;
+
+impl ChatFamilyConstruction for BonsaiAneChatFamily {
+    const INITIALIZATION_TASK_FAILURE: &'static str = "Bonsai ANE initialization task failed";
+
+    fn build_chat_runtime(
+        chat_family_settings: ChatFamilySettings,
+        model_directory_path: PathBuf,
+        model_configuration: WorkerAutoregressiveModelConfiguration,
+    ) -> Result<ChatRuntimeParts, String> {
+        let ChatFamilySettings {
+            // Pure ANE bundles do not allocate MLX buffers or GPU experts.
+            effective_mlx_memory_ceiling_bytes: _,
+            mlx_buffer_cache_limit_bytes: _,
+            astro_ssd_prompt_cache_config: _,
+            astro_ssd_prompt_cache_enabled: _,
+            neural_engine_program_directory: _,
+            performance_attribution_enabled: _,
+            decode_astro_expert_cache_policy: _,
+            performance_attribution_log_path: _,
+        } = chat_family_settings;
+        ::bonsai_ane::start_bonsai_ane_chat(::bonsai_ane::BonsaiAneChatStart {
+            model_directory: model_directory_path,
+            model_id: model_configuration.model_id,
+            maximum_context_tokens: model_configuration.maximum_context_tokens,
+            maximum_output_tokens: model_configuration.maximum_output_tokens,
+        })
+        .map(bonsai_ane_runtime_parts)
+        .map_err(bonsai_ane_failure_reason)
+    }
+}
+
+fn bonsai_ane_runtime_parts(startup: ::bonsai_ane::BonsaiAneChatStartup) -> ChatRuntimeParts {
+    ChatRuntimeParts {
+        generation_processor: ChatGenerationProcessor::BonsaiAne(Box::new(
+            startup.generation_processor,
+        )),
+        inference_engine: boxed_chat_engine(startup.inference_engine),
+        engine_placement: EnginePlacement::CompleteResidencyFits,
+    }
+}
+
+fn bonsai_ane_failure_reason(startup_error: ::bonsai_ane::BonsaiAneStartupError) -> String {
+    startup_error.to_string()
+}

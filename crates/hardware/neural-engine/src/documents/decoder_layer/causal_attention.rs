@@ -33,12 +33,16 @@ const KEY_AXIS: usize = 1;
 
 /// Earlier tokens' keys and values, as the program's inputs hold them.
 pub struct AttentionContext {
-    /// `[1, key-value channels, 1, context slots]`, already turned to their positions.
+    /// `[1, key-value channels, 1, context slots]` when `keys_and_values_are_slot_major`
+    /// is false, or `[key-value heads, context slots, head_dimension]` when true.
     pub keys: GraphValue,
-    /// `[1, key-value channels, 1, context slots]`.
+    /// Same layout as `keys`.
     pub values: GraphValue,
     /// `[1, context slots, 1, 1]`: 0 for a slot holding a token, `MASKED_SCORE` for an empty one.
     pub mask: GraphValue,
+    /// When true, `keys` and `values` are already `[groups, slots, head_dim]`
+    /// (transposed from slot-major `[1, slots, 1, 2 * kv_channels]` `MLState`).
+    pub keys_and_values_are_slot_major: bool,
 }
 
 impl AttentionContext {
@@ -83,6 +87,7 @@ impl AttentionContext {
                 slot_count,
             )?),
             mask: graph.input(GraphFeature::new(mask_name, slot_count, 1)?),
+            keys_and_values_are_slot_major: false,
         }))
     }
 }
@@ -230,6 +235,36 @@ fn causally_masked(
     Ok(graph.binary(BinaryOperation::Add, new_scores, &causal_mask)?)
 }
 
+fn context_scores_and_values(
+    graph: &mut MilGraph,
+    context: &AttentionContext,
+    query_columns: &GraphValue,
+    sizes: AttentionSizes,
+) -> Result<(usize, GraphValue, GraphValue), DecoderLayerError> {
+    if context.keys_and_values_are_slot_major {
+        let slot_count = context.keys.dimensions()[1];
+        let dot_products = graph.matmul(&context.keys, query_columns, false, false)?;
+        let scaled = graph.scale(&dot_products, 1.0 / (sizes.head_dimension as f32).sqrt())?;
+        let reshaped = graph.reshape(
+            &scaled,
+            &[
+                sizes.group_count,
+                slot_count,
+                sizes.queries_per_group,
+                sizes.token_count,
+            ],
+        )?;
+        Ok((slot_count, context.values.clone(), reshaped))
+    } else {
+        let slot_count = context.keys.dimensions()[3];
+        let grouped_slots = [sizes.group_count, sizes.head_dimension, slot_count];
+        let keys = graph.reshape(&context.keys, &grouped_slots)?;
+        let values = graph.reshape(&context.values, &grouped_slots)?;
+        let scored = scores(graph, &keys, query_columns, sizes)?;
+        Ok((slot_count, values, scored))
+    }
+}
+
 /// One softmax over the context's slots and the program's own tokens, then
 /// each side's share of the attended values.
 fn attended_with_context(
@@ -239,19 +274,36 @@ fn attended_with_context(
     query_columns: &GraphValue,
     sizes: AttentionSizes,
 ) -> Result<GraphValue, DecoderLayerError> {
-    let slot_count = context.keys.dimensions()[3];
-    let grouped_slots = [sizes.group_count, sizes.head_dimension, slot_count];
-    let context_keys = graph.reshape(&context.keys, &grouped_slots)?;
-    let context_values = graph.reshape(&context.values, &grouped_slots)?;
-    let context_scores = scores(graph, &context_keys, query_columns, sizes)?;
+    let (slot_count, context_values, context_scores) =
+        context_scores_and_values(graph, context, query_columns, sizes)?;
     let context_scores = graph.binary(BinaryOperation::Add, &context_scores, &context.mask)?;
     let all_scores = graph.concat(&[&context_scores, new_scores], KEY_AXIS)?;
     let weights = graph.softmax(&all_scores, KEY_AXIS as i32)?;
     let context_weights = graph.slice_axis(&weights, KEY_AXIS, 0, slot_count)?;
     let new_weights = graph.slice_axis(&weights, KEY_AXIS, slot_count, sizes.token_count)?;
-    let from_context = weighted_values(graph, &context_values, &context_weights, sizes)?;
+    let from_context = if context.keys_and_values_are_slot_major {
+        weighted_values_slot_major(graph, &context_values, &context_weights, sizes)?
+    } else {
+        weighted_values(graph, &context_values, &context_weights, sizes)?
+    };
     let from_new_tokens = weighted_values(graph, new_values, &new_weights, sizes)?;
     Ok(graph.binary(BinaryOperation::Add, &from_context, &from_new_tokens)?)
+}
+
+/// `vᵀ w` as `[groups, D, queries per group · tokens]`, from slot-major
+/// `[groups, slots, D]` values and `[groups, slots, queries per group, tokens]` weights.
+fn weighted_values_slot_major(
+    graph: &mut MilGraph,
+    values: &GraphValue,
+    weights: &GraphValue,
+    sizes: AttentionSizes,
+) -> Result<GraphValue, DecoderLayerError> {
+    let key_count = values.dimensions()[1];
+    let weight_columns = graph.reshape(
+        weights,
+        &[sizes.group_count, key_count, sizes.query_column_count()],
+    )?;
+    Ok(graph.matmul(values, &weight_columns, true, false)?)
 }
 
 /// `v w` as `[groups, D, queries per group · tokens]`, from `[groups, D, keys]`
