@@ -144,11 +144,36 @@ fn should_fail_the_step_when_the_configuration_is_missing() {
 }
 
 /// A rebuild compiles through a store of xtask's dependency objects. The
-/// tool and the store are fetched only when the binary was not restored, so
-/// a run that restores it pays nothing for them.
+/// tool and the store are fetched only when neither the run-scoped artifact
+/// nor the github_actions_cache provided the binary, so a run that reuses it
+/// pays nothing for them.
 #[test]
 fn should_fetch_the_compiler_cache_only_when_the_binary_was_not_restored() {
     let action = provision_xtask_action_contract();
+    let artifact_step = step_with_name(&action, "Download prebuilt xtask binary from this run");
+    assert_eq!(
+        required_text(artifact_step, "if", "artifact download"),
+        "${{ inputs.prebuilt-artifact-name != '' }}"
+    );
+    assert!(
+        required_text(artifact_step, "uses", "artifact download")
+            .starts_with("actions/download-artifact@")
+    );
+    let artifact_inputs = required_field(artifact_step, "with", "artifact download");
+    assert!(
+        required_text(artifact_inputs, "path", "artifact download")
+            .starts_with("${{ runner.temp }}/"),
+        "download-artifact does not expand `~`, so it must target runner.temp"
+    );
+    assert_eq!(
+        required_text(
+            step_with_name(&action, "Restore xtask binary"),
+            "if",
+            "Restore xtask binary"
+        ),
+        "${{ steps.xtask-binary-artifact.outcome != 'success' }}",
+        "Restore xtask binary must skip when the run-scoped artifact succeeded"
+    );
     for rebuild_only_step in [
         "Provision pinned sccache for the rebuild",
         "Restore xtask dependency objects",
@@ -159,7 +184,7 @@ fn should_fetch_the_compiler_cache_only_when_the_binary_was_not_restored() {
                 "if",
                 rebuild_only_step
             ),
-            "${{ steps.xtask-binary-cache.outputs.cache-hit != 'true' }}",
+            "${{ steps.xtask-binary-artifact.outcome != 'success' && steps.xtask-binary-cache.outputs.cache-hit != 'true' }}",
             "{rebuild_only_step} must not run when the binary was restored"
         );
     }

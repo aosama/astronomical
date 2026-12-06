@@ -1,0 +1,5 @@
+const COUNT: usize = 42;
+const RATIO: f64 = 1.5;
+const MARK: char = 'x';
+const BYTES: &[u8] = b"threadgroup int x;";
+const KERNEL: &str = r#"threadgroup int x;"#;

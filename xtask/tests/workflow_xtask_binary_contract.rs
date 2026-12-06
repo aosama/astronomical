@@ -308,10 +308,73 @@ fn should_provision_after_checkout_and_before_every_direct_xtask_command() {
         }
     }
     assert_eq!(
-        provisioning_job_count, 4,
-        "the classifier, the contracts lane, the macOS build and the changed-part lane \
-         provision the binary"
+        provisioning_job_count, 5,
+        "the classifier, the contracts lane, the notices lane, the macOS build and the \
+         changed-part lane provision the binary"
     );
+}
+
+#[test]
+fn should_share_the_built_linux_xtask_binary_with_downstream_linux_jobs_through_a_run_artifact() {
+    let workflow = workflow_contract();
+    let detect_job = required_job(&workflow, "detect-changes");
+    let detect_steps = steps_of(detect_job, "detect-changes");
+    let upload_step = find_step_by_name(
+        &detect_steps,
+        "Upload Linux xtask binary for downstream jobs",
+    );
+    assert!(
+        required_text(upload_step, "uses", "xtask artifact upload")
+            .starts_with("actions/upload-artifact@")
+    );
+    assert_eq!(
+        required_text(upload_step, "if", "xtask artifact upload"),
+        "${{ steps.provision-xtask.outputs.was_built == 'true' }}"
+    );
+    let upload_inputs = required_field(upload_step, "with", "xtask artifact upload");
+    assert_eq!(
+        required_text(upload_inputs, "path", "xtask artifact upload"),
+        "${{ steps.provision-xtask.outputs.binary_path }}"
+    );
+    let detect_outputs = required_field(detect_job, "outputs", "detect-changes");
+    assert!(
+        required_text(
+            detect_outputs,
+            "xtask_binary_uploaded",
+            "detect-changes outputs"
+        )
+        .contains("steps.upload-xtask-binary.outcome == 'success'")
+    );
+    for (job_id, provision_step_name) in [
+        ("config-contracts", "Provision xtask"),
+        ("notices-freshness", "Provision the xtask binary"),
+    ] {
+        let job_steps = steps_of(required_job(&workflow, job_id), job_id);
+        let provision_step = find_step_by_name(&job_steps, provision_step_name);
+        let provision_inputs = required_field(provision_step, "with", job_id);
+        assert!(
+            required_text(provision_inputs, "prebuilt-artifact-name", job_id)
+                .contains("needs.detect-changes.outputs.xtask_binary_uploaded == 'true'"),
+            "{job_id} must reuse the xtask binary uploaded by detect-changes"
+        );
+    }
+}
+
+#[test]
+fn should_not_re_download_sccache_or_xtask_sccache_after_provision_xtask_already_restored_them() {
+    let workflow = workflow_contract();
+    let contract_steps = steps_of(required_job(&workflow, CONTRACTS_JOB_ID), CONTRACTS_JOB_ID);
+    for step_name in [
+        "Provision pinned sccache for the contract tests",
+        "Restore xtask dependency objects for the contract tests",
+    ] {
+        let step = find_step_by_name(&contract_steps, step_name);
+        let condition = required_text(step, "if", step_name);
+        assert!(
+            condition.contains("steps.provision-xtask.outputs.sccache_ready != 'true'"),
+            "{step_name} must skip when provision-xtask already restored sccache"
+        );
+    }
 }
 
 const CONTRACTS_JOB_ID: &str = "config-contracts";

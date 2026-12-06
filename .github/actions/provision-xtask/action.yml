@@ -1,6 +1,23 @@
 name: 'Provision the xtask binary'
 description: 'Restores the xtask binary for these exact sources, or builds it, and puts it on PATH.'
 
+inputs:
+  prebuilt-artifact-name:
+    description: 'Optional run-scoped artifact carrying a prebuilt xtask binary from an earlier job on the same runner OS and architecture.'
+    required: false
+    default: ''
+
+outputs:
+  binary_path:
+    description: 'Absolute path to the provisioned xtask executable.'
+    value: ${{ steps.xtask-binary-build.outputs.binary_path }}
+  was_built:
+    description: 'True when this invocation compiled xtask instead of reusing a prebuilt binary.'
+    value: ${{ steps.xtask-binary-build.outputs.was_built }}
+  sccache_ready:
+    description: 'True when this invocation installed pinned sccache and restored xtask-sccache.'
+    value: ${{ steps.xtask-sccache-cache.outcome == 'success' && 'true' || 'false' }}
+
 # Compiling xtask cost the classifier 18 of its 26 seconds, 10 of them only to have
 # rustup download a toolchain, and every lane waits on the classifier. The key covers
 # everything the binary is built from, so a pull request that changes xtask misses and
@@ -32,6 +49,25 @@ description: 'Restores the xtask binary for these exact sources, or builds it, a
 runs:
   using: composite
   steps:
+    # A downstream Linux job in the same workflow run can consume the binary
+    # detect-changes just built instead of rebuilding it again; a download
+    # failure falls through to the github_actions_cache and rebuild steps below.
+    - name: Download prebuilt xtask binary from this run
+      id: xtask-binary-artifact
+      if: ${{ inputs.prebuilt-artifact-name != '' }}
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.prebuilt-artifact-name }}
+        path: ${{ runner.temp }}/xtask-binary-artifact
+    # Artifact zip extraction does not preserve execute bits across runners,
+    # and download-artifact does not expand `~`, so install stages it into HOME.
+    - name: Install downloaded xtask binary
+      if: ${{ inputs.prebuilt-artifact-name != '' && steps.xtask-binary-artifact.outcome == 'success' }}
+      shell: bash
+      run: |
+        mkdir -p "$HOME/.astronomical-ci/xtask-binary"
+        install -m 755 "$RUNNER_TEMP/xtask-binary-artifact/xtask" "$HOME/.astronomical-ci/xtask-binary/xtask"
     - name: Name the cargo build settings
       id: cargo-build-settings
       shell: bash
@@ -46,6 +82,7 @@ runs:
         printf 'build_settings_id=%s\n' "$build_settings_id" >> "$GITHUB_OUTPUT"
     - name: Restore xtask binary
       id: xtask-binary-cache
+      if: ${{ steps.xtask-binary-artifact.outcome != 'success' }}
       uses: ./.github/actions/astronomical-cache
       with:
         operation: restore
@@ -59,14 +96,14 @@ runs:
     # release can change its storage format and the store's key rotates on
     # that manifest.
     - name: Provision pinned sccache for the rebuild
-      if: ${{ steps.xtask-binary-cache.outputs.cache-hit != 'true' }}
+      if: ${{ steps.xtask-binary-artifact.outcome != 'success' && steps.xtask-binary-cache.outputs.cache-hit != 'true' }}
       uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
       with:
         tool: sccache@0.19.0
         fallback: none
     - name: Restore xtask dependency objects
       id: xtask-sccache-cache
-      if: ${{ steps.xtask-binary-cache.outputs.cache-hit != 'true' }}
+      if: ${{ steps.xtask-binary-artifact.outcome != 'success' && steps.xtask-binary-cache.outputs.cache-hit != 'true' }}
       uses: ./.github/actions/astronomical-cache
       with:
         operation: restore
@@ -125,6 +162,7 @@ runs:
             printf 'was_built=false\n' >> "$GITHUB_OUTPUT"
             ;;
         esac
+        printf 'binary_path=%s\n' "$xtask_binary" >> "$GITHUB_OUTPUT"
         printf '%s\n' "$HOME/.astronomical-ci/xtask-binary" >> "$GITHUB_PATH"
     - name: Save xtask binary
       if: ${{ steps.xtask-binary-build.outputs.was_built == 'true' && github.ref_name == github.event.repository.default_branch }}

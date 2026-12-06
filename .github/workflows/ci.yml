@@ -91,6 +91,7 @@ jobs:
       metal_kernel_check_required: ${{ steps.classify.outputs.metal_kernel_check_required }}
       changed_part_checks_required: ${{ steps.classify.outputs.changed_part_checks_required }}
       head_tree_id: ${{ steps.head-tree.outputs.tree_id }}
+      xtask_binary_uploaded: ${{ steps.upload-xtask-binary.outcome == 'success' && 'true' || 'false' }}
     steps:
       - name: Check out source history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -98,7 +99,23 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Provision the xtask binary
+        id: provision-xtask
         uses: ./.github/actions/provision-xtask
+      # When a pull request or new lockfile/xtask commit misses the
+      # `github_actions_cache`, this job already compiles the Linux xtask
+      # binary. Passing it to downstream Linux jobs via a run-scoped artifact
+      # avoids recompiling the identical binary in config-contracts and
+      # notices-freshness without weakening the default-branch-only
+      # `github_actions_cache` save boundary.
+      - name: Upload Linux xtask binary for downstream jobs
+        id: upload-xtask-binary
+        if: ${{ steps.provision-xtask.outputs.was_built == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xtask-binary-linux-x64
+          path: ${{ steps.provision-xtask.outputs.binary_path }}
+          retention-days: 1
+          if-no-files-found: error
       - name: Classify code and static-only changes
         id: classify
         shell: bash
@@ -872,7 +889,10 @@ jobs:
       # steps that need cargo itself run only when the classifier's
       # rust_contracts_required says the change can affect them.
       - name: Provision xtask
+        id: provision-xtask
         uses: ./.github/actions/provision-xtask
+        with:
+          prebuilt-artifact-name: ${{ needs.detect-changes.outputs.xtask_binary_uploaded == 'true' && 'xtask-binary-linux-x64' || '' }}
       # The pinned toolchain file makes rustup provision the exact nightly
       # rustfmt contributors run locally before the check executes, so a
       # formatting failure is never a version disagreement between the
@@ -894,13 +914,13 @@ jobs:
       # (provision-xtask), restored here and never saved: without it every
       # run downloaded the crates and compiled them all again.
       - name: Provision pinned sccache for the contract tests
-        if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
+        if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' && steps.provision-xtask.outputs.sccache_ready != 'true' }}
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: sccache@0.19.0
           fallback: none
       - name: Restore xtask dependency objects for the contract tests
-        if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
+        if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' && steps.provision-xtask.outputs.sccache_ready != 'true' }}
         uses: ./.github/actions/astronomical-cache
         with:
           operation: restore
@@ -922,24 +942,26 @@ jobs:
       - name: Run workflow contracts
         if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
         run: |
-          cargo test --locked -p xtask --test workflow_structural_contract
-          cargo test --locked -p xtask --test workflow_code_shape_ratchet_contract
-          cargo test --locked -p xtask --test workflow_verdict_contract
-          cargo test --locked -p xtask --test workflow_lane_split_contract
-          cargo test --locked -p xtask --test workflow_github_actions_cache_owner_contract
-          cargo test --locked -p xtask --test workflow_verification_tools_github_actions_cache_contract
-          cargo test --locked -p xtask --test workflow_xcode_pin_contract
-          cargo test --locked -p xtask --test workflow_macos_packaging_contract
-          cargo test --locked -p xtask --test workflow_opencode_plugin_publish_contract
-          cargo test --locked -p xtask --test workflow_verified_work_contract
-          cargo test --locked -p xtask --test workflow_xtask_binary_contract
-          cargo test --locked -p xtask --test workflow_unit_slices_contract
-          cargo test --locked -p xtask --test workflow_xtask_binary_key_contract
-          cargo test --locked -p xtask --test workflow_run_timeline_contract
-          cargo test --locked -p xtask --test workflow_shell_script_contract
-          # The decision to skip the macOS lanes on a merge, through real git
-          # history and a shimmed gh, so a mistake here cannot pass quietly.
-          cargo test --locked -p xtask --test integration_classify_scope_journeys
+          # One cargo command: resolves the graph once and compiles all
+          # workflow and scope-classification contract binaries in parallel
+          # instead of 16 serial cargo invocations.
+          cargo test --locked -p xtask \
+            --test workflow_structural_contract \
+            --test workflow_code_shape_ratchet_contract \
+            --test workflow_verdict_contract \
+            --test workflow_lane_split_contract \
+            --test workflow_github_actions_cache_owner_contract \
+            --test workflow_verification_tools_github_actions_cache_contract \
+            --test workflow_xcode_pin_contract \
+            --test workflow_macos_packaging_contract \
+            --test workflow_opencode_plugin_publish_contract \
+            --test workflow_verified_work_contract \
+            --test workflow_xtask_binary_contract \
+            --test workflow_unit_slices_contract \
+            --test workflow_xtask_binary_key_contract \
+            --test workflow_run_timeline_contract \
+            --test workflow_shell_script_contract \
+            --test integration_classify_scope_journeys
         timeout-minutes: 5
       # xtask's tests of the release speed ledgers and the reference set,
       # which read the files shipped under registry/release_speed. Here, on
@@ -976,18 +998,25 @@ jobs:
         timeout-minutes: 3
       # The pyramid count over this repository is local-only (cargo xtask
       # tier-pyramid); its behavior on a fixture tree is an xtask unit test.
-      # These three run cargo, so they need the toolchain.
+      # The first three run cargo (and need the toolchain); the kernel check
+      # scans Rust and Metal sources.
       - name: Run Rust repository contracts
         if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' }}
         run: |
           # Every alias must expand the same with .cargo/config.toml found
-          # twice in cargo's config ancestry, as in a nested worktree.
-          cargo test --locked -p xtask --test cargo_alias_nested_config_contract
-          # The pre-commit source-size check through a real git index; its
-          # rules are xtask unit tests on the macOS build job.
-          cargo test --locked -p xtask --test integration_source_size_journeys
+          # twice in cargo's config ancestry, and the pre-commit source-size
+          # check runs through a real git index; one cargo command compiles
+          # both test targets in parallel.
+          cargo test --locked -p xtask \
+            --test cargo_alias_nested_config_contract \
+            --test integration_source_size_journeys
           # Reads the crate graph through `cargo metadata`.
           xtask check-architecture
+          # Metal kernel naming and no kernel declared from Rust text; the
+          # offline compile needs Apple's compiler and runs on the macOS
+          # Neural Engine lane. Gated here because static, site, skill and
+          # version-only changes cannot introduce Rust or Metal sources.
+          xtask check-metal-kernels --skip-compile
         timeout-minutes: 5
       - name: Report compiler cache use
         if: ${{ always() && needs.detect-changes.outputs.rust_contracts_required == 'true' }}
@@ -999,10 +1028,6 @@ jobs:
           # test-...` names a family of aliases.
           xtask check-cargo-citations
           xtask check-test-channel-isolation
-          # Metal kernel naming and no kernel declared from Rust text; the
-          # offline compile needs Apple's compiler and runs on the macOS
-          # Neural Engine lane.
-          xtask check-metal-kernels --skip-compile
           # Every website page carries the one shared header and footer;
           # a page edited by hand fails here until `cargo xtask site-layout`
           # has rewritten it.
@@ -1103,6 +1128,13 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
+      # Reuse the Linux xtask binary from detect-changes (or the
+      # github_actions_cache) instead of auto-installing the nightly toolchain
+      # and compiling xtask cold just to run a sub-second notices check.
+      - name: Provision the xtask binary
+        uses: ./.github/actions/provision-xtask
+        with:
+          prebuilt-artifact-name: ${{ needs.detect-changes.outputs.xtask_binary_uploaded == 'true' && 'xtask-binary-linux-x64' || '' }}
       # Same owner and key scheme as the macOS build job. This lane saves on
       # the default branch only when a notices input changes, so its entry
       # can age out and a pull request then downloads cold once.
@@ -1116,7 +1148,7 @@ jobs:
           key: astronomical-v2-verification-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third-party/tool-pins/Cargo.toml') }}
       - name: Install verification tools
         id: verification-tools-install
-        run: cargo run --locked --quiet -p xtask -- install-verification-tools --prefix ~/.cache/astronomical/verification-tools
+        run: xtask install-verification-tools --prefix ~/.cache/astronomical/verification-tools
         timeout-minutes: 6
       - name: Save verification tools to the github_actions_cache
         id: verification-tools-cache-save
@@ -1128,7 +1160,7 @@ jobs:
           path: ~/.cache/astronomical/verification-tools
           key: astronomical-v2-verification-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third-party/tool-pins/Cargo.toml') }}
       - name: Check committed Rust dependency notices freshness
-        run: cargo run --locked --quiet -p xtask -- notices --check
+        run: xtask notices --check
         timeout-minutes: 4
 
   # Per-tier test lanes (issue #1553 phase 2b): the macOS build job above

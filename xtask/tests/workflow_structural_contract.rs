@@ -275,10 +275,9 @@ fn should_check_committed_notices_on_ubuntu_when_classifier_flags_notices_inputs
     );
     let notices_check_text = run_text_of(notices_check_step, "notices-freshness");
     assert!(
-        notices_check_text.contains("--locked")
-            && notices_check_text.contains("-p xtask")
-            && notices_check_text.contains("notices --check"),
-        "the notices lane no longer checks the committed copy through the locked xtask runner"
+        notices_check_text.contains("xtask notices --check")
+            && !notices_check_text.contains("cargo run"),
+        "the notices lane must check the committed copy through the provisioned xtask binary"
     );
 }
 

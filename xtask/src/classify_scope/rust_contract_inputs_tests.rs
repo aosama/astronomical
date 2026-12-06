@@ -1,5 +1,5 @@
 use super::classifier_test_support::verdict_for;
-use super::{CiEvent, fail_safe_verdict};
+use super::{CiEvent, classify_change_scope, fail_safe_verdict};
 
 #[test]
 fn should_compile_nothing_on_the_contracts_lane_for_content_documentation_and_the_skill() {
@@ -63,4 +63,26 @@ fn should_run_the_contract_tests_when_the_range_is_unknown_or_the_run_is_manual(
 #[test]
 fn should_compile_nothing_for_an_empty_change() {
     assert!(!verdict_for(CiEvent::PullRequest, &[]).rust_contracts_required);
+}
+
+#[test]
+fn should_skip_rust_contracts_for_a_proven_version_only_bump() {
+    let version_bump_paths = vec![
+        "Cargo.toml".to_owned(),
+        "Cargo.lock".to_owned(),
+        "third-party/RUST_DEPENDENCY_NOTICES.digest".to_owned(),
+    ];
+    for event in [CiEvent::PullRequest, CiEvent::Push] {
+        let verdict = classify_change_scope(event, &version_bump_paths, false, true);
+        assert!(!verdict.rust_contracts_required);
+        assert!(verdict.notices_inputs_changed);
+        assert_eq!(verdict.classification, "version_only_bump");
+    }
+}
+
+#[test]
+fn should_keep_rust_contracts_when_manifest_and_lockfile_edit_is_not_a_version_only_bump() {
+    let dependency_edit_paths = vec!["Cargo.toml".to_owned(), "Cargo.lock".to_owned()];
+    let verdict = classify_change_scope(CiEvent::PullRequest, &dependency_edit_paths, false, false);
+    assert!(verdict.rust_contracts_required);
 }

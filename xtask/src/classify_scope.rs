@@ -234,7 +234,9 @@ fn classify_changed_paths(
         catalog_check_required: any_catalog_check_input(changed_paths),
         opencode_plugin_check_required: any_opencode_plugin_check_input(changed_paths),
         release_speed_check_required: any_release_speed_check_input(changed_paths),
-        rust_contracts_required: any_rust_contract_input(changed_paths),
+        // Proven version bumps edit only workspace version strings and the notices digest.
+        rust_contracts_required: !change_shape.is_version_only_bump
+            && any_rust_contract_input(changed_paths),
         classification: classification_name(&change_shape).to_owned(),
         changed_file_count: changed_paths.len(),
     }
