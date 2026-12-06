@@ -381,13 +381,12 @@ impl Qwen3_5ModelBase {
         let rotary_dimension = self.config.rotary_dimension() as i32;
         let rms_norm_epsilon = f32::from_bits(self.config.rms_norm_epsilon_bits());
 
-        // First learned projection: turn each hidden-state vector into the
-        // combined query-and-gate features. Quantization changes how the matrix
-        // is stored and evaluated, not the mathematical role of this projection.
-        // The projection is reshaped onto the head axis and split there into the
-        // query vectors and the output gate, as computed below.
+        // Share one signed Hadamard rotation (and fused group sums when
+        // register-ordered) across Q, K, and V since all three read the same
+        // normalized input tensor.
+        let shared_input = self.shared_projection_source(hidden_states);
         let (queries, output_gate) = self.prepare_query_vectors_and_output_gate(
-            hidden_states,
+            &shared_input,
             &full_attention_weights.query_projection,
             token_count,
             query_head_count,
@@ -399,7 +398,7 @@ impl Qwen3_5ModelBase {
         // matching. There are fewer K heads because they are shared by groups
         // of Q heads in grouped-query attention.
         let keys = self.project_key_value_tensors(
-            hidden_states,
+            &shared_input,
             &full_attention_weights.key_projection,
             token_count,
             key_value_head_count,
@@ -411,7 +410,7 @@ impl Qwen3_5ModelBase {
         // V uses the same head layout as K so each key position has one matching
         // value position in the KV state.
         let values = self.project_key_value_tensors(
-            hidden_states,
+            &shared_input,
             &full_attention_weights.value_projection,
             token_count,
             key_value_head_count,
@@ -609,7 +608,7 @@ impl Qwen3_5ModelBase {
     /// uses so the gate can be applied without further reshaping.
     fn prepare_query_vectors_and_output_gate(
         &self,
-        hidden_states: &MlxArray,
+        shared_input: &super::register_ordered_projections::SharedProjectionSource<'_>,
         query_projection_weight: &Qwen3_5DenseProjection,
         token_count: i32,
         query_head_count: i32,
@@ -619,7 +618,7 @@ impl Qwen3_5ModelBase {
         // First learned projection: turn each hidden-state vector into the
         // combined query-and-gate features. Quantization changes how the matrix
         // is stored and evaluated, not the mathematical role of this projection.
-        let query_projection = self.quantized_linear(hidden_states, query_projection_weight)?;
+        let query_projection = shared_input.project(query_projection_weight)?;
 
         // Expose the Q-head axis and the two packed halves:
         // [batch, tokens, query_heads, 2 x features_per_head].
@@ -668,13 +667,13 @@ impl Qwen3_5ModelBase {
     /// in the KV state; the caller supplies which projection's weights to use.
     fn project_key_value_tensors(
         &self,
-        hidden_states: &MlxArray,
+        shared_input: &super::register_ordered_projections::SharedProjectionSource<'_>,
         projection_weights: &Qwen3_5DenseProjection,
         token_count: i32,
         key_value_head_count: i32,
         attention_head_dimension: i32,
     ) -> Result<MlxArray, TextExecutionError> {
-        let projected_values = self.quantized_linear(hidden_states, projection_weights)?;
+        let projected_values = shared_input.project(projection_weights)?;
         let projected_values = self.runtime.reshape(
             &projected_values,
             &[

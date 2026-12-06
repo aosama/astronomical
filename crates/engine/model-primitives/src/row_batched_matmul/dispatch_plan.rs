@@ -95,13 +95,13 @@ impl RowBatchedDispatchPlan {
 }
 
 /// Whether the kernel can tile an `[output, input]` weight at all: whole
-/// 32-column tiles and whole 64-value groups. The 27B's 48-wide DeltaNet gate
-/// projections fail this and stay on MLX's matmul, where they cost little.
-pub fn check_weight_shape(
+/// 32-column tiles and whole `group_size`-value groups.
+pub fn check_weight_shape_for_group_size(
     output_width: i32,
     input_width: i32,
+    group_size: i32,
 ) -> Result<(), RowBatchedDispatchRefusal> {
-    if input_width <= 0 || input_width % QUANTIZATION_GROUP_SIZE != 0 {
+    if input_width <= 0 || input_width % group_size != 0 {
         return Err(RowBatchedDispatchRefusal::InputWidth { input_width });
     }
     if output_width <= 0 || output_width % OUTPUT_COLUMNS_PER_SIMDGROUP != 0 {
@@ -110,14 +110,28 @@ pub fn check_weight_shape(
     Ok(())
 }
 
-/// Input slices for an `[output, input]` weight. It depends on the shape only,
-/// never on the row count, so a row's result is the same at every row count.
-/// Narrow, long weights (the 5,120-wide down projection reading 17,408 inputs)
-/// have few column tiles, so they get the most slices to fill the GPU.
-pub fn input_slice_count(output_width: i32, input_width: i32) -> i32 {
+/// Whether the kernel can tile an `[output, input]` 4-bit group-64 weight at
+/// all: whole 32-column tiles and whole 64-value groups. The 27B's 48-wide
+/// DeltaNet gate projections fail this and stay on MLX's matmul, where they
+/// cost little.
+pub fn check_weight_shape(
+    output_width: i32,
+    input_width: i32,
+) -> Result<(), RowBatchedDispatchRefusal> {
+    check_weight_shape_for_group_size(output_width, input_width, QUANTIZATION_GROUP_SIZE)
+}
+
+/// Input slices for an `[output, input]` weight with `group_size` inputs per
+/// group. It depends on the shape only, never on the row count, so a row's
+/// result is the same at every row count.
+pub fn input_slice_count_for_group_size(
+    output_width: i32,
+    input_width: i32,
+    group_size: i32,
+) -> i32 {
     let column_tile_count =
         (output_width + OUTPUT_COLUMNS_PER_SIMDGROUP - 1) / OUTPUT_COLUMNS_PER_SIMDGROUP;
-    let group_count = input_width / QUANTIZATION_GROUP_SIZE;
+    let group_count = input_width / group_size;
     let mut slice_count = 1;
     while slice_count < MAXIMUM_INPUT_SLICES
         && column_tile_count * slice_count < SATURATING_SIMDGROUP_COUNT
@@ -126,4 +140,9 @@ pub fn input_slice_count(output_width: i32, input_width: i32) -> i32 {
         slice_count *= 2;
     }
     slice_count
+}
+
+/// Input slices for a 4-bit group-64 `[output, input]` weight.
+pub fn input_slice_count(output_width: i32, input_width: i32) -> i32 {
+    input_slice_count_for_group_size(output_width, input_width, QUANTIZATION_GROUP_SIZE)
 }

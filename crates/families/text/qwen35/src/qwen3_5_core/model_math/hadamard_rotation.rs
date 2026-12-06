@@ -19,10 +19,13 @@
 //! (`signed_rotation_kernel.rs`), the forward transform runs as that single
 //! launch instead of the composed three; both routes produce the same bits.
 
-use mlx_bridge::{MlxArray, MlxCError, MlxCompiledElementwiseGraphs, MlxDtype, MlxMetalKernel};
+use mlx_bridge::{MlxArray, MlxCError, MlxCompiledElementwiseGraphs, MlxDtype};
 use runtime_integration::MlxRuntime;
 
-use super::signed_rotation_kernel::apply_signed_rotation;
+use super::signed_rotation_kernel::{
+    FusedRotationGroupSumLayout, SignedRotationKernels, apply_signed_rotation,
+    apply_signed_rotation_with_group_sums, is_signed_rotation_group_sum_eligible,
+};
 
 /// The float32 working domain of the transform, matching the upstream
 /// reference's cast discipline.
@@ -69,7 +72,7 @@ impl HadamardRotation {
         &self,
         runtime: &MlxRuntime,
         compiled_elementwise_graphs: &MlxCompiledElementwiseGraphs,
-        fused_rotation_kernel: Option<&MlxMetalKernel>,
+        fused_rotation_kernels: Option<&SignedRotationKernels>,
         activations: &MlxArray,
     ) -> Result<RotatedActivations, MlxCError> {
         let activation_shape = activations.shape();
@@ -80,10 +83,10 @@ impl HadamardRotation {
             width, self.width,
             "the activation width must match the rotation"
         );
-        if let Some(fused_rotation_kernel) = fused_rotation_kernel {
+        if let Some(fused_rotation_kernels) = fused_rotation_kernels {
             let activations = apply_signed_rotation(
                 runtime,
-                fused_rotation_kernel,
+                &fused_rotation_kernels.rotate,
                 activations,
                 &self.signs,
                 self.block_size,
@@ -107,6 +110,39 @@ impl HadamardRotation {
             activations,
             width: self.width,
         })
+    }
+
+    /// Applies the forward signed Hadamard rotation and computes the
+    /// `group_size`-wide per-group sums in one Metal launch when supported;
+    /// returns `Ok(None)` when the fused kernel is unavailable or ineligible.
+    pub fn rotate_with_group_sums(
+        &self,
+        runtime: &MlxRuntime,
+        fused_rotation_kernels: Option<&SignedRotationKernels>,
+        activations: &MlxArray,
+        row_dimensions: &MlxArray,
+        padded_row_count: i32,
+        group_size: i32,
+    ) -> Result<Option<(MlxArray, MlxArray)>, MlxCError> {
+        let Some(fused_rotation_kernels) = fused_rotation_kernels else {
+            return Ok(None);
+        };
+        if !is_signed_rotation_group_sum_eligible(self.block_size, group_size) {
+            return Ok(None);
+        }
+        apply_signed_rotation_with_group_sums(
+            runtime,
+            &fused_rotation_kernels.rotate_with_group_sums,
+            activations,
+            &self.signs,
+            FusedRotationGroupSumLayout {
+                row_dimensions,
+                padded_row_count,
+                block_size: self.block_size,
+                group_size,
+            },
+        )
+        .map(Some)
     }
 
     /// Applies the inverse transform (the normalized block transform, then

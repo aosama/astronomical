@@ -265,14 +265,18 @@ fn feed_forward_output_dtype(
 
 /// A dense projection's dtype contract, from its weights as stored (a
 /// rotated module's included: a folded pack's float16 scales make its
-/// products float16). A projection converted into register order holds bf16
-/// scales and biases, so its products promote exactly as a bf16 weight's do.
+/// products float16). A projection converted into register order carries its
+/// scale and bias dtype explicitly, so its products promote identically.
 fn dense_contract(projection: &Qwen3_5DenseProjection) -> AffineDtypeContract {
-    match projection.stored_affine_weights() {
-        Some(bound_weights) => affine_contract(bound_weights),
-        None => AffineDtypeContract::Native {
-            weight: mlx_bridge::MlxDtype::BFloat16,
-        },
+    if let Some(bound_weights) = projection.stored_affine_weights() {
+        return affine_contract(bound_weights);
+    }
+    let parameter_dtype = projection
+        .register_ordered_parameter_dtype()
+        .unwrap_or(mlx_bridge::MlxDtype::BFloat16);
+    AffineDtypeContract::Quantized {
+        scales: parameter_dtype,
+        biases: parameter_dtype,
     }
 }
 

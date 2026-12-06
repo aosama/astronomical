@@ -13,7 +13,9 @@ use runtime_integration::MlxRuntime;
 
 use super::{CustomMetalKernelFamily, CustomMetalKernelProbe, KernelCapabilityError};
 use crate::qwen3_5_core::model_math::signed_rotation_kernel::{
-    apply_signed_rotation, signed_rotation_kernel,
+    FusedRotationGroupSumLayout, apply_signed_rotation, apply_signed_rotation_with_group_sums,
+    is_signed_rotation_group_sum_eligible, signed_rotation_group_sum_kernel,
+    signed_rotation_kernel,
 };
 
 /// The block the worker probe checks, the 27B packs' block. It learns
@@ -66,18 +68,92 @@ pub(super) fn verify_signed_rotation_against_the_composed_route(
     runtime: &MlxRuntime,
     block_size: u32,
 ) -> Result<(), KernelCapabilityError> {
+    let (activations, signs) = probe_arrays(runtime, block_size).map_err(execution_error)?;
+    let composed_values =
+        verify_standalone_signed_rotation(runtime, &activations, &signs, block_size)?;
+    verify_fused_group_sums_if_eligible(runtime, &activations, &signs, &composed_values, block_size)
+}
+
+fn verify_standalone_signed_rotation(
+    runtime: &MlxRuntime,
+    activations: &MlxArray,
+    signs: &MlxArray,
+    block_size: u32,
+) -> Result<Vec<f32>, KernelCapabilityError> {
     let kernel =
         signed_rotation_kernel(block_size).map_err(|error| KernelCapabilityError::Compilation {
             description: error.to_string(),
         })?;
-    let (activations, signs) = probe_arrays(runtime, block_size).map_err(execution_error)?;
-    let fused = apply_signed_rotation(runtime, &kernel, &activations, &signs, block_size)
+    let fused = apply_signed_rotation(runtime, &kernel, activations, signs, block_size)
         .map_err(execution_error)?;
     let composed =
-        composed_rotation(runtime, &activations, &signs, block_size).map_err(execution_error)?;
+        composed_rotation(runtime, activations, signs, block_size).map_err(execution_error)?;
     let fused_values = float32_values(runtime, &fused).map_err(execution_error)?;
     let composed_values = float32_values(runtime, &composed).map_err(execution_error)?;
-    assert_bit_exact(&fused_values, &composed_values)
+    assert_bit_exact(&fused_values, &composed_values)?;
+    Ok(composed_values)
+}
+
+fn verify_fused_group_sums_if_eligible(
+    runtime: &MlxRuntime,
+    activations: &MlxArray,
+    signs: &MlxArray,
+    composed_values: &[f32],
+    block_size: u32,
+) -> Result<(), KernelCapabilityError> {
+    if !is_signed_rotation_group_sum_eligible(block_size, 128) {
+        return Ok(());
+    }
+    verify_fused_group_sums(runtime, activations, signs, composed_values, block_size)
+}
+
+fn verify_fused_group_sums(
+    runtime: &MlxRuntime,
+    activations: &MlxArray,
+    signs: &MlxArray,
+    composed_values: &[f32],
+    block_size: u32,
+) -> Result<(), KernelCapabilityError> {
+    let group_size = 128_i32;
+    let padded_rows = 16_i32;
+    let fused_kernel = signed_rotation_group_sum_kernel(block_size).map_err(|error| {
+        KernelCapabilityError::Compilation {
+            description: error.to_string(),
+        }
+    })?;
+    let row_dimensions = runtime
+        .array_from_i32(&[PROBE_ROW_COUNT, padded_rows], &[2])
+        .map_err(execution_error)?;
+    let (rotated, group_sums) = apply_signed_rotation_with_group_sums(
+        runtime,
+        &fused_kernel,
+        activations,
+        signs,
+        FusedRotationGroupSumLayout {
+            row_dimensions: &row_dimensions,
+            padded_row_count: padded_rows,
+            block_size,
+            group_size,
+        },
+    )
+    .map_err(execution_error)?;
+    let rotated_values = float32_values(runtime, &rotated).map_err(execution_error)?;
+    assert_bit_exact(&rotated_values, composed_values)?;
+    let width = probe_width(block_size) as usize;
+    let group_count = width / group_size as usize;
+    let mut expected_sums = vec![0.0_f32; group_count * padded_rows as usize];
+    for row in 0..PROBE_ROW_COUNT as usize {
+        for group in 0..group_count {
+            let start = row * width + group * group_size as usize;
+            let mut sum = 0.0_f32;
+            for value in &composed_values[start..start + group_size as usize] {
+                sum += *value;
+            }
+            expected_sums[group * padded_rows as usize + row] = sum;
+        }
+    }
+    let observed_sums = float32_values(runtime, &group_sums).map_err(execution_error)?;
+    assert_bit_exact(&observed_sums, &expected_sums)
 }
 
 /// Patterned float16 activations spanning both signs and several

@@ -36,11 +36,6 @@
     constexpr short max_radix = 16;
     constexpr short read_width = 4;
     constexpr short num_threads = N / max_radix;
-    constexpr short logN = LOG_BLOCK;
-    constexpr short logR = 4;
-    constexpr short num_steps = logN / logR;
-    constexpr short logFinal = logN % logR;
-    constexpr short final_radix = 1 << logFinal;
 
     const uint block_row = threadgroup_position_in_grid.y;
     const int block_offset = int(block_row) * N;
@@ -60,45 +55,7 @@
     }
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    float butterfly_values[max_radix];
-    short h = 1;
-
-#pragma clang loop unroll(full)
-    for (short pass = 0; pass < num_steps; pass++) {
-        short k = thread_index & (h - 1);
-        short j = ((thread_index - k) << logR) + k;
-#pragma clang loop unroll(full)
-        for (short radix_index = 0; radix_index < max_radix; radix_index++) {
-            butterfly_values[radix_index] = block_values[j + h * radix_index];
-        }
-        astronomical_hadamard_radix<max_radix>(butterfly_values);
-#pragma clang loop unroll(full)
-        for (short radix_index = 0; radix_index < max_radix; radix_index++) {
-            block_values[j + h * radix_index] = butterfly_values[radix_index];
-        }
-        h <<= logR;
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-
-    if (final_radix > 1) {
-#pragma clang loop unroll(full)
-        for (int butterfly = 0; butterfly < max_radix / final_radix; butterfly++) {
-            short butterfly_index = thread_index + butterfly * num_threads;
-            short k = butterfly_index & (h - 1);
-            short j = ((butterfly_index - k) << logFinal) + k;
-#pragma clang loop unroll(full)
-            for (short radix_index = 0; radix_index < final_radix; radix_index++) {
-                butterfly_values[radix_index] = block_values[j + h * radix_index];
-            }
-            astronomical_hadamard_radix<final_radix>(butterfly_values);
-#pragma clang loop unroll(full)
-            for (short radix_index = 0; radix_index < final_radix; radix_index++) {
-                block_values[j + h * radix_index] = butterfly_values[radix_index];
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
+    astronomical_hadamard_block_transform<LOG_BLOCK>(block_values, thread_index);
 
 #pragma clang loop unroll(full)
     for (short read_step = 0; read_step < max_radix / read_width; read_step++) {

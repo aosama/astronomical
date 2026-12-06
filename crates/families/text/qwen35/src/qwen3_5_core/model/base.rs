@@ -58,10 +58,12 @@ pub struct Qwen3_5OptionalAccelerators {
     /// `declare_register_ordered_kernels` has declared them for a drafter,
     /// and every dense projection converted since multiplies through them.
     pub register_ordered_matmul_kernels: Option<crate::row_batched_matmul::RowBatchedMatmulKernels>,
-    /// The one-launch signed Hadamard rotation, for a folded pack's rotated
-    /// modules, once its probe on this GPU reproduced the composed rotation
-    /// bit for bit; `None` keeps the composed three-launch route.
-    pub signed_hadamard_rotation_kernel: Option<mlx_bridge::MlxMetalKernel>,
+    /// The one-launch signed Hadamard rotation kernels (standalone and fused
+    /// with register-ordered group sums), for a folded pack's rotated modules,
+    /// once its probe on this GPU reproduced the composed rotation bit for
+    /// bit; `None` keeps the composed three-launch route.
+    pub signed_hadamard_rotation_kernel:
+        Option<crate::qwen3_5_core::model_math::signed_rotation_kernel::SignedRotationKernels>,
     /// The gated-delta recurrence over a draft tree's rows; set by
     /// `enable_draft_tree_verification`.
     pub gated_delta_tree_kernel: Option<mlx_bridge::MlxMetalKernel>,
@@ -418,6 +420,26 @@ impl Qwen3_5ModelBase {
         }
     }
 
+    /// Applies one pack's signed block Hadamard rotation using the one-launch
+    /// Metal kernel when available, or the composed MLX fallback otherwise.
+    pub(crate) fn rotate_activations(
+        &self,
+        rotation: &crate::qwen3_5_core::model_math::hadamard_rotation::HadamardRotation,
+        activations: &MlxArray,
+    ) -> Result<
+        crate::qwen3_5_core::model_math::hadamard_rotation::RotatedActivations,
+        TextExecutionError,
+    > {
+        Ok(rotation.rotate(
+            &self.runtime,
+            &self.compiled_elementwise_graphs,
+            self.optional_accelerators
+                .signed_hadamard_rotation_kernel
+                .as_ref(),
+            activations,
+        )?)
+    }
+
     /// `activations` through a rotated module: the pack's signed block
     /// Hadamard rotation at the module's input width (one launch when the
     /// signed rotation kernel passed its probe on this GPU), then the stored
@@ -427,15 +449,29 @@ impl Qwen3_5ModelBase {
         activations: &MlxArray,
         rotated: &crate::qwen3_5_core::model_math::dense_projection::HadamardRotatedWeights,
     ) -> Result<MlxArray, TextExecutionError> {
-        let rotated_activations = rotated.rotation.rotate(
-            &self.runtime,
-            &self.compiled_elementwise_graphs,
-            self.optional_accelerators
-                .signed_hadamard_rotation_kernel
-                .as_ref(),
-            activations,
-        )?;
+        let rotated_activations = self.rotate_activations(&rotated.rotation, activations)?;
         self.bound_linear(rotated_activations.activations(), &rotated.weights)
+    }
+
+    /// `activations` through a rotated register-ordered module: when rows fit
+    /// one register-ordered dispatch and the fused rotation+group-sum kernel is
+    /// eligible, computes both rotated rows and group sums in one launch and
+    /// skips the separate `row_batched_group_sum` pass.
+    pub fn hadamard_rotated_register_ordered_linear(
+        &self,
+        activations: &MlxArray,
+        rotated: &crate::qwen3_5_core::model_math::dense_projection::HadamardRotatedRegisterOrderedWeights,
+    ) -> Result<MlxArray, TextExecutionError> {
+        if let Some(prepared) = self.prepare_fused_rotated_projection_input(
+            activations,
+            &rotated.rotation,
+            rotated.weight.format,
+            rotated.weight.parameter_dtype,
+        )? {
+            return self.register_ordered_prepared_projection(&prepared, &rotated.weight);
+        }
+        let rotated_activations = self.rotate_activations(&rotated.rotation, activations)?;
+        self.register_ordered_projection(rotated_activations.activations(), &rotated.weight)
     }
 
     fn unquantized_linear(

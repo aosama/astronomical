@@ -1,6 +1,5 @@
-// The per-group load one lane of the register-ordered projection holds, and
-// its fetch: the codes, two scale-and-bias quads and two row sums of a group,
-// loaded a group ahead of the product that uses them.
+// The per-group load one lane of the register-ordered projection holds, its
+// fetch, and the 2-bit quad unpack into matrix-unit right-input registers.
 
 // One lane's codes, its two scale-and-bias quads and its two row sums for one group.
 struct RegisterGroupLoad { uint4 low_codes, high_codes, low_pairs, high_pairs; float low_sum, high_sum; };
@@ -12,4 +11,30 @@ inline RegisterGroupLoad fetch_register_group(
           pair_quads[((size_t)group * output_width + column) / 4],
           pair_quads[((size_t)group * output_width + column + 16) / 4],
           row_sums[group * row_stride + row], row_sums[group * row_stride + row + 8]};
+}
+
+// Unpacks one lane's uint4 of 64 two-bit codes (four 8-column quadrants, 16
+// codes per word) into the 32 half2 pairs a matmul2d(16, 32, 64) right-input
+// cooperative tensor expects. Placing a 2-bit code c at bit positions 0, 2, 4,
+// or 6 of an fp16 mantissa with exponent 2^10 (1024), 2^8 (256), 2^6 (64), or
+// 2^4 (16) yields base + c directly without shifting, so only one >> 8 per
+// word is needed for all eight pairs.
+inline void unpack_register_ordered_2bit_quad(uint4 quad_words, thread half2* code_pairs) {
+  const half2 offset_1024 = half2(1024.0h);
+  const half2 offset_256 = half2(256.0h);
+  const half2 offset_64 = half2(64.0h);
+  const half2 offset_16 = half2(16.0h);
+  for (int quadrant = 0; quadrant < 4; quadrant++) {
+    const uint low_word = quad_words[quadrant];
+    const uint high_word = low_word >> 8;
+    const int element = 2 * quadrant;
+    code_pairs[element] = as_type<half2>((low_word & 0x00030003u) | 0x64006400u) - offset_1024;
+    code_pairs[element + 1] = as_type<half2>((low_word & 0x000C000Cu) | 0x5C005C00u) - offset_256;
+    code_pairs[element + 16] = as_type<half2>((low_word & 0x00300030u) | 0x54005400u) - offset_64;
+    code_pairs[element + 17] = as_type<half2>((low_word & 0x00C000C0u) | 0x4C004C00u) - offset_16;
+    code_pairs[element + 8] = as_type<half2>((high_word & 0x00030003u) | 0x64006400u) - offset_1024;
+    code_pairs[element + 9] = as_type<half2>((high_word & 0x000C000Cu) | 0x5C005C00u) - offset_256;
+    code_pairs[element + 24] = as_type<half2>((high_word & 0x00300030u) | 0x54005400u) - offset_64;
+    code_pairs[element + 25] = as_type<half2>((high_word & 0x00C000C0u) | 0x4C004C00u) - offset_16;
+  }
 }

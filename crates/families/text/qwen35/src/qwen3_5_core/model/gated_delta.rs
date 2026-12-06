@@ -185,20 +185,15 @@ impl Qwen3_5ModelBase {
     ) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), TextExecutionError> {
         let linear_value_head_count = self.config.linear_value_head_count() as i32;
         let linear_head_dimension = self.config.linear_key_head_dimension() as i32;
-        let mixed_queries_keys_values = self.quantized_linear(
-            hidden_states,
-            &linear_attention_weights.input_queries_keys_values_projection,
-        )?;
-        let update_logits = self.quantized_linear(
-            hidden_states,
-            &linear_attention_weights.update_rate_projection,
-        )?;
-        let decay_inputs = self.quantized_linear(
-            hidden_states,
-            &linear_attention_weights.decay_interval_projection,
-        )?;
+        let shared_input = self.shared_projection_source(hidden_states);
+        let mixed_queries_keys_values =
+            shared_input.project(&linear_attention_weights.input_queries_keys_values_projection)?;
+        let update_logits =
+            shared_input.project(&linear_attention_weights.update_rate_projection)?;
+        let decay_inputs =
+            shared_input.project(&linear_attention_weights.decay_interval_projection)?;
         let output_gate = self.project_output_gate(
-            hidden_states,
+            &shared_input,
             linear_attention_weights,
             token_count,
             decoder_layer_index,
@@ -237,7 +232,7 @@ impl Qwen3_5ModelBase {
     /// costs speed, never the request, so it falls back to the GPU.
     fn project_output_gate(
         &self,
-        hidden_states: &MlxArray,
+        shared_input: &super::register_ordered_projections::SharedProjectionSource<'_>,
         linear_attention_weights: &Qwen3_5LinearAttentionWeights,
         token_count: i32,
         decoder_layer_index: usize,
@@ -248,7 +243,7 @@ impl Qwen3_5ModelBase {
         {
             match output_gate_engine.project_beside_gpu_work(
                 &self.runtime,
-                hidden_states,
+                shared_input.activations(),
                 decoder_layer_index,
                 gpu_work,
             ) {
@@ -260,10 +255,7 @@ impl Qwen3_5ModelBase {
                 ),
             }
         }
-        self.quantized_linear(
-            hidden_states,
-            &linear_attention_weights.output_gate_projection,
-        )
+        shared_input.project(&linear_attention_weights.output_gate_projection)
     }
 
     /// Runs the convolution phase: the checkpoint path updates the rolling
