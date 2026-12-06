@@ -10,7 +10,7 @@ use ipc_protocol::{
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use super::load_announcement::announce_load_started;
+use super::load_announcement::load_engine_reporting_progress;
 use super::stepped_request::CommandDuringRequest;
 use super::support::{
     ActiveEngineGeneration, ActiveImageGeneration, ActiveWorkerRequest, WorkerRuntimeError,
@@ -33,8 +33,9 @@ where
         WorkerEvent::Ready { model_id, .. } => Some(model_id.as_str()),
         _ => None,
     };
-    announce_load_started(loading_model_id, event_writer).await?;
-    engine.load().await.map_err(initialization_failure)
+    load_engine_reporting_progress(engine, loading_model_id, event_writer)
+        .await?
+        .map_err(initialization_failure)
 }
 
 fn initialization_failure(engine_error: crate::InferenceEngineError) -> WorkerRuntimeError {

@@ -74,4 +74,57 @@ final class ModelLoadInFlightPresentationTests: XCTestCase {
 
     XCTAssertFalse(statusDocument.isActive)
   }
+
+  func test_should_show_percentage_progress_bar_and_glyph_when_load_reports_units() throws {
+    let statusDocument = try statusDocument(
+      status: "loading",
+      modelLoadInFlightJSON:
+        #"{"model_id":"bonsai-ane","completed_units":2,"total_units":4,"elapsed_millis":12400}"#)
+
+    XCTAssertEqual(statusDocument.menuBarActivityTitle, "Loading 50%")
+    XCTAssertEqual(statusDocument.flightTitle, "Loading the model · 50%")
+    XCTAssertEqual(statusDocument.progressTitle, "50% · 2 / 4")
+    XCTAssertEqual(statusDocument.elapsedTimeTitle, "12.4 s")
+    XCTAssertTrue(statusDocument.showsProgressBar)
+    XCTAssertEqual(statusDocument.progressCompletedUnitCount, 2)
+    XCTAssertEqual(statusDocument.progressTotalUnitCount, 4)
+    XCTAssertEqual(statusDocument.menuBarGlyph(engineIsDown: false).completedProgressStepCount, 8)
+  }
+
+  func test_should_pad_single_digit_load_percentage_and_clamp_overflow_at_boundaries() throws {
+    let startDocument = try statusDocument(
+      status: "loading",
+      modelLoadInFlightJSON:
+        #"{"model_id":"bonsai-ane","completed_units":0,"total_units":5,"elapsed_millis":0}"#)
+
+    XCTAssertEqual(startDocument.menuBarActivityTitle, "Loading \u{2007}0%")
+    XCTAssertEqual(startDocument.progressTitle, "0% · 0 / 5")
+    XCTAssertEqual(startDocument.elapsedTimeTitle, "0.0 s")
+    XCTAssertTrue(startDocument.showsProgressBar)
+    XCTAssertEqual(startDocument.menuBarGlyph(engineIsDown: false).completedProgressStepCount, 0)
+
+    let overflowDocument = try statusDocument(
+      status: "loading",
+      modelLoadInFlightJSON:
+        #"{"model_id":"bonsai-ane","completed_units":7,"total_units":5,"elapsed_millis":28100}"#)
+
+    XCTAssertEqual(overflowDocument.menuBarActivityTitle, "Loading 100%")
+    XCTAssertEqual(overflowDocument.progressTitle, "100% · 5 / 5")
+    XCTAssertEqual(
+      overflowDocument.menuBarGlyph(engineIsDown: false).completedProgressStepCount,
+      menuBarGlyphProgressStepCount)
+  }
+
+  func test_should_fall_back_to_indeterminate_load_presentation_when_total_units_is_zero() throws {
+    let degenerateDocument = try statusDocument(
+      status: "loading",
+      modelLoadInFlightJSON:
+        #"{"model_id":"bonsai-ane","completed_units":0,"total_units":0}"#)
+
+    XCTAssertEqual(degenerateDocument.menuBarActivityTitle, "Loading model")
+    XCTAssertEqual(degenerateDocument.progressTitle, "Loading the model")
+    XCTAssertEqual(degenerateDocument.elapsedTimeTitle, "In progress")
+    XCTAssertFalse(degenerateDocument.showsProgressBar)
+    XCTAssertNil(degenerateDocument.menuBarGlyph(engineIsDown: false).completedProgressStepCount)
+  }
 }

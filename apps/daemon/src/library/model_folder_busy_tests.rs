@@ -18,8 +18,9 @@ fn folder_model_ids() -> Vec<String> {
 }
 
 fn loading(model_id: Option<&str>) -> ModelLoadInFlight {
-    ModelLoadInFlight {
-        model_id: model_id.map(str::to_owned),
+    match model_id {
+        Some(name) => ModelLoadInFlight::for_model(name),
+        None => ModelLoadInFlight::unnamed(),
     }
 }
 

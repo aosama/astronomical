@@ -72,10 +72,14 @@ extension DaemonStatusDocument {
     }
   }
 
-  /// Progress the glyph can draw: reading a prompt and denoising an image
-  /// both have a measured end. Writing a reply does not (its total is only a
-  /// budget), and a model load reports no progress at all.
+  /// Progress the glyph can draw: reading a prompt, denoising an image, and a
+  /// measured model load all have a known end. Writing a reply does not (its
+  /// total is only a budget), and an unmeasured model load has no end to draw.
   var menuBarGlyphCompletedProgressStepCount: Int? {
+    if menuBarGlyphState == .loadingModel {
+      guard let modelLoadInFlight, modelLoadInFlight.hasDeterminateProgress else { return nil }
+      return Int((progressBarFillFraction * Double(menuBarGlyphProgressStepCount)).rounded(.down))
+    }
     guard menuBarGlyphState == .generating, let progress, showsProgressBar,
       progress.phase != "generation", progress.phase != "generation_preparation"
     else { return nil }

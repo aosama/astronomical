@@ -1,9 +1,114 @@
-use ipc_protocol::{ModelLoadInFlight, ProtocolReader, ProtocolWriter, WorkerEvent};
+use engine_core::PreparedInferenceRequest;
+use engine_core::inference_engine::{
+    EngineGenerationStart, EngineLoadResult, GeneratedToken, GenerationFinalization,
+    InferenceEngine, InferenceEngineError, LoadProgressUpdate,
+};
+use ipc_protocol::{ModelLoadInFlight, ProtocolReader, ProtocolWriter, RequestId, WorkerEvent};
 use tokio::io::duplex;
+use tokio::sync::mpsc::UnboundedSender;
 
-use super::announce_load_started;
+use super::{announce_load_started, load_engine_reporting_progress};
 
 const LOADING_MODEL_ID: &str = "loading-model";
+
+struct UnusedLoadTestRequest;
+
+impl PreparedInferenceRequest for UnusedLoadTestRequest {
+    fn prompt_token_count(&self) -> usize {
+        0
+    }
+}
+
+struct ProgressReportingEngine {
+    updates: Vec<LoadProgressUpdate>,
+    should_fail: bool,
+}
+
+impl InferenceEngine for ProgressReportingEngine {
+    type Request = UnusedLoadTestRequest;
+
+    async fn load(&mut self) -> Result<EngineLoadResult, InferenceEngineError> {
+        tokio::task::yield_now().await;
+        if self.should_fail {
+            return Err(InferenceEngineError::EngineBusy);
+        }
+        Ok(EngineLoadResult::new())
+    }
+
+    async fn load_with_progress(
+        &mut self,
+        progress_sender: Option<UnboundedSender<LoadProgressUpdate>>,
+    ) -> Result<EngineLoadResult, InferenceEngineError> {
+        if let Some(sender) = progress_sender {
+            for update in &self.updates {
+                let _ = sender.send(*update);
+            }
+            // Drop the sender before awaiting load so tests cover the closed-channel path.
+            drop(sender);
+        }
+        self.load().await
+    }
+
+    async fn start_generation(
+        &mut self,
+        _request: UnusedLoadTestRequest,
+    ) -> Result<EngineGenerationStart, InferenceEngineError> {
+        unreachable!("load announcement tests do not start generation")
+    }
+
+    async fn decode_next_token(
+        &mut self,
+        _request_id: RequestId,
+    ) -> Result<GeneratedToken, InferenceEngineError> {
+        unreachable!("load announcement tests do not decode tokens")
+    }
+
+    async fn inject_input_tokens(
+        &mut self,
+        _request_id: RequestId,
+        _token_ids: Vec<u32>,
+    ) -> Result<(), InferenceEngineError> {
+        unreachable!("load announcement tests do not inject tokens")
+    }
+
+    async fn cancel_generation(
+        &mut self,
+        _request_id: RequestId,
+    ) -> Result<GenerationFinalization, InferenceEngineError> {
+        unreachable!("load announcement tests do not cancel generation")
+    }
+}
+
+async fn collect_load_reports<Engine: InferenceEngine>(
+    engine: &mut Engine,
+    model_id: Option<&str>,
+) -> (
+    Result<EngineLoadResult, InferenceEngineError>,
+    Vec<ModelLoadInFlight>,
+) {
+    let (event_writer_transport, event_reader_transport) = duplex(64 * 1024);
+    let mut event_writer = ProtocolWriter::new(event_writer_transport);
+    let load_outcome = load_engine_reporting_progress(engine, model_id, &mut event_writer)
+        .await
+        .expect("transport stays open");
+    drop(event_writer);
+
+    let mut event_reader = ProtocolReader::new(event_reader_transport);
+    let mut reports = Vec::new();
+    while let Some(event) = event_reader
+        .next_event()
+        .await
+        .expect("events decode cleanly")
+    {
+        match event {
+            WorkerEvent::ModelLoadInFlight {
+                model_load_in_flight,
+            } => reports.push(model_load_in_flight),
+            unexpected_event => panic!("unexpected event: {unexpected_event:?}"),
+        }
+    }
+    (load_outcome, reports)
+}
 
 async fn announced_report(model_id: Option<&str>) -> ModelLoadInFlight {
     let (event_writer_transport, event_reader_transport) = duplex(64 * 1024);
@@ -44,5 +149,81 @@ async fn should_end_with_an_error_when_the_daemon_can_no_longer_be_reached() {
         announce_load_started(Some(LOADING_MODEL_ID), &mut event_writer)
             .await
             .is_err()
+    );
+}
+
+#[tokio::test]
+async fn should_forward_discrete_load_progress_updates_to_the_daemon() {
+    let mut engine = ProgressReportingEngine {
+        updates: vec![
+            LoadProgressUpdate {
+                completed_units: 0,
+                total_units: 4,
+                elapsed_millis: 0,
+            },
+            LoadProgressUpdate {
+                completed_units: 2,
+                total_units: 4,
+                elapsed_millis: 1_500,
+            },
+            LoadProgressUpdate {
+                completed_units: 4,
+                total_units: 4,
+                elapsed_millis: 3_000,
+            },
+        ],
+        should_fail: false,
+    };
+
+    let (load_outcome, reports) = collect_load_reports(&mut engine, Some(LOADING_MODEL_ID)).await;
+
+    assert!(load_outcome.is_ok());
+    assert_eq!(
+        reports,
+        vec![
+            ModelLoadInFlight::for_model(LOADING_MODEL_ID),
+            ModelLoadInFlight::for_model(LOADING_MODEL_ID).with_progress(0, 4, 0),
+            ModelLoadInFlight::for_model(LOADING_MODEL_ID).with_progress(2, 4, 1_500),
+            ModelLoadInFlight::for_model(LOADING_MODEL_ID).with_progress(4, 4, 3_000),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn should_emit_only_the_opening_announcement_when_engine_reports_no_progress() {
+    let mut engine = ProgressReportingEngine {
+        updates: Vec::new(),
+        should_fail: false,
+    };
+
+    let (load_outcome, reports) = collect_load_reports(&mut engine, Some(LOADING_MODEL_ID)).await;
+
+    assert!(load_outcome.is_ok());
+    assert_eq!(
+        reports,
+        vec![ModelLoadInFlight::for_model(LOADING_MODEL_ID)]
+    );
+}
+
+#[tokio::test]
+async fn should_propagate_load_failure_after_forwarding_partial_progress() {
+    let mut engine = ProgressReportingEngine {
+        updates: vec![LoadProgressUpdate {
+            completed_units: 1,
+            total_units: 4,
+            elapsed_millis: 400,
+        }],
+        should_fail: true,
+    };
+
+    let (load_outcome, reports) = collect_load_reports(&mut engine, Some(LOADING_MODEL_ID)).await;
+
+    assert!(load_outcome.is_err());
+    assert_eq!(
+        reports,
+        vec![
+            ModelLoadInFlight::for_model(LOADING_MODEL_ID),
+            ModelLoadInFlight::for_model(LOADING_MODEL_ID).with_progress(1, 4, 400),
+        ]
     );
 }

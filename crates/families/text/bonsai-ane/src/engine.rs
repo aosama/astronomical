@@ -12,7 +12,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use bonsai_ane_discovery::bundle_size_bytes;
 use engine_core::inference_engine::{
     EngineGenerationStart, EngineLoadResult, GeneratedToken, GenerationFinalization,
-    InferenceEngineError, MlxInferenceExecution,
+    InferenceEngineError, LoadProgressReporter, MlxInferenceExecution,
 };
 use engine_core::memory::telemetry::MlxMemoryLimitAdjustment;
 use engine_core::mlx_inference_engine::MlxInferenceEngine;
@@ -25,7 +25,7 @@ use neural_engine::decoder_run::stateful_decoder_stack::VisualTokenSplice;
 use neural_engine::decoder_run::token_sampling::SeededDraws;
 use text_generation::{TextInferenceRequest, TextSamplingStrategy};
 
-use crate::loader::{LoadedBonsaiAneModel, load_bonsai_ane_bundle};
+use crate::loader::{LoadedBonsaiAneModel, load_bonsai_ane_bundle_with_progress};
 
 /// The engine handle held by the worker.
 pub type BonsaiAneTextEngine = MlxInferenceEngine<BonsaiAneInferenceExecution>;
@@ -260,11 +260,17 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
     type Request = TextInferenceRequest;
 
     fn load(&mut self) -> Result<EngineLoadResult, InferenceEngineError> {
-        let model = load_bonsai_ane_bundle(&self.model_directory).map_err(|failure| {
-            InferenceEngineError::Fatal {
+        self.load_with_progress(&LoadProgressReporter::default())
+    }
+
+    fn load_with_progress(
+        &mut self,
+        progress: &LoadProgressReporter,
+    ) -> Result<EngineLoadResult, InferenceEngineError> {
+        let model = load_bonsai_ane_bundle_with_progress(&self.model_directory, Some(progress))
+            .map_err(|failure| InferenceEngineError::Fatal {
                 reason: format!("failed to load pure Neural Engine bundle: {failure}"),
-            }
-        })?;
+            })?;
         let layer_count = model.manifest.total_layer_count() as u32;
         let max_width = model.stack.supported_widths().first().copied().unwrap_or(1) as u32;
         let bundle_bytes = bundle_size_bytes(&self.model_directory, &model.manifest);
