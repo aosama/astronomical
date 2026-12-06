@@ -70,6 +70,9 @@ pub(crate) fn publish_active_request_progress(
     progress: ActiveRequestProgress,
 ) {
     if let Ok(mut worker_health_snapshot) = health_snapshot.write() {
+        // Once request progress arrives, any mid-request lazy Neural Engine
+        // compilation banner has finished.
+        worker_health_snapshot.model_load_in_flight = None;
         worker_health_snapshot.active_request_progress = Some(progress);
         worker_health_snapshot.request_progress_count = worker_health_snapshot
             .request_progress_count
@@ -79,6 +82,7 @@ pub(crate) fn publish_active_request_progress(
 
 pub(crate) fn clear_active_request_progress(health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>) {
     if let Ok(mut worker_health_snapshot) = health_snapshot.write() {
+        worker_health_snapshot.model_load_in_flight = None;
         worker_health_snapshot.active_request_progress = None;
         // Every way a request ends clears its progress here, so its running
         // work leaves the session averages with it; a completed request was

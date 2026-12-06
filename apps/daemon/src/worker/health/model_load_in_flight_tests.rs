@@ -6,7 +6,8 @@ use ipc_protocol::ModelLoadInFlight;
 
 use super::health_test_support::no_capabilities;
 use super::{
-    WorkerHealthSnapshot, WorkerHealthStatus, publish_health, publish_model_load_in_flight,
+    ActiveRequestProgress, WorkerHealthSnapshot, WorkerHealthStatus, clear_active_request_progress,
+    publish_active_request_progress, publish_health, publish_model_load_in_flight,
 };
 
 fn opening_report() -> ModelLoadInFlight {
@@ -111,4 +112,33 @@ fn should_clear_when_a_replacement_model_is_ready() {
     );
 
     assert_eq!(replacement_snapshot.model_load_in_flight, None);
+}
+
+#[test]
+fn should_clear_mid_request_compilation_report_when_prefill_progress_arrives() {
+    let health_snapshot = loading_snapshot_with_load_reported();
+
+    publish_active_request_progress(
+        &health_snapshot,
+        ActiveRequestProgress::Prefill {
+            prompt_processing_phase: ipc_protocol::WorkerPromptProcessingPhase::Target,
+            processed_tokens: 128,
+            total_tokens: 256,
+            request_started_at: tokio::time::Instant::now(),
+            elapsed_millis: 50,
+            completed_prefill_chunk_tokens: Some(128),
+            prompt_layer_progress: None,
+        },
+    );
+
+    assert_eq!(published_load(&health_snapshot), None);
+}
+
+#[test]
+fn should_clear_mid_request_compilation_report_when_request_progress_clears() {
+    let health_snapshot = loading_snapshot_with_load_reported();
+
+    clear_active_request_progress(&health_snapshot);
+
+    assert_eq!(published_load(&health_snapshot), None);
 }

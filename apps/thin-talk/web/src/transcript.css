@@ -56,17 +56,23 @@
   opacity: 0.75;
 }
 
-/* While the engine loads a model for the newest answer (ModelLoadNotice),
-   its "thinking" words give way to the loading words. */
-.message__loading-words {
+/* While the engine loads or compiles a model for the newest answer
+   (ModelLoadNotice), its "thinking" words give way to the truthful words. */
+.message__loading-words,
+.message__compiling-words {
   display: none;
 }
 
-.transcript--model-loading .message--latest .message__state-words {
+.transcript--model-loading .message--latest .message__state-words,
+.transcript--model-compiling .message--latest .message__state-words {
   display: none;
 }
 
 .transcript--model-loading .message--latest .message__loading-words {
+  display: inline;
+}
+
+.transcript--model-compiling .message--latest .message__compiling-words {
   display: inline;
 }
 

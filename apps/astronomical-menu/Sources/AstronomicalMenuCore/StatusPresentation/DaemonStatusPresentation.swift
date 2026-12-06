@@ -13,12 +13,17 @@ extension DaemonStatusDocument {
       || activity == "generating" || activity == "image_generation" || activity == "speaking"
   }
 
-  // Prompt-processing activity is published as soon as the request starts, but
-  // the first PrefillProgress event arrives only after astro SSD prompt cache restore
-  // returns. Missing progress in that window is restore work, not idle and not
-  // expert SSD streaming.
+  // Prompt-processing activity is published as soon as the request starts, before
+  // the first PrefillProgress event arrives. Only a loaded model whose
+  // astro_ssd_prompt_cache is active is restoring saved prompt blocks during that
+  // window; other models (such as pure Neural Engine models, or when the
+  // astro_ssd_prompt_cache is disabled) are preparing the prompt or encoding images.
   var isRestoringAstroSsdPromptCache: Bool {
-    activity == "prompt_processing" && progress == nil
+    activity == "prompt_processing" && progress == nil && astroSsdPromptCache?.active == true
+  }
+
+  var isPreparingPrompt: Bool {
+    activity == "prompt_processing" && progress == nil && !isRestoringAstroSsdPromptCache
   }
 
   // The status endpoint supplies request-elapsed time during prompt processing and phase-elapsed
@@ -50,6 +55,7 @@ extension DaemonStatusDocument {
     if activity == "generation_preparation" { return "Preparing generation…" }
     if activity == "speaking" { return "Reading text aloud" }
     if isRestoringAstroSsdPromptCache { return "Restoring prompt cache" }
+    if isPreparingPrompt { return "Preparing prompt" }
     guard let progress else { return phaseTitle }
     guard let currentPhaseTokensPerSecond else {
       return "Prompt processing · \(progress.completionPercentageTitle)"
@@ -63,6 +69,7 @@ extension DaemonStatusDocument {
     case "generating": return "Generating"
     case "generation_preparation": return "Preparing generation"
     case "prompt_processing" where isRestoringAstroSsdPromptCache: return "Restoring prompt cache"
+    case "prompt_processing" where isPreparingPrompt: return "Preparing prompt"
     case "prompt_processing": return "Prompt processing"
     case "speaking": return "Reading text aloud"
     case "image_generation":
@@ -104,7 +111,9 @@ extension DaemonStatusDocument {
   var progressTitle: String {
     if let modelLoadInFlight { return modelLoadInFlight.progressTitle }
     guard let progress else {
-      return isRestoringAstroSsdPromptCache ? "Restoring prompt cache" : "Standing by"
+      if isRestoringAstroSsdPromptCache { return "Restoring prompt cache" }
+      if isPreparingPrompt { return "Preparing prompt" }
+      return "Standing by"
     }
     if progress.unit == .steps {
       guard progress.phase == "denoising" else { return progress.imagePhaseTitle }
@@ -141,7 +150,7 @@ extension DaemonStatusDocument {
 
   var elapsedTimeTitle: String {
     if let modelLoadInFlight { return modelLoadInFlight.elapsedTimeTitle }
-    if isRestoringAstroSsdPromptCache { return "Calculating" }
+    if isRestoringAstroSsdPromptCache || isPreparingPrompt { return "Calculating" }
     guard let progress else { return "Not active" }
     let elapsedSeconds = Double(progress.elapsedMilliseconds) / 1_000
     guard progress.unit != .steps && progress.phase != "generation"
@@ -175,7 +184,7 @@ extension DaemonStatusDocument {
   /// other than denoising: the Flight and Progress rows describe those instead.
   var showsProgressBar: Bool {
     if let modelLoadInFlight { return modelLoadInFlight.hasDeterminateProgress }
-    if isRestoringAstroSsdPromptCache { return false }
+    if isRestoringAstroSsdPromptCache || isPreparingPrompt { return false }
     guard let progress else { return true }
     // A generation against the endpoint's default budget has no meaningful
     // completion fraction; the popover shows no bar instead of ~0%.

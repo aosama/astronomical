@@ -262,7 +262,7 @@ export function bootChatClient(): AppShell {
     imageModelSelection,
   });
   const modelLoadNotice = new ModelLoadNotice({
-    isModelLoading: () => client.isModelLoading(),
+    readModelLoadActivity: () => client.modelLoadActivity(),
     transcriptElement: requireElement<HTMLElement>("#transcript"),
     onModelLoading: () => controller.noteModelLoadingActivity(),
   });

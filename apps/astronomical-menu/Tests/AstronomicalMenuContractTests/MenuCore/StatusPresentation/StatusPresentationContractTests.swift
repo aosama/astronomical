@@ -420,12 +420,13 @@ final class StatusPresentationContractTests: XCTestCase {
   }
 
   /// A request is already active, but the first prefill progress event has not
-  /// arrived yet. The menu extra and popover must name astro SSD prompt cache restore
-  /// instead of looking idle.
+  /// arrived yet. Only a model with an active astro_ssd_prompt_cache reports
+  /// restore work; models without one (such as pure Neural Engine models, or
+  /// when astro_ssd_prompt_cache is disabled) report preparing the prompt.
   func test_should_name_prompt_processing_without_progress_as_astro_ssd_prompt_cache_restore() throws {
     let statusDocument = try JSONDecoder().decode(
       DaemonStatusDocument.self,
-      from: Data(#"{"status":"ready","activity":"prompt_processing"}"#.utf8)
+      from: Data(#"{"status":"ready","activity":"prompt_processing","astro_ssd_prompt_cache":{"active":true}}"#.utf8)
     )
 
     XCTAssertEqual(statusDocument.menuBarActivityTitle, "Restoring…")
@@ -437,6 +438,25 @@ final class StatusPresentationContractTests: XCTestCase {
       "restore has no token totals yet, so the popover must not draw a 0% bar"
     )
     XCTAssertEqual(statusDocument.elapsedTimeTitle, "Calculating")
+  }
+
+  func test_should_name_prompt_processing_without_progress_as_preparing_when_astro_ssd_prompt_cache_is_inactive() throws {
+    for payload in [
+      #"{"status":"ready","activity":"prompt_processing","astro_ssd_prompt_cache":{"active":false}}"#,
+      #"{"status":"ready","activity":"prompt_processing"}"#,
+    ] {
+      let statusDocument = try JSONDecoder().decode(
+        DaemonStatusDocument.self,
+        from: Data(payload.utf8)
+      )
+
+      XCTAssertEqual(statusDocument.menuBarActivityTitle, "Preparing…")
+      XCTAssertEqual(statusDocument.phaseTitle, "Preparing prompt")
+      XCTAssertEqual(statusDocument.flightTitle, "Preparing prompt")
+      XCTAssertEqual(statusDocument.progressTitle, "Preparing prompt")
+      XCTAssertFalse(statusDocument.showsProgressBar)
+      XCTAssertEqual(statusDocument.elapsedTimeTitle, "Calculating")
+    }
   }
 
   func test_should_present_only_prompt_work_remaining_after_astro_ssd_prompt_cache_restoration() throws {

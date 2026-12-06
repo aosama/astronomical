@@ -2,10 +2,16 @@ import { ChatMessageState } from "./ChatMessageState";
 import { ChatRole } from "./ChatRole";
 import type { ChatSurfaceState } from "./ChatSurfaceState";
 
+/** What model preparation activity the engine is performing before first words arrive. */
+export type ModelLoadActivity = "none" | "loading" | "compiling";
+
 /** On the transcript while the engine is loading a model for the answer
  * being waited on; the stylesheet then swaps "thinking…" for the loading
  * words on that answer. */
 export const MODEL_LOADING_CLASS = "transcript--model-loading";
+
+/** On the transcript while Core ML is compiling programs for the Apple Neural Engine. */
+export const MODEL_COMPILING_CLASS = "transcript--model-compiling";
 
 /** Half a second: a warm load of a large model measured 2.5 seconds, and at
  * a slower pace the words showed for a second of it or not at all. The
@@ -29,26 +35,33 @@ export function isWaitingForFirstWords(state: ChatSurfaceState): boolean {
 }
 
 /**
- * Says that a model is loading while someone waits for an answer's first
- * words.
+ * Says that a model is loading or compiling for the Neural Engine while someone
+ * waits for an answer's first words.
  *
- * A large model takes tens of seconds to load, and the engine unloads idle
- * models, so the wait recurs. Without this the answer says "thinking…" the
- * whole time, which reads as a stuck app. The engine already reports a load
- * in its status; this asks for it only during that wait.
+ * A large model takes tens of seconds to load, and a pure Neural Engine model
+ * compiles on first use, so the wait can take tens of seconds. Without this the
+ * answer says "thinking…" the whole time, which reads as a stuck app.
  */
 export class ModelLoadNotice {
-  private readonly isModelLoading: () => Promise<boolean>;
+  private readonly readActivity: () => Promise<ModelLoadActivity>;
   private readonly transcriptElement: HTMLElement;
   private readonly onModelLoading: (() => void) | undefined;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
 
   public constructor(init: {
-    isModelLoading: () => Promise<boolean>;
+    isModelLoading?: () => Promise<boolean>;
+    readModelLoadActivity?: () => Promise<ModelLoadActivity>;
     transcriptElement: HTMLElement;
     onModelLoading?: () => void;
   }) {
-    this.isModelLoading = init.isModelLoading;
+    if (init.readModelLoadActivity) {
+      this.readActivity = init.readModelLoadActivity;
+    } else if (init.isModelLoading) {
+      const checkLoading = init.isModelLoading;
+      this.readActivity = async () => ((await checkLoading()) ? "loading" : "none");
+    } else {
+      this.readActivity = async () => "none";
+    }
     this.transcriptElement = init.transcriptElement;
     this.onModelLoading = init.onModelLoading;
   }
@@ -62,17 +75,18 @@ export class ModelLoadNotice {
     } else if (!isWaiting && this.pollTimer !== null) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
-      this.transcriptElement.classList.remove(MODEL_LOADING_CLASS);
+      this.transcriptElement.classList.remove(MODEL_LOADING_CLASS, MODEL_COMPILING_CLASS);
     }
   }
 
   /** A status that cannot be read is treated as no load: the notice is a
    * courtesy, and the chat's own failure handling reports a dead engine. */
   private async refresh(): Promise<void> {
-    const isLoading = await this.isModelLoading().catch(() => false);
+    const activity = await this.readActivity().catch((): ModelLoadActivity => "none");
     if (this.pollTimer !== null) {
-      this.transcriptElement.classList.toggle(MODEL_LOADING_CLASS, isLoading);
-      if (isLoading) {
+      this.transcriptElement.classList.toggle(MODEL_LOADING_CLASS, activity === "loading");
+      this.transcriptElement.classList.toggle(MODEL_COMPILING_CLASS, activity === "compiling");
+      if (activity !== "none") {
         this.onModelLoading?.();
       }
     }

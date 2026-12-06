@@ -87,6 +87,26 @@ test("should_treat_a_swap_as_loading_even_while_the_old_model_is_ready", () => {
     assert.deepEqual([nowPresentation.stateLabel, nowPresentation.modelTitle, nowPresentation.unloadText], ["Loading", "new-model", ""]);
 });
 
+test("should_show_compiling_and_progress_for_neural_engine_compilation_stage", () => {
+    const nowPresentation = evaluate(createConsoleContext(), "overviewNowPresentation(statusForTest)", {
+        statusForTest: {
+            status: "ready",
+            ready_model_id: "Ternary-Bonsai-2-2B-ANE",
+            model_load_in_flight: {
+                model_id: "Ternary-Bonsai-2-2B-ANE",
+                stage: "compiling_neural_engine",
+                completed_units: 3,
+                total_units: 4,
+                elapsed_millis: 14200
+            }
+        }
+    });
+
+    assert.equal(nowPresentation.stateLabel, "Compiling");
+    assert.equal(nowPresentation.fillPercent, 75);
+    assert.equal(nowPresentation.detail, "Compiling for Neural Engine · 75% (3 / 4) · 14.2 s");
+});
+
 test("should_say_the_worker_is_restarting_rather_than_idle_when_unavailable", () => {
     const nowPresentation = evaluate(createConsoleContext(), "overviewNowPresentation(statusForTest)", {
         statusForTest: { status: "unavailable", ready_model_id: null }
