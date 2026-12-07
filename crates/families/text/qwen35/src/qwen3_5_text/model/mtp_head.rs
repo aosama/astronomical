@@ -166,37 +166,19 @@ impl Qwen3_5Model {
 
     /// Adaptive MTP depth policy bounds `(initial_depth, maximum_depth, is_fixed)`
     /// for a reply, or `None` when MTP drafting is disabled. Explicit
-    /// `multi_token_prediction_draft_tokens` keeps a fixed depth; automatic
-    /// selection searches `1..=3` when Qwen4 experts fit resident and `1..=2`
-    /// when experts stream from storage.
+    /// `multi_token_prediction_draft_tokens` keeps a fixed depth; Qwen3.5 MoE
+    /// fused heads keep their empirically proven 2-draft depth so 3-row fused
+    /// verify stays fast without locking onto 1 draft during brief prose
+    /// openings (#3042); automatic selection searches `1..=3` when Qwen4
+    /// experts fit resident and `1..=2` when experts stream from storage.
     #[must_use]
     pub(in crate::qwen3_5_text) fn mtp_adaptive_depth_bounds(
         &self,
     ) -> Option<(usize, usize, bool)> {
-        let head_kind = self.hosted_mtp_head_kind()?;
-        if let Some(configured) = self.chunking.multi_token_prediction_draft_tokens {
-            let depth = configured as usize;
-            return (depth > 0).then_some((depth, depth, true));
-        }
-        let initial_depth = head_kind.automatic_draft_tokens() as usize;
-        if initial_depth == 0 {
-            return None;
-        }
-        let maximum_depth = match head_kind {
-            // Cap adaptive search at d=3 (4 verify rows) so target verify stays
-            // inside MLX's fast 1..4-row quantized-matmul regime while verbatim
-            // context-copy still uses 7/15-token windows.
-            MtpHeadKind::Qwen4Moe {
-                experts_fit_resident: true,
-            }
-            | MtpHeadKind::Qwen35Moe => 3,
-            MtpHeadKind::Qwen4Moe {
-                experts_fit_resident: false,
-            }
-            | MtpHeadKind::FlashNext
-            | MtpHeadKind::DenseQwen3_5 => 2,
-        };
-        Some((initial_depth, maximum_depth.max(initial_depth), false))
+        mtp_adaptive_depth_bounds_for_head_kind(
+            self.chunking.multi_token_prediction_draft_tokens,
+            self.hosted_mtp_head_kind(),
+        )
     }
 
     /// Whether the target supports 16-row resident verification windows for
@@ -371,5 +353,96 @@ impl Qwen3_5Model {
                 self.final_normalized_states(target_rows)
             }
         }
+    }
+}
+
+/// Pure policy mapping `(configured_draft_tokens, hosted_head_kind)` to
+/// `(initial_depth, maximum_depth, is_fixed)` for adaptive MTP depth control.
+#[must_use]
+pub(in crate::qwen3_5_text) fn mtp_adaptive_depth_bounds_for_head_kind(
+    configured_draft_tokens: Option<u32>,
+    head_kind: Option<MtpHeadKind>,
+) -> Option<(usize, usize, bool)> {
+    let head_kind = head_kind?;
+    if let Some(configured) = configured_draft_tokens {
+        let depth = configured as usize;
+        return (depth > 0).then_some((depth, depth, true));
+    }
+    let initial_depth = head_kind.automatic_draft_tokens() as usize;
+    if initial_depth == 0 {
+        return None;
+    }
+    match head_kind {
+        // Qwen3.5 MoE checkpoints with a fused MTP head and draft vocabulary
+        // consistently accept >1.1 drafts/round at d=2 inside the 3-row fused
+        // MoE kernel, outperforming adaptive d=1..3 (#3042).
+        MtpHeadKind::Qwen35Moe => Some((initial_depth, initial_depth, true)),
+        // Cap adaptive search at d=3 (4 verify rows) so target verify stays
+        // inside MLX's fast 1..4-row quantized-matmul regime while verbatim
+        // context-copy still uses 7/15-token windows.
+        MtpHeadKind::Qwen4Moe {
+            experts_fit_resident: true,
+        } => Some((initial_depth, 3.max(initial_depth), false)),
+        MtpHeadKind::Qwen4Moe {
+            experts_fit_resident: false,
+        }
+        | MtpHeadKind::FlashNext
+        | MtpHeadKind::DenseQwen3_5 => Some((initial_depth, 2.max(initial_depth), false)),
+    }
+}
+
+#[cfg(test)]
+mod mtp_head_tests {
+    use super::{MtpHeadKind, mtp_adaptive_depth_bounds_for_head_kind};
+
+    #[test]
+    fn should_disable_adaptive_mtp_bounds_when_no_head_or_explicit_zero() {
+        assert_eq!(mtp_adaptive_depth_bounds_for_head_kind(None, None), None);
+        assert_eq!(
+            mtp_adaptive_depth_bounds_for_head_kind(Some(0), Some(MtpHeadKind::Qwen35Moe)),
+            None
+        );
+        assert_eq!(
+            mtp_adaptive_depth_bounds_for_head_kind(None, Some(MtpHeadKind::DenseQwen3_5)),
+            None
+        );
+    }
+
+    #[test]
+    fn should_keep_qwen35_moe_fixed_at_two_drafts_and_allow_qwen4_adaptive_search() {
+        assert_eq!(
+            mtp_adaptive_depth_bounds_for_head_kind(None, Some(MtpHeadKind::Qwen35Moe)),
+            Some((2, 2, true))
+        );
+        assert_eq!(
+            mtp_adaptive_depth_bounds_for_head_kind(
+                None,
+                Some(MtpHeadKind::Qwen4Moe {
+                    experts_fit_resident: true
+                })
+            ),
+            Some((2, 3, false))
+        );
+        assert_eq!(
+            mtp_adaptive_depth_bounds_for_head_kind(
+                None,
+                Some(MtpHeadKind::Qwen4Moe {
+                    experts_fit_resident: false
+                })
+            ),
+            Some((1, 2, false))
+        );
+        assert_eq!(
+            mtp_adaptive_depth_bounds_for_head_kind(None, Some(MtpHeadKind::FlashNext)),
+            Some((1, 2, false))
+        );
+    }
+
+    #[test]
+    fn should_honor_explicit_draft_count_as_fixed_depth() {
+        assert_eq!(
+            mtp_adaptive_depth_bounds_for_head_kind(Some(4), Some(MtpHeadKind::FlashNext)),
+            Some((4, 4, true))
+        );
     }
 }

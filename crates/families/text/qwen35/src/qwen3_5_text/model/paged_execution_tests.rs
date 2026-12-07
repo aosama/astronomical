@@ -117,3 +117,22 @@ fn should_reject_empty_routes_and_partial_routes_stay_decode_tokens() {
     .expect("a partial route of one token is a decode token");
     assert_eq!(partial_rows.shape(), [1, INPUT_WIDTH as i32]);
 }
+
+#[test]
+fn should_reject_non_positive_and_prefill_row_counts_for_fused_paged_moe() {
+    use super::paged_execution::is_paged_row_count_eligible_for_fused_moe;
+
+    assert!(!is_paged_row_count_eligible_for_fused_moe(-1));
+    assert!(!is_paged_row_count_eligible_for_fused_moe(0));
+    assert!(!is_paged_row_count_eligible_for_fused_moe(17));
+    assert!(!is_paged_row_count_eligible_for_fused_moe(4096));
+}
+
+#[test]
+fn should_accept_decode_and_verify_window_row_counts_for_fused_paged_moe() {
+    use super::paged_execution::is_paged_row_count_eligible_for_fused_moe;
+
+    assert!(is_paged_row_count_eligible_for_fused_moe(1));
+    assert!(is_paged_row_count_eligible_for_fused_moe(4));
+    assert!(is_paged_row_count_eligible_for_fused_moe(16));
+}
