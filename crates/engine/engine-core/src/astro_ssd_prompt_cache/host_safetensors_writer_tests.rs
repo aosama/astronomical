@@ -185,3 +185,32 @@ fn should_write_an_empty_tensor_as_a_zero_length_payload() {
     assert_eq!(header.tensor_views["empty"].data_offsets, [0, 0]);
     assert_eq!(header.data_section_start_bytes, header.file_size_bytes);
 }
+
+#[test]
+fn should_write_and_validate_a_non_empty_int32_tensor() {
+    let output_directory = tempfile::tempdir().expect("an output directory");
+    let output_path = output_directory.path().join("int32.safetensors");
+    let mut host_tensors = AstroSsdPromptCacheHostTensors::new();
+    host_tensors.insert(
+        "layer_1_qwen4.ngram_context".to_owned(),
+        named_host_tensor(
+            AstroSsdPromptCacheHostTensorElements::Int32(vec![42, 99]),
+            vec![2],
+        ),
+    );
+    write_host_safetensors(
+        File::create(&output_path).expect("the output file opens"),
+        &host_tensors,
+        &[],
+    )
+    .expect("the file writes");
+    let header = read_persistent_safetensors_header(
+        &File::open(&output_path).expect("the output file reopens"),
+        &output_path,
+    )
+    .expect("non-empty I32 tensor header should validate");
+    assert_eq!(
+        header.tensor_views["layer_1_qwen4.ngram_context"].data_offsets,
+        [0, 8]
+    );
+}

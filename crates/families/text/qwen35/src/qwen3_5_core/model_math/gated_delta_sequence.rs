@@ -107,12 +107,15 @@ pub fn qwen3_5_gated_delta_sequence_ops_fallback(
 }
 
 /// Runs the one-token ops reference across a sequence, stacking per-token
-/// outputs and carrying the float32 recurrent state forward.
-pub(super) fn ops_gated_delta_sequence_loop(
+/// Runs the recurrence one token at a time through public MLX ops, stacking
+/// outputs, carrying the float32 recurrent state forward, and optionally
+/// snapshotting boundary states at `completed_prefill_chunk_tokens`.
+pub(super) fn ops_gated_delta_sequence_loop_with_checkpoints(
     runtime: &mlx_bridge::MlxBindingsContext,
     inputs: &GatedDeltaInputs<'_>,
     token_count: i32,
-) -> Result<(MlxArray, MlxArray), MlxRuntimeError> {
+    completed_prefill_chunk_tokens: &[i32],
+) -> Result<(MlxArray, MlxArray, Vec<MlxArray>), MlxRuntimeError> {
     let GatedDeltaInputs {
         queries,
         keys,
@@ -126,6 +129,8 @@ pub(super) fn ops_gated_delta_sequence_loop(
     let value_head_count = values.shape()[2];
     let value_head_dimension = values.shape()[3];
     let mut token_outputs = Vec::with_capacity(token_count as usize);
+    let mut recurrent_boundary_states = Vec::with_capacity(completed_prefill_chunk_tokens.len());
+    let mut next_checkpoint_position_index = 0_usize;
     // MLX arrays are immutable, so carrying the state as an owned handle per
     // step is safe; the initial float32 cast is an aliasing no-op for an
     // already-float32 state.
@@ -168,13 +173,36 @@ pub(super) fn ops_gated_delta_sequence_loop(
             )?;
         token_outputs.push(token_output);
         current_recurrent_state = next_recurrent_state;
+        if super::gated_delta_boundary_checkpoints::completes_next_boundary_checkpoint(
+            completed_prefill_chunk_tokens,
+            next_checkpoint_position_index,
+            token_index + 1,
+        ) {
+            recurrent_boundary_states
+                .push(runtime.astype(&current_recurrent_state, mlx_bridge::MlxDtype::Float32)?);
+            next_checkpoint_position_index += 1;
+        }
     }
     let token_output_references = token_outputs.iter().collect::<Vec<_>>();
     let sequence_outputs = runtime.stack_axis(&token_output_references, 1)?;
-    Ok((sequence_outputs, current_recurrent_state))
+    Ok((
+        sequence_outputs,
+        current_recurrent_state,
+        recurrent_boundary_states,
+    ))
 }
 
-fn slice_rank_four_token(
+pub(super) fn ops_gated_delta_sequence_loop(
+    runtime: &mlx_bridge::MlxBindingsContext,
+    inputs: &GatedDeltaInputs<'_>,
+    token_count: i32,
+) -> Result<(MlxArray, MlxArray), MlxRuntimeError> {
+    let (sequence_outputs, next_recurrent_state, _) =
+        ops_gated_delta_sequence_loop_with_checkpoints(runtime, inputs, token_count, &[])?;
+    Ok((sequence_outputs, next_recurrent_state))
+}
+
+pub(super) fn slice_rank_four_token(
     runtime: &mlx_bridge::MlxBindingsContext,
     sequence_array: &MlxArray,
     token_index: i32,
@@ -193,7 +221,7 @@ fn slice_rank_four_token(
     Ok(runtime.squeeze_axis(&sliced_token, 1)?)
 }
 
-fn slice_rank_three_token(
+pub(super) fn slice_rank_three_token(
     runtime: &mlx_bridge::MlxBindingsContext,
     sequence_array: &MlxArray,
     token_index: i32,

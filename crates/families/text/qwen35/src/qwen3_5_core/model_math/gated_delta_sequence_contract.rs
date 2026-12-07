@@ -49,31 +49,14 @@ pub(super) fn template_arguments(
     input_dtype: MlxDtype,
     state_dtype: MlxDtype,
 ) -> [MlxMetalKernelTemplateArgument; 6] {
+    use model_primitives::metal_kernel_template::{dtype, integer};
     [
-        MlxMetalKernelTemplateArgument::Dtype {
-            name: "InT",
-            dtype: input_dtype,
-        },
-        MlxMetalKernelTemplateArgument::Dtype {
-            name: "StT",
-            dtype: state_dtype,
-        },
-        MlxMetalKernelTemplateArgument::Integer {
-            name: "Dk",
-            integer_template_argument: sequence_shape.key_head_dimension,
-        },
-        MlxMetalKernelTemplateArgument::Integer {
-            name: "Dv",
-            integer_template_argument: sequence_shape.value_head_dimension,
-        },
-        MlxMetalKernelTemplateArgument::Integer {
-            name: "Hk",
-            integer_template_argument: sequence_shape.key_head_count,
-        },
-        MlxMetalKernelTemplateArgument::Integer {
-            name: "Hv",
-            integer_template_argument: sequence_shape.value_head_count,
-        },
+        dtype("InT", input_dtype),
+        dtype("StT", state_dtype),
+        integer("Dk", sequence_shape.key_head_dimension),
+        integer("Dv", sequence_shape.value_head_dimension),
+        integer("Hk", sequence_shape.key_head_count),
+        integer("Hv", sequence_shape.value_head_count),
     ]
 }
 

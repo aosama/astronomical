@@ -10,9 +10,7 @@ use super::error::SparseExpertError;
 use crate::metal_kernel_declaration::declare_metal_kernel;
 use crate::metal_kernels::ASTRO_PRIMITIVE_SORTED_EXPERT_WEIGHTED_SUM;
 use crate::performance_attribution::{PerformanceAttribution, PerformanceOperation};
-use mlx_bridge::{
-    MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput, MlxMetalKernelTemplateArgument,
-};
+use mlx_bridge::{MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput};
 
 const OPERATION: &str = "reduce stacked expert outputs";
 
@@ -160,18 +158,9 @@ fn sorted_expert_weighted_sum_inner(
             1,
         ],
         &[
-            MlxMetalKernelTemplateArgument::Dtype {
-                name: "OutputT",
-                dtype: sorted_expert_outputs.dtype(),
-            },
-            MlxMetalKernelTemplateArgument::Integer {
-                name: "selected_expert_count",
-                integer_template_argument: selected_expert_count,
-            },
-            MlxMetalKernelTemplateArgument::Integer {
-                name: "output_dimension",
-                integer_template_argument: output_dimension,
-            },
+            crate::metal_kernel_template::dtype("OutputT", sorted_expert_outputs.dtype()),
+            crate::metal_kernel_template::integer("selected_expert_count", selected_expert_count),
+            crate::metal_kernel_template::integer("output_dimension", output_dimension),
         ],
     )?;
     kernel_outputs

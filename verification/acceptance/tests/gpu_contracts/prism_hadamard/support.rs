@@ -37,20 +37,25 @@ pub(crate) fn parity_reference_path() -> PathBuf {
     reference_path
 }
 
-/// The pack's own tokenizer.
-pub(crate) fn pack_tokenizer() -> tokenizers::Tokenizer {
-    tokenizers::Tokenizer::from_file(pack_directory().join("tokenizer.json"))
+/// The pack's own tokenizer (`tokenizer.json` or Qwen 4's `tiktoken.model`).
+pub(crate) fn pack_tokenizer() -> model_serving::Qwen3_5Tokenizer {
+    let validated_artifact = model_serving::Qwen3_5ArtifactValidator::new()
+        .validate(&pack_directory(), 4_096)
+        .expect("the pack artifact should validate");
+    model_serving::Qwen3_5Tokenizer::from_validated_artifact(&validated_artifact)
         .expect("the pack tokenizer should load")
 }
 
 /// Encodes one rendered prompt into model token ids.
-pub(crate) fn encode_prompt(tokenizer: &tokenizers::Tokenizer, rendered_prompt: &str) -> Vec<i32> {
+pub(crate) fn encode_prompt(
+    tokenizer: &model_serving::Qwen3_5Tokenizer,
+    rendered_prompt: &str,
+) -> Vec<i32> {
     tokenizer
-        .encode(rendered_prompt, false)
+        .encode_prompt(rendered_prompt)
         .expect("the rendered prompt should encode")
-        .get_ids()
-        .iter()
-        .map(|token_id| *token_id as i32)
+        .into_iter()
+        .map(|token_id| token_id as i32)
         .collect()
 }
 
@@ -72,7 +77,7 @@ fn rendered_continuation_prompt(word_count: usize) -> String {
 /// at least the required prompt length without overshooting by more than a
 /// word's worth of tokens.
 pub(crate) fn romeo_and_juliet_prompt_token_ids(
-    tokenizer: &tokenizers::Tokenizer,
+    tokenizer: &model_serving::Qwen3_5Tokenizer,
     minimum_token_count: usize,
 ) -> Vec<i32> {
     let total_word_count = ROMEO_AND_JULIET_SOURCE.split_whitespace().count();

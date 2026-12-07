@@ -96,6 +96,10 @@ impl Qwen3_5TextModel {
             ("lane_mixing", accelerators.lane_mixing_kernels.is_some()),
             ("hc_decode", accelerators.hc_decode_kernels.is_some()),
             (
+                "sparse_attention_decode",
+                accelerators.sparse_attention_kernels.is_some(),
+            ),
+            (
                 "fused_moe_decode",
                 accelerators.fused_moe_decode_kernels.is_some(),
             ),

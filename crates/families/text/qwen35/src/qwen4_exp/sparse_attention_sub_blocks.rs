@@ -11,6 +11,7 @@ use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5FullAttention
 
 use super::sparse_attention::IndexerQueries;
 use super::sparse_attention_gathered::should_use_gathered_sparse_attention;
+use super::sparse_attention_kernels::should_use_in_place_sparse_attention;
 
 /// Maximum sparse-attention queries per masked SDPA sub-block so earlier
 /// queries past the indexer budget do not pay masked SDPA over later keys
@@ -64,10 +65,14 @@ impl Qwen3_5ModelBase {
                 attention_scale,
             )?);
         }
+        let kv_slabs = key_value_state
+            .keys_state()
+            .zip(key_value_state.values_state());
         self.append_sparse_sub_block_segments(
             &mut attended_segments,
             &inputs.rotated_queries,
             (&active_keys, &active_values),
+            kv_slabs,
             rope_offset_tokens,
             sparse_plan,
             attention_scale,
@@ -152,6 +157,7 @@ impl Qwen3_5ModelBase {
         attended_segments: &mut Vec<MlxArray>,
         rotated_queries: &MlxArray,
         active_kv: (&MlxArray, &MlxArray),
+        kv_slabs: Option<(&MlxArray, &MlxArray)>,
         rope_offset_tokens: i32,
         sparse_plan: &SparseAttentionPlan,
         attention_scale: f32,
@@ -165,6 +171,7 @@ impl Qwen3_5ModelBase {
             attended_segments.push(self.run_one_sparse_sub_block(
                 rotated_queries,
                 active_kv,
+                kv_slabs,
                 rope_offset_tokens,
                 sparse_plan,
                 sub_block_offset,
@@ -182,6 +189,7 @@ impl Qwen3_5ModelBase {
         &self,
         rotated_queries: &MlxArray,
         active_kv: (&MlxArray, &MlxArray),
+        kv_slabs: Option<(&MlxArray, &MlxArray)>,
         rope_offset_tokens: i32,
         sparse_plan: &SparseAttentionPlan,
         sub_block_offset: i32,
@@ -207,10 +215,28 @@ impl Qwen3_5ModelBase {
         )?;
         let sub_block_keys = slice_axis_two(runtime, &sparse_plan.block_keys, 0, sub_block_count)?;
         let sub_block_queries = slice_axis_two(runtime, rotated_queries, query_start, query_end)?;
+        let kept_block_count = architecture.indexer_selected_block_count() as i32;
+        if let Some(slabs) = kv_slabs
+            && should_use_in_place_sparse_attention(
+                sub_block_token_count,
+                sub_block_key_count,
+                kept_block_count,
+                compress_ratio,
+            )
+            && let Some(in_place_attended) = self.try_in_place_sparse_attention(
+                &sub_block_queries,
+                slabs,
+                &sub_block_indexer_queries,
+                &sub_block_keys,
+                attention_scale,
+                architecture,
+            )?
+        {
+            return Ok(in_place_attended);
+        }
         let active_sub_block_keys = slice_axis_two(runtime, active_keys, 0, sub_block_key_count)?;
         let active_sub_block_values =
             slice_axis_two(runtime, active_values, 0, sub_block_key_count)?;
-        let kept_block_count = architecture.indexer_selected_block_count() as i32;
         if should_use_gathered_sparse_attention(
             sub_block_token_count,
             sub_block_key_count,

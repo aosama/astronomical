@@ -7,16 +7,17 @@
 //! chunk is retried, and it counts toward the request's memory.
 
 use std::any::Any;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use mlx_bridge::MlxArray;
-use runtime_integration::MlxRuntimeError;
+use runtime_integration::{MlxRuntime, MlxRuntimeError};
 use text_generation::RequestDecoderStateStack;
 use text_generation::decoder_state::family_decoder_state::FamilyDecoderState;
 use text_generation::execution_error::TextExecutionError;
 
 use super::growing_sequence::GrowingSequence;
 use super::ngram_table::PreparedNgramHostBuffers;
+use super::persistence;
 
 /// One full-attention layer's indexer memory.
 pub struct IndexerLayerState {
@@ -73,11 +74,27 @@ pub struct Qwen4ExpRequestState {
     /// on the GPU during layer-major prefill; never checkpointed so a retry
     /// falls back cleanly to synchronous reads.
     pub prefetched_ngram_buffers: VecDeque<PreparedNgramHostBuffers>,
+    /// Decoder layer index of the n-gram layer, used to name persisted
+    /// `astro_ssd_prompt_cache` boundary tensors.
+    pub ngram_layer_index: usize,
+    /// Full-attention decoder layer indices whose sparse-attention indexer
+    /// keys persist in `astro_ssd_prompt_cache` sequence blocks.
+    pub full_attention_layer_indices: Vec<usize>,
 }
 
 impl Qwen4ExpRequestState {
     #[must_use]
     pub fn new(layer_count: usize, ngram_context: Vec<u32>) -> Self {
+        Self::with_persistence_geometry(layer_count, 1, Vec::new(), ngram_context)
+    }
+
+    #[must_use]
+    pub fn with_persistence_geometry(
+        layer_count: usize,
+        ngram_layer_index: usize,
+        full_attention_layer_indices: Vec<usize>,
+        ngram_context: Vec<u32>,
+    ) -> Self {
         Self {
             ngram_context,
             ngram_convolution_window: None,
@@ -86,20 +103,25 @@ impl Qwen4ExpRequestState {
             indexer_by_layer: empty_layer_slots(layer_count),
             forward_token_ids: Vec::new(),
             prefetched_ngram_buffers: VecDeque::new(),
+            ngram_layer_index,
+            full_attention_layer_indices,
         }
     }
 
     /// The installed state of `request_decoder_state`, installing a fresh
-    /// one that starts from `initial_ngram_context` on a request's first
-    /// forward.
-    pub fn installed<'stack>(
+    /// one with the supplied persistence geometry on a request's first access.
+    pub fn installed_with_geometry<'stack>(
         request_decoder_state: &'stack mut RequestDecoderStateStack,
+        ngram_layer_index: usize,
+        full_attention_layer_indices: Vec<usize>,
         initial_ngram_context: &[u32],
     ) -> Result<&'stack mut Self, TextExecutionError> {
         if request_decoder_state.family_state::<Self>().is_none() {
             let layer_count = request_decoder_state.layer_count();
-            request_decoder_state.install_family_state(Box::new(Self::new(
+            request_decoder_state.install_family_state(Box::new(Self::with_persistence_geometry(
                 layer_count,
+                ngram_layer_index,
+                full_attention_layer_indices,
                 initial_ngram_context.to_vec(),
             )));
         }
@@ -162,7 +184,42 @@ impl FamilyDecoderState for Qwen4ExpRequestState {
             indexer_by_layer,
             forward_token_ids: self.forward_token_ids.clone(),
             prefetched_ngram_buffers: VecDeque::new(),
+            ngram_layer_index: self.ngram_layer_index,
+            full_attention_layer_indices: self.full_attention_layer_indices.clone(),
         }))
+    }
+
+    fn astro_ssd_prompt_cache_sequence_tensors(
+        &self,
+        runtime: &MlxRuntime,
+        block_start_tokens: usize,
+        block_end_tokens: usize,
+    ) -> Result<HashMap<String, MlxArray>, MlxRuntimeError> {
+        persistence::extract_sequence_tensors(self, runtime, block_start_tokens, block_end_tokens)
+    }
+
+    fn astro_ssd_prompt_cache_boundary_tensors(
+        &self,
+        runtime: &MlxRuntime,
+    ) -> Result<HashMap<String, MlxArray>, MlxRuntimeError> {
+        persistence::extract_boundary_tensors(self, runtime)
+    }
+
+    fn restore_astro_ssd_prompt_cache_sequence(
+        &mut self,
+        runtime: &MlxRuntime,
+        sequence_blocks: &[HashMap<String, MlxArray>],
+        restored_token_count: usize,
+    ) -> Result<(), MlxRuntimeError> {
+        persistence::restore_sequence_tensors(self, runtime, sequence_blocks, restored_token_count)
+    }
+
+    fn absorb_astro_ssd_prompt_cache_boundary(
+        &mut self,
+        runtime: &MlxRuntime,
+        boundary_tensors: &HashMap<String, MlxArray>,
+    ) -> Result<(), MlxRuntimeError> {
+        persistence::absorb_boundary_tensors(self, runtime, boundary_tensors)
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -221,6 +278,41 @@ pub fn layer_and_qwen4_exp_state(
 }
 
 impl crate::qwen3_5_core::model::Qwen3_5ModelBase {
+    /// Installs or borrows this model's `Qwen4ExpRequestState` with the exact
+    /// persistence geometry (n-gram layer index and full-attention layer
+    /// indices) derived from `self.config`.
+    pub fn installed_qwen4_exp_state<'stack>(
+        &self,
+        request_decoder_state: &'stack mut RequestDecoderStateStack,
+    ) -> Result<&'stack mut Qwen4ExpRequestState, TextExecutionError> {
+        let ngram_layer_index = self
+            .config
+            .qwen4_exp_architecture()
+            .map_or(1, |architecture| architecture.ngram_layer_index as usize);
+        let full_attention_layer_indices: Vec<usize> = (0..self.config.layer_count() as usize)
+            .filter(|&layer_index| self.config.decoder_layer_is_full_attention(layer_index))
+            .collect();
+        let initial_context = self.initial_ngram_context();
+        Qwen4ExpRequestState::installed_with_geometry(
+            request_decoder_state,
+            ngram_layer_index,
+            full_attention_layer_indices,
+            &initial_context,
+        )
+    }
+
+    /// Installs an empty `Qwen4ExpRequestState` before an
+    /// `astro_ssd_prompt_cache` restore when this model is Qwen 4 / Flash-Next.
+    pub fn install_empty_qwen4_exp_state_if_needed(
+        &self,
+        request_decoder_state: &mut RequestDecoderStateStack,
+    ) -> Result<(), TextExecutionError> {
+        if self.config.qwen4_exp_architecture().is_some() {
+            self.installed_qwen4_exp_state(request_decoder_state)?;
+        }
+        Ok(())
+    }
+
     /// Records the token ids of the forward about to run, for the n-gram
     /// layer; installs the Flash-Next state on a request's first forward.
     /// Nothing to do for a Qwen 3.5 model.
@@ -232,8 +324,7 @@ impl crate::qwen3_5_core::model::Qwen3_5ModelBase {
         if self.config.qwen4_exp_architecture().is_none() {
             return Ok(());
         }
-        let initial_context = self.initial_ngram_context();
-        Qwen4ExpRequestState::installed(request_decoder_state, &initial_context)?
+        self.installed_qwen4_exp_state(request_decoder_state)?
             .forward_token_ids = token_ids;
         Ok(())
     }

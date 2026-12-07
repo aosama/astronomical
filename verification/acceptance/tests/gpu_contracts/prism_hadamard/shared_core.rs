@@ -39,7 +39,7 @@ pub(crate) fn loaded_shared_core(pack_directory: &Path) -> Qwen3_5TextModel {
         config::DEFAULT_EXPERIMENTAL_SSD_PAGING_GENERATION_GRAPH_SUBMISSION_LAYER_INTERVAL,
     )
     .expect("the chunking is valid");
-    let shared_core = Qwen3_5TextModel::load_with_performance_attribution(
+    let mut shared_core = Qwen3_5TextModel::load_with_performance_attribution(
         runtime,
         validated_artifact,
         pack_directory,
@@ -51,6 +51,9 @@ pub(crate) fn loaded_shared_core(pack_directory: &Path) -> Qwen3_5TextModel {
     shared_core
         .materialize_and_keep_every_dense_layer()
         .expect("every layer of the folded pack is kept");
+    shared_core.base.enable_fused_lane_mixing();
+    shared_core.base.enable_fused_moe_decode();
+    shared_core.base.fuse_shared_input_projections();
     shared_core
 }
 

@@ -8,12 +8,16 @@
 //! past. The reference module is `Qwen4ExpPLELayer`.
 
 use mlx_bridge::MlxArray;
+use text_generation::AstroSsdPromptCacheBoundaryCheckpointCollector;
 use text_generation::execution_error::TextExecutionError;
 
 use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 
 use super::layer_weights::NgramLayerWeights;
+use super::persistence::{
+    QWEN4_NGRAM_CONTEXT_ROLE, QWEN4_NGRAM_CONVOLUTION_WINDOW_ROLE, encode_ngram_context_tensor,
+};
 use super::request_state::Qwen4ExpRequestState;
 
 /// Scores below this magnitude gate as if they were it, so the square root
@@ -28,13 +32,21 @@ impl Qwen3_5ModelBase {
         ngram_layer: &NgramLayerWeights,
         request_state: &mut Qwen4ExpRequestState,
         architecture: &Qwen4ExpArchitecture,
+        boundary_checkpoint_collector: Option<&mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
     ) -> Result<MlxArray, TextExecutionError> {
         let token_count = lanes.shape()[1];
+        let context_before = request_state.ngram_context.clone();
         let embeddings = self.scaled_ngram_embeddings(ngram_layer, request_state, token_count)?;
         let gated_values =
             self.gated_ngram_values(lanes, &embeddings, ngram_layer, architecture)?;
-        let convolved =
-            self.ngram_convolution(&gated_values, ngram_layer, request_state, architecture)?;
+        let convolved = self.ngram_convolution(
+            &gated_values,
+            ngram_layer,
+            request_state,
+            architecture,
+            &context_before,
+            boundary_checkpoint_collector,
+        )?;
         let contribution = self.runtime.add(&gated_values, &convolved)?;
         Ok(self.runtime.add(lanes, &contribution)?)
     }
@@ -162,12 +174,55 @@ impl Qwen3_5ModelBase {
         ngram_layer: &NgramLayerWeights,
         request_state: &mut Qwen4ExpRequestState,
         architecture: &Qwen4ExpArchitecture,
+        context_before: &[u32],
+        boundary_checkpoint_collector: Option<&mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
     ) -> Result<MlxArray, TextExecutionError> {
         let runtime = &self.runtime;
         let lane_width = gated_values.shape()[2];
         // The kernel's taps sit `ngram_size` tokens apart.
         let dilation = architecture.ngram_size as i32;
         let window_length = (architecture.ngram_convolution_kernel_size as i32 - 1) * dilation;
+        let (convolution_input, normalized_length) = self.advance_ngram_convolution_window(
+            gated_values,
+            ngram_layer,
+            request_state,
+            window_length,
+            lane_width,
+        )?;
+        self.record_ngram_boundary_checkpoints(
+            &convolution_input,
+            window_length,
+            lane_width,
+            context_before,
+            &request_state.forward_token_ids,
+            architecture.ngram_layer_index as usize,
+            boundary_checkpoint_collector,
+        )?;
+        request_state.last_drafted_convolution_input = retained_wide_convolution_input(
+            request_state.retain_convolution_input_for_rewind,
+            &convolution_input,
+            normalized_length,
+            window_length,
+        )?;
+        let convolution_weight =
+            runtime.astype(&ngram_layer.convolution_weight, convolution_input.dtype())?;
+        let convolved = self.dilated_depthwise_conv1d_silu_or_composed(
+            &convolution_input,
+            &convolution_weight,
+            dilation,
+        )?;
+        Ok(convolved)
+    }
+
+    fn advance_ngram_convolution_window(
+        &self,
+        gated_values: &MlxArray,
+        ngram_layer: &NgramLayerWeights,
+        request_state: &mut Qwen4ExpRequestState,
+        window_length: i32,
+        lane_width: i32,
+    ) -> Result<(MlxArray, i32), TextExecutionError> {
+        let runtime = &self.runtime;
         let normalized = self.grouped_rms_norm_or_composed(
             gated_values,
             &ngram_layer.convolution_norm_scale,
@@ -186,20 +241,67 @@ impl Qwen3_5ModelBase {
             &[1, input_length, lane_width],
             &[1, 1, 1],
         )?);
-        request_state.last_drafted_convolution_input = retained_wide_convolution_input(
-            request_state.retain_convolution_input_for_rewind,
-            &convolution_input,
-            normalized.shape()[1],
-            window_length,
+        Ok((convolution_input, normalized.shape()[1]))
+    }
+
+    /// Captures exact `qwen4.ngram_convolution_window` and `qwen4.ngram_context`
+    /// snapshots at every interior `astro_ssd_prompt_cache` boundary inside a
+    /// prefill span. Drafted-row collectors leave `captures_family_boundaries`
+    /// false because rewind handles wide drafts directly.
+    #[allow(clippy::too_many_arguments)]
+    fn record_ngram_boundary_checkpoints(
+        &self,
+        convolution_input: &MlxArray,
+        window_length: i32,
+        lane_width: i32,
+        context_before: &[u32],
+        forward_token_ids: &[u32],
+        ngram_layer_index: usize,
+        boundary_checkpoint_collector: Option<&mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
+    ) -> Result<(), TextExecutionError> {
+        let Some(collector) = boundary_checkpoint_collector else {
+            return Ok(());
+        };
+        if !collector.captures_family_boundaries() {
+            return Ok(());
+        }
+        let ngram_table = self
+            .ngram_table
+            .as_ref()
+            .ok_or(TextExecutionError::MissingTensor {
+                tensor_name: "ple.ple_embedding.ngram_embedding".to_owned(),
+            })?;
+        let hash_tables = ngram_table.hash_tables();
+        let positions = collector.completed_prefill_chunk_tokens();
+        let mut boundary_windows = Vec::with_capacity(positions.len());
+        let mut boundary_contexts = Vec::with_capacity(positions.len());
+        for &boundary_tokens in positions {
+            let boundary_window = self.runtime.slice(
+                convolution_input,
+                &[0, boundary_tokens, 0],
+                &[1, boundary_tokens + window_length, lane_width],
+                &[1, 1, 1],
+            )?;
+            let prefix_len = usize::try_from(boundary_tokens).unwrap_or(0);
+            let boundary_context =
+                hash_tables.next_context(context_before, &forward_token_ids[..prefix_len]);
+            boundary_windows.push(boundary_window);
+            boundary_contexts.push(encode_ngram_context_tensor(
+                &self.runtime,
+                &boundary_context,
+            )?);
+        }
+        collector.record_named_layer_tensors(
+            ngram_layer_index,
+            QWEN4_NGRAM_CONVOLUTION_WINDOW_ROLE,
+            boundary_windows,
         )?;
-        let convolution_weight =
-            runtime.astype(&ngram_layer.convolution_weight, normalized.dtype())?;
-        let convolved = self.dilated_depthwise_conv1d_silu_or_composed(
-            &convolution_input,
-            &convolution_weight,
-            dilation,
+        collector.record_named_layer_tensors(
+            ngram_layer_index,
+            QWEN4_NGRAM_CONTEXT_ROLE,
+            boundary_contexts,
         )?;
-        Ok(convolved)
+        Ok(())
     }
 }
 

@@ -30,11 +30,14 @@ mod ngram_read_pool;
 #[cfg(feature = "direct-mlx")]
 pub mod ngram_table;
 pub mod ngram_table_geometry;
+pub mod persistence;
 #[cfg(feature = "direct-mlx")]
 pub mod request_state;
 #[cfg(feature = "direct-mlx")]
 pub mod sparse_attention;
 #[cfg(feature = "direct-mlx")]
 mod sparse_attention_gathered;
+#[cfg(feature = "direct-mlx")]
+pub mod sparse_attention_kernels;
 #[cfg(feature = "direct-mlx")]
 mod sparse_attention_sub_blocks;

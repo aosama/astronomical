@@ -396,6 +396,21 @@ impl Qwen3_5ModelBase {
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<MlxArray, TextExecutionError> {
         let runtime = &self.runtime;
+        let inverse_sqrt_head_dimension =
+            (architecture.indexer_head_dimension as f32).sqrt().recip();
+        let block_count = block_keys.shape()[2];
+        if let Some(sparse_kernels) = self.optional_accelerators.sparse_attention_kernels.as_ref()
+            && let Some(direct_scores) = sparse_kernels.indexer_block_scores_direct(
+                runtime,
+                &queries.rotated,
+                block_keys,
+                complete_counts,
+                block_count,
+                inverse_sqrt_head_dimension,
+            )?
+        {
+            return Ok(direct_scores);
+        }
         // Which blocks win is a discrete choice, so score in float32 as the
         // reference does: rounded products flip the blocks near the cut.
         let products = runtime.matmul(
@@ -405,8 +420,6 @@ impl Qwen3_5ModelBase {
                 &[0, 1, 3, 2],
             )?,
         )?;
-        let inverse_sqrt_head_dimension =
-            (architecture.indexer_head_dimension as f32).sqrt().recip();
         if let Some(kernels) = self.optional_accelerators.lane_mixing_kernels.as_ref()
             && let Some(fused_scores) = kernels.indexer_block_scores(
                 runtime,
@@ -422,7 +435,7 @@ impl Qwen3_5ModelBase {
             &products,
             complete_counts,
             queries.token_count,
-            block_keys.shape()[2],
+            block_count,
             inverse_sqrt_head_dimension,
         )
     }

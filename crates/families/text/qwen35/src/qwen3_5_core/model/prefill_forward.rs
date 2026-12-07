@@ -134,7 +134,7 @@ pub trait Qwen3_5PrefillForward: Qwen3_5TargetForwardGraph {
         let mut boundary_checkpoint_collector =
             AstroSsdPromptCacheBoundaryCheckpointCollector::new(
                 completed_prefill_chunk_tokens.clone(),
-                self.astro_decoder_state_cache_layout
+                self.astro_ssd_prompt_cache_persistence_layout
                     .boundary_tensor_count(),
                 checkpoint_interval_token_count,
             )?;
@@ -204,7 +204,7 @@ pub trait Qwen3_5PrefillForward: Qwen3_5TargetForwardGraph {
         let mut boundary_checkpoint_collector =
             AstroSsdPromptCacheBoundaryCheckpointCollector::new(
                 completed_prefill_chunk_tokens.clone(),
-                self.astro_decoder_state_cache_layout
+                self.astro_ssd_prompt_cache_persistence_layout
                     .boundary_tensor_count(),
                 checkpoint_interval_token_count,
             )?;

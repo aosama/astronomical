@@ -60,14 +60,9 @@ impl Qwen3_5EngineState {
         Ok(true)
     }
 
-    /// Drops the possibly half-updated decoder state and rebuilds it from
-    /// the `astro_ssd_prompt_cache`, moving the cursor back to the last
-    /// published boundary.
-    pub(super) fn reseed_prefill_from_astro_ssd_prompt_cache(
+    fn reset_request_decoder_state_for_reseed(
         &mut self,
-        request_id: RequestId,
         active_request: &mut Qwen3_5EngineRequest,
-        failed_prefill_start: usize,
     ) -> Result<(), InferenceEngineError> {
         let model = self.core.loaded_model()?;
         let astro_decoder_state_cache_layout = model.astro_decoder_state_cache_layout().clone();
@@ -79,12 +74,28 @@ impl Qwen3_5EngineState {
                 self.core.full_attention_kv_state_growth_tokens,
             )
             .map_err(fatal_runtime_error)?;
+        model
+            .install_empty_qwen4_exp_state_if_needed(&mut active_request.request_decoder_state)
+            .map_err(|execution_error| super::fatal_engine_error(execution_error.to_string()))?;
         active_request.pending_generated_token = None;
         model.forget_expert_layer_states();
         model
             .runtime()
             .synchronize_gpu_stream_and_clear_mlx_buffer_cache()
             .map_err(fatal_runtime_error)?;
+        Ok(())
+    }
+
+    /// Drops the possibly half-updated decoder state and rebuilds it from
+    /// the `astro_ssd_prompt_cache`, moving the cursor back to the last
+    /// published boundary.
+    pub(super) fn reseed_prefill_from_astro_ssd_prompt_cache(
+        &mut self,
+        request_id: RequestId,
+        active_request: &mut Qwen3_5EngineRequest,
+        failed_prefill_start: usize,
+    ) -> Result<(), InferenceEngineError> {
+        self.reset_request_decoder_state_for_reseed(active_request)?;
         let mut restored_prefill_cursor = 0_usize;
         let mut restored_next_position_tokens = 0_u32;
         let mut restored_last_astro_ssd_prompt_cache_block_key = None;

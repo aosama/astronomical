@@ -19,6 +19,7 @@ use mlx_bridge::{
     MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput, MlxMetalKernelTemplateArgument,
 };
 use model_primitives::metal_kernel_declaration::{declare_metal_kernel, float_define};
+use model_primitives::metal_kernel_template::{dtype as dtype_arg, integer as int_arg};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use crate::metal_kernels::{
@@ -582,17 +583,6 @@ fn norm_down_template(plan: &HcDecodePlan<'_>) -> Vec<MlxMetalKernelTemplateArgu
         int_arg("INJ_ROW_OFFSET", plan.inject_row_offset),
         int_arg("RPS", plan.down_rows_per_simdgroup),
     ]
-}
-
-fn dtype_arg(name: &'static str, dtype: MlxDtype) -> MlxMetalKernelTemplateArgument {
-    MlxMetalKernelTemplateArgument::Dtype { name, dtype }
-}
-
-fn int_arg(name: &'static str, integer_template_argument: i32) -> MlxMetalKernelTemplateArgument {
-    MlxMetalKernelTemplateArgument::Integer {
-        name,
-        integer_template_argument,
-    }
 }
 
 fn hc_error(description: &'static str) -> MlxRuntimeError {

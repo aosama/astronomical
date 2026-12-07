@@ -12,6 +12,12 @@ use mlx_bridge::MlxArray;
 
 use super::layer_major_prefill::{LayerMajorCheckpointContract, LayerMajorSpan};
 use crate::AstroDecoderStateCacheState;
+use crate::qwen4_exp::persistence::{
+    QWEN4_NGRAM_CONTEXT_ROLE, QWEN4_NGRAM_CONVOLUTION_WINDOW_ROLE, encode_ngram_context_tensor,
+    qwen4_persisted_tensor_name,
+};
+use crate::qwen4_exp::request_state::Qwen4ExpRequestState;
+use runtime_integration::MlxRuntime;
 use text_generation::execution_error::TextExecutionError;
 use text_generation::{
     AstroSsdPromptCacheBoundaryCheckpoint, AstroSsdPromptCacheBoundaryCheckpointCollector,
@@ -27,12 +33,13 @@ pub(super) struct SpanState {
     pub(super) token_ids: Vec<u32>,
 }
 
-/// One linear-attention layer's arrays within an end-state snapshot.
+/// One decoder layer's arrays within an end-state snapshot (both
+/// linear-attention and any Qwen 4 n-gram boundary tensors for that layer).
 pub(super) fn layer_snapshot_arrays(
     end_state_snapshot: &HashMap<String, MlxArray>,
     layer_index: usize,
 ) -> Vec<&MlxArray> {
-    let layer_tensor_prefix = format!("layer_{layer_index}_linear.");
+    let layer_tensor_prefix = format!("layer_{layer_index}_");
     end_state_snapshot
         .iter()
         .filter(|(tensor_name, _)| tensor_name.starts_with(&layer_tensor_prefix))
@@ -40,15 +47,15 @@ pub(super) fn layer_snapshot_arrays(
         .collect()
 }
 
-/// Drops one linear-attention layer's arrays from an end-state snapshot, so
-/// a layer whose forward failed leaves none of its unevaluated state behind
-/// before it is run again.
+/// Drops one decoder layer's arrays from an end-state snapshot, so a layer
+/// whose forward failed leaves none of its unevaluated state behind before it
+/// is run again.
 pub(super) fn forget_layer_end_state(
     end_state_snapshot: &mut HashMap<String, MlxArray>,
     layer_index: usize,
 ) {
-    end_state_snapshot.remove(&format!("layer_{layer_index}_linear.convolution"));
-    end_state_snapshot.remove(&format!("layer_{layer_index}_linear.gated_delta_recurrent"));
+    let layer_tensor_prefix = format!("layer_{layer_index}_");
+    end_state_snapshot.retain(|tensor_name, _| !tensor_name.starts_with(&layer_tensor_prefix));
 }
 
 /// A span's checkpoint collector, when it has boundaries strictly inside it.
@@ -97,6 +104,35 @@ pub(super) fn record_end_state_snapshot(
     end_state_snapshot.insert(
         format!("layer_{layer_index}_linear.gated_delta_recurrent"),
         recurrent_state.retain()?,
+    );
+    Ok(())
+}
+
+/// Keeps the Qwen 4 / Flash-Next n-gram convolution window and token history
+/// as a span leaves the n-gram layer, matching what a chunk ending there
+/// publishes from its final state.
+pub(super) fn record_qwen4_ngram_end_state_snapshot(
+    runtime: &MlxRuntime,
+    end_state_snapshot: &mut HashMap<String, MlxArray>,
+    layer_index: usize,
+    qwen4_state: &Qwen4ExpRequestState,
+) -> Result<(), TextExecutionError> {
+    if layer_index != qwen4_state.ngram_layer_index {
+        return Ok(());
+    }
+    let Some(window) = qwen4_state.ngram_convolution_window.as_ref() else {
+        return Err(TextExecutionError::InvalidRequestDecoderState {
+            layer_index,
+            description: "the Qwen 4 n-gram layer left a span without its convolution window",
+        });
+    };
+    end_state_snapshot.insert(
+        qwen4_persisted_tensor_name(layer_index, QWEN4_NGRAM_CONVOLUTION_WINDOW_ROLE),
+        window.retain()?,
+    );
+    end_state_snapshot.insert(
+        qwen4_persisted_tensor_name(layer_index, QWEN4_NGRAM_CONTEXT_ROLE),
+        encode_ngram_context_tensor(runtime, &qwen4_state.ngram_context)?,
     );
     Ok(())
 }

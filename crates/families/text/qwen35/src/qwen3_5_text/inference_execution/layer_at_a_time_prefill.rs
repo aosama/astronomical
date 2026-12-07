@@ -160,7 +160,7 @@ impl Qwen3_5EngineState {
             plan.astro_ssd_prompt_cache_block_token_count
                 .map(|block_token_count| LayerMajorCheckpointContract {
                     boundary_tensor_count: model
-                        .astro_decoder_state_cache_layout()
+                        .astro_ssd_prompt_cache_persistence_layout()
                         .boundary_tensor_count(),
                     block_token_count,
                 });

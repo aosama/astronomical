@@ -74,6 +74,8 @@ impl OneLayerForward<'_> {
         &self,
         decoder_state: &mut RequestDecoderStateStack,
     ) -> Result<MlxArray, model_serving::TextExecutionError> {
+        self.shared_core
+            .install_empty_qwen4_exp_state_if_needed(decoder_state)?;
         let forward_layer_weights = self.shared_core.forward_layer_weights(self.layer_index)?;
         let (layer_model_state, qwen4_exp_state) =
             model_serving::qwen4_exp::request_state::layer_and_qwen4_exp_state(
@@ -333,6 +335,7 @@ fn embedded_rows(shared_core: &Qwen3_5TextModel, chunk_token_ids: &[u32]) -> Mlx
         .expect("the token indices upload");
     let embedded_rows = shared_core
         .context_free_token_meanings(&token_indices)
+        .and_then(|embeddings| shared_core.decoder_layer_input(embeddings))
         .expect("the chunk embeds");
     shared_core
         .runtime()

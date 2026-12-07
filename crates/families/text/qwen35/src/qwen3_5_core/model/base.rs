@@ -43,6 +43,11 @@ pub struct Qwen3_5OptionalAccelerators {
     /// Fused 2-launch hyper-connection decode/verify kernels (`norm_down`,
     /// `write_norm_down`, `up_mix`), enabled alongside `lane_mixing_kernels`.
     pub hc_decode_kernels: Option<crate::qwen4_exp::hc_decode_kernels::HcDecodeKernels>,
+    /// Direct bf16->f32 indexer block scoring and 2-launch in-place
+    /// block-indexed sparse GQA SDPA kernels for Qwen 4 / Flash-Next
+    /// long-context decode and speculative verification.
+    pub sparse_attention_kernels:
+        Option<crate::qwen4_exp::sparse_attention_kernels::SparseAttentionKernels>,
     /// Fused 1..16-row MoE decode and verification kernels (router GEMV,
     /// softmax+top-k, gate/up/SwiGLU, down+combine) with 1-expert offset-0
     /// views, enabled once `enable_fused_moe_decode` proves them on this GPU.
@@ -132,6 +137,7 @@ pub struct Qwen3_5ModelBase {
     pub runtime: MlxRuntime,
     pub config: Qwen3_5Config,
     pub astro_decoder_state_cache_layout: AstroDecoderStateCacheLayout,
+    pub astro_ssd_prompt_cache_persistence_layout: AstroDecoderStateCacheLayout,
     pub weights: Qwen3_5Weights,
     /// Embedding rows read from the SSD per forward instead of a resident
     /// table; `None` keeps the table resident. Only a dense model that
@@ -229,6 +235,14 @@ impl Qwen3_5ModelBase {
     #[must_use]
     pub const fn astro_decoder_state_cache_layout(&self) -> &AstroDecoderStateCacheLayout {
         &self.astro_decoder_state_cache_layout
+    }
+
+    /// Returns the `astro_ssd_prompt_cache` persistence layout bound to this
+    /// model artifact (extends the live layout with Qwen 4 / Flash-Next indexer
+    /// and n-gram tensors when applicable).
+    #[must_use]
+    pub const fn astro_ssd_prompt_cache_persistence_layout(&self) -> &AstroDecoderStateCacheLayout {
+        &self.astro_ssd_prompt_cache_persistence_layout
     }
 
     /// Creates an empty per-request decoder state whose per-layer

@@ -120,6 +120,9 @@ fn checked_layer_persistence_alignment(
         AstroDecoderStateCacheLayerLayout::RotatingWindowAttention { .. } => {
             Ok(current_alignment_token_count)
         }
+        AstroDecoderStateCacheLayerLayout::SequenceTensor { .. } => {
+            Ok(current_alignment_token_count)
+        }
         AstroDecoderStateCacheLayerLayout::RecurrentTensor { .. } => {
             Ok(current_alignment_token_count)
         }

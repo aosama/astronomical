@@ -350,17 +350,7 @@ impl Qwen3_5TextModel {
             self.config.vocabulary_size(),
             self.config.maximum_position_count(),
         )?;
-        let signed_token_ids = token_ids
-            .iter()
-            .map(|token_id| {
-                i32::try_from(*token_id).map_err(|_| TextExecutionError::InvalidInput {
-                    description: "token ID exceeds the MLX int32 range",
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let token_indices = self
-            .runtime
-            .array_from_i32(&signed_token_ids, &[1, token_count])?;
+        let token_indices = self.token_indices_without_validation(token_ids)?;
         self.build_forward_graph(
             &token_indices,
             token_count,

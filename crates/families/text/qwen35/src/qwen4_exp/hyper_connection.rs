@@ -607,6 +607,7 @@ impl Qwen3_5ModelBase {
                 ) {
                     self.optional_accelerators.hc_decode_kernels = Some(hc_decode);
                 }
+                self.enable_sparse_attention_kernels();
                 true
             }
             Ok(None) => {

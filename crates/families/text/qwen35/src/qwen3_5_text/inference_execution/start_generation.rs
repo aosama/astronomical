@@ -267,17 +267,24 @@ impl Qwen3_5EngineState {
     }
 
     /// A fresh decoder state for the request, sized for the model's layout and
-    /// the engine's full-attention growth step.
+    /// the engine's full-attention growth step, with an empty
+    /// `Qwen4ExpRequestState` pre-installed on Qwen 4 / Flash-Next models so
+    /// `astro_ssd_prompt_cache` restores can populate it directly.
     fn empty_request_decoder_state(
         &self,
         astro_decoder_state_cache_layout: &AstroDecoderStateCacheLayout,
     ) -> Result<RequestDecoderStateStack, InferenceEngineError> {
-        RequestDecoderStateStack::
+        let mut request_decoder_state = RequestDecoderStateStack::
             empty_from_astro_decoder_state_cache_layout_with_full_attention_kv_state_growth_tokens(
                 astro_decoder_state_cache_layout,
                 self.core.full_attention_kv_state_growth_tokens,
             )
-            .map_err(fatal_runtime_error)
+            .map_err(fatal_runtime_error)?;
+        self.core
+            .loaded_model()?
+            .install_empty_qwen4_exp_state_if_needed(&mut request_decoder_state)
+            .map_err(|execution_error| super::fatal_engine_error(execution_error.to_string()))?;
+        Ok(request_decoder_state)
     }
 
     /// Installs the assembled session as the engine's active request and
