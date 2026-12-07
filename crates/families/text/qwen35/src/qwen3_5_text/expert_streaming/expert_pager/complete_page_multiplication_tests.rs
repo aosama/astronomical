@@ -60,6 +60,7 @@ fn page_of(
         gate_activation_rotation: Jangtq2CodebookRotation::NoRotation,
         up_activation_rotation: Jangtq2CodebookRotation::NoRotation,
         down_activation_rotation: Jangtq2CodebookRotation::NoRotation,
+        single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
     }
 }
 

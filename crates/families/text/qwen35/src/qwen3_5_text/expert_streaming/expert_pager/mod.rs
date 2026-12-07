@@ -116,6 +116,11 @@ pub struct Qwen3_5ExpertPager {
     >,
 }
 
+use std::cell::OnceCell;
+use std::rc::Rc;
+
+use crate::qwen3_5_core::model_math::fused_moe_decode::FusedMoeSingleExpertViews;
+
 /// Exact compact or complete expert arrays loaded by Rust for one layer use.
 #[derive(Debug)]
 pub struct Qwen3_5PagedExpertWeights {
@@ -125,6 +130,10 @@ pub struct Qwen3_5PagedExpertWeights {
     pub gate_activation_rotation: jangtq2_qwen35::configuration::Jangtq2CodebookRotation,
     pub up_activation_rotation: jangtq2_qwen35::configuration::Jangtq2CodebookRotation,
     pub down_activation_rotation: jangtq2_qwen35::configuration::Jangtq2CodebookRotation,
+    /// Lazily populated evaluated 1-expert offset-0 views over the stacked
+    /// affine buffers, shared across retained handles of the same page and
+    /// reset whenever the page's underlying arrays are replaced.
+    pub single_expert_views: Rc<OnceCell<Option<FusedMoeSingleExpertViews>>>,
 }
 
 impl ExpertWeightPage for Qwen3_5PagedExpertWeights {
@@ -192,6 +201,7 @@ impl Qwen3_5PagedExpertWeights {
             gate_activation_rotation: self.gate_activation_rotation,
             up_activation_rotation: self.up_activation_rotation,
             down_activation_rotation: self.down_activation_rotation,
+            single_expert_views: Rc::new(OnceCell::new()),
         })
     }
 
@@ -225,6 +235,7 @@ impl Qwen3_5PagedExpertWeights {
             gate_activation_rotation: self.gate_activation_rotation,
             up_activation_rotation: self.up_activation_rotation,
             down_activation_rotation: self.down_activation_rotation,
+            single_expert_views: Rc::new(OnceCell::new()),
         })
     }
 

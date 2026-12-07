@@ -174,27 +174,24 @@ fn bound_weights_dequantized(
     runtime: &MlxRuntime,
     bound_weights: &Qwen3_5AffineWeights,
 ) -> Option<Result<MlxArray, MlxRuntimeError>> {
+    if let Some(quantized) = bound_weights.as_quantized() {
+        return Some(
+            runtime
+                .dequantize_affine(
+                    quantized.packed_weight,
+                    quantized.scales,
+                    quantized.biases,
+                    quantized.group_size,
+                    quantized.bits,
+                )
+                .map_err(MlxRuntimeError::from),
+        );
+    }
     match bound_weights {
         Qwen3_5AffineWeights::Unquantized { weight } => {
             Some(runtime.copy(weight).map_err(MlxRuntimeError::from))
         }
-        Qwen3_5AffineWeights::Quantized {
-            packed_weight,
-            quantization_scales,
-            quantization_biases,
-            quantization_group_size,
-            quantization_bits,
-        } => Some(
-            runtime
-                .dequantize_affine(
-                    packed_weight,
-                    quantization_scales,
-                    quantization_biases,
-                    *quantization_group_size,
-                    *quantization_bits,
-                )
-                .map_err(MlxRuntimeError::from),
-        ),
+        Qwen3_5AffineWeights::Quantized { .. } => unreachable!("handled above"),
         Qwen3_5AffineWeights::Jangtq2Codebook { .. } => None,
     }
 }
@@ -204,21 +201,18 @@ fn bound_rows_dequantized(
     bound_weights: &Qwen3_5AffineWeights,
     row_ids: &[i32],
 ) -> Option<Result<MlxArray, MlxRuntimeError>> {
+    if let Some(quantized) = bound_weights.as_quantized() {
+        return Some(taken_rows_dequantized(
+            runtime,
+            [quantized.packed_weight, quantized.scales, quantized.biases],
+            row_ids,
+            quantized.group_size,
+            quantized.bits,
+        ));
+    }
     match bound_weights {
         Qwen3_5AffineWeights::Unquantized { weight } => Some(taken_rows(runtime, weight, row_ids)),
-        Qwen3_5AffineWeights::Quantized {
-            packed_weight,
-            quantization_scales,
-            quantization_biases,
-            quantization_group_size,
-            quantization_bits,
-        } => Some(taken_rows_dequantized(
-            runtime,
-            [packed_weight, quantization_scales, quantization_biases],
-            row_ids,
-            *quantization_group_size,
-            *quantization_bits,
-        )),
+        Qwen3_5AffineWeights::Quantized { .. } => unreachable!("handled above"),
         Qwen3_5AffineWeights::Jangtq2Codebook { .. } => None,
     }
 }

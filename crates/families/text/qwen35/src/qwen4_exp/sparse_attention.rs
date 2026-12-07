@@ -326,7 +326,7 @@ impl Qwen3_5ModelBase {
         )
     }
 
-    fn query_ends_and_complete_counts(
+    pub(super) fn query_ends_and_complete_counts(
         &self,
         queries: &IndexerQueries,
         compress_ratio: i32,
@@ -366,7 +366,7 @@ impl Qwen3_5ModelBase {
     }
 
     /// `[1, tokens, kept]`: each query's best-scoring complete blocks.
-    fn highest_scoring_blocks(
+    pub(super) fn highest_scoring_blocks(
         &self,
         queries: &IndexerQueries,
         block_keys: &MlxArray,

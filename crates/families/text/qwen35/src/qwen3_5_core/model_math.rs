@@ -9,6 +9,8 @@
 //! feature matrix is unchanged.
 
 #[cfg(feature = "direct-mlx")]
+pub mod coarse_draft_lm_head;
+#[cfg(feature = "direct-mlx")]
 pub mod compressed_lexicon;
 #[cfg(all(test, feature = "direct-mlx"))]
 #[path = "model_math/compressed_lexicon_tests.rs"]
@@ -27,6 +29,12 @@ pub mod feed_forward_weights;
 pub mod folded_ternary_weights;
 #[cfg(feature = "direct-mlx")]
 pub mod forward_contract;
+#[cfg(feature = "direct-mlx")]
+pub mod fused_moe_decode;
+#[cfg(feature = "direct-mlx")]
+mod fused_moe_decode_plan;
+#[cfg(feature = "direct-mlx")]
+pub mod fused_moe_decode_proof;
 #[cfg(feature = "direct-mlx")]
 pub mod fused_projections;
 #[cfg(feature = "direct-mlx")]

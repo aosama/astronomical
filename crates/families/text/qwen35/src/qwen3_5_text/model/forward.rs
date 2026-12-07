@@ -72,6 +72,47 @@ impl Qwen3_5Model {
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
         let token_count = paged_token_count(&hidden_states.shape())?;
+        let should_use_loaded_model_mode = matches!(
+            paged_execution_mode,
+            Qwen3_5MoEPagedExecutionMode::ProductionDefault
+        );
+        if let Some(handled) = self.try_forward_resident_moe_fused(
+            should_use_loaded_model_mode,
+            hidden_states,
+            mixture_of_experts_weights,
+            expert_pager,
+            layer_index,
+            token_count,
+            performance_attribution,
+        )? {
+            return Ok(handled);
+        }
+        self.forward_routed_qwen3_5_moe(
+            hidden_states,
+            mixture_of_experts_weights,
+            expert_pager,
+            layer_index,
+            token_count,
+            should_use_loaded_model_mode,
+            should_use_compiled_elementwise_graphs,
+            paged_execution_mode,
+            performance_attribution,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn forward_routed_qwen3_5_moe(
+        &self,
+        hidden_states: &MlxArray,
+        mixture_of_experts_weights: &Qwen3_5MoEFeedForwardWeights,
+        expert_pager: &Qwen3_5ExpertPager,
+        layer_index: usize,
+        token_count: i32,
+        should_use_loaded_model_mode: bool,
+        should_use_compiled_elementwise_graphs: bool,
+        paged_execution_mode: Qwen3_5MoEPagedExecutionMode,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<MlxArray, TextExecutionError> {
         let (selected_indices, selected_scores) = performance_attribution.measure_operation(
             PerformanceOperation::PagedRouterGraphConstruction,
             |_performance_attribution| {
@@ -89,10 +130,6 @@ impl Qwen3_5Model {
             hidden_states,
             should_use_compiled_elementwise_graphs,
         };
-        let should_use_loaded_model_mode = matches!(
-            paged_execution_mode,
-            Qwen3_5MoEPagedExecutionMode::ProductionDefault
-        );
         self.retain_decode_route_if_observed(
             should_use_loaded_model_mode,
             token_count,
@@ -141,6 +178,92 @@ impl Qwen3_5Model {
             sorted_unique_expert_ids.as_deref(),
             performance_attribution,
         )
+    }
+
+    /// Fused 3-launch (1..3 rows) or 4-launch (4..16 rows) MoE decode/verify
+    /// fast path for a seated complete resident expert layer whose slot map is
+    /// identity. Returns `Ok(None)` when any precondition is unmet so the
+    /// composed routing + paged dispatch runs unchanged.
+    #[allow(clippy::too_many_arguments)]
+    fn try_forward_resident_moe_fused(
+        &self,
+        should_use_loaded_model_mode: bool,
+        hidden_states: &MlxArray,
+        mixture_of_experts_weights: &Qwen3_5MoEFeedForwardWeights,
+        expert_pager: &Qwen3_5ExpertPager,
+        layer_index: usize,
+        token_count: i32,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<Option<MlxArray>, TextExecutionError> {
+        if !should_use_loaded_model_mode
+            || token_count
+                > crate::qwen3_5_core::model_math::fused_moe_decode::FUSED_MOE_MAX_WINDOW_ROWS
+        {
+            return Ok(None);
+        }
+        let Some(fused_kernels) = self.optional_accelerators.fused_moe_decode_kernels.as_ref()
+        else {
+            return Ok(None);
+        };
+        if self.astro_expert_cache.is_none() {
+            return Ok(None);
+        }
+        let expert_capacity = expert_pager.layer_plan(layer_index)?.expert_capacity;
+        if !matches!(
+            self.expert_page_disposition(layer_index, expert_capacity),
+            ExpertPageDisposition::FullHit
+        ) {
+            return Ok(None);
+        }
+        let complete_expert_ids: Vec<usize> = (0..expert_capacity).collect();
+        let Some((packed_weights, packed_manifest)) =
+            self.astro_expert_cache_packed_page(layer_index, &complete_expert_ids, expert_capacity)
+        else {
+            return Ok(None);
+        };
+        if !packed_manifest
+            .page_slot_by_global_expert_id
+            .iter()
+            .enumerate()
+            .all(|(expert_id, &slot)| slot as usize == expert_id)
+        {
+            return Ok(None);
+        }
+        let Some(single_views) = packed_weights.retained_single_expert_views(&self.runtime)? else {
+            return Ok(None);
+        };
+        let Some(fused_output) = fused_kernels.forward_resident_layer(
+            &self.runtime,
+            hidden_states,
+            mixture_of_experts_weights,
+            single_views,
+            expert_capacity as i32,
+            self.config.experts_per_token() as i32,
+            self.config.normalizes_top_k_probabilities(),
+        )?
+        else {
+            return Ok(None);
+        };
+        self.retain_decode_route_if_observed(
+            true,
+            token_count,
+            layer_index,
+            &fused_output.selected_indices,
+            performance_attribution.is_enabled(),
+        );
+        performance_attribution.record_counter(
+            PerformanceCounter::RetainedRouteAssignmentHitCount,
+            u64::try_from(fused_output.selected_indices.element_count()).unwrap_or(u64::MAX),
+        );
+        self.account_resident_packed_full_hit(
+            layer_index,
+            expert_capacity,
+            token_count,
+            &fused_output.selected_indices,
+            packed_manifest.payload_byte_count,
+            performance_attribution,
+        );
+        Ok(Some(fused_output.output))
     }
 
     /// The ways that keep the route on the graphics processor, so the

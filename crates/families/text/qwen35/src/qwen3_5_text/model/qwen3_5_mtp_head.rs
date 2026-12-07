@@ -20,7 +20,7 @@
 //! normalized. Flash-Next's head (`flash_next_mtp_head.rs`) reads residual
 //! lanes instead, and shares only the feed-forward over experts held whole.
 
-use mlx_bridge::{MlxArray, MlxDtype};
+use mlx_bridge::MlxArray;
 use runtime_integration::MlxRuntimeError;
 use text_generation::execution_error::TextExecutionError;
 
@@ -68,6 +68,7 @@ fn whole_head_expert_page(
         gate_activation_rotation: Jangtq2CodebookRotation::NoRotation,
         up_activation_rotation: Jangtq2CodebookRotation::NoRotation,
         down_activation_rotation: Jangtq2CodebookRotation::NoRotation,
+        single_expert_views: std::rc::Rc::clone(&experts.single_expert_views),
     })
 }
 
@@ -171,7 +172,29 @@ impl Qwen3_5Model {
             &mut head_state.key_value_state,
             None,
         )?;
-        let residual_states = runtime.add(fused_states, &attention_output)?;
+        // Attention has recorded every kept row into `head_state`; the rest of
+        // the single-layer head is purely row-wise and callers only consume the
+        // final row.
+        let (last_fused_states, last_attention_output) = if token_count > 1 {
+            let last_row_index = token_count - 1;
+            (
+                runtime.slice(
+                    fused_states,
+                    &[0, last_row_index, 0],
+                    &[1, token_count, fused_states.shape()[2]],
+                    &[1, 1, 1],
+                )?,
+                runtime.slice(
+                    &attention_output,
+                    &[0, last_row_index, 0],
+                    &[1, token_count, attention_output.shape()[2]],
+                    &[1, 1, 1],
+                )?,
+            )
+        } else {
+            (fused_states.retain()?, attention_output)
+        };
+        let residual_states = runtime.add(&last_fused_states, &last_attention_output)?;
         let feed_forward_input = runtime.rms_norm(
             &residual_states,
             &layer.post_attention_normalization_weight,
@@ -201,9 +224,11 @@ impl Qwen3_5Model {
             &layer.final_norm_scale,
             self.rms_norm_epsilon(),
         )?;
-        let logits = self.draft_logits(&normalized_states)?;
+        let (logits, candidate_token_ids) =
+            self.draft_logits_and_candidates(&normalized_states)?;
         Ok(MtpHeadOutput {
-            logits: self.runtime.astype(&logits, MlxDtype::Float32)?,
+            logits,
+            candidate_token_ids,
             states: normalized_states,
         })
     }
@@ -220,11 +245,26 @@ impl Qwen3_5Model {
         experts: &MtpHeadExperts,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
+        let head_page = whole_head_expert_page(experts)?;
+        if let Some(fused_kernels) = self.optional_accelerators.fused_moe_decode_kernels.as_ref()
+            && let Some(single_views) = head_page.retained_single_expert_views(&self.runtime)?
+            && let Some(fused_output) = fused_kernels.forward_resident_layer(
+                &self.runtime,
+                feed_forward_input,
+                feed_forward,
+                single_views,
+                self.config.expert_count() as i32,
+                self.config.experts_per_token() as i32,
+                self.config.normalizes_top_k_probabilities(),
+            )?
+        {
+            return Ok(fused_output.output);
+        }
         let (selected_expert_ids, selected_scores) =
             self.routed_expert_selection(feed_forward_input, feed_forward)?;
         let routed_output = self.forward_moe_with_streamed_weights(
             feed_forward_input,
-            &whole_head_expert_page(experts)?,
+            &head_page,
             &selected_expert_ids,
             &selected_scores,
             performance_attribution,

@@ -123,6 +123,21 @@ impl Qwen3_5Model {
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
         let page_slot_indices = self.resolved_page_slots(page_slots)?;
+        if let Some(fused_kernels) = self.optional_accelerators.fused_moe_decode_kernels.as_ref()
+            && let Some(single_views) =
+                paged_expert_weights.retained_single_expert_views(&self.runtime)?
+            && let Some(fused_output) = fused_kernels.forward_from_precomputed_slots(
+                &self.runtime,
+                hidden_states,
+                mixture_of_experts_weights,
+                single_views,
+                &page_slot_indices,
+                selected_scores,
+                self.config.experts_per_token() as i32,
+            )?
+        {
+            return Ok(fused_output);
+        }
         let routed_assignment_outputs = self.streamed_expert_assignment_outputs(
             hidden_states,
             paged_expert_weights,

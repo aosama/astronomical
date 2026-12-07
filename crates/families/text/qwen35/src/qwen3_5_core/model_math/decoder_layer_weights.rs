@@ -43,7 +43,58 @@ pub enum Qwen3_5AffineWeights {
     },
 }
 
+/// Borrowed view of an affine-quantized projection's arrays and parameters.
+#[derive(Clone, Copy)]
+pub struct QuantizedAffineView<'weights> {
+    pub packed_weight: &'weights MlxArray,
+    pub scales: &'weights MlxArray,
+    pub biases: &'weights MlxArray,
+    pub bits: i32,
+    pub group_size: i32,
+}
+
+impl QuantizedAffineView<'_> {
+    /// Applies transposed affine quantized matmul (`activations @ W^T`).
+    pub fn quantized_matmul_transposed(
+        &self,
+        runtime: &runtime_integration::MlxRuntime,
+        activations: &MlxArray,
+    ) -> Result<MlxArray, MlxRuntimeError> {
+        Ok(runtime.quantized_matmul_affine(
+            activations,
+            self.packed_weight,
+            self.scales,
+            self.biases,
+            true,
+            self.group_size,
+            self.bits,
+        )?)
+    }
+}
+
 impl Qwen3_5AffineWeights {
+    /// Returns the borrowed quantized arrays and parameters when this weight is
+    /// stored in affine-quantized form.
+    #[must_use]
+    pub const fn as_quantized(&self) -> Option<QuantizedAffineView<'_>> {
+        match self {
+            Self::Quantized {
+                packed_weight,
+                quantization_scales,
+                quantization_biases,
+                quantization_bits,
+                quantization_group_size,
+            } => Some(QuantizedAffineView {
+                packed_weight,
+                scales: quantization_scales,
+                biases: quantization_biases,
+                bits: *quantization_bits,
+                group_size: *quantization_group_size,
+            }),
+            Self::Unquantized { .. } | Self::Jangtq2Codebook { .. } => None,
+        }
+    }
+
     pub fn retained_reference(&self) -> Result<Self, MlxRuntimeError> {
         match self {
             Self::Unquantized { weight } => Ok(Self::Unquantized {

@@ -20,6 +20,7 @@ use crate::qwen3_5_core::model_math::decoder_layer_weights::{
     Qwen3_5AttentionWeights, Qwen3_5DecoderFeedForwardWeights,
 };
 use crate::qwen3_5_text::model::Qwen3_5Model;
+use crate::qwen4_exp::hyper_connection::LaneRead;
 use crate::qwen4_exp::mtp_head_weights::FlashNextMtpHeadWeights;
 
 use super::mtp_head::{MtpHeadOutput, MtpHeadState};
@@ -58,11 +59,10 @@ impl Qwen3_5Model {
             &head.final_mixer,
             &architecture,
         )?;
-        let logits = self.draft_logits(&mixed)?;
+        let (logits, candidate_token_ids) = self.draft_logits_and_candidates(&mixed)?;
         Ok(MtpHeadOutput {
-            logits: self
-                .runtime
-                .astype(&logits, mlx_bridge::MlxDtype::Float32)?,
+            logits,
+            candidate_token_ids,
             states: lanes,
         })
     }
@@ -160,9 +160,14 @@ impl Qwen3_5Model {
             &mut head_state.indexer_state,
             architecture,
         )?;
-        let lanes = self.write_back_to_lanes(&attention_output, &attention_read)?;
-        let expert_read = self.read_lanes_for_block(
-            &lanes,
+        // Attention has already recorded every kept row into `head_state`. The
+        // remaining single-layer head math (MoE, write-back, final mixer, draft
+        // logits) is purely row-wise and callers only consume the last row.
+        let (last_attention_output, last_attention_read) =
+            self.slice_attention_to_last_row(&attention_output, attention_read, token_count)?;
+        let expert_read = self.read_lanes_for_block_after_write_back(
+            &last_attention_output,
+            &last_attention_read,
             &layer.post_attention_normalization_weight,
             &flash_next.lane_connections.feed_forward,
             architecture,
@@ -174,5 +179,47 @@ impl Qwen3_5Model {
             performance_attribution,
         )?;
         self.write_back_to_lanes(&expert_output, &expert_read)
+    }
+
+    /// Slices the post-attention tensors down to the final row when more than
+    /// one kept token was folded through attention, avoiding wasted MoE and
+    /// output-head compute on earlier rows whose outputs are discarded.
+    fn slice_attention_to_last_row(
+        &self,
+        attention_output: &MlxArray,
+        attention_read: LaneRead,
+        token_count: i32,
+    ) -> Result<(MlxArray, LaneRead), TextExecutionError> {
+        if token_count <= 1 {
+            return Ok((attention_output.retain()?, attention_read));
+        }
+        let runtime = &self.runtime;
+        let last_row_index = token_count - 1;
+        let last_attention_output = runtime.slice(
+            attention_output,
+            &[0, last_row_index, 0],
+            &[1, token_count, attention_output.shape()[2]],
+            &[1, 1, 1],
+        )?;
+        let last_lanes = runtime.slice(
+            &attention_read.lanes,
+            &[0, last_row_index, 0],
+            &[1, token_count, attention_read.lanes.shape()[2]],
+            &[1, 1, 1],
+        )?;
+        let last_write_back_weights = runtime.slice(
+            &attention_read.write_back_weights,
+            &[0, last_row_index, 0],
+            &[1, token_count, attention_read.write_back_weights.shape()[2]],
+            &[1, 1, 1],
+        )?;
+        Ok((
+            last_attention_output.retain()?,
+            LaneRead {
+                block_input: last_attention_output,
+                lanes: last_lanes,
+                write_back_weights: last_write_back_weights,
+            },
+        ))
     }
 }

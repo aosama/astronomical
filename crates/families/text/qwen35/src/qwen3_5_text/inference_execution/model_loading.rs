@@ -131,7 +131,37 @@ fn load_and_materialize_streaming_model(
     host_bundled_dense_mtp_head(&mut model, model_directory);
     host_fused_moe_mtp_head(&mut model, fused_moe_head_load);
     host_draft_vocabulary(&mut model, model_directory);
+    host_coarse_draft_lm_head_if_needed(&mut model);
     Ok(model)
+}
+
+/// Builds a 3-bit coarse-to-exact draft output head when the model ships an
+/// MTP head, `draft_vocabulary` could not be hosted, and the output head is
+/// 6-bit, 8-bit, or unquantized with enough memory headroom to hold the coarse
+/// copy alongside core weights.
+fn host_coarse_draft_lm_head_if_needed(model: &mut Qwen3_5Model) {
+    use crate::qwen3_5_core::model_math::coarse_draft_lm_head::CoarseDraftLmHead;
+    if model.mtp_head().is_none()
+        || model.base.optional_accelerators.draft_vocabulary.is_some()
+        || model.mtp_draft_token_count() == 0
+    {
+        return;
+    }
+    match CoarseDraftLmHead::build(model.runtime(), &model.weights.language_model_head_weights) {
+        Ok(Some(coarse_head)) => {
+            tracing::info!(
+                coarse_draft_lm_head_bytes = coarse_head.payload_byte_count,
+                "drafts score the 3-bit coarse-to-exact output head"
+            );
+            model.base.optional_accelerators.coarse_draft_lm_head = Some(Box::new(coarse_head));
+            model.open_memory_governor();
+        }
+        Ok(None) => {}
+        Err(build_error) => tracing::warn!(
+            %build_error,
+            "the 3-bit coarse draft output head could not be built; drafts score the whole output head"
+        ),
+    }
 }
 
 /// Gathers the output head's rows a hosted head's drafts score, when the
@@ -326,24 +356,13 @@ fn finish_streaming_model_load(
     model.base.optional_accelerators.mtp_head = mtp_head_load?
         .map(Box::new)
         .map(crate::qwen3_5_core::model_math::mtp_head_kind::MtpHead::FlashNext);
-    if model.base.enable_fused_lane_mixing() {
-        tracing::info!("decode path: fused lane-mixing kernels");
-    }
-    let fused_counts = model.base.fuse_shared_input_projections();
-    if fused_counts.total() > 0 {
-        tracing::info!(
-            hyper_connections = fused_counts.hyper_connections,
-            linear_attention_layers = fused_counts.linear_attention_layers,
-            full_attention_layers = fused_counts.full_attention_layers,
-            "decode path: fused shared-input projections"
-        );
-    }
+    let added_padding_bytes = enable_optional_decode_accelerators(&mut model);
     // The memory governor opened while the model loaded, before it had its
     // head. A head that drafts is 1.6 GB of core weights on Flash-Next;
     // left out, the `astro_expert_cache` was given that room too, and MLX
     // refused an ordinary expert read mid-reply (a multi-turn chat at a
     // 34 GB limit, four runs in eight). Opened again, the governor counts it.
-    if model.mtp_head().is_some() || fused_counts.added_padding_bytes > 0 {
+    if model.mtp_head().is_some() || added_padding_bytes > 0 {
         model.open_memory_governor();
     }
     // Reply tokens of a model that streams experts look their routes up
@@ -355,6 +374,25 @@ fn finish_streaming_model_load(
         model.set_in_graph_table_serving(true);
     }
     Ok(model)
+}
+
+fn enable_optional_decode_accelerators(model: &mut Qwen3_5Model) -> u64 {
+    if model.base.enable_fused_lane_mixing() {
+        tracing::info!("decode path: fused lane-mixing kernels");
+    }
+    if model.base.enable_fused_moe_decode() {
+        tracing::info!("decode path: fused 1..16-row MoE decode/verify kernels");
+    }
+    let fused_counts = model.base.fuse_shared_input_projections();
+    if fused_counts.total() > 0 {
+        tracing::info!(
+            hyper_connections = fused_counts.hyper_connections,
+            linear_attention_layers = fused_counts.linear_attention_layers,
+            full_attention_layers = fused_counts.full_attention_layers,
+            "decode path: fused shared-input projections"
+        );
+    }
+    fused_counts.added_padding_bytes
 }
 
 /// Loads the streaming model from the validated artifact under the engine's

@@ -1,6 +1,8 @@
+mod adaptive_mtp_depth;
 mod advance_generation;
 mod astro_ssd_prompt_cache_capture_engine;
 mod completed_forward_memory;
+mod context_copy_proposer;
 /// Prefill-to-decode no-I/O reconciliation: lift pressure and preserve topology.
 mod decode_expert_memory_handoff;
 /// How many layers a reply keeps whole, and giving up the rest.

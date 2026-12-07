@@ -10,12 +10,16 @@ impl Qwen3_5TextModel {
     /// the kernel has a probe, otherwise the kernel's own name.
     #[must_use]
     pub fn custom_metal_kernels_in_use(&self) -> Vec<String> {
-        let accelerators = &self.base.optional_accelerators;
+        let mut kernels_in_use = Vec::new();
+        self.append_base_metal_kernels(&mut kernels_in_use);
+        self.append_optional_accelerator_kernels(&mut kernels_in_use);
+        kernels_in_use.sort();
+        kernels_in_use
+    }
+
+    fn append_base_metal_kernels(&self, kernels_in_use: &mut Vec<String>) {
         let held_kernels = [
-            (
-                "gated_delta_sequence",
-                self.base.gated_delta_kernel.is_some(),
-            ),
+            ("gated_delta_sequence", self.base.gated_delta_kernel.is_some()),
             (
                 "gated_delta_boundary_checkpoint",
                 self.base.gated_delta_checkpoint_kernel.is_some(),
@@ -29,10 +33,20 @@ impl Qwen3_5TextModel {
                 self.base.sorted_expert_weighted_sum_kernel.is_some(),
             ),
             (
+                "fused_jangtq2_gathered_projection",
+                self.fused_jangtq2_gathered_projection_kernel.is_some(),
+            ),
+        ];
+        push_held_kernels(kernels_in_use, &held_kernels);
+    }
+
+    fn append_optional_accelerator_kernels(&self, kernels_in_use: &mut Vec<String>) {
+        let accelerators = &self.base.optional_accelerators;
+        let tiled = accelerators.sorted_expert_tiled_kernels.as_ref();
+        let held_kernels = [
+            (
                 "sorted_expert_shared_combination",
-                accelerators
-                    .sorted_expert_shared_combination_kernel
-                    .is_some(),
+                accelerators.sorted_expert_shared_combination_kernel.is_some(),
             ),
             (
                 "prism_hadamard_signed_rotation",
@@ -42,52 +56,33 @@ impl Qwen3_5TextModel {
                 "sorted_expert_matmul",
                 accelerators.sorted_expert_matmul_kernels.is_some(),
             ),
-            (
-                "sorted_expert_tiled_matmul",
-                holds_tiled_kernels_for(accelerators.sorted_expert_tiled_kernels.as_ref(), 4),
-            ),
-            (
-                "sorted_expert_tiled_matmul_2bit",
-                holds_tiled_kernels_for(accelerators.sorted_expert_tiled_kernels.as_ref(), 2),
-            ),
-            (
-                "sorted_expert_tiled_matmul_6bit",
-                holds_tiled_kernels_for(accelerators.sorted_expert_tiled_kernels.as_ref(), 6),
-            ),
-            (
-                "sorted_expert_tiled_matmul_8bit",
-                holds_tiled_kernels_for(accelerators.sorted_expert_tiled_kernels.as_ref(), 8),
-            ),
+            ("sorted_expert_tiled_matmul", holds_tiled_kernels_for(tiled, 4)),
+            ("sorted_expert_tiled_matmul_2bit", holds_tiled_kernels_for(tiled, 2)),
+            ("sorted_expert_tiled_matmul_6bit", holds_tiled_kernels_for(tiled, 6)),
+            ("sorted_expert_tiled_matmul_8bit", holds_tiled_kernels_for(tiled, 8)),
             (
                 "row_batched_matmul",
                 accelerators.register_ordered_matmul_kernels.is_some(),
             ),
-            (
-                "fused_jangtq2_gathered_projection",
-                self.fused_jangtq2_gathered_projection_kernel.is_some(),
-            ),
-            (
-                "gated_delta_tree",
-                accelerators.gated_delta_tree_kernel.is_some(),
-            ),
-            (
-                "gated_delta_replay",
-                accelerators.gated_delta_replay_kernel.is_some(),
-            ),
+            ("gated_delta_tree", accelerators.gated_delta_tree_kernel.is_some()),
+            ("gated_delta_replay", accelerators.gated_delta_replay_kernel.is_some()),
             (
                 "row_exact_tree_attention",
                 accelerators.row_exact_tree_attention_kernels.is_some(),
             ),
             ("lane_mixing", accelerators.lane_mixing_kernels.is_some()),
+            ("hc_decode", accelerators.hc_decode_kernels.is_some()),
+            ("fused_moe_decode", accelerators.fused_moe_decode_kernels.is_some()),
         ];
-        let mut kernels_in_use = Vec::new();
-        for (kernel_use_id, is_held) in held_kernels {
-            if is_held {
-                kernels_in_use.push(kernel_use_id.to_owned());
-            }
+        push_held_kernels(kernels_in_use, &held_kernels);
+    }
+}
+
+fn push_held_kernels(kernels_in_use: &mut Vec<String>, held_kernels: &[(&str, bool)]) {
+    for (kernel_use_id, is_held) in held_kernels {
+        if *is_held {
+            kernels_in_use.push((*kernel_use_id).to_owned());
         }
-        kernels_in_use.sort();
-        kernels_in_use
     }
 }
 

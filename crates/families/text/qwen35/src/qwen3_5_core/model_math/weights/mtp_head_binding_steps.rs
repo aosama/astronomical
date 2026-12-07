@@ -148,6 +148,7 @@ pub(super) fn take_mtp_head_experts(
             head_config,
             &format!("{expert_module_prefix}.down_proj"),
         )?,
+        single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
     })
 }
 

@@ -28,11 +28,24 @@ impl ExpertSlotPage for Qwen3_5PagedExpertWeights {
             gate_activation_rotation: self.gate_activation_rotation,
             up_activation_rotation: self.up_activation_rotation,
             down_activation_rotation: self.down_activation_rotation,
+            single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
         };
         match arrays.next() {
             None => Ok(page),
             Some(_) => Err(wrong_array_count()),
         }
+    }
+
+    fn retained_page(&self) -> Result<Self, MlxRuntimeError> {
+        Ok(Qwen3_5PagedExpertWeights {
+            gate_projection: self.gate_projection.retained_reference()?,
+            up_projection: self.up_projection.retained_reference()?,
+            down_projection: self.down_projection.retained_reference()?,
+            gate_activation_rotation: self.gate_activation_rotation,
+            up_activation_rotation: self.up_activation_rotation,
+            down_activation_rotation: self.down_activation_rotation,
+            single_expert_views: std::rc::Rc::clone(&self.single_expert_views),
+        })
     }
 
     fn write_expert_into_slot(
@@ -118,6 +131,7 @@ pub fn write_expert_into_slot(
         operation: "write expert into slot",
         description: "expert row index exceeds the MLX shape range".to_owned(),
     })?;
+    table_weights.single_expert_views = std::rc::Rc::new(std::cell::OnceCell::new());
     table_weights.gate_projection = write_projection_into_slot(
         runtime,
         &table_weights.gate_projection,

@@ -39,6 +39,7 @@ fn native_page(runtime: &MlxRuntime, expert_count: usize) -> Qwen3_5PagedExpertW
         gate_activation_rotation: no_rotation,
         up_activation_rotation: no_rotation,
         down_activation_rotation: no_rotation,
+        single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
     }
 }
 
@@ -58,6 +59,7 @@ fn packed_codebook_page(
         up_activation_rotation: jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32,
         down_activation_rotation:
             jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32,
+        single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
     }
 }
 

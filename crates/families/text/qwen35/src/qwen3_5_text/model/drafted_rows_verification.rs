@@ -13,7 +13,9 @@
 //! linear-attention state and the attention layers' offset alone.
 
 use mlx_bridge::MlxArray;
-use text_generation::AstroSsdPromptCacheBoundaryCheckpoint;
+use text_generation::{
+    AstroSsdPromptCacheBoundaryCheckpoint, AstroSsdPromptCacheBoundaryCheckpointCollector,
+};
 use text_generation::decoder_state::family_decoder_state::FamilyDecoderState;
 use text_generation::execution_error::TextExecutionError;
 
@@ -25,6 +27,17 @@ use crate::qwen4_exp::request_state::Qwen4ExpRequestState;
 use crate::{PerformanceAttribution, RequestDecoderStateStack};
 
 use super::Qwen3_5Model;
+use super::mtp_drafting::{PendingTokenPicks, TargetTokenChoice, build_pending_token_picks};
+
+/// Rewind metadata captured alongside a drafted-row target verification so
+/// rejected trailing rows can be unwound without re-running the target.
+pub struct DraftedRowsRewindState {
+    /// Entry `n - 1` holds the linear-attention state after the first `n` rows.
+    row_boundaries: Vec<AstroSsdPromptCacheBoundaryCheckpoint>,
+    family_state_before: Option<Box<dyn FamilyDecoderState>>,
+    token_ids: Vec<u32>,
+    starting_position_tokens: u32,
+}
 
 /// One verified block: what the target says after every row, and what
 /// rewinding to fewer rows needs.
@@ -35,16 +48,27 @@ pub struct DraftedRowsVerification {
     /// which the draft head continues from; a plain Qwen 3.5 model's one
     /// final hidden row, before the final normalization.
     pub lanes: MlxArray,
-    /// Entry `n - 1` holds the linear-attention state after the first `n` rows.
-    row_boundaries: Vec<AstroSsdPromptCacheBoundaryCheckpoint>,
-    family_state_before: Option<Box<dyn FamilyDecoderState>>,
-    token_ids: Vec<u32>,
-    starting_position_tokens: u32,
+    rewind: DraftedRowsRewindState,
+}
+
+/// One verified block whose target token picks were folded into the verify
+/// pass's single GPU evaluation so no second sync or materialized
+/// `[1, rows, vocabulary]` logit tensor is needed.
+pub struct VerifiedDraftedRowsWithPicks {
+    pub target_token_ids: Vec<u32>,
+    pub lanes: MlxArray,
+    rewind: DraftedRowsRewindState,
 }
 
 /// What one forward of a drafted block produced, before it is known to keep.
 struct ForwardedDraftedRows {
     per_row_logits: MlxArray,
+    lanes: MlxArray,
+    row_boundaries: Vec<AstroSsdPromptCacheBoundaryCheckpoint>,
+}
+
+struct ForwardedDraftedRowsWithPicks {
+    pending_picks: PendingTokenPicks,
     lanes: MlxArray,
     row_boundaries: Vec<AstroSsdPromptCacheBoundaryCheckpoint>,
 }
@@ -86,10 +110,58 @@ impl Qwen3_5Model {
         Ok(DraftedRowsVerification {
             per_row_logits: forwarded_rows.per_row_logits,
             lanes: forwarded_rows.lanes,
-            row_boundaries: forwarded_rows.row_boundaries,
-            family_state_before,
-            token_ids: token_ids.to_vec(),
+            rewind: DraftedRowsRewindState {
+                row_boundaries: forwarded_rows.row_boundaries,
+                family_state_before,
+                token_ids: token_ids.to_vec(),
+                starting_position_tokens,
+            },
+        })
+    }
+
+    /// Forwards `token_ids` and evaluates the target's token picks for
+    /// `target_token_choice` inside the verify pass's single GPU evaluation.
+    pub fn verify_drafted_rows_for_token_choice(
+        &self,
+        token_ids: &[u32],
+        starting_position_tokens: u32,
+        target_token_choice: TargetTokenChoice,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<VerifiedDraftedRowsWithPicks, TextExecutionError> {
+        if token_ids.len() < 2 {
+            return Err(TextExecutionError::InvalidInput {
+                description: "a drafted block verifies the last chosen token and at least one draft",
+            });
+        }
+        let family_state_before = request_decoder_state.family_state_snapshot()?;
+        let forwarded = self.serve_reply_rows_resolving_expert_routes(
+            token_ids.len(),
+            request_decoder_state,
+            |request_decoder_state| {
+                self.forward_drafted_rows_with_token_choice(
+                    token_ids,
+                    starting_position_tokens,
+                    target_token_choice,
+                    request_decoder_state,
+                    performance_attribution,
+                )
+            },
+        )?;
+        let target_token_ids = forwarded.pending_picks.resolve_evaluated(
             starting_position_tokens,
+            target_token_choice,
+            None,
+        )?;
+        Ok(VerifiedDraftedRowsWithPicks {
+            target_token_ids,
+            lanes: forwarded.lanes,
+            rewind: DraftedRowsRewindState {
+                row_boundaries: forwarded.row_boundaries,
+                family_state_before,
+                token_ids: token_ids.to_vec(),
+                starting_position_tokens,
+            },
         })
     }
 
@@ -102,6 +174,107 @@ impl Qwen3_5Model {
         request_decoder_state: &mut RequestDecoderStateStack,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<Option<ForwardedDraftedRows>, TextExecutionError> {
+        let (lanes, per_row_logits, row_boundary_collector) = self
+            .build_drafted_rows_graph_and_logits(
+                token_ids,
+                starting_position_tokens,
+                request_decoder_state,
+                performance_attribution,
+            )?;
+        let Some(row_boundaries) = self.evaluate_drafted_rows_graph(
+            request_decoder_state,
+            row_boundary_collector,
+            &lanes,
+            &[&per_row_logits],
+            performance_attribution,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(ForwardedDraftedRows {
+            per_row_logits,
+            lanes,
+            row_boundaries,
+        }))
+    }
+
+    /// One forward of the block whose target picks join the same single
+    /// evaluation, avoiding a separate pick wait and full-vocab logit retention.
+    fn forward_drafted_rows_with_token_choice(
+        &self,
+        token_ids: &[u32],
+        starting_position_tokens: u32,
+        target_token_choice: TargetTokenChoice,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<Option<ForwardedDraftedRowsWithPicks>, TextExecutionError> {
+        let (lanes, per_row_logits, row_boundary_collector) = self
+            .build_drafted_rows_graph_and_logits(
+                token_ids,
+                starting_position_tokens,
+                request_decoder_state,
+                performance_attribution,
+            )?;
+        let pending_picks =
+            build_pending_token_picks(&self.runtime, &per_row_logits, target_token_choice)?;
+        let mut extra_roots = Vec::with_capacity(2);
+        pending_picks.append_evaluation_arrays(&mut extra_roots);
+        let Some(row_boundaries) = self.evaluate_drafted_rows_graph(
+            request_decoder_state,
+            row_boundary_collector,
+            &lanes,
+            &extra_roots,
+            performance_attribution,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(ForwardedDraftedRowsWithPicks {
+            pending_picks,
+            lanes,
+            row_boundaries,
+        }))
+    }
+
+    fn evaluate_drafted_rows_graph(
+        &self,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        row_boundary_collector: AstroSsdPromptCacheBoundaryCheckpointCollector,
+        lanes: &MlxArray,
+        extra_roots: &[&MlxArray],
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<Option<Vec<AstroSsdPromptCacheBoundaryCheckpoint>>, TextExecutionError> {
+        // The outputs and lanes join the state's evaluation: a second
+        // evaluation would be a second wait every round, and the last
+        // layer's lookup, which only they depend on, has to run before the
+        // forward is judged.
+        let mut evaluation_arrays = decoder_state_arrays(request_decoder_state)?;
+        evaluation_arrays.extend(row_boundary_collector.evaluation_arrays());
+        evaluation_arrays.extend_from_slice(extra_roots);
+        evaluation_arrays.push(lanes);
+        let validation_outcome = self
+            .evaluate_arrays_resolving_paged_routes(&evaluation_arrays, performance_attribution)?;
+        drop(evaluation_arrays);
+        if validation_outcome == PagedRouteValidationOutcome::MissedExperts {
+            return Ok(None);
+        }
+        Ok(Some(row_boundary_collector.complete()?))
+    }
+
+    fn build_drafted_rows_graph_and_logits(
+        &self,
+        token_ids: &[u32],
+        starting_position_tokens: u32,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<
+        (
+            MlxArray,
+            MlxArray,
+            AstroSsdPromptCacheBoundaryCheckpointCollector,
+        ),
+        TextExecutionError,
+    > {
         let mut row_boundary_collector = self.drafted_row_boundary_collector(token_ids.len())?;
         // The rows are reply tokens, whatever their number.
         self.paged_forward_missing_route_collector
@@ -121,25 +294,7 @@ impl Qwen3_5Model {
             .pre_final_normalization_hidden_states()
             .retain()?;
         let per_row_logits = self.drafted_row_logits(&lanes)?;
-        // The logits and the lanes join the state's evaluation: a second
-        // evaluation would be a second wait every round, and the last
-        // layer's lookup, which only they depend on, has to run before the
-        // forward is judged.
-        let mut evaluation_arrays = decoder_state_arrays(request_decoder_state)?;
-        evaluation_arrays.extend(row_boundary_collector.evaluation_arrays());
-        evaluation_arrays.push(&per_row_logits);
-        evaluation_arrays.push(&lanes);
-        let validation_outcome = self
-            .evaluate_arrays_resolving_paged_routes(&evaluation_arrays, performance_attribution)?;
-        drop(evaluation_arrays);
-        if validation_outcome == PagedRouteValidationOutcome::MissedExperts {
-            return Ok(None);
-        }
-        Ok(Some(ForwardedDraftedRows {
-            per_row_logits,
-            lanes,
-            row_boundaries: row_boundary_collector.complete()?,
-        }))
+        Ok((lanes, per_row_logits, row_boundary_collector))
     }
 
     /// Leaves the request's state as if only the first `kept_row_count` rows
@@ -150,7 +305,27 @@ impl Qwen3_5Model {
         kept_row_count: usize,
         request_decoder_state: &mut RequestDecoderStateStack,
     ) -> Result<(), TextExecutionError> {
-        let forwarded_row_count = verification.token_ids.len();
+        self.keep_drafted_rows_rewind(verification.rewind, kept_row_count, request_decoder_state)
+    }
+
+    /// Leaves the request's state as if only the first `kept_row_count` rows
+    /// of a fused-pick verified block had been forwarded.
+    pub fn keep_verified_rows_with_picks(
+        &self,
+        verification: VerifiedDraftedRowsWithPicks,
+        kept_row_count: usize,
+        request_decoder_state: &mut RequestDecoderStateStack,
+    ) -> Result<(), TextExecutionError> {
+        self.keep_drafted_rows_rewind(verification.rewind, kept_row_count, request_decoder_state)
+    }
+
+    fn keep_drafted_rows_rewind(
+        &self,
+        rewind: DraftedRowsRewindState,
+        kept_row_count: usize,
+        request_decoder_state: &mut RequestDecoderStateStack,
+    ) -> Result<(), TextExecutionError> {
+        let forwarded_row_count = rewind.token_ids.len();
         if kept_row_count == 0 || kept_row_count > forwarded_row_count {
             return Err(TextExecutionError::InvalidInput {
                 description: "a drafted block keeps at least its first row and at most all of them",
@@ -159,13 +334,12 @@ impl Qwen3_5Model {
         if kept_row_count == forwarded_row_count {
             return Ok(());
         }
-        let DraftedRowsVerification {
+        let DraftedRowsRewindState {
             mut row_boundaries,
             family_state_before,
             token_ids,
             starting_position_tokens,
-            ..
-        } = verification;
+        } = rewind;
         let kept_token_offset = i32::try_from(starting_position_tokens as usize + kept_row_count)
             .map_err(|_| TextExecutionError::InvalidInput {
             description: "the kept rows end beyond the MLX integer range",

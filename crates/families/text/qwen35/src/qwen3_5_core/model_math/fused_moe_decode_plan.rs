@@ -1,0 +1,360 @@
+//! Geometry validation, 1-expert offset-0 view construction, and Metal
+//! template-argument planning for fused 1..16-row MoE decode and verify
+//! kernels (`fused_moe_decode.rs`).
+
+use mlx_bridge::{MlxArray, MlxDtype, MlxMetalKernelTemplateArgument};
+use runtime_integration::{MlxRuntime, MlxRuntimeError};
+
+use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
+use crate::qwen3_5_core::model_math::feed_forward_weights::Qwen3_5MoEFeedForwardWeights;
+
+use super::fused_moe_decode::{
+    AffineOperand, FUSED_MOE_MAX_WINDOW_ROWS, FusedMoeDispatchPlan, FusedMoeSingleExpertViews,
+    GATE_UP_BLOCK_ROWS, GATE_UP_ROWS_PER_SIMDGROUP, GATE_UP_SIMDGROUPS, SingleExpertProjectionView,
+};
+
+const SUPPORTED_AFFINE_BITS: [i32; 5] = [3, 4, 5, 6, 8];
+const SUPPORTED_GROUP_SIZES: [i32; 3] = [32, 64, 128];
+const SUPPORTED_TOP_KS: [i32; 2] = [8, 10];
+
+/// Builds and evaluates 1-expert offset-0 views for all three affine routed
+/// projections of a page, or returns `Ok(None)` if any projection is not
+/// row-contiguous 3D affine quantized.
+pub fn build_single_expert_views(
+    runtime: &MlxRuntime,
+    gate_projection: &Qwen3_5AffineWeights,
+    up_projection: &Qwen3_5AffineWeights,
+    down_projection: &Qwen3_5AffineWeights,
+) -> Result<Option<FusedMoeSingleExpertViews>, MlxRuntimeError> {
+    let (Some(gate), Some(up), Some(down)) = (
+        slice_single_expert_projection(runtime, gate_projection)?,
+        slice_single_expert_projection(runtime, up_projection)?,
+        slice_single_expert_projection(runtime, down_projection)?,
+    ) else {
+        return Ok(None);
+    };
+    let view_arrays = [
+        &gate.packed_weight,
+        &gate.scales,
+        &gate.biases,
+        &up.packed_weight,
+        &up.scales,
+        &up.biases,
+        &down.packed_weight,
+        &down.scales,
+        &down.biases,
+    ];
+    // Evaluate all 9 views once so MLX strips the full-buffer Slice parent
+    // provenance and sees each 1-expert view as a tiny leaf buffer.
+    runtime.evaluate_arrays(&view_arrays)?;
+    for view_array in view_arrays {
+        if !view_array.is_row_contiguous()? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(FusedMoeSingleExpertViews { gate, up, down }))
+}
+
+fn slice_single_expert_projection(
+    runtime: &MlxRuntime,
+    projection: &Qwen3_5AffineWeights,
+) -> Result<Option<SingleExpertProjectionView>, MlxRuntimeError> {
+    let Some(quantized) = projection.as_quantized() else {
+        return Ok(None);
+    };
+    if !is_contiguous_3d_supported_quantized(&quantized)? {
+        return Ok(None);
+    }
+    let packed_weight_shape = quantized.packed_weight.shape();
+    Ok(Some(SingleExpertProjectionView {
+        packed_weight: slice_first_expert_3d(runtime, quantized.packed_weight)?,
+        scales: slice_first_expert_3d(runtime, quantized.scales)?,
+        biases: slice_first_expert_3d(runtime, quantized.biases)?,
+        bits: quantized.bits,
+        group_size: quantized.group_size,
+        output_rows: packed_weight_shape[1],
+        expert_count: packed_weight_shape[0],
+    }))
+}
+
+fn is_contiguous_3d_supported_quantized(
+    quantized: &crate::qwen3_5_core::model_math::decoder_layer_weights::QuantizedAffineView<'_>,
+) -> Result<bool, MlxRuntimeError> {
+    if !SUPPORTED_AFFINE_BITS.contains(&quantized.bits)
+        || !SUPPORTED_GROUP_SIZES.contains(&quantized.group_size)
+    {
+        return Ok(false);
+    }
+    let arrays = [quantized.packed_weight, quantized.scales, quantized.biases];
+    for array in arrays {
+        let shape = array.shape();
+        if shape.len() != 3 || shape[0] <= 0 || !array.is_row_contiguous()? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn slice_first_expert_3d(
+    runtime: &MlxRuntime,
+    stacked: &MlxArray,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let shape = stacked.shape();
+    Ok(runtime.slice(stacked, &[0, 0, 0], &[1, shape[1], shape[2]], &[1, 1, 1])?)
+}
+
+pub(super) fn build_dispatch_plan<'a>(
+    hidden_states: &MlxArray,
+    moe_weights: &'a Qwen3_5MoEFeedForwardWeights,
+    routed_views: &'a FusedMoeSingleExpertViews,
+    top_k: i32,
+) -> Option<FusedMoeDispatchPlan<'a>> {
+    let activation_dtype = hidden_states.dtype();
+    if !matches!(activation_dtype, MlxDtype::BFloat16 | MlxDtype::Float16)
+        || !SUPPORTED_TOP_KS.contains(&top_k)
+    {
+        return None;
+    }
+    let hidden_shape = hidden_states.shape();
+    let [1, row_count, hidden_width] = hidden_shape.as_slice() else {
+        return None;
+    };
+    let (row_count, hidden_width) = (*row_count, *hidden_width);
+    if !(1..=FUSED_MOE_MAX_WINDOW_ROWS).contains(&row_count) || hidden_width % 4 != 0 {
+        return None;
+    }
+    let (routed_gate, routed_up, routed_down) =
+        validate_routed_operands(routed_views, hidden_width, activation_dtype)?;
+    let (shared_gate, shared_up, shared_down, shared_output_gate) =
+        validate_shared_operands(moe_weights, hidden_width, activation_dtype)?;
+    Some(FusedMoeDispatchPlan {
+        activation_dtype,
+        row_count,
+        hidden_width,
+        routed_intermediate_width: routed_gate.output_rows,
+        shared_intermediate_width: shared_gate.output_rows,
+        top_k,
+        routed_gate,
+        routed_up,
+        routed_down,
+        shared_gate,
+        shared_up,
+        shared_down,
+        shared_output_gate,
+    })
+}
+
+fn validate_routed_operands<'a>(
+    routed_views: &'a FusedMoeSingleExpertViews,
+    hidden_width: i32,
+    activation_dtype: MlxDtype,
+) -> Option<(AffineOperand<'a>, AffineOperand<'a>, AffineOperand<'a>)> {
+    let routed_intermediate = routed_views.gate.output_rows;
+    let has_valid_routed_geometry = routed_views.up.output_rows == routed_intermediate
+        && routed_views.down.output_rows == hidden_width
+        && routed_views.gate.bits == routed_views.up.bits
+        && routed_views.gate.group_size == routed_views.up.group_size
+        && routed_intermediate % GATE_UP_BLOCK_ROWS == 0;
+    if !has_valid_routed_geometry {
+        return None;
+    }
+    let routed_gate = operand_from_view(&routed_views.gate, hidden_width, activation_dtype, true)?;
+    let routed_up = operand_from_view(&routed_views.up, hidden_width, activation_dtype, true)?;
+    let routed_down =
+        operand_from_view(&routed_views.down, routed_intermediate, activation_dtype, true)?;
+    (routed_gate.is_fast && routed_up.is_fast).then_some((routed_gate, routed_up, routed_down))
+}
+
+type ValidatedSharedOperands<'a> = (
+    AffineOperand<'a>,
+    AffineOperand<'a>,
+    AffineOperand<'a>,
+    AffineOperand<'a>,
+);
+
+fn validate_shared_operands<'a>(
+    moe_weights: &'a Qwen3_5MoEFeedForwardWeights,
+    hidden_width: i32,
+    activation_dtype: MlxDtype,
+) -> Option<ValidatedSharedOperands<'a>> {
+    let shared_gate = operand_from_affine(
+        &moe_weights.shared_expert_gate_projection,
+        hidden_width,
+        activation_dtype,
+    )?;
+    let shared_up = operand_from_affine(
+        &moe_weights.shared_expert_up_projection,
+        hidden_width,
+        activation_dtype,
+    )?;
+    let shared_intermediate = shared_gate.output_rows;
+    let has_valid_shared_pair = shared_up.output_rows == shared_intermediate
+        && shared_gate.bits == shared_up.bits
+        && shared_gate.group_size == shared_up.group_size
+        && shared_gate.is_fast == shared_up.is_fast
+        && shared_intermediate % GATE_UP_BLOCK_ROWS == 0;
+    if !has_valid_shared_pair {
+        return None;
+    }
+    let shared_down = operand_from_affine(
+        &moe_weights.shared_expert_down_projection,
+        shared_intermediate,
+        activation_dtype,
+    )?;
+    let shared_output_gate = operand_from_affine(
+        &moe_weights.shared_expert_output_gate_projection,
+        hidden_width,
+        activation_dtype,
+    )?;
+    (shared_down.output_rows == hidden_width && shared_output_gate.output_rows == 1)
+        .then_some((shared_gate, shared_up, shared_down, shared_output_gate))
+}
+
+fn operand_from_view<'a>(
+    view: &'a SingleExpertProjectionView,
+    input_width: i32,
+    expected_dtype: MlxDtype,
+    is_gathered: bool,
+) -> Option<AffineOperand<'a>> {
+    validate_affine_geometry(
+        &view.packed_weight,
+        &view.scales,
+        &view.biases,
+        view.bits,
+        view.group_size,
+        input_width,
+        view.output_rows,
+        expected_dtype,
+        is_gathered,
+    )
+}
+
+fn operand_from_affine<'a>(
+    weights: &'a Qwen3_5AffineWeights,
+    input_width: i32,
+    expected_dtype: MlxDtype,
+) -> Option<AffineOperand<'a>> {
+    let quantized = weights.as_quantized()?;
+    let shape = quantized.packed_weight.shape();
+    if shape.len() != 2 {
+        return None;
+    }
+    validate_affine_geometry(
+        quantized.packed_weight,
+        quantized.scales,
+        quantized.biases,
+        quantized.bits,
+        quantized.group_size,
+        input_width,
+        shape[0],
+        expected_dtype,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_affine_geometry<'a>(
+    packed_weight: &'a MlxArray,
+    scales: &'a MlxArray,
+    biases: &'a MlxArray,
+    bits: i32,
+    group_size: i32,
+    input_width: i32,
+    output_rows: i32,
+    expected_dtype: MlxDtype,
+    is_gathered: bool,
+) -> Option<AffineOperand<'a>> {
+    if !SUPPORTED_AFFINE_BITS.contains(&bits)
+        || !SUPPORTED_GROUP_SIZES.contains(&group_size)
+        || input_width <= 0
+        || input_width % group_size != 0
+        || (input_width * bits) % 32 != 0
+        || scales.dtype() != expected_dtype
+        || biases.dtype() != expected_dtype
+    {
+        return None;
+    }
+    let packed_weight_shape = packed_weight.shape();
+    let scales_shape = scales.shape();
+    let weight_matrix_dimensions = &packed_weight_shape[packed_weight_shape.len() - 2..];
+    let scales_matrix_dimensions = &scales_shape[scales_shape.len() - 2..];
+    if weight_matrix_dimensions != [output_rows, input_width * bits / 32]
+        || scales_matrix_dimensions != [output_rows, input_width / group_size]
+    {
+        return None;
+    }
+    Some(AffineOperand {
+        packed_weight,
+        scales,
+        biases,
+        bits,
+        group_size,
+        output_rows,
+        is_fast: uses_mlx_qmv_fast_layout(input_width, output_rows, bits, is_gathered),
+    })
+}
+
+/// MLX 0.32.5's one-row affine QMV dispatch rule: `K` must align to the
+/// kernel's SIMD block (512 for 3/4/5-bit, 256 for 6/8-bit), and gathered QMV
+/// additionally requires `N % 8 == 0`.
+#[must_use]
+pub const fn uses_mlx_qmv_fast_layout(
+    input_width: i32,
+    output_rows: i32,
+    bits: i32,
+    is_gathered: bool,
+) -> bool {
+    let pack_factor = if bits == 3 || bits == 5 {
+        8
+    } else if bits == 6 {
+        4
+    } else {
+        32 / bits
+    };
+    let packs_per_thread = if bits > 2 { 2 } else { 1 };
+    let fast_block = pack_factor * packs_per_thread * 32;
+    (!is_gathered || output_rows % 8 == 0) && input_width % fast_block == 0
+}
+
+pub(super) fn gate_up_blocks_per_row(plan: &FusedMoeDispatchPlan<'_>) -> i32 {
+    1 + plan.shared_intermediate_width / GATE_UP_BLOCK_ROWS
+        + plan.top_k * (plan.routed_intermediate_width / GATE_UP_BLOCK_ROWS)
+}
+
+pub(super) fn gate_up_common_template(
+    plan: &FusedMoeDispatchPlan<'_>,
+) -> Vec<MlxMetalKernelTemplateArgument> {
+    vec![
+        dtype_arg("T", plan.activation_dtype),
+        int_arg("K", plan.hidden_width),
+        int_arg("NI", plan.routed_intermediate_width),
+        int_arg("NS", plan.shared_intermediate_width),
+        int_arg("TOPK", plan.top_k),
+        int_arg("M", plan.row_count),
+        int_arg("BITS_R", plan.routed_gate.bits),
+        int_arg("GS_R", plan.routed_gate.group_size),
+        int_arg("FAST_R", i32::from(plan.routed_gate.is_fast)),
+        int_arg("BITS_S", plan.shared_gate.bits),
+        int_arg("GS_S", plan.shared_gate.group_size),
+        int_arg("FAST_S", i32::from(plan.shared_gate.is_fast)),
+        int_arg("BITS_G", plan.shared_output_gate.bits),
+        int_arg("GS_G", plan.shared_output_gate.group_size),
+        int_arg("FAST_G", i32::from(plan.shared_output_gate.is_fast)),
+        int_arg("NSG", GATE_UP_SIMDGROUPS),
+        int_arg("RPS", GATE_UP_ROWS_PER_SIMDGROUP),
+    ]
+}
+
+pub(super) fn dtype_arg(name: &'static str, dtype: MlxDtype) -> MlxMetalKernelTemplateArgument {
+    MlxMetalKernelTemplateArgument::Dtype { name, dtype }
+}
+
+pub(super) fn int_arg(
+    name: &'static str,
+    integer_template_argument: i32,
+) -> MlxMetalKernelTemplateArgument {
+    MlxMetalKernelTemplateArgument::Integer {
+        name,
+        integer_template_argument,
+    }
+}

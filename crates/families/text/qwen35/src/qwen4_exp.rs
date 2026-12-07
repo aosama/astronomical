@@ -9,6 +9,10 @@ pub mod drafted_rows_rewind;
 #[cfg(feature = "direct-mlx")]
 pub mod growing_sequence;
 #[cfg(feature = "direct-mlx")]
+pub mod hc_decode_kernels;
+#[cfg(feature = "direct-mlx")]
+pub mod hc_decode_proof;
+#[cfg(feature = "direct-mlx")]
 pub mod hyper_connection;
 #[cfg(feature = "direct-mlx")]
 pub mod lane_mixing_kernels;
@@ -28,5 +32,7 @@ pub mod ngram_table_geometry;
 pub mod request_state;
 #[cfg(feature = "direct-mlx")]
 pub mod sparse_attention;
+#[cfg(feature = "direct-mlx")]
+mod sparse_attention_gathered;
 #[cfg(feature = "direct-mlx")]
 mod sparse_attention_sub_blocks;

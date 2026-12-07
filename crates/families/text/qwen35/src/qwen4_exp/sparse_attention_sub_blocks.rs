@@ -10,6 +10,7 @@ use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights;
 
 use super::sparse_attention::IndexerQueries;
+use super::sparse_attention_gathered::should_use_gathered_sparse_attention;
 
 /// Maximum sparse-attention queries per masked SDPA sub-block so earlier
 /// queries past the indexer budget do not pay masked SDPA over later keys
@@ -205,16 +206,34 @@ impl Qwen3_5ModelBase {
             total_sparse_query_count,
         )?;
         let sub_block_keys = slice_axis_two(runtime, &sparse_plan.block_keys, 0, sub_block_count)?;
+        let sub_block_queries = slice_axis_two(runtime, rotated_queries, query_start, query_end)?;
+        let active_sub_block_keys = slice_axis_two(runtime, active_keys, 0, sub_block_key_count)?;
+        let active_sub_block_values =
+            slice_axis_two(runtime, active_values, 0, sub_block_key_count)?;
+        let kept_block_count = architecture.indexer_selected_block_count() as i32;
+        if should_use_gathered_sparse_attention(
+            sub_block_token_count,
+            sub_block_key_count,
+            kept_block_count,
+            compress_ratio,
+        ) {
+            return self.run_gathered_sparse_attention(
+                &sub_block_queries,
+                &active_sub_block_keys,
+                &active_sub_block_values,
+                &sub_block_indexer_queries,
+                &sub_block_keys,
+                sub_block_key_count,
+                attention_scale,
+                architecture,
+            );
+        }
         let sub_block_mask = self.selected_token_mask(
             &sub_block_indexer_queries,
             &sub_block_keys,
             sub_block_key_count,
             architecture,
         )?;
-        let sub_block_queries = slice_axis_two(runtime, rotated_queries, query_start, query_end)?;
-        let active_sub_block_keys = slice_axis_two(runtime, active_keys, 0, sub_block_key_count)?;
-        let active_sub_block_values =
-            slice_axis_two(runtime, active_values, 0, sub_block_key_count)?;
         Ok(runtime.masked_scaled_dot_product_attention(
             &sub_block_queries,
             &active_sub_block_keys,
