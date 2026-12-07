@@ -575,6 +575,26 @@
             "upstream_license": "MIT (model), Apache-2.0 (draft model)"
         },
         {
+            "huggingface_id": "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+            "revision": "1818a053e7a73515b84be7661dd628c4db7e375f",
+            "summary": "Qwen 4 35B-A3B with vision, 1M context, and a built-in draft head; its n-gram table stays on SSD.",
+            "family": "qwen3_5",
+            "approximate_size_bytes": 35221034290,
+            "approximate_memory_bytes": 23737005436,
+            "minimum_memory_bytes": 4923864730,
+            "role": "chat",
+            "public": true,
+            "description": "Qwen 4 35B-A3B in a mixed-precision 4-bit build with vision, tool use, reasoning, a 1M-token context window, and a built-in draft head. While it writes, the draft head guesses the next words and the model checks them in one step, and every word is still the model's own. Its 12 GB n-gram table stays on the SSD and is read row by row as needed, so holding the whole model takes about 22 GB of memory rather than 33 GB; with less memory it streams experts from the SSD.",
+            "capabilities": {
+                "supports_reasoning": true,
+                "supports_vision": true,
+                "supports_tool_calls": true,
+                "context_window": 1048576
+            },
+            "quantization_label": "oQ4e mixed-precision 4/6/8-bit (affine, group 64)",
+            "upstream_license": "Apache-2.0"
+        },
+        {
             "huggingface_id": "mlx-community/Qwen3.8-Flash-Next-4bit-mtp",
             "revision": "825df623302aeebc434f44ca9122827b04f9a0f1",
             "summary": "A very large Qwen model that runs from the SSD: slow but capable, text only for now.",
