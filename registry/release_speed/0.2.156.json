@@ -1,0 +1,227 @@
+{
+  "astronomical_version": "0.2.156",
+  "source_commit": "f3559d7fba70",
+  "measured_on_date": "2026-12-07",
+  "machine": {
+    "chip": "M5 Pro",
+    "memory_bytes": 51539607552
+  },
+  "measurements": [
+    {
+      "model_id": "Qwen3.8-Flash-Next-4bit-mtp",
+      "model_revision": "825df623302aeebc434f44ca9122827b04f9a0f1",
+      "maximum_mlx_memory_gb": 24,
+      "mlx_memory_limit_bytes": 25769803776,
+      "weights_placement": "streamed",
+      "drafter": "none",
+      "multi_token_prediction_draft_tokens": null,
+      "task": "code_long_prompt",
+      "temperature": 0.7,
+      "reply_tokens_requested": 500,
+      "macos_file_cache": "cold",
+      "figures": {
+        "round_count": 1,
+        "prompt_tokens": 5007,
+        "prefill_tokens_per_second": {
+          "median": 504.52,
+          "lowest": 504.52,
+          "highest": 504.52
+        },
+        "seconds_to_first_token": {
+          "median": 9.92,
+          "lowest": 9.92,
+          "highest": 9.92
+        },
+        "reply_tokens_per_second": {
+          "median": 18.7,
+          "lowest": 18.7,
+          "highest": 18.7
+        },
+        "drafting": {
+          "rounds_a_reply": {
+            "median": 222.0,
+            "lowest": 222.0,
+            "highest": 222.0
+          },
+          "kept_drafts_a_round": {
+            "median": 1.25,
+            "lowest": 1.25,
+            "highest": 1.25
+          },
+          "drafted_share_of_reply": {
+            "median": 0.55,
+            "lowest": 0.55,
+            "highest": 0.55
+          }
+        },
+        "peak_mlx_memory_bytes": {
+          "median": 24432605490.0,
+          "lowest": 24432605490.0,
+          "highest": 24432605490.0
+        }
+      }
+    },
+    {
+      "model_id": "Qwen3.8-Flash-Next-4bit-mtp",
+      "model_revision": "825df623302aeebc434f44ca9122827b04f9a0f1",
+      "maximum_mlx_memory_gb": 24,
+      "mlx_memory_limit_bytes": 25769803776,
+      "weights_placement": "streamed",
+      "drafter": "none",
+      "multi_token_prediction_draft_tokens": null,
+      "task": "code_short_prompt",
+      "temperature": 0.7,
+      "reply_tokens_requested": 500,
+      "macos_file_cache": "cold",
+      "figures": {
+        "round_count": 1,
+        "prompt_tokens": 27,
+        "prefill_tokens_per_second": {
+          "median": 14.61,
+          "lowest": 14.61,
+          "highest": 14.61
+        },
+        "seconds_to_first_token": {
+          "median": 1.85,
+          "lowest": 1.85,
+          "highest": 1.85
+        },
+        "reply_tokens_per_second": {
+          "median": 17.43,
+          "lowest": 17.43,
+          "highest": 17.43
+        },
+        "drafting": {
+          "rounds_a_reply": {
+            "median": 231.0,
+            "lowest": 231.0,
+            "highest": 231.0
+          },
+          "kept_drafts_a_round": {
+            "median": 1.16,
+            "lowest": 1.16,
+            "highest": 1.16
+          },
+          "drafted_share_of_reply": {
+            "median": 0.53,
+            "lowest": 0.53,
+            "highest": 0.53
+          }
+        },
+        "peak_mlx_memory_bytes": {
+          "median": 24015152880.0,
+          "lowest": 24015152880.0,
+          "highest": 24015152880.0
+        }
+      }
+    },
+    {
+      "model_id": "Qwen3.8-Flash-Next-4bit-mtp",
+      "model_revision": "825df623302aeebc434f44ca9122827b04f9a0f1",
+      "maximum_mlx_memory_gb": 32,
+      "mlx_memory_limit_bytes": 34359738368,
+      "weights_placement": "streamed",
+      "drafter": "none",
+      "multi_token_prediction_draft_tokens": null,
+      "task": "code_long_prompt",
+      "temperature": 0.7,
+      "reply_tokens_requested": 500,
+      "macos_file_cache": "cold",
+      "figures": {
+        "round_count": 1,
+        "prompt_tokens": 5007,
+        "prefill_tokens_per_second": {
+          "median": 529.86,
+          "lowest": 529.86,
+          "highest": 529.86
+        },
+        "seconds_to_first_token": {
+          "median": 9.45,
+          "lowest": 9.45,
+          "highest": 9.45
+        },
+        "reply_tokens_per_second": {
+          "median": 28.5,
+          "lowest": 28.5,
+          "highest": 28.5
+        },
+        "drafting": {
+          "rounds_a_reply": {
+            "median": 208.0,
+            "lowest": 208.0,
+            "highest": 208.0
+          },
+          "kept_drafts_a_round": {
+            "median": 1.39,
+            "lowest": 1.39,
+            "highest": 1.39
+          },
+          "drafted_share_of_reply": {
+            "median": 0.58,
+            "lowest": 0.58,
+            "highest": 0.58
+          }
+        },
+        "peak_mlx_memory_bytes": {
+          "median": 33139157524.0,
+          "lowest": 33139157524.0,
+          "highest": 33139157524.0
+        }
+      }
+    },
+    {
+      "model_id": "Qwen3.8-Flash-Next-4bit-mtp",
+      "model_revision": "825df623302aeebc434f44ca9122827b04f9a0f1",
+      "maximum_mlx_memory_gb": 32,
+      "mlx_memory_limit_bytes": 34359738368,
+      "weights_placement": "streamed",
+      "drafter": "none",
+      "multi_token_prediction_draft_tokens": null,
+      "task": "code_short_prompt",
+      "temperature": 0.7,
+      "reply_tokens_requested": 500,
+      "macos_file_cache": "cold",
+      "figures": {
+        "round_count": 1,
+        "prompt_tokens": 27,
+        "prefill_tokens_per_second": {
+          "median": 13.75,
+          "lowest": 13.75,
+          "highest": 13.75
+        },
+        "seconds_to_first_token": {
+          "median": 1.96,
+          "lowest": 1.96,
+          "highest": 1.96
+        },
+        "reply_tokens_per_second": {
+          "median": 29.68,
+          "lowest": 29.68,
+          "highest": 29.68
+        },
+        "drafting": {
+          "rounds_a_reply": {
+            "median": 266.0,
+            "lowest": 266.0,
+            "highest": 266.0
+          },
+          "kept_drafts_a_round": {
+            "median": 0.88,
+            "lowest": 0.88,
+            "highest": 0.88
+          },
+          "drafted_share_of_reply": {
+            "median": 0.47,
+            "lowest": 0.47,
+            "highest": 0.47
+          }
+        },
+        "peak_mlx_memory_bytes": {
+          "median": 32960588152.0,
+          "lowest": 32960588152.0,
+          "highest": 32960588152.0
+        }
+      }
+    }
+  ]
+}
