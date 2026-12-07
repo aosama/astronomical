@@ -55,6 +55,16 @@ pub struct Qwen4ExpRequestState {
     /// The n-gram layer's last convolution inputs, `[1, window, lane width]`;
     /// `None` until the first forward.
     pub ngram_convolution_window: Option<MlxArray>,
+    /// True only while building a drafted verification forward so
+    /// `ngram_convolution` retains its full `[window_before, forwarded_rows]`
+    /// input when `forwarded_row_count > window_length` (e.g. 16-row wide
+    /// context-copy drafts over Qwen4's 9-row n-gram window).
+    pub retain_convolution_input_for_rewind: bool,
+    /// Full `[1, window_length + forwarded_row_count, lane_width]` convolution
+    /// input kept only for a wide drafted verification forward until rewind
+    /// slices out `[kept_row_count .. kept_row_count + window_length]` and
+    /// drops it. Never kept across snapshots or ordinary forwards.
+    pub last_drafted_convolution_input: Option<MlxArray>,
     /// Per decoder layer: the indexer's memory, on full-attention layers.
     pub indexer_by_layer: Vec<Option<IndexerLayerState>>,
     /// The token ids of the forward in progress, for the n-gram layer.
@@ -71,6 +81,8 @@ impl Qwen4ExpRequestState {
         Self {
             ngram_context,
             ngram_convolution_window: None,
+            retain_convolution_input_for_rewind: false,
+            last_drafted_convolution_input: None,
             indexer_by_layer: empty_layer_slots(layer_count),
             forward_token_ids: Vec::new(),
             prefetched_ngram_buffers: VecDeque::new(),
@@ -104,7 +116,11 @@ impl FamilyDecoderState for Qwen4ExpRequestState {
         let window_bytes = self
             .ngram_convolution_window
             .as_ref()
-            .map_or(0, MlxArray::byte_count);
+            .map_or(0, MlxArray::byte_count)
+            + self
+                .last_drafted_convolution_input
+                .as_ref()
+                .map_or(0, MlxArray::byte_count);
         let mut indexer_storage = Vec::new();
         for indexer in self.indexer_by_layer.iter().flatten() {
             indexer.append_storage(&mut indexer_storage);
@@ -118,6 +134,7 @@ impl FamilyDecoderState for Qwen4ExpRequestState {
 
     fn append_evaluation_arrays<'state>(&'state self, arrays: &mut Vec<&'state MlxArray>) {
         arrays.extend(&self.ngram_convolution_window);
+        arrays.extend(&self.last_drafted_convolution_input);
         for indexer in self.indexer_by_layer.iter().flatten() {
             indexer.append_storage(arrays);
         }
@@ -140,6 +157,8 @@ impl FamilyDecoderState for Qwen4ExpRequestState {
                 .as_ref()
                 .map(MlxArray::retain)
                 .transpose()?,
+            retain_convolution_input_for_rewind: false,
+            last_drafted_convolution_input: None,
             indexer_by_layer,
             forward_token_ids: self.forward_token_ids.clone(),
             prefetched_ngram_buffers: VecDeque::new(),

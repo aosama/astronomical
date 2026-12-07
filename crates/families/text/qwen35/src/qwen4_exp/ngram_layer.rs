@@ -186,6 +186,12 @@ impl Qwen3_5ModelBase {
             &[1, input_length, lane_width],
             &[1, 1, 1],
         )?);
+        request_state.last_drafted_convolution_input = retained_wide_convolution_input(
+            request_state.retain_convolution_input_for_rewind,
+            &convolution_input,
+            normalized.shape()[1],
+            window_length,
+        )?;
         let convolution_weight =
             runtime.astype(&ngram_layer.convolution_weight, normalized.dtype())?;
         let convolved = self.dilated_depthwise_conv1d_silu_or_composed(
@@ -194,5 +200,21 @@ impl Qwen3_5ModelBase {
             dilation,
         )?;
         Ok(convolved)
+    }
+}
+
+/// Only wide drafted verification forwards (`> window_length` rows) need the
+/// full `[window_before, forwarded_rows]` input to rewind partial acceptances;
+/// ordinary decode and prefill keep this `None`.
+fn retained_wide_convolution_input(
+    retain_for_rewind: bool,
+    convolution_input: &MlxArray,
+    forwarded_row_count: i32,
+    window_length: i32,
+) -> Result<Option<MlxArray>, TextExecutionError> {
+    if retain_for_rewind && forwarded_row_count > window_length {
+        Ok(Some(convolution_input.retain()?))
+    } else {
+        Ok(None)
     }
 }
