@@ -32,10 +32,22 @@ pub struct Qwen3_5OptionalAccelerators {
     /// model's vocabulary holds the ranked code tokens.
     pub draft_vocabulary:
         Option<Box<crate::qwen3_5_core::model_math::draft_vocabulary::DraftVocabulary>>,
+    /// Three-bit coarse-to-exact draft output head used when `draft_vocabulary`
+    /// is not hosted or disabled and the output head is 6-bit, 8-bit, or dense.
+    pub coarse_draft_lm_head:
+        Option<Box<crate::qwen3_5_core::model_math::coarse_draft_lm_head::CoarseDraftLmHead>>,
     /// Flash-Next's fused lane-mixing kernels, once
     /// `enable_fused_lane_mixing` has found them bit for bit equal to the
     /// composed steps on this GPU.
     pub lane_mixing_kernels: Option<crate::qwen4_exp::lane_mixing_kernels::LaneMixingKernels>,
+    /// Fused 2-launch hyper-connection decode/verify kernels (`norm_down`,
+    /// `write_norm_down`, `up_mix`), enabled alongside `lane_mixing_kernels`.
+    pub hc_decode_kernels: Option<crate::qwen4_exp::hc_decode_kernels::HcDecodeKernels>,
+    /// Fused 1..16-row MoE decode and verification kernels (router GEMV,
+    /// softmax+top-k, gate/up/SwiGLU, down+combine) with 1-expert offset-0
+    /// views, enabled once `enable_fused_moe_decode` proves them on this GPU.
+    pub fused_moe_decode_kernels:
+        Option<crate::qwen3_5_core::model_math::fused_moe_decode::FusedMoeDecodeKernels>,
     /// Extra zero-padding bytes added to align fused sibling projections to
     /// 64 output rows, so the memory governor counts them as core weights.
     pub fused_projection_padding_bytes: u64,

@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
+use std::sync::Arc;
 
 use mlx_bridge::MlxDtype;
 use model_primitives::synthetic_weights_test_support::initialize_test_runtime as test_runtime;
@@ -16,6 +17,7 @@ use crate::qwen3_5_core::model::disk_embedding_rows::DiskEmbeddingTable;
 use crate::qwen3_5_core::model::embedding_row_reads::{
     EmbeddingTableLayout, select_embedding_rows,
 };
+use crate::qwen4_exp::ngram_read_pool::NgramReadPool;
 
 fn write_synthetic_shard(directory: &Path, shard_index: usize, row_count: usize) -> NgramShard {
     let packed_row_bytes = 8_usize;
@@ -85,11 +87,13 @@ fn should_read_identical_coalesced_buffers_serially_and_in_parallel() {
     let temp_directory = tempdir().expect("tempdir");
     let shard_count = 10_usize;
     let rows_per_shard = 16_usize;
-    let shards: Vec<NgramShard> = (0..shard_count)
-        .map(|shard_index| {
-            write_synthetic_shard(temp_directory.path(), shard_index, rows_per_shard)
-        })
-        .collect();
+    let shards = Arc::new(
+        (0..shard_count)
+            .map(|shard_index| {
+                write_synthetic_shard(temp_directory.path(), shard_index, rows_per_shard)
+            })
+            .collect::<Vec<_>>(),
+    );
     let mut requests_by_shard = vec![Vec::new(); shard_count];
     let mut request_position = 0_usize;
     for shard_requests in &mut requests_by_shard {
@@ -113,8 +117,10 @@ fn should_read_identical_coalesced_buffers_serially_and_in_parallel() {
         });
     }
 
+    let read_pool = NgramReadPool::new(4);
     let serial_shards = read_touched_shards_serially(&shards, &plans).expect("serial read");
-    let parallel_shards = read_touched_shards_in_parallel(&shards, &plans).expect("parallel read");
+    let parallel_shards =
+        read_touched_shards_in_parallel(&read_pool, &shards, &plans).expect("parallel read");
     let serial_coalesced = assemble_coalesced_buffers(&plans, serial_shards, request_position);
     let parallel_coalesced = assemble_coalesced_buffers(&plans, parallel_shards, request_position);
 

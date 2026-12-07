@@ -78,17 +78,20 @@ impl MtpHeadState {
     }
 }
 
-/// What one head forward returns, both lazy.
+/// What one head forward returns for the final input row, both lazy.
 pub struct MtpHeadOutput {
-    /// `[1, tokens, columns]` float32 logits for the token after each input
-    /// token: one column a token of the whole vocabulary, or one a row of
-    /// the draft vocabulary when drafts score it
-    /// (`serving_draft_vocabulary_token_ids`).
+    /// `[1, 1, columns]` float32 logits for the token after the last input
+    /// token: one column a token of the whole vocabulary, one a row of
+    /// `draft_vocabulary`, or one a coarse candidate when
+    /// `candidate_token_ids` is `Some`.
     pub logits: MlxArray,
-    /// The stand-in for the target's state one draft further: Flash-Next's
-    /// head returns its lanes before its final mixer (`[1, tokens, lanes *
-    /// hidden]`), a dense or mixture-of-experts head its normalized hidden
-    /// state (`[1, tokens, hidden]`).
+    /// When `Some`, `[1, 1, columns]` uint32 vocabulary token IDs selected by
+    /// the 3-bit coarse-to-exact draft head for each column of `logits`.
+    pub candidate_token_ids: Option<MlxArray>,
+    /// The stand-in for the target's state one draft further at the last input
+    /// row: Flash-Next's head returns its lanes before its final mixer
+    /// (`[1, 1, lanes * hidden]`), a dense or mixture-of-experts head its
+    /// normalized hidden state (`[1, 1, hidden]`).
     pub states: MlxArray,
 }
 
@@ -100,17 +103,37 @@ impl Qwen3_5Model {
     }
 
     /// The logits a head's drafts are chosen from: over the draft
-    /// vocabulary's rows of the output head when it serves, otherwise over
-    /// every row, as the target scores.
-    pub(super) fn draft_logits(
+    /// vocabulary's rows of the output head when it serves, else via the 3-bit
+    /// coarse-to-exact draft head when hosted, otherwise over every row as the
+    /// target scores.
+    pub(super) fn draft_logits_and_candidates(
         &self,
         head_states: &MlxArray,
-    ) -> Result<MlxArray, TextExecutionError> {
-        let output_head = match self.serving_draft_vocabulary() {
-            Some(draft_vocabulary) => &draft_vocabulary.output_head,
-            None => &self.weights.language_model_head_weights,
-        };
-        self.quantized_linear(head_states, output_head)
+    ) -> Result<(MlxArray, Option<MlxArray>), TextExecutionError> {
+        if let Some(draft_vocabulary) = self.serving_draft_vocabulary() {
+            let logits = self.quantized_linear(head_states, &draft_vocabulary.output_head)?;
+            return Ok((
+                self.runtime
+                    .astype(&logits, mlx_bridge::MlxDtype::Float32)?,
+                None,
+            ));
+        }
+        if let Some(coarse_head) = self.optional_accelerators.coarse_draft_lm_head.as_deref()
+            && let Some(scored) = coarse_head.score_exact_candidates(
+                &self.runtime,
+                head_states,
+                &self.weights.language_model_head_weights,
+            )?
+        {
+            return Ok((scored.logits, Some(scored.candidate_token_ids)));
+        }
+        let logits =
+            self.quantized_linear(head_states, &self.weights.language_model_head_weights)?;
+        Ok((
+            self.runtime
+                .astype(&logits, mlx_bridge::MlxDtype::Float32)?,
+            None,
+        ))
     }
 
     /// The draft vocabulary, when drafts score it.
@@ -141,6 +164,56 @@ impl Qwen3_5Model {
         )
     }
 
+    /// Adaptive MTP depth policy bounds `(initial_depth, maximum_depth, is_fixed)`
+    /// for a reply, or `None` when MTP drafting is disabled. Explicit
+    /// `multi_token_prediction_draft_tokens` keeps a fixed depth; automatic
+    /// selection searches `1..=3` when Qwen4 experts fit resident and `1..=2`
+    /// when experts stream from storage.
+    #[must_use]
+    pub(in crate::qwen3_5_text) fn mtp_adaptive_depth_bounds(
+        &self,
+    ) -> Option<(usize, usize, bool)> {
+        let head_kind = self.hosted_mtp_head_kind()?;
+        if let Some(configured) = self.chunking.multi_token_prediction_draft_tokens {
+            let depth = configured as usize;
+            return (depth > 0).then_some((depth, depth, true));
+        }
+        let initial_depth = head_kind.automatic_draft_tokens() as usize;
+        if initial_depth == 0 {
+            return None;
+        }
+        let maximum_depth = match head_kind {
+            // Cap adaptive search at d=3 (4 verify rows) so target verify stays
+            // inside MLX's fast 1..4-row quantized-matmul regime while verbatim
+            // context-copy still uses 7/15-token windows.
+            MtpHeadKind::Qwen4Moe {
+                experts_fit_resident: true,
+            }
+            | MtpHeadKind::Qwen35Moe => 3,
+            MtpHeadKind::Qwen4Moe {
+                experts_fit_resident: false,
+            }
+            | MtpHeadKind::FlashNext
+            | MtpHeadKind::DenseQwen3_5 => 2,
+        };
+        Some((initial_depth, maximum_depth.max(initial_depth), false))
+    }
+
+    /// Whether the target supports 16-row resident verification windows for
+    /// verbatim wide context-copy drafts (15 tokens + 1 pending token).
+    #[must_use]
+    pub(in crate::qwen3_5_text) fn supports_wide_context_copy_window(&self) -> bool {
+        match self.hosted_mtp_head_kind() {
+            Some(MtpHeadKind::Qwen4Moe {
+                experts_fit_resident: true,
+            }) => true,
+            Some(MtpHeadKind::Qwen35Moe) => self
+                .mtp_head()
+                .is_some_and(|head| self.routed_experts_fit_under_memory_ceiling(head)),
+            _ => false,
+        }
+    }
+
     fn hosted_mtp_head_kind(&self) -> Option<MtpHeadKind> {
         let head = self.mtp_head()?;
         if matches!(head, MtpHead::FlashNext(_))
@@ -164,19 +237,29 @@ impl Qwen3_5Model {
         // the streaming draft count (1) rather than resident (2).
         const RESIDENT_MTP_WORKING_HEADROOM_BYTES: u64 = 2 * 1024 * 1024 * 1024;
         let model_geometry = self.memory_facts().model_geometry();
+        let draft_head_auxiliary_bytes = self.draft_head_auxiliary_payload_bytes();
+        let resident_footprint_bytes = model_geometry
+            .model_core_payload_bytes
+            .saturating_add(model_geometry.complete_expert_payload_bytes)
+            .saturating_add(head.payload_byte_count())
+            .saturating_add(draft_head_auxiliary_bytes)
+            .saturating_add(self.optional_accelerators.fused_projection_padding_bytes)
+            .saturating_add(RESIDENT_MTP_WORKING_HEADROOM_BYTES);
+        resident_footprint_bytes <= self.memory_facts().mlx_active_memory_ceiling_bytes()
+    }
+
+    fn draft_head_auxiliary_payload_bytes(&self) -> u64 {
         let draft_vocabulary_bytes = self
             .optional_accelerators
             .draft_vocabulary
             .as_ref()
             .map_or(0, |draft_vocabulary| draft_vocabulary.payload_byte_count);
-        let resident_footprint_bytes = model_geometry
-            .model_core_payload_bytes
-            .saturating_add(model_geometry.complete_expert_payload_bytes)
-            .saturating_add(head.payload_byte_count())
-            .saturating_add(draft_vocabulary_bytes)
-            .saturating_add(self.optional_accelerators.fused_projection_padding_bytes)
-            .saturating_add(RESIDENT_MTP_WORKING_HEADROOM_BYTES);
-        resident_footprint_bytes <= self.memory_facts().mlx_active_memory_ceiling_bytes()
+        let coarse_head_bytes = self
+            .optional_accelerators
+            .coarse_draft_lm_head
+            .as_ref()
+            .map_or(0, |coarse_head| coarse_head.payload_byte_count);
+        draft_vocabulary_bytes.saturating_add(coarse_head_bytes)
     }
 
     /// Sets `reserve_bytes` aside for a drafter that is loading and plans
@@ -201,15 +284,11 @@ impl Qwen3_5Model {
         if self.mtp_draft_token_count() > 0
             && let Some(head) = self.mtp_head()
         {
-            let draft_vocabulary_bytes = self
-                .optional_accelerators
-                .draft_vocabulary
-                .as_ref()
-                .map_or(0, |draft_vocabulary| draft_vocabulary.payload_byte_count);
+            let draft_head_auxiliary_bytes = self.draft_head_auxiliary_payload_bytes();
             model_geometry.model_core_payload_bytes = model_geometry
                 .model_core_payload_bytes
                 .saturating_add(head.payload_byte_count())
-                .saturating_add(draft_vocabulary_bytes);
+                .saturating_add(draft_head_auxiliary_bytes);
         }
         // A hosted DFlash drafter never pages either; one that is loading
         // is counted by the room set aside for it.

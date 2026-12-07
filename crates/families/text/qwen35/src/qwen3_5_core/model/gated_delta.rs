@@ -325,73 +325,161 @@ impl Qwen3_5ModelBase {
             })?,
         )?;
         match completed_prefill_chunk_tokens {
-            Some(completed_prefill_chunk_tokens) => {
-                // The pre-window rolling buffer feeds the checkpoint
-                // update, which replaces the state itself.
-                let checkpoint_update = convolution_state.update_with_boundary_checkpoints(
-                    &self.runtime,
+            Some(completed_prefill_chunk_tokens) => self.run_checkpointed_convolution_phase(
+                convolution_state,
+                mixed_queries_keys_values,
+                token_count,
+                &convolution_weight,
+                completed_prefill_chunk_tokens,
+                linear_key_head_count,
+                linear_value_head_count,
+                linear_head_dimension,
+                performance_attribution,
+            ),
+            None => self.run_uncheckpointed_convolution_phase(
+                convolution_state,
+                mixed_queries_keys_values,
+                token_count,
+                &convolution_weight,
+                linear_key_head_count,
+                linear_value_head_count,
+                linear_head_dimension,
+                performance_attribution,
+            ),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_checkpointed_convolution_phase(
+        &self,
+        convolution_state: &mut ConvolutionState,
+        mixed_queries_keys_values: &MlxArray,
+        token_count: i32,
+        convolution_weight: &MlxArray,
+        completed_prefill_chunk_tokens: &[i32],
+        linear_key_head_count: i32,
+        linear_value_head_count: i32,
+        linear_head_dimension: i32,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<(MlxArray, MlxArray, MlxArray, Vec<MlxArray>), TextExecutionError> {
+        // Capture the pre-update rolling window before boundary slicing so
+        // multi-row speculative verify still takes the single-launch fused
+        // prework kernel instead of ~13 composed conv/silu/split/norm ops.
+        let prework_convolution_state = if is_gdn_decode_prework_eligible(
+            self.gdn_decode_prework_kernel.as_ref(),
+            token_count,
+            mixed_queries_keys_values.dtype(),
+            linear_head_dimension,
+        ) {
+            Some(
+                convolution_state
+                    .current_or_zero(&self.runtime, mixed_queries_keys_values.dtype())?,
+            )
+        } else {
+            None
+        };
+        let checkpoint_update = convolution_state.update_with_boundary_checkpoints(
+            &self.runtime,
+            mixed_queries_keys_values,
+            token_count,
+            completed_prefill_chunk_tokens,
+        )?;
+        let (queries, keys, values) =
+            if let Some(convolution_state_array) = prework_convolution_state {
+                self.apply_fused_prework_convolution(
+                    convolution_state,
                     mixed_queries_keys_values,
-                    token_count,
-                    completed_prefill_chunk_tokens,
-                )?;
-                let (queries, keys, values) = self.convolution_to_normalized_heads(
+                    &convolution_state_array,
+                    convolution_weight,
+                    linear_key_head_count,
+                    linear_value_head_count,
+                    linear_head_dimension,
+                )?
+            } else {
+                self.convolution_to_normalized_heads(
                     &checkpoint_update.convolution_input,
                     token_count,
-                    &convolution_weight,
+                    convolution_weight,
                     performance_attribution,
-                )?;
-                Ok((
-                    queries,
-                    keys,
-                    values,
-                    checkpoint_update.boundary_convolution_states,
-                ))
-            }
-            None => {
-                // Launch-bound decode steps take the fused prework kernel:
-                // one Metal launch for the rolling window, conv1d, SiLU,
-                // q/k/v split, both RMS norms, both scales, and the next
-                // rolling state.
-                if is_gdn_decode_prework_eligible(
-                    self.gdn_decode_prework_kernel.as_ref(),
-                    token_count,
-                    mixed_queries_keys_values.dtype(),
-                    linear_head_dimension,
-                ) {
-                    let convolution_state_array = convolution_state
-                        .current_or_zero(&self.runtime, mixed_queries_keys_values.dtype())?;
-                    let fused = qwen3_5_gdn_decode_prework(
-                        &self.runtime,
-                        self.gdn_decode_prework_kernel
-                            .as_ref()
-                            .expect("prework eligibility just proved the kernel is retained"),
-                        linear_key_head_count,
-                        linear_value_head_count,
-                        linear_head_dimension,
-                        mixed_queries_keys_values,
-                        &convolution_state_array,
-                        &convolution_weight,
-                        &self.inverse_linear_head_dimension_scale,
-                        &self.inverse_square_root_linear_head_dimension_scale,
-                    )?;
-                    convolution_state.replace_state(fused.next_convolution_state)?;
-                    Ok((fused.queries, fused.keys, fused.values, Vec::new()))
-                } else {
-                    let convolution_input = convolution_state.update(
-                        &self.runtime,
-                        mixed_queries_keys_values,
-                        token_count,
-                    )?;
-                    let (queries, keys, values) = self.convolution_to_normalized_heads(
-                        &convolution_input,
-                        token_count,
-                        &convolution_weight,
-                        performance_attribution,
-                    )?;
-                    Ok((queries, keys, values, Vec::new()))
-                }
-            }
-        }
+                )?
+            };
+        Ok((
+            queries,
+            keys,
+            values,
+            checkpoint_update.boundary_convolution_states,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_uncheckpointed_convolution_phase(
+        &self,
+        convolution_state: &mut ConvolutionState,
+        mixed_queries_keys_values: &MlxArray,
+        token_count: i32,
+        convolution_weight: &MlxArray,
+        linear_key_head_count: i32,
+        linear_value_head_count: i32,
+        linear_head_dimension: i32,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<(MlxArray, MlxArray, MlxArray, Vec<MlxArray>), TextExecutionError> {
+        let (queries, keys, values) = if is_gdn_decode_prework_eligible(
+            self.gdn_decode_prework_kernel.as_ref(),
+            token_count,
+            mixed_queries_keys_values.dtype(),
+            linear_head_dimension,
+        ) {
+            let convolution_state_array = convolution_state
+                .current_or_zero(&self.runtime, mixed_queries_keys_values.dtype())?;
+            self.apply_fused_prework_convolution(
+                convolution_state,
+                mixed_queries_keys_values,
+                &convolution_state_array,
+                convolution_weight,
+                linear_key_head_count,
+                linear_value_head_count,
+                linear_head_dimension,
+            )?
+        } else {
+            let convolution_input =
+                convolution_state.update(&self.runtime, mixed_queries_keys_values, token_count)?;
+            self.convolution_to_normalized_heads(
+                &convolution_input,
+                token_count,
+                convolution_weight,
+                performance_attribution,
+            )?
+        };
+        Ok((queries, keys, values, Vec::new()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_fused_prework_convolution(
+        &self,
+        convolution_state: &mut ConvolutionState,
+        mixed_queries_keys_values: &MlxArray,
+        convolution_state_array: &MlxArray,
+        convolution_weight: &MlxArray,
+        linear_key_head_count: i32,
+        linear_value_head_count: i32,
+        linear_head_dimension: i32,
+    ) -> Result<(MlxArray, MlxArray, MlxArray), TextExecutionError> {
+        let fused = qwen3_5_gdn_decode_prework(
+            &self.runtime,
+            self.gdn_decode_prework_kernel
+                .as_ref()
+                .expect("prework eligibility just proved the kernel is retained"),
+            linear_key_head_count,
+            linear_value_head_count,
+            linear_head_dimension,
+            mixed_queries_keys_values,
+            convolution_state_array,
+            convolution_weight,
+            &self.inverse_linear_head_dimension_scale,
+            &self.inverse_square_root_linear_head_dimension_scale,
+        )?;
+        convolution_state.replace_state(fused.next_convolution_state)?;
+        Ok((fused.queries, fused.keys, fused.values))
     }
 
     /// Runs the gated-delta recurrence: the checkpoint path snapshots

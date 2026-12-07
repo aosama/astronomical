@@ -14,8 +14,32 @@
 
 use super::Qwen3_5PagedExpertWeights;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
+use crate::qwen3_5_core::model_math::fused_moe_decode::{
+    FusedMoeSingleExpertViews, build_single_expert_views,
+};
+use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 impl Qwen3_5PagedExpertWeights {
+    /// Returns the retained evaluated 1-expert offset-0 views over this page's
+    /// stacked affine projections, building and evaluating them once on first
+    /// use so MLX's 50 MB command-buffer threshold does not split per layer.
+    pub fn retained_single_expert_views(
+        &self,
+        runtime: &MlxRuntime,
+    ) -> Result<Option<&FusedMoeSingleExpertViews>, MlxRuntimeError> {
+        if let Some(existing_views) = self.single_expert_views.get() {
+            return Ok(existing_views.as_ref());
+        }
+        let built = build_single_expert_views(
+            runtime,
+            &self.gate_projection,
+            &self.up_projection,
+            &self.down_projection,
+        )?;
+        let _ = self.single_expert_views.set(built);
+        Ok(self.single_expert_views.get().and_then(Option::as_ref))
+    }
+
     /// True when a `token_count`-token forward can multiply this complete page
     /// without materializing a decoded copy of its experts.
     pub fn multiplies_complete_page_without_transient_decode(

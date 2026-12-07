@@ -112,12 +112,23 @@ impl Qwen3_5ModelBase {
     ) -> Result<(MlxArray, MlxArray), TextExecutionError> {
         let hidden_size = self.config.hidden_size() as i32;
         let lane_count = architecture.residual_lane_count as i32;
-        let normalized = self.grouped_rms_norm_or_composed(
+        let epsilon = f32::from_bits(self.config.rms_norm_epsilon_bits());
+        if let Some(fused) = super::hc_decode_kernels::try_read_lanes_fused(
+            self.optional_accelerators.hc_decode_kernels.as_ref(),
+            &self.runtime,
             lanes,
             lane_norm_scale,
+            connection,
+            lane_count,
             hidden_size,
-            f32::from_bits(self.config.rms_norm_epsilon_bits()),
-        )?;
+            epsilon,
+            true,
+            None,
+        )? {
+            return Ok((fused.block_input, fused.normalized_lanes));
+        }
+        let normalized =
+            self.grouped_rms_norm_or_composed(lanes, lane_norm_scale, hidden_size, epsilon)?;
         let projected_down = self.quantized_linear(&normalized, &connection.mix_down)?;
         let mix = self.lane_mix_gate(&projected_down, lane_count)?;
         let raw_lane_weights = self.quantized_linear(&mix, &connection.mix_up)?;
@@ -132,6 +143,32 @@ impl Qwen3_5ModelBase {
 
     /// Reads the lanes for a decoder-layer block, with write-back weights.
     pub fn read_lanes_for_block(
+        &self,
+        lanes: &MlxArray,
+        lane_norm_scale: &MlxArray,
+        connection: &HyperConnectionWeights,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<LaneRead, TextExecutionError> {
+        let hidden_size = self.config.hidden_size() as i32;
+        let lane_count = architecture.residual_lane_count as i32;
+        if let Some(fused) = super::hc_decode_kernels::try_read_lanes_fused(
+            self.optional_accelerators.hc_decode_kernels.as_ref(),
+            &self.runtime,
+            lanes,
+            lane_norm_scale,
+            connection,
+            lane_count,
+            hidden_size,
+            f32::from_bits(self.config.rms_norm_epsilon_bits()),
+            false,
+            None,
+        )? {
+            return Ok(fused.into_lane_read());
+        }
+        self.read_lanes_for_block_composed(lanes, lane_norm_scale, connection, architecture)
+    }
+
+    fn read_lanes_for_block_composed(
         &self,
         lanes: &MlxArray,
         lane_norm_scale: &MlxArray,
@@ -164,6 +201,41 @@ impl Qwen3_5ModelBase {
             lanes: lanes.retain()?,
             write_back_weights,
         })
+    }
+
+    /// Writes `previous_block_output` back into `previous_read.lanes` and
+    /// immediately reads the updated lanes for the next block in two Metal
+    /// launches when the 2-launch HC decode kernels apply, avoiding a separate
+    /// write-back launch and intermediate lane write on decode/verify windows.
+    pub fn read_lanes_for_block_after_write_back(
+        &self,
+        previous_block_output: &MlxArray,
+        previous_read: &LaneRead,
+        lane_norm_scale: &MlxArray,
+        connection: &HyperConnectionWeights,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<LaneRead, TextExecutionError> {
+        let hidden_size = self.config.hidden_size() as i32;
+        let lane_count = architecture.residual_lane_count as i32;
+        if let Some(hc_kernels) = self.optional_accelerators.hc_decode_kernels.as_ref()
+            && let Some(fused) = hc_kernels.read_lanes(
+                &self.runtime,
+                &previous_read.lanes,
+                lane_norm_scale,
+                connection,
+                lane_count,
+                hidden_size,
+                f32::from_bits(self.config.rms_norm_epsilon_bits()),
+                Some(super::hc_decode_kernels::PendingLaneWriteBack {
+                    block_output: previous_block_output,
+                    write_back_weights: &previous_read.write_back_weights,
+                }),
+            )?
+        {
+            return Ok(fused.into_lane_read());
+        }
+        let updated_lanes = self.write_back_to_lanes(previous_block_output, previous_read)?;
+        self.read_lanes_for_block(&updated_lanes, lane_norm_scale, connection, architecture)
     }
 
     fn read_lanes_for_block_fused(
@@ -529,6 +601,12 @@ impl Qwen3_5ModelBase {
         {
             Ok(Some(kernels)) => {
                 self.optional_accelerators.lane_mixing_kernels = Some(kernels);
+                if let Ok(Some(hc_decode)) = super::hc_decode_proof::proven_hc_decode_kernels(
+                    &self.runtime,
+                    rms_norm_epsilon,
+                ) {
+                    self.optional_accelerators.hc_decode_kernels = Some(hc_decode);
+                }
                 true
             }
             Ok(None) => {

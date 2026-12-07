@@ -283,10 +283,19 @@ impl Qwen3_5Model {
     /// finished group. An in-graph forward submits none ahead of its one
     /// evaluation: a group running while the next is built would run its
     /// lookups while this thread reads the same tables
-    /// (`in_graph_route_lookup`).
+    /// (`in_graph_route_lookup`). When `fused_moe_decode_kernels` is active,
+    /// submitting a non-blocking group every 8 layers starts GPU execution
+    /// early while the host finishes building the remaining layers in parallel.
     pub(super) fn reply_graph_submission_layer_interval(&self, pacing_token_count: i32) -> usize {
         if self.in_graph_table_serving().is_serving_forward() {
             return 0;
+        }
+        if self
+            .optional_accelerators
+            .fused_moe_decode_kernels
+            .is_some()
+        {
+            return 8;
         }
         self.graph_submission_layer_interval(pacing_token_count, true)
     }

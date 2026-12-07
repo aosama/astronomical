@@ -29,17 +29,23 @@ use crate::qwen3_5_text::model::mtp_drafting::{
 use crate::{InferenceEngineError, TextSamplingStrategy};
 
 use super::Qwen3_5EngineState;
+use super::adaptive_mtp_depth::AdaptiveMtpDepthController;
 use super::completed_forward_memory::measure_completed_reply_forward;
+use super::context_copy_proposer::{ContextCopyProposer, MAXIMUM_WIDE_COPY_TOKENS};
 use super::engine_request::Qwen3_5EngineRequest;
 
 /// One reply's drafting.
 pub(in crate::qwen3_5_text) struct MtpReplyDrafting {
-    /// `None` until the first forward that keeps the target's lanes.
+    /// `None` until the first forward that keeps the target's lanes, or while
+    /// MTP is parked in favour of ordinary 1-token decode.
     session: Option<MtpDraftingSession>,
     /// Reply tokens decided and not yet emitted; the last has not run
     /// through the target.
     emission_queue: VecDeque<u32>,
     target_token_choice: TargetTokenChoice,
+    adaptive_depth: AdaptiveMtpDepthController,
+    context_copy: ContextCopyProposer,
+    has_indexed_first_reply_token: bool,
 }
 
 impl MtpReplyDrafting {
@@ -190,22 +196,9 @@ impl Qwen3_5EngineState {
             .engine_extension
             .mtp_reply_drafting
             .take()
-            .unwrap_or_else(|| MtpReplyDrafting {
-                session: None,
-                emission_queue: VecDeque::new(),
-                target_token_choice: target_token_choice_for(&active_request.sampling_strategy),
-            });
-        // The last chosen token and every draft after it are reply rows.
-        model.begin_decode_astro_expert_cache_forward_of_rows(maximum_draft_count + 1);
-        let step_outcome = run_target_step(
-            model,
-            active_request,
-            &mut drafting,
-            last_chosen_token_id,
-            maximum_draft_count,
-        );
-        model.end_decode_astro_expert_cache_forward();
-        let decided_token_ids = step_outcome?;
+            .unwrap_or_else(|| new_mtp_reply_drafting(model, active_request, maximum_draft_count));
+        let decided_token_ids =
+            run_target_step(model, active_request, &mut drafting, last_chosen_token_id)?;
         active_request.advance_position(decided_token_ids.len())?;
         drafting.emission_queue.extend(decided_token_ids);
         active_request.engine_extension.mtp_reply_drafting = Some(drafting);
@@ -278,50 +271,230 @@ fn next_token_to_run(
     queued_or_pending_token(queued_token_id, active_request)
 }
 
-/// One target forward from `last_chosen_token_id`: the first keeps the
-/// target's lanes and starts the head, every later one is a drafted round.
-/// Returns the tokens it decided, the last of which has not run yet; their
-/// count is also how many rows the target kept.
+fn new_mtp_reply_drafting(
+    model: &crate::qwen3_5_text::model::Qwen3_5Model,
+    active_request: &Qwen3_5EngineRequest,
+    fallback_draft_count: usize,
+) -> MtpReplyDrafting {
+    let adaptive_depth = match model.mtp_adaptive_depth_bounds() {
+        Some((initial_depth, maximum_depth, true)) => {
+            AdaptiveMtpDepthController::fixed(initial_depth.max(maximum_depth))
+        }
+        Some((initial_depth, maximum_depth, false)) => {
+            AdaptiveMtpDepthController::adaptive(initial_depth, maximum_depth)
+        }
+        None => AdaptiveMtpDepthController::fixed(fallback_draft_count),
+    };
+    let context_copy = ContextCopyProposer::from_prompt(
+        &active_request.input_token_ids,
+        model.supports_wide_context_copy_window(),
+    );
+    MtpReplyDrafting {
+        session: None,
+        emission_queue: VecDeque::new(),
+        target_token_choice: target_token_choice_for(&active_request.sampling_strategy),
+        adaptive_depth,
+        context_copy,
+        has_indexed_first_reply_token: false,
+    }
+}
+
+/// One target forward from `last_chosen_token_id`: runs ordinary 1-token decode
+/// while parked, initializes the head session on first entry, prefers zero-cost
+/// context-copy proposals when the tail repeats earlier context, and otherwise
+/// runs an adaptive-depth MTP round.
 fn run_target_step(
     model: &crate::qwen3_5_text::model::Qwen3_5Model,
     active_request: &mut Qwen3_5EngineRequest,
     drafting: &mut MtpReplyDrafting,
     last_chosen_token_id: u32,
-    maximum_draft_count: usize,
 ) -> Result<Vec<u32>, InferenceEngineError> {
+    if drafting.adaptive_depth.is_parked() {
+        return run_parked_ordinary_step(model, active_request, drafting, last_chosen_token_id);
+    }
+    if drafting.session.is_none() {
+        return run_initial_mtp_session_step(model, active_request, drafting, last_chosen_token_id);
+    }
+    let remaining_after_current = usize::from(
+        active_request
+            .maximum_output_tokens
+            .saturating_sub(active_request.generated_token_count.saturating_add(1)),
+    );
+    let copy_limit = remaining_after_current.min(MAXIMUM_WIDE_COPY_TOKENS);
+    let copied_draft_ids = drafting.context_copy.propose(copy_limit);
+    if !copied_draft_ids.is_empty() {
+        return run_context_copy_round(
+            model,
+            active_request,
+            drafting,
+            last_chosen_token_id,
+            &copied_draft_ids,
+        );
+    }
+    run_adaptive_mtp_round(model, active_request, drafting, last_chosen_token_id)
+}
+
+fn run_one_ordinary_target_step(
+    model: &crate::qwen3_5_text::model::Qwen3_5Model,
+    active_request: &mut Qwen3_5EngineRequest,
+    target_token_choice: TargetTokenChoice,
+    last_chosen_token_id: u32,
+) -> Result<(mlx_bridge::MlxArray, Vec<u32>, f64), InferenceEngineError> {
     let starting_position_tokens = active_request.next_position_tokens;
-    let Some(session) = drafting.session.as_mut() else {
-        let target_forward_output = model
-            .forward_chunk_with_pre_final_normalization_hidden_states(
-                &[last_chosen_token_id],
-                starting_position_tokens,
-                &mut active_request.request_decoder_state,
-            )?;
-        let lanes = target_forward_output.pre_final_normalization_hidden_states();
-        let next_token_ids = model.target_token_picks(
-            &model.drafted_row_logits(lanes)?,
-            starting_position_tokens,
-            drafting.target_token_choice,
-        )?;
-        drafting.session = Some(model.begin_mtp_drafting(
-            &[last_chosen_token_id],
-            lanes,
-            next_token_ids[0],
-            &mut active_request.performance_attribution,
-        )?);
-        return Ok(next_token_ids);
-    };
-    let round_outcome = model.advance_mtp_drafting_round(
+    let started_at = std::time::Instant::now();
+    model.begin_decode_astro_expert_cache_forward_of_rows(1);
+    let step_result = model.forward_chunk_with_pre_final_normalization_hidden_states(
+        &[last_chosen_token_id],
+        starting_position_tokens,
+        &mut active_request.request_decoder_state,
+    );
+    model.end_decode_astro_expert_cache_forward();
+    let target_forward_output = step_result?;
+    let lanes = target_forward_output
+        .pre_final_normalization_hidden_states()
+        .retain()
+        .map_err(crate::TextExecutionError::from)?;
+    let next_token_ids = model.target_token_picks(
+        &model.drafted_row_logits(&lanes)?,
+        starting_position_tokens,
+        target_token_choice,
+    )?;
+    let elapsed_milliseconds = started_at.elapsed().as_secs_f64() * 1_000.0;
+    Ok((lanes, next_token_ids, elapsed_milliseconds))
+}
+
+fn run_parked_ordinary_step(
+    model: &crate::qwen3_5_text::model::Qwen3_5Model,
+    active_request: &mut Qwen3_5EngineRequest,
+    drafting: &mut MtpReplyDrafting,
+    last_chosen_token_id: u32,
+) -> Result<Vec<u32>, InferenceEngineError> {
+    let (_, next_token_ids, elapsed_milliseconds) = run_one_ordinary_target_step(
+        model,
+        active_request,
+        drafting.target_token_choice,
+        last_chosen_token_id,
+    )?;
+    drafting
+        .adaptive_depth
+        .observe_ordinary_step(elapsed_milliseconds);
+    drafting.context_copy.extend_committed(&next_token_ids);
+    Ok(next_token_ids)
+}
+
+fn run_initial_mtp_session_step(
+    model: &crate::qwen3_5_text::model::Qwen3_5Model,
+    active_request: &mut Qwen3_5EngineRequest,
+    drafting: &mut MtpReplyDrafting,
+    last_chosen_token_id: u32,
+) -> Result<Vec<u32>, InferenceEngineError> {
+    let (lanes, next_token_ids, ordinary_step_milliseconds) = run_one_ordinary_target_step(
+        model,
+        active_request,
+        drafting.target_token_choice,
+        last_chosen_token_id,
+    )?;
+    drafting
+        .adaptive_depth
+        .observe_ordinary_step(ordinary_step_milliseconds);
+    drafting.session = Some(model.begin_mtp_drafting(
+        &[last_chosen_token_id],
+        &lanes,
+        next_token_ids[0],
+        drafting.target_token_choice,
+        &mut active_request.performance_attribution,
+    )?);
+    if !drafting.has_indexed_first_reply_token {
+        drafting
+            .context_copy
+            .extend_committed(&[last_chosen_token_id, next_token_ids[0]]);
+        drafting.has_indexed_first_reply_token = true;
+    } else {
+        drafting.context_copy.extend_committed(&next_token_ids);
+    }
+    Ok(next_token_ids)
+}
+
+fn run_context_copy_round(
+    model: &crate::qwen3_5_text::model::Qwen3_5Model,
+    active_request: &mut Qwen3_5EngineRequest,
+    drafting: &mut MtpReplyDrafting,
+    last_chosen_token_id: u32,
+    copied_draft_ids: &[u32],
+) -> Result<Vec<u32>, InferenceEngineError> {
+    let session = drafting.session.as_mut().ok_or_else(|| {
+        text_generation::engine_errors::fatal_engine_error("missing MTP session for context copy")
+    })?;
+    let starting_position_tokens = active_request.next_position_tokens;
+    model.begin_decode_astro_expert_cache_forward_of_rows(copied_draft_ids.len() + 1);
+    let outcome = model.advance_external_draft_round(
         session,
         MtpRoundStart {
             last_chosen_token_id,
             starting_position_tokens,
-            maximum_draft_count,
+            maximum_draft_count: copied_draft_ids.len(),
+        },
+        copied_draft_ids,
+        &mut active_request.request_decoder_state,
+        drafting.target_token_choice,
+        &mut active_request.performance_attribution,
+    );
+    model.end_decode_astro_expert_cache_forward();
+    let round_outcome = outcome?;
+    drafting.context_copy.observe_round(
+        round_outcome.accepted_draft_count,
+        round_outcome.drafted_token_count,
+    );
+    drafting
+        .context_copy
+        .extend_committed(&round_outcome.reply_token_ids);
+    record_drafted_round(
+        active_request,
+        round_outcome.drafted_token_count,
+        round_outcome.accepted_draft_count,
+    );
+    Ok(round_outcome.reply_token_ids)
+}
+
+fn run_adaptive_mtp_round(
+    model: &crate::qwen3_5_text::model::Qwen3_5Model,
+    active_request: &mut Qwen3_5EngineRequest,
+    drafting: &mut MtpReplyDrafting,
+    last_chosen_token_id: u32,
+) -> Result<Vec<u32>, InferenceEngineError> {
+    let session = drafting.session.as_mut().ok_or_else(|| {
+        text_generation::engine_errors::fatal_engine_error("missing MTP session for drafted round")
+    })?;
+    let depth = drafting.adaptive_depth.current_depth();
+    let starting_position_tokens = active_request.next_position_tokens;
+    let started_at = std::time::Instant::now();
+    model.begin_decode_astro_expert_cache_forward_of_rows(depth + 1);
+    let outcome = model.advance_mtp_drafting_round(
+        session,
+        MtpRoundStart {
+            last_chosen_token_id,
+            starting_position_tokens,
+            maximum_draft_count: depth,
         },
         &mut active_request.request_decoder_state,
         drafting.target_token_choice,
         &mut active_request.performance_attribution,
-    )?;
+    );
+    model.end_decode_astro_expert_cache_forward();
+    let round_outcome = outcome?;
+    let round_milliseconds = started_at.elapsed().as_secs_f64() * 1_000.0;
+    drafting.adaptive_depth.observe_mtp_round(
+        depth,
+        round_outcome.accepted_draft_count,
+        round_milliseconds,
+    );
+    if drafting.adaptive_depth.should_park() {
+        drafting.adaptive_depth.park();
+        drafting.session = None;
+    }
+    drafting
+        .context_copy
+        .extend_committed(&round_outcome.reply_token_ids);
     record_drafted_round(
         active_request,
         round_outcome.drafted_token_count,

@@ -32,6 +32,7 @@ fn packed_codebook_page(runtime: &MlxRuntime) -> Qwen3_5PagedExpertWeights {
         up_activation_rotation: jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32,
         down_activation_rotation:
             jangtq2_qwen35::configuration::Jangtq2CodebookRotation::Hadamard32,
+        single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
     }
 }
 

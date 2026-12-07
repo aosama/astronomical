@@ -40,6 +40,7 @@ fn tagged_page(runtime: &MlxRuntime, expert_ids: &[usize]) -> Qwen3_5PagedExpert
         gate_activation_rotation: no_rotation,
         up_activation_rotation: no_rotation,
         down_activation_rotation: no_rotation,
+        single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
     }
 }
 

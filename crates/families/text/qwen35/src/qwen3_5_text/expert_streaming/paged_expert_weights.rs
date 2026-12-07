@@ -41,6 +41,7 @@ pub(super) fn build_paged_expert_weights(
         gate_activation_rotation,
         up_activation_rotation,
         down_activation_rotation,
+        single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
     })
 }
 

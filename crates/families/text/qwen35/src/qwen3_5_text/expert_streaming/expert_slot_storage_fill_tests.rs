@@ -152,6 +152,7 @@ fn zeroed_table(runtime: &MlxRuntime) -> Qwen3_5PagedExpertWeights {
         gate_activation_rotation: no_rotation,
         up_activation_rotation: no_rotation,
         down_activation_rotation: no_rotation,
+        single_expert_views: std::rc::Rc::new(std::cell::OnceCell::new()),
     }
 }
 

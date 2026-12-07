@@ -81,9 +81,9 @@ impl Qwen3_5TextModel {
             &architecture,
             performance_attribution,
         )?;
-        let lanes = self.write_back_to_lanes(&attention_output, &attention_read)?;
-        let feed_forward_read = self.read_lanes_for_block(
-            &lanes,
+        let feed_forward_read = self.read_lanes_for_block_after_write_back(
+            &attention_output,
+            &attention_read,
             &decoder_layer_weights.post_attention_normalization_weight,
             &lane_connections.feed_forward,
             &architecture,
