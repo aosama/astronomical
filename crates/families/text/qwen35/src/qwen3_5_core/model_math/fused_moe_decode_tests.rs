@@ -32,7 +32,9 @@ fn should_prove_fused_moe_decode_matches_composed_on_gpu() {
 #[test]
 #[serial_test::file_serial]
 fn should_match_precomputed_slots_and_reject_invalid_geometry_on_gpu() {
-    use super::super::fused_moe_decode_proof::{build_synthetic_moe_layer_for_tests, deterministic_bf16};
+    use super::super::fused_moe_decode_proof::{
+        build_synthetic_moe_layer_for_tests, deterministic_bf16,
+    };
     use super::{FusedMoeDecodeKernels, build_single_expert_views};
 
     let runtime = runtime_integration::MlxRuntime::initialize(
@@ -63,8 +65,12 @@ fn should_match_precomputed_slots_and_reject_invalid_geometry_on_gpu() {
         )
         .unwrap()
         .expect("precomputed slot forward applies");
-    let resident_float32 = runtime.astype(&resident.output, mlx_bridge::MlxDtype::Float32).unwrap();
-    let precomputed_float32 = runtime.astype(&precomputed, mlx_bridge::MlxDtype::Float32).unwrap();
+    let resident_float32 = runtime
+        .astype(&resident.output, mlx_bridge::MlxDtype::Float32)
+        .unwrap();
+    let precomputed_float32 = runtime
+        .astype(&precomputed, mlx_bridge::MlxDtype::Float32)
+        .unwrap();
     runtime
         .evaluate_arrays(&[&resident_float32, &precomputed_float32])
         .unwrap();
@@ -90,7 +96,15 @@ fn should_match_precomputed_slots_and_reject_invalid_geometry_on_gpu() {
     let oversized_hidden = deterministic_bf16(&runtime, &[1, 17, 512], 311, 0.5).unwrap();
     assert!(
         kernels
-            .forward_resident_layer(&runtime, &oversized_hidden, &moe_weights, &views, 128, 8, true)
+            .forward_resident_layer(
+                &runtime,
+                &oversized_hidden,
+                &moe_weights,
+                &views,
+                128,
+                8,
+                true
+            )
             .unwrap()
             .is_none()
     );

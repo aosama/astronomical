@@ -150,9 +150,13 @@ pub(super) fn matches_composed_with_write_back(
     else {
         return Ok(false);
     };
-    let reference_lanes =
-        composed_write_back(runtime, &lanes, &branch_output, &previous_write_back_weights)
-            .map_err(proof_error)?;
+    let reference_lanes = composed_write_back(
+        runtime,
+        &lanes,
+        &branch_output,
+        &previous_write_back_weights,
+    )
+    .map_err(proof_error)?;
     verify_hc_output_matches_lanes(
         runtime,
         &fused,
@@ -182,7 +186,11 @@ fn verify_hc_output_matches_lanes(
         runtime,
         &[
             (&fused.lanes, expected_lanes, PROOF_TOLERANCE_EXACT),
-            (&fused.normalized_lanes, &reference_normalized, PROOF_TOLERANCE_BF16),
+            (
+                &fused.normalized_lanes,
+                &reference_normalized,
+                PROOF_TOLERANCE_BF16,
+            ),
             (&fused.block_input, &reference_block, PROOF_TOLERANCE_BF16),
             (
                 &fused.write_back_weights,

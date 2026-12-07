@@ -3,6 +3,11 @@
 // Shared Metal helpers for fused 2-launch Qwen4 / Flash-Next hyper-connection
 // decode and speculative verification kernels.
 //
+// Launch 1 (`norm_down` / `write_norm_down`) uses single-row `astro_hc_qdot`
+// to keep threadgroup SRAM at 4 KB (maximum occupancy). Launch 2 (`up_mix`)
+// unpacks each quantized weight chunk once into O(1) registers and multiplies
+// against `RM` rows from threadgroup SRAM via `astro_hc_qdot_multi_tg`.
+//
 // Attribution: adapted from oMLX `mlx_vlm/models/qwen4_exp/hc_fused.py` and
 // `hc_projection.py` (Apache-2.0) and Apple MLX `quantized.h` (MIT).
 
@@ -112,6 +117,75 @@ inline float astro_hc_qdot(
         }
     }
     return scale * accum + sum * bias;
+}
+
+template <int N, int BITS>
+inline void astro_hc_unpack_weights(const device uint8_t* w, thread float* wu) {
+    if constexpr (BITS == 4) {
+        const device uint16_t* ws = (const device uint16_t*)w;
+        for (int i = 0; i < N / 4; ++i) {
+            const uint16_t packed = ws[i];
+            wu[4 * i] = float(packed & 0x000fu);
+            wu[4 * i + 1] = float((packed >> 4) & 0x000fu);
+            wu[4 * i + 2] = float((packed >> 8) & 0x000fu);
+            wu[4 * i + 3] = float((packed >> 12) & 0x000fu);
+        }
+    } else if constexpr (BITS == 5) {
+        for (int i = 0; i < N / 8; ++i) {
+            const device uint8_t* w_chunk = w + 5 * i;
+            const uint b0 = uint(w_chunk[0]);
+            const uint b1 = uint(w_chunk[1]);
+            const uint b2 = uint(w_chunk[2]);
+            const uint b3 = uint(w_chunk[3]);
+            const uint b4 = uint(w_chunk[4]);
+            wu[8 * i] = float(b0 & 0x1fu);
+            wu[8 * i + 1] = float((b0 >> 5) | ((b1 & 0x03u) << 3));
+            wu[8 * i + 2] = float((b1 >> 2) & 0x1fu);
+            wu[8 * i + 3] = float((b1 >> 7) | ((b2 & 0x0fu) << 1));
+            wu[8 * i + 4] = float((b2 >> 4) | ((b3 & 0x01u) << 4));
+            wu[8 * i + 5] = float((b3 >> 1) & 0x1fu);
+            wu[8 * i + 6] = float((b3 >> 6) | ((b4 & 0x07u) << 2));
+            wu[8 * i + 7] = float(b4 >> 3);
+        }
+    } else if constexpr (BITS == 6) {
+        for (int i = 0; i < N / 4; ++i) {
+            const device uint8_t* w_chunk = w + 3 * i;
+            const uint b0 = uint(w_chunk[0]);
+            const uint b1 = uint(w_chunk[1]);
+            const uint b2 = uint(w_chunk[2]);
+            wu[4 * i] = float(b0 & 0x3fu);
+            wu[4 * i + 1] = float((b0 >> 6) | ((b1 & 0x0fu) << 2));
+            wu[4 * i + 2] = float((b1 >> 4) | ((b2 & 0x03u) << 4));
+            wu[4 * i + 3] = float(b2 >> 2);
+        }
+    } else if constexpr (BITS == 8) {
+        for (int i = 0; i < N; ++i) {
+            wu[i] = float(w[i]);
+        }
+    }
+}
+
+template <typename T, int RM, int N, int BITS, int ROW_STRIDE>
+inline void astro_hc_qdot_multi_tg(
+    const device uint8_t* w,
+    const threadgroup T* xp,
+    float scale,
+    float bias,
+    thread float out[RM]
+) {
+    float wu[N];
+    astro_hc_unpack_weights<N, BITS>(w, wu);
+    for (int m = 0; m < RM; ++m) {
+        const threadgroup T* xm = xp + m * ROW_STRIDE;
+        float accum = 0.0f;
+        float xsum = 0.0f;
+        for (int i = 0; i < N; ++i) {
+            const float xi = float(xm[i]);
+            xsum += xi;
+            accum += xi * wu[i];
+        }
+        out[m] = scale * accum + bias * xsum;
+    }
 }
 
 template <typename T, int BITS_D, int BITS_I, int GS_D, int GS_I, int K, int H, int R, int HC, int INJ, int INJ_ROW_OFFSET, int RPS>

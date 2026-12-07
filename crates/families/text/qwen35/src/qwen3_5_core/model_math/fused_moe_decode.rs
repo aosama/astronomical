@@ -28,10 +28,10 @@ use crate::qwen3_5_core::model_math::feed_forward_weights::{
     Qwen3_5MoEFeedForwardWeights, Qwen3_5MoERouterGateWeights,
 };
 
-pub use super::fused_moe_decode_plan::{build_single_expert_views, uses_mlx_qmv_fast_layout};
 use super::fused_moe_decode_plan::{
     build_dispatch_plan, dtype_arg, gate_up_blocks_per_row, gate_up_common_template, int_arg,
 };
+pub use super::fused_moe_decode_plan::{build_single_expert_views, uses_mlx_qmv_fast_layout};
 
 /// Maximum decode/verify window rows handled by the fused MoE kernels.
 pub const FUSED_MOE_MAX_WINDOW_ROWS: i32 = 16;
@@ -147,17 +147,23 @@ impl FusedMoeDecodeKernels {
         if expert_count <= 0 || expert_count % 128 != 0 {
             return Ok(None);
         }
-        let router_logits =
-            self.compute_router_logits(runtime, hidden_states, &moe_weights.router_projection, &plan, expert_count)?;
+        let router_logits = self.compute_router_logits(
+            runtime,
+            hidden_states,
+            &moe_weights.router_projection,
+            &plan,
+            expert_count,
+        )?;
         if plan.row_count <= FOLDED_TOPK_MAX_ROWS {
-            let (gate_up_activations, selected_indices, selected_scores) = self.apply_gate_up_topk(
-                runtime,
-                hidden_states,
-                &router_logits,
-                &plan,
-                expert_count,
-                normalizes_top_k_scores,
-            )?;
+            let (gate_up_activations, selected_indices, selected_scores) = self
+                .apply_gate_up_topk(
+                    runtime,
+                    hidden_states,
+                    &router_logits,
+                    &plan,
+                    expert_count,
+                    normalizes_top_k_scores,
+                )?;
             let output = self.apply_down_combine(
                 runtime,
                 &gate_up_activations,
@@ -316,7 +322,9 @@ impl FusedMoeDecodeKernels {
             ],
         )?;
         if outputs.len() != 2 {
-            return Err(fused_moe_error("softmax_topk kernel returned unexpected outputs"));
+            return Err(fused_moe_error(
+                "softmax_topk kernel returned unexpected outputs",
+            ));
         }
         let scores = outputs.pop().expect("second output present");
         let indices = outputs.pop().expect("first output present");
@@ -358,7 +366,9 @@ impl FusedMoeDecodeKernels {
             &template,
         )?;
         if outputs.len() != 3 {
-            return Err(fused_moe_error("gate_up_topk kernel returned unexpected outputs"));
+            return Err(fused_moe_error(
+                "gate_up_topk kernel returned unexpected outputs",
+            ));
         }
         let scores = outputs.pop().expect("third output present");
         let indices = outputs.pop().expect("second output present");

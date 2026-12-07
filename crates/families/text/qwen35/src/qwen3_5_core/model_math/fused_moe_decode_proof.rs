@@ -103,12 +103,8 @@ pub(super) fn build_synthetic_moe_layer_for_tests(
 }
 
 fn build_synthetic_moe_layer(runtime: &MlxRuntime) -> Result<SyntheticMoeLayer, MlxRuntimeError> {
-    let router_weight = deterministic_bf16(
-        runtime,
-        &[PROOF_EXPERT_COUNT, PROOF_HIDDEN_WIDTH],
-        11,
-        0.25,
-    )?;
+    let router_weight =
+        deterministic_bf16(runtime, &[PROOF_EXPERT_COUNT, PROOF_HIDDEN_WIDTH], 11, 0.25)?;
     let moe_weights = Qwen3_5MoEFeedForwardWeights {
         router_projection: Qwen3_5MoERouterGateWeights::Unquantized(router_weight),
         shared_expert_gate_projection: synthetic_quantized_2d(
@@ -251,8 +247,10 @@ fn run_composed_reference(
             description: "synthetic proof expects unquantized router".to_owned(),
         });
     };
-    let router_logits =
-        runtime.matmul(hidden_states, &runtime.transpose_axes(router_weight, &[1, 0])?)?;
+    let router_logits = runtime.matmul(
+        hidden_states,
+        &runtime.transpose_axes(router_weight, &[1, 0])?,
+    )?;
     let (selected_indices, selected_scores) =
         routing::qwen3_5_moe_route_experts(runtime, &router_logits, PROOF_TOP_K, true)?;
     let routed_rows =
@@ -337,12 +335,12 @@ fn gather_quantized(
     indices: &MlxArray,
     attribution: &mut PerformanceAttribution,
 ) -> Result<MlxArray, MlxRuntimeError> {
-    let quantized = weights.as_quantized().ok_or_else(|| {
-        MlxRuntimeError::RuntimeOperation {
+    let quantized = weights
+        .as_quantized()
+        .ok_or_else(|| MlxRuntimeError::RuntimeOperation {
             operation: "gather synthetic quantized expert",
             description: "expected affine quantized weights".to_owned(),
-        }
-    })?;
+        })?;
     gather_expert_projection(
         runtime,
         activations,
@@ -364,12 +362,12 @@ fn quantized_2d(
     activations: &MlxArray,
     weights: &Qwen3_5AffineWeights,
 ) -> Result<MlxArray, MlxRuntimeError> {
-    let quantized = weights.as_quantized().ok_or_else(|| {
-        MlxRuntimeError::RuntimeOperation {
+    let quantized = weights
+        .as_quantized()
+        .ok_or_else(|| MlxRuntimeError::RuntimeOperation {
             operation: "multiply synthetic quantized linear",
             description: "expected affine quantized weights".to_owned(),
-        }
-    })?;
+        })?;
     quantized.quantized_matmul_transposed(runtime, activations)
 }
 

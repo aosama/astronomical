@@ -39,6 +39,7 @@ pub struct MtpHeadExperts {
     pub gate_projection: Qwen3_5AffineWeights,
     pub up_projection: Qwen3_5AffineWeights,
     pub down_projection: Qwen3_5AffineWeights,
-    pub single_expert_views:
-        std::rc::Rc<std::cell::OnceCell<Option<super::fused_moe_decode::FusedMoeSingleExpertViews>>>,
+    pub single_expert_views: std::rc::Rc<
+        std::cell::OnceCell<Option<super::fused_moe_decode::FusedMoeSingleExpertViews>>,
+    >,
 }

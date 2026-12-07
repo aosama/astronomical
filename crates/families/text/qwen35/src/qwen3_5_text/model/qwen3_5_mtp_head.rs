@@ -224,8 +224,7 @@ impl Qwen3_5Model {
             &layer.final_norm_scale,
             self.rms_norm_epsilon(),
         )?;
-        let (logits, candidate_token_ids) =
-            self.draft_logits_and_candidates(&normalized_states)?;
+        let (logits, candidate_token_ids) = self.draft_logits_and_candidates(&normalized_states)?;
         Ok(MtpHeadOutput {
             logits,
             candidate_token_ids,

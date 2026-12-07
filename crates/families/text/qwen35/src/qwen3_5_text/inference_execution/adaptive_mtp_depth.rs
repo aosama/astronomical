@@ -187,8 +187,8 @@ impl AdaptiveMtpDepthController {
             return;
         }
         self.remaining_parked_steps = self.next_park_cooldown_steps;
-        self.next_park_cooldown_steps = (self.next_park_cooldown_steps * 2)
-            .min(MAXIMUM_PARK_COOLDOWN_STEPS);
+        self.next_park_cooldown_steps =
+            (self.next_park_cooldown_steps * 2).min(MAXIMUM_PARK_COOLDOWN_STEPS);
         self.losing_streak = 0;
         self.clear_losing_streak = 0;
         self.previous_depth = None;
@@ -199,7 +199,11 @@ impl AdaptiveMtpDepthController {
             if accepted_draft_count < position {
                 break;
             }
-            let accepted_at_position = if accepted_draft_count > position { 1.0 } else { 0.0 };
+            let accepted_at_position = if accepted_draft_count > position {
+                1.0
+            } else {
+                0.0
+            };
             self.per_position_reached_count[position] += 1;
             let weight = MINIMUM_EMA_WEIGHT
                 .max(1.0 / (self.per_position_reached_count[position] as f64 + 1.0));
@@ -215,9 +219,9 @@ impl AdaptiveMtpDepthController {
         {
             return Some(self.current_depth);
         }
-        (1..=self.max_depth)
-            .rev()
-            .find(|&depth| self.per_depth_durations_ms[depth - 1].len() < CALIBRATION_SAMPLES_PER_DEPTH)
+        (1..=self.max_depth).rev().find(|&depth| {
+            self.per_depth_durations_ms[depth - 1].len() < CALIBRATION_SAMPLES_PER_DEPTH
+        })
     }
 
     fn select_best_depth_and_check_parking(&mut self) {

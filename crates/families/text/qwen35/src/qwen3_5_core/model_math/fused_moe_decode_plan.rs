@@ -160,8 +160,12 @@ fn validate_routed_operands<'a>(
     }
     let routed_gate = operand_from_view(&routed_views.gate, hidden_width, activation_dtype, true)?;
     let routed_up = operand_from_view(&routed_views.up, hidden_width, activation_dtype, true)?;
-    let routed_down =
-        operand_from_view(&routed_views.down, routed_intermediate, activation_dtype, true)?;
+    let routed_down = operand_from_view(
+        &routed_views.down,
+        routed_intermediate,
+        activation_dtype,
+        true,
+    )?;
     (routed_gate.is_fast && routed_up.is_fast).then_some((routed_gate, routed_up, routed_down))
 }
 
@@ -206,8 +210,12 @@ fn validate_shared_operands<'a>(
         hidden_width,
         activation_dtype,
     )?;
-    (shared_down.output_rows == hidden_width && shared_output_gate.output_rows == 1)
-        .then_some((shared_gate, shared_up, shared_down, shared_output_gate))
+    (shared_down.output_rows == hidden_width && shared_output_gate.output_rows == 1).then_some((
+        shared_gate,
+        shared_up,
+        shared_down,
+        shared_output_gate,
+    ))
 }
 
 fn operand_from_view<'a>(

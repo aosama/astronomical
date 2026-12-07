@@ -127,12 +127,8 @@ impl Qwen3_5ModelBase {
         )? {
             return Ok((fused.block_input, fused.normalized_lanes));
         }
-        let normalized = self.grouped_rms_norm_or_composed(
-            lanes,
-            lane_norm_scale,
-            hidden_size,
-            epsilon,
-        )?;
+        let normalized =
+            self.grouped_rms_norm_or_composed(lanes, lane_norm_scale, hidden_size, epsilon)?;
         let projected_down = self.quantized_linear(&normalized, &connection.mix_down)?;
         let mix = self.lane_mix_gate(&projected_down, lane_count)?;
         let raw_lane_weights = self.quantized_linear(&mix, &connection.mix_up)?;
@@ -605,9 +601,10 @@ impl Qwen3_5ModelBase {
         {
             Ok(Some(kernels)) => {
                 self.optional_accelerators.lane_mixing_kernels = Some(kernels);
-                if let Ok(Some(hc_decode)) =
-                    super::hc_decode_proof::proven_hc_decode_kernels(&self.runtime, rms_norm_epsilon)
-                {
+                if let Ok(Some(hc_decode)) = super::hc_decode_proof::proven_hc_decode_kernels(
+                    &self.runtime,
+                    rms_norm_epsilon,
+                ) {
                     self.optional_accelerators.hc_decode_kernels = Some(hc_decode);
                 }
                 true

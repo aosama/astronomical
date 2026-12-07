@@ -232,8 +232,7 @@ impl ContextCopyProposer {
         let mut length = 3;
         let max_length = MAXIMUM_MATCH_LENGTH.min(candidate_end + 1);
         while length < max_length
-            && self.token_history[candidate_end - length]
-                == self.token_history[tail_index - length]
+            && self.token_history[candidate_end - length] == self.token_history[tail_index - length]
         {
             length += 1;
         }

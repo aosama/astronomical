@@ -26,6 +26,8 @@ pub mod ngram_hashing;
 #[cfg(feature = "direct-mlx")]
 pub mod ngram_layer;
 #[cfg(feature = "direct-mlx")]
+mod ngram_read_pool;
+#[cfg(feature = "direct-mlx")]
 pub mod ngram_table;
 pub mod ngram_table_geometry;
 #[cfg(feature = "direct-mlx")]

@@ -48,7 +48,10 @@ fn dense_reference_mask(
             mask[row_offset + tail_pos as usize] = true;
         }
     }
-    let mask_f32: Vec<f32> = mask.iter().map(|flag| if *flag { 1.0 } else { 0.0 }).collect();
+    let mask_f32: Vec<f32> = mask
+        .iter()
+        .map(|flag| if *flag { 1.0 } else { 0.0 })
+        .collect();
     let float_arr = runtime
         .array_from_f32(&mask_f32, &[1, 1, query_count as i32, key_count])
         .unwrap();
@@ -59,10 +62,10 @@ fn dense_reference_mask(
 #[test]
 fn should_gate_gathered_qsa_at_exact_crossover_boundaries() {
     // 512 kept blocks * compress_ratio 4 = 2048 budget.
-    assert!(!should_use_gathered_sparse_attention(1, 3072, 512, 4));
-    assert!(should_use_gathered_sparse_attention(1, 3073, 512, 4));
-    assert!(!should_use_gathered_sparse_attention(3, 5120, 512, 4));
-    assert!(should_use_gathered_sparse_attention(3, 5121, 512, 4));
+    assert!(!should_use_gathered_sparse_attention(1, 6144, 512, 4));
+    assert!(should_use_gathered_sparse_attention(1, 6145, 512, 4));
+    assert!(!should_use_gathered_sparse_attention(3, 18432, 512, 4));
+    assert!(should_use_gathered_sparse_attention(3, 18433, 512, 4));
     assert!(!should_use_gathered_sparse_attention(0, 16000, 512, 4));
     assert!(!should_use_gathered_sparse_attention(17, 64000, 512, 4));
     assert!(!should_use_gathered_sparse_attention(1, 16000, 0, 4));
@@ -102,7 +105,9 @@ fn should_match_dense_masked_sdpa_for_single_query_with_and_without_tail() {
             .unwrap();
         let gathered_f32 = runtime.astype(&gathered, MlxDtype::Float32).unwrap();
         let reference_f32 = runtime.astype(&reference, MlxDtype::Float32).unwrap();
-        runtime.evaluate_arrays(&[&gathered_f32, &reference_f32]).unwrap();
+        runtime
+            .evaluate_arrays(&[&gathered_f32, &reference_f32])
+            .unwrap();
         let max_diff = gathered_f32
             .to_vec_f32()
             .unwrap()
@@ -149,14 +154,21 @@ fn should_match_dense_masked_sdpa_for_multi_row_verify_crossing_block_boundary()
         scale,
     )
     .unwrap();
-    let ref_mask =
-        dense_reference_mask(&runtime, &blocks, &query_ends_vec, key_count, compress_ratio);
+    let ref_mask = dense_reference_mask(
+        &runtime,
+        &blocks,
+        &query_ends_vec,
+        key_count,
+        compress_ratio,
+    );
     let reference = runtime
         .masked_scaled_dot_product_attention(&queries, &keys, &values, scale, &ref_mask)
         .unwrap();
     let gathered_f32 = runtime.astype(&gathered, MlxDtype::Float32).unwrap();
     let reference_f32 = runtime.astype(&reference, MlxDtype::Float32).unwrap();
-    runtime.evaluate_arrays(&[&gathered_f32, &reference_f32]).unwrap();
+    runtime
+        .evaluate_arrays(&[&gathered_f32, &reference_f32])
+        .unwrap();
     let max_diff = gathered_f32
         .to_vec_f32()
         .unwrap()
@@ -201,14 +213,21 @@ fn should_match_dense_masked_sdpa_for_multi_row_when_compress_ratio_is_one() {
         scale,
     )
     .unwrap();
-    let ref_mask =
-        dense_reference_mask(&runtime, &blocks, &query_ends_vec, key_count, compress_ratio);
+    let ref_mask = dense_reference_mask(
+        &runtime,
+        &blocks,
+        &query_ends_vec,
+        key_count,
+        compress_ratio,
+    );
     let reference = runtime
         .masked_scaled_dot_product_attention(&queries, &keys, &values, scale, &ref_mask)
         .unwrap();
     let gathered_f32 = runtime.astype(&gathered, MlxDtype::Float32).unwrap();
     let reference_f32 = runtime.astype(&reference, MlxDtype::Float32).unwrap();
-    runtime.evaluate_arrays(&[&gathered_f32, &reference_f32]).unwrap();
+    runtime
+        .evaluate_arrays(&[&gathered_f32, &reference_f32])
+        .unwrap();
     let max_diff = gathered_f32
         .to_vec_f32()
         .unwrap()

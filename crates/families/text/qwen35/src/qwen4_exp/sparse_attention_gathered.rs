@@ -24,13 +24,17 @@ use super::sparse_attention::IndexerQueries;
 /// Maximum query rows handled by gathered QSA (covers 1-token decode, adaptive
 /// MTP verification, and 16-row wide context-copy verification).
 const MAXIMUM_GATHERED_QSA_QUERY_ROWS: i32 = 16;
-/// Extra context past the token budget per query row required before gathering
-/// per-row K/V copies beats scanning the shared KV sequence once.
-const GATHER_CROSSOVER_KEYS_PER_QUERY_ROW: i32 = 1_024;
+/// Gathering per-query K/V copies reads `query_count * budget` rows, writes
+/// `query_count * budget` rows, and then reads `query_count * budget` rows in
+/// batched SDPA (~3x DRAM amplification per query row), whereas dense masked
+/// SDPA scans the shared `key_count` KV sequence once across all query rows.
+/// Profiling at 5,329 tokens on Qwen4-35B-A3B showed premature gathering at
+/// M=3 (`24.01 ms`) was slower than dense masked SDPA at M=4 (`23.68 ms`).
+const GATHER_KV_DRAM_AMPLIFICATION_FACTOR: i32 = 3;
 
 /// True when `query_count` and `key_count` lie past the crossover where
 /// gathering `<= budget + compress_ratio - 1` K/V rows per query beats scanning
-/// all `key_count` keys with a dense mask.
+/// all `key_count` keys once with a dense mask.
 #[must_use]
 pub(super) fn should_use_gathered_sparse_attention(
     query_count: i32,
@@ -45,8 +49,9 @@ pub(super) fn should_use_gathered_sparse_attention(
         return false;
     }
     let token_budget = kept_block_count.saturating_mul(compress_ratio);
-    let crossover_key_count =
-        token_budget.saturating_add(GATHER_CROSSOVER_KEYS_PER_QUERY_ROW * query_count);
+    let crossover_key_count = token_budget
+        .saturating_mul(GATHER_KV_DRAM_AMPLIFICATION_FACTOR)
+        .saturating_mul(query_count);
     key_count > crossover_key_count
 }
 

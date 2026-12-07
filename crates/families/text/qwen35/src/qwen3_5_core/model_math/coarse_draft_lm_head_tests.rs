@@ -60,7 +60,9 @@ fn should_match_exact_top_candidate_logits_for_6bit_output_head() {
     }
     let hidden = runtime
         .astype(
-            &runtime.array_from_f32(&hidden_values, &[1, 1, 128]).unwrap(),
+            &runtime
+                .array_from_f32(&hidden_values, &[1, 1, 128])
+                .unwrap(),
             MlxDtype::BFloat16,
         )
         .unwrap();
@@ -140,7 +142,9 @@ fn should_handle_vocabulary_smaller_than_candidate_count_boundary() {
         .expect("8-bit head builds at minimum row boundary");
     let hidden = runtime
         .astype(
-            &runtime.array_from_f32(&vec![0.25_f32; 128], &[1, 1, 128]).unwrap(),
+            &runtime
+                .array_from_f32(&vec![0.25_f32; 128], &[1, 1, 128])
+                .unwrap(),
             MlxDtype::BFloat16,
         )
         .unwrap();
@@ -170,14 +174,18 @@ fn should_support_unquantized_head_and_reject_fused_into_parent() {
             MlxDtype::BFloat16,
         )
         .unwrap();
-    let exact_head =
-        Qwen3_5DenseProjection::named("test.dense_lm_head", Qwen3_5AffineWeights::Unquantized { weight: dense });
+    let exact_head = Qwen3_5DenseProjection::named(
+        "test.dense_lm_head",
+        Qwen3_5AffineWeights::Unquantized { weight: dense },
+    );
     let coarse = CoarseDraftLmHead::build_with_minimum_rows(&runtime, &exact_head, 64)
         .unwrap()
         .expect("unquantized head builds coarse copy");
     let hidden = runtime
         .astype(
-            &runtime.array_from_f32(&vec![0.3_f32; 128], &[1, 1, 128]).unwrap(),
+            &runtime
+                .array_from_f32(&vec![0.3_f32; 128], &[1, 1, 128])
+                .unwrap(),
             MlxDtype::BFloat16,
         )
         .unwrap();

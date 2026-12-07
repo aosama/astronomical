@@ -113,7 +113,8 @@ impl Qwen3_5Model {
         if let Some(draft_vocabulary) = self.serving_draft_vocabulary() {
             let logits = self.quantized_linear(head_states, &draft_vocabulary.output_head)?;
             return Ok((
-                self.runtime.astype(&logits, mlx_bridge::MlxDtype::Float32)?,
+                self.runtime
+                    .astype(&logits, mlx_bridge::MlxDtype::Float32)?,
                 None,
             ));
         }
@@ -126,9 +127,11 @@ impl Qwen3_5Model {
         {
             return Ok((scored.logits, Some(scored.candidate_token_ids)));
         }
-        let logits = self.quantized_linear(head_states, &self.weights.language_model_head_weights)?;
+        let logits =
+            self.quantized_linear(head_states, &self.weights.language_model_head_weights)?;
         Ok((
-            self.runtime.astype(&logits, mlx_bridge::MlxDtype::Float32)?,
+            self.runtime
+                .astype(&logits, mlx_bridge::MlxDtype::Float32)?,
             None,
         ))
     }

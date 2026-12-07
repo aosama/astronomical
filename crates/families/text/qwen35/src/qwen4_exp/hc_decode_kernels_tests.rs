@@ -20,21 +20,24 @@ fn test_runtime() -> MlxRuntime {
 fn should_choose_valid_hc_decode_tiling_for_qwen4_and_flash_next() {
     assert_eq!(
         choose_launch_geometry(1, 2048, 8192, 256, 8, true),
-        Some((1, 32, 320))
+        Some((1, 1, 32, 320))
     );
     assert_eq!(
         choose_launch_geometry(3, 2048, 8192, 256, 8, true),
-        Some((2, 128, 320))
+        Some((3, 2, 32, 320))
     );
     assert_eq!(
         choose_launch_geometry(6, 2048, 8192, 256, 8, true),
-        Some((4, 128, 320))
+        Some((3, 4, 64, 320))
     );
     assert_eq!(
         choose_launch_geometry(4, 2560, 10240, 256, 4, true),
-        Some((2, 128, 320))
+        Some((4, 2, 32, 320))
     );
-    assert_eq!(choose_launch_geometry(1, 20_000, 80_000, 256, 8, true), None);
+    assert_eq!(
+        choose_launch_geometry(1, 20_000, 80_000, 256, 8, true),
+        None
+    );
 }
 
 #[test]
@@ -59,7 +62,7 @@ fn should_prove_hc_decode_kernels_on_gpu_for_both_launch_variants() {
     let norm_scale_float32 = runtime
         .array_from_f32(&vec![1.05_f32; total_width as usize], &[total_width])
         .unwrap();
-    for row_count in [1_i32, 3_i32] {
+    for row_count in [1_i32, 2_i32, 3_i32, 4_i32, 6_i32] {
         assert!(
             matches_composed_without_write_back(
                 &runtime,
@@ -155,7 +158,9 @@ fn should_return_none_when_hc_decode_contract_preconditions_fail() {
     let norm_scale_float32 = runtime
         .array_from_f32(&vec![1.0_f32; total_width as usize], &[total_width])
         .unwrap();
-    let norm_scale_bf16 = runtime.astype(&norm_scale_float32, MlxDtype::BFloat16).unwrap();
+    let norm_scale_bf16 = runtime
+        .astype(&norm_scale_float32, MlxDtype::BFloat16)
+        .unwrap();
     let single_row_lanes = synthetic_bf16(&runtime, &[1, 1, total_width], 13, 1.0).unwrap();
     let oversized_lanes = synthetic_bf16(&runtime, &[1, 17, total_width], 15, 1.0).unwrap();
 

@@ -56,7 +56,11 @@ impl CoarseDraftLmHead {
         runtime: &MlxRuntime,
         output_head: &Qwen3_5DenseProjection,
     ) -> Result<Option<Self>, MlxRuntimeError> {
-        Self::build_with_minimum_rows(runtime, output_head, MINIMUM_VOCABULARY_ROWS_FOR_COARSE_HEAD)
+        Self::build_with_minimum_rows(
+            runtime,
+            output_head,
+            MINIMUM_VOCABULARY_ROWS_FOR_COARSE_HEAD,
+        )
     }
 
     pub(crate) fn build_with_minimum_rows(
@@ -92,7 +96,8 @@ impl CoarseDraftLmHead {
         let quantization_scales = concatenate_chunks(runtime, &scale_chunks)?;
         let quantization_biases = concatenate_chunks(runtime, &bias_chunks)?;
         runtime.evaluate_arrays(&[&packed_weight, &quantization_scales, &quantization_biases])?;
-        let payload_byte_count = u64::try_from(packed_weight.byte_count()).unwrap_or(u64::MAX)
+        let payload_byte_count = u64::try_from(packed_weight.byte_count())
+            .unwrap_or(u64::MAX)
             .saturating_add(u64::try_from(quantization_scales.byte_count()).unwrap_or(u64::MAX))
             .saturating_add(u64::try_from(quantization_biases.byte_count()).unwrap_or(u64::MAX));
         Ok(Some(Self {

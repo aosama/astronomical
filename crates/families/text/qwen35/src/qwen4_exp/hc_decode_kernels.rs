@@ -74,6 +74,7 @@ struct QuantizedHcLinear<'a> {
 struct HcDecodePlan<'a> {
     dtype: MlxDtype,
     row_count: i32,
+    up_row_tile: i32,
     hidden_width: i32,
     lane_count: i32,
     total_width: i32,
@@ -159,10 +160,8 @@ impl HcDecodeKernels {
         let grid = [256, plan.lane_count * down_row_groups, plan.row_count];
         let threadgroup = [256, 1, 1];
         let template = norm_down_template(plan);
-        let normalized_lanes_output = MlxMetalKernelOutput::new(
-            vec![1, plan.row_count, plan.total_width],
-            plan.dtype,
-        );
+        let normalized_lanes_output =
+            MlxMetalKernelOutput::new(vec![1, plan.row_count, plan.total_width], plan.dtype);
         let partials_output = MlxMetalKernelOutput::new(
             vec![
                 plan.row_count,
@@ -181,10 +180,8 @@ impl HcDecodeKernels {
             plan.inject.biases,
         ];
         if let Some(pending) = pending_write_back {
-            let updated_lanes_output = MlxMetalKernelOutput::new(
-                vec![1, plan.row_count, plan.total_width],
-                plan.dtype,
-            );
+            let updated_lanes_output =
+                MlxMetalKernelOutput::new(vec![1, plan.row_count, plan.total_width], plan.dtype);
             let mut inputs = Vec::with_capacity(10);
             inputs.extend_from_slice(&[lanes, pending.block_output, pending.write_back_weights]);
             inputs.extend_from_slice(&weight_inputs);
@@ -200,9 +197,13 @@ impl HcDecodeKernels {
                 threadgroup,
                 &template,
             )?;
-            let partials = outputs.pop().ok_or_else(|| hc_error("missing parts output"))?;
+            let partials = outputs
+                .pop()
+                .ok_or_else(|| hc_error("missing parts output"))?;
             let normalized_lanes = outputs.pop().ok_or_else(|| hc_error("missing xn output"))?;
-            let updated_lanes = outputs.pop().ok_or_else(|| hc_error("missing y_out output"))?;
+            let updated_lanes = outputs
+                .pop()
+                .ok_or_else(|| hc_error("missing y_out output"))?;
             return Ok((updated_lanes, normalized_lanes, partials));
         }
         let mut inputs = Vec::with_capacity(8);
@@ -216,7 +217,9 @@ impl HcDecodeKernels {
             threadgroup,
             &template,
         )?;
-        let partials = outputs.pop().ok_or_else(|| hc_error("missing parts output"))?;
+        let partials = outputs
+            .pop()
+            .ok_or_else(|| hc_error("missing parts output"))?;
         let normalized_lanes = outputs.pop().ok_or_else(|| hc_error("missing xn output"))?;
         Ok((lanes.retain()?, normalized_lanes, partials))
     }
@@ -238,19 +241,13 @@ impl HcDecodeKernels {
                 plan.up.biases,
             ],
             &[
-                MlxMetalKernelOutput::new(
-                    vec![1, plan.row_count, plan.hidden_width],
-                    plan.dtype,
-                ),
-                MlxMetalKernelOutput::new(
-                    vec![1, plan.row_count, plan.lane_count],
-                    plan.dtype,
-                ),
+                MlxMetalKernelOutput::new(vec![1, plan.row_count, plan.hidden_width], plan.dtype),
+                MlxMetalKernelOutput::new(vec![1, plan.row_count, plan.lane_count], plan.dtype),
             ],
             [
                 plan.up_threads,
                 plan.total_width / plan.up_outputs_per_threadgroup,
-                plan.row_count,
+                plan.row_count / plan.up_row_tile,
             ],
             [plan.up_threads, 1, 1],
             &[
@@ -264,10 +261,15 @@ impl HcDecodeKernels {
                 int_arg("INJ", i32::from(plan.has_inject)),
                 int_arg("NO", plan.up_outputs_per_threadgroup),
                 int_arg("TGS", plan.up_threads),
+                int_arg("RM", plan.up_row_tile),
             ],
         )?;
-        let write_back_weights = outputs.pop().ok_or_else(|| hc_error("missing inj output"))?;
-        let block_input = outputs.pop().ok_or_else(|| hc_error("missing mixed output"))?;
+        let write_back_weights = outputs
+            .pop()
+            .ok_or_else(|| hc_error("missing inj output"))?;
+        let block_input = outputs
+            .pop()
+            .ok_or_else(|| hc_error("missing mixed output"))?;
         Ok((block_input, write_back_weights))
     }
 }
@@ -344,17 +346,19 @@ fn build_hc_decode_plan<'a>(
     if up.output_rows != total_width {
         return None;
     }
-    let (down_rows_per_simdgroup, up_outputs_per_threadgroup, up_threads) = choose_launch_geometry(
-        row_count,
-        hidden_width,
-        total_width,
-        lowrank_width,
-        up.bits,
-        has_inject,
-    )?;
+    let (up_row_tile, down_rows_per_simdgroup, up_outputs_per_threadgroup, up_threads) =
+        choose_launch_geometry(
+            row_count,
+            hidden_width,
+            total_width,
+            lowrank_width,
+            up.bits,
+            has_inject,
+        )?;
     Some(HcDecodePlan {
         dtype,
         row_count,
+        up_row_tile,
         hidden_width,
         lane_count,
         total_width,
@@ -370,13 +374,7 @@ fn build_hc_decode_plan<'a>(
     })
 }
 
-type ResolvedDownAndInject<'a> = (
-    QuantizedHcLinear<'a>,
-    QuantizedHcLinear<'a>,
-    i32,
-    bool,
-    i32,
-);
+type ResolvedDownAndInject<'a> = (QuantizedHcLinear<'a>, QuantizedHcLinear<'a>, i32, bool, i32);
 
 fn resolve_down_and_inject<'a>(
     connection: &'a HyperConnectionWeights,
@@ -444,9 +442,13 @@ fn extract_quantized_linear<'a>(
 }
 
 /// Selects valid threadgroup tiling
-/// `(down_rows_per_simdgroup, up_outputs_per_threadgroup, up_threads)` that
-/// fits within the 32 KB threadgroup memory budget and stores every
-/// 256-element strip of `xn` without gaps.
+/// `(up_row_tile, down_rows_per_simdgroup, up_outputs_per_threadgroup, up_threads)`
+/// within the 32 KB threadgroup memory budget.
+///
+/// Launch 1 (`norm_down` / `write_norm_down`) stays single-row per threadgroup
+/// (`4 KB` SRAM) to preserve full 8-TG/core occupancy and avoid the 12-16 KB
+/// occupancy cliff profiled on Apple GPUs. Launch 2 (`up_mix`) shares `up_w`
+/// loads across up to 4 rows in one threadgroup (-34% at M=3, -41% at M=4).
 #[must_use]
 pub fn choose_launch_geometry(
     row_count: i32,
@@ -455,16 +457,40 @@ pub fn choose_launch_geometry(
     lowrank_width: i32,
     up_bits: i32,
     has_inject: bool,
-) -> Option<(i32, i32, i32)> {
+) -> Option<(i32, i32, i32, i32)> {
+    if hidden_width * 2 + 32 > THREADGROUP_MEMORY_BUDGET_BYTES {
+        return None;
+    }
     let down_rows_per_simdgroup =
         choose_down_rows_per_simdgroup(row_count, hidden_width, lowrank_width, has_inject)?;
-    let (up_outputs_per_threadgroup, up_threads) =
-        choose_up_tiling(row_count, total_width, lowrank_width, up_bits)?;
+    let (up_row_tile, up_outputs_per_threadgroup, up_threads) =
+        choose_up_launch(row_count, total_width, lowrank_width, up_bits)?;
     Some((
+        up_row_tile,
         down_rows_per_simdgroup,
         up_outputs_per_threadgroup,
         up_threads,
     ))
+}
+
+fn choose_up_launch(
+    row_count: i32,
+    total_width: i32,
+    lowrank_width: i32,
+    up_bits: i32,
+) -> Option<(i32, i32, i32)> {
+    for up_row_tile in [4_i32, 3, 2, 1] {
+        if row_count % up_row_tile != 0 {
+            continue;
+        }
+        let grid_z = row_count / up_row_tile;
+        if let Some((up_outputs_per_threadgroup, up_threads)) =
+            choose_up_tiling(grid_z, up_row_tile, total_width, lowrank_width, up_bits)
+        {
+            return Some((up_row_tile, up_outputs_per_threadgroup, up_threads));
+        }
+    }
+    None
 }
 
 fn choose_down_rows_per_simdgroup(
@@ -473,9 +499,6 @@ fn choose_down_rows_per_simdgroup(
     lowrank_width: i32,
     has_inject: bool,
 ) -> Option<i32> {
-    if hidden_width * 2 + 32 > THREADGROUP_MEMORY_BUDGET_BYTES {
-        return None;
-    }
     let strips_per_stream = (hidden_width + 255) / 256;
     let preferred_rows_per_simdgroup = if row_count == 1 {
         [1, 1, 1]
@@ -496,7 +519,8 @@ fn choose_down_rows_per_simdgroup(
 }
 
 fn choose_up_tiling(
-    row_count: i32,
+    grid_z: i32,
+    row_tile: i32,
     total_width: i32,
     lowrank_width: i32,
     up_bits: i32,
@@ -517,10 +541,14 @@ fn choose_up_tiling(
         return None;
     }
     let up_threads = chunk_count * (UP_MAX_THREADS / chunk_count);
-    let candidate_outputs = if row_count > 1 { [128, 64, 32] } else { [32, 32, 32] };
+    let candidate_outputs = if grid_z > 1 {
+        [128, 64, 32]
+    } else {
+        [32, 32, 32]
+    };
     for outputs_per_threadgroup in candidate_outputs {
         let threadgroup_bytes =
-            lowrank_width * 2 + outputs_per_threadgroup * (chunk_count + 1) * 4;
+            row_tile * (lowrank_width * 2 + outputs_per_threadgroup * (chunk_count + 1) * 4);
         if total_width % outputs_per_threadgroup == 0
             && outputs_per_threadgroup % 32 == 0
             && outputs_per_threadgroup <= up_threads

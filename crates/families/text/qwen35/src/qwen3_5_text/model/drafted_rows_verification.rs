@@ -13,11 +13,11 @@
 //! linear-attention state and the attention layers' offset alone.
 
 use mlx_bridge::MlxArray;
+use text_generation::decoder_state::family_decoder_state::FamilyDecoderState;
+use text_generation::execution_error::TextExecutionError;
 use text_generation::{
     AstroSsdPromptCacheBoundaryCheckpoint, AstroSsdPromptCacheBoundaryCheckpointCollector,
 };
-use text_generation::decoder_state::family_decoder_state::FamilyDecoderState;
-use text_generation::execution_error::TextExecutionError;
 
 use crate::qwen3_5_core::model::target_forward_graph::Qwen3_5TargetForwardGraph;
 use crate::qwen3_5_core::model_math::forward_contract::decoder_state_arrays;

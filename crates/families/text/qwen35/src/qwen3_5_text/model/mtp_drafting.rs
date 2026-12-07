@@ -73,7 +73,10 @@ pub(super) enum PendingTokenPicks {
 }
 
 impl PendingTokenPicks {
-    pub(super) fn append_evaluation_arrays<'picks>(&'picks self, arrays: &mut Vec<&'picks MlxArray>) {
+    pub(super) fn append_evaluation_arrays<'picks>(
+        &'picks self,
+        arrays: &mut Vec<&'picks MlxArray>,
+    ) {
         match self {
             Self::HighestScoring { token_ids } => arrays.push(token_ids),
             Self::Sampled {
@@ -537,7 +540,9 @@ impl Qwen3_5Model {
         // asynchronously so the GPU executes them while the host streams out
         // the round's accepted tokens.
         let mut async_roots = Vec::with_capacity(8);
-        session.head_state.append_evaluation_arrays(&mut async_roots);
+        session
+            .head_state
+            .append_evaluation_arrays(&mut async_roots);
         async_roots.push(&head_output.states);
         first_draft_picks.append_evaluation_arrays(&mut async_roots);
         self.runtime.async_eval_arrays(&async_roots)?;
