@@ -20,6 +20,7 @@ use super::layer_major_prefill_run::rewind_to_failed_span;
 use super::layer_major_span_redo::UnconfirmedSpans;
 use super::layer_major_span_state::{
     SpanState, completed_checkpoints, layer_snapshot_arrays, record_end_state_snapshot,
+    record_qwen4_ngram_end_state_snapshot,
 };
 use super::layer_submission::{CompletedLayerRoots, LayerGroupSubmission};
 use crate::qwen3_5_text::Qwen3_5MoEPagedExecutionMode;
@@ -475,6 +476,16 @@ impl Qwen3_5Model {
             (span_state.end_state_snapshot.as_mut(), layer_state)
         {
             record_end_state_snapshot(end_state_snapshot, layer_pass.layer_index, layer_state)?;
+            if let Some(qwen4_state) = request_decoder_state
+                .family_state::<crate::qwen4_exp::request_state::Qwen4ExpRequestState>(
+            ) {
+                record_qwen4_ngram_end_state_snapshot(
+                    &self.runtime,
+                    end_state_snapshot,
+                    layer_pass.layer_index,
+                    qwen4_state,
+                )?;
+            }
         }
         let mut boundary_checkpoint_states = span_state
             .collector

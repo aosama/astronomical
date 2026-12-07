@@ -18,17 +18,21 @@ pub struct AstroSsdPromptCacheBoundaryCheckpointCollector {
     completed_prefill_chunk_tokens: Vec<i32>,
     checkpoint_interval_token_count: i32,
     expected_boundary_tensor_count: usize,
+    captures_family_boundaries: bool,
 }
 
 impl AstroSsdPromptCacheBoundaryCheckpointCollector {
     /// A collector that captures the state after every row of a `row_count`
     /// row forward but the last: what rewinding a verified drafted block to
-    /// its kept rows needs.
+    /// its kept rows needs. Drafted-row rewind handles family state directly,
+    /// so family boundary capture is disabled here.
     pub fn after_every_row_but_the_last(
         row_count: usize,
         expected_boundary_tensor_count: usize,
     ) -> Result<Self, MlxRuntimeError> {
-        Self::new((1..row_count).collect(), expected_boundary_tensor_count, 1)
+        let mut collector = Self::new((1..row_count).collect(), expected_boundary_tensor_count, 1)?;
+        collector.captures_family_boundaries = false;
+        Ok(collector)
     }
 
     pub fn new(
@@ -76,7 +80,13 @@ impl AstroSsdPromptCacheBoundaryCheckpointCollector {
             completed_prefill_chunk_tokens: signed_completed_prefill_chunk_tokens,
             checkpoint_interval_token_count,
             expected_boundary_tensor_count,
+            captures_family_boundaries: true,
         })
+    }
+
+    #[must_use]
+    pub const fn captures_family_boundaries(&self) -> bool {
+        self.captures_family_boundaries
     }
 
     #[must_use]
@@ -97,13 +107,14 @@ impl AstroSsdPromptCacheBoundaryCheckpointCollector {
             .collect()
     }
 
-    /// One linear-attention layer's boundary snapshots across every
-    /// checkpoint. They are lazy copies the layer output does not reach, so
-    /// a forward that submits layer by layer evaluates them with their layer
-    /// rather than letting them pin the layer's inputs until it ends.
+    /// One decoder layer's boundary snapshots across every checkpoint (both
+    /// linear-attention and family-owned boundary tensors for that layer). They
+    /// are lazy copies the layer output does not reach, so a forward that
+    /// submits layer by layer evaluates them with their layer rather than
+    /// letting them pin the layer's inputs until it ends.
     #[must_use]
     pub fn layer_evaluation_arrays(&self, decoder_layer_index: usize) -> Vec<&MlxArray> {
-        let layer_tensor_prefix = format!("layer_{decoder_layer_index}_linear.");
+        let layer_tensor_prefix = format!("layer_{decoder_layer_index}_");
         self.checkpoints
             .iter()
             .flat_map(|checkpoint| checkpoint.recurrent_snapshot_tensors.iter())
@@ -125,51 +136,58 @@ impl AstroSsdPromptCacheBoundaryCheckpointCollector {
                 "linear-attention boundary vectors must match every checkpoint position",
             ));
         }
-        let convolution_tensor_name = format!("layer_{decoder_layer_index}_linear.convolution");
-        let recurrent_tensor_name =
-            format!("layer_{decoder_layer_index}_linear.gated_delta_recurrent");
+        self.record_named_layer_tensors(
+            decoder_layer_index,
+            "linear.convolution",
+            boundary_convolution_states,
+        )?;
+        self.record_named_layer_tensors(
+            decoder_layer_index,
+            "linear.gated_delta_recurrent",
+            boundary_recurrent_states,
+        )
+    }
+
+    /// Records one family-owned boundary tensor role across every checkpoint
+    /// on `decoder_layer_index`, saved as `layer_<index>_<tensor_role>`.
+    pub fn record_named_layer_tensors(
+        &mut self,
+        decoder_layer_index: usize,
+        tensor_role: &str,
+        boundary_states: Vec<MlxArray>,
+    ) -> Result<(), MlxRuntimeError> {
+        if boundary_states.len() != self.checkpoints.len() {
+            return Err(collector_error(
+                "named boundary tensor vector must match every checkpoint position",
+            ));
+        }
+        let tensor_name = format!("layer_{decoder_layer_index}_{tensor_role}");
         if self.checkpoints.iter().any(|checkpoint| {
             checkpoint
                 .recurrent_snapshot_tensors
-                .contains_key(&convolution_tensor_name)
-                || checkpoint
-                    .recurrent_snapshot_tensors
-                    .contains_key(&recurrent_tensor_name)
+                .contains_key(&tensor_name)
         }) {
             return Err(collector_error(
-                "linear-attention boundary tensor names must not be recorded twice",
+                "named boundary tensor must not be recorded twice",
             ));
         }
-        for ((checkpoint, convolution_state), recurrent_state) in self
-            .checkpoints
-            .iter_mut()
-            .zip(boundary_convolution_states)
-            .zip(boundary_recurrent_states)
-        {
+        for (checkpoint, boundary_state) in self.checkpoints.iter_mut().zip(boundary_states) {
             checkpoint
                 .recurrent_snapshot_tensors
-                .insert(convolution_tensor_name.clone(), convolution_state);
-            checkpoint
-                .recurrent_snapshot_tensors
-                .insert(recurrent_tensor_name.clone(), recurrent_state);
+                .insert(tensor_name.clone(), boundary_state);
         }
         Ok(())
     }
 
-    /// Drops one linear-attention layer's snapshots from every checkpoint,
-    /// so a layer whose forward failed can record them again when it is
-    /// redone. Forgetting a layer that recorded nothing changes nothing.
+    /// Drops one decoder layer's snapshots (both linear-attention and
+    /// family-owned boundary tensors) from every checkpoint, so a layer whose
+    /// forward failed can record them again when it is redone.
     pub fn forget_linear_attention_layer(&mut self, decoder_layer_index: usize) {
-        let convolution_tensor_name = format!("layer_{decoder_layer_index}_linear.convolution");
-        let recurrent_tensor_name =
-            format!("layer_{decoder_layer_index}_linear.gated_delta_recurrent");
+        let layer_tensor_prefix = format!("layer_{decoder_layer_index}_");
         for checkpoint in &mut self.checkpoints {
             checkpoint
                 .recurrent_snapshot_tensors
-                .remove(&convolution_tensor_name);
-            checkpoint
-                .recurrent_snapshot_tensors
-                .remove(&recurrent_tensor_name);
+                .retain(|tensor_name, _| !tensor_name.starts_with(&layer_tensor_prefix));
         }
     }
 

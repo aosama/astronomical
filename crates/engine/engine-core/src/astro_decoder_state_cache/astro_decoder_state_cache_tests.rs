@@ -264,3 +264,77 @@ fn mixed_astro_decoder_state_cache_layout_candidate()
         ]),
     ])
 }
+
+#[test]
+fn should_account_for_single_sequence_tensor_inside_a_composite_layer() {
+    let layout =
+        AstroDecoderStateCacheLayout::new(vec![AstroDecoderStateCacheLayerLayout::composite(
+            vec![
+                AstroDecoderStateCacheLayerLayout::append_only_attention(
+                    AstroDecoderStateCacheTensorLayout::sequence(
+                        "attention.keys",
+                        AstroDecoderStateCacheTensorDtype::BFloat16,
+                        vec![1, 2, 0, 4],
+                        2,
+                    ),
+                    AstroDecoderStateCacheTensorLayout::sequence(
+                        "attention.values",
+                        AstroDecoderStateCacheTensorDtype::BFloat16,
+                        vec![1, 2, 0, 4],
+                        2,
+                    ),
+                    256,
+                ),
+                AstroDecoderStateCacheLayerLayout::sequence_tensor(
+                    AstroDecoderStateCacheTensorLayout::sequence(
+                        "qwen4.indexer_keys",
+                        AstroDecoderStateCacheTensorDtype::BFloat16,
+                        vec![1, 0, 8],
+                        1,
+                    ),
+                ),
+            ],
+        )])
+        .expect("a composite layer with a sequence tensor should be valid");
+
+    assert_eq!(layout.sequence_tensor_count(), 3);
+    assert_eq!(layout.boundary_tensor_count(), 0);
+    assert!(layout.has_sequence_state());
+    assert_eq!(
+        layout
+            .sequence_state_payload_byte_count_per_token()
+            .expect("sequence bytes should fit usize"),
+        48
+    );
+    let persistent_names: Vec<String> = layout
+        .sequence_tensor_layouts()
+        .into_iter()
+        .map(|tensor_layout| tensor_layout.persistent_tensor_name())
+        .collect();
+    assert_eq!(
+        persistent_names,
+        vec![
+            "layer_0_attention.keys".to_owned(),
+            "layer_0_attention.values".to_owned(),
+            "layer_0_qwen4.indexer_keys".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn should_reject_a_sequence_tensor_missing_a_sequence_axis() {
+    let rejection = AstroDecoderStateCacheLayout::new(vec![
+        AstroDecoderStateCacheLayerLayout::sequence_tensor(
+            AstroDecoderStateCacheTensorLayout::fixed(
+                "qwen4.indexer_keys",
+                AstroDecoderStateCacheTensorDtype::BFloat16,
+                vec![1, 4, 8],
+            ),
+        ),
+    ]);
+
+    assert!(matches!(
+        rejection,
+        Err(AstroDecoderStateCacheLayoutError::SequenceTensorMissingAxis { layer_index: 0, .. })
+    ));
+}

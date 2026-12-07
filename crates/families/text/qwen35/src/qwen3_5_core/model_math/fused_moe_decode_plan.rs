@@ -353,16 +353,4 @@ pub(super) fn gate_up_common_template(
     ]
 }
 
-pub(super) fn dtype_arg(name: &'static str, dtype: MlxDtype) -> MlxMetalKernelTemplateArgument {
-    MlxMetalKernelTemplateArgument::Dtype { name, dtype }
-}
-
-pub(super) fn int_arg(
-    name: &'static str,
-    integer_template_argument: i32,
-) -> MlxMetalKernelTemplateArgument {
-    MlxMetalKernelTemplateArgument::Integer {
-        name,
-        integer_template_argument,
-    }
-}
+pub(super) use model_primitives::metal_kernel_template::{dtype as dtype_arg, integer as int_arg};

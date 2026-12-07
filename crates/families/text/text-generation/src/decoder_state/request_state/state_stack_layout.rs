@@ -27,6 +27,11 @@ pub(super) fn request_decoder_layer_state_from_layout(
         AstroDecoderStateCacheLayerLayout::Composite { components } => {
             qwen_composite_state(components)
         }
+        AstroDecoderStateCacheLayerLayout::SequenceTensor { .. } => {
+            Err(request_decoder_state_error(
+                "decoder layers cannot contain a standalone sequence tensor",
+            ))
+        }
         AstroDecoderStateCacheLayerLayout::RecurrentTensor { .. } => {
             Err(request_decoder_state_error(
                 "decoder layers cannot contain a standalone recurrent tensor",

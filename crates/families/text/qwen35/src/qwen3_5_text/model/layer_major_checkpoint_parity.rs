@@ -123,23 +123,20 @@ impl Qwen3_5Model {
                 u32::try_from(span.start_token).map_err(|_| TextExecutionError::InvalidInput {
                     description: "a planned span starts beyond the u32 range",
                 })?;
-            let mut span_checkpoints = self.prefill_planned_chunk(
+            let span_checkpoints = self.prefill_planned_chunk(
                 span_token_ids,
                 starting_position_tokens,
                 span,
                 block_token_count,
                 request_decoder_state,
             )?;
-            for boundary_checkpoint in &mut span_checkpoints {
-                boundary_checkpoint.completed_prefill_chunk_tokens += span.start_token;
-            }
-            boundary_checkpoints.extend(span_checkpoints);
-            push_final_state_boundary(
+            push_span_checkpoints_and_final_boundary(
                 &self.runtime,
-                &mut boundary_checkpoints,
-                span.end_token,
+                span,
+                span_checkpoints,
                 block_token_count,
                 request_decoder_state,
+                &mut boundary_checkpoints,
             )?;
         }
         self.host_snapshots(boundary_checkpoints)
@@ -185,7 +182,7 @@ impl Qwen3_5Model {
     ) -> LayerMajorCheckpointContract {
         LayerMajorCheckpointContract {
             boundary_tensor_count: self
-                .astro_decoder_state_cache_layout
+                .astro_ssd_prompt_cache_persistence_layout
                 .boundary_tensor_count(),
             block_token_count,
         }
@@ -257,6 +254,27 @@ pub(super) fn planned_spans(
 
 /// Adds the boundary a forward ending at `end_token` publishes from its
 /// final state, as the engine does after each chunk, when one falls there.
+pub(super) fn push_span_checkpoints_and_final_boundary(
+    runtime: &MlxRuntime,
+    span: &LayerMajorSpan,
+    span_checkpoints: Vec<AstroSsdPromptCacheBoundaryCheckpoint>,
+    block_token_count: usize,
+    request_decoder_state: &RequestDecoderStateStack,
+    boundary_checkpoints: &mut Vec<AstroSsdPromptCacheBoundaryCheckpoint>,
+) -> Result<(), TextExecutionError> {
+    for mut boundary_checkpoint in span_checkpoints {
+        boundary_checkpoint.completed_prefill_chunk_tokens += span.start_token;
+        boundary_checkpoints.push(boundary_checkpoint);
+    }
+    push_final_state_boundary(
+        runtime,
+        boundary_checkpoints,
+        span.end_token,
+        block_token_count,
+        request_decoder_state,
+    )
+}
+
 pub(super) fn push_final_state_boundary(
     runtime: &MlxRuntime,
     boundary_checkpoints: &mut Vec<AstroSsdPromptCacheBoundaryCheckpoint>,

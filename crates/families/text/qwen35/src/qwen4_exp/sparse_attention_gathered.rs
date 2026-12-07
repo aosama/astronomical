@@ -21,9 +21,6 @@ use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 
 use super::sparse_attention::IndexerQueries;
 
-/// Maximum query rows handled by gathered QSA (covers 1-token decode, adaptive
-/// MTP verification, and 16-row wide context-copy verification).
-const MAXIMUM_GATHERED_QSA_QUERY_ROWS: i32 = 16;
 /// Gathering per-query K/V copies reads `query_count * budget` rows, writes
 /// `query_count * budget` rows, and then reads `query_count * budget` rows in
 /// batched SDPA (~3x DRAM amplification per query row), whereas dense masked
@@ -42,13 +39,13 @@ pub(super) fn should_use_gathered_sparse_attention(
     kept_block_count: i32,
     compress_ratio: i32,
 ) -> bool {
-    if !(1..=MAXIMUM_GATHERED_QSA_QUERY_ROWS).contains(&query_count)
-        || kept_block_count <= 0
-        || compress_ratio <= 0
-    {
+    let Some(token_budget) = super::sparse_attention_kernels::sparse_token_budget(
+        query_count,
+        kept_block_count,
+        compress_ratio,
+    ) else {
         return false;
-    }
-    let token_budget = kept_block_count.saturating_mul(compress_ratio);
+    };
     let crossover_key_count = token_budget
         .saturating_mul(GATHER_KV_DRAM_AMPLIFICATION_FACTOR)
         .saturating_mul(query_count);
@@ -56,6 +53,65 @@ pub(super) fn should_use_gathered_sparse_attention(
 }
 
 impl Qwen3_5ModelBase {
+    fn select_sparse_blocks_for_sub_block(
+        &self,
+        sub_block_indexer_queries: &IndexerQueries,
+        sub_block_keys: &MlxArray,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<(MlxArray, MlxArray, MlxArray, i32), TextExecutionError> {
+        let compress_ratio = architecture.indexer_compress_ratio as i32;
+        let kept_block_count = architecture.indexer_selected_block_count() as i32;
+        let (query_ends, complete_counts) =
+            self.query_ends_and_complete_counts(sub_block_indexer_queries, compress_ratio)?;
+        let kept_blocks = self.highest_scoring_blocks(
+            sub_block_indexer_queries,
+            sub_block_keys,
+            &complete_counts,
+            kept_block_count,
+            architecture,
+        )?;
+        Ok((query_ends, complete_counts, kept_blocks, compress_ratio))
+    }
+
+    /// Runs 2-launch in-place block-indexed sparse GQA SDPA directly over
+    /// contiguous `key_slab` and `value_slab`, avoiding block sorting and
+    /// per-query K/V copies to DRAM. Returns `Ok(None)` when the kernel or
+    /// its preconditions are unavailable.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn try_in_place_sparse_attention(
+        &self,
+        sub_block_queries: &MlxArray,
+        kv_slabs: (&MlxArray, &MlxArray),
+        sub_block_indexer_queries: &IndexerQueries,
+        sub_block_keys: &MlxArray,
+        attention_scale: f32,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<Option<MlxArray>, TextExecutionError> {
+        let Some(sparse_kernels) = self.optional_accelerators.sparse_attention_kernels.as_ref()
+        else {
+            return Ok(None);
+        };
+        let (query_ends, complete_counts, kept_blocks, compress_ratio) = self
+            .select_sparse_blocks_for_sub_block(
+                sub_block_indexer_queries,
+                sub_block_keys,
+                architecture,
+            )?;
+        Ok(sparse_kernels.sparse_block_sdpa(
+            &self.runtime,
+            &super::sparse_attention_kernels::SparseBlockSdpaInputs {
+                queries: sub_block_queries,
+                key_slab: kv_slabs.0,
+                value_slab: kv_slabs.1,
+                kept_blocks: &kept_blocks,
+                query_ends: &query_ends,
+                complete_counts: &complete_counts,
+                compress_ratio,
+                attention_scale,
+            },
+        )?)
+    }
+
     /// Runs exact gathered QSA over `sub_block_queries` (`[1, q_heads, Q, D]`)
     /// when all `Q` queries are strictly past the indexer budget.
     #[allow(clippy::too_many_arguments)]
@@ -70,17 +126,12 @@ impl Qwen3_5ModelBase {
         attention_scale: f32,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<MlxArray, TextExecutionError> {
-        let compress_ratio = architecture.indexer_compress_ratio as i32;
-        let kept_block_count = architecture.indexer_selected_block_count() as i32;
-        let (query_ends, complete_counts) =
-            self.query_ends_and_complete_counts(sub_block_indexer_queries, compress_ratio)?;
-        let kept_blocks = self.highest_scoring_blocks(
-            sub_block_indexer_queries,
-            sub_block_keys,
-            &complete_counts,
-            kept_block_count,
-            architecture,
-        )?;
+        let (query_ends, complete_counts, kept_blocks, compress_ratio) = self
+            .select_sparse_blocks_for_sub_block(
+                sub_block_indexer_queries,
+                sub_block_keys,
+                architecture,
+            )?;
         let block_token_indices = sorted_kept_block_token_indices(
             &self.runtime,
             &kept_blocks,

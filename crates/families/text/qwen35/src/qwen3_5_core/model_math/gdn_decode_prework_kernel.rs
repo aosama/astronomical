@@ -323,39 +323,16 @@ fn prework_template_arguments(
     token_count: i32,
     activation_dtype: MlxDtype,
 ) -> Vec<MlxMetalKernelTemplateArgument> {
+    use model_primitives::metal_kernel_template::{dtype, integer};
     vec![
-        MlxMetalKernelTemplateArgument::Dtype {
-            name: "T",
-            dtype: activation_dtype,
-        },
-        MlxMetalKernelTemplateArgument::Integer {
-            name: "HK",
-            integer_template_argument: key_head_count,
-        },
-        MlxMetalKernelTemplateArgument::Integer {
-            name: "HV",
-            integer_template_argument: value_head_count,
-        },
-        MlxMetalKernelTemplateArgument::Integer {
-            name: "DK",
-            integer_template_argument: head_dimension,
-        },
-        MlxMetalKernelTemplateArgument::Integer {
-            name: "DV",
-            integer_template_argument: head_dimension,
-        },
-        MlxMetalKernelTemplateArgument::Integer {
-            name: "NKEEP",
-            integer_template_argument: KEPT_STATE_ROW_COUNT,
-        },
-        MlxMetalKernelTemplateArgument::Integer {
-            name: "C",
-            integer_template_argument: convolution_dimension,
-        },
-        MlxMetalKernelTemplateArgument::Integer {
-            name: "S",
-            integer_template_argument: token_count,
-        },
+        dtype("T", activation_dtype),
+        integer("HK", key_head_count),
+        integer("HV", value_head_count),
+        integer("DK", head_dimension),
+        integer("DV", head_dimension),
+        integer("NKEEP", KEPT_STATE_ROW_COUNT),
+        integer("C", convolution_dimension),
+        integer("S", token_count),
     ]
 }
 

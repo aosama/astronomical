@@ -56,6 +56,10 @@ impl TextServingModel for Qwen3_5ModelBase {
         Qwen3_5ModelBase::astro_decoder_state_cache_layout(self)
     }
 
+    fn astro_ssd_prompt_cache_persistence_layout(&self) -> &AstroDecoderStateCacheLayout {
+        Qwen3_5ModelBase::astro_ssd_prompt_cache_persistence_layout(self)
+    }
+
     fn select_highest_logit_token(
         &self,
         final_position_logits: &MlxArray,
@@ -97,6 +101,14 @@ macro_rules! serve_text_from_wrapped_model_base {
 
             fn astro_decoder_state_cache_layout(&self) -> &$crate::AstroDecoderStateCacheLayout {
                 ::text_generation::model::TextServingModel::astro_decoder_state_cache_layout(
+                    &**self,
+                )
+            }
+
+            fn astro_ssd_prompt_cache_persistence_layout(
+                &self,
+            ) -> &$crate::AstroDecoderStateCacheLayout {
+                ::text_generation::model::TextServingModel::astro_ssd_prompt_cache_persistence_layout(
                     &**self,
                 )
             }

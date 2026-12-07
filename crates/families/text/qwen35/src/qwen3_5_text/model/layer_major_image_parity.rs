@@ -13,7 +13,7 @@ use mlx_bridge::MlxArray;
 
 use super::Qwen3_5Model;
 use super::layer_major_checkpoint_parity::{
-    PublishedBoundarySnapshot, planned_spans, push_final_state_boundary,
+    PublishedBoundarySnapshot, planned_spans, push_span_checkpoints_and_final_boundary,
 };
 use super::layer_major_prefill::{
     LayerMajorPrefillRequest, LayerMajorSpan, LayerMajorVisualInputs,
@@ -120,7 +120,7 @@ impl Qwen3_5Model {
                     description: "a planned span starts beyond the u32 range",
                 })?;
             let span_token_ids = &group_token_ids[span.start_token..span.end_token];
-            if span.interior_boundary_tokens.is_empty() {
+            let span_checkpoints = if span.interior_boundary_tokens.is_empty() {
                 consumed_image_embedding_count += self
                     .prefill_chunk_with_visual_embeddings_and_performance_attribution(
                         span_token_ids,
@@ -131,6 +131,7 @@ impl Qwen3_5Model {
                         image_inputs.image_pad_token_id,
                         &mut performance_attribution,
                     )?;
+                Vec::new()
             } else {
                 let checkpoint_outcome = self
                     .prefill_chunk_with_visual_embeddings_and_boundary_checkpoints_with_performance_attribution(
@@ -146,17 +147,15 @@ impl Qwen3_5Model {
                     )?;
                 consumed_image_embedding_count +=
                     checkpoint_outcome.consumed_visual_embedding_count;
-                for mut boundary_checkpoint in checkpoint_outcome.boundary_checkpoints {
-                    boundary_checkpoint.completed_prefill_chunk_tokens += span.start_token;
-                    boundary_checkpoints.push(boundary_checkpoint);
-                }
-            }
-            push_final_state_boundary(
+                checkpoint_outcome.boundary_checkpoints
+            };
+            push_span_checkpoints_and_final_boundary(
                 self.runtime(),
-                &mut boundary_checkpoints,
-                span.end_token,
+                span,
+                span_checkpoints,
                 block_token_count,
                 request_decoder_state,
+                &mut boundary_checkpoints,
             )?;
         }
         Ok((

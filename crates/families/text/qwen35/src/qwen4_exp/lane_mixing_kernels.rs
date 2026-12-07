@@ -29,6 +29,9 @@ use mlx_bridge::{
     MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput, MlxMetalKernelTemplateArgument,
 };
 use model_primitives::metal_kernel_declaration::{declare_metal_kernel, float_define};
+use model_primitives::metal_kernel_template::{
+    dtype as dtype_template_argument, integer as integer_template_argument,
+};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use crate::metal_kernels::{
@@ -80,13 +83,13 @@ impl LaneMixingKernels {
             return Ok(None);
         }
         let (gate, read_lanes, write_back) = declare_core_lane_kernels(lane_count)?;
-        let (
+        let [
             grouped_rms_norm,
             precise_sigmoid_gate,
             dilated_depthwise_conv1d_silu,
             indexer_block_scores,
             sparse_attention_mask,
-        ) = declare_auxiliary_qwen4_kernels(rms_norm_epsilon)?;
+        ] = declare_auxiliary_qwen4_kernels(rms_norm_epsilon)?;
         Ok(Some(Self {
             gate,
             read_lanes,
@@ -487,10 +490,7 @@ fn only_output(mut outputs: Vec<MlxArray>) -> Result<MlxArray, MlxRuntimeError> 
 }
 
 fn bfloat16_template_argument() -> MlxMetalKernelTemplateArgument {
-    MlxMetalKernelTemplateArgument::Dtype {
-        name: "T",
-        dtype: MlxDtype::BFloat16,
-    }
+    dtype_template_argument("T", MlxDtype::BFloat16)
 }
 
 fn declare_core_lane_kernels(
@@ -508,17 +508,8 @@ fn declare_core_lane_kernels(
 
 fn declare_auxiliary_qwen4_kernels(
     rms_norm_epsilon: f32,
-) -> Result<
-    (
-        MlxMetalKernel,
-        MlxMetalKernel,
-        MlxMetalKernel,
-        MlxMetalKernel,
-        MlxMetalKernel,
-    ),
-    MlxRuntimeError,
-> {
-    Ok((
+) -> Result<[MlxMetalKernel; 5], MlxRuntimeError> {
+    Ok([
         declare_metal_kernel(
             &ASTRO_FAMILY_QWEN35_GROUPED_RMS_NORM,
             &[float_define("EPSILON", rms_norm_epsilon)],
@@ -527,7 +518,7 @@ fn declare_auxiliary_qwen4_kernels(
         declare_metal_kernel(&ASTRO_FAMILY_QWEN35_DILATED_DEPTHWISE_CONV1D_SILU, &[])?,
         declare_metal_kernel(&ASTRO_FAMILY_QWEN35_INDEXER_BLOCK_SCORES, &[])?,
         declare_metal_kernel(&ASTRO_FAMILY_QWEN35_SPARSE_ATTENTION_MASK, &[])?,
-    ))
+    ])
 }
 
 fn sparse_mask_bitset_words(key_count: i32, compress_ratio: i32) -> Option<i32> {
@@ -544,16 +535,6 @@ fn sparse_mask_bitset_words(key_count: i32, compress_ratio: i32) -> Option<i32> 
         Some(MAX_SPARSE_MASK_BITSET_WORDS)
     } else {
         None
-    }
-}
-
-fn integer_template_argument(
-    name: &'static str,
-    integer_value: i32,
-) -> MlxMetalKernelTemplateArgument {
-    MlxMetalKernelTemplateArgument::Integer {
-        name,
-        integer_template_argument: integer_value,
     }
 }
 

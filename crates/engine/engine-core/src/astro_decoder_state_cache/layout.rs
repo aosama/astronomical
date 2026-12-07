@@ -34,6 +34,18 @@ impl AstroDecoderStateCacheTensorDtype {
         }
     }
 
+    /// Parses a safetensors dtype label into the matching storage contract dtype.
+    #[must_use]
+    pub fn from_safetensors_dtype_name(safetensors_dtype_name: &str) -> Option<Self> {
+        match safetensors_dtype_name {
+            "F16" => Some(Self::Float16),
+            "BF16" => Some(Self::BFloat16),
+            "F32" => Some(Self::Float32),
+            "I32" => Some(Self::Int32),
+            _ => None,
+        }
+    }
+
     /// Returns the exact MLX execution dtype represented by this storage contract.
     #[cfg(feature = "direct-mlx")]
     #[must_use]
@@ -233,6 +245,11 @@ pub enum AstroDecoderStateCacheLayerLayout {
         values: AstroDecoderStateCacheTensorLayout,
         window_size: usize,
     },
+    /// Single token-sliceable state tensor persisted in every sequence block
+    /// (for family-owned per-token state such as sparse-attention indexer keys).
+    SequenceTensor {
+        tensor: AstroDecoderStateCacheTensorLayout,
+    },
     /// Fixed state restored only from the newest complete prompt boundary.
     RecurrentTensor {
         tensor: AstroDecoderStateCacheTensorLayout,
@@ -256,6 +273,12 @@ impl AstroDecoderStateCacheLayerLayout {
             values,
             capacity_growth_tokens,
         }
+    }
+
+    /// Defines one token-sliceable per-block state tensor.
+    #[must_use]
+    pub fn sequence_tensor(tensor: AstroDecoderStateCacheTensorLayout) -> Self {
+        Self::SequenceTensor { tensor }
     }
 
     /// Defines one complete-boundary state tensor.
@@ -361,27 +384,18 @@ fn validate_layer_layout(
             values,
             window_size,
         } => {
-            if *window_size == 0 {
-                return Err(AstroDecoderStateCacheLayoutError::ZeroRotatingWindowSize {
-                    layer_index,
-                });
-            }
-            validate_boundary_tensor(keys, layer_index, layer_tensor_role_names)?;
-            validate_boundary_tensor(values, layer_index, layer_tensor_role_names)?;
-            if keys.dimensions != values.dimensions
-                || keys.dimensions.get(2).copied() != Some(*window_size)
-            {
-                return Err(
-                    AstroDecoderStateCacheLayoutError::AttentionTensorContractMismatch {
-                        layer_index,
-                    },
-                );
-            }
-            *boundary_tensor_count = boundary_tensor_count.saturating_add(2);
-            for counter_layout in super::rotating_layout::rotating_window_counter_layouts() {
-                validate_boundary_tensor(&counter_layout, layer_index, layer_tensor_role_names)?;
-                *boundary_tensor_count = boundary_tensor_count.saturating_add(1);
-            }
+            validate_rotating_window_attention_layer(
+                keys,
+                values,
+                *window_size,
+                layer_index,
+                layer_tensor_role_names,
+                boundary_tensor_count,
+            )?;
+        }
+        AstroDecoderStateCacheLayerLayout::SequenceTensor { tensor } => {
+            validate_sequence_tensor(tensor, layer_index, layer_tensor_role_names)?;
+            *sequence_tensor_count = sequence_tensor_count.saturating_add(1);
         }
         AstroDecoderStateCacheLayerLayout::RecurrentTensor { tensor } => {
             validate_boundary_tensor(tensor, layer_index, layer_tensor_role_names)?;
@@ -401,6 +415,33 @@ fn validate_layer_layout(
                 )?;
             }
         }
+    }
+    Ok(())
+}
+
+fn validate_rotating_window_attention_layer(
+    keys: &AstroDecoderStateCacheTensorLayout,
+    values: &AstroDecoderStateCacheTensorLayout,
+    window_size: usize,
+    layer_index: usize,
+    layer_tensor_role_names: &mut HashSet<String>,
+    boundary_tensor_count: &mut usize,
+) -> Result<(), AstroDecoderStateCacheLayoutError> {
+    if window_size == 0 {
+        return Err(AstroDecoderStateCacheLayoutError::ZeroRotatingWindowSize { layer_index });
+    }
+    validate_boundary_tensor(keys, layer_index, layer_tensor_role_names)?;
+    validate_boundary_tensor(values, layer_index, layer_tensor_role_names)?;
+    if keys.dimensions != values.dimensions || keys.dimensions.get(2).copied() != Some(window_size)
+    {
+        return Err(
+            AstroDecoderStateCacheLayoutError::AttentionTensorContractMismatch { layer_index },
+        );
+    }
+    *boundary_tensor_count = boundary_tensor_count.saturating_add(2);
+    for counter_layout in super::rotating_layout::rotating_window_counter_layouts() {
+        validate_boundary_tensor(&counter_layout, layer_index, layer_tensor_role_names)?;
+        *boundary_tensor_count = boundary_tensor_count.saturating_add(1);
     }
     Ok(())
 }

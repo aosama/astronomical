@@ -1,0 +1,161 @@
+use mlx_bridge::MlxDtype;
+use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+use serial_test::file_serial;
+
+use super::{
+    SparseAttentionKernels, SparseBlockSdpaInputs, proven_sparse_attention_kernels,
+    should_use_in_place_sparse_attention,
+};
+
+fn test_runtime() -> MlxRuntime {
+    let limits = MlxMemoryLimits::new(2 * 1_073_741_824, 256 * 1_048_576).expect("valid limits");
+    MlxRuntime::initialize(limits).expect("MLX runtime initializes")
+}
+
+#[test]
+fn should_gate_in_place_sparse_attention_at_exact_crossover_boundaries() {
+    // 512 kept blocks * compress_ratio 4 = 2048 budget; 2x budget = 4096.
+    assert!(!should_use_in_place_sparse_attention(1, 4096, 512, 4));
+    assert!(should_use_in_place_sparse_attention(1, 4097, 512, 4));
+    assert!(!should_use_in_place_sparse_attention(3, 4095, 512, 4));
+    assert!(should_use_in_place_sparse_attention(3, 4096, 512, 4));
+    assert!(should_use_in_place_sparse_attention(16, 4096, 512, 4));
+    assert!(!should_use_in_place_sparse_attention(0, 16000, 512, 4));
+    assert!(!should_use_in_place_sparse_attention(17, 16000, 512, 4));
+    assert!(!should_use_in_place_sparse_attention(3, 16000, 0, 4));
+    assert!(!should_use_in_place_sparse_attention(3, 16000, 512, 0));
+}
+
+#[test]
+#[file_serial]
+fn should_prove_sparse_attention_kernels_on_gpu() {
+    let runtime = test_runtime();
+    let proven = proven_sparse_attention_kernels(&runtime).expect("proof should run");
+    assert!(
+        proven.is_some(),
+        "sparse attention decode kernels should match MLX reference on GPU"
+    );
+}
+
+#[test]
+#[file_serial]
+fn should_return_none_when_sparse_attention_kernel_preconditions_fail() {
+    let runtime = test_runtime();
+    let kernels = SparseAttentionKernels::declare().expect("kernels declare");
+    let f32_queries = runtime.zeros(&[1, 4, 2, 64], MlxDtype::Float32).unwrap();
+    let bf16_keys = runtime.zeros(&[1, 1, 8, 64], MlxDtype::BFloat16).unwrap();
+    let complete_counts = runtime.array_from_i32(&[4, 4], &[2]).unwrap();
+    let rejected_dtype = kernels
+        .indexer_block_scores_direct(
+            &runtime,
+            &f32_queries,
+            &bf16_keys,
+            &complete_counts,
+            8,
+            0.125,
+        )
+        .expect("dtype mismatch returns Ok(None)");
+    assert!(rejected_dtype.is_none());
+
+    let too_many_queries = runtime.zeros(&[1, 4, 5, 64], MlxDtype::BFloat16).unwrap();
+    let five_counts = runtime.array_from_i32(&[4; 5], &[5]).unwrap();
+    let rejected_q = kernels
+        .indexer_block_scores_direct(
+            &runtime,
+            &too_many_queries,
+            &bf16_keys,
+            &five_counts,
+            8,
+            0.125,
+        )
+        .expect("Q > 4 returns Ok(None) so MLX GEMM handles wide queries");
+    assert!(rejected_q.is_none());
+
+    let bad_sdpa = kernels
+        .sparse_block_sdpa(
+            &runtime,
+            &SparseBlockSdpaInputs {
+                queries: &f32_queries,
+                key_slab: &bf16_keys,
+                value_slab: &bf16_keys,
+                kept_blocks: &runtime.zeros(&[1, 2, 4], MlxDtype::UInt32).unwrap(),
+                query_ends: &complete_counts,
+                complete_counts: &complete_counts,
+                compress_ratio: 4,
+                attention_scale: 0.125,
+            },
+        )
+        .expect("mismatched SDPA inputs return Ok(None)");
+    assert!(bad_sdpa.is_none());
+}
+
+#[test]
+#[file_serial]
+fn should_handle_non_divisible_kept_block_count_with_idle_upper_splits() {
+    let runtime = test_runtime();
+    let kernels = SparseAttentionKernels::declare().expect("kernels declare");
+    // 33 kept blocks triggers SPLIT_K=16 with blocks_per_split=3, so splits 11..15
+    // have block_start >= kept_block_count and must contribute zero without underflow.
+    let queries = super::deterministic_proof_bf16(&runtime, &[1, 4, 1, 64], 0.5).unwrap();
+    let key_slab = super::deterministic_proof_bf16(&runtime, &[1, 2, 160, 64], 1.7).unwrap();
+    let value_slab = super::deterministic_proof_bf16(&runtime, &[1, 2, 160, 64], 2.9).unwrap();
+    let kept_ids: Vec<i32> = (0..33).map(|block_index| 35 - block_index).collect();
+    let kept_blocks = runtime
+        .astype(
+            &runtime.array_from_i32(&kept_ids, &[1, 1, 33]).unwrap(),
+            MlxDtype::UInt32,
+        )
+        .unwrap();
+    let query_ends = runtime.array_from_i32(&[144], &[1]).unwrap();
+    let complete_counts = runtime.array_from_i32(&[36], &[1]).unwrap();
+    let scale = (64.0_f32).sqrt().recip();
+    let fused = kernels
+        .sparse_block_sdpa(
+            &runtime,
+            &SparseBlockSdpaInputs {
+                queries: &queries,
+                key_slab: &key_slab,
+                value_slab: &value_slab,
+                kept_blocks: &kept_blocks,
+                query_ends: &query_ends,
+                complete_counts: &complete_counts,
+                compress_ratio: 4,
+                attention_scale: scale,
+            },
+        )
+        .expect("kernel launches")
+        .expect("geometry accepted");
+    let mut mask_values = vec![0.0_f32; 144];
+    for &block_id in &kept_ids {
+        for sub in 0..4 {
+            mask_values[(block_id * 4 + sub) as usize] = 1.0;
+        }
+    }
+    let zero = runtime.zeros(&[1], MlxDtype::Float32).unwrap();
+    let mask = runtime
+        .greater(
+            &runtime
+                .array_from_f32(&mask_values, &[1, 1, 1, 144])
+                .unwrap(),
+            &zero,
+        )
+        .unwrap();
+    let active_keys = runtime
+        .slice(&key_slab, &[0, 0, 0, 0], &[1, 2, 144, 64], &[1, 1, 1, 1])
+        .unwrap();
+    let active_values = runtime
+        .slice(&value_slab, &[0, 0, 0, 0], &[1, 2, 144, 64], &[1, 1, 1, 1])
+        .unwrap();
+    let reference = runtime
+        .masked_scaled_dot_product_attention(&queries, &active_keys, &active_values, scale, &mask)
+        .unwrap();
+    let fused_f32 = runtime.astype(&fused, MlxDtype::Float32).unwrap();
+    let reference_f32 = runtime.astype(&reference, MlxDtype::Float32).unwrap();
+    runtime
+        .evaluate_arrays(&[&fused_f32, &reference_f32])
+        .unwrap();
+    assert!(
+        super::float_arrays_agree(&fused_f32, &reference_f32, 1e-3).unwrap(),
+        "non-divisible kept_block_count=33 with SPLIT_K=16 must match dense masked SDPA"
+    );
+}

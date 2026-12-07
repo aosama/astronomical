@@ -185,11 +185,7 @@ impl super::Qwen3_5Model {
         };
         match receiver.recv() {
             Ok(Ok(prepared_span)) => {
-                let initial_context = self.initial_ngram_context();
-                let qwen4_state = crate::qwen4_exp::request_state::Qwen4ExpRequestState::installed(
-                    request_decoder_state,
-                    &initial_context,
-                )?;
+                let qwen4_state = self.installed_qwen4_exp_state(request_decoder_state)?;
                 qwen4_state
                     .prefetched_ngram_buffers
                     .push_back(prepared_span);

@@ -11,14 +11,13 @@
 //! expression evaluated on bfloat16, and the multiply and add each run on
 //! bfloat16 operands as MLX's compiled graph does.
 
-use mlx_bridge::{
-    MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput, MlxMetalKernelTemplateArgument,
-};
+use mlx_bridge::{MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use crate::metal_kernels::ASTRO_FAMILY_QWEN35_SORTED_EXPERT_SHARED_COMBINATION;
 use crate::sparse_experts::SORTED_EXPERT_REDUCTION_THREADS_PER_THREADGROUP;
 use model_primitives::metal_kernel_declaration::declare_metal_kernel;
+use model_primitives::metal_kernel_template::{dtype, integer};
 
 const COMBINATION_OPERATION: &str = "combine sorted and shared experts";
 
@@ -111,18 +110,9 @@ pub fn qwen3_5_sorted_expert_shared_combination(
             1,
         ],
         &[
-            MlxMetalKernelTemplateArgument::Dtype {
-                name: "OutputT",
-                dtype: MlxDtype::BFloat16,
-            },
-            MlxMetalKernelTemplateArgument::Integer {
-                name: "selected_expert_count",
-                integer_template_argument: geometry.selected_expert_count,
-            },
-            MlxMetalKernelTemplateArgument::Integer {
-                name: "output_dimension",
-                integer_template_argument: geometry.output_dimension,
-            },
+            dtype("OutputT", MlxDtype::BFloat16),
+            integer("selected_expert_count", geometry.selected_expert_count),
+            integer("output_dimension", geometry.output_dimension),
         ],
     )?;
     kernel_outputs

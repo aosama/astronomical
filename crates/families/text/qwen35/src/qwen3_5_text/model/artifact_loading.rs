@@ -118,6 +118,16 @@ impl Qwen3_5Model {
             pager_layer_plans(bound_sources.expert_pager.as_ref()),
             performance_attribution,
         )?;
+        let astro_ssd_prompt_cache_persistence_layout =
+            crate::qwen4_exp::persistence::persistence_layout_from_live_layout(
+                &bound_sources.config,
+                &astro_decoder_state_cache_layout,
+            )
+            .map_err(|layout_error| {
+                TextExecutionError::InvalidAstroDecoderStateCacheLayout {
+                    description: layout_error.to_string(),
+                }
+            })?;
         let ngram_table = ngram_table_from_bound_weights(
             ngram_table_shards,
             &bound_sources.config,
@@ -146,6 +156,7 @@ impl Qwen3_5Model {
             LoadedModelStages {
                 bound_sources,
                 astro_decoder_state_cache_layout,
+                astro_ssd_prompt_cache_persistence_layout,
                 ngram_table,
                 startup_kernels,
                 streaming_expert_budget,
@@ -205,6 +216,7 @@ impl Qwen3_5Model {
         let LoadedModelStages {
             bound_sources,
             astro_decoder_state_cache_layout,
+            astro_ssd_prompt_cache_persistence_layout,
             ngram_table,
             startup_kernels,
             streaming_expert_budget,
@@ -219,6 +231,7 @@ impl Qwen3_5Model {
             runtime,
             config: bound_sources.config,
             astro_decoder_state_cache_layout,
+            astro_ssd_prompt_cache_persistence_layout,
             weights: bound_sources.weights,
             disk_embedding_rows: bound_sources.disk_embedding_rows,
             ngram_table: ngram_table.map(std::sync::Arc::new),
@@ -281,6 +294,7 @@ struct StartupKernelResources {
 struct LoadedModelStages {
     bound_sources: BoundModelSources,
     astro_decoder_state_cache_layout: crate::AstroDecoderStateCacheLayout,
+    astro_ssd_prompt_cache_persistence_layout: crate::AstroDecoderStateCacheLayout,
     ngram_table: Option<NgramTable>,
     startup_kernels: StartupKernelResources,
     streaming_expert_budget: StreamingExpertBudgetOutcome,

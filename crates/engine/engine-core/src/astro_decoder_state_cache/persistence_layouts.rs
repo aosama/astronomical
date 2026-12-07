@@ -60,30 +60,29 @@ fn collect_layer_tensors(
             }
         }
         AstroDecoderStateCacheLayerLayout::RotatingWindowAttention { keys, values, .. } => {
-            if !include_sequence_tensors {
-                push_tensor(persisted_tensor_layouts, decoder_layer_index, keys.clone());
-                push_tensor(
-                    persisted_tensor_layouts,
-                    decoder_layer_index,
-                    values.clone(),
-                );
-                for counter_layout in super::rotating_layout::rotating_window_counter_layouts() {
-                    push_tensor(
-                        persisted_tensor_layouts,
-                        decoder_layer_index,
-                        counter_layout,
-                    );
-                }
-            }
+            push_rotating_window_tensors(
+                persisted_tensor_layouts,
+                decoder_layer_index,
+                include_sequence_tensors,
+                keys,
+                values,
+            );
+        }
+        AstroDecoderStateCacheLayerLayout::SequenceTensor { tensor } => {
+            push_tensor_if(
+                persisted_tensor_layouts,
+                decoder_layer_index,
+                include_sequence_tensors,
+                tensor,
+            );
         }
         AstroDecoderStateCacheLayerLayout::RecurrentTensor { tensor } => {
-            if !include_sequence_tensors {
-                push_tensor(
-                    persisted_tensor_layouts,
-                    decoder_layer_index,
-                    tensor.clone(),
-                );
-            }
+            push_tensor_if(
+                persisted_tensor_layouts,
+                decoder_layer_index,
+                !include_sequence_tensors,
+                tensor,
+            );
         }
         AstroDecoderStateCacheLayerLayout::Composite { components } => {
             for component_layout in components {
@@ -95,6 +94,46 @@ fn collect_layer_tensors(
                 );
             }
         }
+    }
+}
+
+fn push_rotating_window_tensors(
+    persisted_tensor_layouts: &mut Vec<AstroDecoderStateCachePersistedTensorLayout>,
+    decoder_layer_index: usize,
+    include_sequence_tensors: bool,
+    keys: &super::layout::AstroDecoderStateCacheTensorLayout,
+    values: &super::layout::AstroDecoderStateCacheTensorLayout,
+) {
+    if include_sequence_tensors {
+        return;
+    }
+    push_tensor(persisted_tensor_layouts, decoder_layer_index, keys.clone());
+    push_tensor(
+        persisted_tensor_layouts,
+        decoder_layer_index,
+        values.clone(),
+    );
+    for counter_layout in super::rotating_layout::rotating_window_counter_layouts() {
+        push_tensor(
+            persisted_tensor_layouts,
+            decoder_layer_index,
+            counter_layout,
+        );
+    }
+}
+
+fn push_tensor_if(
+    persisted_tensor_layouts: &mut Vec<AstroDecoderStateCachePersistedTensorLayout>,
+    decoder_layer_index: usize,
+    should_include: bool,
+    tensor_layout: &super::layout::AstroDecoderStateCacheTensorLayout,
+) {
+    if should_include {
+        push_tensor(
+            persisted_tensor_layouts,
+            decoder_layer_index,
+            tensor_layout.clone(),
+        );
     }
 }
 

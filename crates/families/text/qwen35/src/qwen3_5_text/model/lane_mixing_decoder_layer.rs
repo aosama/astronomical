@@ -60,9 +60,13 @@ impl Qwen3_5TextModel {
                 })?;
         let lane_connections = &flash_next.lane_connections;
         let lanes = match &flash_next.ngram_layer {
-            Some(ngram_layer) => {
-                self.add_ngram_contribution(lanes, ngram_layer, request_state, &architecture)?
-            }
+            Some(ngram_layer) => self.add_ngram_contribution(
+                lanes,
+                ngram_layer,
+                request_state,
+                &architecture,
+                inputs.boundary_checkpoint_collector.as_deref_mut(),
+            )?,
             None => lanes.retain()?,
         };
         let attention_read = self.read_lanes_for_block(
