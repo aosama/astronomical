@@ -4,34 +4,37 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.154</title>
-            <pubDate>Mon, 07 Dec 2026 12:29:39 -0500</pubDate>
-            <sparkle:version>2859</sparkle:version>
-            <sparkle:shortVersionString>0.2.154</sparkle:shortVersionString>
+            <title>0.2.155</title>
+            <pubDate>Mon, 07 Dec 2026 15:09:49 -0500</pubDate>
+            <sparkle:version>2863</sparkle:version>
+            <sparkle:shortVersionString>0.2.155</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.154).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.155).
 
 ## What's Changed
 
-### Bug Fixes
-- **Qwen 4 wide context-copy draft rewind (#3057, fixes #3056):** Fixed a worker crash on Qwen 4 models (`Qwen4-35B-A3B-oQ4e-mtp`) when a 16-row wide context-copy draft was only partially accepted over Qwen 4's 9-row n-gram convolution window. The engine now retains the full convolution input only during wide drafted verification passes and slices the exact rewound window for any kept prefix.
+- **Qwen 4 & Flash-Next `astro_ssd_prompt_cache` support (#3063, closes #3062):** Persists per-layer sparse-attention indexer keys (`qwen4.indexer_keys`) in sequence blocks and n-gram dilated convolution windows plus recent token history (`qwen4.ngram_convolution_window`, `qwen4.ngram_context`) at every prompt boundary across chunked, layer-major, and visual prefill paths, enabling multi-turn prompt reuse on Qwen 4 and Flash-Next models.
+- **In-place sparse attention Metal kernels (`sparse_attention_decode`) for Qwen 4 & Flash-Next (#3063):** Adds direct bfloat16-to-float32 indexer block scoring (`Q <= 4`) and 2-launch split-K in-place block-indexed sparse GQA SDPA reading contiguous K/V slabs directly without sorting or DRAM gather copies, verified at load time on the GPU against composed MLX steps.
+- **`astro_ssd_prompt_cache` `Int32` block-format validation fix (#3063):** Derives safetensors scalar byte widths from `AstroDecoderStateCacheTensorDtype::from_safetensors_dtype_name` so non-empty `Int32` tensors validate accurately.
+- **Duplication reduction (#3063):** Consolidates Metal kernel template-argument builders onto `model_primitives::metal_kernel_template`, unifies gated-delta fallback and parity helpers, and lowers both production and test duplication baselines.
 
-### Release & Tooling
-- **Release and CI workflow improvements (#3054, #3055):** Added typed change gates (`model-loading-changed`, `app-store-packaging-changed`, `pre-push-plan`) and catalog-test CI classification.
+## Contributors
 
-## Compatibility
+Thank you to `@aosama` for opening #3062.
 
-- Requires Apple Silicon macOS (macOS 14.0+, `arm64`).
-- Preserves existing downloaded models, `astro_ssd_prompt_cache`, conversations, and user settings.
-- Distributed as a Developer ID-signed and Apple-notarized disk image (`Astronomical-0.2.154-macOS-arm64.dmg`) with a Sparkle Ed25519-signed update feed.
+## Compatibility & Distribution
+
+- macOS 14.0 or later on Apple Silicon (`arm64`).
+- Existing configuration, installed models, conversations, and `astro_ssd_prompt_cache` state are preserved across the update.
+- Signed with Developer ID Application (Hardened Runtime and timestamps), notarized and stapled with Apple's notary service, and distributed via GitHub Releases and the signed Sparkle update feed.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.154/Astronomical-0.2.154-macOS-arm64.dmg" length="30156555" type="application/octet-stream" sparkle:edSignature="13ELbVM3cM3s1b5JgEsr4+wwcD9PjbNkKOo42DECj8BSenaMt6V2cLZNGAQaQfIJwQtxJN+TddBbykgA6vsdAg=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.155/Astronomical-0.2.155-macOS-arm64.dmg" length="30164862" type="application/octet-stream" sparkle:edSignature="NC8ZQ5TWJe68RGjTyPJjIbcda7ItFo0YMSLtROn7RUWWZoZMcUsoBhFvVURruREvsXoUH7/M4Amc3ipbYALZAg=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: 15rNzfzZbpwGr0bPsQLKwJMFpSdD9SaXtWYm96GmqRqtSHV6FPzgn7YXoc2LcqHsotYD81T00kIXC5E/cuZQDQ==
-length: 2383
+edSignature: teR3Yll+RVBIFH9E7ZZ4BlTw83yI1DtySBJjHuArc/LBjqIp4g1VHS6vADRpPme/61ueaKy2hz661zEMvSseAg==
+length: 3189
 -->
