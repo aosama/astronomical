@@ -168,3 +168,81 @@ fn should_refuse_keeping_no_row_more_rows_than_forwarded_or_a_block_past_the_win
         );
     }
 }
+
+/// Positive & boundary: a 16-row wide context-copy block over a 9-row n-gram
+/// window rewinds cleanly to any kept prefix (1, 5, 9, 12, 16) when the full
+/// `[window_before, forwarded_rows]` input was retained, and releases it.
+#[test]
+#[file_serial]
+fn should_rewind_a_wide_drafted_block_longer_than_the_ngram_window_using_retained_input() {
+    let runtime = test_runtime();
+    let forwarded_row_count = 16_i32;
+    let total_input_length = WINDOW_LENGTH + forwarded_row_count;
+    let full_input_values: Vec<f32> = (0..total_input_length).map(|row| row as f32).collect();
+    let before = state_before(&runtime);
+
+    for kept_row_count in [1_i32, 5, WINDOW_LENGTH, 12, forwarded_row_count] {
+        let mut state = Qwen4ExpRequestState::new(2, vec![7, 8]);
+        state.ngram_convolution_window = Some(window_of(&runtime, forwarded_row_count as f32));
+        state.last_drafted_convolution_input = Some(
+            runtime
+                .array_from_f32(&full_input_values, &[1, total_input_length, 1])
+                .expect("retained convolution input"),
+        );
+        state
+            .rewind_to_kept_drafted_rows(
+                &runtime,
+                &before,
+                vec![9, 9],
+                KeptDraftedRows {
+                    forwarded_row_count,
+                    kept_row_count,
+                    tokens_per_indexer_block: 4,
+                },
+            )
+            .expect("wide block rewind should succeed");
+        assert!(
+            state.last_drafted_convolution_input.is_none(),
+            "retained input must be released after rewind"
+        );
+        let expected_window: Vec<f32> = (kept_row_count..kept_row_count + WINDOW_LENGTH)
+            .map(|row| row as f32)
+            .collect();
+        let actual_window = state
+            .ngram_convolution_window
+            .expect("rewound window")
+            .to_vec_f32()
+            .expect("window values");
+        assert_eq!(actual_window, expected_window, "kept={kept_row_count}");
+    }
+}
+
+/// Negative: a retained convolution input whose sequence length does not match
+/// `window_length + forwarded_row_count` must fail closed.
+#[test]
+#[file_serial]
+fn should_reject_retained_convolution_input_with_mismatched_shape() {
+    let runtime = test_runtime();
+    let before = state_before(&runtime);
+    let mut state = Qwen4ExpRequestState::new(2, vec![7, 8]);
+    state.ngram_convolution_window = Some(window_of(&runtime, 16.0));
+    state.last_drafted_convolution_input = Some(window_of(&runtime, 0.0));
+
+    let error = state
+        .rewind_to_kept_drafted_rows(
+            &runtime,
+            &before,
+            vec![1, 2],
+            KeptDraftedRows {
+                forwarded_row_count: 16,
+                kept_row_count: 4,
+                tokens_per_indexer_block: 4,
+            },
+        )
+        .expect_err("mismatched retained input must fail closed");
+    assert!(
+        error
+            .to_string()
+            .contains("retained n-gram convolution input shape")
+    );
+}
