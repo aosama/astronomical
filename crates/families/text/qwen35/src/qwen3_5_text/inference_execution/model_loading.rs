@@ -128,6 +128,7 @@ fn load_and_materialize_streaming_model(
         model_directory,
         model_loading_performance_attribution,
     );
+    fuse_eligible_shared_input_projections(&mut model);
     host_bundled_dense_mtp_head(&mut model, model_directory);
     host_fused_moe_mtp_head(&mut model, fused_moe_head_load);
     host_draft_vocabulary(&mut model, model_directory);
@@ -356,13 +357,13 @@ fn finish_streaming_model_load(
     model.base.optional_accelerators.mtp_head = mtp_head_load?
         .map(Box::new)
         .map(crate::qwen3_5_core::model_math::mtp_head_kind::MtpHead::FlashNext);
-    let added_padding_bytes = enable_optional_decode_accelerators(&mut model);
+    enable_optional_decode_accelerators(&mut model);
     // The memory governor opened while the model loaded, before it had its
     // head. A head that drafts is 1.6 GB of core weights on Flash-Next;
     // left out, the `astro_expert_cache` was given that room too, and MLX
     // refused an ordinary expert read mid-reply (a multi-turn chat at a
     // 34 GB limit, four runs in eight). Opened again, the governor counts it.
-    if model.mtp_head().is_some() || added_padding_bytes > 0 {
+    if model.mtp_head().is_some() {
         model.open_memory_governor();
     }
     // Reply tokens of a model that streams experts look their routes up
@@ -376,12 +377,24 @@ fn finish_streaming_model_load(
     Ok(model)
 }
 
-fn enable_optional_decode_accelerators(model: &mut Qwen3_5Model) -> u64 {
+fn enable_optional_decode_accelerators(model: &mut Qwen3_5Model) {
     if model.base.enable_fused_lane_mixing() {
         tracing::info!("decode path: fused lane-mixing kernels");
     }
     if model.base.enable_fused_moe_decode() {
         tracing::info!("decode path: fused 1..16-row MoE decode/verify kernels");
+    }
+}
+
+/// Fuses eligible sibling dense projections on bound decoder layers after
+/// paired drafter registration so DFlash2 register-order conversion runs first
+/// on 4-bit/2-bit projections. Skipped whenever `dense_layer_streamer` owns
+/// layer residency, because `weights.decoder_layer_weights` holds lazy unused
+/// layer shells whose evaluation would materialize gigabytes of dead weights
+/// (#3042).
+fn fuse_eligible_shared_input_projections(model: &mut Qwen3_5Model) {
+    if !should_fuse_shared_input_projections(model.dense_layer_streamer.is_some()) {
+        return;
     }
     let fused_counts = model.base.fuse_shared_input_projections();
     if fused_counts.total() > 0 {
@@ -392,7 +405,16 @@ fn enable_optional_decode_accelerators(model: &mut Qwen3_5Model) -> u64 {
             "decode path: fused shared-input projections"
         );
     }
-    fused_counts.added_padding_bytes
+    if fused_counts.added_padding_bytes > 0 {
+        model.open_memory_governor();
+    }
+}
+
+/// Shared-input projection fusion mutates `weights.decoder_layer_weights`, so
+/// it is disabled whenever `dense_layer_streamer` owns layer residency (#3042).
+#[must_use]
+const fn should_fuse_shared_input_projections(has_dense_layer_streamer: bool) -> bool {
+    !has_dense_layer_streamer
 }
 
 /// Loads the streaming model from the validated artifact under the engine's
@@ -434,4 +456,15 @@ fn load_materialize_and_probe_streaming_model(
     model.begin_serving_session_observation();
     model.open_memory_governor();
     Ok(model)
+}
+
+#[cfg(test)]
+mod model_loading_tests {
+    use super::should_fuse_shared_input_projections;
+
+    #[test]
+    fn should_skip_shared_input_fusion_when_dense_layer_streamer_owns_layers() {
+        assert!(!should_fuse_shared_input_projections(true));
+        assert!(should_fuse_shared_input_projections(false));
+    }
 }

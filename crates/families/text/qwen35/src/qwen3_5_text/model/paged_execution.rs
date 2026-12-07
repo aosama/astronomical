@@ -123,19 +123,13 @@ impl Qwen3_5Model {
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
         let page_slot_indices = self.resolved_page_slots(page_slots)?;
-        if let Some(fused_kernels) = self.optional_accelerators.fused_moe_decode_kernels.as_ref()
-            && let Some(single_views) =
-                paged_expert_weights.retained_single_expert_views(&self.runtime)?
-            && let Some(fused_output) = fused_kernels.forward_from_precomputed_slots(
-                &self.runtime,
-                hidden_states,
-                mixture_of_experts_weights,
-                single_views,
-                &page_slot_indices,
-                selected_scores,
-                self.config.experts_per_token() as i32,
-            )?
-        {
+        if let Some(fused_output) = self.try_forward_paged_moe_fused(
+            hidden_states,
+            mixture_of_experts_weights,
+            paged_expert_weights,
+            &page_slot_indices,
+            selected_scores,
+        )? {
             return Ok(fused_output);
         }
         let routed_assignment_outputs = self.streamed_expert_assignment_outputs(
@@ -150,6 +144,43 @@ impl Qwen3_5Model {
             (&routed_assignment_outputs, selected_scores),
             should_use_compiled_elementwise_graphs,
         )
+    }
+
+    /// Runs the fused 1..16-row MoE decode/verify kernels on a paged expert
+    /// table. Guarded on row count before calling `retained_single_expert_views`
+    /// so streamed prefill chunks (`token_count > 16`) never trigger a blocking
+    /// `evaluate_arrays` sync for views that `forward_from_precomputed_slots`
+    /// would discard (#3042).
+    fn try_forward_paged_moe_fused(
+        &self,
+        hidden_states: &MlxArray,
+        mixture_of_experts_weights: &Qwen3_5MoEFeedForwardWeights,
+        paged_expert_weights: &Qwen3_5PagedExpertWeights,
+        page_slot_indices: &MlxArray,
+        selected_scores: &MlxArray,
+    ) -> Result<Option<MlxArray>, TextExecutionError> {
+        let token_count = hidden_states.shape().get(1).copied().unwrap_or(0);
+        if !is_paged_row_count_eligible_for_fused_moe(token_count) {
+            return Ok(None);
+        }
+        let Some(fused_kernels) = self.optional_accelerators.fused_moe_decode_kernels.as_ref()
+        else {
+            return Ok(None);
+        };
+        let Some(single_expert_views) =
+            paged_expert_weights.retained_single_expert_views(&self.runtime)?
+        else {
+            return Ok(None);
+        };
+        Ok(fused_kernels.forward_from_precomputed_slots(
+            &self.runtime,
+            hidden_states,
+            mixture_of_experts_weights,
+            single_expert_views,
+            page_slot_indices,
+            selected_scores,
+            self.config.experts_per_token() as i32,
+        )?)
     }
 
     /// The page slot of every routed assignment, as a lazy array.
@@ -655,4 +686,14 @@ pub(super) fn decode_token_activation_rows(
         projection_activations,
         &[activation_row_count as i32, input_width],
     )?))
+}
+
+/// True when a paged MoE forward has a decode/verify row count handled by the
+/// fused MoE kernels (`1..=16`). Checked before materializing single-expert
+/// views so prefill chunks never trigger blocking view evaluations (#3042).
+#[must_use]
+pub(super) const fn is_paged_row_count_eligible_for_fused_moe(token_count: i32) -> bool {
+    token_count >= 1
+        && token_count
+            <= crate::qwen3_5_core::model_math::fused_moe_decode::FUSED_MOE_MAX_WINDOW_ROWS
 }

@@ -102,3 +102,34 @@ fn should_clamp_zero_or_inverted_depth_bounds() {
     let inverted = AdaptiveMtpDepthController::adaptive(5, 2);
     assert_eq!(inverted.current_depth(), 2);
 }
+
+#[test]
+fn should_reprobe_stale_deeper_depth_within_a_short_reply() {
+    let mut controller = AdaptiveMtpDepthController::adaptive(2, 2);
+    controller.observe_ordinary_step(15.0);
+    // Calibration: position 0 accepts while position 1 rejects so p1 drops and
+    // d=1 beats d=2 initially, while d=2 remains within CLOSE_RIVAL_FACTOR.
+    for _ in 0..5 {
+        controller.observe_mtp_round(2, 1, 22.0);
+    }
+    for _ in 0..5 {
+        controller.observe_mtp_round(1, 1, 18.0);
+    }
+    assert_eq!(controller.current_depth(), 1);
+    // Run ~3.5 seconds of d=1 rounds with high acceptance (simulating a reply
+    // moving from prose into predictable code) and verify d=2 is re-probed
+    // well inside a ~5-second 500-token reply (#3042).
+    let mut saw_deeper_probe = false;
+    for _ in 0..200 {
+        let depth = controller.current_depth();
+        if depth == 2 {
+            saw_deeper_probe = true;
+            break;
+        }
+        controller.observe_mtp_round(1, 1, 18.0);
+    }
+    assert!(
+        saw_deeper_probe,
+        "stale rival depth=2 should be re-probed within a short reply"
+    );
+}
