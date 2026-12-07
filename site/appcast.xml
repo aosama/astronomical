@@ -4,36 +4,34 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.153</title>
-            <pubDate>Mon, 07 Dec 2026 08:19:06 -0500</pubDate>
-            <sparkle:version>2854</sparkle:version>
-            <sparkle:shortVersionString>0.2.153</sparkle:shortVersionString>
+            <title>0.2.154</title>
+            <pubDate>Mon, 07 Dec 2026 12:29:39 -0500</pubDate>
+            <sparkle:version>2859</sparkle:version>
+            <sparkle:shortVersionString>0.2.154</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.153).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.154).
 
 ## What's Changed
 
-### Download Catalog
+### Bug Fixes
+- **Qwen 4 wide context-copy draft rewind (#3057, fixes #3056):** Fixed a worker crash on Qwen 4 models (`Qwen4-35B-A3B-oQ4e-mtp`) when a 16-row wide context-copy draft was only partially accepted over Qwen 4's 9-row n-gram convolution window. The engine now retains the full convolution input only during wide drafted verification passes and slices the exact rewound window for any kept prefix.
 
-- **Add `mlx-community/Qwen4-35B-A3B-oQ4e-mtp` to the download catalog (#3046, #3047):** Users can now discover and download `Qwen4-35B-A3B-oQ4e-mtp` (pinned to immutable commit `1818a053e7a73515b84be7661dd628c4db7e375f`, Apache-2.0) directly from Astronomical's Download Models catalog. Supports vision, reasoning, tool use, a 1M-token context window, and built-in multi-token prediction drafting. Its ~11.92 GB n-gram table stays on SSD and is read row by row on demand, so holding the whole model takes ~22.11 GB of memory (out of ~32.80 GB on disk) and smaller Macs stream experts down to a ~4.59 GB floor.
+### Release & Tooling
+- **Release and CI workflow improvements (#3054, #3055):** Added typed change gates (`model-loading-changed`, `app-store-packaging-changed`, `pre-push-plan`) and catalog-test CI classification.
 
-### Contributors
+## Compatibility
 
-- Thanks to @aosama for requesting #3046 and guiding the Qwen4 catalog onboarding.
-
-## Compatibility & Distribution
-
-- Requires Apple Silicon macOS 14.0 or newer (`arm64`).
-- Preserves existing configuration (`~/.astronomical/config.json`), installed models, conversations, and `astro_ssd_prompt_cache` state.
-- Distributed as a Developer ID signed and Apple notarized disk image (`Astronomical-0.2.153-macOS-arm64.dmg`) and delivered through the signed Sparkle update feed.
+- Requires Apple Silicon macOS (macOS 14.0+, `arm64`).
+- Preserves existing downloaded models, `astro_ssd_prompt_cache`, conversations, and user settings.
+- Distributed as a Developer ID-signed and Apple-notarized disk image (`Astronomical-0.2.154-macOS-arm64.dmg`) with a Sparkle Ed25519-signed update feed.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.153/Astronomical-0.2.153-macOS-arm64.dmg" length="30166013" type="application/octet-stream" sparkle:edSignature="tR9KOHcbCzdTjpbbId1OHdjxZXcx15pIyr9Rx98Out2QN1lbmfpJEgTfiR4jQsrIxS1JWSRxqi/9NYEGK250Bw=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.154/Astronomical-0.2.154-macOS-arm64.dmg" length="30156555" type="application/octet-stream" sparkle:edSignature="13ELbVM3cM3s1b5JgEsr4+wwcD9PjbNkKOo42DECj8BSenaMt6V2cLZNGAQaQfIJwQtxJN+TddBbykgA6vsdAg=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: sRabREj6+kuHfJU+ulLjC+b62voMKDJsQDI+2JuAPRx5JMhPfNrpAk6l+QiJj7tAX48mAkvPhhfo+/AOx7fyAw==
-length: 2555
+edSignature: 15rNzfzZbpwGr0bPsQLKwJMFpSdD9SaXtWYm96GmqRqtSHV6FPzgn7YXoc2LcqHsotYD81T00kIXC5E/cuZQDQ==
+length: 2383
 -->
