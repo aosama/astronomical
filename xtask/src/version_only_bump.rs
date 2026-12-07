@@ -29,28 +29,59 @@ pub struct VersionBumpTexts<'text> {
 /// True only when the changed paths are the manifest, the lockfile, and at
 /// most the notices digest, and the texts prove a pure version change.
 pub fn is_version_only_bump(changed_paths: &[String], bump_texts: &VersionBumpTexts<'_>) -> bool {
-    if !changes_only_version_bump_paths(changed_paths) {
-        return false;
-    }
-    let Some(old_version) = workspace_package_version(bump_texts.base_manifest) else {
-        return false;
-    };
-    let Some(new_version) = workspace_package_version(bump_texts.head_manifest) else {
-        return false;
-    };
-    old_version != new_version
-        && manifest_differs_only_in_workspace_version(
-            bump_texts.base_manifest,
-            bump_texts.head_manifest,
-            old_version,
-            new_version,
-        )
-        && lockfile_differs_only_in_workspace_versions(
+    changes_only_version_bump_paths(changed_paths)
+        && is_manifest_version_only_diff(bump_texts.base_manifest, bump_texts.head_manifest)
+        && is_lockfile_version_only_diff(
             bump_texts.base_lockfile,
             bump_texts.head_lockfile,
-            old_version,
-            new_version,
+            bump_texts.base_manifest,
+            bump_texts.head_manifest,
         )
+}
+
+/// True when `Cargo.toml` differs solely in `[workspace.package].version`.
+/// Shared by the CI classifier and release change gates so a version bump
+/// never looks like a dependency or profile edit.
+pub(crate) fn is_manifest_version_only_diff(base_manifest: &str, head_manifest: &str) -> bool {
+    let Some((old_version, new_version)) = changed_workspace_versions(base_manifest, head_manifest)
+    else {
+        return false;
+    };
+    manifest_differs_only_in_workspace_version(
+        base_manifest,
+        head_manifest,
+        old_version,
+        new_version,
+    )
+}
+
+/// True when `Cargo.lock` differs solely in workspace-member package versions
+/// moving from `base_manifest`'s version to `head_manifest`'s version.
+pub(crate) fn is_lockfile_version_only_diff(
+    base_lockfile: &str,
+    head_lockfile: &str,
+    base_manifest: &str,
+    head_manifest: &str,
+) -> bool {
+    let Some((old_version, new_version)) = changed_workspace_versions(base_manifest, head_manifest)
+    else {
+        return false;
+    };
+    lockfile_differs_only_in_workspace_versions(
+        base_lockfile,
+        head_lockfile,
+        old_version,
+        new_version,
+    )
+}
+
+fn changed_workspace_versions<'text>(
+    base_manifest: &'text str,
+    head_manifest: &'text str,
+) -> Option<(&'text str, &'text str)> {
+    let old_version = workspace_package_version(base_manifest)?;
+    let new_version = workspace_package_version(head_manifest)?;
+    (old_version != new_version).then_some((old_version, new_version))
 }
 
 /// Both version sources must change, and nothing but the digest memo may

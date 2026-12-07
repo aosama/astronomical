@@ -133,3 +133,32 @@ fn should_read_the_version_only_from_the_workspace_package_table() {
     );
     assert_eq!(workspace_package_version(""), None);
 }
+
+#[test]
+fn should_distinguish_version_only_manifest_and_lockfile_diffs_from_dependency_edits() {
+    use crate::version_only_bump::{is_lockfile_version_only_diff, is_manifest_version_only_diff};
+
+    let bumped_manifest = bumped(BASE_MANIFEST);
+    let bumped_lockfile = bumped(BASE_LOCKFILE);
+    assert!(is_manifest_version_only_diff(
+        BASE_MANIFEST,
+        &bumped_manifest
+    ));
+    assert!(!is_manifest_version_only_diff(BASE_MANIFEST, BASE_MANIFEST));
+    assert!(!is_manifest_version_only_diff(
+        BASE_MANIFEST,
+        &bumped_manifest.replace("serde = { version = \"1\" }", "serde = { version = \"2\" }")
+    ));
+    assert!(is_lockfile_version_only_diff(
+        BASE_LOCKFILE,
+        &bumped_lockfile,
+        BASE_MANIFEST,
+        &bumped_manifest
+    ));
+    assert!(!is_lockfile_version_only_diff(
+        BASE_LOCKFILE,
+        &bumped_lockfile.replace("version = \"1.0.200\"", "version = \"1.0.201\""),
+        BASE_MANIFEST,
+        &bumped_manifest
+    ));
+}

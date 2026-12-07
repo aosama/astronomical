@@ -176,7 +176,7 @@ pub fn rev_list_arguments_for_pre_push_line(pre_push_line: &str) -> Option<Vec<S
     ])
 }
 
-fn is_absent_object_id(object_id: &str) -> bool {
+pub(crate) fn is_absent_object_id(object_id: &str) -> bool {
     if object_id.is_empty() {
         return false;
     }

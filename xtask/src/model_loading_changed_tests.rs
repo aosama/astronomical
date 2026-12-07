@@ -1,8 +1,7 @@
 use std::path::Path;
 
 use crate::model_loading_changed::{
-    ADDITIONAL_MODEL_LOADING_PATHS, model_loading_paths, parse_previous_tag,
-    unchanged_flag_from_git_exit_code,
+    ADDITIONAL_MODEL_LOADING_PATHS, model_loading_paths, parse_previous_tag, watched_paths_changed,
 };
 
 const REPOSITORY_ROOT: &str = "/fixture/repository";
@@ -264,10 +263,20 @@ fn should_refuse_a_flag_or_an_empty_text_as_the_previous_tag() {
     assert!(parse_previous_tag(&[String::new()]).is_err());
 }
 
+/// Positive, boundary, and negative cases for ignoring version-only Cargo.toml
+/// bumps while still flagging dependency edits and watched crate changes.
 #[test]
-fn should_map_git_diff_quiet_exits_to_the_skills_flag_and_refuse_other_outcomes() {
-    assert_eq!(unchanged_flag_from_git_exit_code(Some(0)), Ok(0));
-    assert_eq!(unchanged_flag_from_git_exit_code(Some(1)), Ok(1));
-    assert!(unchanged_flag_from_git_exit_code(Some(128)).is_err());
-    assert!(unchanged_flag_from_git_exit_code(None).is_err());
+fn should_ignore_version_only_cargo_toml_bump_but_flag_dependency_or_crate_edits() {
+    assert!(!watched_paths_changed(&[], false));
+    assert!(!watched_paths_changed(&["Cargo.toml".to_owned()], true));
+    assert!(watched_paths_changed(&["Cargo.toml".to_owned()], false));
+    assert!(watched_paths_changed(
+        &[
+            "Cargo.toml".to_owned(),
+            "crates/families/text/qwen35/src/lib.rs".to_owned(),
+        ],
+        true,
+    ));
+    assert!(ADDITIONAL_MODEL_LOADING_PATHS.contains(&"registry/draft_vocabulary"));
+    assert!(!ADDITIONAL_MODEL_LOADING_PATHS.contains(&"registry"));
 }

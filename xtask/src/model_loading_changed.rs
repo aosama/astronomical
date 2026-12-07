@@ -21,22 +21,27 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::process::Command;
 
+use crate::version_only_bump::is_manifest_version_only_diff;
+
 const STATUS_PREFIX: &str = "[model-loading-changed]";
 const WORKER_PACKAGE_NAME: &str = "astronomical-inference-worker";
+const WORKSPACE_MANIFEST_PATH: &str = "Cargo.toml";
 /// Paths outside the worker's crate closure whose change still changes how a
 /// model loads: the root manifest pins dependency versions and the release
-/// profile, the quantizer and vision tower write the artifacts the worker
-/// reads, the native build tool and the third-party pins and patches build
-/// the MLX the worker links, and the registry lists the supported models.
+/// profile (a version-only bump is ignored), the quantizer and vision tower
+/// write the artifacts the worker reads, the native build tool and third-party
+/// pins/patches build the MLX the worker links, and `registry/draft_vocabulary`
+/// is compiled into the worker for MTP drafting. `registry/download_catalog.json`
+/// and `registry/release_speed/` never reach the inference worker.
 pub(crate) const ADDITIONAL_MODEL_LOADING_PATHS: &[&str] = &[
-    "Cargo.toml",
+    WORKSPACE_MANIFEST_PATH,
     "crates/tooling/quantization",
     "crates/tooling/vision-tower",
     "crates/foundation/native-build-tool",
     "third-party/pins",
     "third-party/patches",
     "third-party/native-dependency-manifest.cmake",
-    "registry",
+    "registry/draft_vocabulary",
 ];
 
 /// One workspace package as the closure walk needs it: its folder relative
@@ -52,50 +57,153 @@ pub fn run(repository_root: &Path, arguments: &[String]) -> Result<(), String> {
     let previous_tag = parse_previous_tag(arguments)?;
     let metadata_json_text = workspace_metadata(repository_root)?;
     let watched_paths = model_loading_paths(&metadata_json_text, repository_root)?;
-    println!(
-        "{STATUS_PREFIX} status=start previous_tag={previous_tag} watched_paths={}",
-        watched_paths.len()
-    );
-    for watched_path in &watched_paths {
-        println!("{STATUS_PREFIX} watched_path={watched_path}");
+    log_watched_paths(STATUS_PREFIX, previous_tag, &watched_paths);
+    let changed_watched_paths =
+        changed_paths_between(repository_root, previous_tag, &watched_paths, STATUS_PREFIX)?;
+    let manifest_diff_is_version_only = only_workspace_manifest_changed(&changed_watched_paths)
+        && workspace_manifest_changed_only_version(repository_root, previous_tag);
+    let unchanged_flag = u8::from(watched_paths_changed(
+        &changed_watched_paths,
+        manifest_diff_is_version_only,
+    ));
+    if manifest_diff_is_version_only {
+        println!("{STATUS_PREFIX} note=ignored-cargo-toml-version-only-bump");
     }
-    let git_exit_code = Command::new("git")
-        .arg("-C")
-        .arg(repository_root)
-        .args(["diff", "--quiet"])
-        .arg(format!("{previous_tag}..HEAD"))
-        .arg("--")
-        .args(&watched_paths)
-        .status()
-        .map_err(|error| {
-            format!("{STATUS_PREFIX} status=failed reason=git-did-not-start error={error}")
-        })?
-        .code();
-    let unchanged_flag = unchanged_flag_from_git_exit_code(git_exit_code)?;
     println!("MODEL_LOADING_UNCHANGED={unchanged_flag}");
     Ok(())
 }
 
+/// Logs the start line and each watched path for a release change-gate command.
+pub(crate) fn log_watched_paths(status_prefix: &str, previous_tag: &str, watched_paths: &[String]) {
+    println!(
+        "{status_prefix} status=start previous_tag={previous_tag} watched_paths={}",
+        watched_paths.len()
+    );
+    for watched_path in watched_paths {
+        println!("{status_prefix} watched_path={watched_path}");
+    }
+}
+
+/// True when any watched path changed meaningfully (a version-only bump in
+/// `Cargo.toml` alone never changes how models load).
+pub(crate) fn watched_paths_changed(
+    changed_watched_paths: &[String],
+    manifest_diff_is_version_only: bool,
+) -> bool {
+    if changed_watched_paths.is_empty() {
+        return false;
+    }
+    !(only_workspace_manifest_changed(changed_watched_paths) && manifest_diff_is_version_only)
+}
+
+fn only_workspace_manifest_changed(changed_watched_paths: &[String]) -> bool {
+    if changed_watched_paths.is_empty() {
+        return false;
+    }
+    for changed_path in changed_watched_paths {
+        if changed_path != WORKSPACE_MANIFEST_PATH {
+            return false;
+        }
+    }
+    true
+}
+
+/// Reads `Cargo.toml` at `previous_tag` and `HEAD` and checks whether only the
+/// workspace version moved; fails closed (`false`) if either revision cannot be read.
+pub(crate) fn workspace_manifest_changed_only_version(
+    repository_root: &Path,
+    previous_tag: &str,
+) -> bool {
+    let Some(base_manifest) =
+        git_file_at_revision(repository_root, previous_tag, WORKSPACE_MANIFEST_PATH)
+    else {
+        return false;
+    };
+    let Some(head_manifest) =
+        git_file_at_revision(repository_root, "HEAD", WORKSPACE_MANIFEST_PATH)
+    else {
+        return false;
+    };
+    is_manifest_version_only_diff(&base_manifest, &head_manifest)
+}
+
+/// Lists changed files under `watched_paths` between `previous_tag` and `HEAD`.
+pub(crate) fn changed_paths_between(
+    repository_root: &Path,
+    previous_tag: &str,
+    watched_paths: &[String],
+    status_prefix: &str,
+) -> Result<Vec<String>, String> {
+    let diff_output = Command::new("git")
+        .arg("-C")
+        .arg(repository_root)
+        .args(["diff", "--name-only"])
+        .arg(format!("{previous_tag}..HEAD"))
+        .arg("--")
+        .args(watched_paths)
+        .output()
+        .map_err(|error| {
+            format!("{status_prefix} status=failed reason=git-did-not-start error={error}")
+        })?;
+    if !diff_output.status.success() {
+        return Err(format!(
+            "{status_prefix} status=failed reason=git-diff-failed exit={:?} stderr={}",
+            diff_output.status.code(),
+            String::from_utf8_lossy(&diff_output.stderr).trim()
+        ));
+    }
+    Ok(non_empty_trimmed_lines(&diff_output.stdout))
+}
+
+/// Collects every non-empty trimmed line from a git command's stdout bytes.
+pub(crate) fn non_empty_trimmed_lines(stdout_bytes: &[u8]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in String::from_utf8_lossy(stdout_bytes).lines() {
+        let trimmed_line = line.trim();
+        if !trimmed_line.is_empty() {
+            lines.push(trimmed_line.to_owned());
+        }
+    }
+    lines
+}
+
+/// Reads one tracked file at `revision`, returning `None` on any git error so
+/// callers fail closed.
+pub(crate) fn git_file_at_revision(
+    repository_root: &Path,
+    revision: &str,
+    relative_path: &str,
+) -> Option<String> {
+    let show_output = Command::new("git")
+        .arg("-C")
+        .arg(repository_root)
+        .args(["show", &format!("{revision}:{relative_path}")])
+        .output()
+        .ok()?;
+    if show_output.status.success() {
+        Some(String::from_utf8_lossy(&show_output.stdout).into_owned())
+    } else {
+        None
+    }
+}
+
 /// Exactly one argument, the tag of the previous release.
 pub(crate) fn parse_previous_tag(arguments: &[String]) -> Result<&str, String> {
+    parse_single_tag_argument(arguments, STATUS_PREFIX, "model-loading-changed")
+}
+
+/// Shared single-tag CLI argument parser for release change-gate commands.
+pub(crate) fn parse_single_tag_argument<'argument>(
+    arguments: &'argument [String],
+    status_prefix: &str,
+    command_name: &str,
+) -> Result<&'argument str, String> {
     match arguments {
         [previous_tag] if !previous_tag.starts_with('-') && !previous_tag.is_empty() => {
             Ok(previous_tag.as_str())
         }
         _ => Err(format!(
-            "{STATUS_PREFIX} status=failed reason=usage usage=\"cargo xtask model-loading-changed PREVIOUS_TAG\""
-        )),
-    }
-}
-
-/// `git diff --quiet` exits 0 when nothing changed and 1 when something did;
-/// any other outcome (a bad tag, a signal) is a failure, never a verdict.
-pub(crate) fn unchanged_flag_from_git_exit_code(git_exit_code: Option<i32>) -> Result<u8, String> {
-    match git_exit_code {
-        Some(0) => Ok(0),
-        Some(1) => Ok(1),
-        other_outcome => Err(format!(
-            "{STATUS_PREFIX} status=failed reason=git-diff-failed exit={other_outcome:?}"
+            "{status_prefix} status=failed reason=usage usage=\"cargo xtask {command_name} PREVIOUS_TAG\""
         )),
     }
 }

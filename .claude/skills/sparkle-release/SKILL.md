@@ -65,15 +65,14 @@ If any credential check fails, stop and read the message: the notarization check
 ```sh
 swift scripts/internal/render-macos-app-icon-contract.swift
 cargo test -p xtask
-cargo test-app-builder
 cargo fmt --all -- --check
-cargo test-integration-and-rest
+cargo test-rest-api
 cargo xtask lint-acceptance-features
 ```
 
-`cargo xtask lint-acceptance-features` lints the acceptance tests with every feature on, which type-checks the code of the release round trip in section 3 and the other feature-gated journeys. No continuous-integration lane compiles it, on purpose: adding it to GitHub Actions would lengthen every Rust pull request and split the sccache store the lanes share. The pre-commit hook runs the same lint, but a change that never passed through a local commit (a Dependabot pull request, an edit made on GitHub) can still break that code unseen, as happened on 0.2.100's release day (issue #2052). This step finds such a break before the bump merges, while a fix can still go in its own pull request. It takes about half a minute.
+`main` CI already passed the full unit, integration, REST, and end-to-end suite on the exact commit immediately before this version-only bump (section 1 step 1), so this step checks the version-sensitive surfaces without recompiling every crate's integration tests: `cargo test -p xtask` already includes all `app_package` contracts (`cargo test-app-builder` is a strict subset of it), `cargo test-rest-api` verifies the daemon and REST contracts that embed `CARGO_PKG_VERSION`, and `cargo xtask lint-acceptance-features` lints the acceptance tests with every feature on, which type-checks the code of the release round trip in section 3 and the other feature-gated journeys. No continuous-integration lane compiles it, on purpose: adding it to GitHub Actions would lengthen every Rust pull request and split the sccache store the lanes share. The pre-commit hook runs the same lint, but a change that never passed through a local commit (a Dependabot pull request, an edit made on GitHub) can still break that code unseen, as happened on 0.2.100's release day (issue #2052). This step finds such a break before the bump merges, while a fix can still go in its own pull request. It takes about half a minute.
 
-The packaging contracts are split three ways: the app icon renderer contract is a Swift program, the release steps' decisions (DMG layout, signatures, notarization plan, installation, publication) are `cargo test -p xtask` unit tests, and the typed `cargo xtask app package` contracts (signing plans, Cargo arguments, bundle layout, plist checks) run as the `cargo test-app-builder` lane, so a release run invokes all three.
+The packaging contracts are covered by the Swift app icon renderer contract and `cargo test -p xtask` (which runs both the release step decisions and the typed `cargo xtask app package` contracts).
 
 6. Inspect `git status`, `git diff`, and `git log --oneline -10`; commit only `Cargo.toml`, `Cargo.lock`, and the regenerated `third-party/RUST_DEPENDENCY_NOTICES.digest` with `chore: bump version to ${VERSION}`.
 7. Push and open a PR whose `## Linked issue` section contains exactly `Refs #${ISSUE_NUMBER}`. Wait for required checks (the change classifier proves from the file contents that this diff is only a version bump, so the macOS build and test lanes report `skipping` and the PR finishes in a few minutes; see the gotchas), merge it, then synchronize the release commit: in a primary checkout, switch to `main` and pull with `--ff-only`; in a linked worktree whose primary checkout owns `main`, fetch and check out the merge commit directly (`git checkout --detach origin/main`). Either way, verify local `HEAD`, `refs/remotes/origin/main`, and GitHub `main` resolve to the same commit. Hold other pull requests (and their auto-merge) from the bump's merge until the tag is pushed: anything that lands in between becomes part of the release commit without having been in the bump's local suite.
@@ -139,7 +138,13 @@ cargo xtask app dev
 `cargo xtask app dev` starts the chat app, the menu-bar agent and the engine in the same second, which is how every person's launch after an update goes. Take a screenshot of the Development chat window within a few seconds: the composer must show the chat model selector, the sidebar must list earlier conversations, and the window must show no failure text. Then open the app menu and confirm it lists "Check for Updates…". A window that fails this check blocks the release. Every automated test starts with an engine already running, so this is the only gate that sees a window that opened before its engine; 0.2.97 and 0.2.98 shipped with an empty model list for exactly that reason.
 
 4. Require a clean worktree, workspace version `$VERSION`, and release notes that are nonempty and public-safe.
-5. Build the Mac App Store bundle from this same commit, so a direct release never goes out while the store channel is broken:
+5. Check whether the release changed any Mac App Store packaging input (apps, daemon, config, bundler, icon renderer, native pins/patches, or non-version manifest/lockfile edits):
+
+```sh
+cargo xtask app-store-packaging-changed "$PREVIOUS_TAG"
+```
+
+`APP_STORE_PACKAGING_UNCHANGED=0` skips the separate store bundle build and records that outcome in the section 4 report; `1` builds the Mac App Store bundle from this same commit so a direct release never goes out while the store channel is broken:
 
 ```sh
 cargo xtask app package --channel app-store --signing-identity "$DISTRIBUTION_IDENTITY"; echo EXIT=$?

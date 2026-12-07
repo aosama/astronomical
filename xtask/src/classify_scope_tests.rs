@@ -490,6 +490,25 @@ fn should_run_every_lane_when_a_catalog_edit_comes_with_code() {
 }
 
 #[test]
+fn should_keep_a_catalog_edit_with_catalog_tests_catalog_only() {
+    let unit_test_verdict = pull_request_verdict(&[
+        "registry/download_catalog.json",
+        "crates/tooling/download-catalog/src/download_catalog_tests.rs",
+    ]);
+    assert_eq!(unit_test_verdict.classification, "catalog_only");
+    assert!(unit_test_verdict.catalog_check_required);
+    assert!(!unit_test_verdict.macos_verification_required);
+
+    let integration_test_verdict = pull_request_verdict(&[
+        "registry/download_catalog.json",
+        "crates/tooling/download-catalog/tests/qwen4_entry.rs",
+    ]);
+    assert_eq!(integration_test_verdict.classification, "catalog_only");
+    assert!(integration_test_verdict.catalog_check_required);
+    assert!(!integration_test_verdict.macos_verification_required);
+}
+
+#[test]
 fn should_treat_a_change_to_the_catalog_crate_as_code_and_also_open_the_catalog_lane() {
     let verdict =
         pull_request_verdict(&["crates/tooling/download-catalog/src/download_catalog.rs"]);
