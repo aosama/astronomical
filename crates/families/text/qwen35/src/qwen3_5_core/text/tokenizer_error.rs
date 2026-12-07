@@ -8,7 +8,7 @@ use super::{
 /// A bounded failure while loading or using the pinned tokenizer.
 #[derive(Debug, Error)]
 pub enum Qwen3_5TokenizerError {
-    #[error("validated artifact does not retain tokenizer.json bytes")]
+    #[error("validated artifact does not retain tokenizer bytes")]
     MissingValidatedTokenizer,
     #[error(
         "model output-token budget {max_output_tokens} exceeds context window {context_window}"

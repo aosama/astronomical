@@ -7,6 +7,7 @@
 //! chunk is retried, and it counts toward the request's memory.
 
 use std::any::Any;
+use std::collections::VecDeque;
 
 use mlx_bridge::MlxArray;
 use runtime_integration::MlxRuntimeError;
@@ -15,6 +16,7 @@ use text_generation::decoder_state::family_decoder_state::FamilyDecoderState;
 use text_generation::execution_error::TextExecutionError;
 
 use super::growing_sequence::GrowingSequence;
+use super::ngram_table::PreparedNgramHostBuffers;
 
 /// One full-attention layer's indexer memory.
 pub struct IndexerLayerState {
@@ -57,6 +59,10 @@ pub struct Qwen4ExpRequestState {
     pub indexer_by_layer: Vec<Option<IndexerLayerState>>,
     /// The token ids of the forward in progress, for the n-gram layer.
     pub forward_token_ids: Vec<u32>,
+    /// Host-read n-gram buffers prefetched in the background while Layer 0 ran
+    /// on the GPU during layer-major prefill; never checkpointed so a retry
+    /// falls back cleanly to synchronous reads.
+    pub prefetched_ngram_buffers: VecDeque<PreparedNgramHostBuffers>,
 }
 
 impl Qwen4ExpRequestState {
@@ -67,6 +73,7 @@ impl Qwen4ExpRequestState {
             ngram_convolution_window: None,
             indexer_by_layer: empty_layer_slots(layer_count),
             forward_token_ids: Vec::new(),
+            prefetched_ngram_buffers: VecDeque::new(),
         }
     }
 
@@ -135,6 +142,7 @@ impl FamilyDecoderState for Qwen4ExpRequestState {
                 .transpose()?,
             indexer_by_layer,
             forward_token_ids: self.forward_token_ids.clone(),
+            prefetched_ngram_buffers: VecDeque::new(),
         }))
     }
 

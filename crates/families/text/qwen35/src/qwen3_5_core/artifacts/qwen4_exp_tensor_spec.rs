@@ -234,6 +234,13 @@ fn append_ngram_table_profiles(
             vec![length],
         ));
     }
+    if architecture.has_ngram_weight_scale {
+        profiles.push(qwen3_5_tensor_profile(
+            format!("{ngram_prefix}.ple_embedding.ngram_embedding.weight_scale"),
+            TensorDtype::ModelFloat,
+            vec![1],
+        ));
+    }
     let geometry = NgramTableGeometry::for_architecture(architecture);
     let row_width = architecture.ngram_embedding_width as usize / head_count;
     let layer_prefix = ngram_prefix.trim_end_matches(".ple");

@@ -139,6 +139,7 @@ async fn stream_answer(
             repetition_penalty_thousandths: None,
             seed: None,
             thinking_budget: respond_arguments.thinking_budget,
+            reasoning_effort: None,
         },
         schema_json,
     };

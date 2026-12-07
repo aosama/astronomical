@@ -12,7 +12,7 @@ use crate::{TensorDtype, TensorProfile};
 use super::qwen4_exp_tensor_spec::{append_hyper_connection_profiles, append_indexer_profiles};
 use super::tensor_spec::{
     append_qwen3_5_full_attention_tensor_profiles, append_qwen3_5_moe_feed_forward_tensor_profiles,
-    qwen3_5_tensor_profile,
+    append_qwen3_5_quantized_affine_tensor_profiles, qwen3_5_tensor_profile,
 };
 use super::{Qwen3_5ArtifactError, Qwen3_5Config};
 
@@ -48,9 +48,19 @@ pub fn qwen4_exp_mtp_head_tensor_profiles(
         hidden_size,
         config,
     )?;
+    append_mtp_hyper_connection_profiles(&mut profiles, config, architecture)?;
+    append_mtp_projection_and_norm_profiles(&mut profiles, config, hidden_size, lane_width)?;
+    Ok(profiles)
+}
+
+fn append_mtp_hyper_connection_profiles(
+    profiles: &mut Vec<TensorProfile>,
+    config: &Qwen3_5Config,
+    architecture: &Qwen4ExpArchitecture,
+) -> Result<(), Qwen3_5ArtifactError> {
     for connection_name in ["attn_hyper_connection", "mlp_hyper_connection"] {
         append_hyper_connection_profiles(
-            &mut profiles,
+            profiles,
             &format!("{MTP_HEAD_LAYER_PREFIX}.{connection_name}"),
             config,
             architecture,
@@ -58,15 +68,30 @@ pub fn qwen4_exp_mtp_head_tensor_profiles(
         )?;
     }
     append_hyper_connection_profiles(
-        &mut profiles,
+        profiles,
         MTP_HEAD_FINAL_MIXER_PREFIX,
         config,
         architecture,
         false,
-    )?;
+    )
+}
+
+fn append_mtp_projection_and_norm_profiles(
+    profiles: &mut Vec<TensorProfile>,
+    config: &Qwen3_5Config,
+    hidden_size: usize,
+    lane_width: usize,
+) -> Result<(), Qwen3_5ArtifactError> {
+    for module_name in ["mtp.fc_embedding", "mtp.fc_hidden"] {
+        append_qwen3_5_quantized_affine_tensor_profiles(
+            profiles,
+            module_name,
+            &[hidden_size],
+            hidden_size,
+            config.quantization_profile_for_module(module_name),
+        )?;
+    }
     for (tensor_name, shape) in [
-        ("mtp.fc_embedding.weight", vec![hidden_size, hidden_size]),
-        ("mtp.fc_hidden.weight", vec![hidden_size, hidden_size]),
         ("mtp.pre_fc_norm_embedding.weight", vec![hidden_size]),
         ("mtp.pre_fc_norm_hidden.weight", vec![lane_width]),
     ] {
@@ -76,7 +101,7 @@ pub fn qwen4_exp_mtp_head_tensor_profiles(
             shape,
         ));
     }
-    Ok(profiles)
+    Ok(())
 }
 
 #[cfg(test)]

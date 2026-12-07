@@ -118,6 +118,7 @@ fn should_prepare_a_zero_budget_chat_to_generate_outside_the_thinking_block() {
             repetition_penalty_thousandths: None,
             seed: None,
             thinking_budget: Some(0),
+            reasoning_effort: None,
         },
         structured_generation: None,
     };
@@ -255,6 +256,7 @@ fn thinking_budget_probe_command(
             repetition_penalty_thousandths: None,
             seed: None,
             thinking_budget,
+            reasoning_effort: None,
         },
         structured_generation: None,
     }

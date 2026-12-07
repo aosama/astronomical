@@ -423,6 +423,7 @@ fn warmup_generation_command(
             // allowance plus its transition tokens, so those cases opt out.
             thinking_budget: (astro_ssd_prompt_cache_warmup_case.maximum_output_tokens > 1)
                 .then_some(256),
+            reasoning_effort: None,
         },
         structured_generation: None,
     }

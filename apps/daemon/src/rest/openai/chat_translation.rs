@@ -1,12 +1,12 @@
 use ipc_protocol::{
     ChatAssistantToolCall, ChatAssistantToolFunction, ChatGenerationCommand,
     ChatGenerationSettings, ChatGenerationValidationError, ChatImageInput, ChatMessage,
-    ChatToolChoice, ChatToolDefinition, RequestId,
+    ChatToolChoice, ChatToolDefinition, ReasoningEffort, RequestId,
 };
 use rest_contract::{
     OpenAiChatCompletionRequest, OpenAiChatCompletionRequestParts,
     OpenAiChatCompletionValidationError, OpenAiChatMessageParts, OpenAiToolChoiceMode,
-    OpenAiToolDefinitionParts,
+    OpenAiToolDefinitionParts, ThinkingEffort,
 };
 use thiserror::Error;
 
@@ -41,6 +41,7 @@ pub(crate) fn translate_openai_chat_completion_request_parts(
         top_p,
         seed,
         thinking_budget,
+        reasoning_effort,
         reasoning_excluded: _,
         stream: _,
         includes_usage_in_stream: _,
@@ -71,6 +72,7 @@ pub(crate) fn translate_openai_chat_completion_request_parts(
             repetition_penalty_thousandths: None,
             seed,
             thinking_budget,
+            reasoning_effort: reasoning_effort.map(translate_reasoning_effort),
         },
         structured_generation: crate::serving::structured_output::ipc_constraint_from_enforced(
             enforced_structured_generation,
@@ -84,6 +86,15 @@ pub(crate) fn translate_openai_chat_completion_request_parts(
         .validate()
         .map_err(OpenAiChatTranslationError::IpcValidation)?;
     Ok(chat_generation_command)
+}
+
+pub(crate) const fn translate_reasoning_effort(thinking_effort: ThinkingEffort) -> ReasoningEffort {
+    match thinking_effort {
+        ThinkingEffort::Off => ReasoningEffort::Off,
+        ThinkingEffort::Low => ReasoningEffort::Low,
+        ThinkingEffort::High => ReasoningEffort::High,
+        ThinkingEffort::Xhigh => ReasoningEffort::Xhigh,
+    }
 }
 
 fn translate_messages(messages: Vec<OpenAiChatMessageParts>) -> Vec<ChatMessage> {

@@ -90,17 +90,19 @@ struct StreamingForwardShape {
 /// `mlx_buffer_cache` to the working buffers it measured.
 fn load_and_materialize_streaming_model(
     runtime: MlxRuntime,
-    mut validated_artifact: ValidatedQwen3_5Artifact,
+    validated_artifact: ValidatedQwen3_5Artifact,
     model_directory: &std::path::Path,
     streaming_forward_shape: StreamingForwardShape,
     decode_astro_expert_cache_policy: WorkerDecodeAstroExpertCachePolicy,
     model_loading_performance_attribution: &mut PerformanceAttribution,
 ) -> Result<Qwen3_5Model, InferenceEngineError> {
-    // The head has a shard of its own, taken before the load consumes the
-    // artifact; a failure to load it surfaces once the model itself loaded.
+    // Opens the Qwen4 MTP head's shard files lazily from disk so shared-shard
+    // (`Qwen4-35B-A3B-oQ*-mtp`) and dedicated-shard (`Flash-Next-4bit-mtp`)
+    // heads bind identically without consuming language shard sources.
     let mtp_head_load = crate::qwen4_exp::mtp_head_weights::load_flash_next_mtp_head_weights(
         &runtime,
-        &mut validated_artifact,
+        &validated_artifact,
+        model_directory,
     );
     // A head fused into a mixture-of-experts checkpoint shares the model's
     // own weight files, which it maps a second time, so it binds while the
@@ -143,15 +145,18 @@ fn host_draft_vocabulary(model: &mut Qwen3_5Model, model_directory: &std::path::
     if model.mtp_head().is_none() {
         return;
     }
-    let Ok(tokenizer) = tokenizers::Tokenizer::from_file(model_directory.join("tokenizer.json"))
-    else {
+    let output_row_count = model.config.vocabulary_size() as usize;
+    let Ok(tokenizer_backend) = crate::qwen3_5_core::text::TokenizerBackend::from_model_directory(
+        model_directory,
+        model.config.vocabulary_size(),
+    ) else {
         tracing::warn!(
-            "the draft vocabulary needs the model's tokenizer.json; drafts score the whole output head"
+            "the draft vocabulary needs the model's tokenizer files; drafts score the whole output head"
         );
         return;
     };
-    let output_row_count = model.config.vocabulary_size() as usize;
-    let Some(token_ids) = ranked_code_token_ids(&tokenizer.get_vocab(true), output_row_count)
+    let Some(token_ids) =
+        ranked_code_token_ids(&tokenizer_backend.vocabulary_map(), output_row_count)
     else {
         tracing::info!(
             "the model's vocabulary lacks the ranked code tokens; drafts score the whole output head"
@@ -324,12 +329,21 @@ fn finish_streaming_model_load(
     if model.base.enable_fused_lane_mixing() {
         tracing::info!("decode path: fused lane-mixing kernels");
     }
+    let fused_counts = model.base.fuse_shared_input_projections();
+    if fused_counts.total() > 0 {
+        tracing::info!(
+            hyper_connections = fused_counts.hyper_connections,
+            linear_attention_layers = fused_counts.linear_attention_layers,
+            full_attention_layers = fused_counts.full_attention_layers,
+            "decode path: fused shared-input projections"
+        );
+    }
     // The memory governor opened while the model loaded, before it had its
     // head. A head that drafts is 1.6 GB of core weights on Flash-Next;
     // left out, the `astro_expert_cache` was given that room too, and MLX
     // refused an ordinary expert read mid-reply (a multi-turn chat at a
     // 34 GB limit, four runs in eight). Opened again, the governor counts it.
-    if model.mtp_head().is_some() {
+    if model.mtp_head().is_some() || fused_counts.added_padding_bytes > 0 {
         model.open_memory_governor();
     }
     // Reply tokens of a model that streams experts look their routes up

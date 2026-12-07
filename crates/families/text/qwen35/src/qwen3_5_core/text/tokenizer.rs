@@ -1,30 +1,37 @@
 #[cfg(test)]
 pub mod tests;
 
-use std::sync::Arc;
-
 use ipc_protocol::ChatGenerationCommand;
 use sha2::{Digest, Sha256};
-use tokenizers::Tokenizer;
 
 use crate::{PerformanceAttribution, PerformanceOperation, TextInferenceRequest};
 
 use super::{Qwen3_5ImageProcessor, Qwen3_5PromptRenderer, ValidatedQwen3_5Artifact};
 
 use super::context_token_validation;
+use super::qwen4_prompt::{Qwen4PromptEncoder, Qwen4PromptSegment};
 use super::sampler_config;
 use super::sampler_config::Qwen3_5SamplerConfig;
 use super::token_decoder::Qwen3_5TokenDecoder;
 use super::token_ids;
 use super::token_ids::Qwen3_5TokenIds;
+use super::tokenizer_backend::TokenizerBackend;
 use super::tokenizer_error::Qwen3_5TokenizerError;
 
 const THINKING_BUDGET_TRANSITION_TEXT: &str = "\n\nConsidering the limited time by the user, I have to give the solution based on the thinking directly now.\n";
 
-/// The validated pinned tokenizer used by Qwen3.5 prompt and output processing.
+/// Chat prompt dialect selected for a loaded Qwen checkpoint.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PromptDialect {
+    Qwen3_5,
+    Qwen4,
+}
+
+/// The validated pinned tokenizer used by Qwen3.5 and Qwen4 prompt and output processing.
 #[derive(Clone, Debug)]
 pub struct Qwen3_5Tokenizer {
-    tokenizer: Arc<Tokenizer>,
+    tokenizer: TokenizerBackend,
+    prompt_dialect: PromptDialect,
     tokenizer_vocabulary_size: u32,
     model_vocabulary_size: u32,
     maximum_position_count: u32,
@@ -43,10 +50,10 @@ impl Qwen3_5Tokenizer {
     pub fn token_identifier_mapping_digest(
         tokenizer_bytes: &[u8],
     ) -> Result<[u8; 32], Qwen3_5TokenizerError> {
-        let tokenizer = Tokenizer::from_bytes(tokenizer_bytes)
+        let tokenizer = TokenizerBackend::from_huggingface_bytes(tokenizer_bytes)
             .map_err(|source| Qwen3_5TokenizerError::LoadTokenizer { source })?;
         let mut token_identifier_entries =
-            tokenizer.get_vocab(true).into_iter().collect::<Vec<_>>();
+            tokenizer.vocabulary_map().into_iter().collect::<Vec<_>>();
         token_identifier_entries.sort_unstable_by(
             |(left_token_content, left_token_identifier),
              (right_token_content, right_token_identifier)| {
@@ -90,16 +97,60 @@ impl Qwen3_5Tokenizer {
         advertised_context_window: u32,
         image_processor: Option<Qwen3_5ImageProcessor>,
     ) -> Result<Self, Qwen3_5TokenizerError> {
-        let tokenizer = Tokenizer::from_bytes(tokenizer_bytes)
+        let tokenizer_backend = TokenizerBackend::from_huggingface_bytes(tokenizer_bytes)
             .map_err(|source| Qwen3_5TokenizerError::LoadTokenizer { source })?;
-        let token_ids = token_ids::discover_token_ids(&tokenizer)
+        Self::from_backend_with_optional_image_processor(
+            tokenizer_backend,
+            model_id,
+            model_vocabulary_size,
+            maximum_position_count,
+            advertised_context_window,
+            image_processor,
+        )
+    }
+
+    /// Loads Qwen4's native `tiktoken.model` + `tokenizer_config.json` bytes
+    /// retained by artifact validation.
+    pub fn from_tiktoken_bytes_with_optional_image_processor(
+        tiktoken_model_bytes: &[u8],
+        tokenizer_config_bytes: &[u8],
+        model_id: &str,
+        model_vocabulary_size: u32,
+        maximum_position_count: u32,
+        advertised_context_window: u32,
+        image_processor: Option<Qwen3_5ImageProcessor>,
+    ) -> Result<Self, Qwen3_5TokenizerError> {
+        let tokenizer_backend = TokenizerBackend::from_tiktoken_bytes(
+            tiktoken_model_bytes,
+            tokenizer_config_bytes,
+            model_vocabulary_size,
+        )
+        .map_err(|source| Qwen3_5TokenizerError::LoadTokenizer { source })?;
+        Self::from_backend_with_optional_image_processor(
+            tokenizer_backend,
+            model_id,
+            model_vocabulary_size,
+            maximum_position_count,
+            advertised_context_window,
+            image_processor,
+        )
+    }
+
+    fn from_backend_with_optional_image_processor(
+        tokenizer: TokenizerBackend,
+        model_id: &str,
+        model_vocabulary_size: u32,
+        maximum_position_count: u32,
+        advertised_context_window: u32,
+        image_processor: Option<Qwen3_5ImageProcessor>,
+    ) -> Result<Self, Qwen3_5TokenizerError> {
+        let token_ids = token_ids::discover_token_ids_from_backend(&tokenizer)
             .map_err(|source| Qwen3_5TokenizerError::DiscoverTokenIds { source })?;
-        let tokenizer_vocabulary_size =
-            u32::try_from(tokenizer.get_vocab_size(true)).map_err(|_| {
-                Qwen3_5TokenizerError::TokenizerVocabularyTooLarge {
-                    actual_vocabulary_size: tokenizer.get_vocab_size(true),
-                }
-            })?;
+        let tokenizer_vocabulary_size = u32::try_from(tokenizer.vocab_size()).map_err(|_| {
+            Qwen3_5TokenizerError::TokenizerVocabularyTooLarge {
+                actual_vocabulary_size: tokenizer.vocab_size(),
+            }
+        })?;
         for (token_content, expected_token_id) in token_ids.validation_pairs() {
             super::token_ids::validate_token_identity(
                 &tokenizer,
@@ -109,16 +160,15 @@ impl Qwen3_5Tokenizer {
         }
         let mut forced_thinking_transition_token_ids = tokenizer
             .encode(THINKING_BUDGET_TRANSITION_TEXT, false)
-            .map_err(|source| Qwen3_5TokenizerError::EncodeThinkingBudgetTransition { source })?
-            .get_ids()
-            .to_vec();
+            .map_err(|source| Qwen3_5TokenizerError::EncodeThinkingBudgetTransition { source })?;
         forced_thinking_transition_token_ids.push(token_ids.think_end_token_id);
         let natural_reasoning_end_token_ids = vec![
             token_ids.think_end_token_id,
             token_ids.tool_call_start_token_id,
         ];
         Ok(Self {
-            tokenizer: Arc::new(tokenizer),
+            tokenizer,
+            prompt_dialect: PromptDialect::Qwen3_5,
             tokenizer_vocabulary_size,
             model_vocabulary_size,
             maximum_position_count,
@@ -150,22 +200,45 @@ impl Qwen3_5Tokenizer {
         validated_artifact: &ValidatedQwen3_5Artifact,
         maximum_context_tokens: u32,
     ) -> Result<Self, Qwen3_5TokenizerError> {
-        let tokenizer_bytes = validated_artifact
-            .tokenizer_bytes()
-            .ok_or(Qwen3_5TokenizerError::MissingValidatedTokenizer)?;
         let image_processor = validated_artifact
             .vision_config()
             .map(Qwen3_5ImageProcessor::from_vision_config);
-        let mut tokenizer = Self::from_json_bytes_with_optional_image_processor(
-            tokenizer_bytes,
-            validated_artifact.model_id(),
-            validated_artifact.config().vocabulary_size(),
-            validated_artifact.config().maximum_position_count(),
-            maximum_context_tokens,
-            image_processor,
-        )?;
+        let mut tokenizer = if let Some(tokenizer_bytes) = validated_artifact.tokenizer_bytes() {
+            Self::from_json_bytes_with_optional_image_processor(
+                tokenizer_bytes,
+                validated_artifact.model_id(),
+                validated_artifact.config().vocabulary_size(),
+                validated_artifact.config().maximum_position_count(),
+                maximum_context_tokens,
+                image_processor,
+            )?
+        } else if let Some((tiktoken_model_bytes, tokenizer_config_bytes)) =
+            validated_artifact.tiktoken_tokenizer_bytes()
+        {
+            Self::from_tiktoken_bytes_with_optional_image_processor(
+                tiktoken_model_bytes,
+                tokenizer_config_bytes,
+                validated_artifact.model_id(),
+                validated_artifact.config().vocabulary_size(),
+                validated_artifact.config().maximum_position_count(),
+                maximum_context_tokens,
+                image_processor,
+            )?
+        } else {
+            return Err(Qwen3_5TokenizerError::MissingValidatedTokenizer);
+        };
         tokenizer.model_sampler_config =
             sampler_config::discover_sampler_config(validated_artifact.generation_config_bytes());
+        if validated_artifact
+            .config()
+            .qwen4_exp_architecture()
+            .is_some_and(|architecture| {
+                architecture.variant
+                    == crate::qwen3_5_core::configuration::Qwen4ArchitectureVariant::Qwen4Moe
+            })
+        {
+            tokenizer.prompt_dialect = PromptDialect::Qwen4;
+        }
         Ok(tokenizer)
     }
 
@@ -201,7 +274,7 @@ impl Qwen3_5Tokenizer {
 
     pub fn vocabulary_pieces(&self) -> Vec<String> {
         let mut vocabulary_pieces = vec![String::new(); self.model_vocabulary_size as usize];
-        for (token_content, token_id) in self.tokenizer.get_vocab(true) {
+        for (token_content, token_id) in self.tokenizer.vocabulary_map() {
             if let Some(vocabulary_piece) = vocabulary_pieces.get_mut(token_id as usize) {
                 *vocabulary_piece = token_content;
             }
@@ -221,10 +294,9 @@ impl Qwen3_5Tokenizer {
         let mut encoded_choice_sequences = Vec::new();
         for choice in choices {
             for choice_text in [choice.clone(), format!(" {choice}")] {
-                let Ok(encoding) = self.tokenizer.encode(choice_text, false) else {
+                let Ok(token_ids) = self.tokenizer.encode(&choice_text, false) else {
                     continue;
                 };
-                let token_ids = encoding.get_ids().to_vec();
                 if token_ids.is_empty() {
                     continue;
                 }
@@ -288,11 +360,20 @@ impl Qwen3_5Tokenizer {
 
     /// Encodes one fixed-template prompt under the initial coding-context bounds.
     pub fn encode_prompt(&self, rendered_prompt: &str) -> Result<Vec<u32>, Qwen3_5TokenizerError> {
-        let encoding = self
-            .tokenizer
-            .encode(rendered_prompt, false)
-            .map_err(|source| Qwen3_5TokenizerError::EncodePrompt { source })?;
-        Ok(encoding.get_ids().to_vec())
+        self.tokenizer
+            .encode(rendered_prompt, true)
+            .map_err(|source| Qwen3_5TokenizerError::EncodePrompt { source })
+    }
+
+    /// Encodes one prompt segment with explicit special-token gating.
+    pub fn encode_segment(
+        &self,
+        segment_text: &str,
+        allow_special: bool,
+    ) -> Result<Vec<u32>, Qwen3_5TokenizerError> {
+        self.tokenizer
+            .encode(segment_text, allow_special)
+            .map_err(|source| Qwen3_5TokenizerError::EncodePrompt { source })
     }
 
     /// Encodes server-generated feedback that is injected into the active model context.
@@ -301,18 +382,42 @@ impl Qwen3_5Tokenizer {
         correction_text: &str,
         enable_thinking: bool,
     ) -> Result<Vec<u32>, Qwen3_5TokenizerError> {
-        let rendered_correction = Qwen3_5PromptRenderer::render_model_visible_correction(
-            correction_text,
-            enable_thinking,
-        );
-        self.encode_prompt(&rendered_correction)
+        match self.prompt_dialect {
+            PromptDialect::Qwen3_5 => {
+                let rendered_correction = Qwen3_5PromptRenderer::render_model_visible_correction(
+                    correction_text,
+                    enable_thinking,
+                );
+                self.encode_prompt(&rendered_correction)
+            }
+            PromptDialect::Qwen4 => {
+                let correction_segments =
+                    Qwen4PromptEncoder::encode_model_visible_correction_segments(
+                        correction_text,
+                        enable_thinking,
+                    );
+                self.encode_qwen4_segments(&correction_segments)
+            }
+        }
+    }
+
+    fn encode_qwen4_segments(
+        &self,
+        segments: &[Qwen4PromptSegment],
+    ) -> Result<Vec<u32>, Qwen3_5TokenizerError> {
+        let mut token_ids = Vec::new();
+        for segment in segments {
+            let segment_token_ids = self.encode_segment(&segment.text, segment.allow_special)?;
+            token_ids.extend(segment_token_ids);
+        }
+        Ok(token_ids)
     }
 
     /// Creates one bounded request-local monotonic UTF-8 decoder.
     #[must_use]
     pub fn incremental_decoder(&self) -> Qwen3_5TokenDecoder {
         Qwen3_5TokenDecoder::new(
-            Arc::clone(&self.tokenizer),
+            self.tokenizer.clone(),
             self.model_vocabulary_size,
             self.token_ids,
         )
@@ -403,27 +508,11 @@ impl Qwen3_5Tokenizer {
                 )
             },
         )?;
-        let rendered_prompt = performance_attribution
-            .measure_operation(
-                PerformanceOperation::PromptRendering,
-                |_performance_attribution| {
-                    Qwen3_5PromptRenderer::render_with_control_span(
-                        &chat_generation_command.messages,
-                        &chat_generation_command.tools,
-                        enable_thinking,
-                        &prepared_chat_images.image_token_counts_per_user_message,
-                    )
-                },
-            )
-            .map_err(Qwen3_5TokenizerError::RenderPrompt)?;
-        let input_token_ids = performance_attribution.measure_operation(
-            PerformanceOperation::PromptTokenization,
-            |_performance_attribution| {
-                self.tokenizer
-                    .encode(rendered_prompt.as_str(), false)
-                    .map(|encoding| encoding.get_ids().to_vec())
-                    .map_err(|source| Qwen3_5TokenizerError::EncodePrompt { source })
-            },
+        let input_token_ids = self.render_and_tokenize_chat_prompt(
+            chat_generation_command,
+            enable_thinking,
+            &prepared_chat_images.image_token_counts_per_user_message,
+            performance_attribution,
         )?;
         context_token_validation::validate_context_token_count(
             input_token_ids.len(),
@@ -435,6 +524,60 @@ impl Qwen3_5Tokenizer {
             prepared_chat_images,
             input_token_ids,
         })
+    }
+
+    fn render_and_tokenize_chat_prompt(
+        &self,
+        chat_generation_command: &ChatGenerationCommand,
+        enable_thinking: bool,
+        image_token_counts_per_user_message: &[Vec<usize>],
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<Vec<u32>, Qwen3_5TokenizerError> {
+        match self.prompt_dialect {
+            PromptDialect::Qwen3_5 => {
+                let rendered_prompt = performance_attribution
+                    .measure_operation(
+                        PerformanceOperation::PromptRendering,
+                        |_performance_attribution| {
+                            Qwen3_5PromptRenderer::render_with_control_span(
+                                &chat_generation_command.messages,
+                                &chat_generation_command.tools,
+                                enable_thinking,
+                                image_token_counts_per_user_message,
+                            )
+                        },
+                    )
+                    .map_err(Qwen3_5TokenizerError::RenderPrompt)?;
+                performance_attribution.measure_operation(
+                    PerformanceOperation::PromptTokenization,
+                    |_performance_attribution| {
+                        self.tokenizer
+                            .encode(rendered_prompt.as_str(), true)
+                            .map_err(|source| Qwen3_5TokenizerError::EncodePrompt { source })
+                    },
+                )
+            }
+            PromptDialect::Qwen4 => {
+                let prompt_segments = performance_attribution
+                    .measure_operation(
+                        PerformanceOperation::PromptRendering,
+                        |_performance_attribution| {
+                            Qwen4PromptEncoder::encode_segments(
+                                &chat_generation_command.messages,
+                                &chat_generation_command.tools,
+                                enable_thinking,
+                                chat_generation_command.settings.reasoning_effort,
+                                image_token_counts_per_user_message,
+                            )
+                        },
+                    )
+                    .map_err(Qwen3_5TokenizerError::RenderPrompt)?;
+                performance_attribution.measure_operation(
+                    PerformanceOperation::PromptTokenization,
+                    |_performance_attribution| self.encode_qwen4_segments(&prompt_segments),
+                )
+            }
+        }
     }
 
     /// Assembles the sampling and thinking configuration of one inference
@@ -503,88 +646,13 @@ impl Qwen3_5Tokenizer {
     }
 }
 
+use super::tokenizer_request_validation::{
+    clamp_model_top_k, reject_mismatched_model_id,
+    validate_thinking_budget_against_output_reservation,
+};
+
 /// The tokenized form of one rendered chat prompt plus its preprocessed images.
 struct TokenizedChatPrompt {
     prepared_chat_images: super::chat_images::PreparedChatImages,
     input_token_ids: Vec<u32>,
-}
-
-/// Rejects a chat command whose requested model ID does not resolve to the
-/// loaded model's leaf-only ID.
-///
-/// Clients may send "org/model-name" (e.g. "astronomical/fake-mixture-of-experts")
-/// while internally the model ID is just the leaf name (e.g. "fake-mixture-of-experts").
-fn reject_mismatched_model_id(
-    requested_model_id: &str,
-    loaded_model_id: &str,
-) -> Result<(), Qwen3_5TokenizerError> {
-    let resolved_requested_model_id =
-        config::resolve_model_id(requested_model_id, &[loaded_model_id]);
-    if resolved_requested_model_id != loaded_model_id {
-        return Err(Qwen3_5TokenizerError::ModelIdMismatch {
-            actual_model_id: requested_model_id.to_owned(),
-        });
-    }
-    Ok(())
-}
-
-/// Validates that the effective thinking allowance still fits inside the
-/// caller's output budget once the forced-transition reservation and one
-/// visible answer token are counted, returning the effective allowance.
-fn validate_thinking_budget_against_output_reservation(
-    chat_generation_command: &ChatGenerationCommand,
-    enable_thinking: bool,
-    transition_token_count: usize,
-) -> Result<Option<u16>, Qwen3_5TokenizerError> {
-    let effective_thinking_allowance =
-        super::thinking_allowance::resolve_effective_thinking_allowance(
-            chat_generation_command.settings.thinking_budget,
-            enable_thinking,
-            chat_generation_command.settings.max_output_tokens,
-            transition_token_count,
-        );
-    if let Some(effective_allowance) = effective_thinking_allowance
-        && chat_generation_command
-            .settings
-            .thinking_budget
-            .is_some_and(|budget| enable_thinking && budget > 0)
-    {
-        let minimum_bounded_output_tokens =
-            super::thinking_allowance::effective_thinking_reservation_token_count(
-                effective_thinking_allowance,
-                transition_token_count,
-            )
-            .unwrap_or(usize::MAX);
-        if usize::from(chat_generation_command.settings.max_output_tokens)
-            < minimum_bounded_output_tokens
-        {
-            return Err(Qwen3_5TokenizerError::ThinkingBudgetOutputReservation {
-                max_output_tokens: chat_generation_command.settings.max_output_tokens,
-                thinking_budget: effective_allowance,
-                transition_token_count,
-            });
-        }
-        if Some(effective_allowance) != chat_generation_command.settings.thinking_budget {
-            tracing::warn!(
-                request_id = chat_generation_command.request_id.value(),
-                requested_thinking_budget = chat_generation_command
-                    .settings
-                    .thinking_budget
-                    .unwrap_or(0),
-                effective_thinking_budget = effective_allowance,
-                max_output_tokens = chat_generation_command.settings.max_output_tokens,
-                "clamped the thinking allowance to fit the requested output budget"
-            );
-        }
-    }
-    Ok(effective_thinking_allowance)
-}
-
-/// Falls back to the neutral top-k default when the artifact-authored value is
-/// zero, negative, or outside the sampler's u16 range.
-fn clamp_model_top_k(configured_model_top_k: i32) -> u16 {
-    match u16::try_from(configured_model_top_k) {
-        Ok(model_top_k) if model_top_k > 0 => model_top_k,
-        _ => 20,
-    }
 }

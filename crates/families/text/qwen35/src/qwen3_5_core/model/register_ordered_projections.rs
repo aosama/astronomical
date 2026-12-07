@@ -238,6 +238,11 @@ impl<'model> SharedProjectionSource<'model> {
             Qwen3_5ProjectionStorage::RegisterOrdered(converted) => self
                 .model
                 .register_ordered_projection(self.activations, converted)?,
+            Qwen3_5ProjectionStorage::FusedIntoParent => {
+                return Err(TextExecutionError::InvalidInput {
+                    description: "a projection fused into its sibling group cannot be invoked individually",
+                });
+            }
         };
         self.model
             .with_layer_add_on(&projection.module_name, self.activations, base_output)
@@ -363,7 +368,8 @@ fn extract_convertible_weights(
             (&rotated.weights, Some(Rc::clone(&rotated.rotation)))
         }
         Qwen3_5ProjectionStorage::RegisterOrdered(_)
-        | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_) => return None,
+        | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_)
+        | Qwen3_5ProjectionStorage::FusedIntoParent => return None,
     };
     let Qwen3_5AffineWeights::Quantized {
         quantization_bits,
@@ -474,6 +480,9 @@ impl Qwen3_5DenseProjection {
             Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(rotated) => {
                 model.hadamard_rotated_register_ordered_linear(activations, rotated)
             }
+            Qwen3_5ProjectionStorage::FusedIntoParent => Err(TextExecutionError::InvalidInput {
+                description: "a projection fused into its sibling group cannot be invoked individually",
+            }),
         }
     }
 }

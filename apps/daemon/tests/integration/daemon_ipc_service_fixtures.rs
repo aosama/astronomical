@@ -141,6 +141,7 @@ pub(crate) fn say_hello_chat_request(
             repetition_penalty_thousandths: None,
             seed: None,
             thinking_budget: None,
+            reasoning_effort: None,
         },
         schema_json,
     }

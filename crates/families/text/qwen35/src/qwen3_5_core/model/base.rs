@@ -36,6 +36,9 @@ pub struct Qwen3_5OptionalAccelerators {
     /// `enable_fused_lane_mixing` has found them bit for bit equal to the
     /// composed steps on this GPU.
     pub lane_mixing_kernels: Option<crate::qwen4_exp::lane_mixing_kernels::LaneMixingKernels>,
+    /// Extra zero-padding bytes added to align fused sibling projections to
+    /// 64 output rows, so the memory governor counts them as core weights.
+    pub fused_projection_padding_bytes: u64,
     /// Opt-in engine for linear-attention output gates during prefill; `None`
     /// keeps them on the GPU.
     /// Whole dense MLP programs on the Neural Engine, one a decoder layer,
@@ -124,7 +127,10 @@ pub struct Qwen3_5ModelBase {
     pub disk_embedding_rows: Option<super::disk_embedding_rows::Qwen3_5DiskEmbeddingRows>,
     /// Flash-Next's n-gram table, read row by row from the SSD; absent for
     /// Qwen 3.5.
-    pub ngram_table: Option<crate::qwen4_exp::ngram_table::NgramTable>,
+    /// Flash-Next / Qwen4's SSD-backed n-gram table, shared via `Arc` so
+    /// layer-major prefill can read Layer 1's rows on a background thread while
+    /// Layer 0 runs on the GPU.
+    pub ngram_table: Option<std::sync::Arc<crate::qwen4_exp::ngram_table::NgramTable>>,
     pub vision_model: Option<Qwen3_5VisionModel>,
     /// Single-source MLX RAM split for context, activations, streaming, and experts.
     pub memory_facts: RefCell<ModelMemoryFacts>,

@@ -9,6 +9,7 @@
 //! from storage.
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
 
 use mlx_bridge::MlxArray;
 use runtime_integration::{MlxRuntime, MlxSafetensors};
@@ -47,12 +48,14 @@ pub struct FlashNextMtpHeadWeights {
 }
 
 /// Loads the head when the checkpoint ships one; `None` for Qwen 3.5 and
-/// for a Flash-Next checkpoint without `mtp.*` tensors. The head has a
-/// shard of its own, which binding the language weights leaves untaken, so
-/// this runs before or after that.
+/// for a Qwen4 checkpoint without `mtp.*` tensors. Opens each head shard
+/// lazily from `model_directory` so checkpoints whose `mtp.*` tensors share
+/// language shards (`Qwen4-35B-A3B-oQ*-mtp`) and checkpoints with a dedicated
+/// MTP shard (`Qwen3.8-Flash-Next-4bit-mtp`) bind identically.
 pub fn load_flash_next_mtp_head_weights(
     runtime: &MlxRuntime,
-    validated_artifact: &mut ValidatedQwen3_5Artifact,
+    validated_artifact: &ValidatedQwen3_5Artifact,
+    model_directory: &Path,
 ) -> Result<Option<FlashNextMtpHeadWeights>, TextExecutionError> {
     if validated_artifact
         .config()
@@ -75,10 +78,13 @@ pub fn load_flash_next_mtp_head_weights(
     }
     let mut head_shards = HashMap::with_capacity(head_shard_file_names.len());
     for shard_file_name in head_shard_file_names {
-        let source_id = validated_artifact.source_id_for_file_name(&shard_file_name)?;
-        let shard_file = validated_artifact
-            .take_safetensors_source(source_id)?
-            .into_file();
+        let shard_file =
+            std::fs::File::open(model_directory.join(&shard_file_name)).map_err(|open_error| {
+                TextExecutionError::WeightSourceDescriptor {
+                    description: "the Qwen4 multi-token-prediction head's weight file could not be opened",
+                    source: open_error,
+                }
+            })?;
         head_shards.insert(shard_file_name, runtime.load_safetensors(shard_file, None)?);
     }
     bind_flash_next_mtp_head_weights(

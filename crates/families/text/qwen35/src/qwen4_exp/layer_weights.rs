@@ -160,6 +160,8 @@ pub struct NgramLayerWeights {
     pub hash_multipliers: MlxArray,
     pub head_vocabulary_sizes: MlxArray,
     pub head_row_offsets: MlxArray,
+    /// Optional scalar multiplier applied to gathered n-gram rows (shipped by Qwen4-MoE).
+    pub embedding_weight_scale: Option<MlxArray>,
 }
 
 impl NgramLayerWeights {
@@ -208,6 +210,10 @@ impl NgramLayerWeights {
                 bound_tensors,
                 ngram_tensor_name(&ngram_prefix, "ple_embedding.ngram_heads_offsets"),
             )?,
+            embedding_weight_scale: bound_tensors.remove(&ngram_tensor_name(
+                &ngram_prefix,
+                "ple_embedding.ngram_embedding.weight_scale",
+            )),
         })
     }
 
@@ -223,6 +229,9 @@ impl NgramLayerWeights {
             &self.head_vocabulary_sizes,
             &self.head_row_offsets,
         ]);
+        if let Some(embedding_weight_scale) = &self.embedding_weight_scale {
+            arrays.push(embedding_weight_scale);
+        }
     }
 }
 

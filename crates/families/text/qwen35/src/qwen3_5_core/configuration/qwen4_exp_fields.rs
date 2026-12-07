@@ -52,6 +52,31 @@ pub(super) struct Qwen4ExpTextFields {
     indexer_compress_ratio: Option<u32>,
     #[serde(default)]
     output_gate_type: Option<String>,
+    #[serde(default)]
+    mtp: Option<Qwen4NestedMtpDocument>,
+}
+
+/// Nested `text_config.mtp` block shipped by Qwen4-MoE checkpoints.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
+struct Qwen4NestedMtpDocument {
+    #[serde(default)]
+    num_hidden_layers: Option<u32>,
+    #[serde(default)]
+    layer_types: Vec<String>,
+    #[serde(default)]
+    mtp_use_hidden_state_from_layer: Option<u32>,
+}
+
+/// Which wire generation of the Qwen4 architecture a checkpoint declares.
+///
+/// Both share the same hyper-connection, sparse-attention, n-gram, and MTP
+/// execution path; only chat protocol dialect and tuned drafting defaults
+/// distinguish them.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Qwen4ArchitectureVariant {
+    #[default]
+    FlashNext,
+    Qwen4Moe,
 }
 
 /// How the gated output norm of a linear-attention layer activates its gate.
@@ -64,9 +89,11 @@ pub enum LinearAttentionOutputGate {
     Sigmoid,
 }
 
-/// The validated Flash-Next additions every execution path reads.
+/// The validated Qwen4-architecture additions every execution path reads.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Qwen4ExpArchitecture {
+    /// Whether this checkpoint is Flash-Next (`qwen4_exp`) or Qwen4 MoE (`qwen4_moe`).
+    pub variant: Qwen4ArchitectureVariant,
     /// Lanes the residual is carried on between blocks.
     pub residual_lane_count: u32,
     /// Width of the hyper-connection mixer's low-rank projection.
@@ -85,6 +112,8 @@ pub struct Qwen4ExpArchitecture {
     pub ngram_vocabulary_size_base: u64,
     /// The concatenated tables are padded to a multiple of this.
     pub ngram_vocabulary_size_alignment: u64,
+    /// Whether the shard index includes an optional `ngram_embedding.weight_scale` scalar.
+    pub has_ngram_weight_scale: bool,
     pub indexer_query_head_count: u32,
     pub indexer_head_dimension: u32,
     /// Tokens of context the indexer keeps per query.
@@ -117,17 +146,22 @@ impl Qwen4ExpTextFields {
     /// name. `layer_is_linear_attention` answers for zero-based layers.
     pub(super) fn validated_architecture(
         &self,
+        variant: Qwen4ArchitectureVariant,
         hidden_size: u32,
         layer_count: u32,
         end_of_sequence_token_id: Option<u32>,
         layer_is_linear_attention: impl Fn(usize) -> bool,
     ) -> Result<Qwen4ExpArchitecture, Qwen3_5ConfigError> {
         let mut architecture = self.residual_and_attention_settings()?;
+        architecture.variant = variant;
         self.fill_ngram_settings(&mut architecture, hidden_size, layer_count)?;
         architecture.ngram_end_of_sequence_token_id = end_of_sequence_token_id.ok_or(invalid(
             "text_config.eos_token_id is required: the n-gram history resets on it",
         ))?;
         validate_shapes(&architecture, self.indexer_kv_heads)?;
+        if let Some(nested_mtp) = &self.mtp {
+            validate_nested_mtp(nested_mtp)?;
+        }
         if !layer_is_linear_attention(architecture.ngram_layer_index as usize) {
             return Err(invalid(
                 "text_config.ple_layer_ids must name a linear-attention layer",
@@ -135,6 +169,26 @@ impl Qwen4ExpTextFields {
         }
         Ok(architecture)
     }
+}
+
+fn validate_nested_mtp(nested_mtp: &Qwen4NestedMtpDocument) -> Result<(), Qwen3_5ConfigError> {
+    if let Some(layer_count) = nested_mtp.num_hidden_layers
+        && layer_count != 1
+    {
+        return Err(invalid("text_config.mtp.num_hidden_layers must be 1"));
+    }
+    if !nested_mtp.layer_types.is_empty() && nested_mtp.layer_types.as_slice() != ["full_attention"]
+    {
+        return Err(invalid(
+            "text_config.mtp.layer_types must be ['full_attention']",
+        ));
+    }
+    if nested_mtp.mtp_use_hidden_state_from_layer.is_some() {
+        return Err(invalid(
+            "text_config.mtp.mtp_use_hidden_state_from_layer is not supported",
+        ));
+    }
+    Ok(())
 }
 
 impl Qwen4ExpTextFields {

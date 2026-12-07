@@ -77,22 +77,50 @@ const THINK_END_TOKEN_CONTENT: &str = "</think>";
 /// The Qwen3.5 family shares the same special token strings, but the numeric IDs
 /// can differ between model snapshots. This function maps the known content strings
 /// to their current IDs and returns them as a typed struct.
+use super::tokenizer_backend::TokenizerBackend;
 use super::tokenizer_error::Qwen3_5TokenizerError;
 
 pub fn discover_token_ids(
     tokenizer: &Tokenizer,
 ) -> Result<Qwen3_5TokenIds, Qwen3_5TokenDiscoveryError> {
-    let end_of_text_token_id = resolve_token_id(tokenizer, END_OF_TEXT_TOKEN_CONTENT)?;
-    let im_start_token_id = resolve_token_id(tokenizer, IM_START_TOKEN_CONTENT)?;
-    let im_end_token_id = resolve_token_id(tokenizer, IM_END_TOKEN_CONTENT)?;
-    let image_pad_token_id = resolve_token_id(tokenizer, IMAGE_PAD_TOKEN_CONTENT)?;
-    let tool_call_start_token_id = resolve_token_id(tokenizer, TOOL_CALL_START_TOKEN_CONTENT)?;
-    let tool_call_end_token_id = resolve_token_id(tokenizer, TOOL_CALL_END_TOKEN_CONTENT)?;
-    let tool_response_start_token_id =
-        resolve_token_id(tokenizer, TOOL_RESPONSE_START_TOKEN_CONTENT)?;
-    let tool_response_end_token_id = resolve_token_id(tokenizer, TOOL_RESPONSE_END_TOKEN_CONTENT)?;
-    let think_start_token_id = resolve_token_id(tokenizer, THINK_START_TOKEN_CONTENT)?;
-    let think_end_token_id = resolve_token_id(tokenizer, THINK_END_TOKEN_CONTENT)?;
+    discover_token_ids_with_lookup(
+        |content| tokenizer.token_to_id(content),
+        |token_id| tokenizer.id_to_token(token_id),
+    )
+}
+
+pub(super) fn discover_token_ids_from_backend(
+    tokenizer_backend: &TokenizerBackend,
+) -> Result<Qwen3_5TokenIds, Qwen3_5TokenDiscoveryError> {
+    discover_token_ids_with_lookup(
+        |content| tokenizer_backend.token_to_id(content),
+        |token_id| tokenizer_backend.id_to_token(token_id),
+    )
+}
+
+fn discover_token_ids_with_lookup(
+    token_to_id: impl Fn(&str) -> Option<u32>,
+    id_to_token: impl Fn(u32) -> Option<String>,
+) -> Result<Qwen3_5TokenIds, Qwen3_5TokenDiscoveryError> {
+    let end_of_text_token_id =
+        resolve_token_id(&token_to_id, &id_to_token, END_OF_TEXT_TOKEN_CONTENT)?;
+    let im_start_token_id = resolve_token_id(&token_to_id, &id_to_token, IM_START_TOKEN_CONTENT)?;
+    let im_end_token_id = resolve_token_id(&token_to_id, &id_to_token, IM_END_TOKEN_CONTENT)?;
+    let image_pad_token_id = resolve_token_id(&token_to_id, &id_to_token, IMAGE_PAD_TOKEN_CONTENT)?;
+    let tool_call_start_token_id =
+        resolve_token_id(&token_to_id, &id_to_token, TOOL_CALL_START_TOKEN_CONTENT)?;
+    let tool_call_end_token_id =
+        resolve_token_id(&token_to_id, &id_to_token, TOOL_CALL_END_TOKEN_CONTENT)?;
+    let tool_response_start_token_id = resolve_token_id(
+        &token_to_id,
+        &id_to_token,
+        TOOL_RESPONSE_START_TOKEN_CONTENT,
+    )?;
+    let tool_response_end_token_id =
+        resolve_token_id(&token_to_id, &id_to_token, TOOL_RESPONSE_END_TOKEN_CONTENT)?;
+    let think_start_token_id =
+        resolve_token_id(&token_to_id, &id_to_token, THINK_START_TOKEN_CONTENT)?;
+    let think_end_token_id = resolve_token_id(&token_to_id, &id_to_token, THINK_END_TOKEN_CONTENT)?;
 
     Ok(Qwen3_5TokenIds {
         end_of_text_token_id,
@@ -119,14 +147,13 @@ pub fn discover_token_ids(
 }
 
 fn resolve_token_id(
-    tokenizer: &Tokenizer,
+    token_to_id: &impl Fn(&str) -> Option<u32>,
+    id_to_token: &impl Fn(u32) -> Option<String>,
     token_content: &'static str,
 ) -> Result<u32, Qwen3_5TokenDiscoveryError> {
-    let token_id = tokenizer
-        .token_to_id(token_content)
+    let token_id = token_to_id(token_content)
         .ok_or(Qwen3_5TokenDiscoveryError::MissingSpecialToken { token_content })?;
-    let round_trip_content = tokenizer
-        .id_to_token(token_id)
+    let round_trip_content = id_to_token(token_id)
         .ok_or(Qwen3_5TokenDiscoveryError::MissingSpecialToken { token_content })?;
     if round_trip_content != token_content {
         return Err(Qwen3_5TokenDiscoveryError::SpecialTokenIdentityMismatch {
@@ -154,13 +181,13 @@ pub enum Qwen3_5TokenDiscoveryError {
 }
 
 pub(super) fn validate_token_identity(
-    tokenizer: &Tokenizer,
+    tokenizer_backend: &TokenizerBackend,
     token_content: &'static str,
     expected_token_id: u32,
 ) -> Result<(), Qwen3_5TokenizerError> {
-    let actual_token_id = tokenizer.token_to_id(token_content);
+    let actual_token_id = tokenizer_backend.token_to_id(token_content);
     if actual_token_id != Some(expected_token_id)
-        || tokenizer.id_to_token(expected_token_id).as_deref() != Some(token_content)
+        || tokenizer_backend.id_to_token(expected_token_id).as_deref() != Some(token_content)
     {
         return Err(Qwen3_5TokenizerError::SpecialTokenMismatch {
             token_content,

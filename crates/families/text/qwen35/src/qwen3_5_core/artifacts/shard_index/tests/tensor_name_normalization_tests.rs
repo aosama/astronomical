@@ -156,9 +156,10 @@ fn should_pass_canonical_language_vision_and_mtp_names_through_unchanged() {
 #[test]
 fn should_reject_tensor_names_outside_the_executable_model_prefixes() {
     assert_eq!(
-        canonical_model_tensor_name("model.embed_tokens.weight"),
+        canonical_model_tensor_name("other.embed_tokens.weight"),
         None
     );
+    assert_eq!(canonical_model_tensor_name("model.unknown.weight"), None);
     assert_eq!(canonical_model_tensor_name("output_head.weight"), None);
     assert_eq!(canonical_model_tensor_name(""), None);
 }
@@ -393,4 +394,28 @@ fn should_reject_conflicting_stored_spellings_for_one_canonical_tensor() {
         }
         other => panic!("a conflicting second spelling must be rejected, got: {other:?}"),
     }
+}
+
+#[test]
+fn should_normalize_flat_qwen4_and_qwen3_5_tensor_spellings() {
+    assert_eq!(
+        canonical_model_tensor_name("model.vision_tower.patch_embed.proj.weight"),
+        Some("vision_tower.patch_embed.proj.weight".to_owned())
+    );
+    assert_eq!(
+        canonical_model_tensor_name("model.layers.0.mlp.gate.weight"),
+        Some("language_model.model.layers.0.mlp.gate.weight".to_owned())
+    );
+    assert_eq!(
+        canonical_model_tensor_name("model.embed_tokens.weight"),
+        Some("language_model.model.embed_tokens.weight".to_owned())
+    );
+    assert_eq!(
+        canonical_model_tensor_name("model.hyper_connection_mixer.hc_norm.weight"),
+        Some("language_model.model.hyper_connection_mixer.hc_norm.weight".to_owned())
+    );
+    assert_eq!(
+        canonical_model_tensor_name("model.norm.weight"),
+        Some("language_model.model.norm.weight".to_owned())
+    );
 }

@@ -163,14 +163,7 @@ impl Qwen3_5ModelBase {
                 output_gate,
             )?);
         }
-        let float32 = mlx_bridge::MlxDtype::Float32;
-        let gate = self
-            .runtime
-            .sigmoid(&self.runtime.astype(output_gate, float32)?)?;
-        let gated = self
-            .runtime
-            .multiply(&self.runtime.astype(normalized_output, float32)?, &gate)?;
-        Ok(self.runtime.astype(&gated, output_gate.dtype())?)
+        self.precise_sigmoid_gate_or_composed(normalized_output, output_gate)
     }
 
     /// Runs the four input projections under one evaluation section and
@@ -185,20 +178,17 @@ impl Qwen3_5ModelBase {
     ) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), TextExecutionError> {
         let linear_value_head_count = self.config.linear_value_head_count() as i32;
         let linear_head_dimension = self.config.linear_key_head_dimension() as i32;
-        let shared_input = self.shared_projection_source(hidden_states);
-        let mixed_queries_keys_values =
-            shared_input.project(&linear_attention_weights.input_queries_keys_values_projection)?;
-        let update_logits =
-            shared_input.project(&linear_attention_weights.update_rate_projection)?;
-        let decay_inputs =
-            shared_input.project(&linear_attention_weights.decay_interval_projection)?;
-        let output_gate = self.project_output_gate(
-            &shared_input,
-            linear_attention_weights,
-            token_count,
-            decoder_layer_index,
-            &[&mixed_queries_keys_values, &update_logits, &decay_inputs],
-        )?;
+        let (mixed_queries_keys_values, output_gate, update_logits, decay_inputs) =
+            if let Some(fused) = &linear_attention_weights.fused_input_projections {
+                self.project_fused_linear_attention_inputs(hidden_states, fused)?
+            } else {
+                self.project_separate_linear_attention_inputs(
+                    hidden_states,
+                    linear_attention_weights,
+                    token_count,
+                    decoder_layer_index,
+                )?
+            };
         let output_gate = self.runtime.reshape(
             &output_gate,
             &[
@@ -219,6 +209,55 @@ impl Qwen3_5ModelBase {
                 &decay_inputs,
             ],
             token_count,
+        )?;
+        Ok((
+            mixed_queries_keys_values,
+            output_gate,
+            update_logits,
+            decay_inputs,
+        ))
+    }
+
+    fn project_fused_linear_attention_inputs(
+        &self,
+        hidden_states: &MlxArray,
+        fused: &crate::qwen3_5_core::model_math::fused_projections::FusedLinearAttentionInputs,
+    ) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), TextExecutionError> {
+        let combined = self.quantized_linear(hidden_states, &fused.combined)?;
+        let qkv_end = fused.qkv_width;
+        let gate_end = qkv_end + fused.output_gate_width;
+        let update_end = gate_end + fused.update_rate_width;
+        let decay_end = update_end + fused.decay_interval_width;
+        let mixed_qkv = tensor_slicing::slice_last_dimension(&self.runtime, &combined, 0, qkv_end)?;
+        let output_gate =
+            tensor_slicing::slice_last_dimension(&self.runtime, &combined, qkv_end, gate_end)?;
+        let update_logits =
+            tensor_slicing::slice_last_dimension(&self.runtime, &combined, gate_end, update_end)?;
+        let decay_inputs =
+            tensor_slicing::slice_last_dimension(&self.runtime, &combined, update_end, decay_end)?;
+        Ok((mixed_qkv, output_gate, update_logits, decay_inputs))
+    }
+
+    fn project_separate_linear_attention_inputs(
+        &self,
+        hidden_states: &MlxArray,
+        linear_attention_weights: &Qwen3_5LinearAttentionWeights,
+        token_count: i32,
+        decoder_layer_index: usize,
+    ) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), TextExecutionError> {
+        let shared_input = self.shared_projection_source(hidden_states);
+        let mixed_queries_keys_values =
+            shared_input.project(&linear_attention_weights.input_queries_keys_values_projection)?;
+        let update_logits =
+            shared_input.project(&linear_attention_weights.update_rate_projection)?;
+        let decay_inputs =
+            shared_input.project(&linear_attention_weights.decay_interval_projection)?;
+        let output_gate = self.project_output_gate(
+            &shared_input,
+            linear_attention_weights,
+            token_count,
+            decoder_layer_index,
+            &[&mixed_queries_keys_values, &update_logits, &decay_inputs],
         )?;
         Ok((
             mixed_queries_keys_values,

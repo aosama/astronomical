@@ -351,7 +351,9 @@ fn render_tool_response(
     }
 }
 
-fn render_tool_definition(tool: &ChatToolDefinition) -> Result<String, Qwen3_5PromptError> {
+pub(super) fn render_tool_definition(
+    tool: &ChatToolDefinition,
+) -> Result<String, Qwen3_5PromptError> {
     let parameters = serde_json::from_str::<Value>(&tool.parameters_json).map_err(|source| {
         Qwen3_5PromptError::InvalidToolParameters {
             function_name: tool.name.clone(),
@@ -392,7 +394,9 @@ fn render_tool_definition(tool: &ChatToolDefinition) -> Result<String, Qwen3_5Pr
     Ok(rendered_tool)
 }
 
-fn render_parameter_value(parameter_value: &Value) -> Result<String, Qwen3_5PromptError> {
+pub(super) fn render_parameter_value(
+    parameter_value: &Value,
+) -> Result<String, Qwen3_5PromptError> {
     match parameter_value {
         Value::String(string_value) => Ok(string_value.clone()),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {

@@ -80,7 +80,7 @@ pub use chat_generation::{
     ChatGenerationCompletionReason, ChatGenerationFailureReason, ChatGenerationOutput,
     ChatGenerationSettings, ChatImageInput, ChatMessage, ChatModelCapabilities, ChatToolChoice,
     ChatToolDefinition, MAXIMUM_CHAT_SCHEMA_JSON_BYTES, OUT_OF_GRAPHICS_MEMORY_ADVICE,
-    StructuredGenerationConstraint, structured_regex_dfa_pattern,
+    ReasoningEffort, StructuredGenerationConstraint, structured_regex_dfa_pattern,
 };
 pub use chat_generation_validation::ChatGenerationValidationError;
 pub use custom_metal_kernel_report::{

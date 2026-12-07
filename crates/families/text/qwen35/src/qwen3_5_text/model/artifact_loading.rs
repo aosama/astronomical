@@ -221,7 +221,7 @@ impl Qwen3_5Model {
             astro_decoder_state_cache_layout,
             weights: bound_sources.weights,
             disk_embedding_rows: bound_sources.disk_embedding_rows,
-            ngram_table,
+            ngram_table: ngram_table.map(std::sync::Arc::new),
             vision_model: bound_sources.vision_model,
             memory_facts: RefCell::new(streaming_expert_budget.memory_facts),
             gated_delta_kernel: kernel_verdicts.gated_delta_kernel,

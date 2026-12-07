@@ -124,6 +124,18 @@ pub enum ChatToolChoice {
     },
 }
 
+/// Normalized reasoning-effort level preserved alongside `thinking_budget` for
+/// model families (such as Qwen4) whose native prompt protocol carries an
+/// explicit reasoning-effort instruction (`off`, `low`, `high`, `xhigh`).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffort {
+    Off,
+    Low,
+    High,
+    Xhigh,
+}
+
 /// Bounded generation settings that influence model execution.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -146,6 +158,26 @@ pub struct ChatGenerationSettings {
     /// freely up to `max_output_tokens`.
     #[serde(default)]
     pub thinking_budget: Option<u16>,
+    /// Optional normalized reasoning-effort level requested by the caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
+}
+
+impl ChatGenerationSettings {
+    /// Generation settings with only `max_output_tokens` set and every optional
+    /// sampling or thinking control left unset.
+    #[must_use]
+    pub const fn with_max_output_tokens(max_output_tokens: u16) -> Self {
+        Self {
+            max_output_tokens,
+            temperature_thousandths: None,
+            top_p_thousandths: None,
+            repetition_penalty_thousandths: None,
+            seed: None,
+            thinking_budget: None,
+            reasoning_effort: None,
+        }
+    }
 }
 
 /// Worker-enforced structured generation. The daemon never sends a variant

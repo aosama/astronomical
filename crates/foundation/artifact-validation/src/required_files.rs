@@ -12,6 +12,8 @@ use super::{ArtifactValidationError, RequiredFileProfile, ValidatedWeightsFile};
 const CAPTURE_BUFFER_SIZE_BYTES: usize = 64 * 1024;
 const CONFIG_FILE_NAME: &str = "config.json";
 const TOKENIZER_FILE_NAME: &str = "tokenizer.json";
+const TIKTOKEN_MODEL_FILE_NAME: &str = "tiktoken.model";
+const TOKENIZER_CONFIG_FILE_NAME: &str = "tokenizer_config.json";
 
 /// Maximum file size for which we capture bytes during validation so runtime
 /// loading never reopens mutable paths. The Qwen3.5-MoE tokenizer is about 20 MB;
@@ -273,7 +275,10 @@ fn capture_required_file_bytes(
 ) -> Result<Option<Vec<u8>>, ArtifactValidationError> {
     let should_capture_bytes = matches!(
         required_file_profile.file_name.as_str(),
-        CONFIG_FILE_NAME | TOKENIZER_FILE_NAME
+        CONFIG_FILE_NAME
+            | TOKENIZER_FILE_NAME
+            | TIKTOKEN_MODEL_FILE_NAME
+            | TOKENIZER_CONFIG_FILE_NAME
     );
     if !should_capture_bytes {
         return Ok(None);

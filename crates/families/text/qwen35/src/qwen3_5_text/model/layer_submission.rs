@@ -148,10 +148,16 @@ impl Qwen3_5Model {
             self.runtime.async_eval_arrays(&streamed_weight_arrays)?;
         }
         self.wait_for_previous_layer(previous_layer_output, performance_attribution)?;
+        let deferred_expert_demand = self.deferred_expert_demand.borrow();
         let mut layer_roots = vec![layer_output];
         layer_roots.extend(completed_layer.convolution_state);
         layer_roots.extend(completed_layer.boundary_checkpoint_states);
+        // Joining pending route copies into the layer's own GPU command buffer
+        // avoids a second synchronous GPU copy per layer when routes are read
+        // back to the host after the layer completes.
+        layer_roots.extend(deferred_expert_demand.pending_route_array_refs());
         self.runtime.async_eval_arrays(&layer_roots)?;
+        drop(deferred_expert_demand);
         *previous_layer_output = Some(layer_output.retain()?);
         Ok(())
     }

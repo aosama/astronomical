@@ -89,6 +89,9 @@ pub(crate) fn translate_openai_responses_request_parts(
                 .map(u16::try_from)
                 .transpose()
                 .map_err(|_| OpenAiResponsesTranslationError::ThinkingBudgetTooLarge)?,
+            reasoning_effort: request_parts
+                .reasoning_effort
+                .map(crate::rest::openai::chat_translation::translate_reasoning_effort),
         },
         structured_generation: crate::serving::structured_output::ipc_constraint_from_enforced(
             enforced_structured_generation,

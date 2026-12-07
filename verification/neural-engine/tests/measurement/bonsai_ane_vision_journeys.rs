@@ -204,6 +204,7 @@ fn build_vision_chat_command(png_bytes: Vec<u8>) -> ChatGenerationCommand {
             repetition_penalty_thousandths: None,
             seed: Some(42),
             thinking_budget: Some(0),
+            reasoning_effort: None,
         },
     }
 }

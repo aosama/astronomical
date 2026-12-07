@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
-use crate::qwen3_5_core::qwen4_exp_config_test_support::frozen_flash_next_config;
+use crate::qwen3_5_core::qwen4_exp_config_test_support::{
+    frozen_flash_next_config, frozen_qwen4_35b_a3b_config,
+};
 use crate::{TensorDtype, TensorProfile};
 
 use super::qwen4_exp_mtp_head_tensor_profiles;
@@ -138,5 +140,33 @@ fn should_list_no_scales_for_a_head_whose_every_module_is_unquantized() {
         profiles
             .iter()
             .all(|profile| profile.name.ends_with(".weight"))
+    );
+}
+
+#[test]
+fn should_expect_quantized_mtp_fusion_projections_for_qwen4_35b_a3b_oq4e() {
+    let mut config = frozen_qwen4_35b_a3b_config();
+    // Only the router gate is unquantized in oQ4e-mtp; fc_embedding/fc_hidden are 8-bit (g=64).
+    let unquantized_router = BTreeSet::from(["mtp.layers.0.mlp.gate.weight".to_owned()]);
+    config.resolve_unquantized_modules_from_shard_index(&unquantized_router);
+    let architecture = config
+        .qwen4_exp_architecture()
+        .expect("Qwen4-35B-A3B carries Qwen4 architecture");
+    let profiles =
+        qwen4_exp_mtp_head_tensor_profiles(&config, &architecture).expect("MTP profiles build");
+    let fc_embedding = profile_named(&profiles, "mtp.fc_embedding.weight");
+    assert_eq!(fc_embedding.dtype, TensorDtype::UInt32);
+    assert_eq!(fc_embedding.shape, vec![2_048, 512]);
+    assert_eq!(
+        profile_named(&profiles, "mtp.fc_embedding.scales").shape,
+        vec![2_048, 32]
+    );
+    assert_eq!(
+        profile_named(&profiles, "mtp.fc_hidden.weight").shape,
+        vec![2_048, 512]
+    );
+    assert_eq!(
+        profile_named(&profiles, "mtp.layers.0.mlp.gate.weight").dtype,
+        TensorDtype::ModelFloat
     );
 }

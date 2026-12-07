@@ -53,14 +53,7 @@ async fn should_round_trip_an_unversioned_chat_command() {
         }],
         tools: Vec::new(),
         tool_choice: ChatToolChoice::None,
-        settings: ChatGenerationSettings {
-            max_output_tokens: 128,
-            temperature_thousandths: None,
-            top_p_thousandths: None,
-            repetition_penalty_thousandths: None,
-            seed: None,
-            thinking_budget: None,
-        },
+        settings: ChatGenerationSettings::with_max_output_tokens(128),
         structured_generation: None,
     });
     assert_command_round_trips(&worker_command, "a bounded unversioned chat command").await;
@@ -223,6 +216,7 @@ async fn should_send_a_large_chat_command_as_one_bounded_frame() {
             repetition_penalty_thousandths: None,
             seed: Some(7),
             thinking_budget: None,
+            reasoning_effort: None,
         },
         structured_generation: None,
     });
@@ -273,6 +267,7 @@ async fn should_round_trip_a_fifty_thousand_word_command_without_material_delay(
             repetition_penalty_thousandths: None,
             seed: Some(1),
             thinking_budget: None,
+            reasoning_effort: None,
         },
         structured_generation: None,
     });

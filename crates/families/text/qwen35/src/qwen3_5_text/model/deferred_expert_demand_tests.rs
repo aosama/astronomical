@@ -139,3 +139,19 @@ fn should_keep_each_route_with_the_prompt_weight_it_was_built_under() {
         .collect();
     assert_eq!(recorded_weights, vec![1, 4, 7]);
 }
+
+#[test]
+fn should_count_distinct_routed_experts_for_in_range_empty_and_overflow_ids() {
+    use super::count_distinct_routed_experts;
+
+    assert_eq!(
+        count_distinct_routed_experts(&[3, 7, 3, 255, 7, 0], EXPERT_CAPACITY),
+        4
+    );
+    assert_eq!(count_distinct_routed_experts(&[], EXPERT_CAPACITY), 0);
+    assert_eq!(count_distinct_routed_experts(&[], 0), 0);
+    assert_eq!(
+        count_distinct_routed_experts(&[2, 256, 300, 256, 2], EXPERT_CAPACITY),
+        3
+    );
+}

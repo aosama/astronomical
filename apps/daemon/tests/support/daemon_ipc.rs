@@ -620,14 +620,7 @@ pub(crate) fn text_only_chat_generate_request(model: &str) -> DaemonRequest {
             content: "Say hello".to_owned(),
             images: vec![],
         }],
-        settings: ChatGenerationSettings {
-            max_output_tokens: 128,
-            temperature_thousandths: None,
-            top_p_thousandths: None,
-            repetition_penalty_thousandths: None,
-            seed: None,
-            thinking_budget: None,
-        },
+        settings: ChatGenerationSettings::with_max_output_tokens(128),
         schema_json: None,
     }
 }

@@ -46,9 +46,12 @@ pub fn model_memory_geometry_from_validated_artifact(
     .map_err(|_| Qwen3_5MemoryGeometryError::ExpertLayerPlan)?;
     let measured_layer_payloads = measured_layer_payloads(&layer_plans)?;
     let complete_residency_transient_bytes = complete_residency_transient_bytes(&layer_plans)?;
+    let resident_text_payload_bytes = validated_artifact
+        .resident_text_weight_payload_bytes()
+        .unwrap_or_else(|| validated_artifact.total_payload_bytes());
     model_memory_geometry_from_measured_layer_facts(
         &measured_layer_payloads,
-        validated_artifact.total_payload_bytes(),
+        resident_text_payload_bytes,
         usize::try_from(validated_artifact.config().experts_per_token()).unwrap_or(usize::MAX),
         complete_residency_transient_bytes,
     )

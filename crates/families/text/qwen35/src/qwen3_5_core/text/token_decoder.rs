@@ -5,10 +5,7 @@
 //! avoids repeatedly decoding the complete generated prefix, reducing ordinary
 //! streaming decode work from quadratic to linear in generated-token count.
 
-use std::sync::Arc;
-
-use tokenizers::Tokenizer;
-
+use super::tokenizer_backend::TokenizerBackend;
 use super::{Qwen3_5TokenIds, Qwen3_5TokenizerError};
 
 const MAX_PENDING_TOKENS: usize = 4;
@@ -16,7 +13,7 @@ const REPLACEMENT_CHARACTER: char = '\u{FFFD}';
 
 #[derive(Clone, Debug)]
 pub struct Qwen3_5TokenDecoder {
-    tokenizer: Arc<Tokenizer>,
+    tokenizer: TokenizerBackend,
     model_vocabulary_size: u32,
     token_ids: Qwen3_5TokenIds,
     generated_token_ids: Vec<u32>,
@@ -26,7 +23,7 @@ pub struct Qwen3_5TokenDecoder {
 
 impl Qwen3_5TokenDecoder {
     pub(super) fn new(
-        tokenizer: Arc<Tokenizer>,
+        tokenizer: TokenizerBackend,
         model_vocabulary_size: u32,
         token_ids: Qwen3_5TokenIds,
     ) -> Self {

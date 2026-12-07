@@ -102,6 +102,15 @@ impl Qwen3_5Config {
             self.quantized_module_profiles
                 .insert(native_module_name, native_quantization_profile);
         }
+        if let Qwen3_5ModelGeneration::Qwen4Exp(architecture) = &mut self.model_generation {
+            let weight_scale_tensor_name = format!(
+                "language_model.model.layers.{}.ple.ple_embedding.ngram_embedding.weight_scale",
+                architecture.ngram_layer_index
+            );
+            if shard_tensor_names.contains(&weight_scale_tensor_name) {
+                architecture.has_ngram_weight_scale = true;
+            }
+        }
     }
 
     /// This configuration with every module quantized one way, for weights

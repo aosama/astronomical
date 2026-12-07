@@ -175,6 +175,7 @@ impl Qwen3_5Model {
             unconfirmed_spans: UnconfirmedSpans::default(),
             is_rewound_to_failed_span: false,
             span_to_fail_once: None,
+            ngram_prefetch: None,
         })
     }
 
@@ -215,6 +216,13 @@ impl Qwen3_5Model {
             self.begin_prompt_layer_measurement();
         }
         if layer_major_prefill_run.completed_layer_count < layer_count {
+            let current_layer = layer_major_prefill_run.completed_layer_count;
+            if current_layer == 0 && layer_major_prefill_run.ngram_prefetch.is_none() {
+                self.start_layer_major_ngram_prefetch(
+                    layer_major_prefill_run,
+                    request_decoder_state,
+                );
+            }
             self.run_layer_over_remaining_spans(
                 LayerPass {
                     layer_index: layer_major_prefill_run.completed_layer_count,
@@ -371,6 +379,11 @@ impl Qwen3_5Model {
             self.remember_span_start(
                 layer_pass.layer_index,
                 span_index,
+                layer_major_prefill_run,
+                request_decoder_state,
+            )?;
+            self.deliver_next_layer_major_ngram_span(
+                layer_pass.layer_index,
                 layer_major_prefill_run,
                 request_decoder_state,
             )?;

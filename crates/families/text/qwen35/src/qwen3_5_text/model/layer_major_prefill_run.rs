@@ -2,6 +2,8 @@
 //! carries from one advance to the next, and how a failed layer is put back
 //! so only its failed span runs again (issue #2221).
 
+use std::sync::mpsc::Receiver;
+
 use mlx_bridge::MlxArray;
 use runtime_integration::MlxRuntimeError;
 
@@ -9,6 +11,7 @@ use super::layer_major_prefill::{LayerMajorCheckpointContract, LayerMajorSpan};
 use super::layer_major_span_redo::UnconfirmedSpans;
 use super::layer_major_span_state::SpanState;
 use crate::RequestDecoderStateStack;
+use crate::qwen4_exp::ngram_table::PreparedNgramHostBuffers;
 use text_generation::execution_error::TextExecutionError;
 
 /// A layer-major prefill between its first layer and its last. It advances
@@ -34,6 +37,11 @@ pub struct LayerMajorPrefillRun {
     pub(super) is_rewound_to_failed_span: bool,
     /// A span a test fails once on purpose, as (layer, span).
     pub(super) span_to_fail_once: Option<(usize, usize)>,
+    /// Per-span channel of Layer 1 n-gram host reads launched before Layer 0
+    /// executes so each span's host I/O overlaps with GPU work (Layer 0 hides
+    /// span 0; Layer 1's GPU pass on span 0 hides span 1).
+    pub(super) ngram_prefetch:
+        Option<Receiver<Result<PreparedNgramHostBuffers, TextExecutionError>>>,
 }
 
 impl LayerMajorPrefillRun {
@@ -89,6 +97,7 @@ pub(super) fn rewind_to_failed_span(
         &mut layer_major_prefill_run.previous_layer_output,
     );
     layer_major_prefill_run.is_rewound_to_failed_span = false;
+    layer_major_prefill_run.ngram_prefetch = None;
     match rewind_outcome {
         Ok(Some(failed_span_index)) => {
             layer_major_prefill_run.next_span_index = failed_span_index;
@@ -101,5 +110,94 @@ pub(super) fn rewind_to_failed_span(
                 "could not put a failed prompt layer back to its failed span"
             );
         }
+    }
+}
+
+impl super::Qwen3_5Model {
+    /// Starts background host reads for Qwen4 / Flash-Next's n-gram layer
+    /// before Layer 0 runs on the GPU so shard `pread` and `u32` packing
+    /// overlap with Layer 0 execution.
+    pub(super) fn start_layer_major_ngram_prefetch(
+        &self,
+        layer_major_prefill_run: &mut LayerMajorPrefillRun,
+        request_decoder_state: &RequestDecoderStateStack,
+    ) {
+        let Some(architecture) = self.config.qwen4_exp_architecture() else {
+            return;
+        };
+        if architecture.ngram_layer_index == 0 {
+            return;
+        }
+        let Some(ngram_table) = self.ngram_table.as_ref() else {
+            return;
+        };
+        let total_tokens: usize = layer_major_prefill_run
+            .spans
+            .iter()
+            .map(LayerMajorSpan::token_count)
+            .sum();
+        if total_tokens <= 16 {
+            return;
+        }
+        let initial_context = request_decoder_state
+            .family_state::<crate::qwen4_exp::request_state::Qwen4ExpRequestState>()
+            .map(|state| state.ngram_context.clone())
+            .unwrap_or_else(|| ngram_table.hash_tables().initial_context());
+        let span_token_lists: Vec<Vec<u32>> = layer_major_prefill_run
+            .span_states
+            .iter()
+            .map(|span_state| span_state.token_ids.clone())
+            .collect();
+        let table = std::sync::Arc::clone(ngram_table);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let hash_tables = table.hash_tables();
+            let mut running_context = initial_context;
+            for span_tokens in &span_token_lists {
+                let row_ids = hash_tables.row_ids(&running_context, span_tokens);
+                running_context = hash_tables.next_context(&running_context, span_tokens);
+                let prepared = table.prepare_rows_on_host(&row_ids, span_tokens.len() as i32);
+                if sender.send(prepared).is_err() {
+                    break;
+                }
+            }
+        });
+        layer_major_prefill_run.ngram_prefetch = Some(receiver);
+    }
+
+    /// Delivers the next host-prepared n-gram span right before the n-gram
+    /// layer consumes it, so later spans continue reading on the background
+    /// thread while earlier spans execute on the GPU.
+    pub(super) fn deliver_next_layer_major_ngram_span(
+        &self,
+        current_layer: usize,
+        layer_major_prefill_run: &mut LayerMajorPrefillRun,
+        request_decoder_state: &mut RequestDecoderStateStack,
+    ) -> Result<(), TextExecutionError> {
+        let Some(architecture) = self.config.qwen4_exp_architecture() else {
+            return Ok(());
+        };
+        if current_layer != architecture.ngram_layer_index as usize {
+            return Ok(());
+        }
+        let Some(receiver) = layer_major_prefill_run.ngram_prefetch.as_ref() else {
+            return Ok(());
+        };
+        match receiver.recv() {
+            Ok(Ok(prepared_span)) => {
+                let initial_context = self.initial_ngram_context();
+                let qwen4_state = crate::qwen4_exp::request_state::Qwen4ExpRequestState::installed(
+                    request_decoder_state,
+                    &initial_context,
+                )?;
+                qwen4_state
+                    .prefetched_ngram_buffers
+                    .push_back(prepared_span);
+            }
+            _ => {
+                layer_major_prefill_run.ngram_prefetch = None;
+            }
+        }
+        Ok(())
     }
 }

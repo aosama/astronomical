@@ -141,6 +141,7 @@ impl OpenAiResponsesRequest {
             top_p: self.top_p,
             stream: self.stream,
             thinking_budget: thinking_controls.budget,
+            reasoning_effort: thinking_controls.reasoning_effort,
             reasoning_excluded: thinking_controls.reasoning_excluded,
             structured_output,
             enforced_structured_generation,
@@ -163,6 +164,9 @@ pub struct OpenAiResponsesRequestParts {
     pub top_p: Option<f32>,
     pub stream: bool,
     pub thinking_budget: Option<u32>,
+    /// Normalized reasoning effort preserved for models whose prompt protocol
+    /// takes an effort instruction.
+    pub reasoning_effort: Option<crate::ThinkingEffort>,
     /// Whether reasoning deltas must be withheld from the response stream.
     pub reasoning_excluded: bool,
     pub structured_output: Option<OpenAiStructuredOutput>,

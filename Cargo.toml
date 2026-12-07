@@ -72,6 +72,9 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "json
 base64 = "0.23"
 bytes = "1"
 crc32fast = "1"
+# Already in the dependency graph via tokenizers; used by Qwen4's native
+# tiktoken BPE pre-tokenizer whose pattern uses negative lookahead.
+fancy-regex = "0.17"
 futures-util = { version = "0.3", features = ["sink"] }
 fs4 = "1.1.0"
 # Already built for fs4; the native store uses its safe fcntl to keep a build

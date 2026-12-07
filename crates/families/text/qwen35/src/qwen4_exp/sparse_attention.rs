@@ -10,9 +10,12 @@
 //! and the Qwen 3.5 attention path serves it unchanged. The reference is
 //! `Qwen4ExpQSAIndexer` (`select_from_projected` and `build_mask`).
 //!
-//! The selection becomes a token mask over the layer's whole key range and
-//! the attention runs through MLX's masked attention: correct first, with
-//! no custom kernel until a measurement shows the masked path is slow.
+//! Queries whose complete-block count stays within the indexer budget run
+//! MLX's native causal SDPA directly. Queries past the budget run in 512-token
+//! sub-blocks using fused Metal kernels for indexer block scoring and
+//! threadgroup-bitset mask construction (`astro_family_qwen35_indexer_block_scores`
+//! and `astro_family_qwen35_sparse_attention_mask`), with a composed MLX fallback
+//! when context exceeds the bitset capacity.
 
 use mlx_bridge::{MlxArray, MlxDtype};
 use text_generation::execution_error::TextExecutionError;
@@ -22,23 +25,24 @@ use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights;
 
-use super::centered_norm::grouped_rms_norm;
 use super::growing_sequence::GrowingSequence;
 use super::layer_weights::SparseAttentionIndexerWeights;
 use super::request_state::IndexerLayerState;
+use super::sparse_attention_sub_blocks::{SparseAttentionPlan, causal_prefix_query_count};
 
 /// The forward's queries and their positions, as the indexer needs them.
-struct IndexerQueries {
+pub(super) struct IndexerQueries {
     /// `[1, query heads, tokens, head dimension]`, normalized and rotated.
-    rotated: MlxArray,
+    pub(super) rotated: MlxArray,
     /// Position of each query's token, `past + i`.
-    past_token_count: i32,
-    token_count: i32,
+    pub(super) past_token_count: i32,
+    pub(super) token_count: i32,
 }
 
 impl Qwen3_5ModelBase {
-    /// One Flash-Next full-attention layer: the Qwen 3.5 attention, with the
-    /// indexer's token mask once any query's context exceeds the budget.
+    /// One Flash-Next / Qwen4 full-attention layer: native causal attention for
+    /// queries within the indexer budget and sub-blocked masked attention for
+    /// queries past the budget.
     #[allow(clippy::too_many_arguments)]
     pub fn forward_sparse_full_attention(
         &self,
@@ -51,14 +55,14 @@ impl Qwen3_5ModelBase {
         indexer_state: &mut Option<IndexerLayerState>,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<MlxArray, TextExecutionError> {
-        let token_mask = self.sparse_attention_token_mask(
+        let Some(sparse_plan) = self.prepare_sparse_attention_plan(
             block_input,
             indexer,
             indexer_state,
             rope_offset_tokens,
             architecture,
-        )?;
-        let Some(token_mask) = token_mask else {
+        )?
+        else {
             return self.forward_full_attention(
                 block_input,
                 token_count,
@@ -68,27 +72,27 @@ impl Qwen3_5ModelBase {
                 None,
             );
         };
-        self.masked_full_attention(
+        self.execute_split_sparse_full_attention(
             block_input,
             token_count,
             rope_offset_tokens,
             attention_weights,
             key_value_state,
-            &token_mask,
+            &sparse_plan,
+            architecture,
         )
     }
 
-    /// The indexer's `[1, 1, tokens, keys]` token mask, or `None` while every
-    /// query still reads its whole context. Appends this forward's indexer
-    /// keys either way.
-    fn sparse_attention_token_mask(
+    /// Updates indexer keys and block keys, returning `None` when every query
+    /// in this forward fits inside the indexer budget (pure causal attention).
+    fn prepare_sparse_attention_plan(
         &self,
         block_input: &MlxArray,
         indexer: &SparseAttentionIndexerWeights,
         indexer_state: &mut Option<IndexerLayerState>,
         past_token_count: i32,
         architecture: &Qwen4ExpArchitecture,
-    ) -> Result<Option<MlxArray>, TextExecutionError> {
+    ) -> Result<Option<SparseAttentionPlan>, TextExecutionError> {
         let token_count = block_input.shape()[1];
         let (queries, new_keys) = self.indexer_projections(block_input, indexer, architecture)?;
         let layer_state = match indexer_state.take() {
@@ -108,24 +112,48 @@ impl Qwen3_5ModelBase {
                 description: "the indexer's keys do not cover the attention's context",
             });
         }
-        let complete_block_count = key_count / architecture.indexer_compress_ratio as i32;
-        if complete_block_count <= architecture.indexer_selected_block_count() as i32 {
+        let compress_ratio = architecture.indexer_compress_ratio as i32;
+        let kept_block_count = architecture.indexer_selected_block_count() as i32;
+        let complete_block_count = key_count / compress_ratio;
+        if complete_block_count <= kept_block_count {
             return Ok(None);
         }
-        let indexer_queries = IndexerQueries {
-            rotated: self.runtime.rope(
-                &queries,
-                self.config.rotary_dimension() as i32,
-                f32::from_bits(self.config.rope_theta_bits()),
-                past_token_count,
-            )?,
+        let causal_query_count = causal_prefix_query_count(
             past_token_count,
             token_count,
+            kept_block_count,
+            compress_ratio,
+        );
+        let sparse_query_count = token_count - causal_query_count;
+        let sparse_raw_queries = if causal_query_count > 0 {
+            let head_count = queries.shape()[1];
+            let head_dimension = queries.shape()[3];
+            self.runtime.slice(
+                &queries,
+                &[0, 0, causal_query_count, 0],
+                &[1, head_count, token_count, head_dimension],
+                &[1, 1, 1, 1],
+            )?
+        } else {
+            queries
+        };
+        let sparse_indexer_queries = IndexerQueries {
+            rotated: self.runtime.rope(
+                &sparse_raw_queries,
+                self.config.rotary_dimension() as i32,
+                f32::from_bits(self.config.rope_theta_bits()),
+                past_token_count + causal_query_count,
+            )?,
+            past_token_count: past_token_count + causal_query_count,
+            token_count: sparse_query_count,
         };
         let block_keys =
             self.updated_block_keys(layer_state, indexer, complete_block_count, architecture)?;
-        self.selected_token_mask(&indexer_queries, &block_keys, key_count, architecture)
-            .map(Some)
+        Ok(Some(SparseAttentionPlan {
+            causal_query_count,
+            sparse_indexer_queries,
+            block_keys,
+        }))
     }
 
     /// The block keys of every complete block, computing only the blocks
@@ -199,8 +227,7 @@ impl Qwen3_5ModelBase {
             &[1, token_count, head_count + 1, head_dimension],
             &[1, 1, 1, 1],
         )?;
-        let queries = grouped_rms_norm(
-            runtime,
+        let queries = self.grouped_rms_norm_or_composed(
             &raw_queries,
             &indexer.query_norm_scale,
             head_dimension,
@@ -238,8 +265,7 @@ impl Qwen3_5ModelBase {
         )?;
         let block_means =
             runtime.astype(&runtime.mean_axis(&grouped, 2, false)?, all_keys.dtype())?;
-        let normalized = grouped_rms_norm(
-            runtime,
+        let normalized = self.grouped_rms_norm_or_composed(
             &block_means,
             &indexer.key_norm_scale,
             head_dimension,
@@ -260,27 +286,17 @@ impl Qwen3_5ModelBase {
 
     /// Scores the blocks, keeps the best per query, and spreads the choice
     /// onto the token axis together with each query's unfinished block.
-    fn selected_token_mask(
+    pub(super) fn selected_token_mask(
         &self,
         queries: &IndexerQueries,
         block_keys: &MlxArray,
         key_count: i32,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<MlxArray, TextExecutionError> {
-        let runtime = &self.runtime;
         let compress_ratio = architecture.indexer_compress_ratio as i32;
         let kept_block_count = architecture.indexer_selected_block_count() as i32;
-        let query_ends = runtime.astype(
-            &runtime.add(
-                &runtime.arange_i32(0, queries.token_count)?,
-                &runtime.array_from_i32(&[(queries.past_token_count + 1)], &[1])?,
-            )?,
-            MlxDtype::Int32,
-        )?;
-        let complete_counts = runtime.floor_divide(
-            &query_ends,
-            &runtime.array_from_i32(&[compress_ratio], &[1])?,
-        )?;
+        let (query_ends, complete_counts) =
+            self.query_ends_and_complete_counts(queries, compress_ratio)?;
         let kept_blocks = self.highest_scoring_blocks(
             queries,
             block_keys,
@@ -288,6 +304,11 @@ impl Qwen3_5ModelBase {
             kept_block_count,
             architecture,
         )?;
+        if let Some(fused_mask) =
+            self.fused_sparse_attention_mask(&kept_blocks, queries, key_count, compress_ratio)?
+        {
+            return Ok(fused_mask);
+        }
         let selected_tokens = self.tokens_of_kept_blocks(
             &kept_blocks,
             &complete_counts,
@@ -305,6 +326,45 @@ impl Qwen3_5ModelBase {
         )
     }
 
+    fn query_ends_and_complete_counts(
+        &self,
+        queries: &IndexerQueries,
+        compress_ratio: i32,
+    ) -> Result<(MlxArray, MlxArray), TextExecutionError> {
+        let runtime = &self.runtime;
+        let query_ends = runtime.astype(
+            &runtime.add(
+                &runtime.arange_i32(0, queries.token_count)?,
+                &runtime.array_from_i32(&[queries.past_token_count + 1], &[1])?,
+            )?,
+            MlxDtype::Int32,
+        )?;
+        let complete_counts = runtime.floor_divide(
+            &query_ends,
+            &runtime.array_from_i32(&[compress_ratio], &[1])?,
+        )?;
+        Ok((query_ends, complete_counts))
+    }
+
+    fn fused_sparse_attention_mask(
+        &self,
+        kept_blocks: &MlxArray,
+        queries: &IndexerQueries,
+        key_count: i32,
+        compress_ratio: i32,
+    ) -> Result<Option<MlxArray>, TextExecutionError> {
+        let Some(kernels) = self.optional_accelerators.lane_mixing_kernels.as_ref() else {
+            return Ok(None);
+        };
+        Ok(kernels.sparse_attention_mask(
+            &self.runtime,
+            kept_blocks,
+            queries.past_token_count,
+            key_count,
+            compress_ratio,
+        )?)
+    }
+
     /// `[1, tokens, kept]`: each query's best-scoring complete blocks.
     fn highest_scoring_blocks(
         &self,
@@ -316,13 +376,8 @@ impl Qwen3_5ModelBase {
     ) -> Result<MlxArray, TextExecutionError> {
         let runtime = &self.runtime;
         let block_count = block_keys.shape()[2];
-        let scores = self.block_scores(queries, block_keys, architecture)?;
-        let valid_blocks = runtime.less(
-            &runtime.reshape(&runtime.arange_i32(0, block_count)?, &[1, 1, block_count])?,
-            &runtime.reshape(complete_counts, &[1, queries.token_count, 1])?,
-        )?;
-        let negative_infinity = runtime.array_from_f32(&[f32::NEG_INFINITY], &[1])?;
-        let scores = runtime.where_select(&valid_blocks, &scores, &negative_infinity)?;
+        let scores =
+            self.masked_block_scores(queries, block_keys, complete_counts, architecture)?;
         let partitioned = runtime.argpartition_axis(&scores, block_count - kept_block_count, -1)?;
         Ok(runtime.slice(
             &partitioned,
@@ -332,11 +387,12 @@ impl Qwen3_5ModelBase {
         )?)
     }
 
-    /// `[1, tokens, blocks]` float32 scores.
-    fn block_scores(
+    /// `[1, tokens, blocks]` float32 scores with `-inf` on incomplete blocks.
+    fn masked_block_scores(
         &self,
         queries: &IndexerQueries,
         block_keys: &MlxArray,
+        complete_counts: &MlxArray,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<MlxArray, TextExecutionError> {
         let runtime = &self.runtime;
@@ -349,14 +405,49 @@ impl Qwen3_5ModelBase {
                 &[0, 1, 3, 2],
             )?,
         )?;
-        let zero = runtime.full(&[], 0.0, MlxDtype::Float32)?;
-        let summed = runtime.sum_axis(&runtime.maximum(&products, &zero)?, 1, false)?;
-        Ok(runtime.multiply_scalar(
-            &summed,
-            (architecture.indexer_head_dimension as f32).sqrt().recip(),
-        )?)
+        let inverse_sqrt_head_dimension =
+            (architecture.indexer_head_dimension as f32).sqrt().recip();
+        if let Some(kernels) = self.optional_accelerators.lane_mixing_kernels.as_ref()
+            && let Some(fused_scores) = kernels.indexer_block_scores(
+                runtime,
+                &products,
+                complete_counts,
+                inverse_sqrt_head_dimension,
+            )?
+        {
+            return Ok(fused_scores);
+        }
+        composed_masked_block_scores(
+            runtime,
+            &products,
+            complete_counts,
+            queries.token_count,
+            block_keys.shape()[2],
+            inverse_sqrt_head_dimension,
+        )
     }
+}
 
+pub(super) fn composed_masked_block_scores(
+    runtime: &runtime_integration::MlxRuntime,
+    products: &MlxArray,
+    complete_counts: &MlxArray,
+    query_count: i32,
+    block_count: i32,
+    inverse_sqrt_head_dimension: f32,
+) -> Result<MlxArray, TextExecutionError> {
+    let zero = runtime.full(&[], 0.0, MlxDtype::Float32)?;
+    let summed = runtime.sum_axis(&runtime.maximum(products, &zero)?, 1, false)?;
+    let scaled = runtime.multiply_scalar(&summed, inverse_sqrt_head_dimension)?;
+    let valid_blocks = runtime.less(
+        &runtime.reshape(&runtime.arange_i32(0, block_count)?, &[1, 1, block_count])?,
+        &runtime.reshape(complete_counts, &[1, query_count, 1])?,
+    )?;
+    let negative_infinity = runtime.array_from_f32(&[f32::NEG_INFINITY], &[1])?;
+    Ok(runtime.where_select(&valid_blocks, &scaled, &negative_infinity)?)
+}
+
+impl Qwen3_5ModelBase {
     /// `[1, tokens, keys]`: true on every token of a kept block.
     fn tokens_of_kept_blocks(
         &self,
@@ -479,44 +570,5 @@ impl Qwen3_5ModelBase {
             &runtime.greater_equal(key_positions, &tail_starts)?,
             before_query_end,
         )?)
-    }
-
-    /// The Qwen 3.5 attention under an explicit token mask.
-    fn masked_full_attention(
-        &self,
-        block_input: &MlxArray,
-        token_count: i32,
-        rope_offset_tokens: i32,
-        attention_weights: &Qwen3_5FullAttentionWeights,
-        key_value_state: &mut FullAttentionKeyValueState,
-        token_mask: &MlxArray,
-    ) -> Result<MlxArray, TextExecutionError> {
-        let runtime = &self.runtime;
-        let inputs = self.rotated_attention_inputs(
-            block_input,
-            token_count,
-            rope_offset_tokens,
-            attention_weights,
-            None,
-        )?;
-        let (active_keys, active_values) = self.append_rotated_tensors_to_kv_state(
-            key_value_state,
-            &inputs.rotated_keys,
-            &inputs.transposed_values,
-        )?;
-        let head_dimension = self.config.head_dimension() as i32;
-        let attended = runtime.masked_scaled_dot_product_attention(
-            &inputs.rotated_queries,
-            &active_keys,
-            &active_values,
-            (head_dimension as f32).sqrt().recip(),
-            token_mask,
-        )?;
-        let attended = runtime.reshape(
-            &runtime.transpose_axes(&attended, &[0, 2, 1, 3])?,
-            &[1, token_count, -1],
-        )?;
-        let gated = runtime.multiply(&attended, &runtime.sigmoid(&inputs.output_gate)?)?;
-        self.quantized_linear(&gated, &attention_weights.output_projection)
     }
 }

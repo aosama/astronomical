@@ -47,6 +47,7 @@ fn should_serialize_one_structured_chat_generation_command_without_rest_types() 
             repetition_penalty_thousandths: Some(1_100),
             seed: Some(7),
             thinking_budget: None,
+            reasoning_effort: None,
         },
         structured_generation: None,
     };
@@ -111,14 +112,7 @@ fn should_round_trip_one_chat_command_with_a_user_message_image() {
         }],
         tools: Vec::new(),
         tool_choice: ChatToolChoice::None,
-        settings: ChatGenerationSettings {
-            max_output_tokens: 16,
-            temperature_thousandths: None,
-            top_p_thousandths: None,
-            repetition_penalty_thousandths: None,
-            seed: None,
-            thinking_budget: None,
-        },
+        settings: ChatGenerationSettings::with_max_output_tokens(16),
         structured_generation: None,
     };
 

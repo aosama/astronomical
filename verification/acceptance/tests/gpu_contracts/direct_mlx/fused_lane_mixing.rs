@@ -33,6 +33,18 @@ fn should_match_the_composed_lane_mixing_steps_bit_for_bit_at_flash_next_widths(
 #[test]
 #[ignore = "runs custom Metal kernels on the local GPU"]
 #[serial]
+fn should_match_the_composed_lane_mixing_steps_at_qwen4_moe_widths() {
+    let matches = fused_lane_mixing_matches_the_composed_steps(&kernel_runtime(), 4, 2_048)
+        .expect("the kernels run");
+    assert!(
+        matches,
+        "a fused lane-mixing kernel differs from the composed steps at Qwen4 MoE widths"
+    );
+}
+
+#[test]
+#[ignore = "runs custom Metal kernels on the local GPU"]
+#[serial]
 fn should_match_the_composed_steps_when_a_row_is_shorter_than_a_threadgroup() {
     let matches = fused_lane_mixing_matches_the_composed_steps(&kernel_runtime(), 2, 5)
         .expect("the kernels run");
@@ -42,7 +54,7 @@ fn should_match_the_composed_steps_when_a_row_is_shorter_than_a_threadgroup() {
 #[test]
 fn should_declare_no_kernels_for_a_lane_count_whose_inverse_is_not_exact() {
     for lane_count in [0, -4, 3, 6] {
-        let kernels = LaneMixingKernels::declare(lane_count).expect("declaring cannot fail");
+        let kernels = LaneMixingKernels::declare(lane_count, 1e-6).expect("declaring cannot fail");
         assert!(
             kernels.is_none(),
             "{lane_count} lanes must keep the composed steps"

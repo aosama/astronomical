@@ -47,12 +47,25 @@ pub struct ChatTemplateKwargsRequestObject {
     pub enable_thinking: Option<bool>,
 }
 
+/// Normalized reasoning-effort level preserved alongside the numeric budget for
+/// model families whose native prompt protocol takes an effort instruction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ThinkingEffort {
+    Off,
+    Low,
+    High,
+    Xhigh,
+}
+
 /// The one resolved thinking control set consumed by translations and streams.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ThinkingControls {
     /// Worker hard budget. `Some(0)` is an explicit disable that renders the
     /// thinking channel closed; `None` leaves the model's default in force.
     pub budget: Option<u32>,
+    /// Normalized reasoning effort when the caller expressed an effort level or
+    /// explicitly disabled thinking; `None` leaves the model's default in force.
+    pub reasoning_effort: Option<ThinkingEffort>,
     /// Whether reasoning deltas must be withheld from the response stream.
     pub reasoning_excluded: bool,
 }
@@ -99,10 +112,7 @@ impl<'a> ThinkingControlsInputs<'a> {
         let thinking_enabled_by_flags = resolve_enable_flag_group(self, reasoning.enabled)?;
 
         let positive_numeric_budget = resolved_numeric.filter(|numeric_budget| *numeric_budget > 0);
-        let positive_level_budget = match level_budget {
-            Some(ResolvedEffort::Budget(budget)) => Some(budget),
-            Some(ResolvedEffort::Disabled) | None => None,
-        };
+        let (positive_level_budget, level_effort) = split_resolved_effort(level_budget);
         // Explicit numbers beat level names.
         let positive_budget = positive_numeric_budget.or(positive_level_budget);
         // A zero budget, any false flag, or an off/none level disables thinking.
@@ -110,26 +120,45 @@ impl<'a> ThinkingControlsInputs<'a> {
             || !thinking_enabled_by_flags
             || matches!(level_budget, Some(ResolvedEffort::Disabled));
 
-        let budget = if disabled {
-            if let Some(thinking_budget) = positive_budget {
-                return Err(
-                    ThinkingControlsError::ThinkingDisabledWhileBudgetRequested { thinking_budget },
-                );
-            }
-            Some(0)
-        } else {
-            positive_budget
-        };
+        let (budget, reasoning_effort) =
+            resolve_effective_budget_and_effort(disabled, positive_budget, level_effort)?;
         Ok(ThinkingControls {
             budget,
+            reasoning_effort,
             reasoning_excluded: reasoning.exclude.unwrap_or(false),
         })
     }
 }
 
+fn split_resolved_effort(
+    level_budget: Option<ResolvedEffort>,
+) -> (Option<u32>, Option<ThinkingEffort>) {
+    match level_budget {
+        Some(ResolvedEffort::Budget { budget, effort }) => (Some(budget), Some(effort)),
+        Some(ResolvedEffort::Disabled) => (None, Some(ThinkingEffort::Off)),
+        None => (None, None),
+    }
+}
+
+fn resolve_effective_budget_and_effort(
+    disabled: bool,
+    positive_budget: Option<u32>,
+    level_effort: Option<ThinkingEffort>,
+) -> Result<(Option<u32>, Option<ThinkingEffort>), ThinkingControlsError> {
+    if !disabled {
+        return Ok((positive_budget, level_effort));
+    }
+    if let Some(thinking_budget) = positive_budget {
+        return Err(
+            ThinkingControlsError::ThinkingDisabledWhileBudgetRequested { thinking_budget },
+        );
+    }
+    Ok((Some(0), Some(ThinkingEffort::Off)))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ResolvedEffort {
-    Budget(u32),
+    Budget { budget: u32, effort: ThinkingEffort },
     Disabled,
 }
 
@@ -173,8 +202,10 @@ fn resolve_level_group(
         (Some(top_level_effort), Some(nested_effort)) => {
             if matches!(
                 (top_level_effort, nested_effort),
-                (ResolvedEffort::Budget(actual), ResolvedEffort::Budget(expected))
-                    if actual != expected
+                (
+                    ResolvedEffort::Budget { budget: actual, .. },
+                    ResolvedEffort::Budget { budget: expected, .. }
+                ) if actual != expected
             ) {
                 return Err(ThinkingControlsError::ConflictingReasoningEfforts {
                     reasoning_effort: reasoning_effort.map(String::from).unwrap_or_default(),
@@ -237,10 +268,26 @@ fn resolve_enable_flag_group(
 /// `off`/`none` disable the thinking channel entirely.
 fn reasoning_effort_level(reasoning_effort: &str) -> Result<ResolvedEffort, ThinkingControlsError> {
     match reasoning_effort {
-        "minimal" => Ok(ResolvedEffort::Budget(1024)),
-        "low" => Ok(ResolvedEffort::Budget(2048)),
-        "medium" => Ok(ResolvedEffort::Budget(8192)),
-        "high" | "xhigh" | "max" => Ok(ResolvedEffort::Budget(16384)),
+        "minimal" => Ok(ResolvedEffort::Budget {
+            budget: 1024,
+            effort: ThinkingEffort::Low,
+        }),
+        "low" => Ok(ResolvedEffort::Budget {
+            budget: 2048,
+            effort: ThinkingEffort::Low,
+        }),
+        "medium" => Ok(ResolvedEffort::Budget {
+            budget: 8192,
+            effort: ThinkingEffort::High,
+        }),
+        "high" => Ok(ResolvedEffort::Budget {
+            budget: 16384,
+            effort: ThinkingEffort::High,
+        }),
+        "xhigh" | "max" => Ok(ResolvedEffort::Budget {
+            budget: 16384,
+            effort: ThinkingEffort::Xhigh,
+        }),
         "off" | "none" => Ok(ResolvedEffort::Disabled),
         other => Err(ThinkingControlsError::UnknownReasoningEffort {
             reasoning_effort: other.to_owned(),

@@ -41,13 +41,12 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::base::Qwen3_5ModelBase;
 use super::differentiable_attention::{Qwen3_5AttentionKernel, plain_operation_attention};
+use super::full_attention_validation::validate_full_attention_arguments;
 use crate::astro_decoder_state_cache::FullAttentionKeyValueState;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights;
 use crate::qwen3_5_core::model_math::dense_projection::Qwen3_5DenseProjection;
 use crate::qwen3_5_core::model_math::tensor_slicing;
 use text_generation::execution_error::TextExecutionError;
-
-const FULL_ATTENTION_OPERATION: &str = "apply one Qwen3.5 full-attention step";
 
 /// Applies the post-projection Qwen3.5 full-attention formula over the
 /// already-fetched active keys and values. The KV state owner is responsible
@@ -148,18 +147,6 @@ pub(crate) struct RotatedAttentionInputs {
     pub(crate) output_gate: MlxArray,
 }
 
-#[derive(Clone, Copy)]
-struct FullAttentionShape {
-    // Independent examples processed together. Text serving currently uses one
-    // example, but preserving this axis makes the MLX attention contract clear.
-    batch_size: i32,
-    // Number of new query tokens in this forward: a prompt chunk length during
-    // prefill, or one during normal autoregressive token generation.
-    query_token_count: i32,
-    // The width after all query-head vectors are placed side by side. It is
-    // query_head_count x features_per_head and matches the output gate.
-    output_dimension: i32,
-}
 /// `softmax(Q·Kᵀ · scale) · V` with the chosen kernels.
 fn attended_values(
     runtime: &MlxRuntime,
@@ -218,90 +205,6 @@ fn fused_attention(
     )?)
 }
 
-fn validate_full_attention_arguments(
-    rotated_queries: &MlxArray,
-    active_keys: &MlxArray,
-    active_values: &MlxArray,
-    output_gate: &MlxArray,
-    attention_scale: f32,
-) -> Result<FullAttentionShape, MlxRuntimeError> {
-    // Read the layouts once. Attention tensors use four axes in this order:
-    // [batch, heads, token_positions, features_per_head].
-    let query_shape = rotated_queries.shape();
-    let key_shape = active_keys.shape();
-    let value_shape = active_values.shape();
-    // The attention primitive needs all three tensors to have those four axes.
-    if query_shape.len() != 4 || key_shape.len() != 4 || value_shape.len() != 4 {
-        return Err(full_attention_error(
-            "rotated queries, active keys, and active values must have rank four",
-        ));
-    }
-    // K describes which positions can be selected. V carries the content that
-    // will be blended when a K position gets a high softmax weight. Therefore
-    // they must have exactly the same positions, heads, and feature width.
-    if key_shape != value_shape {
-        return Err(full_attention_error(
-            "full-attention active keys and values must have identical shapes",
-        ));
-    }
-    let batch_size = query_shape[0];
-    let query_head_count = query_shape[1];
-    let query_token_count = query_shape[2];
-    let head_dimension = query_shape[3];
-    let key_value_head_count = key_shape[1];
-    let active_key_value_token_count = key_shape[2];
-    // Q @ K-transpose needs matching batches and per-head feature widths.
-    // Grouped-query attention permits fewer K/V heads, but their count must
-    // divide the Q-head count evenly so every Q head has a matching K/V group.
-    // The active prefix must also include all newly supplied query positions.
-    if batch_size <= 0
-        || query_token_count <= 0
-        || query_head_count <= 0
-        || head_dimension <= 0
-        || key_value_head_count <= 0
-        || key_shape[0] != batch_size
-        || key_shape[3] != head_dimension
-        || query_head_count % key_value_head_count != 0
-        || active_key_value_token_count < query_token_count
-    {
-        return Err(full_attention_error(
-            "full-attention dimensions must be positive, grouped-query heads must divide evenly, \
-             and the active KV view must cover the new query tokens",
-        ));
-    }
-    // Once attention has produced one vector per query head, the decoder joins
-    // those vectors into a single feature vector for each token. checked_mul
-    // protects the shape arithmetic from malformed model metadata.
-    let output_dimension = query_head_count
-        .checked_mul(head_dimension)
-        .ok_or_else(|| full_attention_error("full-attention output dimension overflowed"))?;
-    // The gate is stored as one flattened vector per token, so it must line up
-    // exactly with that joined attention output.
-    if output_gate.shape() != [batch_size, query_token_count, output_dimension] {
-        return Err(full_attention_error(
-            "full-attention output gate shape is incompatible with query heads",
-        ));
-    }
-    // Dividing QK scores by sqrt(features_per_head) keeps score magnitudes in a
-    // range where softmax remains numerically useful. Invalid scale values
-    // would make the resulting attention probabilities meaningless.
-    if !attention_scale.is_finite() || attention_scale <= 0.0 {
-        return Err(full_attention_error("full-attention scale is invalid"));
-    }
-    Ok(FullAttentionShape {
-        batch_size,
-        query_token_count,
-        output_dimension,
-    })
-}
-fn full_attention_error(description: &'static str) -> MlxRuntimeError {
-    // Give all failures from this small owner a stable operation label while
-    // retaining the specific explanation for the request-level error path.
-    MlxRuntimeError::RuntimeOperation {
-        operation: FULL_ATTENTION_OPERATION,
-        description: description.to_owned(),
-    }
-}
 impl Qwen3_5ModelBase {
     /// Runs one full-attention layer, threading the in-memory KV state through
     /// the single `FullAttentionKeyValueState` owner. The owner grows capacity
@@ -381,40 +284,14 @@ impl Qwen3_5ModelBase {
         let rotary_dimension = self.config.rotary_dimension() as i32;
         let rms_norm_epsilon = f32::from_bits(self.config.rms_norm_epsilon_bits());
 
-        // Share one signed Hadamard rotation (and fused group sums when
-        // register-ordered) across Q, K, and V since all three read the same
-        // normalized input tensor.
-        let shared_input = self.shared_projection_source(hidden_states);
-        let (queries, output_gate) = self.prepare_query_vectors_and_output_gate(
-            &shared_input,
-            &full_attention_weights.query_projection,
+        let (queries, output_gate, keys, values) = self.project_full_attention_qkv(
+            hidden_states,
+            full_attention_weights,
             token_count,
             query_head_count,
+            key_value_head_count,
             attention_head_dimension,
             attention_projection_head_dimension,
-        )?;
-
-        // Second learned projection: K describes what each token offers for
-        // matching. There are fewer K heads because they are shared by groups
-        // of Q heads in grouped-query attention.
-        let keys = self.project_key_value_tensors(
-            &shared_input,
-            &full_attention_weights.key_projection,
-            token_count,
-            key_value_head_count,
-            attention_head_dimension,
-        )?;
-
-        // Third learned projection: V carries the information that will be
-        // averaged together after softmax decides how relevant each key is.
-        // V uses the same head layout as K so each key position has one matching
-        // value position in the KV state.
-        let values = self.project_key_value_tensors(
-            &shared_input,
-            &full_attention_weights.value_projection,
-            token_count,
-            key_value_head_count,
-            attention_head_dimension,
         )?;
 
         // RoPE and RMS-norm are applied to the new keys before concatenation,
@@ -462,6 +339,57 @@ impl Qwen3_5ModelBase {
             transposed_values,
             output_gate,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn project_full_attention_qkv(
+        &self,
+        hidden_states: &MlxArray,
+        full_attention_weights: &Qwen3_5FullAttentionWeights,
+        token_count: i32,
+        query_head_count: i32,
+        key_value_head_count: i32,
+        attention_head_dimension: i32,
+        attention_projection_head_dimension: i32,
+    ) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), TextExecutionError> {
+        if let Some(fused_qkv) = &full_attention_weights.fused_qkv_projection {
+            return self.project_fused_full_attention_qkv(
+                hidden_states,
+                fused_qkv,
+                token_count,
+                query_head_count,
+                key_value_head_count,
+                attention_head_dimension,
+                attention_projection_head_dimension,
+            );
+        }
+        // Share one signed Hadamard rotation (and fused group sums when
+        // register-ordered) across Q, K, and V since all three read the same
+        // normalized input tensor.
+        let shared_input = self.shared_projection_source(hidden_states);
+        let (queries, output_gate) = self.prepare_query_vectors_and_output_gate(
+            &shared_input,
+            &full_attention_weights.query_projection,
+            token_count,
+            query_head_count,
+            attention_head_dimension,
+            attention_projection_head_dimension,
+        )?;
+        let keys = self.project_key_value_tensors(
+            &shared_input,
+            &full_attention_weights.key_projection,
+            token_count,
+            key_value_head_count,
+            attention_head_dimension,
+        )?;
+        let values = self.project_key_value_tensors(
+            &shared_input,
+            &full_attention_weights.value_projection,
+            token_count,
+            key_value_head_count,
+            attention_head_dimension,
+        )?;
+        Ok((queries, output_gate, keys, values))
     }
 
     /// Appends this step's rotated keys and transposed values to the append-only
@@ -528,13 +456,11 @@ impl Qwen3_5ModelBase {
         weight: &MlxArray,
         rms_norm_epsilon: f32,
     ) -> Result<MlxArray, TextExecutionError> {
-        crate::qwen4_exp::centered_norm::attention_input_norm(
-            &self.runtime,
-            &self.config,
-            input,
-            weight,
-            rms_norm_epsilon,
-        )
+        if self.config.qwen4_exp_architecture().is_none() {
+            return Ok(self.runtime.rms_norm(input, weight, rms_norm_epsilon)?);
+        }
+        let head_dimension = input.shape().last().copied().unwrap_or(0);
+        self.grouped_rms_norm_or_composed(input, weight, head_dimension, rms_norm_epsilon)
     }
 
     /// Permutes the head axis forward for all three attention inputs. Linear
@@ -619,11 +545,66 @@ impl Qwen3_5ModelBase {
         // combined query-and-gate features. Quantization changes how the matrix
         // is stored and evaluated, not the mathematical role of this projection.
         let query_projection = shared_input.project(query_projection_weight)?;
+        self.split_query_vectors_and_output_gate(
+            &query_projection,
+            token_count,
+            query_head_count,
+            attention_head_dimension,
+            attention_projection_head_dimension,
+        )
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    fn project_fused_full_attention_qkv(
+        &self,
+        hidden_states: &MlxArray,
+        fused_qkv: &crate::qwen3_5_core::model_math::fused_projections::FusedFullAttentionQkv,
+        token_count: i32,
+        query_head_count: i32,
+        key_value_head_count: i32,
+        attention_head_dimension: i32,
+        attention_projection_head_dimension: i32,
+    ) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), TextExecutionError> {
+        let combined = self.quantized_linear(hidden_states, &fused_qkv.combined)?;
+        let query_end = fused_qkv.query_width;
+        let key_end = query_end + fused_qkv.key_width;
+        let value_end = key_end + fused_qkv.value_width;
+        let query_projection =
+            tensor_slicing::slice_last_dimension(&self.runtime, &combined, 0, query_end)?;
+        let raw_keys =
+            tensor_slicing::slice_last_dimension(&self.runtime, &combined, query_end, key_end)?;
+        let raw_values =
+            tensor_slicing::slice_last_dimension(&self.runtime, &combined, key_end, value_end)?;
+        let (queries, output_gate) = self.split_query_vectors_and_output_gate(
+            &query_projection,
+            token_count,
+            query_head_count,
+            attention_head_dimension,
+            attention_projection_head_dimension,
+        )?;
+        let head_shape = [
+            -1,
+            token_count,
+            key_value_head_count,
+            attention_head_dimension,
+        ];
+        let keys = self.runtime.reshape(&raw_keys, &head_shape)?;
+        let values = self.runtime.reshape(&raw_values, &head_shape)?;
+        Ok((queries, output_gate, keys, values))
+    }
+
+    fn split_query_vectors_and_output_gate(
+        &self,
+        query_projection: &MlxArray,
+        token_count: i32,
+        query_head_count: i32,
+        attention_head_dimension: i32,
+        attention_projection_head_dimension: i32,
+    ) -> Result<(MlxArray, MlxArray), TextExecutionError> {
         // Expose the Q-head axis and the two packed halves:
         // [batch, tokens, query_heads, 2 x features_per_head].
         let query_projection = self.runtime.reshape(
-            &query_projection,
+            query_projection,
             &[
                 -1,
                 token_count,

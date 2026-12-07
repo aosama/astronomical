@@ -122,3 +122,33 @@ fn should_not_take_an_mtp_or_vision_tensor_for_a_shard() {
         "language_model.model.layers.1.ple.key_proj.weight"
     ));
 }
+
+#[test]
+fn should_include_optional_ngram_weight_scale_only_when_present_in_shard_index() {
+    let mut config =
+        crate::qwen3_5_core::qwen4_exp_config_test_support::frozen_qwen4_35b_a3b_config();
+    let without_scale = super::qwen4_exp_language_tensor_profiles(
+        &config,
+        &config.qwen4_exp_architecture().expect("Qwen4-35B-A3B"),
+    )
+    .expect("profiles without weight_scale build");
+    let scale_name = "language_model.model.layers.1.ple.ple_embedding.ngram_embedding.weight_scale";
+    assert!(
+        !without_scale
+            .iter()
+            .any(|profile| profile.name == scale_name)
+    );
+
+    let shard_names = std::collections::BTreeSet::from([scale_name.to_owned()]);
+    config.resolve_unquantized_modules_from_shard_index(&shard_names);
+    let with_scale = super::qwen4_exp_language_tensor_profiles(
+        &config,
+        &config.qwen4_exp_architecture().expect("Qwen4-35B-A3B"),
+    )
+    .expect("profiles with weight_scale build");
+    let scale_profile = with_scale
+        .iter()
+        .find(|profile| profile.name == scale_name)
+        .expect("weight_scale profile must be present once resolved from shard index");
+    assert_eq!(scale_profile.shape, vec![1]);
+}

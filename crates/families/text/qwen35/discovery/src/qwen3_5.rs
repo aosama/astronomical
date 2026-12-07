@@ -22,8 +22,9 @@ pub(super) struct Qwen3_5DiscoveredModelMetadata {
 }
 
 /// Recognizes every Qwen model type served by the existing runtime.
-/// Qwen3.8-Flash-Next (`qwen4_exp`) is the Qwen 3.5 stack with additions
-/// and is served as a generation of this family (issue #2533).
+/// Qwen3.8-Flash-Next (`qwen4_exp`) and Qwen4-MoE (`qwen4_moe`) extend the
+/// Qwen 3.5 stack with hyper-connection lane mixing, sparse attention, and
+/// n-gram lookup, and are served as one Qwen4 generation of this family (#2918).
 pub fn recognizes_model_type(model_type: Option<&str>) -> bool {
     matches!(
         model_type,
@@ -31,21 +32,20 @@ pub fn recognizes_model_type(model_type: Option<&str>) -> bool {
             | Some("qwen3_5_moe")
             | Some("qwen3_5_moe_vision")
             | Some(QWEN4_EXP_MODEL_TYPE)
+            | Some(QWEN4_MOE_MODEL_TYPE)
     )
 }
 
 /// The `model_type` of Qwen3.8-Flash-Next.
 pub const QWEN4_EXP_MODEL_TYPE: &str = "qwen4_exp";
+/// The `model_type` of Qwen4 MoE checkpoints (such as Qwen4-35B-A3B).
+pub const QWEN4_MOE_MODEL_TYPE: &str = "qwen4_moe";
 
-/// Whether the folder's image input is served. Flash-Next ships a vision
-/// tower, but its text path is what runs today, so discovery must not
-/// advertise image input for it.
+/// Whether the folder's image input is served. Both Qwen3.5 and Qwen4 checkpoints
+/// share the same vision tower architecture and serve image requests (#2918).
 #[must_use]
-pub fn serves_vision(has_vision_tower: bool, config_value: &serde_json::Value) -> bool {
-    let model_type = config_value
-        .get("model_type")
-        .and_then(serde_json::Value::as_str);
-    has_vision_tower && model_type != Some(QWEN4_EXP_MODEL_TYPE)
+pub fn serves_vision(has_vision_tower: bool, _config_value: &serde_json::Value) -> bool {
+    has_vision_tower
 }
 
 /// Validates shallow Qwen completeness and derives public discovery metadata.
@@ -63,7 +63,7 @@ pub(super) fn discover_model_metadata(
     if !model_directory
         .join("model.safetensors.index.json")
         .is_file()
-        || !model_directory.join("tokenizer.json").is_file()
+        || !has_qwen_tokenizer_files(model_directory)
     {
         return None;
     }
@@ -84,9 +84,11 @@ pub(super) fn discover_model_metadata(
                 return None;
             }
         }
-        weight_map
-            .keys()
-            .any(|tensor_name| tensor_name.starts_with("vision_tower."))
+        weight_map.keys().any(|tensor_name| {
+            tensor_name.starts_with("vision_tower.")
+                || tensor_name.starts_with("model.vision_tower.")
+                || tensor_name.starts_with("model.visual.")
+        })
     } else {
         false
     };
@@ -161,7 +163,7 @@ fn discover_atlas_model_metadata(
     config_value: &serde_json::Value,
 ) -> Option<Qwen3_5DiscoveredModelMetadata> {
     if !expert_atlas::declares_atlas_manifest(model_directory)
-        || !model_directory.join("tokenizer.json").is_file()
+        || !has_qwen_tokenizer_files(model_directory)
     {
         return None;
     }
@@ -191,6 +193,15 @@ fn discover_atlas_model_metadata(
         supports_tool_calls: true,
         model_size_bytes: measure_model_weight_payload_bytes(model_directory)?,
     })
+}
+
+/// Whether `model_directory` ships a supported Qwen tokenizer: either HuggingFace
+/// `tokenizer.json` or Qwen4's native `tiktoken.model` + `tokenizer_config.json` pair.
+#[must_use]
+pub fn has_qwen_tokenizer_files(model_directory: &Path) -> bool {
+    model_directory.join("tokenizer.json").is_file()
+        || (model_directory.join("tiktoken.model").is_file()
+            && model_directory.join("tokenizer_config.json").is_file())
 }
 
 fn measure_model_weight_payload_bytes(model_directory: &Path) -> Option<u64> {

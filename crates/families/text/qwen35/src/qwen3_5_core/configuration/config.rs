@@ -4,7 +4,7 @@ use super::config_document::{Qwen3_5ConfigDocument, Qwen3_5TextConfig};
 use super::config_validation;
 use super::config_validation::{QWEN_CHAT_EOS_TOKEN_ID, Qwen3_5ConfigError};
 use super::quantizations::mlx_quantization::ModuleQuantizationProfile;
-use super::qwen4_exp_fields::Qwen4ExpArchitecture;
+use super::qwen4_exp_fields::{Qwen4ArchitectureVariant, Qwen4ExpArchitecture};
 use jangtq2_qwen35::configuration::Jangtq2RmsNormConvention;
 
 #[cfg(test)]
@@ -16,6 +16,8 @@ const EXPECTED_MOE_MODEL_TYPE: &str = "qwen3_5_moe";
 const EXPECTED_DENSE_MODEL_TYPE: &str = "qwen3_5";
 const EXPECTED_QWEN4_EXP_ARCHITECTURE: &str = "Qwen4ExpForConditionalGeneration";
 const EXPECTED_QWEN4_EXP_MODEL_TYPE: &str = "qwen4_exp";
+const EXPECTED_QWEN4_MOE_ARCHITECTURE: &str = "Qwen4MoeForConditionalGeneration";
+const EXPECTED_QWEN4_MOE_MODEL_TYPE: &str = "qwen4_moe";
 const EXPECTED_TORCH_DTYPE: &str = "bfloat16";
 
 /// Physical representation of executable model weights.
@@ -81,11 +83,11 @@ impl Qwen3_5Config {
             )?;
         let feed_forward_architecture =
             feed_forward_architecture_for_model_type(&config_document.model_type)?;
-        let is_qwen4_exp = config_document.model_type == EXPECTED_QWEN4_EXP_MODEL_TYPE;
+        let qwen4_variant = qwen4_variant_for_model_type(&config_document.model_type);
         config_validation::validate_exact_value(
             "architectures",
             &config_document.architectures.join(","),
-            expected_architecture(feed_forward_architecture, is_qwen4_exp),
+            expected_architecture(feed_forward_architecture, qwen4_variant),
         )?;
         // Resolve activation dtype: prefer top-level, fall back to text_config.dtype.
         // Qwen3.6 places dtype inside text_config instead of at the top level.
@@ -99,7 +101,7 @@ impl Qwen3_5Config {
         let model_generation = validated_model_generation(
             &config_document.text_config,
             feed_forward_architecture,
-            is_qwen4_exp,
+            qwen4_variant,
         )?;
         let ResolvedQuantization {
             quantized_module_profiles,
@@ -123,15 +125,25 @@ impl Qwen3_5Config {
     }
 }
 
+/// Maps a Qwen4 top-level `model_type` to its wire variant, or `None` for Qwen 3.5.
+fn qwen4_variant_for_model_type(model_type: &str) -> Option<Qwen4ArchitectureVariant> {
+    match model_type {
+        EXPECTED_QWEN4_EXP_MODEL_TYPE => Some(Qwen4ArchitectureVariant::FlashNext),
+        EXPECTED_QWEN4_MOE_MODEL_TYPE => Some(Qwen4ArchitectureVariant::Qwen4Moe),
+        _ => None,
+    }
+}
+
 /// The `architectures` entry a document of this generation must declare.
 const fn expected_architecture(
     feed_forward_architecture: Qwen3_5FeedForwardArchitecture,
-    is_qwen4_exp: bool,
+    qwen4_variant: Option<Qwen4ArchitectureVariant>,
 ) -> &'static str {
-    match (feed_forward_architecture, is_qwen4_exp) {
-        (_, true) => EXPECTED_QWEN4_EXP_ARCHITECTURE,
-        (Qwen3_5FeedForwardArchitecture::Dense, false) => EXPECTED_DENSE_ARCHITECTURE,
-        (Qwen3_5FeedForwardArchitecture::MixtureOfExperts, false) => EXPECTED_MOE_ARCHITECTURE,
+    match (feed_forward_architecture, qwen4_variant) {
+        (_, Some(Qwen4ArchitectureVariant::FlashNext)) => EXPECTED_QWEN4_EXP_ARCHITECTURE,
+        (_, Some(Qwen4ArchitectureVariant::Qwen4Moe)) => EXPECTED_QWEN4_MOE_ARCHITECTURE,
+        (Qwen3_5FeedForwardArchitecture::Dense, None) => EXPECTED_DENSE_ARCHITECTURE,
+        (Qwen3_5FeedForwardArchitecture::MixtureOfExperts, None) => EXPECTED_MOE_ARCHITECTURE,
     }
 }
 
@@ -139,22 +151,23 @@ const fn expected_architecture(
 fn validated_model_generation(
     text_config: &Qwen3_5TextConfig,
     feed_forward_architecture: Qwen3_5FeedForwardArchitecture,
-    is_qwen4_exp: bool,
+    qwen4_variant: Option<Qwen4ArchitectureVariant>,
 ) -> Result<Qwen3_5ModelGeneration, Qwen3_5ConfigError> {
-    text_config.validate(feed_forward_architecture, is_qwen4_exp)?;
-    model_generation(text_config, is_qwen4_exp)
+    text_config.validate(feed_forward_architecture, qwen4_variant)?;
+    model_generation(text_config, qwen4_variant)
 }
 
-/// The generation a document declares, with Flash-Next's additions
-/// validated against the decoder stack they attach to.
+/// The generation a document declares, with Qwen4's additions validated
+/// against the decoder stack they attach to.
 fn model_generation(
     text_config: &Qwen3_5TextConfig,
-    is_qwen4_exp: bool,
+    qwen4_variant: Option<Qwen4ArchitectureVariant>,
 ) -> Result<Qwen3_5ModelGeneration, Qwen3_5ConfigError> {
-    if !is_qwen4_exp {
+    let Some(qwen4_variant) = qwen4_variant else {
         return Ok(Qwen3_5ModelGeneration::Qwen3_5);
-    }
+    };
     let architecture = text_config.qwen4_exp_fields.validated_architecture(
+        qwen4_variant,
         text_config.hidden_size,
         text_config.num_hidden_layers,
         text_config
@@ -172,19 +185,19 @@ fn model_generation(
 }
 
 /// Maps the document's `model_type` to the feed-forward architecture this
-/// engine implements. Only the two expected Qwen3.5 families parse; anything
-/// else is a different model generation wearing the same file name.
+/// engine implements. Only supported Qwen 3.5 and Qwen4 families parse;
+/// anything else is a different model generation wearing the same file name.
 fn feed_forward_architecture_for_model_type(
     model_type: &str,
 ) -> Result<Qwen3_5FeedForwardArchitecture, Qwen3_5ConfigError> {
     match model_type {
         EXPECTED_DENSE_MODEL_TYPE => Ok(Qwen3_5FeedForwardArchitecture::Dense),
-        EXPECTED_MOE_MODEL_TYPE | EXPECTED_QWEN4_EXP_MODEL_TYPE => {
+        EXPECTED_MOE_MODEL_TYPE | EXPECTED_QWEN4_EXP_MODEL_TYPE | EXPECTED_QWEN4_MOE_MODEL_TYPE => {
             Ok(Qwen3_5FeedForwardArchitecture::MixtureOfExperts)
         }
         _ => Err(Qwen3_5ConfigError::InvalidConfigValueDynamic {
             description: format!(
-                "model_type must be '{EXPECTED_DENSE_MODEL_TYPE}', '{EXPECTED_MOE_MODEL_TYPE}' or '{EXPECTED_QWEN4_EXP_MODEL_TYPE}'"
+                "model_type must be '{EXPECTED_DENSE_MODEL_TYPE}', '{EXPECTED_MOE_MODEL_TYPE}', '{EXPECTED_QWEN4_EXP_MODEL_TYPE}' or '{EXPECTED_QWEN4_MOE_MODEL_TYPE}'"
             ),
         }),
     }

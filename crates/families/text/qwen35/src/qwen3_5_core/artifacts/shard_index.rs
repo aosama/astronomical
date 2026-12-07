@@ -347,16 +347,23 @@ impl Qwen3_5ShardIndex {
     }
 }
 
-/// How unified Hugging Face checkpoints spell the prefixes the canonical
-/// executable layout spells differently, unified first.
+/// How non-canonical Hugging Face and MLX checkpoints spell prefixes that the
+/// canonical executable layout spells differently, longest prefix first.
 ///
-/// The output head of a checkpoint whose embeddings are not tied sits at the
-/// top level in the unified layout (`lm_head.*`, as in Qwen3.5-9B-Base),
-/// beside `model.language_model.*`; canonically it belongs to the language
-/// model.
-const UNIFIED_TO_CANONICAL_PREFIXES: [(&str, &str); 3] = [
+/// Covers both the unified layout (`model.language_model.*`, `model.visual.*`,
+/// `lm_head.*`) and the flat layout (`model.vision_tower.*`, `model.layers.*`,
+/// `model.embed_tokens.*`, `model.norm.*`, `model.hyper_connection_mixer.*`).
+const UNIFIED_TO_CANONICAL_PREFIXES: [(&str, &str); 8] = [
     ("model.language_model.", "language_model.model."),
     ("model.visual.", "vision_tower."),
+    ("model.vision_tower.", "vision_tower."),
+    ("model.layers.", "language_model.model.layers."),
+    ("model.embed_tokens.", "language_model.model.embed_tokens."),
+    ("model.norm.", "language_model.model.norm."),
+    (
+        "model.hyper_connection_mixer.",
+        "language_model.model.hyper_connection_mixer.",
+    ),
     ("lm_head.", "language_model.lm_head."),
 ];
 

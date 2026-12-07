@@ -1,0 +1,412 @@
+//! Load-time row concatenation of sibling dense projections that share the
+//! exact same input tensor and quantization parameters.
+//!
+//! Profiling Qwen4-35B-A3B decode and verify rounds with `mlx-performance-profiler`
+//! showed tiny sibling projections reading the same `[1, rows, width]` activation:
+//! - hyper-connection `block_inject_weight` (`[4, 8192]`, 21–36 us each × 80 =
+//!   1.5–2.9 ms/round) alongside `input_mix_weight_down` (`[256, 8192]`)
+//! - linear-attention `in_proj_a` (`[32, 2048]`, 10.5 us) and `in_proj_b`
+//!   (`[32, 2048]`, 9.7 us) alongside `in_proj_qkv` (`[8192, 2048]`) and
+//!   `in_proj_z` (`[4096, 2048]`) (30 layers)
+//! - full-attention `k_proj` and `v_proj` (`[512, 2048]`) alongside `q_proj`
+//!   (`[8192, 2048]`) (10 layers)
+//!
+//! Concatenating sibling bound weights along output axis 0 produces bit-exact
+//! output rows in a single `QuantizedMatmul` launch, reads the shared input
+//! once, and replaces the original constituent handles with
+//! `Qwen3_5ProjectionStorage::FusedIntoParent` so peak memory stays unchanged.
+
+use mlx_bridge::{MlxArray, MlxDtype};
+use runtime_integration::{MlxRuntime, MlxRuntimeError};
+
+use super::decoder_layer_weights::{
+    Qwen3_5AffineWeights, Qwen3_5AttentionWeights, Qwen3_5DecoderLayerWeights,
+    Qwen3_5FullAttentionWeights, Qwen3_5LinearAttentionWeights,
+};
+use super::dense_projection::{Qwen3_5DenseProjection, Qwen3_5ProjectionStorage};
+use crate::qwen4_exp::hyper_connection::HyperConnectionWeights;
+
+/// Concatenated `[mix_down; write_back]` projection sharing normalized lanes.
+#[derive(Debug)]
+pub struct FusedDownAndWriteBack {
+    pub combined: Qwen3_5DenseProjection,
+    pub mix_down_width: i32,
+    pub write_back_width: i32,
+}
+
+/// Concatenated `[in_proj_qkv; in_proj_z; in_proj_b; in_proj_a]` projection.
+#[derive(Debug)]
+pub struct FusedLinearAttentionInputs {
+    pub combined: Qwen3_5DenseProjection,
+    pub qkv_width: i32,
+    pub output_gate_width: i32,
+    pub update_rate_width: i32,
+    pub decay_interval_width: i32,
+}
+
+/// Concatenated `[q_proj; k_proj; v_proj]` projection sharing layer input.
+#[derive(Debug)]
+pub struct FusedFullAttentionQkv {
+    pub combined: Qwen3_5DenseProjection,
+    pub query_width: i32,
+    pub key_width: i32,
+    pub value_width: i32,
+}
+
+/// Summary of how many sibling projection groups were fused at load time,
+/// plus any zero-padding bytes added to align concatenated row counts to 64.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FusedProjectionCounts {
+    pub hyper_connections: usize,
+    pub linear_attention_layers: usize,
+    pub full_attention_layers: usize,
+    pub added_padding_bytes: u64,
+}
+
+impl FusedProjectionCounts {
+    pub fn total(self) -> usize {
+        self.hyper_connections + self.linear_attention_layers + self.full_attention_layers
+    }
+}
+
+/// Concatenates two or more bound dense projections along output axis 0 when
+/// every projection shares the same quantization layout and input width.
+/// Returns `Ok(None)` when any projection is converted, rotated, codebook-backed,
+/// already fused, or differs in quantization parameters or input width.
+pub fn concatenate_bound_projections(
+    runtime: &MlxRuntime,
+    fused_module_name: &str,
+    projections: &[&Qwen3_5DenseProjection],
+) -> Result<Option<(Qwen3_5DenseProjection, Vec<i32>, u64)>, MlxRuntimeError> {
+    if projections.len() < 2 {
+        return Ok(None);
+    }
+    let mut bound_weights = Vec::with_capacity(projections.len());
+    for projection in projections {
+        let Some(bound) = projection.bound() else {
+            return Ok(None);
+        };
+        bound_weights.push(bound);
+    }
+    match bound_weights[0] {
+        Qwen3_5AffineWeights::Quantized { .. } => {
+            concatenate_quantized_weights(runtime, fused_module_name, &bound_weights)
+        }
+        Qwen3_5AffineWeights::Unquantized { .. } => {
+            concatenate_unquantized_weights(runtime, fused_module_name, &bound_weights)
+        }
+        Qwen3_5AffineWeights::Jangtq2Codebook { .. } => Ok(None),
+    }
+}
+
+struct MatchingQuantizedParts<'weights> {
+    packed_parts: Vec<&'weights MlxArray>,
+    scale_parts: Vec<&'weights MlxArray>,
+    bias_parts: Vec<&'weights MlxArray>,
+    output_widths: Vec<i32>,
+    packed_cols: i32,
+    scale_cols: i32,
+    dtypes: (MlxDtype, MlxDtype, MlxDtype),
+    group_size: i32,
+    bits: i32,
+}
+
+fn collect_matching_quantized_parts<'weights>(
+    bound_weights: &[&'weights Qwen3_5AffineWeights],
+) -> Option<MatchingQuantizedParts<'weights>> {
+    let Qwen3_5AffineWeights::Quantized {
+        packed_weight: first_packed,
+        quantization_scales: first_scales,
+        quantization_biases: first_biases,
+        quantization_group_size: expected_group_size,
+        quantization_bits: expected_bits,
+    } = bound_weights[0]
+    else {
+        return None;
+    };
+    let packed_cols = second_axis_of(first_packed);
+    let scale_cols = second_axis_of(first_scales);
+    let dtypes = (
+        first_packed.dtype(),
+        first_scales.dtype(),
+        first_biases.dtype(),
+    );
+    let mut packed_parts = Vec::with_capacity(bound_weights.len() + 1);
+    let mut scale_parts = Vec::with_capacity(bound_weights.len() + 1);
+    let mut bias_parts = Vec::with_capacity(bound_weights.len() + 1);
+    let mut output_widths = Vec::with_capacity(bound_weights.len());
+    for weights in bound_weights {
+        let Qwen3_5AffineWeights::Quantized {
+            packed_weight,
+            quantization_scales,
+            quantization_biases,
+            quantization_group_size,
+            quantization_bits,
+        } = weights
+        else {
+            return None;
+        };
+        if quantization_group_size != expected_group_size
+            || quantization_bits != expected_bits
+            || second_axis_of(packed_weight) != packed_cols
+            || second_axis_of(quantization_scales) != scale_cols
+            || (
+                packed_weight.dtype(),
+                quantization_scales.dtype(),
+                quantization_biases.dtype(),
+            ) != dtypes
+        {
+            return None;
+        }
+        let rows = packed_weight.shape().first().copied().unwrap_or(0);
+        if rows <= 0 || packed_cols <= 0 {
+            return None;
+        }
+        output_widths.push(rows);
+        packed_parts.push(packed_weight);
+        scale_parts.push(quantization_scales);
+        bias_parts.push(quantization_biases);
+    }
+    Some(MatchingQuantizedParts {
+        packed_parts,
+        scale_parts,
+        bias_parts,
+        output_widths,
+        packed_cols,
+        scale_cols,
+        dtypes,
+        group_size: *expected_group_size,
+        bits: *expected_bits,
+    })
+}
+
+/// Aligns concatenated output row counts to 64 so MLX's tiled `QuantizedMatmul`
+/// stays on its `aligned_N` fast path during prefill (`N = 260` fell back to the
+/// unaligned path and added ~165 us per call across 80 hyper-connections).
+const FUSED_OUTPUT_ROW_ALIGNMENT: i32 = 64;
+
+fn concatenate_quantized_weights(
+    runtime: &MlxRuntime,
+    fused_module_name: &str,
+    bound_weights: &[&Qwen3_5AffineWeights],
+) -> Result<Option<(Qwen3_5DenseProjection, Vec<i32>, u64)>, MlxRuntimeError> {
+    let Some(mut parts) = collect_matching_quantized_parts(bound_weights) else {
+        return Ok(None);
+    };
+    let total_rows: i32 = parts.output_widths.iter().sum();
+    let padding_rows = (FUSED_OUTPUT_ROW_ALIGNMENT - (total_rows % FUSED_OUTPUT_ROW_ALIGNMENT))
+        % FUSED_OUTPUT_ROW_ALIGNMENT;
+    let padding_arrays = if padding_rows > 0 {
+        Some((
+            runtime.zeros(&[padding_rows, parts.packed_cols], parts.dtypes.0)?,
+            runtime.zeros(&[padding_rows, parts.scale_cols], parts.dtypes.1)?,
+            runtime.zeros(&[padding_rows, parts.scale_cols], parts.dtypes.2)?,
+        ))
+    } else {
+        None
+    };
+    let mut added_padding_bytes = 0_u64;
+    if let Some((pad_packed, pad_scales, pad_biases)) = padding_arrays.as_ref() {
+        added_padding_bytes =
+            (pad_packed.byte_count() + pad_scales.byte_count() + pad_biases.byte_count()) as u64;
+        parts.packed_parts.push(pad_packed);
+        parts.scale_parts.push(pad_scales);
+        parts.bias_parts.push(pad_biases);
+    }
+    let packed_weight = runtime.concatenate_axis(&parts.packed_parts, 0)?;
+    let quantization_scales = runtime.concatenate_axis(&parts.scale_parts, 0)?;
+    let quantization_biases = runtime.concatenate_axis(&parts.bias_parts, 0)?;
+    runtime.evaluate_arrays(&[&packed_weight, &quantization_scales, &quantization_biases])?;
+    let fused = Qwen3_5DenseProjection::named(
+        fused_module_name,
+        Qwen3_5AffineWeights::Quantized {
+            packed_weight,
+            quantization_scales,
+            quantization_biases,
+            quantization_group_size: parts.group_size,
+            quantization_bits: parts.bits,
+        },
+    );
+    Ok(Some((fused, parts.output_widths, added_padding_bytes)))
+}
+
+fn concatenate_unquantized_weights(
+    runtime: &MlxRuntime,
+    fused_module_name: &str,
+    bound_weights: &[&Qwen3_5AffineWeights],
+) -> Result<Option<(Qwen3_5DenseProjection, Vec<i32>, u64)>, MlxRuntimeError> {
+    let Qwen3_5AffineWeights::Unquantized {
+        weight: first_weight,
+    } = bound_weights[0]
+    else {
+        return Ok(None);
+    };
+    let expected_cols = second_axis_of(first_weight);
+    let expected_dtype: MlxDtype = first_weight.dtype();
+    let mut weight_parts = Vec::with_capacity(bound_weights.len());
+    let mut output_widths = Vec::with_capacity(bound_weights.len());
+    for weights in bound_weights {
+        let Qwen3_5AffineWeights::Unquantized { weight } = weights else {
+            return Ok(None);
+        };
+        if second_axis_of(weight) != expected_cols || weight.dtype() != expected_dtype {
+            return Ok(None);
+        }
+        let rows = weight.shape().first().copied().unwrap_or(0);
+        if rows <= 0 || expected_cols <= 0 {
+            return Ok(None);
+        }
+        output_widths.push(rows);
+        weight_parts.push(weight);
+    }
+    let weight = runtime.concatenate_axis(&weight_parts, 0)?;
+    runtime.evaluate_arrays(&[&weight])?;
+    let fused = Qwen3_5DenseProjection::named(
+        fused_module_name,
+        Qwen3_5AffineWeights::Unquantized { weight },
+    );
+    Ok(Some((fused, output_widths, 0)))
+}
+
+fn second_axis_of(array: &MlxArray) -> i32 {
+    let shape = array.shape();
+    if shape.len() == 2 { shape[1] } else { 0 }
+}
+
+/// Fuses one decoder layer's eligible shared-input projections in place,
+/// dropping the replaced constituent arrays so peak memory does not increase.
+pub fn fuse_decoder_layer_shared_projections(
+    runtime: &MlxRuntime,
+    layer: &mut Qwen3_5DecoderLayerWeights,
+    allow_attention_fusion: bool,
+    allow_linear_output_gate_fusion: bool,
+) -> Result<FusedProjectionCounts, MlxRuntimeError> {
+    let mut counts = FusedProjectionCounts::default();
+    if let Some(flash_next) = layer.flash_next.as_mut() {
+        if let Some(added_bytes) =
+            fuse_hyper_connection(runtime, &mut flash_next.lane_connections.attention)?
+        {
+            counts.hyper_connections += 1;
+            counts.added_padding_bytes = counts.added_padding_bytes.saturating_add(added_bytes);
+        }
+        if let Some(added_bytes) =
+            fuse_hyper_connection(runtime, &mut flash_next.lane_connections.feed_forward)?
+        {
+            counts.hyper_connections += 1;
+            counts.added_padding_bytes = counts.added_padding_bytes.saturating_add(added_bytes);
+        }
+    }
+    if allow_attention_fusion {
+        match &mut layer.attention_weights {
+            Qwen3_5AttentionWeights::Linear(linear) if allow_linear_output_gate_fusion => {
+                if let Some(added_bytes) = fuse_linear_attention_inputs(runtime, linear)? {
+                    counts.linear_attention_layers += 1;
+                    counts.added_padding_bytes =
+                        counts.added_padding_bytes.saturating_add(added_bytes);
+                }
+            }
+            Qwen3_5AttentionWeights::Full(full) => {
+                if let Some(added_bytes) = fuse_full_attention_qkv(runtime, full)? {
+                    counts.full_attention_layers += 1;
+                    counts.added_padding_bytes =
+                        counts.added_padding_bytes.saturating_add(added_bytes);
+                }
+            }
+            Qwen3_5AttentionWeights::Linear(_) => {}
+        }
+    }
+    Ok(counts)
+}
+
+fn fuse_hyper_connection(
+    runtime: &MlxRuntime,
+    connection: &mut HyperConnectionWeights,
+) -> Result<Option<u64>, MlxRuntimeError> {
+    let Some(write_back) = connection.write_back.as_ref() else {
+        return Ok(None);
+    };
+    let fused_name = format!("{}+block_inject_weight", connection.mix_down.module_name);
+    let Some((combined, widths, added_padding_bytes)) =
+        concatenate_bound_projections(runtime, &fused_name, &[&connection.mix_down, write_back])?
+    else {
+        return Ok(None);
+    };
+    connection.mix_down.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
+    if let Some(write_back_mut) = connection.write_back.as_mut() {
+        write_back_mut.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
+    }
+    connection.fused_down_and_write_back = Some(FusedDownAndWriteBack {
+        combined,
+        mix_down_width: widths[0],
+        write_back_width: widths[1],
+    });
+    Ok(Some(added_padding_bytes))
+}
+
+fn fuse_linear_attention_inputs(
+    runtime: &MlxRuntime,
+    linear: &mut Qwen3_5LinearAttentionWeights,
+) -> Result<Option<u64>, MlxRuntimeError> {
+    let fused_name = format!(
+        "{}+z+b+a",
+        linear.input_queries_keys_values_projection.module_name
+    );
+    let Some((combined, widths, added_padding_bytes)) = concatenate_bound_projections(
+        runtime,
+        &fused_name,
+        &[
+            &linear.input_queries_keys_values_projection,
+            &linear.output_gate_projection,
+            &linear.update_rate_projection,
+            &linear.decay_interval_projection,
+        ],
+    )?
+    else {
+        return Ok(None);
+    };
+    linear.input_queries_keys_values_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
+    linear.output_gate_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
+    linear.update_rate_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
+    linear.decay_interval_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
+    linear.fused_input_projections = Some(FusedLinearAttentionInputs {
+        combined,
+        qkv_width: widths[0],
+        output_gate_width: widths[1],
+        update_rate_width: widths[2],
+        decay_interval_width: widths[3],
+    });
+    Ok(Some(added_padding_bytes))
+}
+
+fn fuse_full_attention_qkv(
+    runtime: &MlxRuntime,
+    full: &mut Qwen3_5FullAttentionWeights,
+) -> Result<Option<u64>, MlxRuntimeError> {
+    let fused_name = format!("{}+k+v", full.query_projection.module_name);
+    let Some((combined, widths, added_padding_bytes)) = concatenate_bound_projections(
+        runtime,
+        &fused_name,
+        &[
+            &full.query_projection,
+            &full.key_projection,
+            &full.value_projection,
+        ],
+    )?
+    else {
+        return Ok(None);
+    };
+    full.query_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
+    full.key_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
+    full.value_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
+    full.fused_qkv_projection = Some(FusedFullAttentionQkv {
+        combined,
+        query_width: widths[0],
+        key_width: widths[1],
+        value_width: widths[2],
+    });
+    Ok(Some(added_padding_bytes))
+}
+
+#[cfg(test)]
+#[path = "fused_projections_tests.rs"]
+mod fused_projections_tests;

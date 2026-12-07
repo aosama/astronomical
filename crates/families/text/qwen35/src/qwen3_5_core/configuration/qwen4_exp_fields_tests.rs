@@ -2,9 +2,11 @@ use serde_json::{Value, json};
 
 use crate::qwen3_5_core::configuration::{
     LinearAttentionOutputGate, Qwen3_5Config, Qwen3_5ConfigError, Qwen3_5ModelGeneration,
+    Qwen4ArchitectureVariant,
 };
 use crate::qwen3_5_core::qwen4_exp_config_test_support::{
-    frozen_flash_next_config, frozen_flash_next_config_document,
+    frozen_flash_next_config, frozen_flash_next_config_document, frozen_qwen4_35b_a3b_config,
+    frozen_qwen4_35b_a3b_config_document,
 };
 
 fn parse(document: &Value) -> Result<Qwen3_5Config, Qwen3_5ConfigError> {
@@ -122,6 +124,47 @@ fn should_refuse_an_unknown_output_gate() {
 fn should_refuse_a_qwen4_exp_model_type_with_a_qwen3_5_text_model_type() {
     let parse_error = parse(&with_text_field("model_type", json!("qwen3_5_moe_text")))
         .expect_err("the text model type must match the generation");
+    assert!(
+        parse_error.to_string().contains("model_type"),
+        "{parse_error}"
+    );
+}
+
+#[test]
+fn should_parse_qwen4_35b_a3b_configuration_with_nested_mtp_and_1m_context() {
+    let config = frozen_qwen4_35b_a3b_config();
+    let architecture = config
+        .qwen4_exp_architecture()
+        .expect("Qwen4-35B-A3B uses the Qwen4 architecture");
+    assert_eq!(architecture.variant, Qwen4ArchitectureVariant::Qwen4Moe);
+    assert_eq!(architecture.residual_lane_count, 4);
+    assert_eq!(architecture.hyper_connection_low_rank, 256);
+    assert_eq!(architecture.ngram_layer_index, 1);
+    assert_eq!(architecture.ngram_vocabulary_size_base, 10_000_000);
+    assert_eq!(architecture.ngram_vocabulary_size_alignment, 512);
+    assert_eq!(config.hidden_size(), 2_048);
+    assert_eq!(config.layer_count(), 40);
+    assert_eq!(config.expert_count(), 256);
+    assert_eq!(config.experts_per_token(), 8);
+    assert_eq!(config.maximum_position_count(), 1_048_576);
+}
+
+#[test]
+fn should_refuse_qwen4_moe_with_unsupported_nested_mtp_layer_count() {
+    let mut document = frozen_qwen4_35b_a3b_config_document();
+    document["text_config"]["mtp"]["num_hidden_layers"] = json!(2);
+    let parse_error = parse(&document).expect_err("two MTP layers must be refused");
+    assert!(
+        parse_error.to_string().contains("mtp.num_hidden_layers"),
+        "{parse_error}"
+    );
+}
+
+#[test]
+fn should_refuse_qwen4_moe_with_flash_next_text_model_type() {
+    let mut document = frozen_qwen4_35b_a3b_config_document();
+    document["text_config"]["model_type"] = json!("qwen4_exp_text");
+    let parse_error = parse(&document).expect_err("mismatched text model type must be refused");
     assert!(
         parse_error.to_string().contains("model_type"),
         "{parse_error}"

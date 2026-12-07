@@ -32,6 +32,7 @@ pub fn single_user_turn_command(
             repetition_penalty_thousandths: None,
             seed: None,
             thinking_budget: Some(0),
+            reasoning_effort: None,
         },
         structured_generation: None,
     }
