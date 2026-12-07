@@ -268,14 +268,7 @@ fn should_accept_a_reused_tool_call_id_after_its_previous_result() {
                 .to_owned(),
         }],
         tool_choice: ChatToolChoice::Auto,
-        settings: ChatGenerationSettings {
-            max_output_tokens: 512,
-            temperature_thousandths: None,
-            top_p_thousandths: None,
-            repetition_penalty_thousandths: None,
-            seed: None,
-            thinking_budget: None,
-        },
+        settings: ChatGenerationSettings::with_max_output_tokens(512),
         structured_generation: None,
     };
 

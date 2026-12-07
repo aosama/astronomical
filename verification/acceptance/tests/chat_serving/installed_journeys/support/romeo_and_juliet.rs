@@ -85,6 +85,7 @@ pub(crate) fn prepare_instructed_source_prompt(
                         top_p_thousandths: Some(1_000),
                         seed: None,
                         thinking_budget: None,
+                        reasoning_effort: None,
                         repetition_penalty_thousandths: None,
                     },
                     structured_generation: None,

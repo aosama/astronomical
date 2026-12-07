@@ -20,7 +20,6 @@ use crate::qwen3_5_core::model_math::decoder_layer_weights::{
     Qwen3_5AttentionWeights, Qwen3_5DecoderFeedForwardWeights,
 };
 use crate::qwen3_5_text::model::Qwen3_5Model;
-use crate::qwen4_exp::centered_norm::grouped_rms_norm;
 use crate::qwen4_exp::mtp_head_weights::FlashNextMtpHeadWeights;
 
 use super::mtp_head::{MtpHeadOutput, MtpHeadState};
@@ -85,8 +84,7 @@ impl Qwen3_5Model {
         let token_count = token_indices.shape()[1];
         let embeddings = self.context_free_token_meanings(token_indices)?;
         let projected_embeddings = self.quantized_linear(
-            &grouped_rms_norm(
-                runtime,
+            &self.grouped_rms_norm_or_composed(
                 &embeddings,
                 &head.embedding_norm_scale,
                 hidden_size,
@@ -94,8 +92,7 @@ impl Qwen3_5Model {
             )?,
             &head.embedding_projection,
         )?;
-        let normalized_lanes = grouped_rms_norm(
-            runtime,
+        let normalized_lanes = self.grouped_rms_norm_or_composed(
             preceding_lanes,
             &head.lane_norm_scale,
             hidden_size * lane_count,

@@ -1,33 +1,29 @@
-//! Fused Metal kernels for the element-wise steps of Flash-Next's lane
-//! mixers.
+//! Fused Metal kernels for Flash-Next and Qwen4's lane mixers, grouped RMS
+//! norms, linear-attention sigmoid output gates, and dilated depthwise n-gram
+//! convolutions.
 //!
-//! A Flash-Next reply token evaluates about 9,700 GPU primitives, and its
-//! lane mixers are 98 of the about 191 a layer: each of the two lane reads
-//! has three weight multiplies and 38 small steps around them, and each of
-//! the two write-backs is 8 more. A small primitive costs 0.3 to 1.9
-//! microseconds whatever its tensor holds
-//! (`cargo measure primitive-dispatch-cost`), so the small steps are a
-//! fixed cost every token pays. These kernels do three of those chains in
-//! one launch each:
+//! A Flash-Next or Qwen4 reply token evaluates thousands of small GPU
+//! primitives, and small element-wise chains pay fixed launch and intermediate
+//! bandwidth costs on both decode and prefill (`cargo measure
+//! primitive-dispatch-cost`). These six kernels replace six multi-primitive
+//! chains with one launch each:
 //!
 //! - the mix gate, `silu(x / lanes)`: 5 primitives;
 //! - the write-back weights, `2 * sigmoid(x / lanes)`: 7 primitives;
-//! - the write-back itself, `lanes + block * weight`: 8 primitives.
+//! - the write-back itself, `lanes + block * weight`: 8 primitives;
+//! - the lane read, `mean_l(sigmoid(w) * normalized)`: 5 primitives and two
+//!   `[1, rows, L * H]` intermediate buffers;
+//! - the float32 grouped RMS norm: 11 primitives in one SIMD threadgroup pass;
+//! - the float32 sigmoid output gate: 5 primitives and float32 intermediates;
+//! - the dilated depthwise conv1d + SiLU (`groups == channels`): replaces
+//!   MLX's general grouped `conv1d` fallback and SiLU launch (~10.8 ms saved on
+//!   a 2,048-token Qwen4 n-gram layer prefill).
 //!
-//! Together they take a token from 9,678 primitives to about 8,135 and a
-//! reply at a 34 GB limit from 21.8 to 22.0 tokens a second, over three
-//! alternated pairs of runs (21.77, 21.80, 21.79 against 21.97, 22.08,
-//! 21.99): 1%. Small primitives overlap on the GPU, so removing one saves
-//! about 0.3 microseconds, not the price of one run alone.
-//!
-//! Each rounds to bfloat16 exactly where the composed steps do: bfloat16
-//! has no native Metal arithmetic, so every operator rounds through
-//! float32 as MLX's own kernels do, and the sigmoid lines are copied from
-//! MLX's `Sigmoid::operator()` (metal/kernels/unary_ops.h), because any
-//! other form of it rounds differently. The kernels are used only after a
-//! model has compared them with the composed steps on this GPU and found
-//! every bit equal (`enable_fused_lane_mixing`). The Metal is in
-//! `metal/astro_family_qwen35_lane_mixing_*.metal`.
+//! Each rounds to bfloat16 where the composed steps do, copying MLX's exact
+//! `Sigmoid::operator()` (`metal/kernels/unary_ops.h`) so sigmoid rounding
+//! matches bit for bit. The kernels are enabled only after the model proves
+//! them against the composed steps on this GPU (`enable_fused_lane_mixing`).
+//! The Metal sources live under `metal/astro_family_qwen35_*.metal`.
 
 use mlx_bridge::{
     MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput, MlxMetalKernelTemplateArgument,
@@ -36,11 +32,18 @@ use model_primitives::metal_kernel_declaration::{declare_metal_kernel, float_def
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use crate::metal_kernels::{
-    ASTRO_FAMILY_QWEN35_LANE_MIXING_GATE, ASTRO_FAMILY_QWEN35_LANE_MIXING_WRITE_BACK,
+    ASTRO_FAMILY_QWEN35_DILATED_DEPTHWISE_CONV1D_SILU, ASTRO_FAMILY_QWEN35_GROUPED_RMS_NORM,
+    ASTRO_FAMILY_QWEN35_INDEXER_BLOCK_SCORES, ASTRO_FAMILY_QWEN35_LANE_MIXING_GATE,
+    ASTRO_FAMILY_QWEN35_LANE_MIXING_READ, ASTRO_FAMILY_QWEN35_LANE_MIXING_WRITE_BACK,
+    ASTRO_FAMILY_QWEN35_PRECISE_SIGMOID_GATE, ASTRO_FAMILY_QWEN35_SPARSE_ATTENTION_MASK,
 };
 
-/// Threads a threadgroup: one SIMD group's worth, or the row when shorter.
+/// Threads a threadgroup: one SIMD group's worth for tiny gate kernels, or up
+/// to 256 for wide bandwidth-bound elementwise kernels on prefill.
 const THREADS_A_GROUP: i32 = 32;
+const WIDE_THREADS_A_GROUP: i32 = 256;
+const SPARSE_MASK_THREADS_A_GROUP: i32 = 256;
+const MAX_SPARSE_MASK_BITSET_WORDS: i32 = 512;
 
 /// What a gate kernel computes from `x / lanes`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,27 +54,49 @@ enum GateKind {
     TwiceSigmoid = 1,
 }
 
-/// The fused kernels of one model's lane mixers.
+/// The fused kernels of one model's lane mixers, norms, and sparse attention.
 #[derive(Debug)]
 pub struct LaneMixingKernels {
     gate: MlxMetalKernel,
+    read_lanes: MlxMetalKernel,
     write_back: MlxMetalKernel,
+    grouped_rms_norm: MlxMetalKernel,
+    precise_sigmoid_gate: MlxMetalKernel,
+    dilated_depthwise_conv1d_silu: MlxMetalKernel,
+    indexer_block_scores: MlxMetalKernel,
+    sparse_attention_mask: MlxMetalKernel,
+    rms_norm_epsilon_bits: u32,
 }
 
 impl LaneMixingKernels {
-    /// Declares the kernels for a model with `lane_count` residual lanes,
-    /// or `None` when one over the lane count is not a bfloat16 value the
-    /// source can state exactly.
-    pub fn declare(lane_count: i32) -> Result<Option<Self>, MlxRuntimeError> {
+    /// Declares the kernels for a model with `lane_count` residual lanes and
+    /// `rms_norm_epsilon`, or `None` when one over the lane count is not a
+    /// bfloat16 value the source can state exactly.
+    pub fn declare(
+        lane_count: i32,
+        rms_norm_epsilon: f32,
+    ) -> Result<Option<Self>, MlxRuntimeError> {
         if lane_count <= 0 || lane_count.count_ones() != 1 {
             return Ok(None);
         }
+        let (gate, read_lanes, write_back) = declare_core_lane_kernels(lane_count)?;
+        let (
+            grouped_rms_norm,
+            precise_sigmoid_gate,
+            dilated_depthwise_conv1d_silu,
+            indexer_block_scores,
+            sparse_attention_mask,
+        ) = declare_auxiliary_qwen4_kernels(rms_norm_epsilon)?;
         Ok(Some(Self {
-            gate: declare_metal_kernel(
-                &ASTRO_FAMILY_QWEN35_LANE_MIXING_GATE,
-                &[float_define("INVERSE_LANE_COUNT", 1.0 / lane_count as f32)],
-            )?,
-            write_back: declare_metal_kernel(&ASTRO_FAMILY_QWEN35_LANE_MIXING_WRITE_BACK, &[])?,
+            gate,
+            read_lanes,
+            write_back,
+            grouped_rms_norm,
+            precise_sigmoid_gate,
+            dilated_depthwise_conv1d_silu,
+            indexer_block_scores,
+            sparse_attention_mask,
+            rms_norm_epsilon_bits: rms_norm_epsilon.to_bits(),
         }))
     }
 
@@ -119,6 +144,194 @@ impl LaneMixingKernels {
         only_output(outputs)
     }
 
+    /// `mean_l(sigmoid(raw_weights[r, l, h]) * normalized[r, l, h])` in one
+    /// launch, taking `[1, rows, lanes * hidden]` bfloat16 operands and
+    /// producing `[1, rows, hidden]` bfloat16 without intermediate writes.
+    pub fn read_lanes(
+        &self,
+        runtime: &MlxRuntime,
+        raw_weights: &MlxArray,
+        normalized: &MlxArray,
+        lane_count: i32,
+        hidden_width: i32,
+    ) -> Result<MlxArray, MlxRuntimeError> {
+        let [_, row_count, lanes_width] = rank_three(&raw_weights.shape())?;
+        if normalized.shape() != raw_weights.shape() || lane_count * hidden_width != lanes_width {
+            return Err(lane_mixing_error(
+                "lane-mixing read operands must match [1, rows, lanes * hidden]",
+            ));
+        }
+        let vector_width = if hidden_width % 4 == 0 { 4 } else { 1 };
+        let grid_width = hidden_width / vector_width;
+        let outputs = runtime.apply_metal_kernel(
+            &self.read_lanes,
+            &[raw_weights, normalized],
+            &[MlxMetalKernelOutput::new(
+                vec![1, row_count, hidden_width],
+                MlxDtype::BFloat16,
+            )],
+            [grid_width, row_count, 1],
+            [grid_width.min(WIDE_THREADS_A_GROUP), 1, 1],
+            &[
+                bfloat16_template_argument(),
+                integer_template_argument("H", hidden_width),
+                integer_template_argument("L", lane_count),
+                integer_template_argument("VEC", vector_width),
+            ],
+        )?;
+        only_output(outputs)
+    }
+
+    /// Single-pass float32 grouped RMS norm over every `group_width` features
+    /// of the last axis, returning `Ok(None)` when dtype/epsilon fall outside
+    /// this kernel's proven contract.
+    pub fn grouped_rms_norm(
+        &self,
+        runtime: &MlxRuntime,
+        norm_input: &MlxArray,
+        norm_scale: &MlxArray,
+        group_width: i32,
+        epsilon: f32,
+    ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        if norm_input.dtype() != MlxDtype::BFloat16
+            || norm_scale.dtype() != MlxDtype::Float32
+            || epsilon.to_bits() != self.rms_norm_epsilon_bits
+        {
+            return Ok(None);
+        }
+        let input_shape = norm_input.shape();
+        if input_shape.len() < 2 {
+            return Ok(None);
+        }
+        let last_axis_width = *input_shape.last().unwrap_or(&0);
+        if group_width <= 0 || last_axis_width <= 0 || last_axis_width % group_width != 0 {
+            return Ok(None);
+        }
+        let group_count = last_axis_width / group_width;
+        let row_count = input_shape[..input_shape.len() - 1]
+            .iter()
+            .try_fold(1_i32, |product, &dimension| product.checked_mul(dimension))
+            .unwrap_or(0);
+        if row_count <= 0 {
+            return Ok(None);
+        }
+        let threadgroup_size = if group_width >= 256 {
+            256
+        } else if group_width >= 128 {
+            128
+        } else {
+            32
+        };
+        let outputs = runtime.apply_metal_kernel(
+            &self.grouped_rms_norm,
+            &[norm_input, norm_scale],
+            &[MlxMetalKernelOutput::new(
+                input_shape.clone(),
+                MlxDtype::BFloat16,
+            )],
+            [threadgroup_size, group_count, row_count],
+            [threadgroup_size, 1, 1],
+            &[
+                bfloat16_template_argument(),
+                integer_template_argument("D", group_width),
+                integer_template_argument("G", group_count),
+                integer_template_argument("TG", threadgroup_size),
+            ],
+        )?;
+        Ok(Some(only_output(outputs)?))
+    }
+
+    /// `bfloat16(float32(normalized_output) * sigmoid(float32(output_gate)))`
+    /// in one launch, avoiding float32 intermediate materialization on linear
+    /// attention output gates.
+    pub fn precise_sigmoid_gate(
+        &self,
+        runtime: &MlxRuntime,
+        normalized_output: &MlxArray,
+        output_gate: &MlxArray,
+    ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        let input_shape = normalized_output.shape();
+        if normalized_output.dtype() != MlxDtype::BFloat16
+            || output_gate.dtype() != MlxDtype::BFloat16
+            || output_gate.shape() != input_shape
+            || input_shape.is_empty()
+        {
+            return Ok(None);
+        }
+        let total_elements = input_shape
+            .iter()
+            .try_fold(1_i32, |product, &dimension| product.checked_mul(dimension))
+            .unwrap_or(0);
+        if total_elements <= 0 {
+            return Ok(None);
+        }
+        // Dispatch a flat 1D grid so narrow last axes like [B, T, 32, 128]
+        // still fill full 256-thread threadgroups instead of 32-thread groups.
+        let vector_width = if total_elements % 4 == 0 { 4 } else { 1 };
+        let grid_width = total_elements / vector_width;
+        let outputs = runtime.apply_metal_kernel(
+            &self.precise_sigmoid_gate,
+            &[normalized_output, output_gate],
+            &[MlxMetalKernelOutput::new(input_shape, MlxDtype::BFloat16)],
+            [grid_width, 1, 1],
+            [grid_width.min(WIDE_THREADS_A_GROUP), 1, 1],
+            &[
+                bfloat16_template_argument(),
+                integer_template_argument("VEC", vector_width),
+            ],
+        )?;
+        Ok(Some(only_output(outputs)?))
+    }
+
+    /// Causal dilated depthwise 1D convolution + SiLU in one launch,
+    /// replacing MLX's general conv1d fallback when `groups == channels`.
+    pub fn dilated_depthwise_conv1d_silu(
+        &self,
+        runtime: &MlxRuntime,
+        conv_input: &MlxArray,
+        conv_weight: &MlxArray,
+        dilation: i32,
+    ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        let input_shape = conv_input.shape();
+        let weight_shape = conv_weight.shape();
+        if conv_input.dtype() != MlxDtype::BFloat16
+            || conv_weight.dtype() != MlxDtype::BFloat16
+            || dilation <= 0
+        {
+            return Ok(None);
+        }
+        let ([1, input_length, channel_count], [weight_channels, kernel_size, 1]) =
+            (input_shape.as_slice(), weight_shape.as_slice())
+        else {
+            return Ok(None);
+        };
+        let output_length = input_length - (kernel_size - 1) * dilation;
+        if *channel_count <= 0
+            || *weight_channels != *channel_count
+            || *kernel_size <= 0
+            || output_length <= 0
+        {
+            return Ok(None);
+        }
+        let outputs = runtime.apply_metal_kernel(
+            &self.dilated_depthwise_conv1d_silu,
+            &[conv_input, conv_weight],
+            &[MlxMetalKernelOutput::new(
+                vec![1, output_length, *channel_count],
+                MlxDtype::BFloat16,
+            )],
+            [*channel_count, output_length, 1],
+            [(*channel_count).min(THREADS_A_GROUP), 1, 1],
+            &[
+                bfloat16_template_argument(),
+                integer_template_argument("C", *channel_count),
+                integer_template_argument("K", *kernel_size),
+                integer_template_argument("DIL", dilation),
+            ],
+        )?;
+        Ok(Some(only_output(outputs)?))
+    }
+
     /// `lanes + block_output * lane_weights`, each lane taking its own
     /// weight: `lanes` is `[1, rows, lanes * hidden]`, `block_output`
     /// `[1, rows, hidden]` and `lane_weights` `[1, rows, lanes]`.
@@ -138,6 +351,8 @@ impl LaneMixingKernels {
                 "the lanes must be as wide as the lane count times the block output",
             ));
         }
+        let vector_width = if hidden_width % 4 == 0 { 4 } else { 1 };
+        let grid_width = lanes_width / vector_width;
         let outputs = runtime.apply_metal_kernel(
             &self.write_back,
             &[lanes, block_output, lane_weights],
@@ -145,15 +360,104 @@ impl LaneMixingKernels {
                 lanes_shape.clone(),
                 MlxDtype::BFloat16,
             )],
-            [lanes_width, row_count, 1],
-            [lanes_width.min(THREADS_A_GROUP), 1, 1],
+            [grid_width, row_count, 1],
+            [grid_width.min(WIDE_THREADS_A_GROUP), 1, 1],
             &[
                 bfloat16_template_argument(),
                 integer_template_argument("H", hidden_width),
                 integer_template_argument("L", lane_count),
+                integer_template_argument("VEC", vector_width),
             ],
         )?;
         only_output(outputs)
+    }
+
+    /// Fused `sum_h(max(products[h, q, b], 0)) * inv_sqrt_d` with `-inf` for
+    /// incomplete blocks (`b >= complete_counts[q]`), returning `[1, Q, B]` f32.
+    pub fn indexer_block_scores(
+        &self,
+        runtime: &MlxRuntime,
+        products: &MlxArray,
+        complete_counts: &MlxArray,
+        inv_sqrt_head_dim: f32,
+    ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        let products_shape = products.shape();
+        if products.dtype() != MlxDtype::Float32 || complete_counts.dtype() != MlxDtype::Int32 {
+            return Ok(None);
+        }
+        let [1, head_count, query_count, block_count] = products_shape.as_slice() else {
+            return Ok(None);
+        };
+        if *head_count <= 0 || *query_count <= 0 || *block_count <= 0 {
+            return Ok(None);
+        }
+        let scale_scalar = runtime.array_from_f32(&[inv_sqrt_head_dim], &[])?;
+        let outputs = runtime.apply_metal_kernel(
+            &self.indexer_block_scores,
+            &[products, complete_counts, &scale_scalar],
+            &[MlxMetalKernelOutput::new(
+                vec![1, *query_count, *block_count],
+                MlxDtype::Float32,
+            )],
+            [*block_count, *query_count, 1],
+            [(*block_count).min(WIDE_THREADS_A_GROUP), 1, 1],
+            &[
+                integer_template_argument("H_IDX", *head_count),
+                integer_template_argument("Q", *query_count),
+                integer_template_argument("B", *block_count),
+            ],
+        )?;
+        Ok(Some(only_output(outputs)?))
+    }
+
+    /// Fused threadgroup-bitset boolean mask `[1, 1, Q, key_count]` built
+    /// directly from `kept_blocks [1, Q, KEPT]` uint32, returning `Ok(None)`
+    /// when context exceeds the bitset capacity (65,536 tokens at ratio 4).
+    pub fn sparse_attention_mask(
+        &self,
+        runtime: &MlxRuntime,
+        kept_blocks: &MlxArray,
+        past_token_count: i32,
+        key_count: i32,
+        compress_ratio: i32,
+    ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        let kept_shape = kept_blocks.shape();
+        if kept_blocks.dtype() != MlxDtype::UInt32 || compress_ratio <= 0 || key_count <= 0 {
+            return Ok(None);
+        }
+        let [1, query_count, kept_block_count] = kept_shape.as_slice() else {
+            return Ok(None);
+        };
+        if *query_count <= 0
+            || *kept_block_count <= 0
+            || past_token_count < 0
+            || past_token_count
+                .checked_add(*query_count)
+                .is_none_or(|query_end| query_end > key_count)
+        {
+            return Ok(None);
+        }
+        let Some(bitset_words) = sparse_mask_bitset_words(key_count, compress_ratio) else {
+            return Ok(None);
+        };
+        let past_scalar = runtime.array_from_i32(&[past_token_count], &[])?;
+        let key_count_scalar = runtime.array_from_i32(&[key_count], &[])?;
+        let outputs = runtime.apply_metal_kernel(
+            &self.sparse_attention_mask,
+            &[kept_blocks, &past_scalar, &key_count_scalar],
+            &[MlxMetalKernelOutput::new(
+                vec![1, 1, *query_count, key_count],
+                MlxDtype::Bool,
+            )],
+            [SPARSE_MASK_THREADS_A_GROUP, *query_count, 1],
+            [SPARSE_MASK_THREADS_A_GROUP, 1, 1],
+            &[
+                integer_template_argument("KEPT", *kept_block_count),
+                integer_template_argument("COMPRESS", compress_ratio),
+                integer_template_argument("BITSET_WORDS", bitset_words),
+            ],
+        )?;
+        Ok(Some(only_output(outputs)?))
     }
 }
 
@@ -189,10 +493,67 @@ fn bfloat16_template_argument() -> MlxMetalKernelTemplateArgument {
     }
 }
 
-fn integer_template_argument(name: &'static str, value: i32) -> MlxMetalKernelTemplateArgument {
+fn declare_core_lane_kernels(
+    lane_count: i32,
+) -> Result<(MlxMetalKernel, MlxMetalKernel, MlxMetalKernel), MlxRuntimeError> {
+    Ok((
+        declare_metal_kernel(
+            &ASTRO_FAMILY_QWEN35_LANE_MIXING_GATE,
+            &[float_define("INVERSE_LANE_COUNT", 1.0 / lane_count as f32)],
+        )?,
+        declare_metal_kernel(&ASTRO_FAMILY_QWEN35_LANE_MIXING_READ, &[])?,
+        declare_metal_kernel(&ASTRO_FAMILY_QWEN35_LANE_MIXING_WRITE_BACK, &[])?,
+    ))
+}
+
+fn declare_auxiliary_qwen4_kernels(
+    rms_norm_epsilon: f32,
+) -> Result<
+    (
+        MlxMetalKernel,
+        MlxMetalKernel,
+        MlxMetalKernel,
+        MlxMetalKernel,
+        MlxMetalKernel,
+    ),
+    MlxRuntimeError,
+> {
+    Ok((
+        declare_metal_kernel(
+            &ASTRO_FAMILY_QWEN35_GROUPED_RMS_NORM,
+            &[float_define("EPSILON", rms_norm_epsilon)],
+        )?,
+        declare_metal_kernel(&ASTRO_FAMILY_QWEN35_PRECISE_SIGMOID_GATE, &[])?,
+        declare_metal_kernel(&ASTRO_FAMILY_QWEN35_DILATED_DEPTHWISE_CONV1D_SILU, &[])?,
+        declare_metal_kernel(&ASTRO_FAMILY_QWEN35_INDEXER_BLOCK_SCORES, &[])?,
+        declare_metal_kernel(&ASTRO_FAMILY_QWEN35_SPARSE_ATTENTION_MASK, &[])?,
+    ))
+}
+
+fn sparse_mask_bitset_words(key_count: i32, compress_ratio: i32) -> Option<i32> {
+    if key_count <= 0 || compress_ratio <= 0 {
+        return None;
+    }
+    let total_blocks = key_count / compress_ratio;
+    let words_needed = (total_blocks + 31) / 32;
+    if words_needed <= 64 {
+        Some(64)
+    } else if words_needed <= 256 {
+        Some(256)
+    } else if words_needed <= MAX_SPARSE_MASK_BITSET_WORDS {
+        Some(MAX_SPARSE_MASK_BITSET_WORDS)
+    } else {
+        None
+    }
+}
+
+fn integer_template_argument(
+    name: &'static str,
+    integer_value: i32,
+) -> MlxMetalKernelTemplateArgument {
     MlxMetalKernelTemplateArgument::Integer {
         name,
-        integer_template_argument: value,
+        integer_template_argument: integer_value,
     }
 }
 
@@ -200,5 +561,22 @@ fn lane_mixing_error(description: &'static str) -> MlxRuntimeError {
     MlxRuntimeError::RuntimeOperation {
         operation: "apply a fused lane-mixing kernel",
         description: description.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sparse_mask_bitset_words;
+
+    #[test]
+    fn should_select_smallest_bitset_tier_and_reject_out_of_range_context() {
+        assert_eq!(sparse_mask_bitset_words(4_096, 4), Some(64));
+        assert_eq!(sparse_mask_bitset_words(8_192, 4), Some(64));
+        assert_eq!(sparse_mask_bitset_words(8_196, 4), Some(256));
+        assert_eq!(sparse_mask_bitset_words(32_768, 4), Some(256));
+        assert_eq!(sparse_mask_bitset_words(65_536, 4), Some(512));
+        assert_eq!(sparse_mask_bitset_words(65_540, 4), None);
+        assert_eq!(sparse_mask_bitset_words(0, 4), None);
+        assert_eq!(sparse_mask_bitset_words(4_096, 0), None);
     }
 }

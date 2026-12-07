@@ -28,6 +28,16 @@ pub enum MtpHead {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MtpHeadKind {
     FlashNext,
+    /// Qwen4 MoE (`Qwen4-35B-A3B`) bundled `mtp.*` head: drafts two tokens
+    /// when all routed experts fit resident in memory (engine benchmark: 88.1
+    /// vs 86.1 tok/s at 1 draft and 77.3 at 3 drafts; HTTP short code: 73.5
+    /// vs 70.8 tok/s at 1 draft, 53.3 at 0 drafts, 32 GB limit) and one token
+    /// when experts stream from storage (engine: 70.7 vs 62.5 tok/s at 2
+    /// drafts; HTTP: 44.5/42.0 vs 42.7/39.7 tok/s at 2 drafts and 37.7/35.8
+    /// at 0 drafts, 16 GB limit).
+    Qwen4Moe {
+        experts_fit_resident: bool,
+    },
     DenseQwen3_5,
     /// One extra mixture-of-experts layer fused into the checkpoint as
     /// `language_model.mtp.*`, as Tiel Coder's oQ pack ships it.
@@ -64,6 +74,12 @@ impl MtpHeadKind {
     pub const fn automatic_draft_tokens(self) -> u32 {
         match self {
             Self::FlashNext => 1,
+            Self::Qwen4Moe {
+                experts_fit_resident: true,
+            } => 2,
+            Self::Qwen4Moe {
+                experts_fit_resident: false,
+            } => 1,
             Self::Qwen35Moe => 2,
             Self::DenseQwen3_5 => 0,
         }

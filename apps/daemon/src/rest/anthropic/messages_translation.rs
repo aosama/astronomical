@@ -51,6 +51,7 @@ pub(crate) fn translate_anthropic_messages_request_parts(
             request_parts.temperature,
             request_parts.top_p,
             request_parts.thinking_budget,
+            request_parts.reasoning_effort,
         )?,
         structured_generation: None,
     };
@@ -65,6 +66,7 @@ fn generation_settings(
     temperature: Option<f32>,
     top_p: Option<f32>,
     thinking_budget: Option<u32>,
+    reasoning_effort: Option<rest_contract::ThinkingEffort>,
 ) -> Result<ChatGenerationSettings, AnthropicMessagesTranslationError> {
     let Ok(max_output_tokens) = u16::try_from(maximum_output_tokens) else {
         return Err(
@@ -89,6 +91,8 @@ fn generation_settings(
         repetition_penalty_thousandths: None,
         seed: None,
         thinking_budget,
+        reasoning_effort: reasoning_effort
+            .map(crate::rest::openai::chat_translation::translate_reasoning_effort),
     })
 }
 

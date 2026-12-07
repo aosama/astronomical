@@ -106,6 +106,32 @@ impl ValidatedQwen3_5Artifact {
         self.payload_bytes_for_semantic_role(TensorSemanticRole::Target)
     }
 
+    /// Bytes of every target text tensor that actually occupies GPU/unified
+    /// memory when the model is held whole: excludes SSD-read n-gram table
+    /// shards (`ple.ple_embedding.ngram_embedding.shards.*`), lazy vision
+    /// tensors, and auxiliary/MTP tensors so startup placement matches true
+    /// resident memory (#2918).
+    #[must_use]
+    pub fn resident_text_weight_payload_bytes(&self) -> Option<u64> {
+        let mut resident_payload_bytes = 0_u64;
+        for tensor_location in self.tensor_inventory.locations() {
+            if tensor_location.semantic_role() != TensorSemanticRole::Target {
+                continue;
+            }
+            if super::qwen4_exp_tensor_spec::is_ngram_table_shard_tensor_name(
+                tensor_location.canonical_name(),
+            ) {
+                continue;
+            }
+            let tensor_payload_bytes = self
+                .safetensors_sources
+                .get(&tensor_location.source_id())?
+                .stored_tensor_payload_bytes(tensor_location.stored_name())?;
+            resident_payload_bytes = resident_payload_bytes.saturating_add(tensor_payload_bytes);
+        }
+        Some(resident_payload_bytes)
+    }
+
     /// Bytes of every validated tensor with `semantic_role`, or `None` when a
     /// source was already taken or a header lacks a declared tensor.
     #[must_use]
@@ -146,6 +172,22 @@ impl ValidatedQwen3_5Artifact {
         self.required_files
             .get("tokenizer.json")
             .and_then(ValidatedRequiredFile::captured_bytes)
+    }
+
+    /// Returns captured `(tiktoken.model, tokenizer_config.json)` bytes when
+    /// the artifact ships Qwen4's native tiktoken vocabulary instead of
+    /// `tokenizer.json`.
+    #[must_use]
+    pub fn tiktoken_tokenizer_bytes(&self) -> Option<(&[u8], &[u8])> {
+        let tiktoken_model_bytes = self
+            .required_files
+            .get("tiktoken.model")
+            .and_then(ValidatedRequiredFile::captured_bytes)?;
+        let tokenizer_config_bytes = self
+            .required_files
+            .get("tokenizer_config.json")
+            .and_then(ValidatedRequiredFile::captured_bytes)?;
+        Some((tiktoken_model_bytes, tokenizer_config_bytes))
     }
     #[must_use]
     pub fn generation_config_bytes(&self) -> Option<&[u8]> {

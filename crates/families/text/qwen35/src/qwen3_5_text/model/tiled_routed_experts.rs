@@ -28,7 +28,14 @@ use mlx_bridge::MlxArray;
 use text_generation::execution_error::TextExecutionError;
 
 use super::streamed_expert_assignment_steps::SortedAssignments;
-use super::token_row_gate_up::{MINIMUM_AVERAGE_ROWS_PER_EXPERT, experts_per_token, is_refusal};
+use super::token_row_gate_up::{experts_per_token, is_refusal};
+
+/// The fewest sorted rows per expert, on average, at which a chunk takes the
+/// fused tiled gate/up/SwiGLU + down kernels. Lowering from 32 to 16 lets
+/// medium tail spans (e.g. a 900-token tail after a 4,096-token chunk on a
+/// 256-expert / 8-top-k model = 28 rows/expert) stay on the fused kernels
+/// instead of falling back to MLX's sorted copy + gather_qmm.
+const TILED_MINIMUM_AVERAGE_ROWS_PER_EXPERT: usize = 16;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
 use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 use crate::qwen3_5_text::model::Qwen3_5Model;
@@ -98,7 +105,7 @@ impl Qwen3_5Model {
 
     /// Whether the chunk is one the kernels were measured on: no activation
     /// rotation on any of the three projections, and at least
-    /// `MINIMUM_AVERAGE_ROWS_PER_EXPERT` rows an expert on average.
+    /// `TILED_MINIMUM_AVERAGE_ROWS_PER_EXPERT` rows an expert on average.
     fn takes_tiled_routed_experts(
         &self,
         paged_expert_weights: &Qwen3_5PagedExpertWeights,
@@ -113,7 +120,7 @@ impl Qwen3_5Model {
         .all(|rotation| *rotation == Jangtq2CodebookRotation::NoRotation);
         rotations_absent
             && selected_expert_indices.element_count()
-                >= MINIMUM_AVERAGE_ROWS_PER_EXPERT * self.config.expert_count() as usize
+                >= TILED_MINIMUM_AVERAGE_ROWS_PER_EXPERT * self.config.expert_count() as usize
     }
 }
 

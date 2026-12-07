@@ -102,8 +102,12 @@ pub trait Qwen3_5PrefillForward: Qwen3_5TargetForwardGraph {
                 starting_visual_embedding_index,
                 image_pad_token_id,
             )?;
+        // Record the chunk's token IDs for Qwen4's n-gram layer and widen the
+        // image-injected embeddings into Qwen4's residual lanes when active.
+        self.record_qwen4_exp_forward_tokens(request_decoder_state, chunk_token_ids.to_vec())?;
+        let decoder_input_embeddings = self.decoder_layer_input(injected_embeddings)?;
         drop(self.build_forward_graph_from_embeddings(
-            injected_embeddings,
+            decoder_input_embeddings,
             token_count,
             starting_position_tokens,
             request_decoder_state,

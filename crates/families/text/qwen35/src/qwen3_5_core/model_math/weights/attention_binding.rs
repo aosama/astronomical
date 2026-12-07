@@ -61,6 +61,7 @@ pub(super) fn take_linear_attention_weights(
             qwen3_5_config,
             &format!("{linear_attention_prefix}.out_proj"),
         )?,
+        fused_input_projections: None,
     })
 }
 
@@ -99,5 +100,6 @@ pub(super) fn take_full_attention_weights(
             bound_tensors,
             format!("{full_attention_prefix}.k_norm.weight"),
         )?,
+        fused_qkv_projection: None,
     })
 }

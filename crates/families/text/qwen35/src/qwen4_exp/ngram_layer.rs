@@ -13,7 +13,6 @@ use text_generation::execution_error::TextExecutionError;
 use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 
-use super::centered_norm::grouped_rms_norm;
 use super::layer_weights::NgramLayerWeights;
 use super::request_state::Qwen4ExpRequestState;
 
@@ -31,13 +30,27 @@ impl Qwen3_5ModelBase {
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<MlxArray, TextExecutionError> {
         let token_count = lanes.shape()[1];
-        let embeddings = self.gathered_ngram_rows(request_state, token_count)?;
+        let embeddings = self.scaled_ngram_embeddings(ngram_layer, request_state, token_count)?;
         let gated_values =
             self.gated_ngram_values(lanes, &embeddings, ngram_layer, architecture)?;
         let convolved =
             self.ngram_convolution(&gated_values, ngram_layer, request_state, architecture)?;
         let contribution = self.runtime.add(&gated_values, &convolved)?;
         Ok(self.runtime.add(lanes, &contribution)?)
+    }
+
+    fn scaled_ngram_embeddings(
+        &self,
+        ngram_layer: &NgramLayerWeights,
+        request_state: &mut Qwen4ExpRequestState,
+        token_count: i32,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let embeddings = self.gathered_ngram_rows(request_state, token_count)?;
+        let Some(weight_scale) = &ngram_layer.embedding_weight_scale else {
+            return Ok(embeddings);
+        };
+        let matched_scale = self.runtime.astype(weight_scale, embeddings.dtype())?;
+        Ok(self.runtime.multiply(&embeddings, &matched_scale)?)
     }
 
     /// The forward's table rows, hashed from its tokens and the history
@@ -59,6 +72,15 @@ impl Qwen3_5ModelBase {
             });
         }
         let hash_tables = ngram_table.hash_tables();
+        if let Some(prefetched) = request_state.prefetched_ngram_buffers.pop_front()
+            && prefetched.token_count == token_count
+        {
+            request_state.ngram_context = hash_tables.next_context(
+                &request_state.ngram_context,
+                &request_state.forward_token_ids,
+            );
+            return ngram_table.upload_prepared_rows(&self.runtime, &prefetched);
+        }
         let row_ids = hash_tables.row_ids(
             &request_state.ngram_context,
             &request_state.forward_token_ids,
@@ -87,15 +109,13 @@ impl Qwen3_5ModelBase {
             architecture.residual_lane_count as i32,
             hidden_size,
         ];
-        let keys = grouped_rms_norm(
-            runtime,
+        let keys = self.grouped_rms_norm_or_composed(
             &self.quantized_linear(embeddings, &ngram_layer.key_projection)?,
             &ngram_layer.key_norm_scale,
             hidden_size,
             epsilon,
         )?;
-        let queries = grouped_rms_norm(
-            runtime,
+        let queries = self.grouped_rms_norm_or_composed(
             lanes,
             &ngram_layer.query_norm_scale,
             hidden_size,
@@ -148,8 +168,7 @@ impl Qwen3_5ModelBase {
         // The kernel's taps sit `ngram_size` tokens apart.
         let dilation = architecture.ngram_size as i32;
         let window_length = (architecture.ngram_convolution_kernel_size as i32 - 1) * dilation;
-        let normalized = grouped_rms_norm(
-            runtime,
+        let normalized = self.grouped_rms_norm_or_composed(
             gated_values,
             &ngram_layer.convolution_norm_scale,
             self.config.hidden_size() as i32,
@@ -169,14 +188,11 @@ impl Qwen3_5ModelBase {
         )?);
         let convolution_weight =
             runtime.astype(&ngram_layer.convolution_weight, normalized.dtype())?;
-        let convolved = runtime.conv1d(
+        let convolved = self.dilated_depthwise_conv1d_silu_or_composed(
             &convolution_input,
             &convolution_weight,
-            1,
-            0,
             dilation,
-            lane_width,
         )?;
-        Ok(runtime.silu(&convolved)?)
+        Ok(convolved)
     }
 }

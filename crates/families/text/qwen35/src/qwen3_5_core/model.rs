@@ -29,6 +29,8 @@ pub mod exact_tree_attention_groups;
 #[cfg(feature = "direct-mlx")]
 pub mod full_attention;
 #[cfg(feature = "direct-mlx")]
+mod full_attention_validation;
+#[cfg(feature = "direct-mlx")]
 pub mod gated_delta;
 #[cfg(feature = "direct-mlx")]
 pub mod layer_additions;

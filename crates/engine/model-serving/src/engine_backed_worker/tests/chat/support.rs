@@ -30,6 +30,7 @@ pub(crate) fn chat_command(request_number: u64, seed: u64) -> ChatGenerationComm
             repetition_penalty_thousandths: None,
             seed: Some(seed),
             thinking_budget: None,
+            reasoning_effort: None,
         },
         structured_generation: None,
     }

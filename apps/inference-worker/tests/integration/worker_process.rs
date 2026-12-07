@@ -170,14 +170,7 @@ fn chat_command() -> ChatGenerationCommand {
         }],
         tools: Vec::new(),
         tool_choice: ChatToolChoice::None,
-        settings: ChatGenerationSettings {
-            max_output_tokens: 1,
-            temperature_thousandths: None,
-            top_p_thousandths: None,
-            repetition_penalty_thousandths: None,
-            seed: None,
-            thinking_budget: None,
-        },
+        settings: ChatGenerationSettings::with_max_output_tokens(1),
         structured_generation: None,
     }
 }

@@ -2172,10 +2172,12 @@ version = "0.2.151"
 dependencies = [
  "artifact-validation",
  "astro-expert-cache",
+ "base64 0.23.1",
  "config",
  "engine-core",
  "expert-atlas",
  "expert-record-reader",
+ "fancy-regex",
  "graph-host-step",
  "image",
  "ipc-protocol",

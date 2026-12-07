@@ -7,10 +7,11 @@ use super::{
         deserialize_optional_f32_bits, validate_exact_boolean, validate_exact_value,
     },
     quantizations::mlx_quantization::{MlxQuantizationDocument, QuantizationConfigSource},
-    qwen4_exp_fields::Qwen4ExpTextFields,
+    qwen4_exp_fields::{Qwen4ArchitectureVariant, Qwen4ExpTextFields},
 };
 const EXPECTED_MOE_TEXT_MODEL_TYPE: &str = "qwen3_5_moe_text";
 const EXPECTED_QWEN4_EXP_TEXT_MODEL_TYPE: &str = "qwen4_exp_text";
+const EXPECTED_QWEN4_MOE_TEXT_MODEL_TYPE: &str = "qwen4_moe_text";
 const EXPECTED_DENSE_TEXT_MODEL_TYPE: &str = "qwen3_5_text";
 const EXPECTED_HIDDEN_ACTIVATION: &str = "silu";
 
@@ -114,10 +115,10 @@ impl Qwen3_5TextConfig {
     pub(super) fn validate(
         &self,
         feed_forward_architecture: Qwen3_5FeedForwardArchitecture,
-        is_qwen4_exp: bool,
+        qwen4_variant: Option<Qwen4ArchitectureVariant>,
     ) -> Result<(), Qwen3_5ConfigError> {
         let expected_text_model_type =
-            expected_text_model_type(feed_forward_architecture, is_qwen4_exp);
+            expected_text_model_type(feed_forward_architecture, qwen4_variant);
         validate_exact_text_values(self, expected_text_model_type)?;
         // The rope-parameter contract is checked between the pinned wire tokens
         // and the boolean flags so a config reporting both failures still
@@ -147,12 +148,13 @@ impl Qwen3_5TextConfig {
 /// The text `model_type` a document of this generation must declare.
 const fn expected_text_model_type(
     feed_forward_architecture: Qwen3_5FeedForwardArchitecture,
-    is_qwen4_exp: bool,
+    qwen4_variant: Option<Qwen4ArchitectureVariant>,
 ) -> &'static str {
-    match (feed_forward_architecture, is_qwen4_exp) {
-        (_, true) => EXPECTED_QWEN4_EXP_TEXT_MODEL_TYPE,
-        (Qwen3_5FeedForwardArchitecture::Dense, false) => EXPECTED_DENSE_TEXT_MODEL_TYPE,
-        (Qwen3_5FeedForwardArchitecture::MixtureOfExperts, false) => EXPECTED_MOE_TEXT_MODEL_TYPE,
+    match (feed_forward_architecture, qwen4_variant) {
+        (_, Some(Qwen4ArchitectureVariant::FlashNext)) => EXPECTED_QWEN4_EXP_TEXT_MODEL_TYPE,
+        (_, Some(Qwen4ArchitectureVariant::Qwen4Moe)) => EXPECTED_QWEN4_MOE_TEXT_MODEL_TYPE,
+        (Qwen3_5FeedForwardArchitecture::Dense, None) => EXPECTED_DENSE_TEXT_MODEL_TYPE,
+        (Qwen3_5FeedForwardArchitecture::MixtureOfExperts, None) => EXPECTED_MOE_TEXT_MODEL_TYPE,
     }
 }
 

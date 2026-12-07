@@ -141,5 +141,5 @@ pub use request_budget::{
 };
 pub use thinking_controls::{
     ChatTemplateKwargsRequestObject, ReasoningRequestObject, ThinkingControls,
-    ThinkingControlsError, ThinkingControlsInputs,
+    ThinkingControlsError, ThinkingControlsInputs, ThinkingEffort,
 };

@@ -39,9 +39,18 @@ pub(super) fn select_qwen3_5_engine_from_artifact(
         active_memory_limit_bytes,
     )?;
     let model_config = validated_artifact.config();
+    // Only Flash-Next (105 GB) keeps the streaming chunk size unconditionally;
+    // smaller Qwen4-MoE models that fit resident in RAM use the in-memory chunk size.
+    let keeps_the_streaming_chunk_size =
+        model_config
+            .qwen4_exp_architecture()
+            .is_some_and(|architecture| {
+                architecture.variant
+                    == crate::qwen3_5_core::configuration::Qwen4ArchitectureVariant::FlashNext
+            });
     Ok(engine_start_choice(
         geometry_placement,
-        model_config.qwen4_exp_architecture().is_some(),
+        keeps_the_streaming_chunk_size,
         model_config.feed_forward_architecture()
             == crate::Qwen3_5FeedForwardArchitecture::MixtureOfExperts,
     ))

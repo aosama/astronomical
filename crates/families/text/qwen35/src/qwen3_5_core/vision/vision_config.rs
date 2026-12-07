@@ -17,6 +17,10 @@ const ACCEPTED_VISION_MODEL_TYPES: &[&str] = &[
     "qwen3_5_vision",
     "qwen3_5_moe_vision",
     "qwen3_5_moe",
+    "qwen4_exp",
+    "qwen4_exp_vision",
+    "qwen4_moe",
+    "qwen4_moe_vision",
 ];
 
 /// The Qwen3.5 vision configuration accepted for Qwen3.5 execution.
@@ -165,7 +169,7 @@ impl Qwen3_5VisionFields {
         if !ACCEPTED_VISION_MODEL_TYPES.contains(&self.model_type.as_str()) {
             return Err(Qwen3_5ConfigError::UnexpectedStringValue {
                 field_name: "vision_config.model_type",
-                expected_value: "qwen3_5, qwen3_5_vision, qwen3_5_moe_vision, or qwen3_5_moe",
+                expected_value: "qwen3_5, qwen3_5_vision, qwen3_5_moe_vision, qwen3_5_moe, qwen4_exp, qwen4_exp_vision, qwen4_moe, or qwen4_moe_vision",
                 actual_value: self.model_type.clone(),
             });
         }

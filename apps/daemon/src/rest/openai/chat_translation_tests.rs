@@ -117,6 +117,7 @@ fn should_translate_captured_opencode_reasoning_effort_into_the_thinking_budget(
                 repetition_penalty_thousandths: None,
                 seed: None,
                 thinking_budget: Some(2048),
+                reasoning_effort: Some(ipc_protocol::ReasoningEffort::Low),
             },
             structured_generation: None,
         }
@@ -429,6 +430,7 @@ fn expected_current_opencode_tool_result_command() -> ChatGenerationCommand {
             repetition_penalty_thousandths: None,
             seed: Some(7),
             thinking_budget: None,
+            reasoning_effort: None,
         },
         structured_generation: None,
     }

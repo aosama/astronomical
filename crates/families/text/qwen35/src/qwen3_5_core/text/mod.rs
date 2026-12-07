@@ -2,6 +2,7 @@ pub mod output_parser;
 mod output_parser_error;
 mod processor;
 mod prompt;
+mod qwen4_prompt;
 pub mod request_output;
 mod sampler_config;
 
@@ -9,10 +10,13 @@ mod chat_images;
 mod context_token_validation;
 mod template_safe_content;
 mod thinking_allowance;
+mod tiktoken_bpe;
 mod token_decoder;
 mod token_ids;
 mod tokenizer;
+mod tokenizer_backend;
 mod tokenizer_error;
+mod tokenizer_request_validation;
 mod tool_schema;
 
 #[cfg(feature = "direct-mlx")]
@@ -34,6 +38,8 @@ pub use sampler_config::{Qwen3_5SamplerConfig, discover_sampler_config};
 pub use token_decoder::Qwen3_5TokenDecoder;
 pub use token_ids::{Qwen3_5TokenIds, discover_token_ids};
 pub use tokenizer::Qwen3_5Tokenizer;
+#[cfg(feature = "direct-mlx")]
+pub(crate) use tokenizer_backend::TokenizerBackend;
 pub use tokenizer_error::Qwen3_5TokenizerError;
 
 pub use super::artifacts::ValidatedQwen3_5Artifact;

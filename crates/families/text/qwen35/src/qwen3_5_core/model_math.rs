@@ -28,6 +28,8 @@ pub mod folded_ternary_weights;
 #[cfg(feature = "direct-mlx")]
 pub mod forward_contract;
 #[cfg(feature = "direct-mlx")]
+pub mod fused_projections;
+#[cfg(feature = "direct-mlx")]
 pub mod gated_delta_boundary_checkpoints;
 #[cfg(feature = "direct-mlx")]
 pub mod gated_delta_input_rules;

@@ -126,6 +126,7 @@ fn short_chat_command(max_output_tokens: u16) -> ipc_protocol::ChatGenerationCom
     // Only the output budget varies; the rest is the plainest chat turn.
     let settings = ipc_protocol::ChatGenerationSettings {
         thinking_budget: None,
+        reasoning_effort: None,
         seed: None,
         max_output_tokens,
         repetition_penalty_thousandths: None,

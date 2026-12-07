@@ -31,6 +31,8 @@ const CONFIG_FILE_PATH: &str = "config.json";
 const KOKORO_DEFAULT_VOICE_FILE_PATH: &str = "voices/af_heart.safetensors";
 const QWEN_INDEX_FILE_PATH: &str = "model.safetensors.index.json";
 const QWEN_TOKENIZER_FILE_PATH: &str = "tokenizer.json";
+const QWEN_TIKTOKEN_MODEL_FILE_PATH: &str = "tiktoken.model";
+const QWEN_TOKENIZER_CONFIG_FILE_PATH: &str = "tokenizer_config.json";
 const QWEN_STREAMING_MANIFEST_FILE_PATH: &str = "manifest.json";
 const QWEN_STREAMING_RESIDENT_FILE_PATH: &str = "resident.safetensors";
 const PRISM_HADAMARD_CONTRACT_FILE_PATH: &str = "hadamard.json";
@@ -224,7 +226,7 @@ impl DownloadExecutablePreflight {
     ) -> Result<(), DownloadExecutablePreflightError> {
         if manifest_file_paths.contains(QWEN_STREAMING_MANIFEST_FILE_PATH) {
             if !manifest_file_paths.contains(QWEN_STREAMING_RESIDENT_FILE_PATH)
-                || !manifest_file_paths.contains(QWEN_TOKENIZER_FILE_PATH)
+                || !manifest_has_qwen_tokenizer(manifest_file_paths)
             {
                 return Err(DownloadExecutablePreflightError::NotExecutable(
                     "Expert Atlas models require a resident weight bundle and a tokenizer"
@@ -234,7 +236,7 @@ impl DownloadExecutablePreflight {
             return Ok(());
         }
         if !manifest_file_paths.contains(QWEN_INDEX_FILE_PATH)
-            || !manifest_file_paths.contains(QWEN_TOKENIZER_FILE_PATH)
+            || !manifest_has_qwen_tokenizer(manifest_file_paths)
         {
             return Err(DownloadExecutablePreflightError::NotExecutable(
                 "Qwen3.5 artifacts require a shard index and a tokenizer".to_owned(),
@@ -411,6 +413,12 @@ fn validate_prism_hadamard_manifest_shape(
         ));
     }
     Ok(())
+}
+
+fn manifest_has_qwen_tokenizer(manifest_file_paths: &BTreeSet<String>) -> bool {
+    manifest_file_paths.contains(QWEN_TOKENIZER_FILE_PATH)
+        || (manifest_file_paths.contains(QWEN_TIKTOKEN_MODEL_FILE_PATH)
+            && manifest_file_paths.contains(QWEN_TOKENIZER_CONFIG_FILE_PATH))
 }
 
 fn validate_qwen_shard_inventory(

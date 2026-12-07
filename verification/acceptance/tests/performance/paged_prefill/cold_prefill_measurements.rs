@@ -428,6 +428,7 @@ fn summary_generation_command(
             repetition_penalty_thousandths: None,
             seed: None,
             thinking_budget: Some(256),
+            reasoning_effort: None,
         },
         structured_generation: None,
     }

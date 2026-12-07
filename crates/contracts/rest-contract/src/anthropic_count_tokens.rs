@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::anthropic_messages_request::{
-    message_parts, resolve_thinking_budget, resolve_thinking_display, resolve_tool_choice,
+    message_parts, resolve_thinking_controls, resolve_thinking_display, resolve_tool_choice,
     tool_definition_parts, validate_tool_references, with_added_tools,
 };
 use crate::{
@@ -63,8 +63,8 @@ impl AnthropicCountTokensRequest {
         if self.messages.is_empty() {
             return Err(AnthropicMessagesValidationError::EmptyMessages);
         }
-        let thinking_budget =
-            resolve_thinking_budget(self.thinking.as_ref(), self.output_config.as_ref())?;
+        let (thinking_budget, reasoning_effort) =
+            resolve_thinking_controls(self.thinking.as_ref(), self.output_config.as_ref())?;
         let is_thinking_display_omitted = resolve_thinking_display(self.thinking.as_ref())?;
         let tool_choice = resolve_tool_choice(self.tool_choice.as_ref())?;
         let system = self
@@ -85,6 +85,7 @@ impl AnthropicCountTokensRequest {
             top_p: None,
             stream: false,
             thinking_budget,
+            reasoning_effort,
             is_thinking_display_omitted,
         })
     }

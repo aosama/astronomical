@@ -354,6 +354,7 @@ async fn connect_and_send_schema_chat_request(
                 repetition_penalty_thousandths: None,
                 seed: None,
                 thinking_budget: Some(THINKING_TOKEN_BUDGET as u16),
+                reasoning_effort: None,
             },
             schema_json: Some(schema_json.to_owned()),
         }),

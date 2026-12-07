@@ -121,6 +121,9 @@ pub struct AnthropicMessagesRequestParts {
     pub stream: bool,
     /// `Some(0)` disables thinking; `None` leaves the model default in force.
     pub thinking_budget: Option<u32>,
+    /// Normalized reasoning effort preserved for models whose prompt protocol
+    /// takes an effort instruction.
+    pub reasoning_effort: Option<crate::ThinkingEffort>,
     /// The model still thinks and the tokens still count in usage; only the
     /// thinking text is withheld from the response.
     pub is_thinking_display_omitted: bool,
@@ -154,8 +157,8 @@ impl AnthropicMessagesRequest {
             });
         }
         validate_request_scalars(&self)?;
-        let thinking_budget =
-            resolve_thinking_budget(self.thinking.as_ref(), self.output_config.as_ref())?;
+        let (thinking_budget, reasoning_effort) =
+            resolve_thinking_controls(self.thinking.as_ref(), self.output_config.as_ref())?;
         let is_thinking_display_omitted = resolve_thinking_display(self.thinking.as_ref())?;
         let tool_choice = resolve_tool_choice(self.tool_choice.as_ref())?;
         let system = self
@@ -176,6 +179,7 @@ impl AnthropicMessagesRequest {
             top_p: self.top_p,
             stream: self.stream,
             thinking_budget,
+            reasoning_effort,
             is_thinking_display_omitted,
         })
     }
@@ -259,30 +263,32 @@ fn validate_sampling_parameter(
 /// the budget through the same level table the OpenAI surfaces use, so the
 /// effort a Claude Code user selects is the effort the local model spends;
 /// with no effort either, the model's own default stays in force.
-pub(crate) fn resolve_thinking_budget(
+pub(crate) fn resolve_thinking_controls(
     thinking: Option<&AnthropicThinkingConfiguration>,
     output_config: Option<&AnthropicOutputConfiguration>,
-) -> Result<Option<u32>, AnthropicMessagesValidationError> {
-    let effort_budget = resolve_effort_budget(output_config)?;
+) -> Result<(Option<u32>, Option<crate::ThinkingEffort>), AnthropicMessagesValidationError> {
+    let (effort_budget, effort_level) = resolve_effort_controls(output_config)?;
     let Some(thinking) = thinking else {
-        return Ok(effort_budget);
+        return Ok((effort_budget, effort_level));
     };
     match (thinking.thinking_type.as_str(), thinking.budget_tokens) {
-        ("enabled", Some(budget_tokens)) if budget_tokens > 0 => Ok(Some(budget_tokens)),
+        ("enabled", Some(budget_tokens)) if budget_tokens > 0 => {
+            Ok((Some(budget_tokens), effort_level))
+        }
         ("enabled", _) => Err(AnthropicMessagesValidationError::ThinkingBudgetRequired),
-        ("disabled", _) => Ok(Some(0)),
-        ("adaptive", _) => Ok(effort_budget),
+        ("disabled", _) => Ok((Some(0), Some(crate::ThinkingEffort::Off))),
+        ("adaptive", _) => Ok((effort_budget, effort_level)),
         _ => Err(AnthropicMessagesValidationError::UnsupportedOption {
             option_name: "thinking.type",
         }),
     }
 }
 
-fn resolve_effort_budget(
+fn resolve_effort_controls(
     output_config: Option<&AnthropicOutputConfiguration>,
-) -> Result<Option<u32>, AnthropicMessagesValidationError> {
+) -> Result<(Option<u32>, Option<crate::ThinkingEffort>), AnthropicMessagesValidationError> {
     let Some(output_config) = output_config else {
-        return Ok(None);
+        return Ok((None, None));
     };
     if !output_config.unknown_fields.is_empty() {
         return Err(AnthropicMessagesValidationError::UnsupportedOption {
@@ -294,7 +300,7 @@ fn resolve_effort_budget(
         ..ThinkingControlsInputs::default()
     }
     .resolve()?;
-    Ok(thinking_controls.budget)
+    Ok((thinking_controls.budget, thinking_controls.reasoning_effort))
 }
 
 pub(crate) fn resolve_thinking_display(

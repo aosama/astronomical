@@ -50,6 +50,8 @@ neural-engine = { path = "../../../hardware/neural-engine", features = ["mlx-han
 runtime-integration = { path = "../../../foundation/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
 mlx-c-fork = { path = "../../../foundation/mlx-c-fork", optional = true }
+base64.workspace = true
+fancy-regex.workspace = true
 image.workspace = true
 libc.workspace = true
 safetensors.workspace = true

@@ -2,6 +2,7 @@ use runtime_integration::MlxRuntimeError;
 
 use super::dense_projection::Qwen3_5DenseProjection;
 use super::feed_forward_weights::Qwen3_5MoEFeedForwardWeights;
+use super::fused_projections::{FusedFullAttentionQkv, FusedLinearAttentionInputs};
 use crate::qwen3_5_core::dense::mlp::Qwen3_5DenseMlpWeights;
 use crate::qwen4_exp::layer_weights::FlashNextLayerWeights;
 use mlx_bridge::MlxArray;
@@ -272,17 +273,22 @@ pub struct Qwen3_5LinearAttentionWeights {
     pub decay_rate_logarithm: MlxArray,
     pub normalization_weight: MlxArray,
     pub output_projection: Qwen3_5DenseProjection,
+    pub fused_input_projections: Option<FusedLinearAttentionInputs>,
 }
 
 impl Qwen3_5LinearAttentionWeights {
     pub fn append_array_references<'weights>(&'weights self, arrays: &mut Vec<&'weights MlxArray>) {
         arrays.push(&self.convolution_weight);
-        self.input_queries_keys_values_projection
-            .append_array_references(arrays);
-        self.output_gate_projection.append_array_references(arrays);
-        self.update_rate_projection.append_array_references(arrays);
-        self.decay_interval_projection
-            .append_array_references(arrays);
+        if let Some(fused) = &self.fused_input_projections {
+            fused.combined.append_array_references(arrays);
+        } else {
+            self.input_queries_keys_values_projection
+                .append_array_references(arrays);
+            self.output_gate_projection.append_array_references(arrays);
+            self.update_rate_projection.append_array_references(arrays);
+            self.decay_interval_projection
+                .append_array_references(arrays);
+        }
         self.output_projection.append_array_references(arrays);
         arrays.push(&self.decay_interval_bias);
         arrays.push(&self.decay_rate_logarithm);
@@ -299,13 +305,18 @@ pub struct Qwen3_5FullAttentionWeights {
     pub output_projection: Qwen3_5DenseProjection,
     pub query_normalization_weight: MlxArray,
     pub key_normalization_weight: MlxArray,
+    pub fused_qkv_projection: Option<FusedFullAttentionQkv>,
 }
 
 impl Qwen3_5FullAttentionWeights {
     pub fn append_array_references<'weights>(&'weights self, arrays: &mut Vec<&'weights MlxArray>) {
-        self.query_projection.append_array_references(arrays);
-        self.key_projection.append_array_references(arrays);
-        self.value_projection.append_array_references(arrays);
+        if let Some(fused) = &self.fused_qkv_projection {
+            fused.combined.append_array_references(arrays);
+        } else {
+            self.query_projection.append_array_references(arrays);
+            self.key_projection.append_array_references(arrays);
+            self.value_projection.append_array_references(arrays);
+        }
         self.output_projection.append_array_references(arrays);
         arrays.push(&self.query_normalization_weight);
         arrays.push(&self.key_normalization_weight);

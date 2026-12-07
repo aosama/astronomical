@@ -90,6 +90,7 @@ fn settings_with_penalty(repetition_penalty_thousandths: Option<u16>) -> ChatGen
         repetition_penalty_thousandths,
         seed: None,
         thinking_budget: None,
+        reasoning_effort: None,
     }
 }
 

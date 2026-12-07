@@ -13,6 +13,8 @@ pub mod hyper_connection;
 #[cfg(feature = "direct-mlx")]
 pub mod lane_mixing_kernels;
 #[cfg(feature = "direct-mlx")]
+pub mod lane_mixing_proof;
+#[cfg(feature = "direct-mlx")]
 pub mod layer_weights;
 #[cfg(feature = "direct-mlx")]
 pub mod mtp_head_weights;
@@ -26,3 +28,5 @@ pub mod ngram_table_geometry;
 pub mod request_state;
 #[cfg(feature = "direct-mlx")]
 pub mod sparse_attention;
+#[cfg(feature = "direct-mlx")]
+mod sparse_attention_sub_blocks;

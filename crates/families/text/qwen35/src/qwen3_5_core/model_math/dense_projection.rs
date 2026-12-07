@@ -42,6 +42,9 @@ pub enum Qwen3_5ProjectionStorage {
     /// converted into register order, keeping its signed block Hadamard
     /// rotation so the input is rotated before the register-ordered matmul.
     HadamardRotatedRegisterOrdered(HadamardRotatedRegisterOrderedWeights),
+    /// Consumed into a sibling-concatenated projection on the owning weight
+    /// block; its original arrays were dropped so memory is not duplicated.
+    FusedIntoParent,
 }
 
 /// A module stored in a rotated basis, and the rotation its input takes.
@@ -79,7 +82,8 @@ impl Qwen3_5DenseProjection {
             Qwen3_5ProjectionStorage::Bound(bound_weights) => Some(bound_weights),
             Qwen3_5ProjectionStorage::RegisterOrdered(_)
             | Qwen3_5ProjectionStorage::HadamardRotated(_)
-            | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_) => None,
+            | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_)
+            | Qwen3_5ProjectionStorage::FusedIntoParent => None,
         }
     }
 
@@ -90,7 +94,8 @@ impl Qwen3_5DenseProjection {
             Qwen3_5ProjectionStorage::Bound(bound_weights) => Some(bound_weights),
             Qwen3_5ProjectionStorage::HadamardRotated(rotated) => Some(&rotated.weights),
             Qwen3_5ProjectionStorage::RegisterOrdered(_)
-            | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_) => None,
+            | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_)
+            | Qwen3_5ProjectionStorage::FusedIntoParent => None,
         }
     }
 
@@ -102,9 +107,9 @@ impl Qwen3_5DenseProjection {
             Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(rotated) => {
                 Some(rotated.weight.parameter_dtype)
             }
-            Qwen3_5ProjectionStorage::Bound(_) | Qwen3_5ProjectionStorage::HadamardRotated(_) => {
-                None
-            }
+            Qwen3_5ProjectionStorage::Bound(_)
+            | Qwen3_5ProjectionStorage::HadamardRotated(_)
+            | Qwen3_5ProjectionStorage::FusedIntoParent => None,
         }
     }
 
@@ -115,7 +120,8 @@ impl Qwen3_5DenseProjection {
             Qwen3_5ProjectionStorage::Bound(bound_weights) => Some(bound_weights),
             Qwen3_5ProjectionStorage::RegisterOrdered(_)
             | Qwen3_5ProjectionStorage::HadamardRotated(_)
-            | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_) => None,
+            | Qwen3_5ProjectionStorage::HadamardRotatedRegisterOrdered(_)
+            | Qwen3_5ProjectionStorage::FusedIntoParent => None,
         }
     }
 
@@ -135,6 +141,7 @@ impl Qwen3_5DenseProjection {
             Qwen3_5ProjectionStorage::HadamardRotated(rotated) => {
                 rotated.weights.append_array_references(arrays);
             }
+            Qwen3_5ProjectionStorage::FusedIntoParent => {}
         }
     }
 

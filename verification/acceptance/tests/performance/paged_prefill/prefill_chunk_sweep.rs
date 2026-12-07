@@ -269,6 +269,7 @@ fn summarization_chat_command(model_id: String) -> ChatGenerationCommand {
             repetition_penalty_thousandths: None,
             seed: None,
             thinking_budget: Some(256),
+            reasoning_effort: None,
         },
         structured_generation: None,
     }

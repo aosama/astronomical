@@ -10,6 +10,7 @@ pub(crate) fn standard_settings() -> ChatGenerationSettings {
         repetition_penalty_thousandths: None,
         seed: Some(7),
         thinking_budget: None,
+        reasoning_effort: None,
     }
 }
 

@@ -16,7 +16,10 @@ use mlx_bridge::MlxArray;
 use runtime_integration::MlxRuntimeError;
 use text_generation::execution_error::TextExecutionError;
 
-use crate::qwen3_5_core::model_math::mtp_head_kind::{MtpHead, resolved_mtp_draft_token_count};
+use crate::qwen3_5_core::configuration::Qwen4ArchitectureVariant;
+use crate::qwen3_5_core::model_math::mtp_head_kind::{
+    MtpHead, MtpHeadKind, resolved_mtp_draft_token_count,
+};
 use crate::qwen3_5_text::model::Qwen3_5Model;
 use crate::qwen3_5_text::model::qwen3_5_mtp_head::{MtpHeadFeedForward, MtpHeadInputs};
 use crate::qwen4_exp::request_state::IndexerLayerState;
@@ -134,8 +137,46 @@ impl Qwen3_5Model {
     pub fn mtp_draft_token_count(&self) -> u32 {
         resolved_mtp_draft_token_count(
             self.chunking.multi_token_prediction_draft_tokens,
-            self.mtp_head().map(MtpHead::kind),
+            self.hosted_mtp_head_kind(),
         )
+    }
+
+    fn hosted_mtp_head_kind(&self) -> Option<MtpHeadKind> {
+        let head = self.mtp_head()?;
+        if matches!(head, MtpHead::FlashNext(_))
+            && self
+                .config
+                .qwen4_exp_architecture()
+                .is_some_and(|architecture| {
+                    architecture.variant == Qwen4ArchitectureVariant::Qwen4Moe
+                })
+        {
+            return Some(MtpHeadKind::Qwen4Moe {
+                experts_fit_resident: self.routed_experts_fit_under_memory_ceiling(head),
+            });
+        }
+        Some(head.kind())
+    }
+
+    fn routed_experts_fit_under_memory_ceiling(&self, head: &MtpHead) -> bool {
+        // Leave 2 GB headroom for decoder state, mlx_working_buffers, and
+        // mlx_buffer_cache so tight ceilings that still stream experts pick
+        // the streaming draft count (1) rather than resident (2).
+        const RESIDENT_MTP_WORKING_HEADROOM_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+        let model_geometry = self.memory_facts().model_geometry();
+        let draft_vocabulary_bytes = self
+            .optional_accelerators
+            .draft_vocabulary
+            .as_ref()
+            .map_or(0, |draft_vocabulary| draft_vocabulary.payload_byte_count);
+        let resident_footprint_bytes = model_geometry
+            .model_core_payload_bytes
+            .saturating_add(model_geometry.complete_expert_payload_bytes)
+            .saturating_add(head.payload_byte_count())
+            .saturating_add(draft_vocabulary_bytes)
+            .saturating_add(self.optional_accelerators.fused_projection_padding_bytes)
+            .saturating_add(RESIDENT_MTP_WORKING_HEADROOM_BYTES);
+        resident_footprint_bytes <= self.memory_facts().mlx_active_memory_ceiling_bytes()
     }
 
     /// Sets `reserve_bytes` aside for a drafter that is loading and plans
@@ -178,7 +219,8 @@ impl Qwen3_5Model {
         };
         model_geometry.model_core_payload_bytes = model_geometry
             .model_core_payload_bytes
-            .saturating_add(drafter_bytes);
+            .saturating_add(drafter_bytes)
+            .saturating_add(self.optional_accelerators.fused_projection_padding_bytes);
         model_geometry
     }
 

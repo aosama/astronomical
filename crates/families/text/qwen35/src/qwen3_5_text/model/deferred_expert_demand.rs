@@ -183,12 +183,14 @@ impl Qwen3_5Model {
         let prefill_demand_assignment_weight = astro_expert_cache
             .borrow()
             .prefill_demand_assignment_weight();
+        let host_readable_route =
+            self.route_readable_without_a_further_evaluation(selected_indices);
         self.deferred_expert_demand
             .borrow_mut()
             .retain_resident_layer_route(
                 layer_index,
                 expert_capacity,
-                selected_indices,
+                host_readable_route.as_ref().unwrap_or(selected_indices),
                 resident_layer_payload_byte_count,
                 prefill_demand_assignment_weight,
             );
@@ -257,16 +259,41 @@ impl Qwen3_5Model {
         else {
             return;
         };
-        let mut distinct_routed_expert_ids = selected_expert_ids.to_vec();
-        distinct_routed_expert_ids.sort_unstable();
-        distinct_routed_expert_ids.dedup();
+        let distinct_routed_expert_count =
+            count_distinct_routed_experts(selected_expert_ids, pending_layer_route.expert_capacity);
         self.record_avoided_resident_route(
-            distinct_routed_expert_ids.len(),
+            distinct_routed_expert_count,
             resident_layer_payload_byte_count,
             pending_layer_route.expert_capacity,
             performance_attribution,
         );
     }
+}
+
+/// Counts distinct expert identifiers in O(N) using a capacity-sized table,
+/// avoiding an O(N log N) sort over tens of thousands of prompt assignments
+/// after every layer. Out-of-range identifiers (only possible in synthetic
+/// inputs) fall back to sorting just the overflow list.
+fn count_distinct_routed_experts(selected_expert_ids: &[usize], expert_capacity: usize) -> usize {
+    let mut seen_expert = vec![false; expert_capacity];
+    let mut distinct_count = 0usize;
+    let mut overflow_expert_ids = Vec::new();
+    for &expert_id in selected_expert_ids {
+        if let Some(slot) = seen_expert.get_mut(expert_id) {
+            if !*slot {
+                *slot = true;
+                distinct_count += 1;
+            }
+        } else {
+            overflow_expert_ids.push(expert_id);
+        }
+    }
+    if !overflow_expert_ids.is_empty() {
+        overflow_expert_ids.sort_unstable();
+        overflow_expert_ids.dedup();
+        distinct_count += overflow_expert_ids.len();
+    }
+    distinct_count
 }
 
 #[cfg(test)]
