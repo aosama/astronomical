@@ -50,11 +50,16 @@ async fn reveal_status(method: Method, request_body: &str) -> StatusCode {
 #[tokio::test]
 async fn should_refuse_to_reveal_a_model_that_is_not_in_the_catalog() {
     timeout(Duration::from_secs(5), async {
-        let unknown_identity = r#"{"huggingface_id":"astronomical-test/not-in-catalog"}"#;
-        assert_eq!(
-            reveal_status(Method::POST, unknown_identity).await,
-            StatusCode::NOT_FOUND
-        );
+        for unknown_identity in [
+            r#"{"huggingface_id":"astronomical-test/not-in-catalog"}"#,
+            r#"{"model_id":"not-in-discovery"}"#,
+        ] {
+            assert_eq!(
+                reveal_status(Method::POST, unknown_identity).await,
+                StatusCode::NOT_FOUND,
+                "unknown identity {unknown_identity} must return 404"
+            );
+        }
     })
     .await
     .expect("the unknown-model reveal must finish within five seconds");
@@ -76,10 +81,21 @@ async fn should_refuse_to_reveal_a_catalog_model_that_is_not_on_this_mac() {
 #[tokio::test]
 async fn should_reject_a_request_that_names_a_path_or_has_no_identity() {
     timeout(Duration::from_secs(5), async {
+        for missing_identity_body in [
+            "{}",
+            r#"{"huggingface_id":""}"#,
+            r#"{"model_id":"   "}"#,
+            r#"{"huggingface_id":" ","model_id":""}"#,
+        ] {
+            assert_eq!(
+                reveal_status(Method::POST, missing_identity_body).await,
+                StatusCode::BAD_REQUEST,
+                "body {missing_identity_body} must return 400 Bad Request"
+            );
+        }
         for malformed_body in [
             r#"{"path":"/Applications"}"#,
             r#"{"huggingface_id":"astronomical-test/example-qwen","path":"/Applications"}"#,
-            "{}",
             "not json",
         ] {
             assert!(
