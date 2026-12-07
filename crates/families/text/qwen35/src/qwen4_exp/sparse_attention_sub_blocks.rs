@@ -9,7 +9,7 @@ use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights;
 
-use super::sparse_attention::IndexerQueries;
+use super::sparse_attention::{IndexerQueries, SubBlockIndexerKeys};
 use super::sparse_attention_gathered::should_use_gathered_sparse_attention;
 use super::sparse_attention_kernels::should_use_in_place_sparse_attention;
 
@@ -22,6 +22,7 @@ pub(super) struct SparseAttentionPlan {
     pub(super) causal_query_count: i32,
     pub(super) sparse_indexer_queries: IndexerQueries,
     pub(super) block_keys: MlxArray,
+    pub(super) block_keys_f32_transposed: Option<MlxArray>,
 }
 
 impl Qwen3_5ModelBase {
@@ -213,8 +214,13 @@ impl Qwen3_5ModelBase {
             sub_block_token_count,
             total_sparse_query_count,
         )?;
-        let sub_block_keys = slice_axis_two(runtime, &sparse_plan.block_keys, 0, sub_block_count)?;
-        let sub_block_queries = slice_axis_two(runtime, rotated_queries, query_start, query_end)?;
+        let (sub_block_keys, sub_block_keys_f32_transposed) =
+            slice_sub_block_indexer_keys(runtime, sparse_plan, sub_block_count)?;
+        let sub_block_indexer_keys = SubBlockIndexerKeys {
+            block_keys: &sub_block_keys,
+            block_keys_f32_transposed: sub_block_keys_f32_transposed.as_ref(),
+        };
+        let sub_block_queries = slice_axis(runtime, rotated_queries, 2, query_start, query_end)?;
         let kept_block_count = architecture.indexer_selected_block_count() as i32;
         if let Some(slabs) = kv_slabs
             && should_use_in_place_sparse_attention(
@@ -227,16 +233,16 @@ impl Qwen3_5ModelBase {
                 &sub_block_queries,
                 slabs,
                 &sub_block_indexer_queries,
-                &sub_block_keys,
+                &sub_block_indexer_keys,
                 attention_scale,
                 architecture,
             )?
         {
             return Ok(in_place_attended);
         }
-        let active_sub_block_keys = slice_axis_two(runtime, active_keys, 0, sub_block_key_count)?;
+        let active_sub_block_keys = slice_axis(runtime, active_keys, 2, 0, sub_block_key_count)?;
         let active_sub_block_values =
-            slice_axis_two(runtime, active_values, 0, sub_block_key_count)?;
+            slice_axis(runtime, active_values, 2, 0, sub_block_key_count)?;
         if should_use_gathered_sparse_attention(
             sub_block_token_count,
             sub_block_key_count,
@@ -248,7 +254,7 @@ impl Qwen3_5ModelBase {
                 &active_sub_block_keys,
                 &active_sub_block_values,
                 &sub_block_indexer_queries,
-                &sub_block_keys,
+                &sub_block_indexer_keys,
                 sub_block_key_count,
                 attention_scale,
                 architecture,
@@ -256,7 +262,7 @@ impl Qwen3_5ModelBase {
         }
         let sub_block_mask = self.selected_token_mask(
             &sub_block_indexer_queries,
-            &sub_block_keys,
+            &sub_block_indexer_keys,
             sub_block_key_count,
             architecture,
         )?;
@@ -268,6 +274,19 @@ impl Qwen3_5ModelBase {
             &sub_block_mask,
         )?)
     }
+}
+
+fn slice_sub_block_indexer_keys(
+    runtime: &runtime_integration::MlxRuntime,
+    sparse_plan: &SparseAttentionPlan,
+    sub_block_count: i32,
+) -> Result<(MlxArray, Option<MlxArray>), TextExecutionError> {
+    let sub_block_keys = slice_axis(runtime, &sparse_plan.block_keys, 2, 0, sub_block_count)?;
+    let sub_block_keys_f32_transposed = match sparse_plan.block_keys_f32_transposed.as_ref() {
+        Some(transposed) => Some(slice_axis(runtime, transposed, 3, 0, sub_block_count)?),
+        None => None,
+    };
+    Ok((sub_block_keys, sub_block_keys_f32_transposed))
 }
 
 fn slice_indexer_queries(
@@ -286,9 +305,10 @@ fn slice_indexer_queries(
         });
     }
     Ok(IndexerQueries {
-        rotated: slice_axis_two(
+        rotated: slice_axis(
             runtime,
             &sparse_indexer_queries.rotated,
+            2,
             sub_block_offset,
             sub_block_offset + sub_block_token_count,
         )?,
@@ -297,22 +317,22 @@ fn slice_indexer_queries(
     })
 }
 
-fn slice_axis_two(
+fn slice_axis(
     runtime: &runtime_integration::MlxRuntime,
     tensor: &MlxArray,
+    axis: usize,
     start: i32,
     end: i32,
 ) -> Result<MlxArray, TextExecutionError> {
     let shape = tensor.shape();
-    if start == 0 && end == shape[2] {
+    if start == 0 && end == shape[axis] {
         return Ok(tensor.retain()?);
     }
-    Ok(runtime.slice(
-        tensor,
-        &[0, 0, start, 0],
-        &[shape[0], shape[1], end, shape[3]],
-        &[1, 1, 1, 1],
-    )?)
+    let mut starts = [0_i32; 4];
+    let mut stops = [shape[0], shape[1], shape[2], shape[3]];
+    starts[axis] = start;
+    stops[axis] = end;
+    Ok(runtime.slice(tensor, &starts, &stops, &[1, 1, 1, 1])?)
 }
 
 /// Number of leading queries in `[past_token_count, past_token_count + token_count)`

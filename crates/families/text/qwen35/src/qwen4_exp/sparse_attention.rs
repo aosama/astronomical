@@ -12,10 +12,12 @@
 //!
 //! Queries whose complete-block count stays within the indexer budget run
 //! MLX's native causal SDPA directly. Queries past the budget run in 512-token
-//! sub-blocks using fused Metal kernels for indexer block scoring and
-//! threadgroup-bitset mask construction (`astro_family_qwen35_indexer_block_scores`
-//! and `astro_family_qwen35_sparse_attention_mask`), with a composed MLX fallback
-//! when context exceeds the bitset capacity.
+//! sub-blocks using fused Metal kernels for indexer block scoring, radix-select
+//! top-K (`astro_family_qwen35_topk_block_indices`), in-place block-indexed
+//! sparse GQA SDPA (`astro_family_qwen35_sparse_block_sdpa` for `Q <= 16` and
+//! `astro_family_qwen35_sparse_block_sdpa_prefill` for `Q > 16` past the
+//! crossover), and threadgroup-bitset mask construction below the crossover,
+//! with a composed MLX fallback if any kernel proof declines.
 
 use mlx_bridge::{MlxArray, MlxDtype};
 use text_generation::execution_error::TextExecutionError;
@@ -28,6 +30,7 @@ use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5FullAttention
 use super::growing_sequence::GrowingSequence;
 use super::layer_weights::SparseAttentionIndexerWeights;
 use super::request_state::IndexerLayerState;
+use super::sparse_attention_kernels::INDEXER_DIRECT_MAX_QUERY_ROWS;
 use super::sparse_attention_sub_blocks::{SparseAttentionPlan, causal_prefix_query_count};
 
 /// The forward's queries and their positions, as the indexer needs them.
@@ -37,6 +40,14 @@ pub(super) struct IndexerQueries {
     /// Position of each query's token, `past + i`.
     pub(super) past_token_count: i32,
     pub(super) token_count: i32,
+}
+
+/// Complete-block indexer keys for one sparse sub-block, optionally paired
+/// with a layer-hoisted `[1, 1, D, B]` float32 transpose so multi-sub-block
+/// prefill chunks avoid re-casting `block_keys` on every 512-token sub-block.
+pub(super) struct SubBlockIndexerKeys<'a> {
+    pub(super) block_keys: &'a MlxArray,
+    pub(super) block_keys_f32_transposed: Option<&'a MlxArray>,
 }
 
 impl Qwen3_5ModelBase {
@@ -149,10 +160,20 @@ impl Qwen3_5ModelBase {
         };
         let block_keys =
             self.updated_block_keys(layer_state, indexer, complete_block_count, architecture)?;
+        let block_keys_f32_transposed = if sparse_query_count > INDEXER_DIRECT_MAX_QUERY_ROWS {
+            let block_keys_f32 = self.runtime.astype(&block_keys, MlxDtype::Float32)?;
+            Some(
+                self.runtime
+                    .transpose_axes(&block_keys_f32, &[0, 1, 3, 2])?,
+            )
+        } else {
+            None
+        };
         Ok(Some(SparseAttentionPlan {
             causal_query_count,
             sparse_indexer_queries,
             block_keys,
+            block_keys_f32_transposed,
         }))
     }
 
@@ -289,7 +310,7 @@ impl Qwen3_5ModelBase {
     pub(super) fn selected_token_mask(
         &self,
         queries: &IndexerQueries,
-        block_keys: &MlxArray,
+        indexer_keys: &SubBlockIndexerKeys<'_>,
         key_count: i32,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<MlxArray, TextExecutionError> {
@@ -299,7 +320,7 @@ impl Qwen3_5ModelBase {
             self.query_ends_and_complete_counts(queries, compress_ratio)?;
         let kept_blocks = self.highest_scoring_blocks(
             queries,
-            block_keys,
+            indexer_keys,
             &complete_counts,
             kept_block_count,
             architecture,
@@ -369,15 +390,23 @@ impl Qwen3_5ModelBase {
     pub(super) fn highest_scoring_blocks(
         &self,
         queries: &IndexerQueries,
-        block_keys: &MlxArray,
+        indexer_keys: &SubBlockIndexerKeys<'_>,
         complete_counts: &MlxArray,
         kept_block_count: i32,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<MlxArray, TextExecutionError> {
         let runtime = &self.runtime;
-        let block_count = block_keys.shape()[2];
+        let block_count = indexer_keys.block_keys.shape()[2];
         let scores =
-            self.masked_block_scores(queries, block_keys, complete_counts, architecture)?;
+            self.masked_block_scores(queries, indexer_keys, complete_counts, architecture)?;
+        if let Some(sparse_kernels) = self.optional_accelerators.sparse_attention_kernels.as_ref()
+            && let Some(selected) =
+                sparse_kernels
+                    .prefill
+                    .topk_block_indices(runtime, &scores, kept_block_count)?
+        {
+            return Ok(selected);
+        }
         let partitioned = runtime.argpartition_axis(&scores, block_count - kept_block_count, -1)?;
         Ok(runtime.slice(
             &partitioned,
@@ -391,19 +420,19 @@ impl Qwen3_5ModelBase {
     fn masked_block_scores(
         &self,
         queries: &IndexerQueries,
-        block_keys: &MlxArray,
+        indexer_keys: &SubBlockIndexerKeys<'_>,
         complete_counts: &MlxArray,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<MlxArray, TextExecutionError> {
         let runtime = &self.runtime;
         let inverse_sqrt_head_dimension =
             (architecture.indexer_head_dimension as f32).sqrt().recip();
-        let block_count = block_keys.shape()[2];
+        let block_count = indexer_keys.block_keys.shape()[2];
         if let Some(sparse_kernels) = self.optional_accelerators.sparse_attention_kernels.as_ref()
             && let Some(direct_scores) = sparse_kernels.indexer_block_scores_direct(
                 runtime,
                 &queries.rotated,
-                block_keys,
+                indexer_keys.block_keys,
                 complete_counts,
                 block_count,
                 inverse_sqrt_head_dimension,
@@ -413,13 +442,18 @@ impl Qwen3_5ModelBase {
         }
         // Which blocks win is a discrete choice, so score in float32 as the
         // reference does: rounded products flip the blocks near the cut.
-        let products = runtime.matmul(
-            &runtime.astype(&queries.rotated, MlxDtype::Float32)?,
-            &runtime.transpose_axes(
-                &runtime.astype(block_keys, MlxDtype::Float32)?,
-                &[0, 1, 3, 2],
-            )?,
-        )?;
+        let queries_f32 = runtime.astype(&queries.rotated, MlxDtype::Float32)?;
+        let products = if let Some(keys_f32_transposed) = indexer_keys.block_keys_f32_transposed {
+            runtime.matmul(&queries_f32, keys_f32_transposed)?
+        } else {
+            runtime.matmul(
+                &queries_f32,
+                &runtime.transpose_axes(
+                    &runtime.astype(indexer_keys.block_keys, MlxDtype::Float32)?,
+                    &[0, 1, 3, 2],
+                )?,
+            )?
+        };
         if let Some(kernels) = self.optional_accelerators.lane_mixing_kernels.as_ref()
             && let Some(fused_scores) = kernels.indexer_block_scores(
                 runtime,
