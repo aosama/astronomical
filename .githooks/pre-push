@@ -7,26 +7,48 @@ REPOSITORY_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || {
     exit 1
 }
 
+# Capture git's pre-push ref lines once so both commit-identity and
+# pre-push-plan read the exact refs being published.
+PRE_PUSH_STDIN_LINES="$(cat)"
+
 # Publishing an identity cannot be undone (forks, pull request refs and
-# scrapers keep it), so this check runs before the skip switch below and is
-# never skipped. git hands the hook one line per pushed ref on stdin.
+# scrapers keep it), so this check runs before any skip switch and is never
+# skipped.
 printf '%s\n' "[pre-push] status=start check=commit-identity root=${REPOSITORY_ROOT}"
-if cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- commit-identity --pre-push; then
+if printf '%s\n' "${PRE_PUSH_STDIN_LINES}" | cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- commit-identity --pre-push; then
     printf '%s\n' "[pre-push] status=success check=commit-identity"
 else
     printf '%s\n' "[pre-push] status=failed check=commit-identity" >&2
     exit 1
 fi
 
+# Ask xtask which expensive checks apply to the refs being pushed. Tag pushes
+# pointing at origin/main and static-only pushes skip CRAP, duplication, and
+# cargo verify; non-Rust edits skip CRAP and duplication while keeping cargo
+# verify. Any error fails closed to running every check.
+RUN_CODE_SHAPE="true"
+RUN_CARGO_VERIFY="true"
+SKIP_REASON="none"
+if PRE_PUSH_PLAN="$(printf '%s\n' "${PRE_PUSH_STDIN_LINES}" | cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- pre-push-plan 2>/dev/null)"; then
+    while IFS='=' read -r plan_key plan_value; do
+        case "${plan_key}" in
+            RUN_CODE_SHAPE) RUN_CODE_SHAPE="${plan_value}" ;;
+            RUN_CARGO_VERIFY) RUN_CARGO_VERIFY="${plan_value}" ;;
+            SKIP_REASON) SKIP_REASON="${plan_value}" ;;
+        esac
+    done <<EOF
+${PRE_PUSH_PLAN}
+EOF
+fi
+
 # The two code-shape ratchets run before the skip switch below, like the
 # identity check: they take seconds, and a push that skipped them is how
 # grown functions reached main unnoticed. The pre-commit ratchet judges each
 # commit against its own HEAD, so two branches that pass on their own can
-# still grow a function once both land (#2000 and #2001 did exactly that). Judging the pushed tree against the
-# baseline on origin/main catches a branch built on an older baseline before
-# it costs a pull request; run `git fetch origin main` first so that ref is
-# current. A clone without origin/main skips the check rather than guess.
-if git rev-parse --verify --quiet origin/main >/dev/null; then
+# still grow a function once both land (#2000 and #2001 did exactly that).
+if [ "${RUN_CODE_SHAPE}" != "true" ]; then
+    printf '%s\n' "[pre-push] status=skipped check=code-shape-ratchets reason=${SKIP_REASON}"
+elif git rev-parse --verify --quiet origin/main >/dev/null; then
     printf '%s\n' "[pre-push] status=start check=crap-complexity-against-main"
     if cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- crap-baseline --against origin/main; then
         printf '%s\n' "[pre-push] status=success check=crap-complexity-against-main"
@@ -35,14 +57,7 @@ if git rev-parse --verify --quiet origin/main >/dev/null; then
         printf '%s\n' '[pre-push] hint=merge origin/main into this branch, then bring each grown function back under its main baseline score' >&2
         exit 1
     fi
-else
-    printf '%s\n' '[pre-push] status=skipped check=crap-complexity-against-main reason=no-origin-main'
-fi
 
-# The duplication ratchet judged against main's baseline, for the same
-# reason as the complexity check above: two branches can each hold their
-# count and still add copies once both land.
-if git rev-parse --verify --quiet origin/main >/dev/null; then
     printf '%s\n' "[pre-push] status=start check=duplication-against-main"
     if cargo run --quiet --manifest-path "${REPOSITORY_ROOT}/xtask/Cargo.toml" -p xtask -- check-duplication --against origin/main --top 5; then
         printf '%s\n' "[pre-push] status=success check=duplication-against-main"
@@ -52,7 +67,13 @@ if git rev-parse --verify --quiet origin/main >/dev/null; then
         exit 1
     fi
 else
+    printf '%s\n' '[pre-push] status=skipped check=crap-complexity-against-main reason=no-origin-main'
     printf '%s\n' '[pre-push] status=skipped check=duplication-against-main reason=no-origin-main'
+fi
+
+if [ "${RUN_CARGO_VERIFY}" != "true" ]; then
+    printf '%s\n' "[pre-push] status=skipped check=cargo-verify reason=${SKIP_REASON}"
+    exit 0
 fi
 
 # Every push triggers a paid GitHub Actions round trip; a compile failure that
@@ -82,10 +103,3 @@ else
     printf '%s\n' '[pre-push] hint=a "Missing ... archive" error means the astro_native_build_cache is empty; run cargo xtask bootstrap-native-dependencies' >&2
     exit 1
 fi
-
-# Rust dependency notices freshness is CI-owned: ci.yml regenerates the file
-# in place for bot and default-branch builds and enforces the strict contract
-# on human pull requests, where only a real notices-text difference fails.
-# Keeping the check out of this hook means a push never requires the pinned
-# cargo-about locally and never inspects uncommitted manifest edits from the
-# dirty working tree.

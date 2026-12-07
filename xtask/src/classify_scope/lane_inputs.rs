@@ -178,8 +178,22 @@ pub(crate) fn any_opencode_plugin_check_input(changed_paths: &[String]) -> bool 
     false
 }
 
-pub(crate) fn is_catalog_data_path(changed_path: &str) -> bool {
-    changed_path == CATALOG_DATA_PATH
+const CATALOG_TEST_SOURCE_DIRECTORY: &str = "crates/tooling/download-catalog/src/";
+const CATALOG_INTEGRATION_TESTS_DIRECTORY: &str = "crates/tooling/download-catalog/tests/";
+
+pub(crate) fn is_catalog_only_path(changed_path: &str) -> bool {
+    changed_path == CATALOG_DATA_PATH || is_catalog_test_source_path(changed_path)
+}
+
+/// Test-only files inside `download-catalog` compile solely under that crate's
+/// `#[cfg(test)]` or integration tests and never change the library API that
+/// `astronomical-daemon` links, so the Linux catalog lane proves them alone.
+fn is_catalog_test_source_path(changed_path: &str) -> bool {
+    let is_unit_test_file = changed_path.starts_with(CATALOG_TEST_SOURCE_DIRECTORY)
+        && changed_path.ends_with("_tests.rs");
+    let is_integration_test_file = changed_path.starts_with(CATALOG_INTEGRATION_TESTS_DIRECTORY)
+        && changed_path.ends_with(".rs");
+    is_unit_test_file || is_integration_test_file
 }
 
 pub(crate) fn is_opencode_plugin_path(changed_path: &str) -> bool {
@@ -213,10 +227,10 @@ pub(crate) fn any_catalog_check_input(changed_paths: &[String]) -> bool {
     false
 }
 
-/// True when a change touches only the catalog data and static content, so
-/// the catalog lane alone proves it.
+/// True when a change touches only the catalog data, its test-only files, and
+/// static content, so the catalog lane alone proves it.
 pub(crate) fn is_catalog_only_change(changed_paths: &[String]) -> bool {
-    touches_only_lane_and_static_paths(changed_paths, is_catalog_data_path)
+    touches_only_lane_and_static_paths(changed_paths, is_catalog_only_path)
 }
 
 /// True when a change touches only the OpenCode plugin and static content, so
