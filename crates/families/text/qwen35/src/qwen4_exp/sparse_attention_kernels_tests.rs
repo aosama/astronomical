@@ -2,9 +2,9 @@ use mlx_bridge::MlxDtype;
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::file_serial;
 
-use super::{
-    SparseAttentionKernels, SparseBlockSdpaInputs, proven_sparse_attention_kernels,
-    should_use_in_place_sparse_attention,
+use super::{SparseAttentionKernels, SparseBlockSdpaInputs, should_use_in_place_sparse_attention};
+use crate::qwen4_exp::sparse_attention_proof::{
+    deterministic_proof_bf16, float_arrays_agree, proven_sparse_attention_kernels,
 };
 
 fn test_runtime() -> MlxRuntime {
@@ -14,14 +14,20 @@ fn test_runtime() -> MlxRuntime {
 
 #[test]
 fn should_gate_in_place_sparse_attention_at_exact_crossover_boundaries() {
-    // 512 kept blocks * compress_ratio 4 = 2048 budget; 2x budget = 4096.
+    // 512 kept blocks * compress_ratio 4 = 2048 budget.
+    // Decode/verify (Q <= 16) crosses at 2x budget = 4096; prefill (Q > 16)
+    // crosses at 5x budget = 10240.
     assert!(!should_use_in_place_sparse_attention(1, 4096, 512, 4));
     assert!(should_use_in_place_sparse_attention(1, 4097, 512, 4));
     assert!(!should_use_in_place_sparse_attention(3, 4095, 512, 4));
     assert!(should_use_in_place_sparse_attention(3, 4096, 512, 4));
     assert!(should_use_in_place_sparse_attention(16, 4096, 512, 4));
+    assert!(!should_use_in_place_sparse_attention(17, 10239, 512, 4));
+    assert!(should_use_in_place_sparse_attention(17, 10240, 512, 4));
+    assert!(!should_use_in_place_sparse_attention(512, 8192, 512, 4));
+    assert!(should_use_in_place_sparse_attention(512, 10240, 512, 4));
+    assert!(should_use_in_place_sparse_attention(512, 16000, 512, 4));
     assert!(!should_use_in_place_sparse_attention(0, 16000, 512, 4));
-    assert!(!should_use_in_place_sparse_attention(17, 16000, 512, 4));
     assert!(!should_use_in_place_sparse_attention(3, 16000, 0, 4));
     assert!(!should_use_in_place_sparse_attention(3, 16000, 512, 0));
 }
@@ -96,9 +102,9 @@ fn should_handle_non_divisible_kept_block_count_with_idle_upper_splits() {
     let kernels = SparseAttentionKernels::declare().expect("kernels declare");
     // 33 kept blocks triggers SPLIT_K=16 with blocks_per_split=3, so splits 11..15
     // have block_start >= kept_block_count and must contribute zero without underflow.
-    let queries = super::deterministic_proof_bf16(&runtime, &[1, 4, 1, 64], 0.5).unwrap();
-    let key_slab = super::deterministic_proof_bf16(&runtime, &[1, 2, 160, 64], 1.7).unwrap();
-    let value_slab = super::deterministic_proof_bf16(&runtime, &[1, 2, 160, 64], 2.9).unwrap();
+    let queries = deterministic_proof_bf16(&runtime, &[1, 4, 1, 64], 0.5).unwrap();
+    let key_slab = deterministic_proof_bf16(&runtime, &[1, 2, 160, 64], 1.7).unwrap();
+    let value_slab = deterministic_proof_bf16(&runtime, &[1, 2, 160, 64], 2.9).unwrap();
     let kept_ids: Vec<i32> = (0..33).map(|block_index| 35 - block_index).collect();
     let kept_blocks = runtime
         .astype(
@@ -155,7 +161,7 @@ fn should_handle_non_divisible_kept_block_count_with_idle_upper_splits() {
         .evaluate_arrays(&[&fused_f32, &reference_f32])
         .unwrap();
     assert!(
-        super::float_arrays_agree(&fused_f32, &reference_f32, 1e-3).unwrap(),
+        float_arrays_agree(&fused_f32, &reference_f32, 1e-3).unwrap(),
         "non-divisible kept_block_count=33 with SPLIT_K=16 must match dense masked SDPA"
     );
 }

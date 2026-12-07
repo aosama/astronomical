@@ -19,7 +19,7 @@ use text_generation::execution_error::TextExecutionError;
 use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 
-use super::sparse_attention::IndexerQueries;
+use super::sparse_attention::{IndexerQueries, SubBlockIndexerKeys};
 
 /// Gathering per-query K/V copies reads `query_count * budget` rows, writes
 /// `query_count * budget` rows, and then reads `query_count * budget` rows in
@@ -39,6 +39,9 @@ pub(super) fn should_use_gathered_sparse_attention(
     kept_block_count: i32,
     compress_ratio: i32,
 ) -> bool {
+    if query_count > super::sparse_attention_kernels::SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS {
+        return false;
+    }
     let Some(token_budget) = super::sparse_attention_kernels::sparse_token_budget(
         query_count,
         kept_block_count,
@@ -56,7 +59,7 @@ impl Qwen3_5ModelBase {
     fn select_sparse_blocks_for_sub_block(
         &self,
         sub_block_indexer_queries: &IndexerQueries,
-        sub_block_keys: &MlxArray,
+        sub_block_indexer_keys: &SubBlockIndexerKeys<'_>,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<(MlxArray, MlxArray, MlxArray, i32), TextExecutionError> {
         let compress_ratio = architecture.indexer_compress_ratio as i32;
@@ -65,7 +68,7 @@ impl Qwen3_5ModelBase {
             self.query_ends_and_complete_counts(sub_block_indexer_queries, compress_ratio)?;
         let kept_blocks = self.highest_scoring_blocks(
             sub_block_indexer_queries,
-            sub_block_keys,
+            sub_block_indexer_keys,
             &complete_counts,
             kept_block_count,
             architecture,
@@ -73,17 +76,17 @@ impl Qwen3_5ModelBase {
         Ok((query_ends, complete_counts, kept_blocks, compress_ratio))
     }
 
-    /// Runs 2-launch in-place block-indexed sparse GQA SDPA directly over
-    /// contiguous `key_slab` and `value_slab`, avoiding block sorting and
-    /// per-query K/V copies to DRAM. Returns `Ok(None)` when the kernel or
-    /// its preconditions are unavailable.
+    /// Runs in-place block-indexed sparse GQA SDPA directly over contiguous
+    /// `key_slab` and `value_slab`, avoiding block sorting and per-query K/V
+    /// copies to DRAM. Returns `Ok(None)` when the kernel or its preconditions
+    /// are unavailable.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn try_in_place_sparse_attention(
         &self,
         sub_block_queries: &MlxArray,
         kv_slabs: (&MlxArray, &MlxArray),
         sub_block_indexer_queries: &IndexerQueries,
-        sub_block_keys: &MlxArray,
+        sub_block_indexer_keys: &SubBlockIndexerKeys<'_>,
         attention_scale: f32,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<Option<MlxArray>, TextExecutionError> {
@@ -94,7 +97,7 @@ impl Qwen3_5ModelBase {
         let (query_ends, complete_counts, kept_blocks, compress_ratio) = self
             .select_sparse_blocks_for_sub_block(
                 sub_block_indexer_queries,
-                sub_block_keys,
+                sub_block_indexer_keys,
                 architecture,
             )?;
         Ok(sparse_kernels.sparse_block_sdpa(
@@ -121,7 +124,7 @@ impl Qwen3_5ModelBase {
         active_sub_block_keys: &MlxArray,
         active_sub_block_values: &MlxArray,
         sub_block_indexer_queries: &IndexerQueries,
-        sub_block_keys: &MlxArray,
+        sub_block_indexer_keys: &SubBlockIndexerKeys<'_>,
         sub_block_key_count: i32,
         attention_scale: f32,
         architecture: &Qwen4ExpArchitecture,
@@ -129,7 +132,7 @@ impl Qwen3_5ModelBase {
         let (query_ends, complete_counts, kept_blocks, compress_ratio) = self
             .select_sparse_blocks_for_sub_block(
                 sub_block_indexer_queries,
-                sub_block_keys,
+                sub_block_indexer_keys,
                 architecture,
             )?;
         let block_token_indices = sorted_kept_block_token_indices(

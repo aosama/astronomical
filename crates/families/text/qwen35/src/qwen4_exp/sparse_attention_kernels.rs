@@ -1,5 +1,6 @@
 //! Fused Metal kernels for Qwen 4 / Flash-Next long-context sparse attention
-//! decode and multi-row speculative verification (`1..=16` query rows):
+//! decode, multi-row speculative verification (`1..=16` query rows), and
+//! prefill (`Q > 16`, delegated to `sparse_attention_prefill_kernels`):
 //!
 //! 1. `indexer_block_scores_direct`: reads bfloat16 `block_keys` directly
 //!    without materializing a float32 copy of the full block-key table or the
@@ -34,29 +35,34 @@ const SIMD_WIDTH: i32 = 32;
 const DEFAULT_SPLIT_K: i32 = 16;
 const SMALL_KEPT_SPLIT_K: i32 = 4;
 /// Crossover multiple of `token_budget` where in-place block-indexed sparse
-/// SDPA beats dense masked SDPA (`mlx-performance-profiler` verified at K=4096:
-/// Q=3 `108.9 us` vs `133.9 us` dense; Q=1 crosses right above 4096).
-const IN_PLACE_SPARSE_BUDGET_MULTIPLE: i32 = 2;
+/// SDPA beats dense masked SDPA for decode/verify (`Q <= 16`; `mlx-performance-profiler`
+/// verified at `K=4,096`: `Q=3` `108.9 us` vs `133.9 us` dense; `Q=1` crosses right above 4,096).
+const IN_PLACE_SPARSE_DECODE_BUDGET_MULTIPLE: i32 = 2;
+/// Crossover multiple of `token_budget` where single-launch zero-SRAM prefill
+/// sparse SDPA (`Q > 16`, `HEADS_PER_SIMD=2`) beats dense masked SDPA.
+/// `mlx-performance-profiler` at `Q=512` proved dense wins at `K=8,192`
+/// (`4.81 ms` vs `5.54 ms`) while sparse wins from `K=10,240` (`5 * 2,048`:
+/// `5.73 ms` vs `6.15 ms`, `1.07x`) through `K=32,768` (`3.11x`) and
+/// `K=115,200` (`12.01x`, `6.05 ms` vs `72.67 ms`).
+const IN_PLACE_SPARSE_PREFILL_BUDGET_MULTIPLE: i32 = 5;
 
-/// Validates query count and sparse block geometry, returning `kept_blocks * compress_ratio`.
+/// Validates positive query count and sparse block geometry, returning
+/// `kept_blocks * compress_ratio`.
 #[must_use]
 pub(super) fn sparse_token_budget(
     query_count: i32,
     kept_block_count: i32,
     compress_ratio: i32,
 ) -> Option<i32> {
-    if !(1..=SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS).contains(&query_count)
-        || kept_block_count <= 0
-        || compress_ratio <= 0
-    {
+    if query_count <= 0 || kept_block_count <= 0 || compress_ratio <= 0 {
         return None;
     }
     Some(kept_block_count.saturating_mul(compress_ratio))
 }
 
 /// True when `query_count` and `key_count` lie past the profiler-verified
-/// crossover where in-place block-indexed sparse GQA SDPA beats dense masked
-/// SDPA (without the 3x DRAM gather amplification of per-query K/V copies).
+/// crossover where in-place block-indexed sparse GQA SDPA (split-K for decode
+/// `1..=16`, single-launch for prefill `Q > 16`) beats dense masked SDPA.
 #[must_use]
 pub fn should_use_in_place_sparse_attention(
     query_count: i32,
@@ -68,7 +74,12 @@ pub fn should_use_in_place_sparse_attention(
     else {
         return false;
     };
-    let crossover_key_count = token_budget.saturating_mul(IN_PLACE_SPARSE_BUDGET_MULTIPLE);
+    let budget_multiple = if query_count > SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS {
+        IN_PLACE_SPARSE_PREFILL_BUDGET_MULTIPLE
+    } else {
+        IN_PLACE_SPARSE_DECODE_BUDGET_MULTIPLE
+    };
+    let crossover_key_count = token_budget.saturating_mul(budget_multiple);
     if query_count == 1 {
         key_count > crossover_key_count
     } else {
@@ -76,12 +87,14 @@ pub fn should_use_in_place_sparse_attention(
     }
 }
 
-/// Declared Metal kernels for Qwen 4 / Flash-Next sparse decode/verify attention.
+/// Declared Metal kernels for Qwen 4 / Flash-Next sparse decode, verify, and
+/// prefill attention.
 #[derive(Debug)]
 pub struct SparseAttentionKernels {
     indexer_block_scores_direct: MlxMetalKernel,
     sparse_block_sdpa: MlxMetalKernel,
     sparse_block_sdpa_reduce: MlxMetalKernel,
+    pub prefill: super::sparse_attention_prefill_kernels::SparseAttentionPrefillKernels,
 }
 
 /// Validated inputs for one in-place block-indexed sparse GQA SDPA launch.
@@ -97,7 +110,7 @@ pub struct SparseBlockSdpaInputs<'a> {
 }
 
 impl SparseAttentionKernels {
-    /// Declares all three sparse-attention decode/verify Metal kernels.
+    /// Declares all five sparse-attention decode/verify/prefill Metal kernels.
     pub fn declare() -> Result<Self, MlxRuntimeError> {
         Ok(Self {
             indexer_block_scores_direct: declare_metal_kernel(
@@ -109,6 +122,8 @@ impl SparseAttentionKernels {
                 &ASTRO_FAMILY_QWEN35_SPARSE_BLOCK_SDPA_REDUCE,
                 &[],
             )?,
+            prefill:
+                super::sparse_attention_prefill_kernels::SparseAttentionPrefillKernels::declare()?,
         })
     }
 
@@ -158,14 +173,20 @@ impl SparseAttentionKernels {
         Ok(outputs.into_iter().next())
     }
 
-    /// Executes 2-launch split-K in-place block-indexed sparse GQA SDPA over
-    /// `key_slab` and `value_slab`, returning `[1, Q_HEADS, Q, D]` bfloat16, or
-    /// `Ok(None)` when shapes/dtypes fall outside the proven contract.
+    /// Executes in-place block-indexed sparse GQA SDPA over `key_slab` and
+    /// `value_slab`, returning `[1, Q_HEADS, Q, D]` bfloat16, or `Ok(None)`
+    /// when shapes/dtypes fall outside the proven contract. Routes `Q <= 16`
+    /// to the 2-launch split-K decode kernel and `Q > 16` to the single-launch
+    /// prefill kernel.
     pub fn sparse_block_sdpa(
         &self,
         runtime: &MlxRuntime,
         inputs: &SparseBlockSdpaInputs<'_>,
     ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        let query_count = inputs.queries.shape().get(2).copied().unwrap_or(0);
+        if query_count > SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS {
+            return self.prefill.sparse_block_sdpa_prefill(runtime, inputs);
+        }
         let Some(geometry) = validated_sdpa_geometry(inputs) else {
             return Ok(None);
         };
@@ -186,55 +207,38 @@ impl SparseAttentionKernels {
         inputs: &SparseBlockSdpaInputs<'_>,
         geometry: &SdpaGeometry,
     ) -> Result<[MlxArray; 3], MlxRuntimeError> {
-        let kept_u32 = if inputs.kept_blocks.dtype() == MlxDtype::UInt32 {
-            inputs.kept_blocks.retain()?
-        } else {
-            runtime.astype(inputs.kept_blocks, MlxDtype::UInt32)?
-        };
-        let scale_scalar = runtime.full(&[], inputs.attention_scale, MlxDtype::Float32)?;
-        let partials = runtime.apply_metal_kernel(
+        let common = &geometry.common;
+        let partials = launch_in_place_sdpa_kernel(
+            runtime,
             &self.sparse_block_sdpa,
-            &[
-                inputs.queries,
-                inputs.key_slab,
-                inputs.value_slab,
-                &kept_u32,
-                inputs.query_ends,
-                inputs.complete_counts,
-                &scale_scalar,
-            ],
+            inputs,
+            common,
             &[
                 MlxMetalKernelOutput::new(
                     vec![
-                        geometry.query_count,
-                        geometry.query_heads,
+                        common.query_count,
+                        common.query_heads,
                         geometry.split_k,
-                        geometry.head_dimension,
+                        common.head_dimension,
                     ],
                     MlxDtype::Float32,
                 ),
                 MlxMetalKernelOutput::new(
-                    vec![geometry.query_count, geometry.query_heads, geometry.split_k],
+                    vec![common.query_count, common.query_heads, geometry.split_k],
                     MlxDtype::Float32,
                 ),
                 MlxMetalKernelOutput::new(
-                    vec![geometry.query_count, geometry.query_heads, geometry.split_k],
+                    vec![common.query_count, common.query_heads, geometry.split_k],
                     MlxDtype::Float32,
                 ),
             ],
             [
                 SIMD_WIDTH * geometry.split_k,
-                geometry.gqa_ratio * geometry.kv_heads,
-                geometry.query_count,
+                common.gqa_ratio * common.kv_heads,
+                common.query_count,
             ],
-            [SIMD_WIDTH, geometry.gqa_ratio, 1],
-            &[
-                dtype_template_argument("T", MlxDtype::BFloat16),
-                integer_template_argument("GQA_RATIO", geometry.gqa_ratio),
-                integer_template_argument("D", geometry.head_dimension),
-                integer_template_argument("COMPRESS", inputs.compress_ratio),
-                integer_template_argument("SPLIT_K", geometry.split_k),
-            ],
+            [SIMD_WIDTH, common.gqa_ratio, 1],
+            ("SPLIT_K", geometry.split_k),
         )?;
         partials
             .try_into()
@@ -252,23 +256,16 @@ impl SparseAttentionKernels {
         partial_l: &MlxArray,
         geometry: &SdpaGeometry,
     ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        let common = &geometry.common;
         let reduced = runtime.apply_metal_kernel(
             &self.sparse_block_sdpa_reduce,
             &[partial_out, partial_m, partial_l],
-            &[MlxMetalKernelOutput::new(
-                vec![
-                    1,
-                    geometry.query_heads,
-                    geometry.query_count,
-                    geometry.head_dimension,
-                ],
-                MlxDtype::BFloat16,
-            )],
-            [SIMD_WIDTH, geometry.query_heads, geometry.query_count],
+            &[common.output_spec()],
+            [SIMD_WIDTH, common.query_heads, common.query_count],
             [SIMD_WIDTH, 1, 1],
             &[
                 dtype_template_argument("T", MlxDtype::BFloat16),
-                integer_template_argument("D", geometry.head_dimension),
+                integer_template_argument("D", common.head_dimension),
                 integer_template_argument("SPLIT_K", geometry.split_k),
             ],
         )?;
@@ -307,12 +304,71 @@ fn validated_indexer_block_geometry(
     dims_ok.then_some((head_count, query_count, head_dimension))
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn launch_in_place_sdpa_kernel(
+    runtime: &MlxRuntime,
+    kernel: &MlxMetalKernel,
+    inputs: &SparseBlockSdpaInputs<'_>,
+    common: &CommonSdpaGeometry,
+    output_specs: &[MlxMetalKernelOutput],
+    grid: [i32; 3],
+    threadgroup: [i32; 3],
+    extra_int_template: (&'static str, i32),
+) -> Result<Vec<MlxArray>, MlxRuntimeError> {
+    let kept_u32 = ensure_uint32(runtime, inputs.kept_blocks)?;
+    let scale_scalar = runtime.full(&[], inputs.attention_scale, MlxDtype::Float32)?;
+    Ok(runtime.apply_metal_kernel(
+        kernel,
+        &[
+            inputs.queries,
+            inputs.key_slab,
+            inputs.value_slab,
+            &kept_u32,
+            inputs.query_ends,
+            inputs.complete_counts,
+            &scale_scalar,
+        ],
+        output_specs,
+        grid,
+        threadgroup,
+        &[
+            dtype_template_argument("T", MlxDtype::BFloat16),
+            integer_template_argument("GQA_RATIO", common.gqa_ratio),
+            integer_template_argument("D", common.head_dimension),
+            integer_template_argument("COMPRESS", inputs.compress_ratio),
+            integer_template_argument(extra_int_template.0, extra_int_template.1),
+        ],
+    )?)
+}
+
+fn ensure_uint32(runtime: &MlxRuntime, array: &MlxArray) -> Result<MlxArray, MlxRuntimeError> {
+    if array.dtype() == MlxDtype::UInt32 {
+        Ok(array.retain()?)
+    } else {
+        Ok(runtime.astype(array, MlxDtype::UInt32)?)
+    }
+}
+
+pub(super) struct CommonSdpaGeometry {
+    pub(super) query_heads: i32,
+    pub(super) kv_heads: i32,
+    pub(super) gqa_ratio: i32,
+    pub(super) query_count: i32,
+    pub(super) head_dimension: i32,
+    pub(super) kept_block_count: i32,
+}
+
+impl CommonSdpaGeometry {
+    pub(super) fn output_spec(&self) -> MlxMetalKernelOutput {
+        MlxMetalKernelOutput::new(
+            vec![1, self.query_heads, self.query_count, self.head_dimension],
+            MlxDtype::BFloat16,
+        )
+    }
+}
+
 struct SdpaGeometry {
-    query_heads: i32,
-    kv_heads: i32,
-    gqa_ratio: i32,
-    query_count: i32,
-    head_dimension: i32,
+    common: CommonSdpaGeometry,
     split_k: i32,
 }
 
@@ -343,7 +399,9 @@ fn sdpa_dtypes_and_ranks_match(inputs: &SparseBlockSdpaInputs<'_>) -> bool {
     dtypes_match && shapes_match
 }
 
-fn validated_sdpa_geometry(inputs: &SparseBlockSdpaInputs<'_>) -> Option<SdpaGeometry> {
+pub(super) fn validated_common_sdpa_geometry(
+    inputs: &SparseBlockSdpaInputs<'_>,
+) -> Option<CommonSdpaGeometry> {
     if !sdpa_dtypes_and_ranks_match(inputs) {
         return None;
     }
@@ -355,7 +413,7 @@ fn validated_sdpa_geometry(inputs: &SparseBlockSdpaInputs<'_>) -> Option<SdpaGeo
     let kv_heads = key_shape[1];
     let kept_block_count = kept_shape[2];
     let dimensions_valid = [
-        (1..=SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS).contains(&query_count),
+        query_count > 0,
         kv_heads > 0,
         query_heads > 0,
         kv_heads > 0 && query_heads % kv_heads == 0,
@@ -371,231 +429,31 @@ fn validated_sdpa_geometry(inputs: &SparseBlockSdpaInputs<'_>) -> Option<SdpaGeo
     if !dimensions_valid {
         return None;
     }
-    let gqa_ratio = query_heads / kv_heads;
+    Some(CommonSdpaGeometry {
+        query_heads,
+        kv_heads,
+        gqa_ratio: query_heads / kv_heads,
+        query_count,
+        head_dimension,
+        kept_block_count,
+    })
+}
+
+fn validated_sdpa_geometry(inputs: &SparseBlockSdpaInputs<'_>) -> Option<SdpaGeometry> {
+    let common = validated_common_sdpa_geometry(inputs)?;
     // Threadgroup size is `32 * gqa_ratio` (<= 1024) and tile SRAM (`4 * COMPRESS * D`) <= 16 KB.
-    if gqa_ratio * SIMD_WIDTH > 1024 || 4 * inputs.compress_ratio * head_dimension > 16_384 {
+    if common.query_count > SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS
+        || common.gqa_ratio * SIMD_WIDTH > 1024
+        || 4 * inputs.compress_ratio * common.head_dimension > 16_384
+    {
         return None;
     }
-    let split_k = if kept_block_count >= DEFAULT_SPLIT_K * 2 {
+    let split_k = if common.kept_block_count >= DEFAULT_SPLIT_K * 2 {
         DEFAULT_SPLIT_K
     } else {
         SMALL_KEPT_SPLIT_K
     };
-    Some(SdpaGeometry {
-        query_heads,
-        kv_heads,
-        gqa_ratio,
-        query_count,
-        head_dimension,
-        split_k,
-    })
-}
-
-/// Declares and verifies the sparse-attention decode/verify kernels on this
-/// GPU against composed MLX steps before serving enables them.
-pub(super) fn proven_sparse_attention_kernels(
-    runtime: &MlxRuntime,
-) -> Result<Option<SparseAttentionKernels>, MlxRuntimeError> {
-    let kernels = SparseAttentionKernels::declare()?;
-    if !prove_indexer_direct_kernel(runtime, &kernels)?
-        || !prove_sparse_block_sdpa_kernel(runtime, &kernels)?
-    {
-        return Ok(None);
-    }
-    Ok(Some(kernels))
-}
-
-impl crate::qwen3_5_core::model::Qwen3_5ModelBase {
-    /// Proves and installs the sparse-attention decode/verify Metal kernels
-    /// on this GPU; falls back silently to composed/gathered sparse attention
-    /// if the proof declines.
-    pub(super) fn enable_sparse_attention_kernels(&mut self) {
-        if let Ok(Some(sparse_kernels)) = proven_sparse_attention_kernels(&self.runtime) {
-            self.optional_accelerators.sparse_attention_kernels = Some(sparse_kernels);
-        }
-    }
-}
-
-fn prove_indexer_direct_kernel(
-    runtime: &MlxRuntime,
-    kernels: &SparseAttentionKernels,
-) -> Result<bool, MlxRuntimeError> {
-    let queries = deterministic_proof_bf16(runtime, &[1, 4, 2, 64], 0.7)?;
-    let block_keys = deterministic_proof_bf16(runtime, &[1, 1, 12, 64], 1.3)?;
-    let complete_counts = runtime.array_from_i32(&[8, 10], &[2])?;
-    let inv_sqrt_d = (64.0_f32).sqrt().recip();
-    let Some(direct) = kernels.indexer_block_scores_direct(
-        runtime,
-        &queries,
-        &block_keys,
-        &complete_counts,
-        12,
-        inv_sqrt_d,
-    )?
-    else {
-        return Ok(false);
-    };
-    let products = runtime.matmul(
-        &runtime.astype(&queries, MlxDtype::Float32)?,
-        &runtime.transpose_axes(
-            &runtime.astype(&block_keys, MlxDtype::Float32)?,
-            &[0, 1, 3, 2],
-        )?,
-    )?;
-    let reference = super::sparse_attention::composed_masked_block_scores(
-        runtime,
-        &products,
-        &complete_counts,
-        2,
-        12,
-        inv_sqrt_d,
-    )
-    .map_err(|execution_error| MlxRuntimeError::RuntimeOperation {
-        operation: "prove direct indexer block scores",
-        description: execution_error.to_string(),
-    })?;
-    runtime.evaluate_arrays(&[&direct, &reference])?;
-    float_arrays_agree(&direct, &reference, 1e-4)
-}
-
-struct SparseSdpaProofCase {
-    queries: MlxArray,
-    key_slab: MlxArray,
-    value_slab: MlxArray,
-    kept_blocks: MlxArray,
-    query_ends: MlxArray,
-    complete_counts: MlxArray,
-    scale: f32,
-}
-
-fn build_sparse_sdpa_proof_case(
-    runtime: &MlxRuntime,
-) -> Result<SparseSdpaProofCase, MlxRuntimeError> {
-    let queries = deterministic_proof_bf16(runtime, &[1, 4, 2, 64], 1.1)?;
-    let key_slab = deterministic_proof_bf16(runtime, &[1, 2, 48, 64], 2.3)?;
-    let value_slab = deterministic_proof_bf16(runtime, &[1, 2, 48, 64], 3.7)?;
-    let kept_blocks = runtime.astype(
-        &runtime.array_from_i32(&[6, 1, 4, 2, 7, 0, 5, 3], &[1, 2, 4])?,
-        MlxDtype::UInt32,
-    )?;
-    let query_ends = runtime.array_from_i32(&[34, 35], &[2])?;
-    let complete_counts = runtime.array_from_i32(&[8, 8], &[2])?;
-    Ok(SparseSdpaProofCase {
-        queries,
-        key_slab,
-        value_slab,
-        kept_blocks,
-        query_ends,
-        complete_counts,
-        scale: (64.0_f32).sqrt().recip(),
-    })
-}
-
-fn prove_sparse_block_sdpa_kernel(
-    runtime: &MlxRuntime,
-    kernels: &SparseAttentionKernels,
-) -> Result<bool, MlxRuntimeError> {
-    let proof_case = build_sparse_sdpa_proof_case(runtime)?;
-    let Some(fused) = kernels.sparse_block_sdpa(
-        runtime,
-        &SparseBlockSdpaInputs {
-            queries: &proof_case.queries,
-            key_slab: &proof_case.key_slab,
-            value_slab: &proof_case.value_slab,
-            kept_blocks: &proof_case.kept_blocks,
-            query_ends: &proof_case.query_ends,
-            complete_counts: &proof_case.complete_counts,
-            compress_ratio: 4,
-            attention_scale: proof_case.scale,
-        },
-    )?
-    else {
-        return Ok(false);
-    };
-    let active_keys = runtime.slice(
-        &proof_case.key_slab,
-        &[0, 0, 0, 0],
-        &[1, 2, 35, 64],
-        &[1, 1, 1, 1],
-    )?;
-    let active_values = runtime.slice(
-        &proof_case.value_slab,
-        &[0, 0, 0, 0],
-        &[1, 2, 35, 64],
-        &[1, 1, 1, 1],
-    )?;
-    let mask = proof_dense_mask(runtime, &[[6, 1, 4, 2], [7, 0, 5, 3]], &[34, 35], 35, 4)?;
-    let reference = runtime.masked_scaled_dot_product_attention(
-        &proof_case.queries,
-        &active_keys,
-        &active_values,
-        proof_case.scale,
-        &mask,
-    )?;
-    let fused_f32 = runtime.astype(&fused, MlxDtype::Float32)?;
-    let reference_f32 = runtime.astype(&reference, MlxDtype::Float32)?;
-    runtime.evaluate_arrays(&[&fused_f32, &reference_f32])?;
-    float_arrays_agree(&fused_f32, &reference_f32, 1e-3)
-}
-
-fn deterministic_proof_bf16(
-    runtime: &MlxRuntime,
-    shape: &[i32],
-    seed: f32,
-) -> Result<MlxArray, MlxRuntimeError> {
-    let element_count: usize = shape.iter().map(|dim| *dim as usize).product();
-    let values: Vec<f32> = (0..element_count)
-        .map(|index| ((index as f32) * 0.037 + seed).sin() * 0.4)
-        .collect();
-    Ok(runtime.astype(&runtime.array_from_f32(&values, shape)?, MlxDtype::BFloat16)?)
-}
-
-fn proof_dense_mask(
-    runtime: &MlxRuntime,
-    kept_blocks: &[[i32; 4]; 2],
-    query_ends: &[i32; 2],
-    key_count: i32,
-    compress_ratio: i32,
-) -> Result<MlxArray, MlxRuntimeError> {
-    let mut mask = vec![0.0_f32; 2 * key_count as usize];
-    for (row_index, blocks) in kept_blocks.iter().enumerate() {
-        let row_offset = row_index * key_count as usize;
-        for &block_id in blocks {
-            for sub in 0..compress_ratio {
-                mask[row_offset + (block_id * compress_ratio + sub) as usize] = 1.0;
-            }
-        }
-        let tail_start = (query_ends[row_index] / compress_ratio) * compress_ratio;
-        for tail_pos in tail_start..query_ends[row_index] {
-            mask[row_offset + tail_pos as usize] = 1.0;
-        }
-    }
-    let zero = runtime.zeros(&[1], MlxDtype::Float32)?;
-    Ok(runtime.greater(
-        &runtime.array_from_f32(&mask, &[1, 1, 2, key_count])?,
-        &zero,
-    )?)
-}
-
-fn float_arrays_agree(
-    actual: &MlxArray,
-    expected: &MlxArray,
-    tolerance: f32,
-) -> Result<bool, MlxRuntimeError> {
-    let actual_values = actual.to_vec_f32()?;
-    let expected_values = expected.to_vec_f32()?;
-    if actual_values.len() != expected_values.len() {
-        return Ok(false);
-    }
-    for (left, right) in actual_values.iter().zip(expected_values.iter()) {
-        if left.is_infinite() && right.is_infinite() && left.signum() == right.signum() {
-            continue;
-        }
-        if !left.is_finite() || !right.is_finite() || (left - right).abs() > tolerance {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    Some(SdpaGeometry { common, split_k })
 }
 
 #[cfg(test)]
