@@ -29,6 +29,8 @@ pub mod mlx_inference_engine;
 
 pub mod model_generation_processor;
 
+pub mod sparse_attention_spec;
+
 pub mod speculative_decoding;
 
 pub mod structured_generation;
@@ -126,4 +128,9 @@ pub use memory::telemetry::{
 pub use model_generation_processor::{
     MalformedModelOutputDiagnostic, ModelGeneratedTokenTranslation, ModelGenerationOutputError,
     ModelGenerationProcessor, PreparedModelGeneration,
+};
+
+pub use sparse_attention_spec::{
+    IndexPoolingSpec, ResidualTapPoint, SparseAttentionArchitectureSpec, SparseAttentionSpecError,
+    SparseKvPayloadLayout,
 };

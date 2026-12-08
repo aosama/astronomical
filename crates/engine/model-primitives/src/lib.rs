@@ -73,6 +73,9 @@ pub mod sampling_seed;
 
 pub mod serving_phase;
 
+#[cfg(feature = "direct-mlx")]
+pub mod sparse_attention;
+
 pub mod sparse_experts;
 
 // The public surface the serving crate re-exported from these modules before
@@ -117,6 +120,13 @@ pub use sparse_experts::{
     gather_expert_projection, restore_expert_assignment_order, router_weighted_expert_inputs,
     sort_expert_assignments, sorted_expert_weighted_sum, sorted_expert_weighted_sum_kernel,
     unsorted_expert_weighted_sum,
+};
+
+#[cfg(feature = "direct-mlx")]
+pub use sparse_attention::{
+    MAX_SOFTMAX_POOL_COMPRESS_RATIO, SHARED_KV_SKIP_PHYSICAL_SLOT, SharedKvSparseSdpaInputs,
+    SharedKvSparseSdpaKernels, shared_kv_sparse_sdpa_paged, softmax_pool_index_keys,
+    softmax_pool_index_keys_kernel,
 };
 
 pub use sparse_experts::{SparseExpertError, invert_assignment_order};
