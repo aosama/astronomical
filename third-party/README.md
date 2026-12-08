@@ -50,7 +50,7 @@ recorded here for review:
 - CUTLASS `4.4.2`: `https://github.com/NVIDIA/cutlass/archive/da5e086dab31d63815acafdac9a9c5893b1c69e2.tar.gz` — SHA-256 `7f735e3e8cf03ef3d898edf7a7329f92b5cf7bc5bb9049a0299f524d43d37919`
 
 Tooling pins (not part of the native runtime image): `tool-pins/Cargo.toml`
-pins `sccache 0.19.0` and `cargo-about 0.9.3`, the latter for the
+pins `sccache 0.20.1` and `cargo-about 0.9.3`, the latter for the
 license-notice pipeline driven by `about.toml`. The pins are exact `=X.Y.Z`
 dependencies of a crate that is never built, so Dependabot opens weekly bump
 pull requests for them. `RUST_DEPENDENCY_NOTICES` and

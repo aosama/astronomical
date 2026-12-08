@@ -917,7 +917,7 @@ jobs:
         if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' && steps.provision-xtask.outputs.sccache_ready != 'true' }}
         uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
-          tool: sccache@0.19.0
+          tool: sccache@0.20.1
           fallback: none
       - name: Restore xtask dependency objects for the contract tests
         if: ${{ needs.detect-changes.outputs.rust_contracts_required == 'true' && steps.provision-xtask.outputs.sccache_ready != 'true' }}
@@ -1386,7 +1386,7 @@ jobs:
       - name: Provision pinned sccache
         uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
-          tool: sccache@0.19.0
+          tool: sccache@0.20.1
           fallback: none
       # The kernel check is three xtask commands. Through `cargo xtask` they
       # made this lane compile xtask itself: when a change opened only the
