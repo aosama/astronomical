@@ -210,7 +210,7 @@ impl Qwen3_5ModelBase {
             boundary_checkpoint_collector,
         )?;
         request_state.last_drafted_convolution_input = retained_wide_convolution_input(
-            request_state.retain_convolution_input_for_rewind,
+            request_state.retain_drafted_inputs_for_rewind,
             &convolution_input,
             normalized_length,
             window_length,

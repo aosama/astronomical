@@ -34,7 +34,10 @@ use super::persistent_safetensors_header::{
 /// redundant model identity metadata from state files.
 /// Version 12: binds model-owned non-token causal input at the block where it
 /// enters the prompt instead of binding every visual attachment at the root.
-pub const ASTRO_SSD_PROMPT_CACHE_FORMAT_VERSION: &str = "12";
+/// Version 13: persists block-compressed Qwen4 sparse-attention indexer block
+/// keys in sequence blocks alongside fixed-shape tail keys in boundary
+/// snapshots instead of raw per-token indexer keys.
+pub const ASTRO_SSD_PROMPT_CACHE_FORMAT_VERSION: &str = "13";
 
 /// Parsed and validated metadata for one Qwen3.5-MoE persistent astro SSD prompt cache block on disk.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -294,14 +297,14 @@ fn validate_expected_tensor_layout(
             actual_dtype: tensor_view.dtype.clone(),
         });
     }
-    let expected_shape = expected_tensor_layout
-        .tensor_layout()
+    let tensor_layout = expected_tensor_layout.tensor_layout();
+    let expected_shape = tensor_layout
         .dimensions()
         .iter()
         .enumerate()
         .map(|(dimension_index, dimension)| {
-            if Some(dimension_index) == expected_tensor_layout.tensor_layout().sequence_axis() {
-                block_token_count
+            if Some(dimension_index) == tensor_layout.sequence_axis() {
+                tensor_layout.sequence_element_count_for_tokens(block_token_count)
             } else {
                 *dimension
             }

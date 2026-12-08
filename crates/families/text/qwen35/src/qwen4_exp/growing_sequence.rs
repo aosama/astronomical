@@ -24,6 +24,24 @@ pub struct GrowingSequence {
 }
 
 impl GrowingSequence {
+    /// An empty sequence that grows along `axis`, pre-allocating one step of
+    /// reserved storage so early appends never resize the buffer per token.
+    pub fn empty(
+        runtime: &MlxRuntime,
+        shape_with_zero_on_axis: &[i32],
+        dtype: mlx_bridge::MlxDtype,
+        axis: usize,
+    ) -> Result<Self, TextExecutionError> {
+        let mut reserved_shape = shape_with_zero_on_axis.to_vec();
+        reserved_shape[axis] = SEQUENCE_GROWTH_ROWS;
+        let storage = runtime.zeros(&reserved_shape, dtype)?;
+        Ok(Self {
+            storage,
+            used_rows: 0,
+            axis,
+        })
+    }
+
     /// A sequence holding `first_rows`, which grows along `axis`.
     pub fn starting_with(
         runtime: &MlxRuntime,
@@ -47,6 +65,9 @@ impl GrowingSequence {
         new_rows: &MlxArray,
     ) -> Result<(), TextExecutionError> {
         let added_rows = new_rows.shape()[self.axis];
+        if added_rows == 0 {
+            return Ok(());
+        }
         let needed_rows = self.used_rows + added_rows;
         if needed_rows > self.storage.shape()[self.axis] {
             let used = self.used(runtime)?;
@@ -65,8 +86,18 @@ impl GrowingSequence {
 
     /// The used rows, as a view.
     pub fn used(&self, runtime: &MlxRuntime) -> Result<MlxArray, MlxRuntimeError> {
+        self.slice_rows(runtime, 0, self.used_rows)
+    }
+
+    /// Rows `first_row..end_row` along `self.axis`, as a view.
+    pub fn slice_rows(
+        &self,
+        runtime: &MlxRuntime,
+        first_row: i32,
+        end_row: i32,
+    ) -> Result<MlxArray, MlxRuntimeError> {
         let shape = self.storage.shape();
-        let (starts, stops) = row_window(&shape, self.axis, 0, self.used_rows);
+        let (starts, stops) = row_window(&shape, self.axis, first_row, end_row);
         let strides = vec![1; starts.len()];
         Ok(runtime.slice(&self.storage, &starts, &stops, &strides)?)
     }

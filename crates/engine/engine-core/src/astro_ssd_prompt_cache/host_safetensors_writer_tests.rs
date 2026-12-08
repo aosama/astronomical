@@ -25,7 +25,7 @@ fn host_tensor_for_layout(
     let tensor_layout = persisted_tensor_layout.tensor_layout();
     let mut shape = tensor_layout.dimensions().to_vec();
     if let Some(sequence_axis) = tensor_layout.sequence_axis() {
-        shape[sequence_axis] = block_token_count;
+        shape[sequence_axis] = tensor_layout.sequence_element_count_for_tokens(block_token_count);
     }
     let element_count = shape.iter().product();
     AstroSsdPromptCacheHostTensor {
@@ -213,4 +213,71 @@ fn should_write_and_validate_a_non_empty_int32_tensor() {
         header.tensor_views["layer_1_qwen4.ngram_context"].data_offsets,
         [0, 8]
     );
+}
+
+#[test]
+fn should_stage_a_grouped_sequence_tensor_at_exact_contract_size_including_zero_block_partial_tail()
+{
+    let grouped_layout = crate::AstroDecoderStateCacheLayout::new(vec![
+        crate::AstroDecoderStateCacheLayerLayout::composite(vec![
+            crate::AstroDecoderStateCacheLayerLayout::append_only_attention(
+                crate::AstroDecoderStateCacheTensorLayout::sequence(
+                    "attention.keys",
+                    crate::AstroDecoderStateCacheTensorDtype::BFloat16,
+                    vec![1, 2, 0, 8],
+                    2,
+                ),
+                crate::AstroDecoderStateCacheTensorLayout::sequence(
+                    "attention.values",
+                    crate::AstroDecoderStateCacheTensorDtype::BFloat16,
+                    vec![1, 2, 0, 8],
+                    2,
+                ),
+                16,
+            ),
+            crate::AstroDecoderStateCacheLayerLayout::sequence_tensor(
+                crate::AstroDecoderStateCacheTensorLayout::sequence_grouped(
+                    "qwen4.indexer_block_keys",
+                    crate::AstroDecoderStateCacheTensorDtype::BFloat16,
+                    vec![1, 1, 0, 16],
+                    2,
+                    4,
+                ),
+            ),
+        ]),
+    ])
+    .expect("grouped layout builds");
+    let contract = AstroSsdPromptCacheModelContract::resolve(
+        "qwen4-grouped-test".to_owned(),
+        "rev1".to_owned(),
+        grouped_layout,
+        1024,
+        1_073_741_824,
+        1_073_741_824,
+        Some(16),
+        1,
+    )
+    .expect("contract resolves");
+
+    // Check full block (16 tokens -> 4 indexer blocks), partial block (11 -> 2),
+    // and sub-block partial tail (3 tokens -> 0 indexer blocks).
+    for token_count in [16_usize, 11, 3] {
+        let staging_directory = tempfile::tempdir().expect("staging dir");
+        let staged_file = save_direct_safetensors_file_with_name(
+            staging_directory.path(),
+            SEQUENCE_STATE_FILE_NAME,
+            &ornith_sequence_state_tensors(&contract, token_count),
+            token_count,
+            &contract,
+            &mut PerformanceAttribution::disabled(),
+        )
+        .expect("grouped sequence file validates");
+        assert_eq!(
+            staged_file.file_size_bytes,
+            contract
+                .sequence_state_file_bytes_for_block_token_count(token_count)
+                .expect("exact size for token_count"),
+            "token_count={token_count}"
+        );
+    }
 }

@@ -276,7 +276,7 @@ impl Qwen3_5Model {
         TextExecutionError,
     > {
         let mut row_boundary_collector = self.drafted_row_boundary_collector(token_ids.len())?;
-        set_qwen4_retain_convolution_input(request_decoder_state, true);
+        set_qwen4_retain_drafted_inputs(request_decoder_state, true);
         // The rows are reply tokens, whatever their number.
         self.paged_forward_missing_route_collector
             .set_serves_reply_rows(true);
@@ -290,7 +290,7 @@ impl Qwen3_5Model {
         );
         self.paged_forward_missing_route_collector
             .set_serves_reply_rows(false);
-        set_qwen4_retain_convolution_input(request_decoder_state, false);
+        set_qwen4_retain_drafted_inputs(request_decoder_state, false);
         let target_forward_output = target_forward_graph?;
         let lanes = target_forward_output
             .pre_final_normalization_hidden_states()
@@ -334,7 +334,7 @@ impl Qwen3_5Model {
             });
         }
         if kept_row_count == forwarded_row_count {
-            clear_qwen4_retained_convolution_input(request_decoder_state);
+            clear_qwen4_retained_drafted_inputs(request_decoder_state);
             return Ok(());
         }
         let DraftedRowsRewindState {
@@ -421,17 +421,20 @@ impl Qwen3_5Model {
     }
 }
 
-fn set_qwen4_retain_convolution_input(
+fn set_qwen4_retain_drafted_inputs(
     request_decoder_state: &mut RequestDecoderStateStack,
     retain: bool,
 ) {
     if let Some(qwen4_state) = request_decoder_state.family_state_mut::<Qwen4ExpRequestState>() {
-        qwen4_state.retain_convolution_input_for_rewind = retain;
+        qwen4_state.retain_drafted_inputs_for_rewind = retain;
     }
 }
 
-fn clear_qwen4_retained_convolution_input(request_decoder_state: &mut RequestDecoderStateStack) {
+fn clear_qwen4_retained_drafted_inputs(request_decoder_state: &mut RequestDecoderStateStack) {
     if let Some(qwen4_state) = request_decoder_state.family_state_mut::<Qwen4ExpRequestState>() {
         qwen4_state.last_drafted_convolution_input = None;
+        for indexer in qwen4_state.indexer_by_layer.iter_mut().flatten() {
+            indexer.last_drafted_tail_window = None;
+        }
     }
 }

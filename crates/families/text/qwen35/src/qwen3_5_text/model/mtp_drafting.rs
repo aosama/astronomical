@@ -311,7 +311,7 @@ impl Qwen3_5Model {
         target_token_choice: TargetTokenChoice,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MtpRoundOutcome, TextExecutionError> {
-        let head_row_count_before_round = session.head_state.row_count();
+        let head_checkpoint_before_round = session.head_state.checkpoint_for_round()?;
         let round_started_at = std::time::Instant::now();
         let draft_token_ids = self.draft_reply_tokens(
             session,
@@ -322,7 +322,7 @@ impl Qwen3_5Model {
         let draft_duration = round_started_at.elapsed();
         self.verify_and_advance_mtp_round(
             session,
-            head_row_count_before_round,
+            head_checkpoint_before_round,
             round_start,
             &draft_token_ids,
             draft_duration,
@@ -349,13 +349,13 @@ impl Qwen3_5Model {
                 description: "an external draft round proposes at least one token",
             });
         }
-        let head_row_count_before_round = session.head_state.row_count();
+        let head_checkpoint_before_round = session.head_state.checkpoint_for_round()?;
         // Any precomputed next_draft from the previous round is replaced after
         // verification folds the newly kept tokens into the head.
         session.next_draft = None;
         self.verify_and_advance_mtp_round(
             session,
-            head_row_count_before_round,
+            head_checkpoint_before_round,
             round_start,
             proposed_draft_token_ids,
             std::time::Duration::ZERO,
@@ -369,7 +369,7 @@ impl Qwen3_5Model {
     fn verify_and_advance_mtp_round(
         &self,
         session: &mut MtpDraftingSession,
-        head_row_count_before_round: i32,
+        head_checkpoint_before_round: super::mtp_head::MtpHeadRoundCheckpoint,
         round_start: MtpRoundStart,
         draft_token_ids: &[u32],
         draft_duration: std::time::Duration,
@@ -410,8 +410,8 @@ impl Qwen3_5Model {
         self.keep_verified_rows_with_picks(verification, kept_row_count, request_decoder_state)?;
         // The head's own draft rows give way to the kept tokens with the
         // target's rows.
-        session.head_state.truncate_rows(
-            head_row_count_before_round,
+        session.head_state.restore_to_round_checkpoint(
+            head_checkpoint_before_round,
             self.config
                 .qwen4_exp_architecture()
                 .map_or(1, |architecture| architecture.indexer_compress_ratio as i32),

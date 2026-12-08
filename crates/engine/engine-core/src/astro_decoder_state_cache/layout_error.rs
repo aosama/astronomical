@@ -50,6 +50,13 @@ pub enum AstroDecoderStateCacheLayoutError {
         tensor_role_name: String,
     },
     #[error(
+        "astro-decoder-state-cache layer {layer_index} sequence tensor {tensor_role_name} must cover at least one token per sequence element"
+    )]
+    ZeroSequenceTokensPerElement {
+        layer_index: usize,
+        tensor_role_name: String,
+    },
+    #[error(
         "astro-decoder-state-cache layer {layer_index} boundary tensor {tensor_role_name} must not have a sequence axis"
     )]
     BoundaryTensorHasSequenceAxis {

@@ -20,6 +20,7 @@
 //! with a composed MLX fallback if any kernel proof declines.
 
 use mlx_bridge::{MlxArray, MlxDtype};
+use text_generation::AstroSsdPromptCacheBoundaryCheckpointCollector;
 use text_generation::execution_error::TextExecutionError;
 
 use crate::astro_decoder_state_cache::FullAttentionKeyValueState;
@@ -27,13 +28,36 @@ use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights;
 
-use super::growing_sequence::GrowingSequence;
 use super::layer_weights::SparseAttentionIndexerWeights;
 use super::request_state::IndexerLayerState;
 use super::sparse_attention_kernels::INDEXER_DIRECT_MAX_QUERY_ROWS;
 use super::sparse_attention_sub_blocks::{
     SparseAttentionForwardContext, SparseAttentionPlan, causal_prefix_query_count,
 };
+
+/// Optional per-forward hooks for sparse-attention indexer state maintenance:
+/// retaining the raw tail window for drafted verification rewind and capturing
+/// interior `astro_ssd_prompt_cache` boundary snapshots during multi-block
+/// prefill.
+pub struct SparseAttentionIndexerForwardOptions<'collector> {
+    pub layer_index: usize,
+    pub retain_tail_for_rewind: bool,
+    pub boundary_checkpoint_collector:
+        Option<&'collector mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
+}
+
+impl SparseAttentionIndexerForwardOptions<'_> {
+    /// Default options for non-drafted forwards without boundary checkpointing
+    /// (for example, MTP head steps).
+    #[must_use]
+    pub fn plain(layer_index: usize) -> Self {
+        Self {
+            layer_index,
+            retain_tail_for_rewind: false,
+            boundary_checkpoint_collector: None,
+        }
+    }
+}
 
 /// The forward's queries and their positions, as the indexer needs them.
 pub(super) struct IndexerQueries {
@@ -67,9 +91,10 @@ impl Qwen3_5ModelBase {
         key_value_state: &mut FullAttentionKeyValueState,
         indexer_state: &mut Option<IndexerLayerState>,
         architecture: &Qwen4ExpArchitecture,
+        forward_options: SparseAttentionIndexerForwardOptions<'_>,
     ) -> Result<MlxArray, TextExecutionError> {
         self.forward_sparse_full_attention_with_warmup(
-            0,
+            forward_options.layer_index,
             block_input,
             token_count,
             rope_offset_tokens,
@@ -80,6 +105,7 @@ impl Qwen3_5ModelBase {
             architecture,
             None,
             None,
+            forward_options,
         )
     }
 
@@ -101,6 +127,7 @@ impl Qwen3_5ModelBase {
             &std::rc::Rc<std::cell::RefCell<super::sparse_kv_offload::OffloadedSparseKvSession>>,
         >,
         prefill_tail_warmup: Option<&mut (super::sparse_kv_offload::PrefillTailWarmupTracker, u32)>,
+        forward_options: SparseAttentionIndexerForwardOptions<'_>,
     ) -> Result<MlxArray, TextExecutionError> {
         let Some(sparse_plan) = self.prepare_sparse_attention_plan(
             block_input,
@@ -108,6 +135,7 @@ impl Qwen3_5ModelBase {
             indexer_state,
             rope_offset_tokens,
             architecture,
+            forward_options,
         )?
         else {
             return self.forward_full_attention(
@@ -167,8 +195,9 @@ impl Qwen3_5ModelBase {
         )
     }
 
-    /// Updates indexer keys and block keys, returning `None` when every query
-    /// in this forward fits inside the indexer budget (pure causal attention).
+    /// Eagerly folds completed indexer blocks into `block_keys`, keeps only
+    /// the unfinished tail raw keys in fixed-shape `tail_keys`, and returns
+    /// `None` when every query in this forward fits inside the indexer budget.
     pub(super) fn prepare_sparse_attention_plan(
         &self,
         block_input: &MlxArray,
@@ -176,29 +205,37 @@ impl Qwen3_5ModelBase {
         indexer_state: &mut Option<IndexerLayerState>,
         past_token_count: i32,
         architecture: &Qwen4ExpArchitecture,
+        forward_options: SparseAttentionIndexerForwardOptions<'_>,
     ) -> Result<Option<SparseAttentionPlan>, TextExecutionError> {
         let token_count = block_input.shape()[1];
         let (queries, new_keys) = self.indexer_projections(block_input, indexer, architecture)?;
+        let compress_ratio = architecture.indexer_compress_ratio as i32;
+        let head_dimension = architecture.indexer_head_dimension as i32;
         let layer_state = match indexer_state.take() {
-            Some(mut layer_state) => {
-                layer_state.keys.append(&self.runtime, &new_keys)?;
-                layer_state
-            }
-            None => IndexerLayerState {
-                keys: GrowingSequence::starting_with(&self.runtime, &new_keys, 1)?,
-                block_keys: None,
-            },
+            Some(existing_state) => existing_state,
+            None => IndexerLayerState::empty(
+                &self.runtime,
+                compress_ratio,
+                head_dimension,
+                new_keys.dtype(),
+            )?,
         };
         let layer_state = indexer_state.insert(layer_state);
-        let key_count = layer_state.keys.used_rows();
-        if key_count != past_token_count + token_count {
+        if layer_state.total_token_count != past_token_count {
             return Err(TextExecutionError::InvalidInput {
                 description: "the indexer's keys do not cover the attention's context",
             });
         }
-        let compress_ratio = architecture.indexer_compress_ratio as i32;
+        self.fold_new_indexer_keys(
+            layer_state,
+            &new_keys,
+            indexer,
+            past_token_count,
+            architecture,
+            forward_options,
+        )?;
         let kept_block_count = architecture.indexer_selected_block_count() as i32;
-        let complete_block_count = key_count / compress_ratio;
+        let complete_block_count = layer_state.block_keys.used_rows();
         if complete_block_count <= kept_block_count {
             return Ok(None);
         }
@@ -209,30 +246,13 @@ impl Qwen3_5ModelBase {
             compress_ratio,
         );
         let sparse_query_count = token_count - causal_query_count;
-        let sparse_raw_queries = if causal_query_count > 0 {
-            let head_count = queries.shape()[1];
-            let head_dimension = queries.shape()[3];
-            self.runtime.slice(
-                &queries,
-                &[0, 0, causal_query_count, 0],
-                &[1, head_count, token_count, head_dimension],
-                &[1, 1, 1, 1],
-            )?
-        } else {
-            queries
-        };
-        let sparse_indexer_queries = IndexerQueries {
-            rotated: self.runtime.rope(
-                &sparse_raw_queries,
-                self.config.rotary_dimension() as i32,
-                f32::from_bits(self.config.rope_theta_bits()),
-                past_token_count + causal_query_count,
-            )?,
-            past_token_count: past_token_count + causal_query_count,
-            token_count: sparse_query_count,
-        };
-        let block_keys =
-            self.updated_block_keys(layer_state, indexer, complete_block_count, architecture)?;
+        let sparse_indexer_queries = self.rotate_sparse_indexer_queries(
+            queries,
+            causal_query_count,
+            token_count,
+            past_token_count,
+        )?;
+        let block_keys = layer_state.block_keys.used(&self.runtime)?;
         let block_keys_f32_transposed = if sparse_query_count > INDEXER_DIRECT_MAX_QUERY_ROWS {
             let block_keys_f32 = self.runtime.astype(&block_keys, MlxDtype::Float32)?;
             Some(
@@ -250,48 +270,37 @@ impl Qwen3_5ModelBase {
         }))
     }
 
-    /// The block keys of every complete block, computing only the blocks
-    /// completed since the last forward, as the reference's cached
-    /// `index_block_keys` does.
-    fn updated_block_keys(
+    /// Slices and rotates the queries past the causal budget.
+    fn rotate_sparse_indexer_queries(
         &self,
-        layer_state: &mut IndexerLayerState,
-        indexer: &SparseAttentionIndexerWeights,
-        complete_block_count: i32,
-        architecture: &Qwen4ExpArchitecture,
-    ) -> Result<MlxArray, TextExecutionError> {
-        let first_new_block = layer_state
-            .block_keys
-            .as_ref()
-            .map_or(0, GrowingSequence::used_rows);
-        if first_new_block < complete_block_count {
-            let all_keys = layer_state.keys.used(&self.runtime)?;
-            let new_block_keys = self.rotated_block_keys(
-                &all_keys,
-                indexer,
-                first_new_block,
-                complete_block_count,
-                architecture,
-            )?;
-            match layer_state.block_keys.as_mut() {
-                Some(block_keys) => block_keys.append(&self.runtime, &new_block_keys)?,
-                None => {
-                    layer_state.block_keys = Some(GrowingSequence::starting_with(
-                        &self.runtime,
-                        &new_block_keys,
-                        2,
-                    )?);
-                }
-            }
-        }
-        let block_keys =
-            layer_state
-                .block_keys
-                .as_ref()
-                .ok_or(TextExecutionError::InvalidInput {
-                    description: "the indexer has no block keys past its budget",
-                })?;
-        Ok(block_keys.used(&self.runtime)?)
+        queries: MlxArray,
+        causal_query_count: i32,
+        token_count: i32,
+        past_token_count: i32,
+    ) -> Result<IndexerQueries, TextExecutionError> {
+        let sparse_raw_queries = if causal_query_count > 0 {
+            let head_count = queries.shape()[1];
+            let head_dimension = queries.shape()[3];
+            self.runtime.slice(
+                &queries,
+                &[0, 0, causal_query_count, 0],
+                &[1, head_count, token_count, head_dimension],
+                &[1, 1, 1, 1],
+            )?
+        } else {
+            queries
+        };
+        let sparse_query_count = token_count - causal_query_count;
+        Ok(IndexerQueries {
+            rotated: self.runtime.rope(
+                &sparse_raw_queries,
+                self.config.rotary_dimension() as i32,
+                f32::from_bits(self.config.rope_theta_bits()),
+                past_token_count + causal_query_count,
+            )?,
+            past_token_count: past_token_count + causal_query_count,
+            token_count: sparse_query_count,
+        })
     }
 
     /// Normalized queries `[1, heads, tokens, d]` and raw keys `[1, tokens, d]`.
@@ -331,51 +340,6 @@ impl Qwen3_5ModelBase {
             runtime.transpose_axes(&queries, &[0, 2, 1, 3])?,
             runtime.reshape(&raw_keys, &[1, token_count, head_dimension])?,
         ))
-    }
-
-    /// Blocks `first_block..end_block`'s mean keys, normalized and rotated
-    /// to each block's first token: `[1, 1, blocks, d]`.
-    fn rotated_block_keys(
-        &self,
-        all_keys: &MlxArray,
-        indexer: &SparseAttentionIndexerWeights,
-        first_block: i32,
-        end_block: i32,
-        architecture: &Qwen4ExpArchitecture,
-    ) -> Result<MlxArray, TextExecutionError> {
-        let runtime = &self.runtime;
-        let compress_ratio = architecture.indexer_compress_ratio as i32;
-        let head_dimension = architecture.indexer_head_dimension as i32;
-        let block_count = end_block - first_block;
-        let block_tokens = runtime.slice(
-            all_keys,
-            &[0, first_block * compress_ratio, 0],
-            &[1, end_block * compress_ratio, head_dimension],
-            &[1, 1, 1],
-        )?;
-        let grouped = runtime.reshape(
-            &runtime.astype(&block_tokens, MlxDtype::Float32)?,
-            &[1, block_count, compress_ratio, head_dimension],
-        )?;
-        let block_means =
-            runtime.astype(&runtime.mean_axis(&grouped, 2, false)?, all_keys.dtype())?;
-        let normalized = self.grouped_rms_norm_or_composed(
-            &block_means,
-            &indexer.key_norm_scale,
-            head_dimension,
-            f32::from_bits(self.config.rms_norm_epsilon_bits()),
-        )?;
-        let block_positions = runtime.multiply_scalar(
-            &runtime.arange_i32(first_block, end_block)?,
-            compress_ratio as f32,
-        )?;
-        let block_positions = runtime.astype(&block_positions, MlxDtype::Int32)?;
-        Ok(runtime.rope_with_token_position_offsets(
-            &runtime.expand_dims(&normalized, 1)?,
-            &block_positions,
-            self.config.rotary_dimension() as i32,
-            f32::from_bits(self.config.rope_theta_bits()),
-        )?)
     }
 
     /// Scores the blocks, keeps the best per query, and spreads the choice

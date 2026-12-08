@@ -1,12 +1,16 @@
 //! Persisting and restoring `Qwen4ExpRequestState` in the
-//! `astro_ssd_prompt_cache` (issue #3062).
+//! `astro_ssd_prompt_cache` (issue #3062, trimmed in #3076).
 //!
 //! Qwen 4 and Flash-Next keep three pieces of request state outside the shell's
 //! Qwen 3.5 layers:
-//! - every full-attention layer's raw sparse-attention indexer keys
-//!   (`[1, tokens, indexer_head_dim]`), saved per sequence block alongside
-//!   `attention.keys` / `attention.values` (`block_keys` are recomputed lazily
-//!   from `keys` on the first sparse query after restore);
+//! - every full-attention layer's eagerly folded sparse-attention indexer block
+//!   keys (`[1, 1, complete_blocks, indexer_head_dim]`), saved per sequence
+//!   block alongside `attention.keys` / `attention.values` (4x smaller than raw
+//!   per-token keys, and ready immediately on restore with zero lazy
+//!   recomputation);
+//! - every full-attention layer's fixed-shape uncompleted tail keys
+//!   (`[1, compress_ratio, indexer_head_dim]`, zero-padded beyond
+//!   `restored_token_count % compress_ratio`), saved at every prompt boundary;
 //! - the n-gram layer's dilated convolution window (`[1, window, lane_width]`)
 //!   and recent token history (`[ngram_size - 1]` as `Int32`), saved whole at
 //!   every prompt boundary.
@@ -31,7 +35,8 @@ use super::growing_sequence::GrowingSequence;
 #[cfg(feature = "direct-mlx")]
 use super::request_state::{IndexerLayerState, Qwen4ExpRequestState};
 
-pub const QWEN4_INDEXER_KEYS_ROLE: &str = "qwen4.indexer_keys";
+pub const QWEN4_INDEXER_BLOCK_KEYS_ROLE: &str = "qwen4.indexer_block_keys";
+pub const QWEN4_INDEXER_TAIL_KEYS_ROLE: &str = "qwen4.indexer_tail_keys";
 pub const QWEN4_NGRAM_CONVOLUTION_WINDOW_ROLE: &str = "qwen4.ngram_convolution_window";
 pub const QWEN4_NGRAM_CONTEXT_ROLE: &str = "qwen4.ngram_context";
 
@@ -47,8 +52,9 @@ pub fn qwen4_persisted_tensor_name(layer_index: usize, role: &str) -> String {
 
 /// Derives the `astro_ssd_prompt_cache` persistence layout from the live
 /// `astro_decoder_state_cache` layout. Plain Qwen 3.5 models reuse the live
-/// layout unchanged; Qwen 4 / Flash-Next models add per-block indexer keys on
-/// full-attention layers and n-gram boundary state on the n-gram layer.
+/// layout unchanged; Qwen 4 / Flash-Next models add per-block folded indexer
+/// block keys and fixed-shape boundary tail keys on full-attention layers, plus
+/// n-gram boundary state on the n-gram layer.
 pub fn persistence_layout_from_live_layout(
     config: &Qwen3_5Config,
     live_layout: &AstroDecoderStateCacheLayout,
@@ -78,15 +84,24 @@ fn extend_layer_for_qwen4_persistence(
     live_layer: &AstroDecoderStateCacheLayerLayout,
 ) -> AstroDecoderStateCacheLayerLayout {
     if let AstroDecoderStateCacheLayerLayout::AppendOnlyAttention { keys, .. } = live_layer {
-        let indexer_keys_tensor = AstroDecoderStateCacheTensorLayout::sequence(
-            QWEN4_INDEXER_KEYS_ROLE,
+        let compress_ratio = architecture.indexer_compress_ratio as usize;
+        let head_dimension = architecture.indexer_head_dimension as usize;
+        let indexer_block_keys_tensor = AstroDecoderStateCacheTensorLayout::sequence_grouped(
+            QWEN4_INDEXER_BLOCK_KEYS_ROLE,
             keys.dtype(),
-            vec![1, 0, architecture.indexer_head_dimension as usize],
-            1,
+            vec![1, 1, 0, head_dimension],
+            2,
+            compress_ratio,
+        );
+        let indexer_tail_keys_tensor = AstroDecoderStateCacheTensorLayout::fixed(
+            QWEN4_INDEXER_TAIL_KEYS_ROLE,
+            keys.dtype(),
+            vec![1, compress_ratio, head_dimension],
         );
         return AstroDecoderStateCacheLayerLayout::composite(vec![
             live_layer.clone(),
-            AstroDecoderStateCacheLayerLayout::sequence_tensor(indexer_keys_tensor),
+            AstroDecoderStateCacheLayerLayout::sequence_tensor(indexer_block_keys_tensor),
+            AstroDecoderStateCacheLayerLayout::recurrent_tensor(indexer_tail_keys_tensor),
         ]);
     }
     if layer_index == architecture.ngram_layer_index as usize
@@ -151,7 +166,8 @@ pub fn encode_ngram_context_tensor(
     Ok(runtime.array_from_i32(&signed_tokens, &[context_length])?)
 }
 
-/// Extracts per-block `qwen4.indexer_keys` slices for `[block_start_tokens..block_end_tokens]`.
+/// Extracts per-block `qwen4.indexer_block_keys` slices for
+/// `[block_start_tokens..block_end_tokens]`.
 #[cfg(feature = "direct-mlx")]
 pub(super) fn extract_sequence_tensors(
     state: &Qwen4ExpRequestState,
@@ -159,15 +175,23 @@ pub(super) fn extract_sequence_tensors(
     block_start_tokens: usize,
     block_end_tokens: usize,
 ) -> Result<HashMap<String, MlxArray>, MlxRuntimeError> {
-    let start_i32 = i32::try_from(block_start_tokens)
-        .map_err(|_| persistence_error("block start exceeds Int32 range"))?;
-    let end_i32 = i32::try_from(block_end_tokens)
-        .map_err(|_| persistence_error("block end exceeds Int32 range"))?;
-    if end_i32 <= start_i32 {
+    let compress_ratio = state.indexer_compress_ratio.max(1);
+    if block_end_tokens <= block_start_tokens {
         return Err(persistence_error(
             "sequence block token range must be non-empty",
         ));
     }
+    if !block_start_tokens.is_multiple_of(compress_ratio) {
+        return Err(persistence_error(
+            "sequence block start must align to indexer_compress_ratio",
+        ));
+    }
+    let start_block = i32::try_from(block_start_tokens / compress_ratio)
+        .map_err(|_| persistence_error("block start exceeds Int32 range"))?;
+    let end_block = i32::try_from(block_end_tokens / compress_ratio)
+        .map_err(|_| persistence_error("block end exceeds Int32 range"))?;
+    let end_tokens_i32 = i32::try_from(block_end_tokens)
+        .map_err(|_| persistence_error("block end token count exceeds Int32 range"))?;
     let mut sequence_tensors = HashMap::with_capacity(state.full_attention_layer_indices.len());
     for &layer_index in &state.full_attention_layer_indices {
         let Some(indexer) = state
@@ -179,30 +203,26 @@ pub(super) fn extract_sequence_tensors(
                 "missing Qwen4 indexer state for full-attention layer during block extraction",
             ));
         };
-        if indexer.keys.used_rows() < end_i32 {
+        if indexer.total_token_count < end_tokens_i32 || indexer.block_keys.used_rows() < end_block
+        {
             return Err(persistence_error(
-                "Qwen4 indexer keys are shorter than the requested persistence block",
+                "Qwen4 indexer block keys are shorter than the requested persistence block",
             ));
         }
-        let all_keys = indexer.keys.used(runtime)?;
-        let head_dimension = all_keys.shape().get(2).copied().ok_or_else(|| {
-            persistence_error("Qwen4 indexer keys must be rank-3 [1, tokens, head_dim]")
-        })?;
-        let block_keys = runtime.slice(
-            &all_keys,
-            &[0, start_i32, 0],
-            &[1, end_i32, head_dimension],
-            &[1, 1, 1],
-        )?;
+        let block_slice = indexer
+            .block_keys
+            .slice_rows(runtime, start_block, end_block)?;
         sequence_tensors.insert(
-            qwen4_persisted_tensor_name(layer_index, QWEN4_INDEXER_KEYS_ROLE),
-            block_keys,
+            qwen4_persisted_tensor_name(layer_index, QWEN4_INDEXER_BLOCK_KEYS_ROLE),
+            block_slice,
         );
     }
     Ok(sequence_tensors)
 }
 
-/// Extracts the n-gram convolution window and token history at a prompt boundary.
+/// Extracts the n-gram convolution window, token history, and every
+/// full-attention layer's deterministic zero-padded indexer tail keys at a
+/// prompt boundary.
 #[cfg(feature = "direct-mlx")]
 pub(super) fn extract_boundary_tensors(
     state: &Qwen4ExpRequestState,
@@ -213,7 +233,7 @@ pub(super) fn extract_boundary_tensors(
             "missing Qwen4 n-gram convolution window at prompt boundary",
         ));
     };
-    let mut boundary_tensors = HashMap::with_capacity(2);
+    let mut boundary_tensors = HashMap::with_capacity(2 + state.full_attention_layer_indices.len());
     boundary_tensors.insert(
         qwen4_persisted_tensor_name(state.ngram_layer_index, QWEN4_NGRAM_CONVOLUTION_WINDOW_ROLE),
         window.retain()?,
@@ -222,12 +242,27 @@ pub(super) fn extract_boundary_tensors(
         qwen4_persisted_tensor_name(state.ngram_layer_index, QWEN4_NGRAM_CONTEXT_ROLE),
         encode_ngram_context_tensor(runtime, &state.ngram_context)?,
     );
+    for &layer_index in &state.full_attention_layer_indices {
+        let Some(indexer) = state
+            .indexer_by_layer
+            .get(layer_index)
+            .and_then(Option::as_ref)
+        else {
+            return Err(persistence_error(
+                "missing Qwen4 indexer state for full-attention layer at prompt boundary",
+            ));
+        };
+        boundary_tensors.insert(
+            qwen4_persisted_tensor_name(layer_index, QWEN4_INDEXER_TAIL_KEYS_ROLE),
+            indexer.zero_padded_tail_keys(runtime)?,
+        );
+    }
     Ok(boundary_tensors)
 }
 
-/// Restores every full-attention layer's raw indexer keys by concatenating the
-/// persisted block slices once along the token axis; `block_keys` stays `None`
-/// and recomputes lazily on the first sparse query.
+/// Restores every full-attention layer's folded indexer block keys directly
+/// into `IndexerLayerState::block_keys` so the first sparse query after restore
+/// runs immediately without recomputing `rotated_block_keys`.
 #[cfg(feature = "direct-mlx")]
 pub(super) fn restore_sequence_tensors(
     state: &mut Qwen4ExpRequestState,
@@ -237,44 +272,119 @@ pub(super) fn restore_sequence_tensors(
 ) -> Result<(), MlxRuntimeError> {
     if sequence_blocks.is_empty() {
         return Err(persistence_error(
-            "cannot restore Qwen4 indexer keys from zero sequence blocks",
+            "cannot restore Qwen4 indexer block keys from zero sequence blocks",
         ));
     }
-    let expected_tokens_i32 = i32::try_from(restored_token_count)
+    let compress_ratio = state.indexer_compress_ratio.max(1);
+    let expected_blocks_i32 = i32::try_from(restored_token_count / compress_ratio)
+        .map_err(|_| persistence_error("restored indexer block count exceeds Int32 range"))?;
+    let tail_token_count = i32::try_from(restored_token_count % compress_ratio)
+        .map_err(|_| persistence_error("restored indexer tail count exceeds Int32 range"))?;
+    let total_token_count = i32::try_from(restored_token_count)
         .map_err(|_| persistence_error("restored token count exceeds Int32 range"))?;
+    let compress_ratio_i32 = i32::try_from(compress_ratio)
+        .map_err(|_| persistence_error("indexer compress ratio exceeds Int32 range"))?;
     for &layer_index in &state.full_attention_layer_indices {
-        let tensor_name = qwen4_persisted_tensor_name(layer_index, QWEN4_INDEXER_KEYS_ROLE);
-        let mut block_slices = Vec::with_capacity(sequence_blocks.len());
-        for block in sequence_blocks {
-            let block_tensor = block
-                .get(&tensor_name)
-                .ok_or_else(|| persistence_error("missing Qwen4 indexer keys tensor in block"))?;
-            block_slices.push(block_tensor);
-        }
-        let concatenated_keys = runtime.concatenate_axis(&block_slices, 1)?;
-        if concatenated_keys.shape().get(1).copied() != Some(expected_tokens_i32) {
-            return Err(persistence_error(
-                "restored Qwen4 indexer keys length does not match restored token count",
-            ));
-        }
+        let restored_layer = restore_indexer_layer_blocks(
+            runtime,
+            sequence_blocks,
+            layer_index,
+            expected_blocks_i32,
+            compress_ratio_i32,
+            tail_token_count,
+            total_token_count,
+        )?;
         let slot = state
             .indexer_by_layer
             .get_mut(layer_index)
             .ok_or_else(|| persistence_error("Qwen4 indexer layer slot is out of range"))?;
-        let restored_keys = GrowingSequence::starting_with(runtime, &concatenated_keys, 1)
-            .map_err(|execution_error| MlxRuntimeError::RuntimeOperation {
-                operation: QWEN4_PERSISTENCE_OPERATION,
-                description: execution_error.to_string(),
-            })?;
-        *slot = Some(IndexerLayerState {
-            keys: restored_keys,
-            block_keys: None,
-        });
+        *slot = Some(restored_layer);
     }
     Ok(())
 }
 
-/// Restores the n-gram convolution window and token history from the newest
+#[cfg(feature = "direct-mlx")]
+fn collect_validated_indexer_block_slices(
+    sequence_blocks: &[HashMap<String, MlxArray>],
+    layer_index: usize,
+) -> Result<(Vec<&MlxArray>, i32, MlxDtype), MlxRuntimeError> {
+    let tensor_name = qwen4_persisted_tensor_name(layer_index, QWEN4_INDEXER_BLOCK_KEYS_ROLE);
+    let mut non_empty_slices = Vec::with_capacity(sequence_blocks.len());
+    let mut template_shape_and_dtype = None;
+    for block in sequence_blocks {
+        let block_tensor = block
+            .get(&tensor_name)
+            .ok_or_else(|| persistence_error("missing Qwen4 indexer block keys tensor in block"))?;
+        let shape = block_tensor.shape();
+        if shape.len() != 4 || shape[0] != 1 || shape[1] != 1 {
+            return Err(persistence_error(
+                "restored Qwen4 indexer block keys must have rank-4 shape [1, 1, blocks, head_dim]",
+            ));
+        }
+        let block_geometry = (shape[3], block_tensor.dtype());
+        match template_shape_and_dtype {
+            Some(expected_geometry) if expected_geometry != block_geometry => {
+                return Err(persistence_error(
+                    "restored Qwen4 indexer block keys head dimension or dtype differs across blocks",
+                ));
+            }
+            None => template_shape_and_dtype = Some(block_geometry),
+            Some(_) => {}
+        }
+        if shape[2] > 0 {
+            non_empty_slices.push(block_tensor);
+        }
+    }
+    let Some((head_dimension, dtype)) = template_shape_and_dtype else {
+        return Err(persistence_error("missing Qwen4 indexer block keys tensor"));
+    };
+    Ok((non_empty_slices, head_dimension, dtype))
+}
+
+#[cfg(feature = "direct-mlx")]
+fn restore_indexer_layer_blocks(
+    runtime: &MlxRuntime,
+    sequence_blocks: &[HashMap<String, MlxArray>],
+    layer_index: usize,
+    expected_blocks_i32: i32,
+    compress_ratio_i32: i32,
+    tail_token_count: i32,
+    total_token_count: i32,
+) -> Result<IndexerLayerState, MlxRuntimeError> {
+    let (non_empty_slices, head_dimension, dtype) =
+        collect_validated_indexer_block_slices(sequence_blocks, layer_index)?;
+    let block_keys = if non_empty_slices.is_empty() {
+        if expected_blocks_i32 != 0 {
+            return Err(persistence_error(
+                "restored Qwen4 indexer block count does not match restored token count",
+            ));
+        }
+        GrowingSequence::empty(runtime, &[1, 1, 0, head_dimension], dtype, 2)
+    } else {
+        let concatenated = runtime.concatenate_axis(&non_empty_slices, 2)?;
+        if concatenated.shape().get(2).copied() != Some(expected_blocks_i32) {
+            return Err(persistence_error(
+                "restored Qwen4 indexer block count does not match restored token count",
+            ));
+        }
+        GrowingSequence::starting_with(runtime, &concatenated, 2)
+    }
+    .map_err(|execution_error| MlxRuntimeError::RuntimeOperation {
+        operation: QWEN4_PERSISTENCE_OPERATION,
+        description: execution_error.to_string(),
+    })?;
+    let tail_keys = runtime.zeros(&[1, compress_ratio_i32, head_dimension], dtype)?;
+    Ok(IndexerLayerState {
+        block_keys,
+        tail_keys,
+        tail_token_count,
+        total_token_count,
+        last_drafted_tail_window: None,
+    })
+}
+
+/// Restores the n-gram convolution window, token history, and every
+/// full-attention layer's fixed-shape indexer tail keys from the newest
 /// restored boundary snapshot.
 #[cfg(feature = "direct-mlx")]
 pub(super) fn absorb_boundary_tensors(
@@ -297,9 +407,51 @@ pub(super) fn absorb_boundary_tensors(
             "restored Qwen4 n-gram context tensor must have Int32 dtype",
         ));
     }
-    runtime.evaluate_arrays(&[restored_window, restored_context_tensor])?;
+    let mut restored_tail_entries = Vec::with_capacity(state.full_attention_layer_indices.len());
+    let mut arrays_to_evaluate = Vec::with_capacity(2 + state.full_attention_layer_indices.len());
+    arrays_to_evaluate.push(restored_window);
+    arrays_to_evaluate.push(restored_context_tensor);
+    for &layer_index in &state.full_attention_layer_indices {
+        let tail_name = qwen4_persisted_tensor_name(layer_index, QWEN4_INDEXER_TAIL_KEYS_ROLE);
+        let restored_tail = boundary_tensors
+            .get(&tail_name)
+            .ok_or_else(|| persistence_error("missing Qwen4 indexer tail keys in boundary"))?;
+        arrays_to_evaluate.push(restored_tail);
+        restored_tail_entries.push((layer_index, restored_tail));
+    }
+    runtime.evaluate_arrays(&arrays_to_evaluate)?;
+    let decoded_context =
+        decode_ngram_context_tensor(restored_context_tensor, state.ngram_context.len())?;
+    for (layer_index, restored_tail) in restored_tail_entries {
+        let Some(indexer) = state
+            .indexer_by_layer
+            .get_mut(layer_index)
+            .and_then(Option::as_mut)
+        else {
+            return Err(persistence_error(
+                "Qwen4 indexer sequence state must be restored before absorbing boundary tails",
+            ));
+        };
+        if restored_tail.shape() != indexer.tail_keys.shape()
+            || restored_tail.dtype() != indexer.tail_keys.dtype()
+        {
+            return Err(persistence_error(
+                "restored Qwen4 indexer tail keys shape or dtype does not match architecture",
+            ));
+        }
+        indexer.tail_keys = restored_tail.retain()?;
+    }
+    state.ngram_convolution_window = Some(restored_window.retain()?);
+    state.ngram_context = decoded_context;
+    Ok(())
+}
+
+#[cfg(feature = "direct-mlx")]
+fn decode_ngram_context_tensor(
+    restored_context_tensor: &MlxArray,
+    expected_context_length: usize,
+) -> Result<Vec<u32>, MlxRuntimeError> {
     let raw_context = restored_context_tensor.to_vec_i32()?;
-    let expected_context_length = state.ngram_context.len();
     if expected_context_length > 0 && raw_context.len() != expected_context_length {
         return Err(persistence_error(
             "restored Qwen4 n-gram context length does not match architecture",
@@ -311,9 +463,7 @@ pub(super) fn absorb_boundary_tensors(
             persistence_error("restored Qwen4 n-gram context contains a negative token id")
         })?);
     }
-    state.ngram_convolution_window = Some(restored_window.retain()?);
-    state.ngram_context = decoded_context;
-    Ok(())
+    Ok(decoded_context)
 }
 
 #[cfg(feature = "direct-mlx")]
