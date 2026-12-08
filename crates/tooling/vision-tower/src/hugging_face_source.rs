@@ -145,8 +145,12 @@ impl HuggingFaceSource {
 
 fn build_client() -> Result<Client, VisionTowerError> {
     // The workspace builds reqwest with `rustls-no-provider`, so clients refuse to
-    // build until a provider exists. Installing twice is a harmless no-op.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // build until a provider exists. rustls 0.23.48 deprecated ring's provider
+    // for lacking post-quantum key exchange; Astronomical keeps ring to avoid
+    // aws-lc-sys's CMake build (issue #1690). Installing twice is a harmless no-op.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let _ = provider.install_default();
     let built_client = Client::builder()
         .https_only(true)
         .redirect(redirect::Policy::limited(MAXIMUM_REDIRECT_COUNT))

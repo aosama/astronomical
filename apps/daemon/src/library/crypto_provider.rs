@@ -17,5 +17,10 @@
 /// daemon binary, unit tests, and any future embedder — is covered by one
 /// line.
 pub fn install_default_tls_crypto_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // rustls 0.23.48 deprecated ring's provider for lacking post-quantum key
+    // exchange; Astronomical keeps ring to avoid aws-lc-sys's CMake build
+    // (issue #1690).
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let _ = provider.install_default();
 }

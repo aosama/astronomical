@@ -72,8 +72,8 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "json
 base64 = "0.23"
 bytes = "1"
 crc32fast = "1"
-# Already in the dependency graph via tokenizers; used by Qwen4's native
-# tiktoken BPE pre-tokenizer whose pattern uses negative lookahead.
+# Used by Qwen4's native tiktoken BPE pre-tokenizer whose pattern uses negative
+# lookahead (tokenizers currently pins an older minor).
 fancy-regex = "0.21"
 futures-util = { version = "0.3", features = ["sink"] }
 fs4 = "1.1.0"
