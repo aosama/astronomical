@@ -89,7 +89,10 @@ pub(crate) fn report_in(directory: &Path) -> ReportLocation<'_> {
 
 #[test]
 #[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+#[cfg_attr(
+    not(astro_mlx_performance_profiler_native),
+    ignore = "needs a GPU backend the profiler is compiled for: Metal on macOS or CUDA on Linux"
+)]
 fn should_measure_a_job_and_write_its_page_and_node_records() {
     let (runtime, left, right) = runtime_and_matrices();
     let report_directory = tempfile::tempdir().expect("a directory is made");
@@ -114,7 +117,10 @@ fn should_measure_a_job_and_write_its_page_and_node_records() {
 
 #[test]
 #[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+#[cfg_attr(
+    not(astro_mlx_performance_profiler_native),
+    ignore = "needs a GPU backend the profiler is compiled for: Metal on macOS or CUDA on Linux"
+)]
 fn should_call_a_job_that_does_eight_times_the_work_slower() {
     let (runtime, left, right) = runtime_and_matrices();
     let report_directory = tempfile::tempdir().expect("a directory is made");
@@ -149,7 +155,10 @@ fn should_call_a_job_that_does_eight_times_the_work_slower() {
 
 #[test]
 #[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+#[cfg_attr(
+    not(astro_mlx_performance_profiler_native),
+    ignore = "needs a GPU backend the profiler is compiled for: Metal on macOS or CUDA on Linux"
+)]
 fn should_report_a_jobs_own_reason_when_it_cannot_build_its_graph() {
     let report_directory = tempfile::tempdir().expect("a directory is made");
 
@@ -162,7 +171,10 @@ fn should_report_a_jobs_own_reason_when_it_cannot_build_its_graph() {
 
 #[test]
 #[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+#[cfg_attr(
+    not(astro_mlx_performance_profiler_native),
+    ignore = "needs a GPU backend the profiler is compiled for: Metal on macOS or CUDA on Linux"
+)]
 fn should_refuse_two_jobs_with_one_name_and_a_name_holding_a_nul() {
     let (runtime, left, right) = runtime_and_matrices();
     let report_directory = tempfile::tempdir().expect("a directory is made");
@@ -193,7 +205,10 @@ fn should_refuse_two_jobs_with_one_name_and_a_name_holding_a_nul() {
 
 #[test]
 #[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+#[cfg_attr(
+    not(astro_mlx_performance_profiler_native),
+    ignore = "needs a GPU backend the profiler is compiled for: Metal on macOS or CUDA on Linux"
+)]
 fn should_profile_a_job_with_work_declarations_and_refuse_nul_kernel_name() {
     let (runtime, left, right) = runtime_and_matrices();
     let report_directory = tempfile::tempdir().expect("a directory is made");

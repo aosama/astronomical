@@ -62,6 +62,10 @@ measurements:
     description: "Where one draft round's verify pass spends its GPU time, kernel by kernel, through the MLX performance profiler (#2601)."
     test: "direct_mlx"
     filter: "one_draft_rounds_verify_pass_kernel_by_kernel"
+  - name: gated-delta-vjp-profile
+    description: "Where one Gated DeltaNet layer's backward pass spends its GPU time, kernel by kernel, and its peak memory, over 512 tokens, through the MLX performance profiler (#2727)."
+    test: "direct_mlx"
+    filter: "one_layers_gated_delta_backward_kernel_by_kernel"
   - name: batched-kernel-row-exactness
     description: "Whether MLX's quantized matmul and attention give a row the same bits inside a window of 2 to 16 rows as alone. No model; a few seconds."
     test: "direct_mlx"

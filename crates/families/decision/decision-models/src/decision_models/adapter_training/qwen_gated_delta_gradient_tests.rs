@@ -322,3 +322,37 @@ fn should_match_the_loss_change_along_a_direction_through_the_served_operations(
     let (predicted_change, measured_change) = predicted_and_measured_change(false);
     assert_gradient_matches(predicted_change, measured_change);
 }
+
+/// On CUDA the first gradient a process computed once came out wrong while
+/// every later pass was right. The cause was that the kernels writing the
+/// gradient accumulators were not registered as graph nodes, so the first
+/// graph build could order the atomic accumulation before its zero fill.
+/// This compares the first pass with a repeated one. Each nextest test runs
+/// in its own process, so the first pass here is the first in its process;
+/// under a shared process the check still holds but may not be the first pass.
+#[test]
+#[file_serial]
+fn should_give_the_same_gradient_on_the_first_and_repeated_passes() {
+    const TOKEN_COUNT: i32 = 24;
+    let runtime = initialize_test_runtime();
+    let inputs = RecurrenceInputs::new(&runtime, TOKEN_COUNT, 0, 0.9);
+    let first_pass = loss_gradients(
+        RecurrenceLoss::new(&runtime, &inputs, TOKEN_COUNT, false),
+        &inputs.trainable(),
+    )
+    .unwrap()
+    .gradients;
+    let repeated_pass = loss_gradients(
+        RecurrenceLoss::new(&runtime, &inputs, TOKEN_COUNT, false),
+        &inputs.trainable(),
+    )
+    .unwrap()
+    .gradients;
+    for (input_position, (first, repeated)) in first_pass.iter().zip(&repeated_pass).enumerate() {
+        let relative_gap = largest_gap(first, repeated) / largest_magnitude(first);
+        assert!(
+            relative_gap < 1e-5,
+            "gradient {input_position} differs between the first and repeated passes: relative gap {relative_gap}"
+        );
+    }
+}

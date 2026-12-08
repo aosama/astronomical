@@ -1,10 +1,11 @@
 //! Compiles the pinned MLX performance profiler against the patched MLX
 //! sources.
 //!
-//! The profiler reads MLX's graph and its Metal command buffers through
-//! MLX's own C++ headers, so it has to be compiled against the very headers
-//! the linked MLX image was built from: the provisioned extraction of the
-//! pinned archives with this repository's patches applied. It is compiled
+//! The profiler reads MLX's graph and its GPU's work (Metal command buffers on
+//! macOS, CUPTI on Linux with CUDA) through MLX's own C++ headers, so it has
+//! to be compiled against the very headers the linked MLX image was built
+//! from: the provisioned extraction of the pinned archives with this
+//! repository's patches applied. It is compiled
 //! here, with `cc`, from its digest-verified release archive, and not built
 //! with its own CMake, so it never links a second MLX and an edit to a pin
 //! or a patch recompiles it against the new tree.
@@ -23,6 +24,16 @@ use sha2::{Digest, Sha256};
 
 const DIRECT_MLX_FEATURE_VARIABLE: &str = "CARGO_FEATURE_DIRECT_MLX";
 const TARGET_OPERATING_SYSTEM_VARIABLE: &str = "CARGO_CFG_TARGET_OS";
+/// The cfg the crate's Rust code tests to pick the compiled profiler over
+/// `native_unavailable`. It is build-script output and not a feature because
+/// only this script knows which GPU backend the MLX image was built with.
+const NATIVE_PROFILER_CFG: &str = "astro_mlx_performance_profiler_native";
+/// The CUDA folders runtime-integration publishes through its `links` key. Its
+/// build script reads them from the native build's records, so this script
+/// never guesses a toolkit layout.
+const CUDA_TOOLKIT_INCLUDE_DIRECTORY_VARIABLE: &str =
+    "DEP_ASTRONOMICAL_MLX_RUNTIME_CUDA_TOOLKIT_INCLUDE_DIRECTORY";
+const CUDA_LIBRARY_DIRECTORY_VARIABLE: &str = "DEP_ASTRONOMICAL_MLX_RUNTIME_CUDA_LIBRARY_DIRECTORY";
 const PINS_DIRECTORY: &str = "third-party/pins";
 const PROFILER_ARCHIVE_VARIABLES: PinnedArchiveVariables = PinnedArchiveVariables {
     file_name: "ASTRONOMICAL_MLX_PERFORMANCE_PROFILER_SOURCE_ARCHIVE_FILE_NAME",
@@ -32,28 +43,24 @@ const METAL_CPP_ARCHIVE_VARIABLES: PinnedArchiveVariables = PinnedArchiveVariabl
     file_name: "ASTRONOMICAL_METAL_CPP_SOURCE_ARCHIVE_FILE_NAME",
     sha256: "ASTRONOMICAL_METAL_CPP_SOURCE_ARCHIVE_SHA256",
 };
+/// The pinned fmt archive, which MLX's CUDA headers include.
+const FMT_ARCHIVE_VARIABLES: PinnedArchiveVariables = PinnedArchiveVariables {
+    file_name: "ASTRONOMICAL_FMT_SOURCE_ARCHIVE_FILE_NAME",
+    sha256: "ASTRONOMICAL_FMT_SOURCE_ARCHIVE_SHA256",
+};
 const PROFILER_VERSION_VARIABLE: &str = "ASTRONOMICAL_MLX_PERFORMANCE_PROFILER_VERSION";
-/// MLX's own consumer definitions, as the profiler's CMake passes them:
-/// the Metal backend's surface, Accelerate's LAPACK layout and static
+/// MLX's consumer definitions for the Metal backend, as the profiler's CMake
+/// passes them: the Metal surface, Accelerate's LAPACK layout and static
 /// linkage. `NDEBUG` because MLX's headers change class layouts without it
 /// and the linked MLX is a release build.
-const MLX_CONSUMER_DEFINITIONS: [&str; 4] =
+const METAL_CONSUMER_DEFINITIONS: [&str; 4] =
     ["MLX_STATIC", "_METAL_", "ACCELERATE_NEW_LAPACK", "NDEBUG"];
-/// The library target of the profiler's `CMakeLists.txt` at the pinned
-/// release, for the Metal backend (its `MLX_PERF_METAL_BACKEND_SOURCES`
-/// first, then the portable sources): capture, timelines, reports, procedure
-/// comparisons, kernel launch records, data-and-arithmetic judgements and the
-/// C API, without its demo, server or model code. One more source is
-/// generated (`embedded_graph_view_assets`).
-const PROFILER_LIBRARY_SOURCES: [&str; 119] = [
-    "metal_command_buffer_probe.cpp",
-    "metal_gpu_device_facts.cpp",
-    "metal_dispatch_recorder.cpp",
-    "metal_object_classes.cpp",
-    "metal_host_clock.cpp",
-    "metal_submission_recorder.cpp",
-    "macos_system_wired_memory.cpp",
-    "macos_system_memory_pressure.cpp",
+/// The library sources of the profiler's `CMakeLists.txt` at the pinned
+/// release that every GPU backend compiles: capture, timelines, reports,
+/// procedure comparisons, kernel launch records, data-and-arithmetic
+/// judgements and the C API, without its demo, server or model code. One
+/// more source is generated (`embedded_graph_view_assets`).
+const PORTABLE_LIBRARY_SOURCES: [&str; 111] = [
     "graph_model.cpp",
     "node_work.cpp",
     "node_work_estimate.cpp",
@@ -167,6 +174,42 @@ const PROFILER_LIBRARY_SOURCES: [&str; 119] = [
     "mlx_perf_c_api_wired_memory.cpp",
 ];
 
+/// The Metal backend's sources (`MLX_PERF_METAL_BACKEND_SOURCES`): what
+/// observes Metal command buffers, the device, the host clock and macOS's
+/// memory readings. Their Metal and Objective-C headers exist only on macOS.
+const METAL_BACKEND_SOURCES: [&str; 8] = [
+    "metal_command_buffer_probe.cpp",
+    "metal_gpu_device_facts.cpp",
+    "metal_dispatch_recorder.cpp",
+    "metal_object_classes.cpp",
+    "metal_host_clock.cpp",
+    "metal_submission_recorder.cpp",
+    "macos_system_wired_memory.cpp",
+    "macos_system_memory_pressure.cpp",
+];
+
+/// The CUDA backend's sources (`MLX_PERF_CUDA_BACKEND_SOURCES` at the pinned
+/// release): the same observers over CUPTI and the CUDA driver, with Linux's
+/// memory readings in place of macOS's. The Metal sources are not compiled.
+const CUDA_BACKEND_SOURCES: [&str; 11] = [
+    "cupti_session.cpp",
+    "cuda_execution_probe.cpp",
+    "cuda_mlx_streams.cpp",
+    "cuda_gpu_synchronization.cpp",
+    "cuda_host_hand_off.cpp",
+    "cuda_gpu_device_facts.cpp",
+    "cuda_dispatch_recorder.cpp",
+    "cuda_host_clock.cpp",
+    "cuda_submission_recorder.cpp",
+    "linux_system_wired_memory.cpp",
+    "linux_system_memory_pressure.cpp",
+];
+
+/// MLX's consumer definitions for the CUDA backend. `MLX_PERF_GPU_BACKEND_CUDA`
+/// selects the CUDA branches of the profiler's headers, so every CUDA source
+/// needs it. The rest match the Metal backend's: static linkage and `NDEBUG`.
+const CUDA_CONSUMER_DEFINITIONS: [&str; 3] = ["MLX_STATIC", "MLX_PERF_GPU_BACKEND_CUDA", "NDEBUG"];
+
 /// The report's interactive graph view: the function each embedded file is
 /// served by and the file, in the pairs the profiler's `CMakeLists.txt`
 /// declares. Two are vendored libraries (Cytoscape.js and its dagre layout,
@@ -196,11 +239,13 @@ const GRAPH_VIEW_ASSETS: [(&str, &str); 7] = [
     ("graph_view_stylesheet", "src/graph_view/graph_view.css"),
 ];
 
-/// What the profiler is compiled from: its extracted release and the one
-/// source generated from it.
+/// What the profiler is compiled from: its extracted release, the sources and
+/// the include folder generated from it, which every backend shares.
 struct ProfilerSources {
     profiler_directory: PathBuf,
     embedded_assets_source: PathBuf,
+    /// Holds the generated `mlx_perf/mlx_perf_version.h`.
+    generated_include_directory: PathBuf,
 }
 
 /// The two pin variables that name an archive and its digest.
@@ -209,22 +254,42 @@ struct PinnedArchiveVariables {
     sha256: &'static str,
 }
 
-/// Whether this build compiles the profiler: only with `direct-mlx`, and
-/// only for macOS. The profiler times Metal command buffers and reads
-/// macOS's wired memory, and its own CMake has no other platform: its Metal
-/// sources need the Objective-C runtime and Metal headers that only macOS
-/// has. Elsewhere nothing is compiled, and the crate's `native_unavailable`
-/// module answers every measurement with that reason (issue #2683).
-fn is_profiler_compiled() -> bool {
+/// The GPU backend this build compiles the profiler for, or none. Only with
+/// `direct-mlx`. On macOS the profiler is compiled for Metal. On Linux it is
+/// compiled for CUDA, and only when the MLX image was built with CUDA: the
+/// runtime publishes the toolkit's folders exactly then. Anywhere else nothing
+/// is compiled, and the crate's `native_unavailable` module answers every
+/// measurement with the reason (issue #2683).
+fn profiled_gpu_backend() -> Option<GpuBackend> {
     println!("cargo:rerun-if-env-changed={DIRECT_MLX_FEATURE_VARIABLE}");
-    let is_direct_mlx_enabled = env::var_os(DIRECT_MLX_FEATURE_VARIABLE).is_some();
-    is_direct_mlx_enabled && env::var(TARGET_OPERATING_SYSTEM_VARIABLE).as_deref() == Ok("macos")
+    println!("cargo:rerun-if-env-changed={CUDA_TOOLKIT_INCLUDE_DIRECTORY_VARIABLE}");
+    // Without `direct-mlx` the feature variable is absent, and nothing is compiled.
+    env::var_os(DIRECT_MLX_FEATURE_VARIABLE)?;
+    match env::var(TARGET_OPERATING_SYSTEM_VARIABLE).as_deref() {
+        Ok("macos") => Some(GpuBackend::Metal),
+        Ok("linux") if env::var_os(CUDA_TOOLKIT_INCLUDE_DIRECTORY_VARIABLE).is_some() => {
+            Some(GpuBackend::Cuda)
+        }
+        _ => None,
+    }
+}
+
+/// The GPU backend the profiler is compiled for. Each backend has its own
+/// sources (the profiler's `MLX_PERF_*_BACKEND_SOURCES`) and its own headers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GpuBackend {
+    Metal,
+    Cuda,
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    if !is_profiler_compiled() {
+    // Declared for every build, so the crate's cfg tests never warn about an
+    // unknown name, even where nothing is compiled.
+    println!("cargo:rustc-check-cfg=cfg({NATIVE_PROFILER_CFG})");
+    let Some(gpu_backend) = profiled_gpu_backend() else {
         return Ok(());
-    }
+    };
+    println!("cargo:rustc-cfg={NATIVE_PROFILER_CFG}");
     let manifest_directory =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").ok_or("CARGO_MANIFEST_DIR is missing")?);
     let repository_root = workspace_root_above(&manifest_directory)
@@ -239,16 +304,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let output_directory = PathBuf::from(env::var_os("OUT_DIR").ok_or("OUT_DIR is missing")?);
     let profiler_pin = pin_that_sets(&repository_root, PROFILER_VERSION_VARIABLE)?;
-    let mlx_pin = pin_that_sets(&repository_root, METAL_CPP_ARCHIVE_VARIABLES.file_name)?;
     let profiler_directory = extracted_archive(
         &profiler_pin,
         &PROFILER_ARCHIVE_VARIABLES,
         &output_directory.join("profiler"),
-    )?;
-    let metal_cpp_directory = extracted_archive(
-        &mlx_pin,
-        &METAL_CPP_ARCHIVE_VARIABLES,
-        &output_directory.join("metal_cpp"),
     )?;
     let generated_include_directory = generated_version_header(
         &profiler_directory,
@@ -257,14 +316,107 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     let embedded_assets_source =
         embedded_graph_view_assets(&profiler_directory, &output_directory)?;
+    let gpu_backend_build = backend_build(gpu_backend, &repository_root, &output_directory)?;
     compile_profiler(
         &repository_root,
         &ProfilerSources {
             profiler_directory,
             embedded_assets_source,
+            generated_include_directory,
         },
-        &[&generated_include_directory, &metal_cpp_directory],
+        &gpu_backend_build,
     )
+}
+
+/// What a GPU backend adds to the profiler's compile: which library sources,
+/// which consumer definitions, and the folders of the headers it includes
+/// from outside this repository.
+struct BackendBuild {
+    library_sources: Vec<&'static str>,
+    consumer_definitions: &'static [&'static str],
+    system_include_directories: Vec<PathBuf>,
+    /// The folder the backend's own link libraries are in, if the backend
+    /// needs one beyond the link line the runtime already emits.
+    extra_link_directory: Option<PathBuf>,
+}
+
+fn backend_build(
+    gpu_backend: GpuBackend,
+    repository_root: &Path,
+    output_directory: &Path,
+) -> Result<BackendBuild, Box<dyn Error>> {
+    match gpu_backend {
+        GpuBackend::Metal => metal_backend_build(repository_root, output_directory),
+        GpuBackend::Cuda => cuda_backend_build(repository_root, output_directory),
+    }
+}
+
+/// The Metal backend: Metal's headers come from the pinned metal-cpp archive.
+fn metal_backend_build(
+    repository_root: &Path,
+    output_directory: &Path,
+) -> Result<BackendBuild, Box<dyn Error>> {
+    let metal_cpp_pin = pin_that_sets(repository_root, METAL_CPP_ARCHIVE_VARIABLES.file_name)?;
+    let metal_cpp_directory = extracted_archive(
+        &metal_cpp_pin,
+        &METAL_CPP_ARCHIVE_VARIABLES,
+        &output_directory.join("metal_cpp"),
+    )?;
+    Ok(BackendBuild {
+        library_sources: [
+            PORTABLE_LIBRARY_SOURCES.as_slice(),
+            METAL_BACKEND_SOURCES.as_slice(),
+        ]
+        .concat(),
+        consumer_definitions: &METAL_CONSUMER_DEFINITIONS,
+        system_include_directories: vec![metal_cpp_directory],
+        extra_link_directory: None,
+    })
+}
+
+/// The CUDA backend: its headers are the CUDA toolkit's and the pinned fmt
+/// (MLX's CUDA device headers include `fmt/format.h`, which the provisioned
+/// MLX tree does not carry). CUPTI, the toolkit's tracing library, is linked
+/// from the runtime's CUDA library folder, and its absence is an error here
+/// rather than a link failure later.
+fn cuda_backend_build(
+    repository_root: &Path,
+    output_directory: &Path,
+) -> Result<BackendBuild, Box<dyn Error>> {
+    let cuda_toolkit_include_directory = PathBuf::from(
+        env::var_os(CUDA_TOOLKIT_INCLUDE_DIRECTORY_VARIABLE)
+            .ok_or("the runtime published no CUDA toolkit include directory")?,
+    );
+    let cuda_library_directory = PathBuf::from(
+        env::var_os(CUDA_LIBRARY_DIRECTORY_VARIABLE)
+            .ok_or("the runtime published no CUDA library directory")?,
+    );
+    if !cuda_library_directory.join("libcupti.so").is_file() {
+        return Err(format!(
+            "CUPTI (libcupti.so) is missing from {}; the profiler measures CUDA through it",
+            cuda_library_directory.display()
+        )
+        .into());
+    }
+    let fmt_pin = pin_that_sets(repository_root, FMT_ARCHIVE_VARIABLES.file_name)?;
+    let fmt_directory = extracted_archive(
+        &fmt_pin,
+        &FMT_ARCHIVE_VARIABLES,
+        &output_directory.join("fmt"),
+    )?;
+    Ok(BackendBuild {
+        library_sources: [
+            PORTABLE_LIBRARY_SOURCES.as_slice(),
+            CUDA_BACKEND_SOURCES.as_slice(),
+        ]
+        .concat(),
+        consumer_definitions: &CUDA_CONSUMER_DEFINITIONS,
+        system_include_directories: vec![
+            cuda_toolkit_include_directory,
+            fmt_directory.join("include"),
+        ],
+        extra_link_directory: Some(cuda_library_directory),
+    })
 }
 
 /// The text of the pin file that sets `variable`. Pins are found by what
@@ -421,11 +573,12 @@ fn embedded_graph_view_assets(
     Ok(embedded_assets_source)
 }
 
-/// Compiles the profiler's library sources into this crate's archive.
+/// Compiles the profiler's library sources for the chosen backend into this
+/// crate's archive, and names the link line the backend needs.
 fn compile_profiler(
     repository_root: &Path,
     profiler_sources: &ProfilerSources,
-    [generated_include_directory, metal_cpp_directory]: &[&PathBuf; 2],
+    backend_build: &BackendBuild,
 ) -> Result<(), Box<dyn Error>> {
     let profiler_directory = &profiler_sources.profiler_directory;
     let provisioned_sources = provisioned_mlx_sources(repository_root)?;
@@ -437,27 +590,29 @@ fn compile_profiler(
         // whatever profile the measurement test is built in.
         .opt_level(2)
         .include(profiler_directory.join("include"))
-        .include(generated_include_directory)
+        .include(&profiler_sources.generated_include_directory)
         .include(profiler_directory.join("src"));
-    for library_source in PROFILER_LIBRARY_SOURCES {
+    for library_source in &backend_build.library_sources {
         profiler_build.file(profiler_directory.join("src").join(library_source));
     }
     profiler_build.file(&profiler_sources.embedded_assets_source);
-    for consumer_definition in MLX_CONSUMER_DEFINITIONS {
+    for consumer_definition in backend_build.consumer_definitions {
         profiler_build.define(consumer_definition, None);
     }
-    // System include paths: MLX's and Metal's headers are not this
+    // System include paths: MLX's and the backend's headers are not this
     // repository's code and do not build clean under warnings.
     for system_include_directory in [
         &provisioned_sources.mlx_source_directory,
         &provisioned_sources.mlx_c_source_directory,
-        *metal_cpp_directory,
-    ] {
+    ]
+    .into_iter()
+    .chain(&backend_build.system_include_directories)
+    {
         profiler_build
             .flag("-isystem")
             .flag(system_include_directory);
     }
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+    if env::var(TARGET_OPERATING_SYSTEM_VARIABLE).as_deref() == Ok("macos") {
         // The target MLX itself is built for: its headers choose code paths
         // by it, so the profiler and MLX must agree.
         profiler_build.flag(format!(
@@ -466,5 +621,12 @@ fn compile_profiler(
         ));
     }
     profiler_build.compile("astronomical_mlx_performance_profiler");
+    if let Some(extra_link_directory) = &backend_build.extra_link_directory {
+        println!(
+            "cargo:rustc-link-search=native={}",
+            extra_link_directory.display()
+        );
+        println!("cargo:rustc-link-lib=cupti");
+    }
     Ok(())
 }

@@ -150,7 +150,8 @@ fn configure_linux_rust_linking(
 /// folders MLX's run-time CUDA compiler needs, as compile-time values
 /// (`ASTRONOMICAL_MLX_CUDA_JIT_HEADERS_DIRECTORY` and
 /// `ASTRONOMICAL_MLX_CUDA_TOOLKIT_INCLUDE_DIRECTORY`), which the runtime
-/// passes to MLX at start-up.
+/// passes to MLX at start-up. It also publishes the CUDA toolkit and library
+/// folders as build metadata for the MLX performance profiler.
 fn configure_linux_cuda_rust_linking(
     native_build_artifacts: &NativeBuildArtifacts,
     native_library_directory: &Path,
@@ -173,20 +174,62 @@ fn configure_linux_cuda_rust_linking(
         )
         .into());
     }
+    let cuda_link_libraries_text = fs::read_to_string(&cuda_link_libraries_path)?;
     emit_linux_link_directives(&linux_cuda_link_directives(
         native_library_directory,
         &fs::read_to_string(&mlx_targets_path)?,
-        &fs::read_to_string(&cuda_link_libraries_path)?,
+        &cuda_link_libraries_text,
     ))?;
     println!(
         "cargo:rustc-env=ASTRONOMICAL_MLX_CUDA_JIT_HEADERS_DIRECTORY={}",
         cuda_jit_headers_directory.display()
     );
+    publish_cuda_folders(&toolkit_include_directory_path, &cuda_link_libraries_text)
+}
+
+/// Publishes the CUDA toolkit's folders. The include folder reaches the
+/// runtime as a compile-time value. Both folders go out as build metadata
+/// too: through the `links` key of runtime-integration they reach the MLX
+/// performance profiler's build script as DEP_ASTRONOMICAL_MLX_RUNTIME_*
+/// variables, and a rustc-env value cannot reach another crate's build script.
+fn publish_cuda_folders(
+    toolkit_include_directory_path: &Path,
+    cuda_link_libraries_text: &str,
+) -> Result<(), Box<dyn Error>> {
+    let cuda_toolkit_include_directory = fs::read_to_string(toolkit_include_directory_path)?
+        .trim()
+        .to_owned();
     println!(
-        "cargo:rustc-env=ASTRONOMICAL_MLX_CUDA_TOOLKIT_INCLUDE_DIRECTORY={}",
-        fs::read_to_string(&toolkit_include_directory_path)?.trim()
+        "cargo:rustc-env=ASTRONOMICAL_MLX_CUDA_TOOLKIT_INCLUDE_DIRECTORY={cuda_toolkit_include_directory}"
+    );
+    let cuda_library_directory = cuda_runtime_library_directory(cuda_link_libraries_text)?;
+    println!("cargo:cuda_toolkit_include_directory={cuda_toolkit_include_directory}");
+    println!(
+        "cargo:cuda_library_directory={}",
+        cuda_library_directory.display()
     );
     Ok(())
+}
+
+/// The folder the CUDA runtime library is in, read from the recorded list of
+/// CUDA link libraries. CUPTI ships beside the runtime, so the profiler takes
+/// its library from here rather than guessing a toolkit layout.
+fn cuda_runtime_library_directory(
+    cuda_link_libraries_text: &str,
+) -> Result<PathBuf, Box<dyn Error>> {
+    for linked_library_line in cuda_link_libraries_text.lines() {
+        let linked_library_path = Path::new(linked_library_line.trim());
+        if linked_library_path
+            .file_name()
+            .is_some_and(|file_name| file_name == "libcudart.so")
+        {
+            return linked_library_path
+                .parent()
+                .map(Path::to_path_buf)
+                .ok_or_else(|| "the CUDA runtime library has no folder".into());
+        }
+    }
+    Err("the CUDA link libraries list names no libcudart.so".into())
 }
 
 /// Prints a Linux link line, refusing one whose recorded library files have
@@ -340,3 +383,7 @@ fn publish_metallib_beside_cargo_target(metallib_path: &Path) -> Result<(), Box<
     fs::rename(&staged_metallib_path, &published_metallib_path)?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "native_linking_tests.rs"]
+mod native_linking_tests;

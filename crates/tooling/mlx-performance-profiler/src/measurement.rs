@@ -4,9 +4,9 @@ use std::path::Path;
 
 use mlx_bridge::MlxArray;
 
-#[cfg(target_os = "macos")]
+#[cfg(astro_mlx_performance_profiler_native)]
 use crate::native_interface as native_library;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(astro_mlx_performance_profiler_native))]
 use crate::native_unavailable as native_library;
 
 /// A job the profiler can measure: something that builds its graph afresh.

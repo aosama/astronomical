@@ -14,7 +14,10 @@ use crate::measurement::{
 use crate::procedure_measurement::{MeasuredProcedure, ProcedureComparison};
 use crate::wired_memory::{WireReleaseLag, WiredMemoryReading};
 
-pub(crate) const UNAVAILABLE_PLATFORM_DESCRIPTION: &str = "runs on macOS only: it times Metal command buffers and reads macOS's wired memory, which this platform does not have";
+/// The reason a measurement is refused where the profiler is not compiled.
+/// It names both backends that are compiled, so the message stays true on the
+/// CUDA build as well as on macOS.
+pub(crate) const UNAVAILABLE_PLATFORM_DESCRIPTION: &str = "runs on macOS, or on Linux with MLX built for CUDA: it times the GPU's work through Metal command buffers or CUPTI and reads the system's memory counters, and this build has neither";
 
 fn unavailable_on_this_platform() -> ProfilerError {
     ProfilerError {
