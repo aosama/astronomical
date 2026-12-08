@@ -16,7 +16,7 @@ use text_generation::decoder_state::family_decoder_state::FamilyDecoderState;
 use text_generation::execution_error::TextExecutionError;
 
 use super::growing_sequence::GrowingSequence;
-use super::ngram_table::PreparedNgramHostBuffers;
+use super::ngram_table::{PendingNgramHostRead, PreparedNgramHostBuffers};
 use super::persistence;
 
 /// One full-attention layer's indexer memory.
@@ -74,6 +74,10 @@ pub struct Qwen4ExpRequestState {
     /// on the GPU during layer-major prefill; never checkpointed so a retry
     /// falls back cleanly to synchronous reads.
     pub prefetched_ngram_buffers: VecDeque<PreparedNgramHostBuffers>,
+    /// In-flight split `issue` / `finish` n-gram read dispatched right before
+    /// Layer 0 during decode, speculative verification, and chunked prefill so
+    /// NVMe `pread` overlaps with Layer 0; never checkpointed across retries.
+    pub pending_ngram_read: Option<PendingNgramHostRead>,
     /// Decoder layer index of the n-gram layer, used to name persisted
     /// `astro_ssd_prompt_cache` boundary tensors.
     pub ngram_layer_index: usize,
@@ -103,6 +107,7 @@ impl Qwen4ExpRequestState {
             indexer_by_layer: empty_layer_slots(layer_count),
             forward_token_ids: Vec::new(),
             prefetched_ngram_buffers: VecDeque::new(),
+            pending_ngram_read: None,
             ngram_layer_index,
             full_attention_layer_indices,
         }
@@ -184,6 +189,7 @@ impl FamilyDecoderState for Qwen4ExpRequestState {
             indexer_by_layer,
             forward_token_ids: self.forward_token_ids.clone(),
             prefetched_ngram_buffers: VecDeque::new(),
+            pending_ngram_read: None,
             ngram_layer_index: self.ngram_layer_index,
             full_attention_layer_indices: self.full_attention_layer_indices.clone(),
         }))
