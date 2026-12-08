@@ -6,6 +6,7 @@
 // query heads sharing a KV head execute in one threadgroup and cooperatively
 // load each `COMPRESS`-token block once into threadgroup memory.
 //
+// @header astro_family_qwen35_sparse_block_sdpa.h
 // @input queries T
 // @input key_slab T
 // @input value_slab T
@@ -92,24 +93,16 @@
         }
         threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 
-        for (int sub = 0; sub < step_tokens; ++sub) {
-            const uint tile_row = uint(sub) * uint(D) + lane * ELEMS;
-            float dot = 0.0f;
-            #pragma unroll
-            for (uint e = 0; e < ELEMS; ++e) {
-                dot = metal::fma(q_reg[e], float(k_tile[tile_row + e]), dot);
-            }
-            const float score = metal::simd_sum(dot);
-            const float new_m = metal::max(m_val, score);
-            const float rescale = (m_val == -INFINITY) ? 0.0f : metal::exp(m_val - new_m);
-            const float weight = metal::exp(score - new_m);
-            l_val = l_val * rescale + weight;
-            #pragma unroll
-            for (uint e = 0; e < ELEMS; ++e) {
-                acc[e] = metal::fma(weight, float(v_tile[tile_row + e]), acc[e] * rescale);
-            }
-            m_val = new_m;
-        }
+        astro_qwen35_sparse_sdpa_accumulate_tile<T, D, ELEMS>(
+            step_tokens,
+            lane,
+            q_reg,
+            k_tile,
+            v_tile,
+            acc,
+            m_val,
+            l_val
+        );
         threadgroup_barrier(metal::mem_flags::mem_threadgroup);
     }
 

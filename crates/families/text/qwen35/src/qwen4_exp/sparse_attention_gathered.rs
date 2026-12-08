@@ -56,7 +56,7 @@ pub(super) fn should_use_gathered_sparse_attention(
 }
 
 impl Qwen3_5ModelBase {
-    fn select_sparse_blocks_for_sub_block(
+    pub(super) fn select_sparse_blocks_for_sub_block(
         &self,
         sub_block_indexer_queries: &IndexerQueries,
         sub_block_indexer_keys: &SubBlockIndexerKeys<'_>,

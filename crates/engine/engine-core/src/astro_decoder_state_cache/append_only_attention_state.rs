@@ -255,6 +255,37 @@ impl FullAttentionKeyValueState {
         Ok(())
     }
 
+    /// Releases the in-memory full-history K and V slabs after completed blocks
+    /// have been offloaded to `PagedKvStore` + `SparseKvPool`, preserving the
+    /// logical `offset_tokens` so downstream position accounting stays intact.
+    pub fn release_slabs_for_offload(&mut self) {
+        self.keys = None;
+        self.values = None;
+    }
+
+    /// Advances the logical token offset when K and V tokens were ingested by
+    /// an offloaded `SparseKvPool` + `PagedKvStore` instead of append-only slabs.
+    pub fn advance_offloaded_offset(
+        &mut self,
+        previous_token_count: i32,
+        added_token_count: i32,
+    ) -> Result<(), MlxRuntimeError> {
+        if previous_token_count != self.offset_tokens {
+            return Err(full_attention_error(
+                "offloaded KV advance position does not match the logical offset",
+            ));
+        }
+        if added_token_count <= 0 {
+            return Err(full_attention_error(
+                "offloaded KV advance token count must be positive",
+            ));
+        }
+        self.offset_tokens = previous_token_count
+            .checked_add(added_token_count)
+            .ok_or_else(|| full_attention_error("offloaded KV offset overflowed"))?;
+        Ok(())
+    }
+
     /// Replaces the K and V storage from a restored SSD astro SSD prompt cache prefix.
     /// Called by the SSD bridge after it has written block tensors into a
     /// final-length slab; the owner takes ownership and updates its offset.

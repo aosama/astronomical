@@ -28,58 +28,78 @@ fn collect_evaluation_arrays<'state>(
         Vec::with_capacity(decoder_layer_count * 2 + usize::from(output.is_some()));
     evaluation_arrays.extend(output);
     for layer_index in 0..decoder_layer_count {
-        match request_decoder_state.layer(layer_index) {
-            Some(AstroDecoderStateCacheState::Composite {
-                convolution,
-                recurrent,
-            }) if convolution.state().is_some() && recurrent.state().is_some() => {
-                let convolution = convolution.state().ok_or_else(|| {
-                    execution_error::invalid_request_decoder_state(
-                        layer_index,
-                        "model forward did not populate the convolution state array",
-                    )
-                })?;
-                let recurrent = recurrent.state().ok_or_else(|| {
-                    execution_error::invalid_request_decoder_state(
-                        layer_index,
-                        "model forward did not populate the recurrent state array",
-                    )
-                })?;
-                evaluation_arrays.push(convolution);
-                if include_forward_reachable_state_arrays {
-                    evaluation_arrays.push(recurrent);
-                }
-            }
-            Some(AstroDecoderStateCacheState::AppendOnlyAttention { attention })
-                if attention.keys_state().is_some() && attention.values_state().is_some() =>
-            {
-                let attention_keys = attention.keys_state().ok_or_else(|| {
-                    execution_error::invalid_request_decoder_state(
-                        layer_index,
-                        "model forward did not populate the attention key state array",
-                    )
-                })?;
-                let attention_values = attention.values_state().ok_or_else(|| {
-                    execution_error::invalid_request_decoder_state(
-                        layer_index,
-                        "model forward did not populate the attention value state array",
-                    )
-                })?;
-                if include_forward_reachable_state_arrays {
-                    evaluation_arrays.push(attention_keys);
-                    evaluation_arrays.push(attention_values);
-                }
-            }
-            _ => {
-                return Err(execution_error::invalid_request_decoder_state(
-                    layer_index,
-                    "model forward did not populate both required state arrays",
-                ));
-            }
-        }
+        collect_layer_evaluation_arrays(
+            request_decoder_state,
+            layer_index,
+            include_forward_reachable_state_arrays,
+            &mut evaluation_arrays,
+        )?;
     }
     request_decoder_state.append_family_state_evaluation_arrays(&mut evaluation_arrays);
     Ok(evaluation_arrays)
+}
+
+fn collect_layer_evaluation_arrays<'state>(
+    request_decoder_state: &'state RequestDecoderStateStack,
+    layer_index: usize,
+    include_forward_reachable_state_arrays: bool,
+    evaluation_arrays: &mut Vec<&'state MlxArray>,
+) -> Result<(), TextExecutionError> {
+    match request_decoder_state.layer(layer_index) {
+        Some(AstroDecoderStateCacheState::Composite {
+            convolution,
+            recurrent,
+        }) if convolution.state().is_some() && recurrent.state().is_some() => {
+            if let Some(convolution_state) = convolution.state() {
+                evaluation_arrays.push(convolution_state);
+            }
+            if include_forward_reachable_state_arrays
+                && let Some(recurrent_state) = recurrent.state()
+            {
+                evaluation_arrays.push(recurrent_state);
+            }
+            Ok(())
+        }
+        Some(AstroDecoderStateCacheState::AppendOnlyAttention { attention })
+            if attention.keys_state().is_some() && attention.values_state().is_some() =>
+        {
+            if include_forward_reachable_state_arrays {
+                if let Some(attention_keys) = attention.keys_state() {
+                    evaluation_arrays.push(attention_keys);
+                }
+                if let Some(attention_values) = attention.values_state() {
+                    evaluation_arrays.push(attention_values);
+                }
+            }
+            Ok(())
+        }
+        Some(AstroDecoderStateCacheState::AppendOnlyAttention { attention })
+            if layer_kv_is_offloaded_to_sparse_pool(request_decoder_state, layer_index)
+                && attention.offset_tokens() > 0 =>
+        {
+            Ok(())
+        }
+        _ => Err(execution_error::invalid_request_decoder_state(
+            layer_index,
+            "model forward did not populate both required state arrays",
+        )),
+    }
+}
+
+fn layer_kv_is_offloaded_to_sparse_pool(
+    request_decoder_state: &RequestDecoderStateStack,
+    layer_index: usize,
+) -> bool {
+    let Some(qwen4_state) = request_decoder_state
+        .family_state::<crate::qwen4_exp::request_state::Qwen4ExpRequestState>(
+    ) else {
+        return false;
+    };
+    qwen4_state
+        .offloaded_sparse_kv
+        .as_ref()
+        .and_then(|session_handle| session_handle.try_borrow().ok())
+        .is_some_and(|session| session.has_offloaded_layer(layer_index as u16))
 }
 
 pub fn validate_generated_token_forward(

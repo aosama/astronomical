@@ -31,7 +31,9 @@ use super::growing_sequence::GrowingSequence;
 use super::layer_weights::SparseAttentionIndexerWeights;
 use super::request_state::IndexerLayerState;
 use super::sparse_attention_kernels::INDEXER_DIRECT_MAX_QUERY_ROWS;
-use super::sparse_attention_sub_blocks::{SparseAttentionPlan, causal_prefix_query_count};
+use super::sparse_attention_sub_blocks::{
+    SparseAttentionForwardContext, SparseAttentionPlan, causal_prefix_query_count,
+};
 
 /// The forward's queries and their positions, as the indexer needs them.
 pub(super) struct IndexerQueries {
@@ -66,6 +68,40 @@ impl Qwen3_5ModelBase {
         indexer_state: &mut Option<IndexerLayerState>,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<MlxArray, TextExecutionError> {
+        self.forward_sparse_full_attention_with_warmup(
+            0,
+            block_input,
+            token_count,
+            rope_offset_tokens,
+            attention_weights,
+            indexer,
+            key_value_state,
+            indexer_state,
+            architecture,
+            None,
+            None,
+        )
+    }
+
+    /// One Flash-Next / Qwen4 full-attention layer with optional Design 2
+    /// offloaded sparse KV session and prefill-tail Top-k warm-up tracking.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn forward_sparse_full_attention_with_warmup(
+        &self,
+        layer_index: usize,
+        block_input: &MlxArray,
+        token_count: i32,
+        rope_offset_tokens: i32,
+        attention_weights: &Qwen3_5FullAttentionWeights,
+        indexer: &SparseAttentionIndexerWeights,
+        key_value_state: &mut FullAttentionKeyValueState,
+        indexer_state: &mut Option<IndexerLayerState>,
+        architecture: &Qwen4ExpArchitecture,
+        offloaded_session: Option<
+            &std::rc::Rc<std::cell::RefCell<super::sparse_kv_offload::OffloadedSparseKvSession>>,
+        >,
+        prefill_tail_warmup: Option<&mut (super::sparse_kv_offload::PrefillTailWarmupTracker, u32)>,
+    ) -> Result<MlxArray, TextExecutionError> {
         let Some(sparse_plan) = self.prepare_sparse_attention_plan(
             block_input,
             indexer,
@@ -83,20 +119,57 @@ impl Qwen3_5ModelBase {
                 None,
             );
         };
-        self.execute_split_sparse_full_attention(
+        let forward_context = SparseAttentionForwardContext {
+            layer_index,
+            token_count,
+            rope_offset_tokens,
+            architecture,
+        };
+        let inputs = self.rotated_attention_inputs(
             block_input,
             token_count,
             rope_offset_tokens,
             attention_weights,
-            key_value_state,
-            &sparse_plan,
-            architecture,
+            None,
+        )?;
+        let qkv = (
+            &inputs.rotated_queries,
+            &inputs.rotated_keys,
+            &inputs.transposed_values,
+        );
+        let attended = if let Some(session_handle) = offloaded_session
+            && session_handle
+                .try_borrow()
+                .ok()
+                .is_some_and(|session| session.has_offloaded_layer(layer_index as u16))
+        {
+            self.execute_offloaded_sparse_full_attention(
+                &forward_context,
+                qkv,
+                key_value_state,
+                &sparse_plan,
+                session_handle,
+            )?
+        } else {
+            self.execute_split_sparse_full_attention(
+                &forward_context,
+                qkv,
+                key_value_state,
+                &sparse_plan,
+                prefill_tail_warmup,
+            )?
+        };
+        self.project_gated_sparse_attention_output(
+            &attended,
+            &inputs.output_gate,
+            token_count,
+            attention_weights,
         )
     }
 
     /// Updates indexer keys and block keys, returning `None` when every query
     /// in this forward fits inside the indexer budget (pure causal attention).
-    fn prepare_sparse_attention_plan(
+    pub(super) fn prepare_sparse_attention_plan(
         &self,
         block_input: &MlxArray,
         indexer: &SparseAttentionIndexerWeights,

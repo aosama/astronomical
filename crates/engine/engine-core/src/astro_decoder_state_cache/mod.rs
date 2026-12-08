@@ -18,6 +18,7 @@ mod persistence_layouts;
 #[cfg(feature = "direct-mlx")]
 mod rotating_attention_state;
 mod rotating_layout;
+pub mod sparse_kv_pool;
 mod storage_geometry;
 
 #[cfg(test)]

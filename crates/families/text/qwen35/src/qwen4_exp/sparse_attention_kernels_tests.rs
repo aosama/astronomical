@@ -165,3 +165,99 @@ fn should_handle_non_divisible_kept_block_count_with_idle_upper_splits() {
         "non-divisible kept_block_count=33 with SPLIT_K=16 must match dense masked SDPA"
     );
 }
+
+#[test]
+#[file_serial]
+fn should_match_contiguous_sparse_sdpa_bit_exact_with_paged_pool_across_block_boundaries() {
+    use crate::qwen4_exp::sparse_attention_paged_kernels::{
+        PAGED_SDPA_SKIP_PHYSICAL_SLOT, PagedSparseBlockSdpaInputs,
+    };
+    use crate::qwen4_exp::sparse_attention_proof::{
+        build_permuted_paged_pool_from_case, build_sparse_sdpa_proof_case,
+    };
+
+    let runtime = test_runtime();
+    let kernels = SparseAttentionKernels::declare().expect("kernels declare");
+    // 3 query rows straddling a block boundary (positions 30, 31, 32 -> query_ends 31, 32, 33;
+    // complete_counts 7, 8, 8). Row 0 skips block 7 (not yet complete for row 0) via sentinel
+    // and reads 3 tail tokens starting at offset 0 (positions 28..31); row 1 has 0 tail tokens;
+    // row 2 reads 1 tail token starting at offset 4 (position 32).
+    let kept_rows: [&[i32]; 3] = [&[5, 1, 7, 2], &[7, 0, 4, 3], &[7, 2, 6, 1]];
+    let query_ends = [31, 32, 33];
+    let complete_counts = [7, 8, 8];
+    let proof_case = build_sparse_sdpa_proof_case(
+        &runtime,
+        40,
+        &kept_rows,
+        &query_ends,
+        &complete_counts,
+        [0.9, 1.8, 2.7],
+    )
+    .unwrap();
+    let contiguous = kernels
+        .sparse_block_sdpa(&runtime, &proof_case.as_inputs(4))
+        .unwrap()
+        .expect("contiguous sparse SDPA runs");
+
+    // Pack blocks 0..8 into permuted physical slots (slot = 7 - block_id).
+    let (key_pool, value_pool, _, _, _) =
+        build_permuted_paged_pool_from_case(&runtime, &proof_case, &kept_rows, 8, 4).unwrap();
+    // Tail slab covers positions 28..36 so row 0 uses offset 0 len 3, row 1 len 0, row 2 offset 4 len 1.
+    let tail_key_slab = runtime
+        .slice(
+            &proof_case.key_slab,
+            &[0, 0, 28, 0],
+            &[1, 2, 36, 64],
+            &[1, 1, 1, 1],
+        )
+        .unwrap();
+    let tail_value_slab = runtime
+        .slice(
+            &proof_case.value_slab,
+            &[0, 0, 28, 0],
+            &[1, 2, 36, 64],
+            &[1, 1, 1, 1],
+        )
+        .unwrap();
+    let mut flat_slots: Vec<u32> = Vec::with_capacity(12);
+    for (row_index, row) in kept_rows.iter().enumerate() {
+        let row_complete = complete_counts[row_index];
+        for &block_id in *row {
+            if block_id >= row_complete {
+                flat_slots.push(PAGED_SDPA_SKIP_PHYSICAL_SLOT);
+            } else {
+                flat_slots.push((7 - block_id) as u32);
+            }
+        }
+    }
+    let kept_physical_slots = runtime.array_from_u32(&flat_slots, &[1, 3, 4]).unwrap();
+    let tail_counts = runtime.array_from_i32(&[3, 0, 1], &[3]).unwrap();
+    let tail_offsets = runtime.array_from_i32(&[0, 0, 4], &[3]).unwrap();
+    let paged = kernels
+        .sparse_block_sdpa_paged(
+            &runtime,
+            &PagedSparseBlockSdpaInputs {
+                queries: &proof_case.queries,
+                key_pool: &key_pool,
+                value_pool: &value_pool,
+                tail_key_slab: &tail_key_slab,
+                tail_value_slab: &tail_value_slab,
+                kept_physical_slots: &kept_physical_slots,
+                tail_counts: &tail_counts,
+                tail_offsets: &tail_offsets,
+                attention_scale: proof_case.scale,
+            },
+        )
+        .unwrap()
+        .expect("paged sparse SDPA runs");
+
+    let contiguous_f32 = runtime.astype(&contiguous, MlxDtype::Float32).unwrap();
+    let paged_f32 = runtime.astype(&paged, MlxDtype::Float32).unwrap();
+    runtime
+        .evaluate_arrays(&[&contiguous_f32, &paged_f32])
+        .unwrap();
+    assert!(
+        float_arrays_agree(&paged_f32, &contiguous_f32, 0.0).unwrap(),
+        "paged sparse SDPA must match contiguous sparse SDPA bit-exact (0.00e0)"
+    );
+}

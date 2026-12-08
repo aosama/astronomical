@@ -31,9 +31,9 @@ pub const SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS: i32 = 16;
 /// matrix-unit GEMM wins at Q=16 (`187.8 us` vs `428.6 us`).
 pub const INDEXER_DIRECT_MAX_QUERY_ROWS: i32 = 4;
 const INDEXER_SIMDGROUPS_PER_THREADGROUP: i32 = 4;
-const SIMD_WIDTH: i32 = 32;
-const DEFAULT_SPLIT_K: i32 = 16;
-const SMALL_KEPT_SPLIT_K: i32 = 4;
+pub(super) const SIMD_WIDTH: i32 = 32;
+pub(super) const DEFAULT_SPLIT_K: i32 = 16;
+pub(super) const SMALL_KEPT_SPLIT_K: i32 = 4;
 /// Crossover multiple of `token_budget` where in-place block-indexed sparse
 /// SDPA beats dense masked SDPA for decode/verify (`Q <= 16`; `mlx-performance-profiler`
 /// verified at `K=4,096`: `Q=3` `108.9 us` vs `133.9 us` dense; `Q=1` crosses right above 4,096).
@@ -94,6 +94,7 @@ pub struct SparseAttentionKernels {
     indexer_block_scores_direct: MlxMetalKernel,
     sparse_block_sdpa: MlxMetalKernel,
     sparse_block_sdpa_reduce: MlxMetalKernel,
+    pub paged: super::sparse_attention_paged_kernels::SparseAttentionPagedKernel,
     pub prefill: super::sparse_attention_prefill_kernels::SparseAttentionPrefillKernels,
 }
 
@@ -122,6 +123,7 @@ impl SparseAttentionKernels {
                 &ASTRO_FAMILY_QWEN35_SPARSE_BLOCK_SDPA_REDUCE,
                 &[],
             )?,
+            paged: super::sparse_attention_paged_kernels::SparseAttentionPagedKernel::declare()?,
             prefill:
                 super::sparse_attention_prefill_kernels::SparseAttentionPrefillKernels::declare()?,
         })
@@ -201,6 +203,33 @@ impl SparseAttentionKernels {
         )
     }
 
+    /// Executes paged block-indexed sparse GQA SDPA reading completed blocks
+    /// from global `key_pool`/`value_pool` via `kept_physical_slots` and
+    /// unfinished tail tokens from `tail_key_slab`/`tail_value_slab`, then
+    /// reduces partials with the shared split-K reduction kernel.
+    pub fn sparse_block_sdpa_paged(
+        &self,
+        runtime: &MlxRuntime,
+        inputs: &super::sparse_attention_paged_kernels::PagedSparseBlockSdpaInputs<'_>,
+    ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        let Some(([partial_out, partial_m, partial_l], paged_geometry)) =
+            self.paged.launch_partials(runtime, inputs)?
+        else {
+            return Ok(None);
+        };
+        let reduce_geometry = SdpaGeometry {
+            common: paged_geometry.common,
+            split_k: paged_geometry.split_k,
+        };
+        self.launch_sparse_block_sdpa_reduce(
+            runtime,
+            &partial_out,
+            &partial_m,
+            &partial_l,
+            &reduce_geometry,
+        )
+    }
+
     fn launch_sparse_block_sdpa_partials(
         &self,
         runtime: &MlxRuntime,
@@ -213,30 +242,8 @@ impl SparseAttentionKernels {
             &self.sparse_block_sdpa,
             inputs,
             common,
-            &[
-                MlxMetalKernelOutput::new(
-                    vec![
-                        common.query_count,
-                        common.query_heads,
-                        geometry.split_k,
-                        common.head_dimension,
-                    ],
-                    MlxDtype::Float32,
-                ),
-                MlxMetalKernelOutput::new(
-                    vec![common.query_count, common.query_heads, geometry.split_k],
-                    MlxDtype::Float32,
-                ),
-                MlxMetalKernelOutput::new(
-                    vec![common.query_count, common.query_heads, geometry.split_k],
-                    MlxDtype::Float32,
-                ),
-            ],
-            [
-                SIMD_WIDTH * geometry.split_k,
-                common.gqa_ratio * common.kv_heads,
-                common.query_count,
-            ],
+            &split_k_partial_output_specs(common, geometry.split_k),
+            split_k_grid(common, geometry.split_k),
             [SIMD_WIDTH, common.gqa_ratio, 1],
             ("SPLIT_K", geometry.split_k),
         )?;
@@ -341,7 +348,10 @@ pub(super) fn launch_in_place_sdpa_kernel(
     )?)
 }
 
-fn ensure_uint32(runtime: &MlxRuntime, array: &MlxArray) -> Result<MlxArray, MlxRuntimeError> {
+pub(super) fn ensure_uint32(
+    runtime: &MlxRuntime,
+    array: &MlxArray,
+) -> Result<MlxArray, MlxRuntimeError> {
     if array.dtype() == MlxDtype::UInt32 {
         Ok(array.retain()?)
     } else {
@@ -439,6 +449,47 @@ pub(super) fn validated_common_sdpa_geometry(
     })
 }
 
+pub(super) fn split_k_partial_output_specs(
+    common: &CommonSdpaGeometry,
+    split_k: i32,
+) -> [MlxMetalKernelOutput; 3] {
+    [
+        MlxMetalKernelOutput::new(
+            vec![
+                common.query_count,
+                common.query_heads,
+                split_k,
+                common.head_dimension,
+            ],
+            MlxDtype::Float32,
+        ),
+        MlxMetalKernelOutput::new(
+            vec![common.query_count, common.query_heads, split_k],
+            MlxDtype::Float32,
+        ),
+        MlxMetalKernelOutput::new(
+            vec![common.query_count, common.query_heads, split_k],
+            MlxDtype::Float32,
+        ),
+    ]
+}
+
+pub(super) fn split_k_grid(common: &CommonSdpaGeometry, split_k: i32) -> [i32; 3] {
+    [
+        SIMD_WIDTH * split_k,
+        common.gqa_ratio * common.kv_heads,
+        common.query_count,
+    ]
+}
+
+pub(super) fn split_k_for_kept_blocks(kept_block_count: i32) -> i32 {
+    if kept_block_count >= DEFAULT_SPLIT_K * 2 {
+        DEFAULT_SPLIT_K
+    } else {
+        SMALL_KEPT_SPLIT_K
+    }
+}
+
 fn validated_sdpa_geometry(inputs: &SparseBlockSdpaInputs<'_>) -> Option<SdpaGeometry> {
     let common = validated_common_sdpa_geometry(inputs)?;
     // Threadgroup size is `32 * gqa_ratio` (<= 1024) and tile SRAM (`4 * COMPRESS * D`) <= 16 KB.
@@ -448,11 +499,7 @@ fn validated_sdpa_geometry(inputs: &SparseBlockSdpaInputs<'_>) -> Option<SdpaGeo
     {
         return None;
     }
-    let split_k = if common.kept_block_count >= DEFAULT_SPLIT_K * 2 {
-        DEFAULT_SPLIT_K
-    } else {
-        SMALL_KEPT_SPLIT_K
-    };
+    let split_k = split_k_for_kept_blocks(common.kept_block_count);
     Some(SdpaGeometry { common, split_k })
 }
 

@@ -1,0 +1,17 @@
+//! Offloaded sparse `astro_decoder_state_cache` session and prefill-tail
+//! warm-up for Qwen4 / Flash-Next (Design 2, issue #3076).
+
+mod block_packing;
+mod model_integration;
+mod session;
+mod warmup;
+
+#[cfg(test)]
+mod tests;
+
+pub use model_integration::SparseKvOffloadTransitionSummary;
+pub use session::{
+    HydratedPagedSdpaInputs, OffloadedSparseKvConfig, OffloadedSparseKvSession,
+    OffloadedSparseKvSessionMetrics, StepTailWindow,
+};
+pub use warmup::{PREFILL_TAIL_WARMUP_WINDOW_TOKENS, PrefillTailWarmupTracker};
