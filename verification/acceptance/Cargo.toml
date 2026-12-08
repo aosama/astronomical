@@ -141,6 +141,10 @@ inkling2 = { path = "../../crates/families/text/inkling2", features = ["direct-m
 graph-host-step = { path = "../../crates/engine/graph-host-step", features = ["direct-mlx"] }
 # Interleaved, verdict-backed comparisons of two kernels for the measurement tests.
 mlx-performance-profiler = { path = "../../crates/tooling/mlx-performance-profiler", features = ["direct-mlx"] }
+# The layer-backward profile builds the trainable recurrence of Qwen 3.5 directly
+# (issue #2727); the Qwen 3.5 crate sits below model-serving.
+qwen35 = { path = "../../crates/families/text/qwen35", features = ["direct-mlx"] }
+model-primitives = { path = "../../crates/engine/model-primitives", features = ["direct-mlx", "test-support"] }
 test-harness = { path = "../../crates/foundation/test-harness", features = ["flux-reference-oracle", "test-fixtures"] }
 axum.workspace = true
 base64.workspace = true

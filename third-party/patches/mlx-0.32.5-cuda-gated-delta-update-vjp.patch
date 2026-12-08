@@ -1,0 +1,961 @@
+--- /dev/null
++++ b/mlx/backend/cuda/gated_delta_update_vjp.cu
+@@ -0,0 +1,919 @@
++// Copyright © 2026 Apple Inc.
++
++// CUDA backward pass for gated_delta_update, translated from Metal's
++// sequential kernels (gated_delta_seq with its save, and gated_delta_vjp_seq).
++//
++// The checkpoint interval is 16, Metal's default for the checkpointed
++// backward. Keeping every token's state costs 1 MiB per token per layer for
++// 16 value heads of 128 by 128 float32 states, which is what runs Kev's
++// whole-model training out of GPU memory. Sixteen entry states of a segment
++// stay in registers; only one state per 16 tokens is stored. The stored
++// state is the entry state, before the decay, because the backward replays
++// the segment forward from it.
++
++#include "mlx/backend/cuda/device.h"
++#include "mlx/backend/cuda/device/cast_op.cuh"
++#include "mlx/backend/cuda/kernel_utils.cuh"
++#include "mlx/backend/gpu/copy.h"
++#include "mlx/dtype_utils.h"
++#include "mlx/fast_primitives.h"
++
++#include <cooperative_groups.h>
++#include <cooperative_groups/reduce.h>
++#include <nvtx3/nvtx3.hpp>
++
++#include <array>
++#include <initializer_list>
++#include <stdexcept>
++#include <utility>
++
++namespace mlx::core {
++
++namespace cu {
++
++namespace cg = cooperative_groups;
++
++// Metal accepts 1, 4, 8 and 16. 16 is the default of MLX_GATED_DELTA_CKPT
++// and the interval that keeps a training pass near the memory Metal measured.
++constexpr int GATED_DELTA_CHECKPOINT_INTERVAL = 16;
++constexpr int GATED_DELTA_HEAD_DIM = 128;
++constexpr int GATED_DELTA_LANES = 32;
++constexpr int GATED_DELTA_VALUES_PER_BLOCK = 4;
++
++// The warp tile is a template parameter: tiled_partition returns a tile whose
++// type carries its parent group, which a plain thread_block_tile<32> does not
++// match.
++template <typename DataType, bool vectorized_g, int Dk, typename WarpTile>
++__device__ void gated_delta_forward_step(
++    float state[],
++    const DataType* k_t,
++    float v_value,
++    const float* g_t,
++    float beta,
++    int lane,
++    WarpTile& warp) {
++  constexpr int keys_per_lane = Dk / GATED_DELTA_LANES;
++  float key_state = 0.f;
++#pragma unroll
++  for (int key_offset = 0; key_offset < keys_per_lane; ++key_offset) {
++    const int key_index = keys_per_lane * lane + key_offset;
++    const float decay = vectorized_g ? g_t[key_index] : g_t[0];
++    state[key_offset] *= decay;
++    key_state += state[key_offset] * cast_to<float>(k_t[key_index]);
++  }
++  key_state = cg::reduce(warp, key_state, cg::plus<float>{});
++  const float delta = beta * (v_value - key_state);
++#pragma unroll
++  for (int key_offset = 0; key_offset < keys_per_lane; ++key_offset) {
++    const int key_index = keys_per_lane * lane + key_offset;
++    state[key_offset] += delta * cast_to<float>(k_t[key_index]);
++  }
++}
++
++// The indices of the value row one thread group works on: one value dimension
++// of one value head of one batch entry. The 32 lanes of a warp split the key
++// dimension between them, and the warp's threadIdx.y picks the value row.
++struct GatedDeltaIndexing {
++  int head_in_batch;
++  int batch_index;
++  int value_head;
++  int key_head;
++  int value_index;
++  int lane;
++  int seq_len;
++  int key_heads;
++  int value_heads;
++  // Elements per token in the decay tensor: Hv * Dk for per-key decays, Hv
++  // for per-head decays.
++  int decay_token_stride;
++  // Where this value head starts inside one token's decay entries.
++  int decay_head_offset;
++
++  // Offsets into the token-major tensors. Each already counts the token and
++  // the head, and the caller adds the element offset within the row.
++  __device__ int key_row(int token_index) const {
++    return (batch_index * seq_len + token_index) * key_heads + key_head;
++  }
++  __device__ int value_row(int token_index) const {
++    return (batch_index * seq_len + token_index) * value_heads + value_head;
++  }
++  __device__ int decay_row(int token_index) const {
++    return (batch_index * seq_len + token_index) * decay_token_stride +
++        decay_head_offset;
++  }
++};
++
++template <bool vectorized_g, int Dk>
++__device__ GatedDeltaIndexing gated_delta_indexing(int Hk, int Hv, int seq_len) {
++  GatedDeltaIndexing indexing{};
++  indexing.head_in_batch = blockIdx.z;
++  indexing.batch_index = indexing.head_in_batch / Hv;
++  indexing.value_head = indexing.head_in_batch - indexing.batch_index * Hv;
++  indexing.key_head = indexing.value_head / (Hv / Hk);
++  indexing.value_index = blockIdx.y * blockDim.y + threadIdx.y;
++  indexing.lane = threadIdx.x;
++  indexing.seq_len = seq_len;
++  indexing.key_heads = Hk;
++  indexing.value_heads = Hv;
++  indexing.decay_token_stride = vectorized_g ? Hv * Dk : Hv;
++  indexing.decay_head_offset = vectorized_g ? indexing.value_head * Dk : indexing.value_head;
++  return indexing;
++}
++
++// One slot per (batch, value head, checkpoint, value row), key dimension
++// contiguous. The backward reads the slot this writes.
++__device__ int gated_delta_checkpoint_offset(
++    int head_in_batch,
++    int checkpoint_count,
++    int checkpoint_index,
++    int value_index,
++    int value_dim,
++    int key_dim) {
++  return ((head_in_batch * checkpoint_count + checkpoint_index) * value_dim +
++          value_index) *
++      key_dim;
++}
++
++template <typename DataType, bool vectorized_g, int Dk, int Dv, int Ckpt>
++__global__ void gated_delta_vjp_save(
++    const DataType* k_ptr,
++    const DataType* v_ptr,
++    const float* g_ptr,
++    const float* beta_ptr,
++    const float* initial_state,
++    float* checkpoints,
++    int Hk,
++    int Hv,
++    int seq_len) {
++  constexpr int keys_per_lane = Dk / GATED_DELTA_LANES;
++  auto block = cg::this_thread_block();
++  auto warp = cg::tiled_partition<GATED_DELTA_LANES>(block);
++  const GatedDeltaIndexing indexing =
++      gated_delta_indexing<vectorized_g, Dk>(Hk, Hv, seq_len);
++
++  const float* state_row =
++      initial_state + (indexing.head_in_batch * Dv + indexing.value_index) * Dk;
++  float state[keys_per_lane];
++#pragma unroll
++  for (int key_offset = 0; key_offset < keys_per_lane; ++key_offset) {
++    state[key_offset] = state_row[keys_per_lane * indexing.lane + key_offset];
++  }
++
++  const int checkpoint_count = (seq_len + Ckpt - 1) / Ckpt;
++  for (int token_index = 0; token_index < seq_len; ++token_index) {
++    // Before the decay: the backward replays from the entry state.
++    if (token_index % Ckpt == 0) {
++      float* checkpoint = checkpoints +
++          gated_delta_checkpoint_offset(
++              indexing.head_in_batch,
++              checkpoint_count,
++              token_index / Ckpt,
++              indexing.value_index,
++              Dv,
++              Dk);
++#pragma unroll
++      for (int key_offset = 0; key_offset < keys_per_lane; ++key_offset) {
++        checkpoint[keys_per_lane * indexing.lane + key_offset] = state[key_offset];
++      }
++    }
++    gated_delta_forward_step<DataType, vectorized_g, Dk>(
++        state,
++        k_ptr + indexing.key_row(token_index) * Dk,
++        cast_to<float>(v_ptr[indexing.value_row(token_index) * Dv + indexing.value_index]),
++        g_ptr + indexing.decay_row(token_index),
++        beta_ptr[indexing.value_row(token_index)],
++        indexing.lane,
++        warp);
++  }
++}
++
++// The inputs the backward reads, in the order eval_gpu passes them.
++template <typename DataType>
++struct GatedDeltaVjpInputs {
++  const DataType* queries;
++  const DataType* keys;
++  const DataType* values;
++  const float* decays;
++  const float* update_rates;
++  const DataType* output_cotangent;
++};
++
++// The gradients the backward writes. Key-side and update-rate entries are
++// shared by the value heads of a key head, so they accumulate with atomics.
++struct GatedDeltaVjpGradients {
++  float* queries;
++  float* keys;
++  float* values;
++  float* decays;
++  float* update_rates;
++};
++
++// Replays one segment forward from its checkpoint and keeps the state that
++// entered each of its tokens, so the backward reads those instead of
++// recomputing them. It runs the same forward step as the save kernel.
++template <typename DataType, bool vectorized_g, int Dk, int Dv, typename WarpTile>
++__device__ void gated_delta_replay_segment(
++    const GatedDeltaIndexing& indexing,
++    const DataType* keys,
++    const DataType* values,
++    const float* decays,
++    const float* update_rates,
++    int segment_start,
++    int segment_length,
++    float state[],
++    float segment_entry[][Dk / GATED_DELTA_LANES],
++    WarpTile& warp) {
++  constexpr int keys_per_lane = Dk / GATED_DELTA_LANES;
++  for (int step_in_segment = 0; step_in_segment < segment_length; ++step_in_segment) {
++    const int token_index = segment_start + step_in_segment;
++#pragma unroll
++    for (int key_offset = 0; key_offset < keys_per_lane; ++key_offset) {
++      segment_entry[step_in_segment][key_offset] = state[key_offset];
++    }
++    gated_delta_forward_step<DataType, vectorized_g, Dk>(
++        state,
++        keys + indexing.key_row(token_index) * Dk,
++        cast_to<float>(values[indexing.value_row(token_index) * Dv + indexing.value_index]),
++        decays + indexing.decay_row(token_index),
++        update_rates[indexing.value_row(token_index)],
++        indexing.lane,
++        warp);
++  }
++}
++
++// The first half of one token's backward step: the warp reductions that the
++// gradients of this token depend on, and the value gradient, which has one
++// writer. The state cotangent row is advanced to this token's output here.
++struct GatedDeltaTokenReductions {
++  float key_state;
++  float weighted_state;
++  float output_cotangent;
++};
++
++template <typename DataType, bool vectorized_g, int Dk, int Dv, typename WarpTile>
++__device__ GatedDeltaTokenReductions gated_delta_reduce_token(
++    const GatedDeltaIndexing& indexing,
++    const GatedDeltaVjpInputs<DataType>& inputs,
++    const GatedDeltaVjpGradients& gradients,
++    int token_index,
++    const float state_entering_token[],
++    float state_cotangent_row[],
++    float state_before_decay[],
++    float decayed_state[],
++    WarpTile& warp) {
++  constexpr int keys_per_lane = Dk / GATED_DELTA_LANES;
++  const int value_row = indexing.value_row(token_index);
++  const int key_row = indexing.key_row(token_index);
++  const int value_offset = value_row * Dv + indexing.value_index;
++  const float* g_t = inputs.decays + indexing.decay_row(token_index);
++  const DataType* q_t = inputs.queries + key_row * Dk;
++  const DataType* k_t = inputs.keys + key_row * Dk;
++
++  float key_state = 0.f;
++  const float output_cot = cast_to<float>(inputs.output_cotangent[value_offset]);
++  float weighted_state = 0.f;
++#pragma unroll
++  for (int key_offset = 0; key_offset < keys_per_lane; ++key_offset) {
++    const int key_index = keys_per_lane * indexing.lane + key_offset;
++    const float decay = vectorized_g ? g_t[key_index] : g_t[0];
++    state_before_decay[key_offset] = state_entering_token[key_offset];
++    decayed_state[key_offset] = state_before_decay[key_offset] * decay;
++    key_state += decayed_state[key_offset] * cast_to<float>(k_t[key_index]);
++    state_cotangent_row[key_offset] += output_cot * cast_to<float>(q_t[key_index]);
++    weighted_state += state_cotangent_row[key_offset] * cast_to<float>(k_t[key_index]);
++  }
++  key_state = cg::reduce(warp, key_state, cg::plus<float>{});
++  weighted_state = cg::reduce(warp, weighted_state, cg::plus<float>{});
++
++  if (indexing.lane == 0) {
++    gradients.values[value_offset] = inputs.update_rates[value_row] * weighted_state;
++  }
++  return {key_state, weighted_state, output_cot};
++}
++
++// The second half of one token's backward step: the update-rate gradient, and
++// the query, key and decay gradients. The key side is shared by the value heads
++// of a key head, so those gradients accumulate with atomics. It then carries the
++// state cotangent back across this token's decay.
++template <typename DataType, bool vectorized_g, int Dk, int Dv, typename WarpTile>
++__device__ void gated_delta_token_gradients(
++    const GatedDeltaIndexing& indexing,
++    const GatedDeltaVjpInputs<DataType>& inputs,
++    const GatedDeltaVjpGradients& gradients,
++    int token_index,
++    GatedDeltaTokenReductions reductions,
++    float state_cotangent_row[],
++    const float state_before_decay[],
++    const float decayed_state[],
++    WarpTile& warp) {
++  constexpr int keys_per_lane = Dk / GATED_DELTA_LANES;
++  const int value_row = indexing.value_row(token_index);
++  const int key_row = indexing.key_row(token_index);
++  const int value_offset = value_row * Dv + indexing.value_index;
++  const float beta = inputs.update_rates[value_row];
++  const float* g_t = inputs.decays + indexing.decay_row(token_index);
++  const DataType* k_t = inputs.keys + key_row * Dk;
++  float* dq_t = gradients.queries + key_row * Dk;
++  float* dk_t = gradients.keys + key_row * Dk;
++  float* dg_t = gradients.decays + indexing.decay_row(token_index);
++
++  const float value_residual =
++      cast_to<float>(inputs.values[value_offset]) - reductions.key_state;
++  const float delta = beta * value_residual;
++  if (indexing.lane == 0) {
++    atomicAdd(
++        gradients.update_rates + value_row,
++        reductions.weighted_state * value_residual);
++  }
++
++  float decay_gradient = 0.f;
++#pragma unroll
++  for (int key_offset = 0; key_offset < keys_per_lane; ++key_offset) {
++    const int key_index = keys_per_lane * indexing.lane + key_offset;
++    const float k_value = cast_to<float>(k_t[key_index]);
++    const float updated_state = decayed_state[key_offset] + delta * k_value;
++    atomicAdd(dq_t + key_index, reductions.output_cotangent * updated_state);
++    const float key_gradient = beta *
++        (value_residual * state_cotangent_row[key_offset] -
++         reductions.weighted_state * decayed_state[key_offset]);
++    atomicAdd(dk_t + key_index, key_gradient);
++    state_cotangent_row[key_offset] -= beta * reductions.weighted_state * k_value;
++    const float decay_term =
++        state_cotangent_row[key_offset] * state_before_decay[key_offset];
++    if constexpr (vectorized_g) {
++      atomicAdd(dg_t + key_index, decay_term);
++    } else {
++      decay_gradient += decay_term;
++    }
++  }
++  if constexpr (!vectorized_g) {
++    decay_gradient = cg::reduce(warp, decay_gradient, cg::plus<float>{});
++    if (indexing.lane == 0) {
++      atomicAdd(dg_t, decay_gradient);
++    }
++  }
++#pragma unroll
++  for (int key_offset = 0; key_offset < keys_per_lane; ++key_offset) {
++    const int key_index = keys_per_lane * indexing.lane + key_offset;
++    const float decay = vectorized_g ? g_t[key_index] : g_t[0];
++    state_cotangent_row[key_offset] *= decay;
++  }
++}
++
++// Backward through one segment, from its last token to its first. The entry
++// states of the segment are replayed from its checkpoint first, because each
++// token's backward reads the state that entered it.
++template <typename DataType, bool vectorized_g, int Dk, int Dv, typename WarpTile>
++__device__ void gated_delta_backward_segment(
++    const GatedDeltaIndexing& indexing,
++    const GatedDeltaVjpInputs<DataType>& inputs,
++    const GatedDeltaVjpGradients& gradients,
++    const float* checkpoint,
++    int segment_start,
++    int segment_length,
++    float state_cotangent_row[],
++    float segment_entry[][Dk / GATED_DELTA_LANES],
++    float state_before_decay[],
++    float decayed_state[],
++    WarpTile& warp) {
++  constexpr int keys_per_lane = Dk / GATED_DELTA_LANES;
++  float state[keys_per_lane];
++#pragma unroll
++  for (int key_offset = 0; key_offset < keys_per_lane; ++key_offset) {
++    state[key_offset] = checkpoint[keys_per_lane * indexing.lane + key_offset];
++  }
++  gated_delta_replay_segment<DataType, vectorized_g, Dk, Dv>(
++      indexing,
++      inputs.keys,
++      inputs.values,
++      inputs.decays,
++      inputs.update_rates,
++      segment_start,
++      segment_length,
++      state,
++      segment_entry,
++      warp);
++  for (int step_in_segment = segment_length - 1; step_in_segment >= 0;
++       --step_in_segment) {
++    const int token_index = segment_start + step_in_segment;
++    const GatedDeltaTokenReductions reductions =
++        gated_delta_reduce_token<DataType, vectorized_g, Dk, Dv>(
++            indexing,
++            inputs,
++            gradients,
++            token_index,
++            segment_entry[step_in_segment],
++            state_cotangent_row,
++            state_before_decay,
++            decayed_state,
++            warp);
++    gated_delta_token_gradients<DataType, vectorized_g, Dk, Dv>(
++        indexing,
++        inputs,
++        gradients,
++        token_index,
++        reductions,
++        state_cotangent_row,
++        state_before_decay,
++        decayed_state,
++        warp);
++  }
++}
++
++template <typename DataType, bool vectorized_g, int Dk, int Dv, int Ckpt>
++__global__ void gated_delta_vjp_sequential(
++    const DataType* q_ptr,
++    const DataType* k_ptr,
++    const DataType* v_ptr,
++    const float* g_ptr,
++    const float* beta_ptr,
++    const DataType* output_cotangent,
++    const float* state_cotangent,
++    const float* checkpoints,
++    float* dq,
++    float* dk,
++    float* dv,
++    float* dg,
++    float* db,
++    float* d_initial_state,
++    int Hk,
++    int Hv,
++    int seq_len) {
++  constexpr int keys_per_lane = Dk / GATED_DELTA_LANES;
++  auto block = cg::this_thread_block();
++  auto warp = cg::tiled_partition<GATED_DELTA_LANES>(block);
++  const GatedDeltaIndexing indexing =
++      gated_delta_indexing<vectorized_g, Dk>(Hk, Hv, seq_len);
++  const GatedDeltaVjpInputs<DataType> inputs{
++      q_ptr, k_ptr, v_ptr, g_ptr, beta_ptr, output_cotangent};
++  const GatedDeltaVjpGradients gradients{dq, dk, dv, dg, db};
++  const int checkpoint_count = (seq_len + Ckpt - 1) / Ckpt;
++
++  // The state cotangent is carried from the last token back to the first, in
++  // registers, and the initial-state gradient is what remains at the end.
++  const float* cotangent_row =
++      state_cotangent + (indexing.head_in_batch * Dv + indexing.value_index) * Dk;
++  float state_cotangent_row[keys_per_lane];
++#pragma unroll
++  for (int key_offset = 0; key_offset < keys_per_lane; ++key_offset) {
++    state_cotangent_row[key_offset] =
++        cotangent_row[keys_per_lane * indexing.lane + key_offset];
++  }
++
++  float segment_entry[Ckpt][keys_per_lane];
++  float state_before_decay[keys_per_lane];
++  float decayed_state[keys_per_lane];
++  for (int segment_index = checkpoint_count - 1; segment_index >= 0;
++       --segment_index) {
++    const int segment_start = segment_index * Ckpt;
++    const int segment_length = seq_len - segment_start < Ckpt
++        ? seq_len - segment_start
++        : Ckpt;
++    const float* checkpoint = checkpoints +
++        gated_delta_checkpoint_offset(
++            indexing.head_in_batch,
++            checkpoint_count,
++            segment_index,
++            indexing.value_index,
++            Dv,
++            Dk);
++    gated_delta_backward_segment<DataType, vectorized_g, Dk, Dv>(
++        indexing,
++        inputs,
++        gradients,
++        checkpoint,
++        segment_start,
++        segment_length,
++        state_cotangent_row,
++        segment_entry,
++        state_before_decay,
++        decayed_state,
++        warp);
++  }
++
++  float* initial_row =
++      d_initial_state + (indexing.head_in_batch * Dv + indexing.value_index) * Dk;
++#pragma unroll
++  for (int key_offset = 0; key_offset < keys_per_lane; ++key_offset) {
++    initial_row[keys_per_lane * indexing.lane + key_offset] =
++        state_cotangent_row[key_offset];
++  }
++}
++
++// Grid-stride zero fill for the float32 accumulation buffers; see
++// zero_device_buffer for why this is a kernel and not a memset.
++__global__ void gated_delta_zero_float_buffer(float* values, size_t value_count) {
++  for (size_t index = blockIdx.x * blockDim.x + threadIdx.x; index < value_count;
++       index += static_cast<size_t>(gridDim.x) * blockDim.x) {
++    values[index] = 0.0f;
++  }
++}
++
++} // namespace cu
++
++namespace {
++
++// The forward kernel's copy of this helper is private to its file. Duplicating
++// it keeps the backward patch from editing that file.
++array ensure_row_contiguous(
++    const array& values,
++    cu::CommandEncoder& encoder,
++    Stream stream) {
++  if (!values.flags().row_contiguous) {
++    array contiguous = contiguous_copy_gpu(values, stream);
++    encoder.add_temporary(contiguous);
++    return contiguous;
++  }
++  return values;
++}
++
++// Metal's supported_gated_delta_shape. The CUDA forward accepts every head
++// count at dimension 128; the backward stays on the list the gradient has
++// been checked against.
++bool supported_gated_delta_vjp_shape(int key_heads, int key_dim, int value_heads, int value_dim) {
++  if (key_dim != cu::GATED_DELTA_HEAD_DIM || value_dim != cu::GATED_DELTA_HEAD_DIM) {
++    return false;
++  }
++  return (key_heads == 24 && value_heads == 24) ||
++      (key_heads == 32 && value_heads == 32) ||
++      (key_heads == 16 && value_heads == 32) ||
++      (key_heads == 16 && value_heads == 48) ||
++      (key_heads == 16 && value_heads == 16) ||
++      (key_heads == 16 && value_heads == 64);
++}
++
++struct FloatAccumulation {
++  array buffer;
++  bool needs_cast;
++};
++
++// Registers the arrays a kernel node reads and writes. MLX's CUDA graph orders
++// a node after the last writer of each buffer it touches, and it learns those
++// buffers only from the registrations made just before the node is inserted;
++// a registration is consumed by the next node. A kernel that is not registered
++// can run beside the kernel that produces its input, which gave a wrong
++// first-pass gradient until every node registered its own arrays.
++void register_kernel_arrays(
++    cu::CommandEncoder& encoder,
++    std::initializer_list<const array*> reads,
++    std::initializer_list<const array*> writes) {
++  for (const array* read : reads) {
++    encoder.set_input_array(*read);
++  }
++  for (const array* written : writes) {
++    encoder.set_output_array(*written);
++  }
++}
++
++// Zeroes a float32 accumulation buffer before the atomics add into it. It is a
++// kernel node rather than cudaMemsetAsync because MLX's CUDA graph records
++// kernel nodes; a memset on the stream is not one of its nodes.
++void zero_device_buffer(const array& buffer, cu::CommandEncoder& encoder) {
++  constexpr unsigned int threads_per_block = 256;
++  // Not const: add_kernel_node takes each argument's address as void*.
++  size_t value_count = buffer.size();
++  if (value_count == 0) {
++    return;
++  }
++  register_kernel_arrays(encoder, {}, {&buffer});
++  const unsigned int block_count = static_cast<unsigned int>(
++      (value_count + threads_per_block - 1) / threads_per_block);
++  encoder.add_kernel_node(
++      cu::gated_delta_zero_float_buffer,
++      dim3(block_count),
++      dim3(threads_per_block),
++      gpu_ptr<float>(buffer),
++      value_count);
++}
++
++// Query and key gradients accumulate in float even when the activations are
++// not, and are cast back afterwards.
++FloatAccumulation float_accumulation(
++    array& gradient,
++    bool zero_before_write,
++    cu::CommandEncoder& encoder) {
++  if (gradient.dtype() == float32) {
++    gradient.set_data(cu::malloc_async(gradient.nbytes(), encoder));
++    if (zero_before_write) {
++      zero_device_buffer(gradient, encoder);
++    }
++    return {gradient, false};
++  }
++  array float32_accumulation(gradient.shape(), float32, nullptr, {});
++  float32_accumulation.set_data(cu::malloc_async(float32_accumulation.nbytes(), encoder));
++  if (zero_before_write) {
++    zero_device_buffer(float32_accumulation, encoder);
++  }
++  encoder.add_temporary(float32_accumulation);
++  return {std::move(float32_accumulation), true};
++}
++
++// The six gradients in eval_gpu's output order. The first five accumulate with
++// atomics and start at zero; the initial-state gradient has one writer per
++// element and needs no zeroing.
++std::array<FloatAccumulation, 6> allocate_gradient_accumulations(
++    std::vector<array>& outputs,
++    cu::CommandEncoder& encoder) {
++  return {
++      float_accumulation(outputs[0], true, encoder),
++      float_accumulation(outputs[1], true, encoder),
++      float_accumulation(outputs[2], true, encoder),
++      float_accumulation(outputs[3], true, encoder),
++      float_accumulation(outputs[4], true, encoder),
++      float_accumulation(outputs[5], false, encoder),
++  };
++}
++
++// One float32 entry state per 16 tokens and per value row. The save kernel
++// writes it and the backward kernel reads it within this launch.
++array allocate_checkpoints(
++    int batch_count,
++    int value_heads,
++    int checkpoint_count,
++    int value_dim,
++    cu::CommandEncoder& encoder) {
++  array checkpoints(
++      Shape{batch_count, value_heads, checkpoint_count, value_dim, value_dim},
++      float32,
++      nullptr,
++      {});
++  checkpoints.set_data(cu::malloc_async(checkpoints.nbytes(), encoder));
++  encoder.add_temporary(checkpoints);
++  return checkpoints;
++}
++
++// Copies each float32 accumulator that stands in for a non-float32 gradient
++// into the output, in that output's own dtype.
++void cast_back_gradients(
++    std::array<FloatAccumulation, 6>& gradient_accumulations,
++    std::vector<array>& outputs,
++    Stream stream) {
++  for (int gradient_index = 0; gradient_index < 6; ++gradient_index) {
++    if (gradient_accumulations[gradient_index].needs_cast) {
++      copy_gpu(
++          gradient_accumulations[gradient_index].buffer,
++          outputs[gradient_index],
++          CopyType::General,
++          stream);
++    }
++  }
++}
++
++void require_float_state(
++    const array& decays,
++    const array& update_rates,
++    const array& initial_state,
++    const array& state_cotangent) {
++  if (decays.dtype() == float32 && update_rates.dtype() == float32 &&
++      initial_state.dtype() == float32 && state_cotangent.dtype() == float32) {
++    return;
++  }
++  throw std::runtime_error(
++      "gated_delta_update backward expects float32 decays, update rates and state");
++}
++
++// Launches the checkpoint save, which runs before the backward pass and writes
++// the entry state of every 16th token. Its inputs are registered first so MLX's
++// CUDA graph orders it after whatever wrote them.
++template <typename DataType, bool vectorized_g>
++void launch_checkpoint_save(
++    cu::CommandEncoder& encoder,
++    const array& keys,
++    const array& values,
++    const array& decays,
++    const array& update_rates,
++    const array& initial_state,
++    const array& checkpoints,
++    int key_heads,
++    int value_heads,
++    int seq_len,
++    dim3 grid,
++    dim3 block) {
++  constexpr int checkpoint_interval = cu::GATED_DELTA_CHECKPOINT_INTERVAL;
++  auto save = &cu::gated_delta_vjp_save<
++      DataType,
++      vectorized_g,
++      cu::GATED_DELTA_HEAD_DIM,
++      cu::GATED_DELTA_HEAD_DIM,
++      checkpoint_interval>;
++  register_kernel_arrays(
++      encoder,
++      {&keys, &values, &decays, &update_rates, &initial_state},
++      {&checkpoints});
++  encoder.add_kernel_node(
++      save,
++      grid,
++      block,
++      gpu_ptr<DataType>(keys),
++      gpu_ptr<DataType>(values),
++      gpu_ptr<float>(decays),
++      gpu_ptr<float>(update_rates),
++      gpu_ptr<float>(initial_state),
++      gpu_ptr<float>(checkpoints),
++      key_heads,
++      value_heads,
++      seq_len);
++}
++
++// Launches the backward pass, which replays each segment from its checkpoint
++// and writes the six gradients into their accumulators.
++template <typename DataType, bool vectorized_g>
++void launch_gated_delta_backward(
++    cu::CommandEncoder& encoder,
++    const array& queries,
++    const array& keys,
++    const array& values,
++    const array& decays,
++    const array& update_rates,
++    const array& output_cotangent,
++    const array& state_cotangent,
++    const array& checkpoints,
++    std::array<FloatAccumulation, 6>& gradient_accumulations,
++    int key_heads,
++    int value_heads,
++    int seq_len,
++    dim3 grid,
++    dim3 block) {
++  constexpr int checkpoint_interval = cu::GATED_DELTA_CHECKPOINT_INTERVAL;
++  auto backward = &cu::gated_delta_vjp_sequential<
++      DataType,
++      vectorized_g,
++      cu::GATED_DELTA_HEAD_DIM,
++      cu::GATED_DELTA_HEAD_DIM,
++      checkpoint_interval>;
++  auto& query_gradient = gradient_accumulations[0].buffer;
++  auto& key_gradient = gradient_accumulations[1].buffer;
++  auto& value_gradient = gradient_accumulations[2].buffer;
++  auto& decay_gradient = gradient_accumulations[3].buffer;
++  auto& update_rate_gradient = gradient_accumulations[4].buffer;
++  auto& initial_state_gradient = gradient_accumulations[5].buffer;
++  register_kernel_arrays(
++      encoder,
++      {&queries, &keys, &values, &decays, &update_rates, &output_cotangent,
++       &state_cotangent, &checkpoints},
++      {&query_gradient, &key_gradient, &value_gradient, &decay_gradient,
++       &update_rate_gradient, &initial_state_gradient});
++  encoder.add_kernel_node(
++      backward,
++      grid,
++      block,
++      gpu_ptr<DataType>(queries),
++      gpu_ptr<DataType>(keys),
++      gpu_ptr<DataType>(values),
++      gpu_ptr<float>(decays),
++      gpu_ptr<float>(update_rates),
++      gpu_ptr<DataType>(output_cotangent),
++      gpu_ptr<float>(state_cotangent),
++      gpu_ptr<float>(checkpoints),
++      gpu_ptr<float>(query_gradient),
++      gpu_ptr<float>(key_gradient),
++      gpu_ptr<float>(value_gradient),
++      gpu_ptr<float>(decay_gradient),
++      gpu_ptr<float>(update_rate_gradient),
++      gpu_ptr<float>(initial_state_gradient),
++      key_heads,
++      value_heads,
++      seq_len);
++}
++
++template <typename DataType, bool vectorized_g>
++void launch_gated_delta_vjp(
++    cu::CommandEncoder& encoder,
++    const array& queries,
++    const array& keys,
++    const array& values,
++    const array& decays,
++    const array& update_rates,
++    const array& output_cotangent,
++    const array& state_cotangent,
++    const array& initial_state,
++    const array& checkpoints,
++    std::array<FloatAccumulation, 6>& gradient_accumulations,
++    int key_heads,
++    int value_heads,
++    int value_dim,
++    int seq_len,
++    int batch_count) {
++  const dim3 block(cu::GATED_DELTA_LANES, cu::GATED_DELTA_VALUES_PER_BLOCK, 1);
++  const dim3 grid(
++      1, value_dim / cu::GATED_DELTA_VALUES_PER_BLOCK, batch_count * value_heads);
++  launch_checkpoint_save<DataType, vectorized_g>(
++      encoder,
++      keys,
++      values,
++      decays,
++      update_rates,
++      initial_state,
++      checkpoints,
++      key_heads,
++      value_heads,
++      seq_len,
++      grid,
++      block);
++  launch_gated_delta_backward<DataType, vectorized_g>(
++      encoder,
++      queries,
++      keys,
++      values,
++      decays,
++      update_rates,
++      output_cotangent,
++      state_cotangent,
++      checkpoints,
++      gradient_accumulations,
++      key_heads,
++      value_heads,
++      seq_len,
++      grid,
++      block);
++}
++
++} // namespace
++
++namespace fast {
++
++bool GatedDeltaUpdateVJP::use_fallback(
++    int key_heads,
++    int key_dim,
++    int value_heads,
++    int value_dim,
++    Stream stream) {
++  if (stream.device == Device::cpu) {
++    return true;
++  }
++  return !supported_gated_delta_vjp_shape(
++      key_heads, key_dim, value_heads, value_dim);
++}
++
++void GatedDeltaUpdateVJP::eval_gpu(
++    const std::vector<array>& inputs,
++    std::vector<array>& outputs) {
++  nvtx3::scoped_range range("GatedDeltaUpdateVJP::eval_gpu");
++  auto& stream = this->stream();
++  auto& encoder = cu::get_command_encoder(stream);
++
++  if (inputs[0].size() == 0) {
++    for (int gradient_index = 0; gradient_index < 5; ++gradient_index) {
++      outputs[gradient_index].set_data(cu::malloc_async(0, encoder));
++    }
++    copy_gpu(inputs[7], outputs[5], CopyType::General, stream);
++    return;
++  }
++
++  auto queries = ensure_row_contiguous(inputs[0], encoder, stream);
++  auto keys = ensure_row_contiguous(inputs[1], encoder, stream);
++  auto values = ensure_row_contiguous(inputs[2], encoder, stream);
++  auto decays = ensure_row_contiguous(inputs[3], encoder, stream);
++  auto update_rates = ensure_row_contiguous(inputs[4], encoder, stream);
++  auto initial_state = ensure_row_contiguous(inputs[5], encoder, stream);
++  auto output_cotangent = ensure_row_contiguous(inputs[6], encoder, stream);
++  auto state_cotangent = ensure_row_contiguous(inputs[7], encoder, stream);
++  require_float_state(decays, update_rates, initial_state, state_cotangent);
++  if (keys.dtype() != queries.dtype() || values.dtype() != queries.dtype() ||
++      output_cotangent.dtype() != queries.dtype()) {
++    throw std::runtime_error(
++        "gated_delta_update backward expects q, k, v and the output cotangent to share a dtype");
++  }
++
++  const int batch_count = queries.shape(0);
++  const int seq_len = queries.shape(1);
++  const int key_heads = queries.shape(2);
++  const int value_heads = values.shape(2);
++  const int value_dim = values.shape(3);
++  const int checkpoint_count =
++      (seq_len + cu::GATED_DELTA_CHECKPOINT_INTERVAL - 1) /
++      cu::GATED_DELTA_CHECKPOINT_INTERVAL;
++
++  auto gradient_accumulations = allocate_gradient_accumulations(outputs, encoder);
++  array checkpoints = allocate_checkpoints(
++      batch_count, value_heads, checkpoint_count, value_dim, encoder);
++
++  dispatch_float_types(queries.dtype(), "gated_delta_update_vjp", [&](auto type_tag) {
++    using DataType = cuda_type_t<MLX_GET_TYPE(type_tag)>;
++    dispatch_bool(decays.ndim() == 4, [&](auto vectorized_decays) {
++      launch_gated_delta_vjp<DataType, vectorized_decays.value>(
++          encoder,
++          queries,
++          keys,
++          values,
++          decays,
++          update_rates,
++          output_cotangent,
++          state_cotangent,
++          initial_state,
++          checkpoints,
++          gradient_accumulations,
++          key_heads,
++          value_heads,
++          value_dim,
++          seq_len,
++          batch_count);
++    });
++  });
++
++  cast_back_gradients(gradient_accumulations, outputs, stream);
++}
++
++} // namespace fast
++
++} // namespace mlx::core
+--- a/mlx/backend/cuda/primitives.cpp
++++ b/mlx/backend/cuda/primitives.cpp
+@@ -24,15 +24,6 @@
+     throw std::runtime_error(#func " has no CUDA implementation.");   \
+   }
+ 
+-bool fast::GatedDeltaUpdateVJP::use_fallback(
+-    const int Hk,
+-    const int Dk,
+-    const int Hv,
+-    const int Dv,
+-    Stream s) {
+-  return true;
+-}
+-
+ NO_GPU_MULTI(LUF)
+ NO_GPU_MULTI(QRF)
+ NO_GPU_MULTI(SVD)
+@@ -40,10 +31,6 @@
+ NO_GPU_MULTI(Eig)
+ NO_GPU_MULTI(Eigh)
+ 
+-namespace fast {
+-NO_GPU_MULTI(GatedDeltaUpdateVJP)
+-} // namespace fast
+-
+ namespace distributed {
+ NO_GPU_MULTI(Send)
+ NO_GPU_MULTI(Recv)
+--- a/mlx/backend/cuda/CMakeLists.txt
++++ b/mlx/backend/cuda/CMakeLists.txt
+@@ -32,6 +32,7 @@
+           ${CMAKE_CURRENT_SOURCE_DIR}/fft.cu
+           ${CMAKE_CURRENT_SOURCE_DIR}/fence.cpp
+           ${CMAKE_CURRENT_SOURCE_DIR}/gated_delta_update.cu
++          ${CMAKE_CURRENT_SOURCE_DIR}/gated_delta_update_vjp.cu
+           ${CMAKE_CURRENT_SOURCE_DIR}/gemms/block_mask.cu
+           ${CMAKE_CURRENT_SOURCE_DIR}/gemms/gemv.cu
+           ${CMAKE_CURRENT_SOURCE_DIR}/gemms/cublas_gemm.cpp

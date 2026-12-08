@@ -1,6 +1,9 @@
 [package]
 name = "runtime-integration"
 build = "build.rs"
+# Lets the build script pass the CUDA toolkit folder to dependents such as the
+# MLX performance profiler, as DEP_ASTRONOMICAL_MLX_RUNTIME_* variables.
+links = "astronomical_mlx_runtime"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true

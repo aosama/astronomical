@@ -9,9 +9,9 @@
 //! busy and how long it waited on the host, and counts the hand-offs.
 
 use crate::measurement::{MetricComparison, ProfilerError, ReportLocation};
-#[cfg(target_os = "macos")]
+#[cfg(astro_mlx_performance_profiler_native)]
 use crate::native_procedures as native_library;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(astro_mlx_performance_profiler_native))]
 use crate::native_unavailable as native_library;
 
 /// Code the profiler can run again and again and time whole.

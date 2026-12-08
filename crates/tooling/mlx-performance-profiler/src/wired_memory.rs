@@ -11,9 +11,9 @@
 //! someone else's memory rather than MLX's own, still wired.
 
 use crate::measurement::ProfilerError;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(astro_mlx_performance_profiler_native))]
 use crate::native_unavailable as native_library;
-#[cfg(target_os = "macos")]
+#[cfg(astro_mlx_performance_profiler_native)]
 use crate::native_wired_memory as native_library;
 
 /// One instant's wired memory.

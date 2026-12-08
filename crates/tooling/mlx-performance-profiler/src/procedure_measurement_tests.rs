@@ -89,7 +89,10 @@ fn product_chain<'runtime>(
 
 #[test]
 #[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+#[cfg_attr(
+    not(astro_mlx_performance_profiler_native),
+    ignore = "needs a GPU backend the profiler is compiled for: Metal on macOS or CUDA on Linux"
+)]
 fn should_count_a_wait_a_step_for_a_chain_evaluated_every_step_and_one_for_a_chain_evaluated_once()
 {
     let (runtime, left, right) = runtime_and_matrices();
@@ -120,7 +123,10 @@ fn should_count_a_wait_a_step_for_a_chain_evaluated_every_step_and_one_for_a_cha
 
 #[test]
 #[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+#[cfg_attr(
+    not(astro_mlx_performance_profiler_native),
+    ignore = "needs a GPU backend the profiler is compiled for: Metal on macOS or CUDA on Linux"
+)]
 fn should_report_a_procedures_own_reason_when_it_cannot_run_or_prepare() {
     let (runtime, left, right) = runtime_and_matrices();
     let report_directory = tempfile::tempdir().expect("a directory is made");
@@ -144,7 +150,10 @@ fn should_report_a_procedures_own_reason_when_it_cannot_run_or_prepare() {
 
 #[test]
 #[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+#[cfg_attr(
+    not(astro_mlx_performance_profiler_native),
+    ignore = "needs a GPU backend the profiler is compiled for: Metal on macOS or CUDA on Linux"
+)]
 fn should_refuse_two_procedures_with_one_name() {
     let (runtime, left, right) = runtime_and_matrices();
     let report_directory = tempfile::tempdir().expect("a directory is made");

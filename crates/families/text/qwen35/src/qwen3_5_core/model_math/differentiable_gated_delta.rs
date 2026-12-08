@@ -24,11 +24,12 @@
 //!   2.48 GiB and 0.34 s per layer over 512 tokens, about 60 GiB across
 //!   Clef's 24 such layers.
 //!
-//! That 0.10 GiB backward pass is Metal's fused kernel. MLX 0.32.5's CUDA
-//! backend has a forward kernel for `gated_delta_update` but no backward one
-//! (`GatedDeltaUpdateVJP::use_fallback` is always true there), so on CUDA
-//! the borrowed backward pass differentiates MLX's one-token loop and keeps
-//! every token's state, as the plain-op route above does.
+//! That backward pass is Metal's fused kernel. On CUDA the same
+//! primitive runs the sequential kernel added by
+//! `mlx-0.32.5-cuda-gated-delta-update-vjp` for the head shapes Metal's
+//! backward accepts, storing one entry state every 16 tokens so a pass stays
+//! near that size (issue #2727). Any other shape still differentiates MLX's
+//! one-token loop and keeps every token's state, as the plain-op route does.
 //!
 //! The borrowed backward pass is MLX's derivative of a recurrence that
 //! differs from the forward by those 8e-4, so the gradient is off by about

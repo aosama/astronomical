@@ -24,6 +24,7 @@ mod full_attention;
 mod gated_delta;
 mod gated_delta_checkpoints;
 mod gated_delta_far_from_zero;
+mod gated_delta_vjp_profile;
 mod gdn_decode_prework_numerics;
 mod gdn_prompt_prework_numerics;
 mod interleaved_probe_support;

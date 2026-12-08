@@ -161,6 +161,17 @@ MLX patches (`mlx-0.32.5-*.patch`):
   which on CUDA includes the clear at the end of every request, not only
   the reclaims above the threshold; it is not measured yet. Retires when
   upstream keeps graph executables valid across a pool trim.
+- `cuda-gated-delta-update-vjp` — upstream gap (issue #2727). MLX 0.32.5's
+  CUDA backend has a forward kernel for `gated_delta_update` and no backward
+  one: `GatedDeltaUpdateVJP::use_fallback` returns true, and the one-token
+  fallback keeps every token's state. Kev's and Clef's whole-model training
+  sizes its passes from the memory of Metal's fused backward, about 0.10 GB
+  a layer over 512 tokens, so the first step runs out of GPU memory. The
+  patch adds the sequential backward from Metal's `gated_delta_vjp_seq`,
+  with the save of an entry state every 16 tokens (Metal's checkpoint
+  interval), for the head shapes Metal's backward already accepts. Other
+  shapes keep the one-token fallback. Retires when upstream ships a CUDA
+  `GatedDeltaUpdateVJP` for those shapes.
 - `stable-prefill-split-k` — serving performance. Keeps the quantized matmul
   split-K topology stable once row tiles already expose parallelism, so
   prefill numerics do not change with batch shape. Retires if upstream

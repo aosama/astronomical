@@ -63,7 +63,9 @@ unsafe extern "C" {
         error_capacity: u32,
     ) -> *mut NativeCoreMlGraphProgram;
 
-    #[cfg(test)]
+    // Its only caller is the macOS-only graph test; on other hosts the declaration
+    // would be unused in the test build and fail the denied-warnings hook.
+    #[cfg(all(test, target_os = "macos"))]
     pub fn astronomical_core_ml_graph_load(
         model_path: *const c_char,
         compute_units_code: i32,

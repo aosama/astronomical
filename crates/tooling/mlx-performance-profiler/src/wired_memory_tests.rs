@@ -15,7 +15,10 @@ fn started_mlx_runtime() -> MlxRuntime {
 
 #[test]
 #[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "reads macOS's wired memory; Linux's reader reports it as unavailable by design"
+)]
 fn should_read_a_wired_total_that_covers_what_it_says_is_outside_mlx() {
     let _mlx_runtime = started_mlx_runtime();
     let reading = read_wired_memory().expect("macOS reports its wired memory");
@@ -29,7 +32,10 @@ fn should_read_a_wired_total_that_covers_what_it_says_is_outside_mlx() {
 
 #[test]
 #[file_serial]
-#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "reads macOS's wired memory; Linux's reader reports it as unavailable by design"
+)]
 fn should_give_the_room_under_the_wire_limit_when_the_limit_is_known() {
     let _mlx_runtime = started_mlx_runtime();
     let reading = read_wired_memory().expect("macOS reports its wired memory");
