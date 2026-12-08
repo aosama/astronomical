@@ -1,17 +1,21 @@
-//! Flash-Next and Qwen4's n-gram table, read from the SSD a row at a time.
+//! Flash-Next and Qwen4's n-gram table, read from the SSD a row at a time
+//! through `engine_core::async_storage_io::AsyncBlockReader`.
 //!
 //! The table is 29.8 GB at 4 bits and a forward reads sixteen 160-wide rows
 //! per token, so it is never held in memory and never enters the MLX
 //! ceiling or the `astro_expert_cache`: a phrase lookup must not evict a
-//! routed expert. Each forward reads exactly the rows its tokens hash to,
-//! through the same bounded-range reader the on-disk embedding rows use,
-//! and then gathers and dequantizes them in one step on the GPU, which is
-//! the reference's `QuantizedEmbedding` lookup. Repeated rows are read once,
-//! and the `macos_file_cache` keeps the hot ones without any memo of ours.
+//! routed expert. Each forward issues positional reads into one contiguous
+//! staging buffer (`[packed | scales | biases]`) through the shared persistent
+//! `PosixPreadPool`, overlapping Layer 1's n-gram I/O with Layer 0's execution
+//! on prefill, decode, and speculative verification.
 
-use std::os::unix::fs::FileExt;
+use std::fs::File;
 use std::sync::{Arc, OnceLock};
 
+use engine_core::async_storage_io::{
+    AsyncBlockReader, PendingStorageBatch, PosixPreadPool, StorageFileId, StorageIoError,
+    StorageReadAlignment, StorageReadBatchPlan, StorageReadRequest,
+};
 use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::MlxRuntime;
 use text_generation::execution_error::TextExecutionError;
@@ -21,29 +25,39 @@ use crate::qwen3_5_core::artifacts::qwen4_exp_tensor_spec::NGRAM_TABLE_SHARD_STE
 use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use crate::qwen3_5_core::model::disk_embedding_rows::{DiskEmbeddingTable, disk_row_table};
 use crate::qwen3_5_core::model::embedding_row_reads::{
-    embedding_row_intervals, select_embedding_rows,
+    EmbeddingTableLayout, embedding_row_intervals, select_embedding_rows,
 };
 use crate::qwen3_5_core::model_math::compressed_lexicon::CompressedLexicon;
 
 use super::ngram_hashing::NgramHashTables;
-use super::ngram_read_pool::{
-    NGRAM_READ_CONCURRENCY, NgramReadPool, NgramTensorKind, TensorReadJob,
-};
 use super::ngram_table_geometry::NgramTableGeometry;
 
-/// One shard's packed rows and their scales and biases.
-#[derive(Debug)]
+/// Static metadata for one shard tensor whose open `File` descriptor lives in
+/// `NgramTableShards::registered_files` at `file_id`.
+#[derive(Clone, Debug)]
+pub(crate) struct NgramTensorDescriptor {
+    pub(crate) file_id: StorageFileId,
+    pub(crate) layout: EmbeddingTableLayout,
+    pub(crate) stored_dtype: String,
+    pub(crate) row_shape: Vec<usize>,
+}
+
+/// One shard's packed rows, scales, and biases metadata.
+#[derive(Clone, Debug)]
 pub(crate) struct NgramShard {
-    pub(crate) packed_rows: DiskEmbeddingTable,
-    pub(crate) scales: DiskEmbeddingTable,
-    pub(crate) biases: DiskEmbeddingTable,
+    pub(crate) packed_rows: NgramTensorDescriptor,
+    pub(crate) scales: NgramTensorDescriptor,
+    pub(crate) biases: NgramTensorDescriptor,
 }
 
 /// Every shard of the table, opened from the artifact before binding takes
-/// its sources.
+/// its sources. File descriptors are stored once in `registered_files` so
+/// `AsyncBlockReader` drives concurrent positional reads without duplicating
+/// OS descriptors.
 #[derive(Debug)]
 pub struct NgramTableShards {
-    shards: Arc<Vec<NgramShard>>,
+    registered_files: Arc<Vec<File>>,
+    shards: Vec<NgramShard>,
     quantization_group_size: i32,
     quantization_bits: i32,
 }
@@ -58,13 +72,32 @@ impl NgramTableShards {
             "language_model.model.layers.{}",
             architecture.ngram_layer_index
         );
+        let mut registered_files = Vec::with_capacity(geometry.shard_count() * 3);
         let mut shards = Vec::with_capacity(geometry.shard_count());
         for shard_index in 0..geometry.shard_count() {
             let module_name = format!("{layer_prefix}.{NGRAM_TABLE_SHARD_STEM}.{shard_index}");
+            let packed_rows = register_table(
+                validated_artifact,
+                &module_name,
+                "weight",
+                &mut registered_files,
+            )?;
+            let scales = register_table(
+                validated_artifact,
+                &module_name,
+                "scales",
+                &mut registered_files,
+            )?;
+            let biases = register_table(
+                validated_artifact,
+                &module_name,
+                "biases",
+                &mut registered_files,
+            )?;
             shards.push(NgramShard {
-                packed_rows: required_table(validated_artifact, &module_name, "weight")?,
-                scales: required_table(validated_artifact, &module_name, "scales")?,
-                biases: required_table(validated_artifact, &module_name, "biases")?,
+                packed_rows,
+                scales,
+                biases,
             });
         }
         let first_shard_name = format!("{layer_prefix}.{NGRAM_TABLE_SHARD_STEM}.0");
@@ -72,21 +105,38 @@ impl NgramTableShards {
             .config()
             .quantization_profile_for_module(&first_shard_name);
         Ok(Self {
-            shards: Arc::new(shards),
+            registered_files: Arc::new(registered_files),
+            shards,
             quantization_group_size: quantization.group_size as i32,
             quantization_bits: quantization.bits as i32,
         })
     }
 }
 
-fn required_table(
+fn register_table(
     validated_artifact: &ValidatedQwen3_5Artifact,
     module_name: &str,
     parameter_name: &str,
-) -> Result<DiskEmbeddingTable, TextExecutionError> {
+    registered_files: &mut Vec<File>,
+) -> Result<NgramTensorDescriptor, TextExecutionError> {
     let tensor_name = format!("{module_name}.{parameter_name}");
-    disk_row_table(validated_artifact, tensor_name.clone())?
-        .ok_or(TextExecutionError::MissingTensor { tensor_name })
+    let disk_table = disk_row_table(validated_artifact, tensor_name.clone())?
+        .ok_or(TextExecutionError::MissingTensor { tensor_name })?;
+    Ok(descriptor_from_disk_table(disk_table, registered_files))
+}
+
+fn descriptor_from_disk_table(
+    disk_table: DiskEmbeddingTable,
+    registered_files: &mut Vec<File>,
+) -> NgramTensorDescriptor {
+    let file_id = StorageFileId(registered_files.len());
+    registered_files.push(disk_table.shard_file);
+    NgramTensorDescriptor {
+        file_id,
+        layout: disk_table.layout,
+        stored_dtype: disk_table.stored_dtype,
+        row_shape: disk_table.row_shape,
+    }
 }
 
 /// The table and the hash that addresses it.
@@ -95,18 +145,11 @@ pub struct NgramTable {
     shards: NgramTableShards,
     geometry: NgramTableGeometry,
     hash_tables: NgramHashTables,
-    read_pool: OnceLock<NgramReadPool>,
+    read_pool: OnceLock<PosixPreadPool>,
 }
 
-/// Minimum touched shard count to dispatch reads across the persistent NVMe
-/// worker pool. Even a 1-token decode touches ~15 shards × 3 tensors (~45
-/// independent ranges), so parallelizing at >= 2 shards removes the ~11.5 ms
-/// serial cold-SSD stall during decode and speculative verification.
-const PARALLEL_NGRAM_READ_MIN_TOUCHED_SHARDS: usize = 2;
-
 /// Host-side coalesced and u32-packed n-gram shard reads ready for MLX upload.
-/// Built either synchronously or on a background thread overlapped with Layer 0
-/// during layer-major prefill.
+/// Built either synchronously or overlapped with Layer 0 on the GPU.
 #[derive(Debug)]
 pub struct PreparedNgramHostBuffers {
     pub(crate) token_count: i32,
@@ -119,6 +162,20 @@ pub struct PreparedNgramHostBuffers {
     pub(crate) scale_byte_count: usize,
     pub(crate) bias_words: Vec<u32>,
     pub(crate) bias_byte_count: usize,
+}
+
+/// In-flight n-gram host read issued before Layer 0 and finished right before
+/// Layer 1 consumes the embeddings.
+#[derive(Debug)]
+pub struct PendingNgramHostRead {
+    pub(crate) token_count: i32,
+    requested_row_count: usize,
+    total_distinct_rows: usize,
+    gathered_index_by_row: Vec<i32>,
+    packed_byte_count: usize,
+    scale_byte_count: usize,
+    bias_byte_count: usize,
+    pending_batch: PendingStorageBatch,
 }
 
 impl NgramTable {
@@ -146,14 +203,70 @@ impl NgramTable {
         })
     }
 
-    fn read_pool(&self) -> &NgramReadPool {
+    fn read_pool(&self) -> &PosixPreadPool {
         self.read_pool
-            .get_or_init(|| NgramReadPool::new(NGRAM_READ_CONCURRENCY.saturating_sub(1)))
+            .get_or_init(PosixPreadPool::default_concurrency)
     }
 
     #[must_use]
     pub const fn hash_tables(&self) -> &NgramHashTables {
         &self.hash_tables
+    }
+
+    /// Dispatches all touched n-gram shard reads asynchronously onto the shared
+    /// `PosixPreadPool` and returns immediately so Layer 0 can run on the GPU
+    /// while NVMe fetches Layer 1's n-gram rows.
+    pub fn issue_rows_on_host(
+        &self,
+        row_ids: &[u64],
+        token_count: i32,
+    ) -> Result<PendingNgramHostRead, TextExecutionError> {
+        let rows_by_shard = self.local_rows_by_shard(row_ids)?;
+        let touched_shards = self.plan_touched_shards(&rows_by_shard)?;
+        let planned_batch =
+            build_ngram_storage_batch_plan(&self.shards.shards, &touched_shards, row_ids.len());
+        let pending_batch = self
+            .read_pool()
+            .issue(&self.shards.registered_files, planned_batch.batch_plan)
+            .map_err(storage_error_to_execution_error)?;
+        Ok(PendingNgramHostRead {
+            token_count,
+            requested_row_count: row_ids.len(),
+            total_distinct_rows: planned_batch.total_distinct_rows,
+            gathered_index_by_row: planned_batch.gathered_index_by_row,
+            packed_byte_count: planned_batch.packed_byte_count,
+            scale_byte_count: planned_batch.scale_byte_count,
+            bias_byte_count: planned_batch.bias_byte_count,
+            pending_batch,
+        })
+    }
+
+    /// Completes a previously issued n-gram read batch and packs its contiguous
+    /// `[packed | scales | biases]` staging buffer into `u32` words for upload.
+    pub fn finish_rows_on_host(
+        &self,
+        pending: PendingNgramHostRead,
+    ) -> Result<PreparedNgramHostBuffers, TextExecutionError> {
+        let completed = self
+            .read_pool()
+            .finish(pending.pending_batch)
+            .map_err(storage_error_to_execution_error)?;
+        let raw_bytes = completed.as_slice();
+        let scale_start = pending.packed_byte_count;
+        let bias_start = scale_start + pending.scale_byte_count;
+        let bias_end = bias_start + pending.bias_byte_count;
+        Ok(PreparedNgramHostBuffers {
+            token_count: pending.token_count,
+            requested_row_count: pending.requested_row_count,
+            total_distinct_rows: pending.total_distinct_rows,
+            gathered_index_by_row: pending.gathered_index_by_row,
+            packed_byte_count: pending.packed_byte_count,
+            packed_words: bytes_to_u32_words(&raw_bytes[..scale_start]),
+            scale_byte_count: pending.scale_byte_count,
+            scale_words: bytes_to_u32_words(&raw_bytes[scale_start..bias_start]),
+            bias_byte_count: pending.bias_byte_count,
+            bias_words: bytes_to_u32_words(&raw_bytes[bias_start..bias_end]),
+        })
     }
 
     /// Reads and u32-packs all touched n-gram rows on the host without touching
@@ -163,20 +276,8 @@ impl NgramTable {
         row_ids: &[u64],
         token_count: i32,
     ) -> Result<PreparedNgramHostBuffers, TextExecutionError> {
-        let rows_by_shard = self.local_rows_by_shard(row_ids)?;
-        let coalesced_buffers = self.read_coalesced_shard_buffers(&rows_by_shard, row_ids.len())?;
-        Ok(PreparedNgramHostBuffers {
-            token_count,
-            requested_row_count: row_ids.len(),
-            total_distinct_rows: coalesced_buffers.total_distinct_rows,
-            gathered_index_by_row: coalesced_buffers.gathered_index_by_row,
-            packed_byte_count: coalesced_buffers.packed_bytes.len(),
-            packed_words: bytes_to_u32_words(&coalesced_buffers.packed_bytes),
-            scale_byte_count: coalesced_buffers.scale_bytes.len(),
-            scale_words: bytes_to_u32_words(&coalesced_buffers.scale_bytes),
-            bias_byte_count: coalesced_buffers.bias_bytes.len(),
-            bias_words: bytes_to_u32_words(&coalesced_buffers.bias_bytes),
-        })
+        let pending = self.issue_rows_on_host(row_ids, token_count)?;
+        self.finish_rows_on_host(pending)
     }
 
     /// Uploads host-prepared coalesced n-gram buffers to MLX and dequantizes
@@ -232,13 +333,6 @@ impl NgramTable {
 
     /// The rows `row_ids` name (token-major, `heads` per token), read and
     /// dequantized as `[1, tokens, heads * row_width]`.
-    ///
-    /// Coalesces all touched shards into three contiguous host buffers
-    /// (packed weights, scales, biases) before uploading them as three arrays.
-    /// Reading each shard through MLX's bounded-range SafeTensors loader built
-    /// up to 384 CPU-stream Load nodes and three 128-way GPU concatenations on
-    /// Qwen4-35B-A3B, adding 90–158 cross-stream waits per decode round and
-    /// ~100 ms per 2,048-token prefill chunk (#2918).
     pub fn gather_rows(
         &self,
         runtime: &MlxRuntime,
@@ -247,24 +341,6 @@ impl NgramTable {
     ) -> Result<MlxArray, TextExecutionError> {
         let prepared = self.prepare_rows_on_host(row_ids, token_count)?;
         self.upload_prepared_rows(runtime, &prepared)
-    }
-
-    fn read_coalesced_shard_buffers(
-        &self,
-        rows_by_shard: &[Vec<(usize, i32)>],
-        requested_row_count: usize,
-    ) -> Result<CoalescedNgramBuffers, TextExecutionError> {
-        let touched_shards = self.plan_touched_shards(rows_by_shard)?;
-        let shard_buffers = if touched_shards.len() >= PARALLEL_NGRAM_READ_MIN_TOUCHED_SHARDS {
-            read_touched_shards_in_parallel(self.read_pool(), &self.shards.shards, &touched_shards)?
-        } else {
-            read_touched_shards_serially(&self.shards.shards, &touched_shards)?
-        };
-        Ok(assemble_coalesced_buffers(
-            &touched_shards,
-            shard_buffers,
-            requested_row_count,
-        ))
     }
 
     fn plan_touched_shards<'rows>(
@@ -317,121 +393,60 @@ struct TouchedShardPlan<'rows> {
     selected_row_index_by_token: Vec<i32>,
 }
 
-struct ShardReadBytes {
-    packed_bytes: Vec<u8>,
-    scale_bytes: Vec<u8>,
-    bias_bytes: Vec<u8>,
-}
-
-struct CoalescedNgramBuffers {
-    packed_bytes: Vec<u8>,
-    scale_bytes: Vec<u8>,
-    bias_bytes: Vec<u8>,
+struct PlannedNgramStorageBatch {
+    batch_plan: StorageReadBatchPlan,
     gathered_index_by_row: Vec<i32>,
     total_distinct_rows: usize,
+    packed_byte_count: usize,
+    scale_byte_count: usize,
+    bias_byte_count: usize,
 }
 
-fn read_one_touched_shard(
-    shard: &NgramShard,
-    distinct_row_ids: &[usize],
-) -> Result<ShardReadBytes, TextExecutionError> {
-    let distinct_count = distinct_row_ids.len();
-    let mut packed_bytes =
-        Vec::with_capacity(distinct_count * shard.packed_rows.layout.row_byte_count);
-    let mut scale_bytes = Vec::with_capacity(distinct_count * shard.scales.layout.row_byte_count);
-    let mut bias_bytes = Vec::with_capacity(distinct_count * shard.biases.layout.row_byte_count);
-    append_selected_rows(&shard.packed_rows, distinct_row_ids, &mut packed_bytes)?;
-    append_selected_rows(&shard.scales, distinct_row_ids, &mut scale_bytes)?;
-    append_selected_rows(&shard.biases, distinct_row_ids, &mut bias_bytes)?;
-    Ok(ShardReadBytes {
-        packed_bytes,
-        scale_bytes,
-        bias_bytes,
-    })
-}
-
-fn read_touched_shards_serially(
+/// Plans all touched n-gram shard reads into one contiguous destination buffer
+/// laid out as `[packed_bytes | scale_bytes | bias_bytes]`, eliminating
+/// intermediate per-shard `Vec<u8>` buffers and post-read coalescing copies.
+fn build_ngram_storage_batch_plan(
     shards: &[NgramShard],
     plans: &[TouchedShardPlan<'_>],
-) -> Result<Vec<ShardReadBytes>, TextExecutionError> {
-    let mut shard_buffers = Vec::with_capacity(plans.len());
-    for plan in plans {
-        shard_buffers.push(read_one_touched_shard(
-            &shards[plan.shard_index],
-            &plan.distinct_row_ids,
-        )?);
-    }
-    Ok(shard_buffers)
-}
-
-fn read_touched_shards_in_parallel(
-    read_pool: &NgramReadPool,
-    shards: &Arc<Vec<NgramShard>>,
-    plans: &[TouchedShardPlan<'_>],
-) -> Result<Vec<ShardReadBytes>, TextExecutionError> {
-    let mut tensor_jobs = Vec::with_capacity(plans.len() * 3);
-    for plan in plans {
-        for tensor_kind in [
-            NgramTensorKind::PackedRows,
-            NgramTensorKind::Scales,
-            NgramTensorKind::Biases,
-        ] {
-            tensor_jobs.push(TensorReadJob {
-                shard_index: plan.shard_index,
-                tensor_kind,
-                distinct_row_ids: plan.distinct_row_ids.clone(),
-            });
-        }
-    }
-    let mut tensor_byte_buffers = read_pool.execute_jobs(shards, tensor_jobs)?.into_iter();
-    let mut shard_buffers = Vec::with_capacity(plans.len());
-    for _ in plans {
-        let packed_bytes = tensor_byte_buffers
-            .next()
-            .ok_or(TextExecutionError::InvalidInput {
-                description: "missing packed n-gram shard buffer from read pool",
-            })?;
-        let scale_bytes = tensor_byte_buffers
-            .next()
-            .ok_or(TextExecutionError::InvalidInput {
-                description: "missing scale n-gram shard buffer from read pool",
-            })?;
-        let bias_bytes = tensor_byte_buffers
-            .next()
-            .ok_or(TextExecutionError::InvalidInput {
-                description: "missing bias n-gram shard buffer from read pool",
-            })?;
-        shard_buffers.push(ShardReadBytes {
-            packed_bytes,
-            scale_bytes,
-            bias_bytes,
-        });
-    }
-    Ok(shard_buffers)
-}
-
-fn assemble_coalesced_buffers(
-    plans: &[TouchedShardPlan<'_>],
-    shard_buffers: Vec<ShardReadBytes>,
     requested_row_count: usize,
-) -> CoalescedNgramBuffers {
-    let mut total_packed_bytes = 0_usize;
-    let mut total_scale_bytes = 0_usize;
-    let mut total_bias_bytes = 0_usize;
-    for shard_read_bytes in &shard_buffers {
-        total_packed_bytes += shard_read_bytes.packed_bytes.len();
-        total_scale_bytes += shard_read_bytes.scale_bytes.len();
-        total_bias_bytes += shard_read_bytes.bias_bytes.len();
+) -> PlannedNgramStorageBatch {
+    let mut packed_byte_count = 0_usize;
+    let mut scale_byte_count = 0_usize;
+    let mut bias_byte_count = 0_usize;
+    for plan in plans {
+        let shard = &shards[plan.shard_index];
+        let distinct_count = plan.distinct_row_ids.len();
+        packed_byte_count += distinct_count * shard.packed_rows.layout.row_byte_count;
+        scale_byte_count += distinct_count * shard.scales.layout.row_byte_count;
+        bias_byte_count += distinct_count * shard.biases.layout.row_byte_count;
     }
-    let mut packed_bytes = Vec::with_capacity(total_packed_bytes);
-    let mut scale_bytes = Vec::with_capacity(total_scale_bytes);
-    let mut bias_bytes = Vec::with_capacity(total_bias_bytes);
+    let mut reads = Vec::with_capacity(plans.len() * 3);
+    let mut packed_cursor = 0_usize;
+    let mut scale_cursor = packed_byte_count;
+    let mut bias_cursor = packed_byte_count + scale_byte_count;
     let mut gathered_index_by_row = vec![0_i32; requested_row_count];
     let mut total_distinct_rows = 0_usize;
-    for (plan, shard_read_bytes) in plans.iter().zip(shard_buffers) {
-        packed_bytes.extend_from_slice(&shard_read_bytes.packed_bytes);
-        scale_bytes.extend_from_slice(&shard_read_bytes.scale_bytes);
-        bias_bytes.extend_from_slice(&shard_read_bytes.bias_bytes);
+
+    for plan in plans {
+        let shard = &shards[plan.shard_index];
+        append_tensor_read_requests(
+            &shard.packed_rows,
+            &plan.distinct_row_ids,
+            &mut packed_cursor,
+            &mut reads,
+        );
+        append_tensor_read_requests(
+            &shard.scales,
+            &plan.distinct_row_ids,
+            &mut scale_cursor,
+            &mut reads,
+        );
+        append_tensor_read_requests(
+            &shard.biases,
+            &plan.distinct_row_ids,
+            &mut bias_cursor,
+            &mut reads,
+        );
         let shard_base = total_distinct_rows as i32;
         for ((request_position, _), selected_index) in plan
             .shard_requests
@@ -442,34 +457,49 @@ fn assemble_coalesced_buffers(
         }
         total_distinct_rows += plan.distinct_row_ids.len();
     }
-    CoalescedNgramBuffers {
-        packed_bytes,
-        scale_bytes,
-        bias_bytes,
+
+    PlannedNgramStorageBatch {
+        batch_plan: StorageReadBatchPlan {
+            total_destination_bytes: packed_byte_count + scale_byte_count + bias_byte_count,
+            required_alignment: StorageReadAlignment::Any,
+            reads,
+        },
         gathered_index_by_row,
         total_distinct_rows,
+        packed_byte_count,
+        scale_byte_count,
+        bias_byte_count,
     }
 }
 
-pub(crate) fn append_selected_rows(
-    table: &DiskEmbeddingTable,
+fn append_tensor_read_requests(
+    descriptor: &NgramTensorDescriptor,
     distinct_row_ids: &[usize],
-    destination: &mut Vec<u8>,
-) -> Result<(), TextExecutionError> {
-    let read_intervals = embedding_row_intervals(table.layout, distinct_row_ids);
-    for interval in read_intervals {
-        let interval_byte_count = interval.source_byte_count;
-        let write_start = destination.len();
-        destination.resize(write_start + interval_byte_count, 0);
-        table
-            .shard_file
-            .read_exact_at(&mut destination[write_start..], interval.source_file_offset)
-            .map_err(|source| TextExecutionError::WeightSourceDescriptor {
-                description: "failed to read coalesced n-gram table rows",
-                source,
-            })?;
+    destination_cursor: &mut usize,
+    reads: &mut Vec<StorageReadRequest>,
+) {
+    let intervals = embedding_row_intervals(descriptor.layout, distinct_row_ids);
+    for interval in intervals {
+        reads.push(StorageReadRequest {
+            file_id: descriptor.file_id,
+            file_offset_bytes: interval.source_file_offset,
+            byte_count: interval.source_byte_count,
+            destination_offset_bytes: *destination_cursor,
+        });
+        *destination_cursor += interval.source_byte_count;
     }
-    Ok(())
+}
+
+fn storage_error_to_execution_error(storage_error: StorageIoError) -> TextExecutionError {
+    match storage_error {
+        StorageIoError::ReadFailed { source, .. } => TextExecutionError::WeightSourceDescriptor {
+            description: "failed to read coalesced n-gram table rows",
+            source,
+        },
+        _ => TextExecutionError::InvalidInput {
+            description: "invalid n-gram storage read batch plan",
+        },
+    }
 }
 
 fn bytes_to_u32_words(raw_bytes: &[u8]) -> Vec<u32> {
@@ -491,7 +521,7 @@ fn upload_coalesced_table(
     runtime: &MlxRuntime,
     raw_bytes: &[u8],
     row_count: usize,
-    table: &DiskEmbeddingTable,
+    table: &NgramTensorDescriptor,
 ) -> Result<MlxArray, TextExecutionError> {
     let u32_words = bytes_to_u32_words(raw_bytes);
     upload_u32_words_as_table(runtime, &u32_words, raw_bytes.len(), row_count, table)
@@ -502,7 +532,7 @@ fn upload_u32_words_as_table(
     u32_words: &[u32],
     raw_byte_count: usize,
     row_count: usize,
-    table: &DiskEmbeddingTable,
+    table: &NgramTensorDescriptor,
 ) -> Result<MlxArray, TextExecutionError> {
     let target_dtype = safetensors_dtype_to_mlx(&table.stored_dtype)?;
     let element_byte_size = match target_dtype {

@@ -87,11 +87,22 @@ impl Qwen3_5ModelBase {
         if let Some(prefetched) = request_state.prefetched_ngram_buffers.pop_front()
             && prefetched.token_count == token_count
         {
+            request_state.pending_ngram_read = None;
             request_state.ngram_context = hash_tables.next_context(
                 &request_state.ngram_context,
                 &request_state.forward_token_ids,
             );
             return ngram_table.upload_prepared_rows(&self.runtime, &prefetched);
+        }
+        if let Some(pending) = request_state.pending_ngram_read.take()
+            && pending.token_count == token_count
+        {
+            let prepared = ngram_table.finish_rows_on_host(pending)?;
+            request_state.ngram_context = hash_tables.next_context(
+                &request_state.ngram_context,
+                &request_state.forward_token_ids,
+            );
+            return ngram_table.upload_prepared_rows(&self.runtime, &prepared);
         }
         let row_ids = hash_tables.row_ids(
             &request_state.ngram_context,

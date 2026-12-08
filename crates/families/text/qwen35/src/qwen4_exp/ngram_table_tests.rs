@@ -3,6 +3,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
+use engine_core::async_storage_io::{AsyncBlockReader, PosixPreadPool, StorageFileId};
 use mlx_bridge::MlxDtype;
 use model_primitives::synthetic_weights_test_support::initialize_test_runtime as test_runtime;
 use serial_test::file_serial;
@@ -10,16 +11,19 @@ use tempfile::tempdir;
 use text_generation::execution_error::TextExecutionError;
 
 use super::{
-    NgramShard, TouchedShardPlan, assemble_coalesced_buffers, read_touched_shards_in_parallel,
-    read_touched_shards_serially, safetensors_dtype_to_mlx, upload_coalesced_table,
+    NgramShard, NgramTensorDescriptor, TouchedShardPlan, build_ngram_storage_batch_plan,
+    safetensors_dtype_to_mlx, upload_coalesced_table,
 };
-use crate::qwen3_5_core::model::disk_embedding_rows::DiskEmbeddingTable;
 use crate::qwen3_5_core::model::embedding_row_reads::{
     EmbeddingTableLayout, select_embedding_rows,
 };
-use crate::qwen4_exp::ngram_read_pool::NgramReadPool;
 
-fn write_synthetic_shard(directory: &Path, shard_index: usize, row_count: usize) -> NgramShard {
+fn write_synthetic_shard(
+    directory: &Path,
+    shard_index: usize,
+    row_count: usize,
+    registered_files: &mut Vec<File>,
+) -> NgramShard {
     let packed_row_bytes = 8_usize;
     let scale_row_bytes = 4_usize;
     let bias_row_bytes = 4_usize;
@@ -47,10 +51,17 @@ fn write_synthetic_shard(directory: &Path, shard_index: usize, row_count: usize)
     let mut file = File::create(&file_path).expect("create shard file");
     file.write_all(&payload).expect("write synthetic shard");
     file.sync_all().expect("sync shard");
-    let open = || File::open(&file_path).expect("open shard file");
+    let register = |files: &mut Vec<File>| {
+        let file_id = StorageFileId(files.len());
+        files.push(File::open(&file_path).expect("open shard file"));
+        file_id
+    };
+    let packed_file_id = register(registered_files);
+    let scale_file_id = register(registered_files);
+    let bias_file_id = register(registered_files);
     NgramShard {
-        packed_rows: DiskEmbeddingTable {
-            shard_file: open(),
+        packed_rows: NgramTensorDescriptor {
+            file_id: packed_file_id,
             layout: EmbeddingTableLayout {
                 first_row_file_offset: 0,
                 row_byte_count: packed_row_bytes,
@@ -59,8 +70,8 @@ fn write_synthetic_shard(directory: &Path, shard_index: usize, row_count: usize)
             stored_dtype: "U32".to_owned(),
             row_shape: vec![2],
         },
-        scales: DiskEmbeddingTable {
-            shard_file: open(),
+        scales: NgramTensorDescriptor {
+            file_id: scale_file_id,
             layout: EmbeddingTableLayout {
                 first_row_file_offset: scale_offset,
                 row_byte_count: scale_row_bytes,
@@ -69,8 +80,8 @@ fn write_synthetic_shard(directory: &Path, shard_index: usize, row_count: usize)
             stored_dtype: "BF16".to_owned(),
             row_shape: vec![2],
         },
-        biases: DiskEmbeddingTable {
-            shard_file: open(),
+        biases: NgramTensorDescriptor {
+            file_id: bias_file_id,
             layout: EmbeddingTableLayout {
                 first_row_file_offset: bias_offset,
                 row_byte_count: bias_row_bytes,
@@ -87,13 +98,18 @@ fn should_read_identical_coalesced_buffers_serially_and_in_parallel() {
     let temp_directory = tempdir().expect("tempdir");
     let shard_count = 10_usize;
     let rows_per_shard = 16_usize;
-    let shards = Arc::new(
-        (0..shard_count)
-            .map(|shard_index| {
-                write_synthetic_shard(temp_directory.path(), shard_index, rows_per_shard)
-            })
-            .collect::<Vec<_>>(),
-    );
+    let mut files = Vec::new();
+    let shards: Vec<NgramShard> = (0..shard_count)
+        .map(|shard_index| {
+            write_synthetic_shard(
+                temp_directory.path(),
+                shard_index,
+                rows_per_shard,
+                &mut files,
+            )
+        })
+        .collect();
+    let registered_files = Arc::new(files);
     let mut requests_by_shard = vec![Vec::new(); shard_count];
     let mut request_position = 0_usize;
     for shard_requests in &mut requests_by_shard {
@@ -117,34 +133,33 @@ fn should_read_identical_coalesced_buffers_serially_and_in_parallel() {
         });
     }
 
-    let read_pool = NgramReadPool::new(4);
-    let serial_shards = read_touched_shards_serially(&shards, &plans).expect("serial read");
-    let parallel_shards =
-        read_touched_shards_in_parallel(&read_pool, &shards, &plans).expect("parallel read");
-    let serial_coalesced = assemble_coalesced_buffers(&plans, serial_shards, request_position);
-    let parallel_coalesced = assemble_coalesced_buffers(&plans, parallel_shards, request_position);
+    let planned = build_ngram_storage_batch_plan(&shards, &plans, request_position);
+    let inline_pool = PosixPreadPool::new(0);
+    let parallel_pool = PosixPreadPool::new(4);
+    let serial_bytes = inline_pool
+        .execute(&registered_files, planned.batch_plan.clone())
+        .expect("serial execute");
+    let pending_parallel = parallel_pool
+        .issue(&registered_files, planned.batch_plan)
+        .expect("parallel issue");
+    let parallel_bytes = parallel_pool
+        .finish(pending_parallel)
+        .expect("parallel finish");
 
-    assert_eq!(
-        serial_coalesced.packed_bytes,
-        parallel_coalesced.packed_bytes
-    );
-    assert_eq!(serial_coalesced.scale_bytes, parallel_coalesced.scale_bytes);
-    assert_eq!(serial_coalesced.bias_bytes, parallel_coalesced.bias_bytes);
-    assert_eq!(
-        serial_coalesced.gathered_index_by_row,
-        parallel_coalesced.gathered_index_by_row
-    );
-    assert_eq!(serial_coalesced.total_distinct_rows, shard_count * 3);
+    assert_eq!(serial_bytes.as_slice(), parallel_bytes.as_slice());
+    assert_eq!(planned.total_distinct_rows, shard_count * 3);
 }
 
 #[test]
 #[file_serial]
 fn should_deduplicate_repeated_rows_and_upload_coalesced_u32_and_bf16_tables() {
     let temp_directory = tempdir().expect("tempdir");
+    let mut files = Vec::new();
     let shards = [
-        write_synthetic_shard(temp_directory.path(), 0, 8),
-        write_synthetic_shard(temp_directory.path(), 1, 8),
+        write_synthetic_shard(temp_directory.path(), 0, 8, &mut files),
+        write_synthetic_shard(temp_directory.path(), 1, 8, &mut files),
     ];
+    let registered_files = Arc::new(files);
     let requests = [(0_usize, 5_i32), (1, 1), (2, 5)];
     let selection = select_embedding_rows(&[5, 1, 5], 8).expect("select rows");
     let plans = [TouchedShardPlan {
@@ -153,24 +168,30 @@ fn should_deduplicate_repeated_rows_and_upload_coalesced_u32_and_bf16_tables() {
         distinct_row_ids: selection.distinct_row_ids,
         selected_row_index_by_token: selection.selected_row_index_by_token,
     }];
-    let shard_buffers = read_touched_shards_serially(&shards, &plans).expect("serial read");
-    let coalesced = assemble_coalesced_buffers(&plans, shard_buffers, requests.len());
+    let planned = build_ngram_storage_batch_plan(&shards, &plans, requests.len());
+    let completed = PosixPreadPool::new(2)
+        .execute(&registered_files, planned.batch_plan)
+        .expect("read batch");
+    let raw = completed.as_slice();
+    let packed_slice = &raw[..planned.packed_byte_count];
+    let scale_slice =
+        &raw[planned.packed_byte_count..planned.packed_byte_count + planned.scale_byte_count];
 
-    assert_eq!(coalesced.total_distinct_rows, 2);
-    assert_eq!(coalesced.gathered_index_by_row, vec![1, 0, 1]);
+    assert_eq!(planned.total_distinct_rows, 2);
+    assert_eq!(planned.gathered_index_by_row, vec![1, 0, 1]);
 
     let runtime = test_runtime();
     let uploaded_packed = upload_coalesced_table(
         &runtime,
-        &coalesced.packed_bytes,
-        coalesced.total_distinct_rows,
+        packed_slice,
+        planned.total_distinct_rows,
         &shards[1].packed_rows,
     )
     .expect("upload packed u32");
     let uploaded_scales = upload_coalesced_table(
         &runtime,
-        &coalesced.scale_bytes,
-        coalesced.total_distinct_rows,
+        scale_slice,
+        planned.total_distinct_rows,
         &shards[1].scales,
     )
     .expect("upload scales bf16");

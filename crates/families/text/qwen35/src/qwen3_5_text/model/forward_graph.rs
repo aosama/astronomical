@@ -78,6 +78,41 @@ impl Qwen3_5Model {
             .discard_pending_layer_routes();
         self.discard_prefill_complete_layer_prefetch();
     }
+    /// Dispatches Qwen4 / Flash-Next's n-gram shard reads asynchronously before
+    /// Layer 0 builds or executes so Layer 1's NVMe I/O overlaps with Layer 0
+    /// on decode, speculative verification, and chunked prefill.
+    fn issue_forward_ngram_prefetch(
+        &self,
+        token_count: i32,
+        request_decoder_state: &mut RequestDecoderStateStack,
+    ) {
+        let Some(architecture) = self.config.qwen4_exp_architecture() else {
+            return;
+        };
+        if architecture.ngram_layer_index == 0 {
+            return;
+        }
+        let Some(ngram_table) = self.ngram_table.as_ref() else {
+            return;
+        };
+        let Some(qwen4_state) = request_decoder_state
+            .family_state_mut::<crate::qwen4_exp::request_state::Qwen4ExpRequestState>(
+        ) else {
+            return;
+        };
+        qwen4_state.pending_ngram_read = None;
+        if !qwen4_state.prefetched_ngram_buffers.is_empty()
+            || qwen4_state.forward_token_ids.len() != token_count as usize
+        {
+            return;
+        }
+        let row_ids = ngram_table
+            .hash_tables()
+            .row_ids(&qwen4_state.ngram_context, &qwen4_state.forward_token_ids);
+        if let Ok(pending_read) = ngram_table.issue_rows_on_host(&row_ids, token_count) {
+            qwen4_state.pending_ngram_read = Some(pending_read);
+        }
+    }
 }
 
 impl Qwen3_5TargetForwardGraph for Qwen3_5Model {
@@ -99,6 +134,7 @@ impl Qwen3_5TargetForwardGraph for Qwen3_5Model {
         self.discard_previous_forward_leftovers();
         let rope_offset_tokens = forward_positions.rope_offset_tokens()?;
         let token_count = forward_positions.token_count;
+        self.issue_forward_ngram_prefetch(token_count, request_decoder_state);
         let decoder_layer_count = self.config.layer_count() as usize;
         // A multi-token forward finishes each layer before the next
         // (`LayerSubmission::PromptLayer`), so the interval resolved here
