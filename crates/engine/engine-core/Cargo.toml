@@ -28,6 +28,7 @@ direct-mlx = ["dep:runtime-integration", "dep:mlx-bridge", "model-primitives/dir
 [dependencies]
 model-primitives = { path = "../model-primitives" }
 lowercase-hex = { path = "../../foundation/lowercase-hex" }
+crc32fast.workspace = true
 sha2.workspace = true
 # The jangtq2 weight format (issue #1427): expert pages read its codebook
 # projections. It is a weight format, not a model family, and depends on no

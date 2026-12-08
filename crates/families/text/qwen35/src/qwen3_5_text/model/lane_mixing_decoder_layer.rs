@@ -196,6 +196,7 @@ impl Qwen3_5TextModel {
                 Qwen3_5AttentionWeights::Full(full_attention_weights),
                 AstroDecoderStateCacheState::AppendOnlyAttention { attention },
             ) => {
+                let offloaded_session = request_state.offloaded_sparse_kv.clone();
                 let indexer_state = request_state
                     .indexer_by_layer
                     .get_mut(inputs.layer_index)
@@ -208,7 +209,9 @@ impl Qwen3_5TextModel {
                         tensor_name: "self_attn.indexer.index_qk_proj".to_owned(),
                     },
                 )?;
-                self.forward_sparse_full_attention(
+                let prefill_tail_warmup = request_state.prefill_tail_warmup.as_mut();
+                self.forward_sparse_full_attention_with_warmup(
+                    inputs.layer_index,
                     block_input,
                     inputs.token_count,
                     inputs.rope_offset_tokens,
@@ -217,6 +220,8 @@ impl Qwen3_5TextModel {
                     attention,
                     indexer_state,
                     architecture,
+                    offloaded_session.as_ref(),
+                    prefill_tail_warmup,
                 )
             }
             _ => Err(invalid_request_decoder_state(

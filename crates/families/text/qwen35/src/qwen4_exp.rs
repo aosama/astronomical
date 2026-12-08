@@ -38,8 +38,12 @@ mod sparse_attention_gathered;
 #[cfg(feature = "direct-mlx")]
 pub mod sparse_attention_kernels;
 #[cfg(feature = "direct-mlx")]
+pub mod sparse_attention_paged_kernels;
+#[cfg(feature = "direct-mlx")]
 pub mod sparse_attention_prefill_kernels;
 #[cfg(feature = "direct-mlx")]
 pub mod sparse_attention_proof;
 #[cfg(feature = "direct-mlx")]
 mod sparse_attention_sub_blocks;
+#[cfg(feature = "direct-mlx")]
+pub mod sparse_kv_offload;

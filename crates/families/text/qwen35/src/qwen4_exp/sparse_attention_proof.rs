@@ -8,6 +8,7 @@ use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::sparse_attention_kernels::{SparseAttentionKernels, SparseBlockSdpaInputs};
+use super::sparse_attention_paged_kernels::PagedSparseBlockSdpaInputs;
 use super::sparse_attention_prefill_kernels::SparseAttentionPrefillKernels;
 
 /// Declares and verifies the sparse-attention decode, verify, and prefill
@@ -18,6 +19,7 @@ pub(super) fn proven_sparse_attention_kernels(
     let kernels = SparseAttentionKernels::declare()?;
     if !prove_indexer_direct_kernel(runtime, &kernels)?
         || !prove_sparse_block_sdpa_kernel(runtime, &kernels)?
+        || !prove_sparse_block_sdpa_paged_kernel(runtime, &kernels)?
         || !prove_prefill_kernels(runtime, &kernels.prefill)?
     {
         return Ok(None);
@@ -197,6 +199,153 @@ fn prove_sparse_block_sdpa_kernel(
     )?;
     let fused = kernels.sparse_block_sdpa(runtime, &proof_case.as_inputs(4))?;
     proof_case.verify_against_dense(runtime, fused, &kept_rows, &query_ends, 4)
+}
+
+fn prove_sparse_block_sdpa_paged_kernel(
+    runtime: &MlxRuntime,
+    kernels: &SparseAttentionKernels,
+) -> Result<bool, MlxRuntimeError> {
+    let kept_rows: [&[i32]; 2] = [&[6, 1, 4, 2], &[7, 0, 5, 3]];
+    let query_ends = [34, 35];
+    let proof_case = build_sparse_sdpa_proof_case(
+        runtime,
+        48,
+        &kept_rows,
+        &query_ends,
+        &[8, 8],
+        [1.1, 2.3, 3.7],
+    )?;
+    let Some(contiguous) = kernels.sparse_block_sdpa(runtime, &proof_case.as_inputs(4))? else {
+        return Ok(false);
+    };
+    let (key_pool, value_pool, tail_key_slab, tail_value_slab, kept_physical_slots) =
+        build_permuted_paged_pool_from_case(runtime, &proof_case, &kept_rows, 8, 4)?;
+    let tail_counts = runtime.array_from_i32(&[2, 3], &[2])?;
+    let tail_offsets = runtime.array_from_i32(&[0, 0], &[2])?;
+    let Some(paged) = kernels.sparse_block_sdpa_paged(
+        runtime,
+        &PagedSparseBlockSdpaInputs {
+            queries: &proof_case.queries,
+            key_pool: &key_pool,
+            value_pool: &value_pool,
+            tail_key_slab: &tail_key_slab,
+            tail_value_slab: &tail_value_slab,
+            kept_physical_slots: &kept_physical_slots,
+            tail_counts: &tail_counts,
+            tail_offsets: &tail_offsets,
+            attention_scale: proof_case.scale,
+        },
+    )?
+    else {
+        return Ok(false);
+    };
+    let contiguous_f32 = runtime.astype(&contiguous, MlxDtype::Float32)?;
+    let paged_f32 = runtime.astype(&paged, MlxDtype::Float32)?;
+    runtime.evaluate_arrays(&[&contiguous_f32, &paged_f32])?;
+    float_arrays_agree(&paged_f32, &contiguous_f32, 0.0)
+}
+
+/// Packs blocks `0..complete_block_count` from `proof_case` into a permuted
+/// `[complete_block_count, kv_heads, compress_ratio, head_dim]` pool (using
+/// reversed slot order so physical_slot != logical_block_id) and extracts the
+/// unfinished tail slice starting at `complete_block_count * compress_ratio`.
+pub(super) fn build_permuted_paged_pool_from_case(
+    runtime: &MlxRuntime,
+    proof_case: &SparseSdpaProofCase,
+    kept_rows: &[&[i32]],
+    complete_block_count: i32,
+    compress_ratio: i32,
+) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray, MlxArray), MlxRuntimeError> {
+    let kv_heads = proof_case.key_slab.shape()[1];
+    let head_dim = proof_case.key_slab.shape()[3];
+    let complete_tokens = complete_block_count * compress_ratio;
+    let reversed_order: Vec<i32> = (0..complete_block_count).rev().collect();
+    let order_indices = runtime.array_from_i32(&reversed_order, &[complete_block_count])?;
+    let key_pool = permute_slab_into_paged_pool(
+        runtime,
+        &proof_case.key_slab,
+        &order_indices,
+        kv_heads,
+        complete_block_count,
+        compress_ratio,
+        head_dim,
+    )?;
+    let value_pool = permute_slab_into_paged_pool(
+        runtime,
+        &proof_case.value_slab,
+        &order_indices,
+        kv_heads,
+        complete_block_count,
+        compress_ratio,
+        head_dim,
+    )?;
+    let slab_len = proof_case.key_slab.shape()[2];
+    let tail_key_slab = runtime.slice(
+        &proof_case.key_slab,
+        &[0, 0, complete_tokens, 0],
+        &[1, kv_heads, slab_len, head_dim],
+        &[1, 1, 1, 1],
+    )?;
+    let tail_value_slab = runtime.slice(
+        &proof_case.value_slab,
+        &[0, 0, complete_tokens, 0],
+        &[1, kv_heads, slab_len, head_dim],
+        &[1, 1, 1, 1],
+    )?;
+    let kept_physical_slots =
+        build_reversed_physical_slot_array(runtime, kept_rows, complete_block_count)?;
+    Ok((
+        key_pool,
+        value_pool,
+        tail_key_slab,
+        tail_value_slab,
+        kept_physical_slots,
+    ))
+}
+
+fn permute_slab_into_paged_pool(
+    runtime: &MlxRuntime,
+    slab: &MlxArray,
+    order_indices: &MlxArray,
+    kv_heads: i32,
+    complete_block_count: i32,
+    compress_ratio: i32,
+    head_dim: i32,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let complete_tokens = complete_block_count * compress_ratio;
+    let complete_prefix = runtime.slice(
+        slab,
+        &[0, 0, 0, 0],
+        &[1, kv_heads, complete_tokens, head_dim],
+        &[1, 1, 1, 1],
+    )?;
+    let grouped = runtime.transpose_axes(
+        &runtime.reshape(
+            &complete_prefix,
+            &[kv_heads, complete_block_count, compress_ratio, head_dim],
+        )?,
+        &[1, 0, 2, 3],
+    )?;
+    Ok(runtime.take_axis(&grouped, order_indices, 0)?)
+}
+
+fn build_reversed_physical_slot_array(
+    runtime: &MlxRuntime,
+    kept_rows: &[&[i32]],
+    complete_block_count: i32,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let query_count = kept_rows.len() as i32;
+    let kept_per_row = kept_rows.first().map_or(0, |row| row.len() as i32);
+    let mut flat_physical_slots = Vec::with_capacity((query_count * kept_per_row) as usize);
+    for row in kept_rows {
+        for &logical_block_id in *row {
+            flat_physical_slots.push(complete_block_count - 1 - logical_block_id);
+        }
+    }
+    Ok(runtime.astype(
+        &runtime.array_from_i32(&flat_physical_slots, &[1, query_count, kept_per_row])?,
+        MlxDtype::UInt32,
+    )?)
 }
 
 fn prove_topk_block_indices_kernel(

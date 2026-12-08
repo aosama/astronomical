@@ -62,6 +62,7 @@ pub use astro_expert_cache::{
 };
 pub use astro_expert_cache_record::{
     AstroExpertCacheRecord, EvictionEvent, ExpertUse, LayerAstroExpertCacheSummary,
+    LayerReadSkewSummary,
 };
 pub use capacity_schedule::{
     CapacityMoment, capacity_by_token, capacity_by_token_under_reserve,

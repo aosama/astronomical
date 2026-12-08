@@ -365,6 +365,26 @@ fn should_never_take_more_memory_than_the_capacity() {
     }
 }
 
+#[test]
+fn should_cut_busiest_layer_storage_reads_under_global_cross_layer_pooling() {
+    for recorded_model in [&FORTY_EIGHT_LAYER_MODEL, &FORTY_LAYER_MODEL] {
+        let divided = recorded_model.replay(EvictionOrder::LeastRecentlyUsed, true);
+        let shared = recorded_model.replay(EvictionOrder::LeastRecentlyUsed, false);
+        let divided_skew = divided
+            .astro_expert_cache
+            .record()
+            .layer_read_skew_summary();
+        let shared_skew = shared.astro_expert_cache.record().layer_read_skew_summary();
+
+        assert!(
+            shared_skew.busiest_layer_read_count * 2 < divided_skew.busiest_layer_read_count,
+            "shared busiest layer reads ({}) should drop by >50% versus per-layer partition ({})",
+            shared_skew.busiest_layer_read_count,
+            divided_skew.busiest_layer_read_count,
+        );
+    }
+}
+
 fn token_routes(routed_reply: &RoutedReply, token_index: usize) -> Vec<(usize, Vec<u16>)> {
     let mut layer_routes = Vec::with_capacity(routed_reply.layer_count());
     for layer_index in 0..routed_reply.layer_count() {

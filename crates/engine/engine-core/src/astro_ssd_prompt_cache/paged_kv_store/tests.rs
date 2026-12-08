@@ -1,0 +1,284 @@
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::unix::fs::FileExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::astro_decoder_state_cache::sparse_kv_pool::{ColdBlockFetch, SparseKvBlockKey};
+use crate::async_storage_io::PosixPreadPool;
+
+use super::{
+    PAGED_KV_HEADER_BYTES, PagedKvBlockId, PagedKvStore, PagedKvStoreError, PagedKvStoreHeader,
+    align_up_to_storage_page,
+};
+
+static TEST_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn temp_store_path(label: &str) -> PathBuf {
+    let unique = TEST_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "astro_paged_kv_store_{label}_{}_{unique}.pkv",
+        std::process::id()
+    ))
+}
+
+fn qwen4_8kib_header() -> PagedKvStoreHeader {
+    PagedKvStoreHeader::new(8_192, 8_192, 10, 2, 4, 256, 2).expect("valid Qwen4 8 KiB header")
+}
+
+fn deterministic_block_payload(layer_index: u16, block_id: u32, byte_len: usize) -> Vec<u8> {
+    let seed = (u64::from(layer_index) << 32) ^ u64::from(block_id);
+    let mut payload = Vec::with_capacity(byte_len);
+    for byte_index in 0..byte_len {
+        let mixed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(byte_index as u64);
+        payload.push((mixed >> 24) as u8);
+    }
+    payload
+}
+
+#[test]
+fn should_reject_unaligned_headers_corrupt_checksums_missing_blocks_and_bad_payload_sizes() {
+    assert_eq!(align_up_to_storage_page(0), None);
+    assert_eq!(align_up_to_storage_page(1), Some(4_096));
+    assert_eq!(align_up_to_storage_page(4_096), Some(4_096));
+    assert_eq!(align_up_to_storage_page(8_192), Some(8_192));
+
+    assert!(matches!(
+        PagedKvStoreHeader::new(4_096, 4_000, 10, 2, 4, 256, 2),
+        Err(PagedKvStoreError::InvalidHeader { .. })
+    ));
+    assert!(matches!(
+        PagedKvStoreHeader::new(8_193, 8_192, 10, 2, 4, 256, 2),
+        Err(PagedKvStoreError::InvalidHeader { .. })
+    ));
+
+    let valid_page = qwen4_8kib_header().encode_page();
+    let mut bad_magic = valid_page;
+    bad_magic[0] ^= 0xFF;
+    assert!(matches!(
+        PagedKvStoreHeader::decode_page(&bad_magic),
+        Err(PagedKvStoreError::InvalidMagic)
+    ));
+
+    let mut bad_crc = valid_page;
+    bad_crc[12] ^= 0x01;
+    assert!(matches!(
+        PagedKvStoreHeader::decode_page(&bad_crc),
+        Err(PagedKvStoreError::HeaderChecksumMismatch { .. })
+    ));
+
+    let path = temp_store_path("negative");
+    let mut store = PagedKvStore::create(&path, qwen4_8kib_header()).unwrap();
+    let reader = PosixPreadPool::new(4);
+
+    let wrong_size = store.write_block_sync(
+        PagedKvBlockId {
+            layer_index: 0,
+            block_id: 0,
+        },
+        &[0_u8; 4_096],
+    );
+    assert!(matches!(
+        wrong_size,
+        Err(PagedKvStoreError::BlockPayloadSizeMismatch {
+            actual_bytes: 4_096,
+            expected_bytes: 8_192,
+        })
+    ));
+
+    let missing_fetch = ColdBlockFetch {
+        block_key: SparseKvBlockKey {
+            request_generation: 1,
+            layer_index: 3,
+            block_id: 99,
+        },
+        physical_slot_id: 0,
+    };
+    assert!(matches!(
+        store.issue_reads(&reader, &[missing_fetch]),
+        Err(PagedKvStoreError::MissingBlock {
+            layer_index: 3,
+            block_id: 99,
+        })
+    ));
+
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn should_recover_cleanly_from_partial_trailing_write_and_handle_padded_and_empty_batches() {
+    let path = temp_store_path("recovery");
+    // Non-4KiB payload (3,000 B) padded up to one 4 KiB page.
+    let aligned_bytes = align_up_to_storage_page(3_000).unwrap() as u32;
+    let header = PagedKvStoreHeader::new(3_000, aligned_bytes, 4, 1, 4, 128, 2).unwrap();
+    let reader = PosixPreadPool::new(4);
+
+    let block_id = PagedKvBlockId {
+        layer_index: 1,
+        block_id: 7,
+    };
+    let expected_payload = deterministic_block_payload(1, 7, 3_000);
+    let slot_map = {
+        let mut store = PagedKvStore::create(&path, header).unwrap();
+        store.write_block_sync(block_id, &expected_payload).unwrap();
+        let empty_pending = store.issue_reads(&reader, &[]).unwrap();
+        let empty_done = store.finish_reads(&reader, empty_pending).unwrap();
+        assert!(empty_done.payload_slices().is_empty());
+        store.block_slot_map().clone()
+    };
+
+    // Simulate a crash mid-write by appending 777 stray bytes past slot 0.
+    {
+        let mut raw_file = OpenOptions::new().append(true).open(&path).unwrap();
+        raw_file.write_all(&[0xAB_u8; 777]).unwrap();
+    }
+
+    let reopened = PagedKvStore::open_existing(&path, slot_map).unwrap();
+    let recovered_len = std::fs::metadata(&path).unwrap().len();
+    assert_eq!(
+        recovered_len,
+        (PAGED_KV_HEADER_BYTES + aligned_bytes as usize) as u64
+    );
+
+    let fetch = ColdBlockFetch {
+        block_key: SparseKvBlockKey {
+            request_generation: 1,
+            layer_index: 1,
+            block_id: 7,
+        },
+        physical_slot_id: 2,
+    };
+    let pending = reopened.issue_reads(&reader, &[fetch]).unwrap();
+    let completed = reopened.finish_reads(&reader, pending).unwrap();
+    assert_eq!(
+        completed.payload_slices(),
+        vec![expected_payload.as_slice()]
+    );
+
+    drop(reopened);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn should_concurrently_flush_and_read_64_blocks_bit_exact_with_4kib_alignment() {
+    let path = temp_store_path("concurrent64");
+    let header = qwen4_8kib_header();
+    let mut store = PagedKvStore::create(&path, header).unwrap();
+    let reader = PosixPreadPool::new(8);
+
+    let mut expected_payloads = Vec::with_capacity(64);
+    let mut fetches = Vec::with_capacity(64);
+    for block_index in 0..64_u32 {
+        let layer_index = (block_index % 10) as u16;
+        let payload = deterministic_block_payload(layer_index, block_index, 8_192);
+        let slot = store
+            .enqueue_block_flush(
+                PagedKvBlockId {
+                    layer_index,
+                    block_id: block_index,
+                },
+                payload.clone(),
+            )
+            .unwrap();
+        assert_eq!(
+            header.byte_offset_for_slot(slot).unwrap() % 4_096,
+            0,
+            "every cold KV slot must align to 4 KiB"
+        );
+        expected_payloads.push(payload);
+        fetches.push(ColdBlockFetch {
+            block_key: SparseKvBlockKey {
+                request_generation: 1,
+                layer_index,
+                block_id: block_index,
+            },
+            physical_slot_id: block_index,
+        });
+    }
+
+    // Read immediately while background flusher may still have queued items.
+    let pending_early = store.issue_reads(&reader, &fetches).unwrap();
+    let completed_early = store.finish_reads(&reader, pending_early).unwrap();
+    for (index, actual_slice) in completed_early.payload_slices().iter().enumerate() {
+        assert_eq!(*actual_slice, expected_payloads[index].as_slice());
+    }
+
+    // Drain background flusher and verify every block comes back bit-exact from SSD.
+    store.flush_background_writes().unwrap();
+    let pending_ssd = store.issue_reads(&reader, &fetches).unwrap();
+    let completed_ssd = store.finish_reads(&reader, pending_ssd).unwrap();
+    for (index, actual_slice) in completed_ssd.payload_slices().iter().enumerate() {
+        assert_eq!(*actual_slice, expected_payloads[index].as_slice());
+    }
+
+    // Verify raw file slot 0 begins at exact offset 4096.
+    let raw_file = std::fs::File::open(&path).unwrap();
+    let mut slot0_bytes = vec![0_u8; 8_192];
+    raw_file
+        .read_exact_at(&mut slot0_bytes, PAGED_KV_HEADER_BYTES as u64)
+        .unwrap();
+    assert_eq!(slot0_bytes, expected_payloads[0]);
+
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn should_coalesce_duplicate_queued_block_overwrites_and_keep_flusher_alive() {
+    let path = temp_store_path("overwrite_coalesce");
+    let header = qwen4_8kib_header();
+    let mut store = PagedKvStore::create(&path, header).unwrap();
+    let reader = PosixPreadPool::new(4);
+
+    let block_a = PagedKvBlockId {
+        layer_index: 2,
+        block_id: 5,
+    };
+    let block_b = PagedKvBlockId {
+        layer_index: 2,
+        block_id: 6,
+    };
+    let stale_payload = vec![0x11_u8; 8_192];
+    let fresh_payload = deterministic_block_payload(2, 5, 8_192);
+    let follow_up_payload = deterministic_block_payload(2, 6, 8_192);
+
+    store.enqueue_block_flush(block_a, stale_payload).unwrap();
+    store
+        .enqueue_block_flush(block_a, fresh_payload.clone())
+        .unwrap();
+    store
+        .enqueue_block_flush(block_b, follow_up_payload.clone())
+        .unwrap();
+    store.flush_background_writes().unwrap();
+
+    let fetches = [
+        ColdBlockFetch {
+            block_key: SparseKvBlockKey {
+                request_generation: 1,
+                layer_index: 2,
+                block_id: 5,
+            },
+            physical_slot_id: 0,
+        },
+        ColdBlockFetch {
+            block_key: SparseKvBlockKey {
+                request_generation: 1,
+                layer_index: 2,
+                block_id: 6,
+            },
+            physical_slot_id: 1,
+        },
+    ];
+    let pending = store.issue_reads(&reader, &fetches).unwrap();
+    let completed = store.finish_reads(&reader, pending).unwrap();
+    assert_eq!(
+        completed.payload_slices(),
+        vec![fresh_payload.as_slice(), follow_up_payload.as_slice()]
+    );
+
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}

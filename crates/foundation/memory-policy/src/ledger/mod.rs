@@ -32,6 +32,7 @@ pub mod mlx_working_buffers;
 pub mod model_shape;
 pub mod phase;
 pub mod reconciliation;
+pub mod sparse_kv_offload;
 pub mod system_wired_ceiling;
 pub mod wired_outside_mlx_window;
 
@@ -46,3 +47,8 @@ pub use mlx_working_buffers::{MlxWorkingBufferMeasurements, MlxWorkingBufferRese
 pub use model_shape::ModelMemoryShape;
 pub use phase::LedgerPhase;
 pub use reconciliation::{HeldMemory, LedgerReconciliation};
+pub use sparse_kv_offload::{
+    MINIMUM_WORKING_SET_HEADROOM_MULTIPLIER, SparseKvOffloadBudgetError,
+    SparseKvOffloadBudgetInputs, SparseKvOffloadGeometry, SparseKvRetentionMode,
+    plan_sparse_kv_offload_budget,
+};

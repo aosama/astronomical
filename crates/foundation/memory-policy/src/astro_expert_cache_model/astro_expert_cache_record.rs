@@ -59,6 +59,19 @@ pub struct LayerAstroExpertCacheSummary {
     pub held_never_used_expert_count: usize,
 }
 
+/// Cross-layer read skew across all layers that performed at least one storage
+/// read, highlighting whether one starved layer dominates decode latency.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LayerReadSkewSummary {
+    pub busiest_layer_index: usize,
+    pub busiest_layer_read_count: u64,
+    pub total_read_count: u64,
+    pub active_reading_layer_count: usize,
+    pub mean_active_layer_read_count: f64,
+    /// `busiest_layer_read_count / mean_active_layer_read_count` (`1.0` = even).
+    pub busiest_to_mean_ratio: f64,
+}
+
 /// Everything the astro expert cache did since it was created.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AstroExpertCacheRecord {
@@ -192,6 +205,46 @@ impl AstroExpertCacheRecord {
             .iter()
             .map(|layer_total| layer_total.repeat_read_count)
             .sum()
+    }
+
+    /// Quantifies layer-wise read skew: which layer performed the most storage
+    /// reads and how far above the mean active reading layer it sits.
+    #[must_use]
+    pub fn layer_read_skew_summary(&self) -> LayerReadSkewSummary {
+        let mut busiest_layer_index = 0_usize;
+        let mut busiest_layer_read_count = 0_u64;
+        let mut total_read_count = 0_u64;
+        let mut active_reading_layer_count = 0_usize;
+        for layer_total in &self.layer_totals {
+            let layer_reads = layer_total.first_read_count + layer_total.repeat_read_count;
+            if layer_reads == 0 {
+                continue;
+            }
+            active_reading_layer_count += 1;
+            total_read_count += layer_reads;
+            if layer_reads > busiest_layer_read_count {
+                busiest_layer_read_count = layer_reads;
+                busiest_layer_index = layer_total.layer_index;
+            }
+        }
+        let mean_active_layer_read_count = if active_reading_layer_count == 0 {
+            0.0
+        } else {
+            total_read_count as f64 / active_reading_layer_count as f64
+        };
+        let busiest_to_mean_ratio = if mean_active_layer_read_count > 0.0 {
+            busiest_layer_read_count as f64 / mean_active_layer_read_count
+        } else {
+            0.0
+        };
+        LayerReadSkewSummary {
+            busiest_layer_index,
+            busiest_layer_read_count,
+            total_read_count,
+            active_reading_layer_count,
+            mean_active_layer_read_count,
+            busiest_to_mean_ratio,
+        }
     }
 }
 

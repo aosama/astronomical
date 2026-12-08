@@ -7,7 +7,6 @@ use text_generation::execution_error::TextExecutionError;
 use crate::astro_decoder_state_cache::FullAttentionKeyValueState;
 use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use crate::qwen3_5_core::model::Qwen3_5ModelBase;
-use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights;
 
 use super::sparse_attention::{IndexerQueries, SubBlockIndexerKeys};
 use super::sparse_attention_gathered::should_use_gathered_sparse_attention;
@@ -25,43 +24,42 @@ pub(super) struct SparseAttentionPlan {
     pub(super) block_keys_f32_transposed: Option<MlxArray>,
 }
 
+/// Shared per-layer arguments passed from `forward_sparse_full_attention` into
+/// both full-retention and offloaded paged sparse attention execution paths.
+pub(super) struct SparseAttentionForwardContext<'a> {
+    pub(super) layer_index: usize,
+    pub(super) token_count: i32,
+    pub(super) rope_offset_tokens: i32,
+    pub(super) architecture: &'a Qwen4ExpArchitecture,
+}
+
 impl Qwen3_5ModelBase {
     /// Runs native causal SDPA on any prefix queries inside the indexer budget
-    /// and sub-blocked masked SDPA on queries past the budget, then applies
-    /// the compiled output gate and output projection.
-    #[allow(clippy::too_many_arguments)]
+    /// and sub-blocked masked SDPA on queries past the budget.
     pub(super) fn execute_split_sparse_full_attention(
         &self,
-        block_input: &MlxArray,
-        token_count: i32,
-        rope_offset_tokens: i32,
-        attention_weights: &Qwen3_5FullAttentionWeights,
+        context: &SparseAttentionForwardContext<'_>,
+        qkv: (&MlxArray, &MlxArray, &MlxArray),
         key_value_state: &mut FullAttentionKeyValueState,
         sparse_plan: &SparseAttentionPlan,
-        architecture: &Qwen4ExpArchitecture,
+        prefill_tail_warmup: Option<&mut (super::sparse_kv_offload::PrefillTailWarmupTracker, u32)>,
     ) -> Result<MlxArray, TextExecutionError> {
         let runtime = &self.runtime;
-        let inputs = self.rotated_attention_inputs(
-            block_input,
-            token_count,
-            rope_offset_tokens,
-            attention_weights,
-            None,
-        )?;
+        let (rotated_queries, rotated_keys, transposed_values) = qkv;
         let (active_keys, active_values) = self.append_rotated_tensors_to_kv_state(
             key_value_state,
-            &inputs.rotated_keys,
-            &inputs.transposed_values,
+            rotated_keys,
+            transposed_values,
         )?;
         let head_dimension = self.config.head_dimension() as i32;
         let attention_scale = (head_dimension as f32).sqrt().recip();
         let mut attended_segments = Vec::new();
         if sparse_plan.causal_query_count > 0 {
             attended_segments.push(self.causal_prefix_attention_segment(
-                &inputs.rotated_queries,
+                rotated_queries,
                 &active_keys,
                 &active_values,
-                rope_offset_tokens,
+                context.rope_offset_tokens,
                 sparse_plan.causal_query_count,
                 attention_scale,
             )?);
@@ -70,37 +68,25 @@ impl Qwen3_5ModelBase {
             .keys_state()
             .zip(key_value_state.values_state());
         self.append_sparse_sub_block_segments(
+            context.layer_index,
             &mut attended_segments,
-            &inputs.rotated_queries,
+            rotated_queries,
             (&active_keys, &active_values),
             kv_slabs,
-            rope_offset_tokens,
+            context.rope_offset_tokens,
             sparse_plan,
             attention_scale,
-            architecture,
+            context.architecture,
+            prefill_tail_warmup,
         )?;
-        let attended = if attended_segments.len() == 1 {
-            attended_segments
+        if attended_segments.len() == 1 {
+            Ok(attended_segments
                 .pop()
-                .expect("single sparse attention segment present")
+                .expect("single sparse attention segment present"))
         } else {
             let segment_refs: Vec<&MlxArray> = attended_segments.iter().collect();
-            runtime.concatenate_axis(&segment_refs, 2)?
-        };
-        let attended = runtime.reshape(
-            &runtime.transpose_axes(&attended, &[0, 2, 1, 3])?,
-            &[1, token_count, -1],
-        )?;
-        let gated = if token_count > 1 {
-            runtime.apply_compiled_attention_output_gate(
-                &self.compiled_elementwise_graphs,
-                &attended,
-                &inputs.output_gate,
-            )?
-        } else {
-            runtime.multiply(&attended, &runtime.sigmoid(&inputs.output_gate)?)?
-        };
-        self.quantized_linear(&gated, &attention_weights.output_projection)
+            Ok(runtime.concatenate_axis(&segment_refs, 2)?)
+        }
     }
 
     fn causal_prefix_attention_segment(
@@ -155,6 +141,7 @@ impl Qwen3_5ModelBase {
     #[allow(clippy::too_many_arguments)]
     fn append_sparse_sub_block_segments(
         &self,
+        layer_index: usize,
         attended_segments: &mut Vec<MlxArray>,
         rotated_queries: &MlxArray,
         active_kv: (&MlxArray, &MlxArray),
@@ -163,6 +150,10 @@ impl Qwen3_5ModelBase {
         sparse_plan: &SparseAttentionPlan,
         attention_scale: f32,
         architecture: &Qwen4ExpArchitecture,
+        mut prefill_tail_warmup: Option<&mut (
+            super::sparse_kv_offload::PrefillTailWarmupTracker,
+            u32,
+        )>,
     ) -> Result<(), TextExecutionError> {
         let total_sparse_query_count = sparse_plan.sparse_indexer_queries.token_count;
         let mut sub_block_offset = 0_i32;
@@ -170,6 +161,7 @@ impl Qwen3_5ModelBase {
             let sub_block_token_count = (total_sparse_query_count - sub_block_offset)
                 .min(SPARSE_ATTENTION_QUERY_BLOCK_TOKENS);
             attended_segments.push(self.run_one_sparse_sub_block(
+                layer_index,
                 rotated_queries,
                 active_kv,
                 kv_slabs,
@@ -179,6 +171,7 @@ impl Qwen3_5ModelBase {
                 sub_block_token_count,
                 attention_scale,
                 architecture,
+                prefill_tail_warmup.as_deref_mut(),
             )?);
             sub_block_offset += sub_block_token_count;
         }
@@ -188,6 +181,7 @@ impl Qwen3_5ModelBase {
     #[allow(clippy::too_many_arguments)]
     fn run_one_sparse_sub_block(
         &self,
+        layer_index: usize,
         rotated_queries: &MlxArray,
         active_kv: (&MlxArray, &MlxArray),
         kv_slabs: Option<(&MlxArray, &MlxArray)>,
@@ -197,9 +191,9 @@ impl Qwen3_5ModelBase {
         sub_block_token_count: i32,
         attention_scale: f32,
         architecture: &Qwen4ExpArchitecture,
+        prefill_tail_warmup: Option<&mut (super::sparse_kv_offload::PrefillTailWarmupTracker, u32)>,
     ) -> Result<MlxArray, TextExecutionError> {
         let runtime = &self.runtime;
-        let (active_keys, active_values) = active_kv;
         let total_sparse_query_count = sparse_plan.sparse_indexer_queries.token_count;
         let query_start = sparse_plan.causal_query_count + sub_block_offset;
         let query_end = query_start + sub_block_token_count;
@@ -221,6 +215,18 @@ impl Qwen3_5ModelBase {
             block_keys_f32_transposed: sub_block_keys_f32_transposed.as_ref(),
         };
         let sub_block_queries = slice_axis(runtime, rotated_queries, 2, query_start, query_end)?;
+        if let Some((tracker, total_prompt_tokens)) = prefill_tail_warmup {
+            self.record_sub_block_prefill_warmup(
+                layer_index,
+                (rope_offset_tokens + query_start) as u32,
+                sub_block_token_count as u32,
+                *total_prompt_tokens,
+                &sub_block_indexer_queries,
+                &sub_block_indexer_keys,
+                architecture,
+                tracker,
+            )?;
+        }
         let kept_block_count = architecture.indexer_selected_block_count() as i32;
         if let Some(slabs) = kv_slabs
             && should_use_in_place_sparse_attention(
@@ -240,6 +246,36 @@ impl Qwen3_5ModelBase {
         {
             return Ok(in_place_attended);
         }
+        self.run_fallback_sparse_sub_block(
+            &sub_block_queries,
+            active_kv,
+            &sub_block_indexer_queries,
+            &sub_block_indexer_keys,
+            sub_block_token_count,
+            sub_block_key_count,
+            kept_block_count,
+            compress_ratio,
+            attention_scale,
+            architecture,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_fallback_sparse_sub_block(
+        &self,
+        sub_block_queries: &MlxArray,
+        active_kv: (&MlxArray, &MlxArray),
+        sub_block_indexer_queries: &IndexerQueries,
+        sub_block_indexer_keys: &SubBlockIndexerKeys<'_>,
+        sub_block_token_count: i32,
+        sub_block_key_count: i32,
+        kept_block_count: i32,
+        compress_ratio: i32,
+        attention_scale: f32,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let runtime = &self.runtime;
+        let (active_keys, active_values) = active_kv;
         let active_sub_block_keys = slice_axis(runtime, active_keys, 2, 0, sub_block_key_count)?;
         let active_sub_block_values =
             slice_axis(runtime, active_values, 2, 0, sub_block_key_count)?;
@@ -250,29 +286,60 @@ impl Qwen3_5ModelBase {
             compress_ratio,
         ) {
             return self.run_gathered_sparse_attention(
-                &sub_block_queries,
+                sub_block_queries,
                 &active_sub_block_keys,
                 &active_sub_block_values,
-                &sub_block_indexer_queries,
-                &sub_block_indexer_keys,
+                sub_block_indexer_queries,
+                sub_block_indexer_keys,
                 sub_block_key_count,
                 attention_scale,
                 architecture,
             );
         }
         let sub_block_mask = self.selected_token_mask(
-            &sub_block_indexer_queries,
-            &sub_block_indexer_keys,
+            sub_block_indexer_queries,
+            sub_block_indexer_keys,
             sub_block_key_count,
             architecture,
         )?;
         Ok(runtime.masked_scaled_dot_product_attention(
-            &sub_block_queries,
+            sub_block_queries,
             &active_sub_block_keys,
             &active_sub_block_values,
             attention_scale,
             &sub_block_mask,
         )?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_sub_block_prefill_warmup(
+        &self,
+        layer_index: usize,
+        first_query_pos: u32,
+        sub_block_token_count: u32,
+        total_prompt_tokens: u32,
+        sub_block_indexer_queries: &IndexerQueries,
+        sub_block_indexer_keys: &SubBlockIndexerKeys<'_>,
+        architecture: &Qwen4ExpArchitecture,
+        tracker: &mut super::sparse_kv_offload::PrefillTailWarmupTracker,
+    ) -> Result<(), TextExecutionError> {
+        let window_start = total_prompt_tokens.saturating_sub(tracker.window_tokens());
+        if first_query_pos + sub_block_token_count <= window_start {
+            return Ok(());
+        }
+        let (_, complete_counts, kept_blocks, _) = self.select_sparse_blocks_for_sub_block(
+            sub_block_indexer_queries,
+            sub_block_indexer_keys,
+            architecture,
+        )?;
+        tracker.record_sub_block_from_gpu(
+            &self.runtime,
+            layer_index as u16,
+            first_query_pos,
+            total_prompt_tokens,
+            &kept_blocks,
+            &complete_counts,
+        )
     }
 }
 

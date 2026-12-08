@@ -7,7 +7,9 @@
 //! chunk is retried, and it counts toward the request's memory.
 
 use std::any::Any;
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 
 use mlx_bridge::MlxArray;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
@@ -18,6 +20,7 @@ use text_generation::execution_error::TextExecutionError;
 use super::growing_sequence::GrowingSequence;
 use super::ngram_table::{PendingNgramHostRead, PreparedNgramHostBuffers};
 use super::persistence;
+use super::sparse_kv_offload::{OffloadedSparseKvSession, PrefillTailWarmupTracker};
 
 /// One full-attention layer's indexer memory.
 pub struct IndexerLayerState {
@@ -84,6 +87,12 @@ pub struct Qwen4ExpRequestState {
     /// Full-attention decoder layer indices whose sparse-attention indexer
     /// keys persist in `astro_ssd_prompt_cache` sequence blocks.
     pub full_attention_layer_indices: Vec<usize>,
+    /// Optional active offloaded sparse `astro_decoder_state_cache` session
+    /// (global cross-layer exact-LRU pool + 4 KiB `PagedKvStore`, Design 2).
+    pub offloaded_sparse_kv: Option<Rc<RefCell<OffloadedSparseKvSession>>>,
+    /// Optional prefill-tail Top-k warm-up tracker (`(tracker, total_prompt_tokens)`)
+    /// recording the final 512 prompt tokens' selected blocks per sparse layer.
+    pub prefill_tail_warmup: Option<(PrefillTailWarmupTracker, u32)>,
 }
 
 impl Qwen4ExpRequestState {
@@ -110,6 +119,8 @@ impl Qwen4ExpRequestState {
             pending_ngram_read: None,
             ngram_layer_index,
             full_attention_layer_indices,
+            offloaded_sparse_kv: None,
+            prefill_tail_warmup: None,
         }
     }
 
@@ -156,7 +167,14 @@ impl FamilyDecoderState for Qwen4ExpRequestState {
         for storage in indexer_storage {
             key_bytes += storage.byte_count();
         }
-        u64::try_from(window_bytes + key_bytes).unwrap_or(u64::MAX)
+        let offloaded_bytes = self
+            .offloaded_sparse_kv
+            .as_ref()
+            .and_then(|session_handle| session_handle.try_borrow().ok())
+            .map_or(0, |session| session.payload_byte_count());
+        u64::try_from(window_bytes + key_bytes)
+            .unwrap_or(u64::MAX)
+            .saturating_add(offloaded_bytes)
     }
 
     fn append_evaluation_arrays<'state>(&'state self, arrays: &mut Vec<&'state MlxArray>) {
@@ -192,6 +210,8 @@ impl FamilyDecoderState for Qwen4ExpRequestState {
             pending_ngram_read: None,
             ngram_layer_index: self.ngram_layer_index,
             full_attention_layer_indices: self.full_attention_layer_indices.clone(),
+            offloaded_sparse_kv: self.offloaded_sparse_kv.clone(),
+            prefill_tail_warmup: self.prefill_tail_warmup.clone(),
         }))
     }
 

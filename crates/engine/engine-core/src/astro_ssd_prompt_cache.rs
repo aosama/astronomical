@@ -58,6 +58,7 @@ pub mod host_state_tensor;
 mod model_contract;
 mod model_contract_error;
 mod model_contract_storage_geometry;
+pub mod paged_kv_store;
 mod partial_tail_probe;
 pub mod pending_publications;
 pub mod persistent_safetensors_header;
