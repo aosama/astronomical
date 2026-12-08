@@ -23,6 +23,9 @@ struct PoolSlotEntry {
     /// Equal to `SparseKvPoolIndex::step_epoch` while pinned by the step
     /// currently being planned so eviction can never reclaim an active slot.
     pinned_epoch: u64,
+    /// Reference count of in-flight lookahead ring entries reserving this slot
+    /// across overlapping layers (`Design 3`, issue #3076).
+    inflight_pin_count: u32,
 }
 
 impl Default for PoolSlotEntry {
@@ -32,6 +35,7 @@ impl Default for PoolSlotEntry {
             prev_slot: NONE_SLOT,
             next_slot: NONE_SLOT,
             pinned_epoch: 0,
+            inflight_pin_count: 0,
         }
     }
 }
@@ -77,6 +81,7 @@ pub struct SparseKvPoolIndex {
     active_generations: HashSet<u64>,
     resident_count_by_generation: HashMap<u64, usize>,
     stale_resident_slot_count: usize,
+    inflight_pinned_slot_count: usize,
     stats: SparseKvPoolStats,
 }
 
@@ -100,6 +105,7 @@ impl SparseKvPoolIndex {
             active_generations: HashSet::new(),
             resident_count_by_generation: HashMap::new(),
             stale_resident_slot_count: 0,
+            inflight_pinned_slot_count: 0,
             stats: SparseKvPoolStats::default(),
         })
     }
@@ -107,6 +113,50 @@ impl SparseKvPoolIndex {
     #[must_use]
     pub fn capacity_slots(&self) -> usize {
         self.slots.len()
+    }
+
+    #[must_use]
+    pub fn inflight_pinned_slot_count(&self) -> usize {
+        self.inflight_pinned_slot_count
+    }
+
+    /// Pins physical slots reserved by an in-flight lookahead entry so no
+    /// intervening layer can evict them before `finish_target_layer` completes.
+    pub fn pin_physical_slots(
+        &mut self,
+        physical_slot_ids: &[u32],
+    ) -> Result<(), SparseKvPoolError> {
+        for &physical_slot_id in physical_slot_ids {
+            if (physical_slot_id as usize) >= self.slots.len() {
+                return Err(SparseKvPoolError::SlotOutOfBounds {
+                    physical_slot_id,
+                    pool_capacity_slots: self.slots.len(),
+                });
+            }
+        }
+        for &physical_slot_id in physical_slot_ids {
+            let entry = &mut self.slots[physical_slot_id as usize];
+            if entry.inflight_pin_count == 0 {
+                self.inflight_pinned_slot_count += 1;
+            }
+            entry.inflight_pin_count = entry.inflight_pin_count.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    /// Releases physical slot pins held by a consumed or cancelled lookahead entry.
+    pub fn unpin_physical_slots(&mut self, physical_slot_ids: &[u32]) {
+        for &physical_slot_id in physical_slot_ids {
+            if let Some(entry) = self.slots.get_mut(physical_slot_id as usize)
+                && entry.inflight_pin_count > 0
+            {
+                entry.inflight_pin_count -= 1;
+                if entry.inflight_pin_count == 0 {
+                    self.inflight_pinned_slot_count =
+                        self.inflight_pinned_slot_count.saturating_sub(1);
+                }
+            }
+        }
     }
 
     #[must_use]
@@ -183,12 +233,12 @@ impl SparseKvPoolIndex {
         let kept_blocks_per_row = validate_rectangular_rows(selected_blocks_by_query_row)?;
         let deduplicated = deduplicate_selected_blocks(selected_blocks_by_query_row);
         let working_set = collect_step_working_set(&deduplicated.unique_block_ids, pinned_blocks);
-        if working_set.len() > self.slots.len() {
-            return Err(SparseKvPoolError::WorkingSetExceedsPoolCapacity {
-                required_slots: working_set.len(),
-                pool_capacity_slots: self.slots.len(),
-            });
-        }
+        self.ensure_capacity_for_step(
+            request_generation,
+            layer_index,
+            &deduplicated.unique_block_ids,
+            &working_set,
+        )?;
         self.step_epoch = self.step_epoch.saturating_add(1);
         let current_epoch = self.step_epoch;
         self.pin_resident_working_set(request_generation, layer_index, &working_set, current_epoch);
@@ -242,6 +292,51 @@ impl SparseKvPoolIndex {
     fn ensure_active_generation(&self, request_generation: u64) -> Result<(), SparseKvPoolError> {
         if !self.active_generations.contains(&request_generation) {
             return Err(SparseKvPoolError::InactiveRequestGeneration { request_generation });
+        }
+        Ok(())
+    }
+
+    fn ensure_capacity_for_step(
+        &self,
+        request_generation: u64,
+        layer_index: u16,
+        unique_selected_blocks: &[u32],
+        working_set: &[u32],
+    ) -> Result<(), SparseKvPoolError> {
+        let mut resident_unpinned_in_working_set = 0_usize;
+        for &block_id in working_set {
+            let block_key = SparseKvBlockKey {
+                request_generation,
+                layer_index,
+                block_id,
+            };
+            if let Some(&slot_id) = self.key_to_slot.get(&block_key)
+                && self.slots[slot_id as usize].inflight_pin_count == 0
+            {
+                resident_unpinned_in_working_set += 1;
+            }
+        }
+        let mut miss_count = 0_usize;
+        for &block_id in unique_selected_blocks {
+            let block_key = SparseKvBlockKey {
+                request_generation,
+                layer_index,
+                block_id,
+            };
+            if !self.key_to_slot.contains_key(&block_key) {
+                miss_count += 1;
+            }
+        }
+        let required_slots = working_set.len().max(
+            self.inflight_pinned_slot_count
+                .saturating_add(resident_unpinned_in_working_set)
+                .saturating_add(miss_count),
+        );
+        if required_slots > self.slots.len() {
+            return Err(SparseKvPoolError::WorkingSetExceedsPoolCapacity {
+                required_slots,
+                pool_capacity_slots: self.slots.len(),
+            });
         }
         Ok(())
     }
@@ -312,7 +407,7 @@ impl SparseKvPoolIndex {
         let prefer_stale_scan = self.stale_resident_slot_count > 0;
         while cursor != NONE_SLOT {
             let entry = self.slots[cursor as usize];
-            if entry.pinned_epoch != self.step_epoch {
+            if entry.pinned_epoch != self.step_epoch && entry.inflight_pin_count == 0 {
                 if !prefer_stale_scan {
                     return Ok(self.reclaim_slot(cursor, false));
                 }

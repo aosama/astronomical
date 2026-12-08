@@ -287,4 +287,238 @@ mod direct_mlx_slab_tests {
             }
         );
     }
+
+    fn build_shared_kv_reference_and_store(
+        runtime: &MlxRuntime,
+        tokens_per_block: i32,
+        total_dim: i32,
+        block_count: usize,
+        block_bytes: usize,
+    ) -> (
+        mlx_bridge::MlxArray,
+        tempfile::TempDir,
+        crate::astro_ssd_prompt_cache::paged_kv_store::PagedKvStore,
+    ) {
+        use crate::astro_ssd_prompt_cache::paged_kv_store::{
+            PagedKvBlockId, PagedKvStore, PagedKvStoreHeader,
+        };
+
+        let elems_per_block = (tokens_per_block * total_dim) as usize;
+        let mut all_blocks_f32 = Vec::with_capacity(block_count * elems_per_block);
+        for elem_idx in 0..(block_count * elems_per_block) {
+            all_blocks_f32.push(((elem_idx as f32) * 0.037).sin() * 0.6);
+        }
+        let reference_pool = runtime
+            .astype(
+                &runtime
+                    .array_from_f32(
+                        &all_blocks_f32,
+                        &[block_count as i32, tokens_per_block, total_dim],
+                    )
+                    .unwrap(),
+                MlxDtype::BFloat16,
+            )
+            .unwrap();
+        runtime.evaluate_arrays(&[&reference_pool]).unwrap();
+        let ref_bytes = RetainedEvaluatedArray::retain_from(&reference_pool).unwrap();
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let header = PagedKvStoreHeader::new(
+            block_bytes as u32,
+            block_bytes as u32,
+            4,
+            1,
+            tokens_per_block as u32,
+            total_dim as u32,
+            2,
+        )
+        .expect("header");
+        let mut store = PagedKvStore::create(dir.path().join("shared_kv.kv"), header).unwrap();
+        for block_id in 0..block_count {
+            let start = block_id * block_bytes;
+            store
+                .write_block_sync(
+                    PagedKvBlockId {
+                        layer_index: 2,
+                        block_id: block_id as u32,
+                    },
+                    &ref_bytes.as_bytes()[start..start + block_bytes],
+                )
+                .unwrap();
+        }
+        (reference_pool, dir, store)
+    }
+
+    fn run_shared_kv_sdpa_to_f32(
+        runtime: &MlxRuntime,
+        kernels: &model_primitives::SharedKvSparseSdpaKernels,
+        queries: &mlx_bridge::MlxArray,
+        pool: &mlx_bridge::MlxArray,
+        kept_slots: &[u32],
+        total_dim: i32,
+        rope_dim: i32,
+    ) -> Vec<f32> {
+        use model_primitives::{SharedKvSparseSdpaInputs, shared_kv_sparse_sdpa_paged};
+
+        let tail = runtime
+            .zeros(&[1, 1, total_dim], MlxDtype::BFloat16)
+            .unwrap();
+        let tail_counts = runtime.array_from_i32(&[0], &[1]).unwrap();
+        let tail_offsets = runtime.array_from_i32(&[0], &[1]).unwrap();
+        let slots_arr = runtime
+            .array_from_u32(kept_slots, &[1, 1, kept_slots.len() as i32])
+            .unwrap();
+        let out = shared_kv_sparse_sdpa_paged(
+            runtime,
+            kernels,
+            &SharedKvSparseSdpaInputs {
+                queries,
+                shared_kv_pool: pool,
+                tail_shared_kv_slab: &tail,
+                kept_physical_slots: &slots_arr,
+                tail_counts: &tail_counts,
+                tail_offsets: &tail_offsets,
+                rope_dim,
+                attention_scale: 1.0_f32 / (total_dim as f32).sqrt(),
+            },
+        )
+        .unwrap();
+        runtime
+            .array_to_vec_f32(&runtime.astype(&out, MlxDtype::Float32).unwrap())
+            .unwrap()
+    }
+
+    fn hydrate_layer_via_lookahead_ring(
+        runtime: &MlxRuntime,
+        store: &crate::astro_ssd_prompt_cache::paged_kv_store::PagedKvStore,
+        lookahead_layers: u8,
+        selected_blocks: &[u32],
+        tokens_per_block: i32,
+        total_dim: i32,
+    ) -> (SparseKvPoolSlabs, Vec<u32>) {
+        use crate::astro_decoder_state_cache::sparse_kv_pool::{
+            LookaheadLayerRequest, LookaheadSparseReadRing, SparseKvPoolIndex,
+        };
+        use crate::async_storage_io::PosixPreadPool;
+
+        let reader = PosixPreadPool::new(4);
+        let mut pool_index = SparseKvPoolIndex::new(8).unwrap();
+        let generation = pool_index.allocate_request_generation();
+        let mut ring = LookaheadSparseReadRing::new(lookahead_layers);
+        let rows = [selected_blocks];
+        let request = LookaheadLayerRequest {
+            target_layer_index: 2,
+            request_generation: generation,
+            selected_blocks_by_query_row: &rows,
+            pinned_blocks: &[],
+        };
+        let misses = ring
+            .issue_lookahead_layer(&request, &mut pool_index, store, &reader)
+            .unwrap();
+        assert_eq!(misses, selected_blocks.len());
+        let completed = ring
+            .finish_target_layer(2, &mut pool_index, store, &reader)
+            .unwrap();
+        let mut slabs = SparseKvPoolSlabs::allocate(
+            runtime,
+            8,
+            SparseKvSlabLayout::SharedRoPeSplit {
+                tokens_per_block,
+                shared_dim: total_dim,
+                dtype: MlxDtype::BFloat16,
+            },
+        )
+        .unwrap();
+        let read = completed.completed_read.expect("cold read");
+        slabs
+            .install_completed_misses(runtime, read.fetches(), &read.payload_slices())
+            .unwrap();
+        (slabs, completed.planned_slots.physical_slot_table)
+    }
+
+    #[test]
+    #[file_serial]
+    #[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+    fn should_hydrate_shared_rope_split_blocks_via_lookahead_ring_and_match_in_memory_sdpa() {
+        use model_primitives::SharedKvSparseSdpaKernels;
+
+        use crate::sparse_attention_spec::{
+            SparseAttentionArchitectureSpec, SparseKvPayloadLayout,
+        };
+
+        let spec = SparseAttentionArchitectureSpec::mflashkv_msa2_reference();
+        spec.validate().expect("msa2 spec valid");
+        let SparseKvPayloadLayout::SharedRoPeSplit {
+            total_dim,
+            rope_dim,
+            ..
+        } = spec.kv_layout
+        else {
+            panic!("expected SharedRoPeSplit");
+        };
+        let tokens_per_block = spec.tokens_per_block as i32;
+        let total_dim_i32 = total_dim as i32;
+        let rope_dim_i32 = rope_dim as i32;
+        let block_bytes = spec.kv_bytes_per_block(2).expect("BF16 bytes");
+        assert_eq!(block_bytes, 8_192);
+
+        let runtime = MlxRuntime::initialize(
+            MlxMemoryLimits::new(1024 * 1024 * 1024, 256 * 1024 * 1024).unwrap(),
+        )
+        .expect("direct MLX runtime initializes");
+        let sdpa_kernels = SharedKvSparseSdpaKernels::declare().expect("declare kernel");
+        let (reference_pool, _dir, store) = build_shared_kv_reference_and_store(
+            &runtime,
+            tokens_per_block,
+            total_dim_i32,
+            4,
+            block_bytes,
+        );
+        let selected_blocks = [3_u32, 1, 0];
+        let (slabs, physical_slots) = hydrate_layer_via_lookahead_ring(
+            &runtime,
+            &store,
+            spec.lookahead_layers,
+            &selected_blocks,
+            tokens_per_block,
+            total_dim_i32,
+        );
+
+        let query_len = 4 * total_dim_i32 as usize;
+        let mut query_f32 = Vec::with_capacity(query_len);
+        for element_index in 0..query_len {
+            query_f32.push(((element_index as f32) * 0.11).cos() * 0.5);
+        }
+        let queries = runtime
+            .astype(
+                &runtime
+                    .array_from_f32(&query_f32, &[1, 4, 1, total_dim_i32])
+                    .unwrap(),
+                MlxDtype::BFloat16,
+            )
+            .unwrap();
+
+        let ref_vec = run_shared_kv_sdpa_to_f32(
+            &runtime,
+            &sdpa_kernels,
+            &queries,
+            &reference_pool,
+            &selected_blocks,
+            total_dim_i32,
+            rope_dim_i32,
+        );
+        let offloaded_vec = run_shared_kv_sdpa_to_f32(
+            &runtime,
+            &sdpa_kernels,
+            &queries,
+            slabs.key_pool(),
+            &physical_slots,
+            total_dim_i32,
+            rope_dim_i32,
+        );
+        assert_eq!(
+            ref_vec, offloaded_vec,
+            "lookahead hydrated shared-KV SDPA must be bit-exact"
+        );
+    }
 }

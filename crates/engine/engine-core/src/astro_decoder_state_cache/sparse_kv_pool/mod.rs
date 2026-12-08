@@ -7,6 +7,7 @@
 //! evicted slots in place with zero `mlx_buffer_cache` growth.
 
 mod index;
+mod lookahead_ring;
 #[cfg(feature = "direct-mlx")]
 mod slabs;
 mod types;
@@ -15,6 +16,10 @@ mod types;
 mod tests;
 
 pub use index::{SparseKvPoolIndex, deduplicate_selected_blocks};
+pub use lookahead_ring::{
+    LookaheadLayerRequest, LookaheadReadRingError, LookaheadSparseReadRing,
+    LookaheadStepCompletion, PreparedSparseLayerReadSet,
+};
 #[cfg(feature = "direct-mlx")]
 pub use slabs::{SparseKvPoolSlabs, SparseKvSlabLayout};
 pub use types::{
