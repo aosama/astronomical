@@ -44,11 +44,7 @@ impl AstroDecoderStateCacheLayout {
             |maximum_tensor_payload_bytes, persisted_tensor_layout| {
                 let tensor_payload_bytes = persisted_tensor_layout
                     .tensor_layout()
-                    .sequence_payload_byte_count_per_token()?
-                    .checked_mul(sequence_token_count)
-                    .ok_or(
-                        AstroDecoderStateCacheLayoutError::SequenceTensorPayloadByteCountOverflow,
-                    )?;
+                    .sequence_payload_byte_count_for_tokens(sequence_token_count)?;
                 Ok(maximum_tensor_payload_bytes.max(tensor_payload_bytes))
             },
         )
@@ -63,10 +59,20 @@ impl AstroDecoderStateCacheLayout {
         &self,
         sequence_block_token_count: usize,
     ) -> Result<usize, AstroDecoderStateCacheLayoutError> {
-        let sequence_source_bytes = self
-            .sequence_state_payload_byte_count_per_token()?
-            .checked_mul(sequence_block_token_count)
-            .ok_or(AstroDecoderStateCacheLayoutError::SequenceTensorPayloadByteCountOverflow)?;
+        let sequence_source_bytes = self.sequence_tensor_layouts().iter().try_fold(
+            0_usize,
+            |total_sequence_bytes, persisted_tensor_layout| {
+                total_sequence_bytes
+                    .checked_add(
+                        persisted_tensor_layout
+                            .tensor_layout()
+                            .sequence_payload_byte_count_for_tokens(sequence_block_token_count)?,
+                    )
+                    .ok_or(
+                        AstroDecoderStateCacheLayoutError::SequenceTensorPayloadByteCountOverflow,
+                    )
+            },
+        )?;
         let boundary_source_bytes = self.boundary_snapshot_payload_byte_count()?;
         Ok(sequence_source_bytes.max(boundary_source_bytes))
     }
@@ -120,8 +126,11 @@ fn checked_layer_persistence_alignment(
         AstroDecoderStateCacheLayerLayout::RotatingWindowAttention { .. } => {
             Ok(current_alignment_token_count)
         }
-        AstroDecoderStateCacheLayerLayout::SequenceTensor { .. } => {
-            Ok(current_alignment_token_count)
+        AstroDecoderStateCacheLayerLayout::SequenceTensor { tensor } => {
+            checked_least_common_multiple(
+                current_alignment_token_count,
+                tensor.tokens_per_sequence_element(),
+            )
         }
         AstroDecoderStateCacheLayerLayout::RecurrentTensor { .. } => {
             Ok(current_alignment_token_count)

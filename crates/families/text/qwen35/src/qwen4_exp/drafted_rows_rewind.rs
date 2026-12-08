@@ -6,8 +6,9 @@
 //! target refuses a draft, the rows from there on must leave the state
 //! again without running the kept rows a second time:
 //!
-//! - the indexer's keys only lower their row count, and a block key that
-//!   averaged a refused row is dropped with it;
+//! - each full-attention indexer truncates `block_keys` to the kept complete
+//!   blocks and slices the surviving `0..compress_ratio` tail keys out of the
+//!   drafted forward's retained `[tail_before, forwarded_rows]` raw-key window;
 //! - the n-gram history is hashed again from the history before the forward
 //!   and the kept token ids, on the host;
 //! - the n-gram layer's convolution window is the rows before the forward
@@ -42,6 +43,14 @@ impl Qwen4ExpRequestState {
         rows: KeptDraftedRows,
     ) -> Result<(), TextExecutionError> {
         let drafted_convolution_input = self.last_drafted_convolution_input.take();
+        let drafted_indexer_windows: Vec<Option<MlxArray>> = self
+            .indexer_by_layer
+            .iter_mut()
+            .map(|slot| {
+                slot.as_mut()
+                    .and_then(|indexer| indexer.last_drafted_tail_window.take())
+            })
+            .collect();
         if rows.kept_row_count < 1 || rows.kept_row_count > rows.forwarded_row_count {
             return Err(TextExecutionError::InvalidInput {
                 description: "a drafted block keeps at least its first row and at most all of them",
@@ -59,15 +68,86 @@ impl Qwen4ExpRequestState {
         )?;
         self.ngram_context = kept_ngram_context;
         let dropped_row_count = rows.forwarded_row_count - rows.kept_row_count;
-        for indexer in self.indexer_by_layer.iter_mut().flatten() {
-            let kept_key_count = indexer.keys.used_rows() - dropped_row_count;
-            indexer.keys.truncate_rows(kept_key_count);
-            if let Some(block_keys) = indexer.block_keys.as_mut() {
-                block_keys.truncate_rows(kept_key_count / rows.tokens_per_indexer_block.max(1));
+        let compress_ratio = rows.tokens_per_indexer_block.max(1);
+        for (slot, drafted_tail_window) in self
+            .indexer_by_layer
+            .iter_mut()
+            .zip(drafted_indexer_windows)
+        {
+            if let Some(indexer) = slot.as_mut() {
+                rewind_indexer_layer(
+                    runtime,
+                    indexer,
+                    drafted_tail_window.as_ref(),
+                    rows.forwarded_row_count,
+                    dropped_row_count,
+                    compress_ratio,
+                )?;
             }
         }
         Ok(())
     }
+}
+
+/// Rewinds one eagerly-folded indexer layer back to `total_after -
+/// dropped_row_count`, truncating completed blocks in-place and restoring the
+/// `0..compress_ratio` uncompleted tail from the drafted forward's retained
+/// `[tail_before, forwarded_rows]` raw-key window.
+fn rewind_indexer_layer(
+    runtime: &MlxRuntime,
+    indexer: &mut super::request_state::IndexerLayerState,
+    drafted_tail_window: Option<&MlxArray>,
+    forwarded_row_count: i32,
+    dropped_row_count: i32,
+    compress_ratio: i32,
+) -> Result<(), TextExecutionError> {
+    let total_after = indexer.total_token_count;
+    let total_before = total_after - forwarded_row_count;
+    let kept_total_tokens = total_after - dropped_row_count;
+    if total_before < 0 || kept_total_tokens < 0 {
+        return Err(TextExecutionError::InvalidInput {
+            description: "rewound indexer token count must not be negative",
+        });
+    }
+    let blocks_before = total_before / compress_ratio;
+    let tail_before = total_before % compress_ratio;
+    let kept_complete_blocks = kept_total_tokens / compress_ratio;
+    let kept_tail_count = kept_total_tokens % compress_ratio;
+    indexer.block_keys.truncate_rows(kept_complete_blocks);
+    if kept_tail_count > 0 {
+        let tail_window = drafted_tail_window.ok_or(TextExecutionError::InvalidInput {
+            description: "missing retained indexer tail window for drafted row rewind",
+        })?;
+        let head_dimension = indexer.tail_keys.shape()[2];
+        let expected_window_length = tail_before + forwarded_row_count;
+        let window_shape = tail_window.shape();
+        if window_shape.len() != 3
+            || window_shape[0] != 1
+            || window_shape[1] != expected_window_length
+            || window_shape[2] != head_dimension
+        {
+            return Err(TextExecutionError::InvalidInput {
+                description: "retained indexer tail window shape does not match the drafted block",
+            });
+        }
+        let local_start = (kept_complete_blocks - blocks_before) * compress_ratio;
+        let rewound_tail = runtime.slice(
+            tail_window,
+            &[0, local_start, 0],
+            &[1, local_start + kept_tail_count, head_dimension],
+            &[1, 1, 1],
+        )?;
+        indexer.tail_keys = runtime.slice_update(
+            &indexer.tail_keys,
+            &rewound_tail,
+            &[0, 0, 0],
+            &[1, kept_tail_count, head_dimension],
+            &[1, 1, 1],
+        )?;
+    }
+    indexer.tail_token_count = kept_tail_count;
+    indexer.total_token_count = kept_total_tokens;
+    Ok(())
 }
 
 /// The convolution window after the kept rows: when the forward retained its

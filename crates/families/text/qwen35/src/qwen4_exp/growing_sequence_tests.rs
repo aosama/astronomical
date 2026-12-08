@@ -58,3 +58,41 @@ fn should_keep_rows_in_order_across_a_step_boundary() {
     assert_eq!(used[2], 5.0);
     assert_eq!(*used.last().expect("one row at least"), 9.0);
 }
+
+#[test]
+#[file_serial]
+fn should_start_empty_ignore_zero_row_appends_and_slice_rows() {
+    let runtime = test_runtime();
+    let mut sequence =
+        GrowingSequence::empty(&runtime, &[1, 1, 0, 2], mlx_bridge::MlxDtype::Float32, 2)
+            .expect("empty sequence");
+    assert_eq!(sequence.used_rows(), 0);
+    assert_eq!(
+        sequence.storage().shape(),
+        vec![1, 1, SEQUENCE_GROWTH_ROWS, 2]
+    );
+
+    let zero_rows = runtime
+        .zeros(&[1, 1, 0, 2], mlx_bridge::MlxDtype::Float32)
+        .expect("zero rows");
+    sequence.append(&runtime, &zero_rows).expect("zero append");
+    assert_eq!(sequence.used_rows(), 0);
+
+    let three_blocks = runtime
+        .array_from_f32(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[1, 1, 3, 2])
+        .expect("three blocks");
+    sequence
+        .append(&runtime, &three_blocks)
+        .expect("append three");
+    assert_eq!(sequence.used_rows(), 3);
+
+    let middle = sequence
+        .slice_rows(&runtime, 1, 3)
+        .expect("slice 1..3")
+        .to_vec_f32()
+        .expect("middle vec");
+    assert_eq!(middle, vec![3.0, 4.0, 5.0, 6.0]);
+
+    let empty_slice = sequence.slice_rows(&runtime, 2, 2).expect("empty slice");
+    assert_eq!(empty_slice.shape(), vec![1, 1, 0, 2]);
+}

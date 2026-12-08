@@ -22,8 +22,16 @@ use crate::qwen3_5_core::model_math::mtp_head_kind::{
 };
 use crate::qwen3_5_text::model::Qwen3_5Model;
 use crate::qwen3_5_text::model::qwen3_5_mtp_head::{MtpHeadFeedForward, MtpHeadInputs};
-use crate::qwen4_exp::request_state::IndexerLayerState;
+use crate::qwen4_exp::request_state::{IndexerLayerState, IndexerTailSnapshot};
 use crate::{FullAttentionKeyValueState, PerformanceAttribution};
+
+/// Exact pre-round checkpoint of `MtpHeadState`: its row count plus the fixed
+/// 1 KiB indexer tail buffer handle so rolling back a draft round restores the
+/// uncompleted tail in O(1) without keeping raw keys for completed blocks.
+pub struct MtpHeadRoundCheckpoint {
+    row_count: i32,
+    indexer_tail: Option<IndexerTailSnapshot>,
+}
 
 /// One request's memory of the head: what its attention has seen.
 pub struct MtpHeadState {
@@ -47,19 +55,38 @@ impl MtpHeadState {
         self.key_value_state.offset_tokens()
     }
 
-    /// Forgets every row after the first `kept_row_count`: the rows a draft
-    /// added on the head's own guesses, before the target's lanes for the
-    /// kept tokens replace them.
-    pub fn truncate_rows(
+    /// Captures the pre-round row count and fixed indexer tail handle before
+    /// the head drafts speculative rows.
+    pub fn checkpoint_for_round(&self) -> Result<MtpHeadRoundCheckpoint, MlxRuntimeError> {
+        Ok(MtpHeadRoundCheckpoint {
+            row_count: self.row_count(),
+            indexer_tail: self
+                .indexer_state
+                .as_ref()
+                .map(IndexerLayerState::tail_snapshot)
+                .transpose()?,
+        })
+    }
+
+    /// Rolls the head back to `checkpoint`: drops every row the draft added on
+    /// the head's own guesses before the target's lanes for the kept tokens
+    /// replace them.
+    pub fn restore_to_round_checkpoint(
         &mut self,
-        kept_row_count: i32,
+        checkpoint: MtpHeadRoundCheckpoint,
         tokens_per_indexer_block: i32,
     ) -> Result<(), MlxRuntimeError> {
-        self.key_value_state.truncate_to_offset(kept_row_count)?;
+        self.key_value_state
+            .truncate_to_offset(checkpoint.row_count)?;
         if let Some(indexer_state) = self.indexer_state.as_mut() {
-            indexer_state.keys.truncate_rows(kept_row_count);
-            if let Some(block_keys) = indexer_state.block_keys.as_mut() {
-                block_keys.truncate_rows(kept_row_count / tokens_per_indexer_block.max(1));
+            if let Some(tail_snapshot) = checkpoint.indexer_tail {
+                indexer_state.restore_tail_snapshot(
+                    checkpoint.row_count,
+                    tokens_per_indexer_block,
+                    tail_snapshot,
+                );
+            } else if checkpoint.row_count == 0 {
+                self.indexer_state = None;
             }
         }
         Ok(())
@@ -70,10 +97,7 @@ impl MtpHeadState {
         arrays.extend(self.key_value_state.keys_state());
         arrays.extend(self.key_value_state.values_state());
         if let Some(indexer_state) = &self.indexer_state {
-            arrays.push(indexer_state.keys.storage());
-            if let Some(block_keys) = &indexer_state.block_keys {
-                arrays.push(block_keys.storage());
-            }
+            indexer_state.append_storage(arrays);
         }
     }
 }
@@ -444,5 +468,95 @@ mod mtp_head_tests {
             mtp_adaptive_depth_bounds_for_head_kind(Some(4), Some(MtpHeadKind::FlashNext)),
             Some((4, 4, true))
         );
+    }
+
+    #[test]
+    #[serial_test::file_serial]
+    fn should_restore_mtp_head_indexer_blocks_and_tail_from_round_checkpoint() {
+        let runtime = model_primitives::synthetic_weights_test_support::initialize_test_runtime();
+        let mut head_state = super::MtpHeadState::empty(256).expect("empty head state");
+        let empty_checkpoint = head_state.checkpoint_for_round().expect("empty checkpoint");
+        let initial_blocks = runtime
+            .array_from_f32(&[1.0, 2.0, 3.0, 4.0], &[1, 1, 2, 2])
+            .expect("blocks");
+        let initial_tail = runtime
+            .array_from_f32(&[10.0, 11.0, 12.0, 13.0, 0.0, 0.0, 0.0, 0.0], &[1, 4, 2])
+            .expect("tail");
+        head_state.indexer_state = Some(crate::qwen4_exp::request_state::IndexerLayerState {
+            block_keys: crate::qwen4_exp::growing_sequence::GrowingSequence::starting_with(
+                &runtime,
+                &initial_blocks,
+                2,
+            )
+            .expect("growing blocks"),
+            tail_keys: initial_tail,
+            tail_token_count: 2,
+            total_token_count: 10,
+            last_drafted_tail_window: None,
+        });
+        head_state
+            .key_value_state
+            .update_and_fetch(
+                &runtime,
+                &runtime
+                    .zeros(&[1, 1, 10, 2], mlx_bridge::MlxDtype::Float32)
+                    .expect("k"),
+                &runtime
+                    .zeros(&[1, 1, 10, 2], mlx_bridge::MlxDtype::Float32)
+                    .expect("v"),
+                0,
+            )
+            .expect("seed kv");
+
+        let pre_round_checkpoint = head_state
+            .checkpoint_for_round()
+            .expect("pre-round checkpoint");
+        // Simulate drafting 3 tokens crossing a block boundary: 10 -> 13 rows (3 blocks, 1 tail).
+        let drafted_block = runtime
+            .array_from_f32(&[5.0, 6.0], &[1, 1, 1, 2])
+            .expect("drafted block");
+        let indexer = head_state.indexer_state.as_mut().expect("indexer");
+        indexer
+            .block_keys
+            .append(&runtime, &drafted_block)
+            .expect("append drafted block");
+        indexer.tail_keys = runtime
+            .array_from_f32(&[99.0, 98.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], &[1, 4, 2])
+            .expect("drafted tail");
+        indexer.tail_token_count = 1;
+        indexer.total_token_count = 13;
+        head_state
+            .key_value_state
+            .update_and_fetch(
+                &runtime,
+                &runtime
+                    .zeros(&[1, 1, 3, 2], mlx_bridge::MlxDtype::Float32)
+                    .expect("dk"),
+                &runtime
+                    .zeros(&[1, 1, 3, 2], mlx_bridge::MlxDtype::Float32)
+                    .expect("dv"),
+                10,
+            )
+            .expect("append draft kv");
+
+        head_state
+            .restore_to_round_checkpoint(pre_round_checkpoint, 4)
+            .expect("restore pre-round checkpoint");
+        assert_eq!(head_state.row_count(), 10);
+        let restored = head_state.indexer_state.as_ref().expect("restored indexer");
+        assert_eq!(restored.block_keys.used_rows(), 2);
+        assert_eq!(restored.tail_token_count, 2);
+        assert_eq!(restored.total_token_count, 10);
+        assert_eq!(
+            &restored.tail_keys.to_vec_f32().expect("tail vec")[..4],
+            &[10.0, 11.0, 12.0, 13.0]
+        );
+
+        // Edge case: rolling back to a zero-row empty checkpoint drops indexer state.
+        head_state
+            .restore_to_round_checkpoint(empty_checkpoint, 4)
+            .expect("restore empty checkpoint");
+        assert_eq!(head_state.row_count(), 0);
+        assert!(head_state.indexer_state.is_none());
     }
 }

@@ -36,6 +36,8 @@ pub mod sparse_attention;
 #[cfg(feature = "direct-mlx")]
 mod sparse_attention_gathered;
 #[cfg(feature = "direct-mlx")]
+mod sparse_attention_indexer_folding;
+#[cfg(feature = "direct-mlx")]
 pub mod sparse_attention_kernels;
 #[cfg(feature = "direct-mlx")]
 pub mod sparse_attention_paged_kernels;

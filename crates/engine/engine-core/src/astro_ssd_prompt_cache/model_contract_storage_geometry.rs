@@ -102,19 +102,14 @@ fn tensor_storage_geometry(
         .enumerate()
         .map(|(dimension_index, dimension)| {
             if tensor_layout.sequence_axis() == Some(dimension_index) {
-                block_token_count
+                tensor_layout.sequence_element_count_for_tokens(block_token_count)
             } else {
                 *dimension
             }
         })
         .collect::<Vec<_>>();
     let payload_bytes = if tensor_layout.sequence_axis().is_some() {
-        tensor_layout
-            .sequence_payload_byte_count_per_token()?
-            .checked_mul(block_token_count)
-            .ok_or(
-                crate::AstroDecoderStateCacheLayoutError::SequenceTensorPayloadByteCountOverflow,
-            )?
+        tensor_layout.sequence_payload_byte_count_for_tokens(block_token_count)?
     } else {
         tensor_layout.fixed_payload_byte_count()?
     };

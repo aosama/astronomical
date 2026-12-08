@@ -401,6 +401,8 @@ fn update_tensor_layout_fingerprint(
         );
         fingerprint_digest
             .update((tensor_layout.sequence_axis().unwrap_or(usize::MAX) as u64).to_be_bytes());
+        fingerprint_digest
+            .update((tensor_layout.tokens_per_sequence_element() as u64).to_be_bytes());
         fingerprint_digest.update((tensor_layout.dimensions().len() as u64).to_be_bytes());
         for tensor_dimension in tensor_layout.dimensions() {
             fingerprint_digest.update((*tensor_dimension as u64).to_be_bytes());

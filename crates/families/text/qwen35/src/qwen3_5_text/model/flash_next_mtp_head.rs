@@ -159,6 +159,7 @@ impl Qwen3_5Model {
             &mut head_state.key_value_state,
             &mut head_state.indexer_state,
             architecture,
+            crate::qwen4_exp::sparse_attention::SparseAttentionIndexerForwardOptions::plain(0),
         )?;
         // Attention has already recorded every kept row into `head_state`. The
         // remaining single-layer head math (MoE, write-back, final mixer, draft

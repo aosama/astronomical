@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
-use mlx_bridge::MlxArray;
+use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 use text_generation::RequestDecoderStateStack;
 use text_generation::decoder_state::family_decoder_state::FamilyDecoderState;
@@ -22,31 +22,130 @@ use super::ngram_table::{PendingNgramHostRead, PreparedNgramHostBuffers};
 use super::persistence;
 use super::sparse_kv_offload::{OffloadedSparseKvSession, PrefillTailWarmupTracker};
 
-/// One full-attention layer's indexer memory.
+/// Default `indexer_compress_ratio` used when a test constructs a minimal
+/// `Qwen4ExpRequestState` without a full model configuration.
+const DEFAULT_INDEXER_COMPRESS_RATIO: usize = 4;
+
+/// Compact pre-round snapshot of an indexer layer's uncompleted tail buffer
+/// (`[1, compress_ratio, d]` handle + valid count), used by `MtpHeadState` to
+/// roll back a draft round without retaining raw keys for completed blocks.
+pub struct IndexerTailSnapshot {
+    pub tail_keys: MlxArray,
+    pub tail_token_count: i32,
+}
+
+/// One full-attention layer's sparse-attention indexer memory.
+///
+/// Completed `compress_ratio`-token blocks are folded eagerly into
+/// `block_keys`, leaving only the `0..compress_ratio` uncompleted tail raw keys
+/// in the fixed-shape `tail_keys` buffer. Trimming completed raw keys cuts live
+/// indexer memory by 5x (`320 -> 64 B/token/layer`) while updating `tail_keys`
+/// in-place via `slice_update` keeps per-token `mlx_buffer_cache` usage flat.
 pub struct IndexerLayerState {
-    /// Raw indexer keys of every token so far, `[1, tokens, d]`.
-    pub keys: GrowingSequence,
-    /// Normalized, rotated mean keys of the complete blocks computed so
-    /// far, `[1, 1, blocks, d]`; only built once a query passes the budget.
-    pub block_keys: Option<GrowingSequence>,
+    /// Normalized, rotated mean keys of every completed block,
+    /// `[1, 1, complete_blocks, d]`, growing along axis 2 in 256-block steps.
+    pub block_keys: GrowingSequence,
+    /// Fixed-shape `[1, compress_ratio, d]` scratch buffer whose slots
+    /// `0..tail_token_count` hold the raw keys of the unfinished final block.
+    pub tail_keys: MlxArray,
+    /// Number of valid raw tail keys currently stored in `tail_keys`
+    /// (`0..compress_ratio`).
+    pub tail_token_count: i32,
+    /// Total tokens committed to this indexer layer
+    /// (`block_keys.used_rows() * compress_ratio + tail_token_count`).
+    pub total_token_count: i32,
+    /// Full `[1, tail_before + forwarded_rows, d]` raw-key window kept only
+    /// during a drafted verification forward so partial acceptance can recover
+    /// the exact uncompleted tail for any `kept_row_count`. Cleared right after
+    /// rewind and never kept across snapshots.
+    pub last_drafted_tail_window: Option<MlxArray>,
 }
 
 impl IndexerLayerState {
-    fn retained(&self) -> Result<Self, MlxRuntimeError> {
+    /// Allocates an empty indexer layer state with pre-allocated block capacity
+    /// and a fixed-shape zeroed tail buffer.
+    pub fn empty(
+        runtime: &MlxRuntime,
+        compress_ratio: i32,
+        head_dimension: i32,
+        dtype: MlxDtype,
+    ) -> Result<Self, TextExecutionError> {
+        let block_keys = GrowingSequence::empty(runtime, &[1, 1, 0, head_dimension], dtype, 2)?;
+        let tail_keys = runtime.zeros(&[1, compress_ratio, head_dimension], dtype)?;
         Ok(Self {
-            keys: self.keys.retained()?,
-            block_keys: self
-                .block_keys
-                .as_ref()
-                .map(GrowingSequence::retained)
-                .transpose()?,
+            block_keys,
+            tail_keys,
+            tail_token_count: 0,
+            total_token_count: 0,
+            last_drafted_tail_window: None,
         })
     }
 
-    fn append_storage<'state>(&'state self, arrays: &mut Vec<&'state MlxArray>) {
-        arrays.push(self.keys.storage());
-        if let Some(block_keys) = &self.block_keys {
-            arrays.push(block_keys.storage());
+    /// Snapshots the fixed-shape tail buffer handle for O(1) rollback of an
+    /// MTP drafting round.
+    pub fn tail_snapshot(&self) -> Result<IndexerTailSnapshot, MlxRuntimeError> {
+        Ok(IndexerTailSnapshot {
+            tail_keys: self.tail_keys.retain()?,
+            tail_token_count: self.tail_token_count,
+        })
+    }
+
+    /// Rolls this indexer layer back to an exact pre-round checkpoint.
+    pub fn restore_tail_snapshot(
+        &mut self,
+        kept_row_count: i32,
+        compress_ratio: i32,
+        snapshot: IndexerTailSnapshot,
+    ) {
+        self.block_keys
+            .truncate_rows(kept_row_count / compress_ratio.max(1));
+        self.tail_keys = snapshot.tail_keys;
+        self.tail_token_count = snapshot.tail_token_count;
+        self.total_token_count = kept_row_count;
+        self.last_drafted_tail_window = None;
+    }
+
+    /// Returns a deterministic `[1, compress_ratio, d]` tail tensor with slots
+    /// `tail_token_count..compress_ratio` zeroed so persisted boundary files
+    /// never depend on prior chunking history.
+    pub fn zero_padded_tail_keys(&self, runtime: &MlxRuntime) -> Result<MlxArray, MlxRuntimeError> {
+        let shape = self.tail_keys.shape();
+        let compress_ratio = shape[1];
+        let head_dimension = shape[2];
+        if self.tail_token_count <= 0 {
+            return Ok(runtime.zeros(&shape, self.tail_keys.dtype())?);
+        }
+        if self.tail_token_count >= compress_ratio {
+            return Ok(self.tail_keys.retain()?);
+        }
+        let valid_tail = runtime.slice(
+            &self.tail_keys,
+            &[0, 0, 0],
+            &[1, self.tail_token_count, head_dimension],
+            &[1, 1, 1],
+        )?;
+        let zero_padding = runtime.zeros(
+            &[1, compress_ratio - self.tail_token_count, head_dimension],
+            self.tail_keys.dtype(),
+        )?;
+        Ok(runtime.concatenate_axis(&[&valid_tail, &zero_padding], 1)?)
+    }
+
+    fn retained(&self) -> Result<Self, MlxRuntimeError> {
+        Ok(Self {
+            block_keys: self.block_keys.retained()?,
+            tail_keys: self.tail_keys.retain()?,
+            tail_token_count: self.tail_token_count,
+            total_token_count: self.total_token_count,
+            last_drafted_tail_window: None,
+        })
+    }
+
+    pub fn append_storage<'state>(&'state self, arrays: &mut Vec<&'state MlxArray>) {
+        arrays.push(self.block_keys.storage());
+        arrays.push(&self.tail_keys);
+        if let Some(tail_window) = &self.last_drafted_tail_window {
+            arrays.push(tail_window);
         }
     }
 }
@@ -61,9 +160,9 @@ pub struct Qwen4ExpRequestState {
     pub ngram_convolution_window: Option<MlxArray>,
     /// True only while building a drafted verification forward so
     /// `ngram_convolution` retains its full `[window_before, forwarded_rows]`
-    /// input when `forwarded_row_count > window_length` (e.g. 16-row wide
-    /// context-copy drafts over Qwen4's 9-row n-gram window).
-    pub retain_convolution_input_for_rewind: bool,
+    /// input (for wide drafts) and `sparse_attention` retains its combined
+    /// `[tail_before, forwarded_rows]` raw indexer keys until rewind completes.
+    pub retain_drafted_inputs_for_rewind: bool,
     /// Full `[1, window_length + forwarded_row_count, lane_width]` convolution
     /// input kept only for a wide drafted verification forward until rewind
     /// slices out `[kept_row_count .. kept_row_count + window_length]` and
@@ -85,7 +184,8 @@ pub struct Qwen4ExpRequestState {
     /// `astro_ssd_prompt_cache` boundary tensors.
     pub ngram_layer_index: usize,
     /// Full-attention decoder layer indices whose sparse-attention indexer
-    /// keys persist in `astro_ssd_prompt_cache` sequence blocks.
+    /// block keys persist in `astro_ssd_prompt_cache` sequence blocks and whose
+    /// fixed-shape tail keys persist in boundary snapshots.
     pub full_attention_layer_indices: Vec<usize>,
     /// Optional active offloaded sparse `astro_decoder_state_cache` session
     /// (global cross-layer exact-LRU pool + 4 KiB `PagedKvStore`, Design 2).
@@ -93,12 +193,20 @@ pub struct Qwen4ExpRequestState {
     /// Optional prefill-tail Top-k warm-up tracker (`(tracker, total_prompt_tokens)`)
     /// recording the final 512 prompt tokens' selected blocks per sparse layer.
     pub prefill_tail_warmup: Option<(PrefillTailWarmupTracker, u32)>,
+    /// Tokens summarized by one compressed indexer block (`indexer_compress_ratio`).
+    pub indexer_compress_ratio: usize,
 }
 
 impl Qwen4ExpRequestState {
     #[must_use]
     pub fn new(layer_count: usize, ngram_context: Vec<u32>) -> Self {
-        Self::with_persistence_geometry(layer_count, 1, Vec::new(), ngram_context)
+        Self::with_persistence_geometry(
+            layer_count,
+            1,
+            Vec::new(),
+            DEFAULT_INDEXER_COMPRESS_RATIO,
+            ngram_context,
+        )
     }
 
     #[must_use]
@@ -106,12 +214,13 @@ impl Qwen4ExpRequestState {
         layer_count: usize,
         ngram_layer_index: usize,
         full_attention_layer_indices: Vec<usize>,
+        indexer_compress_ratio: usize,
         ngram_context: Vec<u32>,
     ) -> Self {
         Self {
             ngram_context,
             ngram_convolution_window: None,
-            retain_convolution_input_for_rewind: false,
+            retain_drafted_inputs_for_rewind: false,
             last_drafted_convolution_input: None,
             indexer_by_layer: empty_layer_slots(layer_count),
             forward_token_ids: Vec::new(),
@@ -121,6 +230,7 @@ impl Qwen4ExpRequestState {
             full_attention_layer_indices,
             offloaded_sparse_kv: None,
             prefill_tail_warmup: None,
+            indexer_compress_ratio: indexer_compress_ratio.max(1),
         }
     }
 
@@ -130,6 +240,7 @@ impl Qwen4ExpRequestState {
         request_decoder_state: &'stack mut RequestDecoderStateStack,
         ngram_layer_index: usize,
         full_attention_layer_indices: Vec<usize>,
+        indexer_compress_ratio: usize,
         initial_ngram_context: &[u32],
     ) -> Result<&'stack mut Self, TextExecutionError> {
         if request_decoder_state.family_state::<Self>().is_none() {
@@ -138,6 +249,7 @@ impl Qwen4ExpRequestState {
                 layer_count,
                 ngram_layer_index,
                 full_attention_layer_indices,
+                indexer_compress_ratio,
                 initial_ngram_context.to_vec(),
             )));
         }
@@ -202,7 +314,7 @@ impl FamilyDecoderState for Qwen4ExpRequestState {
                 .as_ref()
                 .map(MlxArray::retain)
                 .transpose()?,
-            retain_convolution_input_for_rewind: false,
+            retain_drafted_inputs_for_rewind: false,
             last_drafted_convolution_input: None,
             indexer_by_layer,
             forward_token_ids: self.forward_token_ids.clone(),
@@ -212,6 +324,7 @@ impl FamilyDecoderState for Qwen4ExpRequestState {
             full_attention_layer_indices: self.full_attention_layer_indices.clone(),
             offloaded_sparse_kv: self.offloaded_sparse_kv.clone(),
             prefill_tail_warmup: self.prefill_tail_warmup.clone(),
+            indexer_compress_ratio: self.indexer_compress_ratio,
         }))
     }
 
@@ -311,10 +424,15 @@ impl crate::qwen3_5_core::model::Qwen3_5ModelBase {
         &self,
         request_decoder_state: &'stack mut RequestDecoderStateStack,
     ) -> Result<&'stack mut Qwen4ExpRequestState, TextExecutionError> {
-        let ngram_layer_index = self
+        let (ngram_layer_index, indexer_compress_ratio) = self
             .config
             .qwen4_exp_architecture()
-            .map_or(1, |architecture| architecture.ngram_layer_index as usize);
+            .map_or((1, DEFAULT_INDEXER_COMPRESS_RATIO), |architecture| {
+                (
+                    architecture.ngram_layer_index as usize,
+                    architecture.indexer_compress_ratio as usize,
+                )
+            });
         let full_attention_layer_indices: Vec<usize> = (0..self.config.layer_count() as usize)
             .filter(|&layer_index| self.config.decoder_layer_is_full_attention(layer_index))
             .collect();
@@ -323,6 +441,7 @@ impl crate::qwen3_5_core::model::Qwen3_5ModelBase {
             request_decoder_state,
             ngram_layer_index,
             full_attention_layer_indices,
+            indexer_compress_ratio,
             &initial_context,
         )
     }

@@ -338,3 +338,79 @@ fn should_reject_a_sequence_tensor_missing_a_sequence_axis() {
         Err(AstroDecoderStateCacheLayoutError::SequenceTensorMissingAxis { layer_index: 0, .. })
     ));
 }
+
+#[test]
+fn should_compute_grouped_sequence_tensor_geometry_and_alignment() {
+    let grouped_tensor = AstroDecoderStateCacheTensorLayout::sequence_grouped(
+        "qwen4.indexer_block_keys",
+        AstroDecoderStateCacheTensorDtype::BFloat16,
+        vec![1, 1, 0, 128],
+        2,
+        4,
+    );
+    let layout = AstroDecoderStateCacheLayout::new(vec![
+        AstroDecoderStateCacheLayerLayout::sequence_tensor(grouped_tensor.clone()),
+    ])
+    .expect("grouped sequence tensor should validate");
+
+    assert_eq!(grouped_tensor.tokens_per_sequence_element(), 4);
+    assert_eq!(grouped_tensor.sequence_element_count_for_tokens(256), 64);
+    assert_eq!(grouped_tensor.sequence_element_count_for_tokens(13), 3);
+    assert_eq!(grouped_tensor.sequence_element_count_for_tokens(3), 0);
+    assert_eq!(
+        grouped_tensor
+            .sequence_payload_byte_count_per_element()
+            .expect("bytes per block"),
+        256
+    );
+    assert_eq!(
+        grouped_tensor
+            .sequence_payload_byte_count_per_token()
+            .expect("bytes per token"),
+        64
+    );
+    assert_eq!(
+        grouped_tensor
+            .sequence_payload_byte_count_for_tokens(256)
+            .expect("256 tokens"),
+        16_384
+    );
+    assert_eq!(
+        grouped_tensor
+            .sequence_payload_byte_count_for_tokens(3)
+            .expect("partial tail below one block"),
+        0
+    );
+    assert_eq!(
+        layout
+            .persistence_alignment_token_count()
+            .expect("alignment"),
+        4
+    );
+    assert_eq!(
+        layout
+            .incremental_restore_source_workspace_byte_count(13)
+            .expect("restore workspace"),
+        768
+    );
+}
+
+#[test]
+fn should_reject_a_grouped_sequence_tensor_with_zero_tokens_per_element() {
+    let rejection = AstroDecoderStateCacheLayout::new(vec![
+        AstroDecoderStateCacheLayerLayout::sequence_tensor(
+            AstroDecoderStateCacheTensorLayout::sequence_grouped(
+                "qwen4.indexer_block_keys",
+                AstroDecoderStateCacheTensorDtype::BFloat16,
+                vec![1, 1, 0, 128],
+                2,
+                0,
+            ),
+        ),
+    ]);
+
+    assert!(matches!(
+        rejection,
+        Err(AstroDecoderStateCacheLayoutError::ZeroSequenceTokensPerElement { layer_index: 0, .. })
+    ));
+}

@@ -66,6 +66,10 @@ pub struct AstroDecoderStateCacheTensorLayout {
     dtype: AstroDecoderStateCacheTensorDtype,
     dimensions: Vec<usize>,
     sequence_axis: Option<usize>,
+    /// Number of committed tokens summarized by one element along
+    /// `sequence_axis` (`1` for ordinary per-token KV tensors, `compress_ratio`
+    /// for block-compressed sparse-attention indexer keys).
+    tokens_per_sequence_element: usize,
 }
 
 /// One flattened tensor contract used by a decoder-state persistence file.
@@ -122,6 +126,7 @@ impl AstroDecoderStateCacheTensorLayout {
             dtype,
             dimensions,
             sequence_axis: None,
+            tokens_per_sequence_element: 1,
         }
     }
 
@@ -133,11 +138,26 @@ impl AstroDecoderStateCacheTensorLayout {
         dimensions: Vec<usize>,
         sequence_axis: usize,
     ) -> Self {
+        Self::sequence_grouped(tensor_role_name, dtype, dimensions, sequence_axis, 1)
+    }
+
+    /// Creates a sequence tensor where one element along `sequence_axis`
+    /// summarizes `tokens_per_sequence_element` committed tokens (for example,
+    /// block-folded sparse-attention indexer keys).
+    #[must_use]
+    pub fn sequence_grouped(
+        tensor_role_name: impl Into<String>,
+        dtype: AstroDecoderStateCacheTensorDtype,
+        dimensions: Vec<usize>,
+        sequence_axis: usize,
+        tokens_per_sequence_element: usize,
+    ) -> Self {
         Self {
             tensor_role_name: tensor_role_name.into(),
             dtype,
             dimensions,
             sequence_axis: Some(sequence_axis),
+            tokens_per_sequence_element,
         }
     }
 
@@ -165,6 +185,23 @@ impl AstroDecoderStateCacheTensorLayout {
         self.sequence_axis
     }
 
+    /// Returns how many committed tokens one element along `sequence_axis`
+    /// summarizes (`1` for per-token tensors).
+    #[must_use]
+    pub const fn tokens_per_sequence_element(&self) -> usize {
+        self.tokens_per_sequence_element
+    }
+
+    /// Returns the sequence-axis length persisted for `token_count` committed
+    /// tokens (`token_count / tokens_per_sequence_element`).
+    #[must_use]
+    pub const fn sequence_element_count_for_tokens(&self, token_count: usize) -> usize {
+        match token_count.checked_div(self.tokens_per_sequence_element) {
+            Some(element_count) => element_count,
+            None => 0,
+        }
+    }
+
     /// Returns the checked payload bytes for a fixed-shape tensor.
     pub fn fixed_payload_byte_count(&self) -> Result<usize, AstroDecoderStateCacheLayoutError> {
         if self.sequence_axis.is_some() || self.dimensions.contains(&0) {
@@ -178,8 +215,8 @@ impl AstroDecoderStateCacheTensorLayout {
         checked_tensor_payload_byte_count(&self.tensor_role_name, &self.dimensions, self.dtype)
     }
 
-    /// Returns checked payload bytes for one token of a sequence tensor.
-    pub fn sequence_payload_byte_count_per_token(
+    /// Returns checked payload bytes for one element along the sequence axis.
+    pub fn sequence_payload_byte_count_per_element(
         &self,
     ) -> Result<usize, AstroDecoderStateCacheLayoutError> {
         let Some(sequence_axis) = self.sequence_axis else {
@@ -190,6 +227,14 @@ impl AstroDecoderStateCacheTensorLayout {
                 },
             );
         };
+        if self.tokens_per_sequence_element == 0 {
+            return Err(
+                AstroDecoderStateCacheLayoutError::InvalidTensorPayloadGeometry {
+                    tensor_role_name: self.tensor_role_name.clone(),
+                    description: "a sequence tensor must cover at least one token per element",
+                },
+            );
+        }
         if sequence_axis >= self.dimensions.len() || self.dimensions[sequence_axis] != 0 {
             return Err(
                 AstroDecoderStateCacheLayoutError::InvalidTensorPayloadGeometry {
@@ -198,9 +243,34 @@ impl AstroDecoderStateCacheTensorLayout {
                 },
             );
         }
-        let mut one_token_dimensions = self.dimensions.clone();
-        one_token_dimensions[sequence_axis] = 1;
-        checked_tensor_payload_byte_count(&self.tensor_role_name, &one_token_dimensions, self.dtype)
+        let mut one_element_dimensions = self.dimensions.clone();
+        one_element_dimensions[sequence_axis] = 1;
+        checked_tensor_payload_byte_count(
+            &self.tensor_role_name,
+            &one_element_dimensions,
+            self.dtype,
+        )
+    }
+
+    /// Returns checked payload bytes persisted for `token_count` tokens of this
+    /// sequence tensor.
+    pub fn sequence_payload_byte_count_for_tokens(
+        &self,
+        token_count: usize,
+    ) -> Result<usize, AstroDecoderStateCacheLayoutError> {
+        let bytes_per_element = self.sequence_payload_byte_count_per_element()?;
+        let element_count = self.sequence_element_count_for_tokens(token_count);
+        bytes_per_element
+            .checked_mul(element_count)
+            .ok_or(AstroDecoderStateCacheLayoutError::SequenceTensorPayloadByteCountOverflow)
+    }
+
+    /// Returns checked payload bytes amortized to one token of a sequence tensor.
+    pub fn sequence_payload_byte_count_per_token(
+        &self,
+    ) -> Result<usize, AstroDecoderStateCacheLayoutError> {
+        let bytes_per_element = self.sequence_payload_byte_count_per_element()?;
+        Ok(bytes_per_element.div_ceil(self.tokens_per_sequence_element))
     }
 }
 
@@ -370,7 +440,10 @@ fn validate_layer_layout(
             }
             validate_sequence_tensor(keys, layer_index, layer_tensor_role_names)?;
             validate_sequence_tensor(values, layer_index, layer_tensor_role_names)?;
-            if keys.dimensions != values.dimensions || keys.sequence_axis != values.sequence_axis {
+            if keys.dimensions != values.dimensions
+                || keys.sequence_axis != values.sequence_axis
+                || keys.tokens_per_sequence_element != values.tokens_per_sequence_element
+            {
                 return Err(
                     AstroDecoderStateCacheLayoutError::AttentionTensorContractMismatch {
                         layer_index,
@@ -467,6 +540,14 @@ fn validate_sequence_tensor(
                 tensor_role_name: tensor_layout.tensor_role_name.clone(),
                 sequence_axis,
                 tensor_rank: tensor_layout.dimensions.len(),
+            },
+        );
+    }
+    if tensor_layout.tokens_per_sequence_element == 0 {
+        return Err(
+            AstroDecoderStateCacheLayoutError::ZeroSequenceTokensPerElement {
+                layer_index,
+                tensor_role_name: tensor_layout.tensor_role_name.clone(),
             },
         );
     }

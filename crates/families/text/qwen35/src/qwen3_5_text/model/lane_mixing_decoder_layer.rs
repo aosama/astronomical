@@ -197,6 +197,7 @@ impl Qwen3_5TextModel {
                 AstroDecoderStateCacheState::AppendOnlyAttention { attention },
             ) => {
                 let offloaded_session = request_state.offloaded_sparse_kv.clone();
+                let retain_tail_for_rewind = request_state.retain_drafted_inputs_for_rewind;
                 let indexer_state = request_state
                     .indexer_by_layer
                     .get_mut(inputs.layer_index)
@@ -222,6 +223,13 @@ impl Qwen3_5TextModel {
                     architecture,
                     offloaded_session.as_ref(),
                     prefill_tail_warmup,
+                    crate::qwen4_exp::sparse_attention::SparseAttentionIndexerForwardOptions {
+                        layer_index: inputs.layer_index,
+                        retain_tail_for_rewind,
+                        boundary_checkpoint_collector: inputs
+                            .boundary_checkpoint_collector
+                            .as_deref_mut(),
+                    },
                 )
             }
             _ => Err(invalid_request_decoder_state(
