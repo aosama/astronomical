@@ -43,7 +43,7 @@
   "devDependencies": {
     "@opencode/plugin": "^2.3.2",
     "@types/node": "^26.6.6",
-    "effect": "4.1.5",
+    "effect": "4.1.7",
     "prettier": "^3.8.1",
     "solid-js": "^2.0.3",
     "typescript": "^7.0.2"
