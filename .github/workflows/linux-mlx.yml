@@ -132,7 +132,7 @@ jobs:
         run: xtask install-verification-tools --prefix ~/Library/Caches/Astronomical/verification-tools
         timeout-minutes: 6
       - name: Provision pinned cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-nextest@0.9.149
           fallback: none
