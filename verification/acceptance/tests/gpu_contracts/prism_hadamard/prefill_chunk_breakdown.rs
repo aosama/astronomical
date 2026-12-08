@@ -23,7 +23,8 @@ use std::path::PathBuf;
 
 use mlx_bridge::MlxArray;
 use mlx_performance_profiler::{
-    MeasuredJob, MeasuredProcedure, ReportLocation, compare_procedures, measure_job,
+    KernelWorkDeclaration, MeasuredJob, MeasuredProcedure, ReportLocation, compare_procedures,
+    measure_job, measure_job_with_work_declarations,
 };
 use model_serving::{
     AstroDecoderStateCacheState, PerformanceAttribution, Qwen3_5MoEPagedExecutionMode,
@@ -42,6 +43,61 @@ const REPORT_SUBDIRECTORY: &str = "prefill-chunk-breakdown";
 /// next layer, which does not grow with the chunk, so a short chunk shows
 /// it larger, not smaller.
 const SHORT_CHUNK_TOKENS: usize = 512;
+
+/// One decoder layer's attention half over the chunk's rows, stopping right
+/// before the mixture-of-experts routing stop so the profiler captures every
+/// attention and lane-mixing kernel node by node.
+struct OneLayerAttentionForward<'model> {
+    name: String,
+    shared_core: &'model Qwen3_5TextModel,
+    layer_index: usize,
+    embedded_rows: &'model MlxArray,
+    token_count: usize,
+}
+
+impl MeasuredJob for OneLayerAttentionForward<'_> {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn fresh_outputs(&mut self) -> Result<Vec<MlxArray>, String> {
+        let mut decoder_state = empty_shared_core_state(self.shared_core);
+        let attention_output = self
+            .one_layer_attention_output(&mut decoder_state)
+            .map_err(|forward_error| forward_error.to_string())?;
+        Ok(vec![attention_output])
+    }
+}
+
+impl OneLayerAttentionForward<'_> {
+    fn one_layer_attention_output(
+        &self,
+        decoder_state: &mut RequestDecoderStateStack,
+    ) -> Result<MlxArray, model_serving::TextExecutionError> {
+        self.shared_core
+            .install_empty_qwen4_exp_state_if_needed(decoder_state)?;
+        let forward_layer_weights = self.shared_core.forward_layer_weights(self.layer_index)?;
+        let (layer_model_state, qwen4_exp_state) =
+            model_serving::qwen4_exp::request_state::layer_and_qwen4_exp_state(
+                decoder_state,
+                self.layer_index,
+            )?;
+        self.shared_core.forward_decoder_layer_attention_half(
+            self.embedded_rows,
+            forward_layer_weights.decoder_layer_weights(),
+            layer_model_state,
+            model_serving::LaneMixingLayerInputs {
+                token_count: self.token_count as i32,
+                rope_offset_tokens: 0,
+                layer_index: self.layer_index,
+                paged_execution_mode: Qwen3_5MoEPagedExecutionMode::ProductionDefault,
+                request_state: qwen4_exp_state,
+                boundary_checkpoint_collector: None,
+            },
+            &mut PerformanceAttribution::disabled(),
+        )
+    }
+}
 
 /// One decoder layer over the chunk's rows, from an empty decoder state.
 struct OneLayerForward<'model> {
@@ -151,6 +207,12 @@ fn should_break_down_one_prompt_chunk_layer_by_kernel() {
     let report_directory = report_directory();
     std::fs::create_dir_all(&report_directory).expect("the report folder is created");
     for (layer_kind, layer_index) in one_layer_of_each_kind(&shared_core) {
+        measure_one_layer_attention(
+            (&shared_core, &embedded_rows, PREFILL_CHUNK_TOKENS),
+            layer_kind,
+            layer_index,
+            &report_directory,
+        );
         measure_one_layer(
             (&shared_core, &embedded_rows, PREFILL_CHUNK_TOKENS),
             layer_kind,
@@ -203,6 +265,70 @@ fn should_measure_a_served_chunk_whole() {
     measure_whole_chunk(&shared_core, &chunk_token_ids, &report_directory);
 }
 
+/// Arithmetic FLOP declarations for the custom sorted-expert 4-bit matrix-unit
+/// kernels so the profiler classifies their roofline ceiling accurately.
+fn sorted_expert_work_declarations(
+    shared_core: &Qwen3_5TextModel,
+    token_count: usize,
+) -> Vec<KernelWorkDeclaration> {
+    let top_k = shared_core.config.experts_per_token() as usize;
+    let hidden_size = shared_core.config.hidden_size() as usize;
+    let moe_intermediate_size = shared_core.config.expert_intermediate_size() as usize;
+    if top_k == 0 || hidden_size == 0 || moe_intermediate_size == 0 {
+        return Vec::new();
+    }
+    let routed_rows = (token_count * top_k) as f64;
+    let down_flops = 2.0 * routed_rows * (moe_intermediate_size as f64) * (hidden_size as f64);
+    let gate_up_flops = 2.0 * down_flops;
+    vec![
+        KernelWorkDeclaration {
+            kernel_name: "astro_primitive_sorted_expert_gate_up_swiglu_4bit_token_rows".to_owned(),
+            bytes_read: None,
+            bytes_written: None,
+            arithmetic_operations: Some(gate_up_flops),
+        },
+        KernelWorkDeclaration {
+            kernel_name: "astro_primitive_sorted_expert_tiled_matmul_4bit".to_owned(),
+            bytes_read: None,
+            bytes_written: None,
+            arithmetic_operations: Some(down_flops),
+        },
+    ]
+}
+
+/// One layer's attention + lane-mixing half timed node by node before routing.
+fn measure_one_layer_attention(
+    chunk: (&Qwen3_5TextModel, &MlxArray, usize),
+    layer_kind: &str,
+    layer_index: usize,
+    report_directory: &std::path::Path,
+) {
+    let (shared_core, embedded_rows, token_count) = chunk;
+    let mut attention_forward = OneLayerAttentionForward {
+        name: format!("{layer_kind}-attention-{layer_index}"),
+        shared_core,
+        layer_index,
+        embedded_rows,
+        token_count,
+    };
+    let file_base = format!("prefill-{layer_kind}-attention-{token_count}-tokens");
+    let job_summary = measure_job(
+        &mut attention_forward,
+        ReportLocation {
+            title: "One decoder layer attention half over a prompt chunk",
+            directory: report_directory,
+            file_base: &file_base,
+        },
+    )
+    .expect("the profiler measures the layer attention half");
+    println!(
+        "[prefill-chunk-breakdown] part={layer_kind}_attention layer_index={layer_index} wall_median_ms={:.2} gpu_execution_ms={:.2} nodes={} report={file_base}.json",
+        job_summary.job_wall_median_microseconds / 1_000.0,
+        job_summary.gpu_execution_microseconds / 1_000.0,
+        job_summary.executed_node_count,
+    );
+}
+
 /// The layer's median wall time over the profiler's runs, in milliseconds.
 fn measure_one_layer(
     chunk: (&Qwen3_5TextModel, &MlxArray, usize),
@@ -219,13 +345,15 @@ fn measure_one_layer(
         token_count,
     };
     let file_base = format!("prefill-{layer_kind}-layer-{token_count}-tokens");
-    let job_summary = measure_job(
+    let work_declarations = sorted_expert_work_declarations(shared_core, token_count);
+    let job_summary = measure_job_with_work_declarations(
         &mut one_layer_forward,
         ReportLocation {
             title: "One decoder layer over a prompt chunk",
             directory: report_directory,
             file_base: &file_base,
         },
+        &work_declarations,
     )
     .expect("the profiler measures the layer");
     println!(

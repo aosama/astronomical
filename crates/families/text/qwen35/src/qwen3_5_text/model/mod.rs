@@ -137,6 +137,8 @@ pub use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 pub use crate::qwen3_5_core::model_math::{forward_contract, weights};
 pub use crate::qwen3_5_text::model::streaming_model::Qwen3_5TextModel as Qwen3_5Model;
 #[cfg(feature = "direct-mlx")]
+pub use lane_mixing_decoder_layer::LaneMixingLayerInputs;
+#[cfg(feature = "direct-mlx")]
 pub use layer_probe_shape::LayerProbeShape;
 pub use text_generation::execution_error as error;
 

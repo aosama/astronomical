@@ -62,8 +62,8 @@ pub use procedure_measurement::{
 
 #[cfg(feature = "direct-mlx")]
 pub use measurement::{
-    JobComparison, JobSummary, MeasuredJob, MetricComparison, ProfilerError, ReportLocation,
-    Verdict, compare_jobs, measure_job,
+    JobComparison, JobSummary, KernelWorkDeclaration, MeasuredJob, MetricComparison, ProfilerError,
+    ReportLocation, Verdict, compare_jobs, measure_job, measure_job_with_work_declarations,
 };
 
 #[cfg(all(test, feature = "direct-mlx"))]

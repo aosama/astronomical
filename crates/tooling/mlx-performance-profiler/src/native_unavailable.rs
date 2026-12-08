@@ -8,7 +8,9 @@
 //! caller's job or procedure, as Core ML and the Neural Engine do off macOS:
 //! compiled everywhere, and unavailable at run time.
 
-use crate::measurement::{JobComparison, JobSummary, MeasuredJob, ProfilerError, ReportLocation};
+use crate::measurement::{
+    JobComparison, JobSummary, KernelWorkDeclaration, MeasuredJob, ProfilerError, ReportLocation,
+};
 use crate::procedure_measurement::{MeasuredProcedure, ProcedureComparison};
 use crate::wired_memory::{WireReleaseLag, WiredMemoryReading};
 
@@ -23,6 +25,14 @@ fn unavailable_on_this_platform() -> ProfilerError {
 pub(crate) fn measure_job(
     _job: &mut dyn MeasuredJob,
     _report: ReportLocation<'_>,
+) -> Result<JobSummary, ProfilerError> {
+    Err(unavailable_on_this_platform())
+}
+
+pub(crate) fn measure_job_with_work_declarations(
+    _job: &mut dyn MeasuredJob,
+    _report: ReportLocation<'_>,
+    _work_declarations: &[KernelWorkDeclaration],
 ) -> Result<JobSummary, ProfilerError> {
     Err(unavailable_on_this_platform())
 }
