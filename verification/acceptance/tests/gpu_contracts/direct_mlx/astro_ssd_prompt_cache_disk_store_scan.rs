@@ -64,7 +64,7 @@ fn write_cross_model_block_directory(
     fs::create_dir_all(&cross_model_block_directory)
         .expect("the test should create a cross-model block directory");
     let manifest_json = serde_json::json!({
-        "format_version": "12",
+        "format_version": "13",
         "block_hash": block_hash_hex,
         "block_index": 0,
         "parent_block_hash": parent_block_hash_hex,
