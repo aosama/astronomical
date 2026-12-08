@@ -190,3 +190,48 @@ fn should_refuse_two_jobs_with_one_name_and_a_name_holding_a_nul() {
     let failure = measure_job(&mut first, nul_title).expect_err("a NUL in a title is refused");
     assert!(failure.description.contains("NUL"));
 }
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_profile_a_job_with_work_declarations_and_refuse_nul_kernel_name() {
+    let (runtime, left, right) = runtime_and_matrices();
+    let report_directory = tempfile::tempdir().expect("a directory is made");
+    let mut one_product = RepeatedMatmul {
+        name: "declared_product",
+        runtime: &runtime,
+        left: &left,
+        right: &right,
+        repetition_count: 1,
+    };
+    let declarations = [crate::KernelWorkDeclaration {
+        kernel_name: "astro_primitive_example".to_owned(),
+        bytes_read: Some(1_024),
+        bytes_written: Some(512),
+        arithmetic_operations: Some(65_536.0),
+    }];
+
+    let summary = crate::measure_job_with_work_declarations(
+        &mut one_product,
+        report_in(report_directory.path()),
+        &declarations,
+    )
+    .expect("the job is measured with work declarations");
+
+    assert!(summary.job_wall_median_microseconds > 0.0);
+    assert!(report_directory.path().join("contract.json").is_file());
+
+    let nul_declaration = [crate::KernelWorkDeclaration {
+        kernel_name: "bad\0kernel".to_owned(),
+        bytes_read: None,
+        bytes_written: None,
+        arithmetic_operations: Some(1.0),
+    }];
+    let failure = crate::measure_job_with_work_declarations(
+        &mut one_product,
+        report_in(report_directory.path()),
+        &nul_declaration,
+    )
+    .expect_err("a NUL byte in a declared kernel name is refused");
+    assert!(failure.description.contains("NUL"));
+}

@@ -408,6 +408,41 @@ impl Qwen3_5TextModel {
         )
     }
 
+    /// Runs only the attention half of one decoder layer up to the normalized
+    /// feed-forward input so profiling can inspect attention kernels node by
+    /// node without a mid-layer mixture-of-experts routing stop.
+    pub fn forward_decoder_layer_attention_half(
+        &self,
+        hidden_states: &MlxArray,
+        decoder_layer_weights: &Qwen3_5DecoderLayerWeights,
+        layer_model_state: &mut AstroDecoderStateCacheState,
+        inputs: super::lane_mixing_decoder_layer::LaneMixingLayerInputs<'_>,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let Some(flash_next) = decoder_layer_weights.flash_next() else {
+            let attention_output = self.forward_decoder_layer_attention(
+                hidden_states,
+                inputs.token_count,
+                inputs.rope_offset_tokens,
+                inputs.layer_index,
+                decoder_layer_weights,
+                layer_model_state,
+                None,
+                inputs.boundary_checkpoint_collector,
+                performance_attribution,
+            )?;
+            return Ok(attention_output.normalized_attention);
+        };
+        self.forward_flash_next_decoder_layer_attention_half(
+            hidden_states,
+            decoder_layer_weights,
+            flash_next,
+            layer_model_state,
+            inputs,
+            performance_attribution,
+        )
+    }
+
     /// A Qwen 3.5 layer: the normalized attention and feed-forward halves.
     fn forward_qwen3_5_decoder_layer(
         &self,

@@ -36,7 +36,10 @@ pub use model::reply_stage_tally::ReplyStageCounts;
 #[cfg(feature = "direct-mlx")]
 pub use model::routed_reply_recording::RoutedReplyRecording;
 #[cfg(feature = "direct-mlx")]
-pub use model::{LayerProbeShape, Qwen3_5Model as Qwen3_5TextModel, Qwen3_5TargetForwardOutput};
+pub use model::{
+    LaneMixingLayerInputs, LayerProbeShape, Qwen3_5Model as Qwen3_5TextModel,
+    Qwen3_5TargetForwardOutput,
+};
 #[cfg(feature = "direct-mlx")]
 pub use model::{PagedForwardMissingRouteCollector, PagedRouteValidationOutcome};
 #[cfg(feature = "direct-mlx")]

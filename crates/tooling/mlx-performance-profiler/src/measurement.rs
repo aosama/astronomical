@@ -107,6 +107,17 @@ impl std::fmt::Display for ProfilerError {
 
 impl std::error::Error for ProfilerError {}
 
+/// Caller-declared data movement and arithmetic for one custom Metal kernel,
+/// matching either MLX's full captured kernel name or its bare name after
+/// `custom_kernel_` (profiler 0.8.0).
+#[derive(Debug, Clone, PartialEq)]
+pub struct KernelWorkDeclaration {
+    pub kernel_name: String,
+    pub bytes_read: Option<u64>,
+    pub bytes_written: Option<u64>,
+    pub arithmetic_operations: Option<f64>,
+}
+
 /// Measures `job` and writes its page and its JSON record of every node.
 ///
 /// # Errors
@@ -118,6 +129,20 @@ pub fn measure_job(
     report: ReportLocation<'_>,
 ) -> Result<JobSummary, ProfilerError> {
     native_library::measure_job(job, report)
+}
+
+/// Measures `job` with caller-declared custom-kernel work overrides so
+/// roofline and Plan Advisor rules know the FLOP and byte counts of custom
+/// shaders.
+///
+/// # Errors
+/// Same as [`measure_job`], or when a declared kernel name contains a NUL byte.
+pub fn measure_job_with_work_declarations(
+    job: &mut dyn MeasuredJob,
+    report: ReportLocation<'_>,
+    work_declarations: &[KernelWorkDeclaration],
+) -> Result<JobSummary, ProfilerError> {
+    native_library::measure_job_with_work_declarations(job, report, work_declarations)
 }
 
 /// Measures `baseline` and `candidate` over interleaved rounds and writes the

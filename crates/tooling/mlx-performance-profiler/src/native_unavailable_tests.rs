@@ -8,7 +8,8 @@ use mlx_bridge::MlxArray;
 use crate::native_unavailable::UNAVAILABLE_PLATFORM_DESCRIPTION;
 use crate::{
     MeasuredJob, MeasuredProcedure, ProfilerError, ReportLocation, compare_jobs,
-    compare_procedures, measure_job, measure_wire_release_lag, read_wired_memory,
+    compare_procedures, measure_job, measure_job_with_work_declarations, measure_wire_release_lag,
+    read_wired_memory,
 };
 
 /// A job or procedure that counts how often the profiler called into it.
@@ -65,6 +66,15 @@ fn should_refuse_to_measure_a_job_without_building_its_graph() {
     let mut job = CountingWork::default();
     let profiler_error =
         measure_job(&mut job, never_written_report()).expect_err("off macOS nothing is measured");
+    assert_refused_off_macos(&profiler_error);
+    assert_eq!(job.call_count, 0, "the job's graph is never built");
+}
+
+#[test]
+fn should_refuse_to_measure_a_job_with_work_declarations_without_building_its_graph() {
+    let mut job = CountingWork::default();
+    let profiler_error = measure_job_with_work_declarations(&mut job, never_written_report(), &[])
+        .expect_err("off macOS nothing is measured");
     assert_refused_off_macos(&profiler_error);
     assert_eq!(job.call_count, 0, "the job's graph is never built");
 }

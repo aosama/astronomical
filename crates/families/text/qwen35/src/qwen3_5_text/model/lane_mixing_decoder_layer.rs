@@ -42,9 +42,76 @@ impl Qwen3_5TextModel {
         decoder_layer_weights: &Qwen3_5DecoderLayerWeights,
         flash_next: &FlashNextLayerWeights,
         layer_model_state: &mut AstroDecoderStateCacheState,
-        mut inputs: LaneMixingLayerInputs<'_>,
+        inputs: LaneMixingLayerInputs<'_>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
+        let token_count = inputs.token_count;
+        let layer_index = inputs.layer_index;
+        let paged_execution_mode = inputs.paged_execution_mode;
+        let feed_forward_read = self.prepare_flash_next_feed_forward_read(
+            lanes,
+            decoder_layer_weights,
+            flash_next,
+            layer_model_state,
+            inputs,
+            performance_attribution,
+        )?;
+        let Qwen3_5DecoderFeedForwardWeights::MixtureOfExperts(expert_weights) =
+            &decoder_layer_weights.mlp_weights
+        else {
+            return Err(TextExecutionError::InvalidInput {
+                description: "every Flash-Next layer routes to experts",
+            });
+        };
+        let expert_pager =
+            self.expert_pager
+                .as_ref()
+                .ok_or_else(|| TextExecutionError::MissingTensor {
+                    tensor_name: "sparse model expert pager".to_owned(),
+                })?;
+        let feed_forward_output = self.forward_qwen3_5_moe(
+            &feed_forward_read.block_input,
+            expert_weights,
+            expert_pager,
+            layer_index,
+            token_count != 1,
+            paged_execution_mode,
+            performance_attribution,
+        )?;
+        self.write_back_to_lanes(&feed_forward_output, &feed_forward_read)
+    }
+
+    /// Runs only the attention + lane-mixing half of one Flash-Next decoder
+    /// layer, stopping at the normalized MoE input before routing executes.
+    pub(super) fn forward_flash_next_decoder_layer_attention_half(
+        &self,
+        lanes: &MlxArray,
+        decoder_layer_weights: &Qwen3_5DecoderLayerWeights,
+        flash_next: &FlashNextLayerWeights,
+        layer_model_state: &mut AstroDecoderStateCacheState,
+        inputs: LaneMixingLayerInputs<'_>,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let feed_forward_read = self.prepare_flash_next_feed_forward_read(
+            lanes,
+            decoder_layer_weights,
+            flash_next,
+            layer_model_state,
+            inputs,
+            performance_attribution,
+        )?;
+        Ok(feed_forward_read.block_input)
+    }
+
+    fn prepare_flash_next_feed_forward_read(
+        &self,
+        lanes: &MlxArray,
+        decoder_layer_weights: &Qwen3_5DecoderLayerWeights,
+        flash_next: &FlashNextLayerWeights,
+        layer_model_state: &mut AstroDecoderStateCacheState,
+        mut inputs: LaneMixingLayerInputs<'_>,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<crate::qwen4_exp::hyper_connection::LaneRead, TextExecutionError> {
         let architecture =
             self.config
                 .qwen4_exp_architecture()
@@ -85,36 +152,13 @@ impl Qwen3_5TextModel {
             &architecture,
             performance_attribution,
         )?;
-        let feed_forward_read = self.read_lanes_for_block_after_write_back(
+        self.read_lanes_for_block_after_write_back(
             &attention_output,
             &attention_read,
             &decoder_layer_weights.post_attention_normalization_weight,
             &lane_connections.feed_forward,
             &architecture,
-        )?;
-        let Qwen3_5DecoderFeedForwardWeights::MixtureOfExperts(expert_weights) =
-            &decoder_layer_weights.mlp_weights
-        else {
-            return Err(TextExecutionError::InvalidInput {
-                description: "every Flash-Next layer routes to experts",
-            });
-        };
-        let expert_pager =
-            self.expert_pager
-                .as_ref()
-                .ok_or_else(|| TextExecutionError::MissingTensor {
-                    tensor_name: "sparse model expert pager".to_owned(),
-                })?;
-        let feed_forward_output = self.forward_qwen3_5_moe(
-            &feed_forward_read.block_input,
-            expert_weights,
-            expert_pager,
-            inputs.layer_index,
-            inputs.token_count != 1,
-            inputs.paged_execution_mode,
-            performance_attribution,
-        )?;
-        self.write_back_to_lanes(&feed_forward_output, &feed_forward_read)
+        )
     }
 
     /// The layer's attention over the block input: Gated DeltaNet, or full
