@@ -4,24 +4,27 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.156</title>
-            <pubDate>Mon, 07 Dec 2026 18:25:54 -0500</pubDate>
-            <sparkle:version>2868</sparkle:version>
-            <sparkle:shortVersionString>0.2.156</sparkle:shortVersionString>
+            <title>0.2.157</title>
+            <pubDate>Tue, 08 Dec 2026 18:38:07 -0500</pubDate>
+            <sparkle:version>2882</sparkle:version>
+            <sparkle:shortVersionString>0.2.157</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.156).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.157).
 
 ## What's Changed
 
-- **Faster Qwen 4 / Flash-Next long-context prompt prefill** (#3068, #3071): Added fused single-launch Metal kernels for exact radix-select top-K block selection (`astro_family_qwen35_topk_block_indices`) and zero-SRAM in-place block-indexed sparse GQA SDPA prefill (`astro_family_qwen35_sparse_block_sdpa_prefill`), hoisted the layer-level float32 `block_keys` transpose, and eliminated the 65,536-token bitset mask cliff past the 10,240-token prefill crossover.
-- **Reveal any discovered model in Finder** (#3069, #3070): `/v1/library/reveal` now resolves any discovered model by `model_id` or `huggingface_id` across configured model folders as well as managed library downloads.
+- **Overlapped async NVMe n-gram reads for Qwen 4 / Flash-Next** (#3080, refs #3076): Introduced shared split `issue`/`finish` asynchronous storage I/O (`PosixPreadPool`) and overlapped Layer 1 n-gram table reads behind Layer 0 attention and expert compute during decode and speculative verification.
+- **80% smaller sparse indexer memory & 4× smaller `astro_ssd_prompt_cache` v13 indexer storage** (#3079, #3083, refs #3076): Trimmed completed raw indexer key buffers in `qwen4_exp`, persisted compact `qwen4.indexer_block_keys` and `qwen4.indexer_tail_keys` tensors in `astro_ssd_prompt_cache` format v13, and recorded `qwen4.indexer_tail_keys` in layer-major prefill end-state snapshots.
+- **Engine foundation for SSD-offloaded sparse KV attention & lookahead sparse primitives** (#3081, #3082, refs #3076): Landed the 4 KiB-aligned `PagedKvStore`, resident slab pool, prefill-tail warm-up, paged sparse SDPA Metal kernel (`astro_family_qwen35_sparse_block_sdpa_paged`), `SparseAttentionArchitectureSpec`, `LookaheadSparseReadRing`, and shared-KV sparse Metal primitives (`astro_primitive_softmax_pool_index_keys`, `astro_primitive_shared_kv_sparse_sdpa_paged`, `astro_primitive_shared_kv_sparse_sdpa_reduce`) for future 1M-context offloading and lookahead-trained sparse architectures.
+- **CUDA backward kernel & profiler support for MLX gated delta update** (#3049, refs #2727): Added the CUDA backward kernel patch and profiler wiring for `gated_delta_update` training workloads.
+- **Dependencies & tooling** (#3078, #3051, #3037, #3038, #3036): Pinned `mlx-performance-profiler` v0.8.0 and updated Rust, `sccache`, OpenCode plugin, and GitHub Actions dependencies.
 
 ## Contributors
 
-Thank you to @aosama for reporting #3068 and #3069.
+Thank you to @aosama for opening #3076 and #2727.
 
 ## Compatibility & Distribution
 
@@ -29,10 +32,10 @@ Thank you to @aosama for reporting #3068 and #3069.
 - Preserves existing configuration, conversations, downloaded models, and `astro_ssd_prompt_cache` data.
 - Signed with Developer ID Application and Hardened Runtime, notarized by Apple, and distributed via stapled DMG and signed Sparkle update feed.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.156/Astronomical-0.2.156-macOS-arm64.dmg" length="30180487" type="application/octet-stream" sparkle:edSignature="81MbQJgANoyq37a2W7lGxnftGaFhU0IIFbbSYetK2bNBIJzFUY4x3JZ/PQKvf4C4WRWrRGpXdGxk10Ov8ESfDQ=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.157/Astronomical-0.2.157-macOS-arm64.dmg" length="30399018" type="application/octet-stream" sparkle:edSignature="EDzAHxJD+nUrqiqf01O2foaEgOGBI8EYPELgIOKQ213UpW8QZxWpnqPGJbxkVHyIxAqr6qCW5I2Xjhqftq9LCg=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: g39hRItbiW57pktUqqJ99xx/MAmdjeY2mKt+XBP6Vo4NTGjHeaz0bW7VCZGbO7brnYlz+BNX3+xfs1DU29VGBg==
-length: 2524
+edSignature: JrWw5yBBf/f6wZAJI6JGj3uJtHKvSpaXvKlicmEqxVHOhmOoHDp7jOJel+uvbUxf3glNyDF/BITW15+B15PRAA==
+length: 3512
 -->
