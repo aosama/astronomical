@@ -31,6 +31,7 @@ pub const SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS: i32 = 16;
 /// matrix-unit GEMM wins at Q=16 (`187.8 us` vs `428.6 us`).
 pub const INDEXER_DIRECT_MAX_QUERY_ROWS: i32 = 4;
 const INDEXER_SIMDGROUPS_PER_THREADGROUP: i32 = 4;
+const INDEXER_BLOCKS_PER_SIMDGROUP: i32 = 16;
 pub(super) const SIMD_WIDTH: i32 = 32;
 pub(super) const DEFAULT_SPLIT_K: i32 = 16;
 pub(super) const SMALL_KEPT_SPLIT_K: i32 = 4;
@@ -148,7 +149,9 @@ impl SparseAttentionKernels {
         };
         let block_count_array = runtime.array_from_i32(&[block_count], &[1])?;
         let scale_scalar = runtime.full(&[], inverse_sqrt_head_dimension, MlxDtype::Float32)?;
-        let rounded_blocks = ((block_count + INDEXER_SIMDGROUPS_PER_THREADGROUP - 1)
+        let simd_groups_needed =
+            (block_count + INDEXER_BLOCKS_PER_SIMDGROUP - 1) / INDEXER_BLOCKS_PER_SIMDGROUP;
+        let rounded_simd_groups = ((simd_groups_needed + INDEXER_SIMDGROUPS_PER_THREADGROUP - 1)
             / INDEXER_SIMDGROUPS_PER_THREADGROUP)
             * INDEXER_SIMDGROUPS_PER_THREADGROUP;
         let outputs = runtime.apply_metal_kernel(
@@ -164,12 +167,14 @@ impl SparseAttentionKernels {
                 vec![1, query_count, block_count],
                 MlxDtype::Float32,
             )],
-            [SIMD_WIDTH, rounded_blocks, 1],
+            [SIMD_WIDTH, rounded_simd_groups, 1],
             [SIMD_WIDTH, INDEXER_SIMDGROUPS_PER_THREADGROUP, 1],
             &[
                 dtype_template_argument("T", MlxDtype::BFloat16),
                 integer_template_argument("H_IDX", head_count),
                 integer_template_argument("D", head_dimension),
+                integer_template_argument("NQ", query_count),
+                integer_template_argument("BLOCKS_PER_SIMD", INDEXER_BLOCKS_PER_SIMDGROUP),
             ],
         )?;
         Ok(outputs.into_iter().next())

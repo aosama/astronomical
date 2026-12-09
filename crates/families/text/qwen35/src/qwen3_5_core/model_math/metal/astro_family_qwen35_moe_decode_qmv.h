@@ -285,6 +285,143 @@ METAL_FUNC void astro_qmv_rows(
     }
 }
 
+template <int BITS>
+inline float astro_qdot_cached_bytes(
+    const thread uint8_t* w,
+    const thread float* xt,
+    float scale,
+    float bias,
+    float sum,
+    int count
+) {
+    float accum = 0.0f;
+    if constexpr (BITS == 3) {
+        for (int i = 0; i < (count / 8); i++) {
+            const thread float* x = xt + 8 * i;
+            const thread uint8_t* wt = w + 3 * i;
+            accum += (wt[0] & 0x07) * x[0] + (wt[0] & 0x38) * x[1] + (wt[0] & 0xc0) * x[2]
+                + (wt[1] & 0x01) * (x[2] * 256.0f) + (wt[1] & 0x0e) * x[3] + (wt[1] & 0x70) * x[4]
+                + (wt[1] & 0x80) * x[5] + (wt[2] & 0x03) * (x[5] * 256.0f)
+                + (wt[2] & 0x1c) * x[6] + (wt[2] & 0xe0) * x[7];
+        }
+    } else if constexpr (BITS == 4) {
+        for (int i = 0; i < (count / 4); i++) {
+            const uint16_t p = uint16_t(w[2 * i]) | (uint16_t(w[2 * i + 1]) << 8);
+            accum += xt[4 * i] * (p & 0x000f) + xt[4 * i + 1] * (p & 0x00f0)
+                + xt[4 * i + 2] * (p & 0x0f00) + xt[4 * i + 3] * (p & 0xf000);
+        }
+    } else if constexpr (BITS == 5) {
+        for (int i = 0; i < (count / 8); i++) {
+            const thread float* x = xt + 8 * i;
+            const thread uint8_t* wt = w + 5 * i;
+            accum += (wt[0] & 0x1f) * x[0] + (wt[0] & 0xe0) * x[1] + (wt[1] & 0x03) * (x[1] * 256.0f)
+                + (wt[1] & 0x7c) * x[2] + (wt[1] & 0x80) * x[3] + (wt[2] & 0x0f) * (x[3] * 256.0f)
+                + (wt[2] & 0xf0) * x[4] + (wt[3] & 0x01) * (x[4] * 256.0f) + (wt[3] & 0x3e) * x[5]
+                + (wt[3] & 0xc0) * x[6] + (wt[4] & 0x07) * (x[6] * 256.0f) + (wt[4] & 0xf8) * x[7];
+        }
+    } else if constexpr (BITS == 6) {
+        for (int i = 0; i < (count / 4); i++) {
+            const thread float* x = xt + 4 * i;
+            const thread uint8_t* wt = w + 3 * i;
+            accum += (wt[0] & 0x3f) * x[0] + (wt[0] & 0xc0) * x[1] + (wt[1] & 0x0f) * (x[1] * 256.0f)
+                + (wt[1] & 0xf0) * x[2] + (wt[2] & 0x03) * (x[2] * 256.0f) + (wt[2] & 0xfc) * x[3];
+        }
+    } else if constexpr (BITS == 8) {
+        for (int i = 0; i < count; i++) {
+            accum += xt[i] * w[i];
+        }
+    }
+    return scale * accum + sum * bias;
+}
+
+template <typename T, int BITS, int W_BYTES, int VPT, int NA, int NB, int RM>
+inline void astro_qmv_step_multi_m(
+    const device uint8_t* wa, const device T* sa, const device T* ba,
+    const device uint8_t* wb, const device T* sb, const device T* bb,
+    int in_vec_size_w, int in_vec_size_g,
+    const thread float x_thread[RM][VPT], const thread float x_sum[RM],
+    int count, thread float result[RM][NA + NB]
+) {
+    for (int row = 0; row < NA + NB; ++row) {
+        const bool is_a = row < NA;
+        const int r = is_a ? row : row - NA;
+        const device uint8_t* wl = (is_a ? wa : wb) + r * in_vec_size_w;
+        uint8_t w_reg[W_BYTES];
+        #pragma unroll
+        for (int bi = 0; bi < W_BYTES; ++bi) {
+            w_reg[bi] = wl[bi];
+        }
+        const float s = float((is_a ? sa : sb)[r * in_vec_size_g]);
+        const float b = float((is_a ? ba : bb)[r * in_vec_size_g]);
+        for (int m = 0; m < RM; ++m) {
+            result[m][row] += astro_qdot_cached_bytes<BITS>(w_reg, x_thread[m], s, b, x_sum[m], count);
+        }
+    }
+}
+
+// Multi-row shared-expert QMV reusing every DRAM weight/scale/bias load across
+// all `RM` verify rows (`RM = 2..4`), bit-identical to per-row `astro_qmv_rows`
+// while cutting shared-expert DRAM reads by `RM`x (issue #3092).
+template <typename T, int BITS, int GS, int FAST, int K, int NA, int NB, int RM>
+METAL_FUNC void astro_qmv_rows_multi_m(
+    const device uint8_t* wa, const device T* sa, const device T* ba, size_t row_a,
+    const device uint8_t* wb, const device T* sb, const device T* bb, size_t row_b,
+    const device T* x_base, uint simd_lid, thread float result[RM][NA + NB]
+) {
+    constexpr int PF = astro_pack_factor<BITS>();
+    constexpr int BP = astro_bytes_per_pack<BITS>();
+    constexpr int PPT = astro_packs_per_thread<BITS, FAST>();
+    constexpr int VPT = PF * PPT;
+    constexpr int W_BYTES = PPT * BP;
+    constexpr int BLOCK = VPT * 32;
+    constexpr int SCALE_STEP = GS / VPT;
+    constexpr int in_vec_size_w = K * BP / PF;
+    constexpr int in_vec_size_g = K / GS;
+    const int lane_w = int(simd_lid) * W_BYTES;
+    const int lane_g = int(simd_lid) / SCALE_STEP;
+    wa += row_a * size_t(in_vec_size_w) + lane_w;
+    sa += row_a * size_t(in_vec_size_g) + lane_g;
+    ba += row_a * size_t(in_vec_size_g) + lane_g;
+    wb += row_b * size_t(in_vec_size_w) + lane_w;
+    sb += row_b * size_t(in_vec_size_g) + lane_g;
+    bb += row_b * size_t(in_vec_size_g) + lane_g;
+    const int x_lane_offset = int(simd_lid) * VPT;
+    float x_thread[RM][VPT];
+    float x_sum[RM];
+    for (int m = 0; m < RM; ++m) {
+        for (int row = 0; row < NA + NB; ++row) {
+            result[m][row] = 0.0f;
+        }
+    }
+    int k = 0;
+    for (; k < (FAST ? K : K - BLOCK); k += BLOCK) {
+        for (int m = 0; m < RM; ++m) {
+            x_sum[m] = astro_qmv_load_vector<T, BITS, VPT>(
+                x_base + size_t(m) * size_t(K) + size_t(k + x_lane_offset), x_thread[m]);
+        }
+        astro_qmv_step_multi_m<T, BITS, W_BYTES, VPT, NA, NB, RM>(
+            wa, sa, ba, wb, sb, bb, in_vec_size_w, in_vec_size_g, x_thread, x_sum, VPT, result);
+        wa += BLOCK * BP / PF; wb += BLOCK * BP / PF;
+        sa += BLOCK / GS; ba += BLOCK / GS; sb += BLOCK / GS; bb += BLOCK / GS;
+    }
+    if constexpr (!FAST) {
+        const int remaining = clamp(int(K - k - x_lane_offset), 0, VPT);
+        if (remaining > 0) {
+            for (int m = 0; m < RM; ++m) {
+                x_sum[m] = astro_qmv_load_vector_safe<T, BITS, VPT>(
+                    x_base + size_t(m) * size_t(K) + size_t(k + x_lane_offset), x_thread[m], remaining);
+            }
+            astro_qmv_step_multi_m<T, BITS, W_BYTES, VPT, NA, NB, RM>(
+                wa, sa, ba, wb, sb, bb, in_vec_size_w, in_vec_size_g, x_thread, x_sum, remaining, result);
+        }
+    }
+    for (int m = 0; m < RM; ++m) {
+        for (int row = 0; row < NA + NB; ++row) {
+            result[m][row] = simd_sum(result[m][row]);
+        }
+    }
+}
+
 template <typename U>
 inline U astro_mlx_sigmoid(U x) {
     auto y = 1 / (1 + metal::precise::exp(metal::abs(x)));

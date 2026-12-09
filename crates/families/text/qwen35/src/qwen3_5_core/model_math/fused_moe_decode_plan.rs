@@ -338,9 +338,16 @@ pub const fn uses_mlx_qmv_fast_layout(
     (!is_gathered || output_rows % 8 == 0) && input_width % fast_block == 0
 }
 
-pub(super) fn gate_up_blocks_per_row(plan: &FusedMoeDispatchPlan<'_>) -> i32 {
-    1 + plan.shared_intermediate_width / GATE_UP_BLOCK_ROWS
-        + plan.top_k * (plan.routed_intermediate_width / GATE_UP_BLOCK_ROWS)
+pub(super) fn gate_up_total_threadgroups(plan: &FusedMoeDispatchPlan<'_>) -> i32 {
+    let shared_blocks_one_row = plan.shared_intermediate_width / GATE_UP_BLOCK_ROWS;
+    let shared_threadgroups = if plan.row_count > 1 && plan.row_count <= 4 {
+        shared_blocks_one_row
+    } else {
+        plan.row_count * shared_blocks_one_row
+    };
+    let routed_threadgroups =
+        plan.row_count * plan.top_k * (plan.routed_intermediate_width / GATE_UP_BLOCK_ROWS);
+    plan.row_count + shared_threadgroups + routed_threadgroups
 }
 
 pub(super) fn gate_up_common_template(

@@ -1,10 +1,12 @@
-// Direct bfloat16-to-float32 sparse-attention indexer block scoring for Qwen 4
-// and Flash-Next decode/verify windows (dispatched for `Q <= 4`).
+// Register-resident multi-query bfloat16-to-float32 sparse-attention indexer
+// block scoring for Qwen 4 and Flash-Next decode/verify windows (`Q = 1..=4`,
+// issue #3092).
 //
-// Reads `block_keys` in bfloat16 directly without materializing a float32 copy
-// of the full `[1, 1, B, D]` block-key table or the `[1, H_IDX, Q, B]` product
-// tensor: each 32-lane simdgroup owns one block `b`, loads `block_keys[b]` once
-// into registers, and scores every query row and indexer head in float32.
+// Each 32-lane simdgroup loads all `NQ` query rows (`H_IDX * ELEMS` floats per
+// lane) ONCE into registers, then sweeps `BLOCKS_PER_SIMD` consecutive key
+// blocks using coalesced `vec<T, ELEMS>` loads. When `H_IDX == 4`, replaces
+// 4 separate `simd_sum` calls (20 warp shuffles) with a 6-shuffle 4-way
+// butterfly reduce-scatter + 2-shuffle lane-0 sum (8 shuffles total).
 //
 // @input queries T
 // @input block_keys T
@@ -15,48 +17,121 @@
 // @template T typename
 // @template H_IDX int
 // @template D int
-// @compile-with T=bfloat16_t H_IDX=4 D=128
-// @compile-with T=bfloat16_t H_IDX=4 D=64
+// @template NQ int
+// @template BLOCKS_PER_SIMD int
+// @compile-with T=bfloat16_t H_IDX=4 D=128 NQ=1 BLOCKS_PER_SIMD=16
+// @compile-with T=bfloat16_t H_IDX=4 D=128 NQ=2 BLOCKS_PER_SIMD=16
+// @compile-with T=bfloat16_t H_IDX=4 D=128 NQ=3 BLOCKS_PER_SIMD=16
+// @compile-with T=bfloat16_t H_IDX=4 D=128 NQ=4 BLOCKS_PER_SIMD=16
+// @compile-with T=bfloat16_t H_IDX=4 D=64 NQ=1 BLOCKS_PER_SIMD=16
+// @compile-with T=bfloat16_t H_IDX=4 D=64 NQ=3 BLOCKS_PER_SIMD=16
 // @contract qwen4_exp::sparse_attention_kernels::sparse_attention_kernels_tests
 // @probe none, the model compares it with the composed steps when it loads (proven_sparse_attention_kernels)
 
     constexpr uint ELEMS = uint(D) / 32u;
+    constexpr uint VEC_W = ((ELEMS % 4u) == 0u) ? 4u : ((ELEMS % 2u) == 0u ? 2u : 1u);
+    constexpr uint CHUNKS = ELEMS / VEC_W;
+    constexpr uint D_VECS = uint(D) / VEC_W;
+
     const uint lane = thread_position_in_threadgroup.x;
-    const uint block_index = thread_position_in_grid.y;
+    const uint simd_block_group = thread_position_in_grid.y;
     const int block_count = block_count_input[0];
-    if (int(block_index) >= block_count) {
+    const uint first_block = simd_block_group * uint(BLOCKS_PER_SIMD);
+    if (int(first_block) >= block_count) {
         return;
     }
 
-    const int query_count = queries_shape[2];
-    const uint key_base = block_index * uint(D) + lane * ELEMS;
-    float key_values[ELEMS];
-    #pragma unroll
-    for (uint e = 0; e < ELEMS; ++e) {
-        key_values[e] = float(block_keys[key_base + e]);
-    }
+    const device vec<T, VEC_W>* queries_vec =
+        reinterpret_cast<const device vec<T, VEC_W>*>(queries);
+    const device vec<T, VEC_W>* keys_vec =
+        reinterpret_cast<const device vec<T, VEC_W>*>(block_keys);
 
-    for (int q = 0; q < query_count; ++q) {
-        const uint output_offset = uint(q) * uint(block_count) + block_index;
-        if (int(block_index) >= complete_counts[q]) {
-            if (lane == 0u) {
-                block_scores[output_offset] = -INFINITY;
-            }
-            continue;
-        }
-        float score_sum = 0.0f;
+    float q_reg[NQ][H_IDX][ELEMS];
+    int comp[NQ];
+    #pragma unroll
+    for (int q = 0; q < NQ; ++q) {
+        comp[q] = complete_counts[q];
         #pragma unroll
         for (int h = 0; h < H_IDX; ++h) {
-            const uint query_base = uint((h * query_count + q) * D) + lane * ELEMS;
-            float partial_dot = 0.0f;
+            const uint q_vec_base = uint(h * NQ + q) * D_VECS;
             #pragma unroll
-            for (uint e = 0; e < ELEMS; ++e) {
-                partial_dot = metal::fma(float(queries[query_base + e]), key_values[e], partial_dot);
+            for (uint c = 0u; c < CHUNKS; ++c) {
+                const vec<T, VEC_W> qv = queries_vec[q_vec_base + c * 32u + lane];
+                #pragma unroll
+                for (uint w = 0u; w < VEC_W; ++w) {
+                    q_reg[q][h][c * VEC_W + w] = float(qv[w]);
+                }
             }
-            const float dot = metal::simd_sum(partial_dot);
-            score_sum += (dot > 0.0f) ? dot : 0.0f;
         }
-        if (lane == 0u) {
-            block_scores[output_offset] = score_sum * inv_sqrt_d;
+    }
+
+    const uint block_end = metal::min(first_block + uint(BLOCKS_PER_SIMD), uint(block_count));
+    for (uint block_index = first_block; block_index < block_end; ++block_index) {
+        const uint key_vec_base = block_index * D_VECS;
+        float key_values[ELEMS];
+        #pragma unroll
+        for (uint c = 0u; c < CHUNKS; ++c) {
+            const vec<T, VEC_W> kv = keys_vec[key_vec_base + c * 32u + lane];
+            #pragma unroll
+            for (uint w = 0u; w < VEC_W; ++w) {
+                key_values[c * VEC_W + w] = float(kv[w]);
+            }
+        }
+
+        #pragma unroll
+        for (int q = 0; q < NQ; ++q) {
+            const uint output_offset = uint(q) * uint(block_count) + block_index;
+            if (int(block_index) >= comp[q]) {
+                if (lane == 0u) {
+                    block_scores[output_offset] = -INFINITY;
+                }
+                continue;
+            }
+            if constexpr (H_IDX == 4) {
+                float d0 = 0.0f;
+                float d1 = 0.0f;
+                float d2 = 0.0f;
+                float d3 = 0.0f;
+                #pragma unroll
+                for (uint e = 0u; e < ELEMS; ++e) {
+                    const float kv = key_values[e];
+                    d0 = metal::fma(q_reg[q][0][e], kv, d0);
+                    d1 = metal::fma(q_reg[q][1][e], kv, d1);
+                    d2 = metal::fma(q_reg[q][2][e], kv, d2);
+                    d3 = metal::fma(q_reg[q][3][e], kv, d3);
+                }
+                const bool hi16 = (lane & 16u) != 0u;
+                const bool hi8 = (lane & 8u) != 0u;
+                float p0 = hi16 ? d2 : d0;
+                float p1 = hi16 ? d3 : d1;
+                p0 += metal::simd_shuffle_xor(hi16 ? d0 : d2, 16u);
+                p1 += metal::simd_shuffle_xor(hi16 ? d1 : d3, 16u);
+                float ph = hi8 ? p1 : p0;
+                ph += metal::simd_shuffle_xor(hi8 ? p0 : p1, 8u);
+                ph += metal::simd_shuffle_xor(ph, 4u);
+                ph += metal::simd_shuffle_xor(ph, 2u);
+                ph += metal::simd_shuffle_xor(ph, 1u);
+                const float relu_h = (ph > 0.0f) ? ph : 0.0f;
+                const float sum_01 = relu_h + metal::simd_shuffle_down(relu_h, 8u);
+                const float total_score = sum_01 + metal::simd_shuffle_down(sum_01, 16u);
+                if (lane == 0u) {
+                    block_scores[output_offset] = total_score * inv_sqrt_d;
+                }
+            } else {
+                float score_sum = 0.0f;
+                #pragma unroll
+                for (int h = 0; h < H_IDX; ++h) {
+                    float partial_dot = 0.0f;
+                    #pragma unroll
+                    for (uint e = 0u; e < ELEMS; ++e) {
+                        partial_dot = metal::fma(q_reg[q][h][e], key_values[e], partial_dot);
+                    }
+                    const float dot = metal::simd_sum(partial_dot);
+                    score_sum += (dot > 0.0f) ? dot : 0.0f;
+                }
+                if (lane == 0u) {
+                    block_scores[output_offset] = score_sum * inv_sqrt_d;
+                }
+            }
         }
     }

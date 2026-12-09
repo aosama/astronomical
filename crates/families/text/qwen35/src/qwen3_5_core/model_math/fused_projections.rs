@@ -44,13 +44,15 @@ pub struct FusedLinearAttentionInputs {
     pub decay_interval_width: i32,
 }
 
-/// Concatenated `[q_proj; k_proj; v_proj]` projection sharing layer input.
+/// Concatenated `[q_proj; k_proj; v_proj]` (plus optional Qwen 4
+/// `indexer.index_qk_proj` when quantization matches) sharing layer input.
 #[derive(Debug)]
 pub struct FusedFullAttentionQkv {
     pub combined: Qwen3_5DenseProjection,
     pub query_width: i32,
     pub key_width: i32,
     pub value_width: i32,
+    pub indexer_qk_width: i32,
 }
 
 /// Summary of how many sibling projection groups were fused at load time,
@@ -306,7 +308,11 @@ pub fn fuse_decoder_layer_shared_projections(
                 }
             }
             Qwen3_5AttentionWeights::Full(full) => {
-                if let Some(added_bytes) = fuse_full_attention_qkv(runtime, full)? {
+                let sparse_indexer = layer
+                    .flash_next
+                    .as_mut()
+                    .and_then(|flash_next| flash_next.sparse_attention_indexer.as_mut());
+                if let Some(added_bytes) = fuse_full_attention_qkv(runtime, full, sparse_indexer)? {
                     counts.full_attention_layers += 1;
                     counts.added_padding_bytes =
                         counts.added_padding_bytes.saturating_add(added_bytes);
@@ -381,7 +387,34 @@ fn fuse_linear_attention_inputs(
 fn fuse_full_attention_qkv(
     runtime: &MlxRuntime,
     full: &mut Qwen3_5FullAttentionWeights,
+    sparse_indexer: Option<&mut crate::qwen4_exp::layer_weights::SparseAttentionIndexerWeights>,
 ) -> Result<Option<u64>, MlxRuntimeError> {
+    if let Some(indexer) = sparse_indexer {
+        let fused_name = format!("{}+k+v+index_qk", full.query_projection.module_name);
+        if let Some((combined, widths, added_padding_bytes)) = concatenate_bound_projections(
+            runtime,
+            &fused_name,
+            &[
+                &full.query_projection,
+                &full.key_projection,
+                &full.value_projection,
+                &indexer.query_key_projection,
+            ],
+        )? {
+            full.query_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
+            full.key_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
+            full.value_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
+            indexer.query_key_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
+            full.fused_qkv_projection = Some(FusedFullAttentionQkv {
+                combined,
+                query_width: widths[0],
+                key_width: widths[1],
+                value_width: widths[2],
+                indexer_qk_width: widths[3],
+            });
+            return Ok(Some(added_padding_bytes));
+        }
+    }
     let fused_name = format!("{}+k+v", full.query_projection.module_name);
     let Some((combined, widths, added_padding_bytes)) = concatenate_bound_projections(
         runtime,
@@ -403,6 +436,7 @@ fn fuse_full_attention_qkv(
         query_width: widths[0],
         key_width: widths[1],
         value_width: widths[2],
+        indexer_qk_width: 0,
     });
     Ok(Some(added_padding_bytes))
 }
