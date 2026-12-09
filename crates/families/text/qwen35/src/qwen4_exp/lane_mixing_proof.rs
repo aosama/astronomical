@@ -4,6 +4,7 @@
 //! and sparse-attention indexer/mask kernel is checked against its composed MLX
 //! steps on this GPU before serving enables it.
 
+use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 use mlx_bridge::MlxArray;
 use runtime_integration::MlxRuntime;
 use text_generation::execution_error::TextExecutionError;
@@ -65,6 +66,43 @@ pub(super) fn proven_lane_mixing_kernels(
         }
     }
     Ok(Some(kernels))
+}
+
+impl Qwen3_5ModelBase {
+    /// Declares the fused lane-mixing kernels and turns them on when each
+    /// gives the composed steps' result bit for bit on this GPU. Returns
+    /// whether they are on; a model without lanes, or a GPU on which a
+    /// kernel does not compile or differs, keeps the composed steps.
+    pub fn enable_fused_lane_mixing(&mut self) -> bool {
+        let Some(architecture) = self.config.qwen4_exp_architecture() else {
+            return false;
+        };
+        let lane_count = architecture.residual_lane_count as i32;
+        let hidden_width = self.config.hidden_size() as i32;
+        let rms_norm_epsilon = f32::from_bits(self.config.rms_norm_epsilon_bits());
+        match proven_lane_mixing_kernels(&self.runtime, lane_count, hidden_width, rms_norm_epsilon)
+        {
+            Ok(Some(kernels)) => {
+                self.optional_accelerators.lane_mixing_kernels = Some(kernels);
+                if let Ok(Some(hc_decode)) = super::hc_decode_proof::proven_hc_decode_kernels(
+                    &self.runtime,
+                    rms_norm_epsilon,
+                ) {
+                    self.optional_accelerators.hc_decode_kernels = Some(hc_decode);
+                }
+                self.enable_sparse_attention_kernels();
+                true
+            }
+            Ok(None) => {
+                tracing::info!("the fused lane-mixing kernels are not used on this GPU");
+                false
+            }
+            Err(kernel_error) => {
+                tracing::info!(%kernel_error, "the fused lane-mixing kernels could not be proven");
+                false
+            }
+        }
+    }
 }
 
 /// The operand shape one comparison runs at.
@@ -171,6 +209,14 @@ fn auxiliary_kernels_match_composed(
     rms_norm_epsilon: f32,
 ) -> Result<bool, TextExecutionError> {
     if !grouped_rms_norm_matches_composed(runtime, kernels, lanes, hidden_width, rms_norm_epsilon)?
+        || !hc_prefill_write_norm_matches_composed(
+            runtime,
+            kernels,
+            lanes,
+            hidden_width,
+            operand_spread,
+            rms_norm_epsilon,
+        )?
     {
         return Ok(false);
     }
@@ -346,6 +392,56 @@ fn grouped_rms_norm_matches_composed(
     };
     let composed = grouped_rms_norm(runtime, lanes, &scale, hidden_width, rms_norm_epsilon)?;
     have_within_one_bf16_ulp(runtime, &fused, &composed)
+}
+
+/// Verifies `astro_family_qwen35_hc_prefill_write_norm` against separate
+/// `composed_write_back` (bit-exact) + `grouped_rms_norm` (within 1 bf16 ULP).
+fn hc_prefill_write_norm_matches_composed(
+    runtime: &MlxRuntime,
+    kernels: &LaneMixingKernels,
+    lanes: &MlxArray,
+    hidden_width: i32,
+    operand_spread: f32,
+    rms_norm_epsilon: f32,
+) -> Result<bool, TextExecutionError> {
+    let lanes_shape = lanes.shape();
+    let row_count = lanes_shape[1];
+    let total_width = lanes_shape[2];
+    let lane_count = total_width / hidden_width;
+    let block_output = proof_operand(runtime, (2_575, operand_spread), row_count, hidden_width)?;
+    let scores = proof_operand(runtime, (2_576, operand_spread), row_count, lane_count)?;
+    let lane_weights = composed_lane_write_back_weights(runtime, &scores, lane_count)?;
+    let scale_key = runtime.random_key(2_577)?;
+    let scale = runtime.random_normal(
+        &[total_width],
+        mlx_bridge::MlxDtype::Float32,
+        1.0,
+        0.2,
+        &scale_key,
+    )?;
+    let Some((fused_written, fused_norm)) = kernels.write_back_and_grouped_rms_norm(
+        runtime,
+        lanes,
+        &block_output,
+        &lane_weights,
+        &scale,
+        rms_norm_epsilon,
+    )?
+    else {
+        return Ok(false);
+    };
+    let composed_written = composed_write_back(runtime, lanes, &block_output, &lane_weights)?;
+    let composed_norm = grouped_rms_norm(
+        runtime,
+        &composed_written,
+        &scale,
+        hidden_width,
+        rms_norm_epsilon,
+    )?;
+    Ok(
+        have_the_same_bits(runtime, &fused_written, &composed_written)?
+            && have_within_one_bf16_ulp(runtime, &fused_norm, &composed_norm)?,
+    )
 }
 
 type ComparableF32Pair = (Vec<f32>, Vec<f32>);

@@ -1,12 +1,14 @@
 //! Prefill-scale (`Q > 16`) and top-K block-selection Metal kernels for
-//! Qwen 4 / Flash-Next long-context sparse attention (issue #3068):
+//! Qwen 4 / Flash-Next long-context sparse attention (issues #3068, #3101):
 //!
 //! 1. `topk_block_indices`: exact single-launch 11+11+10-bit radix-select
-//!    top-K selector replacing MLX's full-row `argpartition_axis`.
-//!    `mlx-performance-profiler` proved `1.08x` faster at `Q=3, B=28,800`,
-//!    `2.54x` at `Q=512, B=2,048`, `7.40x` at `Q=512, B=8,192`, and `12.61x`
-//!    at `Q=512, B=28,800` (`8,093 us -> 642 us`); gated at `Q >= 2` because
-//!    `argpartition` wins for single-row `Q = 1` (`65 us` vs `85 us`).
+//!    top-K selector replacing MLX's full-row `argpartition_axis` for all
+//!    `Q >= 1` (`TG = 1024` register-cached for `Q <= 4`, `TG = 256` for
+//!    `Q > 4`, with parallel SIMD reverse prefix scan, early exit, and
+//!    warp-aggregated emit). 12-round `mlx-performance-profiler` verdicts
+//!    (`qwen4-kernel-verdicts`) proved `-81.5%` to `-84.6%` GPU span at `Q = 1`
+//!    (`16K–115K`), `-84.5%` to `-87.2%` at `Q = 3`, and `-82.6%` to `-91.7%`
+//!    at `Q = 512`.
 //! 2. `sparse_block_sdpa_prefill`: single-launch, zero-SRAM in-place
 //!    block-indexed sparse GQA SDPA reading `key_slab` and `value_slab` via
 //!    `kept_blocks` with coalesced `vec<T, 4>` loads, per-block `fast::exp2`
@@ -27,11 +29,15 @@ use super::sparse_attention_kernels::{
 };
 
 const SIMD_WIDTH: i32 = 32;
-const TOPK_THREADS: i32 = 256;
-/// Minimum query rows routed to `topk_block_indices`. Profiling proved
-/// `CandidateFaster` from `Q = 3` (`1.08x`) through `Q = 512` (`12.61x` at
-/// `B = 28,800`), while `argpartition` wins at `Q = 1` (`65 us` vs `85 us`).
-pub const TOPK_RADIX_MIN_QUERY_ROWS: i32 = 2;
+const TOPK_WIDE_Q_THREADS: i32 = 256;
+const TOPK_SMALL_Q_THREADS: i32 = 1024;
+/// Maximum query rows routed to the 1024-thread register-cached radix top-K
+/// specialization (`Q = 1..=4` decode/verify windows).
+const TOPK_SMALL_Q_MAX_ROWS: i32 = 4;
+/// Minimum query rows routed to `topk_block_indices` (`Q >= 1` after the
+/// `TG = 1024` parallel-SIMD-scan upgrade eliminates the `Q = 1` fallback to
+/// MLX's `argpartition_axis`, issue #3101).
+pub const TOPK_RADIX_MIN_QUERY_ROWS: i32 = 1;
 /// Default number of GQA query heads processed per simdgroup so each coalesced
 /// K/V load is reused across multiple query heads directly in registers.
 /// `mlx-performance-profiler` at `Q=512, D=256, GQA=8` proved `HEADS_PER_SIMD=2`
@@ -81,6 +87,11 @@ impl SparseAttentionPrefillKernels {
         }
         let query_count = shape[1];
         let block_count = shape[2];
+        let threadgroup_size = if query_count <= TOPK_SMALL_Q_MAX_ROWS {
+            TOPK_SMALL_Q_THREADS
+        } else {
+            TOPK_WIDE_Q_THREADS
+        };
         let block_count_array = runtime.array_from_i32(&[block_count], &[1])?;
         let outputs = runtime.apply_metal_kernel(
             &self.topk_block_indices,
@@ -89,9 +100,12 @@ impl SparseAttentionPrefillKernels {
                 vec![1, query_count, kept_block_count],
                 MlxDtype::UInt32,
             )],
-            [TOPK_THREADS, query_count, 1],
-            [TOPK_THREADS, 1, 1],
-            &[integer_template_argument("KEPT", kept_block_count)],
+            [threadgroup_size, query_count, 1],
+            [threadgroup_size, 1, 1],
+            &[
+                integer_template_argument("KEPT", kept_block_count),
+                integer_template_argument("TG", threadgroup_size),
+            ],
         )?;
         Ok(outputs.into_iter().next())
     }

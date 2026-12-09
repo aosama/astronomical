@@ -16,6 +16,17 @@ use super::sparse_attention_kernels::should_use_in_place_sparse_attention;
 /// queries past the indexer budget do not pay masked SDPA over later keys
 /// that are causally masked out anyway.
 const SPARSE_ATTENTION_QUERY_BLOCK_TOKENS: i32 = 512;
+/// Maximum queries per sub-block when the single-launch in-place sparse prefill
+/// SDPA kernel executes (no dense `[1, 1, Q, K]` mask is materialized).
+/// 12-round `mlx-performance-profiler` verdicts (`qwen4-kernel-verdicts`)
+/// proved `2048` beats `512` by `-4.9%` GPU span (12/12 rounds) at `K = 16K`,
+/// while keeping the `[1, H_IDX, Q, B]` float32 indexer `products` working
+/// buffer bounded under `MAX_IN_PLACE_INDEXER_PRODUCTS_ELEMENTS`.
+const IN_PLACE_SPARSE_MAX_QUERY_BLOCK_TOKENS: i32 = 2_048;
+/// Cap on `Q * B` for the `[1, H_IDX, Q, B]` float32 indexer `products` tensor
+/// (~160 MB for `H_IDX = 4`), selecting `Q = 2048` through ~20K context,
+/// `Q = 1024` through ~40K context, and `Q = 512` at 64K+ context.
+const MAX_IN_PLACE_INDEXER_QUERY_BLOCK_PRODUCT: i64 = 10_485_760;
 
 pub(super) struct SparseAttentionPlan {
     pub(super) causal_query_count: i32,
@@ -156,10 +167,17 @@ impl Qwen3_5ModelBase {
         )>,
     ) -> Result<(), TextExecutionError> {
         let total_sparse_query_count = sparse_plan.sparse_indexer_queries.token_count;
+        let query_block_tokens = sparse_query_block_tokens(
+            kv_slabs.is_some(),
+            rope_offset_tokens + sparse_plan.causal_query_count + total_sparse_query_count,
+            total_sparse_query_count,
+            architecture.indexer_selected_block_count() as i32,
+            architecture.indexer_compress_ratio as i32,
+        );
         let mut sub_block_offset = 0_i32;
         while sub_block_offset < total_sparse_query_count {
-            let sub_block_token_count = (total_sparse_query_count - sub_block_offset)
-                .min(SPARSE_ATTENTION_QUERY_BLOCK_TOKENS);
+            let sub_block_token_count =
+                (total_sparse_query_count - sub_block_offset).min(query_block_tokens);
             attended_segments.push(self.run_one_sparse_sub_block(
                 layer_index,
                 rotated_queries,
@@ -402,6 +420,37 @@ fn slice_axis(
     Ok(runtime.slice(tensor, &starts, &stops, &[1, 1, 1, 1])?)
 }
 
+/// Selects the sparse sub-block query width: `512` for dense masked fallback,
+/// or up to `2048` when the in-place sparse prefill SDPA kernel handles the
+/// chunk without materializing a `[1, 1, Q, K]` mask, bounded so the float32
+/// indexer `products` buffer stays compact at long contexts (issue #3101).
+pub(super) fn sparse_query_block_tokens(
+    has_kv_slabs: bool,
+    total_key_count: i32,
+    sparse_query_count: i32,
+    kept_block_count: i32,
+    compress_ratio: i32,
+) -> i32 {
+    if !has_kv_slabs
+        || compress_ratio <= 0
+        || !should_use_in_place_sparse_attention(
+            sparse_query_count.min(IN_PLACE_SPARSE_MAX_QUERY_BLOCK_TOKENS),
+            total_key_count,
+            kept_block_count,
+            compress_ratio,
+        )
+    {
+        return SPARSE_ATTENTION_QUERY_BLOCK_TOKENS;
+    }
+    let total_blocks = (total_key_count / compress_ratio).max(1) as i64;
+    for candidate in [IN_PLACE_SPARSE_MAX_QUERY_BLOCK_TOKENS, 1_024] {
+        if (candidate as i64) * total_blocks <= MAX_IN_PLACE_INDEXER_QUERY_BLOCK_PRODUCT {
+            return candidate;
+        }
+    }
+    SPARSE_ATTENTION_QUERY_BLOCK_TOKENS
+}
+
 /// Number of leading queries in `[past_token_count, past_token_count + token_count)`
 /// whose completed block count `(position + 1) / compress_ratio` does not exceed
 /// `kept_block_count`, so they attend causally to every prior key without
@@ -426,7 +475,26 @@ pub(super) fn causal_prefix_query_count(
 
 #[cfg(test)]
 mod tests {
-    use super::causal_prefix_query_count;
+    use super::{causal_prefix_query_count, sparse_query_block_tokens};
+
+    #[test]
+    fn should_widen_in_place_sparse_query_sub_block_only_within_products_budget() {
+        // Past 5x budget (10,240) and within products cap -> 2048 at 16K, 1024 at 32K, 512 at 64K+.
+        assert_eq!(
+            sparse_query_block_tokens(true, 18_432, 2_048, 512, 4),
+            2_048
+        );
+        assert_eq!(
+            sparse_query_block_tokens(true, 34_816, 2_048, 512, 4),
+            1_024
+        );
+        assert_eq!(sparse_query_block_tokens(true, 67_584, 2_048, 512, 4), 512);
+        // Below in-place prefill crossover (8,192 < 10,240) or without KV slabs -> 512.
+        assert_eq!(sparse_query_block_tokens(true, 8_192, 2_048, 512, 4), 512);
+        assert_eq!(sparse_query_block_tokens(false, 18_432, 2_048, 512, 4), 512);
+        // Invalid compress ratio -> safe 512 default.
+        assert_eq!(sparse_query_block_tokens(true, 18_432, 2_048, 512, 0), 512);
+    }
 
     #[test]
     fn should_split_queries_at_exact_first_sparse_block_boundary() {

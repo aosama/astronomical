@@ -1,31 +1,61 @@
 // Exact single-launch 11+11+10-bit radix-select top-K block index selector
-// for Qwen 4 and Flash-Next sparse attention.
+// for Qwen 4 and Flash-Next sparse attention (issues #3068, #3101).
 //
 // Replaces MLX's full-row `argpartition_axis` sort over `[1, Q, B]` float32
-// scores (`~8.2 ms` at `Q=512, B=28,800`) with one threadgroup per query row
-// finding the exact K-th largest IEEE-754 float32 threshold in three histogram
-// passes over 2048/2048/1024 buckets and emitting the exact `KEPT` indices.
+// scores with one threadgroup per query row (`TG = 1024` for small `Q <= 4`
+// decode/verify windows, `TG = 256` for wide `Q > 4` prefill chunks):
+// - Parallel SIMD reverse prefix scan replaces the serial thread-0 bucket loop.
+// - Register-cached IEEE-754 order-preserving keys (`TG == 1024` and
+//   `B <= 16,384`, covering up to 65,536-token context) read `scores` once.
+// - Early exit skips Pass 2 (and Pass 1 when exact) whenever the pivot bucket
+//   count equals `remaining`.
+// - Warp-aggregated `simd_prefix_exclusive_sum` + `simd_sum` emit cuts
+//   threadgroup atomic contention by 32x.
 //
 // @input scores float
 // @input block_count_input int32_t always-small
 // @output kept_blocks uint32_t
 // @template KEPT int
-// @compile-with KEPT=512
-// @compile-with KEPT=4
+// @template TG int
+// @compile-with KEPT=512 TG=256
+// @compile-with KEPT=512 TG=1024
+// @compile-with KEPT=4 TG=256
+// @compile-with KEPT=4 TG=1024
 // @contract qwen4_exp::sparse_attention_prefill_kernels::sparse_attention_prefill_kernels_tests
 // @probe none, the model compares it with the composed steps when it loads (proven_sparse_attention_kernels)
 
-    constexpr uint TG_THREADS = 256u;
+    constexpr uint TG_THREADS = uint(TG);
+    constexpr uint SIMD_GROUPS = TG_THREADS / 32u;
+    constexpr uint MAX_REG_KEYS = (TG == 1024) ? 16u : 1u;
+
     const uint tid = thread_position_in_threadgroup.x;
+    const uint lane = thread_index_in_simdgroup;
+    const uint sg = simdgroup_index_in_threadgroup;
     const uint query_index = threadgroup_position_in_grid.y;
     const uint block_count = uint(block_count_input[0]);
     const uint row_base = query_index * block_count;
     const uint out_base = query_index * uint(KEPT);
 
     threadgroup metal::atomic_uint hist[2048];
-    threadgroup uint group_sums[TG_THREADS];
+    threadgroup uint sg_totals[SIMD_GROUPS];
+    threadgroup uint shared_win_sg;
+    threadgroup uint shared_sg_running;
     threadgroup uint shared_pivot;
     threadgroup uint shared_greater_count;
+    threadgroup uint shared_pivot_count;
+
+    uint reg_keys[MAX_REG_KEYS];
+    const bool use_reg_cache = (TG == 1024) && (block_count <= TG_THREADS * MAX_REG_KEYS);
+    if (use_reg_cache) {
+        #pragma unroll
+        for (uint c = 0u; c < MAX_REG_KEYS; ++c) {
+            const uint idx = c * TG_THREADS + tid;
+            if (idx < block_count) {
+                const uint bits = as_type<uint>(scores[row_base + idx]);
+                reg_keys[c] = (bits & 0x80000000u) ? (~bits) : (bits ^ 0x80000000u);
+            }
+        }
+    }
 
     uint prefix_mask = 0u;
     uint prefix_val = 0u;
@@ -38,64 +68,103 @@
         const uint shift = shifts[pass];
         const uint buckets = bucket_counts[pass];
         const uint bucket_mask = buckets - 1u;
-        const uint buckets_per_thread = buckets / TG_THREADS;
 
         for (uint b = tid; b < buckets; b += TG_THREADS) {
             metal::atomic_store_explicit(&hist[b], 0u, metal::memory_order_relaxed);
         }
         threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 
-        for (uint i = tid; i < block_count; i += TG_THREADS) {
-            const uint bits = as_type<uint>(scores[row_base + i]);
-            const uint key = (bits & 0x80000000u) ? (~bits) : (bits ^ 0x80000000u);
-            if ((key & prefix_mask) == prefix_val) {
-                const uint bucket = (key >> shift) & bucket_mask;
-                metal::atomic_fetch_add_explicit(&hist[bucket], 1u, metal::memory_order_relaxed);
+        if (use_reg_cache) {
+            #pragma unroll
+            for (uint c = 0u; c < MAX_REG_KEYS; ++c) {
+                const uint idx = c * TG_THREADS + tid;
+                if (idx < block_count) {
+                    const uint key = reg_keys[c];
+                    if ((key & prefix_mask) == prefix_val) {
+                        const uint bucket = (key >> shift) & bucket_mask;
+                        metal::atomic_fetch_add_explicit(&hist[bucket], 1u, metal::memory_order_relaxed);
+                    }
+                }
+            }
+        } else {
+            for (uint i = tid; i < block_count; i += TG_THREADS) {
+                const uint bits = as_type<uint>(scores[row_base + i]);
+                const uint key = (bits & 0x80000000u) ? (~bits) : (bits ^ 0x80000000u);
+                if ((key & prefix_mask) == prefix_val) {
+                    const uint bucket = (key >> shift) & bucket_mask;
+                    metal::atomic_fetch_add_explicit(&hist[bucket], 1u, metal::memory_order_relaxed);
+                }
             }
         }
         threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 
-        uint local_sum = 0u;
-        const uint g_start = tid * buckets_per_thread;
-        for (uint offset = 0u; offset < buckets_per_thread; ++offset) {
-            local_sum += metal::atomic_load_explicit(&hist[g_start + offset], metal::memory_order_relaxed);
+        // Parallel reduction: each simdgroup sums its contiguous slice of buckets.
+        const uint buckets_per_sg = buckets / SIMD_GROUPS;
+        const uint buckets_per_lane = buckets_per_sg / 32u;
+        const uint sg_base = sg * buckets_per_sg;
+        uint lane_sum = 0u;
+        for (uint offset = 0u; offset < buckets_per_lane; ++offset) {
+            lane_sum += metal::atomic_load_explicit(
+                &hist[sg_base + lane * buckets_per_lane + offset],
+                metal::memory_order_relaxed
+            );
         }
-        group_sums[tid] = local_sum;
+        const uint sg_sum = metal::simd_sum(lane_sum);
+        if (lane == 0u) {
+            sg_totals[sg] = sg_sum;
+        }
         threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 
-        if (tid == 0u) {
-            uint running = 0u;
-            uint win_group = 0u;
-            for (int g = int(TG_THREADS) - 1; g >= 0; --g) {
-                const uint gs = group_sums[uint(g)];
-                if (running + gs >= remaining) {
-                    win_group = uint(g);
-                    break;
-                }
-                running += gs;
+        // Simdgroup 0 finds the winning simdgroup and exact pivot bucket in two
+        // reverse SIMD prefix scans (zero 256-step serial loops).
+        if (sg == 0u) {
+            const uint rev_sg_val =
+                (lane < SIMD_GROUPS) ? sg_totals[SIMD_GROUPS - 1u - lane] : 0u;
+            const uint sg_inc = metal::simd_prefix_inclusive_sum(rev_sg_val);
+            const uint sg_exc = sg_inc - rev_sg_val;
+            if (lane < SIMD_GROUPS && sg_exc < remaining && sg_inc >= remaining) {
+                shared_win_sg = SIMD_GROUPS - 1u - lane;
+                shared_sg_running = sg_exc;
             }
-            uint pivot = 0u;
-            const uint b_hi = (win_group + 1u) * buckets_per_thread;
-            const uint b_lo = win_group * buckets_per_thread;
-            for (int b = int(b_hi) - 1; b >= int(b_lo); --b) {
-                const uint bc = metal::atomic_load_explicit(&hist[uint(b)], metal::memory_order_relaxed);
-                if (running + bc >= remaining) {
-                    pivot = uint(b);
-                    break;
-                }
-                running += bc;
+            simdgroup_barrier(metal::mem_flags::mem_threadgroup);
+
+            const uint win_sg_base = shared_win_sg * buckets_per_sg;
+            const uint rev_chunk_lo = win_sg_base + (31u - lane) * buckets_per_lane;
+            uint chunk_sum = 0u;
+            for (uint offset = 0u; offset < buckets_per_lane; ++offset) {
+                chunk_sum += metal::atomic_load_explicit(
+                    &hist[rev_chunk_lo + offset],
+                    metal::memory_order_relaxed
+                );
             }
-            shared_pivot = pivot;
-            shared_greater_count = running;
+            const uint chunk_inc = metal::simd_prefix_inclusive_sum(chunk_sum);
+            const uint chunk_exc = chunk_inc - chunk_sum;
+            const uint base_running = shared_sg_running + chunk_exc;
+            if (base_running < remaining && shared_sg_running + chunk_inc >= remaining) {
+                uint running = base_running;
+                for (int offset = int(buckets_per_lane) - 1; offset >= 0; --offset) {
+                    const uint b = rev_chunk_lo + uint(offset);
+                    const uint bc = metal::atomic_load_explicit(&hist[b], metal::memory_order_relaxed);
+                    if (running + bc >= remaining) {
+                        shared_pivot = b;
+                        shared_greater_count = running;
+                        shared_pivot_count = bc;
+                        break;
+                    }
+                    running += bc;
+                }
+            }
         }
         threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 
         prefix_val |= (shared_pivot << shift);
         prefix_mask |= (bucket_mask << shift);
         remaining -= shared_greater_count;
+        if (shared_pivot_count == remaining) {
+            break;
+        }
     }
 
-    const uint threshold_key = prefix_val;
     const uint gt_total = uint(KEPT) - remaining;
     threadgroup metal::atomic_uint emit_gt;
     threadgroup metal::atomic_uint emit_eq;
@@ -105,18 +174,49 @@
     }
     threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 
-    for (uint i = tid; i < block_count; i += TG_THREADS) {
-        const uint bits = as_type<uint>(scores[row_base + i]);
-        const uint key = (bits & 0x80000000u) ? (~bits) : (bits ^ 0x80000000u);
-        if (key > threshold_key) {
-            const uint slot = metal::atomic_fetch_add_explicit(&emit_gt, 1u, metal::memory_order_relaxed);
-            if (slot < gt_total) {
-                kept_blocks[out_base + slot] = i;
+    const uint step_count = (block_count + TG_THREADS - 1u) / TG_THREADS;
+    for (uint c = 0u; c < step_count; ++c) {
+        const uint idx = c * TG_THREADS + tid;
+        bool is_gt = false;
+        bool is_eq = false;
+        if (idx < block_count) {
+            uint key;
+            if (use_reg_cache) {
+                key = reg_keys[c];
+            } else {
+                const uint bits = as_type<uint>(scores[row_base + idx]);
+                key = (bits & 0x80000000u) ? (~bits) : (bits ^ 0x80000000u);
             }
-        } else if (key == threshold_key) {
-            const uint eq_slot = metal::atomic_fetch_add_explicit(&emit_eq, 1u, metal::memory_order_relaxed);
+            const uint masked = key & prefix_mask;
+            is_gt = (masked > prefix_val);
+            is_eq = (masked == prefix_val);
+        }
+
+        const uint gt_rank = metal::simd_prefix_exclusive_sum(uint(is_gt));
+        const uint gt_count = metal::simd_sum(uint(is_gt));
+        uint gt_base = 0u;
+        if (lane == 0u && gt_count > 0u) {
+            gt_base = metal::atomic_fetch_add_explicit(&emit_gt, gt_count, metal::memory_order_relaxed);
+        }
+        gt_base = metal::simd_broadcast_first(gt_base);
+        if (is_gt) {
+            const uint slot = gt_base + gt_rank;
+            if (slot < gt_total) {
+                kept_blocks[out_base + slot] = idx;
+            }
+        }
+
+        const uint eq_rank = metal::simd_prefix_exclusive_sum(uint(is_eq));
+        const uint eq_count = metal::simd_sum(uint(is_eq));
+        uint eq_base = 0u;
+        if (lane == 0u && eq_count > 0u) {
+            eq_base = metal::atomic_fetch_add_explicit(&emit_eq, eq_count, metal::memory_order_relaxed);
+        }
+        eq_base = metal::simd_broadcast_first(eq_base);
+        if (is_eq) {
+            const uint eq_slot = eq_base + eq_rank;
             if (eq_slot < remaining) {
-                kept_blocks[out_base + gt_total + eq_slot] = i;
+                kept_blocks[out_base + gt_total + eq_slot] = idx;
             }
         }
     }

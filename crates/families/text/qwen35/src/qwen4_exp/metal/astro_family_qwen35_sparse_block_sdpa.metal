@@ -4,7 +4,9 @@
 // Reads `key_slab` and `value_slab` directly via `kept_blocks` without sorting
 // block indices or gathering per-query K/V copies to DRAM. All `GQA_RATIO`
 // query heads sharing a KV head execute in one threadgroup and cooperatively
-// load each `COMPRESS`-token block once into threadgroup memory.
+// load each `COMPRESS`-token block once into 4 KB threadgroup memory via
+// coalesced `vec<T, VEC_W>` loads with per-block `fast::exp2` online softmax
+// (issue #3101).
 //
 // @header astro_family_qwen35_sparse_block_sdpa.h
 // @input queries T
@@ -29,7 +31,13 @@
 // @probe none, the model compares it with the composed steps when it loads (proven_sparse_attention_kernels)
 
     constexpr uint ELEMS = uint(D) / 32u;
+    constexpr uint VEC_W = ((ELEMS % 4u) == 0u) ? 4u : ((ELEMS % 2u) == 0u ? 2u : 1u);
+    constexpr uint CHUNKS = ELEMS / VEC_W;
+    constexpr uint D_VECS = uint(D) / VEC_W;
+    constexpr uint TILE_VECS = uint(COMPRESS) * D_VECS;
     constexpr uint TG_THREADS = uint(GQA_RATIO) * 32u;
+    constexpr float LOG2E = 1.4426950408889634f;
+
     const uint lane = thread_position_in_threadgroup.x;
     const uint gqa_index = thread_position_in_threadgroup.y;
     const uint thread_linear = gqa_index * 32u + lane;
@@ -43,28 +51,39 @@
     const uint kept_block_count = uint(kept_blocks_shape[2]);
     const uint q_head = kv_head * uint(GQA_RATIO) + gqa_index;
 
+    const float scale_log2e = attention_scale * LOG2E;
+    const device vec<T, VEC_W>* queries_vec =
+        reinterpret_cast<const device vec<T, VEC_W>*>(queries);
+    const device vec<T, VEC_W>* key_vec =
+        reinterpret_cast<const device vec<T, VEC_W>*>(key_slab);
+    const device vec<T, VEC_W>* val_vec =
+        reinterpret_cast<const device vec<T, VEC_W>*>(value_slab);
+
     float q_reg[ELEMS];
     float acc[ELEMS];
-    const uint q_base = ((q_head * query_count + query_index) * uint(D)) + lane * ELEMS;
+    const uint q_vec_base = (q_head * query_count + query_index) * D_VECS;
     #pragma unroll
-    for (uint e = 0; e < ELEMS; ++e) {
-        q_reg[e] = float(queries[q_base + e]) * attention_scale;
-        acc[e] = 0.0f;
+    for (uint c = 0u; c < CHUNKS; ++c) {
+        const vec<T, VEC_W> qv = queries_vec[q_vec_base + c * 32u + lane];
+        #pragma unroll
+        for (uint w = 0u; w < VEC_W; ++w) {
+            q_reg[c * VEC_W + w] = float(qv[w]) * scale_log2e;
+            acc[c * VEC_W + w] = 0.0f;
+        }
     }
     float m_val = -INFINITY;
     float l_val = 0.0f;
 
-    threadgroup T k_tile[COMPRESS * D];
-    threadgroup T v_tile[COMPRESS * D];
+    threadgroup vec<T, VEC_W> k_tile[TILE_VECS];
+    threadgroup vec<T, VEC_W> v_tile[TILE_VECS];
 
     const uint blocks_per_split = (kept_block_count + uint(SPLIT_K) - 1u) / uint(SPLIT_K);
     const uint block_start = metal::min(split_index * blocks_per_split, kept_block_count);
     const uint block_end = metal::min(block_start + blocks_per_split, kept_block_count);
     const uint owned_blocks = block_end - block_start;
     const int complete_count = complete_counts[query_index];
-    const uint kv_head_offset = kv_head * capacity * uint(D);
+    const uint kv_head_vecs = kv_head * capacity * D_VECS;
     const uint kept_row_base = query_index * kept_block_count;
-    const uint tile_elements = uint(COMPRESS * D);
 
     const int tail_start = complete_count * COMPRESS;
     const int tail_count = (split_index == uint(SPLIT_K - 1))
@@ -74,26 +93,26 @@
 
     for (uint step = 0u; step < total_steps; ++step) {
         const bool is_tail_step = (step == owned_blocks);
-        int step_tokens = COMPRESS;
-        uint kv_base = 0u;
+        uint step_tokens = uint(COMPRESS);
+        uint kv_vec_base = 0u;
         if (is_tail_step) {
-            step_tokens = tail_count;
-            kv_base = kv_head_offset + uint(tail_start) * uint(D);
+            step_tokens = uint(tail_count);
+            kv_vec_base = kv_head_vecs + uint(tail_start) * D_VECS;
         } else {
             const uint block_id = kept_blocks[kept_row_base + block_start + step];
             if (int(block_id) >= complete_count) {
                 continue;
             }
-            kv_base = kv_head_offset + block_id * tile_elements;
+            kv_vec_base = kv_head_vecs + block_id * TILE_VECS;
         }
-        const uint step_elements = uint(step_tokens) * uint(D);
-        for (uint idx = thread_linear; idx < step_elements; idx += TG_THREADS) {
-            k_tile[idx] = key_slab[kv_base + idx];
-            v_tile[idx] = value_slab[kv_base + idx];
+        const uint step_vecs = step_tokens * D_VECS;
+        for (uint vec_idx = thread_linear; vec_idx < step_vecs; vec_idx += TG_THREADS) {
+            k_tile[vec_idx] = key_vec[kv_vec_base + vec_idx];
+            v_tile[vec_idx] = val_vec[kv_vec_base + vec_idx];
         }
         threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 
-        astro_qwen35_sparse_sdpa_accumulate_tile<T, D, ELEMS>(
+        astro_qwen35_sparse_sdpa_accumulate_tile<T, D, COMPRESS, ELEMS, VEC_W>(
             step_tokens,
             lane,
             q_reg,
@@ -111,8 +130,15 @@
         partial_m[partial_index] = m_val;
         partial_l[partial_index] = l_val;
     }
-    const uint out_base = partial_index * uint(D) + lane * ELEMS;
+    device vec<float, VEC_W>* out_vec =
+        reinterpret_cast<device vec<float, VEC_W>*>(partial_out);
+    const uint out_vec_base = partial_index * D_VECS;
     #pragma unroll
-    for (uint e = 0; e < ELEMS; ++e) {
-        partial_out[out_base + e] = acc[e];
+    for (uint c = 0u; c < CHUNKS; ++c) {
+        vec<float, VEC_W> packed;
+        #pragma unroll
+        for (uint w = 0u; w < VEC_W; ++w) {
+            packed[w] = acc[c * VEC_W + w];
+        }
+        out_vec[out_vec_base + c * 32u + lane] = packed;
     }

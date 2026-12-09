@@ -302,3 +302,10 @@ measurements:
     test: "prism_hadamard"
     filter: "should_compare_qwen4_decode_tps_baseline_vs_custom_kernels"
     case_budget_seconds: 300
+  - name: qwen4-kernel-verdicts
+    description: "Paired 12-round GPU verdicts for Qwen 4 Metal kernel optimizations (#3101): prefill HC write-norm fusion, vectorized split-K sparse block SDPA, parallel-SIMD radix top-K (Q=1..512), and sparse prefill sub-block sizing. No model; under two minutes."
+    test: "performance_measurement"
+    filter: "qwen4_kernel_verdicts"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 240
+    builds_workspace_binaries: true

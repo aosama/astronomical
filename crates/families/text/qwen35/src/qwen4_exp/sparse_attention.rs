@@ -12,12 +12,14 @@
 //!
 //! Queries whose complete-block count stays within the indexer budget run
 //! MLX's native causal SDPA directly. Queries past the budget run in 512-token
-//! sub-blocks using fused Metal kernels for indexer block scoring, radix-select
-//! top-K (`astro_family_qwen35_topk_block_indices`), in-place block-indexed
-//! sparse GQA SDPA (`astro_family_qwen35_sparse_block_sdpa` for `Q <= 16` and
-//! `astro_family_qwen35_sparse_block_sdpa_prefill` for `Q > 16` past the
-//! crossover), and threadgroup-bitset mask construction below the crossover,
-//! with a composed MLX fallback if any kernel proof declines.
+//! sub-blocks on the dense masked fallback (and up to 2,048-token sub-blocks
+//! when in-place sparse prefill SDPA is active within the indexer products
+//! budget) using fused Metal kernels for indexer block scoring, parallel-SIMD
+//! radix-select top-K (`astro_family_qwen35_topk_block_indices`), in-place
+//! block-indexed sparse GQA SDPA (`astro_family_qwen35_sparse_block_sdpa` for
+//! `Q <= 16` and `astro_family_qwen35_sparse_block_sdpa_prefill` for `Q > 16`
+//! past the crossover), and threadgroup-bitset mask construction below the
+//! crossover, with a composed MLX fallback if any kernel proof declines.
 
 use mlx_bridge::{MlxArray, MlxDtype};
 use text_generation::AstroSsdPromptCacheBoundaryCheckpointCollector;

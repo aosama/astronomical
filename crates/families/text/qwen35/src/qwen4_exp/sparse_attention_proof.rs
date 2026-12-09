@@ -352,10 +352,27 @@ fn prove_topk_block_indices_kernel(
     runtime: &MlxRuntime,
     kernels: &SparseAttentionPrefillKernels,
 ) -> Result<bool, MlxRuntimeError> {
-    let mut scores_vec = Vec::with_capacity(2 * 64);
-    for query_row in 0..2 {
-        for block_column in 0..64 {
-            let score = if block_column >= 58 {
+    // Prove both TG = 1024 (`Q = 1, 2`) and TG = 256 (`Q = 5`) specializations
+    // before enabling `topk_block_indices` for decode, verify, and prefill.
+    for query_count in [1, 2, 5] {
+        if !prove_topk_block_indices_for_rows(runtime, kernels, query_count, 64, 4)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(super) fn prove_topk_block_indices_for_rows(
+    runtime: &MlxRuntime,
+    kernels: &SparseAttentionPrefillKernels,
+    query_count: usize,
+    block_count: usize,
+    kept_count: usize,
+) -> Result<bool, MlxRuntimeError> {
+    let mut scores_vec = Vec::with_capacity(query_count * block_count);
+    for query_row in 0..query_count {
+        for block_column in 0..block_count {
+            let score = if block_column + 6 >= block_count {
                 f32::NEG_INFINITY
             } else if block_column % 11 == 0 {
                 3.5_f32
@@ -365,22 +382,23 @@ fn prove_topk_block_indices_kernel(
             scores_vec.push(score);
         }
     }
-    let scores = runtime.array_from_f32(&scores_vec, &[1, 2, 64])?;
-    let Some(selected) = kernels.topk_block_indices(runtime, &scores, 4)? else {
+    let scores =
+        runtime.array_from_f32(&scores_vec, &[1, query_count as i32, block_count as i32])?;
+    let Some(selected) = kernels.topk_block_indices(runtime, &scores, kept_count as i32)? else {
         return Ok(false);
     };
     let selected_i32 = runtime.astype(&selected, MlxDtype::Int32)?;
     runtime.evaluate_arrays(&[&selected_i32])?;
     let selected_indices = selected_i32.to_vec_i32()?;
-    for query_row in 0..2 {
-        let row_scores = &scores_vec[query_row * 64..(query_row + 1) * 64];
+    for query_row in 0..query_count {
+        let row_scores = &scores_vec[query_row * block_count..(query_row + 1) * block_count];
         let mut sorted_desc: Vec<f32> = row_scores.to_vec();
         sorted_desc.sort_by(|left_score, right_score| right_score.total_cmp(left_score));
-        let kth_largest_score = sorted_desc[3];
-        let row_selected = &selected_indices[query_row * 4..(query_row + 1) * 4];
+        let kth_largest_score = sorted_desc[kept_count - 1];
+        let row_selected = &selected_indices[query_row * kept_count..(query_row + 1) * kept_count];
         let mut seen = HashSet::new();
         for &block_index in row_selected {
-            if !(0..64).contains(&block_index)
+            if !(0..block_count as i32).contains(&block_index)
                 || !seen.insert(block_index)
                 || row_scores[block_index as usize] < kth_largest_score
             {
