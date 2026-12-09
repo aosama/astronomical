@@ -61,6 +61,7 @@ mod mlx_buffer_cache_bound;
 mod model_memory_shape;
 pub mod mtp_drafting;
 pub mod mtp_head;
+mod mtp_token_picks;
 mod neural_engine_host;
 mod qwen3_5_mtp_head;
 mod reply_forward_memory_redo;

@@ -30,9 +30,11 @@ use crate::InferenceEngineError;
 use crate::qwen3_5_core::draft_tree_decode::draft_tree_round::{
     DraftSession, DraftTreeRoundRequest, run_draft_tree_round,
 };
+use crate::qwen3_5_core::draft_tree_decode::draft_tree_size::query_heads_per_key_value_head;
 use crate::qwen3_5_core::draft_tree_decode::speculation_session_admission::verification_token_choice_for_strategy;
 
 use super::Qwen3_5EngineState;
+use super::context_copy_proposer::ContextCopyProposer;
 use super::draft_round_payoff::{DraftRoundPayoff, NextReplyStep};
 use super::engine_request::Qwen3_5EngineRequest;
 use super::mtp_reply_drafting::{
@@ -56,6 +58,10 @@ pub(in crate::qwen3_5_text) struct DraftTreeReplyDrafting {
     payoff: DraftRoundPayoff,
     /// Reply tokens the last forward decided, for the payoff's count.
     tokens_decided_by_the_last_step: u32,
+    /// Zero-GPU indexed suffix + lazy JSON/diff shadow copier that skips
+    /// DFlash drafter passes during verbatim, JSON-escaped, or diff copies.
+    context_copy: ContextCopyProposer,
+    has_indexed_first_reply_token: bool,
 }
 
 impl DraftTreeReplyDrafting {
@@ -108,6 +114,7 @@ impl Qwen3_5EngineState {
             return;
         }
         if opens_the_reply_s_drafting {
+            let context_copy = ContextCopyProposer::for_request(model, active_request);
             active_request.engine_extension.draft_tree_drafting = Some(DraftTreeReplyDrafting {
                 session: DraftSession::new(
                     target_token_choice_for(&active_request.sampling_strategy).keyed_seed,
@@ -115,6 +122,8 @@ impl Qwen3_5EngineState {
                 emission_queue: VecDeque::new(),
                 payoff: DraftRoundPayoff::default(),
                 tokens_decided_by_the_last_step: 0,
+                context_copy,
+                has_indexed_first_reply_token: false,
             });
         }
         let drafter_configuration = &draft_runtime.drafter_configuration;
@@ -310,27 +319,13 @@ impl Qwen3_5EngineState {
             .draft_tree_drafting
             .take()
             .ok_or_else(|| fatal("a draft tree round ran without the reply's drafting"))?;
-        let round_request = DraftTreeRoundRequest {
-            bonus_token_id,
-            context_length_tokens: active_request.next_position_tokens,
-            target_token_choice: verification_token_choice_for_strategy(
-                &active_request.sampling_strategy,
-            )
-            .ok_or_else(|| fatal("a draft tree round needs a sampling it can reproduce"))?,
-        };
-        // The anchor and every node of the tree are reply rows.
-        model.begin_decode_astro_expert_cache_forward_of_rows(
-            draft_runtime.tree_options.node_budget + 1,
-        );
-        let round_outcome = run_draft_tree_round(
+        let round_outcome = execute_draft_tree_or_copied_round(
             model,
-            &mut active_request.request_decoder_state,
+            active_request,
             draft_runtime,
-            &mut drafting.session,
-            &round_request,
-        );
-        model.end_decode_astro_expert_cache_forward();
-        let round_outcome = round_outcome?;
+            &mut drafting,
+            bonus_token_id,
+        )?;
         model
             .reply_measurement
             .stage_tally
@@ -338,6 +333,7 @@ impl Qwen3_5EngineState {
         // The bonus token is emitted now; the rest wait in the queue, the
         // last of them the target's own next choice, which no forward ran.
         let decided_token_ids = &round_outcome.emitted_token_ids[1..];
+        drafting.context_copy.extend_committed(decided_token_ids);
         active_request.advance_position(decided_token_ids.len())?;
         drafting
             .emission_queue
@@ -355,6 +351,74 @@ impl Qwen3_5EngineState {
             bonus_token_id,
         )
     }
+}
+
+fn execute_draft_tree_or_copied_round(
+    model: &crate::qwen3_5_text::model::Qwen3_5Model,
+    active_request: &mut Qwen3_5EngineRequest,
+    draft_runtime: &crate::qwen3_5_core::draft_tree_decode::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime,
+    drafting: &mut DraftTreeReplyDrafting,
+    bonus_token_id: u32,
+) -> Result<
+    crate::qwen3_5_core::draft_tree_decode::draft_tree_round::DraftTreeRoundOutcome,
+    InferenceEngineError,
+> {
+    if !drafting.has_indexed_first_reply_token {
+        drafting.context_copy.extend_committed(&[bonus_token_id]);
+        drafting.has_indexed_first_reply_token = true;
+    }
+    let copy_limit = ContextCopyProposer::remaining_draft_budget(active_request)
+        .min(maximum_copied_nodes_for_tree_target(model));
+    let copied_chain = drafting.context_copy.propose_for_dflash_skip(copy_limit);
+    let used_copied_chain = !copied_chain.is_empty();
+    // Do not dynamically vary tree row counts on DFlash2 rounds: dense 27B
+    // extra rows are nearly free (59 vs 62 ms across 8 vs 16 rows) and MoE
+    // budgets are already priced at 3 nodes, while varying row counts per round
+    // churns `mlx_buffer_cache` shapes (measured 64.4 vs 50.4 tok/s on 27B).
+    let round_request = DraftTreeRoundRequest {
+        bonus_token_id,
+        context_length_tokens: active_request.next_position_tokens,
+        target_token_choice: verification_token_choice_for_strategy(
+            &active_request.sampling_strategy,
+        )
+        .ok_or_else(|| fatal("a draft tree round needs a sampling it can reproduce"))?,
+        renewal_reward_cost_model: None,
+        copied_chain: used_copied_chain.then_some(copied_chain.as_slice()),
+    };
+    let planned_rows = if used_copied_chain {
+        copied_chain.len() + 1
+    } else {
+        draft_runtime.tree_options.node_budget + 1
+    };
+    model.begin_decode_astro_expert_cache_forward_of_rows(planned_rows);
+    let round_outcome = run_draft_tree_round(
+        model,
+        &mut active_request.request_decoder_state,
+        draft_runtime,
+        &mut drafting.session,
+        &round_request,
+    );
+    model.end_decode_astro_expert_cache_forward();
+    let round_outcome = round_outcome?;
+    if used_copied_chain {
+        drafting.context_copy.observe_round(
+            round_outcome.accepted_proposal_count,
+            round_outcome.drafted_token_count,
+        );
+    }
+    Ok(round_outcome)
+}
+
+/// Maximum linear copied nodes that still fit the row-exact tree attention
+/// kernel tile budget (`row_count * query_group <= 128`, capped at 16 rows).
+fn maximum_copied_nodes_for_tree_target(model: &crate::qwen3_5_text::model::Qwen3_5Model) -> usize {
+    let query_group = query_heads_per_key_value_head(
+        model.config.query_head_count(),
+        model.config.key_value_head_count(),
+    )
+    .max(1) as usize;
+    let maximum_rows = (128 / query_group).min(16);
+    maximum_rows.saturating_sub(1)
 }
 
 /// A decided token as the plain step expects its pending token: `[1, 1]`.

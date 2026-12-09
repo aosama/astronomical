@@ -5,6 +5,8 @@ mod prompt;
 mod qwen4_prompt;
 pub mod request_output;
 mod sampler_config;
+#[cfg(feature = "direct-mlx")]
+pub(crate) mod shadow_codec;
 
 mod chat_images;
 mod context_token_validation;

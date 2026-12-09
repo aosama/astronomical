@@ -1,5 +1,6 @@
 use super::draft_tree::{
-    DraftLattice, DraftTree, DraftTreeOptions, KeyedNoise, best_first_draft_tree,
+    DraftLattice, DraftTree, DraftTreeOptions, KeyedNoise, RenewalRewardCostModel,
+    best_first_draft_tree,
 };
 
 /// A lattice of `depth` slots with `candidate_count` candidates whose ids are
@@ -52,14 +53,13 @@ fn should_follow_the_strongest_chain_first_and_hang_each_node_under_its_parent()
     // Candidate 0 dominates every slot, so the first nodes form its chain.
     let lattice = flat_lattice(3, 3, vec![9.0, 0.0, 0.0, 9.0, 0.0, 0.0, 9.0, 0.0, 0.0]);
     let tree = best_first_draft_tree(&lattice, 10, &options(3, 2), None);
-    assert_eq!(
-        tree,
-        DraftTree {
-            token_ids: vec![0, 100, 200],
-            parent_indices: vec![None, Some(0), Some(1)],
-            depths: vec![0, 1, 2],
-        }
-    );
+    assert_eq!(tree.token_ids, vec![0, 100, 200]);
+    assert_eq!(tree.parent_indices, vec![None, Some(0), Some(1)]);
+    assert_eq!(tree.depths, vec![0, 1, 2]);
+    assert_eq!(tree.reach_probabilities.len(), 3);
+    assert!(tree.reach_probabilities[0] >= tree.reach_probabilities[1]);
+    assert!(tree.reach_probabilities[1] >= tree.reach_probabilities[2]);
+    assert!(tree.reach_probabilities[0] > 0.9);
 }
 
 #[test]
@@ -144,4 +144,50 @@ fn should_draft_a_block_as_deep_as_the_node_budget_up_to_the_longest_block() {
     assert_eq!(tree_block_row_count(40, 16), 16);
     assert_eq!(tree_block_row_count(3, 8), 4);
     assert_eq!(tree_block_row_count(0, 8), 1);
+}
+
+#[test]
+fn should_prune_low_reach_tail_nodes_with_dinkelbach_renewal_reward() {
+    let mut tree = DraftTree {
+        token_ids: vec![10, 11, 12, 13, 14],
+        parent_indices: vec![None, Some(0), Some(1), Some(2), Some(3)],
+        depths: vec![0, 1, 2, 3, 4],
+        reach_probabilities: vec![0.92, 0.80, 0.60, 0.08, 0.03],
+    };
+    let cost_model = RenewalRewardCostModel {
+        base_step_cost: 10.0,
+        low_row_marginal_cost: 1.5,
+        high_row_marginal_cost: 2.5,
+        session_token_rate: 0.0,
+        maximum_admission_threshold: 0.42,
+    };
+    let kept = tree.prefix_for_renewal_reward(5, cost_model);
+    assert_eq!(kept, 3);
+    assert!((tree.expected_accepted_tokens(kept) - (1.0 + 0.92 + 0.80 + 0.60)).abs() < 1e-5);
+    tree.truncate_to(kept);
+    assert_eq!(tree.token_ids, vec![10, 11, 12]);
+    assert_eq!(tree.reach_probabilities.len(), 3);
+}
+
+#[test]
+fn should_handle_boundary_and_negative_dinkelbach_prefix_cases() {
+    let empty_tree = DraftTree::default();
+    let cost_model = RenewalRewardCostModel {
+        base_step_cost: 10.0,
+        low_row_marginal_cost: 1.5,
+        high_row_marginal_cost: 2.5,
+        session_token_rate: 0.25,
+        maximum_admission_threshold: 0.42,
+    };
+    assert_eq!(empty_tree.prefix_for_renewal_reward(4, cost_model), 0);
+
+    // Every draft below threshold returns 0 (verify anchor only).
+    let uncertain_tree = DraftTree {
+        token_ids: vec![1, 2],
+        parent_indices: vec![None, Some(0)],
+        depths: vec![0, 1],
+        reach_probabilities: vec![0.10, 0.05],
+    };
+    assert_eq!(uncertain_tree.prefix_for_renewal_reward(2, cost_model), 0);
+    assert_eq!(uncertain_tree.prefix_for_renewal_reward(0, cost_model), 0);
 }
