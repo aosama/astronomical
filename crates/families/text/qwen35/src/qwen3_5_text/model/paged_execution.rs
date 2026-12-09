@@ -1,7 +1,6 @@
 //! MLX gathered execution against one Rust-streamed expert layer.
 
 use mlx_bridge::MlxArray;
-use runtime_integration::MlxRuntime;
 
 use crate::qwen3_5_text::model::Qwen3_5Model;
 use crate::sparse_experts::{
@@ -14,6 +13,10 @@ use text_generation::execution_error::TextExecutionError;
 use super::super::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 use super::astro_expert_cache_plus_streamed_page_route;
 use super::feed_forward_weights::Qwen3_5MoEFeedForwardWeights;
+use super::paged_execution_guards::{
+    decode_token_activation_rows, is_page_slot_source_eligible_for_fused_moe,
+    is_paged_row_count_eligible_for_fused_moe,
+};
 use super::streamed_expert_assignment_steps::remaining_gate_up_rotations;
 use crate::sparse_experts;
 
@@ -122,14 +125,24 @@ impl Qwen3_5Model {
         should_use_compiled_elementwise_graphs: bool,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
+        let is_persistent_table_lookup = is_page_slot_source_eligible_for_fused_moe(&page_slots);
         let page_slot_indices = self.resolved_page_slots(page_slots)?;
-        if let Some(fused_output) = self.try_forward_paged_moe_fused(
-            hidden_states,
-            mixture_of_experts_weights,
-            paged_expert_weights,
-            &page_slot_indices,
-            selected_scores,
-        )? {
+        // Ephemeral per-token streamed subsets (`RemappedOnDevice`) are
+        // discarded immediately after this layer, so forcing a blocking
+        // `evaluate_arrays` to build 1-expert offset-0 views adds one sync
+        // per layer (+48 waits/token on Flash-Next) that outweighs the fused
+        // kernel's GPU savings. Keep fused MoE decode on persistent
+        // `astro_expert_cache` tables (`LookedUp`), where views are reused
+        // across tokens via `OnceCell` with zero per-token waits.
+        if is_persistent_table_lookup
+            && let Some(fused_output) = self.try_forward_paged_moe_fused(
+                hidden_states,
+                mixture_of_experts_weights,
+                paged_expert_weights,
+                &page_slot_indices,
+                selected_scores,
+            )?
+        {
             return Ok(fused_output);
         }
         let routed_assignment_outputs = self.streamed_expert_assignment_outputs(
@@ -649,51 +662,4 @@ struct QuantizedProjectionSlices<'a> {
     quantization_biases: &'a MlxArray,
     quantization_group_size: i32,
     quantization_bits: i32,
-}
-
-/// Returns the activation rows a single decode token presents to the fused
-/// gathered projection kernel, or `None` for a multi-token forward.
-///
-/// The unsorted decode path carries one activation row shared by every
-/// assignment (`[1, 1, 1, width]`); the sorted path carries one row per
-/// assignment (`[assignments, 1, width]`). Both flatten to `[rows, width]`
-/// with `rows` equal to one or to the assignment count. A chunk of several
-/// tokens has more assignments than one token routes, and keeps the
-/// materializing path: the kernel is a matrix-vector product and the
-/// chunk's matrix multiply belongs on `gather_mm`.
-pub(super) fn decode_token_activation_rows(
-    runtime: &MlxRuntime,
-    projection_activations: &MlxArray,
-    selected_expert_indices: &MlxArray,
-    experts_per_token: usize,
-) -> Result<Option<MlxArray>, TextExecutionError> {
-    let activation_shape = projection_activations.shape();
-    let Some(&input_width) = activation_shape.last() else {
-        return Ok(None);
-    };
-    if input_width <= 0 {
-        return Ok(None);
-    }
-    let activation_row_count = projection_activations.element_count() / input_width as usize;
-    let assignment_count = selected_expert_indices.element_count();
-    if assignment_count == 0 || assignment_count > experts_per_token {
-        return Ok(None);
-    }
-    if activation_row_count != 1 && activation_row_count != assignment_count {
-        return Ok(None);
-    }
-    Ok(Some(runtime.reshape(
-        projection_activations,
-        &[activation_row_count as i32, input_width],
-    )?))
-}
-
-/// True when a paged MoE forward has a decode/verify row count handled by the
-/// fused MoE kernels (`1..=16`). Checked before materializing single-expert
-/// views so prefill chunks never trigger blocking view evaluations (#3042).
-#[must_use]
-pub(super) const fn is_paged_row_count_eligible_for_fused_moe(token_count: i32) -> bool {
-    token_count >= 1
-        && token_count
-            <= crate::qwen3_5_core::model_math::fused_moe_decode::FUSED_MOE_MAX_WINDOW_ROWS
 }

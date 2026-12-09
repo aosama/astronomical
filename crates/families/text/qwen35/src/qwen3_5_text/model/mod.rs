@@ -105,6 +105,7 @@ pub mod in_graph_table_serving;
 #[cfg(feature = "direct-mlx")]
 mod optimistic_table_serving;
 mod paged_execution;
+mod paged_execution_guards;
 #[cfg(feature = "direct-mlx")]
 mod paged_execution_mode;
 #[cfg(feature = "direct-mlx")]
