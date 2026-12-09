@@ -29,7 +29,7 @@ use crate::qwen3_5_core::model_math::feed_forward_weights::{
 };
 
 use super::fused_moe_decode_plan::{
-    build_dispatch_plan, dtype_arg, gate_up_blocks_per_row, gate_up_common_template, int_arg,
+    build_dispatch_plan, dtype_arg, gate_up_common_template, gate_up_total_threadgroups, int_arg,
 };
 pub use super::fused_moe_decode_plan::{build_single_expert_views, uses_mlx_qmv_fast_layout};
 
@@ -38,7 +38,11 @@ pub const FUSED_MOE_MAX_WINDOW_ROWS: i32 = 16;
 /// Row ceiling for folding router softmax+top-k into the gate+up launch; above
 /// this, repeating per-row top-k across every gate+up simdgroup costs more ALU
 /// than a separate softmax+top-k launch.
-const FOLDED_TOPK_MAX_ROWS: i32 = 3;
+/// Folded top-K inside `gate_up_topk` saves one Metal launch barrier at
+/// `M = 1..=2`; at `M >= 3`, running `softmax_topk` once (3 simdgroups) before
+/// `gate_up` avoids 3,072+ redundant 256-expert top-K runs per layer (-0.54 ms
+/// at M=3 on Qwen4-35B measured via `qwen4-mtp-payoff`, issue #3092).
+const FOLDED_TOPK_MAX_ROWS: i32 = 2;
 pub(super) const GATE_UP_ROWS_PER_SIMDGROUP: i32 = 2;
 pub(super) const GATE_UP_SIMDGROUPS: i32 = 2;
 pub(super) const GATE_UP_BLOCK_ROWS: i32 = GATE_UP_ROWS_PER_SIMDGROUP * GATE_UP_SIMDGROUPS;
@@ -340,7 +344,7 @@ impl FusedMoeDecodeKernels {
         expert_count: i32,
         normalizes_top_k_scores: bool,
     ) -> Result<(MlxArray, MlxArray, MlxArray), MlxRuntimeError> {
-        let blocks_per_row = gate_up_blocks_per_row(plan);
+        let total_threadgroups = gate_up_total_threadgroups(plan);
         let intermediate_width =
             plan.top_k * plan.routed_intermediate_width + plan.shared_intermediate_width + 1;
         let mut template = gate_up_common_template(plan);
@@ -361,7 +365,7 @@ impl FusedMoeDecodeKernels {
                     plan.activation_dtype,
                 ),
             ],
-            [32, blocks_per_row * plan.row_count * GATE_UP_SIMDGROUPS, 1],
+            [32, total_threadgroups * GATE_UP_SIMDGROUPS, 1],
             [32, GATE_UP_SIMDGROUPS, 1],
             &template,
         )?;
@@ -383,7 +387,7 @@ impl FusedMoeDecodeKernels {
         slot_indices: &MlxArray,
         plan: &FusedMoeDispatchPlan<'_>,
     ) -> Result<MlxArray, MlxRuntimeError> {
-        let blocks_per_row = gate_up_blocks_per_row(plan);
+        let total_threadgroups = gate_up_total_threadgroups(plan);
         let intermediate_width =
             plan.top_k * plan.routed_intermediate_width + plan.shared_intermediate_width + 1;
         let template = gate_up_common_template(plan);
@@ -395,7 +399,7 @@ impl FusedMoeDecodeKernels {
                 vec![plan.row_count, intermediate_width],
                 plan.activation_dtype,
             )],
-            [32, blocks_per_row * plan.row_count * GATE_UP_SIMDGROUPS, 1],
+            [32, total_threadgroups * GATE_UP_SIMDGROUPS, 1],
             [32, GATE_UP_SIMDGROUPS, 1],
             &template,
         )?;

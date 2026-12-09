@@ -132,8 +132,11 @@ impl Qwen3_5ModelBase {
         forward_options: SparseAttentionIndexerForwardOptions<'_>,
     ) -> Result<MlxArray, TextExecutionError> {
         let retain_tail_for_rewind = forward_options.retain_tail_for_rewind;
+        let (combined_qkv_and_indexer, precomputed_indexer_qk) =
+            self.project_fused_qkv_and_indexer(block_input, attention_weights)?;
         let Some(sparse_plan) = self.prepare_sparse_attention_plan(
             block_input,
+            precomputed_indexer_qk.as_ref(),
             indexer,
             indexer_state,
             rope_offset_tokens,
@@ -141,13 +144,18 @@ impl Qwen3_5ModelBase {
             forward_options,
         )?
         else {
-            return self.forward_full_attention(
+            let inputs = self.rotated_attention_inputs_with_optional_combined(
                 block_input,
+                combined_qkv_and_indexer.as_ref(),
                 token_count,
                 rope_offset_tokens,
                 attention_weights,
-                key_value_state,
                 None,
+            )?;
+            return self.forward_full_attention_from_rotated(
+                inputs,
+                attention_weights,
+                key_value_state,
             );
         };
         let forward_context = SparseAttentionForwardContext {
@@ -156,8 +164,9 @@ impl Qwen3_5ModelBase {
             rope_offset_tokens,
             architecture,
         };
-        let inputs = self.rotated_attention_inputs(
+        let inputs = self.rotated_attention_inputs_with_optional_combined(
             block_input,
+            combined_qkv_and_indexer.as_ref(),
             token_count,
             rope_offset_tokens,
             attention_weights,
@@ -202,9 +211,11 @@ impl Qwen3_5ModelBase {
     /// Eagerly folds completed indexer blocks into `block_keys`, keeps only
     /// the unfinished tail raw keys in fixed-shape `tail_keys`, and returns
     /// `None` when every query in this forward fits inside the indexer budget.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_sparse_attention_plan(
         &self,
         block_input: &MlxArray,
+        precomputed_indexer_qk: Option<&MlxArray>,
         indexer: &SparseAttentionIndexerWeights,
         indexer_state: &mut Option<IndexerLayerState>,
         past_token_count: i32,
@@ -212,7 +223,8 @@ impl Qwen3_5ModelBase {
         forward_options: SparseAttentionIndexerForwardOptions<'_>,
     ) -> Result<Option<SparseAttentionPlan>, TextExecutionError> {
         let token_count = block_input.shape()[1];
-        let (queries, new_keys) = self.indexer_projections(block_input, indexer, architecture)?;
+        let (queries, new_keys) =
+            self.indexer_projections(block_input, precomputed_indexer_qk, indexer, architecture)?;
         let compress_ratio = architecture.indexer_compress_ratio as i32;
         let head_dimension = architecture.indexer_head_dimension as i32;
         let layer_state = match indexer_state.take() {
@@ -307,10 +319,27 @@ impl Qwen3_5ModelBase {
         })
     }
 
+    fn reshaped_indexer_query_key_projection(
+        &self,
+        block_input: &MlxArray,
+        precomputed_indexer_qk: Option<&MlxArray>,
+        indexer: &SparseAttentionIndexerWeights,
+        target_shape: &[i32],
+    ) -> Result<MlxArray, TextExecutionError> {
+        match precomputed_indexer_qk {
+            Some(precomputed) => Ok(self.runtime.reshape(precomputed, target_shape)?),
+            None => {
+                let raw = self.quantized_linear(block_input, &indexer.query_key_projection)?;
+                Ok(self.runtime.reshape(&raw, target_shape)?)
+            }
+        }
+    }
+
     /// Normalized queries `[1, heads, tokens, d]` and raw keys `[1, tokens, d]`.
     fn indexer_projections(
         &self,
         block_input: &MlxArray,
+        precomputed_indexer_qk: Option<&MlxArray>,
         indexer: &SparseAttentionIndexerWeights,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<(MlxArray, MlxArray), TextExecutionError> {
@@ -318,8 +347,10 @@ impl Qwen3_5ModelBase {
         let token_count = block_input.shape()[1];
         let head_count = architecture.indexer_query_head_count as i32;
         let head_dimension = architecture.indexer_head_dimension as i32;
-        let projected = runtime.reshape(
-            &self.quantized_linear(block_input, &indexer.query_key_projection)?,
+        let projected = self.reshaped_indexer_query_key_projection(
+            block_input,
+            precomputed_indexer_qk,
+            indexer,
             &[1, token_count, head_count + 1, head_dimension],
         )?;
         let raw_queries = runtime.slice(

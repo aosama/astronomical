@@ -45,6 +45,32 @@ pub(super) struct SparseAttentionForwardContext<'a> {
 }
 
 impl Qwen3_5ModelBase {
+    /// Runs the fused `[q; k; v; index_qk]` projection once when present on
+    /// `attention_weights`, returning `(Some(combined), Some(indexer_qk))` so
+    /// Qwen 4 full-attention layers eliminate the separate `index_qk_proj`
+    /// matmul launch on both causal and sparse paths (issue #3092).
+    pub(super) fn project_fused_qkv_and_indexer(
+        &self,
+        block_input: &MlxArray,
+        attention_weights: &crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights,
+    ) -> Result<(Option<MlxArray>, Option<MlxArray>), TextExecutionError> {
+        let Some(fused_qkv) = &attention_weights.fused_qkv_projection else {
+            return Ok((None, None));
+        };
+        if fused_qkv.indexer_qk_width <= 0 {
+            return Ok((None, None));
+        }
+        let combined = self.quantized_linear(block_input, &fused_qkv.combined)?;
+        let qkv_end = fused_qkv.query_width + fused_qkv.key_width + fused_qkv.value_width;
+        let indexer_qk = crate::qwen3_5_core::model_math::tensor_slicing::slice_last_dimension(
+            &self.runtime,
+            &combined,
+            qkv_end,
+            qkv_end + fused_qkv.indexer_qk_width,
+        )?;
+        Ok((Some(combined), Some(indexer_qk)))
+    }
+
     /// Runs native causal SDPA on any prefix queries inside the indexer budget
     /// and sub-blocked masked SDPA on queries past the budget.
     pub(super) fn execute_split_sparse_full_attention(

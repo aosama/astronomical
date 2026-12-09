@@ -281,3 +281,38 @@ fn should_refuse_concatenation_when_quantization_parameters_or_widths_differ() {
             .is_none()
     );
 }
+
+#[test]
+#[file_serial]
+fn should_fuse_four_way_full_attention_qkv_and_indexer_with_zero_padding_and_bit_exact_slices() {
+    let runtime = test_runtime();
+    let q_proj = quantized_projection(&runtime, "attn.q_proj", 128, 128, 64, 8, 601);
+    let k_proj = quantized_projection(&runtime, "attn.k_proj", 64, 128, 64, 8, 602);
+    let v_proj = quantized_projection(&runtime, "attn.v_proj", 64, 128, 64, 8, 603);
+    let index_qk =
+        quantized_projection(&runtime, "attn.indexer.index_qk_proj", 64, 128, 64, 8, 604);
+
+    let (fused, widths, added_padding_bytes) = concatenate_bound_projections(
+        &runtime,
+        "attn.q+k+v+index_qk",
+        &[&q_proj, &k_proj, &v_proj, &index_qk],
+    )
+    .expect("concatenate 4-way")
+    .expect("4-way quantized QKV + indexer should fuse");
+    assert_eq!(widths, vec![128, 64, 64, 64]);
+    assert_eq!(added_padding_bytes, 0);
+
+    let key = runtime.random_key(605).expect("key");
+    let activation = runtime
+        .random_normal(&[1, 3, 128], MlxDtype::BFloat16, 0.0, 1.0, &key)
+        .expect("activation");
+    let combined = project_bound(&runtime, &activation, &fused);
+    let expected_indexer = project_bound(&runtime, &activation, &index_qk);
+    let sliced_indexer = runtime
+        .slice(&combined, &[0, 0, 256], &[1, 3, 320], &[1, 1, 1])
+        .expect("slice indexer");
+    assert_eq!(
+        to_f32_vec(&runtime, &sliced_indexer),
+        to_f32_vec(&runtime, &expected_indexer)
+    );
+}
