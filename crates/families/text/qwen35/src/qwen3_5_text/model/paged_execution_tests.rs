@@ -3,7 +3,7 @@
 //! row or one row per assignment is a decode token, anything wider is a
 //! chunk that keeps the materializing path.
 
-use super::paged_execution::decode_token_activation_rows;
+use super::paged_execution_guards::decode_token_activation_rows;
 use mlx_bridge::MlxArray;
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::file_serial;
@@ -120,7 +120,7 @@ fn should_reject_empty_routes_and_partial_routes_stay_decode_tokens() {
 
 #[test]
 fn should_reject_non_positive_and_prefill_row_counts_for_fused_paged_moe() {
-    use super::paged_execution::is_paged_row_count_eligible_for_fused_moe;
+    use super::paged_execution_guards::is_paged_row_count_eligible_for_fused_moe;
 
     assert!(!is_paged_row_count_eligible_for_fused_moe(-1));
     assert!(!is_paged_row_count_eligible_for_fused_moe(0));
@@ -130,9 +130,36 @@ fn should_reject_non_positive_and_prefill_row_counts_for_fused_paged_moe() {
 
 #[test]
 fn should_accept_decode_and_verify_window_row_counts_for_fused_paged_moe() {
-    use super::paged_execution::is_paged_row_count_eligible_for_fused_moe;
+    use super::paged_execution_guards::is_paged_row_count_eligible_for_fused_moe;
 
     assert!(is_paged_row_count_eligible_for_fused_moe(1));
     assert!(is_paged_row_count_eligible_for_fused_moe(4));
     assert!(is_paged_row_count_eligible_for_fused_moe(16));
+}
+
+#[test]
+#[file_serial]
+fn should_gate_fused_paged_moe_to_persistent_looked_up_tables() {
+    use super::paged_execution::PageSlots;
+    use super::paged_execution_guards::is_page_slot_source_eligible_for_fused_moe;
+    use engine_core::expert_paging::QuantizedExpertPageManifest;
+
+    let _runtime = test_runtime();
+    let slot_indices = route(EXPERTS_PER_TOKEN);
+    assert!(is_page_slot_source_eligible_for_fused_moe(
+        &PageSlots::LookedUp(&slot_indices)
+    ));
+    let manifest = QuantizedExpertPageManifest {
+        expert_ids: vec![0, 1, 2, 3],
+        page_slot_by_global_expert_id: vec![0, 1, 2, 3],
+        source_manifests: Vec::new(),
+        payload_byte_count: 0,
+    };
+    assert!(!is_page_slot_source_eligible_for_fused_moe(
+        &PageSlots::RemappedOnDevice {
+            selected_indices: &slot_indices,
+            sorted_unique_expert_ids: &[0, 1, 2, 3],
+            page_manifest: &manifest,
+        }
+    ));
 }

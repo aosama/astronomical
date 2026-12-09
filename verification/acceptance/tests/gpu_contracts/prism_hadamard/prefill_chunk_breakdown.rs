@@ -23,8 +23,8 @@ use std::path::PathBuf;
 
 use mlx_bridge::MlxArray;
 use mlx_performance_profiler::{
-    KernelWorkDeclaration, MeasuredJob, MeasuredProcedure, ReportLocation, compare_procedures,
-    measure_job, measure_job_with_work_declarations,
+    MeasuredJob, MeasuredProcedure, ReportLocation, compare_procedures,
+    measure_job_with_work_declarations,
 };
 use model_serving::{
     AstroDecoderStateCacheState, PerformanceAttribution, Qwen3_5MoEPagedExecutionMode,
@@ -32,6 +32,10 @@ use model_serving::{
 };
 use serial_test::serial;
 
+use super::qwen4_profiling_context::{
+    evaluated_lane_inputs, forward_one_profiled_decoder_layer, profiler_report_directory,
+};
+use super::qwen4_work_declarations::qwen4_layer_work_declarations;
 use super::shared_core::{empty_shared_core_state, loaded_shared_core};
 use super::support::{
     PREFILL_CHUNK_TOKENS, pack_directory, pack_tokenizer, romeo_and_juliet_prompt_token_ids,
@@ -132,24 +136,13 @@ impl OneLayerForward<'_> {
     ) -> Result<MlxArray, model_serving::TextExecutionError> {
         self.shared_core
             .install_empty_qwen4_exp_state_if_needed(decoder_state)?;
-        let forward_layer_weights = self.shared_core.forward_layer_weights(self.layer_index)?;
-        let (layer_model_state, qwen4_exp_state) =
-            model_serving::qwen4_exp::request_state::layer_and_qwen4_exp_state(
-                decoder_state,
-                self.layer_index,
-            )?;
-        self.shared_core.forward_decoder_layer(
+        forward_one_profiled_decoder_layer(
+            self.shared_core,
+            decoder_state,
+            self.layer_index,
             self.embedded_rows,
             self.token_count as i32,
             0,
-            self.layer_index,
-            forward_layer_weights.decoder_layer_weights(),
-            layer_model_state,
-            None,
-            None,
-            Qwen3_5MoEPagedExecutionMode::ProductionDefault,
-            qwen4_exp_state,
-            &mut PerformanceAttribution::disabled(),
         )
     }
 }
@@ -265,37 +258,6 @@ fn should_measure_a_served_chunk_whole() {
     measure_whole_chunk(&shared_core, &chunk_token_ids, &report_directory);
 }
 
-/// Arithmetic FLOP declarations for the custom sorted-expert 4-bit matrix-unit
-/// kernels so the profiler classifies their roofline ceiling accurately.
-fn sorted_expert_work_declarations(
-    shared_core: &Qwen3_5TextModel,
-    token_count: usize,
-) -> Vec<KernelWorkDeclaration> {
-    let top_k = shared_core.config.experts_per_token() as usize;
-    let hidden_size = shared_core.config.hidden_size() as usize;
-    let moe_intermediate_size = shared_core.config.expert_intermediate_size() as usize;
-    if top_k == 0 || hidden_size == 0 || moe_intermediate_size == 0 {
-        return Vec::new();
-    }
-    let routed_rows = (token_count * top_k) as f64;
-    let down_flops = 2.0 * routed_rows * (moe_intermediate_size as f64) * (hidden_size as f64);
-    let gate_up_flops = 2.0 * down_flops;
-    vec![
-        KernelWorkDeclaration {
-            kernel_name: "astro_primitive_sorted_expert_gate_up_swiglu_4bit_token_rows".to_owned(),
-            bytes_read: None,
-            bytes_written: None,
-            arithmetic_operations: Some(gate_up_flops),
-        },
-        KernelWorkDeclaration {
-            kernel_name: "astro_primitive_sorted_expert_tiled_matmul_4bit".to_owned(),
-            bytes_read: None,
-            bytes_written: None,
-            arithmetic_operations: Some(down_flops),
-        },
-    ]
-}
-
 /// One layer's attention + lane-mixing half timed node by node before routing.
 fn measure_one_layer_attention(
     chunk: (&Qwen3_5TextModel, &MlxArray, usize),
@@ -312,13 +274,15 @@ fn measure_one_layer_attention(
         token_count,
     };
     let file_base = format!("prefill-{layer_kind}-attention-{token_count}-tokens");
-    let job_summary = measure_job(
+    let work_declarations = qwen4_layer_work_declarations(&shared_core.config, token_count, 0);
+    let job_summary = measure_job_with_work_declarations(
         &mut attention_forward,
         ReportLocation {
             title: "One decoder layer attention half over a prompt chunk",
             directory: report_directory,
             file_base: &file_base,
         },
+        &work_declarations,
     )
     .expect("the profiler measures the layer attention half");
     println!(
@@ -345,7 +309,7 @@ fn measure_one_layer(
         token_count,
     };
     let file_base = format!("prefill-{layer_kind}-layer-{token_count}-tokens");
-    let work_declarations = sorted_expert_work_declarations(shared_core, token_count);
+    let work_declarations = qwen4_layer_work_declarations(&shared_core.config, token_count, 0);
     let job_summary = measure_job_with_work_declarations(
         &mut one_layer_forward,
         ReportLocation {
@@ -453,27 +417,9 @@ pub(super) fn chunk_token_ids(token_count: usize) -> Vec<u32> {
 /// The chunk's rows as the first layer reads them, evaluated once and shared
 /// by every round.
 fn embedded_rows(shared_core: &Qwen3_5TextModel, chunk_token_ids: &[u32]) -> MlxArray {
-    let signed_token_ids: Vec<i32> = chunk_token_ids
-        .iter()
-        .map(|token_id| *token_id as i32)
-        .collect();
-    let token_indices = shared_core
-        .runtime()
-        .array_from_i32(&signed_token_ids, &[1, signed_token_ids.len() as i32])
-        .expect("the token indices upload");
-    let embedded_rows = shared_core
-        .context_free_token_meanings(&token_indices)
-        .and_then(|embeddings| shared_core.decoder_layer_input(embeddings))
-        .expect("the chunk embeds");
-    shared_core
-        .runtime()
-        .evaluate_arrays(&[&embedded_rows])
-        .expect("the embedded rows evaluate");
-    embedded_rows
+    evaluated_lane_inputs(shared_core, chunk_token_ids)
 }
 
 fn report_directory() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/tmp")
-        .join(REPORT_SUBDIRECTORY)
+    profiler_report_directory(REPORT_SUBDIRECTORY)
 }

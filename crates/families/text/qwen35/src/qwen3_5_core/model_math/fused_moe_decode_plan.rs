@@ -20,20 +20,39 @@ const SUPPORTED_TOP_KS: [i32; 2] = [8, 10];
 /// Builds and evaluates 1-expert offset-0 views for all three affine routed
 /// projections of a page, or returns `Ok(None)` if any projection is not
 /// row-contiguous 3D affine quantized.
+///
+/// Validates shapes and quantization metadata before slicing, then evaluates
+/// all 9 source tensors and 9 1-expert views in a single batched `eval` before
+/// checking `is_row_contiguous()`. Checking `is_row_contiguous()` on
+/// unevaluated streamed expert arrays previously triggered 9 separate blocking
+/// GPU evaluations per layer (+432 extra waits per token on 48-layer streamed
+/// Flash-Next).
 pub fn build_single_expert_views(
     runtime: &MlxRuntime,
     gate_projection: &Qwen3_5AffineWeights,
     up_projection: &Qwen3_5AffineWeights,
     down_projection: &Qwen3_5AffineWeights,
 ) -> Result<Option<FusedMoeSingleExpertViews>, MlxRuntimeError> {
-    let (Some(gate), Some(up), Some(down)) = (
-        slice_single_expert_projection(runtime, gate_projection)?,
-        slice_single_expert_projection(runtime, up_projection)?,
-        slice_single_expert_projection(runtime, down_projection)?,
+    let (Some(gate_quantized), Some(up_quantized), Some(down_quantized)) = (
+        validated_3d_supported_quantized(gate_projection),
+        validated_3d_supported_quantized(up_projection),
+        validated_3d_supported_quantized(down_projection),
     ) else {
         return Ok(None);
     };
-    let view_arrays = [
+    let gate = slice_single_expert_projection(runtime, &gate_quantized)?;
+    let up = slice_single_expert_projection(runtime, &up_quantized)?;
+    let down = slice_single_expert_projection(runtime, &down_quantized)?;
+    let batched_arrays = [
+        gate_quantized.packed_weight,
+        gate_quantized.scales,
+        gate_quantized.biases,
+        up_quantized.packed_weight,
+        up_quantized.scales,
+        up_quantized.biases,
+        down_quantized.packed_weight,
+        down_quantized.scales,
+        down_quantized.biases,
         &gate.packed_weight,
         &gate.scales,
         &gate.biases,
@@ -44,11 +63,11 @@ pub fn build_single_expert_views(
         &down.scales,
         &down.biases,
     ];
-    // Evaluate all 9 views once so MLX strips the full-buffer Slice parent
-    // provenance and sees each 1-expert view as a tiny leaf buffer.
-    runtime.evaluate_arrays(&view_arrays)?;
-    for view_array in view_arrays {
-        if !view_array.is_row_contiguous()? {
+    // Evaluate all source buffers and 1-expert slices together in one wait so
+    // MLX strips the Slice parent provenance without 9 per-tensor syncs.
+    runtime.evaluate_arrays(&batched_arrays)?;
+    for evaluated_array in batched_arrays {
+        if !evaluated_array.is_row_contiguous()? {
             return Ok(None);
         }
     }
@@ -57,16 +76,10 @@ pub fn build_single_expert_views(
 
 fn slice_single_expert_projection(
     runtime: &MlxRuntime,
-    projection: &Qwen3_5AffineWeights,
-) -> Result<Option<SingleExpertProjectionView>, MlxRuntimeError> {
-    let Some(quantized) = projection.as_quantized() else {
-        return Ok(None);
-    };
-    if !is_contiguous_3d_supported_quantized(&quantized)? {
-        return Ok(None);
-    }
+    quantized: &crate::qwen3_5_core::model_math::decoder_layer_weights::QuantizedAffineView<'_>,
+) -> Result<SingleExpertProjectionView, MlxRuntimeError> {
     let packed_weight_shape = quantized.packed_weight.shape();
-    Ok(Some(SingleExpertProjectionView {
+    Ok(SingleExpertProjectionView {
         packed_weight: slice_first_expert_3d(runtime, quantized.packed_weight)?,
         scales: slice_first_expert_3d(runtime, quantized.scales)?,
         biases: slice_first_expert_3d(runtime, quantized.biases)?,
@@ -74,25 +87,26 @@ fn slice_single_expert_projection(
         group_size: quantized.group_size,
         output_rows: packed_weight_shape[1],
         expert_count: packed_weight_shape[0],
-    }))
+    })
 }
 
-fn is_contiguous_3d_supported_quantized(
-    quantized: &crate::qwen3_5_core::model_math::decoder_layer_weights::QuantizedAffineView<'_>,
-) -> Result<bool, MlxRuntimeError> {
+fn validated_3d_supported_quantized<'projection>(
+    projection: &'projection Qwen3_5AffineWeights,
+) -> Option<crate::qwen3_5_core::model_math::decoder_layer_weights::QuantizedAffineView<'projection>>
+{
+    let quantized = projection.as_quantized()?;
     if !SUPPORTED_AFFINE_BITS.contains(&quantized.bits)
         || !SUPPORTED_GROUP_SIZES.contains(&quantized.group_size)
     {
-        return Ok(false);
+        return None;
     }
-    let arrays = [quantized.packed_weight, quantized.scales, quantized.biases];
-    for array in arrays {
-        let shape = array.shape();
-        if shape.len() != 3 || shape[0] <= 0 || !array.is_row_contiguous()? {
-            return Ok(false);
+    for source_array in [quantized.packed_weight, quantized.scales, quantized.biases] {
+        let shape = source_array.shape();
+        if shape.len() != 3 || shape[0] <= 0 {
+            return None;
         }
     }
-    Ok(true)
+    Some(quantized)
 }
 
 fn slice_first_expert_3d(

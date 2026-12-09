@@ -109,3 +109,90 @@ fn should_match_precomputed_slots_and_reject_invalid_geometry_on_gpu() {
             .is_none()
     );
 }
+
+fn synthetic_quantized_projection(
+    runtime: &runtime_integration::MlxRuntime,
+    shape: &[i32],
+    bits: i32,
+    group_size: i32,
+) -> crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights {
+    use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
+    use mlx_bridge::MlxDtype;
+
+    let weight_count: usize = shape.iter().map(|&dim| dim as usize).product();
+    let scales_shape = [shape[0], shape[1], 2];
+    let scales_slice: &[i32] = if shape.len() == 3 {
+        &scales_shape
+    } else {
+        shape
+    };
+    let scales_count: usize = scales_slice.iter().map(|&dim| dim as usize).product();
+    let packed_weight = runtime
+        .array_from_u32(&vec![0u32; weight_count], shape)
+        .unwrap();
+    let scales_f32 = runtime
+        .array_from_f32(&vec![1.0f32; scales_count], scales_slice)
+        .unwrap();
+    let biases_f32 = runtime
+        .array_from_f32(&vec![0.0f32; scales_count], scales_slice)
+        .unwrap();
+    Qwen3_5AffineWeights::Quantized {
+        packed_weight,
+        quantization_scales: runtime.astype(&scales_f32, MlxDtype::BFloat16).unwrap(),
+        quantization_biases: runtime.astype(&biases_f32, MlxDtype::BFloat16).unwrap(),
+        quantization_group_size: group_size,
+        quantization_bits: bits,
+    }
+}
+
+#[test]
+#[serial_test::file_serial]
+fn should_validate_and_batch_evaluate_single_expert_views_for_supported_and_invalid_inputs() {
+    use super::build_single_expert_views;
+    use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
+
+    let runtime = runtime_integration::MlxRuntime::initialize(
+        runtime_integration::MlxMemoryLimits::new(2 * 1_073_741_824, 256 * 1024 * 1024).unwrap(),
+    )
+    .expect("MLX runtime initializes");
+
+    // Boundary & positive: 1-expert 3D quantized projections build contiguous views.
+    let single_expert_gate = synthetic_quantized_projection(&runtime, &[1, 8, 16], 4, 64);
+    let single_expert_up = synthetic_quantized_projection(&runtime, &[1, 8, 16], 4, 64);
+    let single_expert_down = synthetic_quantized_projection(&runtime, &[1, 8, 16], 4, 64);
+    let built_views = build_single_expert_views(
+        &runtime,
+        &single_expert_gate,
+        &single_expert_up,
+        &single_expert_down,
+    )
+    .unwrap()
+    .expect("1-expert 3D quantized stack must produce single-expert views");
+    assert_eq!(built_views.gate.expert_count, 1);
+    assert_eq!(built_views.gate.output_rows, 8);
+    assert!(built_views.gate.packed_weight.is_row_contiguous().unwrap());
+
+    // Negative: unquantized, 2D quantized, unsupported bits, unsupported group size.
+    let invalid_gate_cases = [
+        Qwen3_5AffineWeights::Unquantized {
+            weight: runtime
+                .array_from_f32(&vec![0.0f32; 64], &[1, 8, 8])
+                .unwrap(),
+        },
+        synthetic_quantized_projection(&runtime, &[8, 16], 4, 64),
+        synthetic_quantized_projection(&runtime, &[2, 8, 16], 2, 64),
+        synthetic_quantized_projection(&runtime, &[2, 8, 16], 4, 16),
+    ];
+    for invalid_gate in &invalid_gate_cases {
+        assert!(
+            build_single_expert_views(
+                &runtime,
+                invalid_gate,
+                &single_expert_up,
+                &single_expert_down
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+}

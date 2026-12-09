@@ -287,3 +287,18 @@ measurements:
     description: "Cold 10 GB DFlash2 stage breakdown on the coding fixture: draft, verify, pick, keep, lookups and astro_expert_cache state. Needs --configuration with the model and its MLX limit."
     test: "installed_model_contracts"
     filter: "should_attribute_cold_dflash2_prefill_and_decode_stages_on_coding_fixture"
+  - name: qwen4-profiling-baseline
+    description: "Qwen 4 kernel coverage audit and single-layer roofline breakdown (causal and 16K sparse prefill, 16K decode Q=1 and verify Q=3) with custom-kernel work declarations (#3100). Needs --configuration."
+    test: "prism_hadamard"
+    filter: "should_audit_qwen4_custom_metal_kernels_and_long_context_rooflines"
+    case_budget_seconds: 300
+  - name: qwen4-prefill-ab-tps
+    description: "Paired 12-round A/B prefill TPS comparison on Qwen 4 (composed MLX baseline vs custom Qwen 4 Metal kernel stack) at causal and 16K sparse contexts on the coding fixture (#3100). Needs --configuration."
+    test: "prism_hadamard"
+    filter: "should_compare_qwen4_prefill_tps_baseline_vs_custom_kernels"
+    case_budget_seconds: 300
+  - name: qwen4-decode-ab-tps
+    description: "Paired 12-round A/B decode and 3-row verify TPS comparison on Qwen 4 (composed MLX baseline vs custom Qwen 4 Metal kernel stack) at 16K sparse context on the coding fixture (#3100). Needs --configuration."
+    test: "prism_hadamard"
+    filter: "should_compare_qwen4_decode_tps_baseline_vs_custom_kernels"
+    case_budget_seconds: 300
