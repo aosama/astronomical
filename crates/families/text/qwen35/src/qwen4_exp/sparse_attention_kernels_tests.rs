@@ -1,4 +1,4 @@
-use mlx_bridge::MlxDtype;
+use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::file_serial;
 
@@ -259,5 +259,130 @@ fn should_match_contiguous_sparse_sdpa_bit_exact_with_paged_pool_across_block_bo
     assert!(
         float_arrays_agree(&paged_f32, &contiguous_f32, 0.0).unwrap(),
         "paged sparse SDPA must match contiguous sparse SDPA bit-exact (0.00e0)"
+    );
+}
+
+fn pack_identity_paged_pool(
+    runtime: &MlxRuntime,
+    slab: &MlxArray,
+    kv_heads: i32,
+    complete_blocks: i32,
+    compress_ratio: i32,
+    head_dim: i32,
+) -> (MlxArray, MlxArray) {
+    let complete_tokens = complete_blocks * compress_ratio;
+    let slab_len = slab.shape()[2];
+    let complete_prefix = runtime
+        .slice(
+            slab,
+            &[0, 0, 0, 0],
+            &[1, kv_heads, complete_tokens, head_dim],
+            &[1, 1, 1, 1],
+        )
+        .unwrap();
+    let pool = runtime
+        .transpose_axes(
+            &runtime
+                .reshape(
+                    &complete_prefix,
+                    &[kv_heads, complete_blocks, compress_ratio, head_dim],
+                )
+                .unwrap(),
+            &[1, 0, 2, 3],
+        )
+        .unwrap();
+    let tail_slab = runtime
+        .slice(
+            slab,
+            &[0, 0, complete_tokens, 0],
+            &[1, kv_heads, slab_len, head_dim],
+            &[1, 1, 1, 1],
+        )
+        .unwrap();
+    (pool, tail_slab)
+}
+
+#[test]
+#[file_serial]
+fn should_match_contiguous_and_paged_sparse_sdpa_bit_exact_at_qwen4_serving_vec4_width() {
+    use crate::qwen4_exp::sparse_attention_paged_kernels::PagedSparseBlockSdpaInputs;
+
+    let runtime = test_runtime();
+    let kernels = SparseAttentionKernels::declare().expect("kernels declare");
+    let (query_heads, kv_heads, head_dim, compress_ratio) = (16, 2, 256, 4);
+    let (complete_blocks, kept_count) = (40, 32);
+    let slab_len = complete_blocks * compress_ratio + 8;
+    let queries = deterministic_proof_bf16(&runtime, &[1, query_heads, 1, head_dim], 0.4).unwrap();
+    let key_slab =
+        deterministic_proof_bf16(&runtime, &[1, kv_heads, slab_len, head_dim], 1.2).unwrap();
+    let value_slab =
+        deterministic_proof_bf16(&runtime, &[1, kv_heads, slab_len, head_dim], 2.1).unwrap();
+    let kept_ids: Vec<u32> = (0..kept_count as u32).map(|slot| 39 - slot).collect();
+    let kept_blocks = runtime
+        .array_from_u32(&kept_ids, &[1, 1, kept_count])
+        .unwrap();
+    let query_ends = runtime.array_from_i32(&[163], &[1]).unwrap();
+    let complete_counts = runtime.array_from_i32(&[complete_blocks], &[1]).unwrap();
+    let scale = (head_dim as f32).sqrt().recip();
+
+    let contiguous = kernels
+        .sparse_block_sdpa(
+            &runtime,
+            &SparseBlockSdpaInputs {
+                queries: &queries,
+                key_slab: &key_slab,
+                value_slab: &value_slab,
+                kept_blocks: &kept_blocks,
+                query_ends: &query_ends,
+                complete_counts: &complete_counts,
+                compress_ratio,
+                attention_scale: scale,
+            },
+        )
+        .unwrap()
+        .expect("contiguous vec4 D=256 SPLIT_K=16 sparse SDPA runs");
+    let (key_pool, tail_key_slab) = pack_identity_paged_pool(
+        &runtime,
+        &key_slab,
+        kv_heads,
+        complete_blocks,
+        compress_ratio,
+        head_dim,
+    );
+    let (value_pool, tail_value_slab) = pack_identity_paged_pool(
+        &runtime,
+        &value_slab,
+        kv_heads,
+        complete_blocks,
+        compress_ratio,
+        head_dim,
+    );
+    let tail_counts = runtime.array_from_i32(&[3], &[1]).unwrap();
+    let tail_offsets = runtime.array_from_i32(&[0], &[1]).unwrap();
+    let paged = kernels
+        .sparse_block_sdpa_paged(
+            &runtime,
+            &PagedSparseBlockSdpaInputs {
+                queries: &queries,
+                key_pool: &key_pool,
+                value_pool: &value_pool,
+                tail_key_slab: &tail_key_slab,
+                tail_value_slab: &tail_value_slab,
+                kept_physical_slots: &kept_blocks,
+                tail_counts: &tail_counts,
+                tail_offsets: &tail_offsets,
+                attention_scale: scale,
+            },
+        )
+        .unwrap()
+        .expect("paged vec4 D=256 SPLIT_K=16 sparse SDPA runs");
+    let contiguous_f32 = runtime.astype(&contiguous, MlxDtype::Float32).unwrap();
+    let paged_f32 = runtime.astype(&paged, MlxDtype::Float32).unwrap();
+    runtime
+        .evaluate_arrays(&[&contiguous_f32, &paged_f32])
+        .unwrap();
+    assert!(
+        float_arrays_agree(&paged_f32, &contiguous_f32, 0.0).unwrap(),
+        "paged and contiguous D=256 VEC_W=4 SPLIT_K=16 sparse SDPA must match bit-exact (0.00e0)"
     );
 }

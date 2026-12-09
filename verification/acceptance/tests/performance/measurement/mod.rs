@@ -24,6 +24,10 @@ mod ornith_35b_kernel_ceilings;
 #[cfg(feature = "performance-measurement")]
 mod projection_verdict_support;
 #[cfg(feature = "performance-measurement")]
+mod qwen4_kernel_verdict_fixtures;
+#[cfg(feature = "performance-measurement")]
+mod qwen4_kernel_verdicts;
+#[cfg(feature = "performance-measurement")]
 mod register_order_layout_verdict;
 #[cfg(feature = "performance-measurement")]
 #[cfg(feature = "performance-measurement")]

@@ -18,6 +18,8 @@ const FLOAT32_ELEMENT_BYTES: u64 = 4;
 const UINT32_ELEMENT_BYTES: u64 = 4;
 const DEFAULT_PREFILL_SDPA_HEADS_PER_SIMD: u64 = 2;
 const SPARSE_ATTENTION_SUB_BLOCK_TOKENS: usize = 512;
+const IN_PLACE_SPARSE_MAX_SUB_BLOCK_TOKENS: usize = 2_048;
+const MAX_IN_PLACE_INDEXER_QUERY_BLOCK_PRODUCT: u64 = 10_485_760;
 const RADIX_TOPK_SCORE_PASSES: u64 = 4;
 const DEFAULT_WEIGHT_BITS_PER_ELEMENT: u64 = 4;
 const DEFAULT_QUANTIZATION_GROUP_SIZE: u64 = 64;
@@ -234,6 +236,10 @@ fn append_hyper_connection_declarations(
         "astro_family_qwen35_lane_mixing_write_back",
         2.0 * rows * total_lane_width,
     ));
+    declarations.push(flop_declaration(
+        "astro_family_qwen35_hc_prefill_write_norm",
+        6.0 * rows * total_lane_width,
+    ));
     let conv_taps = architecture.ngram_convolution_kernel_size as f64;
     declarations.push(flop_declaration(
         "astro_family_qwen35_dilated_depthwise_conv1d_silu",
@@ -257,7 +263,21 @@ fn append_sparse_attention_declarations(
     if complete_blocks <= kept_blocks {
         return;
     }
-    let query_rows = token_count.min(SPARSE_ATTENTION_SUB_BLOCK_TOKENS) as u64;
+    let in_place_crossover_tokens = kept_blocks * compress_ratio * 5;
+    let sub_block_cap = if token_count > 16 && total_context_tokens >= in_place_crossover_tokens {
+        if (IN_PLACE_SPARSE_MAX_SUB_BLOCK_TOKENS as u64) * complete_blocks
+            <= MAX_IN_PLACE_INDEXER_QUERY_BLOCK_PRODUCT
+        {
+            IN_PLACE_SPARSE_MAX_SUB_BLOCK_TOKENS
+        } else if 1_024 * complete_blocks <= MAX_IN_PLACE_INDEXER_QUERY_BLOCK_PRODUCT {
+            1_024
+        } else {
+            SPARSE_ATTENTION_SUB_BLOCK_TOKENS
+        }
+    } else {
+        SPARSE_ATTENTION_SUB_BLOCK_TOKENS
+    };
+    let query_rows = token_count.min(sub_block_cap) as u64;
     append_indexer_and_topk_declarations(
         declarations,
         architecture,
@@ -491,6 +511,7 @@ mod tests {
             .map(|entry| entry.kernel_name.as_str())
             .collect();
         assert!(within_names.contains(&"astro_family_qwen35_hc_decode_norm_down"));
+        assert!(within_names.contains(&"astro_family_qwen35_hc_prefill_write_norm"));
         assert!(within_names.contains(&"astro_family_qwen35_moe_decode_gate_up"));
         assert!(!within_names.contains(&"astro_family_qwen35_sparse_block_sdpa"));
 

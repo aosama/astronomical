@@ -5,7 +5,7 @@ use serial_test::file_serial;
 use super::{SparseAttentionPrefillKernels, select_fitting_heads_per_simd};
 use crate::qwen4_exp::sparse_attention_kernels::{SparseAttentionKernels, SparseBlockSdpaInputs};
 use crate::qwen4_exp::sparse_attention_proof::{
-    build_sparse_sdpa_proof_case, prove_prefill_kernels,
+    build_sparse_sdpa_proof_case, prove_prefill_kernels, prove_topk_block_indices_for_rows,
 };
 
 fn test_runtime() -> MlxRuntime {
@@ -81,8 +81,8 @@ fn should_return_none_when_prefill_sparse_kernel_preconditions_fail() {
     assert!(
         kernels
             .topk_block_indices(&runtime, &f32_single_row, 4)
-            .expect("Q = 1 returns Ok(None) so MLX argpartition handles single-row decode")
-            .is_none()
+            .expect("Q = 1 executes through TG=1024 radix top-K")
+            .is_some()
     );
     let f32_small_scores = runtime.zeros(&[1, 4, 4], MlxDtype::Float32).unwrap();
     assert!(
@@ -112,4 +112,28 @@ fn should_return_none_when_prefill_sparse_kernel_preconditions_fail() {
             .expect("bad prefill SDPA inputs return Ok(None)")
             .is_none()
     );
+}
+
+#[test]
+#[file_serial]
+fn should_match_exact_topk_for_single_row_register_cached_and_streaming_paths() {
+    let runtime = test_runtime();
+    let kernels = SparseAttentionPrefillKernels::declare().expect("kernels declare");
+    // Uneven register-cached row (`4093 <= 16384`), wide prefill row (`Q = 5`, TG = 256),
+    // and streaming row (`16500 > 16384`, bypassing register cache at `Q = 1`, TG = 1024).
+    for (query_count, block_count, kept_count) in
+        [(1, 4_093, 512), (5, 4_093, 512), (1, 16_500, 512)]
+    {
+        assert!(
+            prove_topk_block_indices_for_rows(
+                &runtime,
+                &kernels,
+                query_count,
+                block_count,
+                kept_count,
+            )
+            .expect("topk proof runs"),
+            "topk_block_indices must be exact for Q={query_count}, B={block_count}, KEPT={kept_count}"
+        );
+    }
 }

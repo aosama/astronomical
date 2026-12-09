@@ -61,3 +61,71 @@ fn should_declare_no_kernels_for_a_lane_count_whose_inverse_is_not_exact() {
         );
     }
 }
+
+#[test]
+#[ignore = "runs custom Metal kernels on the local GPU"]
+#[serial]
+fn should_refuse_invalid_inputs_for_prefill_write_back_and_grouped_rms_norm() {
+    let runtime = kernel_runtime();
+    let kernels = LaneMixingKernels::declare(4, 1e-6)
+        .expect("declare")
+        .expect("4 lanes supported");
+    let lanes = runtime
+        .zeros(&[1, 2, 16], mlx_bridge::MlxDtype::BFloat16)
+        .expect("lanes");
+    let block_output = runtime
+        .zeros(&[1, 2, 4], mlx_bridge::MlxDtype::BFloat16)
+        .expect("block");
+    let lane_weights = runtime
+        .zeros(&[1, 2, 4], mlx_bridge::MlxDtype::BFloat16)
+        .expect("weights");
+    let scale = runtime
+        .zeros(&[16], mlx_bridge::MlxDtype::Float32)
+        .expect("scale");
+    let bad_scale_dtype = runtime
+        .zeros(&[16], mlx_bridge::MlxDtype::BFloat16)
+        .expect("bf16 scale");
+    let bad_block_width = runtime
+        .zeros(&[1, 2, 5], mlx_bridge::MlxDtype::BFloat16)
+        .expect("mismatched block");
+
+    assert!(
+        kernels
+            .write_back_and_grouped_rms_norm(
+                &runtime,
+                &lanes,
+                &block_output,
+                &lane_weights,
+                &bad_scale_dtype,
+                1e-6,
+            )
+            .expect("wrong scale dtype returns Ok(None)")
+            .is_none()
+    );
+    assert!(
+        kernels
+            .write_back_and_grouped_rms_norm(
+                &runtime,
+                &lanes,
+                &bad_block_width,
+                &lane_weights,
+                &scale,
+                1e-6,
+            )
+            .expect("mismatched width returns Ok(None)")
+            .is_none()
+    );
+    assert!(
+        kernels
+            .write_back_and_grouped_rms_norm(
+                &runtime,
+                &lanes,
+                &block_output,
+                &lane_weights,
+                &scale,
+                1e-5,
+            )
+            .expect("mismatched epsilon returns Ok(None)")
+            .is_none()
+    );
+}

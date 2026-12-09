@@ -1,0 +1,262 @@
+//! Shared synthetic tensor fixtures and helpers for `qwen4_kernel_verdicts`
+//! (issue #3101).
+
+use std::path::PathBuf;
+
+use mlx_bridge::{MlxArray, MlxDtype};
+use mlx_performance_profiler::JobComparison;
+use model_serving::qwen4_exp::lane_mixing_kernels::LaneMixingKernels;
+use runtime_integration::MlxRuntime;
+
+use super::verdict_text::metric_text;
+
+const REPORT_SUBDIRECTORY: &str = "qwen4-kernel-verdicts";
+pub(super) const RMS_NORM_EPSILON: f32 = 1e-6;
+pub(super) const LANE_COUNT: i32 = 4;
+pub(super) const PREFILL_ROWS: i32 = 2_048;
+pub(super) const QUERY_HEADS: i32 = 16;
+pub(super) const KV_HEADS: i32 = 2;
+pub(super) const HEAD_DIM: i32 = 256;
+pub(super) const COMPRESS_RATIO: i32 = 4;
+pub(super) const KEPT_BLOCKS: i32 = 512;
+pub(super) const INDEXER_HEADS: i32 = 4;
+pub(super) const INDEXER_HEAD_DIM: i32 = 128;
+
+pub(super) fn print_job_verdict(tag: &str, candidate_name: &str, comparison: &JobComparison) {
+    println!(
+        "[qwen4-verdict] {tag} wall={} | gpu_span={} | max_diff={:.2e}",
+        metric_text(&comparison.job_wall, candidate_name),
+        metric_text(&comparison.gpu_span, candidate_name),
+        comparison.largest_output_difference,
+    );
+}
+
+pub(super) fn report_directory() -> PathBuf {
+    let report_dir = PathBuf::from("target/tmp").join(REPORT_SUBDIRECTORY);
+    std::fs::create_dir_all(&report_dir).expect("report directory creates");
+    report_dir
+}
+
+pub(super) fn random_bf16(runtime: &MlxRuntime, shape: &[i32], seed: u64) -> MlxArray {
+    let key = runtime.random_key(seed).expect("random key");
+    runtime
+        .random_normal(shape, MlxDtype::BFloat16, 0.0, 0.5, &key)
+        .expect("random bf16")
+}
+
+pub(super) struct HcWriteNormSet {
+    pub(super) lanes: MlxArray,
+    pub(super) block_output: MlxArray,
+    pub(super) lane_weights: MlxArray,
+    pub(super) norm_scale: MlxArray,
+}
+
+pub(super) fn build_hc_write_norm_sets(
+    runtime: &MlxRuntime,
+    hidden_width: i32,
+    layer_count: usize,
+) -> Vec<HcWriteNormSet> {
+    let total_width = LANE_COUNT * hidden_width;
+    let mut layer_inputs = Vec::with_capacity(layer_count);
+    for layer_index in 0..layer_count {
+        let base_seed = 40_000 + (layer_index as u64) * 10;
+        let lanes = random_bf16(runtime, &[1, PREFILL_ROWS, total_width], base_seed);
+        let block_output = random_bf16(runtime, &[1, PREFILL_ROWS, hidden_width], base_seed + 1);
+        let lane_weights = random_bf16(runtime, &[1, PREFILL_ROWS, LANE_COUNT], base_seed + 2);
+        let scale_key = runtime.random_key(base_seed + 3).expect("random key");
+        let norm_scale = runtime
+            .random_normal(&[total_width], MlxDtype::Float32, 1.0, 0.1, &scale_key)
+            .expect("norm scale");
+        runtime
+            .evaluate_arrays(&[&lanes, &block_output, &lane_weights, &norm_scale])
+            .expect("HC inputs evaluate");
+        layer_inputs.push(HcWriteNormSet {
+            lanes,
+            block_output,
+            lane_weights,
+            norm_scale,
+        });
+    }
+    layer_inputs
+}
+
+pub(super) fn build_topk_score_layers(
+    runtime: &MlxRuntime,
+    query_count: i32,
+    block_count: i32,
+    layer_count: usize,
+) -> Vec<MlxArray> {
+    let mut score_layers = Vec::with_capacity(layer_count);
+    for layer_index in 0..layer_count {
+        let key = runtime
+            .random_key(50_000 + (layer_index as u64) + (block_count as u64))
+            .expect("random key");
+        let scores = runtime
+            .random_normal(
+                &[1, query_count, block_count],
+                MlxDtype::Float32,
+                2.0,
+                1.5,
+                &key,
+            )
+            .expect("scores");
+        runtime.evaluate_arrays(&[&scores]).expect("eval scores");
+        score_layers.push(scores);
+    }
+    score_layers
+}
+
+pub(super) struct SparseSdpaLayer {
+    pub(super) queries: MlxArray,
+    pub(super) key_slab: MlxArray,
+    pub(super) value_slab: MlxArray,
+    pub(super) kept_blocks: MlxArray,
+    pub(super) query_ends: MlxArray,
+    pub(super) complete_counts: MlxArray,
+    pub(super) dense_mask: MlxArray,
+}
+
+pub(super) fn build_sparse_sdpa_layers(
+    runtime: &MlxRuntime,
+    lane_kernels: &LaneMixingKernels,
+    query_count: i32,
+    key_tokens: i32,
+    layer_count: usize,
+) -> Vec<SparseSdpaLayer> {
+    let complete_blocks = key_tokens / COMPRESS_RATIO;
+    let stride = (complete_blocks / KEPT_BLOCKS).max(1);
+    let mut kept_values = Vec::with_capacity((query_count * KEPT_BLOCKS) as usize);
+    for row in 0..query_count {
+        for slot in 0..KEPT_BLOCKS {
+            kept_values.push(((slot * stride + row * 3) % complete_blocks) as u32);
+        }
+    }
+    let past_tokens = key_tokens - query_count;
+    let query_end_values: Vec<i32> = (0..query_count).map(|row| past_tokens + row + 1).collect();
+    let complete_values: Vec<i32> = query_end_values
+        .iter()
+        .map(|&end| end / COMPRESS_RATIO)
+        .collect();
+    let mut layers = Vec::with_capacity(layer_count);
+    for layer_index in 0..layer_count {
+        let base_seed = 60_000 + (layer_index as u64) * 10;
+        let queries = random_bf16(runtime, &[1, QUERY_HEADS, query_count, HEAD_DIM], base_seed);
+        let key_slab = random_bf16(runtime, &[1, KV_HEADS, key_tokens, HEAD_DIM], base_seed + 1);
+        let value_slab = random_bf16(runtime, &[1, KV_HEADS, key_tokens, HEAD_DIM], base_seed + 2);
+        let kept_blocks = runtime
+            .array_from_u32(&kept_values, &[1, query_count, KEPT_BLOCKS])
+            .expect("kept blocks");
+        let query_ends = runtime
+            .array_from_i32(&query_end_values, &[query_count])
+            .expect("query ends");
+        let complete_counts = runtime
+            .array_from_i32(&complete_values, &[query_count])
+            .expect("complete counts");
+        let dense_mask = lane_kernels
+            .sparse_attention_mask(
+                runtime,
+                &kept_blocks,
+                past_tokens,
+                key_tokens,
+                COMPRESS_RATIO,
+            )
+            .expect("mask builds")
+            .expect("mask supported");
+        runtime
+            .evaluate_arrays(&[
+                &queries,
+                &key_slab,
+                &value_slab,
+                &kept_blocks,
+                &query_ends,
+                &complete_counts,
+                &dense_mask,
+            ])
+            .expect("sdpa layer evaluates");
+        layers.push(SparseSdpaLayer {
+            queries,
+            key_slab,
+            value_slab,
+            kept_blocks,
+            query_ends,
+            complete_counts,
+            dense_mask,
+        });
+    }
+    layers
+}
+
+pub(super) struct PrefillSubBlockInputs {
+    pub(super) queries: MlxArray,
+    pub(super) key_slab: MlxArray,
+    pub(super) value_slab: MlxArray,
+    pub(super) indexer_queries_f32: MlxArray,
+    pub(super) block_keys_f32_t: MlxArray,
+}
+
+pub(super) fn build_prefill_sub_block_inputs(
+    runtime: &MlxRuntime,
+    past_tokens: i32,
+) -> PrefillSubBlockInputs {
+    let total_tokens = past_tokens + PREFILL_ROWS;
+    let total_blocks = total_tokens / COMPRESS_RATIO;
+    let queries = random_bf16(runtime, &[1, QUERY_HEADS, PREFILL_ROWS, HEAD_DIM], 70_001);
+    let key_slab = random_bf16(runtime, &[1, KV_HEADS, total_tokens, HEAD_DIM], 70_002);
+    let value_slab = random_bf16(runtime, &[1, KV_HEADS, total_tokens, HEAD_DIM], 70_003);
+    let idx_q_key = runtime.random_key(70_004).expect("key");
+    let indexer_queries_f32 = runtime
+        .random_normal(
+            &[1, INDEXER_HEADS, PREFILL_ROWS, INDEXER_HEAD_DIM],
+            MlxDtype::Float32,
+            0.0,
+            0.5,
+            &idx_q_key,
+        )
+        .expect("idx q");
+    let bk_key = runtime.random_key(70_005).expect("key");
+    let block_keys_f32_t = runtime
+        .random_normal(
+            &[1, 1, INDEXER_HEAD_DIM, total_blocks],
+            MlxDtype::Float32,
+            0.0,
+            0.5,
+            &bk_key,
+        )
+        .expect("block keys");
+    runtime
+        .evaluate_arrays(&[
+            &queries,
+            &key_slab,
+            &value_slab,
+            &indexer_queries_f32,
+            &block_keys_f32_t,
+        ])
+        .expect("eval prefill inputs");
+    PrefillSubBlockInputs {
+        queries,
+        key_slab,
+        value_slab,
+        indexer_queries_f32,
+        block_keys_f32_t,
+    }
+}
+
+pub(super) fn slice_4d(
+    runtime: &MlxRuntime,
+    tensor: &MlxArray,
+    axis: usize,
+    start: i32,
+    end: i32,
+) -> Result<MlxArray, String> {
+    let shape = tensor.shape();
+    if start == 0 && end == shape[axis] {
+        return tensor.retain().map_err(|err| err.to_string());
+    }
+    let mut starts = [0_i32; 4];
+    let mut stops = [shape[0], shape[1], shape[2], shape[3]];
+    starts[axis] = start;
+    stops[axis] = end;
+    runtime
+        .slice(tensor, &starts, &stops, &[1, 1, 1, 1])
+        .map_err(|err| err.to_string())
+}
