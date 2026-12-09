@@ -22,19 +22,10 @@ impl Qwen3_5Model {
         request_decoder_state: &mut RequestDecoderStateStack,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
-        let signed_token_ids = token_ids
-            .iter()
-            .map(|token_id| {
-                i32::try_from(*token_id).map_err(|_| TextExecutionError::InvalidInput {
-                    description: "token ID exceeds the MLX int32 range",
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let token_indices = self
-            .runtime
-            .array_from_i32(&signed_token_ids, &[1, token_ids.len() as i32])?;
-        self.build_forward_graph(
+        let token_indices = self.token_indices_without_validation(token_ids)?;
+        self.build_forward_graph_with_host_token_ids(
             &token_indices,
+            Some(token_ids),
             token_ids.len() as i32,
             starting_position_tokens,
             request_decoder_state,
@@ -50,6 +41,25 @@ impl Qwen3_5Model {
         request_decoder_state: &mut RequestDecoderStateStack,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
+        self.build_generated_token_forward_with_host_id_and_performance_attribution(
+            generated_token,
+            None,
+            starting_position_tokens,
+            request_decoder_state,
+            performance_attribution,
+        )
+    }
+
+    /// Runs a 1-token decode forward with an optional host-known token ID so
+    /// Qwen 4 / Flash-Next skips the GPU-to-host token-ID readback (#3102).
+    pub fn build_generated_token_forward_with_host_id_and_performance_attribution(
+        &self,
+        generated_token: &MlxArray,
+        generated_token_id: Option<u32>,
+        starting_position_tokens: u32,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<MlxArray, TextExecutionError> {
         forward_contract::validate_generated_token_forward(
             generated_token,
             starting_position_tokens,
@@ -58,10 +68,12 @@ impl Qwen3_5Model {
             self.config.maximum_position_count(),
         )?;
         let token_indices = self.runtime.astype(generated_token, MlxDtype::Int32)?;
+        let host_token_slice = generated_token_id.as_ref().map(std::slice::from_ref);
         // The token becomes visible to the request only once its routes are
         // known to have been served from memory or read from storage.
         self.forward_resolving_expert_routes(
             &token_indices,
+            host_token_slice,
             1,
             starting_position_tokens,
             request_decoder_state,

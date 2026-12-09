@@ -3,13 +3,14 @@
 
 mod block_packing;
 mod model_integration;
+mod rewind_and_lookahead;
 mod session;
 mod warmup;
 
 #[cfg(test)]
 mod tests;
 
-pub use model_integration::SparseKvOffloadTransitionSummary;
+pub use model_integration::{SparseKvOffloadSessionOptions, SparseKvOffloadTransitionSummary};
 pub use session::{
     HydratedPagedSdpaInputs, OffloadedSparseKvConfig, OffloadedSparseKvSession,
     OffloadedSparseKvSessionMetrics, StepTailWindow,

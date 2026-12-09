@@ -131,6 +131,7 @@ impl Qwen3_5ModelBase {
         prefill_tail_warmup: Option<&mut (super::sparse_kv_offload::PrefillTailWarmupTracker, u32)>,
         forward_options: SparseAttentionIndexerForwardOptions<'_>,
     ) -> Result<MlxArray, TextExecutionError> {
+        let retain_tail_for_rewind = forward_options.retain_tail_for_rewind;
         let Some(sparse_plan) = self.prepare_sparse_attention_plan(
             block_input,
             indexer,
@@ -179,6 +180,7 @@ impl Qwen3_5ModelBase {
                 key_value_state,
                 &sparse_plan,
                 session_handle,
+                retain_tail_for_rewind,
             )?
         } else {
             self.execute_split_sparse_full_attention(

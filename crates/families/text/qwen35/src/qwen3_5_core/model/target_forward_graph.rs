@@ -60,6 +60,9 @@ pub struct Qwen3_5ForwardPositions<'forward> {
     pub token_count: i32,
     pub starting_position_tokens: u32,
     pub token_position_offsets: Option<&'forward MlxArray>,
+    /// Optional host-known token IDs matching the forward's tokens so Qwen 4
+    /// avoids a synchronous GPU-to-host token-ID readback (#3102).
+    pub host_token_ids: Option<&'forward [u32]>,
 }
 
 impl Qwen3_5ForwardPositions<'_> {
@@ -100,15 +103,45 @@ pub trait Qwen3_5TargetForwardGraph: Deref<Target = Qwen3_5ModelBase> {
         forward_mode: Self::ForwardMode,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
+        self.build_forward_graph_with_host_token_ids(
+            token_indices,
+            None,
+            token_count,
+            starting_position_tokens,
+            request_decoder_state,
+            forward_mode,
+            performance_attribution,
+        )
+    }
+
+    /// Like [`Self::build_forward_graph`], forwarding host-known token IDs so
+    /// Qwen 4 avoids a synchronous GPU-to-host token-ID readback (#3102).
+    #[allow(clippy::too_many_arguments)]
+    fn build_forward_graph_with_host_token_ids(
+        &self,
+        token_indices: &MlxArray,
+        host_token_ids: Option<&[u32]>,
+        token_count: i32,
+        starting_position_tokens: u32,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        forward_mode: Self::ForwardMode,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let positions = Qwen3_5ForwardPositions {
+            token_count,
+            starting_position_tokens,
+            token_position_offsets: None,
+            host_token_ids,
+        };
         Ok(self
-            .build_target_forward_graph_from_token_indices(
+            .build_target_forward_graph_from_token_indices_with_position_offsets(
                 token_indices,
-                token_count,
-                starting_position_tokens,
+                positions,
                 request_decoder_state,
                 None,
                 forward_mode,
                 performance_attribution,
+                true,
             )?
             .final_logits)
     }
@@ -122,6 +155,7 @@ pub trait Qwen3_5TargetForwardGraph: Deref<Target = Qwen3_5ModelBase> {
     fn build_prefill_decoder_state_graph(
         &self,
         token_indices: &MlxArray,
+        host_token_ids: Option<&[u32]>,
         token_count: i32,
         starting_position_tokens: u32,
         request_decoder_state: &mut RequestDecoderStateStack,
@@ -129,14 +163,16 @@ pub trait Qwen3_5TargetForwardGraph: Deref<Target = Qwen3_5ModelBase> {
         forward_mode: Self::ForwardMode,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<(), TextExecutionError> {
+        let positions = Qwen3_5ForwardPositions {
+            token_count,
+            starting_position_tokens,
+            token_position_offsets: None,
+            host_token_ids,
+        };
         drop(
             self.build_target_forward_graph_from_token_indices_with_position_offsets(
                 token_indices,
-                Qwen3_5ForwardPositions {
-                    token_count,
-                    starting_position_tokens,
-                    token_position_offsets: None,
-                },
+                positions,
                 request_decoder_state,
                 boundary_checkpoint_collector,
                 forward_mode,
@@ -190,6 +226,7 @@ pub trait Qwen3_5TargetForwardGraph: Deref<Target = Qwen3_5ModelBase> {
                 token_count,
                 starting_position_tokens,
                 token_position_offsets,
+                host_token_ids: Some(token_ids),
             },
             request_decoder_state,
             boundary_checkpoint_collector,
@@ -216,6 +253,7 @@ pub trait Qwen3_5TargetForwardGraph: Deref<Target = Qwen3_5ModelBase> {
                 token_count,
                 starting_position_tokens,
                 token_position_offsets: None,
+                host_token_ids: None,
             },
             request_decoder_state,
             boundary_checkpoint_collector,
@@ -236,7 +274,11 @@ pub trait Qwen3_5TargetForwardGraph: Deref<Target = Qwen3_5ModelBase> {
         performance_attribution: &mut PerformanceAttribution,
         should_materialize_vocabulary_logits: bool,
     ) -> Result<Qwen3_5TargetForwardOutput, TextExecutionError> {
-        let hidden_states = self.embed_forward_tokens(token_indices, request_decoder_state)?;
+        let hidden_states = self.embed_forward_tokens_with_host_ids(
+            token_indices,
+            forward_positions.host_token_ids,
+            request_decoder_state,
+        )?;
         self.build_target_forward_graph_from_embeddings_with_position_offsets(
             hidden_states,
             forward_positions,
@@ -289,6 +331,7 @@ pub trait Qwen3_5TargetForwardGraph: Deref<Target = Qwen3_5ModelBase> {
                 token_count,
                 starting_position_tokens,
                 token_position_offsets: None,
+                host_token_ids: None,
             },
             request_decoder_state,
             boundary_checkpoint_collector,

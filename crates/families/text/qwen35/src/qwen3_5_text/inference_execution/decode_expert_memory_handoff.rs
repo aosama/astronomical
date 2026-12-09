@@ -33,6 +33,11 @@ impl Qwen3_5EngineState {
                 "Qwen3.5 engine lost its loaded model",
             ));
         };
+        super::sparse_kv_offload_handoff::maybe_offload_qwen4_sparse_kv_after_prefill(
+            request_id,
+            model,
+            active_request,
+        );
         model.govern_reply_start();
         model.reply_measurement.stage_tally.begin_reply();
         let context_token_count =

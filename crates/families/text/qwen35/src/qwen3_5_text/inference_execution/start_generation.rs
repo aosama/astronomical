@@ -126,6 +126,22 @@ impl Qwen3_5EngineState {
         model.govern_request_start(prompt_token_count, effective_span_token_count);
     }
 
+    /// Installs Qwen 4 prefill-tail warm-up tracking on `request_decoder_state`
+    /// when a loaded model is projected to offload sparse KV after prefill.
+    fn maybe_enable_qwen4_prefill_tail_warmup(
+        &self,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        prompt_token_count: usize,
+    ) {
+        if let Some(model) = self.core.model.as_ref() {
+            super::sparse_kv_offload_handoff::maybe_enable_qwen4_prefill_tail_warmup_tracking(
+                model,
+                request_decoder_state,
+                prompt_token_count,
+            );
+        }
+    }
+
     /// Builds the request's thinking-budget state machine through the shared
     /// start step.
     fn build_thinking_budget_state(
@@ -182,6 +198,12 @@ impl Qwen3_5EngineState {
                 &mut request_decoder_state,
                 &mut performance_attribution,
             )?;
+        // Install prefill-tail warm-up tracking after `astro_ssd_prompt_cache`
+        // prefix restore so a restore/reset never discards the tracker.
+        self.maybe_enable_qwen4_prefill_tail_warmup(
+            &mut request_decoder_state,
+            prompt_facts.prompt_token_ids.len(),
+        );
         let visual_embeddings = session_visual_embeddings::resolve_session_visual_embeddings(
             self,
             inference_request,

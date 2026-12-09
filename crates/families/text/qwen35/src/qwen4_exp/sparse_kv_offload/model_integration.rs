@@ -24,6 +24,15 @@ use super::super::sparse_attention_paged_kernels::PagedSparseBlockSdpaInputs;
 use super::session::{OffloadedSparseKvConfig, OffloadedSparseKvSession};
 use super::warmup::PrefillTailWarmupTracker;
 
+/// Lifecycle and lookahead options for live-serving offloaded sparse KV sessions.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SparseKvOffloadSessionOptions {
+    /// Remove the backing `PagedKvStore` file automatically when the session drops.
+    pub remove_store_file_on_drop: bool,
+    /// Bounded lookahead ring depth (`0` = zero-overhead bypass for current Qwen 4).
+    pub lookahead_layers: u8,
+}
+
 /// Summary returned after transitioning a prefilled Qwen4 request from full
 /// in-memory sparse KV slabs to a bounded global `SparseKvPool` + `PagedKvStore`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,6 +73,27 @@ impl Qwen3_5ModelBase {
         reader: Arc<PosixPreadPool>,
         use_prefill_tail_warmup: bool,
     ) -> Result<SparseKvOffloadTransitionSummary, TextExecutionError> {
+        self.offload_qwen4_sparse_kv_after_prefill_with_options(
+            request_decoder_state,
+            pool_slot_count,
+            store_path,
+            reader,
+            use_prefill_tail_warmup,
+            SparseKvOffloadSessionOptions::default(),
+        )
+    }
+
+    /// Like [`Self::offload_qwen4_sparse_kv_after_prefill`] with explicit
+    /// ephemeral file cleanup and `LookaheadSparseReadRing` depth options.
+    pub fn offload_qwen4_sparse_kv_after_prefill_with_options(
+        &self,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        pool_slot_count: usize,
+        store_path: impl AsRef<Path>,
+        reader: Arc<PosixPreadPool>,
+        use_prefill_tail_warmup: bool,
+        options: SparseKvOffloadSessionOptions,
+    ) -> Result<SparseKvOffloadTransitionSummary, TextExecutionError> {
         let architecture =
             self.config
                 .qwen4_exp_architecture()
@@ -81,7 +111,9 @@ impl Qwen3_5ModelBase {
             head_dim: self.config.head_dimension() as i32,
             dtype: MlxDtype::BFloat16,
         };
-        let mut session = OffloadedSparseKvSession::new(&self.runtime, config, store_path, reader)?;
+        let mut session = OffloadedSparseKvSession::new(&self.runtime, config, store_path, reader)?
+            .with_remove_store_file_on_drop(options.remove_store_file_on_drop)
+            .with_lookahead_layers(options.lookahead_layers);
         let warmup_map = self.take_warmup_blocks_for_offload(
             request_decoder_state,
             full_attention_layers.len(),
@@ -152,6 +184,7 @@ impl Qwen3_5ModelBase {
         key_value_state: &mut FullAttentionKeyValueState,
         sparse_plan: &super::super::sparse_attention_sub_blocks::SparseAttentionPlan,
         session_handle: &Rc<RefCell<OffloadedSparseKvSession>>,
+        retain_tail_for_rewind: bool,
     ) -> Result<MlxArray, TextExecutionError> {
         let sparse_kernels = self
             .optional_accelerators
@@ -167,9 +200,11 @@ impl Qwen3_5ModelBase {
             key_value_state,
             sparse_kernels,
             session_handle,
+            retain_tail_for_rewind,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn execute_paged_sparse_layer_attention(
         &self,
         context: &super::super::sparse_attention_sub_blocks::SparseAttentionForwardContext<'_>,
@@ -178,6 +213,7 @@ impl Qwen3_5ModelBase {
         key_value_state: &mut FullAttentionKeyValueState,
         sparse_kernels: &super::super::sparse_attention_kernels::SparseAttentionKernels,
         session_handle: &Rc<RefCell<OffloadedSparseKvSession>>,
+        retain_tail_for_rewind: bool,
     ) -> Result<MlxArray, TextExecutionError> {
         let (rotated_queries, rotated_keys, transposed_values) = qkv;
         let layer_u16 = context.layer_index as u16;
@@ -187,12 +223,13 @@ impl Qwen3_5ModelBase {
                 description: "offloaded sparse KV session is already borrowed".to_owned(),
             })
         })?;
-        let tail_window = session.ingest_new_kv(
+        let tail_window = session.ingest_new_kv_for_step(
             &self.runtime,
             layer_u16,
             context.rope_offset_tokens,
             rotated_keys,
             transposed_values,
+            retain_tail_for_rewind,
         )?;
         key_value_state
             .advance_offloaded_offset(context.rope_offset_tokens, context.token_count)?;
@@ -206,7 +243,7 @@ impl Qwen3_5ModelBase {
                 &sub_block_indexer_keys,
                 context.architecture,
             )?;
-        let hydrated = session.plan_and_hydrate_layer_step(
+        let hydrated = session.plan_or_finish_lookahead_layer_step(
             &self.runtime,
             layer_u16,
             &kept_blocks,

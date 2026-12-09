@@ -172,6 +172,7 @@ impl Qwen3_5Model {
     pub(super) fn forward_resolving_expert_routes(
         &self,
         token_indices: &MlxArray,
+        host_token_ids: Option<&[u32]>,
         token_count: i32,
         starting_position_tokens: u32,
         request_decoder_state: &mut RequestDecoderStateStack,
@@ -179,6 +180,7 @@ impl Qwen3_5Model {
     ) -> Result<MlxArray, TextExecutionError> {
         self.forward_until_routes_and_room_resolve(
             token_indices,
+            host_token_ids,
             token_count,
             starting_position_tokens,
             request_decoder_state,
@@ -189,9 +191,11 @@ impl Qwen3_5Model {
     /// The loop behind [`Self::forward_resolving_expert_routes`]: an attempt
     /// that missed experts runs again the exact way, and a reply attempt
     /// refused room for a page runs again once the room is made.
+    #[allow(clippy::too_many_arguments)]
     fn forward_until_routes_and_room_resolve(
         &self,
         token_indices: &MlxArray,
+        host_token_ids: Option<&[u32]>,
         token_count: i32,
         starting_position_tokens: u32,
         request_decoder_state: &mut RequestDecoderStateStack,
@@ -215,6 +219,7 @@ impl Qwen3_5Model {
             }
             let attempt = self.build_and_evaluate_forward(
                 token_indices,
+                host_token_ids,
                 token_count,
                 starting_position_tokens,
                 request_decoder_state,
@@ -338,16 +343,19 @@ impl Qwen3_5Model {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_and_evaluate_forward(
         &self,
         token_indices: &MlxArray,
+        host_token_ids: Option<&[u32]>,
         token_count: i32,
         starting_position_tokens: u32,
         request_decoder_state: &mut RequestDecoderStateStack,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<(MlxArray, PagedRouteValidationOutcome), TextExecutionError> {
-        let logits = self.build_forward_graph(
+        let logits = self.build_forward_graph_with_host_token_ids(
             token_indices,
+            host_token_ids,
             token_count,
             starting_position_tokens,
             request_decoder_state,

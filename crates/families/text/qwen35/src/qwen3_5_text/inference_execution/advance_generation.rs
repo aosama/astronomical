@@ -265,8 +265,9 @@ impl Qwen3_5EngineState {
                 .is_enabled()
                 .then(Instant::now);
             let next_logits_result = model
-                .build_generated_token_forward_with_performance_attribution(
+                .build_generated_token_forward_with_host_id_and_performance_attribution(
                     current_generated_token,
+                    Some(current_generated_token_id),
                     active_request.next_position_tokens,
                     &mut active_request.request_decoder_state,
                     &mut active_request.performance_attribution,
