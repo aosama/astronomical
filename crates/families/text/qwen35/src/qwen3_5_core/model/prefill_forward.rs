@@ -170,6 +170,7 @@ pub trait Qwen3_5PrefillForward: Qwen3_5TargetForwardGraph {
         let graph_started_at = std::time::Instant::now();
         self.build_prefill_decoder_state_graph(
             &token_indices,
+            Some(token_ids),
             token_ids.len() as i32,
             starting_position_tokens,
             request_decoder_state,
@@ -211,6 +212,7 @@ pub trait Qwen3_5PrefillForward: Qwen3_5TargetForwardGraph {
         let token_indices = self.token_indices_without_validation(token_ids)?;
         self.build_prefill_decoder_state_graph(
             &token_indices,
+            Some(token_ids),
             token_ids.len() as i32,
             starting_position_tokens,
             request_decoder_state,

@@ -211,4 +211,37 @@ impl Qwen3_5Model {
         };
         self.apply_kept_weight_capacity(capacity);
     }
+
+    /// Reconciles the ledger's `context_bytes` account after
+    /// `astro_decoder_state_cache` shrinks (for example after offloading cold
+    /// sparse KV blocks to SSD) so `astro_expert_cache` receives the reclaimed
+    /// capacity immediately.
+    pub fn govern_settle_context_bytes(&self, context_bytes: u64) {
+        let capacity = {
+            let mut memory_governor = self.governed_memory.governor.borrow_mut();
+            let Some(memory_governor) = memory_governor.as_mut() else {
+                return;
+            };
+            memory_governor.settle_context(context_bytes)
+        };
+        self.apply_kept_weight_capacity(capacity);
+    }
+
+    /// Snapshot of `(limit_bytes, reply_phase_accounts, streamable_weight_bytes)`
+    /// for sizing sparse `astro_decoder_state_cache` offload budgets.
+    #[must_use]
+    pub fn sparse_kv_offload_ledger_snapshot(
+        &self,
+    ) -> Option<(u64, memory_policy::ledger::LedgerAccounts, u64)> {
+        let memory_governor = self.governed_memory.governor.borrow();
+        let memory_governor = memory_governor.as_ref()?;
+        let reply_accounts =
+            memory_governor.accounts_while(memory_policy::ledger::LedgerPhase::WritingReply, 0);
+        let limit_bytes = self.memory_facts().mlx_active_memory_ceiling_bytes();
+        let streamable_weight_bytes = self
+            .memory_facts()
+            .model_geometry()
+            .complete_expert_payload_bytes;
+        Some((limit_bytes, reply_accounts, streamable_weight_bytes))
+    }
 }

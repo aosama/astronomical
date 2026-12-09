@@ -482,7 +482,26 @@ impl crate::qwen3_5_core::model::Qwen3_5ModelBase {
         token_indices: &MlxArray,
         request_decoder_state: &mut RequestDecoderStateStack,
     ) -> Result<MlxArray, TextExecutionError> {
-        self.record_qwen4_exp_forward_token_indices(request_decoder_state, token_indices)?;
+        self.embed_forward_tokens_with_host_ids(token_indices, None, request_decoder_state)
+    }
+
+    /// Like [`Self::embed_forward_tokens`], bypassing the GPU-to-host token-ID
+    /// readback whenever `host_token_ids` are already known on the host
+    /// (issue #3102).
+    pub fn embed_forward_tokens_with_host_ids(
+        &self,
+        token_indices: &MlxArray,
+        host_token_ids: Option<&[u32]>,
+        request_decoder_state: &mut RequestDecoderStateStack,
+    ) -> Result<MlxArray, TextExecutionError> {
+        match host_token_ids {
+            Some(token_ids) => {
+                self.record_qwen4_exp_forward_tokens(request_decoder_state, token_ids.to_vec())?;
+            }
+            None => {
+                self.record_qwen4_exp_forward_token_indices(request_decoder_state, token_indices)?;
+            }
+        }
         self.decoder_layer_input(self.context_free_token_meanings(token_indices)?)
     }
 
@@ -508,14 +527,18 @@ impl crate::qwen3_5_core::model::Qwen3_5ModelBase {
     }
 
     /// [`Self::record_qwen4_exp_forward_tokens`] for token indices still on
-    /// the GPU: reads them back, which a Flash-Next forward needs anyway to
-    /// address its n-gram rows.
+    /// the GPU: reads them back only when an n-gram table needs host token IDs;
+    /// models without an n-gram table install state without any GPU sync.
     pub fn record_qwen4_exp_forward_token_indices(
         &self,
         request_decoder_state: &mut RequestDecoderStateStack,
         token_indices: &MlxArray,
     ) -> Result<(), TextExecutionError> {
         if self.config.qwen4_exp_architecture().is_none() {
+            return Ok(());
+        }
+        if self.ngram_table.is_none() {
+            let _ = self.installed_qwen4_exp_state(request_decoder_state)?;
             return Ok(());
         }
         self.runtime.evaluate_arrays(&[token_indices])?;

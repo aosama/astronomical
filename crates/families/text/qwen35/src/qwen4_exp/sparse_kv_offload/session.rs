@@ -3,13 +3,14 @@
 //! per-layer pinned tail slabs, and `PrefillTailWarmupTracker` (Design 2, #3076).
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use engine_core::astro_decoder_state_cache::FullAttentionKeyValueState;
 use engine_core::astro_decoder_state_cache::sparse_kv_pool::{
-    SparseKvBlockKey, SparseKvPoolIndex, SparseKvPoolSlabs, SparseKvPoolStats, SparseKvSlabLayout,
+    LookaheadSparseReadRing, SparseKvBlockKey, SparseKvPoolIndex, SparseKvPoolSlabs,
+    SparseKvPoolStats, SparseKvSlabLayout,
 };
 use engine_core::astro_ssd_prompt_cache::paged_kv_store::{
     PagedKvBlockId, PagedKvStore, PagedKvStoreHeader, align_up_to_storage_page,
@@ -64,25 +65,50 @@ pub struct HydratedPagedSdpaInputs {
     pub deduplicated_selection_count: usize,
 }
 
+/// Retained `[tail_before, forwarded_rows]` slab pair kept during a drafted
+/// verification forward so rejected trailing rows can rewind the pinned tail.
+pub(super) struct DraftedTailWindow {
+    pub(super) combined_keys: MlxArray,
+    pub(super) combined_values: MlxArray,
+    pub(super) window_start_token: i32,
+}
+
 #[derive(Default)]
-struct LayerTailState {
-    tail_keys: Option<MlxArray>,
-    tail_values: Option<MlxArray>,
-    tail_len: i32,
-    total_tokens: i32,
+pub(super) struct LayerTailState {
+    pub(super) tail_keys: Option<MlxArray>,
+    pub(super) tail_values: Option<MlxArray>,
+    pub(super) tail_len: i32,
+    pub(super) total_tokens: i32,
+    pub(super) last_drafted_tail_window: Option<DraftedTailWindow>,
+}
+
+/// Removes an ephemeral per-request `PagedKvStore` file on drop. Declared as
+/// the last field of [`OffloadedSparseKvSession`] so `PagedKvStore` flushes
+/// and closes its file descriptors first.
+struct EphemeralStoreFileGuard(Option<PathBuf>);
+
+impl Drop for EphemeralStoreFileGuard {
+    fn drop(&mut self) {
+        if let Some(store_path) = self.0.take() {
+            let _ = std::fs::remove_file(&store_path);
+        }
+    }
 }
 
 /// Active offloaded sparse `astro_decoder_state_cache` session for one request.
 pub struct OffloadedSparseKvSession {
-    config: OffloadedSparseKvConfig,
-    pool_index: SparseKvPoolIndex,
-    pool_slabs: SparseKvPoolSlabs,
-    paged_store: PagedKvStore,
-    reader: Arc<PosixPreadPool>,
-    request_generation: u64,
-    tail_by_layer: HashMap<u16, LayerTailState>,
+    pub(super) config: OffloadedSparseKvConfig,
+    pub(super) pool_index: SparseKvPoolIndex,
+    pub(super) pool_slabs: SparseKvPoolSlabs,
+    pub(super) paged_store: PagedKvStore,
+    pub(super) reader: Arc<PosixPreadPool>,
+    pub(super) request_generation: u64,
+    pub(super) tail_by_layer: HashMap<u16, LayerTailState>,
+    pub(super) lookahead_ring: LookaheadSparseReadRing,
     warmup_tracker: PrefillTailWarmupTracker,
-    metrics: OffloadedSparseKvSessionMetrics,
+    pub(super) metrics: OffloadedSparseKvSessionMetrics,
+    // Must stay last so `paged_store` joins its flusher and closes fds first.
+    ephemeral_store_guard: EphemeralStoreFileGuard,
 }
 
 impl OffloadedSparseKvSession {
@@ -133,9 +159,29 @@ impl OffloadedSparseKvSession {
             reader,
             request_generation,
             tail_by_layer: HashMap::new(),
+            lookahead_ring: LookaheadSparseReadRing::new(0),
             warmup_tracker: PrefillTailWarmupTracker::with_default_window(),
             metrics: OffloadedSparseKvSessionMetrics::default(),
+            ephemeral_store_guard: EphemeralStoreFileGuard(None),
         })
+    }
+
+    /// Configures automatic removal of the backing `PagedKvStore` file when
+    /// this session drops (used by live serving's per-request offload files).
+    #[must_use]
+    pub fn with_remove_store_file_on_drop(mut self, remove_on_drop: bool) -> Self {
+        self.ephemeral_store_guard = EphemeralStoreFileGuard(
+            remove_on_drop.then(|| self.paged_store.file_path().to_path_buf()),
+        );
+        self
+    }
+
+    /// Configures the bounded `LookaheadSparseReadRing` depth (`0` = bypass).
+    #[must_use]
+    pub fn with_lookahead_layers(mut self, lookahead_layers: u8) -> Self {
+        self.lookahead_ring.clear(&mut self.pool_index);
+        self.lookahead_ring = LookaheadSparseReadRing::new(lookahead_layers);
+        self
     }
 
     #[must_use]
@@ -257,6 +303,7 @@ impl OffloadedSparseKvSession {
                 tail_values,
                 tail_len,
                 total_tokens,
+                last_drafted_tail_window: None,
             },
         );
         full_kv_state.release_slabs_for_offload();
@@ -324,6 +371,28 @@ impl OffloadedSparseKvSession {
         new_keys: &MlxArray,
         new_values: &MlxArray,
     ) -> Result<StepTailWindow, TextExecutionError> {
+        self.ingest_new_kv_for_step(
+            runtime,
+            layer_index,
+            past_token_count,
+            new_keys,
+            new_values,
+            false,
+        )
+    }
+
+    /// Like [`Self::ingest_new_kv`], optionally retaining the combined
+    /// `[tail_before, forwarded_rows]` window so drafted verification rounds
+    /// can rewind rejected trailing rows without losing the pinned tail.
+    pub fn ingest_new_kv_for_step(
+        &mut self,
+        runtime: &MlxRuntime,
+        layer_index: u16,
+        past_token_count: i32,
+        new_keys: &MlxArray,
+        new_values: &MlxArray,
+        retain_tail_for_rewind: bool,
+    ) -> Result<StepTailWindow, TextExecutionError> {
         let compress_ratio = self.config.tokens_per_block;
         let token_count = new_keys.shape()[2];
         let layer_tail = self.tail_by_layer.entry(layer_index).or_default();
@@ -358,6 +427,18 @@ impl OffloadedSparseKvSession {
             combined_len,
             past_token_count + token_count,
         )?;
+        let drafted_window = if retain_tail_for_rewind {
+            Some(DraftedTailWindow {
+                combined_keys: combined_keys.retain()?,
+                combined_values: combined_values.retain()?,
+                window_start_token,
+            })
+        } else {
+            None
+        };
+        if let Some(layer_tail) = self.tail_by_layer.get_mut(&layer_index) {
+            layer_tail.last_drafted_tail_window = drafted_window;
+        }
         Ok(StepTailWindow {
             tail_key_slab: combined_keys,
             tail_value_slab: combined_values,
@@ -487,41 +568,28 @@ impl OffloadedSparseKvSession {
                 .paged_store
                 .finish_reads(self.reader.as_ref(), pending)
                 .map_err(store_err_to_exec)?;
-            self.pool_slabs
-                .install_completed_misses(runtime, completed.fetches(), &completed.payload_slices())
-                .map_err(pool_err_to_exec)?;
-            self.metrics.ssd_miss_batches += 1;
-            self.metrics.ssd_hydrated_blocks += miss_count as u64;
-            self.metrics.total_ssd_hydration_micros += hydrate_start.elapsed().as_micros() as u64;
+            self.install_hydrated_misses_and_record(
+                runtime,
+                &completed,
+                miss_count,
+                hydrate_start,
+            )?;
         }
         self.metrics.layer_steps_executed += 1;
-
-        let compress_ratio = self.config.tokens_per_block;
-        let mut tail_counts_host = Vec::with_capacity(query_count);
-        let mut tail_offsets_host = Vec::with_capacity(query_count);
-        for row_index in 0..query_count {
-            let tail_start_token = completes_host[row_index] * compress_ratio;
-            let tail_count = (ends_host[row_index] - tail_start_token).clamp(0, compress_ratio);
-            let tail_offset = (tail_start_token - tail_window.window_start_token).max(0);
-            tail_counts_host.push(tail_count);
-            tail_offsets_host.push(tail_offset);
-        }
-
-        let kept_physical_slots = runtime.array_from_u32(
-            &physical_slot_table,
-            &[1, query_count as i32, kept_per_row as i32],
-        )?;
-        let tail_counts = runtime.array_from_i32(&tail_counts_host, &[query_count as i32])?;
-        let tail_offsets = runtime.array_from_i32(&tail_offsets_host, &[query_count as i32])?;
-
-        Ok(HydratedPagedSdpaInputs {
-            kept_physical_slots,
-            tail_counts,
-            tail_offsets,
-            miss_count,
-            unique_hit_count,
-            deduplicated_selection_count,
-        })
+        self.finalize_hydrated_sdpa_inputs(
+            runtime,
+            &ends_host,
+            &completes_host,
+            tail_window,
+            super::rewind_and_lookahead::HydratedSlotSummary {
+                physical_slot_table: &physical_slot_table,
+                query_count,
+                kept_per_row,
+                miss_count,
+                unique_hit_count,
+                deduplicated_selection_count,
+            },
+        )
     }
 
     fn plan_slots_for_rows(

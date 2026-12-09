@@ -309,3 +309,8 @@ measurements:
     features: ["direct-mlx", "performance-measurement"]
     case_budget_seconds: 240
     builds_workspace_binaries: true
+  - name: qwen4-mtp-payoff
+    description: "Profiles Qwen 4 MTP head draft-step cost vs. target verify cost (M=1..4) at 16K sparse context, verifies single-wait zero-readback target verify, and prints break-even acceptance thresholds (#3102). Needs --configuration."
+    test: "prism_hadamard"
+    filter: "should_profile_qwen4_mtp_draft_and_verify_payoff"
+    case_budget_seconds: 300

@@ -57,6 +57,7 @@ impl Qwen4ExpRequestState {
             });
         }
         if rows.kept_row_count == rows.forwarded_row_count {
+            self.clear_offloaded_sparse_kv_drafted_windows();
             return Ok(());
         }
         self.ngram_convolution_window = rewound_convolution_window(
@@ -69,24 +70,69 @@ impl Qwen4ExpRequestState {
         self.ngram_context = kept_ngram_context;
         let dropped_row_count = rows.forwarded_row_count - rows.kept_row_count;
         let compress_ratio = rows.tokens_per_indexer_block.max(1);
-        for (slot, drafted_tail_window) in self
-            .indexer_by_layer
-            .iter_mut()
-            .zip(drafted_indexer_windows)
-        {
-            if let Some(indexer) = slot.as_mut() {
-                rewind_indexer_layer(
-                    runtime,
-                    indexer,
-                    drafted_tail_window.as_ref(),
-                    rows.forwarded_row_count,
-                    dropped_row_count,
-                    compress_ratio,
-                )?;
-            }
-        }
-        Ok(())
+        let rewound_token_count = rewind_all_indexer_layers(
+            runtime,
+            &mut self.indexer_by_layer,
+            drafted_indexer_windows,
+            rows.forwarded_row_count,
+            dropped_row_count,
+            compress_ratio,
+        )?;
+        self.rewind_offloaded_sparse_kv_if_active(runtime, rewound_token_count)
     }
+
+    fn clear_offloaded_sparse_kv_drafted_windows(&self) {
+        if let Some(session_handle) = self.offloaded_sparse_kv.as_ref()
+            && let Ok(mut session) = session_handle.try_borrow_mut()
+        {
+            session.clear_drafted_tail_windows();
+        }
+    }
+
+    fn rewind_offloaded_sparse_kv_if_active(
+        &self,
+        runtime: &MlxRuntime,
+        rewound_token_count: Option<i32>,
+    ) -> Result<(), TextExecutionError> {
+        let Some(session_handle) = self.offloaded_sparse_kv.as_ref() else {
+            return Ok(());
+        };
+        let Some(kept_total_tokens) = rewound_token_count else {
+            return Ok(());
+        };
+        let mut session =
+            session_handle
+                .try_borrow_mut()
+                .map_err(|_| TextExecutionError::InvalidInput {
+                    description: "offloaded sparse KV session is already borrowed during rewind",
+                })?;
+        session.rewind_to_kept_tokens(runtime, kept_total_tokens)
+    }
+}
+
+fn rewind_all_indexer_layers(
+    runtime: &MlxRuntime,
+    indexer_by_layer: &mut [Option<super::request_state::IndexerLayerState>],
+    drafted_indexer_windows: Vec<Option<MlxArray>>,
+    forwarded_row_count: i32,
+    dropped_row_count: i32,
+    compress_ratio: i32,
+) -> Result<Option<i32>, TextExecutionError> {
+    let mut rewound_token_count = None;
+    for (slot, drafted_tail_window) in indexer_by_layer.iter_mut().zip(drafted_indexer_windows) {
+        if let Some(indexer) = slot.as_mut() {
+            rewind_indexer_layer(
+                runtime,
+                indexer,
+                drafted_tail_window.as_ref(),
+                forwarded_row_count,
+                dropped_row_count,
+                compress_ratio,
+            )?;
+            rewound_token_count = Some(indexer.total_token_count);
+        }
+    }
+    Ok(rewound_token_count)
 }
 
 /// Rewinds one eagerly-folded indexer layer back to `total_after -

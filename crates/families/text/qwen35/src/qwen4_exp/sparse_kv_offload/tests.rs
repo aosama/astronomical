@@ -218,3 +218,236 @@ fn run_and_verify_parity_step(
     assert!(float_arrays_agree(&paged_f32, &ref_f32, 0.0).unwrap());
     (hydrated.miss_count, hydrated.deduplicated_selection_count)
 }
+
+#[test]
+#[file_serial]
+fn should_remove_ephemeral_paged_store_file_when_session_drops() {
+    let runtime = test_runtime();
+    let store_path = temp_store_path("ephemeral_drop");
+    let config = OffloadedSparseKvConfig {
+        pool_slot_count: 4,
+        sparse_layer_count: 1,
+        kv_heads: 2,
+        tokens_per_block: 4,
+        head_dim: 64,
+        dtype: MlxDtype::BFloat16,
+    };
+    let session = OffloadedSparseKvSession::new(
+        &runtime,
+        config,
+        &store_path,
+        Arc::new(PosixPreadPool::new(2)),
+    )
+    .unwrap()
+    .with_remove_store_file_on_drop(true);
+    assert!(store_path.exists());
+    drop(session);
+    assert!(
+        !store_path.exists(),
+        "ephemeral PagedKvStore file should be unlinked when session drops"
+    );
+}
+
+#[test]
+#[file_serial]
+fn should_rewind_offloaded_sparse_kv_tail_bit_exact_after_drafted_rejection() {
+    let runtime = test_runtime();
+    let kernels = SparseAttentionKernels::declare().unwrap();
+    let store_path = temp_store_path("drafted_rewind");
+    let config = OffloadedSparseKvConfig {
+        pool_slot_count: 8,
+        sparse_layer_count: 1,
+        kv_heads: 2,
+        tokens_per_block: 4,
+        head_dim: 64,
+        dtype: MlxDtype::BFloat16,
+    };
+    let mut session = OffloadedSparseKvSession::new(
+        &runtime,
+        config,
+        &store_path,
+        Arc::new(PosixPreadPool::new(2)),
+    )
+    .unwrap()
+    .with_remove_store_file_on_drop(true);
+    // Negative case: negative kept token count is rejected.
+    assert!(session.rewind_to_kept_tokens(&runtime, -1).is_err());
+
+    let prefill_k = deterministic_proof_bf16(&runtime, &[1, 2, 66, 64], 0.5).unwrap();
+    let prefill_v = deterministic_proof_bf16(&runtime, &[1, 2, 66, 64], 1.2).unwrap();
+    let mut full_kv = FullAttentionKeyValueState::empty_with_growth_tokens(128).unwrap();
+    full_kv
+        .update_and_fetch(&runtime, &prefill_k, &prefill_v, 0)
+        .unwrap();
+    let mut ref_kv = FullAttentionKeyValueState::empty_with_growth_tokens(128).unwrap();
+    ref_kv
+        .update_and_fetch(&runtime, &prefill_k, &prefill_v, 0)
+        .unwrap();
+
+    session
+        .offload_layer_from_full_kv(&runtime, 0, &mut full_kv, &[0, 4])
+        .unwrap();
+    session.flush_background_writes().unwrap();
+
+    // Negative cases: negative rewind target and rewinding onto a non-block
+    // boundary without a retained drafted tail window both return InvalidInput.
+    assert!(session.rewind_to_kept_tokens(&runtime, -1).is_err());
+    assert!(session.rewind_to_kept_tokens(&runtime, 65).is_err());
+
+    // Forward 4 drafted tokens at offset 66..70 (crosses block 16 boundary at 68),
+    // then reject the trailing 3 rows back to 67 (1 kept row, tail len = 3).
+    let draft_k = deterministic_proof_bf16(&runtime, &[1, 2, 4, 64], 2.4).unwrap();
+    let draft_v = deterministic_proof_bf16(&runtime, &[1, 2, 4, 64], 2.9).unwrap();
+    let _ = session
+        .ingest_new_kv_for_step(&runtime, 0, 66, &draft_k, &draft_v, true)
+        .unwrap();
+    session.rewind_to_kept_tokens(&runtime, 67).unwrap();
+
+    // Advance reference KV by only the single kept drafted row (position 66).
+    let kept_k = runtime
+        .slice(&draft_k, &[0, 0, 0, 0], &[1, 2, 1, 64], &[1, 1, 1, 1])
+        .unwrap();
+    let kept_v = runtime
+        .slice(&draft_v, &[0, 0, 0, 0], &[1, 2, 1, 64], &[1, 1, 1, 1])
+        .unwrap();
+    ref_kv
+        .update_and_fetch(&runtime, &kept_k, &kept_v, 66)
+        .unwrap();
+
+    // Subsequent real decode token at offset 67..68 completes block 16 with real
+    // data and must match full-memory sparse SDPA bit for bit.
+    run_and_verify_parity_step(
+        &runtime,
+        &kernels,
+        &mut session,
+        &mut ref_kv,
+        67,
+        &[0, 4, 8, 12],
+        &[68],
+        &[17],
+        [4.1, 4.2, 4.3],
+    );
+}
+
+#[test]
+#[file_serial]
+fn should_bypass_lookahead_at_zero_and_match_full_memory_with_lookahead_ring() {
+    let runtime = test_runtime();
+    let kernels = SparseAttentionKernels::declare().unwrap();
+    let store_path = temp_store_path("lookahead_ring");
+    let config = OffloadedSparseKvConfig {
+        pool_slot_count: 12,
+        sparse_layer_count: 3,
+        kv_heads: 2,
+        tokens_per_block: 4,
+        head_dim: 64,
+        dtype: MlxDtype::BFloat16,
+    };
+    let mut session = OffloadedSparseKvSession::new(
+        &runtime,
+        config,
+        &store_path,
+        Arc::new(PosixPreadPool::new(2)),
+    )
+    .unwrap()
+    .with_remove_store_file_on_drop(true);
+    // Zero-overhead bypass when lookahead_layers == 0.
+    assert_eq!(session.lookahead_layers(), 0);
+    assert_eq!(
+        session
+            .issue_lookahead_layer_if_enabled(2, &[&[0, 1]], &[])
+            .unwrap(),
+        0
+    );
+
+    // Enable lookahead_layers = 2 and verify target layer 2 matches full memory bit-exact.
+    let mut session = session.with_lookahead_layers(2);
+    assert_eq!(session.lookahead_layers(), 2);
+    let prefill_k = deterministic_proof_bf16(&runtime, &[1, 2, 64, 64], 0.7).unwrap();
+    let prefill_v = deterministic_proof_bf16(&runtime, &[1, 2, 64, 64], 1.5).unwrap();
+    let mut full_kv = FullAttentionKeyValueState::empty_with_growth_tokens(128).unwrap();
+    full_kv
+        .update_and_fetch(&runtime, &prefill_k, &prefill_v, 0)
+        .unwrap();
+    let mut ref_kv = FullAttentionKeyValueState::empty_with_growth_tokens(128).unwrap();
+    ref_kv
+        .update_and_fetch(&runtime, &prefill_k, &prefill_v, 0)
+        .unwrap();
+    session
+        .offload_layer_from_full_kv(&runtime, 2, &mut full_kv, &[])
+        .unwrap();
+    session.flush_background_writes().unwrap();
+
+    let dispatched = session
+        .issue_lookahead_layer_if_enabled(2, &[&[1, 5, 9, 13]], &[])
+        .unwrap();
+    assert_eq!(dispatched, 4);
+
+    let queries = deterministic_proof_bf16(&runtime, &[1, 4, 1, 64], 5.1).unwrap();
+    let new_k = deterministic_proof_bf16(&runtime, &[1, 2, 1, 64], 5.2).unwrap();
+    let new_v = deterministic_proof_bf16(&runtime, &[1, 2, 1, 64], 5.3).unwrap();
+    ref_kv
+        .update_and_fetch(&runtime, &new_k, &new_v, 64)
+        .unwrap();
+    let tail_window = session
+        .ingest_new_kv(&runtime, 2, 64, &new_k, &new_v)
+        .unwrap();
+    let kept_blocks = runtime
+        .astype(
+            &runtime.array_from_i32(&[1, 5, 9, 13], &[1, 1, 4]).unwrap(),
+            MlxDtype::UInt32,
+        )
+        .unwrap();
+    let ends_arr = runtime.array_from_i32(&[65], &[1]).unwrap();
+    let comp_arr = runtime.array_from_i32(&[16], &[1]).unwrap();
+    let hydrated = session
+        .plan_or_finish_lookahead_layer_step(
+            &runtime,
+            2,
+            &kept_blocks,
+            &ends_arr,
+            &comp_arr,
+            &tail_window,
+        )
+        .unwrap();
+    assert_eq!(hydrated.miss_count, 4);
+
+    let scale = (64.0_f32).sqrt().recip();
+    let paged = kernels
+        .sparse_block_sdpa_paged(
+            &runtime,
+            &PagedSparseBlockSdpaInputs {
+                queries: &queries,
+                key_pool: session.key_pool(),
+                value_pool: session.value_pool().unwrap(),
+                tail_key_slab: &tail_window.tail_key_slab,
+                tail_value_slab: &tail_window.tail_value_slab,
+                kept_physical_slots: &hydrated.kept_physical_slots,
+                tail_counts: &hydrated.tail_counts,
+                tail_offsets: &hydrated.tail_offsets,
+                attention_scale: scale,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    let reference = kernels
+        .sparse_block_sdpa(
+            &runtime,
+            &SparseBlockSdpaInputs {
+                queries: &queries,
+                key_slab: ref_kv.keys_state().unwrap(),
+                value_slab: ref_kv.values_state().unwrap(),
+                kept_blocks: &kept_blocks,
+                query_ends: &ends_arr,
+                complete_counts: &comp_arr,
+                compress_ratio: 4,
+                attention_scale: scale,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    let paged_f32 = runtime.astype(&paged, MlxDtype::Float32).unwrap();
+    let ref_f32 = runtime.astype(&reference, MlxDtype::Float32).unwrap();
+    runtime.evaluate_arrays(&[&paged_f32, &ref_f32]).unwrap();
+    assert!(float_arrays_agree(&paged_f32, &ref_f32, 0.0).unwrap());
+}

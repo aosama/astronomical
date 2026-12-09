@@ -20,6 +20,7 @@ pub(crate) mod support;
 mod decoder_state_dtypes;
 mod elementwise_fusion_parity;
 mod prefill_chunk_breakdown;
+mod qwen4_mtp_payoff;
 mod qwen4_profiling_baseline;
 mod qwen4_profiling_context;
 mod qwen4_work_declarations;

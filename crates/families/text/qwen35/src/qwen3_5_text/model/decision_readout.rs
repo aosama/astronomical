@@ -114,6 +114,7 @@ impl Qwen3_5Model {
                     token_count,
                     starting_position_tokens,
                     token_position_offsets: None,
+                    host_token_ids: Some(token_ids),
                 },
                 request_decoder_state,
                 None,
