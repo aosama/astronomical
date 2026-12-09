@@ -36,6 +36,11 @@ pub struct Qwen3_5OptionalAccelerators {
     /// is not hosted or disabled and the output head is 6-bit, 8-bit, or dense.
     pub coarse_draft_lm_head:
         Option<Box<crate::qwen3_5_core::model_math::coarse_draft_lm_head::CoarseDraftLmHead>>,
+    /// Tokenizer-backed shadow codec and contiguous ASCII digit base shared by
+    /// request-scoped indexed suffix proposers (JSON/diff shadow automata &
+    /// numeric progression drafting).
+    pub suffix_shadow_resources:
+        Option<crate::qwen3_5_core::text::shadow_codec::SuffixShadowResources>,
     /// Flash-Next's fused lane-mixing kernels, once
     /// `enable_fused_lane_mixing` has found them bit for bit equal to the
     /// composed steps on this GPU.

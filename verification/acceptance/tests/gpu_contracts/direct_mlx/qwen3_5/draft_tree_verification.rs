@@ -47,6 +47,7 @@ fn branching_tree() -> TreeRows {
             token_ids: vec![BLOCK[1], 1_000, BLOCK[2], 2_000, BLOCK[3]],
             parent_indices: vec![None, None, Some(0), Some(0), Some(2)],
             depths: vec![0, 0, 1, 1, 2],
+            reach_probabilities: vec![0.9, 0.7, 0.6, 0.5, 0.4],
         },
     )
 }

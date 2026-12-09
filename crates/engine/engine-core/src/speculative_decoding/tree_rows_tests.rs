@@ -9,6 +9,7 @@ fn branching_tree() -> TreeRows {
             token_ids: vec![10, 11, 20, 30],
             parent_indices: vec![None, None, Some(0), Some(2)],
             depths: vec![0, 0, 1, 2],
+            reach_probabilities: vec![0.9, 0.8, 0.7, 0.6],
         },
     )
 }
@@ -120,4 +121,17 @@ fn should_add_no_rows_for_a_copy_the_tree_already_holds_or_an_empty_one() {
     assert_eq!(rows.add_copied_chain(&[10, 20, 30]), 0);
     assert_eq!(rows.add_copied_chain(&[]), 0);
     assert_eq!(rows.row_count(), 5);
+}
+
+#[test]
+fn should_build_linear_chain_rows_for_copied_tokens_and_empty_chain() {
+    let linear = TreeRows::from_linear_chain(7, &[10, 20, 30]);
+    assert_eq!(linear.token_ids, vec![7, 10, 20, 30]);
+    assert_eq!(linear.parent_rows, vec![None, Some(0), Some(1), Some(2)]);
+    assert_eq!(linear.depths, vec![0, 1, 2, 3]);
+
+    let anchor_only = TreeRows::from_linear_chain(7, &[]);
+    assert_eq!(anchor_only.token_ids, vec![7]);
+    assert_eq!(anchor_only.parent_rows, vec![None]);
+    assert_eq!(anchor_only.depths, vec![0]);
 }

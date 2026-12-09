@@ -1,257 +1,247 @@
-//! Zero-GPU-cost context-copy (3-gram suffix lookup) speculative draft proposer.
+//! Zero-GPU-cost context-copy speculative draft proposer for Qwen3.5 / Qwen4.
 //!
-//! Matching algorithm adapted from TensorFold's `SuffixLookupProposer` (MIT)
-//! and oMLX's `ContextCopy` (`omlx/patches/mlx_lm_mtp/context_copy.py`,
-//! Apache-2.0): indexes the prompt and committed reply tokens with 20-bit-packed
-//! 3-gram keys, searches at most the 32 most recent occurrences for the longest
-//! backward suffix match up to 64 tokens, requires at least a 12-token match,
-//! and proposes up to 7 tokens (or up to 15 tokens during verbatim full-accept
-//! runs when the target supports 16-row verification windows). Pauses for 8
-//! rounds after 4 consecutive zero-accept rounds. Because every proposed token
-//! is verified by the target model, output quality is bit-exact.
+//! Delegates indexing, sequential continuation cursor tracking, digit-token
+//! polynomial progression drafting, and lazy JSON-escaped / unified-diff
+//! shadow suffix automata to `engine_core::speculative_decoding::context_copy`.
+//! This module owns only Qwen3.5 serving admission policy (narrow vs. wide
+//! verbatim windowing, standalone vs. chained MTP extension thresholds, and
+//! DFlash2 skip thresholds).
 
-use std::collections::HashMap;
+use engine_core::speculative_decoding::context_copy::{
+    IndexedSuffixProposer, IndexedSuffixProposerConfig, SuffixProposal, SuffixProposalSource,
+};
+
+use crate::qwen3_5_core::text::shadow_codec::SuffixShadowResources;
+use crate::qwen3_5_text::model::Qwen3_5Model;
+
+use super::engine_request::Qwen3_5EngineRequest;
 
 pub(in crate::qwen3_5_text) const MAXIMUM_WIDE_COPY_TOKENS: usize = 15;
 const NARROW_COPY_TOKENS: usize = 7;
 const MAXIMUM_MATCH_LENGTH: usize = 64;
-const MINIMUM_ENTER_MATCH_LENGTH: usize = 12;
+/// Minimum raw match length for standalone copy (skipping the MTP head or
+/// DFlash2 drafter). Kept at 12 so ordinary non-repeating code never pays a
+/// false multi-row MoE verify pass, while 6-gram + cursor indexing guarantees
+/// real copies in 5K–128K prompts are never evicted by common code trigrams.
+const MINIMUM_STANDALONE_RAW_MATCH_LENGTH: usize = 12;
+/// Minimum shadow (JSON-escaped / unified-diff) match length for standalone copy.
+const MINIMUM_STANDALONE_SHADOW_MATCH_LENGTH: usize = 8;
+/// Minimum raw match length for chaining suffix tokens onto an MTP draft tail.
+const MINIMUM_CHAINED_RAW_MATCH_LENGTH: usize = 10;
+/// Minimum shadow match length for chaining onto an MTP draft tail.
+const MINIMUM_CHAINED_SHADOW_MATCH_LENGTH: usize = 6;
+/// Minimum copied tokens required to skip a DFlash2 drafter forward.
+const MINIMUM_DFLASH_SKIP_TOKENS: usize = 4;
 const MINIMUM_COPY_TOKENS: usize = 2;
-const MAXIMUM_CANDIDATES: usize = 32;
 const MISSES_BEFORE_QUIET: u32 = 4;
 const QUIET_CYCLES: u32 = 8;
-/// Token IDs under 2^20 (1,048,576; Qwen vocabularies are ~250K) pack cleanly
-/// into one 64-bit 3-gram key.
-const TRIGRAM_KEY_BITS: u32 = 20;
-const MAXIMUM_PACKABLE_TOKEN_ID: u32 = (1 << TRIGRAM_KEY_BITS) - 1;
 
-/// Suffix-matching draft proposer over one request's prompt and committed reply
-/// tokens.
+/// A suffix extension proposed to follow a neural draft (`MTP` or `DFlash2`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::qwen3_5_text) struct SuffixDraftExtension {
+    pub tokens: Vec<u32>,
+    pub source: SuffixProposalSource,
+}
+
+/// Request-scoped suffix-matching draft proposer wrapping `engine-core`'s
+/// `IndexedSuffixProposer`.
 #[derive(Debug)]
 pub(in crate::qwen3_5_text) struct ContextCopyProposer {
     wide_window_enabled: bool,
-    token_history: Vec<u32>,
-    /// Sorted `(trigram_key, end_index)` pairs for the initial prompt, enabling
-    /// O(log N) range lookup without hash-table overhead on long prompts.
-    sorted_prompt_trigrams: Vec<(u64, u32)>,
-    /// Incremental 3-gram index for reply tokens committed after prompt indexing.
-    recent_reply_trigrams: HashMap<u64, Vec<usize>>,
-    consecutive_zero_accept_rounds: u32,
-    remaining_quiet_rounds: u32,
-    previous_round_accepted_whole: bool,
+    inner: IndexedSuffixProposer,
+    last_standalone_source: Option<SuffixProposalSource>,
 }
 
 impl ContextCopyProposer {
-    /// Builds an index over `prompt_token_ids`. When `wide_window_enabled` is
-    /// true (resident target supporting 16-row verification), consecutive
-    /// verbatim full-accept runs widen from 7 to 15 proposed tokens.
+    /// Builds an indexed proposer for `active_request` using the loaded model's
+    /// wide-window capability and shared tokenizer shadow resources.
+    #[must_use]
+    pub(in crate::qwen3_5_text) fn for_request(
+        model: &Qwen3_5Model,
+        active_request: &Qwen3_5EngineRequest,
+    ) -> Self {
+        Self::from_prompt(
+            &active_request.input_token_ids,
+            model.supports_wide_context_copy_window(),
+            model
+                .base
+                .optional_accelerators
+                .suffix_shadow_resources
+                .as_ref(),
+        )
+    }
+
+    /// Remaining output token budget after the current round's anchor token.
+    #[must_use]
+    pub(in crate::qwen3_5_text) fn remaining_draft_budget(
+        active_request: &Qwen3_5EngineRequest,
+    ) -> usize {
+        usize::from(
+            active_request
+                .maximum_output_tokens
+                .saturating_sub(active_request.generated_token_count.saturating_add(1)),
+        )
+    }
+
+    /// Builds an indexed proposer over `prompt_token_ids`. When
+    /// `wide_window_enabled` is true (resident target supporting 16-row
+    /// verification), consecutive verbatim full-accept runs widen from 7 to 15
+    /// proposed tokens.
     #[must_use]
     pub(in crate::qwen3_5_text) fn from_prompt(
         prompt_token_ids: &[u32],
         wide_window_enabled: bool,
+        shadow_resources: Option<&SuffixShadowResources>,
     ) -> Self {
-        let mut sorted_prompt_trigrams = if prompt_token_ids.len() >= 3 {
-            let mut entries = Vec::with_capacity(prompt_token_ids.len() - 2);
-            for end_index in 2..prompt_token_ids.len() {
-                if let Some(key) = pack_trigram(
-                    prompt_token_ids[end_index - 2],
-                    prompt_token_ids[end_index - 1],
-                    prompt_token_ids[end_index],
-                ) {
-                    entries.push((key, end_index as u32));
-                }
-            }
-            // Stable sort preserves ascending position order within each key so
-            // scanning from the right yields the most recent occurrences first.
-            entries.sort_by_key(|(key, _)| *key);
-            entries
-        } else {
-            Vec::new()
+        let config = IndexedSuffixProposerConfig {
+            minimum_match_length: 3,
+            maximum_match_length: MAXIMUM_MATCH_LENGTH,
+            consensus_single_minimum: 0,
+            misses_before_quiet: MISSES_BEFORE_QUIET,
+            quiet_rounds: QUIET_CYCLES,
         };
-        sorted_prompt_trigrams.shrink_to_fit();
+        let shadow_codec = shadow_resources.map(|resources| resources.codec.clone());
+        let digit_zero_token_id =
+            shadow_resources.and_then(|resources| resources.digit_zero_token_id);
         Self {
             wide_window_enabled,
-            token_history: prompt_token_ids.to_vec(),
-            sorted_prompt_trigrams,
-            recent_reply_trigrams: HashMap::new(),
-            consecutive_zero_accept_rounds: 0,
-            remaining_quiet_rounds: 0,
-            previous_round_accepted_whole: false,
+            inner: IndexedSuffixProposer::from_prompt(
+                prompt_token_ids,
+                config,
+                shadow_codec,
+                digit_zero_token_id,
+            ),
+            last_standalone_source: None,
         }
     }
 
     /// Appends newly committed reply tokens to the searchable history.
     pub(in crate::qwen3_5_text) fn extend_committed(&mut self, committed_token_ids: &[u32]) {
-        for &token_id in committed_token_ids {
-            self.token_history.push(token_id);
-            let end_index = self.token_history.len() - 1;
-            if end_index >= 2
-                && let Some(key) = pack_trigram(
-                    self.token_history[end_index - 2],
-                    self.token_history[end_index - 1],
-                    token_id,
-                )
-            {
-                self.recent_reply_trigrams
-                    .entry(key)
-                    .or_default()
-                    .push(end_index);
-            }
-        }
+        self.inner.extend_committed(committed_token_ids);
     }
 
-    /// Proposes up to `token_limit` draft tokens following the longest earlier
-    /// match of the history tail, or returns an empty vector when no match
-    /// meets the minimum threshold or the proposer is in its quiet cooldown.
+    /// Proposes up to `token_limit` standalone draft tokens (skipping the MTP
+    /// head) when a high-confidence raw, shadow, or numeric continuation matches.
     pub(in crate::qwen3_5_text) fn propose(&mut self, token_limit: usize) -> Vec<u32> {
-        if self.remaining_quiet_rounds > 0 {
-            self.remaining_quiet_rounds -= 1;
+        self.last_standalone_source = None;
+        if token_limit < MINIMUM_COPY_TOKENS {
             return Vec::new();
         }
-        let history_length = self.token_history.len();
-        if token_limit < MINIMUM_COPY_TOKENS || history_length <= MINIMUM_ENTER_MATCH_LENGTH {
-            return Vec::new();
-        }
-        let tail_index = history_length - 1;
-        let Some(tail_key) = pack_trigram(
-            self.token_history[tail_index - 2],
-            self.token_history[tail_index - 1],
-            self.token_history[tail_index],
-        ) else {
-            return Vec::new();
-        };
-        let Some((best_end_index, best_match_length)) =
-            self.find_longest_backward_match(tail_key, tail_index)
-        else {
-            return Vec::new();
-        };
-        let is_verbatim_wide = self.wide_window_enabled
-            && self.previous_round_accepted_whole
-            && best_match_length >= MAXIMUM_MATCH_LENGTH;
-        let desired_count = if is_verbatim_wide {
+        let max_request = if self.wide_window_enabled && self.inner.previous_round_accepted_whole()
+        {
             token_limit.min(MAXIMUM_WIDE_COPY_TOKENS)
         } else {
             token_limit.min(NARROW_COPY_TOKENS)
         };
-        let copy_start = best_end_index + 1;
-        let copy_end = (copy_start + desired_count).min(history_length);
-        let copied = &self.token_history[copy_start..copy_end];
-        if copied.len() < MINIMUM_COPY_TOKENS {
+        let Some(mut proposal) = self.inner.propose(max_request) else {
+            return Vec::new();
+        };
+        if !meets_standalone_threshold(&proposal) {
             return Vec::new();
         }
-        copied.to_vec()
+        let allowed_count = if self.wide_window_enabled
+            && self.inner.previous_round_accepted_whole()
+            && proposal.match_length >= MAXIMUM_MATCH_LENGTH
+        {
+            token_limit.min(MAXIMUM_WIDE_COPY_TOKENS)
+        } else {
+            token_limit.min(NARROW_COPY_TOKENS)
+        };
+        proposal.tokens.truncate(allowed_count);
+        if proposal.tokens.len() < MINIMUM_COPY_TOKENS {
+            return Vec::new();
+        }
+        self.last_standalone_source = Some(proposal.source);
+        proposal.tokens
     }
 
-    /// Records verification outcome for a context-copy round so full accepts
-    /// unlock the 15-token wide window and repeated misses trigger quiet pause.
+    /// Proposes up to `extra_limit` free suffix tokens to chain after an MTP
+    /// draft tail within the same target verification window.
+    pub(in crate::qwen3_5_text) fn propose_after_draft(
+        &mut self,
+        draft_token_ids: &[u32],
+        extra_limit: usize,
+    ) -> Option<SuffixDraftExtension> {
+        if extra_limit < MINIMUM_COPY_TOKENS || draft_token_ids.is_empty() {
+            return None;
+        }
+        let proposal = self.inner.propose_after(draft_token_ids, extra_limit)?;
+        if !meets_chained_threshold(&proposal) || proposal.tokens.len() < MINIMUM_COPY_TOKENS {
+            return None;
+        }
+        Some(SuffixDraftExtension {
+            tokens: proposal.tokens,
+            source: proposal.source,
+        })
+    }
+
+    /// Proposes a standalone copied chain strong enough to skip a DFlash2
+    /// drafter forward altogether, saving drafter GPU time on verbatim copies,
+    /// JSON-escaped tool arguments, and unified diffs.
+    pub(in crate::qwen3_5_text) fn propose_for_dflash_skip(
+        &mut self,
+        token_limit: usize,
+    ) -> Vec<u32> {
+        self.last_standalone_source = None;
+        if token_limit < MINIMUM_DFLASH_SKIP_TOKENS {
+            return Vec::new();
+        }
+        let proposal_tokens = self.propose(token_limit);
+        if proposal_tokens.len() < MINIMUM_DFLASH_SKIP_TOKENS {
+            self.last_standalone_source = None;
+            return Vec::new();
+        }
+        proposal_tokens
+    }
+
+    /// Records verification outcome for the most recent standalone proposal.
     pub(in crate::qwen3_5_text) fn observe_round(
         &mut self,
         accepted_draft_count: usize,
         proposed_draft_count: usize,
     ) {
-        self.previous_round_accepted_whole =
-            proposed_draft_count > 0 && accepted_draft_count == proposed_draft_count;
-        if accepted_draft_count > 0 {
-            self.consecutive_zero_accept_rounds = 0;
-            return;
-        }
-        self.consecutive_zero_accept_rounds += 1;
-        if self.consecutive_zero_accept_rounds >= MISSES_BEFORE_QUIET {
-            self.consecutive_zero_accept_rounds = 0;
-            self.remaining_quiet_rounds = QUIET_CYCLES;
-        }
+        let source = self
+            .last_standalone_source
+            .take()
+            .unwrap_or(SuffixProposalSource::RawSuffix);
+        self.inner
+            .observe_outcome(source, proposed_draft_count, accepted_draft_count);
     }
 
-    fn find_longest_backward_match(
-        &self,
-        tail_key: u64,
-        tail_index: usize,
-    ) -> Option<(usize, usize)> {
-        let mut best_match: Option<(usize, usize)> = None;
-        let mut inspected_candidates = 0usize;
-        if let Some(recent_positions) = self.recent_reply_trigrams.get(&tail_key) {
-            for &candidate_end in recent_positions.iter().rev() {
-                if inspected_candidates >= MAXIMUM_CANDIDATES {
-                    break;
-                }
-                if self.consider_candidate(
-                    candidate_end,
-                    tail_index,
-                    &mut inspected_candidates,
-                    &mut best_match,
-                ) {
-                    return best_match;
-                }
-            }
-        }
-        if inspected_candidates < MAXIMUM_CANDIDATES {
-            let remaining = MAXIMUM_CANDIDATES - inspected_candidates;
-            let range_end = self
-                .sorted_prompt_trigrams
-                .partition_point(|(key, _)| *key <= tail_key);
-            let range_start = self
-                .sorted_prompt_trigrams
-                .partition_point(|(key, _)| *key < tail_key);
-            let scan_start = range_start.max(range_end.saturating_sub(remaining));
-            for &(_, candidate_end_u32) in self.sorted_prompt_trigrams[scan_start..range_end]
-                .iter()
-                .rev()
-            {
-                if self.consider_candidate(
-                    candidate_end_u32 as usize,
-                    tail_index,
-                    &mut inspected_candidates,
-                    &mut best_match,
-                ) {
-                    return best_match;
-                }
-            }
-        }
-        best_match.filter(|&(_, length)| length >= MINIMUM_ENTER_MATCH_LENGTH)
-    }
-
-    fn consider_candidate(
-        &self,
-        candidate_end: usize,
-        tail_index: usize,
-        inspected_candidates: &mut usize,
-        best_match: &mut Option<(usize, usize)>,
-    ) -> bool {
-        if candidate_end >= tail_index {
-            return false;
-        }
-        *inspected_candidates += 1;
-        let match_length = self.backward_match_length(candidate_end, tail_index);
-        if best_match.is_none_or(|(_, best_len)| match_length > best_len) {
-            *best_match = Some((candidate_end, match_length));
-        }
-        match_length == MAXIMUM_MATCH_LENGTH
-    }
-
-    fn backward_match_length(&self, candidate_end: usize, tail_index: usize) -> usize {
-        let mut length = 3;
-        let max_length = MAXIMUM_MATCH_LENGTH.min(candidate_end + 1);
-        while length < max_length
-            && self.token_history[candidate_end - length] == self.token_history[tail_index - length]
-        {
-            length += 1;
-        }
-        length
+    /// Records verification outcome for a chained suffix extension.
+    pub(in crate::qwen3_5_text) fn observe_extension(
+        &mut self,
+        source: SuffixProposalSource,
+        accepted_extension_count: usize,
+        proposed_extension_count: usize,
+    ) {
+        self.inner
+            .observe_outcome(source, proposed_extension_count, accepted_extension_count);
     }
 }
 
-fn pack_trigram(first: u32, second: u32, third: u32) -> Option<u64> {
-    if first > MAXIMUM_PACKABLE_TOKEN_ID
-        || second > MAXIMUM_PACKABLE_TOKEN_ID
-        || third > MAXIMUM_PACKABLE_TOKEN_ID
-    {
-        return None;
+fn meets_standalone_threshold(proposal: &SuffixProposal) -> bool {
+    match proposal.source {
+        SuffixProposalSource::RawSuffix => {
+            proposal.match_length >= MINIMUM_STANDALONE_RAW_MATCH_LENGTH
+        }
+        SuffixProposalSource::JsonShadow | SuffixProposalSource::DiffShadow => {
+            proposal.match_length >= MINIMUM_STANDALONE_SHADOW_MATCH_LENGTH
+        }
+        SuffixProposalSource::NumericProgression => proposal.tokens.len() >= MINIMUM_COPY_TOKENS,
     }
-    Some(
-        (u64::from(first) << (2 * TRIGRAM_KEY_BITS))
-            | (u64::from(second) << TRIGRAM_KEY_BITS)
-            | u64::from(third),
-    )
+}
+
+fn meets_chained_threshold(proposal: &SuffixProposal) -> bool {
+    match proposal.source {
+        SuffixProposalSource::RawSuffix => {
+            proposal.match_length >= MINIMUM_CHAINED_RAW_MATCH_LENGTH
+        }
+        SuffixProposalSource::JsonShadow | SuffixProposalSource::DiffShadow => {
+            proposal.match_length >= MINIMUM_CHAINED_SHADOW_MATCH_LENGTH
+        }
+        SuffixProposalSource::NumericProgression => proposal.tokens.len() >= MINIMUM_COPY_TOKENS,
+    }
 }
 
 #[cfg(test)]

@@ -131,7 +131,7 @@ fn load_and_materialize_streaming_model(
     fuse_eligible_shared_input_projections(&mut model);
     host_bundled_dense_mtp_head(&mut model, model_directory);
     host_fused_moe_mtp_head(&mut model, fused_moe_head_load);
-    host_draft_vocabulary(&mut model, model_directory);
+    host_tokenizer_draft_accelerators(&mut model, model_directory);
     host_coarse_draft_lm_head_if_needed(&mut model);
     Ok(model)
 }
@@ -165,27 +165,46 @@ fn host_coarse_draft_lm_head_if_needed(model: &mut Qwen3_5Model) {
     }
 }
 
-/// Gathers the output head's rows a hosted head's drafts score, when the
-/// model hosts a multi-token-prediction head and its vocabulary holds the
-/// ranked code tokens (`draft_vocabulary.rs`). Without them, drafts score
-/// the whole output head, as before.
-fn host_draft_vocabulary(model: &mut Qwen3_5Model, model_directory: &std::path::Path) {
-    use crate::qwen3_5_core::model_math::draft_vocabulary::{
-        gather_draft_vocabulary, ranked_code_token_ids,
-    };
-    if model.mtp_head().is_none() {
+/// Loads the model's tokenizer once when any speculative drafter (MTP or
+/// DFlash) is hosted, wiring both the lazy JSON/diff shadow suffix codec and
+/// (for MTP heads) the ranked code draft vocabulary.
+fn host_tokenizer_draft_accelerators(model: &mut Qwen3_5Model, model_directory: &std::path::Path) {
+    let has_any_drafter =
+        model.mtp_head().is_some() || model.base.optional_accelerators.draft_runtime.is_some();
+    if !has_any_drafter {
         return;
     }
-    let output_row_count = model.config.vocabulary_size() as usize;
     let Ok(tokenizer_backend) = crate::qwen3_5_core::text::TokenizerBackend::from_model_directory(
         model_directory,
         model.config.vocabulary_size(),
     ) else {
         tracing::warn!(
-            "the draft vocabulary needs the model's tokenizer files; drafts score the whole output head"
+            "the draft accelerators need the model's tokenizer files; continuing without draft vocabulary or shadow suffix codec"
         );
         return;
     };
+    if model.mtp_head().is_some() {
+        host_draft_vocabulary(model, &tokenizer_backend);
+    }
+    model.base.optional_accelerators.suffix_shadow_resources = Some(
+        crate::qwen3_5_core::text::shadow_codec::suffix_shadow_resources_from_tokenizer(
+            tokenizer_backend,
+        ),
+    );
+}
+
+/// Gathers the output head's rows a hosted head's drafts score, when the
+/// model hosts a multi-token-prediction head and its vocabulary holds the
+/// ranked code tokens (`draft_vocabulary.rs`). Without them, drafts score
+/// the whole output head, as before.
+fn host_draft_vocabulary(
+    model: &mut Qwen3_5Model,
+    tokenizer_backend: &crate::qwen3_5_core::text::TokenizerBackend,
+) {
+    use crate::qwen3_5_core::model_math::draft_vocabulary::{
+        gather_draft_vocabulary, ranked_code_token_ids,
+    };
+    let output_row_count = model.config.vocabulary_size() as usize;
     let Some(token_ids) =
         ranked_code_token_ids(&tokenizer_backend.vocabulary_map(), output_row_count)
     else {

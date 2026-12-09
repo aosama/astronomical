@@ -19,8 +19,8 @@ use text_generation::execution_error::TextExecutionError;
 use super::draft_round_target::{DraftRoundTarget, EvaluatedTargetTokenChoices, RoundTree};
 use engine_core::speculative_decoding::dflash_drafter::{
     DFlashDraftTarget, DraftLattice, DraftTreeOptions, DrafterContextStates, KeyedNoise,
-    best_first_draft_tree, draft_lattice, drafted_hidden_rows, head_only_draft_lattice,
-    tree_block_row_count,
+    RenewalRewardCostModel, best_first_draft_tree, draft_lattice, drafted_hidden_rows,
+    head_only_draft_lattice, tree_block_row_count,
 };
 use engine_core::speculative_decoding::keyed_sampling::{RequestKeyedNoise, keyed_sample};
 use engine_core::speculative_decoding::tree_rows::TreeRows;
@@ -140,13 +140,20 @@ pub fn rows_beyond_the_context_limit(
 
 /// Everything one round needs besides the owners it mutates.
 #[derive(Debug, Clone, Copy)]
-pub struct DraftTreeRoundRequest {
+pub struct DraftTreeRoundRequest<'a> {
     /// The token the target itself chose last; it anchors the tree.
     pub bonus_token_id: u32,
     /// Tokens already in the target's state: the bonus token's position.
     pub context_length_tokens: u32,
     /// How the target picks one token after every verified row.
     pub target_token_choice: VerificationTokenChoice,
+    /// Optional Dinkelbach renewal-reward cost model to prune low-reach tail
+    /// nodes before target verification.
+    pub renewal_reward_cost_model: Option<RenewalRewardCostModel>,
+    /// Optional precomputed linear suffix-copy chain: when `Some`, skips the
+    /// DFlash drafter forward and verifies `[bonus_token_id, copied...]` while
+    /// still capturing and appending kept target taps for future DFlash rounds.
+    pub copied_chain: Option<&'a [u32]>,
 }
 
 /// What one round produced.
@@ -227,7 +234,7 @@ pub fn run_draft_tree_round<Target: DraftRoundTarget>(
         }
     })?;
     let round_began = StageMark::now();
-    let tree_rows = drafted_tree_rows(model, draft_runtime, draft_session, round_request)?;
+    let tree_rows = resolve_round_tree_rows(model, draft_runtime, draft_session, round_request)?;
     let drafted = StageMark::now();
     let tap_layer_ids = &draft_runtime.drafter_configuration.target_tap_layer_ids;
     let verified_round = model.verify_round_tree(
@@ -286,6 +293,38 @@ pub fn run_draft_tree_round<Target: DraftRoundTarget>(
             keep: picked.until(&StageMark::now()),
         },
     })
+}
+
+fn resolve_round_tree_rows<Target: DraftRoundTarget>(
+    model: &Target,
+    draft_runtime: &Qwen3_5SpeculativeDraftRuntime,
+    draft_session: &mut DraftSession,
+    round_request: &DraftTreeRoundRequest,
+) -> Result<TreeRows, TextExecutionError> {
+    if let Some(copied) = round_request.copied_chain
+        && !copied.is_empty()
+    {
+        return Ok(TreeRows::from_linear_chain(
+            round_request.bonus_token_id,
+            copied,
+        ));
+    }
+    drafted_tree_rows(model, draft_runtime, draft_session, round_request)
+}
+
+fn prune_tree_if_requested(
+    tree: &mut engine_core::speculative_decoding::dflash_drafter::DraftTree,
+    renewal_reward_cost_model: Option<RenewalRewardCostModel>,
+) {
+    if let Some(cost_model) = renewal_reward_cost_model
+        && tree.token_ids.len() > 1
+    {
+        // Keep at least one draft node because the DFlash forward already ran.
+        let kept_nodes = tree
+            .prefix_for_renewal_reward(tree.token_ids.len(), cost_model)
+            .max(1);
+        tree.truncate_to(kept_nodes);
+    }
 }
 
 /// Drafts one block from the bonus token and searches its lattice: the
@@ -355,7 +394,7 @@ fn drafted_tree_rows<Target: DraftRoundTarget>(
                 f64::from(temperature_thousandths) / 1_000.0,
             ),
         };
-    let tree = best_first_draft_tree(
+    let mut tree = best_first_draft_tree(
         &lattice,
         u64::from(round_request.context_length_tokens),
         &DraftTreeOptions {
@@ -364,6 +403,7 @@ fn drafted_tree_rows<Target: DraftRoundTarget>(
         },
         noise,
     );
+    prune_tree_if_requested(&mut tree, round_request.renewal_reward_cost_model);
     Ok(TreeRows::from_draft_tree(
         round_request.bonus_token_id,
         &tree,

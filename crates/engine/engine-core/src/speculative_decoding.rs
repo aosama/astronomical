@@ -10,6 +10,10 @@ pub mod context_copy;
 pub mod dflash_drafter;
 pub mod drafter_discovery;
 pub mod keyed_sampling;
+pub mod numeric_progression;
+pub mod shadow_automaton;
+mod shadow_cues;
+pub mod suffix_index;
 pub mod tree_rows;
 pub mod unused_drafter_status;
 pub mod verification_decision;
@@ -20,6 +24,12 @@ mod context_copy_tests;
 mod drafter_discovery_tests;
 #[cfg(test)]
 mod keyed_sampling_tests;
+#[cfg(test)]
+mod numeric_progression_tests;
+#[cfg(test)]
+mod shadow_automaton_tests;
+#[cfg(test)]
+mod suffix_index_tests;
 #[cfg(test)]
 mod tree_rows_tests;
 #[cfg(test)]

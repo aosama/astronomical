@@ -51,6 +51,26 @@ impl TreeRows {
         rows
     }
 
+    /// Builds linear verification rows `[anchor, copied[0], copied[1], ...]`
+    /// for a standalone suffix-copy round that skips running a neural drafter.
+    #[must_use]
+    pub fn from_linear_chain(anchor_token_id: u32, copied: &[u32]) -> Self {
+        let mut rows = Self {
+            token_ids: Vec::with_capacity(copied.len() + 1),
+            parent_rows: Vec::with_capacity(copied.len() + 1),
+            depths: Vec::with_capacity(copied.len() + 1),
+        };
+        rows.token_ids.push(anchor_token_id);
+        rows.parent_rows.push(None);
+        rows.depths.push(0);
+        for (offset, &token_id) in copied.iter().enumerate() {
+            rows.token_ids.push(token_id);
+            rows.parent_rows.push(Some(offset));
+            rows.depths.push(offset + 1);
+        }
+        rows
+    }
+
     /// Hangs `copied` (tokens proposed to follow the anchor, in order) under
     /// the anchor: it shares the tree's rows while they agree, and the rest
     /// becomes a chain below the last shared row. Returns the rows added.

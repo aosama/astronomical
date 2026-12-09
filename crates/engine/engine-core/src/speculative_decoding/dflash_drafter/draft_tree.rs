@@ -111,14 +111,116 @@ pub fn tree_block_row_count(node_budget: usize, longest_block_row_count: usize) 
 }
 
 /// A tree of drafted tokens in the order they were chosen: every node comes
-/// after its parent, so the rows can be verified in this order.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// after its parent, so the rows can be verified in this order. Because
+/// best-first search pops nodes in non-increasing cumulative reachability
+/// (`reach_probabilities`), every prefix `0..t` forms the globally optimal
+/// rooted subtree of size `t`.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct DraftTree {
     pub token_ids: Vec<u32>,
     /// Each node's parent index, or `None` when its parent is the anchor.
     pub parent_indices: Vec<Option<usize>>,
     /// Each node's slot: 0 for the anchor's children.
     pub depths: Vec<usize>,
+    /// Cumulative path reachability probability (`exp(path_score)`) for each
+    /// node in `(0.0, 1.0]`, non-increasing across the tree.
+    pub reach_probabilities: Vec<f32>,
+}
+
+/// Piecewise linear cost model for Dinkelbach renewal-reward prefix pruning.
+///
+/// A verification pass over `1 + t` rows (anchor + `t` draft nodes) costs
+/// `base_step_cost` for the anchor plus `low_row_marginal_cost` for rows
+/// `2..=4` and `high_row_marginal_cost` for rows `>= 5`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RenewalRewardCostModel {
+    /// Latency (e.g. milliseconds) of a 1-row anchor forward.
+    pub base_step_cost: f64,
+    /// Marginal latency per additional row for rows `2..=4`.
+    pub low_row_marginal_cost: f64,
+    /// Marginal latency per additional row for rows `>= 5`.
+    pub high_row_marginal_cost: f64,
+    /// Observed session throughput (`tokens / cost_unit`), providing a floor on
+    /// the renewal-reward ratio `lambda` so slow speculative steps prune harder.
+    pub session_token_rate: f64,
+    /// Upper clamp on the per-node admission threshold so high-probability
+    /// drafts are never rejected by noisy short-window rate spikes.
+    pub maximum_admission_threshold: f64,
+}
+
+impl RenewalRewardCostModel {
+    #[must_use]
+    pub fn marginal_cost_for_total_rows(&self, total_rows: usize) -> f64 {
+        if total_rows <= 4 {
+            self.low_row_marginal_cost
+        } else {
+            self.high_row_marginal_cost
+        }
+    }
+}
+
+impl DraftTree {
+    /// Expected accepted tokens (including the guaranteed anchor bonus token)
+    /// when verifying the first `node_count` draft nodes of this tree.
+    #[must_use]
+    pub fn expected_accepted_tokens(&self, node_count: usize) -> f64 {
+        let clamped_count = node_count.min(self.reach_probabilities.len());
+        let mut expected = 1.0;
+        for &reach in &self.reach_probabilities[..clamped_count] {
+            expected += f64::from(reach);
+        }
+        expected
+    }
+
+    /// Optimal prefix node count (`0..=max_nodes`) maximizing expected
+    /// throughput `E[accepted_tokens] / cost(t)` via Dinkelbach renewal-reward
+    /// pruning. Because nodes are ordered in non-increasing `reach_probabilities`,
+    /// keeping the first `k` nodes yields the globally optimal rooted subtree.
+    #[must_use]
+    pub fn prefix_for_renewal_reward(
+        &self,
+        max_nodes: usize,
+        cost_model: RenewalRewardCostModel,
+    ) -> usize {
+        let limit = max_nodes.min(self.reach_probabilities.len());
+        if limit == 0 {
+            return 0;
+        }
+        let base_cost = cost_model.base_step_cost.max(1e-6);
+        let mut peak_rate = 1.0 / base_cost;
+        let mut expected_tokens = 1.0;
+        let mut cumulative_cost = base_cost;
+        for (node_index, &reach) in self.reach_probabilities.iter().enumerate().take(limit) {
+            let total_rows = node_index + 2;
+            expected_tokens += f64::from(reach);
+            cumulative_cost += cost_model.marginal_cost_for_total_rows(total_rows).max(0.0);
+            let candidate_rate = expected_tokens / cumulative_cost.max(1e-6);
+            if candidate_rate > peak_rate {
+                peak_rate = candidate_rate;
+            }
+        }
+        let lambda = peak_rate.max(cost_model.session_token_rate);
+        let max_threshold = cost_model.maximum_admission_threshold.clamp(0.0, 1.0);
+        let mut kept_nodes = 0usize;
+        while kept_nodes < limit {
+            let total_rows = kept_nodes + 2;
+            let marginal_cost = cost_model.marginal_cost_for_total_rows(total_rows).max(0.0);
+            let threshold = (lambda * marginal_cost).min(max_threshold);
+            if f64::from(self.reach_probabilities[kept_nodes]) < threshold {
+                break;
+            }
+            kept_nodes += 1;
+        }
+        kept_nodes
+    }
+
+    /// Truncates the tree in place to its first `kept_nodes` entries.
+    pub fn truncate_to(&mut self, kept_nodes: usize) {
+        self.token_ids.truncate(kept_nodes);
+        self.parent_indices.truncate(kept_nodes);
+        self.depths.truncate(kept_nodes);
+        self.reach_probabilities.truncate(kept_nodes);
+    }
 }
 
 /// A candidate waiting on the search frontier.
@@ -176,6 +278,8 @@ pub fn best_first_draft_tree(
         tree.token_ids.push(chosen.token_id);
         tree.parent_indices.push(chosen.parent_index);
         tree.depths.push(chosen.depth);
+        tree.reach_probabilities
+            .push(chosen.path_score.exp().clamp(0.0, 1.0) as f32);
         if chosen.depth + 1 < lattice.depth {
             scorer.expand(
                 ExpansionPoint {

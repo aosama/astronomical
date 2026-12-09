@@ -15,17 +15,16 @@
 //! round its rows are cut back to where the round began and the kept tokens
 //! are run again with the rows the verify forward produced.
 
-use engine_core::speculative_decoding::keyed_sampling::keyed_sample;
-use engine_core::speculative_decoding::verification_decision::TargetDistribution;
-use mlx_bridge::{MlxArray, MlxDtype};
+use mlx_bridge::MlxArray;
 use text_generation::execution_error::TextExecutionError;
-
-use crate::gpu_token_sampling::sampling_distribution_rows;
 
 use crate::{PerformanceAttribution, RequestDecoderStateStack};
 
 use super::Qwen3_5Model;
 use super::mtp_head::MtpHeadState;
+pub(super) use super::mtp_token_picks::{
+    PendingTokenPicks, build_pending_token_picks, build_pending_token_picks_with_candidates,
+};
 
 /// How the target chooses the reply's token after each verified row: the
 /// request's own sampling, so a drafted reply follows the same law as an
@@ -56,164 +55,6 @@ impl TargetTokenChoice {
             keyed_seed: 0,
         }
     }
-}
-
-/// GPU-side token-choice arrays built from `[1, rows, columns]` logits so
-/// verification and async MTP head pipelining can evaluate them alongside
-/// decoder state in a single pass.
-pub(super) enum PendingTokenPicks {
-    HighestScoring {
-        token_ids: MlxArray,
-    },
-    Sampled {
-        kept_token_ids: MlxArray,
-        kept_probabilities: MlxArray,
-        row_count: usize,
-    },
-}
-
-impl PendingTokenPicks {
-    pub(super) fn append_evaluation_arrays<'picks>(
-        &'picks self,
-        arrays: &mut Vec<&'picks MlxArray>,
-    ) {
-        match self {
-            Self::HighestScoring { token_ids } => arrays.push(token_ids),
-            Self::Sampled {
-                kept_token_ids,
-                kept_probabilities,
-                ..
-            } => {
-                arrays.push(kept_token_ids);
-                arrays.push(kept_probabilities);
-            }
-        }
-    }
-
-    /// Reads already-evaluated GPU pick arrays on the host without triggering
-    /// a second blocking GPU evaluation.
-    pub(super) fn resolve_evaluated(
-        &self,
-        first_row_position: u32,
-        target_token_choice: TargetTokenChoice,
-        column_token_ids: Option<&[u32]>,
-    ) -> Result<Vec<u32>, TextExecutionError> {
-        match self {
-            Self::HighestScoring { token_ids } => Ok(token_ids_of_columns(
-                token_ids.to_vec_u32()?,
-                column_token_ids,
-            )),
-            Self::Sampled {
-                kept_token_ids,
-                kept_probabilities,
-                row_count,
-            } => {
-                // `sampling_distribution_rows` already produces Float32
-                // probabilities, so `.to_vec_f32()` reads the evaluated host
-                // buffer directly without a second astype/eval sync.
-                let kept_token_ids =
-                    token_ids_of_columns(kept_token_ids.to_vec_u32()?, column_token_ids);
-                let kept_probabilities = kept_probabilities.to_vec_f32()?;
-                sample_rows_from_host_distributions(
-                    &kept_token_ids,
-                    &kept_probabilities,
-                    *row_count,
-                    first_row_position,
-                    target_token_choice.keyed_seed,
-                )
-            }
-        }
-    }
-}
-
-pub(super) fn build_pending_token_picks(
-    runtime: &runtime_integration::MlxRuntime,
-    per_row_logits: &MlxArray,
-    target_token_choice: TargetTokenChoice,
-) -> Result<PendingTokenPicks, TextExecutionError> {
-    build_pending_token_picks_with_candidates(runtime, per_row_logits, None, target_token_choice)
-}
-
-pub(super) fn build_pending_token_picks_with_candidates(
-    runtime: &runtime_integration::MlxRuntime,
-    per_row_logits: &MlxArray,
-    candidate_token_ids: Option<&MlxArray>,
-    target_token_choice: TargetTokenChoice,
-) -> Result<PendingTokenPicks, TextExecutionError> {
-    let Some(sampling) = target_token_choice.sampling else {
-        let local_ids =
-            runtime.astype(&runtime.argmax_axis(per_row_logits, -1)?, MlxDtype::UInt32)?;
-        let token_ids = map_candidate_ids_on_gpu(runtime, &local_ids, candidate_token_ids)?;
-        return Ok(PendingTokenPicks::HighestScoring { token_ids });
-    };
-    let (local_kept_ids, kept_probabilities) = sampling_distribution_rows(
-        runtime,
-        per_row_logits,
-        sampling.temperature_thousandths,
-        sampling.top_p_thousandths,
-        sampling.top_k,
-    )
-    .map_err(|sampling_error| {
-        TextExecutionError::from(runtime_integration::MlxRuntimeError::RuntimeOperation {
-            operation: "read the target's sampling distribution for drafted rows",
-            description: sampling_error.reason,
-        })
-    })?;
-    let kept_token_ids = map_candidate_ids_on_gpu(runtime, &local_kept_ids, candidate_token_ids)?;
-    let row_count = per_row_logits.shape()[1] as usize;
-    Ok(PendingTokenPicks::Sampled {
-        kept_token_ids,
-        kept_probabilities,
-        row_count,
-    })
-}
-
-fn map_candidate_ids_on_gpu(
-    runtime: &runtime_integration::MlxRuntime,
-    local_column_ids: &MlxArray,
-    candidate_token_ids: Option<&MlxArray>,
-) -> Result<MlxArray, TextExecutionError> {
-    let Some(candidate_token_ids) = candidate_token_ids else {
-        return Ok(local_column_ids.retain()?);
-    };
-    let expanded = if local_column_ids.shape().len() < candidate_token_ids.shape().len() {
-        let gathered = runtime.take_along_axis(
-            candidate_token_ids,
-            &runtime.expand_dims(local_column_ids, -1)?,
-            -1,
-        )?;
-        runtime.squeeze_axis(&gathered, -1)?
-    } else {
-        runtime.take_along_axis(candidate_token_ids, local_column_ids, -1)?
-    };
-    Ok(expanded)
-}
-
-fn sample_rows_from_host_distributions(
-    kept_token_ids: &[u32],
-    kept_probabilities: &[f32],
-    row_count: usize,
-    first_row_position: u32,
-    keyed_seed: u64,
-) -> Result<Vec<u32>, TextExecutionError> {
-    let kept_per_row = kept_token_ids.len() / row_count.max(1);
-    let mut picks = Vec::with_capacity(row_count);
-    for row_index in 0..row_count {
-        let row_range = row_index * kept_per_row..(row_index + 1) * kept_per_row;
-        let row_distribution = TargetDistribution {
-            token_ids: &kept_token_ids[row_range.clone()],
-            probabilities: &kept_probabilities[row_range],
-        };
-        let sampled_position = u64::from(first_row_position) + row_index as u64 + 1;
-        picks.push(
-            keyed_sample(keyed_seed, sampled_position, &row_distribution).ok_or(
-                TextExecutionError::InvalidInput {
-                    description: "a verified row's sampling distribution kept no token",
-                },
-            )?,
-        );
-    }
-    Ok(picks)
 }
 
 /// The head's first guess for the next round and the state it continues
@@ -252,13 +93,18 @@ pub struct MtpRoundStart {
 
 /// What one round adds to the reply.
 pub struct MtpRoundOutcome {
-    /// The tokens the round produced, in order: the accepted drafts, then
-    /// the target's own choice after them. The last one has not been run
-    /// through the target yet and starts the next round.
+    /// Accepted drafts followed by the target's next token (not yet run).
     pub reply_token_ids: Vec<u32>,
-    /// Tokens the head drafted this round and how many the target kept.
     pub drafted_token_count: usize,
     pub accepted_draft_count: usize,
+}
+
+/// Draft candidates produced by the MTP head before target verification,
+/// allowing the caller to chain zero-GPU suffix extensions onto `draft_token_ids`.
+pub struct PreparedMtpDraftRound {
+    head_checkpoint_before_round: super::mtp_head::MtpHeadRoundCheckpoint,
+    pub draft_token_ids: Vec<u32>,
+    draft_duration: std::time::Duration,
 }
 
 impl Qwen3_5Model {
@@ -301,6 +147,53 @@ impl Qwen3_5Model {
         Ok(session)
     }
 
+    /// Drafts the MTP head's candidate tokens and checkpoints head state so
+    /// the caller may optionally chain suffix tokens before target verification.
+    pub fn draft_mtp_round_candidates(
+        &self,
+        session: &mut MtpDraftingSession,
+        round_start: MtpRoundStart,
+        target_token_choice: TargetTokenChoice,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<PreparedMtpDraftRound, TextExecutionError> {
+        let head_checkpoint_before_round = session.head_state.checkpoint_for_round()?;
+        let round_started_at = std::time::Instant::now();
+        let draft_token_ids = self.draft_reply_tokens(
+            session,
+            round_start,
+            target_token_choice,
+            performance_attribution,
+        )?;
+        Ok(PreparedMtpDraftRound {
+            head_checkpoint_before_round,
+            draft_token_ids,
+            draft_duration: round_started_at.elapsed(),
+        })
+    }
+
+    /// Verifies a prepared (and optionally suffix-extended) MTP round on the
+    /// target and advances the MTP head asynchronously on the kept tokens.
+    pub fn verify_prepared_mtp_round(
+        &self,
+        session: &mut MtpDraftingSession,
+        round_start: MtpRoundStart,
+        prepared_round: PreparedMtpDraftRound,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        target_token_choice: TargetTokenChoice,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<MtpRoundOutcome, TextExecutionError> {
+        self.verify_and_advance_mtp_round(
+            session,
+            prepared_round.head_checkpoint_before_round,
+            round_start,
+            &prepared_round.draft_token_ids,
+            prepared_round.draft_duration,
+            request_decoder_state,
+            target_token_choice,
+            performance_attribution,
+        )
+    }
+
     /// One round: draft the tokens after the last chosen one, verify them
     /// on the target, and keep what the target agrees with.
     pub fn advance_mtp_drafting_round(
@@ -311,21 +204,16 @@ impl Qwen3_5Model {
         target_token_choice: TargetTokenChoice,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MtpRoundOutcome, TextExecutionError> {
-        let head_checkpoint_before_round = session.head_state.checkpoint_for_round()?;
-        let round_started_at = std::time::Instant::now();
-        let draft_token_ids = self.draft_reply_tokens(
+        let prepared = self.draft_mtp_round_candidates(
             session,
             round_start,
             target_token_choice,
             performance_attribution,
         )?;
-        let draft_duration = round_started_at.elapsed();
-        self.verify_and_advance_mtp_round(
+        self.verify_prepared_mtp_round(
             session,
-            head_checkpoint_before_round,
             round_start,
-            &draft_token_ids,
-            draft_duration,
+            prepared,
             request_decoder_state,
             target_token_choice,
             performance_attribution,
@@ -676,17 +564,5 @@ impl Qwen3_5Model {
             target_token_choice,
             column_token_ids,
         )?[0])
-    }
-}
-
-/// The token ids of logit columns: the columns themselves over the whole
-/// vocabulary, or the draft vocabulary's ids for its columns.
-fn token_ids_of_columns(columns: Vec<u32>, column_token_ids: Option<&[u32]>) -> Vec<u32> {
-    match column_token_ids {
-        None => columns,
-        Some(column_token_ids) => columns
-            .into_iter()
-            .map(|column| column_token_ids[column as usize])
-            .collect(),
     }
 }
