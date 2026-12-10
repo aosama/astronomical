@@ -19,7 +19,7 @@
     font-size: var(--text-md);
     font-weight: var(--weight-strong);
 }
-.overview-now-state[data-state="working"], .overview-now-state[data-state="loading"] { background: var(--nebula-dim); color: var(--accent); }
+.overview-now-state[data-state="working"], .overview-now-state[data-state="loading"], .overview-now-state[data-state="unloading"] { background: var(--nebula-dim); color: var(--accent); }
 .overview-now-state[data-state="unavailable"] { color: var(--text-dim); }
 .overview-now-bar { height: 8px; overflow: hidden; border-radius: 999px; background: var(--panel-2); }
 .overview-now-fill { width: 0; height: 100%; border-radius: inherit; background: var(--accent); transition: width 250ms ease; }

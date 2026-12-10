@@ -65,6 +65,8 @@ pub enum StubSpeechOutcome {
 /// Scripted behaviour of the stub daemon for one test.
 pub struct StubDaemonConfig {
     pub worker_status: DaemonWorkerStatus,
+    /// The model being freed while `worker_status` is `Unloading`.
+    pub unloading_model_id: Option<String>,
     pub installed_models: Vec<StubInstalledModel>,
     pub catalog_entries: Vec<StubCatalogEntry>,
     /// Replaces `catalog_entries` for `Catalog` requests once a download has
@@ -132,6 +134,7 @@ impl Default for StubDaemonConfig {
     fn default() -> Self {
         StubDaemonConfig {
             worker_status: DaemonWorkerStatus::Ready,
+            unloading_model_id: None,
             installed_models: Vec::new(),
             catalog_entries: Vec::new(),
             catalog_entries_after_download: None,

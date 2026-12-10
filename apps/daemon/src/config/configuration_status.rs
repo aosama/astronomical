@@ -119,7 +119,7 @@ impl ConfigurationStatusSummary {
             && validation_error.is_none()
             && configured_generation == resolved_generation
             && configured_generation == effective_generation;
-        let restart_required = worker_health_snapshot.status != crate::WorkerHealthStatus::Loading
+        let restart_required = !worker_health_snapshot.status.is_transitioning()
             && validation_error.is_none()
             && configured_generation.is_some()
             && !is_effective;

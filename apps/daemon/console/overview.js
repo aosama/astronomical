@@ -87,6 +87,9 @@ function overviewNowPresentation(statusDocument) {
     // Neural Engine bucket compilation reports through model_load_in_flight, so
     // an in-flight load or compilation overrides the idle/working fallback.
     const loadInFlight = statusDocument.model_load_in_flight;
+    if (statusDocument.status === "unloading") {
+        return overviewUnloadingPresentation(statusDocument);
+    }
     if (statusDocument.status === "loading" || loadInFlight) {
         return overviewLoadInFlightPresentation(loadInFlight, modelTitle);
     }
@@ -103,6 +106,15 @@ function overviewNowPresentation(statusDocument) {
     }
     return { state: "idle", stateLabel: "Idle", modelTitle, fillPercent: 0,
         detail: "Ready for the next request.", unloadText: overviewUnloadText(statusDocument.idle_model_unload) };
+}
+
+function overviewUnloadingPresentation(statusDocument) {
+    const unloadingModelId = statusDocument.unloading_model_id || statusDocument.ready_model_id;
+    const modelTitle = unloadingModelId || "No model loaded";
+    return {
+        state: "unloading", stateLabel: "Unloading", modelTitle, fillPercent: 0,
+        detail: "Freeing the model from memory.", unloadText: ""
+    };
 }
 
 function overviewLoadInFlightPresentation(loadInFlight, fallbackModelTitle) {

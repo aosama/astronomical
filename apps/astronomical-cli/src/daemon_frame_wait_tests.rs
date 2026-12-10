@@ -19,6 +19,7 @@ fn status_reporting(
     DaemonStatusSnapshot {
         worker_status: DaemonWorkerStatus::Ready,
         ready_model_id: None,
+        unloading_model_id: None,
         default_model_id: None,
         model_load_in_flight,
         request_progress_count,

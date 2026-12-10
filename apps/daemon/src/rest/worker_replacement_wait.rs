@@ -15,21 +15,21 @@ use tokio::time::Instant;
 use crate::WorkerHealthStatus;
 use crate::application::ApplicationState;
 
-/// Longest a request waits for a loading worker before it is refused.
+/// Longest a request waits for a transitioning worker before it is refused.
 ///
 /// A replacement closes the old worker and then loads the model under the
 /// worker's 60-second load timeout, after which the status leaves `Loading`
-/// either way. The extra quarter covers closing the old worker, so a request
-/// that is refused here was refused because the load itself failed.
-const WORKER_LOADING_WAIT_LIMIT: Duration = Duration::from_secs(75);
+/// or `Unloading` either way. The extra quarter covers closing the old worker,
+/// so a request that is refused here was refused because the load itself failed.
+const WORKER_TRANSITION_WAIT_LIMIT: Duration = Duration::from_secs(75);
 
 /// How often a waiting request looks at the worker again.
 ///
 /// A replacement lasts seconds, so a tenth of a second adds no delay a person
 /// would notice and keeps a waiting request from spinning on the status lock.
-const WORKER_LOADING_RECHECK_INTERVAL: Duration = Duration::from_millis(100);
+const WORKER_TRANSITION_RECHECK_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Where a waiting request reads whether the worker is still loading.
+/// Where a waiting request reads whether the worker is still transitioning.
 trait WorkerStatusSource {
     /// The worker's availability as the worker loop last published it.
     fn worker_status(&self) -> WorkerHealthStatus;
@@ -46,7 +46,7 @@ impl WorkerStatusSource for ApplicationState {
 pub(crate) async fn lock_configuration_transition_for_generation(
     application_state: &ApplicationState,
 ) -> AsyncMutexGuard<'_, ()> {
-    lock_configuration_transition_once_worker_stops_loading(
+    lock_configuration_transition_once_worker_stops_transitioning(
         application_state,
         &application_state.configuration_transition_lock,
     )
@@ -54,7 +54,7 @@ pub(crate) async fn lock_configuration_transition_for_generation(
 }
 
 /// Takes the configuration-transition lock once the worker has stopped
-/// loading, or once the wait limit has passed.
+/// transitioning, or once the wait limit has passed.
 ///
 /// The lock is released between looks: a configuration change needs it to
 /// finish the very replacement this request is waiting for. A worker that is
@@ -62,19 +62,19 @@ pub(crate) async fn lock_configuration_transition_for_generation(
 /// coming back is refused immediately as before. The caller reads the status
 /// again under the returned guard and refuses the request if it still is not
 /// ready.
-async fn lock_configuration_transition_once_worker_stops_loading<'transition>(
+async fn lock_configuration_transition_once_worker_stops_transitioning<'transition>(
     worker_status_source: &impl WorkerStatusSource,
     configuration_transition_lock: &'transition AsyncMutex<()>,
 ) -> AsyncMutexGuard<'transition, ()> {
-    let wait_deadline = Instant::now() + WORKER_LOADING_WAIT_LIMIT;
+    let wait_deadline = Instant::now() + WORKER_TRANSITION_WAIT_LIMIT;
     loop {
         let configuration_transition_guard = configuration_transition_lock.lock().await;
-        let is_worker_loading = worker_status_source.worker_status() == WorkerHealthStatus::Loading;
-        if !is_worker_loading || Instant::now() >= wait_deadline {
+        let is_worker_transitioning = worker_status_source.worker_status().is_transitioning();
+        if !is_worker_transitioning || Instant::now() >= wait_deadline {
             return configuration_transition_guard;
         }
         drop(configuration_transition_guard);
-        tokio::time::sleep(WORKER_LOADING_RECHECK_INTERVAL).await;
+        tokio::time::sleep(WORKER_TRANSITION_RECHECK_INTERVAL).await;
     }
 }
 

@@ -49,6 +49,7 @@ pub async fn run_status(
         render_worker_status(&status_snapshot)
     );
     write_model_load_line(&mut report, &status_snapshot);
+    write_unloading_line(&mut report, &status_snapshot);
     write_neural_engine_line(&mut report, &status_snapshot);
     write_drafter_line(&mut report, &status_snapshot);
     let _ = writeln!(
@@ -76,6 +77,7 @@ fn render_worker_status(status_snapshot: &DaemonStatusSnapshot) -> String {
     let worker_state = match status_snapshot.worker_status {
         DaemonWorkerStatus::Ready => "ready",
         DaemonWorkerStatus::Loading => "loading",
+        DaemonWorkerStatus::Unloading => "unloading",
         DaemonWorkerStatus::Unavailable => "unavailable",
     };
     match resident_model_id(status_snapshot) {
@@ -86,11 +88,29 @@ fn render_worker_status(status_snapshot: &DaemonStatusSnapshot) -> String {
 
 /// The worker drops the previous model before loading the next, while the daemon
 /// still names it until the swap ends, so naming it during a load would be false.
+/// While unloading, the model being freed is not resident either.
 fn resident_model_id(status_snapshot: &DaemonStatusSnapshot) -> Option<&str> {
-    if status_snapshot.model_load_in_flight.is_some() {
+    if status_snapshot.model_load_in_flight.is_some()
+        || status_snapshot.worker_status == DaemonWorkerStatus::Unloading
+    {
         return None;
     }
     status_snapshot.ready_model_id.as_deref()
+}
+
+/// Only while an unload runs, so an idle status keeps its usual lines.
+fn write_unloading_line(report: &mut String, status_snapshot: &DaemonStatusSnapshot) {
+    if status_snapshot.worker_status != DaemonWorkerStatus::Unloading {
+        return;
+    }
+    match &status_snapshot.unloading_model_id {
+        Some(unloading_model_id) => {
+            let _ = writeln!(report, "unloading: {unloading_model_id}");
+        }
+        None => {
+            let _ = writeln!(report, "unloading: the model");
+        }
+    }
 }
 
 /// Only while a load runs, so an idle status keeps its usual three lines.

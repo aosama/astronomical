@@ -25,6 +25,9 @@ pub enum DaemonWorkerStatus {
     Loading,
     /// The daemon can accept chat generation requests.
     Ready,
+    /// The daemon is replacing its worker to free a loaded model. No model
+    /// is resident, and a request waits for the empty worker.
+    Unloading,
     /// The inference engine is absent or otherwise unavailable.
     Unavailable,
 }
@@ -179,6 +182,9 @@ pub enum DaemonResponse {
     Status {
         worker_status: DaemonWorkerStatus,
         ready_model_id: Option<String>,
+        /// The model being freed while the worker is replaced to unload it;
+        /// absent unless `worker_status` is `unloading`.
+        unloading_model_id: Option<String>,
         /// Effective default model id: the persisted value, falling back to
         /// the built-in default when the config sets none.
         default_model_id: Option<String>,

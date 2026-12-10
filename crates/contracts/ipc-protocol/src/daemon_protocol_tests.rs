@@ -105,6 +105,7 @@ fn handshake_and_status_daemon_responses() -> Vec<DaemonResponse> {
         DaemonResponse::Status {
             worker_status: DaemonWorkerStatus::Ready,
             ready_model_id: Some("example/local-model".to_owned()),
+            unloading_model_id: None,
             default_model_id: Some("Qwen3.5-2B-4bit".to_owned()),
             model_load_in_flight: None,
             request_progress_count: 7,
@@ -115,6 +116,7 @@ fn handshake_and_status_daemon_responses() -> Vec<DaemonResponse> {
         DaemonResponse::Status {
             worker_status: DaemonWorkerStatus::Loading,
             ready_model_id: None,
+            unloading_model_id: None,
             default_model_id: None,
             model_load_in_flight: Some(crate::ModelLoadInFlight::unnamed()),
             request_progress_count: 0,
@@ -123,8 +125,20 @@ fn handshake_and_status_daemon_responses() -> Vec<DaemonResponse> {
             last_reply_drafting: None,
         },
         DaemonResponse::Status {
+            worker_status: DaemonWorkerStatus::Unloading,
+            ready_model_id: None,
+            unloading_model_id: Some("example/local-model".to_owned()),
+            default_model_id: None,
+            model_load_in_flight: None,
+            request_progress_count: 0,
+            neural_engine_prefill: None,
+            draft_model: None,
+            last_reply_drafting: None,
+        },
+        DaemonResponse::Status {
             worker_status: DaemonWorkerStatus::Unavailable,
             ready_model_id: None,
+            unloading_model_id: None,
             default_model_id: None,
             model_load_in_flight: None,
             request_progress_count: 7,

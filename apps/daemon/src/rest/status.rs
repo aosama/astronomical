@@ -49,6 +49,9 @@ pub(crate) async fn status_check(State(application_state): State<ApplicationStat
     if let Some(ready_model_id) = &worker_health_snapshot.ready_model_id {
         attach_ready_model_facts(&mut status_json, &application_state, ready_model_id);
     }
+    if let Some(unloading_model_id) = &worker_health_snapshot.unloading_model_id {
+        status_json["unloading_model_id"] = serde_json::json!(unloading_model_id);
+    }
     attach_worker_memory_and_session_facts(
         &mut status_json,
         &worker_health_snapshot,

@@ -17,10 +17,10 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
+use crate::WorkerHealthSnapshot;
 use crate::worker::health::publish_health;
 use crate::worker::loop_types::WorkerLoopRuntime;
 use crate::worker::process::containment::replace_terminated_worker;
-use crate::{WorkerHealthSnapshot, WorkerHealthStatus};
 
 /// The setting's "never unload" value: zero keeps a model loaded until another
 /// model is requested, rather than meaning a zero-second span.
@@ -286,11 +286,26 @@ pub(in crate::worker) async fn unload_loaded_model(
     runtime: &mut WorkerLoopRuntime,
     unload_cause: ModelUnloadCause,
 ) -> bool {
-    let unloaded_model_id = runtime
-        .health_snapshot
-        .read()
-        .ok()
-        .and_then(|worker_health_snapshot| worker_health_snapshot.ready_model_id.clone());
+    // Read the loaded model and its memory facts in one borrow, then drop
+    // the read guard before publishing and awaiting the worker replacement.
+    let (
+        unloaded_model_id,
+        machine_mlx_memory_ceiling_bytes,
+        mlx_memory_ceiling_bytes,
+        minimum_mlx_memory_ceiling_bytes,
+        wired_residency_budget_bytes,
+        latest_mlx_memory_snapshot,
+    ) = match runtime.health_snapshot.read() {
+        Ok(worker_health_snapshot) => (
+            worker_health_snapshot.ready_model_id.clone(),
+            worker_health_snapshot.machine_mlx_memory_ceiling_bytes,
+            worker_health_snapshot.mlx_memory_ceiling_bytes,
+            worker_health_snapshot.minimum_mlx_memory_ceiling_bytes,
+            worker_health_snapshot.wired_residency_budget_bytes,
+            worker_health_snapshot.latest_mlx_memory_snapshot,
+        ),
+        Err(_poisoned_health_lock) => (None, 0, 0, 1, None, None),
+    };
     // The idle span explains an idle unload; a requested one has no span.
     let idle_seconds = (unload_cause == ModelUnloadCause::IdleSpan).then(|| {
         runtime
@@ -304,11 +319,19 @@ pub(in crate::worker) async fn unload_loaded_model(
         ?idle_seconds,
         "unloading the model by replacing the worker with an empty one"
     );
-    // Loading is the closest published state: the worker is being replaced and
-    // cannot serve until the empty one acknowledges, a second or two later.
+    // Always publish the transition, including when the model id could not
+    // be read. Leaving the previous Ready snapshot up would say a model is
+    // still resident while this worker is being closed.
     publish_health(
         &runtime.health_snapshot,
-        WorkerHealthSnapshot::unavailable(WorkerHealthStatus::Loading),
+        WorkerHealthSnapshot::unloading_model_with_memory_limits(
+            unloaded_model_id,
+            machine_mlx_memory_ceiling_bytes,
+            mlx_memory_ceiling_bytes,
+            minimum_mlx_memory_ceiling_bytes,
+            wired_residency_budget_bytes,
+            latest_mlx_memory_snapshot,
+        ),
     );
     runtime.is_ready = false;
     if let Err(close_error) = runtime.worker_process.close().await {

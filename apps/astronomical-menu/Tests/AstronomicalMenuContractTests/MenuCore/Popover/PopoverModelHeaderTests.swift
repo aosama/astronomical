@@ -9,13 +9,17 @@ final class PopoverModelHeaderTests: XCTestCase {
   private func statusDocument(
     readyModelIdentifier: String?,
     activity: String = "prompt_processing",
-    inFlightModelIdentifier: String? = nil
+    inFlightModelIdentifier: String? = nil,
+    status: String = "ready",
+    unloadingModelIdentifier: String? = nil
   ) throws -> DaemonStatusDocument {
     let readyModelField = readyModelIdentifier.map { "\"\($0)\"" } ?? "null"
     let inFlightField =
       inFlightModelIdentifier.map { ",\"model_load_in_flight\":{\"model_id\":\"\($0)\"}" } ?? ""
+    let unloadingField =
+      unloadingModelIdentifier.map { ",\"unloading_model_id\":\"\($0)\"" } ?? ""
     let statusJSON =
-      "{\"status\":\"ready\",\"activity\":\"\(activity)\",\"ready_model_id\":\(readyModelField)\(inFlightField)}"
+      "{\"status\":\"\(status)\",\"activity\":\"\(activity)\",\"ready_model_id\":\(readyModelField)\(inFlightField)\(unloadingField)}"
     return try JSONDecoder().decode(DaemonStatusDocument.self, from: Data(statusJSON.utf8))
   }
 
@@ -76,5 +80,17 @@ final class PopoverModelHeaderTests: XCTestCase {
 
     XCTAssertTrue(loadingHeader.modelHeadline.contains("Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2"))
     XCTAssertEqual(idleHeader.modelHeadline, "No model resident")
+  }
+
+  func test_should_name_the_model_being_freed_while_unloading() throws {
+    let unloadingHeader = PopoverModelHeader(
+      applicationIdentity: testApplicationIdentity(channel: .development),
+      statusDocument: try statusDocument(
+        readyModelIdentifier: nil,
+        activity: "idle",
+        status: "unloading",
+        unloadingModelIdentifier: "Ornith-9B"))
+
+    XCTAssertEqual(unloadingHeader.modelHeadline, "Unloading Ornith-9B")
   }
 }

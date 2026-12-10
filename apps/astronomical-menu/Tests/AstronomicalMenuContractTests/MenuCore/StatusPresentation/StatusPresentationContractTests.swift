@@ -542,8 +542,22 @@ final class StatusPresentationContractTests: XCTestCase {
       from: Data(#"{"status":"loading","activity":"idle"}"#.utf8)
     )
 
-    XCTAssertEqual(statusDocument.phaseTitle, "Loading")
-    XCTAssertEqual(statusDocument.menuBarActivityTitle, "Loading")
+    XCTAssertEqual(statusDocument.phaseTitle, "Starting")
+    XCTAssertEqual(statusDocument.menuBarActivityTitle, "Starting")
+  }
+
+  func test_should_distinguish_unloading_from_loading_and_unavailable() throws {
+    let unloadingDocument = try JSONDecoder().decode(
+      DaemonStatusDocument.self,
+      from: Data(#"{"status":"unloading","activity":"idle","unloading_model_id":"freed-model"}"#.utf8)
+    )
+
+    XCTAssertEqual(unloadingDocument.phaseTitle, "Unloading")
+    XCTAssertEqual(unloadingDocument.menuBarActivityTitle, "Unloading")
+    XCTAssertEqual(
+      unloadingDocument.menuBarStateSentence(engineIsDown: false),
+      "Unloading freed-model"
+    )
   }
 
   func test_should_not_round_partial_prompt_reuse_up_to_one_hundred_percent() {

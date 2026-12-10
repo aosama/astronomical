@@ -45,6 +45,69 @@ fn should_start_with_no_load_reported() {
 }
 
 #[test]
+fn should_name_the_model_being_freed_while_unloading() {
+    let latest_memory_reading = ipc_protocol::WorkerMlxMemorySnapshot {
+        source: ipc_protocol::MlxMemorySnapshotSource::IdlePoll,
+        active_memory_bytes: 8_000_000_000,
+        mlx_buffer_cache_bytes: 0,
+        peak_memory_bytes: 8_000_000_000,
+        expert_payload_bytes: 0,
+        model_core_payload_bytes: 7_000_000_000,
+        context_state_payload_bytes: 0,
+        memory_ceiling_utilization: None,
+        memory_ledger: None,
+    };
+    let unloading_snapshot = WorkerHealthSnapshot::unloading_model_with_memory_limits(
+        Some(String::from("first-model")),
+        40_000_000_000,
+        30_000_000_000,
+        1,
+        None,
+        Some(latest_memory_reading),
+    );
+
+    assert_eq!(unloading_snapshot.status, WorkerHealthStatus::Unloading);
+    assert_eq!(unloading_snapshot.ready_model_id, None);
+    assert_eq!(
+        unloading_snapshot.unloading_model_id.as_deref(),
+        Some("first-model")
+    );
+    assert_eq!(
+        unloading_snapshot.machine_mlx_memory_ceiling_bytes,
+        40_000_000_000
+    );
+    assert_eq!(unloading_snapshot.mlx_memory_ceiling_bytes, 30_000_000_000);
+    assert_eq!(
+        unloading_snapshot.latest_mlx_memory_snapshot,
+        Some(latest_memory_reading)
+    );
+    assert_eq!(unloading_snapshot.model_load_in_flight, None);
+}
+
+#[test]
+fn should_still_say_unloading_when_the_model_name_was_not_read() {
+    let unloading_snapshot =
+        WorkerHealthSnapshot::unloading_model_with_memory_limits(None, 0, 0, 1, None, None);
+
+    assert_eq!(unloading_snapshot.status, WorkerHealthStatus::Unloading);
+    assert_eq!(unloading_snapshot.ready_model_id, None);
+    assert_eq!(unloading_snapshot.unloading_model_id, None);
+    assert_eq!(unloading_snapshot.latest_mlx_memory_snapshot, None);
+}
+
+#[test]
+fn should_carry_no_unloading_model_outside_an_unload() {
+    let ready_snapshot =
+        WorkerHealthSnapshot::ready_with_model(String::from("first-model"), no_capabilities());
+    let idle_snapshot = WorkerHealthSnapshot::ready_without_model(1);
+    let unavailable_snapshot = WorkerHealthSnapshot::unavailable(WorkerHealthStatus::Unavailable);
+
+    assert_eq!(ready_snapshot.unloading_model_id, None);
+    assert_eq!(idle_snapshot.unloading_model_id, None);
+    assert_eq!(unavailable_snapshot.unloading_model_id, None);
+}
+
+#[test]
 fn should_publish_the_newest_report() {
     let health_snapshot = loading_snapshot_with_load_reported();
 

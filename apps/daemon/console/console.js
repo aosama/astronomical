@@ -300,19 +300,30 @@ function renderStatusHeader(data) {
     const modelIdLabel = document.getElementById("status-model-id");
     const status = data.status || "unavailable";
     const activity = data.activity || "idle";
+    const loadInFlight = data.model_load_in_flight || null;
     const isActive = activity === "prompt_processing" || activity === "generating";
     let className = "status-header " + status;
     if (isActive && status === "ready") { className += " active"; }
     header.className = className;
-    if (status === "loading") {
-        statusWord.textContent = "Loading model…";
+    if (status === "unloading") {
+        statusWord.textContent = "Unloading…";
+    } else if (loadInFlight) {
+        // A load report names the model being loaded, even while the status
+        // still reads ready during a swap.
+        const loadingModelId = loadInFlight.model_id;
+        statusWord.textContent = loadingModelId ? "Loading " + loadingModelId + "…" : "Loading model…";
+    } else if (status === "loading") {
+        statusWord.textContent = "Starting…";
     } else if (status === "ready") {
         statusWord.textContent = isActive ? describeActivity(activity) : "Ready";
     } else {
         statusWord.textContent = "Unavailable";
     }
     const readyModelId = data.ready_model_id || null;
-    if (readyModelId) {
+    if (status === "unloading") {
+        const unloadingModelId = data.unloading_model_id || null;
+        modelIdLabel.textContent = unloadingModelId || "No model loaded";
+    } else if (readyModelId) {
         modelIdLabel.textContent = readyModelId;
         selectedModelId = readyModelId;
     } else {

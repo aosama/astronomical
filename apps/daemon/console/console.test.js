@@ -365,6 +365,28 @@ test("should_stop_naming_an_unloaded_model_in_the_status_header", () => {
     assert.equal(elementsById["status-model-id"].textContent, "No model loaded");
 });
 
+test("should_name_unloading_and_loading_distinctly_in_the_status_header", () => {
+    const scriptContext = createConsoleContext();
+    const elementsById = attachRecordingElements(scriptContext);
+
+    vm.runInContext(
+        "renderStatusHeader({ status: 'unloading', unloading_model_id: 'freed-model', ready_model_id: null })",
+        scriptContext
+    );
+    assert.equal(elementsById["status-word"].textContent, "Unloading…");
+    assert.equal(elementsById["status-model-id"].textContent, "freed-model");
+
+    vm.runInContext(
+        "renderStatusHeader({ status: 'ready', ready_model_id: 'old-model', " +
+            "model_load_in_flight: { model_id: 'new-model' } })",
+        scriptContext
+    );
+    assert.equal(elementsById["status-word"].textContent, "Loading new-model…");
+
+    vm.runInContext("renderStatusHeader({ status: 'loading', ready_model_id: null })", scriptContext);
+    assert.equal(elementsById["status-word"].textContent, "Starting…");
+});
+
 function thinTalkLinkContext() {
     const scriptContext = createConsoleContext();
     const linkAttributes = new Map();

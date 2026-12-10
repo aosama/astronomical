@@ -195,6 +195,18 @@ test("should_show_loading_unavailable_and_no_model_without_an_unload_line", () =
     assert.deepEqual([empty.modelTitle, empty.unloadText], ["No model loaded", ""]);
 });
 
+test("should_show_unloading_with_the_model_being_freed", () => {
+    const scriptContext = createConsoleContext();
+    const unloading = evaluate(scriptContext, "overviewNowPresentation(statusForTest)", {
+        statusForTest: { status: "unloading", unloading_model_id: "freed-model", ready_model_id: null }
+    });
+
+    assert.equal(unloading.state, "unloading");
+    assert.equal(unloading.stateLabel, "Unloading");
+    assert.equal(unloading.modelTitle, "freed-model");
+    assert.equal(unloading.unloadText, "");
+});
+
 test("should_clamp_memory_segments_so_they_never_exceed_active_memory", () => {
     const segmentBytes = evaluate(createConsoleContext(), "reconciledMlxMemorySegmentBytes(snapshotForTest, 200)", {
         snapshotForTest: { active_memory_bytes: 100, expert_payload_bytes: 80, model_core_payload_bytes: 40, context_state_payload_bytes: 10 }

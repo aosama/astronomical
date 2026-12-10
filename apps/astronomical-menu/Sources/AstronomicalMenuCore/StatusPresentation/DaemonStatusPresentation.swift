@@ -80,7 +80,8 @@ extension DaemonStatusDocument {
     default:
       switch status {
       case "ready": return "Ready"
-      case "loading": return "Loading"
+      case "loading": return "Starting"
+      case "unloading": return "Unloading"
       default: return "Unavailable"
       }
     }

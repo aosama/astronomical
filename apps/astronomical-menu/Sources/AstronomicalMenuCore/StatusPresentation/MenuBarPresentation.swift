@@ -53,7 +53,8 @@ func steadyWidthCount(_ count: Int, minimumDigitCount: Int) -> String {
 extension DaemonStatusDocument {
   var menuBarActivityTitle: String {
     if let modelLoadInFlight { return modelLoadInFlight.menuBarTitle }
-    guard status == "ready" else { return status == "loading" ? "Loading" : "" }
+    if status == "unloading" { return "Unloading" }
+    guard status == "ready" else { return status == "loading" ? "Starting" : "" }
     if activity == "generating", let currentPhaseTokensPerSecond {
       // Whole numbers: a tenth of a token per second changes on every poll and reads as noise.
       let wholeTokensPerSecond = Int(currentPhaseTokensPerSecond.rounded())
@@ -84,7 +85,13 @@ extension DaemonStatusDocument {
     if engineIsDown { return "The engine is not running. Click, then choose Restart server." }
     if status == "unavailable" { return "Starting" }
     if isLoadingModel || isActive { return flightTitle }
-    if status == "loading" { return "Loading" }
+    if status == "unloading" {
+      if let unloadingModelIdentifier {
+        return "Unloading \(unloadingModelIdentifier)"
+      }
+      return "Unloading the model"
+    }
+    if status == "loading" { return "Starting" }
     guard let readyModelIdentifier else { return "No model loaded" }
     return "\(readyModelIdentifier) · \(modelFootprintTitle)"
   }

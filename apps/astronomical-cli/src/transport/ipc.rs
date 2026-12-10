@@ -66,6 +66,9 @@ pub struct DaemonStatusSnapshot {
     pub worker_status: DaemonWorkerStatus,
     /// Model currently resident in the worker, if any.
     pub ready_model_id: Option<String>,
+    /// The model being freed while the worker is replaced to unload it;
+    /// `None` unless `worker_status` is `Unloading`.
+    pub unloading_model_id: Option<String>,
     /// Effective default model: the persisted value, else the built-in.
     pub default_model_id: Option<String>,
     /// Which model is loading; `None` when nothing is.
@@ -106,6 +109,7 @@ impl DaemonProbe {
             DaemonResponse::Status {
                 worker_status,
                 ready_model_id,
+                unloading_model_id,
                 default_model_id,
                 model_load_in_flight,
                 request_progress_count,
@@ -115,6 +119,7 @@ impl DaemonProbe {
             } => Ok(DaemonStatusSnapshot {
                 worker_status,
                 ready_model_id,
+                unloading_model_id,
                 default_model_id,
                 model_load_in_flight,
                 request_progress_count,
