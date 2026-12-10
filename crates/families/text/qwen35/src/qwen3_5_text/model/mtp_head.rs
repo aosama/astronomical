@@ -380,6 +380,12 @@ impl Qwen3_5Model {
     }
 }
 
+/// Structural upper bound for automatic adaptive MTP depth search across all
+/// model families. No per-model cap is hardcoded because MTP head architectures
+/// and acceptance efficacy evolve over time; the controller discovers each
+/// model's fastest depth from live measurements (#3116).
+const MAXIMUM_ADAPTIVE_MTP_DRAFT_DEPTH: usize = 8;
+
 /// Pure policy mapping `(configured_draft_tokens, hosted_head_kind)` to
 /// `(initial_depth, maximum_depth, is_fixed)` for adaptive MTP depth control.
 #[must_use]
@@ -396,28 +402,18 @@ pub(in crate::qwen3_5_text) fn mtp_adaptive_depth_bounds_for_head_kind(
     if initial_depth == 0 {
         return None;
     }
-    match head_kind {
-        // Qwen3.5 MoE checkpoints with a fused MTP head and draft vocabulary
-        // consistently accept >1.1 drafts/round at d=2 inside the 3-row fused
-        // MoE kernel, outperforming adaptive d=1..3 (#3042).
-        MtpHeadKind::Qwen35Moe => Some((initial_depth, initial_depth, true)),
-        // Cap adaptive search at d=3 (4 verify rows) so target verify stays
-        // inside MLX's fast 1..4-row quantized-matmul regime while verbatim
-        // context-copy still uses 7/15-token windows.
-        MtpHeadKind::Qwen4Moe {
-            experts_fit_resident: true,
-        } => Some((initial_depth, 3.max(initial_depth), false)),
-        MtpHeadKind::Qwen4Moe {
-            experts_fit_resident: false,
-        }
-        | MtpHeadKind::FlashNext
-        | MtpHeadKind::DenseQwen3_5 => Some((initial_depth, 2.max(initial_depth), false)),
-    }
+    Some((
+        initial_depth,
+        MAXIMUM_ADAPTIVE_MTP_DRAFT_DEPTH.max(initial_depth),
+        false,
+    ))
 }
 
 #[cfg(test)]
 mod mtp_head_tests {
-    use super::{MtpHeadKind, mtp_adaptive_depth_bounds_for_head_kind};
+    use super::{
+        MAXIMUM_ADAPTIVE_MTP_DRAFT_DEPTH, MtpHeadKind, mtp_adaptive_depth_bounds_for_head_kind,
+    };
 
     #[test]
     fn should_disable_adaptive_mtp_bounds_when_no_head_or_explicit_zero() {
@@ -433,10 +429,10 @@ mod mtp_head_tests {
     }
 
     #[test]
-    fn should_keep_qwen35_moe_fixed_at_two_drafts_and_allow_qwen4_adaptive_search() {
+    fn should_use_uniform_adaptive_search_without_hardcoded_per_model_caps() {
         assert_eq!(
             mtp_adaptive_depth_bounds_for_head_kind(None, Some(MtpHeadKind::Qwen35Moe)),
-            Some((2, 2, true))
+            Some((2, MAXIMUM_ADAPTIVE_MTP_DRAFT_DEPTH, false))
         );
         assert_eq!(
             mtp_adaptive_depth_bounds_for_head_kind(
@@ -445,7 +441,7 @@ mod mtp_head_tests {
                     experts_fit_resident: true
                 })
             ),
-            Some((2, 3, false))
+            Some((2, MAXIMUM_ADAPTIVE_MTP_DRAFT_DEPTH, false))
         );
         assert_eq!(
             mtp_adaptive_depth_bounds_for_head_kind(
@@ -454,11 +450,11 @@ mod mtp_head_tests {
                     experts_fit_resident: false
                 })
             ),
-            Some((1, 2, false))
+            Some((1, MAXIMUM_ADAPTIVE_MTP_DRAFT_DEPTH, false))
         );
         assert_eq!(
             mtp_adaptive_depth_bounds_for_head_kind(None, Some(MtpHeadKind::FlashNext)),
-            Some((1, 2, false))
+            Some((1, MAXIMUM_ADAPTIVE_MTP_DRAFT_DEPTH, false))
         );
     }
 
