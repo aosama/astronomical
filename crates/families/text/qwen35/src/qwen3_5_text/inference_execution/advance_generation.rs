@@ -260,6 +260,7 @@ impl Qwen3_5EngineState {
         let expert_route_sample_before = begin_reply_token_expert_routes(model, active_request);
         let next_generated_token = {
             model.begin_decode_astro_expert_cache_forward();
+            self.begin_taps_for_a_timing_plain_token(active_request);
             let decode_forward_started_at = active_request
                 .performance_attribution
                 .is_enabled()
@@ -278,6 +279,9 @@ impl Qwen3_5EngineState {
                     .record_decode_token_forward_elapsed(decode_forward_started_at.elapsed());
             }
             model.end_decode_astro_expert_cache_forward();
+            // Taken even when the forward failed, so that no later forward
+            // keeps tap rows it was never asked for.
+            self.hand_taps_of_a_timing_plain_token_to_the_drafter(active_request);
             let next_logits = next_logits_result.map_err(InferenceEngineError::from)?;
             active_request.advance_position(1)?;
             let next_generated_token = active_request.build_generated_token(model, &next_logits)?;
