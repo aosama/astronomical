@@ -167,6 +167,27 @@ impl ThinkingBudgetState {
         self.thinking_token_count
     }
 
+    /// Number of additional thinking tokens that may be committed after the
+    /// upcoming anchor token before `ForcingTransition` begins, or `None` when
+    /// no hard thinking budget is currently active.
+    ///
+    /// Speculative rounds use this ceiling to ensure no draft token is
+    /// forwarded into decoder state past the thinking budget.
+    #[must_use]
+    pub fn remaining_thinking_tokens_after_next(&self) -> Option<usize> {
+        match self.phase {
+            ThinkingBudgetPhase::VisibleAnswer => None,
+            ThinkingBudgetPhase::ForcingTransition => Some(0),
+            ThinkingBudgetPhase::Thinking => self.thinking_budget.map(|budget| {
+                usize::from(
+                    budget
+                        .saturating_sub(self.thinking_token_count)
+                        .saturating_sub(1),
+                )
+            }),
+        }
+    }
+
     fn is_natural_reasoning_end(&self, token_id: u32) -> bool {
         self.natural_reasoning_end_token_ids.contains(&token_id)
     }

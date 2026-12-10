@@ -100,11 +100,17 @@ impl Qwen3_5EngineState {
         if committed_tokens_are_queued {
             return self.emit_queued_mtp_token(active_request).map(Some);
         }
-        if forced_thinking_transition_token_id.is_some() || !request_can_draft(active_request) {
+        if forced_thinking_transition_token_id.is_some()
+            || !request_can_draft(active_request)
+            || active_request.remaining_thinking_tokens_after_next() == Some(0)
+        {
             // Only the token no forward has run is left, so the plain step
             // can take over at this position; drafting starts again from
-            // the token it leaves pending.
-            active_request.engine_extension.mtp_reply_drafting = None;
+            // the token it leaves pending once forcing ends.
+            self.leave_mtp_reply_drafting(
+                active_request,
+                forced_thinking_transition_token_id.is_some(),
+            )?;
             return Ok(None);
         }
         let Some(last_chosen_token_id) = next_token_to_run(active_request)? else {
@@ -112,6 +118,32 @@ impl Qwen3_5EngineState {
         };
         self.run_mtp_step(active_request, last_chosen_token_id, maximum_draft_count)
             .map(Some)
+    }
+
+    /// Ends MTP drafting where the plain decode step can take over. When no
+    /// forced thinking token is replacing the next step, any unrun bonus token
+    /// in the queue is handed back as `pending_generated_token` so it is not
+    /// lost.
+    fn leave_mtp_reply_drafting(
+        &self,
+        active_request: &mut Qwen3_5EngineRequest,
+        is_forcing_thinking_transition: bool,
+    ) -> Result<(), InferenceEngineError> {
+        let Some(mut drafting) = active_request.engine_extension.mtp_reply_drafting.take() else {
+            return Ok(());
+        };
+        if !is_forcing_thinking_transition
+            && let Some(unrun_token_id) = drafting.emission_queue.pop_front()
+        {
+            let pending_token = self
+                .core
+                .loaded_model()?
+                .runtime()
+                .array_from_u32(&[unrun_token_id], &[1, 1])
+                .map_err(text_generation::engine_errors::fatal_runtime_error)?;
+            active_request.pending_generated_token = Some(pending_token);
+        }
+        Ok(())
     }
 
     /// The most tokens a round drafts: the configured count, or the head's
@@ -505,7 +537,11 @@ fn run_adaptive_mtp_round(
     drafting: &mut MtpReplyDrafting,
     last_chosen_token_id: u32,
 ) -> Result<Vec<u32>, InferenceEngineError> {
-    let depth = drafting.adaptive_depth.current_depth();
+    let configured_depth = drafting.adaptive_depth.current_depth();
+    let depth = match active_request.remaining_thinking_tokens_after_next() {
+        Some(remaining_thinking_tokens) => configured_depth.min(remaining_thinking_tokens),
+        None => configured_depth,
+    };
     let round_start = MtpRoundStart {
         last_chosen_token_id,
         starting_position_tokens: active_request.next_position_tokens,
