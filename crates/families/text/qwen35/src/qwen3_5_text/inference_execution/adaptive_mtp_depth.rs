@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use crate::qwen3_5_text::model::reply_stage_tally::MtpDepthLatencySeed;
 
 const COST_WINDOW_SIZE: usize = 8;
-const CALIBRATION_SAMPLES_PER_DEPTH: usize = 4;
+const CALIBRATION_SAMPLES_PER_DEPTH: usize = 3;
 const INITIAL_ACCEPTANCE_PRIOR: f64 = 0.80;
 const MINIMUM_EMA_WEIGHT: f64 = 0.08;
 const SWITCH_HYSTERESIS_FACTOR: f64 = 1.03;
@@ -33,7 +33,6 @@ const MINIMUM_DURATION_MILLISECONDS: f64 = 1e-3;
 pub(in crate::qwen3_5_text) struct AdaptiveMtpDepthController {
     max_depth: usize,
     current_depth: usize,
-    previous_depth: Option<usize>,
     is_fixed: bool,
     ordinary_step_durations_ms: VecDeque<f64>,
     per_depth_durations_ms: Vec<VecDeque<f64>>,
@@ -71,7 +70,6 @@ impl AdaptiveMtpDepthController {
         Self {
             max_depth,
             current_depth: initial_depth,
-            previous_depth: None,
             is_fixed,
             ordinary_step_durations_ms: VecDeque::with_capacity(COST_WINDOW_SIZE),
             per_depth_durations_ms: vec![VecDeque::with_capacity(COST_WINDOW_SIZE); max_depth],
@@ -173,18 +171,14 @@ impl AdaptiveMtpDepthController {
             return;
         }
         self.update_acceptance_estimates(depth, accepted_draft_count);
-        let is_stable_depth = self.previous_depth.is_none_or(|previous| previous == depth);
-        self.previous_depth = Some(depth);
         if self.is_fixed {
             return;
         }
         let clamped_milliseconds = duration_milliseconds.max(MINIMUM_DURATION_MILLISECONDS);
         self.elapsed_mtp_ms += clamped_milliseconds;
-        // Skip the first cycle after a depth transition because its async head
-        // state was dispatched under the previous depth shape.
-        if !is_stable_depth {
-            return;
-        }
+        // Astronomical's verify forward is synchronous per round, so a depth
+        // switch or single-round staleness probe has no async prior-depth head
+        // in flight and can record its timing sample immediately.
         let depth_index = depth - 1;
         push_bounded(
             &mut self.per_depth_durations_ms[depth_index],
@@ -239,7 +233,6 @@ impl AdaptiveMtpDepthController {
             (self.next_park_cooldown_steps * 2).min(MAXIMUM_PARK_COOLDOWN_STEPS);
         self.losing_streak = 0;
         self.clear_losing_streak = 0;
-        self.previous_depth = None;
     }
 
     fn update_acceptance_estimates(&mut self, depth: usize, accepted_draft_count: usize) {
@@ -334,7 +327,6 @@ impl AdaptiveMtpDepthController {
         self.per_position_acceptance.fill(INITIAL_ACCEPTANCE_PRIOR);
         self.per_position_reached_count.fill(0);
         self.current_depth = self.max_depth.clamp(1, 2);
-        self.previous_depth = None;
         self.losing_streak = 0;
         self.clear_losing_streak = 0;
     }
