@@ -14,6 +14,7 @@ use crate::qwen3_5_text::model::reply_stage_tally::MtpDepthLatencySeed;
 
 const COST_WINDOW_SIZE: usize = 8;
 const CALIBRATION_SAMPLES_PER_DEPTH: usize = 3;
+const ORDINARY_BASELINE_SAMPLES: usize = 3;
 const INITIAL_ACCEPTANCE_PRIOR: f64 = 0.80;
 const MINIMUM_EMA_WEIGHT: f64 = 0.08;
 const SWITCH_HYSTERESIS_FACTOR: f64 = 1.03;
@@ -141,6 +142,17 @@ impl AdaptiveMtpDepthController {
     #[must_use]
     pub(in crate::qwen3_5_text) const fn is_parked(&self) -> bool {
         !self.is_fixed && self.remaining_parked_steps > 0
+    }
+
+    /// True once MTP depth calibration has finished and `score(0)` still needs
+    /// steady-state ordinary-decode samples so a slow post-prefill initial step
+    /// does not skew the baseline and delay auto-parking.
+    #[must_use]
+    pub(in crate::qwen3_5_text) fn should_refresh_ordinary_baseline(&self) -> bool {
+        !self.is_fixed
+            && !self.is_parked()
+            && self.ordinary_step_durations_ms.len() < ORDINARY_BASELINE_SAMPLES
+            && self.next_uncalibrated_depth().is_none()
     }
 
     /// Records one measured ordinary 1-token decode duration and advances any
