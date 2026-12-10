@@ -177,3 +177,40 @@ fn should_export_and_apply_latency_seed_skipping_cold_calibration_on_next_reply(
     assert!(second_reply.score(0) > 0.0);
     assert!(second_reply.score(1) > second_reply.score(3));
 }
+
+#[test]
+fn should_refresh_ordinary_baseline_in_steady_state_after_calibration() {
+    let fixed_controller = AdaptiveMtpDepthController::fixed(2);
+    assert!(!fixed_controller.should_refresh_ordinary_baseline());
+
+    let mut controller = AdaptiveMtpDepthController::adaptive(1, 2);
+    // Slow post-prefill initial ordinary step (25ms -> score(0) = 0.040 tok/ms).
+    controller.observe_ordinary_step(25.0);
+    assert!(
+        !controller.should_refresh_ordinary_baseline(),
+        "should not refresh ordinary baseline before MTP depth calibration finishes"
+    );
+
+    // Calibrate d=1 and d=2 with 0% acceptance at 20ms (0.050 tok/ms), which
+    // appears to beat the skewed 25ms post-prefill ordinary baseline.
+    for _ in 0..6 {
+        let depth = controller.current_depth();
+        controller.observe_mtp_round(depth, 0, 20.0);
+    }
+    assert!(controller.should_refresh_ordinary_baseline());
+
+    // Two steady-state ordinary steps at 10ms replace the skewed median with
+    // 10ms (score(0) = 0.100 tok/ms), after which refresh stops.
+    controller.observe_ordinary_step(10.0);
+    assert!(controller.should_refresh_ordinary_baseline());
+    controller.observe_ordinary_step(10.0);
+    assert!(!controller.should_refresh_ordinary_baseline());
+    assert!((controller.score(0) - 0.10).abs() < 1e-6);
+
+    // Now that score(0) reflects steady-state decode, losing MTP rounds park.
+    for _ in 0..4 {
+        let depth = controller.current_depth();
+        controller.observe_mtp_round(depth, 0, 20.0);
+    }
+    assert!(controller.should_park());
+}

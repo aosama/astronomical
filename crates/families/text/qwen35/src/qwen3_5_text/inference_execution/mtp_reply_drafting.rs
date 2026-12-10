@@ -349,7 +349,7 @@ fn run_target_step(
     if drafting.adaptive_depth.is_parked() {
         return run_parked_ordinary_step(model, active_request, drafting, last_chosen_token_id);
     }
-    if drafting.session.is_none() {
+    if drafting.session.is_none() || drafting.adaptive_depth.should_refresh_ordinary_baseline() {
         return run_initial_mtp_session_step(model, active_request, drafting, last_chosen_token_id);
     }
     let remaining_after_current = ContextCopyProposer::remaining_draft_budget(active_request);
