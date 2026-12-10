@@ -204,10 +204,13 @@ impl Qwen3_5EngineState {
                 .emit_drafted_token(active_request, queued_token_id)
                 .map(Some);
         }
+        let has_pending_tap_rows = drafting.session.has_pending_tap_rows();
         let keeps_its_place_in_the_step = drafting.payoff.writes_plain_tokens()
-            || (forced_thinking_transition_token_id.is_none()
-                && drafting.session.has_pending_tap_rows()
-                && request_can_draft(active_request));
+            || self.draft_tree_step_is_admitted(
+                active_request,
+                forced_thinking_transition_token_id,
+                has_pending_tap_rows,
+            );
         if !keeps_its_place_in_the_step {
             return self
                 .leave_draft_tree_drafting(active_request)
@@ -223,6 +226,29 @@ impl Qwen3_5EngineState {
             }
             Some(NextReplyStep::PlainToken) | None => Ok(None),
         }
+    }
+
+    /// Whether a fixed-size draft-tree round may run at this step without
+    /// overshooting an active thinking budget or violating request settings.
+    fn draft_tree_step_is_admitted(
+        &self,
+        active_request: &Qwen3_5EngineRequest,
+        forced_thinking_transition_token_id: Option<u32>,
+        has_pending_tap_rows: bool,
+    ) -> bool {
+        let tree_node_budget = self
+            .core
+            .model
+            .as_ref()
+            .and_then(|model| model.optional_accelerators.draft_runtime.as_deref())
+            .map_or(0, |draft_runtime| draft_runtime.tree_options.node_budget);
+        let thinking_budget_allows_tree_round = active_request
+            .remaining_thinking_tokens_after_next()
+            .is_none_or(|remaining_thinking_tokens| remaining_thinking_tokens >= tree_node_budget);
+        forced_thinking_transition_token_id.is_none()
+            && thinking_budget_allows_tree_round
+            && has_pending_tap_rows
+            && request_can_draft(active_request)
     }
 
     /// What the reply's next forward should be, once it has a token to

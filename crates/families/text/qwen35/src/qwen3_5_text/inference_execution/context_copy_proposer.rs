@@ -71,16 +71,24 @@ impl ContextCopyProposer {
         )
     }
 
-    /// Remaining output token budget after the current round's anchor token.
+    /// Remaining output token budget after the current round's anchor token,
+    /// also bounded by the active thinking budget so a drafted round never
+    /// forwards past `ForcingTransition`.
     #[must_use]
     pub(in crate::qwen3_5_text) fn remaining_draft_budget(
         active_request: &Qwen3_5EngineRequest,
     ) -> usize {
-        usize::from(
+        let remaining_output_tokens = usize::from(
             active_request
                 .maximum_output_tokens
                 .saturating_sub(active_request.generated_token_count.saturating_add(1)),
-        )
+        );
+        match active_request.remaining_thinking_tokens_after_next() {
+            Some(remaining_thinking_tokens) => {
+                remaining_output_tokens.min(remaining_thinking_tokens)
+            }
+            None => remaining_output_tokens,
+        }
     }
 
     /// Builds an indexed proposer over `prompt_token_ids`. When

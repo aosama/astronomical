@@ -10,8 +10,10 @@
 
 use std::collections::VecDeque;
 
+use crate::qwen3_5_text::model::reply_stage_tally::MtpDepthLatencySeed;
+
 const COST_WINDOW_SIZE: usize = 8;
-const CALIBRATION_SAMPLES_PER_DEPTH: usize = 4;
+const CALIBRATION_SAMPLES_PER_DEPTH: usize = 3;
 const INITIAL_ACCEPTANCE_PRIOR: f64 = 0.80;
 const MINIMUM_EMA_WEIGHT: f64 = 0.08;
 const SWITCH_HYSTERESIS_FACTOR: f64 = 1.03;
@@ -31,7 +33,6 @@ const MINIMUM_DURATION_MILLISECONDS: f64 = 1e-3;
 pub(in crate::qwen3_5_text) struct AdaptiveMtpDepthController {
     max_depth: usize,
     current_depth: usize,
-    previous_depth: Option<usize>,
     is_fixed: bool,
     ordinary_step_durations_ms: VecDeque<f64>,
     per_depth_durations_ms: Vec<VecDeque<f64>>,
@@ -69,7 +70,6 @@ impl AdaptiveMtpDepthController {
         Self {
             max_depth,
             current_depth: initial_depth,
-            previous_depth: None,
             is_fixed,
             ordinary_step_durations_ms: VecDeque::with_capacity(COST_WINDOW_SIZE),
             per_depth_durations_ms: vec![VecDeque::with_capacity(COST_WINDOW_SIZE); max_depth],
@@ -89,6 +89,52 @@ impl AdaptiveMtpDepthController {
     #[must_use]
     pub(in crate::qwen3_5_text) const fn current_depth(&self) -> usize {
         self.current_depth
+    }
+
+    /// Seeds per-depth and ordinary-decode latency windows from a prior reply on
+    /// the same loaded model so this reply skips cold calibration while keeping
+    /// content-dependent acceptance probabilities fresh.
+    pub(in crate::qwen3_5_text) fn apply_latency_seed(&mut self, seed: &MtpDepthLatencySeed) {
+        if self.is_fixed || seed.per_depth_durations_ms.len() != self.max_depth {
+            return;
+        }
+        self.ordinary_step_durations_ms.clear();
+        for &duration_ms in &seed.ordinary_step_durations_ms {
+            push_bounded(
+                &mut self.ordinary_step_durations_ms,
+                duration_ms.max(MINIMUM_DURATION_MILLISECONDS),
+            );
+        }
+        for (depth_index, durations) in seed.per_depth_durations_ms.iter().enumerate() {
+            self.per_depth_durations_ms[depth_index].clear();
+            for &duration_ms in durations {
+                push_bounded(
+                    &mut self.per_depth_durations_ms[depth_index],
+                    duration_ms.max(MINIMUM_DURATION_MILLISECONDS),
+                );
+            }
+        }
+        if seed.preferred_depth >= 1 {
+            self.current_depth = seed.preferred_depth.clamp(1, self.max_depth);
+        }
+    }
+
+    /// Exports calibrated latency windows for seeding subsequent replies on the
+    /// same loaded model, or `None` while fixed or still calibrating.
+    #[must_use]
+    pub(in crate::qwen3_5_text) fn export_latency_seed(&self) -> Option<MtpDepthLatencySeed> {
+        if self.is_fixed || self.next_uncalibrated_depth().is_some() {
+            return None;
+        }
+        Some(MtpDepthLatencySeed {
+            ordinary_step_durations_ms: self.ordinary_step_durations_ms.iter().copied().collect(),
+            per_depth_durations_ms: self
+                .per_depth_durations_ms
+                .iter()
+                .map(|durations| durations.iter().copied().collect())
+                .collect(),
+            preferred_depth: self.current_depth,
+        })
     }
 
     /// True while MTP has parked to run ordinary 1-token decode during cooldown.
@@ -125,18 +171,14 @@ impl AdaptiveMtpDepthController {
             return;
         }
         self.update_acceptance_estimates(depth, accepted_draft_count);
-        let is_stable_depth = self.previous_depth.is_none_or(|previous| previous == depth);
-        self.previous_depth = Some(depth);
         if self.is_fixed {
             return;
         }
         let clamped_milliseconds = duration_milliseconds.max(MINIMUM_DURATION_MILLISECONDS);
         self.elapsed_mtp_ms += clamped_milliseconds;
-        // Skip the first cycle after a depth transition because its async head
-        // state was dispatched under the previous depth shape.
-        if !is_stable_depth {
-            return;
-        }
+        // Astronomical's verify forward is synchronous per round, so a depth
+        // switch or single-round staleness probe has no async prior-depth head
+        // in flight and can record its timing sample immediately.
         let depth_index = depth - 1;
         push_bounded(
             &mut self.per_depth_durations_ms[depth_index],
@@ -191,7 +233,6 @@ impl AdaptiveMtpDepthController {
             (self.next_park_cooldown_steps * 2).min(MAXIMUM_PARK_COOLDOWN_STEPS);
         self.losing_streak = 0;
         self.clear_losing_streak = 0;
-        self.previous_depth = None;
     }
 
     fn update_acceptance_estimates(&mut self, depth: usize, accepted_draft_count: usize) {
@@ -286,7 +327,6 @@ impl AdaptiveMtpDepthController {
         self.per_position_acceptance.fill(INITIAL_ACCEPTANCE_PRIOR);
         self.per_position_reached_count.fill(0);
         self.current_depth = self.max_depth.clamp(1, 2);
-        self.previous_depth = None;
         self.losing_streak = 0;
         self.clear_losing_streak = 0;
     }

@@ -213,6 +213,12 @@ impl<RequestExtension> TextEngineRequest<RequestExtension> {
         self.thinking_budget_state.is_forcing_transition()
     }
 
+    #[must_use]
+    pub fn remaining_thinking_tokens_after_next(&self) -> Option<usize> {
+        self.thinking_budget_state
+            .remaining_thinking_tokens_after_next()
+    }
+
     pub fn set_pending_generated_token(&mut self, pending_generated_token: MlxArray) {
         self.pending_generated_token = Some(pending_generated_token);
     }

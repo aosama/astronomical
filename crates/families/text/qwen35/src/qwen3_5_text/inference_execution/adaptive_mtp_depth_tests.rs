@@ -133,3 +133,47 @@ fn should_reprobe_stale_deeper_depth_within_a_short_reply() {
         "stale rival depth=2 should be re-probed within a short reply"
     );
 }
+
+#[test]
+fn should_export_and_apply_latency_seed_skipping_cold_calibration_on_next_reply() {
+    let fixed_controller = AdaptiveMtpDepthController::fixed(2);
+    assert!(
+        fixed_controller.export_latency_seed().is_none(),
+        "fixed controllers should never export a latency seed"
+    );
+
+    let mut first_reply = AdaptiveMtpDepthController::adaptive(2, 3);
+    first_reply.observe_ordinary_step(15.0);
+    assert!(
+        first_reply.export_latency_seed().is_none(),
+        "uncalibrated controllers should not export a latency seed"
+    );
+
+    // Calibrate all 3 depths with d=1 clearly fastest on latency/acceptance.
+    for _ in 0..25 {
+        let depth = first_reply.current_depth();
+        let (accepted, round_ms) = match depth {
+            1 => (1, 14.0),
+            2 => (1, 24.0),
+            _ => (1, 36.0),
+        };
+        first_reply.observe_mtp_round(depth, accepted, round_ms);
+    }
+    assert_eq!(first_reply.current_depth(), 1);
+    let latency_seed = first_reply
+        .export_latency_seed()
+        .expect("calibrated adaptive controller should export a latency seed");
+
+    // Mismatched max_depth seed must be ignored.
+    let mut mismatched_reply = AdaptiveMtpDepthController::adaptive(2, 2);
+    mismatched_reply.apply_latency_seed(&latency_seed);
+    assert_eq!(mismatched_reply.current_depth(), 2);
+
+    // Matching max_depth reply starts at preferred depth=1 immediately and
+    // skips cold calibration sweeps.
+    let mut second_reply = AdaptiveMtpDepthController::adaptive(2, 3);
+    second_reply.apply_latency_seed(&latency_seed);
+    assert_eq!(second_reply.current_depth(), 1);
+    assert!(second_reply.score(0) > 0.0);
+    assert!(second_reply.score(1) > second_reply.score(3));
+}
