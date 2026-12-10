@@ -31,7 +31,9 @@ use crate::qwen3_5_core::draft_tree_decode::draft_tree_round::{
     DraftSession, DraftTreeRoundRequest, run_draft_tree_round,
 };
 use crate::qwen3_5_core::draft_tree_decode::draft_tree_size::query_heads_per_key_value_head;
+use crate::qwen3_5_core::draft_tree_decode::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime;
 use crate::qwen3_5_core::draft_tree_decode::speculation_session_admission::verification_token_choice_for_strategy;
+use crate::qwen3_5_text::model::Qwen3_5Model;
 
 use super::Qwen3_5EngineState;
 use super::context_copy_proposer::ContextCopyProposer;
@@ -80,6 +82,44 @@ fn fatal(description: &'static str) -> InferenceEngineError {
     text_generation::engine_errors::fatal_engine_error(description)
 }
 
+/// Asks the forward about to run to keep the drafter's taps. The row limit
+/// stops the taps growing past the most rows any drafter reads.
+fn request_drafter_taps(model: &Qwen3_5Model, draft_runtime: &Qwen3_5SpeculativeDraftRuntime) {
+    let drafter_configuration = &draft_runtime.drafter_configuration;
+    let row_limit = drafter_configuration
+        .context_row_limit()
+        .and_then(|context_row_limit| usize::try_from(context_row_limit).ok())
+        .map_or(STREAMED_DRAFT_TAP_ROW_LIMIT, |context_row_limit| {
+            context_row_limit.min(STREAMED_DRAFT_TAP_ROW_LIMIT)
+        });
+    model.begin_draft_tap_capture(&drafter_configuration.target_tap_layer_ids, row_limit);
+}
+
+fn is_timing_plain_tokens(active_request: &Qwen3_5EngineRequest) -> bool {
+    match active_request.engine_extension.draft_tree_drafting.as_ref() {
+        Some(drafting) => drafting.payoff.is_timing_plain_tokens(),
+        None => false,
+    }
+}
+
+/// Once a reply writes plain tokens for good, no later round will read the
+/// drafter's rows, so its session is replaced by a fresh one. A reply that
+/// only times a plain token keeps its rows, since its rounds resume.
+fn release_drafter_rows_if_plain_tokens_are_for_good(
+    model: &Qwen3_5Model,
+    drafting: &mut DraftTreeReplyDrafting,
+    keyed_seed: u64,
+) {
+    if !drafting.payoff.writes_plain_tokens_for_good() {
+        return;
+    }
+    tracing::info!(
+        break_even_tokens_a_round = ?model.reply_measurement.draft_round_costs.break_even_tokens_a_round(),
+        "the reply's draft rounds decided too few tokens to pay; it goes on plain"
+    );
+    drafting.session = DraftSession::new(keyed_seed);
+}
+
 impl Qwen3_5EngineState {
     /// Before a stretch of the prompt is read: when a drafter is hosted and
     /// the request's settings let rounds stand in for plain steps, opens
@@ -126,14 +166,7 @@ impl Qwen3_5EngineState {
                 has_indexed_first_reply_token: false,
             });
         }
-        let drafter_configuration = &draft_runtime.drafter_configuration;
-        let row_limit = drafter_configuration
-            .context_row_limit()
-            .and_then(|context_row_limit| usize::try_from(context_row_limit).ok())
-            .map_or(STREAMED_DRAFT_TAP_ROW_LIMIT, |context_row_limit| {
-                context_row_limit.min(STREAMED_DRAFT_TAP_ROW_LIMIT)
-            });
-        model.begin_draft_tap_capture(&drafter_configuration.target_tap_layer_ids, row_limit);
+        request_drafter_taps(model, draft_runtime);
     }
 
     /// After a stretch of the prompt was read: hands the taps it kept to
@@ -152,13 +185,51 @@ impl Qwen3_5EngineState {
         {
             return;
         }
-        if let Err(tap_error) = self.append_prompt_stretch_taps(active_request) {
-            tracing::warn!(%tap_error, "the drafter could not be given a prompt's rows");
+        self.hand_captured_taps_to_the_drafter(active_request);
+    }
+
+    /// Before a plain token of a reply whose rounds are being timed: asks
+    /// its forward for the drafter's taps, so the rounds resume with a row
+    /// for every token. Plain tokens of a reply that is not timing keep none.
+    pub(super) fn begin_taps_for_a_timing_plain_token(
+        &self,
+        active_request: &Qwen3_5EngineRequest,
+    ) {
+        if !is_timing_plain_tokens(active_request) {
+            return;
+        }
+        let Ok(model) = self.core.loaded_model() else {
+            return;
+        };
+        let Some(draft_runtime) = model.optional_accelerators.draft_runtime.as_deref() else {
+            return;
+        };
+        request_drafter_taps(model, draft_runtime);
+    }
+
+    /// After a timing plain token's forward: hands the tap row it kept to
+    /// the drafter, so the rounds that resume see every token's row.
+    pub(super) fn hand_taps_of_a_timing_plain_token_to_the_drafter(
+        &self,
+        active_request: &mut Qwen3_5EngineRequest,
+    ) {
+        if !is_timing_plain_tokens(active_request) {
+            return;
+        }
+        self.hand_captured_taps_to_the_drafter(active_request);
+    }
+
+    /// Takes the taps the last forward kept and appends them to the reply's
+    /// drafter. Failing to hand them on ends the reply's drafting, so a reply
+    /// without taps is written plain, never with a gap in the drafter's rows.
+    fn hand_captured_taps_to_the_drafter(&self, active_request: &mut Qwen3_5EngineRequest) {
+        if let Err(tap_error) = self.append_captured_taps(active_request) {
+            tracing::warn!(%tap_error, "the drafter could not be given a reply's rows");
             active_request.engine_extension.draft_tree_drafting = None;
         }
     }
 
-    fn append_prompt_stretch_taps(
+    fn append_captured_taps(
         &self,
         active_request: &mut Qwen3_5EngineRequest,
     ) -> Result<(), InferenceEngineError> {
@@ -205,7 +276,7 @@ impl Qwen3_5EngineState {
                 .map(Some);
         }
         let has_pending_tap_rows = drafting.session.has_pending_tap_rows();
-        let keeps_its_place_in_the_step = drafting.payoff.writes_plain_tokens()
+        let keeps_its_place_in_the_step = drafting.payoff.has_stopped_rounds()
             || self.draft_tree_step_is_admitted(
                 active_request,
                 forced_thinking_transition_token_id,
@@ -252,10 +323,11 @@ impl Qwen3_5EngineState {
     }
 
     /// What the reply's next forward should be, once it has a token to
-    /// run; the payoff's count closes the step before it here. A reply
-    /// that goes back to plain tokens keeps only its count: the token no
-    /// forward has run becomes the plain step's pending token and the
-    /// drafter's rows are released.
+    /// run; the payoff's count closes the step before it here. When rounds
+    /// stop, the token no forward has run becomes the plain step's pending
+    /// token. A reply that writes plain tokens for good also releases the
+    /// drafter's rows; one that only times a plain token keeps them, since
+    /// its rounds resume with the taps its plain tokens keep.
     fn next_step_of_the_reply(
         &self,
         active_request: &mut Qwen3_5EngineRequest,
@@ -268,8 +340,8 @@ impl Qwen3_5EngineState {
         if drafting.emission_queue.is_empty() && !has_a_pending_token {
             return Ok(None);
         }
-        let wrote_plain_tokens = drafting.payoff.writes_plain_tokens();
-        let tokens_decided_by_the_last_step = if wrote_plain_tokens {
+        let closed_step_was_plain = drafting.payoff.has_stopped_rounds();
+        let tokens_decided_by_the_last_step = if closed_step_was_plain {
             1
         } else {
             std::mem::take(&mut drafting.tokens_decided_by_the_last_step)
@@ -279,15 +351,10 @@ impl Qwen3_5EngineState {
             tokens_decided_by_the_last_step,
             &model.reply_measurement.draft_round_costs,
         );
-        if next_reply_step == NextReplyStep::PlainToken && !wrote_plain_tokens {
-            tracing::info!(
-                break_even_tokens_a_round = ?model
-                    .reply_measurement
-                    .draft_round_costs
-                    .break_even_tokens_a_round(),
-                "the reply's draft rounds decided too few tokens to pay; it goes on plain"
-            );
-            drafting.session = DraftSession::new(
+        if next_reply_step == NextReplyStep::PlainToken && !closed_step_was_plain {
+            release_drafter_rows_if_plain_tokens_are_for_good(
+                model,
+                drafting,
                 target_token_choice_for(&active_request.sampling_strategy).keyed_seed,
             );
             if let Some(unrun_token_id) = drafting.emission_queue.pop_front() {
