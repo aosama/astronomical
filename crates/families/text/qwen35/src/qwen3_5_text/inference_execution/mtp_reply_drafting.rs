@@ -308,7 +308,7 @@ fn new_mtp_reply_drafting(
     active_request: &Qwen3_5EngineRequest,
     fallback_draft_count: usize,
 ) -> MtpReplyDrafting {
-    let adaptive_depth = match model.mtp_adaptive_depth_bounds() {
+    let mut adaptive_depth = match model.mtp_adaptive_depth_bounds() {
         Some((initial_depth, maximum_depth, true)) => {
             AdaptiveMtpDepthController::fixed(initial_depth.max(maximum_depth))
         }
@@ -317,6 +317,14 @@ fn new_mtp_reply_drafting(
         }
         None => AdaptiveMtpDepthController::fixed(fallback_draft_count),
     };
+    if let Some(latency_seed) = model
+        .reply_measurement
+        .mtp_depth_latency_seed
+        .borrow()
+        .as_ref()
+    {
+        adaptive_depth.apply_latency_seed(latency_seed);
+    }
     let context_copy = ContextCopyProposer::for_request(model, active_request);
     MtpReplyDrafting {
         session: None,
@@ -590,6 +598,9 @@ fn run_adaptive_mtp_round(
         round_milliseconds,
         chained_extension,
     );
+    if let Some(latency_seed) = drafting.adaptive_depth.export_latency_seed() {
+        *model.reply_measurement.mtp_depth_latency_seed.borrow_mut() = Some(latency_seed);
+    }
     drafting
         .context_copy
         .extend_committed(&round_outcome.reply_token_ids);

@@ -10,6 +10,8 @@
 
 use std::collections::VecDeque;
 
+use crate::qwen3_5_text::model::reply_stage_tally::MtpDepthLatencySeed;
+
 const COST_WINDOW_SIZE: usize = 8;
 const CALIBRATION_SAMPLES_PER_DEPTH: usize = 4;
 const INITIAL_ACCEPTANCE_PRIOR: f64 = 0.80;
@@ -89,6 +91,52 @@ impl AdaptiveMtpDepthController {
     #[must_use]
     pub(in crate::qwen3_5_text) const fn current_depth(&self) -> usize {
         self.current_depth
+    }
+
+    /// Seeds per-depth and ordinary-decode latency windows from a prior reply on
+    /// the same loaded model so this reply skips cold calibration while keeping
+    /// content-dependent acceptance probabilities fresh.
+    pub(in crate::qwen3_5_text) fn apply_latency_seed(&mut self, seed: &MtpDepthLatencySeed) {
+        if self.is_fixed || seed.per_depth_durations_ms.len() != self.max_depth {
+            return;
+        }
+        self.ordinary_step_durations_ms.clear();
+        for &duration_ms in &seed.ordinary_step_durations_ms {
+            push_bounded(
+                &mut self.ordinary_step_durations_ms,
+                duration_ms.max(MINIMUM_DURATION_MILLISECONDS),
+            );
+        }
+        for (depth_index, durations) in seed.per_depth_durations_ms.iter().enumerate() {
+            self.per_depth_durations_ms[depth_index].clear();
+            for &duration_ms in durations {
+                push_bounded(
+                    &mut self.per_depth_durations_ms[depth_index],
+                    duration_ms.max(MINIMUM_DURATION_MILLISECONDS),
+                );
+            }
+        }
+        if seed.preferred_depth >= 1 {
+            self.current_depth = seed.preferred_depth.clamp(1, self.max_depth);
+        }
+    }
+
+    /// Exports calibrated latency windows for seeding subsequent replies on the
+    /// same loaded model, or `None` while fixed or still calibrating.
+    #[must_use]
+    pub(in crate::qwen3_5_text) fn export_latency_seed(&self) -> Option<MtpDepthLatencySeed> {
+        if self.is_fixed || self.next_uncalibrated_depth().is_some() {
+            return None;
+        }
+        Some(MtpDepthLatencySeed {
+            ordinary_step_durations_ms: self.ordinary_step_durations_ms.iter().copied().collect(),
+            per_depth_durations_ms: self
+                .per_depth_durations_ms
+                .iter()
+                .map(|durations| durations.iter().copied().collect())
+                .collect(),
+            preferred_depth: self.current_depth,
+        })
     }
 
     /// True while MTP has parked to run ordinary 1-token decode during cooldown.

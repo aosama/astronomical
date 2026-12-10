@@ -87,6 +87,15 @@ pub struct ReplyStageTally {
     last_reply: Cell<Option<ReplyStageCounts>>,
 }
 
+/// Learned per-depth and ordinary-decode latency samples carried across replies
+/// on the same loaded model so subsequent turns skip cold calibration.
+#[derive(Clone, Debug, Default)]
+pub struct MtpDepthLatencySeed {
+    pub ordinary_step_durations_ms: Vec<f64>,
+    pub per_depth_durations_ms: Vec<Vec<f64>>,
+    pub preferred_depth: usize,
+}
+
 /// What measuring a reply needs from its model.
 #[derive(Debug, Default)]
 pub struct ReplyMeasurement {
@@ -99,6 +108,9 @@ pub struct ReplyMeasurement {
     /// What a plain token and a draft round cost, for a reply to tell
     /// whether its rounds pay.
     pub draft_round_costs: super::draft_round_costs::DraftRoundCosts,
+    /// Learned MTP round latencies carried across replies on the same loaded
+    /// model while keeping acceptance probabilities fresh per reply.
+    pub mtp_depth_latency_seed: std::cell::RefCell<Option<MtpDepthLatencySeed>>,
 }
 
 fn nanoseconds(duration: Duration) -> u64 {
