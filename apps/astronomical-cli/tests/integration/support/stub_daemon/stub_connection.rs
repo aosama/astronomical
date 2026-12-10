@@ -173,6 +173,7 @@ async fn answer_status(state: &StubDaemonState, protocol_writer: &mut StubConnec
         .send_daemon_response(&DaemonResponse::Status {
             worker_status: config.worker_status,
             ready_model_id: state.resident_model_id.clone(),
+            unloading_model_id: config.unloading_model_id.clone(),
             default_model_id: current_default_model_id,
             model_load_in_flight,
             request_progress_count: next_scripted_progress_count(

@@ -57,6 +57,12 @@ struct PopoverModelHeader: View {
     if let modelLoadInFlight = statusDocument.modelLoadInFlight {
       return modelLoadInFlight.headlineTitle
     }
+    if statusDocument.status == "unloading" {
+      if let unloadingModelIdentifier = statusDocument.unloadingModelIdentifier {
+        return "Unloading \(unloadingModelIdentifier)"
+      }
+      return "Unloading the model"
+    }
     if let readyModelIdentifier = statusDocument.readyModelIdentifier {
       return readyModelIdentifier
     }

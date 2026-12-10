@@ -104,6 +104,45 @@ async fn should_report_a_loading_worker_without_a_resident_model() {
 }
 
 #[tokio::test]
+async fn should_report_an_unloading_worker_without_a_resident_model() {
+    let test_directory = environment::fresh_test_directory("status", "unloading");
+    let socket_path = test_directory.join(SOCKET_FILE_NAME);
+    let stub_daemon_task = spawn_stub_daemon(
+        socket_path.clone(),
+        StubDaemonConfig {
+            worker_status: DaemonWorkerStatus::Unloading,
+            unloading_model_id: Some("test/local-chatter".to_owned()),
+            ..Default::default()
+        },
+    );
+    let mut stdout = Vec::new();
+    let mut status_dependencies = status_dependencies(vec![socket_path], &mut stdout);
+
+    let status_outcome = timeout(
+        TEST_TIMEOUT,
+        astronomical_cli::run_status(&mut status_dependencies),
+    )
+    .await
+    .expect("the status journey should finish inside the test timeout");
+    status_outcome.expect("the status journey should complete against the stub daemon");
+    let rendered_stdout = String::from_utf8_lossy(&stdout);
+    assert!(
+        rendered_stdout.contains("worker:   unloading"),
+        "an unloading worker should render the unloading line: {rendered_stdout:?}"
+    );
+    assert!(
+        rendered_stdout.contains("unloading: test/local-chatter"),
+        "the model being freed should be named: {rendered_stdout:?}"
+    );
+    assert!(
+        !rendered_stdout.contains("resident: test/local-chatter"),
+        "an unloading model is not resident: {rendered_stdout:?}"
+    );
+    stub_daemon_task.abort();
+    let _ = std::fs::remove_dir_all(&test_directory);
+}
+
+#[tokio::test]
 async fn should_report_an_unavailable_worker() {
     let test_directory = environment::fresh_test_directory("status", "unavailable");
     let socket_path = test_directory.join(SOCKET_FILE_NAME);

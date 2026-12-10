@@ -112,6 +112,7 @@ pub(crate) fn ready_idle_status_response(
     DaemonResponse::Status {
         worker_status: DaemonWorkerStatus::Ready,
         ready_model_id: Some(ready_model_id.to_owned()),
+        unloading_model_id: None,
         default_model_id: Some(default_model_id.to_owned()),
         model_load_in_flight: None,
         request_progress_count: 0,

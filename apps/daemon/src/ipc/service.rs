@@ -457,6 +457,7 @@ async fn answer_status(
     let status_response = DaemonResponse::Status {
         worker_status: health_snapshot.status.into(),
         ready_model_id: health_snapshot.ready_model_id,
+        unloading_model_id: health_snapshot.unloading_model_id,
         default_model_id: Some(effective_default_model_id(
             &generation_context.instance_paths,
         )),

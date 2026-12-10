@@ -56,6 +56,9 @@ pub enum WorkerHealthStatus {
     Loading,
     /// The worker is available for new requests.
     Ready,
+    /// The worker is being replaced so a loaded model can be freed. No model
+    /// is resident, and a request that arrives waits for the empty worker.
+    Unloading,
     /// The worker is absent or otherwise unavailable.
     Unavailable,
 }
@@ -65,6 +68,7 @@ impl From<WorkerHealthStatus> for DaemonWorkerStatus {
         match worker_health_status {
             WorkerHealthStatus::Loading => Self::Loading,
             WorkerHealthStatus::Ready => Self::Ready,
+            WorkerHealthStatus::Unloading => Self::Unloading,
             WorkerHealthStatus::Unavailable => Self::Unavailable,
         }
     }
@@ -77,6 +81,7 @@ impl WorkerHealthStatus {
         match self {
             Self::Loading => "loading",
             Self::Ready => "ready",
+            Self::Unloading => "unloading",
             Self::Unavailable => "unavailable",
         }
     }
@@ -85,6 +90,14 @@ impl WorkerHealthStatus {
     #[must_use]
     pub const fn is_ready(self) -> bool {
         matches!(self, Self::Ready)
+    }
+
+    /// Whether a request that arrives now should wait for this worker instead
+    /// of being refused. Worker start and model unload both replace the
+    /// worker; an unavailable worker is not coming back on its own.
+    #[must_use]
+    pub const fn is_transitioning(self) -> bool {
+        matches!(self, Self::Loading | Self::Unloading)
     }
 }
 
@@ -289,6 +302,9 @@ pub struct WorkerHealthSnapshot {
     pub activity: WorkerActivity,
     /// Exact worker-reported model identity when the worker is ready.
     pub ready_model_id: Option<String>,
+    /// The model being freed while the worker is replaced to unload it.
+    /// Set only while `status` is `Unloading`, and only when that model was known.
+    pub unloading_model_id: Option<String>,
     /// Worker-reported typed model capabilities when the worker is ready.
     pub ready_model_capabilities: Option<WorkerModelCapabilities>,
     /// Optional per-request progress for the currently active generation.
@@ -367,6 +383,7 @@ impl WorkerHealthSnapshot {
             status: WorkerHealthStatus::Ready,
             activity: WorkerActivity::Idle,
             ready_model_id: Some(model_id),
+            unloading_model_id: None,
             ready_model_capabilities: Some(capabilities.into()),
             active_request_progress: None,
             expert_memory_mode: None,
@@ -449,6 +466,7 @@ impl WorkerHealthSnapshot {
             status: WorkerHealthStatus::Ready,
             activity: WorkerActivity::Idle,
             ready_model_id: None,
+            unloading_model_id: None,
             ready_model_capabilities: None,
             active_request_progress: None,
             expert_memory_mode: None,
@@ -484,6 +502,7 @@ impl WorkerHealthSnapshot {
             status,
             activity: WorkerActivity::Idle,
             ready_model_id: None,
+            unloading_model_id: None,
             ready_model_capabilities: None,
             active_request_progress: None,
             expert_memory_mode: None,
@@ -520,5 +539,52 @@ impl WorkerHealthSnapshot {
     ) -> Self {
         self.worker_runtime_feature_configuration = Some(worker_runtime_feature_configuration);
         self
+    }
+
+    /// Builds the snapshot published while a loaded model is being freed by
+    /// replacing the worker. Nothing is resident. The model being freed is
+    /// named when it was known. The memory ceilings and the latest memory
+    /// reading stay, so status does not flash empty while the empty worker
+    /// acknowledges.
+    #[must_use]
+    pub const fn unloading_model_with_memory_limits(
+        unloading_model_id: Option<String>,
+        machine_mlx_memory_ceiling_bytes: u64,
+        mlx_memory_ceiling_bytes: u64,
+        minimum_mlx_memory_ceiling_bytes: u64,
+        wired_residency_budget_bytes: Option<u64>,
+        latest_mlx_memory_snapshot: Option<ipc_protocol::WorkerMlxMemorySnapshot>,
+    ) -> Self {
+        Self {
+            status: WorkerHealthStatus::Unloading,
+            activity: WorkerActivity::Idle,
+            ready_model_id: None,
+            unloading_model_id,
+            ready_model_capabilities: None,
+            active_request_progress: None,
+            expert_memory_mode: None,
+            neural_engine_prefill: None,
+            draft_model: None,
+            custom_metal_kernels: None,
+            prompt_processing_chunk: None,
+            last_reply_drafting: None,
+            session_drafting: ipc_protocol::RequestDraftingStatistics::NONE,
+            last_reply_peak_mlx_memory_bytes: None,
+            model_load_in_flight: None,
+            request_progress_count: 0,
+            expert_residency: None,
+            worker_runtime_feature_configuration: None,
+            astro_ssd_prompt_cache_stats: None,
+            expert_streaming_observatory: expert_streaming::ExpertStreamingObservatory::empty(),
+            latest_mlx_memory_snapshot,
+            machine_mlx_memory_ceiling_bytes,
+            wired_residency_budget_bytes,
+            minimum_mlx_memory_ceiling_bytes,
+            pending_configuration_generation: None,
+            pending_astro_ssd_prompt_cache_clear: None,
+            mlx_memory_limit_error: None,
+            mlx_memory_ceiling_bytes,
+            serving_session: ServingSessionSnapshot::empty(),
+        }
     }
 }

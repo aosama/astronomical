@@ -177,6 +177,8 @@ struct DaemonStatusDocument: Codable, Equatable {
   let configuration: ConfigurationStatusDocument?
   let readyModelIdentifier: String?
   let readyModelSizeBytes: UInt64?
+  // The model being freed while the worker is replaced to unload it.
+  let unloadingModelIdentifier: String?
   let progress: Progress?
   // Which model is loading. Separate from `progress` because a load runs while
   // no request is active, and the status can read "ready" throughout a model swap.
@@ -226,6 +228,7 @@ struct DaemonStatusDocument: Codable, Equatable {
     case application, status, activity, progress, configuration
     case readyModelIdentifier = "ready_model_id"
     case readyModelSizeBytes = "ready_model_size_bytes"
+    case unloadingModelIdentifier = "unloading_model_id"
     case modelLoadInFlight = "model_load_in_flight"
     case neuralEnginePrefill = "neural_engine_prefill"
     case expertMemoryMode = "expert_memory_mode"
@@ -257,6 +260,8 @@ struct DaemonStatusDocument: Codable, Equatable {
     )
     readyModelIdentifier = try container.decodeIfPresent(String.self, forKey: .readyModelIdentifier)
     readyModelSizeBytes = try container.decodeIfPresent(UInt64.self, forKey: .readyModelSizeBytes)
+    unloadingModelIdentifier = try container.decodeIfPresent(
+      String.self, forKey: .unloadingModelIdentifier)
     progress = try container.decodeIfPresent(Progress.self, forKey: .progress)
     modelLoadInFlight = try container.decodeIfPresent(
       ModelLoadInFlight.self, forKey: .modelLoadInFlight)
@@ -325,6 +330,7 @@ struct DaemonStatusDocument: Codable, Equatable {
     configuration: ConfigurationStatusDocument? = nil,
     readyModelIdentifier: String?,
     readyModelSizeBytes: UInt64? = nil,
+    unloadingModelIdentifier: String? = nil,
     progress: Progress?,
     modelLoadInFlight: ModelLoadInFlight? = nil,
     neuralEnginePrefill: NeuralEnginePrefill? = nil,
@@ -351,6 +357,7 @@ struct DaemonStatusDocument: Codable, Equatable {
     self.configuration = configuration
     self.readyModelIdentifier = readyModelIdentifier
     self.readyModelSizeBytes = readyModelSizeBytes
+    self.unloadingModelIdentifier = unloadingModelIdentifier
     self.progress = progress
     self.modelLoadInFlight = modelLoadInFlight
     self.neuralEnginePrefill = neuralEnginePrefill

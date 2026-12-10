@@ -257,7 +257,8 @@ body[data-application-channel="development"] #application-channel { color: var(-
 }
 .status-primary { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .status-star { flex: 0 0 auto; width: 10px; height: 10px; color: var(--line-strong); transition: color 200ms ease; }
-.status-header.loading .status-star {
+.status-header.loading .status-star,
+.status-header.unloading .status-star {
     color: var(--accent);
     opacity: 0.55;
     animation: star-pulse 1.8s ease-in-out infinite;

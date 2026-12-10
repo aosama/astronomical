@@ -96,6 +96,9 @@ final class MenuBarGlyphTests: XCTestCase {
       try statusDocument(status: "loading", activity: "idle", readyModel: "moe", expertMemoryMode: "paged")
         .menuBarGlyphState, .idle)
     XCTAssertEqual(
+      try statusDocument(status: "unloading", activity: "idle", readyModel: nil, expertMemoryMode: nil)
+        .menuBarGlyphState, .idle)
+    XCTAssertEqual(
       try statusDocument(status: "ready", activity: "generating", readyModel: nil, expertMemoryMode: nil)
         .menuBarGlyphState, .idle)
     XCTAssertEqual(DaemonStatusDocument.unavailable.menuBarGlyphState, .idle)
@@ -118,6 +121,16 @@ final class MenuBarGlyphTests: XCTestCase {
     XCTAssertEqual(
       makeMenuBarGlyphImage(MenuBarGlyph(state: .loadingModel)).accessibilityDescription,
       "Astronomical, loading a model")
+  }
+
+  func test_should_keep_the_idle_plate_while_unloading() throws {
+    let statusDocument = try JSONDecoder().decode(
+      DaemonStatusDocument.self,
+      from: Data(#"{"status":"unloading","activity":"idle","unloading_model_id":"freed-model"}"#.utf8)
+    )
+
+    XCTAssertEqual(statusDocument.menuBarGlyphState, .idle)
+    XCTAssertNil(statusDocument.menuBarGlyphCompletedProgressStepCount)
   }
 
   func test_should_render_every_glyph_as_a_distinct_template_image() throws {
