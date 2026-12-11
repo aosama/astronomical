@@ -11,7 +11,6 @@ const LIBRARY_DOWNLOAD_URL = "/v1/library/download";
 // fetch error.
 const LIBRARY_CATALOG_TIMEOUT_MILLIS = 10_000;
 const DOWNLOAD_MODELS_STATUS_URL = "/v1/status";
-const LIBRARY_REVEAL_URL = "/v1/library/reveal";
 // Schema 5 names every model by its model ID alone; the display name, short
 // name and version label are gone, so every catalog row is one model.
 const LIBRARY_CATALOG_SCHEMA_VERSION = 5;
@@ -636,22 +635,6 @@ async function refetchDownloadModelsCatalogDocument(nowMillis = Date.now()) {
     if (downloadModelsServingCeilingBytes === null || isCeilingStale) {
         await refreshDownloadModelsServingCeiling();
         downloadModelsServingCeilingReadAtMillis = nowMillis;
-    }
-}
-
-// The page names the model, never a path: the daemon resolves the folder from
-// its own discovery and download state and asks Finder to select it. Returns
-// whether Finder accepted the request.
-async function revealDownloadModelsModelInFinder(huggingfaceId) {
-    try {
-        const revealResponse = await fetch(LIBRARY_REVEAL_URL, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ huggingface_id: huggingfaceId })
-        });
-        return revealResponse.ok;
-    } catch {
-        return false;
     }
 }
 

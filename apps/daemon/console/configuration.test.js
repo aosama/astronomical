@@ -596,3 +596,46 @@ test("should_filter_and_sort_installed_models_in_the_full_width_table", () => {
     vm.runInContext('configurationEditorState.installedSearchQuery = ""; toggleInstalledModelsSort("name"); toggleInstalledModelsSort("name");', tuningContext);
     assert.deepEqual(renderedNames(), ["Beta-8bit", "Alpha-4bit"], "second click reverses alphabetical sort");
 });
+
+test("should_show_a_finder_button_on_every_installed_model_row_and_no_folder_path", () => {
+    const { tuningContext, elementsById } = createTuningPageContext(
+        baseDocument,
+        [
+            { id: "Alpha-4bit", servesChat: true },
+            { id: "Hand-placed", servesChat: false },
+        ]
+    );
+    vm.runInContext("renderTuningPage();", tuningContext);
+    const tuningList = elementsById.get("tuning-list");
+    const finderButtons = findElementsByClass(tuningList, "models-row-btn")
+        .filter((button) => button.textContent === "Show in Finder");
+    const folderPathElements = findElementsByClass(tuningList, "models-folder-path");
+
+    assert.equal(finderButtons.length, 2, "every installed model offers Show in Finder");
+    assert.equal(folderPathElements.length, 0, "the table never shows the folder path itself");
+});
+
+test("should_offer_show_in_finder_in_the_drawer_for_a_model_the_catalog_does_not_list", () => {
+    const { tuningContext, elementsById } = createTuningPageContext(
+        baseDocument,
+        [{ id: "Hand-placed", servesChat: true }]
+    );
+    let revealedIdentity = null;
+    // The drawer gates its finder button on the reveal helper being present; the
+    // tuning context does not load download-models.js, so stand in for it.
+    tuningContext.revealDownloadModelsModelInFinder = async (modelIdentity) => {
+        revealedIdentity = modelIdentity;
+        return true;
+    };
+    vm.runInContext('openModelsConfigurationDrawer("Hand-placed")', tuningContext);
+    const finderButton = findElementsByClass(elementsById.get("tuning-detail"), "models-detail-actions")
+        .flatMap((actionsRow) => actionsRow.children)
+        .find((button) => button.textContent === "Show in Finder");
+
+    assert.ok(finderButton, "a model the catalog does not list still offers Show in Finder");
+    finderButton.click();
+    // The identity object is built inside the vm, so round-trip it through JSON
+    // to compare it against a value from this realm.
+    assert.deepEqual(JSON.parse(JSON.stringify(revealedIdentity)), { huggingfaceId: "", modelId: "Hand-placed" },
+        "the drawer reveals by model ID when there is no catalog row");
+});

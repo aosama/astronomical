@@ -78,9 +78,12 @@ function buildInstalledModelActions(entry, catalogRow) {
         setTimeout(() => { copyButton.textContent = "Copy ID"; }, 1400);
     });
     actionsRow.append(copyButton);
-    if (catalogRow && typeof revealDownloadModelsModelInFinder === "function") {
+    if (typeof revealDownloadModelsModelInFinder === "function") {
         const finderButton = configurationButton("Show in Finder", "button-secondary", async () => {
-            const revealed = await revealDownloadModelsModelInFinder(catalogRow.huggingfaceId);
+            const revealed = await revealDownloadModelsModelInFinder({
+                huggingfaceId: catalogRow ? catalogRow.huggingfaceId : "",
+                modelId: entry.id,
+            });
             if (!revealed) { finderButton.textContent = "Could not open Finder"; }
         });
         actionsRow.append(finderButton);

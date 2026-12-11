@@ -358,6 +358,66 @@ test("should_say_finder_could_not_open_when_the_daemon_refuses_the_reveal", ASYN
     assert.equal(revealButton.textContent, "Could not open Finder");
 });
 
+test("should_reveal_a_model_the_catalog_does_not_list_by_its_model_id", ASYNC_TEST_OPTIONS, async () => {
+    const scriptContext = createDownloadModelsContext();
+    let revealRequest = null;
+    scriptContext.fetch = async (_url, request) => {
+        revealRequest = JSON.parse(request.body);
+        return { ok: true, status: 204 };
+    };
+
+    const revealed = await vm.runInContext(
+        'revealDownloadModelsModelInFinder({ modelId: "hand-placed-model" })',
+        scriptContext
+    );
+
+    assert.equal(revealed, true);
+    assert.deepEqual(revealRequest, { model_id: "hand-placed-model" });
+});
+
+test("should_reveal_by_the_identities_the_page_knows", ASYNC_TEST_OPTIONS, async () => {
+    const scriptContext = createDownloadModelsContext();
+    const revealRequests = [];
+    scriptContext.fetch = async (_url, request) => {
+        revealRequests.push(JSON.parse(request.body));
+        return { ok: true, status: 204 };
+    };
+
+    // A catalog model travels by both identities, so discovery can match either.
+    assert.equal(await vm.runInContext(
+        'revealDownloadModelsModelInFinder({ huggingfaceId: "astronomical-test/example-qwen", modelId: "example-qwen" })',
+        scriptContext
+    ), true);
+    assert.deepEqual(revealRequests[0], {
+        huggingface_id: "astronomical-test/example-qwen",
+        model_id: "example-qwen",
+    });
+
+    // A local-folder model has no Hugging Face identity; the empty one is dropped
+    // so the request names only the model ID.
+    assert.equal(await vm.runInContext(
+        'revealDownloadModelsModelInFinder({ huggingfaceId: "", modelId: "hand-placed-model" })',
+        scriptContext
+    ), true);
+    assert.deepEqual(revealRequests[1], { model_id: "hand-placed-model" });
+});
+
+test("should_not_ask_the_daemon_when_the_reveal_names_no_identity", ASYNC_TEST_OPTIONS, async () => {
+    const scriptContext = createDownloadModelsContext();
+    let revealRequestCount = 0;
+    scriptContext.fetch = async () => {
+        revealRequestCount += 1;
+        return { ok: true, status: 204 };
+    };
+
+    assert.equal(await vm.runInContext('revealDownloadModelsModelInFinder({})', scriptContext), false);
+    assert.equal(
+        await vm.runInContext('revealDownloadModelsModelInFinder({ huggingfaceId: "", modelId: "" })', scriptContext),
+        false
+    );
+    assert.equal(revealRequestCount, 0, "a reveal with no identity never reaches the daemon");
+});
+
 test("should_keep_the_show_in_finder_label_when_finder_opens", ASYNC_TEST_OPTIONS, async () => {
     const scriptContext = createDownloadModelsContext();
     scriptContext.document = createDownloadModelsDocument();
