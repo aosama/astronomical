@@ -40,6 +40,10 @@ fn identity_4x4_fp16() -> Vec<u16> {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_share_weights_and_ml_state_across_multifunction_package() -> Result<(), Box<dyn Error>> {
     let shared_identity = identity_4x4_fp16();
     let mut multi = MilMultiFunctionProgram::new();
@@ -146,6 +150,10 @@ fn build_slice_update_function(
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_update_state_slots_in_place_with_slice_update() -> Result<(), Box<dyn Error>> {
     let mut multi = MilMultiFunctionProgram::new();
     let prompt_graph = build_slice_update_function(multi.start_function(), 2, 6, 3)?;
@@ -202,6 +210,10 @@ fn should_update_state_slots_in_place_with_slice_update() -> Result<(), Box<dyn 
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_update_slot_major_kv_state_at_arbitrary_odd_offsets_on_core_ml()
 -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;
@@ -242,6 +254,10 @@ fn should_update_slot_major_kv_state_at_arbitrary_odd_offsets_on_core_ml()
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_chain_two_programs_through_one_shared_iosurface_without_copying()
 -> Result<(), Box<dyn Error>> {
     let directory = tempfile::tempdir()?;

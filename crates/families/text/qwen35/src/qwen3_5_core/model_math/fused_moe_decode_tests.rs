@@ -19,6 +19,7 @@ fn should_classify_mlx_qmv_fast_layout_for_qwen4_and_flash_next_shapes() {
 
 #[test]
 #[serial_test::file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_prove_fused_moe_decode_matches_composed_on_gpu() {
     let runtime = runtime_integration::MlxRuntime::initialize(
         runtime_integration::MlxMemoryLimits::new(2 * 1_073_741_824, 256 * 1024 * 1024).unwrap(),
@@ -31,6 +32,7 @@ fn should_prove_fused_moe_decode_matches_composed_on_gpu() {
 
 #[test]
 #[serial_test::file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_match_precomputed_slots_and_reject_invalid_geometry_on_gpu() {
     use super::super::fused_moe_decode_proof::{
         build_synthetic_moe_layer_for_tests, deterministic_bf16,
