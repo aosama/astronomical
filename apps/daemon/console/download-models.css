@@ -197,9 +197,7 @@
    turns when the details open. */
 .download-models-row-name::before { content: ""; flex: 0 0 auto; width: 7px; height: 7px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); transition: transform 120ms ease; }
 .download-models-row-name[aria-expanded="true"]::before { transform: rotate(45deg); }
-.download-models-row-summary, .download-models-row-abilities { margin: 0; padding-left: 19px; }
-.download-models-row-summary { color: var(--ink-2); font-size: var(--text-md); }
-.download-models-row-abilities { color: var(--ink-3); font-size: var(--text-xs); }
+.download-models-row-abilities { margin: 0; padding-left: 19px; color: var(--ink-3); font-size: var(--text-xs); }
 .download-models-row-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
 .download-models-row-fit { width: 204px; display: flex; }
 .download-models-row-action { width: 168px; display: flex; justify-content: flex-end; }
@@ -246,10 +244,9 @@
 .download-models-suggestion-reason { flex: 1; margin: 0; color: var(--ink-2); font-size: var(--text-md); }
 .download-models-suggestion-card .button, .download-models-suggestion-card .download-models-row-status { align-self: flex-start; margin-top: 6px; }
 
-/* Details: the long description on the left, the technical facts on the right */
+/* Details: the fit explanation on the left, the technical facts on the right */
 .download-models-row-details { display: flex; flex-wrap: wrap; gap: 20px 48px; padding: 20px 22px 24px 41px; background: var(--sunk); border-top: 1px solid var(--line); }
 .download-models-row-prose, .download-models-row-facts { display: flex; flex-direction: column; gap: 12px; flex: 1 1 360px; min-width: 0; }
-.download-models-row-description { margin: 0; color: var(--ink); font-size: var(--text-md); }
 .download-models-row-fit-explanation { margin: 0; color: var(--ink-2); font-size: var(--text-sm); }
 .download-models-fact-list { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 20px; font-size: var(--text-sm); }
 .download-models-fact-list dt { color: var(--ink-3); }

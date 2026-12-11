@@ -21,17 +21,4 @@ fn should_offer_the_ornith_122b_as_a_model_that_sees_pictures() {
     let selection = ornith_122b_entry.download_path_selection();
     assert!(selection.includes("preprocessor_config.json"));
     assert!(selection.includes("processor_config.json"));
-    for shown_text in [ornith_122b_entry.summary(), ornith_122b_entry.description()] {
-        let shown_text = shown_text
-            .expect("the 122B entry should have a summary and a description")
-            .to_lowercase();
-        assert!(
-            !shown_text.contains("text only"),
-            "the 122B entry should not describe a vision-capable model as text only"
-        );
-        assert!(
-            shown_text.contains("pictures"),
-            "the 122B entry should say it reads pictures"
-        );
-    }
 }

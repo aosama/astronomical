@@ -11,11 +11,10 @@ use serde_json::{Value, json};
 
 use super::{
     DownloadCatalogCapabilitiesDocument, DownloadCatalogEntryDocument, DownloadCatalogError,
-    DownloadCatalogFamily, DownloadCatalogRole, MAXIMUM_DESCRIPTION_BYTES,
-    MAXIMUM_DOWNLOAD_CATALOG_BYTES, MAXIMUM_DOWNLOAD_CATALOG_ENTRY_COUNT,
-    MAXIMUM_JAVASCRIPT_SAFE_INTEGER, MAXIMUM_QUANTIZATION_LABEL_BYTES,
-    MAXIMUM_UPSTREAM_LICENSE_BYTES, SeenEntryIdentities, parse_and_shape_check_document,
-    parse_catalog_entry, parse_entry_capabilities, parse_optional_entry_description,
+    DownloadCatalogFamily, DownloadCatalogRole, MAXIMUM_DOWNLOAD_CATALOG_BYTES,
+    MAXIMUM_DOWNLOAD_CATALOG_ENTRY_COUNT, MAXIMUM_JAVASCRIPT_SAFE_INTEGER,
+    MAXIMUM_QUANTIZATION_LABEL_BYTES, MAXIMUM_UPSTREAM_LICENSE_BYTES, SeenEntryIdentities,
+    parse_and_shape_check_document, parse_catalog_entry, parse_entry_capabilities,
     parse_optional_entry_quantization_label, parse_optional_entry_upstream_license,
     validate_entry_identity, validate_entry_memory_footprint, validate_entry_size_and_visibility,
 };
@@ -60,7 +59,7 @@ pub(super) fn empty_get_started_role_names() -> BTreeSet<&'static str> {
 /// Trailing JSON whitespace is legal, so a document padded with spaces to an
 /// exact byte size still parses — making the byte bound directly testable.
 fn catalog_document_padded_to_byte_size(total_byte_size: usize) -> String {
-    let unpadded_catalog_document = r#"{"schema_version":5,"entries":[]}"#;
+    let unpadded_catalog_document = r#"{"schema_version":6,"entries":[]}"#;
     let padding_byte_count = total_byte_size - unpadded_catalog_document.len();
     format!(
         "{unpadded_catalog_document}{}",
@@ -81,7 +80,7 @@ fn catalog_document_with_entry_count(entry_count: usize) -> String {
             "public": true,
         }));
     }
-    json!({"schema_version": 5, "entries": entry_values}).to_string()
+    json!({"schema_version": 6, "entries": entry_values}).to_string()
 }
 
 #[test]
@@ -333,45 +332,6 @@ fn should_accept_capabilities_with_any_single_badge() {
 }
 
 #[test]
-fn should_accept_descriptions_at_the_exact_description_boundary() {
-    let absent_description = baseline_entry_document_unchanged();
-    let whitespace_only = entry_document_with(&[("description", json!("   "))]);
-    let at_byte_bound =
-        entry_document_with(&[("description", json!("d".repeat(MAXIMUM_DESCRIPTION_BYTES)))]);
-
-    assert!(matches!(
-        parse_optional_entry_description(&absent_description, 0),
-        Ok(None)
-    ));
-    assert!(matches!(
-        parse_optional_entry_description(&whitespace_only, 0),
-        Ok(None)
-    ));
-    assert_eq!(
-        parse_optional_entry_description(&at_byte_bound, 0).unwrap(),
-        Some("d".repeat(MAXIMUM_DESCRIPTION_BYTES))
-    );
-}
-
-#[test]
-fn should_reject_descriptions_beyond_the_bound_or_with_control_characters() {
-    let beyond_byte_bound = entry_document_with(&[(
-        "description",
-        json!("d".repeat(MAXIMUM_DESCRIPTION_BYTES + 1)),
-    )]);
-    let with_control_character = entry_document_with(&[("description", json!("Bad\nDescription"))]);
-
-    assert!(matches!(
-        parse_optional_entry_description(&beyond_byte_bound, 2),
-        Err(DownloadCatalogError::InvalidDescription { entry_index: 2 })
-    ));
-    assert!(matches!(
-        parse_optional_entry_description(&with_control_character, 0),
-        Err(DownloadCatalogError::InvalidDescription { .. })
-    ));
-}
-
-#[test]
 fn should_accept_quantization_labels_at_the_exact_label_boundary() {
     let absent_label = baseline_entry_document_unchanged();
     let whitespace_only = entry_document_with(&[("quantization_label", json!("  "))]);
@@ -457,7 +417,6 @@ fn should_reject_upstream_licenses_beyond_the_bound_or_with_control_characters()
 #[test]
 fn should_parse_a_complete_entry_into_the_public_entry_type() {
     let complete_entry = entry_document_with(&[
-        ("description", json!("A complete fictional entry")),
         (
             "capabilities",
             json!({"supports_reasoning": true, "context_window": 8192}),
@@ -486,10 +445,6 @@ fn should_parse_a_complete_entry_into_the_public_entry_type() {
         DownloadCatalogFamily::named("qwen3_5")
     );
     assert_eq!(catalog_entry.approximate_size_bytes(), 4_000_000_000);
-    assert_eq!(
-        catalog_entry.description(),
-        Some("A complete fictional entry")
-    );
     assert_eq!(catalog_entry.role(), DownloadCatalogRole::Chat);
     assert!(catalog_entry.capabilities().supports_reasoning);
     assert_eq!(catalog_entry.capabilities().context_window, Some(8192));
@@ -501,11 +456,10 @@ fn should_parse_a_complete_entry_into_the_public_entry_type() {
 }
 
 #[test]
-fn should_report_identity_failures_before_size_description_and_capability_failures() {
+fn should_report_identity_failures_before_size_and_capability_failures() {
     let multi_invalid_entry = entry_document_with(&[
         ("huggingface_id", json!("single-component")),
         ("approximate_size_bytes", json!(0)),
-        ("description", json!("Bad\nDescription")),
         ("capabilities", json!({})),
     ]);
 
@@ -519,26 +473,6 @@ fn should_report_identity_failures_before_size_description_and_capability_failur
     assert!(matches!(
         outcome,
         Err(DownloadCatalogError::InvalidHuggingFaceId { .. })
-    ));
-}
-
-#[test]
-fn should_report_description_failures_before_capability_failures() {
-    let invalid_description_with_badgeless_capabilities = entry_document_with(&[
-        ("description", json!("Bad\nDescription")),
-        ("capabilities", json!({})),
-    ]);
-
-    let outcome = parse_catalog_entry(
-        invalid_description_with_badgeless_capabilities,
-        0,
-        &mut empty_seen_identities(),
-        &mut empty_get_started_role_names(),
-    );
-
-    assert!(matches!(
-        outcome,
-        Err(DownloadCatalogError::InvalidDescription { .. })
     ));
 }
 
@@ -630,7 +564,7 @@ fn should_refuse_an_entry_that_still_carries_measured_speed() {
     let mut catalog_entry = baseline_entry_document();
     catalog_entry["measured_speed"] = json!({"tokens_per_second": {}});
     let catalog_json = json!({
-        "schema_version": 5,
+        "schema_version": 6,
         "entries": [catalog_entry]
     })
     .to_string();

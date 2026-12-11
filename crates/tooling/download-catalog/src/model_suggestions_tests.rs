@@ -93,7 +93,7 @@ fn suggestion_catalog_with(
             catalog_entry(model_name, &entry_fields)
         })
         .collect();
-    DownloadCatalog::parse_json(&json!({"schema_version": 5, "entries": entry_values}).to_string())
+    DownloadCatalog::parse_json(&json!({"schema_version": 6, "entries": entry_values}).to_string())
         .expect("the suggestion catalog should parse")
 }
 

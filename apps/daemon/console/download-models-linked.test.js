@@ -22,7 +22,7 @@ function renderModelsPageOpenedOn(linkedModelId, catalogEntries) {
     const scriptContext = createDownloadModelsContext();
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
-    scriptContext.catalogDocument = { schema_version: 5, entries: catalogEntries };
+    scriptContext.catalogDocument = { schema_version: 6, entries: catalogEntries };
     scriptContext.linkedModelId = linkedModelId;
     vm.runInContext(
         `downloadModelsCatalogDocument = catalogDocument;
@@ -57,16 +57,13 @@ test("should_ignore_an_address_without_a_usable_model_name", () => {
 test("should_put_a_linked_catalog_model_at_the_top_with_its_own_get_button", () => {
     const catalogContainer = renderModelsPageOpenedOn("Example-Org/Linked-9B-4bit", [
         validCatalogEntry({ huggingface_id: "example-org/other-2b" }),
-        validCatalogEntry({
-            huggingface_id: "example-org/linked-9b-4bit",
-            summary: "A quick everyday assistant."
-        })
+        validCatalogEntry({ huggingface_id: "example-org/linked-9b-4bit" })
     ]);
 
     assert.deepEqual(textsOfClass(catalogContainer, "download-models-linked-title"), ["You opened linked-9b-4bit"]);
     assert.deepEqual(
         textsOfClass(catalogContainer, "download-models-linked-lede"),
-        ["A quick everyday assistant. It downloads once, then runs entirely on this Mac."]
+        ["It downloads once, then runs entirely on this Mac."]
     );
     const linkedSection = findRenderedElementsByClass(catalogContainer, "download-models-linked")[0];
     const getButtons = findRenderedElementsByClass(linkedSection, "download-models-download-button");
@@ -78,14 +75,13 @@ test("should_say_a_linked_model_is_already_on_this_mac_and_offer_no_download", (
     const catalogContainer = renderModelsPageOpenedOn("example-org/linked-9b-4bit", [
         validCatalogEntry({
             huggingface_id: "example-org/linked-9b-4bit",
-            summary: "A quick everyday assistant.",
             ready_on_this_mac: true
         })
     ]);
 
     assert.deepEqual(
         textsOfClass(catalogContainer, "download-models-linked-lede"),
-        ["A quick everyday assistant. It is already on this Mac."]
+        ["It is already on this Mac."]
     );
     const linkedSection = findRenderedElementsByClass(catalogContainer, "download-models-linked")[0];
     assert.equal(findRenderedElementsByClass(linkedSection, "download-models-download-button").length, 0);

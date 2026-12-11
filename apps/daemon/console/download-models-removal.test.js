@@ -19,7 +19,7 @@ function renderMoreModels(catalogEntries, removalNotice = null, confirmingModelI
     const scriptContext = createDownloadModelsContext();
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
-    scriptContext.catalogDocument = { schema_version: 5, entries: catalogEntries };
+    scriptContext.catalogDocument = { schema_version: 6, entries: catalogEntries };
     scriptContext.removalNoticeForTest = removalNotice;
     scriptContext.confirmingModelIdForTest = confirmingModelId;
     scriptContext.inFlightModelIdForTest = inFlightModelId;
@@ -209,7 +209,7 @@ test("should_redraw_the_card_when_only_the_removal_question_opens_in_a_page_alre
     const scriptContext = createDownloadModelsContext();
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
-    scriptContext.catalogDocument = { schema_version: 5, entries: [validCatalogEntry(DOWNLOADED_BY_DOWNLOAD_MODELS)] };
+    scriptContext.catalogDocument = { schema_version: 6, entries: [validCatalogEntry(DOWNLOADED_BY_DOWNLOAD_MODELS)] };
     vm.runInContext(
         `
          downloadModelsCatalogDocument = catalogDocument;
@@ -258,7 +258,7 @@ test("should_show_a_disabled_moving_button_while_the_removal_runs", () => {
 test("should_send_one_request_when_move_to_trash_is_clicked_twice", async () => {
     const scriptContext = createDownloadModelsContext();
     scriptContext.document = createDownloadModelsDocument();
-    scriptContext.catalogDocument = { schema_version: 5, entries: [validCatalogEntry(DOWNLOADED_BY_DOWNLOAD_MODELS)] };
+    scriptContext.catalogDocument = { schema_version: 6, entries: [validCatalogEntry(DOWNLOADED_BY_DOWNLOAD_MODELS)] };
     let removalRequestCount = 0;
     let answerRemoval;
     scriptContext.fetch = async (requestUrl) => {
@@ -285,7 +285,7 @@ test("should_describe_both_answers_by_the_question_and_focus_keep_when_asked", a
     const scriptContext = createDownloadModelsContext();
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
-    scriptContext.catalogDocument = { schema_version: 5, entries: [validCatalogEntry(DOWNLOADED_BY_DOWNLOAD_MODELS)] };
+    scriptContext.catalogDocument = { schema_version: 6, entries: [validCatalogEntry(DOWNLOADED_BY_DOWNLOAD_MODELS)] };
     vm.runInContext(
         `
          downloadModelsCatalogDocument = catalogDocument;
@@ -319,7 +319,7 @@ test("should_show_download_progress_rather_than_an_older_removal_notice", () => 
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
     scriptContext.catalogDocument = {
-        schema_version: 5,
+        schema_version: 6,
         entries: [validCatalogEntry({ ...DOWNLOADED_BY_DOWNLOAD_MODELS, ready_on_this_mac: false, removable_from_disk: false })]
     };
     vm.runInContext(
@@ -343,7 +343,7 @@ function renderWithState(catalogEntries, stateScript) {
     const scriptContext = createDownloadModelsContext();
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
-    scriptContext.catalogDocument = { schema_version: 5, entries: catalogEntries };
+    scriptContext.catalogDocument = { schema_version: 6, entries: catalogEntries };
     vm.runInContext(
         `
          downloadModelsCatalogDocument = catalogDocument;
@@ -444,10 +444,10 @@ test("should_focus_the_download_button_after_the_model_moves_to_the_trash", asyn
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
     const removedEntry = validCatalogEntry({ ...DOWNLOADED_BY_DOWNLOAD_MODELS, ready_on_this_mac: false, removable_from_disk: false });
-    scriptContext.catalogDocument = { schema_version: 5, entries: [validCatalogEntry(DOWNLOADED_BY_DOWNLOAD_MODELS)] };
+    scriptContext.catalogDocument = { schema_version: 6, entries: [validCatalogEntry(DOWNLOADED_BY_DOWNLOAD_MODELS)] };
     scriptContext.fetch = async (requestUrl) => requestUrl === "/v1/library/remove"
         ? { ok: true, json: async () => ({ status: "removed" }) }
-        : { ok: true, json: async () => ({ schema_version: 5, entries: [removedEntry] }) };
+        : { ok: true, json: async () => ({ schema_version: 6, entries: [removedEntry] }) };
     vm.runInContext(
         `
          downloadModelsCatalogDocument = catalogDocument;
@@ -467,7 +467,7 @@ test("should_focus_the_download_button_after_the_model_moves_to_the_trash", asyn
 test("should_finish_the_removal_when_the_catalog_refetch_fails", async () => {
     const scriptContext = createDownloadModelsContext();
     scriptContext.document = createDownloadModelsDocument();
-    scriptContext.catalogDocument = { schema_version: 5, entries: [validCatalogEntry(DOWNLOADED_BY_DOWNLOAD_MODELS)] };
+    scriptContext.catalogDocument = { schema_version: 6, entries: [validCatalogEntry(DOWNLOADED_BY_DOWNLOAD_MODELS)] };
     scriptContext.fetch = async (requestUrl) => {
         if (requestUrl === "/v1/library/remove") return { ok: true, json: async () => ({ status: "removed" }) };
         throw new Error("offline");

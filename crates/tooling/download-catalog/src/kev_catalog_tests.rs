@@ -28,20 +28,6 @@ fn should_ship_kev_as_a_decision_model_with_its_head_settings_and_limits() {
     assert!(!selection.includes("vocab.json"));
 }
 
-/// The description states the limits a person meets: the state's token
-/// budget, and that a longer text is refused rather than cut.
-#[test]
-fn should_state_kevs_token_limit_and_that_a_longer_text_is_refused() {
-    let download_catalog =
-        DownloadCatalog::load_bundled().expect("the shipped bundled catalog should parse");
-    let description = shipped_entry(&download_catalog, KEV_HUGGINGFACE_ID)
-        .description()
-        .expect("the Kev entry should state its limits");
-
-    assert!(description.contains("65,536 tokens"));
-    assert!(description.contains("refused, not cut"));
-}
-
 /// The memory figure is the peak `cargo measure kev-decision-latency`
 /// printed at the 65,536-token state limit, not an estimate from the weight
 /// files, and it is more than the files, which a forward pass works beside.

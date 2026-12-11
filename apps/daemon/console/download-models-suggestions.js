@@ -2,7 +2,7 @@
 // and how the builds of one model fold under their lead.
 // Pure functions over catalog rows; nothing here touches the document.
 
-// What each kind of build changes, in words the row shows beside its summary.
+// What each kind of build changes, in words the row shows beside its name.
 const DOWNLOAD_MODELS_BUILD_DIFFERENCE_TEXT = {
     more_detail: "More detail kept",
     draft_model: "Draft model built in",

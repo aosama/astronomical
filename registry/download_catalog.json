@@ -1,16 +1,14 @@
 {
-    "schema_version": 5,
+    "schema_version": 6,
     "entries": [
         {
             "huggingface_id": "mlx-community/nomicai-modernbert-embed-base-8bit",
             "revision": "1b353387163e225681db8580046c445de54a63bb",
-            "summary": "Powers search over your own text. Works quietly in the background.",
             "family": "modernbert",
             "approximate_size_bytes": 162580729,
             "approximate_memory_bytes": 536870910,
             "role": "helper",
             "public": true,
-            "description": "A small helper that turns text into a compact numerical fingerprint, which is what powers local search, finding similar text, and organizing text on your Mac. It is tiny and runs quietly in the background. Each piece of text is limited to about 2,000 words.",
             "capabilities": {
                 "supports_embeddings": true
             },
@@ -20,13 +18,11 @@
         {
             "huggingface_id": "cavi-ai/laya-MLX-8bit",
             "revision": "63ebab6e421811b6d44765fa81e08e413cb717ee",
-            "summary": "Answers set questions about text in a fraction of a second.",
             "family": "laya",
             "approximate_size_bytes": 1093284299,
             "approximate_memory_bytes": 1073741824,
             "role": "decision",
             "public": true,
-            "description": "Answers set questions about a text - pick an option, rate on a scale, or say yes or no - with a probability for every answer. It writes no text, so it answers in a fraction of a second. Holds two models: laya-MLX-8bit for English, reading up to 512 tokens for each question (about 380 words), and laya-MLX-8bit-multilingual for other languages, reading up to 1,024 tokens. Longer text is cut to fit and the answer says so. Best with up to about 20 options for each question.",
             "capabilities": {
                 "supports_decisions": true
             },
@@ -44,13 +40,11 @@
         {
             "huggingface_id": "mlx-community/clef-flash-8bit",
             "revision": "5a195dc147926b63b1d139691ed4480ca9f92c0e",
-            "summary": "Answers many set questions about one text together, in a single pass.",
             "family": "clef",
             "approximate_size_bytes": 10690267497,
             "approximate_memory_bytes": 12380644404,
             "role": "decision",
             "public": true,
-            "description": "Answers set questions about a text - pick an option, rate on a scale, or say yes or no - with a probability for every answer, deciding all of a request's questions together in one pass. It writes no text. Reads up to 16,384 tokens for the whole request, its questions included (about 12,000 words); a longer text is cut to fit and the answer says so. Text only. Based on Cloudflare's Clef Flash, a 9B model.",
             "capabilities": {
                 "supports_decisions": true
             },
@@ -74,13 +68,11 @@
         {
             "huggingface_id": "AbstractFramework/kev-0.8b-mlx-8bit",
             "revision": "ea2212f5bc6543a96ed5385bb4ca221257c615c8",
-            "summary": "Answers set questions about long text in a single pass.",
             "family": "kev",
             "approximate_size_bytes": 815013737,
             "approximate_memory_bytes": 2915511786,
             "role": "decision",
             "public": true,
-            "description": "Answers set questions about a text - pick an option, rate on a scale, or say yes or no - with a probability for every answer. It writes no text. Reads up to 65,536 tokens of text (about 49,000 words) and up to 8,192 more for each question; a longer text is refused, not cut. Based on Kev, a 0.8B decision model, merged with its Qwen3.5 base and converted for Apple silicon.",
             "capabilities": {
                 "supports_decisions": true
             },
@@ -99,13 +91,11 @@
         {
             "huggingface_id": "mlx-community/Qwen3.5-2B-4bit",
             "revision": "674aaa7240b91e8012fcad5d791b7dfe5ba90207",
-            "summary": "A small model that balances speed and ability.",
             "family": "qwen3_5",
             "approximate_size_bytes": 1749081857,
             "approximate_memory_bytes": 2899102914,
             "role": "chat",
             "public": true,
-            "description": "A slightly larger all-around model for everyday use - chatting, reasoning, using tools, and understanding images. Runs on most Macs, balances speed and capability, and keeps a large memory window for long conversations and documents.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -118,13 +108,11 @@
         {
             "huggingface_id": "mlx-community/Qwen3.6-35B-A3B-OptiQ-4bit",
             "revision": "70a3aa32c7feef511182bf16aa332f37e8d82014",
-            "summary": "A large, careful model for harder writing and reasoning.",
             "family": "qwen3_5",
             "approximate_size_bytes": 24693956069,
             "approximate_memory_bytes": 25769803680,
             "role": "chat",
             "public": true,
-            "description": "A large, capable model that reads pictures and text and gives thoughtful answers. Best for harder work - writing, coding, and multi-step reasoning - when quality matters more than speed. This leaner version runs it on ordinary Macs without a noticeable drop in quality.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -137,14 +125,12 @@
         {
             "huggingface_id": "ahmedihamdy/Ornith-1.5-9B-MLX-4bit-vision",
             "revision": "10450ee1a54d25d682f9589d6e428d480d913f03",
-            "summary": "A light everyday assistant for writing, questions and photos, made for Macs with less memory.",
             "family": "qwen3_5",
             "approximate_size_bytes": 5970332199,
             "approximate_memory_bytes": 7086696012,
             "minimum_memory_bytes": 1817963776,
             "role": "chat",
             "public": true,
-            "description": "A capable everyday model that sees pictures and text, reasons before answering, and needs little memory. A strong all-rounder for common work - writing, coding, and understanding images. Ornith's own 4-bit weights with its original vision tower, at a lean size that runs comfortably on most Macs.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -157,14 +143,12 @@
         {
             "huggingface_id": "ahmedihamdy/Ornith-1.5-9B-MLX-6bit-vision",
             "revision": "98b34c45cbb06e551649612aca8c81c685067daa",
-            "summary": "The light everyday assistant with more of its detail kept, for a little more memory.",
             "family": "qwen3_5",
             "approximate_size_bytes": 8208531833,
             "approximate_memory_bytes": 9324895646,
             "minimum_memory_bytes": 2181426432,
             "role": "chat",
             "public": true,
-            "description": "A capable everyday model that sees pictures and text and reasons before answering, at higher fidelity. Ornith's own 6-bit weights with its original vision tower: slightly more faithful answers than the 4-bit version, for about 2 GB more memory.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -179,14 +163,12 @@
         {
             "huggingface_id": "ahmedihamdy/Ornith-1.5-35B-A3B-MLX-6bit-vision-DFLASH2",
             "revision": "0af05d417d9e886cf7ae5b85cc0f2417ff994f50",
-            "summary": "The large 6-bit Ornith with its original vision and a DFlash2 draft model built in.",
             "family": "qwen3_5",
             "approximate_size_bytes": 30134581820,
             "approximate_memory_bytes": 31462544230,
             "minimum_memory_bytes": 3670688512,
             "role": "chat",
             "public": true,
-            "description": "6-bit Ornith 1.5 35B-A3B with its original bf16 vision tower and a DFlash2 draft model packed in. The draft model guesses the next few words and the large model checks them all in one step, and every word is still the large model's own choice.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -199,14 +181,12 @@
         {
             "huggingface_id": "ahmedihamdy/Ornith-1.5-35B-A3B-MLX-8bit-vision-astro-atlas-streaming",
             "revision": "c6be440baef6467e8779eb6c3be542885033f733",
-            "summary": "The large Ornith that sees, laid out to stream from the SSD on Macs with less memory.",
             "family": "qwen3_5",
             "approximate_size_bytes": 37741506585,
             "approximate_memory_bytes": 39069869406,
             "minimum_memory_bytes": 4484842240,
             "role": "chat",
             "public": true,
-            "description": "8-bit Ornith 1.5 35B-A3B with its original vision tower, stored in Astro Atlas layout so each expert can be read from the SSD in one step on Macs with less memory than the model.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -219,14 +199,12 @@
         {
             "huggingface_id": "ahmedihamdy/Ornith-1.5-35B-A3B-MLX-8bit-vision-DFLASH2",
             "revision": "73cb28bdf5ad151ddddefdfd5e4635117e1fbef7",
-            "summary": "The large 8-bit Ornith with its original vision and a DFlash2 draft model built in.",
             "family": "qwen3_5",
             "approximate_size_bytes": 38794182535,
             "approximate_memory_bytes": 40122545356,
             "minimum_memory_bytes": 4484842240,
             "role": "chat",
             "public": true,
-            "description": "8-bit Ornith 1.5 35B-A3B with its original bf16 vision tower and a DFlash2 draft model packed in. The draft model guesses the next few words and the large model checks them all in one step, and every word is still the large model's own choice.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -239,14 +217,12 @@
         {
             "huggingface_id": "black-forest-labs/FLUX.2-klein-4B",
             "revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
-            "summary": "Turns a written description into a picture.",
             "family": "flux2_klein",
             "approximate_size_bytes": 15980141329,
             "approximate_memory_bytes": 8897394184,
             "minimum_memory_bytes": 2249870406,
             "role": "image_generation",
             "public": true,
-            "description": "The full-precision original of the FLUX.2 Klein 4B 4-bit image generator: the same model, all on your Mac, from a download about three times larger.",
             "capabilities": {
                 "supports_image_generation": true
             },
@@ -265,7 +241,6 @@
         {
             "huggingface_id": "mlx-community/flux2-klein-4b-4bit",
             "revision": "860e87183ceb29e39627c0612ebd66d8ea66e68c",
-            "summary": "Turns a written description into a picture.",
             "family": "flux2_klein",
             "approximate_size_bytes": 4619700724,
             "approximate_memory_bytes": 6644714346,
@@ -273,7 +248,6 @@
             "role": "image_generation",
             "get_started": true,
             "public": true,
-            "description": "A local image generator that turns a written description into one high-quality image, all on your Mac - no uploads, and no internet needed for the drawing itself.",
             "capabilities": {
                 "supports_image_generation": true
             },
@@ -290,13 +264,11 @@
         {
             "huggingface_id": "mlx-community/Qwen-Image-2.1-MLX-4bit",
             "revision": "4db4e8c0c0e7a1debf0320415bec8388e888494c",
-            "summary": "A second picture maker to try beside FLUX.",
             "family": "qwen_image_21",
             "approximate_size_bytes": 10497210127,
             "approximate_memory_bytes": 12670153476,
             "role": "image_generation",
             "public": true,
-            "description": "A local image generator that turns a written description into one clean image on your Mac, with no uploads and no internet needed for the drawing itself.",
             "capabilities": {
                 "supports_image_generation": true
             },
@@ -318,7 +290,6 @@
                 "ahmedihamdy/Ornith-1.5-35B-A3B-OptiQ-DFLASH2-4bit"
             ],
             "revision": "28c5203a83fa7bc39b3363b870273c23f6bcf04e",
-            "summary": "The heavy thinker for coding, long writing and complex reasoning, with its draft model built in.",
             "family": "qwen3_5",
             "approximate_size_bytes": 24618514377,
             "approximate_memory_bytes": 25748620290,
@@ -326,7 +297,6 @@
             "role": "coding",
             "get_started": true,
             "public": true,
-            "description": "A large, powerful model for the hard jobs - long writing, complex reasoning, coding, and reading pictures - with a DFlash2 draft model packed in. The draft model guesses the next few words and the large model checks them all in one step, and every word is still the large model's own choice. On Macs with less memory, it runs without the draft model.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -339,14 +309,12 @@
         {
             "huggingface_id": "ahmedihamdy/Tiel-Coder-35B-A3B-oQ6e-vision-MTP",
             "revision": "c64fd93600e41ca8ae27655d72f6a53c2846fde6",
-            "summary": "Built for code, with its draft head built in. Strong at finding and fixing bugs.",
             "family": "qwen3_5",
             "approximate_size_bytes": 30411740213,
             "approximate_memory_bytes": 31591019168,
             "minimum_memory_bytes": 5068627840,
             "role": "coding",
             "public": true,
-            "description": "A large, coding-focused model built from Ornith 1.5. It reads code, text and images, reasons through multi-step problems, and uses tools to work through real software tasks - strong at finding and fixing bugs. Its own draft head is built in: while it writes, the head guesses the next words and the model checks them all in one step, so code comes out faster and every word is still the model's own. Runs on ordinary Macs with a lean 6-bit compression that keeps quality high for serious work.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -359,14 +327,12 @@
         {
             "huggingface_id": "peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-MLX-oQ6e",
             "revision": "c8aa304217c71f0bf1e4d78ee69973213939a38b",
-            "summary": "Uncensored. For adults doing security research.",
             "family": "qwen3_5",
             "approximate_size_bytes": 29711134168,
             "approximate_memory_bytes": 30888289806,
             "minimum_memory_bytes": 4292952832,
             "role": "coding",
             "public": true,
-            "description": "An uncensored version of Tiel Coder for adults doing security research or unrestricted coding work. It is built from an abliterated Ornith 1.5 and will go along with requests other models refuse, including harmful ones, so it is not suitable for young people and is best run on a sandboxed setup you watch. It reads code, text and images, reasons through multi-step problems, and uses tools, with a lean 6-bit compression that keeps quality high.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -379,13 +345,11 @@
         {
             "huggingface_id": "ahmedihamdy/Qwen3.8-27B-MLX-4bit-vision-DFLASH2",
             "revision": "3ea6c842336d4a78cdeea6ffaf6908efc906bee1",
-            "summary": "A large all-round model that reads pictures, with its draft model built in.",
             "family": "qwen3_5",
             "approximate_size_bytes": 19930637987,
             "approximate_memory_bytes": 21024110007,
             "role": "chat",
             "public": true,
-            "description": "Qwen 3.8 27B in a 4-bit build with a small draft model packed in. A large, capable model that reads pictures and text, reasons before answering, and calls tools for agentic work. On an M5 Mac the draft model guesses the next few words and the large model checks them all in one step, so answers can arrive sooner, and every word is still the large model's own choice. On other Macs, with less memory, or when a message has a picture in it, it runs just like the plain 4-bit build.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -398,13 +362,11 @@
         {
             "huggingface_id": "ahmedihamdy/Ternary-Bonsai-2.5-27B-MLX-2bit-vision-DFLASH2",
             "revision": "281b55883c801633002c9d7c6fdee17cf4c7c547",
-            "summary": "A 27B model in under 10 GB that reads pictures, with its draft model built in.",
             "family": "prism_hadamard_qwen35",
             "approximate_size_bytes": 10147395527,
             "approximate_memory_bytes": 9824737690,
             "role": "chat",
             "public": true,
-            "description": "Prism ML's Ternary Bonsai 2.5 27B, a Qwen 3.8 27B trained to work with three values in each weight, folded into a 2-bit pack, with its vision tower and a DFlash2 draft model packed in. It reads pictures and text, reasons before answering, and calls tools. While the large model writes, the draft model guesses the next few words and the large model checks them all in one step, and every word is still the large model's own. When a message has a picture in it, it writes one word at a time.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -417,14 +379,12 @@
         {
             "huggingface_id": "prism-ml/Ternary-Bonsai-2-2B-mlx-2bit",
             "revision": "1c6cbae21f8c38830ce337972b46fdae7b18eaaa",
-            "summary": "A tiny model in about 1 GB that reads pictures.",
             "family": "prism_hadamard_qwen35",
             "approximate_size_bytes": 1213282532,
             "approximate_memory_bytes": 1379218815,
             "role": "chat",
             "get_started": true,
             "public": true,
-            "description": "Prism ML's Ternary Bonsai 2 2B, a Qwen 3.5 2B trained to work with three values in each weight, folded into a 2-bit pack with its vision tower. It reads pictures and text, reasons before answering, and calls tools. It fits on any Mac and answers very quickly; as a very small model it suits simple tasks, and on harder questions it can go back and forth before it answers.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -437,14 +397,12 @@
         {
             "huggingface_id": "ahmedihamdy/Ternary-Bonsai-2-2B-ANE",
             "revision": "60e059a7390119de76af15a07966f4dca7aca3d7",
-            "summary": "A 2B multimodal model pre-compiled to run 100% on the Apple Neural Engine, leaving the GPU free.",
             "family": "bonsai_ane",
             "approximate_size_bytes": 2785537245,
             "approximate_memory_bytes": 3133304588,
             "role": "chat",
             "public": true,
             "experimental": true,
-            "description": "Prism ML's Ternary Bonsai 2 2B, pre-compiled ahead of time into Core ML multifunction programs with persistent MLState so every decoder layer, the vocabulary head, and the 24-block Vision Transformer tower execute on the Apple Neural Engine with zero GPU usage. Supports text, image reading (vision tower loaded lazily on demand), reasoning, tool calling, an 8,192-token context window, and sub-second warm load.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -474,13 +432,11 @@
         {
             "huggingface_id": "prism-ml/Ternary-Bonsai-2-4B-mlx-2bit",
             "revision": "dff2caaa23fa8706164c44c10f1b58feb405f76a",
-            "summary": "A 4B model in under 2 GB that reads pictures.",
             "family": "prism_hadamard_qwen35",
             "approximate_size_bytes": 1952309102,
             "approximate_memory_bytes": 2142176508,
             "role": "chat",
             "public": true,
-            "description": "Prism ML's Ternary Bonsai 2 4B, a Qwen 3.5 4B trained to work with three values in each weight, folded into a 2-bit pack with its vision tower. It reads pictures and text, reasons before answering, and calls tools. It also ships a small prediction head that can guess the next word while the model writes; it is off by default because on general chat it does not speed this model up.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -515,14 +471,12 @@
         {
             "huggingface_id": "prism-ml/Ternary-Bonsai-2-9B-mlx-2bit",
             "revision": "f4e28a59531731c41b6dfac88cf271bd58f0a287",
-            "summary": "A 9B model in under 4 GB that reads pictures.",
             "family": "prism_hadamard_qwen35",
             "approximate_size_bytes": 3612121878,
             "approximate_memory_bytes": 3950528933,
             "role": "chat",
             "suggested_on_models_page": true,
             "public": true,
-            "description": "Prism ML's Ternary Bonsai 2 9B, a Qwen 3.5 9B trained to work with three values in each weight, folded into a 2-bit pack with its vision tower. It reads pictures and text, reasons before answering, and calls tools, and it fits on a Mac with 8 GB of memory. It also ships a small prediction head that can guess the next word while the model writes; it is off by default because it does not speed this model up.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -557,14 +511,12 @@
         {
             "huggingface_id": "ahmedihamdy/Ornith-1.5-122B-MLX-mixed-2bit-vision-DFLASH2",
             "revision": "ee9fdbeafa8c3fb7c3e7f9717deda9f3d04303c6",
-            "summary": "The largest Ornith, reading pictures and text, with a draft model built in.",
             "family": "qwen3_5",
             "approximate_size_bytes": 41351913316,
             "approximate_memory_bytes": 42474900658,
             "minimum_memory_bytes": 5964771764,
             "role": "chat",
             "public": true,
-            "description": "The 2-bit mixed-precision Ornith 1.5 122B with its vision tower and a small DFlash2 draft model packed in. Reads pictures and text. On a Mac with room for the whole model, the draft model guesses the next few words and the large model checks them all in one step, and every word is still the large model's own choice. With less memory it streams experts from the SSD.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -577,14 +529,12 @@
         {
             "huggingface_id": "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
             "revision": "1818a053e7a73515b84be7661dd628c4db7e375f",
-            "summary": "Qwen 4 35B-A3B with vision, 1M context, and a built-in draft head; its n-gram table stays on SSD.",
             "family": "qwen3_5",
             "approximate_size_bytes": 35221034290,
             "approximate_memory_bytes": 23737005436,
             "minimum_memory_bytes": 4923864730,
             "role": "chat",
             "public": true,
-            "description": "Qwen 4 35B-A3B in a mixed-precision 4-bit build with vision, tool use, reasoning, a 1M-token context window, and a built-in draft head. While it writes, the draft head guesses the next words and the model checks them in one step, and every word is still the model's own. Its 12 GB n-gram table stays on the SSD and is read row by row as needed, so holding the whole model takes about 22 GB of memory rather than 33 GB; with less memory it streams experts from the SSD.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_vision": true,
@@ -597,7 +547,6 @@
         {
             "huggingface_id": "mlx-community/Qwen3.8-Flash-Next-4bit-mtp",
             "revision": "825df623302aeebc434f44ca9122827b04f9a0f1",
-            "summary": "A very large Qwen model that runs from the SSD: slow but capable, text only for now.",
             "family": "qwen3_5",
             "approximate_size_bytes": 113273816235,
             "approximate_memory_bytes": 113273816235,
@@ -605,7 +554,6 @@
             "role": "chat",
             "public": true,
             "experimental": true,
-            "description": "Qwen 3.8 Flash-Next in a 4-bit build. It is far larger than a Mac's memory (about 105 GB on disk), so Astronomical keeps the parts in use in memory and reads the rest from the SSD as it works; it needs a fast internal SSD with that much room. It reasons before answering and calls tools. Text only for now: it does not read pictures yet. Its built-in draft model guesses one word ahead while it writes.",
             "capabilities": {
                 "supports_reasoning": true,
                 "supports_tool_calls": true,
@@ -617,13 +565,11 @@
         {
             "huggingface_id": "mlx-community/Kokoro-82M-bf16",
             "revision": "a71e4d38b236d968966a2002c4c895dbd12b1c3c",
-            "summary": "Reads text aloud in natural American English voices.",
             "family": "kokoro",
             "approximate_size_bytes": 337563903,
             "approximate_memory_bytes": 1073741824,
             "role": "speech",
             "public": true,
-            "description": "Reads English text aloud and answers with a WAV file. Offers 20 American English voices (af_heart is the default) and can speak from a quarter to four times its natural pace. Speaks a whole sentence in one pass, several times faster than the audio plays. Its other voices expect British English or other languages and are not offered. Based on Kokoro-82M, an 82M-parameter StyleTTS2 model.",
             "capabilities": {
                 "supports_speech": true
             },
@@ -657,13 +603,11 @@
         {
             "huggingface_id": "gradium/phonon-31m-en",
             "revision": "92741c5b07d085ff840e26fea8ce43110b87852f",
-            "summary": "Reads text aloud in one natural English voice, from a very small model.",
             "family": "phonon",
             "approximate_size_bytes": 103373135,
             "approximate_memory_bytes": 536870912,
             "role": "speech",
             "public": true,
-            "description": "Reads English text aloud and answers with a WAV file, in one voice at its natural pace. At 31M parameters it is the smallest speech model in the catalog, and it reads words it has never seen without spelling them out. Based on Gradium's Phonon 31M.",
             "capabilities": {
                 "supports_speech": true
             },

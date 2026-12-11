@@ -66,11 +66,10 @@ function createDownloadModelsLinkedSection(catalogRows) {
 }
 
 function downloadModelsLinkedLede(linkedRow) {
-    const summaryText = linkedRow.summary || linkedRow.description || "";
     if (linkedRow.readyOnThisMac) {
-        return (summaryText + " It is already on this Mac.").trim();
+        return "It is already on this Mac.";
     }
-    return (summaryText + " It downloads once, then runs entirely on this Mac.").trim();
+    return "It downloads once, then runs entirely on this Mac.";
 }
 
 // The same meter and action the list shows for this model, so the link adds

@@ -14,12 +14,11 @@ use tower::ServiceExt;
 use crate::support::ScriptedExecutor;
 
 const VALID_CATALOG_JSON: &str = r#"{
-    "schema_version": 5,
+    "schema_version": 6,
     "entries": [
         {
             "huggingface_id": "astronomical-test/example-qwen",
             "revision": "0123456789abcdef0123456789abcdef01234567",
-            "summary": "A quick everyday assistant.",
             "family": "qwen3_5",
             "approximate_size_bytes": 4000000000,
             "approximate_memory_bytes": 1825361094,
@@ -82,13 +81,13 @@ fn capabilities_with(supported_capabilities: &[&str]) -> serde_json::Value {
 
 /// The authored four-entry fixture projected onto the public response, pinning
 /// every field the Models page renders for each entry: the role and flags, the
-/// presentation texts, the build link and the measured speed, each published only for an entry that
+/// build link and the measured speed, each published only for an entry that
 /// declares it. This application has no download coordinator, so the free disk
 /// figure is absent, and its worker reports no memory ceiling, so nothing is
 /// suggested.
 fn expected_validated_catalog_document() -> serde_json::Value {
     serde_json::json!({
-        "schema_version": 5,
+        "schema_version": 6,
         "suggestions": [],
         "entries": [
             expected_qwen_entry(),
@@ -104,7 +103,6 @@ fn expected_qwen_entry() -> serde_json::Value {
         "huggingface_id": "astronomical-test/example-qwen",
         "revision": "0123456789abcdef0123456789abcdef01234567",
         "model_id": "example-qwen",
-        "summary": "A quick everyday assistant.",
         "family": "qwen3_5",
         "approximate_size_bytes": 4_000_000_000_u64,
         "approximate_memory_bytes": 1_825_361_094_u64,

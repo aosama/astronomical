@@ -27,7 +27,7 @@ fn catalog_entry(model_name: &str, field_overrides: &[(&str, Value)]) -> Value {
 }
 
 fn parse_catalog(entry_values: Vec<Value>) -> Result<DownloadCatalog, DownloadCatalogError> {
-    let catalog_json = json!({ "schema_version": 5, "entries": entry_values }).to_string();
+    let catalog_json = json!({ "schema_version": 6, "entries": entry_values }).to_string();
     DownloadCatalog::parse_json(&catalog_json)
 }
 
