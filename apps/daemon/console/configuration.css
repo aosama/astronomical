@@ -13,6 +13,7 @@
 .models-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; margin-bottom: 16px; }
 .models-manager-surface { display: flex; flex-direction: column; gap: 18px; }
 .models-table-title-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.models-finder-line { display: flex; align-items: center; margin-top: 4px; }
 .models-inline-copy { padding: 1px 7px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--ink-3); font-size: 12px; font-weight: 500; cursor: pointer; opacity: 0.72; transition: opacity 120ms ease, color 120ms ease, border-color 120ms ease; }
 .models-inline-copy:hover, .models-inline-copy:focus-visible { opacity: 1; color: var(--ink); border-color: var(--line-strong); }
 .models-inline-copy.is-copied { opacity: 1; color: var(--ok); border-color: var(--ok); }

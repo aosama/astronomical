@@ -341,8 +341,30 @@ function createInstalledModelNameCell(entry, catalogRow) {
     } else if (!catalogRow) {
         metaLine.append(configurationElement("span", "download-models-table-tag", "Local folder"));
     }
-    modelCell.append(titleLine, metaLine);
+    modelCell.append(titleLine, metaLine, createInstalledModelFinderLine(entry, catalogRow));
     return modelCell;
+}
+
+// Show in Finder is on every installed model row: the page names the model,
+// never a path, and the daemon resolves the folder from the model ID, so the
+// button works even for a copy the catalog does not list.
+function createInstalledModelFinderLine(entry, catalogRow) {
+    const finderLine = configurationElement("div", "models-finder-line");
+    finderLine.append(createInstalledModelFinderButton(entry, catalogRow));
+    return finderLine;
+}
+
+function createInstalledModelFinderButton(entry, catalogRow) {
+    const finderButton = configurationButton("Show in Finder", "button-secondary models-row-btn", async () => {
+        if (typeof revealDownloadModelsModelInFinder !== "function") { return; }
+        const revealed = await revealDownloadModelsModelInFinder({
+            huggingfaceId: catalogRow ? catalogRow.huggingfaceId : "",
+            modelId: entry.id,
+        });
+        if (!revealed) { finderButton.textContent = "Could not open Finder"; }
+    });
+    finderButton.title = `Show ${entry.id} in Finder`;
+    return finderButton;
 }
 
 function createInstalledModelRamCell(catalogRow) {
