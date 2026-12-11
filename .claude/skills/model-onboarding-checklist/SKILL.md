@@ -184,8 +184,14 @@ Follow `profiling-and-measuring-llm-gpu-performance` and `developing-and-optimiz
 
 - [ ] **Download catalog (`registry/download_catalog.json`):**
   - Verify repo ID, revision/files, disk size (in `2^30` GB), minimum/recommended memory, capabilities (`vision`, `tool_calling`, `reasoning`, drafting badges), and generation defaults.
-  - Derive the numeric fields with `cargo xtask catalog-numbers HUGGINGFACE_ID --revision SHA --model-directory PATH` instead of re-deriving them by hand; `catalog-numbers.md` in this skill's folder is the playbook (conventions, the one measured term, a worked example).
+  - Derive the numeric fields with `cargo xtask catalog-numbers HUGGINGFACE_ID --revision SHA --model-directory PATH` instead of re-deriving them by hand; `catalog-numbers.md` in this skill's folder is the playbook (conventions, the one measured term, worked examples for both Qwen4-35B quantizations).
   - Add catalog contract tests in `crates/tooling/download-catalog/tests/` or an existing `*_tests.rs` (avoid touching `src/lib.rs` on catalog-only PRs so CI stays in the fast `catalog_only` lane) and check `model_suggestions.rs`.
+  - Gotchas from the oQ6e addition (#3135, #3136):
+    - Capabilities come from the artifact, not the sibling entry: the context window is `text_config.max_position_embeddings`, vision is the `vision_config`'s presence, and the quantization label follows the entries already shipped for that quantization (bits and group sizes from the config's `quantization` section).
+    - Shard count, n-gram table size, and draft-vocabulary bytes differ per quantization — never reuse the sibling entry's shard names or constants; the tool prints every figure for the artifact at hand.
+    - Extend the family's existing catalog test module rather than adding a new one: a new module needs a `src/lib.rs` declaration, which takes the PR out of the fast `catalog_only` lane.
+    - If the addition extends xtask with a new path dependency, extend the provision-xtask workflow's binary cache key with the full transitive path-dependency closure — `workflow_xtask_binary_contract` fails otherwise, and its walk counts optional dependencies even when the binary never compiles them.
+    - Create the tracking issue before the PR: the template's issue-compliance check fails a PR whose Linked issue section carries no keyword-bearing issue.
 - [ ] **Thin Talk, Menu Bar & Observatory (`apps/thin-talk`, `apps/astronomical-menu`, `/v1/status`):**
   - Verify model picker presentation, capability badges, residency & memory-ledger breakdown, reading/writing tok/s, reasoning disclosure blocks, tool-call cards, and image attachments.
 - [ ] **CLI & external coding harnesses (`apps/astronomical-cli`):**
