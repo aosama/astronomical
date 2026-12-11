@@ -18,7 +18,7 @@ function renderDownloadPage(catalogEntries, pageStateScript = "") {
     const scriptContext = createDownloadModelsContext();
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
-    scriptContext.catalogDocument = { schema_version: 6, entries: catalogEntries };
+    scriptContext.catalogDocument = { schema_version: 7, entries: catalogEntries };
     const renderedState = vm.runInContext(
         `downloadModelsCatalogDocument = catalogDocument;
          ${pageStateScript}

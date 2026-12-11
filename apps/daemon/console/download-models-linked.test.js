@@ -22,7 +22,7 @@ function renderModelsPageOpenedOn(linkedModelId, catalogEntries) {
     const scriptContext = createDownloadModelsContext();
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
-    scriptContext.catalogDocument = { schema_version: 6, entries: catalogEntries };
+    scriptContext.catalogDocument = { schema_version: 7, entries: catalogEntries };
     scriptContext.linkedModelId = linkedModelId;
     vm.runInContext(
         `downloadModelsCatalogDocument = catalogDocument;

@@ -167,7 +167,7 @@ function findRenderedElementsByClass(rootElement, className) {
     return matches;
 }
 
-// Schema 6 defaults: a chat model that is not a Get started pick, sized to
+// Schema 7 defaults: a chat model that is not a Get started pick, sized to
 // memory the fit tests can compare against explicit ceilings. Its one name, the
 // model ID, is the leaf of its Hugging Face identity, as the daemon publishes it,
 // unless a test names it outright.
