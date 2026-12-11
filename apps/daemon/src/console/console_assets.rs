@@ -13,6 +13,7 @@ const INDEX_HTML: &str = include_str!("../../console/index.html");
 const CONSOLE_JS: &str = include_str!("../../console/console.js");
 const APPEARANCE_JS: &str = include_str!("../../console/appearance.js");
 const DOWNLOAD_MODELS_JS: &str = include_str!("../../console/download-models.js");
+const DOWNLOAD_MODELS_REVEAL_JS: &str = include_str!("../../console/download-models-reveal.js");
 const DOWNLOAD_MODELS_RENDER_JS: &str = include_str!("../../console/download-models-render.js");
 const DOWNLOAD_MODELS_GROUPS_JS: &str = include_str!("../../console/download-models-groups.js");
 const DOWNLOAD_MODELS_ROW_JS: &str = include_str!("../../console/download-models-row.js");
@@ -109,6 +110,10 @@ where
         .route("/appearance.js", get(appearance_script))
         .route("/download-models.js", get(download_models_script))
         .route(
+            "/download-models-reveal.js",
+            get(download_models_reveal_script),
+        )
+        .route(
             "/download-models-render.js",
             get(download_models_render_script),
         )
@@ -186,6 +191,12 @@ pub(crate) async fn appearance_script() -> Response {
 
 pub(crate) async fn download_models_script() -> Response {
     embedded_text_response(DOWNLOAD_MODELS_JS, JAVASCRIPT_CONTENT_TYPE)
+}
+
+/// `GET /download-models-reveal.js` — asks the daemon to select a model's
+/// folder in Finder for the Models page's Show in Finder actions.
+pub(crate) async fn download_models_reveal_script() -> Response {
+    embedded_text_response(DOWNLOAD_MODELS_REVEAL_JS, JAVASCRIPT_CONTENT_TYPE)
 }
 
 pub(crate) async fn download_models_render_script() -> Response {

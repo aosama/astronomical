@@ -301,6 +301,19 @@ test("should_extract_factual_tags_without_opinionated_badges", () => {
     assert.equal(atlasTags.includes("MTP"), false, "a non-MTP Atlas build carries no MTP tag");
 });
 
+test("should_tag_atlas_only_for_the_astro_atlas_name_in_any_letter_case", () => {
+    const scriptContext = createDownloadModelsContext();
+    const atlasTagFor = (modelId) => JSON.parse(JSON.stringify(vm.runInContext(
+        `downloadModelsFactualTags(${JSON.stringify({ ...scriptContext.row, modelId })})`,
+        scriptContext
+    ))).includes("Atlas");
+
+    assert.equal(atlasTagFor("Ornith-1.5-9B-ASTRO-ATLAS-4bit"), true, "the name matches in capitals");
+    assert.equal(atlasTagFor("atlas-9B-MLX-4bit"), false, "a bare atlas word is not the Atlas layout");
+    assert.equal(atlasTagFor("astro-atlasing-9B"), false, "a longer word that starts with the name is not the Atlas layout");
+    assert.equal(atlasTagFor(""), false, "an empty model ID carries no Atlas tag and does not throw");
+});
+
 test("should_filter_and_sort_flat_catalog_table_rows_across_kinds_ram_and_installation_state", () => {
     const scriptContext = createDownloadModelsContext();
     scriptContext.catalogRows = catalogRowsFrom(scriptContext, [

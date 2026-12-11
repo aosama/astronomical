@@ -87,29 +87,32 @@ function downloadModelsRowStatusText(catalogRow, downloadState) {
 
 function createDownloadModelsRowDetails(catalogRow) {
     const details = createDownloadModelsElement("div", "download-models-row-details");
-    const prose = createDownloadModelsElement("div", "download-models-row-prose");
-    const proseChildren = [];
+    const detailChildren = [];
     const fitOutcome = downloadModelsFitOutcome(
         catalogRow, downloadModelsServingCeilingBytes, downloadModelsCeilingIsUserLimit
     );
+    // With no known serving ceiling there is no fit to explain, so the column
+    // is left out rather than kept as an empty flex column beside the facts.
     if (fitOutcome !== null) {
+        const fitExplanation = createDownloadModelsElement("div", "download-models-row-prose");
         const fitCopy = DOWNLOAD_MODELS_FIT_COPY[fitOutcome];
-        proseChildren.push(createDownloadModelsParagraph(
+        fitExplanation.replaceChildren(createDownloadModelsParagraph(
             "download-models-row-fit-explanation", fitCopy.label + ". " + fitCopy.explanation
         ));
+        detailChildren.push(fitExplanation);
     }
-    prose.replaceChildren(...proseChildren);
     const facts = createDownloadModelsElement("div", "download-models-row-facts");
     const factChildren = [createDownloadModelsFactList(catalogRow)];
     const locationActions = createDownloadModelsLocationActions(catalogRow);
     if (locationActions) factChildren.push(locationActions);
     facts.replaceChildren(...factChildren);
-    details.replaceChildren(prose, facts);
+    detailChildren.push(facts);
+    details.replaceChildren(...detailChildren);
     return details;
 }
 
 // Everything technical lives here, one click below the plain row: the people
-// who want the compression scheme or where the files come from know to open it.
+// who want the license, the context window or where the files come from know to open it.
 // The Hugging Face identity is shown as a source, not as another name.
 function downloadModelsFactEntries(catalogRow) {
     const factEntries = [
@@ -154,43 +157,6 @@ function createDownloadModelsLocationActions(catalogRow) {
     return actionRow;
 }
 
-const LIBRARY_REVEAL_URL = "/v1/library/reveal";
-
-// The page names the model, never a path: the daemon resolves the folder from
-// its own discovery and download state and asks Finder to select it. A string
-// is a Hugging Face identity; an object may also name the engine's model ID,
-// which is how a copy the catalog does not list is still revealed. Returns
-// whether Finder accepted the request.
-async function revealDownloadModelsModelInFinder(modelIdentity) {
-    const revealRequest = revealRequestForModelIdentity(modelIdentity);
-    if (!revealRequest) return false;
-    try {
-        const revealResponse = await fetch(LIBRARY_REVEAL_URL, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(revealRequest)
-        });
-        return revealResponse.ok;
-    } catch {
-        return false;
-    }
-}
-
-function revealRequestForModelIdentity(modelIdentity) {
-    if (typeof modelIdentity === "string" && modelIdentity) {
-        return { huggingface_id: modelIdentity };
-    }
-    if (!modelIdentity || typeof modelIdentity !== "object") return null;
-    const revealRequest = {};
-    if (typeof modelIdentity.huggingfaceId === "string" && modelIdentity.huggingfaceId) {
-        revealRequest.huggingface_id = modelIdentity.huggingfaceId;
-    }
-    if (typeof modelIdentity.modelId === "string" && modelIdentity.modelId) {
-        revealRequest.model_id = modelIdentity.modelId;
-    }
-    return Object.keys(revealRequest).length > 0 ? revealRequest : null;
-}
-
 function createDownloadModelsRevealButton(huggingfaceId) {
     const revealButton = createDownloadModelsElement(
         "button", "button button-secondary download-models-reveal-button", "Show in Finder"
@@ -198,7 +164,7 @@ function createDownloadModelsRevealButton(huggingfaceId) {
     revealButton.type = "button";
     revealButton.addEventListener("click", async () => {
         const isRevealed = await revealDownloadModelsModelInFinder(huggingfaceId);
-        if (!isRevealed) revealButton.textContent = "Could not open Finder";
+        revealButton.textContent = isRevealed ? "Show in Finder" : "Could not open Finder";
     });
     return revealButton;
 }

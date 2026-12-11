@@ -402,6 +402,28 @@ test("should_reveal_by_the_identities_the_page_knows", ASYNC_TEST_OPTIONS, async
     assert.deepEqual(revealRequests[1], { model_id: "hand-placed-model" });
 });
 
+test("should_treat_a_whitespace_only_identity_as_no_identity_and_trim_the_rest", ASYNC_TEST_OPTIONS, async () => {
+    const scriptContext = createDownloadModelsContext();
+    const revealRequests = [];
+    scriptContext.fetch = async (_url, request) => {
+        revealRequests.push(JSON.parse(request.body));
+        return { ok: true, status: 204 };
+    };
+
+    assert.equal(await vm.runInContext('revealDownloadModelsModelInFinder("   ")', scriptContext), false);
+    assert.equal(
+        await vm.runInContext('revealDownloadModelsModelInFinder({ huggingfaceId: " ", modelId: "\\t" })', scriptContext),
+        false
+    );
+    assert.equal(revealRequests.length, 0, "whitespace is not an identity, so the daemon is never asked");
+
+    assert.equal(
+        await vm.runInContext('revealDownloadModelsModelInFinder({ modelId: "  hand-placed-model  " })', scriptContext),
+        true
+    );
+    assert.deepEqual(revealRequests[0], { model_id: "hand-placed-model" });
+});
+
 test("should_not_ask_the_daemon_when_the_reveal_names_no_identity", ASYNC_TEST_OPTIONS, async () => {
     const scriptContext = createDownloadModelsContext();
     let revealRequestCount = 0;

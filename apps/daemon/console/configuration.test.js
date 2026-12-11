@@ -615,6 +615,27 @@ test("should_show_a_finder_button_on_every_installed_model_row_and_no_folder_pat
     assert.equal(folderPathElements.length, 0, "the table never shows the folder path itself");
 });
 
+test("should_restore_show_in_finder_once_a_later_reveal_succeeds", async () => {
+    const { tuningContext, elementsById } = createTuningPageContext(
+        baseDocument,
+        [{ id: "Alpha-4bit", servesChat: true }]
+    );
+    const revealOutcomes = [false, true];
+    tuningContext.revealDownloadModelsModelInFinder = async () => revealOutcomes.shift();
+    vm.runInContext("renderTuningPage();", tuningContext);
+    const finderButton = findElementsByClass(elementsById.get("tuning-list"), "models-row-btn")
+        .find((button) => button.textContent === "Show in Finder");
+    const settleClickHandler = () => new Promise((resolve) => setImmediate(resolve));
+
+    finderButton.click();
+    await settleClickHandler();
+    assert.equal(finderButton.textContent, "Could not open Finder", "a refused reveal says so");
+
+    finderButton.click();
+    await settleClickHandler();
+    assert.equal(finderButton.textContent, "Show in Finder", "a later success restores the label");
+});
+
 test("should_offer_show_in_finder_in_the_drawer_for_a_model_the_catalog_does_not_list", () => {
     const { tuningContext, elementsById } = createTuningPageContext(
         baseDocument,

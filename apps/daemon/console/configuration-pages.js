@@ -343,14 +343,16 @@ function createInstalledModelFinderLine(entry, catalogRow) {
     return finderLine;
 }
 
-function createInstalledModelFinderButton(entry, catalogRow) {
-    const finderButton = configurationButton("Show in Finder", "button-secondary models-row-btn", async () => {
+// The drawer and the models table share this one button, so a failed reveal
+// and a later successful one both leave the label true to the last attempt.
+function createInstalledModelFinderButton(entry, catalogRow, buttonStyle = "button-secondary models-row-btn") {
+    const finderButton = configurationButton("Show in Finder", buttonStyle, async () => {
         if (typeof revealDownloadModelsModelInFinder !== "function") { return; }
         const revealed = await revealDownloadModelsModelInFinder({
             huggingfaceId: catalogRow ? catalogRow.huggingfaceId : "",
             modelId: entry.id,
         });
-        if (!revealed) { finderButton.textContent = "Could not open Finder"; }
+        finderButton.textContent = revealed ? "Show in Finder" : "Could not open Finder";
     });
     finderButton.title = `Show ${entry.id} in Finder`;
     return finderButton;

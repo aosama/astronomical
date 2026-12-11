@@ -79,14 +79,7 @@ function buildInstalledModelActions(entry, catalogRow) {
     });
     actionsRow.append(copyButton);
     if (typeof revealDownloadModelsModelInFinder === "function") {
-        const finderButton = configurationButton("Show in Finder", "button-secondary", async () => {
-            const revealed = await revealDownloadModelsModelInFinder({
-                huggingfaceId: catalogRow ? catalogRow.huggingfaceId : "",
-                modelId: entry.id,
-            });
-            if (!revealed) { finderButton.textContent = "Could not open Finder"; }
-        });
-        actionsRow.append(finderButton);
+        actionsRow.append(createInstalledModelFinderButton(entry, catalogRow, "button-secondary"));
     }
     if (catalogRow && typeof openDownloadModelsOnHuggingFace === "function") {
         actionsRow.append(configurationButton("Hugging Face", "button-secondary",

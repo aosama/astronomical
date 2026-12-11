@@ -8,6 +8,8 @@ const vm = require("node:vm");
 
 const downloadModelsScriptPath = path.join(__dirname, "download-models.js");
 const downloadModelsScript = fs.readFileSync(downloadModelsScriptPath, "utf8");
+const downloadModelsRevealScriptPath = path.join(__dirname, "download-models-reveal.js");
+const downloadModelsRevealScript = fs.readFileSync(downloadModelsRevealScriptPath, "utf8");
 const downloadModelsRenderScriptPath = path.join(__dirname, "download-models-render.js");
 const downloadModelsRenderScript = fs.readFileSync(downloadModelsRenderScriptPath, "utf8");
 const downloadModelsGroupsScriptPath = path.join(__dirname, "download-models-groups.js");
@@ -43,6 +45,7 @@ function createDownloadModelsContext() {
         URLSearchParams
     });
     vm.runInContext(downloadModelsScript, scriptContext, { filename: downloadModelsScriptPath });
+    vm.runInContext(downloadModelsRevealScript, scriptContext, { filename: downloadModelsRevealScriptPath });
     vm.runInContext(downloadModelsGroupsScript, scriptContext, { filename: downloadModelsGroupsScriptPath });
     vm.runInContext(downloadModelsSuggestionsScript, scriptContext, { filename: downloadModelsSuggestionsScriptPath });
     vm.runInContext(downloadModelsRenderScript, scriptContext, { filename: downloadModelsRenderScriptPath });

@@ -305,7 +305,7 @@ function createDownloadModelsFilterBar(filterChips, activeFilterKey) {
     const searchInput = createDownloadModelsElement("input", "download-models-search");
     searchInput.id = "download-models-search";
     searchInput.type = "search";
-    searchInput.placeholder = "Search model ID, publisher, precision…";
+    searchInput.placeholder = "Search model ID or publisher…";
     searchInput.setAttribute("aria-label", "Search models");
     const previousSearchInput = document.getElementById("download-models-search");
     searchInput.value = previousSearchInput ? previousSearchInput.value : downloadModelsSearchQuery;
