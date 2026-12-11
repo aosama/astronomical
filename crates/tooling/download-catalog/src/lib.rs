@@ -9,7 +9,6 @@ mod canonical_path;
 mod catalog_builds;
 mod catalog_capabilities;
 mod catalog_classification;
-mod catalog_presentation;
 mod download_catalog;
 mod entry_identity;
 mod model_suggestion_wording;

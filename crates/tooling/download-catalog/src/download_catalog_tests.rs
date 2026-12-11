@@ -21,7 +21,7 @@ fn should_parse_and_load_the_shipped_bundled_catalog() {
 #[test]
 fn should_accept_complete_entries_for_all_executable_families_in_authored_order() {
     let catalog_json = serde_json::json!({
-        "schema_version": 5,
+        "schema_version": 6,
         "entries": [
             valid_entry("astronomical-test/example-qwen", "qwen3_5"),
             valid_entry("astronomical-test/example-flux", "flux2_klein"),
@@ -99,10 +99,6 @@ fn should_ship_laya_as_a_decision_model_with_only_its_checked_checkpoints() {
     assert!(selection.includes("multilingual/model.safetensors"));
     assert!(!selection.includes("typed-decisions/model.safetensors"));
     assert!(!selection.includes("laya/laya.py"));
-    let description = laya_entry
-        .description()
-        .expect("the Laya entry should state its limits");
-    assert!(description.contains("512 tokens") && description.contains("1,024 tokens"));
 }
 
 /// The shipped Clef entry downloads the backbone, the joint head and the
@@ -128,10 +124,6 @@ fn should_ship_clef_flash_as_a_decision_model_with_its_head_and_limit() {
     assert!(selection.includes("joint_head_config.json"));
     assert!(selection.includes("model-00002-of-00002.safetensors"));
     assert!(!selection.includes("clef_mlx.py"));
-    let description = clef_entry
-        .description()
-        .expect("the Clef entry should state its limits");
-    assert!(description.contains("16,384 tokens") && description.contains("Text only"));
 }
 
 /// Clef's memory figure is the peak `cargo measure clef-decision-latency`
@@ -188,11 +180,11 @@ fn should_reject_invalid_catalog_document_shapes() {
     for invalid_catalog_json in [
         r#"{"entries":[]}"#,
         r#"{"schema_version":1,"entries":[]}"#,
-        r#"{"schema_version":5}"#,
-        r#"{"schema_version":5,"entries":{}}"#,
-        r#"{"schema_version":5,"entries":[],"unexpected":true}"#,
-        r#"{"schema_version":5,"schema_version":5,"entries":[]}"#,
-        r#"{"schema_version":5,"entries":[]} trailing"#,
+        r#"{"schema_version":6}"#,
+        r#"{"schema_version":6,"entries":{}}"#,
+        r#"{"schema_version":6,"entries":[],"unexpected":true}"#,
+        r#"{"schema_version":6,"schema_version":6,"entries":[]}"#,
+        r#"{"schema_version":6,"entries":[]} trailing"#,
     ] {
         DownloadCatalog::parse_json(invalid_catalog_json)
             .expect_err("an invalid catalog document shape must fail closed");
@@ -206,7 +198,7 @@ fn should_reject_catalog_metadata_that_exceeds_startup_resource_bounds() {
         .expect_err("catalog metadata beyond the startup byte bound must fail closed");
 
     let oversized_entry_count_catalog = serde_json::json!({
-        "schema_version": 5,
+        "schema_version": 6,
         "entries": (0..1_025)
             .map(|entry_index| valid_entry(
                 &format!("astronomical-test/example-{entry_index}"),
@@ -276,7 +268,7 @@ fn should_reject_invalid_revision_family_visibility_and_size() {
     }
 
     DownloadCatalog::parse_json(&format!(
-        r#"{{"schema_version":5,"entries":[{{"huggingface_id":"astronomical-test/example-qwen","revision":"{VALID_REVISION}","family":"qwen3_5","approximate_size_bytes":4000000000,"approximate_memory_bytes":2000000000,"role":"chat"}}]}}"#
+        r#"{{"schema_version":6,"entries":[{{"huggingface_id":"astronomical-test/example-qwen","revision":"{VALID_REVISION}","family":"qwen3_5","approximate_size_bytes":4000000000,"approximate_memory_bytes":2000000000,"role":"chat"}}]}}"#
     ))
     .expect_err("public must remain a required field");
 }
@@ -304,14 +296,14 @@ fn should_reject_unknown_duplicate_and_case_colliding_entries() {
 
     let duplicated_entry = valid_entry("astronomical-test/example-qwen", "qwen3_5");
     let duplicate_catalog = serde_json::json!({
-        "schema_version": 5,
+        "schema_version": 6,
         "entries": [duplicated_entry.clone(), duplicated_entry]
     });
     DownloadCatalog::parse_json(&duplicate_catalog.to_string())
         .expect_err("exact duplicate identities must fail closed");
 
     let case_collision_catalog = serde_json::json!({
-        "schema_version": 5,
+        "schema_version": 6,
         "entries": [
             valid_entry("Astronomical-Test/Example-Qwen", "qwen3_5"),
             valid_entry("astronomical-test/example-qwen", "qwen3_5"),
@@ -348,7 +340,7 @@ fn entry_with_overrides(overrides: serde_json::Value) -> serde_json::Value {
 }
 
 fn catalog_with_entry(catalog_entry: serde_json::Value) -> serde_json::Value {
-    serde_json::json!({"schema_version": 5, "entries": [catalog_entry]})
+    serde_json::json!({"schema_version": 6, "entries": [catalog_entry]})
 }
 
 /// Counts the Get started picks for one role so catalog-wide uniqueness tests
@@ -397,7 +389,7 @@ fn should_reject_an_unknown_role() {
 #[test]
 fn should_reject_two_get_started_picks_for_one_role_across_the_catalog() {
     let catalog_json = serde_json::json!({
-        "schema_version": 5,
+        "schema_version": 6,
         "entries": [
             entry_with_overrides(serde_json::json!({
                 "huggingface_id": "astronomical-test/first-chat",
@@ -418,7 +410,7 @@ fn should_reject_two_get_started_picks_for_one_role_across_the_catalog() {
 #[test]
 fn should_accept_one_get_started_pick_per_role_across_the_catalog() {
     let catalog_json = serde_json::json!({
-        "schema_version": 5,
+        "schema_version": 6,
         "entries": [
             entry_with_overrides(serde_json::json!({
                 "huggingface_id": "astronomical-test/chat-pick",

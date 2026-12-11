@@ -44,10 +44,6 @@ function createDownloadModelsRowIdentity(catalogRow, isExpanded, leadRow) {
     if (differenceText) {
         identityChildren.push(createDownloadModelsParagraph("download-models-row-difference", differenceText));
     }
-    const summaryText = catalogRow.summary || catalogRow.description;
-    if (summaryText) {
-        identityChildren.push(createDownloadModelsParagraph("download-models-row-summary", summaryText));
-    }
     const abilitiesText = downloadModelsAbilitiesText(catalogRow);
     if (abilitiesText) {
         identityChildren.push(createDownloadModelsParagraph("download-models-row-abilities", abilitiesText));
@@ -93,9 +89,6 @@ function createDownloadModelsRowDetails(catalogRow) {
     const details = createDownloadModelsElement("div", "download-models-row-details");
     const prose = createDownloadModelsElement("div", "download-models-row-prose");
     const proseChildren = [];
-    if (catalogRow.description) {
-        proseChildren.push(createDownloadModelsParagraph("download-models-row-description", catalogRow.description));
-    }
     const fitOutcome = downloadModelsFitOutcome(
         catalogRow, downloadModelsServingCeilingBytes, downloadModelsCeilingIsUserLimit
     );

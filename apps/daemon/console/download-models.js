@@ -11,9 +11,11 @@ const LIBRARY_DOWNLOAD_URL = "/v1/library/download";
 // fetch error.
 const LIBRARY_CATALOG_TIMEOUT_MILLIS = 10_000;
 const DOWNLOAD_MODELS_STATUS_URL = "/v1/status";
-// Schema 5 names every model by its model ID alone; the display name, short
-// name and version label are gone, so every catalog row is one model.
-const LIBRARY_CATALOG_SCHEMA_VERSION = 5;
+// Schema 6 drops the summary and the description prose: a row is one model,
+// named by its model ID alone (schema 5 had already taken the display name,
+// short name and version label with it), and what it can do reads from its
+// capability badges.
+const LIBRARY_CATALOG_SCHEMA_VERSION = 6;
 const DOWNLOAD_MODELS_ROLES = ["chat", "coding", "image_generation", "helper", "decision", "speech"];
 
 let downloadModelsCatalogLoadPromise = null;
@@ -281,7 +283,6 @@ function downloadModelsCatalogRowFromEntry(catalogEntry) {
     return {
         huggingfaceId: catalogEntry.huggingface_id,
         modelId: catalogEntry.model_id,
-        summary: downloadModelsOptionalText(catalogEntry.summary),
         family: catalogEntry.family,
         approximateSizeBytes: catalogEntry.approximate_size_bytes,
         approximateMemoryBytes: catalogEntry.approximate_memory_bytes,
@@ -298,9 +299,6 @@ function downloadModelsCatalogRowFromEntry(catalogEntry) {
             ? catalogEntry.destination_directory
             : null,
         downloadState: catalogEntry.download_state || null,
-        description: typeof catalogEntry.description === "string"
-            ? catalogEntry.description
-            : null,
         quantizationLabel: typeof catalogEntry.quantization_label === "string"
             ? catalogEntry.quantization_label
             : null,

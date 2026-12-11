@@ -10,11 +10,16 @@ use crate::catalog_builds::{parse_entry_build, validate_catalog_builds};
 pub use crate::catalog_capabilities::DownloadCatalogCapabilities;
 use crate::catalog_capabilities::{DownloadCatalogCapabilitiesDocument, parse_entry_capabilities};
 pub use crate::catalog_classification::{DownloadCatalogFamily, DownloadCatalogRole};
-use crate::catalog_presentation::{CatalogEntryPresentation, parse_entry_presentation};
 use crate::entry_identity::{SeenEntryIdentities, claim_former_identities};
 pub use crate::entry_identity::{is_valid_huggingface_id, is_valid_immutable_revision};
 use crate::path_selection::DownloadPathSelection;
 
+// Version 6 removes the summary and the description: the catalog keeps the
+// facts the engine and the page act on — the model ID, the capability badges,
+// the size and memory figures — and the two prose fields are gone, at the
+// maintainer's decision that they add nothing the row does not already show.
+// The parser refuses unknown fields, so a catalog still carrying either fails
+// loudly.
 // Version 5 removes every name but the model ID: the display name, short name
 // and version label gave one model up to four names, and people could not tell
 // which one the terminal and the API accept. The model ID is the leaf of the
@@ -32,10 +37,9 @@ use crate::path_selection::DownloadPathSelection;
 // still declares it is refused. There are no
 // downstream catalog consumers, so the schema moves forward without
 // compatibility shims.
-const DOWNLOAD_CATALOG_SCHEMA_VERSION: u32 = 5;
+const DOWNLOAD_CATALOG_SCHEMA_VERSION: u32 = 6;
 const MAXIMUM_DOWNLOAD_CATALOG_BYTES: usize = 1_000_000;
 const MAXIMUM_DOWNLOAD_CATALOG_ENTRY_COUNT: usize = 1_024;
-const MAXIMUM_DESCRIPTION_BYTES: usize = 512;
 const MAXIMUM_QUANTIZATION_LABEL_BYTES: usize = 64;
 const MAXIMUM_UPSTREAM_LICENSE_BYTES: usize = 128;
 const MAXIMUM_JAVASCRIPT_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -63,11 +67,9 @@ pub struct DownloadCatalogEntry {
     suggested_on_models_page: bool,
     experimental: bool,
     minimum_memory_bytes: Option<u64>,
-    description: Option<String>,
     capabilities: DownloadCatalogCapabilities,
     quantization_label: Option<String>,
     upstream_license: Option<String>,
-    presentation: CatalogEntryPresentation,
     build: Option<DownloadCatalogBuild>,
     download_path_selection: DownloadPathSelection,
 }
@@ -89,16 +91,12 @@ pub enum DownloadCatalogError {
     InvalidFormerHuggingFaceId { entry_index: usize },
     #[error("download catalog entry {entry_index} has an invalid immutable revision")]
     InvalidRevision { entry_index: usize },
-    #[error("download catalog entry {entry_index} has an invalid description")]
-    InvalidDescription { entry_index: usize },
     #[error("download catalog entry {entry_index} has invalid capabilities")]
     InvalidCapabilities { entry_index: usize },
     #[error("download catalog entry {entry_index} has an invalid quantization label")]
     InvalidQuantizationLabel { entry_index: usize },
     #[error("download catalog entry {entry_index} has an invalid upstream license")]
     InvalidUpstreamLicense { entry_index: usize },
-    #[error("download catalog entry {entry_index} has an invalid summary")]
-    InvalidSummary { entry_index: usize },
     #[error(
         "download catalog entry {entry_index} has the same model ID as an earlier entry, ignoring case"
     )]
@@ -175,11 +173,9 @@ struct DownloadCatalogEntryDocument {
     #[serde(default)]
     experimental: bool,
     minimum_memory_bytes: Option<u64>,
-    description: Option<String>,
     capabilities: Option<DownloadCatalogCapabilitiesDocument>,
     quantization_label: Option<String>,
     upstream_license: Option<String>,
-    summary: Option<String>,
     included_paths: Option<Vec<String>>,
     /// The model ID of the lead entry this is another build of.
     build_of: Option<String>,
@@ -282,13 +278,11 @@ fn parse_entries_in_authored_order(
 }
 
 /// The labels of one entry that are checked after its capabilities, in the
-/// authored order: quantization label, upstream license, then the
-/// presentation texts. The order decides which failure a multi-invalid entry
-/// reports.
+/// authored order: quantization label, then upstream license. The order
+/// decides which failure a multi-invalid entry reports.
 struct EntryTexts {
     quantization_label: Option<String>,
     upstream_license: Option<String>,
-    presentation: CatalogEntryPresentation,
 }
 
 fn parse_entry_texts(
@@ -297,18 +291,16 @@ fn parse_entry_texts(
 ) -> Result<EntryTexts, DownloadCatalogError> {
     let quantization_label = parse_optional_entry_quantization_label(entry_document, entry_index)?;
     let upstream_license = parse_optional_entry_upstream_license(entry_document, entry_index)?;
-    let presentation = parse_entry_presentation(entry_document.summary.as_deref(), entry_index)?;
     Ok(EntryTexts {
         quantization_label,
         upstream_license,
-        presentation,
     })
 }
 
 /// Validates one entry in the authored check order — identity, display
-/// metadata, description, capabilities, quantization label, upstream license,
-/// presentation texts, then included paths — and converts it into the public entry type. The
-/// order decides which failure a multi-invalid entry reports.
+/// metadata, capabilities, quantization label, upstream license, then included
+/// paths — and converts it into the public entry type. The order decides which
+/// failure a multi-invalid entry reports.
 fn parse_catalog_entry(
     entry_document: DownloadCatalogEntryDocument,
     entry_index: usize,
@@ -321,7 +313,6 @@ fn parse_catalog_entry(
         seen_identities,
         get_started_role_names,
     )?;
-    let description = parse_optional_entry_description(&entry_document, entry_index)?;
     let capabilities = parse_entry_capabilities(entry_document.capabilities.as_ref(), entry_index)?;
     let entry_texts = parse_entry_texts(&entry_document, entry_index)?;
     let entry_build_and_files = parse_entry_build_and_files(
@@ -342,11 +333,9 @@ fn parse_catalog_entry(
         suggested_on_models_page: entry_document.suggested_on_models_page,
         experimental: entry_document.experimental,
         minimum_memory_bytes: entry_document.minimum_memory_bytes,
-        description,
         capabilities,
         quantization_label: entry_texts.quantization_label,
         upstream_license: entry_texts.upstream_license,
-        presentation: entry_texts.presentation,
         build: entry_build_and_files.build,
         download_path_selection: entry_build_and_files.download_path_selection,
     })
@@ -507,24 +496,6 @@ fn validate_models_page_suggestion(
     Ok(())
 }
 
-/// Whitespace-only or absent descriptions stay absent; a present description
-/// must fit the display bound and carry no control characters.
-fn parse_optional_entry_description(
-    entry_document: &DownloadCatalogEntryDocument,
-    entry_index: usize,
-) -> Result<Option<String>, DownloadCatalogError> {
-    let Some(description) = entry_document.description.as_deref() else {
-        return Ok(None);
-    };
-    if description.trim().is_empty() {
-        return Ok(None);
-    }
-    if description.len() > MAXIMUM_DESCRIPTION_BYTES || description.chars().any(char::is_control) {
-        return Err(DownloadCatalogError::InvalidDescription { entry_index });
-    }
-    Ok(Some(description.to_owned()))
-}
-
 /// Whitespace-only or absent quantization labels stay absent; a present label
 /// must fit its bound and carry no control characters.
 fn parse_optional_entry_quantization_label(
@@ -639,11 +610,6 @@ impl DownloadCatalogEntry {
     }
 
     #[must_use]
-    pub fn description(&self) -> Option<&str> {
-        self.description.as_deref()
-    }
-
-    #[must_use]
     pub const fn capabilities(&self) -> &DownloadCatalogCapabilities {
         &self.capabilities
     }
@@ -656,12 +622,6 @@ impl DownloadCatalogEntry {
     #[must_use]
     pub fn upstream_license(&self) -> Option<&str> {
         self.upstream_license.as_deref()
-    }
-
-    /// One line saying what the model is for, shown on its row.
-    #[must_use]
-    pub fn summary(&self) -> Option<&str> {
-        self.presentation.summary.as_deref()
     }
 
     /// The lead entry this is another build of, and what sets it apart, or

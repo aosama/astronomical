@@ -119,8 +119,6 @@ struct LibraryCatalogEntryResponse {
     huggingface_id: String,
     revision: String,
     model_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    summary: Option<String>,
     family: &'static str,
     approximate_size_bytes: u64,
     approximate_memory_bytes: u64,
@@ -138,8 +136,6 @@ struct LibraryCatalogEntryResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     destination_directory: Option<String>,
     download_state: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     quantization_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -188,7 +184,6 @@ impl LibraryCatalogEntryResponse {
             huggingface_id: catalog_entry.huggingface_id().to_owned(),
             revision: catalog_entry.revision().to_owned(),
             model_id: catalog_entry.model_id().to_owned(),
-            summary: catalog_entry.summary().map(str::to_owned),
             family: catalog_entry.family().as_str(),
             approximate_size_bytes: catalog_entry.approximate_size_bytes(),
             approximate_memory_bytes: catalog_entry.approximate_memory_bytes(),
@@ -202,7 +197,6 @@ impl LibraryCatalogEntryResponse {
             removable_from_disk,
             destination_directory,
             download_state: projection.download_state,
-            description: catalog_entry.description().map(str::to_owned),
             quantization_label: catalog_entry.quantization_label().map(str::to_owned),
             upstream_license: catalog_entry.upstream_license().map(str::to_owned),
             requestable_model_id: projection.requestable_model_id.clone(),

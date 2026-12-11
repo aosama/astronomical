@@ -23,6 +23,14 @@ workspace = true
 [dependencies]
 memory-policy = { path = "../crates/foundation/memory-policy" }
 bonsai-ane-discovery = { path = "../crates/families/text/bonsai-ane/discovery" }
+# catalog-numbers reads a downloaded qwen3_5 artifact's config and safetensors
+# headers, composes the engine's memory geometry, and derives the catalog
+# entry's numeric fields — disk only, never linking MLX.
+qwen35 = { path = "../crates/families/text/qwen35" }
+artifact-validation = { path = "../crates/foundation/artifact-validation" }
+# The catalog's own identity and revision validators, so the command refuses
+# the same identities and moving refs the catalog parser would.
+download-catalog = { path = "../crates/tooling/download-catalog" }
 neural-engine = { path = "../crates/hardware/neural-engine" }
 native-identity = { path = "../crates/foundation/native-identity" }
 test-harness = { path = "../crates/foundation/test-harness" }

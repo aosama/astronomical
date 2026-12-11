@@ -101,7 +101,7 @@ test("should_place_experimental_before_role_when_choosing_a_section", () => {
 test("should_match_a_search_against_the_model_id_source_and_texts_and_everything_when_empty", () => {
     const scriptContext = createDownloadModelsContext();
     [scriptContext.catalogRow] = catalogRowsFrom(scriptContext, [
-        modelNamed("Example-9B-MLX-6bit", 8, { quantization_label: "6-bit affine", summary: "A quick everyday assistant." })
+        modelNamed("Example-9B-MLX-6bit", 8, { quantization_label: "6-bit affine" })
     ]);
     const matches = (searchQuery) => vm.runInContext(
         `downloadModelsRowMatchesQuery(catalogRow, ${JSON.stringify(searchQuery)})`, scriptContext
@@ -111,7 +111,6 @@ test("should_match_a_search_against_the_model_id_source_and_texts_and_everything
     assert.equal(matches("example-9b"), true, "the model ID, lower-cased as the page stores queries");
     assert.equal(matches("astronomical-test"), true, "the source it downloads from");
     assert.equal(matches("6-bit affine"), true);
-    assert.equal(matches("everyday"), true);
     assert.equal(matches("flux"), false);
 });
 

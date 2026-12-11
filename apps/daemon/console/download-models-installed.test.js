@@ -18,7 +18,7 @@ function renderWithDownload(currentDownload, catalogEntries = [validCatalogEntry
     const scriptContext = createDownloadModelsContext();
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
-    scriptContext.catalogDocument = { schema_version: 5, entries: catalogEntries };
+    scriptContext.catalogDocument = { schema_version: 6, entries: catalogEntries };
     scriptContext.currentDownload = currentDownload;
     vm.runInContext(
         `downloadModelsCatalogDocument = catalogDocument;
@@ -138,7 +138,7 @@ function renderInstalledSection(currentDownload, catalogEntries = [validCatalogE
     const scriptContext = createDownloadModelsContext();
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
-    scriptContext.catalogDocument = { schema_version: 5, entries: catalogEntries };
+    scriptContext.catalogDocument = { schema_version: 6, entries: catalogEntries };
     scriptContext.currentDownload = currentDownload;
     vm.runInContext(
         `downloadModelsCatalogDocument = catalogDocument;
@@ -403,7 +403,7 @@ function renderIconsWithContext(catalogEntries, contextAdditions = {}) {
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
     Object.assign(scriptContext, contextAdditions);
-    scriptContext.catalogDocument = { schema_version: 5, entries: catalogEntries };
+    scriptContext.catalogDocument = { schema_version: 6, entries: catalogEntries };
     vm.runInContext(
         `downloadModelsCatalogDocument = catalogDocument;
          function renderDownloadModelsCatalogDocument(doc) {

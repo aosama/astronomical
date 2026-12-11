@@ -57,9 +57,6 @@
     var row = element('li', 'model-row');
     var identity = element('div', 'model-identity');
     identity.appendChild(element('p', 'model-name', huggingfaceId.split('/')[1]));
-    if (typeof catalogEntry.summary === 'string') {
-      identity.appendChild(element('p', 'model-summary', catalogEntry.summary));
-    }
     var facts = element('p', 'model-facts');
     var sizeText = formatSize(catalogEntry.approximate_size_bytes);
     if (sizeText) facts.appendChild(document.createTextNode(sizeText + ' · '));

@@ -18,7 +18,7 @@ function renderDownloadPage(catalogEntries, pageStateScript = "") {
     const scriptContext = createDownloadModelsContext();
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
-    scriptContext.catalogDocument = { schema_version: 5, entries: catalogEntries };
+    scriptContext.catalogDocument = { schema_version: 6, entries: catalogEntries };
     const renderedState = vm.runInContext(
         `downloadModelsCatalogDocument = catalogDocument;
          ${pageStateScript}
@@ -39,7 +39,6 @@ function clickRendered(renderedElement) {
 function entryNamed(modelId, overrides = {}) {
     return validCatalogEntry({
         huggingface_id: "astronomical-test/" + modelId,
-        summary: modelId + " in one line.",
         ...overrides
     });
 }

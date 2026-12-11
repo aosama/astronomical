@@ -18,7 +18,7 @@ function createTypingSession() {
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
     scriptContext.catalogDocument = {
-        schema_version: 5,
+        schema_version: 6,
         entries: [
             validCatalogEntry(),
             validCatalogEntry({
@@ -69,7 +69,7 @@ test("renders an empty catalog through the bounded empty state", () => {
     const scriptContext = createDownloadModelsContext();
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
-    scriptContext.catalogDocument = { schema_version: 5, entries: [] };
+    scriptContext.catalogDocument = { schema_version: 6, entries: [] };
 
     const renderedState = vm.runInContext(
         "renderDownloadModelsCatalogDocument(catalogDocument)",
@@ -271,20 +271,15 @@ test("should_leave_out_speed_and_time_while_the_download_is_paused", () => {
     assert.equal(pausedText, "2.0 of 10.0 GB");
 });
 
-test("should_read_the_model_id_and_summary_and_ignore_a_blank_summary", () => {
+test("should_read_the_model_id_and_keep_no_retired_name_or_prose_field", () => {
     const scriptContext = createDownloadModelsContext();
     scriptContext.catalogEntry = validCatalogEntry({
-        huggingface_id: "astronomical-test/Example-9B-MLX-6bit", summary: "A quick everyday assistant."
+        huggingface_id: "astronomical-test/Example-9B-MLX-6bit"
     });
     const presentedRow = vm.runInContext("downloadModelsCatalogRowFromEntry(catalogEntry)", scriptContext);
-    scriptContext.catalogEntry = validCatalogEntry({ summary: "  " });
-    const plainRow = vm.runInContext("downloadModelsCatalogRowFromEntry(catalogEntry)", scriptContext);
 
-    assert.deepEqual(
-        [presentedRow.modelId, presentedRow.summary], ["Example-9B-MLX-6bit", "A quick everyday assistant."]
-    );
-    assert.equal(plainRow.summary, null);
-    for (const retiredField of ["displayName", "shortName", "versionLabel"]) {
+    assert.equal(presentedRow.modelId, "Example-9B-MLX-6bit");
+    for (const retiredField of ["displayName", "shortName", "versionLabel", "summary", "description"]) {
         assert.equal(retiredField in presentedRow, false, retiredField + " must not come back");
     }
 });
@@ -306,7 +301,7 @@ test("should_refuse_a_catalog_entry_without_a_usable_model_id", () => {
 test("should_count_free_disk_space_in_the_render_fingerprint_only_as_the_shown_figure", () => {
     const scriptContext = createDownloadModelsContext();
     const fingerprinted = (freeBytesJson) => JSON.parse(vm.runInContext(
-        `JSON.stringify(downloadModelsFingerprintedCatalogDocument({ schema_version: 5, entries: [], models_directory_free_bytes: ${freeBytesJson} }))`,
+        `JSON.stringify(downloadModelsFingerprintedCatalogDocument({ schema_version: 6, entries: [], models_directory_free_bytes: ${freeBytesJson} }))`,
         scriptContext
     ));
 

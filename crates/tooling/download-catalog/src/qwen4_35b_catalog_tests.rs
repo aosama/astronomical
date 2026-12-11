@@ -95,29 +95,3 @@ fn should_count_offloaded_ngram_table_in_disk_size_but_not_in_memory_footprint()
     assert_eq!(streaming_floor_bytes, QWEN4_35B_STREAMING_FLOOR_BYTES);
     assert!(streaming_floor_bytes < qwen4_entry.approximate_memory_bytes());
 }
-
-/// Negative: Qwen4-35B-A3B serves images through its vision tower, so neither
-/// its summary nor its description may claim text-only serving or omit the
-/// SSD-resident n-gram behavior that explains why disk exceeds memory.
-#[test]
-fn should_describe_qwen4_35b_a3b_oq4e_mtp_without_text_only_caveat() {
-    let download_catalog =
-        DownloadCatalog::load_bundled().expect("the shipped bundled catalog should parse");
-    let qwen4_entry = shipped_entry(&download_catalog, QWEN4_35B_HUGGINGFACE_ID);
-
-    let summary_lowercase = qwen4_entry
-        .summary()
-        .expect("Qwen4-35B-A3B should carry a one-line summary")
-        .to_lowercase();
-    let description_lowercase = qwen4_entry
-        .description()
-        .expect("Qwen4-35B-A3B should carry a description")
-        .to_lowercase();
-
-    for shown_text in [&summary_lowercase, &description_lowercase] {
-        assert!(!shown_text.contains("text only"));
-        assert!(shown_text.contains("vision"));
-        assert!(shown_text.contains("n-gram"));
-        assert!(shown_text.contains("ssd"));
-    }
-}

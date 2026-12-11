@@ -22,7 +22,6 @@ function gigabytes(gigabyteCount) {
 function entryNamed(modelId, overrides = {}) {
     return validCatalogEntry({
         huggingface_id: "astronomical-test/" + modelId,
-        summary: modelId + " in one line.",
         ...overrides
     });
 }
@@ -43,7 +42,7 @@ function renderDownloadPage(catalogEntries, pageStateScript = "", suggestions = 
     const scriptContext = createDownloadModelsContext();
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
-    scriptContext.catalogDocument = { schema_version: 5, suggestions, entries: catalogEntries };
+    scriptContext.catalogDocument = { schema_version: 6, suggestions, entries: catalogEntries };
     vm.runInContext(
         `downloadModelsCatalogDocument = catalogDocument;
          ${pageStateScript}
@@ -59,7 +58,7 @@ function textsOfClass(rootElement, className) {
 
 test("should_fold_builds_under_their_lead_and_list_a_build_alone_when_its_lead_is_not_listed", () => {
     const scriptContext = createDownloadModelsContext();
-    scriptContext.catalogDocument = { schema_version: 5, entries: catalogWithBuildsAndPicks() };
+    scriptContext.catalogDocument = { schema_version: 6, entries: catalogWithBuildsAndPicks() };
     const foldedModelIds = (modelIdsToKeep) => JSON.parse(vm.runInContext(
         `JSON.stringify(downloadModelsFoldedRows(
             downloadModelsCatalogRowsFromDocument(catalogDocument)

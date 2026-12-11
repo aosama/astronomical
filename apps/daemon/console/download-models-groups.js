@@ -107,8 +107,8 @@ function downloadModelsFilterChips(catalogRows) {
 function downloadModelsRowMatchesQuery(catalogRow, searchQuery) {
     if (!searchQuery) return true;
     return [
-        downloadModelsRowName(catalogRow), catalogRow.modelId, catalogRow.huggingfaceId, catalogRow.summary || "",
-        catalogRow.description || "", catalogRow.quantizationLabel || ""
+        downloadModelsRowName(catalogRow), catalogRow.modelId, catalogRow.huggingfaceId,
+        catalogRow.quantizationLabel || ""
     ].join(" ").toLowerCase().includes(searchQuery);
 }
 
