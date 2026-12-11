@@ -4,36 +4,30 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.158</title>
-            <pubDate>Thu, 10 Dec 2026 10:11:08 -0500</pubDate>
-            <sparkle:version>2897</sparkle:version>
-            <sparkle:shortVersionString>0.2.158</sparkle:shortVersionString>
+            <title>0.2.159</title>
+            <pubDate>Thu, 10 Dec 2026 19:12:41 -0500</pubDate>
+            <sparkle:version>2901</sparkle:version>
+            <sparkle:shortVersionString>0.2.159</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.158).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.159).
 
 ## What's Changed
 
-### Performance & Engine
-- **Adaptive MTP depth controller (`#3116`, `#3117`, `#3118`, `#3119`, `#3123`):** Seed MTP latencies, record synchronous probe samples immediately with 3-sample calibration, remove hardcoded per-model MTP depth caps for resident models (while keeping streamed-MoE / FlashNext capped at depth 2; dynamic memory-bounded search tracked in `#3122`), and refresh the ordinary-decode baseline in steady state.
-- **Speculative decoding (`#3107`):** Add an indexed 3+6-gram suffix proposer, lazy JSON/diff shadow suffix automaton, numeric progression proposer, and UBTree renewal-reward pruning.
-- **Qwen 4 & Qwen 3.5 kernels and pipeline (`#3100`, `#3101`, `#3102`, `#3103`, `#3104`, `#3105`, `#3106`):** Fuse Qwen 4 QKV+indexer projection, multi-query indexer scorer, multi-row MoE shared-expert QMV, and prefill hyper-connection write-norm; vectorize sparse block SDPA; accelerate radix top-K; wire offloaded sparse `astro_decoder_state_cache` and zero-readback token IDs; and fix streamed MoE sync waits.
-
 ### Bug Fixes
-- **Thinking budget with speculative drafting (`#3114`, `#3115`):** Bound speculative drafting by the thinking budget to prevent forced reasoning token mismatches during MTP decoding.
-- **Worker unloading status (`#3111`):** Report worker unloading separately from model loading in `/v1/status`, `astronomical status`, the menu bar popover, and Observatory.
+- **Cold first reply with a DFlash drafter (`#3126`, part of `#2667`):** The first reply after a model load had no plain-token time, so the draft-round payoff stopped drafting for the whole reply and a cold short reply wrote plain from its first token. A reply now writes plain tokens only until one is timed, then resumes its rounds.
 
 ## Compatibility & Distribution
 - Requires macOS 14.0 or later on Apple Silicon (`arm64`).
-- Preserves existing user configuration, downloaded models, conversations, and `astro_ssd_prompt_cache`.
+- Preserves existing user configuration, downloaded models, conversations, and `astro_ssd_prompt_cache`. No configuration field was removed.
 - Signed with Developer ID Application, notarized and stapled by Apple, and distributed with an Ed25519-signed Sparkle update feed.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.158/Astronomical-0.2.158-macOS-arm64.dmg" length="30479954" type="application/octet-stream" sparkle:edSignature="/KRk8HfMVy4EeSawn0liKWkZxyRkXmAVMhKD8AGsQuxh6i9MmayusJmQ7O2buc0wruY17s5NY9CzEmOBz+JrDg=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.159/Astronomical-0.2.159-macOS-arm64.dmg" length="30489902" type="application/octet-stream" sparkle:edSignature="DWBSqeqDhOQ22sY/xoh2SnIKXi25/4GA4sKpi6Iq6ihH9W6wTp3dxVVE2UMvx5QsUP0boSy3OR8eRgJlaFhLDA=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: ob+CdR8x5PefWdYKivAuxObPKVe1V85E9YnLDmPnHcCS3B4YZT868plM0jI70rWg4xq5CS16hykBl1RsDLBKCA==
-length: 3157
+edSignature: qcAu2B3m0uOeGHUfJLcn6RgLacVfLBi1jVQeTQL+Q3ILEBsWYrXNlm2m1AVGnqMOy15IPCS9ek3HVRIcVsC8BA==
+length: 2142
 -->
