@@ -8,7 +8,7 @@
     <meta name="theme-color" content="#f5f4f1" media="(prefers-color-scheme: light)">
     <meta name="theme-color" content="#181817" media="(prefers-color-scheme: dark)">
     <meta property="og:type" content="article">
-    <meta property="og:title" content="A 22.9 GB model wrote code at 30 tokens a second under an 8 GB limit">
+    <meta property="og:title" content="A 22.9 GB model wrote code at 29 tokens a second under an 8 GB limit">
     <meta property="og:description" content="The same coding request at four memory limits, with memory reported beside speed and the limits of the measurement stated.">
     <meta property="og:url" content="https://getastronomical.com/reports/memory-ceiling-throughput/">
     <meta property="og:image" content="https://getastronomical.com/assets/social-memory-ladder.png">
@@ -42,19 +42,19 @@
       <header class="report-hero shell">
         <div class="report-meta">
           <span>Field note R-002</span>
-          <span>4 December 2026 · first published 13 November 2026</span>
-          <span class="verdict verdict-open"><i></i> Measured for release 0.2.145</span>
+          <span>11 December 2026 · first published 13 November 2026</span>
+          <span class="verdict verdict-open"><i></i> Measured for release 0.2.159</span>
         </div>
         <p class="eyebrow">Memory limit · speed</p>
-        <h1>A 22.9 GB model wrote code at 30 tokens a second <em>under an 8 GB limit.</em></h1>
-        <p class="report-lead">One thing changes in this note: the memory the model is allowed. The same 35B mixture-of-experts model, with the draft model its package carries, was given the same coding request three ways: under 8 GB, 16 GB and 24 GB memory limits, half of a 16, 32 and 48 GB Mac. Under 24 GB the whole model fits. It wrote 500 tokens of Python each time, at temperature 0.7. Under each limit the model&rsquo;s files were kept out of macOS&rsquo;s file cache, so the SSD was really read. With 8 GB, what a 16 GB Mac can spare, it wrote 30 tokens a second; with 24 GB, where the whole model fits, 92.</p>
+        <h1>A 22.9 GB model wrote code at 29 tokens a second <em>under an 8 GB limit.</em></h1>
+        <p class="report-lead">One thing changes in this note: the memory the model is allowed. The same 35B mixture-of-experts model, with the draft model its package carries, was given the same coding request three ways: under 8 GB, 16 GB and 24 GB memory limits, half of a 16, 32 and 48 GB Mac. Under 24 GB the whole model fits. It wrote 500 tokens of Python each time, at temperature 0.7. Under each limit the model&rsquo;s files were kept out of macOS&rsquo;s file cache, so the SSD was really read. With 8 GB, what a 16 GB Mac can spare, it wrote 29 tokens a second; with 24 GB, where the whole model fits, 95.</p>
       </header>
 
       <section class="report-stat-band report-stat-band-featured" aria-label="Measured results">
         <div><strong>22.9 GB</strong><span>the model on disk</span></div>
         <div><strong>8 GB</strong><span>the limit that was set</span></div>
         <div><strong>7.6 GB</strong><span>peak model memory</span></div>
-        <div><strong>29.6</strong><span>tokens written per second</span></div>
+        <div><strong>29</strong><span>tokens written per second</span></div>
       </section>
 
       <div class="report-body shell">
@@ -70,16 +70,16 @@
           <section id="measured">
             <p class="section-index">Measured</p>
             <h2>One coding request, three memory limits.</h2>
-            <p>Each row is one reply, measured for Astronomical 0.2.145 and kept in its release speed ledger: a 5,007-token prompt of Python to read, then 500 tokens written at temperature 0.7. Nothing else changes between rows.</p>
+            <p>Each row is one reply, measured for Astronomical 0.2.159 and kept in its release speed ledger: a 5,007-token prompt of Python to read, then 500 tokens written at temperature 0.7. Nothing else changes between rows.</p>
             <table class="measure-table">
               <caption>Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2, 22.9 GB on disk with its draft model</caption>
               <thead>
                 <tr><th scope="col">Memory limit</th><th scope="col">Experts</th><th scope="col">Peak model memory</th><th scope="col">Writing code, tokens/s</th></tr>
               </thead>
               <tbody>
-                <tr><th scope="row">24 GB</th><td>All in memory</td><td>22.0 GB</td><td>91.9</td></tr>
-                <tr><th scope="row">16 GB</th><td>Read from the SSD</td><td>15.3 GB</td><td>47.8</td></tr>
-                <tr><th scope="row">8 GB</th><td>Read from the SSD</td><td>7.6 GB</td><td>29.6</td></tr>
+                <tr><th scope="row">24 GB</th><td>All in memory</td><td>21.9 GB</td><td>95</td></tr>
+                <tr><th scope="row">16 GB</th><td>Read from the SSD</td><td>15.5 GB</td><td>63</td></tr>
+                <tr><th scope="row">8 GB</th><td>Read from the SSD</td><td>7.6 GB</td><td>29</td></tr>
               </tbody>
             </table>
             <p>Peak model memory stayed under the limit in every row. The screenshots on the home page are single replies to the same kind of request, captured the same way for release 0.2.143: 28 tokens a second under 8 GB and 45 under 16 GB. One reply can differ from the next by about a fifth: measured again the same evening, the 16 GB row wrote 53.</p>
@@ -90,7 +90,7 @@
             <h2>The workload, the build, and the clock.</h2>
             <ul class="evidence-list">
               <li><span>Mac</span><p>Apple M5 Pro with 48 GB of memory.</p></li>
-              <li><span>Build</span><p>Astronomical 0.2.145 (commit 4ff043bc), built as the Development app and serving through the local API the way any client would.</p></li>
+              <li><span>Build</span><p>Astronomical 0.2.159 (commit 7c65bb977), built as the Development app and serving through the local API the way any client would.</p></li>
               <li><span>Prompt</span><p>The first 5,007 tokens of a Python codebase written for these measurements, so anyone can repeat them with the same text, then 500 tokens written at temperature 0.7.</p></li>
               <li><span>Warmup</span><p>Under each limit, one short request that loads the model and one unmeasured reply, before the measured ones.</p></li>
               <li><span>Cache</span><p>The persistent prompt cache was turned off, so no saved prompt work counted as speed. Under each limit the model&rsquo;s weight files were dropped from macOS&rsquo;s file cache every 10 ms for the whole reply (<code>cargo xtask measure-speed</code> does this itself), so a read from the SSD really came from the SSD.</p></li>
@@ -121,13 +121,13 @@
 
           <section class="share-card share-card-featured">
             <span>Share the result</span>
-            <p>A 22.9 GB mixture-of-experts model wrote code at 30 tokens a second under an 8 GB memory limit in Astronomical, its files kept out of the file cache so the SSD was really read. 48 at 16 GB, 92 at 24 GB, where the whole model fits.</p>
-            <a class="button button-dark" href="https://twitter.com/intent/tweet?text=A%2022.9%20GB%20mixture-of-experts%20model%20wrote%20code%20at%2030%20tokens%20a%20second%20under%20an%208%20GB%20memory%20limit%20in%20Astronomical%2C%20reading%20the%20rest%20from%20the%20SSD.%2048%20at%2016%20GB%2C%2092%20at%2024%20GB%2C%20where%20the%20whole%20model%20fits.&url=https%3A%2F%2Fgetastronomical.com%2Freports%2Fmemory-ceiling-throughput%2F">Post on X <span aria-hidden="true">↗</span></a>
+            <p>A 22.9 GB mixture-of-experts model wrote code at 29 tokens a second under an 8 GB memory limit in Astronomical, its files kept out of the file cache so the SSD was really read. 63 at 16 GB, 95 at 24 GB, where the whole model fits.</p>
+            <a class="button button-dark" href="https://twitter.com/intent/tweet?text=A%2022.9%20GB%20mixture-of-experts%20model%20wrote%20code%20at%2029%20tokens%20a%20second%20under%20an%208%20GB%20memory%20limit%20in%20Astronomical%2C%20reading%20the%20rest%20from%20the%20SSD.%2063%20at%2016%20GB%2C%2095%20at%2024%20GB%2C%20where%20the%20whole%20model%20fits.&url=https%3A%2F%2Fgetastronomical.com%2Freports%2Fmemory-ceiling-throughput%2F">Post on X <span aria-hidden="true">↗</span></a>
           </section>
 
           <footer class="report-sources">
             <h2>Sources and limits</h2>
-            <p>The figures are Astronomical 0.2.145&rsquo;s release speed ledger (<code>registry/release_speed/0.2.145.json</code> in the source), measured on one Mac on 4 December 2026 through the app&rsquo;s local API, following the evidence standard on the home page. They are a record of that run and assert no threshold.</p>
+            <p>The figures are Astronomical 0.2.159&rsquo;s release speed ledger (<code>registry/release_speed/0.2.159.json</code> in the source), measured on one Mac on 11 December 2026 through the app&rsquo;s local API, following the evidence standard on the home page. They are a record of that run and assert no threshold.</p>
             <a href="../../index.html#method">Read the evidence standard <span aria-hidden="true">→</span></a>
           </footer>
         </article>
