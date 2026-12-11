@@ -176,9 +176,9 @@ fn should_accept_model_ids_that_differ_only_after_a_shared_prefix() {
     assert_eq!(model_ids, ["Example-9B", "Example-9B-vision"]);
 }
 
-/// The names and prose fields this catalog used to carry are gone from its
-/// schema; the parser refuses unknown fields, so a catalog still carrying one
-/// fails loudly instead of silently showing text nowhere.
+/// The names, prose and quantization label this catalog used to carry are gone
+/// from its schema; the parser refuses unknown fields, so a catalog still
+/// carrying one fails loudly instead of silently showing text nowhere.
 #[test]
 fn should_reject_each_retired_field() {
     for retired_field in [
@@ -187,6 +187,7 @@ fn should_reject_each_retired_field() {
         "version_label",
         "summary",
         "description",
+        "quantization_label",
     ] {
         let catalog_json = catalog_json_with_entries(&entry_json_with_retired_field(
             "example-organization/Example-9B",
