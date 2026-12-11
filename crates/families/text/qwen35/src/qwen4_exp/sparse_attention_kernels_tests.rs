@@ -34,6 +34,7 @@ fn should_gate_in_place_sparse_attention_at_exact_crossover_boundaries() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_prove_sparse_attention_kernels_on_gpu() {
     let runtime = test_runtime();
     let proven = proven_sparse_attention_kernels(&runtime).expect("proof should run");
@@ -97,6 +98,7 @@ fn should_return_none_when_sparse_attention_kernel_preconditions_fail() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_handle_non_divisible_kept_block_count_with_idle_upper_splits() {
     let runtime = test_runtime();
     let kernels = SparseAttentionKernels::declare().expect("kernels declare");
@@ -168,6 +170,7 @@ fn should_handle_non_divisible_kept_block_count_with_idle_upper_splits() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_match_contiguous_sparse_sdpa_bit_exact_with_paged_pool_across_block_boundaries() {
     use crate::qwen4_exp::sparse_attention_paged_kernels::{
         PAGED_SDPA_SKIP_PHYSICAL_SLOT, PagedSparseBlockSdpaInputs,
@@ -304,6 +307,7 @@ fn pack_identity_paged_pool(
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_match_contiguous_and_paged_sparse_sdpa_bit_exact_at_qwen4_serving_vec4_width() {
     use crate::qwen4_exp::sparse_attention_paged_kernels::PagedSparseBlockSdpaInputs;
 

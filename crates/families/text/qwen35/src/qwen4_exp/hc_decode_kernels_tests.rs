@@ -42,6 +42,7 @@ fn should_choose_valid_hc_decode_tiling_for_qwen4_and_flash_next() {
 
 #[test]
 #[serial_test::file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_prove_hc_decode_kernels_on_gpu_for_both_launch_variants() {
     let runtime = test_runtime();
     let rms_norm_epsilon = 1e-6_f32;
@@ -92,6 +93,7 @@ fn should_prove_hc_decode_kernels_on_gpu_for_both_launch_variants() {
 
 #[test]
 #[serial_test::file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_match_composed_final_mixer_without_write_back_projection() {
     let runtime = test_runtime();
     let rms_norm_epsilon = 1e-6_f32;

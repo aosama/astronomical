@@ -27,6 +27,10 @@ fn synthetic_vision_shape() -> VisionTowerShape {
 }
 
 #[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "needs Core ML, which only macOS has"
+)]
 fn should_compile_vision_tower_and_preserve_embeddings_under_bucket_padding()
 -> Result<(), Box<dyn Error>> {
     let shape = synthetic_vision_shape();

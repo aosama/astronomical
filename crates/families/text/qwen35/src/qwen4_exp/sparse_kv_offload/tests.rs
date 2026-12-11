@@ -56,6 +56,7 @@ fn should_track_prefill_tail_warmup_blocks_inside_window_and_order_by_recency() 
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_match_full_memory_sparse_sdpa_bit_exact_across_evictions_and_ssd_rehydration() {
     let runtime = test_runtime();
     let kernels = SparseAttentionKernels::declare().expect("kernels declare");
@@ -250,6 +251,7 @@ fn should_remove_ephemeral_paged_store_file_when_session_drops() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_rewind_offloaded_sparse_kv_tail_bit_exact_after_drafted_rejection() {
     let runtime = test_runtime();
     let kernels = SparseAttentionKernels::declare().unwrap();
@@ -331,6 +333,7 @@ fn should_rewind_offloaded_sparse_kv_tail_bit_exact_after_drafted_rejection() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_bypass_lookahead_at_zero_and_match_full_memory_with_lookahead_ring() {
     let runtime = test_runtime();
     let kernels = SparseAttentionKernels::declare().unwrap();

@@ -25,6 +25,7 @@ fn should_select_largest_fitting_heads_per_simd_dividing_gqa_ratio() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_prove_prefill_sparse_attention_and_topk_kernels_on_gpu() {
     let runtime = test_runtime();
     let kernels = SparseAttentionPrefillKernels::declare().expect("kernels declare");
@@ -36,6 +37,7 @@ fn should_prove_prefill_sparse_attention_and_topk_kernels_on_gpu() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_route_more_than_sixteen_queries_to_prefill_sparse_sdpa_on_gpu() {
     let runtime = test_runtime();
     let kernels = SparseAttentionKernels::declare().expect("kernels declare");
@@ -67,6 +69,7 @@ fn should_route_more_than_sixteen_queries_to_prefill_sparse_sdpa_on_gpu() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_return_none_when_prefill_sparse_kernel_preconditions_fail() {
     let runtime = test_runtime();
     let kernels = SparseAttentionPrefillKernels::declare().expect("kernels declare");
@@ -116,6 +119,7 @@ fn should_return_none_when_prefill_sparse_kernel_preconditions_fail() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_match_exact_topk_for_single_row_register_cached_and_streaming_paths() {
     let runtime = test_runtime();
     let kernels = SparseAttentionPrefillKernels::declare().expect("kernels declare");

@@ -46,6 +46,7 @@ fn synthetic_quantized_head(
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_match_exact_top_candidate_logits_for_6bit_output_head() {
     let runtime = test_runtime();
     let exact_head = synthetic_quantized_head(&runtime, 256, 128, 6);
@@ -134,6 +135,7 @@ fn should_skip_coarse_head_for_4bit_or_small_vocabulary() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_handle_vocabulary_smaller_than_candidate_count_boundary() {
     let runtime = test_runtime();
     let tiny_head = synthetic_quantized_head(&runtime, 16, 128, 8);
@@ -160,6 +162,7 @@ fn should_handle_vocabulary_smaller_than_candidate_count_boundary() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_support_unquantized_head_and_reject_fused_into_parent() {
     let runtime = test_runtime();
     let mut values = Vec::with_capacity(64 * 128);
