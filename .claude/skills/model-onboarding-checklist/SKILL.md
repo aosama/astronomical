@@ -183,9 +183,9 @@ Follow `profiling-and-measuring-llm-gpu-performance` and `developing-and-optimiz
 ## 11. Catalog, desktop UI, CLI, coding harnesses, and embedded skill
 
 - [ ] **Download catalog (`registry/download_catalog.json`):**
-  - Verify repo ID, revision/files, disk size (in `2^30` GB), minimum/recommended memory, capabilities (`vision`, `tool_calling`, `reasoning`, drafting badges), and generation defaults.
+  - Verify the repo ID, the pinned revision, `approximate_size_bytes` (stored in bytes, shown in `2^30` GB), `approximate_memory_bytes` and `minimum_memory_bytes`, the capability flags (`supports_vision`, `supports_tool_calls`, `supports_reasoning`) and `context_window`, and `upstream_license`. The parser refuses any field the schema does not name.
   - Derive the numeric fields with `cargo xtask catalog-numbers HUGGINGFACE_ID --revision SHA --model-directory PATH` instead of re-deriving them by hand; `catalog-numbers.md` in this skill's folder is the playbook (conventions, the one measured term, worked examples for both Qwen4-35B quantizations).
-  - Add catalog contract tests in `crates/tooling/download-catalog/tests/` or an existing `*_tests.rs` (avoid touching `src/lib.rs` on catalog-only PRs so CI stays in the fast `catalog_only` lane) and check `model_suggestions.rs`.
+  - Add catalog contract tests to the family's existing `*_tests.rs` module under `crates/tooling/download-catalog/src/` (avoid touching `src/lib.rs` on catalog-only PRs so CI stays in the fast `catalog_only` lane) and check `model_suggestions.rs`.
   - Gotchas from the oQ6e addition (#3135, #3136):
     - Capabilities come from the artifact, not the sibling entry: the context window is `text_config.max_position_embeddings`, vision is the `vision_config`'s presence.
     - Shard count, n-gram table size, and draft-vocabulary bytes differ per quantization — never reuse the sibling entry's shard names or constants; the tool prints every figure for the artifact at hand.

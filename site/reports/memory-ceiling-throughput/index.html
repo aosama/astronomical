@@ -9,7 +9,7 @@
     <meta name="theme-color" content="#181817" media="(prefers-color-scheme: dark)">
     <meta property="og:type" content="article">
     <meta property="og:title" content="A 22.9 GB model wrote code at 29 tokens a second under an 8 GB limit">
-    <meta property="og:description" content="The same coding request at four memory limits, with memory reported beside speed and the limits of the measurement stated.">
+    <meta property="og:description" content="The same coding request at three memory limits, with memory reported beside speed and the limits of the measurement stated.">
     <meta property="og:url" content="https://getastronomical.com/reports/memory-ceiling-throughput/">
     <meta property="og:image" content="https://getastronomical.com/assets/social-memory-ladder.png">
     <meta name="twitter:card" content="summary_large_image">
@@ -47,7 +47,7 @@
         </div>
         <p class="eyebrow">Memory limit · speed</p>
         <h1>A 22.9 GB model wrote code at 29 tokens a second <em>under an 8 GB limit.</em></h1>
-        <p class="report-lead">One thing changes in this note: the memory the model is allowed. The same 35B mixture-of-experts model, with the draft model its package carries, was given the same coding request three ways: under 8 GB, 16 GB and 24 GB memory limits, half of a 16, 32 and 48 GB Mac. Under 24 GB the whole model fits. It wrote 500 tokens of Python each time, at temperature 0.7. Under each limit the model&rsquo;s files were kept out of macOS&rsquo;s file cache, so the SSD was really read. With 8 GB, what a 16 GB Mac can spare, it wrote 29 tokens a second; with 24 GB, where the whole model fits, 95.</p>
+        <p class="report-lead">One thing changes in this note: the memory the model is allowed. The same 35B mixture-of-experts model, with the draft model its package carries, was given the same coding request three ways: under 8 GB, 16 GB and 24 GB memory limits, half of a 16, 32 and 48 GB Mac. Under 24 GB the whole model fits. It wrote 500 tokens of Python each time, at temperature 0.7. Under 8 GB and 16 GB the model&rsquo;s files were kept out of macOS&rsquo;s file cache, so the SSD was really read; under 24 GB the whole model is held in memory and the file cache is left warm. With 8 GB, what a 16 GB Mac can spare, it wrote 29 tokens a second; with 24 GB, where the whole model fits, 95.</p>
       </header>
 
       <section class="report-stat-band report-stat-band-featured" aria-label="Measured results">
@@ -93,7 +93,7 @@
               <li><span>Build</span><p>Astronomical 0.2.159 (commit 7c65bb977), built as the Development app and serving through the local API the way any client would.</p></li>
               <li><span>Prompt</span><p>The first 5,007 tokens of a Python codebase written for these measurements, so anyone can repeat them with the same text, then 500 tokens written at temperature 0.7.</p></li>
               <li><span>Warmup</span><p>Under each limit, one short request that loads the model and one unmeasured reply, before the measured ones.</p></li>
-              <li><span>Cache</span><p>The persistent prompt cache was turned off, so no saved prompt work counted as speed. Under each limit the model&rsquo;s weight files were dropped from macOS&rsquo;s file cache every 10 ms for the whole reply (<code>cargo xtask measure-speed</code> does this itself), so a read from the SSD really came from the SSD.</p></li>
+              <li><span>Cache</span><p>The persistent prompt cache was turned off, so no saved prompt work counted as speed. Under the 8 GB and 16 GB limits the model&rsquo;s weight files were dropped from macOS&rsquo;s file cache every 10 ms for the whole reply (<code>cargo xtask measure-speed</code> does this itself), so a read from the SSD really came from the SSD.</p></li>
               <li><span>Clock</span><p>Reading the prompt is the time from sending the request to the first streamed token. Writing speed is the tokens after the first divided by the time after it.</p></li>
               <li><span>Memory</span><p>Peak model memory is the peak the app reports for the model's own memory, read after each request.</p></li>
             </ul>
