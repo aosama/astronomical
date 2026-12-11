@@ -285,7 +285,7 @@ test("should_open_inline_specs_from_the_model_name_and_keep_technical_facts_insi
     clickRendered(nameButton);
 
     const expandedTexts = renderedTexts(catalogContainer);
-    for (const technicalFact of ["Hugging Face", "astronomical-test/Talker", "6-bit affine (group 64)", "MIT", "32,768 tokens"]) {
+    for (const technicalFact of ["Hugging Face", "astronomical-test/Talker", "MIT", "32,768 tokens"]) {
         assert.equal(expandedTexts.includes(technicalFact), true, technicalFact);
     }
     assert.equal(

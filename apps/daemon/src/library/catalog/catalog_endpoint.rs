@@ -137,8 +137,6 @@ struct LibraryCatalogEntryResponse {
     destination_directory: Option<String>,
     download_state: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    quantization_label: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     upstream_license: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     requestable_model_id: Option<String>,
@@ -197,7 +195,6 @@ impl LibraryCatalogEntryResponse {
             removable_from_disk,
             destination_directory,
             download_state: projection.download_state,
-            quantization_label: catalog_entry.quantization_label().map(str::to_owned),
             upstream_license: catalog_entry.upstream_license().map(str::to_owned),
             requestable_model_id: projection.requestable_model_id.clone(),
             build_of: build.map(|catalog_build| catalog_build.lead_model_id().to_owned()),

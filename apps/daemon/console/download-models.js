@@ -299,9 +299,6 @@ function downloadModelsCatalogRowFromEntry(catalogEntry) {
             ? catalogEntry.destination_directory
             : null,
         downloadState: catalogEntry.download_state || null,
-        quantizationLabel: typeof catalogEntry.quantization_label === "string"
-            ? catalogEntry.quantization_label
-            : null,
         upstreamLicense: typeof catalogEntry.upstream_license === "string"
             ? catalogEntry.upstream_license
             : null,

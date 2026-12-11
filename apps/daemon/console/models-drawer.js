@@ -136,15 +136,12 @@ function buildInstalledModelSpecsGrid(catalogRow) {
         && isDownloadModelsRowInHuggingFaceFolder(catalogRow)
         ? "Shared Hugging Face folder"
         : (sourcePath || "Local model folder");
-    const precisionText = catalogRow.quantizationLabel || "—";
-    const kindText = typeof downloadModelsKindLabel === "function" ? downloadModelsKindLabel(catalogRow) : "";
     const contextText = catalogRow.contextWindow
         ? `${catalogRow.contextWindow.toLocaleString("en-US")} tokens`
         : (catalogRow.upstreamLicense || "—");
     grid.append(
         buildInstalledModelSpecTile("Memory", fitLabel || "—", streamNote),
         buildInstalledModelSpecTile("Disk", formatDownloadModelsCardSize(catalogRow.approximateSizeBytes), sourceLabel),
-        buildInstalledModelSpecTile("Precision", precisionText, kindText),
         buildInstalledModelSpecTile("Source", catalogRow.huggingfaceId, contextText)
     );
     return grid;

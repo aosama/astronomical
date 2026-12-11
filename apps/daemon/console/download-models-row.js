@@ -118,7 +118,6 @@ function downloadModelsFactEntries(catalogRow) {
     ];
     const rememberedWordsText = downloadModelsRememberedWordsText(catalogRow.contextWindow);
     if (rememberedWordsText) factEntries.push(["Remembers", rememberedWordsText]);
-    if (catalogRow.quantizationLabel) factEntries.push(["Compression", catalogRow.quantizationLabel]);
     if (catalogRow.upstreamLicense) factEntries.push(["License", catalogRow.upstreamLicense]);
     factEntries.push(["Downloaded from", catalogRow.huggingfaceId]);
     const destinationPath = downloadModelsDestinationPath(catalogRow);
@@ -244,11 +243,6 @@ function createDownloadModelsTableRowElements(catalogRow) {
     modelCell.replaceChildren(nameButton, metaLine);
 
     const kindCell = createDownloadModelsElement("td", "download-models-col-kind", downloadModelsKindLabel(catalogRow));
-    const precisionCell = createDownloadModelsElement(
-        "td",
-        "download-models-col-precision",
-        downloadModelsShortPrecisionLabel(catalogRow)
-    );
 
     const ramCell = createDownloadModelsElement("td", "download-models-col-ram");
     const fitMeter = createDownloadModelsFitMeter(catalogRow);
@@ -267,7 +261,7 @@ function createDownloadModelsTableRowElements(catalogRow) {
     const actionCell = createDownloadModelsElement("td", "download-models-col-action");
     actionCell.appendChild(createDownloadModelsCatalogTableAction(catalogRow));
 
-    tableRow.replaceChildren(modelCell, kindCell, precisionCell, ramCell, diskCell, actionCell);
+    tableRow.replaceChildren(modelCell, kindCell, ramCell, diskCell, actionCell);
     if (!isExpanded) return [tableRow];
     return [tableRow, createDownloadModelsTableDetailsRow(catalogRow)];
 }
@@ -311,11 +305,10 @@ function createDownloadModelsCatalogTableAction(catalogRow) {
 function createDownloadModelsTableDetailsRow(catalogRow) {
     const detailsRow = createDownloadModelsElement("tr", "download-models-table-details-row");
     const detailsCell = document.createElement("td");
-    detailsCell.colSpan = 6;
+    detailsCell.colSpan = 5;
     const container = createDownloadModelsElement("div", "download-models-table-details");
 
     const factEntries = [
-        ["Precision", catalogRow.quantizationLabel || "—"],
         ["Memory while running", formatDownloadModelsCardSize(catalogRow.approximateMemoryBytes)],
         ["Streaming floor", catalogRow.minimumMemoryBytes ? formatDownloadModelsCardSize(catalogRow.minimumMemoryBytes) : "None (must fit in RAM)"],
         ["Download", formatDownloadModelsCardSize(catalogRow.approximateSizeBytes)]

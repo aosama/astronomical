@@ -14,7 +14,7 @@ use tower::ServiceExt;
 use crate::support::ScriptedExecutor;
 
 const VALID_CATALOG_JSON: &str = r#"{
-    "schema_version": 6,
+    "schema_version": 7,
     "entries": [
         {
             "huggingface_id": "astronomical-test/example-qwen",
@@ -87,7 +87,7 @@ fn capabilities_with(supported_capabilities: &[&str]) -> serde_json::Value {
 /// suggested.
 fn expected_validated_catalog_document() -> serde_json::Value {
     serde_json::json!({
-        "schema_version": 6,
+        "schema_version": 7,
         "suggestions": [],
         "entries": [
             expected_qwen_entry(),

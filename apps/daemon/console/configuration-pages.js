@@ -9,7 +9,6 @@ const CONFIGURATION_ADVANCED_TIERS = ["advanced", "diagnostic"];
 const MODELS_TABLE_COLUMNS = [
     { key: "name", label: "Model", className: "download-models-col-name" },
     { key: "kind", label: "Kind", className: "download-models-col-kind" },
-    { key: "precision", label: "Precision", className: "download-models-col-precision" },
     { key: "ram", label: "RAM", className: "download-models-col-ram" },
     { key: "disk", label: "Disk", className: "download-models-col-disk" }
 ];
@@ -93,13 +92,6 @@ function installedEntryKindLabel(entry, catalogRow) {
         return downloadModelsKindLabel(catalogRow);
     }
     return entry.servesChat ? "Chat" : "Model";
-}
-
-function installedEntryPrecisionLabel(catalogRow) {
-    if (catalogRow && typeof downloadModelsShortPrecisionLabel === "function") {
-        return downloadModelsShortPrecisionLabel(catalogRow);
-    }
-    return "—";
 }
 
 function isInstalledEntryLoaded(entry) {
@@ -218,12 +210,11 @@ function installedEntryMatchesFilters(entry, catalogRow) {
     const searchQuery = configurationEditorState.installedSearchQuery || "";
     if (!searchQuery) { return true; }
     const kindTitle = installedEntryKindLabel(entry, catalogRow);
-    const precisionText = catalogRow && catalogRow.quantizationLabel ? catalogRow.quantizationLabel : "";
     const publisherText = catalogRow && typeof downloadModelsPublisher === "function"
         ? downloadModelsPublisher(catalogRow) : "";
     const tagText = catalogRow && typeof downloadModelsFactualTags === "function"
         ? downloadModelsFactualTags(catalogRow).join(" ") : "";
-    return `${entry.id} ${kindTitle} ${precisionText} ${publisherText} ${tagText}`.toLowerCase().includes(searchQuery);
+    return `${entry.id} ${kindTitle} ${publisherText} ${tagText}`.toLowerCase().includes(searchQuery);
 }
 
 function compareInstalledEntries(firstEntry, secondEntry) {
@@ -244,8 +235,6 @@ function compareInstalledEntries(firstEntry, secondEntry) {
         comparison = (firstRow ? firstRow.approximateSizeBytes : 0) - (secondRow ? secondRow.approximateSizeBytes : 0);
     } else if (sortKey === "kind") {
         comparison = installedEntryKindLabel(firstEntry, firstRow).localeCompare(installedEntryKindLabel(secondEntry, secondRow));
-    } else if (sortKey === "precision") {
-        comparison = installedEntryPrecisionLabel(firstRow).localeCompare(installedEntryPrecisionLabel(secondRow));
     } else {
         comparison = firstEntry.id.localeCompare(secondEntry.id, undefined, { sensitivity: "base" });
     }
@@ -429,14 +418,12 @@ function createInstalledModelTableRows(entry) {
         isSelected ? "download-models-table-row is-expanded" : "download-models-table-row"
     );
     const kindCell = configurationElement("td", "download-models-col-kind", installedEntryKindLabel(entry, catalogRow));
-    const precisionCell = configurationElement("td", "download-models-col-precision", installedEntryPrecisionLabel(catalogRow));
     const diskText = catalogRow && typeof formatDownloadModelsCardSize === "function"
         ? formatDownloadModelsCardSize(catalogRow.approximateSizeBytes) : "—";
     const diskCell = configurationElement("td", "download-models-col-disk", diskText);
     tableRow.append(
         createInstalledModelNameCell(entry, catalogRow),
         kindCell,
-        precisionCell,
         createInstalledModelRamCell(catalogRow),
         diskCell,
         createInstalledModelRowActions(entry, catalogRow)
@@ -450,7 +437,7 @@ function createInstalledModelTableRows(entry) {
         if (removalStrip || refusalText) {
             const subRow = configurationElement("tr", "models-table-removal-row");
             const subCell = document.createElement("td");
-            subCell.colSpan = 6;
+            subCell.colSpan = 5;
             if (removalStrip) { subCell.append(removalStrip); }
             if (refusalText && typeof createDownloadModelsNotice === "function") {
                 subCell.append(createDownloadModelsNotice(refusalText));

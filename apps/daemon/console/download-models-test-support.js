@@ -191,7 +191,6 @@ function validCatalogEntry(overrides = {}) {
             context_window: 32768,
             max_output_tokens: 4096
         },
-        quantization_label: "6-bit affine (group 64)",
         upstream_license: "MIT",
         ...overrides
     };

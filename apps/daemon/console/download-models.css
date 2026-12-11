@@ -284,7 +284,6 @@
 .download-models-sort-btn:focus-visible, .download-models-table-name:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .download-models-col-name { min-width: 280px; }
 .download-models-col-kind { color: var(--ink-2); font-size: var(--text-sm); white-space: nowrap; }
-.download-models-col-precision { color: var(--ink); font-size: var(--text-sm); font-weight: 500; white-space: nowrap; }
 .download-models-col-ram { width: 244px; white-space: nowrap; }
 .download-models-col-disk { width: 96px; text-align: right; color: var(--ink); font-size: var(--text-sm); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .download-models-col-action { width: 148px; text-align: right; white-space: nowrap; }

@@ -156,7 +156,6 @@ function createDownloadModelsSuggestionCard(suggestion, isFirst) {
 const DOWNLOAD_MODELS_TABLE_SORT_COLUMNS = [
     { key: "name", label: "Model", align: "left" },
     { key: "kind", label: "Kind", align: "left" },
-    { key: "precision", label: "Precision", align: "left" },
     { key: "ram", label: "RAM", align: "left" },
     { key: "disk", label: "Disk", align: "right" }
 ];

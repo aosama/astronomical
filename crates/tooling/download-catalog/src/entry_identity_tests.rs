@@ -12,7 +12,7 @@ fn seen_with(huggingface_id: &str) -> SeenEntryIdentities {
 }
 
 fn catalog_json_with_entries(entries_json: &str) -> String {
-    format!(r#"{{"schema_version": 6, "entries": [{entries_json}]}}"#)
+    format!(r#"{{"schema_version": 7, "entries": [{entries_json}]}}"#)
 }
 
 fn entry_json(huggingface_id: &str, former_huggingface_ids_json: &str) -> String {
