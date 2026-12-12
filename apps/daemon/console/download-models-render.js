@@ -156,7 +156,6 @@ function createDownloadModelsSuggestionCard(suggestion, isFirst) {
 const DOWNLOAD_MODELS_TABLE_SORT_COLUMNS = [
     { key: "name", label: "Model", align: "left" },
     { key: "kind", label: "Kind", align: "left" },
-    { key: "precision", label: "Precision", align: "left" },
     { key: "ram", label: "RAM", align: "left" },
     { key: "disk", label: "Disk", align: "right" }
 ];
@@ -306,7 +305,7 @@ function createDownloadModelsFilterBar(filterChips, activeFilterKey) {
     const searchInput = createDownloadModelsElement("input", "download-models-search");
     searchInput.id = "download-models-search";
     searchInput.type = "search";
-    searchInput.placeholder = "Search model ID, publisher, precision…";
+    searchInput.placeholder = "Search model ID or publisher…";
     searchInput.setAttribute("aria-label", "Search models");
     const previousSearchInput = document.getElementById("download-models-search");
     searchInput.value = previousSearchInput ? previousSearchInput.value : downloadModelsSearchQuery;

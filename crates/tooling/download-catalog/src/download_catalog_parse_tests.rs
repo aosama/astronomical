@@ -13,9 +13,8 @@ use super::{
     DownloadCatalogCapabilitiesDocument, DownloadCatalogEntryDocument, DownloadCatalogError,
     DownloadCatalogFamily, DownloadCatalogRole, MAXIMUM_DOWNLOAD_CATALOG_BYTES,
     MAXIMUM_DOWNLOAD_CATALOG_ENTRY_COUNT, MAXIMUM_JAVASCRIPT_SAFE_INTEGER,
-    MAXIMUM_QUANTIZATION_LABEL_BYTES, MAXIMUM_UPSTREAM_LICENSE_BYTES, SeenEntryIdentities,
-    parse_and_shape_check_document, parse_catalog_entry, parse_entry_capabilities,
-    parse_optional_entry_quantization_label, parse_optional_entry_upstream_license,
+    MAXIMUM_UPSTREAM_LICENSE_BYTES, SeenEntryIdentities, parse_and_shape_check_document,
+    parse_catalog_entry, parse_entry_capabilities, parse_optional_entry_upstream_license,
     validate_entry_identity, validate_entry_memory_footprint, validate_entry_size_and_visibility,
 };
 
@@ -59,7 +58,7 @@ pub(super) fn empty_get_started_role_names() -> BTreeSet<&'static str> {
 /// Trailing JSON whitespace is legal, so a document padded with spaces to an
 /// exact byte size still parses — making the byte bound directly testable.
 fn catalog_document_padded_to_byte_size(total_byte_size: usize) -> String {
-    let unpadded_catalog_document = r#"{"schema_version":6,"entries":[]}"#;
+    let unpadded_catalog_document = r#"{"schema_version":7,"entries":[]}"#;
     let padding_byte_count = total_byte_size - unpadded_catalog_document.len();
     format!(
         "{unpadded_catalog_document}{}",
@@ -80,7 +79,7 @@ fn catalog_document_with_entry_count(entry_count: usize) -> String {
             "public": true,
         }));
     }
-    json!({"schema_version": 6, "entries": entry_values}).to_string()
+    json!({"schema_version": 7, "entries": entry_values}).to_string()
 }
 
 #[test]
@@ -332,48 +331,6 @@ fn should_accept_capabilities_with_any_single_badge() {
 }
 
 #[test]
-fn should_accept_quantization_labels_at_the_exact_label_boundary() {
-    let absent_label = baseline_entry_document_unchanged();
-    let whitespace_only = entry_document_with(&[("quantization_label", json!("  "))]);
-    let at_byte_bound = entry_document_with(&[(
-        "quantization_label",
-        json!("q".repeat(MAXIMUM_QUANTIZATION_LABEL_BYTES)),
-    )]);
-
-    assert!(matches!(
-        parse_optional_entry_quantization_label(&absent_label, 0),
-        Ok(None)
-    ));
-    assert!(matches!(
-        parse_optional_entry_quantization_label(&whitespace_only, 0),
-        Ok(None)
-    ));
-    assert_eq!(
-        parse_optional_entry_quantization_label(&at_byte_bound, 0).unwrap(),
-        Some("q".repeat(MAXIMUM_QUANTIZATION_LABEL_BYTES))
-    );
-}
-
-#[test]
-fn should_reject_quantization_labels_beyond_the_bound_or_with_control_characters() {
-    let beyond_byte_bound = entry_document_with(&[(
-        "quantization_label",
-        json!("q".repeat(MAXIMUM_QUANTIZATION_LABEL_BYTES + 1)),
-    )]);
-    let with_control_character =
-        entry_document_with(&[("quantization_label", json!("4-bit\nlabel"))]);
-
-    assert!(matches!(
-        parse_optional_entry_quantization_label(&beyond_byte_bound, 0),
-        Err(DownloadCatalogError::InvalidQuantizationLabel { .. })
-    ));
-    assert!(matches!(
-        parse_optional_entry_quantization_label(&with_control_character, 5),
-        Err(DownloadCatalogError::InvalidQuantizationLabel { entry_index: 5 })
-    ));
-}
-
-#[test]
 fn should_accept_upstream_licenses_at_the_exact_license_boundary() {
     let absent_license = baseline_entry_document_unchanged();
     let whitespace_only = entry_document_with(&[("upstream_license", json!(" "))]);
@@ -421,7 +378,6 @@ fn should_parse_a_complete_entry_into_the_public_entry_type() {
             "capabilities",
             json!({"supports_reasoning": true, "context_window": 8192}),
         ),
-        ("quantization_label", json!("4-bit (affine)")),
         ("upstream_license", json!("apache-2.0")),
         ("included_paths", json!(["LICENSE.md", "transformer/"])),
     ]);
@@ -448,7 +404,6 @@ fn should_parse_a_complete_entry_into_the_public_entry_type() {
     assert_eq!(catalog_entry.role(), DownloadCatalogRole::Chat);
     assert!(catalog_entry.capabilities().supports_reasoning);
     assert_eq!(catalog_entry.capabilities().context_window, Some(8192));
-    assert_eq!(catalog_entry.quantization_label(), Some("4-bit (affine)"));
     assert_eq!(catalog_entry.upstream_license(), Some("apache-2.0"));
     let selection = catalog_entry.download_path_selection();
     assert!(selection.includes("LICENSE.md"));
@@ -473,26 +428,6 @@ fn should_report_identity_failures_before_size_and_capability_failures() {
     assert!(matches!(
         outcome,
         Err(DownloadCatalogError::InvalidHuggingFaceId { .. })
-    ));
-}
-
-#[test]
-fn should_report_quantization_label_failures_before_upstream_license_failures() {
-    let both_labels_invalid = entry_document_with(&[
-        ("quantization_label", json!("4-bit\nlabel")),
-        ("upstream_license", json!("apache\n2.0")),
-    ]);
-
-    let outcome = parse_catalog_entry(
-        both_labels_invalid,
-        0,
-        &mut empty_seen_identities(),
-        &mut empty_get_started_role_names(),
-    );
-
-    assert!(matches!(
-        outcome,
-        Err(DownloadCatalogError::InvalidQuantizationLabel { .. })
     ));
 }
 
@@ -564,7 +499,7 @@ fn should_refuse_an_entry_that_still_carries_measured_speed() {
     let mut catalog_entry = baseline_entry_document();
     catalog_entry["measured_speed"] = json!({"tokens_per_second": {}});
     let catalog_json = json!({
-        "schema_version": 6,
+        "schema_version": 7,
         "entries": [catalog_entry]
     })
     .to_string();

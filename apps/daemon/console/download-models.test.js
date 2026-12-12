@@ -18,7 +18,7 @@ function createTypingSession() {
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
     scriptContext.catalogDocument = {
-        schema_version: 6,
+        schema_version: 7,
         entries: [
             validCatalogEntry(),
             validCatalogEntry({
@@ -69,7 +69,7 @@ test("renders an empty catalog through the bounded empty state", () => {
     const scriptContext = createDownloadModelsContext();
     const downloadModelsDocument = createDownloadModelsDocument();
     scriptContext.document = downloadModelsDocument;
-    scriptContext.catalogDocument = { schema_version: 6, entries: [] };
+    scriptContext.catalogDocument = { schema_version: 7, entries: [] };
 
     const renderedState = vm.runInContext(
         "renderDownloadModelsCatalogDocument(catalogDocument)",
@@ -301,7 +301,7 @@ test("should_refuse_a_catalog_entry_without_a_usable_model_id", () => {
 test("should_count_free_disk_space_in_the_render_fingerprint_only_as_the_shown_figure", () => {
     const scriptContext = createDownloadModelsContext();
     const fingerprinted = (freeBytesJson) => JSON.parse(vm.runInContext(
-        `JSON.stringify(downloadModelsFingerprintedCatalogDocument({ schema_version: 6, entries: [], models_directory_free_bytes: ${freeBytesJson} }))`,
+        `JSON.stringify(downloadModelsFingerprintedCatalogDocument({ schema_version: 7, entries: [], models_directory_free_bytes: ${freeBytesJson} }))`,
         scriptContext
     ));
 

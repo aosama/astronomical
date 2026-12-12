@@ -107,8 +107,7 @@ function downloadModelsFilterChips(catalogRows) {
 function downloadModelsRowMatchesQuery(catalogRow, searchQuery) {
     if (!searchQuery) return true;
     return [
-        downloadModelsRowName(catalogRow), catalogRow.modelId, catalogRow.huggingfaceId,
-        catalogRow.quantizationLabel || ""
+        downloadModelsRowName(catalogRow), catalogRow.modelId, catalogRow.huggingfaceId
     ].join(" ").toLowerCase().includes(searchQuery);
 }
 
@@ -237,25 +236,6 @@ function downloadModelsPublisher(catalogRow) {
     return slashIndex > 0 ? catalogRow.huggingfaceId.slice(0, slashIndex) : "";
 }
 
-// Compact factual precision label for the table column; full quantization_label
-// stays visible in the expanded specs row.
-function downloadModelsShortPrecisionLabel(catalogRow) {
-    const rawLabel = (catalogRow.quantizationLabel || "").trim();
-    if (!rawLabel) return "—";
-    const lowerLabel = rawLabel.toLowerCase();
-    if (lowerLabel.startsWith("bf16")) return "BF16";
-    if (lowerLabel.includes("32-bit float")) return "FP32";
-    if (lowerLabel.includes("2-bit ternary")) return "2-bit ternary";
-    if (lowerLabel.includes("mixed-precision 2/4/8") || lowerLabel.includes("mixed 2/4/8")) return "Mixed 2/4/8-bit";
-    if (lowerLabel.includes("oq6e")) return "oQ6e 6/8-bit";
-    const avgMatch = rawLabel.match(/([0-9]+(?:\.[0-9]+)?)\s*bits?\s*avg/i);
-    if (lowerLabel.includes("optiq") && avgMatch) return "OptiQ " + avgMatch[1] + " bpw";
-    if (lowerLabel.includes("optiq")) return "OptiQ 4/8-bit";
-    const bitMatch = rawLabel.match(/\b(\d+)-bit\b/i);
-    if (bitMatch) return bitMatch[1] + "-bit";
-    return rawLabel.split(",")[0].trim();
-}
-
 // Objective, non-redundant capability tags shown beside the publisher under Model.
 function downloadModelsFactualTags(catalogRow) {
     const tags = [];
@@ -268,7 +248,9 @@ function downloadModelsFactualTags(catalogRow) {
     if (catalogRow.bundledDrafter === "dflash2") tags.push("DFlash2");
     else if (catalogRow.bundledDrafter === "dflash") tags.push("DFlash");
     else if (/\bmtp\b/i.test(catalogRow.modelId || "")) tags.push("MTP");
-    if (/atlas/i.test(catalogRow.quantizationLabel || "")) tags.push("Atlas");
+    // The Atlas layout derives from the model ID, the same way the MTP tag
+    // does: the catalog retired the quantization label that used to carry it.
+    if (/\bastro-atlas\b/i.test(catalogRow.modelId || "")) tags.push("Atlas");
     if (catalogRow.experimental) tags.push("Experimental");
     return tags;
 }
@@ -293,7 +275,6 @@ function downloadModelsCatalogTableRows(catalogRows, options) {
             catalogRow.modelId,
             catalogRow.huggingfaceId,
             downloadModelsKindLabel(catalogRow),
-            catalogRow.quantizationLabel || "",
             catalogRow.upstreamLicense || "",
             catalogRow.minimumMemoryBytes !== null ? "ssd streaming" : "",
             ...downloadModelsFactualTags(catalogRow)
@@ -309,8 +290,6 @@ function downloadModelsCatalogTableRows(catalogRows, options) {
             comparison = leftRow.approximateSizeBytes - rightRow.approximateSizeBytes;
         } else if (sortKey === "kind") {
             comparison = downloadModelsKindLabel(leftRow).localeCompare(downloadModelsKindLabel(rightRow));
-        } else if (sortKey === "precision") {
-            comparison = downloadModelsShortPrecisionLabel(leftRow).localeCompare(downloadModelsShortPrecisionLabel(rightRow));
         } else {
             comparison = downloadModelsRowName(leftRow).localeCompare(
                 downloadModelsRowName(rightRow), undefined, { sensitivity: "base" }

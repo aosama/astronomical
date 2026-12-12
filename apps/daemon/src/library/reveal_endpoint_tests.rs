@@ -12,7 +12,7 @@ use crate::library::CatalogEntryProjection;
 use crate::library::discovered_model_test_support::discovered_chat_model;
 
 const SINGLE_ENTRY_CATALOG_JSON: &str = r#"{
-    "schema_version": 6,
+    "schema_version": 7,
     "entries": [{
         "huggingface_id": "astronomical-test/example-qwen",
         "revision": "0123456789abcdef0123456789abcdef01234567",

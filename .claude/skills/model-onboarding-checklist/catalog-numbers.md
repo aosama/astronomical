@@ -69,8 +69,10 @@ Gotchas from the oQ6e measurement (#3135):
   planning number, and a live reading taken under different conditions is no
   reason to correct it.
 - Cross-check against the upstream README when it publishes a
-  weights-in-memory figure: the oQ6e README's 30.8 GB converged with the
-  tool's static base (30,796,264,058 bytes) to the digit.
+  weights-in-memory figure, and compare units first: the oQ6e README's 30.8 is
+  decimal gigabytes (30.8 × 10^9 bytes). The tool's static base,
+  30,796,264,058 bytes, is 28.68 GB in Astronomical's binary `2^30` gigabytes,
+  so the two agree on the bytes, not on the printed number.
 
 ## Worked example: Qwen4-35B-A3B-oQ4e-mtp
 

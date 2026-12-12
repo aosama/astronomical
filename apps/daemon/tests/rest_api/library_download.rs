@@ -426,7 +426,7 @@ fn test_catalog() -> Arc<DownloadCatalog> {
 fn catalog_of(entry_documents: &[String]) -> Arc<DownloadCatalog> {
     Arc::new(
         DownloadCatalog::parse_json(&format!(
-            "{{\"schema_version\":6,\"entries\":[{}]}}",
+            "{{\"schema_version\":7,\"entries\":[{}]}}",
             entry_documents.join(",")
         ))
         .expect("fictional catalog should parse"),

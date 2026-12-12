@@ -101,7 +101,7 @@ test("should_place_experimental_before_role_when_choosing_a_section", () => {
 test("should_match_a_search_against_the_model_id_source_and_texts_and_everything_when_empty", () => {
     const scriptContext = createDownloadModelsContext();
     [scriptContext.catalogRow] = catalogRowsFrom(scriptContext, [
-        modelNamed("Example-9B-MLX-6bit", 8, { quantization_label: "6-bit affine" })
+        modelNamed("Example-9B-MLX-6bit", 8)
     ]);
     const matches = (searchQuery) => vm.runInContext(
         `downloadModelsRowMatchesQuery(catalogRow, ${JSON.stringify(searchQuery)})`, scriptContext
@@ -110,7 +110,7 @@ test("should_match_a_search_against_the_model_id_source_and_texts_and_everything
     assert.equal(matches(""), true);
     assert.equal(matches("example-9b"), true, "the model ID, lower-cased as the page stores queries");
     assert.equal(matches("astronomical-test"), true, "the source it downloads from");
-    assert.equal(matches("6-bit affine"), true);
+    assert.equal(matches("6bit"), true, "the quantization rides in the model ID");
     assert.equal(matches("flux"), false);
 });
 
@@ -275,31 +275,43 @@ test("should_offer_a_chip_only_for_sections_that_have_models_in_page_order", () 
     assert.deepEqual(chipLabels("[]"), ["All"], "an empty catalog still offers All");
 });
 
-test("should_extract_short_precision_and_factual_tags_without_opinionated_badges", () => {
+test("should_extract_factual_tags_without_opinionated_badges", () => {
     const scriptContext = createDownloadModelsContext();
-    const shortPrecision = (quantizationLabel) => {
-        scriptContext.row = { quantizationLabel };
-        return vm.runInContext("downloadModelsShortPrecisionLabel(row)", scriptContext);
-    };
-    assert.equal(shortPrecision("BF16 (unquantized)"), "BF16");
-    assert.equal(shortPrecision("MLX 6-bit (affine, group 64), bf16 vision, DFlash2 draft model"), "6-bit");
-    assert.equal(shortPrecision("OptiQ 4/8-bit (affine, group 64) with a DFlash2 draft model"), "OptiQ 4/8-bit");
-    assert.equal(shortPrecision("Mixed-precision 2/4/8-bit"), "Mixed 2/4/8-bit");
-    assert.equal(shortPrecision(""), "—");
-
     scriptContext.row = {
         role: "coding",
         modelId: "Ornith-1.5-35B-A3B-OptiQ-4bit-vision-DFLASH2",
         supportsVision: true,
         supportsToolCalls: true,
         bundledDrafter: "dflash2",
-        quantizationLabel: "OptiQ 4/8-bit",
         minimumMemoryBytes: 4 * GIGABYTE,
         experimental: false
     };
     const factualTags = JSON.parse(JSON.stringify(vm.runInContext("downloadModelsFactualTags(row)", scriptContext)));
     assert.deepEqual(factualTags, ["Coding", "Vision", "Tools", "DFlash2"]);
     assert.equal(factualTags.includes("SSD stream"), false, "RAM column owns streaming mode");
+
+    // The Atlas tag derives from the model ID, the same way the MTP tag does:
+    // the catalog retired the quantization label that used to carry it.
+    scriptContext.row = {
+        ...scriptContext.row,
+        modelId: "Ornith-1.5-35B-A3B-MLX-8bit-vision-astro-atlas-streaming"
+    };
+    const atlasTags = JSON.parse(JSON.stringify(vm.runInContext("downloadModelsFactualTags(row)", scriptContext)));
+    assert.ok(atlasTags.includes("Atlas"), "the Atlas tag derives from the model ID");
+    assert.equal(atlasTags.includes("MTP"), false, "a non-MTP Atlas build carries no MTP tag");
+});
+
+test("should_tag_atlas_only_for_the_astro_atlas_name_in_any_letter_case", () => {
+    const scriptContext = createDownloadModelsContext();
+    const atlasTagFor = (modelId) => JSON.parse(JSON.stringify(vm.runInContext(
+        `downloadModelsFactualTags(${JSON.stringify({ ...scriptContext.row, modelId })})`,
+        scriptContext
+    ))).includes("Atlas");
+
+    assert.equal(atlasTagFor("Ornith-1.5-9B-ASTRO-ATLAS-4bit"), true, "the name matches in capitals");
+    assert.equal(atlasTagFor("atlas-9B-MLX-4bit"), false, "a bare atlas word is not the Atlas layout");
+    assert.equal(atlasTagFor("astro-atlasing-9B"), false, "a longer word that starts with the name is not the Atlas layout");
+    assert.equal(atlasTagFor(""), false, "an empty model ID carries no Atlas tag and does not throw");
 });
 
 test("should_filter_and_sort_flat_catalog_table_rows_across_kinds_ram_and_installation_state", () => {

@@ -11,11 +11,11 @@ const LIBRARY_DOWNLOAD_URL = "/v1/library/download";
 // fetch error.
 const LIBRARY_CATALOG_TIMEOUT_MILLIS = 10_000;
 const DOWNLOAD_MODELS_STATUS_URL = "/v1/status";
-// Schema 6 drops the summary and the description prose: a row is one model,
-// named by its model ID alone (schema 5 had already taken the display name,
-// short name and version label with it), and what it can do reads from its
-// capability badges.
-const LIBRARY_CATALOG_SCHEMA_VERSION = 6;
+// Schema 7 drops the quantization label: the Precision column is gone, and the
+// quantization a model carries is read from its model ID. Schema 6 dropped the
+// summary and the description prose, and schema 5 had already taken the display
+// name, short name and version label; a row is one model, named by its model ID.
+const LIBRARY_CATALOG_SCHEMA_VERSION = 7;
 const DOWNLOAD_MODELS_ROLES = ["chat", "coding", "image_generation", "helper", "decision", "speech"];
 
 let downloadModelsCatalogLoadPromise = null;
@@ -299,9 +299,6 @@ function downloadModelsCatalogRowFromEntry(catalogEntry) {
             ? catalogEntry.destination_directory
             : null,
         downloadState: catalogEntry.download_state || null,
-        quantizationLabel: typeof catalogEntry.quantization_label === "string"
-            ? catalogEntry.quantization_label
-            : null,
         upstreamLicense: typeof catalogEntry.upstream_license === "string"
             ? catalogEntry.upstream_license
             : null,

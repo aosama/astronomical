@@ -25,7 +25,7 @@ fn should_leave_the_daemon_attribution_file_absent_when_disabled() {
     let measured_catalog = attribution_log
         .measure_operation(
             DaemonPerformanceOperation::LibraryCatalogLoad,
-            || DownloadCatalog::parse_json(r#"{"schema_version":6,"entries":[]}"#),
+            || DownloadCatalog::parse_json(r#"{"schema_version":7,"entries":[]}"#),
             |catalog_outcome| match catalog_outcome {
                 Ok(download_catalog) => DaemonPerformanceMeasurement::successful_catalog_load(
                     download_catalog.entry_count(),
@@ -54,7 +54,7 @@ fn should_record_success_and_failure_catalog_load_boundaries_when_enabled() {
     let successful_catalog = attribution_log
         .measure_operation(
             DaemonPerformanceOperation::LibraryCatalogLoad,
-            || DownloadCatalog::parse_json(r#"{"schema_version":6,"entries":[]}"#),
+            || DownloadCatalog::parse_json(r#"{"schema_version":7,"entries":[]}"#),
             |catalog_outcome| match catalog_outcome {
                 Ok(download_catalog) => DaemonPerformanceMeasurement::successful_catalog_load(
                     download_catalog.entry_count(),
@@ -112,7 +112,7 @@ fn should_return_a_typed_io_error_when_an_enabled_attribution_write_fails() {
     let attribution_error = attribution_log
         .measure_operation(
             DaemonPerformanceOperation::LibraryCatalogLoad,
-            || DownloadCatalog::parse_json(r#"{"schema_version":6,"entries":[]}"#),
+            || DownloadCatalog::parse_json(r#"{"schema_version":7,"entries":[]}"#),
             |_| DaemonPerformanceMeasurement::successful_catalog_load(0),
         )
         .expect_err("required attribution write failures must remain typed");
@@ -145,7 +145,7 @@ fn should_return_a_typed_io_error_when_an_enabled_attribution_timestamp_fails() 
             DaemonPerformanceOperation::LibraryCatalogLoad,
             || {
                 measured_operation_executed_for_operation.store(true, Ordering::SeqCst);
-                DownloadCatalog::parse_json(r#"{"schema_version":6,"entries":[]}"#)
+                DownloadCatalog::parse_json(r#"{"schema_version":7,"entries":[]}"#)
             },
             |_| DaemonPerformanceMeasurement::successful_catalog_load(0),
         )

@@ -33,7 +33,7 @@ fn catalog_entry(
 
 fn suggestion_catalog() -> DownloadCatalog {
     let catalog_document = serde_json::json!({
-        "schema_version": 6,
+        "schema_version": 7,
         "entries": [
             catalog_entry("Small", '1', &serde_json::json!({"get_started": true, "approximate_memory_bytes": 6 * GIGABYTE})),
             catalog_entry("Large", '2', &serde_json::json!({"role": "coding", "get_started": true, "approximate_memory_bytes": 23 * GIGABYTE})),

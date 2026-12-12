@@ -36,10 +36,6 @@ fn should_ship_qwen4_35b_a3b_oq4e_mtp_with_vision_1m_context_and_pinned_revision
     assert_eq!(qwen4_entry.role(), DownloadCatalogRole::Chat);
     assert!(!qwen4_entry.experimental() && !qwen4_entry.get_started());
     assert_eq!(qwen4_entry.upstream_license(), Some("Apache-2.0"));
-    assert_eq!(
-        qwen4_entry.quantization_label(),
-        Some("oQ4e mixed-precision 4/6/8-bit (affine, group 64)")
-    );
 
     let capabilities = qwen4_entry.capabilities();
     assert!(capabilities.supports_reasoning);
@@ -130,10 +126,6 @@ fn should_ship_qwen4_35b_a3b_oq6e_mtp_with_vision_1m_context_and_pinned_revision
     assert_eq!(qwen4_oq6e_entry.role(), DownloadCatalogRole::Chat);
     assert!(!qwen4_oq6e_entry.experimental() && !qwen4_oq6e_entry.get_started());
     assert_eq!(qwen4_oq6e_entry.upstream_license(), Some("Apache-2.0"));
-    assert_eq!(
-        qwen4_oq6e_entry.quantization_label(),
-        Some("oQ6e mixed-precision 6/8-bit (affine, group 64/128)")
-    );
 
     let capabilities = qwen4_oq6e_entry.capabilities();
     assert!(capabilities.supports_reasoning);

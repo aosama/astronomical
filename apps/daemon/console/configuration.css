@@ -65,6 +65,8 @@
 .models-detail-actions .button { min-height: 32px; padding: 4px 11px; font-size: var(--text-xs); }
 .models-detail-danger { color: var(--danger); border-color: var(--danger); }
 .models-specs-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+/* Three tiles in two columns would leave an empty slot; the Source tile takes the full row, where its long Hugging Face ID reads best. */
+.models-specs-grid .models-spec-tile:last-child { grid-column: 1 / -1; }
 .models-spec-tile { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-small); background: var(--surface); min-width: 0; }
 .models-spec-label { color: var(--ink-3); font-size: 12px; font-weight: var(--weight-label); }
 .models-spec-value { color: var(--ink); font-size: var(--text-sm); font-weight: var(--weight-strong); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }

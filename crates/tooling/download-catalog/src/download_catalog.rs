@@ -14,6 +14,12 @@ use crate::entry_identity::{SeenEntryIdentities, claim_former_identities};
 pub use crate::entry_identity::{is_valid_huggingface_id, is_valid_immutable_revision};
 use crate::path_selection::DownloadPathSelection;
 
+// Version 7 removes the quantization label: the page no longer acts on a
+// precision string — the fit meter and the capability badges carry the
+// decisions the page exists for, and the model ID carries the quantization
+// for anyone who wants it. The Atlas tag now derives from the model ID, the
+// same way the MTP tag does. The parser refuses unknown fields, so a catalog
+// still carrying the label fails loudly.
 // Version 6 removes the summary and the description: the catalog keeps the
 // facts the engine and the page act on — the model ID, the capability badges,
 // the size and memory figures — and the two prose fields are gone, at the
@@ -37,10 +43,9 @@ use crate::path_selection::DownloadPathSelection;
 // still declares it is refused. There are no
 // downstream catalog consumers, so the schema moves forward without
 // compatibility shims.
-const DOWNLOAD_CATALOG_SCHEMA_VERSION: u32 = 6;
+const DOWNLOAD_CATALOG_SCHEMA_VERSION: u32 = 7;
 const MAXIMUM_DOWNLOAD_CATALOG_BYTES: usize = 1_000_000;
 const MAXIMUM_DOWNLOAD_CATALOG_ENTRY_COUNT: usize = 1_024;
-const MAXIMUM_QUANTIZATION_LABEL_BYTES: usize = 64;
 const MAXIMUM_UPSTREAM_LICENSE_BYTES: usize = 128;
 const MAXIMUM_JAVASCRIPT_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const BUNDLED_DOWNLOAD_CATALOG_JSON: &str =
@@ -68,7 +73,6 @@ pub struct DownloadCatalogEntry {
     experimental: bool,
     minimum_memory_bytes: Option<u64>,
     capabilities: DownloadCatalogCapabilities,
-    quantization_label: Option<String>,
     upstream_license: Option<String>,
     build: Option<DownloadCatalogBuild>,
     download_path_selection: DownloadPathSelection,
@@ -93,8 +97,6 @@ pub enum DownloadCatalogError {
     InvalidRevision { entry_index: usize },
     #[error("download catalog entry {entry_index} has invalid capabilities")]
     InvalidCapabilities { entry_index: usize },
-    #[error("download catalog entry {entry_index} has an invalid quantization label")]
-    InvalidQuantizationLabel { entry_index: usize },
     #[error("download catalog entry {entry_index} has an invalid upstream license")]
     InvalidUpstreamLicense { entry_index: usize },
     #[error(
@@ -174,7 +176,6 @@ struct DownloadCatalogEntryDocument {
     experimental: bool,
     minimum_memory_bytes: Option<u64>,
     capabilities: Option<DownloadCatalogCapabilitiesDocument>,
-    quantization_label: Option<String>,
     upstream_license: Option<String>,
     included_paths: Option<Vec<String>>,
     /// The model ID of the lead entry this is another build of.
@@ -277,28 +278,8 @@ fn parse_entries_in_authored_order(
     Ok(entries)
 }
 
-/// The labels of one entry that are checked after its capabilities, in the
-/// authored order: quantization label, then upstream license. The order
-/// decides which failure a multi-invalid entry reports.
-struct EntryTexts {
-    quantization_label: Option<String>,
-    upstream_license: Option<String>,
-}
-
-fn parse_entry_texts(
-    entry_document: &DownloadCatalogEntryDocument,
-    entry_index: usize,
-) -> Result<EntryTexts, DownloadCatalogError> {
-    let quantization_label = parse_optional_entry_quantization_label(entry_document, entry_index)?;
-    let upstream_license = parse_optional_entry_upstream_license(entry_document, entry_index)?;
-    Ok(EntryTexts {
-        quantization_label,
-        upstream_license,
-    })
-}
-
 /// Validates one entry in the authored check order — identity, display
-/// metadata, capabilities, quantization label, upstream license, then included
+/// metadata, capabilities, upstream license, then included
 /// paths — and converts it into the public entry type. The order decides which
 /// failure a multi-invalid entry reports.
 fn parse_catalog_entry(
@@ -314,7 +295,7 @@ fn parse_catalog_entry(
         get_started_role_names,
     )?;
     let capabilities = parse_entry_capabilities(entry_document.capabilities.as_ref(), entry_index)?;
-    let entry_texts = parse_entry_texts(&entry_document, entry_index)?;
+    let upstream_license = parse_optional_entry_upstream_license(&entry_document, entry_index)?;
     let entry_build_and_files = parse_entry_build_and_files(
         entry_document.included_paths,
         entry_document.build_of.as_deref(),
@@ -334,8 +315,7 @@ fn parse_catalog_entry(
         experimental: entry_document.experimental,
         minimum_memory_bytes: entry_document.minimum_memory_bytes,
         capabilities,
-        quantization_label: entry_texts.quantization_label,
-        upstream_license: entry_texts.upstream_license,
+        upstream_license,
         build: entry_build_and_files.build,
         download_path_selection: entry_build_and_files.download_path_selection,
     })
@@ -496,26 +476,6 @@ fn validate_models_page_suggestion(
     Ok(())
 }
 
-/// Whitespace-only or absent quantization labels stay absent; a present label
-/// must fit its bound and carry no control characters.
-fn parse_optional_entry_quantization_label(
-    entry_document: &DownloadCatalogEntryDocument,
-    entry_index: usize,
-) -> Result<Option<String>, DownloadCatalogError> {
-    let Some(quantization_label) = entry_document.quantization_label.as_deref() else {
-        return Ok(None);
-    };
-    if quantization_label.trim().is_empty() {
-        return Ok(None);
-    }
-    if quantization_label.len() > MAXIMUM_QUANTIZATION_LABEL_BYTES
-        || quantization_label.chars().any(char::is_control)
-    {
-        return Err(DownloadCatalogError::InvalidQuantizationLabel { entry_index });
-    }
-    Ok(Some(quantization_label.to_owned()))
-}
-
 /// Whitespace-only or absent upstream licenses stay absent; a present license
 /// must fit its bound and carry no control characters.
 fn parse_optional_entry_upstream_license(
@@ -612,11 +572,6 @@ impl DownloadCatalogEntry {
     #[must_use]
     pub const fn capabilities(&self) -> &DownloadCatalogCapabilities {
         &self.capabilities
-    }
-
-    #[must_use]
-    pub fn quantization_label(&self) -> Option<&str> {
-        self.quantization_label.as_deref()
     }
 
     #[must_use]

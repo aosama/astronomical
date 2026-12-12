@@ -1,5 +1,5 @@
 {
-    "schema_version": 6,
+    "schema_version": 7,
     "entries": [
         {
             "huggingface_id": "mlx-community/nomicai-modernbert-embed-base-8bit",
@@ -12,7 +12,6 @@
             "capabilities": {
                 "supports_embeddings": true
             },
-            "quantization_label": "8-bit affine (group 64)",
             "upstream_license": "Apache-2.0"
         },
         {
@@ -34,7 +33,6 @@
                 "tokenizer_config.json",
                 "multilingual/"
             ],
-            "quantization_label": "8-bit affine (group 32)",
             "upstream_license": "Apache-2.0"
         },
         {
@@ -62,7 +60,6 @@
                 "tokenizer.json",
                 "tokenizer_config.json"
             ],
-            "quantization_label": "8-bit affine (group 64)",
             "upstream_license": "Apache-2.0"
         },
         {
@@ -85,7 +82,6 @@
                 "tokenizer.json",
                 "tokenizer_config.json"
             ],
-            "quantization_label": "8-bit affine (group 64)",
             "upstream_license": "Apache-2.0"
         },
         {
@@ -102,7 +98,6 @@
                 "supports_tool_calls": true,
                 "context_window": 262144
             },
-            "quantization_label": "4-bit affine (group 64), bf16 vision tower",
             "upstream_license": "Apache-2.0"
         },
         {
@@ -119,7 +114,6 @@
                 "supports_tool_calls": true,
                 "context_window": 262144
             },
-            "quantization_label": "OptiQ mixed-precision 4/8-bit (affine, group 64)",
             "upstream_license": "Apache-2.0"
         },
         {
@@ -137,7 +131,6 @@
                 "supports_tool_calls": true,
                 "context_window": 262144
             },
-            "quantization_label": "MLX 4-bit (affine, group 64), vision tower at bf16",
             "upstream_license": "MIT"
         },
         {
@@ -155,7 +148,6 @@
                 "supports_tool_calls": true,
                 "context_window": 262144
             },
-            "quantization_label": "MLX 6-bit (affine, group 64), vision tower at bf16",
             "upstream_license": "MIT",
             "build_of": "Ornith-1.5-9B-MLX-4bit-vision",
             "build_difference": "more_detail"
@@ -175,7 +167,6 @@
                 "supports_tool_calls": true,
                 "context_window": 262144
             },
-            "quantization_label": "MLX 6-bit (affine, group 64), bf16 vision, DFlash2 draft model",
             "upstream_license": "MIT"
         },
         {
@@ -193,7 +184,6 @@
                 "supports_tool_calls": true,
                 "context_window": 262144
             },
-            "quantization_label": "MLX 8-bit (affine, group 64), bf16 vision, Astro Atlas layout",
             "upstream_license": "MIT"
         },
         {
@@ -211,7 +201,6 @@
                 "supports_tool_calls": true,
                 "context_window": 262144
             },
-            "quantization_label": "MLX 8-bit (affine, group 64), bf16 vision, DFlash2 draft model",
             "upstream_license": "MIT"
         },
         {
@@ -235,7 +224,6 @@
                 "transformer/",
                 "vae/"
             ],
-            "quantization_label": "BF16 (unquantized)",
             "upstream_license": "Apache-2.0"
         },
         {
@@ -258,7 +246,6 @@
                 "transformer/",
                 "vae/"
             ],
-            "quantization_label": "MLX 4-bit (affine, group 64)",
             "upstream_license": "Apache-2.0"
         },
         {
@@ -281,7 +268,6 @@
                 "transformer/",
                 "vae/"
             ],
-            "quantization_label": "MLX 4-bit (affine, group 64)",
             "upstream_license": "Apache-2.0"
         },
         {
@@ -303,7 +289,6 @@
                 "supports_tool_calls": true,
                 "context_window": 262144
             },
-            "quantization_label": "OptiQ 4/8-bit (affine, group 64) with a DFlash2 draft model",
             "upstream_license": "MIT"
         },
         {
@@ -321,7 +306,6 @@
                 "supports_tool_calls": true,
                 "context_window": 262144
             },
-            "quantization_label": "oQ6e mixed-precision 6/8-bit (affine, group 64/128)",
             "upstream_license": "MIT"
         },
         {
@@ -339,7 +323,6 @@
                 "supports_tool_calls": true,
                 "context_window": 262144
             },
-            "quantization_label": "oQ6e mixed-precision 6/8-bit (affine, group 64/128)",
             "upstream_license": "MIT"
         },
         {
@@ -356,7 +339,6 @@
                 "supports_tool_calls": true,
                 "context_window": 262144
             },
-            "quantization_label": "4-bit affine (group 64), bf16 vision tower, DFlash2 draft model",
             "upstream_license": "Apache-2.0"
         },
         {
@@ -373,7 +355,6 @@
                 "supports_tool_calls": true,
                 "context_window": 262144
             },
-            "quantization_label": "2-bit ternary (group 128), f16 vision, 4-bit DFlash2 draft model",
             "upstream_license": "Apache-2.0"
         },
         {
@@ -391,7 +372,6 @@
                 "supports_tool_calls": true,
                 "context_window": 262144
             },
-            "quantization_label": "2-bit ternary (group 128) with Hadamard transforms, f16 vision",
             "upstream_license": "Apache-2.0"
         },
         {
@@ -426,7 +406,6 @@
                 "vision_pos_embed.bin",
                 "vision_tower.mlmodelc/"
             ],
-            "quantization_label": "8-bit lookup-table ternary (Core ML ANE multifunction + MLState)",
             "upstream_license": "Apache-2.0"
         },
         {
@@ -443,7 +422,6 @@
                 "supports_tool_calls": true,
                 "context_window": 262144
             },
-            "quantization_label": "2-bit ternary (group 128) with Hadamard transforms, f16 vision",
             "upstream_license": "Apache-2.0",
             "included_paths": [
                 "LICENSE",
@@ -483,7 +461,6 @@
                 "supports_tool_calls": true,
                 "context_window": 262144
             },
-            "quantization_label": "2-bit ternary (group 128) with Hadamard transforms, f16 vision",
             "upstream_license": "Apache-2.0",
             "included_paths": [
                 "LICENSE",
@@ -523,7 +500,6 @@
                 "supports_tool_calls": true,
                 "context_window": 262144
             },
-            "quantization_label": "Mixed 2/4/8-bit affine, bf16 vision, DFlash2 draft model",
             "upstream_license": "MIT (model), Apache-2.0 (draft model)"
         },
         {
@@ -541,7 +517,6 @@
                 "supports_tool_calls": true,
                 "context_window": 1048576
             },
-            "quantization_label": "oQ4e mixed-precision 4/6/8-bit (affine, group 64)",
             "upstream_license": "Apache-2.0"
         },
         {
@@ -559,7 +534,6 @@
                 "supports_tool_calls": true,
                 "context_window": 1048576
             },
-            "quantization_label": "oQ6e mixed-precision 6/8-bit (affine, group 64/128)",
             "upstream_license": "Apache-2.0"
         },
         {
@@ -577,7 +551,6 @@
                 "supports_tool_calls": true,
                 "context_window": 262144
             },
-            "quantization_label": "4-bit affine (group 32)",
             "upstream_license": "Other (see the Qwen/Qwen3.8-Flash-Next model card)"
         },
         {
@@ -615,7 +588,6 @@
                 "voices/am_puck.safetensors",
                 "voices/am_santa.safetensors"
             ],
-            "quantization_label": "32-bit float (unquantized)",
             "upstream_license": "Apache-2.0"
         },
         {
@@ -636,7 +608,6 @@
                 "tokenizer.json",
                 "default-voice.safetensors"
             ],
-            "quantization_label": "32-bit float (unquantized)",
             "upstream_license": "Apache-2.0"
         }
     ]

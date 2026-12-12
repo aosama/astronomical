@@ -79,14 +79,7 @@ function buildInstalledModelActions(entry, catalogRow) {
     });
     actionsRow.append(copyButton);
     if (typeof revealDownloadModelsModelInFinder === "function") {
-        const finderButton = configurationButton("Show in Finder", "button-secondary", async () => {
-            const revealed = await revealDownloadModelsModelInFinder({
-                huggingfaceId: catalogRow ? catalogRow.huggingfaceId : "",
-                modelId: entry.id,
-            });
-            if (!revealed) { finderButton.textContent = "Could not open Finder"; }
-        });
-        actionsRow.append(finderButton);
+        actionsRow.append(createInstalledModelFinderButton(entry, catalogRow, "button-secondary"));
     }
     if (catalogRow && typeof openDownloadModelsOnHuggingFace === "function") {
         actionsRow.append(configurationButton("Hugging Face", "button-secondary",
@@ -136,15 +129,12 @@ function buildInstalledModelSpecsGrid(catalogRow) {
         && isDownloadModelsRowInHuggingFaceFolder(catalogRow)
         ? "Shared Hugging Face folder"
         : (sourcePath || "Local model folder");
-    const precisionText = catalogRow.quantizationLabel || "—";
-    const kindText = typeof downloadModelsKindLabel === "function" ? downloadModelsKindLabel(catalogRow) : "";
     const contextText = catalogRow.contextWindow
         ? `${catalogRow.contextWindow.toLocaleString("en-US")} tokens`
         : (catalogRow.upstreamLicense || "—");
     grid.append(
         buildInstalledModelSpecTile("Memory", fitLabel || "—", streamNote),
         buildInstalledModelSpecTile("Disk", formatDownloadModelsCardSize(catalogRow.approximateSizeBytes), sourceLabel),
-        buildInstalledModelSpecTile("Precision", precisionText, kindText),
         buildInstalledModelSpecTile("Source", catalogRow.huggingfaceId, contextText)
     );
     return grid;

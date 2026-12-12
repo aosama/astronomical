@@ -8,6 +8,8 @@ const vm = require("node:vm");
 
 const downloadModelsScriptPath = path.join(__dirname, "download-models.js");
 const downloadModelsScript = fs.readFileSync(downloadModelsScriptPath, "utf8");
+const downloadModelsRevealScriptPath = path.join(__dirname, "download-models-reveal.js");
+const downloadModelsRevealScript = fs.readFileSync(downloadModelsRevealScriptPath, "utf8");
 const downloadModelsRenderScriptPath = path.join(__dirname, "download-models-render.js");
 const downloadModelsRenderScript = fs.readFileSync(downloadModelsRenderScriptPath, "utf8");
 const downloadModelsGroupsScriptPath = path.join(__dirname, "download-models-groups.js");
@@ -43,6 +45,7 @@ function createDownloadModelsContext() {
         URLSearchParams
     });
     vm.runInContext(downloadModelsScript, scriptContext, { filename: downloadModelsScriptPath });
+    vm.runInContext(downloadModelsRevealScript, scriptContext, { filename: downloadModelsRevealScriptPath });
     vm.runInContext(downloadModelsGroupsScript, scriptContext, { filename: downloadModelsGroupsScriptPath });
     vm.runInContext(downloadModelsSuggestionsScript, scriptContext, { filename: downloadModelsSuggestionsScriptPath });
     vm.runInContext(downloadModelsRenderScript, scriptContext, { filename: downloadModelsRenderScriptPath });
@@ -167,7 +170,7 @@ function findRenderedElementsByClass(rootElement, className) {
     return matches;
 }
 
-// Schema 6 defaults: a chat model that is not a Get started pick, sized to
+// Schema 7 defaults: a chat model that is not a Get started pick, sized to
 // memory the fit tests can compare against explicit ceilings. Its one name, the
 // model ID, is the leaf of its Hugging Face identity, as the daemon publishes it,
 // unless a test names it outright.
@@ -191,7 +194,6 @@ function validCatalogEntry(overrides = {}) {
             context_window: 32768,
             max_output_tokens: 4096
         },
-        quantization_label: "6-bit affine (group 64)",
         upstream_license: "MIT",
         ...overrides
     };
