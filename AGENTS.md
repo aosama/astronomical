@@ -3,6 +3,7 @@
 ## Keep Paths and Machine Settings Portable
 
 - Resolve every path, model location, endpoint and hardware assumption from the repository root, a configuration file, or runtime discovery, so the same code runs unchanged on any developer's operating system. This applies to production code, tests, fixtures, acceptance artifacts, documentation, GitHub content and agent instructions.
+- Reuse models already on this computer through configuration: list the folders that hold them in each Astronomical instance's `model_directories`, so the engine reads every model where it already lives and each model stays in one place on disk.
 
 ## Evolve Internal Interfaces Directly
 

@@ -211,7 +211,7 @@ Follow `profiling-and-measuring-llm-gpu-performance` and `developing-and-optimiz
   - `cargo test-rest-api`
   - `cargo xtask lint-acceptance-features`
 - [ ] **Real-model Development acceptance (never test against Stable):**
-  - Symlink from `~/.astronomical/models/<publisher>/<model>` into `~/.astronomical-dev/models/<publisher>/<model>` (never re-download or copy).
+  - Reuse a model already on this Mac through the instance's configuration: list `~/.astronomical/models` in `model_directories` of `~/.astronomical-dev/config.json`, so Development reads the model in place.
   - Run `cargo xtask app dev --background` and `cargo xtask app smoke-test --app-bundle ... --real-model MODEL_ID` (prefix loopback commands with `NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost` when a proxy is configured).
   - Execute a multi-turn real conversation proving: (1) turn-2 `astro_ssd_prompt_cache` restore (`astro_ssd_prompt_cache_restored_token_count > 0`), (2) tool calling + thinking separation, (3) vision (if supported), (4) long-context wide-draft partial-acceptance rewind without worker errors, and (5) clean idle unload.
   - Move `~/.astronomical-dev/cache` contents (and any temporary files) to Trash when finished.
