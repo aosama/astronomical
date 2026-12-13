@@ -283,3 +283,22 @@ impl Qwen3_5ModelBase {
         )?)
     }
 }
+
+pub(super) fn composed_masked_block_scores(
+    runtime: &runtime_integration::MlxRuntime,
+    products: &MlxArray,
+    complete_counts: &MlxArray,
+    query_count: i32,
+    block_count: i32,
+    inverse_sqrt_head_dimension: f32,
+) -> Result<MlxArray, TextExecutionError> {
+    let zero = runtime.full(&[], 0.0, MlxDtype::Float32)?;
+    let summed = runtime.sum_axis(&runtime.maximum(products, &zero)?, 1, false)?;
+    let scaled = runtime.multiply_scalar(&summed, inverse_sqrt_head_dimension)?;
+    let valid_blocks = runtime.less(
+        &runtime.reshape(&runtime.arange_i32(0, block_count)?, &[1, 1, block_count])?,
+        &runtime.reshape(complete_counts, &[1, query_count, 1])?,
+    )?;
+    let negative_infinity = runtime.array_from_f32(&[f32::NEG_INFINITY], &[1])?;
+    Ok(runtime.where_select(&valid_blocks, &scaled, &negative_infinity)?)
+}

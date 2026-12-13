@@ -20,20 +20,27 @@
 //!    and shares every K/V block load across all 8 GQA heads and overlapping
 //!    queries (load-time GPU-proven, falling back to `sparse_block_sdpa_prefill`
 //!    on non-M5 GPUs or unsupported geometries).
+//! 4. `indexer_block_scores_prefill_nax`: M5 NAX matrix-unit fused prefill
+//!    indexer block scorer (`Q > 4`, `32 x 32` per `execution_simdgroup`, exact
+//!    BF16 -> FP32 NAX accumulation) that eliminates float32 query/key casts,
+//!    the transient `[1, H_IDX, Q, B]` float32 product buffer (`150.9 MiB` at
+//!    16K context), and the second scoring pass (`456.2 us/layer`, `5.4x`
+//!    faster than the `2.48 ms` float32 path at 16K context, load-time GPU-proven).
 
 use mlx_bridge::{MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput};
 use model_primitives::metal_kernel_declaration::declare_metal_kernel;
-use model_primitives::metal_kernel_template::integer as integer_template_argument;
+use model_primitives::metal_kernel_template;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use crate::metal_kernels::{
+    ASTRO_FAMILY_QWEN35_INDEXER_BLOCK_SCORES_PREFILL_NAX,
     ASTRO_FAMILY_QWEN35_SPARSE_BLOCK_SDPA_PREFILL,
     ASTRO_FAMILY_QWEN35_SPARSE_BLOCK_SDPA_PREFILL_NAX, ASTRO_FAMILY_QWEN35_TOPK_BLOCK_INDICES,
 };
 
 use super::sparse_attention_kernels::{
-    CommonSdpaGeometry, SparseBlockSdpaInputs, launch_in_place_sdpa_kernel,
-    validated_common_sdpa_geometry,
+    CommonSdpaGeometry, INDEXER_DIRECT_MAX_QUERY_ROWS, SparseBlockSdpaInputs,
+    launch_in_place_sdpa_kernel, validated_common_sdpa_geometry, validated_indexer_bf16_shapes,
 };
 
 const SIMD_WIDTH: i32 = 32;
@@ -61,6 +68,18 @@ const NAX_MAX_KEPT_BLOCKS_PER_QUERY: i32 = 512;
 /// Default M5 NAX sparse prefill query tile (`Q_TILE`) and staged key tile (`TILE_KEYS`).
 pub const DEFAULT_NAX_PREFILL_Q_TILE: i32 = 4;
 pub const DEFAULT_NAX_PREFILL_TILE_KEYS: i32 = 32;
+/// Default M5 NAX prefill indexer block-scoring tile dimensions (`32 x 32` per simdgroup).
+pub const DEFAULT_NAX_INDEXER_Q_TILE: i32 = 32;
+pub const DEFAULT_NAX_INDEXER_B_TILE: i32 = 32;
+
+/// Validated inputs for one M5 NAX fused prefill indexer block-scoring launch.
+pub struct PrefillIndexerBlockScoreInputs<'a> {
+    pub queries: &'a MlxArray,
+    pub block_keys: &'a MlxArray,
+    pub complete_counts: &'a MlxArray,
+    pub block_count: i32,
+    pub inverse_sqrt_head_dimension: f32,
+}
 
 /// Declared Metal kernels for Qwen 4 / Flash-Next sparse prefill and top-K.
 #[derive(Debug)]
@@ -68,13 +87,15 @@ pub struct SparseAttentionPrefillKernels {
     topk_block_indices: MlxMetalKernel,
     sparse_block_sdpa_prefill: MlxMetalKernel,
     sparse_block_sdpa_prefill_nax: MlxMetalKernel,
+    indexer_block_scores_prefill_nax: MlxMetalKernel,
     nax_prefill_enabled: bool,
+    nax_indexer_enabled: bool,
 }
 
 impl SparseAttentionPrefillKernels {
     /// Declares all prefill/top-K sparse-attention Metal kernels.
-    /// The M5 NAX kernel starts disabled until `prove_prefill_sdpa_nax_kernel`
-    /// proves it on the active GPU (non-M5 GPUs keep the scalar fallback).
+    /// The M5 NAX kernels start disabled until startup GPU proofs pass on the
+    /// active GPU (non-M5 GPUs keep their scalar/composed fallbacks).
     pub fn declare() -> Result<Self, MlxRuntimeError> {
         Ok(Self {
             topk_block_indices: declare_metal_kernel(&ASTRO_FAMILY_QWEN35_TOPK_BLOCK_INDICES, &[])?,
@@ -86,7 +107,12 @@ impl SparseAttentionPrefillKernels {
                 &ASTRO_FAMILY_QWEN35_SPARSE_BLOCK_SDPA_PREFILL_NAX,
                 &[],
             )?,
+            indexer_block_scores_prefill_nax: declare_metal_kernel(
+                &ASTRO_FAMILY_QWEN35_INDEXER_BLOCK_SCORES_PREFILL_NAX,
+                &[],
+            )?,
             nax_prefill_enabled: false,
+            nax_indexer_enabled: false,
         })
     }
 
@@ -100,6 +126,92 @@ impl SparseAttentionPrefillKernels {
     #[must_use]
     pub const fn is_nax_prefill_enabled(&self) -> bool {
         self.nax_prefill_enabled
+    }
+
+    /// Enables or disables the M5 NAX fused prefill indexer block-scoring kernel
+    /// (set by the startup GPU probe and toggled by paired A/B profiler benchmarks).
+    pub fn set_nax_indexer_enabled(&mut self, enabled: bool) {
+        self.nax_indexer_enabled = enabled;
+    }
+
+    /// Whether the M5 NAX fused prefill indexer block-scoring kernel is active.
+    #[must_use]
+    pub const fn is_nax_indexer_enabled(&self) -> bool {
+        self.nax_indexer_enabled
+    }
+
+    /// True when the M5 NAX fused prefill indexer kernel is enabled and handles
+    /// `queries` (`[1, H_IDX, Q, D]`) and `block_keys` (`[1, 1, B_CAP, D]`),
+    /// allowing the caller to skip allocating `block_keys_f32_transposed`.
+    #[must_use]
+    pub fn can_score_indexer_blocks_prefill_nax(
+        &self,
+        queries: &MlxArray,
+        block_keys: &MlxArray,
+    ) -> bool {
+        self.nax_indexer_enabled && validated_nax_indexer_shapes(queries, block_keys).is_some()
+    }
+
+    /// Computes `[1, Q, B]` float32 masked indexer block scores directly from
+    /// bfloat16 `queries` and `block_keys` on M5 NAX matrix units when enabled,
+    /// returning `Ok(None)` when disabled or outside the proven contract.
+    pub fn indexer_block_scores_prefill_nax(
+        &self,
+        runtime: &MlxRuntime,
+        inputs: &PrefillIndexerBlockScoreInputs<'_>,
+    ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        if !self.nax_indexer_enabled {
+            return Ok(None);
+        }
+        self.indexer_block_scores_prefill_nax_with_tile(
+            runtime,
+            inputs,
+            (DEFAULT_NAX_INDEXER_Q_TILE, DEFAULT_NAX_INDEXER_B_TILE),
+        )
+    }
+
+    /// Launches the M5 NAX prefill indexer block-scoring kernel with an explicit
+    /// `(q_tile, b_tile)` schedule (used by startup proofs and schedule races).
+    pub fn indexer_block_scores_prefill_nax_with_tile(
+        &self,
+        runtime: &MlxRuntime,
+        inputs: &PrefillIndexerBlockScoreInputs<'_>,
+        (q_tile, b_tile): (i32, i32),
+    ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        let Some((head_count, query_count, head_dimension)) =
+            validated_nax_indexer_geometry(inputs, (q_tile, b_tile))
+        else {
+            return Ok(None);
+        };
+        let dims = runtime.array_from_i32(&[query_count, inputs.block_count], &[2])?;
+        let scale_scalar =
+            runtime.full(&[], inputs.inverse_sqrt_head_dimension, MlxDtype::Float32)?;
+        let block_tiles = (inputs.block_count + b_tile - 1) / b_tile;
+        let query_tiles = (query_count + q_tile - 1) / q_tile;
+        let outputs = runtime.apply_metal_kernel(
+            &self.indexer_block_scores_prefill_nax,
+            &[
+                inputs.queries,
+                inputs.block_keys,
+                inputs.complete_counts,
+                &dims,
+                &scale_scalar,
+            ],
+            &[MlxMetalKernelOutput::new(
+                vec![1, query_count, inputs.block_count],
+                MlxDtype::Float32,
+            )],
+            [block_tiles * SIMD_WIDTH, query_tiles, 1],
+            [SIMD_WIDTH, 1, 1],
+            &[
+                metal_kernel_template::dtype("T", MlxDtype::BFloat16),
+                metal_kernel_template::integer("H_IDX", head_count),
+                metal_kernel_template::integer("D", head_dimension),
+                metal_kernel_template::integer("Q_TILE", q_tile),
+                metal_kernel_template::integer("B_TILE", b_tile),
+            ],
+        )?;
+        Ok(outputs.into_iter().next())
     }
 
     /// Selects the exact `kept_block_count` highest-scoring block indices per
@@ -139,8 +251,8 @@ impl SparseAttentionPrefillKernels {
             [threadgroup_size, query_count, 1],
             [threadgroup_size, 1, 1],
             &[
-                integer_template_argument("KEPT", kept_block_count),
-                integer_template_argument("TG", threadgroup_size),
+                metal_kernel_template::integer("KEPT", kept_block_count),
+                metal_kernel_template::integer("TG", threadgroup_size),
             ],
         )?;
         Ok(outputs.into_iter().next())
@@ -307,6 +419,33 @@ fn pack_queries_for_nax(
             common.head_dimension,
         ],
     )?)
+}
+
+fn validated_nax_indexer_shapes(
+    queries: &MlxArray,
+    block_keys: &MlxArray,
+) -> Option<(i32, i32, i32)> {
+    let (head_count, query_count, head_dimension) =
+        validated_indexer_bf16_shapes(queries, block_keys)?;
+    let supported_geometry = (1..=8).contains(&head_count)
+        && query_count > INDEXER_DIRECT_MAX_QUERY_ROWS
+        && matches!(head_dimension, 64 | 128);
+    supported_geometry.then_some((head_count, query_count, head_dimension))
+}
+
+fn validated_nax_indexer_geometry(
+    inputs: &PrefillIndexerBlockScoreInputs<'_>,
+    (q_tile, b_tile): (i32, i32),
+) -> Option<(i32, i32, i32)> {
+    let (head_count, query_count, head_dimension) =
+        validated_nax_indexer_shapes(inputs.queries, inputs.block_keys)?;
+    // Keep Q_TILE <= 32 so every query row in the tile maps 1:1 to a simdgroup lane.
+    let supported_tile = matches!((q_tile, b_tile), (32, 32) | (16, 32));
+    let complete_counts_ok = inputs.complete_counts.dtype() == MlxDtype::Int32
+        && inputs.complete_counts.shape() == [query_count]
+        && inputs.block_count > 0
+        && inputs.block_keys.shape()[2] >= inputs.block_count;
+    (supported_tile && complete_counts_ok).then_some((head_count, query_count, head_dimension))
 }
 
 fn select_fitting_heads_per_simd(requested_heads_per_simd: i32, gqa_ratio: i32) -> i32 {

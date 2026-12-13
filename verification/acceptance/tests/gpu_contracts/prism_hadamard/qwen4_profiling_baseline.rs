@@ -90,7 +90,9 @@ enum Qwen4KernelMode {
     CustomScalarSparsePrefill,
     /// Full custom Metal stack with NAX sparse SDPA and sequential Gated DeltaNet.
     CustomNaxSparseSequentialGdn,
-    /// Full custom Metal stack with NAX sparse SDPA and chunkwise M5 NAX Gated DeltaNet.
+    /// Full custom Metal stack with NAX sparse SDPA and chunkwise NAX GDN, float32 indexer.
+    CustomNaxWithoutIndexer,
+    /// Full custom Metal stack with NAX sparse SDPA, chunkwise NAX GDN, and NAX prefill indexer.
     CustomNaxAllPrefill,
 }
 
@@ -114,11 +116,18 @@ impl ParkedQwen4Kernels {
             sparse_kernels.prefill.set_nax_prefill_enabled(matches!(
                 mode,
                 Qwen4KernelMode::CustomNaxSparseSequentialGdn
+                    | Qwen4KernelMode::CustomNaxWithoutIndexer
                     | Qwen4KernelMode::CustomNaxAllPrefill
             ));
+            sparse_kernels
+                .prefill
+                .set_nax_indexer_enabled(matches!(mode, Qwen4KernelMode::CustomNaxAllPrefill));
         }
         if let Some(chunkwise_gdn) = accelerators.gated_delta_chunkwise_nax_kernels.as_mut() {
-            chunkwise_gdn.set_enabled(matches!(mode, Qwen4KernelMode::CustomNaxAllPrefill));
+            chunkwise_gdn.set_enabled(matches!(
+                mode,
+                Qwen4KernelMode::CustomNaxWithoutIndexer | Qwen4KernelMode::CustomNaxAllPrefill
+            ));
         }
     }
 
@@ -357,7 +366,16 @@ fn should_compare_qwen4_prefill_tps_baseline_vs_custom_kernels() {
             "prefill-sparse16k-2048-gdn-seq-vs-chunkwise-nax",
             Some(&sparse_context),
             ("A-seq-gdn", Qwen4KernelMode::CustomNaxSparseSequentialGdn),
-            ("B-chunkwise-nax-gdn", Qwen4KernelMode::CustomNaxAllPrefill),
+            (
+                "B-chunkwise-nax-gdn",
+                Qwen4KernelMode::CustomNaxWithoutIndexer,
+            ),
+        ),
+        (
+            "prefill-sparse16k-2048-indexer-f32-vs-nax",
+            Some(&sparse_context),
+            ("A-f32-indexer", Qwen4KernelMode::CustomNaxWithoutIndexer),
+            ("B-nax-indexer", Qwen4KernelMode::CustomNaxAllPrefill),
         ),
     ] {
         run_ab_tps_comparison_with_modes(

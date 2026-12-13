@@ -286,17 +286,16 @@ impl SparseAttentionKernels {
     }
 }
 
-fn validated_indexer_block_geometry(
+/// Shared bfloat16 rank/batch/dimension validation for both decode (`Q <= 4`)
+/// and M5 NAX prefill (`Q > 4`) sparse-attention indexer block-scoring kernels.
+pub(super) fn validated_indexer_bf16_shapes(
     queries: &MlxArray,
     block_keys: &MlxArray,
-    complete_counts: &MlxArray,
-    block_count: i32,
 ) -> Option<(i32, i32, i32)> {
     let query_shape = queries.shape();
     let key_shape = block_keys.shape();
     let dtypes_and_ranks_ok = queries.dtype() == MlxDtype::BFloat16
         && block_keys.dtype() == MlxDtype::BFloat16
-        && complete_counts.dtype() == MlxDtype::Int32
         && query_shape.len() == 4
         && key_shape.len() == 4
         && query_shape[0] == 1
@@ -308,12 +307,26 @@ fn validated_indexer_block_geometry(
     let head_count = query_shape[1];
     let query_count = query_shape[2];
     let head_dimension = query_shape[3];
-    let dims_ok = (1..=INDEXER_DIRECT_MAX_QUERY_ROWS).contains(&query_count)
-        && head_dimension > 0
+    (key_shape[3] == head_dimension && head_dimension > 0).then_some((
+        head_count,
+        query_count,
+        head_dimension,
+    ))
+}
+
+fn validated_indexer_block_geometry(
+    queries: &MlxArray,
+    block_keys: &MlxArray,
+    complete_counts: &MlxArray,
+    block_count: i32,
+) -> Option<(i32, i32, i32)> {
+    let (head_count, query_count, head_dimension) =
+        validated_indexer_bf16_shapes(queries, block_keys)?;
+    let dims_ok = complete_counts.dtype() == MlxDtype::Int32
+        && (1..=INDEXER_DIRECT_MAX_QUERY_ROWS).contains(&query_count)
         && head_dimension % SIMD_WIDTH == 0
-        && key_shape[3] == head_dimension
         && block_count > 0
-        && key_shape[2] >= block_count;
+        && block_keys.shape()[2] >= block_count;
     dims_ok.then_some((head_count, query_count, head_dimension))
 }
 
