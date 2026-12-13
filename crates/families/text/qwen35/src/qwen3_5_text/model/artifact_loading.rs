@@ -240,14 +240,19 @@ impl Qwen3_5Model {
             gated_delta_kernel: kernel_verdicts.gated_delta_kernel,
             gated_delta_checkpoint_kernel: kernel_verdicts.gated_delta_checkpoint_kernel,
             gdn_decode_prework_kernel: kernel_verdicts.gdn_decode_prework_kernel,
-            optional_accelerators: accelerators_with(
-                bound_sources.expert_kernels.sorted_shared_combination,
-                (
-                    bound_sources.expert_kernels.sorted_expert_matmul,
-                    bound_sources.expert_kernels.sorted_expert_tiled,
-                ),
-                bound_sources.signed_rotation_kernel,
-            ),
+            optional_accelerators: {
+                let mut accelerators = accelerators_with(
+                    bound_sources.expert_kernels.sorted_shared_combination,
+                    (
+                        bound_sources.expert_kernels.sorted_expert_matmul,
+                        bound_sources.expert_kernels.sorted_expert_tiled,
+                    ),
+                    bound_sources.signed_rotation_kernel,
+                );
+                accelerators.gated_delta_chunkwise_nax_kernels =
+                    kernel_verdicts.gated_delta_chunkwise_nax_kernels;
+                accelerators
+            },
             sorted_expert_weighted_sum_kernel: bound_sources.expert_kernels.sorted_weighted_sum,
             compiled_swiglu,
             compiled_elementwise_graphs,
