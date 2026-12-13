@@ -185,6 +185,27 @@ fn append_gated_delta_declarations(
         "astro_family_qwen35_gated_delta_sequence",
         sequence_flops,
     ));
+    // 3-stage FLA chunkwise NAX (`C = 64`):
+    // Stage 1 (chunk_wy): 3/4 KK^T + 3/4 W = T(beta*gamma*K) + 3/4 U = T(beta*V).
+    let chunk_size = 64.0;
+    let chunk_wy_flops = rows * value_heads * (1.5 * chunk_size * (key_dim + key_dim + value_dim));
+    declarations.push(flop_declaration(
+        "astro_family_qwen35_gated_delta_chunk_wy_nax",
+        chunk_wy_flops,
+    ));
+    // Stage 2 (chunk_scan): W@S^T + V'^T@K.
+    let chunk_scan_flops = rows * value_heads * (4.0 * key_dim * value_dim);
+    declarations.push(flop_declaration(
+        "astro_family_qwen35_gated_delta_chunk_scan_nax",
+        chunk_scan_flops,
+    ));
+    // Stage 3 (chunk_output): 3/4 QK^T + Q@H^T + 3/4 P@V'.
+    let chunk_output_flops =
+        rows * value_heads * (2.0 * key_dim * value_dim + 1.5 * chunk_size * (key_dim + value_dim));
+    declarations.push(flop_declaration(
+        "astro_family_qwen35_gated_delta_chunk_output_nax",
+        chunk_output_flops,
+    ));
     declarations.push(flop_declaration(
         "astro_family_qwen35_precise_sigmoid_gate",
         rows * value_heads * value_dim * 5.0,

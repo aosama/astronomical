@@ -291,6 +291,9 @@ pub struct ModelKernelVerdicts {
     pub gated_delta_kernel: Option<MlxMetalKernel>,
     pub gated_delta_checkpoint_kernel: Option<MlxMetalKernel>,
     pub gdn_decode_prework_kernel: Option<MlxMetalKernel>,
+    pub gated_delta_chunkwise_nax_kernels: Option<
+        crate::qwen3_5_core::model_math::gated_delta_chunkwise_nax::GatedDeltaChunkwiseNaxKernels,
+    >,
 }
 
 /// Loads the three gated-delta-family kernels under their GPU capability
@@ -353,11 +356,46 @@ pub fn load_model_kernel_verdicts(
         );
         None
     };
+    let gated_delta_chunkwise_nax_kernels =
+        probe_chunkwise_gated_delta_nax_kernels(runtime, config, gated_delta_kernel.as_ref());
     Ok(ModelKernelVerdicts {
         gated_delta_kernel,
         gated_delta_checkpoint_kernel,
         gdn_decode_prework_kernel,
+        gated_delta_chunkwise_nax_kernels,
     })
+}
+
+fn probe_chunkwise_gated_delta_nax_kernels(
+    runtime: &MlxRuntime,
+    config: &Qwen3_5Config,
+    sequential_kernel: Option<&MlxMetalKernel>,
+) -> Option<crate::qwen3_5_core::model_math::gated_delta_chunkwise_nax::GatedDeltaChunkwiseNaxKernels>
+{
+    let sequential_kernel = sequential_kernel?;
+    let value_head_count = config.linear_value_head_count() as i32;
+    let geometry_matches = config.linear_key_head_count() == 16
+        && matches!(value_head_count, 32 | 48)
+        && config.linear_key_head_dimension() == 128
+        && config.linear_value_head_dimension() == 128;
+    if !geometry_matches {
+        return None;
+    }
+    let mut kernels =
+        crate::qwen3_5_core::model_math::gated_delta_chunkwise_nax::GatedDeltaChunkwiseNaxKernels::declare()
+            .ok()?;
+    let proven = crate::qwen3_5_core::model_math::gated_delta_chunkwise_nax::prove_gated_delta_chunkwise_nax_kernels(
+        runtime,
+        &kernels,
+        sequential_kernel,
+        value_head_count,
+    )
+    .unwrap_or(false);
+    if !proven {
+        return None;
+    }
+    kernels.set_enabled(true);
+    Some(kernels)
 }
 
 /// The invariant linear-attention normalization scales the engine constructs

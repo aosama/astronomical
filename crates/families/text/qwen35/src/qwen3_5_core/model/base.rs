@@ -134,6 +134,11 @@ pub struct Qwen3_5OptionalAccelerators {
     /// kernels above are kept, so one loaded model can time both routes in
     /// interleaved rounds. For measurements only; serving leaves it unset.
     pub sorted_expert_matmul_paused_for_measurement: std::cell::Cell<bool>,
+    /// Chunkwise parallel M5 NAX Gated DeltaNet prefill kernels (`T >= 64`),
+    /// proven against the sequential kernel on this GPU at model load.
+    pub gated_delta_chunkwise_nax_kernels: Option<
+        crate::qwen3_5_core::model_math::gated_delta_chunkwise_nax::GatedDeltaChunkwiseNaxKernels,
+    >,
 }
 
 /// One resident native Qwen3.5 text model, optional vision tower, and its direct MLX runtime.

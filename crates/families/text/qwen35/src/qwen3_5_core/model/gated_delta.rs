@@ -511,16 +511,35 @@ impl Qwen3_5ModelBase {
                     checkpoint_result.recurrent_boundary_states,
                 ))
             }
-            None => {
-                let (recurrent_output, next_recurrent_state) =
-                    gated_delta_sequence::qwen3_5_gated_delta_sequence(
-                        &self.runtime,
-                        self.gated_delta_kernel.as_ref(),
-                        inputs,
-                    )?;
-                Ok((recurrent_output, next_recurrent_state, Vec::new()))
-            }
+            None => self.run_uncheckpointed_recurrence(inputs),
         }
+    }
+
+    fn run_uncheckpointed_recurrence(
+        &self,
+        inputs: &GatedDeltaInputs<'_>,
+    ) -> Result<(MlxArray, MlxArray, Vec<MlxArray>), TextExecutionError> {
+        let chunkwise_result = match self
+            .optional_accelerators
+            .gated_delta_chunkwise_nax_kernels
+            .as_ref()
+        {
+            Some(chunkwise_kernels) => chunkwise_kernels.run_if_supported(
+                &self.runtime,
+                self.gated_delta_kernel.as_ref(),
+                inputs,
+            )?,
+            None => None,
+        };
+        let (recurrent_output, next_recurrent_state) = match chunkwise_result {
+            Some(output_pair) => output_pair,
+            None => gated_delta_sequence::qwen3_5_gated_delta_sequence(
+                &self.runtime,
+                self.gated_delta_kernel.as_ref(),
+                inputs,
+            )?,
+        };
+        Ok((recurrent_output, next_recurrent_state, Vec::new()))
     }
 
     /// The composed prefill-path arithmetic the fused decode prework kernel

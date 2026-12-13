@@ -88,13 +88,15 @@ enum Qwen4KernelMode {
     ComposedMlx,
     /// Full custom Metal stack using the pre-NAX scalar sparse prefill SDPA.
     CustomScalarSparsePrefill,
-    /// Full custom Metal stack using the M5 NAX sparse prefill SDPA.
-    CustomNaxSparsePrefill,
+    /// Full custom Metal stack with NAX sparse SDPA and sequential Gated DeltaNet.
+    CustomNaxSparseSequentialGdn,
+    /// Full custom Metal stack with NAX sparse SDPA and chunkwise M5 NAX Gated DeltaNet.
+    CustomNaxAllPrefill,
 }
 
 /// Temporarily parked Qwen 4 custom Metal kernels so A/B `compare_procedures`
 /// can toggle between the composed MLX baseline (A), the scalar-sparse custom
-/// stack, and the M5 NAX custom stack (B) on the same loaded model.
+/// stack, sequential GDN, and the full M5 NAX custom stack (B) on the same loaded model.
 #[derive(Default)]
 struct ParkedQwen4Kernels {
     lane_mixing: Option<LaneMixingKernels>,
@@ -107,15 +109,16 @@ impl ParkedQwen4Kernels {
     fn apply_kernel_mode(&mut self, model: &mut Qwen3_5TextModel, mode: Qwen4KernelMode) {
         let custom_kernels_enabled = !matches!(mode, Qwen4KernelMode::ComposedMlx);
         self.set_custom_kernels_enabled(model, custom_kernels_enabled);
-        if let Some(sparse_kernels) = model
-            .base
-            .optional_accelerators
-            .sparse_attention_kernels
-            .as_mut()
-        {
-            sparse_kernels
-                .prefill
-                .set_nax_prefill_enabled(matches!(mode, Qwen4KernelMode::CustomNaxSparsePrefill));
+        let accelerators = &mut model.base.optional_accelerators;
+        if let Some(sparse_kernels) = accelerators.sparse_attention_kernels.as_mut() {
+            sparse_kernels.prefill.set_nax_prefill_enabled(matches!(
+                mode,
+                Qwen4KernelMode::CustomNaxSparseSequentialGdn
+                    | Qwen4KernelMode::CustomNaxAllPrefill
+            ));
+        }
+        if let Some(chunkwise_gdn) = accelerators.gated_delta_chunkwise_nax_kernels.as_mut() {
+            chunkwise_gdn.set_enabled(matches!(mode, Qwen4KernelMode::CustomNaxAllPrefill));
         }
     }
 
@@ -329,24 +332,48 @@ fn should_compare_qwen4_prefill_tps_baseline_vs_custom_kernels() {
         },
         &report_directory,
     );
-    // Direct paired A/B isolating scalar vs. M5 NAX sparse prefill SDPA with
-    // all other custom Qwen 4 kernels held identical in both arms.
-    run_ab_tps_comparison_with_modes(
-        &model_cell,
-        &parked_kernels,
-        AbTpsScenario {
-            label: "prefill-sparse16k-2048-scalar-vs-nax",
-            token_ids: &prefill_tokens,
-            long_context: Some(&sparse_context),
-            uses_drafted_verify: false,
-        },
+    // Direct paired A/B isolating scalar vs. M5 NAX sparse prefill SDPA and
+    // sequential vs. chunkwise M5 NAX Gated DeltaNet with all other kernels identical.
+    for (label, long_context, baseline_arm, candidate_arm) in [
         (
-            "A-scalar-sparse-sdpa",
-            Qwen4KernelMode::CustomScalarSparsePrefill,
+            "prefill-sparse16k-2048-scalar-vs-nax",
+            Some(&sparse_context),
+            (
+                "A-scalar-sparse-sdpa",
+                Qwen4KernelMode::CustomScalarSparsePrefill,
+            ),
+            (
+                "B-nax-sparse-sdpa",
+                Qwen4KernelMode::CustomNaxSparseSequentialGdn,
+            ),
         ),
-        ("B-nax-sparse-sdpa", Qwen4KernelMode::CustomNaxSparsePrefill),
-        &report_directory,
-    );
+        (
+            "prefill-causal-2048-gdn-seq-vs-chunkwise-nax",
+            None,
+            ("A-seq-gdn", Qwen4KernelMode::CustomNaxSparseSequentialGdn),
+            ("B-chunkwise-nax-gdn", Qwen4KernelMode::CustomNaxAllPrefill),
+        ),
+        (
+            "prefill-sparse16k-2048-gdn-seq-vs-chunkwise-nax",
+            Some(&sparse_context),
+            ("A-seq-gdn", Qwen4KernelMode::CustomNaxSparseSequentialGdn),
+            ("B-chunkwise-nax-gdn", Qwen4KernelMode::CustomNaxAllPrefill),
+        ),
+    ] {
+        run_ab_tps_comparison_with_modes(
+            &model_cell,
+            &parked_kernels,
+            AbTpsScenario {
+                label,
+                token_ids: &prefill_tokens,
+                long_context,
+                uses_drafted_verify: false,
+            },
+            baseline_arm,
+            candidate_arm,
+            &report_directory,
+        );
+    }
 }
 
 #[test]
@@ -483,7 +510,7 @@ fn run_ab_tps_comparison(
         parked_kernels,
         scenario,
         ("A-composed", Qwen4KernelMode::ComposedMlx),
-        ("B-custom-metal", Qwen4KernelMode::CustomNaxSparsePrefill),
+        ("B-custom-metal", Qwen4KernelMode::CustomNaxAllPrefill),
         report_directory,
     );
 }
