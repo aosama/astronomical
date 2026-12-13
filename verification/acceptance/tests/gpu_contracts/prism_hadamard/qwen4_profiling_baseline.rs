@@ -81,9 +81,20 @@ impl MeasuredJob for Qwen4LayerProfileJob<'_> {
     }
 }
 
+/// Which Qwen 4 kernel stack to run in a whole-model A/B comparison procedure.
+#[derive(Clone, Copy)]
+enum Qwen4KernelMode {
+    /// Composed MLX operations only (all custom Qwen 4 Metal kernels parked).
+    ComposedMlx,
+    /// Full custom Metal stack using the pre-NAX scalar sparse prefill SDPA.
+    CustomScalarSparsePrefill,
+    /// Full custom Metal stack using the M5 NAX sparse prefill SDPA.
+    CustomNaxSparsePrefill,
+}
+
 /// Temporarily parked Qwen 4 custom Metal kernels so A/B `compare_procedures`
-/// can toggle between the composed MLX baseline (A) and the full Qwen 4 Metal
-/// kernel stack (B) on the same loaded model across interleaved rounds.
+/// can toggle between the composed MLX baseline (A), the scalar-sparse custom
+/// stack, and the M5 NAX custom stack (B) on the same loaded model.
 #[derive(Default)]
 struct ParkedQwen4Kernels {
     lane_mixing: Option<LaneMixingKernels>,
@@ -93,6 +104,21 @@ struct ParkedQwen4Kernels {
 }
 
 impl ParkedQwen4Kernels {
+    fn apply_kernel_mode(&mut self, model: &mut Qwen3_5TextModel, mode: Qwen4KernelMode) {
+        let custom_kernels_enabled = !matches!(mode, Qwen4KernelMode::ComposedMlx);
+        self.set_custom_kernels_enabled(model, custom_kernels_enabled);
+        if let Some(sparse_kernels) = model
+            .base
+            .optional_accelerators
+            .sparse_attention_kernels
+            .as_mut()
+        {
+            sparse_kernels
+                .prefill
+                .set_nax_prefill_enabled(matches!(mode, Qwen4KernelMode::CustomNaxSparsePrefill));
+        }
+    }
+
     fn set_custom_kernels_enabled(
         &mut self,
         model: &mut Qwen3_5TextModel,
@@ -138,7 +164,7 @@ struct Qwen4WholeForwardProcedure<'shared> {
     procedure_name: String,
     model_cell: &'shared RefCell<Qwen3_5TextModel>,
     parked_kernels: &'shared RefCell<ParkedQwen4Kernels>,
-    custom_kernels_enabled: bool,
+    kernel_mode: Qwen4KernelMode,
     uses_drafted_verify: bool,
     token_ids: &'shared [u32],
     long_context: Option<&'shared SyntheticLongContextFixture>,
@@ -158,7 +184,7 @@ impl MeasuredProcedure for Qwen4WholeForwardProcedure<'_> {
         let mut model = self.model_cell.borrow_mut();
         self.parked_kernels
             .borrow_mut()
-            .set_custom_kernels_enabled(&mut model, self.custom_kernels_enabled);
+            .apply_kernel_mode(&mut model, self.kernel_mode);
         self.decoder_state = Some(prepare_qwen4_decoder_state(
             &model,
             self.long_context,
@@ -303,6 +329,24 @@ fn should_compare_qwen4_prefill_tps_baseline_vs_custom_kernels() {
         },
         &report_directory,
     );
+    // Direct paired A/B isolating scalar vs. M5 NAX sparse prefill SDPA with
+    // all other custom Qwen 4 kernels held identical in both arms.
+    run_ab_tps_comparison_with_modes(
+        &model_cell,
+        &parked_kernels,
+        AbTpsScenario {
+            label: "prefill-sparse16k-2048-scalar-vs-nax",
+            token_ids: &prefill_tokens,
+            long_context: Some(&sparse_context),
+            uses_drafted_verify: false,
+        },
+        (
+            "A-scalar-sparse-sdpa",
+            Qwen4KernelMode::CustomScalarSparsePrefill,
+        ),
+        ("B-nax-sparse-sdpa", Qwen4KernelMode::CustomNaxSparsePrefill),
+        &report_directory,
+    );
 }
 
 #[test]
@@ -414,13 +458,13 @@ fn build_whole_forward_procedure<'shared>(
     model_cell: &'shared RefCell<Qwen3_5TextModel>,
     parked_kernels: &'shared RefCell<ParkedQwen4Kernels>,
     scenario: &AbTpsScenario<'shared>,
-    custom_kernels_enabled: bool,
+    kernel_mode: Qwen4KernelMode,
 ) -> Qwen4WholeForwardProcedure<'shared> {
     Qwen4WholeForwardProcedure {
         procedure_name,
         model_cell,
         parked_kernels,
-        custom_kernels_enabled,
+        kernel_mode,
         uses_drafted_verify: scenario.uses_drafted_verify,
         token_ids: scenario.token_ids,
         long_context: scenario.long_context,
@@ -434,19 +478,37 @@ fn run_ab_tps_comparison(
     scenario: AbTpsScenario<'_>,
     report_directory: &Path,
 ) {
+    run_ab_tps_comparison_with_modes(
+        model_cell,
+        parked_kernels,
+        scenario,
+        ("A-composed", Qwen4KernelMode::ComposedMlx),
+        ("B-custom-metal", Qwen4KernelMode::CustomNaxSparsePrefill),
+        report_directory,
+    );
+}
+
+fn run_ab_tps_comparison_with_modes(
+    model_cell: &RefCell<Qwen3_5TextModel>,
+    parked_kernels: &RefCell<ParkedQwen4Kernels>,
+    scenario: AbTpsScenario<'_>,
+    baseline_arm: (&str, Qwen4KernelMode),
+    candidate_arm: (&str, Qwen4KernelMode),
+    report_directory: &Path,
+) {
     let mut baseline = build_whole_forward_procedure(
-        format!("{}-A-composed", scenario.label),
+        format!("{}-{}", scenario.label, baseline_arm.0),
         model_cell,
         parked_kernels,
         &scenario,
-        false,
+        baseline_arm.1,
     );
     let mut candidate = build_whole_forward_procedure(
-        format!("{}-B-custom-metal", scenario.label),
+        format!("{}-{}", scenario.label, candidate_arm.0),
         model_cell,
         parked_kernels,
         &scenario,
-        true,
+        candidate_arm.1,
     );
     let comparison = compare_procedures(
         &mut baseline,
@@ -457,7 +519,7 @@ fn run_ab_tps_comparison(
             file_base: &format!("ab-{}", scenario.label),
         },
     )
-    .expect("profiler compares composed baseline vs custom Qwen 4 Metal stack");
+    .expect("profiler compares paired Qwen 4 whole-model procedures");
     print_ab_tps_summary(scenario.label, scenario.token_ids.len(), &comparison);
 }
 
@@ -474,7 +536,7 @@ fn print_ab_tps_summary(
         (token_count as f64) / (comparison.duration.candidate_median_microseconds / 1_000_000.0);
     let tps_gain_pct = 100.0 * (candidate_tps - baseline_tps) / baseline_tps;
     println!(
-        "[qwen4-ab-tps] scenario={scenario_label} tokens={token_count} A_composed_ms={baseline_ms:.2} B_custom_ms={candidate_ms:.2} A_tps={baseline_tps:.2} B_tps={candidate_tps:.2} tps_delta={tps_gain_pct:+.1}% verdict={:?} rounds={}/{} A_gpu_busy_ms={:.2} B_gpu_busy_ms={:.2} A_gpu_idle_ms={:.2} B_gpu_idle_ms={:.2} A_waits={:.0} B_waits={:.0} A_launches={} B_launches={}",
+        "[qwen4-ab-tps] scenario={scenario_label} tokens={token_count} A_ms={baseline_ms:.2} B_ms={candidate_ms:.2} A_tps={baseline_tps:.2} B_tps={candidate_tps:.2} tps_delta={tps_gain_pct:+.1}% verdict={:?} rounds={}/{} A_gpu_busy_ms={:.2} B_gpu_busy_ms={:.2} A_gpu_idle_ms={:.2} B_gpu_idle_ms={:.2} A_waits={:.0} B_waits={:.0} A_launches={} B_launches={}",
         comparison.duration.verdict,
         comparison.duration.rounds_candidate_faster,
         comparison.duration.round_count,

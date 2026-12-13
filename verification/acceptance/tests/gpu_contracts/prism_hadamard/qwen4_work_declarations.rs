@@ -373,6 +373,14 @@ fn append_sparse_sdpa_declarations(
         bytes_written: Some(decode_query_bytes),
         arithmetic_operations: Some(sdpa_flops),
     });
+    // NAX sparse prefill shares each K/V block across all `GQA_RATIO` query heads
+    // (1 read per KV head per query, and even fewer when consecutive queries overlap).
+    declarations.push(KernelWorkDeclaration {
+        kernel_name: "astro_family_qwen35_sparse_block_sdpa_prefill_nax".to_owned(),
+        bytes_read: Some(decode_kv_bytes_read + decode_query_bytes),
+        bytes_written: Some(decode_query_bytes),
+        arithmetic_operations: Some(sdpa_flops),
+    });
 }
 
 fn flop_declaration(kernel_name: &str, arithmetic_operations: f64) -> KernelWorkDeclaration {
@@ -525,6 +533,7 @@ mod tests {
         );
         assert!(past_names.contains(&"astro_primitive_sorted_expert_tiled_matmul_8bit"));
         assert!(past_names.contains(&"astro_family_qwen35_sparse_block_sdpa_prefill"));
+        assert!(past_names.contains(&"astro_family_qwen35_sparse_block_sdpa_prefill_nax"));
         assert!(past_names.contains(&"astro_family_qwen35_topk_block_indices"));
         assert!(past_names.contains(&"astro_family_qwen35_indexer_block_scores_direct"));
         assert!(!past_names.contains(&"astro_family_qwen35_moe_decode_gate_up"));

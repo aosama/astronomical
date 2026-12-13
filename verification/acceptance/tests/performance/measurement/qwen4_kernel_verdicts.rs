@@ -495,3 +495,194 @@ fn should_give_verdicts_for_qwen4_sparse_prefill_query_block_sizing() {
         }
     }
 }
+
+#[derive(Clone, Copy)]
+enum NaxRaceSchedule {
+    ScalarHeadsPerSimd2,
+    NaxQ4K32,
+}
+
+struct NaxSparsePrefillRaceJob<'job> {
+    job_name: &'static str,
+    runtime: &'job MlxRuntime,
+    sparse_kernels: &'job SparseAttentionKernels,
+    queries: &'job MlxArray,
+    key_slab: &'job MlxArray,
+    value_slab: &'job MlxArray,
+    kept_blocks: &'job MlxArray,
+    query_ends: &'job MlxArray,
+    complete_counts: &'job MlxArray,
+    schedule: NaxRaceSchedule,
+}
+
+impl MeasuredJob for NaxSparsePrefillRaceJob<'_> {
+    fn name(&self) -> &str {
+        self.job_name
+    }
+
+    fn fresh_outputs(&mut self) -> Result<Vec<MlxArray>, String> {
+        let inputs = SparseBlockSdpaInputs {
+            queries: self.queries,
+            key_slab: self.key_slab,
+            value_slab: self.value_slab,
+            kept_blocks: self.kept_blocks,
+            query_ends: self.query_ends,
+            complete_counts: self.complete_counts,
+            compress_ratio: COMPRESS_RATIO,
+            attention_scale: (HEAD_DIM as f32).sqrt().recip(),
+        };
+        let output = match self.schedule {
+            NaxRaceSchedule::NaxQ4K32 => self
+                .sparse_kernels
+                .prefill
+                .sparse_block_sdpa_prefill_nax_with_schedule(self.runtime, &inputs, 4, 32)
+                .map_err(|err| err.to_string())?
+                .ok_or_else(|| "NAX sparse prefill SDPA declined".to_owned())?,
+            NaxRaceSchedule::ScalarHeadsPerSimd2 => self
+                .sparse_kernels
+                .prefill
+                .sparse_block_sdpa_prefill_with_heads_per_simd(self.runtime, &inputs, 2)
+                .map_err(|err| err.to_string())?
+                .ok_or_else(|| "scalar sparse prefill SDPA declined".to_owned())?,
+        };
+        Ok(vec![output])
+    }
+}
+
+/// Builds deterministic `kept_blocks` `[1, Q, 512]` with controlled consecutive-
+/// query overlap: `shift_per_query` distinct new blocks per query (`0` = 100%
+/// overlap, `128` = 75% overlap, `256` = 50% overlap, `512` = 0% overlap).
+fn build_controlled_kept_blocks(
+    runtime: &MlxRuntime,
+    query_count: i32,
+    active_block_count: i32,
+    shift_per_query: i32,
+) -> MlxArray {
+    let mut kept_block_ids = Vec::with_capacity((query_count * KEPT_BLOCKS) as usize);
+    for query_row in 0..query_count {
+        // Shift along the same stride-7 arithmetic progression so consecutive
+        // rows genuinely share `KEPT_BLOCKS - shift_per_query` non-contiguous blocks.
+        let base_step = query_row * shift_per_query;
+        for kept_index in 0..KEPT_BLOCKS {
+            let block_id = ((base_step + kept_index) * 7) % active_block_count;
+            kept_block_ids.push(block_id);
+        }
+    }
+    let kept_blocks_array = runtime
+        .astype(
+            &runtime
+                .array_from_i32(&kept_block_ids, &[1, query_count, KEPT_BLOCKS])
+                .expect("kept_blocks array builds"),
+            mlx_bridge::MlxDtype::UInt32,
+        )
+        .expect("kept_blocks casts to u32");
+    runtime
+        .evaluate_arrays(&[&kept_blocks_array])
+        .expect("kept_blocks evaluates");
+    kept_blocks_array
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_nax_vs_scalar_overlap_race(
+    runtime: &MlxRuntime,
+    sparse_kernels: &SparseAttentionKernels,
+    inputs: &PrefillSubBlockInputs,
+    query_ends: &MlxArray,
+    complete_counts: &MlxArray,
+    report_dir: &std::path::Path,
+    overlap_label: &str,
+    kept_blocks: &MlxArray,
+) {
+    let schedule_label = "nax_q4_k32";
+    let mut baseline = NaxSparsePrefillRaceJob {
+        job_name: "scalar_h2",
+        runtime,
+        sparse_kernels,
+        queries: &inputs.queries,
+        key_slab: &inputs.key_slab,
+        value_slab: &inputs.value_slab,
+        kept_blocks,
+        query_ends,
+        complete_counts,
+        schedule: NaxRaceSchedule::ScalarHeadsPerSimd2,
+    };
+    let mut candidate = NaxSparsePrefillRaceJob {
+        job_name: schedule_label,
+        runtime,
+        sparse_kernels,
+        queries: &inputs.queries,
+        key_slab: &inputs.key_slab,
+        value_slab: &inputs.value_slab,
+        kept_blocks,
+        query_ends,
+        complete_counts,
+        schedule: NaxRaceSchedule::NaxQ4K32,
+    };
+    let comparison = compare_jobs(
+        &mut baseline,
+        &mut candidate,
+        ReportLocation {
+            title: &format!("{overlap_label}-{schedule_label}"),
+            directory: report_dir,
+            file_base: &format!("nax-prefill-sdpa-{overlap_label}-{schedule_label}"),
+        },
+    )
+    .expect("compare NAX vs scalar prefill SDPA");
+    print_job_verdict(
+        &format!("nax_prefill_sdpa_{overlap_label}_{schedule_label}"),
+        schedule_label,
+        &comparison,
+    );
+}
+
+#[test]
+#[serial]
+#[ignore = "races M5 NAX sparse prefill SDPA schedules vs scalar HEADS_PER_SIMD=2 at Q=2048, K=16K; run via `cargo measure qwen4-kernel-verdicts --filter nax_sparse_prefill_sdpa`"]
+fn should_give_verdicts_for_qwen4_nax_sparse_prefill_sdpa() {
+    let runtime = initialize_runtime();
+    let sparse_kernels = SparseAttentionKernels::declare().expect("sparse kernels declare");
+    let report_dir = report_directory();
+    let past_tokens = 16_384_i32;
+    let query_count = 2_048_i32;
+    // Bound synthetic block IDs to `past_tokens / COMPRESS_RATIO` (4,096, coprime
+    // to stride 7) so all 512 kept blocks are valid for every query row.
+    let active_block_count = past_tokens / COMPRESS_RATIO;
+    let inputs = build_prefill_sub_block_inputs(&runtime, past_tokens);
+    let query_end_positions: Vec<i32> = (0..query_count).map(|row| past_tokens + row + 1).collect();
+    let complete_block_counts: Vec<i32> = query_end_positions
+        .iter()
+        .map(|&end| end / COMPRESS_RATIO)
+        .collect();
+    let query_ends = runtime
+        .array_from_i32(&query_end_positions, &[query_count])
+        .expect("query_ends");
+    let complete_counts = runtime
+        .array_from_i32(&complete_block_counts, &[query_count])
+        .expect("complete_counts");
+    runtime
+        .evaluate_arrays(&[&query_ends, &complete_counts])
+        .expect("positions evaluate");
+
+    for (overlap_label, shift_per_query) in [
+        ("overlap_0pct", 512_i32),
+        ("overlap_50pct", 256_i32),
+        ("overlap_75pct", 128_i32),
+    ] {
+        let kept_blocks = build_controlled_kept_blocks(
+            &runtime,
+            query_count,
+            active_block_count,
+            shift_per_query,
+        );
+        run_nax_vs_scalar_overlap_race(
+            &runtime,
+            &sparse_kernels,
+            &inputs,
+            &query_ends,
+            &complete_counts,
+            &report_dir,
+            overlap_label,
+            &kept_blocks,
+        );
+    }
+}

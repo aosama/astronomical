@@ -2,10 +2,14 @@ use mlx_bridge::MlxDtype;
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::file_serial;
 
-use super::{SparseAttentionPrefillKernels, select_fitting_heads_per_simd};
+use super::{
+    DEFAULT_NAX_PREFILL_Q_TILE, DEFAULT_NAX_PREFILL_TILE_KEYS, SparseAttentionPrefillKernels,
+    select_fitting_heads_per_simd,
+};
 use crate::qwen4_exp::sparse_attention_kernels::{SparseAttentionKernels, SparseBlockSdpaInputs};
 use crate::qwen4_exp::sparse_attention_proof::{
-    build_sparse_sdpa_proof_case, prove_prefill_kernels, prove_topk_block_indices_for_rows,
+    build_qwen4_nax_sdpa_proof_case, build_sparse_sdpa_proof_case, prove_prefill_kernels,
+    prove_prefill_sdpa_nax_schedule, prove_topk_block_indices_for_rows,
 };
 
 fn test_runtime() -> MlxRuntime {
@@ -140,4 +144,177 @@ fn should_match_exact_topk_for_single_row_register_cached_and_streaming_paths() 
             "topk_block_indices must be exact for Q={query_count}, B={block_count}, KEPT={kept_count}"
         );
     }
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_match_dense_masked_sdpa_for_nax_prefill_and_uneven_tails() {
+    let runtime = test_runtime();
+    let kernels = SparseAttentionPrefillKernels::declare().expect("kernels declare");
+    assert!(
+        prove_prefill_sdpa_nax_schedule(
+            &runtime,
+            &kernels,
+            DEFAULT_NAX_PREFILL_Q_TILE,
+            DEFAULT_NAX_PREFILL_TILE_KEYS,
+        )
+        .expect("NAX proof runs"),
+        "NAX sparse prefill SDPA (Q_TILE=4, TILE_KEYS=32) must match dense masked SDPA"
+    );
+    // Uneven 37-query span with 16 kept blocks, full/zero/partial overlap, and
+    // varying tail counts (0..3) across block boundaries.
+    let owned_kept: Vec<Vec<i32>> = (0..37)
+        .map(|row| {
+            let base = if row < 12 { 0 } else { (row / 4) * 3 };
+            (0..16)
+                .map(|kept_index| (base + kept_index * 2 + (row % 3)) % 40)
+                .collect()
+        })
+        .collect();
+    let kept_rows: Vec<&[i32]> = owned_kept.iter().map(Vec::as_slice).collect();
+    let query_ends: Vec<i32> = (0..37).map(|row| 160 + row).collect();
+    let complete_counts: Vec<i32> = query_ends.iter().map(|end| end / 4).collect();
+    let proof_case = build_qwen4_nax_sdpa_proof_case(
+        &runtime,
+        208,
+        &kept_rows,
+        &query_ends,
+        &complete_counts,
+        [0.6, 1.9, 2.8],
+    )
+    .expect("37-row proof case builds");
+    let fused = kernels
+        .sparse_block_sdpa_prefill_nax_with_schedule(
+            &runtime,
+            &proof_case.as_inputs(4),
+            DEFAULT_NAX_PREFILL_Q_TILE,
+            DEFAULT_NAX_PREFILL_TILE_KEYS,
+        )
+        .expect("NAX 37-row launch succeeds");
+    assert!(
+        proof_case
+            .verify_against_dense_with_tolerance(&runtime, fused, &kept_rows, &query_ends, 4, 2e-3)
+            .expect("37-row verification runs"),
+        "NAX 37-row sparse SDPA must match dense masked SDPA"
+    );
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_return_none_from_nax_prefill_when_geometry_or_schedule_is_unsupported() {
+    let runtime = test_runtime();
+    let kernels = SparseAttentionPrefillKernels::declare().expect("kernels declare");
+    let kept_rows: [&[i32]; 2] = [&[0, 1, 2, 3], &[1, 2, 3, 4]];
+    let query_ends = [20, 21];
+    // D=64, GQA=2 is outside the NAX D=256, GQA=8 contract.
+    let small_case = build_sparse_sdpa_proof_case(
+        &runtime,
+        28,
+        &kept_rows,
+        &query_ends,
+        &[5, 5],
+        [1.0, 2.0, 3.0],
+    )
+    .expect("small case builds");
+    assert!(
+        kernels
+            .sparse_block_sdpa_prefill_nax_with_schedule(&runtime, &small_case.as_inputs(4), 4, 32)
+            .expect("unsupported shape returns Ok(None)")
+            .is_none()
+    );
+    // Unsupported schedule on valid Qwen 4 geometry returns Ok(None).
+    let qwen4_case = build_qwen4_nax_sdpa_proof_case(
+        &runtime,
+        28,
+        &kept_rows,
+        &query_ends,
+        &[5, 5],
+        [1.0, 2.0, 3.0],
+    )
+    .expect("qwen4 case builds");
+    assert!(
+        kernels
+            .sparse_block_sdpa_prefill_nax_with_schedule(&runtime, &qwen4_case.as_inputs(4), 8, 32)
+            .expect("unsupported schedule returns Ok(None)")
+            .is_none()
+    );
+    // `kept_block_count > 512` exceeds the SRAM hash-table capacity and declines NAX.
+    let oversized_kept = runtime
+        .zeros(&[1, 2, 513], MlxDtype::UInt32)
+        .expect("oversized kept_blocks builds");
+    let mut oversized_inputs = qwen4_case.as_inputs(4);
+    oversized_inputs.kept_blocks = &oversized_kept;
+    assert!(
+        kernels
+            .sparse_block_sdpa_prefill_nax_with_schedule(&runtime, &oversized_inputs, 4, 32)
+            .expect("kept_block_count > 512 returns Ok(None)")
+            .is_none()
+    );
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_dispatch_nax_when_enabled_and_fall_back_to_scalar_on_non_nax_geometry() {
+    let runtime = test_runtime();
+    let mut kernels = SparseAttentionPrefillKernels::declare().expect("kernels declare");
+    assert!(!kernels.is_nax_prefill_enabled());
+    kernels.set_nax_prefill_enabled(true);
+    assert!(kernels.is_nax_prefill_enabled());
+
+    let kept_rows: [&[i32]; 5] = [
+        &[9, 1, 6, 3, 4],
+        &[10, 1, 6, 3, 5],
+        &[11, 0, 7, 2, 8],
+        &[12, 0, 7, 13, 14],
+        &[15, 2, 4, 8, 10],
+    ];
+    let query_ends = [64, 65, 66, 67, 68];
+    let complete_counts = [16, 16, 16, 16, 17];
+    // Qwen 4 geometry routes through NAX and matches dense masked SDPA.
+    let qwen4_case = build_qwen4_nax_sdpa_proof_case(
+        &runtime,
+        72,
+        &kept_rows,
+        &query_ends,
+        &complete_counts,
+        [1.1, 2.2, 3.3],
+    )
+    .expect("qwen4 case builds");
+    let nax_output = kernels
+        .sparse_block_sdpa_prefill(&runtime, &qwen4_case.as_inputs(4))
+        .expect("NAX dispatch succeeds");
+    assert!(
+        qwen4_case
+            .verify_against_dense_with_tolerance(
+                &runtime,
+                nax_output,
+                &kept_rows,
+                &query_ends,
+                4,
+                2e-3,
+            )
+            .expect("NAX verification runs")
+    );
+
+    // Non-NAX geometry (`D = 64, GQA = 2`) transparently falls back to scalar.
+    let scalar_case = build_sparse_sdpa_proof_case(
+        &runtime,
+        72,
+        &kept_rows,
+        &query_ends,
+        &complete_counts,
+        [1.1, 2.2, 3.3],
+    )
+    .expect("scalar case builds");
+    let scalar_output = kernels
+        .sparse_block_sdpa_prefill(&runtime, &scalar_case.as_inputs(4))
+        .expect("scalar fallback succeeds");
+    assert!(
+        scalar_case
+            .verify_against_dense(&runtime, scalar_output, &kept_rows, &query_ends, 4)
+            .expect("scalar fallback verification runs")
+    );
 }
