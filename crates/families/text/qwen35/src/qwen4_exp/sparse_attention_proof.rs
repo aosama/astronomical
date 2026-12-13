@@ -1,6 +1,7 @@
 //! Startup GPU parity proofs for Qwen 4 / Flash-Next sparse-attention Metal
 //! kernels (`indexer_block_scores_direct`, split-K `sparse_block_sdpa`,
-//! single-launch `sparse_block_sdpa_prefill`, and `topk_block_indices`).
+//! single-launch scalar and M5 NAX `sparse_block_sdpa_prefill`, and
+//! `topk_block_indices`).
 
 use std::collections::HashSet;
 
@@ -16,13 +17,18 @@ use super::sparse_attention_prefill_kernels::SparseAttentionPrefillKernels;
 pub(super) fn proven_sparse_attention_kernels(
     runtime: &MlxRuntime,
 ) -> Result<Option<SparseAttentionKernels>, MlxRuntimeError> {
-    let kernels = SparseAttentionKernels::declare()?;
+    let mut kernels = SparseAttentionKernels::declare()?;
     if !prove_indexer_direct_kernel(runtime, &kernels)?
         || !prove_sparse_block_sdpa_kernel(runtime, &kernels)?
         || !prove_sparse_block_sdpa_paged_kernel(runtime, &kernels)?
         || !prove_prefill_kernels(runtime, &kernels.prefill)?
     {
         return Ok(None);
+    }
+    // The M5 NAX prefill kernel needs Metal 4 matrix units; if compilation or
+    // parity declines (for example on M1-M4 GPUs), keep the scalar prefill kernel.
+    if prove_prefill_sdpa_nax_kernel(runtime, &kernels.prefill).unwrap_or(false) {
+        kernels.prefill.set_nax_prefill_enabled(true);
     }
     Ok(Some(kernels))
 }
@@ -122,6 +128,25 @@ impl SparseSdpaProofCase {
         query_ends: &[i32],
         compress_ratio: i32,
     ) -> Result<bool, MlxRuntimeError> {
+        self.verify_against_dense_with_tolerance(
+            runtime,
+            fused,
+            kept_rows,
+            query_ends,
+            compress_ratio,
+            1e-3,
+        )
+    }
+
+    pub(super) fn verify_against_dense_with_tolerance(
+        &self,
+        runtime: &MlxRuntime,
+        fused: Option<MlxArray>,
+        kept_rows: &[&[i32]],
+        query_ends: &[i32],
+        compress_ratio: i32,
+        tolerance: f32,
+    ) -> Result<bool, MlxRuntimeError> {
         let Some(fused) = fused else {
             return Ok(false);
         };
@@ -151,12 +176,32 @@ impl SparseSdpaProofCase {
         let fused_f32 = runtime.astype(&fused, MlxDtype::Float32)?;
         let reference_f32 = runtime.astype(&reference, MlxDtype::Float32)?;
         runtime.evaluate_arrays(&[&fused_f32, &reference_f32])?;
-        float_arrays_agree(&fused_f32, &reference_f32, 1e-3)
+        float_arrays_agree(&fused_f32, &reference_f32, tolerance)
     }
 }
 
 pub(super) fn build_sparse_sdpa_proof_case(
     runtime: &MlxRuntime,
+    slab_len: i32,
+    kept_rows: &[&[i32]],
+    query_ends: &[i32],
+    complete_counts: &[i32],
+    seeds: [f32; 3],
+) -> Result<SparseSdpaProofCase, MlxRuntimeError> {
+    build_sparse_sdpa_proof_case_with_geometry(
+        runtime,
+        (4, 2, 64),
+        slab_len,
+        kept_rows,
+        query_ends,
+        complete_counts,
+        seeds,
+    )
+}
+
+fn build_sparse_sdpa_proof_case_with_geometry(
+    runtime: &MlxRuntime,
+    (query_heads, kv_heads, head_dimension): (i32, i32, i32),
     slab_len: i32,
     kept_rows: &[&[i32]],
     query_ends: &[i32],
@@ -170,16 +215,28 @@ pub(super) fn build_sparse_sdpa_proof_case(
         .flat_map(|row| row.iter().copied())
         .collect();
     Ok(SparseSdpaProofCase {
-        queries: deterministic_proof_bf16(runtime, &[1, 4, query_count, 64], seeds[0])?,
-        key_slab: deterministic_proof_bf16(runtime, &[1, 2, slab_len, 64], seeds[1])?,
-        value_slab: deterministic_proof_bf16(runtime, &[1, 2, slab_len, 64], seeds[2])?,
+        queries: deterministic_proof_bf16(
+            runtime,
+            &[1, query_heads, query_count, head_dimension],
+            seeds[0],
+        )?,
+        key_slab: deterministic_proof_bf16(
+            runtime,
+            &[1, kv_heads, slab_len, head_dimension],
+            seeds[1],
+        )?,
+        value_slab: deterministic_proof_bf16(
+            runtime,
+            &[1, kv_heads, slab_len, head_dimension],
+            seeds[2],
+        )?,
         kept_blocks: runtime.astype(
             &runtime.array_from_i32(&flat_kept, &[1, query_count, kept_per_row])?,
             MlxDtype::UInt32,
         )?,
         query_ends: runtime.array_from_i32(query_ends, &[query_count])?,
         complete_counts: runtime.array_from_i32(complete_counts, &[query_count])?,
-        scale: (64.0_f32).sqrt().recip(),
+        scale: (head_dimension as f32).sqrt().recip(),
     })
 }
 
@@ -429,6 +486,78 @@ fn prove_prefill_sdpa_kernel(
         2,
     )?;
     proof_case.verify_against_dense(runtime, fused, &kept_rows, &query_ends, 4)
+}
+
+/// Proves the M5 NAX sparse prefill SDPA kernel on Qwen 4's real geometry
+/// (`GQA_RATIO = 8`, `D = 256`, `COMPRESS = 4`) with uneven odd query count,
+/// mixed overlapping/disjoint kept blocks, and varying unfinished tails.
+pub(super) fn prove_prefill_sdpa_nax_kernel(
+    runtime: &MlxRuntime,
+    kernels: &SparseAttentionPrefillKernels,
+) -> Result<bool, MlxRuntimeError> {
+    prove_prefill_sdpa_nax_schedule(
+        runtime,
+        kernels,
+        super::sparse_attention_prefill_kernels::DEFAULT_NAX_PREFILL_Q_TILE,
+        super::sparse_attention_prefill_kernels::DEFAULT_NAX_PREFILL_TILE_KEYS,
+    )
+}
+
+pub(super) fn prove_prefill_sdpa_nax_schedule(
+    runtime: &MlxRuntime,
+    kernels: &SparseAttentionPrefillKernels,
+    q_tile: i32,
+    tile_keys: i32,
+) -> Result<bool, MlxRuntimeError> {
+    // 5 queries (odd, covering 1 full 4-query tile + 1 partial 1-query tail):
+    // q0 & q1 share 3/5 blocks, q2 & q3 are disjoint from q0/q1 (tests all 3
+    // buckets in Q_TILE=4), q4 tests partial-tile masking; tail_counts = 0,1,2,3,0.
+    let kept_rows: [&[i32]; 5] = [
+        &[9, 1, 6, 3, 4],
+        &[10, 1, 6, 3, 5],
+        &[11, 0, 7, 2, 8],
+        &[12, 0, 7, 13, 14],
+        &[15, 2, 4, 8, 10],
+    ];
+    let query_ends = [64, 65, 66, 67, 68];
+    let complete_counts = [16, 16, 16, 16, 17];
+    let proof_case = build_qwen4_nax_sdpa_proof_case(
+        runtime,
+        72,
+        &kept_rows,
+        &query_ends,
+        &complete_counts,
+        [1.4, 2.1, 3.3],
+    )?;
+    let fused = kernels.sparse_block_sdpa_prefill_nax_with_schedule(
+        runtime,
+        &proof_case.as_inputs(4),
+        q_tile,
+        tile_keys,
+    )?;
+    // Allow 1 ULP of bfloat16 at D=256 output magnitudes (<= 0.5 -> 2^-9 = 0.001953125),
+    // since NAX fp16-weighted matrix-unit accumulation rounds differently from MLX's
+    // dense masked SDPA across tile boundaries.
+    proof_case.verify_against_dense_with_tolerance(runtime, fused, &kept_rows, &query_ends, 4, 2e-3)
+}
+
+pub(super) fn build_qwen4_nax_sdpa_proof_case(
+    runtime: &MlxRuntime,
+    slab_len: i32,
+    kept_rows: &[&[i32]],
+    query_ends: &[i32],
+    complete_counts: &[i32],
+    seeds: [f32; 3],
+) -> Result<SparseSdpaProofCase, MlxRuntimeError> {
+    build_sparse_sdpa_proof_case_with_geometry(
+        runtime,
+        (16, 2, 256),
+        slab_len,
+        kept_rows,
+        query_ends,
+        complete_counts,
+        seeds,
+    )
 }
 
 pub(super) fn deterministic_proof_bf16(

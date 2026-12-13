@@ -245,12 +245,13 @@ impl SparseAttentionKernels {
         let partials = launch_in_place_sdpa_kernel(
             runtime,
             &self.sparse_block_sdpa,
+            inputs.queries,
             inputs,
             common,
             &split_k_partial_output_specs(common, geometry.split_k),
             split_k_grid(common, geometry.split_k),
             [SIMD_WIDTH, common.gqa_ratio, 1],
-            ("SPLIT_K", geometry.split_k),
+            &[("SPLIT_K", geometry.split_k)],
         )?;
         partials
             .try_into()
@@ -320,19 +321,28 @@ fn validated_indexer_block_geometry(
 pub(super) fn launch_in_place_sdpa_kernel(
     runtime: &MlxRuntime,
     kernel: &MlxMetalKernel,
+    queries: &MlxArray,
     inputs: &SparseBlockSdpaInputs<'_>,
     common: &CommonSdpaGeometry,
     output_specs: &[MlxMetalKernelOutput],
     grid: [i32; 3],
     threadgroup: [i32; 3],
-    extra_int_template: (&'static str, i32),
+    extra_int_templates: &[(&'static str, i32)],
 ) -> Result<Vec<MlxArray>, MlxRuntimeError> {
     let kept_u32 = ensure_uint32(runtime, inputs.kept_blocks)?;
     let scale_scalar = runtime.full(&[], inputs.attention_scale, MlxDtype::Float32)?;
+    let mut templates = Vec::with_capacity(4 + extra_int_templates.len());
+    templates.push(dtype_template_argument("T", MlxDtype::BFloat16));
+    templates.push(integer_template_argument("GQA_RATIO", common.gqa_ratio));
+    templates.push(integer_template_argument("D", common.head_dimension));
+    templates.push(integer_template_argument("COMPRESS", inputs.compress_ratio));
+    for &(name, value) in extra_int_templates {
+        templates.push(integer_template_argument(name, value));
+    }
     Ok(runtime.apply_metal_kernel(
         kernel,
         &[
-            inputs.queries,
+            queries,
             inputs.key_slab,
             inputs.value_slab,
             &kept_u32,
@@ -343,13 +353,7 @@ pub(super) fn launch_in_place_sdpa_kernel(
         output_specs,
         grid,
         threadgroup,
-        &[
-            dtype_template_argument("T", MlxDtype::BFloat16),
-            integer_template_argument("GQA_RATIO", common.gqa_ratio),
-            integer_template_argument("D", common.head_dimension),
-            integer_template_argument("COMPRESS", inputs.compress_ratio),
-            integer_template_argument(extra_int_template.0, extra_int_template.1),
-        ],
+        &templates,
     )?)
 }
 
