@@ -146,22 +146,41 @@ fn should_match_exact_topk_for_single_row_register_cached_and_streaming_paths() 
     }
 }
 
+/// Probes whether this macOS GPU can load Metal 4 NAX `matmul2d` kernels.
+/// On non-M5 Apple Silicon runners (M1–M4), Metal declines kernel loading with
+/// `Unable to load kernel`; production serving falls back to scalar via
+/// `proven_sparse_attention_kernels`, and NAX-only assertions skip cleanly.
+fn gpu_supports_nax_sparse_prefill(
+    runtime: &MlxRuntime,
+    kernels: &SparseAttentionPrefillKernels,
+) -> bool {
+    match prove_prefill_sdpa_nax_schedule(
+        runtime,
+        kernels,
+        DEFAULT_NAX_PREFILL_Q_TILE,
+        DEFAULT_NAX_PREFILL_TILE_KEYS,
+    ) {
+        Ok(matched) => {
+            assert!(
+                matched,
+                "NAX sparse prefill SDPA (Q_TILE=4, TILE_KEYS=32) must match dense masked SDPA"
+            );
+            true
+        }
+        Err(runtime_error) if runtime_error.to_string().contains("Unable to load kernel") => false,
+        Err(runtime_error) => panic!("unexpected NAX sparse prefill proof error: {runtime_error}"),
+    }
+}
+
 #[test]
 #[file_serial]
 #[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_match_dense_masked_sdpa_for_nax_prefill_and_uneven_tails() {
     let runtime = test_runtime();
     let kernels = SparseAttentionPrefillKernels::declare().expect("kernels declare");
-    assert!(
-        prove_prefill_sdpa_nax_schedule(
-            &runtime,
-            &kernels,
-            DEFAULT_NAX_PREFILL_Q_TILE,
-            DEFAULT_NAX_PREFILL_TILE_KEYS,
-        )
-        .expect("NAX proof runs"),
-        "NAX sparse prefill SDPA (Q_TILE=4, TILE_KEYS=32) must match dense masked SDPA"
-    );
+    if !gpu_supports_nax_sparse_prefill(&runtime, &kernels) {
+        return;
+    }
     // Uneven 37-query span with 16 kept blocks, full/zero/partial overlap, and
     // varying tail counts (0..3) across block boundaries.
     let owned_kept: Vec<Vec<i32>> = (0..37)
@@ -273,7 +292,30 @@ fn should_dispatch_nax_when_enabled_and_fall_back_to_scalar_on_non_nax_geometry(
     ];
     let query_ends = [64, 65, 66, 67, 68];
     let complete_counts = [16, 16, 16, 16, 17];
-    // Qwen 4 geometry routes through NAX and matches dense masked SDPA.
+    // Non-NAX geometry (`D = 64, GQA = 2`) transparently falls back to scalar
+    // on every macOS GPU regardless of Metal 4 NAX support.
+    let scalar_case = build_sparse_sdpa_proof_case(
+        &runtime,
+        72,
+        &kept_rows,
+        &query_ends,
+        &complete_counts,
+        [1.1, 2.2, 3.3],
+    )
+    .expect("scalar case builds");
+    let scalar_output = kernels
+        .sparse_block_sdpa_prefill(&runtime, &scalar_case.as_inputs(4))
+        .expect("scalar fallback succeeds");
+    assert!(
+        scalar_case
+            .verify_against_dense(&runtime, scalar_output, &kept_rows, &query_ends, 4)
+            .expect("scalar fallback verification runs")
+    );
+
+    if !gpu_supports_nax_sparse_prefill(&runtime, &kernels) {
+        return;
+    }
+    // On Metal 4 NAX GPUs, Qwen 4 geometry routes through NAX and matches dense masked SDPA.
     let qwen4_case = build_qwen4_nax_sdpa_proof_case(
         &runtime,
         72,
@@ -297,24 +339,5 @@ fn should_dispatch_nax_when_enabled_and_fall_back_to_scalar_on_non_nax_geometry(
                 2e-3,
             )
             .expect("NAX verification runs")
-    );
-
-    // Non-NAX geometry (`D = 64, GQA = 2`) transparently falls back to scalar.
-    let scalar_case = build_sparse_sdpa_proof_case(
-        &runtime,
-        72,
-        &kept_rows,
-        &query_ends,
-        &complete_counts,
-        [1.1, 2.2, 3.3],
-    )
-    .expect("scalar case builds");
-    let scalar_output = kernels
-        .sparse_block_sdpa_prefill(&runtime, &scalar_case.as_inputs(4))
-        .expect("scalar fallback succeeds");
-    assert!(
-        scalar_case
-            .verify_against_dense(&runtime, scalar_output, &kept_rows, &query_ends, 4)
-            .expect("scalar fallback verification runs")
     );
 }
