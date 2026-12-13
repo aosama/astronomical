@@ -60,7 +60,7 @@ const METAL_CONSUMER_DEFINITIONS: [&str; 4] =
 /// procedure comparisons, kernel launch records, data-and-arithmetic
 /// judgements and the C API, without its demo, server or model code. One
 /// more source is generated (`embedded_graph_view_assets`).
-const PORTABLE_LIBRARY_SOURCES: [&str; 111] = [
+const PORTABLE_LIBRARY_SOURCES: [&str; 120] = [
     "graph_model.cpp",
     "node_work.cpp",
     "node_work_estimate.cpp",
@@ -71,8 +71,11 @@ const PORTABLE_LIBRARY_SOURCES: [&str; 111] = [
     "timed_unit_work.cpp",
     "operation_totals.cpp",
     "advisor_foundations.cpp",
+    "advisor_grouping.cpp",
     "plan_advisor.cpp",
     "plan_advisor_record.cpp",
+    "logical_plan.cpp",
+    "logical_plan_record.cpp",
     "advisor_rules/projection_pushdown_rule.cpp",
     "advisor_rules/sibling_projection_fusion_rule.cpp",
     "advisor_rules/whole_stage_fusion_rule.cpp",
@@ -95,6 +98,7 @@ const PORTABLE_LIBRARY_SOURCES: [&str; 111] = [
     "telemetry.cpp",
     "latency_breakdown.cpp",
     "progress_reporter.cpp",
+    "blocking_wait_summary.cpp",
     "dispatch_occupancy.cpp",
     "gpu_busy_time.cpp",
     "procedure_measurement.cpp",
@@ -124,11 +128,14 @@ const PORTABLE_LIBRARY_SOURCES: [&str; 111] = [
     "text_format.cpp",
     "latency_slices.cpp",
     "dot_writer.cpp",
+    "embedded_graph_document.cpp",
+    "exported_function_job.cpp",
     "graph_view_section.cpp",
     "report_assets.cpp",
     "report_components.cpp",
     "report_summary_section.cpp",
     "report_advisor_section.cpp",
+    "report_logical_plan_section.cpp",
     "report_operation_totals_section.cpp",
     "report_task_table_section.cpp",
     "report_work_limits_section.cpp",
@@ -164,6 +171,8 @@ const PORTABLE_LIBRARY_SOURCES: [&str; 111] = [
     "json_writer.cpp",
     "console_output.cpp",
     "mlx_c_interop.cpp",
+    "mlx_prefix_doctor.cpp",
+    "c_api_advisor.cpp",
     "c_api_support.cpp",
     "c_api_graph_bridge.cpp",
     "mlx_perf_c_api.cpp",
