@@ -1,7 +1,7 @@
 //! Startup GPU parity proofs for Qwen 4 / Flash-Next sparse-attention Metal
-//! kernels (`indexer_block_scores_direct`, split-K `sparse_block_sdpa`,
-//! single-launch scalar and M5 NAX `sparse_block_sdpa_prefill`, and
-//! `topk_block_indices`).
+//! kernels (`indexer_block_scores_direct`, M5 NAX `indexer_block_scores_prefill_nax`,
+//! split-K `sparse_block_sdpa`, single-launch scalar and M5 NAX
+//! `sparse_block_sdpa_prefill`, and `topk_block_indices`).
 
 use std::collections::HashSet;
 
@@ -11,6 +11,14 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 use super::sparse_attention_kernels::{SparseAttentionKernels, SparseBlockSdpaInputs};
 use super::sparse_attention_paged_kernels::PagedSparseBlockSdpaInputs;
 use super::sparse_attention_prefill_kernels::SparseAttentionPrefillKernels;
+
+#[path = "sparse_attention_indexer_proof.rs"]
+mod sparse_attention_indexer_proof;
+#[cfg(test)]
+pub(super) use sparse_attention_indexer_proof::reference_composed_indexer_scores;
+pub(super) use sparse_attention_indexer_proof::{
+    prove_indexer_direct_kernel, prove_prefill_indexer_nax_kernel,
+};
 
 /// Declares and verifies the sparse-attention decode, verify, and prefill
 /// kernels on this GPU against composed MLX steps before serving enables them.
@@ -25,10 +33,13 @@ pub(super) fn proven_sparse_attention_kernels(
     {
         return Ok(None);
     }
-    // The M5 NAX prefill kernel needs Metal 4 matrix units; if compilation or
-    // parity declines (for example on M1-M4 GPUs), keep the scalar prefill kernel.
+    // The M5 NAX prefill kernels need Metal 4 matrix units; if compilation or
+    // parity declines (for example on M1-M4 GPUs), keep their fallbacks.
     if prove_prefill_sdpa_nax_kernel(runtime, &kernels.prefill).unwrap_or(false) {
         kernels.prefill.set_nax_prefill_enabled(true);
+    }
+    if prove_prefill_indexer_nax_kernel(runtime, &kernels.prefill).unwrap_or(false) {
+        kernels.prefill.set_nax_indexer_enabled(true);
     }
     Ok(Some(kernels))
 }
@@ -52,48 +63,6 @@ impl crate::qwen3_5_core::model::Qwen3_5ModelBase {
             self.optional_accelerators.sparse_attention_kernels = Some(sparse_kernels);
         }
     }
-}
-
-fn prove_indexer_direct_kernel(
-    runtime: &MlxRuntime,
-    kernels: &SparseAttentionKernels,
-) -> Result<bool, MlxRuntimeError> {
-    let queries = deterministic_proof_bf16(runtime, &[1, 4, 2, 64], 0.7)?;
-    let block_keys = deterministic_proof_bf16(runtime, &[1, 1, 12, 64], 1.3)?;
-    let complete_counts = runtime.array_from_i32(&[8, 10], &[2])?;
-    let inv_sqrt_d = (64.0_f32).sqrt().recip();
-    let Some(direct) = kernels.indexer_block_scores_direct(
-        runtime,
-        &queries,
-        &block_keys,
-        &complete_counts,
-        12,
-        inv_sqrt_d,
-    )?
-    else {
-        return Ok(false);
-    };
-    let products = runtime.matmul(
-        &runtime.astype(&queries, MlxDtype::Float32)?,
-        &runtime.transpose_axes(
-            &runtime.astype(&block_keys, MlxDtype::Float32)?,
-            &[0, 1, 3, 2],
-        )?,
-    )?;
-    let reference = super::sparse_attention::composed_masked_block_scores(
-        runtime,
-        &products,
-        &complete_counts,
-        2,
-        12,
-        inv_sqrt_d,
-    )
-    .map_err(|execution_error| MlxRuntimeError::RuntimeOperation {
-        operation: "prove direct indexer block scores",
-        description: execution_error.to_string(),
-    })?;
-    runtime.evaluate_arrays(&[&direct, &reference])?;
-    float_arrays_agree(&direct, &reference, 1e-4)
 }
 
 pub(super) struct SparseSdpaProofCase {

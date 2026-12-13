@@ -3,13 +3,16 @@ use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::file_serial;
 
 use super::{
-    DEFAULT_NAX_PREFILL_Q_TILE, DEFAULT_NAX_PREFILL_TILE_KEYS, SparseAttentionPrefillKernels,
+    DEFAULT_NAX_INDEXER_B_TILE, DEFAULT_NAX_INDEXER_Q_TILE, DEFAULT_NAX_PREFILL_Q_TILE,
+    DEFAULT_NAX_PREFILL_TILE_KEYS, PrefillIndexerBlockScoreInputs, SparseAttentionPrefillKernels,
     select_fitting_heads_per_simd,
 };
 use crate::qwen4_exp::sparse_attention_kernels::{SparseAttentionKernels, SparseBlockSdpaInputs};
 use crate::qwen4_exp::sparse_attention_proof::{
-    build_qwen4_nax_sdpa_proof_case, build_sparse_sdpa_proof_case, prove_prefill_kernels,
+    build_qwen4_nax_sdpa_proof_case, build_sparse_sdpa_proof_case, deterministic_proof_bf16,
+    float_arrays_agree, prove_prefill_indexer_nax_kernel, prove_prefill_kernels,
     prove_prefill_sdpa_nax_schedule, prove_topk_block_indices_for_rows,
+    reference_composed_indexer_scores,
 };
 
 fn test_runtime() -> MlxRuntime {
@@ -339,5 +342,213 @@ fn should_dispatch_nax_when_enabled_and_fall_back_to_scalar_on_non_nax_geometry(
                 2e-3,
             )
             .expect("NAX verification runs")
+    );
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_prove_prefill_indexer_nax_kernel_on_gpu() {
+    let runtime = test_runtime();
+    let kernels = SparseAttentionPrefillKernels::declare().expect("kernels declare");
+    match prove_prefill_indexer_nax_kernel(&runtime, &kernels) {
+        Ok(passed) => assert!(passed, "NAX prefill indexer must match float32 reference"),
+        Err(error) if error.to_string().contains("Unable to load kernel") => {}
+        Err(error) => panic!("unexpected NAX prefill indexer proof error: {error}"),
+    }
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_match_float32_reference_for_nax_prefill_indexer_tiles_and_edge_cases() {
+    let runtime = test_runtime();
+    let mut kernels = SparseAttentionPrefillKernels::declare().expect("kernels declare");
+    match prove_prefill_indexer_nax_kernel(&runtime, &kernels) {
+        Ok(true) => {}
+        Ok(false) => panic!("NAX prefill indexer parity failed on M5 GPU"),
+        Err(error) if error.to_string().contains("Unable to load kernel") => return,
+        Err(error) => panic!("unexpected NAX prefill indexer proof error: {error}"),
+    }
+    kernels.set_nax_indexer_enabled(true);
+
+    // Positive: D=64, B_CAP > B (over-allocated slab), odd Q=19, odd B=41.
+    let queries_d64 =
+        deterministic_proof_bf16(&runtime, &[1, 4, 19, 64], 0.23).expect("d64 queries");
+    let keys_slab_d64 =
+        deterministic_proof_bf16(&runtime, &[1, 1, 64, 64], 0.91).expect("d64 keys");
+    let complete_values_d64: Vec<i32> = (0..19)
+        .map(|row| if row < 5 { 0 } else { row * 2 })
+        .collect();
+    let complete_d64 = runtime
+        .array_from_i32(&complete_values_d64, &[19])
+        .expect("complete_d64");
+    let inputs_d64 = PrefillIndexerBlockScoreInputs {
+        queries: &queries_d64,
+        block_keys: &keys_slab_d64,
+        complete_counts: &complete_d64,
+        block_count: 41,
+        inverse_sqrt_head_dimension: (64.0_f32).sqrt().recip(),
+    };
+    let nax_d64 = kernels
+        .indexer_block_scores_prefill_nax(&runtime, &inputs_d64)
+        .expect("d64 launch")
+        .expect("d64 accepted");
+    let reference_d64 =
+        reference_composed_indexer_scores(&runtime, &inputs_d64, "d64 indexer reference")
+            .expect("d64 reference");
+    runtime
+        .evaluate_arrays(&[&nax_d64, &reference_d64])
+        .expect("evaluate d64");
+    assert!(
+        float_arrays_agree(&nax_d64, &reference_d64, 1e-4).expect("agree d64"),
+        "D=64 over-allocated slab with zero complete rows must match float32 reference"
+    );
+
+    // Boundary: smallest prefill query count (Q=5 > INDEXER_DIRECT_MAX_QUERY_ROWS) and B=1.
+    let queries_min = deterministic_proof_bf16(&runtime, &[1, 4, 5, 128], 0.5).expect("min q");
+    let keys_min = deterministic_proof_bf16(&runtime, &[1, 1, 1, 128], 0.8).expect("min k");
+    let complete_min = runtime
+        .array_from_i32(&[0, 1, 1, 0, 1], &[5])
+        .expect("min complete");
+    let inputs_min = PrefillIndexerBlockScoreInputs {
+        queries: &queries_min,
+        block_keys: &keys_min,
+        complete_counts: &complete_min,
+        block_count: 1,
+        inverse_sqrt_head_dimension: (128.0_f32).sqrt().recip(),
+    };
+    let nax_min = kernels
+        .indexer_block_scores_prefill_nax(&runtime, &inputs_min)
+        .expect("min boundary launch")
+        .expect("min boundary accepted");
+    let reference_min =
+        reference_composed_indexer_scores(&runtime, &inputs_min, "min boundary reference")
+            .expect("min boundary reference");
+    runtime
+        .evaluate_arrays(&[&nax_min, &reference_min])
+        .expect("evaluate min boundary");
+    assert!(
+        float_arrays_agree(&nax_min, &reference_min, 1e-4).expect("agree min boundary"),
+        "Q=5, B=1 boundary must match float32 reference"
+    );
+
+    // Edge: all queries causally masked (`complete_counts = 0`) triggers full causal early-out.
+    let queries_d128 =
+        deterministic_proof_bf16(&runtime, &[1, 4, 33, 128], 1.5).expect("d128 queries");
+    let keys_d128 = deterministic_proof_bf16(&runtime, &[1, 1, 65, 128], 2.2).expect("d128 keys");
+    let all_zero_complete = runtime
+        .array_from_i32(&[0; 33], &[33])
+        .expect("zero complete");
+    let inputs_all_masked = PrefillIndexerBlockScoreInputs {
+        queries: &queries_d128,
+        block_keys: &keys_d128,
+        complete_counts: &all_zero_complete,
+        block_count: 65,
+        inverse_sqrt_head_dimension: (128.0_f32).sqrt().recip(),
+    };
+    let masked_all = kernels
+        .indexer_block_scores_prefill_nax_with_tile(&runtime, &inputs_all_masked, (16, 32))
+        .expect("all-masked launch")
+        .expect("all-masked accepted");
+    runtime
+        .evaluate_arrays(&[&masked_all])
+        .expect("evaluate all-masked");
+    assert!(
+        masked_all
+            .to_vec_f32()
+            .expect("read all-masked")
+            .into_iter()
+            .all(|score| score == f32::NEG_INFINITY),
+        "all-zero complete_counts must emit -INFINITY everywhere"
+    );
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_return_none_from_nax_prefill_indexer_when_disabled_or_unsupported() {
+    let runtime = test_runtime();
+    let mut kernels = SparseAttentionPrefillKernels::declare().expect("kernels declare");
+    assert!(!kernels.is_nax_indexer_enabled());
+    let queries = deterministic_proof_bf16(&runtime, &[1, 4, 16, 128], 0.3).expect("queries");
+    let keys = deterministic_proof_bf16(&runtime, &[1, 1, 32, 128], 0.5).expect("keys");
+    let complete_counts = runtime.array_from_i32(&[16; 16], &[16]).expect("complete");
+    let inverse_sqrt_head_dimension = (128.0_f32).sqrt().recip();
+    let valid_inputs = PrefillIndexerBlockScoreInputs {
+        queries: &queries,
+        block_keys: &keys,
+        complete_counts: &complete_counts,
+        block_count: 32,
+        inverse_sqrt_head_dimension,
+    };
+
+    // Disabled by default -> returns Ok(None) and reports can_score false.
+    assert!(!kernels.can_score_indexer_blocks_prefill_nax(&queries, &keys));
+    assert!(
+        kernels
+            .indexer_block_scores_prefill_nax(&runtime, &valid_inputs)
+            .expect("disabled returns Ok(None)")
+            .is_none()
+    );
+
+    kernels.set_nax_indexer_enabled(true);
+    assert!(kernels.can_score_indexer_blocks_prefill_nax(&queries, &keys));
+
+    // Q <= 4 belongs to indexer_block_scores_direct -> returns Ok(None).
+    let queries_small = deterministic_proof_bf16(&runtime, &[1, 4, 4, 128], 0.3).expect("small q");
+    let complete_small = runtime
+        .array_from_i32(&[4; 4], &[4])
+        .expect("small complete");
+    assert!(!kernels.can_score_indexer_blocks_prefill_nax(&queries_small, &keys));
+    assert!(
+        kernels
+            .indexer_block_scores_prefill_nax(
+                &runtime,
+                &PrefillIndexerBlockScoreInputs {
+                    queries: &queries_small,
+                    block_keys: &keys,
+                    complete_counts: &complete_small,
+                    block_count: 32,
+                    inverse_sqrt_head_dimension,
+                },
+            )
+            .expect("small Q returns Ok(None)")
+            .is_none()
+    );
+
+    // Unsupported head dimension (96) and unsupported tile (64, 64) -> Ok(None).
+    let queries_unsupported_dim =
+        deterministic_proof_bf16(&runtime, &[1, 4, 16, 96], 0.3).expect("unsupported q");
+    let keys_unsupported_dim =
+        deterministic_proof_bf16(&runtime, &[1, 1, 32, 96], 0.5).expect("unsupported k");
+    assert!(
+        !kernels
+            .can_score_indexer_blocks_prefill_nax(&queries_unsupported_dim, &keys_unsupported_dim)
+    );
+    assert!(
+        kernels
+            .indexer_block_scores_prefill_nax_with_tile(&runtime, &valid_inputs, (64, 64))
+            .expect("unsupported tile returns Ok(None)")
+            .is_none()
+    );
+
+    // Float32 queries (non-bfloat16) and block_count > key_cap -> Ok(None).
+    let queries_float32 = runtime
+        .astype(&queries, MlxDtype::Float32)
+        .expect("f32 queries");
+    assert!(!kernels.can_score_indexer_blocks_prefill_nax(&queries_float32, &keys));
+    assert!(
+        kernels
+            .indexer_block_scores_prefill_nax_with_tile(
+                &runtime,
+                &PrefillIndexerBlockScoreInputs {
+                    block_count: 33,
+                    ..valid_inputs
+                },
+                (DEFAULT_NAX_INDEXER_Q_TILE, DEFAULT_NAX_INDEXER_B_TILE),
+            )
+            .expect("oversized block_count returns Ok(None)")
+            .is_none()
     );
 }

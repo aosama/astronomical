@@ -78,6 +78,8 @@ pub(super) struct SubBlockIndexerKeys<'a> {
     pub(super) block_keys_f32_transposed: Option<&'a MlxArray>,
 }
 
+pub(super) use super::sparse_attention_indexer_folding::composed_masked_block_scores;
+
 impl Qwen3_5ModelBase {
     /// One Flash-Next / Qwen4 full-attention layer: native causal attention for
     /// queries within the indexer budget and sub-blocked masked attention for
@@ -269,15 +271,26 @@ impl Qwen3_5ModelBase {
             past_token_count,
         )?;
         let block_keys = layer_state.block_keys.used(&self.runtime)?;
-        let block_keys_f32_transposed = if sparse_query_count > INDEXER_DIRECT_MAX_QUERY_ROWS {
-            let block_keys_f32 = self.runtime.astype(&block_keys, MlxDtype::Float32)?;
-            Some(
-                self.runtime
-                    .transpose_axes(&block_keys_f32, &[0, 1, 3, 2])?,
-            )
-        } else {
-            None
-        };
+        let uses_nax_prefill_indexer = self
+            .optional_accelerators
+            .sparse_attention_kernels
+            .as_ref()
+            .is_some_and(|kernels| {
+                kernels.prefill.can_score_indexer_blocks_prefill_nax(
+                    &sparse_indexer_queries.rotated,
+                    &block_keys,
+                )
+            });
+        let block_keys_f32_transposed =
+            if sparse_query_count > INDEXER_DIRECT_MAX_QUERY_ROWS && !uses_nax_prefill_indexer {
+                let block_keys_f32 = self.runtime.astype(&block_keys, MlxDtype::Float32)?;
+                Some(
+                    self.runtime
+                        .transpose_axes(&block_keys_f32, &[0, 1, 3, 2])?,
+                )
+            } else {
+                None
+            };
         Ok(Some(SparseAttentionPlan {
             causal_query_count,
             sparse_indexer_queries,
@@ -500,17 +513,29 @@ impl Qwen3_5ModelBase {
         let inverse_sqrt_head_dimension =
             (architecture.indexer_head_dimension as f32).sqrt().recip();
         let block_count = indexer_keys.block_keys.shape()[2];
-        if let Some(sparse_kernels) = self.optional_accelerators.sparse_attention_kernels.as_ref()
-            && let Some(direct_scores) = sparse_kernels.indexer_block_scores_direct(
+        if let Some(sparse_kernels) = self.optional_accelerators.sparse_attention_kernels.as_ref() {
+            if let Some(direct_scores) = sparse_kernels.indexer_block_scores_direct(
                 runtime,
                 &queries.rotated,
                 indexer_keys.block_keys,
                 complete_counts,
                 block_count,
                 inverse_sqrt_head_dimension,
-            )?
-        {
-            return Ok(direct_scores);
+            )? {
+                return Ok(direct_scores);
+            }
+            if let Some(nax_scores) = sparse_kernels.prefill.indexer_block_scores_prefill_nax(
+                runtime,
+                &super::sparse_attention_prefill_kernels::PrefillIndexerBlockScoreInputs {
+                    queries: &queries.rotated,
+                    block_keys: indexer_keys.block_keys,
+                    complete_counts,
+                    block_count,
+                    inverse_sqrt_head_dimension,
+                },
+            )? {
+                return Ok(nax_scores);
+            }
         }
         // Which blocks win is a discrete choice, so score in float32 as the
         // reference does: rounded products flip the blocks near the cut.
@@ -536,7 +561,7 @@ impl Qwen3_5ModelBase {
         {
             return Ok(fused_scores);
         }
-        composed_masked_block_scores(
+        super::sparse_attention_indexer_folding::composed_masked_block_scores(
             runtime,
             &products,
             complete_counts,
@@ -545,25 +570,6 @@ impl Qwen3_5ModelBase {
             inverse_sqrt_head_dimension,
         )
     }
-}
-
-pub(super) fn composed_masked_block_scores(
-    runtime: &runtime_integration::MlxRuntime,
-    products: &MlxArray,
-    complete_counts: &MlxArray,
-    query_count: i32,
-    block_count: i32,
-    inverse_sqrt_head_dimension: f32,
-) -> Result<MlxArray, TextExecutionError> {
-    let zero = runtime.full(&[], 0.0, MlxDtype::Float32)?;
-    let summed = runtime.sum_axis(&runtime.maximum(products, &zero)?, 1, false)?;
-    let scaled = runtime.multiply_scalar(&summed, inverse_sqrt_head_dimension)?;
-    let valid_blocks = runtime.less(
-        &runtime.reshape(&runtime.arange_i32(0, block_count)?, &[1, 1, block_count])?,
-        &runtime.reshape(complete_counts, &[1, query_count, 1])?,
-    )?;
-    let negative_infinity = runtime.array_from_f32(&[f32::NEG_INFINITY], &[1])?;
-    Ok(runtime.where_select(&valid_blocks, &scaled, &negative_infinity)?)
 }
 
 impl Qwen3_5ModelBase {

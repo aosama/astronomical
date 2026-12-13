@@ -336,6 +336,12 @@ fn append_indexer_and_topk_declarations(
         arithmetic_operations: Some(direct_flops),
     });
     declarations.push(KernelWorkDeclaration {
+        kernel_name: "astro_family_qwen35_indexer_block_scores_prefill_nax".to_owned(),
+        bytes_read: Some(direct_bytes_read),
+        bytes_written: Some(score_bytes),
+        arithmetic_operations: Some(direct_flops),
+    });
+    declarations.push(KernelWorkDeclaration {
         kernel_name: "astro_family_qwen35_indexer_block_scores".to_owned(),
         bytes_read: Some(query_rows * indexer_heads * complete_blocks * FLOAT32_ELEMENT_BYTES),
         bytes_written: Some(score_bytes),
@@ -557,6 +563,7 @@ mod tests {
         assert!(past_names.contains(&"astro_family_qwen35_sparse_block_sdpa_prefill_nax"));
         assert!(past_names.contains(&"astro_family_qwen35_topk_block_indices"));
         assert!(past_names.contains(&"astro_family_qwen35_indexer_block_scores_direct"));
+        assert!(past_names.contains(&"astro_family_qwen35_indexer_block_scores_prefill_nax"));
         assert!(!past_names.contains(&"astro_family_qwen35_moe_decode_gate_up"));
     }
 }
