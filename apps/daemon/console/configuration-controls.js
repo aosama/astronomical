@@ -20,7 +20,7 @@ function configurationRowContext(descriptor, scope) {
     const state = configurationEditorState;
     const fullPath = configurationFieldPath(descriptor, scope);
     const baseline = configurationBaselineValue(state.schema, state.workingDocument,
-        scope.modelIdentifier, descriptor, state.stateDirectory);
+        scope.modelIdentifier, descriptor, state.stateDirectory, state.modelDefaultTemperatures);
     const currentValue = configurationValueAtPath(state.workingDocument, fullPath);
     const savedValue = configurationValueAtPath(state.savedDocument, fullPath);
     return { fullPath, baseline, currentValue,

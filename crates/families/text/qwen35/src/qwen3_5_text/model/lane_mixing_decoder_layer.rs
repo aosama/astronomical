@@ -56,6 +56,27 @@ impl Qwen3_5TextModel {
             inputs,
             performance_attribution,
         )?;
+        self.forward_flash_next_layer_feed_forward(
+            &feed_forward_read,
+            decoder_layer_weights,
+            layer_index,
+            token_count,
+            paged_execution_mode,
+            performance_attribution,
+        )
+    }
+
+    /// Runs the routed MoE feed-forward block on `feed_forward_read.block_input`
+    /// and writes the result back to all residual lanes.
+    pub(super) fn forward_flash_next_layer_feed_forward(
+        &self,
+        feed_forward_read: &crate::qwen4_exp::hyper_connection::LaneRead,
+        decoder_layer_weights: &Qwen3_5DecoderLayerWeights,
+        layer_index: usize,
+        token_count: i32,
+        paged_execution_mode: Qwen3_5MoEPagedExecutionMode,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<MlxArray, TextExecutionError> {
         let Qwen3_5DecoderFeedForwardWeights::MixtureOfExperts(expert_weights) =
             &decoder_layer_weights.mlp_weights
         else {
@@ -78,7 +99,7 @@ impl Qwen3_5TextModel {
             paged_execution_mode,
             performance_attribution,
         )?;
-        self.write_back_to_lanes(&feed_forward_output, &feed_forward_read)
+        self.write_back_to_lanes(&feed_forward_output, feed_forward_read)
     }
 
     /// Runs only the attention + lane-mixing half of one Flash-Next decoder
@@ -142,6 +163,21 @@ impl Qwen3_5TextModel {
             &lane_connections.attention,
             &architecture,
         )?;
+        // DFlash `target_layer_ids` name 0-based HF layer outputs (`after layer L`).
+        // On Flash-Next (Qwen 4), layer `L` outputs a 4-lane residual; the next
+        // layer (`L + 1`)'s attention hyper-connection mixes those lanes into the
+        // single-stream `[1, rows, hidden_size]` state that SGLang captures
+        // (`qwen4_exp.py`, PR #55681). Measured on Qwen4-35B-A3B-Dflash2 GSM8K:
+        // capturing at `L + 1` yields AL=6.33 vs AL=3.05 at `L`.
+        if let Some(preceding_layer_index) = inputs.layer_index.checked_sub(1) {
+            self.paged_forward_missing_route_collector
+                .draft_tap_capture
+                .keep_layer_rows(
+                    preceding_layer_index,
+                    inputs.rope_offset_tokens,
+                    &attention_read.block_input,
+                );
+        }
         let attention_output = self.lane_mixing_attention(
             &attention_read.block_input,
             decoder_layer_weights,

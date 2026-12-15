@@ -76,6 +76,37 @@ impl Qwen3_5ModelBase {
         Ok((query_ends, complete_counts, kept_blocks, compress_ratio))
     }
 
+    /// Invokes the in-place `sparse_block_sdpa` kernel when compiled and enabled.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_in_place_sparse_block_sdpa(
+        &self,
+        queries: &MlxArray,
+        kv_slabs: (&MlxArray, &MlxArray),
+        kept_blocks: &MlxArray,
+        query_ends: &MlxArray,
+        complete_counts: &MlxArray,
+        compress_ratio: i32,
+        attention_scale: f32,
+    ) -> Result<Option<MlxArray>, TextExecutionError> {
+        let Some(sparse_kernels) = self.optional_accelerators.sparse_attention_kernels.as_ref()
+        else {
+            return Ok(None);
+        };
+        Ok(sparse_kernels.sparse_block_sdpa(
+            &self.runtime,
+            &super::sparse_attention_kernels::SparseBlockSdpaInputs {
+                queries,
+                key_slab: kv_slabs.0,
+                value_slab: kv_slabs.1,
+                kept_blocks,
+                query_ends,
+                complete_counts,
+                compress_ratio,
+                attention_scale,
+            },
+        )?)
+    }
+
     /// Runs in-place block-indexed sparse GQA SDPA directly over contiguous
     /// `key_slab` and `value_slab`, avoiding block sorting and per-query K/V
     /// copies to DRAM. Returns `Ok(None)` when the kernel or its preconditions
@@ -90,29 +121,24 @@ impl Qwen3_5ModelBase {
         attention_scale: f32,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<Option<MlxArray>, TextExecutionError> {
-        let Some(sparse_kernels) = self.optional_accelerators.sparse_attention_kernels.as_ref()
-        else {
+        if self.optional_accelerators.sparse_attention_kernels.is_none() {
             return Ok(None);
-        };
+        }
         let (query_ends, complete_counts, kept_blocks, compress_ratio) = self
             .select_sparse_blocks_for_sub_block(
                 sub_block_indexer_queries,
                 sub_block_indexer_keys,
                 architecture,
             )?;
-        Ok(sparse_kernels.sparse_block_sdpa(
-            &self.runtime,
-            &super::sparse_attention_kernels::SparseBlockSdpaInputs {
-                queries: sub_block_queries,
-                key_slab: kv_slabs.0,
-                value_slab: kv_slabs.1,
-                kept_blocks: &kept_blocks,
-                query_ends: &query_ends,
-                complete_counts: &complete_counts,
-                compress_ratio,
-                attention_scale,
-            },
-        )?)
+        self.run_in_place_sparse_block_sdpa(
+            sub_block_queries,
+            kv_slabs,
+            &kept_blocks,
+            &query_ends,
+            &complete_counts,
+            compress_ratio,
+            attention_scale,
+        )
     }
 
     /// Runs exact gathered QSA over `sub_block_queries` (`[1, q_heads, Q, D]`)

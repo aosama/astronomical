@@ -58,11 +58,65 @@ impl Qwen3_5ModelBase {
         token_count: i32,
     ) -> Result<MlxArray, TextExecutionError> {
         let embeddings = self.gathered_ngram_rows(request_state, token_count)?;
+        self.apply_ngram_embedding_weight_scale(embeddings, ngram_layer)
+    }
+
+    pub(super) fn apply_ngram_embedding_weight_scale(
+        &self,
+        embeddings: MlxArray,
+        ngram_layer: &NgramLayerWeights,
+    ) -> Result<MlxArray, TextExecutionError> {
         let Some(weight_scale) = &ngram_layer.embedding_weight_scale else {
             return Ok(embeddings);
         };
         let matched_scale = self.runtime.astype(weight_scale, embeddings.dtype())?;
         Ok(self.runtime.multiply(&embeddings, &matched_scale)?)
+    }
+
+    pub(super) fn normalize_ngram_gated_values(
+        &self,
+        gated_values: &MlxArray,
+        ngram_layer: &NgramLayerWeights,
+    ) -> Result<MlxArray, TextExecutionError> {
+        self.grouped_rms_norm_or_composed(
+            gated_values,
+            &ngram_layer.convolution_norm_scale,
+            self.config.hidden_size() as i32,
+            f32::from_bits(self.config.rms_norm_epsilon_bits()),
+        )
+    }
+
+    pub(super) fn slide_ngram_convolution_window(
+        &self,
+        previous_window: Option<MlxArray>,
+        appended_normalized: &MlxArray,
+        window_length: i32,
+        lane_width: i32,
+    ) -> Result<(MlxArray, MlxArray), TextExecutionError> {
+        let runtime = &self.runtime;
+        let window = match previous_window {
+            Some(window) => window,
+            None => runtime.zeros(&[1, window_length, lane_width], appended_normalized.dtype())?,
+        };
+        let combined = runtime.concatenate_axis(&[&window, appended_normalized], 1)?;
+        let total_length = combined.shape()[1];
+        let next_window = runtime.slice(
+            &combined,
+            &[0, total_length - window_length, 0],
+            &[1, total_length, lane_width],
+            &[1, 1, 1],
+        )?;
+        Ok((combined, next_window))
+    }
+
+    pub(super) fn ngram_table_or_missing(
+        &self,
+    ) -> Result<&super::ngram_table::NgramTable, TextExecutionError> {
+        self.ngram_table
+            .as_deref()
+            .ok_or(TextExecutionError::MissingTensor {
+                tensor_name: "ple.ple_embedding.ngram_embedding".to_owned(),
+            })
     }
 
     /// The forward's table rows, hashed from its tokens and the history
@@ -72,12 +126,7 @@ impl Qwen3_5ModelBase {
         request_state: &mut Qwen4ExpRequestState,
         token_count: i32,
     ) -> Result<MlxArray, TextExecutionError> {
-        let ngram_table = self
-            .ngram_table
-            .as_ref()
-            .ok_or(TextExecutionError::MissingTensor {
-                tensor_name: "ple.ple_embedding.ngram_embedding".to_owned(),
-            })?;
+        let ngram_table = self.ngram_table_or_missing()?;
         if request_state.forward_token_ids.len() != token_count as usize {
             return Err(TextExecutionError::InvalidInput {
                 description: "the n-gram layer's token ids do not match the forward",
@@ -116,7 +165,7 @@ impl Qwen3_5ModelBase {
     }
 
     /// Each lane's gate times the value, as `[1, tokens, lanes * hidden]`.
-    fn gated_ngram_values(
+    pub(super) fn gated_ngram_values(
         &self,
         lanes: &MlxArray,
         embeddings: &MlxArray,
@@ -233,25 +282,14 @@ impl Qwen3_5ModelBase {
         window_length: i32,
         lane_width: i32,
     ) -> Result<(MlxArray, i32), TextExecutionError> {
-        let runtime = &self.runtime;
-        let normalized = self.grouped_rms_norm_or_composed(
-            gated_values,
-            &ngram_layer.convolution_norm_scale,
-            self.config.hidden_size() as i32,
-            f32::from_bits(self.config.rms_norm_epsilon_bits()),
+        let normalized = self.normalize_ngram_gated_values(gated_values, ngram_layer)?;
+        let (convolution_input, next_window) = self.slide_ngram_convolution_window(
+            request_state.ngram_convolution_window.take(),
+            &normalized,
+            window_length,
+            lane_width,
         )?;
-        let window = match request_state.ngram_convolution_window.take() {
-            Some(window) => window,
-            None => runtime.zeros(&[1, window_length, lane_width], normalized.dtype())?,
-        };
-        let convolution_input = runtime.concatenate_axis(&[&window, &normalized], 1)?;
-        let input_length = convolution_input.shape()[1];
-        request_state.ngram_convolution_window = Some(runtime.slice(
-            &convolution_input,
-            &[0, input_length - window_length, 0],
-            &[1, input_length, lane_width],
-            &[1, 1, 1],
-        )?);
+        request_state.ngram_convolution_window = Some(next_window);
         Ok((convolution_input, normalized.shape()[1]))
     }
 
@@ -276,12 +314,7 @@ impl Qwen3_5ModelBase {
         if !collector.captures_family_boundaries() {
             return Ok(());
         }
-        let ngram_table = self
-            .ngram_table
-            .as_ref()
-            .ok_or(TextExecutionError::MissingTensor {
-                tensor_name: "ple.ple_embedding.ngram_embedding".to_owned(),
-            })?;
+        let ngram_table = self.ngram_table_or_missing()?;
         let hash_tables = ngram_table.hash_tables();
         let positions = collector.completed_prefill_chunk_tokens();
         let mut boundary_windows = Vec::with_capacity(positions.len());

@@ -51,19 +51,19 @@ impl TreeRows {
         rows
     }
 
-    /// Builds linear verification rows `[anchor, copied[0], copied[1], ...]`
+    /// Builds linear verification rows `[anchor, copied_token_ids[0], ...]`
     /// for a standalone suffix-copy round that skips running a neural drafter.
     #[must_use]
-    pub fn from_linear_chain(anchor_token_id: u32, copied: &[u32]) -> Self {
+    pub fn from_linear_chain(anchor_token_id: u32, copied_token_ids: &[u32]) -> Self {
         let mut rows = Self {
-            token_ids: Vec::with_capacity(copied.len() + 1),
-            parent_rows: Vec::with_capacity(copied.len() + 1),
-            depths: Vec::with_capacity(copied.len() + 1),
+            token_ids: Vec::with_capacity(copied_token_ids.len() + 1),
+            parent_rows: Vec::with_capacity(copied_token_ids.len() + 1),
+            depths: Vec::with_capacity(copied_token_ids.len() + 1),
         };
         rows.token_ids.push(anchor_token_id);
         rows.parent_rows.push(None);
         rows.depths.push(0);
-        for (offset, &token_id) in copied.iter().enumerate() {
+        for (offset, &token_id) in copied_token_ids.iter().enumerate() {
             rows.token_ids.push(token_id);
             rows.parent_rows.push(Some(offset));
             rows.depths.push(offset + 1);
@@ -71,13 +71,13 @@ impl TreeRows {
         rows
     }
 
-    /// Hangs `copied` (tokens proposed to follow the anchor, in order) under
-    /// the anchor: it shares the tree's rows while they agree, and the rest
-    /// becomes a chain below the last shared row. Returns the rows added.
-    pub fn add_copied_chain(&mut self, copied: &[u32]) -> usize {
+    /// Hangs `copied_token_ids` (tokens proposed to follow the anchor, in order)
+    /// under the anchor: it shares the tree's rows while they agree, and the
+    /// rest becomes a chain below the last shared row. Returns the rows added.
+    pub fn add_copied_chain(&mut self, copied_token_ids: &[u32]) -> usize {
         let first_new_row = self.row_count();
         let mut row = 0;
-        for token_id in copied {
+        for token_id in copied_token_ids {
             let mut matching_child = None;
             for (child_row, parent_row) in self.parent_rows.iter().enumerate() {
                 if *parent_row == Some(row) && self.token_ids[child_row] == *token_id {
@@ -100,6 +100,21 @@ impl TreeRows {
 
     pub fn row_count(&self) -> usize {
         self.token_ids.len()
+    }
+
+    /// True when the rows form a single sequential chain `[anchor, r1, r2, ...]`
+    /// with no branching siblings, so a causal multi-row target forward can
+    /// verify them directly without tree-attention masking.
+    #[must_use]
+    pub fn is_linear_chain(&self) -> bool {
+        if self.parent_rows.is_empty() || self.parent_rows[0].is_some() {
+            return false;
+        }
+        self.parent_rows
+            .iter()
+            .enumerate()
+            .skip(1)
+            .all(|(row_index, parent_row)| *parent_row == Some(row_index - 1))
     }
 
     /// Each row's absolute position: the anchor's plus its depth.

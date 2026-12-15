@@ -56,6 +56,18 @@ impl TextDecodeStepHooks for Qwen3_5EngineState {
         )? {
             return Ok(Some(drafted_advance));
         }
+        // When DFlash2 stepped aside only to time a plain token for
+        // `DraftRoundCosts`, do not hand the step to the MTP head — let the
+        // plain 1-token forward run so DFlash2 measures an honest baseline and
+        // resumes on the next step.
+        if active_request
+            .engine_extension
+            .draft_tree_drafting
+            .as_ref()
+            .is_some_and(|drafting| drafting.is_timing_plain_tokens())
+        {
+            return Ok(None);
+        }
         self.advance_mtp_drafted_generation_if_admitted(
             active_request,
             forced_thinking_transition_token_id,

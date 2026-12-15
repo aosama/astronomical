@@ -49,15 +49,54 @@ pub struct DrafterPairing {
     pub target_layer_count: i32,
     pub target_hidden_size: i32,
     pub target_vocabulary_size: i32,
+    /// Residual streams carried side by side per target layer (1 for
+    /// single-stream transformers, `hc_count` for Flash-Next hyper-connections).
+    pub target_residual_lane_count: u32,
+    /// Whether this target's forward captures single-stream (`hidden_size`)
+    /// taps and verifies drafted rounds for a multi-lane residual architecture.
+    /// Multi-lane targets without this support fail closed here instead of
+    /// pairing a single-stream drafter and crashing on the first forward.
+    pub supports_multi_lane_single_stream_taps: bool,
 }
 
 impl DrafterPairing {
     /// Whether `drafter_configuration` was built for a target of this shape.
     #[must_use]
     pub fn pairs_with(&self, drafter_configuration: &DFlashDrafterConfiguration) -> bool {
-        drafter_configuration.target_layer_count == self.target_layer_count
+        self.target_layers_match(drafter_configuration)
             && drafter_configuration.hidden_size == self.target_hidden_size
             && drafter_configuration.vocabulary_size == self.target_vocabulary_size
+    }
+
+    fn supports_target_lanes(&self) -> bool {
+        self.target_residual_lane_count <= 1 || self.supports_multi_lane_single_stream_taps
+    }
+
+    fn maximum_supported_tap_layer(&self) -> i32 {
+        // Multi-lane targets capture layer `L`'s single-stream tap from layer
+        // `L + 1`'s attention hyper-connection, so `L + 1` must be a valid layer.
+        if self.target_residual_lane_count > 1 {
+            self.target_layer_count - 1
+        } else {
+            self.target_layer_count
+        }
+    }
+
+    fn target_layers_match(&self, drafter_configuration: &DFlashDrafterConfiguration) -> bool {
+        if !self.supports_target_lanes() {
+            return false;
+        }
+        let maximum_tap_layer = self.maximum_supported_tap_layer();
+        let taps_in_bounds = drafter_configuration
+            .target_tap_layer_ids
+            .iter()
+            .all(|layer_id| (0..maximum_tap_layer).contains(layer_id));
+        match drafter_configuration.target_layer_count {
+            Some(declared_target_layers) => {
+                declared_target_layers == self.target_layer_count && taps_in_bounds
+            }
+            None => taps_in_bounds,
+        }
     }
 }
 

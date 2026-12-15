@@ -113,6 +113,22 @@ impl Qwen3_5Model {
             qwen4_state.pending_ngram_read = Some(pending_read);
         }
     }
+
+    /// Flash-Next captures its single-stream attention hyper-connection output
+    /// (`attention_read.block_input`) inside the layer; single-stream models
+    /// capture the post-layer hidden states here.
+    fn maybe_keep_single_stream_tap_rows(
+        &self,
+        layer_index: usize,
+        rope_offset_tokens: i32,
+        hidden_states: &MlxArray,
+    ) {
+        if self.config.qwen4_exp_architecture().is_none() {
+            self.paged_forward_missing_route_collector
+                .draft_tap_capture
+                .keep_layer_rows(layer_index, rope_offset_tokens, hidden_states);
+        }
+    }
 }
 
 impl Qwen3_5TargetForwardGraph for Qwen3_5Model {
@@ -165,9 +181,7 @@ impl Qwen3_5TargetForwardGraph for Qwen3_5Model {
                 qwen4_exp_state,
                 performance_attribution,
             )?;
-            self.paged_forward_missing_route_collector
-                .draft_tap_capture
-                .keep_layer_rows(layer_index, rope_offset_tokens, &hidden_states);
+            self.maybe_keep_single_stream_tap_rows(layer_index, rope_offset_tokens, &hidden_states);
             self.submit_completed_layer(
                 &forward_layer_weights,
                 completed_layer_roots(

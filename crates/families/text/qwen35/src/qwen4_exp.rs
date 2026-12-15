@@ -28,6 +28,8 @@ pub mod ngram_hashing;
 #[cfg(feature = "direct-mlx")]
 pub mod ngram_layer;
 #[cfg(feature = "direct-mlx")]
+pub mod ngram_tree;
+#[cfg(feature = "direct-mlx")]
 pub mod ngram_table;
 pub mod ngram_table_geometry;
 pub mod persistence;
@@ -49,5 +51,9 @@ pub mod sparse_attention_prefill_kernels;
 pub mod sparse_attention_proof;
 #[cfg(feature = "direct-mlx")]
 mod sparse_attention_sub_blocks;
+#[cfg(feature = "direct-mlx")]
+pub mod sparse_attention_tree;
+#[cfg(feature = "direct-mlx")]
+mod sparse_attention_tree_geometry;
 #[cfg(feature = "direct-mlx")]
 pub mod sparse_kv_offload;

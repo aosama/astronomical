@@ -90,10 +90,16 @@ impl Qwen3_5SpeculativeDraftRuntime {
         target_model_directory: &Path,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<Qwen3_5DraftRuntimeLoadOutcome, Qwen3_5SpeculativeDraftLoadingError> {
+        let target_config = model.draft_tree_model_base().config();
+        let target_residual_lane_count = target_config
+            .qwen4_exp_architecture()
+            .map_or(1, |architecture| architecture.residual_lane_count);
         let pairing = DrafterPairing {
-            target_layer_count: model.draft_tree_model_base().config().layer_count() as i32,
-            target_hidden_size: model.draft_tree_model_base().config().hidden_size() as i32,
-            target_vocabulary_size: model.draft_tree_model_base().config().vocabulary_size() as i32,
+            target_layer_count: target_config.layer_count() as i32,
+            target_hidden_size: target_config.hidden_size() as i32,
+            target_vocabulary_size: target_config.vocabulary_size() as i32,
+            target_residual_lane_count,
+            supports_multi_lane_single_stream_taps: model.supports_multi_lane_single_stream_taps(),
         };
         let Some((drafter_directory, drafter_configuration)) =
             paired_drafter_directory(target_model_directory, &pairing)?

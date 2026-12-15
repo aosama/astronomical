@@ -17,8 +17,12 @@
 //!   helps 8–10 GB cold short prompts, it expands the per-round routed expert
 //!   union by ~25% and increases verify cost, regressing 16 GB short decode by
 //!   13% (60.2 vs 69.5 tok/s), 16 GB long decode by 11% (52.4 vs 58.6 tok/s),
-//!   and 24 GB held-in-memory long decode by 11% (82.1 vs 92.1 tok/s). That
-//!   shape therefore keeps a 3-node tree: a 4-row round.
+//!   and 24 GB held-in-memory long decode by 11% (82.1 vs 92.1 tok/s). On
+//!   `Qwen4-35B-A3B` (query group 8 with 10 Qwen Sparse Attention layers),
+//!   widening from 3 nodes (4 rows) to 5 nodes (6 rows) also crosses
+//!   `INDEXER_DIRECT_MAX_QUERY_ROWS = 4`, dropping 5,000-token `measure-speed`
+//!   decode from 89.9 tok/s to 72.9 tok/s. That shape therefore keeps a 3-node
+//!   tree: a 4-row round.
 //! - Any other query group keeps that same 3-node budget and names the
 //!   35B-A3B as the shape it is borrowing. The Ornith 122B is in this set:
 //!   32 query heads over 2 key-value heads (a group of 16, which the row-exact

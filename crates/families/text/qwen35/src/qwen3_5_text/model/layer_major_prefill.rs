@@ -519,13 +519,15 @@ impl Qwen3_5Model {
             },
             performance_attribution,
         )?;
-        self.paged_forward_missing_route_collector
-            .draft_tap_capture
-            .keep_layer_rows(
-                layer_pass.layer_index,
-                span_first_position(layer_pass, span),
-                &span_output,
-            );
+        if self.config.qwen4_exp_architecture().is_none() {
+            self.paged_forward_missing_route_collector
+                .draft_tap_capture
+                .keep_layer_rows(
+                    layer_pass.layer_index,
+                    span_first_position(layer_pass, span),
+                    &span_output,
+                );
+        }
         span_state.hidden_states = Some(span_output);
         Ok(())
     }

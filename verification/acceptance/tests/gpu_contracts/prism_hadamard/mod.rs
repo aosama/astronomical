@@ -10,6 +10,9 @@
 //! - `stacked_sibling_projection_verdict`: stacked sibling matmuls against
 //!   one launch each.
 //! - `elementwise_fusion_parity`: fused elementwise kernels against MLX.
+//! - `qwen4_profiling_baseline`, `qwen4_mtp_payoff`, `qwen4_dflash2_payoff`:
+//!   Qwen 4 / Flash-Next roofline, MTP, and branching DFlash2 payoff journeys
+//!   (`cargo measure qwen4-*`).
 //!
 //! Every journey loads the real pack, touches the graphics processor, and is
 //! therefore `#[serial]` and `#[ignore]`d; name the pack with `model_directory`
@@ -20,6 +23,7 @@ pub(crate) mod support;
 mod decoder_state_dtypes;
 mod elementwise_fusion_parity;
 mod prefill_chunk_breakdown;
+mod qwen4_dflash2_payoff;
 mod qwen4_mtp_payoff;
 mod qwen4_profiling_baseline;
 mod qwen4_profiling_context;

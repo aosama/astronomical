@@ -22,6 +22,16 @@ pub struct Qwen3_5SamplerConfig {
     pub model_top_k: i32,
 }
 
+/// Recommended default sampling temperature (`0.7`) for Qwen4-MoE checkpoints.
+///
+/// Upstream Qwen4 exports serialize Hugging Face Transformers' stock constructor
+/// default (`"temperature": 1.0`) in `generation_config.json`, which degrades both
+/// coding/tool-call determinism and speculative acceptance (DFlash2 and MTP) when
+/// callers omit `temperature`. Checkpoints that explicitly author a non-1.0 value
+/// (such as `0.0` or `0.6`) keep their authored temperature, and explicit request
+/// or `config.json` settings still override this default.
+pub const QWEN4_DEFAULT_TEMPERATURE_THOUSANDTHS: u16 = 700;
+
 /// Discovers the sampler configuration from a model's `generation_config.json` bytes.
 ///
 /// If a model has no valid generation configuration, product defaults are used.
@@ -49,6 +59,19 @@ pub fn discover_sampler_config(generation_config_bytes: Option<&[u8]>) -> Qwen3_
             .filter(|configured_top_k| *configured_top_k > 0)
             .unwrap_or(20),
     }
+}
+
+/// Discovers the sampler configuration for a Qwen4-MoE checkpoint, replacing an
+/// absent or stock `1.0` artifact temperature with [`QWEN4_DEFAULT_TEMPERATURE_THOUSANDTHS`]
+/// (`0.7`) while preserving any explicitly tuned non-1.0 artifact temperature.
+pub fn discover_qwen4_sampler_config(
+    generation_config_bytes: Option<&[u8]>,
+) -> Qwen3_5SamplerConfig {
+    let mut sampler_config = discover_sampler_config(generation_config_bytes);
+    if sampler_config.temperature_thousandths == 1_000 {
+        sampler_config.temperature_thousandths = QWEN4_DEFAULT_TEMPERATURE_THOUSANDTHS;
+    }
+    sampler_config
 }
 
 /// Resolves an artifact-authored repetition penalty into thousandths.

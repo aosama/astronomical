@@ -125,6 +125,24 @@ pub(super) fn integer(
         .ok_or(DFlashDrafterConfigurationError::Field { field })
 }
 
+/// Non-negative integer when present and non-null; `None` when absent or
+/// JSON null (as in SpecForge's `num_target_layers: null` exports). Malformed
+/// non-null values still fail closed.
+pub(super) fn optional_integer(
+    container: &Value,
+    field: &'static str,
+) -> Result<Option<i32>, DFlashDrafterConfigurationError> {
+    match container.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_i64()
+            .and_then(|parsed| i32::try_from(parsed).ok())
+            .filter(|parsed| *parsed >= 0)
+            .map(Some)
+            .ok_or(DFlashDrafterConfigurationError::Field { field }),
+    }
+}
+
 pub(super) fn number(
     container: &Value,
     field: &'static str,

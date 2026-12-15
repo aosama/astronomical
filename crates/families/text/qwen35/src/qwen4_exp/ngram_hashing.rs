@@ -94,6 +94,27 @@ impl NgramHashTables {
         row_ids
     }
 
+    /// The table rows for each row of a draft tree (`parent_rows[0] == None`,
+    /// each child pointing to an earlier parent row). Each row hashes against
+    /// `context` followed by its own ancestor chain, matching sequential
+    /// single-branch hashing identically.
+    #[must_use]
+    pub fn row_ids_for_tree(
+        &self,
+        context: &[u32],
+        token_ids: &[u32],
+        parent_rows: &[Option<usize>],
+    ) -> Vec<u64> {
+        let head_count = self.head_vocabulary_sizes.len();
+        let mut row_ids = Vec::with_capacity(token_ids.len() * head_count);
+        for row_index in 0..token_ids.len() {
+            let chain_tokens = ancestor_chain_tokens(token_ids, parent_rows, row_index);
+            let chain_rows = self.row_ids(context, &chain_tokens);
+            row_ids.extend_from_slice(&chain_rows[chain_rows.len() - head_count..]);
+        }
+        row_ids
+    }
+
     /// The history the next stretch starts from: the last `context_length`
     /// tokens of this one's history.
     #[must_use]
@@ -137,6 +158,34 @@ fn segment_starts(history: &[u32], end_of_sequence_token_id: u32) -> Vec<usize> 
         }
     }
     starts
+}
+
+/// Ancestor row indices from the tree root through `row_index`, inclusive.
+#[must_use]
+pub(super) fn ancestor_row_chain(
+    parent_rows: &[Option<usize>],
+    row_index: usize,
+) -> Vec<usize> {
+    let mut chain = Vec::new();
+    let mut cursor = Some(row_index);
+    while let Some(current) = cursor {
+        chain.push(current);
+        cursor = parent_rows[current];
+    }
+    chain.reverse();
+    chain
+}
+
+/// Ancestor tokens from the tree root through `row_index`, inclusive.
+fn ancestor_chain_tokens(
+    token_ids: &[u32],
+    parent_rows: &[Option<usize>],
+    row_index: usize,
+) -> Vec<u32> {
+    ancestor_row_chain(parent_rows, row_index)
+        .into_iter()
+        .map(|row| token_ids[row])
+        .collect()
 }
 
 #[cfg(test)]

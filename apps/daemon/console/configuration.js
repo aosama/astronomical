@@ -35,6 +35,7 @@ const configurationEditorState = {
     latestStatusDocument: null,
     stateDirectory: null,
     unavailableSettingPaths: [],
+    modelDefaultTemperatures: {},
 };
 let configurationFeedbackTimer = null;
 
@@ -170,6 +171,7 @@ async function loadConfigurationDocument() {
         const snapshot = await response.json();
         configurationEditorState.schema = snapshot.schema;
         configurationEditorState.unavailableSettingPaths = snapshot.unavailable_settings || [];
+        configurationEditorState.modelDefaultTemperatures = snapshot.model_default_temperatures || {};
         configurationEditorState.documentDigest = snapshot.document_digest;
         configurationEditorState.discoveredModels = await fetchConfigurationDiscoveredModels();
         if (snapshot.document === null) {

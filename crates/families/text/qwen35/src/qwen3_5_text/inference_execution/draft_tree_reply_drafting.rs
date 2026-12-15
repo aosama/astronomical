@@ -1,5 +1,5 @@
 //! Writing a reply in draft tree rounds with a hosted DFlash drafter: the
-//! the engine's second drafter, beside the multi-token-prediction
+//! engine's second drafter, beside the multi-token-prediction
 //! head of `mtp_reply_drafting`.
 //!
 //! The two share one place in the decode step
@@ -40,7 +40,8 @@ use super::context_copy_proposer::ContextCopyProposer;
 use super::draft_round_payoff::{DraftRoundPayoff, NextReplyStep};
 use super::engine_request::Qwen3_5EngineRequest;
 use super::mtp_reply_drafting::{
-    queued_or_pending_token, record_drafted_round, request_can_draft, target_token_choice_for,
+    pending_token_array, queued_or_pending_token, record_drafted_round, request_can_draft,
+    target_token_choice_for,
 };
 
 /// The most rows of each tap kept from a prompt for the drafter. Taps are
@@ -75,6 +76,14 @@ impl DraftTreeReplyDrafting {
     /// Reply tokens decided and not yet emitted.
     pub(super) fn undelivered_token_count(&self) -> usize {
         self.emission_queue.len()
+    }
+
+    /// True while DFlash2 temporarily stepped aside to time one plain target
+    /// token for `DraftRoundCosts`. Callers must let the plain 1-token step
+    /// run rather than falling through to MTP (which would both hijack the
+    /// reply and poison `plain_token_milliseconds` with a queued-token pop).
+    pub(super) fn is_timing_plain_tokens(&self) -> bool {
+        self.payoff.is_timing_plain_tokens()
     }
 }
 
@@ -512,17 +521,6 @@ fn maximum_copied_nodes_for_tree_target(model: &crate::qwen3_5_text::model::Qwen
     .max(1) as usize;
     let maximum_rows = (128 / query_group).min(16);
     maximum_rows.saturating_sub(1)
-}
-
-/// A decided token as the plain step expects its pending token: `[1, 1]`.
-fn pending_token_array(
-    model: &crate::qwen3_5_text::model::Qwen3_5Model,
-    token_id: u32,
-) -> Result<mlx_bridge::MlxArray, InferenceEngineError> {
-    model
-        .runtime()
-        .array_from_u32(&[token_id], &[1, 1])
-        .map_err(text_generation::engine_errors::fatal_runtime_error)
 }
 
 /// The token the next round starts from: the queue's last, or the one the

@@ -135,3 +135,16 @@ fn should_build_linear_chain_rows_for_copied_tokens_and_empty_chain() {
     assert_eq!(anchor_only.parent_rows, vec![None]);
     assert_eq!(anchor_only.depths, vec![0]);
 }
+
+#[test]
+fn should_distinguish_linear_chains_from_branching_and_empty_trees() {
+    assert!(TreeRows::from_linear_chain(7, &[10, 20, 30]).is_linear_chain());
+    assert!(TreeRows::from_linear_chain(7, &[]).is_linear_chain());
+    assert!(!branching_tree().is_linear_chain());
+    let empty = TreeRows {
+        token_ids: Vec::new(),
+        parent_rows: Vec::new(),
+        depths: Vec::new(),
+    };
+    assert!(!empty.is_linear_chain());
+}

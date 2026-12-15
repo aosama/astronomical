@@ -52,6 +52,11 @@ fn should_write_nothing_for_a_family_without_a_recipe() {
 #[test]
 fn should_read_the_family_from_the_last_path_segment_only() {
     assert!(recommended_sampling_for("Qwen/Qwen3.5-0.8B").is_some());
+    assert!(recommended_sampling_for("Qwen/Qwen4-35B-A3B").is_some());
+    assert_eq!(
+        recommended_sampling_for("Qwen/Qwen4-35B-A3B").expect("qwen4 recipe")["temperature"],
+        0.7
+    );
     assert!(recommended_sampling_for("openbmb/MiniCPM5-1B").is_some());
     assert!(recommended_sampling_for("qwen3.5-lab/another-model").is_none());
     assert!(recommended_sampling_for("").is_none());
@@ -67,4 +72,30 @@ fn should_not_rewrite_a_file_that_already_holds_the_whole_recipe() {
         .expect("the second call should succeed");
 
     assert!(!was_rewritten);
+}
+
+#[test]
+fn should_replace_stock_1_0_temperature_on_qwen4_while_preserving_custom_temperatures() {
+    let directory = tempfile::tempdir().expect("a temporary directory should be creatable");
+    std::fs::write(
+        directory.path().join("generation_config.json"),
+        r#"{"do_sample": true, "temperature": 1.0, "top_k": 20, "top_p": 0.95}"#,
+    )
+    .expect("stock qwen4 config writes");
+
+    let was_written = write_recommended_generation_config(directory.path(), "Qwen/Qwen4-35B-A3B")
+        .expect("stock 1.0 temperature should be replaced with 0.7");
+    assert!(was_written);
+    assert_eq!(read_generation_config(directory.path())["temperature"], 0.7);
+
+    std::fs::write(
+        directory.path().join("generation_config.json"),
+        r#"{"do_sample": true, "temperature": 0.2, "top_k": 20, "top_p": 0.95}"#,
+    )
+    .expect("custom qwen4 config writes");
+    let custom_rewritten =
+        write_recommended_generation_config(directory.path(), "Qwen/Qwen4-35B-A3B")
+            .expect("custom temperature should stay untouched");
+    assert!(!custom_rewritten);
+    assert_eq!(read_generation_config(directory.path())["temperature"], 0.2);
 }

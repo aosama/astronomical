@@ -21,6 +21,108 @@ use super::request_state::IndexerLayerState;
 use super::sparse_attention::SparseAttentionIndexerForwardOptions;
 
 impl Qwen3_5ModelBase {
+    pub(super) fn ensure_indexer_layer_state<'state>(
+        &self,
+        indexer_state: &'state mut Option<IndexerLayerState>,
+        dtype: MlxDtype,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<&'state mut IndexerLayerState, TextExecutionError> {
+        let compress_ratio = architecture.indexer_compress_ratio as i32;
+        let head_dimension = architecture.indexer_head_dimension as i32;
+        let layer_state = match indexer_state.take() {
+            Some(existing_state) => existing_state,
+            None => IndexerLayerState::empty(&self.runtime, compress_ratio, head_dimension, dtype)?,
+        };
+        Ok(indexer_state.insert(layer_state))
+    }
+
+    fn reshaped_indexer_query_key_projection(
+        &self,
+        block_input: &MlxArray,
+        precomputed_indexer_qk: Option<&MlxArray>,
+        indexer: &SparseAttentionIndexerWeights,
+        target_shape: &[i32],
+    ) -> Result<MlxArray, TextExecutionError> {
+        match precomputed_indexer_qk {
+            Some(precomputed) => Ok(self.runtime.reshape(precomputed, target_shape)?),
+            None => {
+                let raw = self.quantized_linear(block_input, &indexer.query_key_projection)?;
+                Ok(self.runtime.reshape(&raw, target_shape)?)
+            }
+        }
+    }
+
+    /// Normalized queries `[1, heads, tokens, d]` and raw keys `[1, tokens, d]`.
+    pub(super) fn indexer_projections(
+        &self,
+        block_input: &MlxArray,
+        precomputed_indexer_qk: Option<&MlxArray>,
+        indexer: &SparseAttentionIndexerWeights,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<(MlxArray, MlxArray), TextExecutionError> {
+        let runtime = &self.runtime;
+        let token_count = block_input.shape()[1];
+        let head_count = architecture.indexer_query_head_count as i32;
+        let head_dimension = architecture.indexer_head_dimension as i32;
+        let projected = self.reshaped_indexer_query_key_projection(
+            block_input,
+            precomputed_indexer_qk,
+            indexer,
+            &[1, token_count, head_count + 1, head_dimension],
+        )?;
+        let raw_queries = runtime.slice(
+            &projected,
+            &[0, 0, 0, 0],
+            &[1, token_count, head_count, head_dimension],
+            &[1, 1, 1, 1],
+        )?;
+        let raw_keys = runtime.slice(
+            &projected,
+            &[0, 0, head_count, 0],
+            &[1, token_count, head_count + 1, head_dimension],
+            &[1, 1, 1, 1],
+        )?;
+        let queries = self.grouped_rms_norm_or_composed(
+            &raw_queries,
+            &indexer.query_norm_scale,
+            head_dimension,
+            f32::from_bits(self.config.rms_norm_epsilon_bits()),
+        )?;
+        Ok((
+            runtime.transpose_axes(&queries, &[0, 2, 1, 3])?,
+            runtime.reshape(&raw_keys, &[1, token_count, head_dimension])?,
+        ))
+    }
+
+    /// Raw unrotated indexer keys `[1, tokens, d]` without computing or
+    /// normalizing indexer queries (used by causal-budget tree verification).
+    pub(super) fn raw_indexer_keys_only(
+        &self,
+        block_input: &MlxArray,
+        precomputed_indexer_qk: Option<&MlxArray>,
+        indexer: &SparseAttentionIndexerWeights,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let token_count = block_input.shape()[1];
+        let head_count = architecture.indexer_query_head_count as i32;
+        let head_dimension = architecture.indexer_head_dimension as i32;
+        let projected = self.reshaped_indexer_query_key_projection(
+            block_input,
+            precomputed_indexer_qk,
+            indexer,
+            &[1, token_count, head_count + 1, head_dimension],
+        )?;
+        let raw_keys = self.runtime.slice(
+            &projected,
+            &[0, 0, head_count, 0],
+            &[1, token_count, head_count + 1, head_dimension],
+            &[1, 1, 1, 1],
+        )?;
+        Ok(self
+            .runtime
+            .reshape(&raw_keys, &[1, token_count, head_dimension])?)
+    }
+
     /// Appends `new_keys` (`[1, tokens, d]`), eagerly folding every newly
     /// completed `compress_ratio`-token block into `block_keys` and keeping
     /// only the `0..compress_ratio` unfinished tail tokens in `tail_keys`.
@@ -254,8 +356,36 @@ impl Qwen3_5ModelBase {
     ) -> Result<MlxArray, TextExecutionError> {
         let runtime = &self.runtime;
         let compress_ratio = architecture.indexer_compress_ratio as i32;
-        let head_dimension = architecture.indexer_head_dimension as i32;
         let block_count = end_block - first_block;
+        let block_positions = runtime.astype(
+            &runtime.multiply_scalar(
+                &runtime.arange_i32(first_block, end_block)?,
+                compress_ratio as f32,
+            )?,
+            MlxDtype::Int32,
+        )?;
+        self.mean_normalize_and_rotate_indexer_blocks(
+            complete_block_tokens,
+            block_count,
+            &block_positions,
+            indexer,
+            architecture,
+        )
+    }
+
+    /// Means `[1, block_count * compress_ratio, d]` raw indexer keys per block,
+    /// applies the indexer key RMS norm, and rotates each block by `block_positions`.
+    pub(super) fn mean_normalize_and_rotate_indexer_blocks(
+        &self,
+        complete_block_tokens: &MlxArray,
+        block_count: i32,
+        block_positions: &MlxArray,
+        indexer: &SparseAttentionIndexerWeights,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let runtime = &self.runtime;
+        let compress_ratio = architecture.indexer_compress_ratio as i32;
+        let head_dimension = architecture.indexer_head_dimension as i32;
         let grouped = runtime.reshape(
             &runtime.astype(complete_block_tokens, MlxDtype::Float32)?,
             &[1, block_count, compress_ratio, head_dimension],
@@ -270,14 +400,9 @@ impl Qwen3_5ModelBase {
             head_dimension,
             f32::from_bits(self.config.rms_norm_epsilon_bits()),
         )?;
-        let block_positions = runtime.multiply_scalar(
-            &runtime.arange_i32(first_block, end_block)?,
-            compress_ratio as f32,
-        )?;
-        let block_positions = runtime.astype(&block_positions, MlxDtype::Int32)?;
         Ok(runtime.rope_with_token_position_offsets(
             &runtime.expand_dims(&normalized, 1)?,
-            &block_positions,
+            block_positions,
             self.config.rotary_dimension() as i32,
             f32::from_bits(self.config.rope_theta_bits()),
         )?)

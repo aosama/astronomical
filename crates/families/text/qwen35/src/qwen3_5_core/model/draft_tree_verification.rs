@@ -246,7 +246,7 @@ impl Qwen3_5ModelBase {
         Ok(self.runtime.astype(&head_logits, MlxDtype::Float32)?)
     }
 
-    fn tree_row_embeddings(&self, tree_rows: &TreeRows) -> Result<MlxArray, TextExecutionError> {
+    pub(crate) fn tree_row_embeddings(&self, tree_rows: &TreeRows) -> Result<MlxArray, TextExecutionError> {
         let mut token_ids = Vec::with_capacity(tree_rows.row_count());
         for token_id in &tree_rows.token_ids {
             token_ids.push(*token_id as i32);
@@ -259,7 +259,7 @@ impl Qwen3_5ModelBase {
 
     /// The tree's positions, attention mask, convolution windows and row
     /// chains on the GPU, built once for every layer of the pass.
-    fn tree_row_inputs(
+    pub(crate) fn tree_row_inputs(
         &self,
         tree_rows: &TreeRows,
         context_offset: i32,

@@ -177,7 +177,7 @@ impl Qwen3_5ModelBase {
         ))
     }
 
-    fn tree_linear_attention(
+    pub(crate) fn tree_linear_attention(
         &self,
         normalized_input: &MlxArray,
         tree: &TreeRowInputs,
@@ -336,7 +336,7 @@ impl Qwen3_5ModelBase {
     /// once for all rows (4 rows at 65,536 keys cost 15 ms over 10 layers
     /// against MLX's 28, `cargo measure row-exact-tree-attention`), and MLX's
     /// masked attention otherwise.
-    fn tree_attention(
+    pub(crate) fn tree_attention(
         &self,
         rotated_queries: &MlxArray,
         (active_keys, active_values): (&MlxArray, &MlxArray),

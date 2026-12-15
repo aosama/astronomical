@@ -227,16 +227,21 @@ impl Qwen3_5Tokenizer {
         } else {
             return Err(Qwen3_5TokenizerError::MissingValidatedTokenizer);
         };
-        tokenizer.model_sampler_config =
-            sampler_config::discover_sampler_config(validated_artifact.generation_config_bytes());
-        if validated_artifact
+        let is_qwen4_moe = validated_artifact
             .config()
             .qwen4_exp_architecture()
             .is_some_and(|architecture| {
                 architecture.variant
                     == crate::qwen3_5_core::configuration::Qwen4ArchitectureVariant::Qwen4Moe
-            })
-        {
+            });
+        tokenizer.model_sampler_config = if is_qwen4_moe {
+            sampler_config::discover_qwen4_sampler_config(
+                validated_artifact.generation_config_bytes(),
+            )
+        } else {
+            sampler_config::discover_sampler_config(validated_artifact.generation_config_bytes())
+        };
+        if is_qwen4_moe {
             tokenizer.prompt_dialect = PromptDialect::Qwen4;
         }
         Ok(tokenizer)

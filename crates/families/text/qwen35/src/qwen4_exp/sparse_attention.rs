@@ -227,18 +227,11 @@ impl Qwen3_5ModelBase {
         let token_count = block_input.shape()[1];
         let (queries, new_keys) =
             self.indexer_projections(block_input, precomputed_indexer_qk, indexer, architecture)?;
-        let compress_ratio = architecture.indexer_compress_ratio as i32;
-        let head_dimension = architecture.indexer_head_dimension as i32;
-        let layer_state = match indexer_state.take() {
-            Some(existing_state) => existing_state,
-            None => IndexerLayerState::empty(
-                &self.runtime,
-                compress_ratio,
-                head_dimension,
-                new_keys.dtype(),
-            )?,
-        };
-        let layer_state = indexer_state.insert(layer_state);
+        let layer_state = self.ensure_indexer_layer_state(
+            indexer_state,
+            new_keys.dtype(),
+            architecture,
+        )?;
         if layer_state.total_token_count != past_token_count {
             return Err(TextExecutionError::InvalidInput {
                 description: "the indexer's keys do not cover the attention's context",
@@ -252,6 +245,7 @@ impl Qwen3_5ModelBase {
             architecture,
             forward_options,
         )?;
+        let compress_ratio = architecture.indexer_compress_ratio as i32;
         let kept_block_count = architecture.indexer_selected_block_count() as i32;
         let complete_block_count = layer_state.block_keys.used_rows();
         if complete_block_count <= kept_block_count {
@@ -330,64 +324,6 @@ impl Qwen3_5ModelBase {
             past_token_count: past_token_count + causal_query_count,
             token_count: sparse_query_count,
         })
-    }
-
-    fn reshaped_indexer_query_key_projection(
-        &self,
-        block_input: &MlxArray,
-        precomputed_indexer_qk: Option<&MlxArray>,
-        indexer: &SparseAttentionIndexerWeights,
-        target_shape: &[i32],
-    ) -> Result<MlxArray, TextExecutionError> {
-        match precomputed_indexer_qk {
-            Some(precomputed) => Ok(self.runtime.reshape(precomputed, target_shape)?),
-            None => {
-                let raw = self.quantized_linear(block_input, &indexer.query_key_projection)?;
-                Ok(self.runtime.reshape(&raw, target_shape)?)
-            }
-        }
-    }
-
-    /// Normalized queries `[1, heads, tokens, d]` and raw keys `[1, tokens, d]`.
-    fn indexer_projections(
-        &self,
-        block_input: &MlxArray,
-        precomputed_indexer_qk: Option<&MlxArray>,
-        indexer: &SparseAttentionIndexerWeights,
-        architecture: &Qwen4ExpArchitecture,
-    ) -> Result<(MlxArray, MlxArray), TextExecutionError> {
-        let runtime = &self.runtime;
-        let token_count = block_input.shape()[1];
-        let head_count = architecture.indexer_query_head_count as i32;
-        let head_dimension = architecture.indexer_head_dimension as i32;
-        let projected = self.reshaped_indexer_query_key_projection(
-            block_input,
-            precomputed_indexer_qk,
-            indexer,
-            &[1, token_count, head_count + 1, head_dimension],
-        )?;
-        let raw_queries = runtime.slice(
-            &projected,
-            &[0, 0, 0, 0],
-            &[1, token_count, head_count, head_dimension],
-            &[1, 1, 1, 1],
-        )?;
-        let raw_keys = runtime.slice(
-            &projected,
-            &[0, 0, head_count, 0],
-            &[1, token_count, head_count + 1, head_dimension],
-            &[1, 1, 1, 1],
-        )?;
-        let queries = self.grouped_rms_norm_or_composed(
-            &raw_queries,
-            &indexer.query_norm_scale,
-            head_dimension,
-            f32::from_bits(self.config.rms_norm_epsilon_bits()),
-        )?;
-        Ok((
-            runtime.transpose_axes(&queries, &[0, 2, 1, 3])?,
-            runtime.reshape(&raw_keys, &[1, token_count, head_dimension])?,
-        ))
     }
 
     /// Scores the blocks, keeps the best per query, and spreads the choice
@@ -480,29 +416,38 @@ impl Qwen3_5ModelBase {
         kept_block_count: i32,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<MlxArray, TextExecutionError> {
-        let runtime = &self.runtime;
-        let block_count = indexer_keys.block_keys.shape()[2];
         let scores =
             self.masked_block_scores(queries, indexer_keys, complete_counts, architecture)?;
+        self.select_topk_blocks_from_scores(&scores, kept_block_count)
+    }
+
+    pub(super) fn select_topk_blocks_from_scores(
+        &self,
+        scores: &MlxArray,
+        kept_block_count: i32,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let runtime = &self.runtime;
         if let Some(sparse_kernels) = self.optional_accelerators.sparse_attention_kernels.as_ref()
             && let Some(selected) =
                 sparse_kernels
                     .prefill
-                    .topk_block_indices(runtime, &scores, kept_block_count)?
+                    .topk_block_indices(runtime, scores, kept_block_count)?
         {
             return Ok(selected);
         }
-        let partitioned = runtime.argpartition_axis(&scores, block_count - kept_block_count, -1)?;
+        let block_count = scores.shape()[2];
+        let token_count = scores.shape()[1];
+        let partitioned = runtime.argpartition_axis(scores, block_count - kept_block_count, -1)?;
         Ok(runtime.slice(
             &partitioned,
             &[0, 0, block_count - kept_block_count],
-            &[1, queries.token_count, block_count],
+            &[1, token_count, block_count],
             &[1, 1, 1],
         )?)
     }
 
     /// `[1, tokens, blocks]` float32 scores with `-inf` on incomplete blocks.
-    fn masked_block_scores(
+    pub(super) fn masked_block_scores(
         &self,
         queries: &IndexerQueries,
         indexer_keys: &SubBlockIndexerKeys<'_>,

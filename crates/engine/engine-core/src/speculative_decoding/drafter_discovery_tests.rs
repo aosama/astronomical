@@ -15,6 +15,8 @@ const TARGET_27B: DrafterPairing = DrafterPairing {
     target_layer_count: 64,
     target_hidden_size: 5120,
     target_vocabulary_size: 248_320,
+    target_residual_lane_count: 1,
+    supports_multi_lane_single_stream_taps: false,
 };
 
 /// A DFlash2 drafter configuration for a target with `target_layer_count` layers.
@@ -65,7 +67,7 @@ fn should_find_a_pairing_drafter_in_the_huggingface_hub_cache_layout() {
         .expect("the library lists")
         .expect("the drafter pairs");
     assert_eq!(found.0, drafter);
-    assert_eq!(found.1.target_layer_count, 64);
+    assert_eq!(found.1.target_layer_count, Some(64));
 }
 
 #[test]
@@ -321,4 +323,66 @@ fn should_not_call_a_library_drafter_or_another_folder_bundled() {
     ));
     assert!(!is_bundled_drafter_directory(&target, &target.join("mtp")));
     assert!(!is_bundled_drafter_directory(&target, &target));
+}
+
+#[test]
+fn should_refuse_single_stream_drafter_on_multi_lane_target_without_tap_support() {
+    let library_root = tempfile::tempdir().expect("a temporary directory");
+    let target = library_root.path().join("acme").join("qwen4-35b");
+    write_config(&target, &json!({"model_type": "qwen4_moe"}));
+    let mut drafter = drafter_document(40);
+    drafter["hidden_size"] = json!(2048);
+    drafter["dflash_config"]["target_layer_ids"] = json!([19, 23, 27, 31, 35]);
+    write_config(&library_root.path().join("lab").join("dflash2"), &drafter);
+
+    let unsupported_multi_lane = DrafterPairing {
+        target_layer_count: 40,
+        target_hidden_size: 2048,
+        target_vocabulary_size: 248_320,
+        target_residual_lane_count: 4,
+        supports_multi_lane_single_stream_taps: false,
+    };
+    assert!(
+        paired_drafter_directory(&target, &unsupported_multi_lane)
+            .expect("the library lists")
+            .is_none()
+    );
+}
+
+#[test]
+fn should_pair_null_target_layer_count_drafter_with_supported_multi_lane_target_within_bounds() {
+    let library_root = tempfile::tempdir().expect("a temporary directory");
+    let target = library_root.path().join("acme").join("qwen4-35b");
+    write_config(&target, &json!({"model_type": "qwen4_moe"}));
+    let mut drafter = drafter_document(40);
+    drafter["hidden_size"] = json!(2048);
+    drafter["num_target_layers"] = Value::Null;
+    drafter["dflash_config"]["num_target_layers"] = Value::Null;
+    drafter["dflash_config"]["target_layer_ids"] = json!([19, 23, 27, 31, 35]);
+    let drafter_dir = library_root.path().join("lab").join("qwen4-dflash2");
+    write_config(&drafter_dir, &drafter);
+
+    let supported_40_layer = DrafterPairing {
+        target_layer_count: 40,
+        target_hidden_size: 2048,
+        target_vocabulary_size: 248_320,
+        target_residual_lane_count: 4,
+        supports_multi_lane_single_stream_taps: true,
+    };
+    let found = paired_drafter_directory(&target, &supported_40_layer)
+        .expect("the library lists")
+        .expect("the drafter pairs");
+    assert_eq!(found.0, drafter_dir);
+
+    // Boundary: multi-lane targets capture layer L from layer L+1's attention
+    // hyper-connection, so a 36-layer target cannot supply tap layer_id 35.
+    let last_layer_tap_target = DrafterPairing {
+        target_layer_count: 36,
+        ..supported_40_layer
+    };
+    assert!(
+        paired_drafter_directory(&target, &last_layer_tap_target)
+            .expect("the library lists")
+            .is_none()
+    );
 }
