@@ -64,6 +64,8 @@ mod gated_delta_tree_tests;
 #[cfg(feature = "direct-mlx")]
 pub mod gdn_decode_prework_kernel;
 #[cfg(feature = "direct-mlx")]
+pub mod gdn_tree_prework_kernel;
+#[cfg(feature = "direct-mlx")]
 pub mod hadamard_rotation;
 #[cfg(feature = "direct-mlx")]
 pub mod moe_mtp_head_weights;

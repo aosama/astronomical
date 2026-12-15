@@ -194,6 +194,14 @@ pub use qwen3_5_core::model_math::gdn_decode_prework_kernel::{
 };
 
 #[cfg(feature = "direct-mlx")]
+pub use kernel_capability::GdnTreePreworkProbe;
+#[cfg(feature = "direct-mlx")]
+pub use qwen3_5_core::model_math::gdn_tree_prework_kernel::{
+    GdnTreePreworkInputs, GdnTreePreworkOutput, is_gdn_tree_prework_eligible,
+    qwen3_5_gdn_tree_prework, qwen3_5_gdn_tree_prework_kernel,
+};
+
+#[cfg(feature = "direct-mlx")]
 pub use qwen3_5_core::model_math::weights::Qwen3_5Weights;
 
 #[cfg(feature = "direct-mlx")]

@@ -240,6 +240,7 @@ impl Qwen3_5Model {
             gated_delta_kernel: kernel_verdicts.gated_delta_kernel,
             gated_delta_checkpoint_kernel: kernel_verdicts.gated_delta_checkpoint_kernel,
             gdn_decode_prework_kernel: kernel_verdicts.gdn_decode_prework_kernel,
+            gdn_tree_prework_kernel: kernel_verdicts.gdn_tree_prework_kernel,
             optional_accelerators: {
                 let mut accelerators = accelerators_with(
                     bound_sources.expert_kernels.sorted_shared_combination,

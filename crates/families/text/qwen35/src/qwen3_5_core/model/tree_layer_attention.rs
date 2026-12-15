@@ -30,6 +30,9 @@ use crate::qwen3_5_core::model_math::gated_delta_inputs::GatedDeltaInputs;
 use crate::qwen3_5_core::model_math::gated_delta_tree::{
     UploadedTreeRowChains, qwen3_5_gated_delta_replay, qwen3_5_gated_delta_tree,
 };
+use crate::qwen3_5_core::model_math::gdn_tree_prework_kernel::{
+    GdnTreePreworkInputs, is_gdn_tree_prework_eligible, qwen3_5_gdn_tree_prework,
+};
 use crate::qwen3_5_core::model_math::row_exact_tree_attention;
 use text_generation::execution_error::{TextExecutionError, invalid_request_decoder_state};
 
@@ -197,10 +200,13 @@ impl Qwen3_5ModelBase {
                 layer_index,
                 &mut attribution,
             )?;
-        let convolved =
-            self.tree_convolution(&mixed_queries_keys_values, tree, weights, convolution_state)?;
-        let (queries, keys, values) =
-            self.normalized_heads_from_convolution(&convolved, tree.row_count, &mut attribution)?;
+        let (queries, keys, values) = self.tree_linear_attention_prework(
+            &mixed_queries_keys_values,
+            tree,
+            weights,
+            convolution_state,
+            &mut attribution,
+        )?;
         let update_rates = self.runtime.sigmoid(&update_logits)?;
         let decays = self.runtime.apply_compiled_gated_delta_decay(
             &self.compiled_elementwise_graphs,
@@ -238,6 +244,60 @@ impl Qwen3_5ModelBase {
                 update_rates,
             },
         ))
+    }
+
+    /// Runs the depthwise convolution, SiLU, q/k/v split, and scaled RMS
+    /// normalizations over the tree rows: one fused Metal launch when the
+    /// capability probe kept `gdn_tree_prework` and the shape matches, or the
+    /// composed gather + conv1d + SiLU + RMS-norm fallback otherwise.
+    fn tree_linear_attention_prework(
+        &self,
+        mixed_queries_keys_values: &MlxArray,
+        tree: &TreeRowInputs,
+        weights: &Qwen3_5LinearAttentionWeights,
+        convolution_state: &ConvolutionState,
+        attribution: &mut PerformanceAttribution,
+    ) -> Result<(MlxArray, MlxArray, MlxArray), TextExecutionError> {
+        let head_dimension = self.config.linear_key_head_dimension() as i32;
+        let convolution_window_width = self.config.linear_convolution_kernel_dimension() as i32;
+        if is_gdn_tree_prework_eligible(
+            self.gdn_tree_prework_kernel.as_ref(),
+            tree.row_count,
+            mixed_queries_keys_values.dtype(),
+            head_dimension,
+            convolution_window_width,
+        ) {
+            let channel_count = mixed_queries_keys_values.shape()[2];
+            let convolution_weight = normalize_linear_attention_convolution_weight(
+                &self.runtime,
+                &weights.convolution_weight,
+                channel_count,
+                convolution_window_width,
+            )?;
+            let state_rows = convolution_state
+                .current_or_zero(&self.runtime, mixed_queries_keys_values.dtype())?;
+            let fused = qwen3_5_gdn_tree_prework(
+                &self.runtime,
+                self.gdn_tree_prework_kernel
+                    .as_ref()
+                    .expect("tree prework eligibility proved the kernel is retained"),
+                &GdnTreePreworkInputs {
+                    key_head_count: self.config.linear_key_head_count() as i32,
+                    value_head_count: self.config.linear_value_head_count() as i32,
+                    head_dimension,
+                    mixed_queries_keys_values,
+                    convolution_state: &state_rows,
+                    convolution_weight: &convolution_weight,
+                    convolution_windows: &tree.convolution_windows,
+                    query_scale: &self.inverse_linear_head_dimension_scale,
+                    key_scale: &self.inverse_square_root_linear_head_dimension_scale,
+                },
+            )?;
+            return Ok((fused.queries, fused.keys, fused.values));
+        }
+        let convolved =
+            self.tree_convolution(mixed_queries_keys_values, tree, weights, convolution_state)?;
+        self.normalized_heads_from_convolution(&convolved, tree.row_count, attribution)
     }
 
     /// Each row's depthwise convolution over its own window: the windows are
