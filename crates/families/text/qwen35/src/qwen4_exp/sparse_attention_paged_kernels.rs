@@ -55,6 +55,7 @@ pub struct SparseAttentionPagedKernel {
 }
 
 impl SparseAttentionPagedKernel {
+    /// Declares the paged split-K sparse block SDPA Metal kernel.
     pub fn declare() -> Result<Self, MlxRuntimeError> {
         Ok(Self {
             sparse_block_sdpa_paged: declare_metal_kernel(
@@ -113,75 +114,97 @@ impl SparseAttentionPagedKernel {
     }
 }
 
-fn paged_dtypes_and_ranks_match(inputs: &PagedSparseBlockSdpaInputs<'_>) -> bool {
+fn paged_dtypes_match(inputs: &PagedSparseBlockSdpaInputs<'_>) -> bool {
+    inputs.queries.dtype() == MlxDtype::BFloat16
+        && inputs.key_pool.dtype() == MlxDtype::BFloat16
+        && inputs.value_pool.dtype() == MlxDtype::BFloat16
+        && inputs.tail_key_slab.dtype() == MlxDtype::BFloat16
+        && inputs.tail_value_slab.dtype() == MlxDtype::BFloat16
+        && matches!(
+            inputs.kept_physical_slots.dtype(),
+            MlxDtype::UInt32 | MlxDtype::Int32
+        )
+        && inputs.tail_counts.dtype() == MlxDtype::Int32
+        && inputs.tail_offsets.dtype() == MlxDtype::Int32
+}
+
+fn paged_ranks_match(inputs: &PagedSparseBlockSdpaInputs<'_>) -> bool {
     let query_shape = inputs.queries.shape();
     let pool_shape = inputs.key_pool.shape();
     let tail_shape = inputs.tail_key_slab.shape();
     let kept_shape = inputs.kept_physical_slots.shape();
-    let dtypes_match = [
-        inputs.queries.dtype() == MlxDtype::BFloat16,
-        inputs.key_pool.dtype() == MlxDtype::BFloat16,
-        inputs.value_pool.dtype() == MlxDtype::BFloat16,
-        inputs.tail_key_slab.dtype() == MlxDtype::BFloat16,
-        inputs.tail_value_slab.dtype() == MlxDtype::BFloat16,
-        inputs.tail_counts.dtype() == MlxDtype::Int32,
-        inputs.tail_offsets.dtype() == MlxDtype::Int32,
-    ]
-    .into_iter()
-    .all(std::convert::identity);
-    let ranks_match = [
-        query_shape.len() == 4,
-        pool_shape.len() == 4,
-        inputs.value_pool.shape() == pool_shape,
-        tail_shape.len() == 4,
-        inputs.tail_value_slab.shape() == tail_shape,
-        kept_shape.len() == 3,
-        query_shape.first().copied() == Some(1),
-        tail_shape.first().copied() == Some(1),
-        kept_shape.first().copied() == Some(1),
-    ]
-    .into_iter()
-    .all(std::convert::identity);
-    dtypes_match && ranks_match
+    query_shape.len() == 4
+        && pool_shape.len() == 4
+        && inputs.value_pool.shape() == pool_shape
+        && tail_shape.len() == 4
+        && inputs.tail_value_slab.shape() == tail_shape
+        && kept_shape.len() == 3
+        && query_shape.first().copied() == Some(1)
+        && tail_shape.first().copied() == Some(1)
+        && kept_shape.first().copied() == Some(1)
+}
+
+fn paged_head_geometry_valid(
+    query_heads: i32,
+    kv_heads: i32,
+    head_dimension: i32,
+    compress_ratio: i32,
+) -> Option<i32> {
+    if kv_heads <= 0
+        || query_heads <= 0
+        || query_heads % kv_heads != 0
+        || head_dimension <= 0
+        || head_dimension % SIMD_WIDTH != 0
+        || compress_ratio <= 0
+    {
+        return None;
+    }
+    let gqa_ratio = query_heads / kv_heads;
+    let tile_sram_bytes = 4_i64
+        .saturating_mul(i64::from(compress_ratio))
+        .saturating_mul(i64::from(head_dimension));
+    (gqa_ratio <= 1024 / SIMD_WIDTH && tile_sram_bytes <= 16_384).then_some(gqa_ratio)
+}
+
+fn paged_slab_dimensions_match(
+    inputs: &PagedSparseBlockSdpaInputs<'_>,
+    query_count: i32,
+    kv_heads: i32,
+    head_dimension: i32,
+) -> bool {
+    let pool_shape = inputs.key_pool.shape();
+    let tail_shape = inputs.tail_key_slab.shape();
+    let kept_shape = inputs.kept_physical_slots.shape();
+    (1..=SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS).contains(&query_count)
+        && pool_shape[0] > 0
+        && pool_shape[3] == head_dimension
+        && tail_shape[1] == kv_heads
+        && tail_shape[2] > 0
+        && tail_shape[3] == head_dimension
+        && kept_shape[1] == query_count
+        && kept_shape[2] > 0
+        && inputs.tail_counts.shape() == [query_count]
+        && inputs.tail_offsets.shape() == [query_count]
 }
 
 fn validated_paged_sdpa_geometry(
     inputs: &PagedSparseBlockSdpaInputs<'_>,
 ) -> Option<PagedSdpaGeometry> {
-    if !paged_dtypes_and_ranks_match(inputs) {
+    if !paged_dtypes_match(inputs) || !paged_ranks_match(inputs) {
         return None;
     }
     let query_shape = inputs.queries.shape();
     let pool_shape = inputs.key_pool.shape();
-    let tail_shape = inputs.tail_key_slab.shape();
-    let kept_shape = inputs.kept_physical_slots.shape();
     let (query_heads, query_count, head_dimension) =
         (query_shape[1], query_shape[2], query_shape[3]);
-    let (pool_slots, kv_heads, compress_ratio) = (pool_shape[0], pool_shape[1], pool_shape[2]);
-    let kept_block_count = kept_shape[2];
-    let dimensions_valid = [
-        query_count > 0 && query_count <= SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS,
-        pool_slots > 0,
-        kv_heads > 0,
-        query_heads > 0 && query_heads % kv_heads == 0,
-        head_dimension > 0 && head_dimension % SIMD_WIDTH == 0,
-        pool_shape[3] == head_dimension,
-        tail_shape[1] == kv_heads && tail_shape[2] > 0 && tail_shape[3] == head_dimension,
-        kept_shape[1] == query_count && kept_block_count > 0,
-        compress_ratio > 0,
-        inputs.tail_counts.shape() == vec![query_count],
-        inputs.tail_offsets.shape() == vec![query_count],
-    ]
-    .into_iter()
-    .all(std::convert::identity);
-    if !dimensions_valid {
+    let (kv_heads, compress_ratio) = (pool_shape[1], pool_shape[2]);
+    let gqa_ratio =
+        paged_head_geometry_valid(query_heads, kv_heads, head_dimension, compress_ratio)?;
+    if !paged_slab_dimensions_match(inputs, query_count, kv_heads, head_dimension) {
         return None;
     }
-    let gqa_ratio = query_heads / kv_heads;
-    if gqa_ratio * SIMD_WIDTH > 1024 || 4 * compress_ratio * head_dimension > 16_384 {
-        return None;
-    }
-    let split_k = split_k_for_kept_blocks(kept_block_count);
+    let kept_block_count = inputs.kept_physical_slots.shape()[2];
+    let split_k = split_k_for_kept_blocks(kept_block_count, query_count);
     Some(PagedSdpaGeometry {
         common: CommonSdpaGeometry {
             query_heads,

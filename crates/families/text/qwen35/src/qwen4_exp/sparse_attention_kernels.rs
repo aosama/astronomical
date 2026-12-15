@@ -33,6 +33,7 @@ pub const INDEXER_DIRECT_MAX_QUERY_ROWS: i32 = 4;
 const INDEXER_SIMDGROUPS_PER_THREADGROUP: i32 = 4;
 const INDEXER_BLOCKS_PER_SIMDGROUP: i32 = 16;
 pub(super) const SIMD_WIDTH: i32 = 32;
+pub(super) const WIDE_KEPT_SPLIT_K: i32 = 32;
 pub(super) const DEFAULT_SPLIT_K: i32 = 16;
 pub(super) const SMALL_KEPT_SPLIT_K: i32 = 4;
 /// Crossover multiple of `token_budget` where in-place block-indexed sparse
@@ -112,7 +113,7 @@ pub struct SparseBlockSdpaInputs<'a> {
 }
 
 impl SparseAttentionKernels {
-    /// Declares all five sparse-attention decode/verify/prefill Metal kernels.
+    /// Declares all eight sparse-attention decode, paged, verify, and prefill Metal kernels.
     pub fn declare() -> Result<Self, MlxRuntimeError> {
         Ok(Self {
             indexer_block_scores_direct: declare_metal_kernel(
@@ -323,6 +324,7 @@ fn validated_indexer_block_geometry(
     let (head_count, query_count, head_dimension) =
         validated_indexer_bf16_shapes(queries, block_keys)?;
     let dims_ok = complete_counts.dtype() == MlxDtype::Int32
+        && complete_counts.shape() == [query_count]
         && (1..=INDEXER_DIRECT_MAX_QUERY_ROWS).contains(&query_count)
         && head_dimension % SIMD_WIDTH == 0
         && block_count > 0
@@ -408,26 +410,22 @@ fn sdpa_dtypes_and_ranks_match(inputs: &SparseBlockSdpaInputs<'_>) -> bool {
     let query_shape = inputs.queries.shape();
     let key_shape = inputs.key_slab.shape();
     let kept_shape = inputs.kept_blocks.shape();
-    let dtypes_match = [
-        inputs.queries.dtype() == MlxDtype::BFloat16,
-        inputs.key_slab.dtype() == MlxDtype::BFloat16,
-        inputs.value_slab.dtype() == MlxDtype::BFloat16,
-        inputs.query_ends.dtype() == MlxDtype::Int32,
-        inputs.complete_counts.dtype() == MlxDtype::Int32,
-    ]
-    .into_iter()
-    .all(std::convert::identity);
-    let shapes_match = [
-        query_shape.len() == 4,
-        key_shape.len() == 4,
-        inputs.value_slab.shape() == key_shape,
-        kept_shape.len() == 3,
-        query_shape.first().copied() == Some(1),
-        key_shape.first().copied() == Some(1),
-        kept_shape.first().copied() == Some(1),
-    ]
-    .into_iter()
-    .all(std::convert::identity);
+    let dtypes_match = inputs.queries.dtype() == MlxDtype::BFloat16
+        && inputs.key_slab.dtype() == MlxDtype::BFloat16
+        && inputs.value_slab.dtype() == MlxDtype::BFloat16
+        && matches!(
+            inputs.kept_blocks.dtype(),
+            MlxDtype::UInt32 | MlxDtype::Int32
+        )
+        && inputs.query_ends.dtype() == MlxDtype::Int32
+        && inputs.complete_counts.dtype() == MlxDtype::Int32;
+    let shapes_match = query_shape.len() == 4
+        && key_shape.len() == 4
+        && inputs.value_slab.shape() == key_shape
+        && kept_shape.len() == 3
+        && query_shape.first().copied() == Some(1)
+        && key_shape.first().copied() == Some(1)
+        && kept_shape.first().copied() == Some(1);
     dtypes_match && shapes_match
 }
 
@@ -444,20 +442,19 @@ pub(super) fn validated_common_sdpa_geometry(
         (query_shape[1], query_shape[2], query_shape[3]);
     let kv_heads = key_shape[1];
     let kept_block_count = kept_shape[2];
-    let dimensions_valid = [
-        query_count > 0,
-        kv_heads > 0,
-        query_heads > 0,
-        kv_heads > 0 && query_heads % kv_heads == 0,
-        head_dimension > 0,
-        head_dimension % SIMD_WIDTH == 0,
-        key_shape[3] == head_dimension,
-        kept_shape[1] == query_count,
-        kept_block_count > 0,
-        inputs.compress_ratio > 0,
-    ]
-    .into_iter()
-    .all(std::convert::identity);
+    let dimensions_valid = query_count > 0
+        && kv_heads > 0
+        && query_heads > 0
+        && query_heads % kv_heads == 0
+        && head_dimension > 0
+        && head_dimension % SIMD_WIDTH == 0
+        && key_shape[2] > 0
+        && key_shape[3] == head_dimension
+        && kept_shape[1] == query_count
+        && kept_block_count > 0
+        && inputs.compress_ratio > 0
+        && inputs.query_ends.shape() == [query_count]
+        && inputs.complete_counts.shape() == [query_count];
     if !dimensions_valid {
         return None;
     }
@@ -504,8 +501,17 @@ pub(super) fn split_k_grid(common: &CommonSdpaGeometry, split_k: i32) -> [i32; 3
     ]
 }
 
-pub(super) fn split_k_for_kept_blocks(kept_block_count: i32) -> i32 {
-    if kept_block_count >= DEFAULT_SPLIT_K * 2 {
+/// Chooses the split-K partition count for sparse decode/verify SDPA.
+///
+/// Narrow decode windows (`Q <= 2`) only spawn `kv_heads * Q = 2..4` query
+/// groups, so `WIDE_KEPT_SPLIT_K = 32` doubles GPU occupancy at large kept
+/// budgets (`>= 128` blocks, e.g. 512 kept blocks in Qwen 4 16K+ decode).
+/// Wider verification windows (`Q >= 3`) already saturate GPU cores at
+/// `DEFAULT_SPLIT_K = 16`, avoiding extra reduction traffic.
+pub(super) fn split_k_for_kept_blocks(kept_block_count: i32, query_count: i32) -> i32 {
+    if query_count <= 2 && kept_block_count >= WIDE_KEPT_SPLIT_K * 4 {
+        WIDE_KEPT_SPLIT_K
+    } else if kept_block_count >= DEFAULT_SPLIT_K * 2 {
         DEFAULT_SPLIT_K
     } else {
         SMALL_KEPT_SPLIT_K
@@ -515,13 +521,16 @@ pub(super) fn split_k_for_kept_blocks(kept_block_count: i32) -> i32 {
 fn validated_sdpa_geometry(inputs: &SparseBlockSdpaInputs<'_>) -> Option<SdpaGeometry> {
     let common = validated_common_sdpa_geometry(inputs)?;
     // Threadgroup size is `32 * gqa_ratio` (<= 1024) and tile SRAM (`4 * COMPRESS * D`) <= 16 KB.
+    let tile_sram_bytes = 4_i64
+        .saturating_mul(i64::from(inputs.compress_ratio))
+        .saturating_mul(i64::from(common.head_dimension));
     if common.query_count > SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS
-        || common.gqa_ratio * SIMD_WIDTH > 1024
-        || 4 * inputs.compress_ratio * common.head_dimension > 16_384
+        || common.gqa_ratio > 1024 / SIMD_WIDTH
+        || tile_sram_bytes > 16_384
     {
         return None;
     }
-    let split_k = split_k_for_kept_blocks(common.kept_block_count);
+    let split_k = split_k_for_kept_blocks(common.kept_block_count, common.query_count);
     Some(SdpaGeometry { common, split_k })
 }
 

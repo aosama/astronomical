@@ -274,6 +274,28 @@ fn operand_from_affine<'a>(
     )
 }
 
+fn affine_matrix_shapes_match(
+    packed_weight: &MlxArray,
+    scales: &MlxArray,
+    biases: &MlxArray,
+    output_rows: i32,
+    packed_word_columns: i32,
+    scale_columns: i32,
+) -> bool {
+    let packed_weight_shape = packed_weight.shape();
+    let scales_shape = scales.shape();
+    if packed_weight_shape.len() < 2
+        || scales_shape.len() != packed_weight_shape.len()
+        || biases.shape() != scales_shape
+    {
+        return false;
+    }
+    let weight_matrix_dimensions = &packed_weight_shape[packed_weight_shape.len() - 2..];
+    let scales_matrix_dimensions = &scales_shape[scales_shape.len() - 2..];
+    weight_matrix_dimensions == [output_rows, packed_word_columns]
+        && scales_matrix_dimensions == [output_rows, scale_columns]
+}
+
 #[allow(clippy::too_many_arguments)]
 fn validate_affine_geometry<'a>(
     packed_weight: &'a MlxArray,
@@ -286,23 +308,27 @@ fn validate_affine_geometry<'a>(
     expected_dtype: MlxDtype,
     is_gathered: bool,
 ) -> Option<AffineOperand<'a>> {
-    if !SUPPORTED_AFFINE_BITS.contains(&bits)
-        || !SUPPORTED_GROUP_SIZES.contains(&group_size)
-        || input_width <= 0
-        || input_width % group_size != 0
-        || (input_width * bits) % 32 != 0
-        || scales.dtype() != expected_dtype
-        || biases.dtype() != expected_dtype
-    {
+    let packed_bits_width = input_width.checked_mul(bits)?;
+    let scalars_valid = SUPPORTED_AFFINE_BITS.contains(&bits)
+        && SUPPORTED_GROUP_SIZES.contains(&group_size)
+        && input_width > 0
+        && output_rows > 0
+        && input_width % group_size == 0
+        && packed_bits_width % 32 == 0;
+    let dtypes_valid = packed_weight.dtype() == MlxDtype::UInt32
+        && scales.dtype() == expected_dtype
+        && biases.dtype() == expected_dtype;
+    if !scalars_valid || !dtypes_valid {
         return None;
     }
-    let packed_weight_shape = packed_weight.shape();
-    let scales_shape = scales.shape();
-    let weight_matrix_dimensions = &packed_weight_shape[packed_weight_shape.len() - 2..];
-    let scales_matrix_dimensions = &scales_shape[scales_shape.len() - 2..];
-    if weight_matrix_dimensions != [output_rows, input_width * bits / 32]
-        || scales_matrix_dimensions != [output_rows, input_width / group_size]
-    {
+    if !affine_matrix_shapes_match(
+        packed_weight,
+        scales,
+        biases,
+        output_rows,
+        packed_bits_width / 32,
+        input_width / group_size,
+    ) {
         return None;
     }
     Some(AffineOperand {
@@ -326,6 +352,9 @@ pub const fn uses_mlx_qmv_fast_layout(
     bits: i32,
     is_gathered: bool,
 ) -> bool {
+    if bits <= 0 || input_width <= 0 || output_rows <= 0 {
+        return false;
+    }
     let pack_factor = if bits == 3 || bits == 5 {
         8
     } else if bits == 6 {
@@ -333,18 +362,40 @@ pub const fn uses_mlx_qmv_fast_layout(
     } else {
         32 / bits
     };
+    if pack_factor <= 0 {
+        return false;
+    }
     let packs_per_thread = if bits > 2 { 2 } else { 1 };
     let fast_block = pack_factor * packs_per_thread * 32;
     (!is_gathered || output_rows % 8 == 0) && input_width % fast_block == 0
 }
 
+/// Exact divisor of `row_count` in `{2, 3, 4}` used to reuse shared-expert
+/// weights across multiple rows in a single QMV threadgroup (`1` falls back
+/// to single-row QMV). Keeping the tile `<= 4` preserves the 4-row register
+/// budget while cutting 8-bit shared-expert reads 3x at `M = 6` and 4x at
+/// `M = 8, 12, 16`.
+#[must_use]
+pub(super) fn shared_expert_row_tile(row_count: i32) -> i32 {
+    if row_count <= 1 {
+        1
+    } else if row_count <= 4 {
+        row_count
+    } else if row_count % 4 == 0 {
+        4
+    } else if row_count % 3 == 0 {
+        3
+    } else if row_count % 2 == 0 {
+        2
+    } else {
+        1
+    }
+}
+
 pub(super) fn gate_up_total_threadgroups(plan: &FusedMoeDispatchPlan<'_>) -> i32 {
     let shared_blocks_one_row = plan.shared_intermediate_width / GATE_UP_BLOCK_ROWS;
-    let shared_threadgroups = if plan.row_count > 1 && plan.row_count <= 4 {
-        shared_blocks_one_row
-    } else {
-        plan.row_count * shared_blocks_one_row
-    };
+    let shared_row_tile = shared_expert_row_tile(plan.row_count);
+    let shared_threadgroups = (plan.row_count / shared_row_tile) * shared_blocks_one_row;
     let routed_threadgroups =
         plan.row_count * plan.top_k * (plan.routed_intermediate_width / GATE_UP_BLOCK_ROWS);
     plan.row_count + shared_threadgroups + routed_threadgroups

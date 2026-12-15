@@ -14,6 +14,7 @@
 // @template T typename
 // @template D int
 // @template SPLIT_K int
+// @compile-with T=bfloat16_t D=256 SPLIT_K=32
 // @compile-with T=bfloat16_t D=256 SPLIT_K=16
 // @compile-with T=bfloat16_t D=64 SPLIT_K=4
 // @contract qwen4_exp::sparse_attention_kernels::sparse_attention_kernels_tests

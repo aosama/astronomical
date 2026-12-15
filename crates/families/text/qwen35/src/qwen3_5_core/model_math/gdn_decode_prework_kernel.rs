@@ -51,6 +51,11 @@ const SUPPORTED_ACTIVATION_DTYPES: [MlxDtype; 1] = [MlxDtype::BFloat16];
 /// conv1d, SiLU, split, two RMS norms and two scales, about six passes over
 /// the span's 40 MiB of mixed q/k/v.
 const MAX_FUSED_TOKEN_COUNT: i32 = 16_384;
+/// Minimum sequence length that switches from 1-row-per-threadgroup decode
+/// dispatch to 32-row sliding-window prefill tiling (eliminates ~3.66x
+/// redundant `mixed_qkv` DRAM reads and 32x redundant `conv_weight` loads).
+const PREFILL_TILE_MIN_TOKENS: i32 = 32;
+const PREFILL_TILE_ROWS: i32 = 32;
 
 const PREWORK_OPERATION: &str = "apply the fused Qwen3.5 gated-delta decode prework";
 
@@ -108,6 +113,7 @@ pub fn qwen3_5_gdn_decode_prework(
         values_shape,
         next_convolution_state_shape,
     ] = prework_output_shapes(&shape, key_head_count, value_head_count, head_dimension);
+    let tile_rows = prework_tile_rows(shape.token_count);
     let outputs = runtime.apply_metal_kernel(
         prework_kernel,
         &[
@@ -130,7 +136,7 @@ pub fn qwen3_5_gdn_decode_prework(
             value_head_count,
             head_dimension,
             shape.convolution_dimension,
-            shape.token_count,
+            tile_rows,
             activation_dtype,
         ),
     )?;
@@ -173,16 +179,26 @@ fn prework_output_shapes(
     ]
 }
 
-/// One threadgroup per (token row, logical head), where the logical heads are
-/// the query heads, the key heads, then the value heads.
+const fn prework_tile_rows(token_count: i32) -> i32 {
+    if token_count >= PREFILL_TILE_MIN_TOKENS {
+        PREFILL_TILE_ROWS
+    } else {
+        1
+    }
+}
+
+/// One threadgroup per (token tile, logical head), where decode/verify uses
+/// one token per tile (`TILE_ROWS = 1`) and prefill sweeps 32 tokens per tile.
 fn prework_launch_grid(
     shape: &PreworkShape,
     key_head_count: i32,
     value_head_count: i32,
 ) -> [i32; 3] {
+    let tile_rows = prework_tile_rows(shape.token_count);
+    let tile_count = (shape.token_count + tile_rows - 1) / tile_rows;
     [
         LANE_COUNT,
-        shape.batch_size * shape.token_count,
+        shape.batch_size * tile_count,
         2 * key_head_count + value_head_count,
     ]
 }
@@ -234,6 +250,50 @@ struct PreworkShape {
     convolution_dimension: i32,
 }
 
+fn validate_prework_ranks(
+    mixed_queries_keys_values: &MlxArray,
+    convolution_state: &MlxArray,
+    convolution_weight: &MlxArray,
+    query_scale: &MlxArray,
+    key_scale: &MlxArray,
+) -> Result<(), MlxRuntimeError> {
+    // MLX hands a 0-dimensional array to the kernel by value, which is how
+    // the kernel reads the scales; a one-element vector would arrive as a
+    // pointer and the kernel would not compile.
+    let valid_ranks = mixed_queries_keys_values.shape().len() == 3
+        && convolution_state.shape().len() == 3
+        && convolution_weight.shape().len() == 3
+        && query_scale.shape().is_empty()
+        && key_scale.shape().is_empty();
+    if !valid_ranks {
+        return Err(prework_error(
+            "prework operands must use the production ranks: rank-three qkv, state, and weight; scalar scales",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_prework_dtypes(
+    mixed_queries_keys_values: &MlxArray,
+    convolution_state: &MlxArray,
+    convolution_weight: &MlxArray,
+    query_scale: &MlxArray,
+    key_scale: &MlxArray,
+) -> Result<(), MlxRuntimeError> {
+    let activation_dtype = mixed_queries_keys_values.dtype();
+    let dtypes_ok = SUPPORTED_ACTIVATION_DTYPES.contains(&activation_dtype)
+        && convolution_state.dtype() == activation_dtype
+        && convolution_weight.dtype() == activation_dtype
+        && query_scale.dtype() == activation_dtype
+        && key_scale.dtype() == activation_dtype;
+    if !dtypes_ok {
+        return Err(prework_error(
+            "prework operands must share the bfloat16 activation dtype",
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn validate_prework_shapes(
     key_head_count: i32,
@@ -253,30 +313,32 @@ fn validate_prework_shapes(
     if key_head_count <= 0 || value_head_count <= 0 {
         return Err(prework_error("head counts must be positive"));
     }
+    validate_prework_ranks(
+        mixed_queries_keys_values,
+        convolution_state,
+        convolution_weight,
+        query_scale,
+        key_scale,
+    )?;
+    validate_prework_dtypes(
+        mixed_queries_keys_values,
+        convolution_state,
+        convolution_weight,
+        query_scale,
+        key_scale,
+    )?;
     let mixed_shape = mixed_queries_keys_values.shape();
-    let state_shape = convolution_state.shape();
-    let weight_shape = convolution_weight.shape();
-    if mixed_shape.len() != 3
-        || state_shape.len() != 3
-        || weight_shape.len() != 3
-        // MLX hands a 0-dimensional array to the kernel by value, which is how
-        // the kernel reads the scales; a one-element vector would arrive as a
-        // pointer and the kernel would not compile.
-        || !query_scale.shape().is_empty()
-        || !key_scale.shape().is_empty()
-    {
-        return Err(prework_error(
-            "prework operands must use the production ranks: rank-three qkv, state, and weight; scalar scales",
-        ));
-    }
     let batch_size = mixed_shape[0];
     let token_count = mixed_shape[1];
     let convolution_dimension = mixed_shape[2];
-    let expected_convolution_dimension =
-        2 * key_head_count * head_dimension + value_head_count * head_dimension;
+    let expected_convolution_dimension = key_head_count
+        .checked_mul(2)
+        .and_then(|doubled_keys| doubled_keys.checked_add(value_head_count))
+        .and_then(|total_heads| total_heads.checked_mul(head_dimension))
+        .ok_or_else(|| prework_error("prework channel layout overflows i32"))?;
     if batch_size != 1 {
         return Err(prework_error(
-            "the fused prework kernel serves single-batch decode steps",
+            "the fused prework kernel serves single-batch sequences",
         ));
     }
     if !(1..=MAX_FUSED_TOKEN_COUNT).contains(&token_count) {
@@ -289,23 +351,14 @@ fn validate_prework_shapes(
             "the qkv channel count must equal two key head blocks plus the value head block",
         ));
     }
-    if state_shape != [batch_size, KEPT_STATE_ROW_COUNT, convolution_dimension] {
+    if convolution_state.shape() != [batch_size, KEPT_STATE_ROW_COUNT, convolution_dimension] {
         return Err(prework_error(
             "the convolution state must keep exactly three rolling rows of the channel layout",
         ));
     }
-    if weight_shape != [convolution_dimension, KEPT_STATE_ROW_COUNT + 1, 1] {
+    if convolution_weight.shape() != [convolution_dimension, KEPT_STATE_ROW_COUNT + 1, 1] {
         return Err(prework_error(
             "the convolution weight must be per-channel four-tap depthwise",
-        ));
-    }
-    let activation_dtype = mixed_queries_keys_values.dtype();
-    if !SUPPORTED_ACTIVATION_DTYPES.contains(&activation_dtype)
-        || convolution_state.dtype() != activation_dtype
-        || convolution_weight.dtype() != activation_dtype
-    {
-        return Err(prework_error(
-            "prework operands must share the bfloat16 activation dtype",
         ));
     }
     Ok(PreworkShape {
@@ -320,7 +373,7 @@ fn prework_template_arguments(
     value_head_count: i32,
     head_dimension: i32,
     convolution_dimension: i32,
-    token_count: i32,
+    tile_rows: i32,
     activation_dtype: MlxDtype,
 ) -> Vec<MlxMetalKernelTemplateArgument> {
     use model_primitives::metal_kernel_template::{dtype, integer};
@@ -332,7 +385,7 @@ fn prework_template_arguments(
         integer("DV", head_dimension),
         integer("NKEEP", KEPT_STATE_ROW_COUNT),
         integer("C", convolution_dimension),
-        integer("S", token_count),
+        integer("TILE_ROWS", tile_rows),
     ]
 }
 
