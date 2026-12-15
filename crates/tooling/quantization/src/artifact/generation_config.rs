@@ -92,10 +92,7 @@ pub fn write_recommended_generation_config(
     };
     let is_qwen4 = is_qwen4_base_model(base_model_name);
     for (published_key, published_value) in &published_entries {
-        if is_qwen4
-            && published_key == "temperature"
-            && published_value.as_f64() == Some(1.0)
-        {
+        if is_qwen4 && published_key == "temperature" && published_value.as_f64() == Some(1.0) {
             continue;
         }
         merged_entries.insert(published_key.clone(), published_value.clone());

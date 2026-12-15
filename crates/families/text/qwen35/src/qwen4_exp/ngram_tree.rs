@@ -200,10 +200,18 @@ impl Qwen3_5ModelBase {
             &runtime.take_axis(&window_and_tree_gated_values, &tap_index_array, 1)?,
             &[row_count, kernel_size, lane_width],
         )?;
-        let convolution_weight =
-            runtime.astype(&ngram_layer.convolution_weight, per_row_convolution_taps.dtype())?;
-        let convolved =
-            runtime.conv1d(&per_row_convolution_taps, &convolution_weight, 1, 0, 1, lane_width)?;
+        let convolution_weight = runtime.astype(
+            &ngram_layer.convolution_weight,
+            per_row_convolution_taps.dtype(),
+        )?;
+        let convolved = runtime.conv1d(
+            &per_row_convolution_taps,
+            &convolution_weight,
+            1,
+            0,
+            1,
+            lane_width,
+        )?;
         let activated = runtime.silu(&convolved)?;
         Ok((
             runtime.reshape(&activated, &[1, row_count, lane_width])?,

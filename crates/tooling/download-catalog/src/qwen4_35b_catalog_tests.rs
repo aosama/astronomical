@@ -184,10 +184,8 @@ fn should_count_the_oq6e_ngram_table_in_disk_size_but_not_in_memory_footprint() 
     assert!(streaming_floor_bytes < qwen4_oq6e_entry.approximate_memory_bytes());
 }
 
-const QWEN4_35B_OQ4E_DFLASH2_HUGGINGFACE_ID: &str =
-    "ahmedihamdy/Qwen4-35B-A3B-oQ4e-vision-DFLASH2";
-const QWEN4_35B_OQ4E_DFLASH2_PINNED_REVISION: &str =
-    "18cb2850e4329f70e6b2d48f8e86eb9d02b006ca";
+const QWEN4_35B_OQ4E_DFLASH2_HUGGINGFACE_ID: &str = "ahmedihamdy/Qwen4-35B-A3B-oQ4e-vision-DFLASH2";
+const QWEN4_35B_OQ4E_DFLASH2_PINNED_REVISION: &str = "18cb2850e4329f70e6b2d48f8e86eb9d02b006ca";
 /// Packed `drafter/model.safetensors` produced by `astronomical quantize drafter`
 /// from `incoai/Qwen4-35B-A3B-DFlash2`.
 const QWEN4_35B_PACKED_DRAFTER_BYTES: u64 = 405_214_103;

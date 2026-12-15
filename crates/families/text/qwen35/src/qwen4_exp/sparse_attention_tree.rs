@@ -134,8 +134,12 @@ impl Qwen3_5ModelBase {
             .max()
             .unwrap_or(0);
         if max_complete_blocks <= kept_block_count {
-            let raw_indexer_keys =
-                self.raw_indexer_keys_only(block_input, precomputed_indexer_qk, indexer, architecture)?;
+            let raw_indexer_keys = self.raw_indexer_keys_only(
+                block_input,
+                precomputed_indexer_qk,
+                indexer,
+                architecture,
+            )?;
             let attended = self.tree_attention(
                 rotated_queries,
                 active_key_values,
@@ -190,8 +194,11 @@ impl Qwen3_5ModelBase {
             context_offset,
         )?;
         let kept_indexer_keys = runtime.take_axis(&rows.raw_indexer_keys, kept_row_indices, 1)?;
-        let layer_state =
-            self.ensure_indexer_layer_state(indexer_state, kept_indexer_keys.dtype(), architecture)?;
+        let layer_state = self.ensure_indexer_layer_state(
+            indexer_state,
+            kept_indexer_keys.dtype(),
+            architecture,
+        )?;
         self.fold_new_indexer_keys(
             layer_state,
             &kept_indexer_keys,
@@ -251,12 +258,8 @@ impl Qwen3_5ModelBase {
         {
             return Ok(attended);
         }
-        let mask = self.build_sparse_tree_mask(
-            &kept_blocks,
-            geometry,
-            kept_block_count,
-            compress_ratio,
-        )?;
+        let mask =
+            self.build_sparse_tree_mask(&kept_blocks, geometry, kept_block_count, compress_ratio)?;
         Ok(runtime.masked_scaled_dot_product_attention(
             rotated_queries,
             active_keys,
@@ -294,10 +297,9 @@ impl Qwen3_5ModelBase {
         {
             return Ok(None);
         }
-        let (Some(key_slab), Some(value_slab)) = (
-            key_value_state.keys_state(),
-            key_value_state.values_state(),
-        ) else {
+        let (Some(key_slab), Some(value_slab)) =
+            (key_value_state.keys_state(), key_value_state.values_state())
+        else {
             return Ok(None);
         };
         let runtime = &self.runtime;
@@ -373,8 +375,12 @@ impl Qwen3_5ModelBase {
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<MlxArray, TextExecutionError> {
         let runtime = &self.runtime;
-        let source_keys =
-            self.extra_tree_block_source_keys(raw_indexer_keys, layer_state, geometry, architecture)?;
+        let source_keys = self.extra_tree_block_source_keys(
+            raw_indexer_keys,
+            layer_state,
+            geometry,
+            architecture,
+        )?;
         let queries_f32 = runtime.astype(rotated_indexer_queries, MlxDtype::Float32)?;
         let zero_f32 = runtime.full(&[], 0.0, MlxDtype::Float32)?;
         let negative_infinity = runtime.array_from_f32(&[f32::NEG_INFINITY], &[1])?;
@@ -472,8 +478,10 @@ impl Qwen3_5ModelBase {
         let compress_ratio = architecture.indexer_compress_ratio as i32;
         let index_array = runtime.array_from_i32(slot_indices, &[slot_indices.len() as i32])?;
         let gathered = runtime.take_axis(source_keys, &index_array, 1)?;
-        let block_positions =
-            runtime.array_from_i32(&vec![block_index * compress_ratio; row_count as usize], &[row_count])?;
+        let block_positions = runtime.array_from_i32(
+            &vec![block_index * compress_ratio; row_count as usize],
+            &[row_count],
+        )?;
         self.mean_normalize_and_rotate_indexer_blocks(
             &gathered,
             row_count,

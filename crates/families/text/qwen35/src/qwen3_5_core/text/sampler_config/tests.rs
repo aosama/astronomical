@@ -80,7 +80,8 @@ fn should_fall_back_to_the_neutral_repetition_penalty_for_out_of_range_artifact_
 
 #[test]
 fn should_default_qwen4_temperature_to_0_7_when_artifact_omits_it_or_ships_stock_1_0() {
-    let stock_qwen4_config = br#"{"do_sample": true, "temperature": 1.0, "top_k": 20, "top_p": 0.95}"#;
+    let stock_qwen4_config =
+        br#"{"do_sample": true, "temperature": 1.0, "top_k": 20, "top_p": 0.95}"#;
     let from_stock = super::discover_qwen4_sampler_config(Some(stock_qwen4_config));
     let from_absent = super::discover_qwen4_sampler_config(None);
 

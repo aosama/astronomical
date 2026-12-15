@@ -127,6 +127,9 @@ fn should_hash_every_branch_of_a_draft_tree_identically_to_its_own_chain() {
         let chain_rows = tables.row_ids(&context, chain);
         let expected_last = &chain_rows[chain_rows.len() - head_count..];
         let actual_row = &tree_rows[row_index * head_count..(row_index + 1) * head_count];
-        assert_eq!(actual_row, expected_last, "branch mismatch at row {row_index}");
+        assert_eq!(
+            actual_row, expected_last,
+            "branch mismatch at row {row_index}"
+        );
     }
 }

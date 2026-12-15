@@ -121,7 +121,11 @@ impl Qwen3_5ModelBase {
         attention_scale: f32,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<Option<MlxArray>, TextExecutionError> {
-        if self.optional_accelerators.sparse_attention_kernels.is_none() {
+        if self
+            .optional_accelerators
+            .sparse_attention_kernels
+            .is_none()
+        {
             return Ok(None);
         }
         let (query_ends, complete_counts, kept_blocks, compress_ratio) = self

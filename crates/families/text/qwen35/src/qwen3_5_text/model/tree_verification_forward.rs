@@ -411,9 +411,8 @@ impl DraftRoundTarget for Qwen3_5TextModel {
             Qwen3_5RoundCommit::Tree(verification) => {
                 self.commit_draft_tree(request_decoder_state, verification, kept_rows)
             }
-            Qwen3_5RoundCommit::FlashNextTree(flash_next_commit) => {
-                self.commit_flash_next_draft_tree(request_decoder_state, flash_next_commit, kept_rows)
-            }
+            Qwen3_5RoundCommit::FlashNextTree(flash_next_commit) => self
+                .commit_flash_next_draft_tree(request_decoder_state, flash_next_commit, kept_rows),
             Qwen3_5RoundCommit::LinearChain(rewind) => {
                 self.keep_drafted_rows_rewind(rewind, kept_rows.len(), request_decoder_state)
             }

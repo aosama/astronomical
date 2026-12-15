@@ -377,9 +377,9 @@ fn drafted_tree_rows<Target: DraftRoundTarget>(
             .ok_or(TextExecutionError::InvalidInput {
                 description: "a draft round needs the target's taps for the rows before it",
             })?;
-    let context_states = draft_session
-        .context_states
-        .get_or_insert_with(|| DrafterContextStates::new(configuration, draft_session.first_pending_position));
+    let context_states = draft_session.context_states.get_or_insert_with(|| {
+        DrafterContextStates::new(configuration, draft_session.first_pending_position)
+    });
     let mut tree_options = draft_runtime.tree_options;
     if requires_linear_chain {
         tree_options.children_per_node = 1;

@@ -312,11 +312,8 @@ impl Qwen3_5Model {
                 description: "a requested DFlash target hidden-state tap was never captured",
             });
         };
-        let target_token_choices = build_target_token_choice_arrays(
-            &self.runtime,
-            &per_row_logits,
-            target_token_choice,
-        )?;
+        let target_token_choices =
+            build_target_token_choice_arrays(&self.runtime, &per_row_logits, target_token_choice)?;
         let mut extra_roots = Vec::with_capacity(2 + hidden_state_taps.len());
         super::tree_verification_forward::append_target_token_choice_evaluation_arrays(
             &target_token_choices,

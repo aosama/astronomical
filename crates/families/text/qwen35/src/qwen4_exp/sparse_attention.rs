@@ -227,11 +227,8 @@ impl Qwen3_5ModelBase {
         let token_count = block_input.shape()[1];
         let (queries, new_keys) =
             self.indexer_projections(block_input, precomputed_indexer_qk, indexer, architecture)?;
-        let layer_state = self.ensure_indexer_layer_state(
-            indexer_state,
-            new_keys.dtype(),
-            architecture,
-        )?;
+        let layer_state =
+            self.ensure_indexer_layer_state(indexer_state, new_keys.dtype(), architecture)?;
         if layer_state.total_token_count != past_token_count {
             return Err(TextExecutionError::InvalidInput {
                 description: "the indexer's keys do not cover the attention's context",

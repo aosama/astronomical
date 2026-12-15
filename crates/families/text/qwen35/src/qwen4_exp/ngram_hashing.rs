@@ -162,10 +162,7 @@ fn segment_starts(history: &[u32], end_of_sequence_token_id: u32) -> Vec<usize> 
 
 /// Ancestor row indices from the tree root through `row_index`, inclusive.
 #[must_use]
-pub(super) fn ancestor_row_chain(
-    parent_rows: &[Option<usize>],
-    row_index: usize,
-) -> Vec<usize> {
+pub(super) fn ancestor_row_chain(parent_rows: &[Option<usize>], row_index: usize) -> Vec<usize> {
     let mut chain = Vec::new();
     let mut cursor = Some(row_index);
     while let Some(current) = cursor {

@@ -247,7 +247,10 @@ impl DFlashDrafterConfiguration {
                 convolution_does_not_divide,
                 "conv_group_size must divide hidden_size",
             ),
-            (self.block_size < 2, "block_size must leave at least one proposal"),
+            (
+                self.block_size < 2,
+                "block_size must leave at least one proposal",
+            ),
             (
                 self.sliding_window < 2,
                 "sliding_window must keep at least one context row",
@@ -273,7 +276,11 @@ impl DFlashDrafterConfiguration {
         if self.target_tap_layer_ids.is_empty() {
             return Some("target_layer_ids must name at least one layer");
         }
-        if self.target_tap_layer_ids.iter().any(|&layer_id| layer_id < 0) {
+        if self
+            .target_tap_layer_ids
+            .iter()
+            .any(|&layer_id| layer_id < 0)
+        {
             return Some("target_layer_ids must be non-negative");
         }
         if self.target_layer_count.is_some_and(|layer_count| {

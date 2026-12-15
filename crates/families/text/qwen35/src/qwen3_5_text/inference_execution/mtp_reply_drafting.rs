@@ -135,8 +135,10 @@ impl Qwen3_5EngineState {
         if !is_forcing_thinking_transition
             && let Some(unrun_token_id) = drafting.emission_queue.pop_front()
         {
-            active_request.pending_generated_token =
-                Some(pending_token_array(self.core.loaded_model()?, unrun_token_id)?);
+            active_request.pending_generated_token = Some(pending_token_array(
+                self.core.loaded_model()?,
+                unrun_token_id,
+            )?);
         }
         Ok(())
     }

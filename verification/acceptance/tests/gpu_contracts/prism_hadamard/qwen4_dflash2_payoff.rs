@@ -200,7 +200,10 @@ fn assert_sparse_branch_matches_direct(
             &mut PerformanceAttribution::disabled(),
         )
         .expect("follow-up step runs");
-    let branch_token_ids: Vec<u32> = kept_rows.iter().map(|&row| tree_rows.token_ids[row]).collect();
+    let branch_token_ids: Vec<u32> = kept_rows
+        .iter()
+        .map(|&row| tree_rows.token_ids[row])
+        .collect();
     let direct_logits = direct_step_logits(
         model,
         sparse_prompt_tokens,

@@ -10,6 +10,7 @@ use engine_core::speculative_decoding::tree_rows::TreeRows;
 use mlx_bridge::MlxArray;
 use text_generation::execution_error::{TextExecutionError, invalid_request_decoder_state};
 
+use super::expert_reuse::ExpertPageDisposition;
 use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use crate::qwen3_5_core::draft_tree_decode::draft_round_target::{RoundTree, VerifiedRoundTree};
 use crate::qwen3_5_core::model::tree_layer_attention::{TreeLayerRows, TreeRowInputs};
@@ -17,7 +18,6 @@ use crate::qwen3_5_core::model_math::decoder_layer_weights::{
     Qwen3_5AttentionWeights, Qwen3_5DecoderLayerWeights,
 };
 use crate::qwen3_5_text::Qwen3_5MoEPagedExecutionMode;
-use super::expert_reuse::ExpertPageDisposition;
 use crate::qwen4_exp::ngram_table::PendingNgramHostRead;
 use crate::qwen4_exp::ngram_tree::TreeNgramRows;
 use crate::qwen4_exp::request_state::{Qwen4ExpRequestState, layer_and_qwen4_exp_state};
@@ -105,12 +105,12 @@ impl Qwen3_5TextModel {
         commit: FlashNextDraftTreeCommit,
         kept_rows: &[usize],
     ) -> Result<(), TextExecutionError> {
-        let architecture = self
-            .config
-            .qwen4_exp_architecture()
-            .ok_or(TextExecutionError::InvalidInput {
-                description: "Flash-Next tree commit requires a Flash-Next model",
-            })?;
+        let architecture =
+            self.config
+                .qwen4_exp_architecture()
+                .ok_or(TextExecutionError::InvalidInput {
+                    description: "Flash-Next tree commit requires a Flash-Next model",
+                })?;
         let kept_tree_row_offsets: Vec<i32> = kept_rows.iter().map(|&row| row as i32).collect();
         let kept_row_indices = self.runtime.array_from_i32(
             &kept_tree_row_offsets,
@@ -178,12 +178,11 @@ impl Qwen3_5TextModel {
             .ok_or(TextExecutionError::InvalidInput {
                 description: "Flash-Next sparse commit requires Flash-Next layer weights",
             })?;
-        let indexer = flash_next
-            .sparse_attention_indexer
-            .as_ref()
-            .ok_or(TextExecutionError::InvalidInput {
+        let indexer = flash_next.sparse_attention_indexer.as_ref().ok_or(
+            TextExecutionError::InvalidInput {
                 description: "Flash-Next full-attention layer missing sparse indexer weights",
-            })?;
+            },
+        )?;
         let AstroDecoderStateCacheState::AppendOnlyAttention { attention } = layer_model_state
         else {
             return Err(invalid_request_decoder_state(
@@ -239,12 +238,12 @@ impl Qwen3_5TextModel {
         tap_layer_ids: &[i32],
         request_decoder_state: &mut RequestDecoderStateStack,
     ) -> Result<VerifiedFlashNextTreePass, TextExecutionError> {
-        let architecture = self
-            .config
-            .qwen4_exp_architecture()
-            .ok_or(TextExecutionError::InvalidInput {
-                description: "Flash-Next tree pass requires a Flash-Next model",
-            })?;
+        let architecture =
+            self.config
+                .qwen4_exp_architecture()
+                .ok_or(TextExecutionError::InvalidInput {
+                    description: "Flash-Next tree pass requires a Flash-Next model",
+                })?;
         let context_offset =
             i32::try_from(anchor_position).map_err(|_| TextExecutionError::InvalidInput {
                 description: "the anchor position exceeds the MLX int32 range",
@@ -301,17 +300,18 @@ impl Qwen3_5TextModel {
         let mut tap_slots: Vec<Option<MlxArray>> = Vec::new();
         tap_slots.resize_with(tap_layer_ids.len(), Option::default);
         for layer_index in 0..layer_count {
-            let (next_lanes, tree_layer_rows, captured_ngram) = self.forward_flash_next_tree_layer(
-                &lanes,
-                tree_rows,
-                tree,
-                layer_index,
-                tap_layer_ids,
-                &mut tap_slots,
-                pending_ngram_read,
-                request_decoder_state,
-                architecture,
-            )?;
+            let (next_lanes, tree_layer_rows, captured_ngram) = self
+                .forward_flash_next_tree_layer(
+                    &lanes,
+                    tree_rows,
+                    tree,
+                    layer_index,
+                    tap_layer_ids,
+                    &mut tap_slots,
+                    pending_ngram_read,
+                    request_decoder_state,
+                    architecture,
+                )?;
             lanes = next_lanes;
             layer_rows.push(tree_layer_rows);
             if captured_ngram.is_some() {

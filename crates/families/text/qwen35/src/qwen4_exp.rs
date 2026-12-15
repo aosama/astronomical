@@ -28,10 +28,10 @@ pub mod ngram_hashing;
 #[cfg(feature = "direct-mlx")]
 pub mod ngram_layer;
 #[cfg(feature = "direct-mlx")]
-pub mod ngram_tree;
-#[cfg(feature = "direct-mlx")]
 pub mod ngram_table;
 pub mod ngram_table_geometry;
+#[cfg(feature = "direct-mlx")]
+pub mod ngram_tree;
 pub mod persistence;
 #[cfg(feature = "direct-mlx")]
 pub mod request_state;
