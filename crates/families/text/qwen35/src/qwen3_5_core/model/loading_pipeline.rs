@@ -291,79 +291,77 @@ pub struct ModelKernelVerdicts {
     pub gated_delta_kernel: Option<MlxMetalKernel>,
     pub gated_delta_checkpoint_kernel: Option<MlxMetalKernel>,
     pub gdn_decode_prework_kernel: Option<MlxMetalKernel>,
+    pub gdn_tree_prework_kernel: Option<MlxMetalKernel>,
     pub gated_delta_chunkwise_nax_kernels: Option<
         crate::qwen3_5_core::model_math::gated_delta_chunkwise_nax::GatedDeltaChunkwiseNaxKernels,
     >,
 }
 
-/// Loads the three gated-delta-family kernels under their GPU capability
+/// Loads the gated-delta-family kernels under their GPU capability
 /// verdicts, including the demotion logs.
 pub fn load_model_kernel_verdicts(
     runtime: &MlxRuntime,
     config: &Qwen3_5Config,
     performance_attribution: &mut PerformanceAttribution,
 ) -> Result<ModelKernelVerdicts, TextExecutionError> {
-    // The two gated-delta kernels are independent capability families. A
-    // demoted kernel is None and the gated-delta dispatch falls back to
-    // the ops-based public MLX route for the worker's lifetime — the
-    // checkpoint fallback preserves the astro SSD prompt cache boundary contract.
-    let gated_delta_kernel =
-        if kernel_capability::worker_process_kernel_capabilities(runtime, performance_attribution)
-            .is_custom_kernel_supported(crate::kernel_capability::GATED_DELTA_SEQUENCE)
-        {
-            Some(
-                crate::qwen3_5_core::model_math::gated_delta_sequence::qwen3_5_gated_delta_kernel(
-                )?,
-            )
-        } else {
-            tracing::info!(
-                "fused gated-delta kernel demoted to the MLX ops fallback for this worker process"
-            );
-            None
-        };
-    let gated_delta_checkpoint_kernel = if kernel_capability::worker_process_kernel_capabilities(
-        runtime,
-        performance_attribution,
-    )
-    .is_custom_kernel_supported(crate::kernel_capability::GATED_DELTA_BOUNDARY_CHECKPOINT)
-    {
-        Some(
-                crate::qwen3_5_core::model_math::gated_delta_boundary_checkpoints::qwen3_5_gated_delta_checkpoint_kernel(
-                )?,
-            )
-    } else {
-        tracing::info!(
-            "gated-delta checkpoint kernel demoted to the MLX ops fallback for this worker process"
-        );
-        None
-    };
-    // The fused decode prework kernel removes roughly thirteen
-    // launch-bound dispatches per gated-delta layer at decode shapes.
-    let gdn_decode_prework_kernel = if kernel_capability::worker_process_kernel_capabilities(
-        runtime,
-        performance_attribution,
-    )
-    .is_custom_kernel_supported(crate::kernel_capability::GDN_DECODE_PREWORK)
-    {
-        Some(
+    let capabilities =
+        kernel_capability::worker_process_kernel_capabilities(runtime, performance_attribution);
+    let rms_norm_epsilon = f32::from_bits(config.rms_norm_epsilon_bits());
+    let gated_delta_kernel = load_supported_kernel(
+        capabilities,
+        crate::kernel_capability::GATED_DELTA_SEQUENCE,
+        "fused gated-delta kernel demoted to the MLX ops fallback for this worker process",
+        crate::qwen3_5_core::model_math::gated_delta_sequence::qwen3_5_gated_delta_kernel,
+    )?;
+    let gated_delta_checkpoint_kernel = load_supported_kernel(
+        capabilities,
+        crate::kernel_capability::GATED_DELTA_BOUNDARY_CHECKPOINT,
+        "gated-delta checkpoint kernel demoted to the MLX ops fallback for this worker process",
+        crate::qwen3_5_core::model_math::gated_delta_boundary_checkpoints::qwen3_5_gated_delta_checkpoint_kernel,
+    )?;
+    let gdn_decode_prework_kernel = load_supported_kernel(
+        capabilities,
+        crate::kernel_capability::GDN_DECODE_PREWORK,
+        "fused decode prework kernel demoted to the MLX ops fallback for this worker process",
+        || {
             crate::qwen3_5_core::model_math::gdn_decode_prework_kernel::qwen3_5_gdn_decode_prework_kernel(
-                f32::from_bits(config.rms_norm_epsilon_bits()),
-            )?,
-        )
-    } else {
-        tracing::info!(
-            "fused decode prework kernel demoted to the MLX ops fallback for this worker process"
-        );
-        None
-    };
+                rms_norm_epsilon,
+            )
+        },
+    )?;
+    let gdn_tree_prework_kernel = load_supported_kernel(
+        capabilities,
+        crate::kernel_capability::GDN_TREE_PREWORK,
+        "fused tree prework kernel demoted to the MLX ops fallback for this worker process",
+        || {
+            crate::qwen3_5_core::model_math::gdn_tree_prework_kernel::qwen3_5_gdn_tree_prework_kernel(
+                rms_norm_epsilon,
+            )
+        },
+    )?;
     let gated_delta_chunkwise_nax_kernels =
         probe_chunkwise_gated_delta_nax_kernels(runtime, config, gated_delta_kernel.as_ref());
     Ok(ModelKernelVerdicts {
         gated_delta_kernel,
         gated_delta_checkpoint_kernel,
         gdn_decode_prework_kernel,
+        gdn_tree_prework_kernel,
         gated_delta_chunkwise_nax_kernels,
     })
+}
+
+fn load_supported_kernel(
+    capabilities: &kernel_capability::WorkerKernelCapabilities,
+    family: kernel_capability::CustomMetalKernelFamily,
+    demotion_message: &str,
+    declare_kernel: impl FnOnce() -> Result<MlxMetalKernel, runtime_integration::MlxRuntimeError>,
+) -> Result<Option<MlxMetalKernel>, TextExecutionError> {
+    if capabilities.is_custom_kernel_supported(family) {
+        Ok(Some(declare_kernel()?))
+    } else {
+        tracing::info!("{demotion_message}");
+        Ok(None)
+    }
 }
 
 fn probe_chunkwise_gated_delta_nax_kernels(

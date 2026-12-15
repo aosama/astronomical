@@ -302,7 +302,7 @@ async fn compare_compiled_decay_with_composed_chain() {
     assert_bitwise_equal(&runtime, &compiled, &composed, "decays");
 }
 
-async fn prepare_runtime_and_kernel() -> (
+pub(super) async fn prepare_runtime_and_kernel() -> (
     MlxRuntime,
     MlxCompiledElementwiseGraphs,
     mlx_bridge::MlxMetalKernel,
@@ -405,7 +405,7 @@ struct ComposedPreworkReference {
     next_convolution_state: MlxArray,
 }
 
-fn slice_reshape(
+pub(super) fn slice_reshape(
     runtime: &MlxRuntime,
     activated: &MlxArray,
     channel_start: i32,
@@ -427,7 +427,7 @@ fn slice_reshape(
         .expect("the activated slice should reshape to heads")
 }
 
-fn normalized_and_scaled(
+pub(super) fn normalized_and_scaled(
     runtime: &MlxRuntime,
     head_values: &MlxArray,
     scale: &MlxArray,
@@ -442,7 +442,7 @@ fn normalized_and_scaled(
 
 /// The bf16 scalar the production model bakes from the head dimension —
 /// shared by both paths so the comparison cannot diverge on scale bits.
-fn scale_array(runtime: &MlxRuntime, scale_divisor: f32, dtype: MlxDtype) -> MlxArray {
+pub(super) fn scale_array(runtime: &MlxRuntime, scale_divisor: f32, dtype: MlxDtype) -> MlxArray {
     runtime
         .astype(
             &runtime
@@ -489,7 +489,12 @@ fn collect_bitwise_mismatches(
 
 /// bf16/fp16 payloads convert to f32 losslessly, so f32 vector equality is
 /// bitwise equality of the low-precision payload.
-fn assert_bitwise_equal(runtime: &MlxRuntime, fused: &MlxArray, composed: &MlxArray, label: &str) {
+pub(super) fn assert_bitwise_equal(
+    runtime: &MlxRuntime,
+    fused: &MlxArray,
+    composed: &MlxArray,
+    label: &str,
+) {
     assert_eq!(
         fused.shape(),
         composed.shape(),
@@ -659,14 +664,14 @@ async fn should_match_the_composed_path_bit_for_bit_on_inputs_far_from_zero() {
 }
 
 /// Pseudo-random bf16 arrays from one xorshift state, so a failure repeats.
-struct SweptInputs<'sweep> {
-    runtime: &'sweep MlxRuntime,
-    generator_state: &'sweep mut u64,
+pub(super) struct SweptInputs<'sweep> {
+    pub(super) runtime: &'sweep MlxRuntime,
+    pub(super) generator_state: &'sweep mut u64,
 }
 
 impl SweptInputs<'_> {
     /// Values spread evenly over `-magnitude..magnitude`.
-    fn array(&mut self, shape: &[i32], magnitude: f32) -> MlxArray {
+    pub(super) fn array(&mut self, shape: &[i32], magnitude: f32) -> MlxArray {
         let mut element_count = 1_usize;
         for dimension in shape {
             element_count *= *dimension as usize;

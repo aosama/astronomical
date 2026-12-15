@@ -44,4 +44,6 @@ mod sorted_expert_token_rows_verdict;
 #[cfg(feature = "performance-measurement")]
 mod ternary_prompt_projection_verdict;
 #[cfg(feature = "performance-measurement")]
+mod tree_gdn_prework_verdict;
+#[cfg(feature = "performance-measurement")]
 mod verdict_text;

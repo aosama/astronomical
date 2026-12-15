@@ -136,23 +136,27 @@ fn patterned_rank_four(
         .map_err(MlxRuntimeError::from)
 }
 
-fn float32_values(runtime: &MlxRuntime, array: &MlxArray) -> Result<Vec<f32>, MlxRuntimeError> {
+pub(super) fn float32_values(
+    runtime: &MlxRuntime,
+    array: &MlxArray,
+) -> Result<Vec<f32>, MlxRuntimeError> {
     runtime
         .astype(array, MlxDtype::Float32)
         .and_then(|float32_array| float32_array.to_vec_f32())
         .map_err(MlxRuntimeError::from)
 }
 
-fn execution_error(error: MlxRuntimeError) -> KernelCapabilityError {
+pub(super) fn execution_error(error: MlxRuntimeError) -> KernelCapabilityError {
     KernelCapabilityError::Execution {
         description: error.to_string(),
     }
 }
 
-fn assert_probe_close(
+pub(super) fn assert_probe_values_match(
     probe_values: &[f32],
     reference_values: &[f32],
     description: &str,
+    values_match: fn(f32, f32) -> bool,
 ) -> Result<(), KernelCapabilityError> {
     if probe_values.len() != reference_values.len() {
         return Err(KernelCapabilityError::OutputMismatch {
@@ -166,15 +170,34 @@ fn assert_probe_close(
     for (value_index, (probe_value, reference_value)) in
         probe_values.iter().zip(reference_values.iter()).enumerate()
     {
-        if (probe_value - reference_value).abs() > PROBE_PARITY_TOLERANCE {
+        if !values_match(*probe_value, *reference_value) {
             return Err(KernelCapabilityError::OutputMismatch {
                 description: format!(
-                    "{description} value {value_index} read {probe_value:.6} but the reference read {reference_value:.6}"
+                    "{description} value {value_index} read {probe_value:.6} ({:#x}) but the reference read {reference_value:.6} ({:#x})",
+                    probe_value.to_bits(),
+                    reference_value.to_bits()
                 ),
             });
         }
     }
     Ok(())
+}
+
+fn within_probe_tolerance(probe_value: f32, reference_value: f32) -> bool {
+    (probe_value - reference_value).abs() <= PROBE_PARITY_TOLERANCE
+}
+
+fn assert_probe_close(
+    probe_values: &[f32],
+    reference_values: &[f32],
+    description: &str,
+) -> Result<(), KernelCapabilityError> {
+    assert_probe_values_match(
+        probe_values,
+        reference_values,
+        description,
+        within_probe_tolerance,
+    )
 }
 
 pub struct GatedDeltaSequenceProbe<'runtime> {
@@ -330,22 +353,24 @@ impl CustomMetalKernelProbe for GatedDeltaBoundaryCheckpointProbe<'_> {
 /// value head, the required 128 head dimension, a single decode row, and the
 /// three-row rolling window. The channel layout is the production
 /// `two key head blocks plus one value head block`.
-const PREWORK_PROBE_KEY_HEAD_COUNT: i32 = 1;
-const PREWORK_PROBE_VALUE_HEAD_COUNT: i32 = 1;
-const PREWORK_PROBE_HEAD_DIMENSION: i32 = 128;
+pub(super) const PREWORK_PROBE_KEY_HEAD_COUNT: i32 = 1;
+pub(super) const PREWORK_PROBE_VALUE_HEAD_COUNT: i32 = 1;
+pub(super) const PREWORK_PROBE_HEAD_DIMENSION: i32 = 128;
 const PREWORK_PROBE_TOKEN_COUNT: i32 = 1;
-const PREWORK_PROBE_KEPT_STATE_ROW_COUNT: i32 = 3;
-const PREWORK_PROBE_RMS_NORM_EPSILON: f32 = 1e-6;
+pub(super) const PREWORK_PROBE_KEPT_STATE_ROW_COUNT: i32 = 3;
+pub(super) const PREWORK_PROBE_RMS_NORM_EPSILON: f32 = 1e-6;
 
-struct PreworkProbeArrays {
-    mixed_queries_keys_values: MlxArray,
-    convolution_state: MlxArray,
-    convolution_weight: MlxArray,
-    query_scale: MlxArray,
-    key_scale: MlxArray,
+pub(super) struct PreworkProbeArrays {
+    pub(super) mixed_queries_keys_values: MlxArray,
+    pub(super) convolution_state: MlxArray,
+    pub(super) convolution_weight: MlxArray,
+    pub(super) query_scale: MlxArray,
+    pub(super) key_scale: MlxArray,
 }
 
-fn prework_probe_arrays(runtime: &MlxRuntime) -> Result<PreworkProbeArrays, MlxRuntimeError> {
+pub(super) fn prework_probe_arrays(
+    runtime: &MlxRuntime,
+) -> Result<PreworkProbeArrays, MlxRuntimeError> {
     let key_block = PREWORK_PROBE_KEY_HEAD_COUNT * PREWORK_PROBE_HEAD_DIMENSION;
     let convolution_dimension =
         2 * key_block + PREWORK_PROBE_VALUE_HEAD_COUNT * PREWORK_PROBE_HEAD_DIMENSION;
@@ -391,6 +416,70 @@ fn scale_scalar(runtime: &MlxRuntime, scale_divisor: f32) -> Result<MlxArray, Ml
         .map_err(MlxRuntimeError::from)
 }
 
+/// Splits activated `[1, row_count, C]` channels into Q, K, V heads and applies
+/// the ones-weight RMS normalizations and scalar scales for both decode and
+/// draft-tree prework probes.
+pub(super) fn split_and_normalize_prework_probe_heads(
+    runtime: &MlxRuntime,
+    activated: &MlxArray,
+    row_count: i32,
+    probe_arrays: &PreworkProbeArrays,
+) -> Result<(MlxArray, MlxArray, MlxArray), MlxRuntimeError> {
+    let key_block = PREWORK_PROBE_KEY_HEAD_COUNT * PREWORK_PROBE_HEAD_DIMENSION;
+    let convolution_dimension =
+        2 * key_block + PREWORK_PROBE_VALUE_HEAD_COUNT * PREWORK_PROBE_HEAD_DIMENSION;
+    let queries = slice_probe_head_block(
+        runtime,
+        activated,
+        0,
+        key_block,
+        row_count,
+        PREWORK_PROBE_KEY_HEAD_COUNT,
+    )?;
+    let keys = slice_probe_head_block(
+        runtime,
+        activated,
+        key_block,
+        2 * key_block,
+        row_count,
+        PREWORK_PROBE_KEY_HEAD_COUNT,
+    )?;
+    let values = slice_probe_head_block(
+        runtime,
+        activated,
+        2 * key_block,
+        convolution_dimension,
+        row_count,
+        PREWORK_PROBE_VALUE_HEAD_COUNT,
+    )?;
+    let normalized_queries =
+        runtime.rms_norm_without_weight(&queries, PREWORK_PROBE_RMS_NORM_EPSILON)?;
+    let normalized_keys = runtime.rms_norm_without_weight(&keys, PREWORK_PROBE_RMS_NORM_EPSILON)?;
+    let scaled_queries = runtime.multiply(&normalized_queries, &probe_arrays.query_scale)?;
+    let scaled_keys = runtime.multiply(&normalized_keys, &probe_arrays.key_scale)?;
+    Ok((scaled_queries, scaled_keys, values))
+}
+
+fn slice_probe_head_block(
+    runtime: &MlxRuntime,
+    activated: &MlxArray,
+    channel_start: i32,
+    channel_stop: i32,
+    row_count: i32,
+    head_count: i32,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let sliced = runtime.slice(
+        activated,
+        &[0, 0, channel_start],
+        &[1, row_count, channel_stop],
+        &[1, 1, 1],
+    )?;
+    Ok(runtime.reshape(
+        &sliced,
+        &[1, row_count, head_count, PREWORK_PROBE_HEAD_DIMENSION],
+    )?)
+}
+
 /// The composed public-MLX prework reference for the probe: rolling concat,
 /// depthwise conv1d, SiLU, q/k/v split, ones-weight RMS norms, and the two
 /// scalar scales — the exact production fallback the fused kernel replaces.
@@ -417,56 +506,12 @@ fn composed_prework_probe_reference(
         convolution_dimension,
     )?;
     let activated = runtime.silu(&convolution_output)?;
-    let slice_queries = runtime.slice(
+    let (scaled_queries, scaled_keys, values) = split_and_normalize_prework_probe_heads(
+        runtime,
         &activated,
-        &[0, 0, 0],
-        &[1, PREWORK_PROBE_TOKEN_COUNT, key_block],
-        &[1, 1, 1],
+        PREWORK_PROBE_TOKEN_COUNT,
+        probe_arrays,
     )?;
-    let queries = runtime.reshape(
-        &slice_queries,
-        &[
-            1,
-            PREWORK_PROBE_TOKEN_COUNT,
-            PREWORK_PROBE_KEY_HEAD_COUNT,
-            PREWORK_PROBE_HEAD_DIMENSION,
-        ],
-    )?;
-    let slice_keys = runtime.slice(
-        &activated,
-        &[0, 0, key_block],
-        &[1, PREWORK_PROBE_TOKEN_COUNT, 2 * key_block],
-        &[1, 1, 1],
-    )?;
-    let keys = runtime.reshape(
-        &slice_keys,
-        &[
-            1,
-            PREWORK_PROBE_TOKEN_COUNT,
-            PREWORK_PROBE_KEY_HEAD_COUNT,
-            PREWORK_PROBE_HEAD_DIMENSION,
-        ],
-    )?;
-    let slice_values = runtime.slice(
-        &activated,
-        &[0, 0, 2 * key_block],
-        &[1, PREWORK_PROBE_TOKEN_COUNT, convolution_dimension],
-        &[1, 1, 1],
-    )?;
-    let values = runtime.reshape(
-        &slice_values,
-        &[
-            1,
-            PREWORK_PROBE_TOKEN_COUNT,
-            PREWORK_PROBE_VALUE_HEAD_COUNT,
-            PREWORK_PROBE_HEAD_DIMENSION,
-        ],
-    )?;
-    let normalized_queries =
-        runtime.rms_norm_without_weight(&queries, PREWORK_PROBE_RMS_NORM_EPSILON)?;
-    let normalized_keys = runtime.rms_norm_without_weight(&keys, PREWORK_PROBE_RMS_NORM_EPSILON)?;
-    let scaled_queries = runtime.multiply(&normalized_queries, &probe_arrays.query_scale)?;
-    let scaled_keys = runtime.multiply(&normalized_keys, &probe_arrays.key_scale)?;
     let next_convolution_state = runtime.slice(
         &concatenated,
         &[0, PREWORK_PROBE_TOKEN_COUNT, 0],
