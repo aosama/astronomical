@@ -51,6 +51,11 @@ const SUPPORTED_ACTIVATION_DTYPES: [MlxDtype; 1] = [MlxDtype::BFloat16];
 /// conv1d, SiLU, split, two RMS norms and two scales, about six passes over
 /// the span's 40 MiB of mixed q/k/v.
 const MAX_FUSED_TOKEN_COUNT: i32 = 16_384;
+/// Minimum sequence length that switches from 1-row-per-threadgroup decode
+/// dispatch to 32-row sliding-window prefill tiling (eliminates ~3.66x
+/// redundant `mixed_qkv` DRAM reads and 32x redundant `conv_weight` loads).
+const PREFILL_TILE_MIN_TOKENS: i32 = 32;
+const PREFILL_TILE_ROWS: i32 = 32;
 
 const PREWORK_OPERATION: &str = "apply the fused Qwen3.5 gated-delta decode prework";
 
@@ -108,6 +113,7 @@ pub fn qwen3_5_gdn_decode_prework(
         values_shape,
         next_convolution_state_shape,
     ] = prework_output_shapes(&shape, key_head_count, value_head_count, head_dimension);
+    let tile_rows = prework_tile_rows(shape.token_count);
     let outputs = runtime.apply_metal_kernel(
         prework_kernel,
         &[
@@ -130,7 +136,7 @@ pub fn qwen3_5_gdn_decode_prework(
             value_head_count,
             head_dimension,
             shape.convolution_dimension,
-            shape.token_count,
+            tile_rows,
             activation_dtype,
         ),
     )?;
@@ -173,16 +179,26 @@ fn prework_output_shapes(
     ]
 }
 
-/// One threadgroup per (token row, logical head), where the logical heads are
-/// the query heads, the key heads, then the value heads.
+const fn prework_tile_rows(token_count: i32) -> i32 {
+    if token_count >= PREFILL_TILE_MIN_TOKENS {
+        PREFILL_TILE_ROWS
+    } else {
+        1
+    }
+}
+
+/// One threadgroup per (token tile, logical head), where decode/verify uses
+/// one token per tile (`TILE_ROWS = 1`) and prefill sweeps 32 tokens per tile.
 fn prework_launch_grid(
     shape: &PreworkShape,
     key_head_count: i32,
     value_head_count: i32,
 ) -> [i32; 3] {
+    let tile_rows = prework_tile_rows(shape.token_count);
+    let tile_count = (shape.token_count + tile_rows - 1) / tile_rows;
     [
         LANE_COUNT,
-        shape.batch_size * shape.token_count,
+        shape.batch_size * tile_count,
         2 * key_head_count + value_head_count,
     ]
 }
@@ -444,7 +460,7 @@ fn prework_template_arguments(
     value_head_count: i32,
     head_dimension: i32,
     convolution_dimension: i32,
-    token_count: i32,
+    tile_rows: i32,
     activation_dtype: MlxDtype,
 ) -> Vec<MlxMetalKernelTemplateArgument> {
     let mut arguments = common_prework_template_arguments(
@@ -455,8 +471,8 @@ fn prework_template_arguments(
         activation_dtype,
     );
     arguments.push(model_primitives::metal_kernel_template::integer(
-        "S",
-        token_count,
+        "TILE_ROWS",
+        tile_rows,
     ));
     arguments
 }

@@ -78,6 +78,25 @@ fn should_launch_a_single_row_for_a_one_token_decode_step() {
 }
 
 #[test]
+fn should_tile_prefill_spans_into_thirty_two_row_sliding_window_blocks() {
+    let below_threshold_grid =
+        prework_launch_grid(&decode_step_shape(31), KEY_HEAD_COUNT, VALUE_HEAD_COUNT);
+    let exact_threshold_grid =
+        prework_launch_grid(&decode_step_shape(32), KEY_HEAD_COUNT, VALUE_HEAD_COUNT);
+    let aligned_grid =
+        prework_launch_grid(&decode_step_shape(2048), KEY_HEAD_COUNT, VALUE_HEAD_COUNT);
+    let tail_grid = prework_launch_grid(&decode_step_shape(2050), KEY_HEAD_COUNT, VALUE_HEAD_COUNT);
+    let max_span_grid =
+        prework_launch_grid(&decode_step_shape(16_384), KEY_HEAD_COUNT, VALUE_HEAD_COUNT);
+
+    assert_eq!(below_threshold_grid[1], 31);
+    assert_eq!(exact_threshold_grid[1], 1);
+    assert_eq!(aligned_grid[1], 64);
+    assert_eq!(tail_grid[1], 65);
+    assert_eq!(max_span_grid[1], 512);
+}
+
+#[test]
 fn should_name_the_queries_as_the_missing_output_when_the_kernel_returned_nothing() {
     let Err(unpack_error) = unpack_prework_outputs(Vec::new()) else {
         panic!("an empty kernel return must not unpack");

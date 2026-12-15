@@ -24,6 +24,7 @@
 // @template D int
 // @template COMPRESS int
 // @template SPLIT_K int
+// @compile-with T=bfloat16_t GQA_RATIO=8 D=256 COMPRESS=4 SPLIT_K=32
 // @compile-with T=bfloat16_t GQA_RATIO=8 D=256 COMPRESS=4 SPLIT_K=16
 // @compile-with T=bfloat16_t GQA_RATIO=2 D=64 COMPRESS=4 SPLIT_K=4
 // @compile-with T=bfloat16_t GQA_RATIO=2 D=64 COMPRESS=1 SPLIT_K=4
@@ -81,7 +82,7 @@
     const uint block_start = metal::min(split_index * blocks_per_split, kept_block_count);
     const uint block_end = metal::min(block_start + blocks_per_split, kept_block_count);
     const uint owned_blocks = block_end - block_start;
-    const int complete_count = complete_counts[query_index];
+    const int complete_count = metal::max(0, complete_counts[query_index]);
     const uint kv_head_vecs = kv_head * capacity * D_VECS;
     const uint kept_row_base = query_index * kept_block_count;
 
@@ -100,7 +101,7 @@
             kv_vec_base = kv_head_vecs + uint(tail_start) * D_VECS;
         } else {
             const uint block_id = kept_blocks[kept_row_base + block_start + step];
-            if (int(block_id) >= complete_count) {
+            if (block_id >= uint(complete_count)) {
                 continue;
             }
             kv_vec_base = kv_head_vecs + block_id * TILE_VECS;

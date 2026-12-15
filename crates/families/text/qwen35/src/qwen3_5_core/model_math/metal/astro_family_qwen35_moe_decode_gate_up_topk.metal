@@ -10,7 +10,7 @@
 // Attribution: adapted from oMLX `qwen35_moe_routed_decode.py` (Apache-2.0) and
 // Apple MLX `quantized.h` (MIT).
 //
-// @header astro_family_qwen35_moe_decode_qmv.h
+// @header astro_family_qwen35_moe_decode_qmv.h astro_family_qwen35_moe_decode_shared_tile.h
 // @input x T
 // @input rg_w uint32_t
 // @input rg_s T
@@ -61,8 +61,9 @@
     constexpr int ROWS = NSG * RPS;
     constexpr int YW = TOPK * NI + NS + 1;
     constexpr int SHARED_BLOCKS_ONE_ROW = NS / ROWS;
-    constexpr bool SHARE_MULTI_M = (M > 1) && (M <= 4);
-    constexpr int SHARED_TGS = SHARE_MULTI_M ? SHARED_BLOCKS_ONE_ROW : (M * SHARED_BLOCKS_ONE_ROW);
+    constexpr int SHARE_TILE = astro_shared_expert_row_tile(M);
+    constexpr int SHARE_ROW_TILES = M / SHARE_TILE;
+    constexpr int SHARED_TGS = SHARE_ROW_TILES * SHARED_BLOCKS_ONE_ROW;
     const int tg_id = int(threadgroup_position_in_grid.y);
 
     if (tg_id < M) {
@@ -90,37 +91,9 @@
         return;
     }
     if (tg_id < M + SHARED_TGS) {
-        if constexpr (SHARE_MULTI_M) {
-            const int sb = tg_id - M;
-            const int out_row = sb * ROWS + int(simd_gid) * RPS;
-            float result_m[M][2 * RPS];
-            astro_qmv_rows_multi_m<T, BITS_S, GS_S, FAST_S, K, RPS, RPS, M>(
-                (const device uint8_t*)sg_w, sg_s, sg_b, size_t(out_row),
-                (const device uint8_t*)su_w, su_s, su_b, size_t(out_row),
-                x, simd_lid, result_m
-            );
-            for (int m = 0; m < M; ++m) {
-                astro_swiglu_store<T, RPS>(
-                    result_m[m],
-                    y + size_t(m) * size_t(YW) + size_t(TOPK * NI + out_row),
-                    simd_lid
-                );
-            }
-        } else {
-            const int sb = tg_id - M;
-            const int window_row = sb % M;
-            const int block_index = sb / M;
-            const int out_row = block_index * ROWS + int(simd_gid) * RPS;
-            const device T* x_row = x + size_t(window_row) * size_t(K);
-            device T* y_row = y + size_t(window_row) * size_t(YW);
-            float result[2 * RPS];
-            astro_qmv_rows<T, BITS_S, GS_S, FAST_S, K, RPS, RPS>(
-                (const device uint8_t*)sg_w, sg_s, sg_b, size_t(out_row),
-                (const device uint8_t*)su_w, su_s, su_b, size_t(out_row),
-                x_row, simd_lid, result
-            );
-            astro_swiglu_store<T, RPS>(result, y_row + size_t(TOPK * NI + out_row), simd_lid);
-        }
+        astro_shared_expert_gate_up_swiglu<T, BITS_S, GS_S, FAST_S, K, NI, NS, TOPK, M, NSG, RPS>(
+            x, sg_w, sg_s, sg_b, su_w, su_s, su_b, y, tg_id - M, simd_gid, simd_lid
+        );
         return;
     }
     const int rb = tg_id - (M + SHARED_TGS);

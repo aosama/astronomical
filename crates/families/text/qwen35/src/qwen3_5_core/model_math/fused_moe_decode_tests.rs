@@ -1,6 +1,106 @@
 //! Unit and GPU bit-exactness proof for the fused 1..16-row MoE decode kernels.
 
+use super::super::fused_moe_decode_plan::shared_expert_row_tile;
 use super::uses_mlx_qmv_fast_layout;
+
+#[test]
+fn should_select_exact_shared_expert_row_tile_for_all_decode_and_verify_widths() {
+    assert_eq!(shared_expert_row_tile(-1), 1);
+    assert_eq!(shared_expert_row_tile(0), 1);
+    assert_eq!(shared_expert_row_tile(1), 1);
+    assert_eq!(shared_expert_row_tile(2), 2);
+    assert_eq!(shared_expert_row_tile(3), 3);
+    assert_eq!(shared_expert_row_tile(4), 4);
+    assert_eq!(shared_expert_row_tile(5), 1);
+    assert_eq!(shared_expert_row_tile(6), 3);
+    assert_eq!(shared_expert_row_tile(7), 1);
+    assert_eq!(shared_expert_row_tile(8), 4);
+    assert_eq!(shared_expert_row_tile(9), 3);
+    assert_eq!(shared_expert_row_tile(10), 2);
+    assert_eq!(shared_expert_row_tile(11), 1);
+    assert_eq!(shared_expert_row_tile(12), 4);
+    assert_eq!(shared_expert_row_tile(13), 1);
+    assert_eq!(shared_expert_row_tile(14), 2);
+    assert_eq!(shared_expert_row_tile(15), 3);
+    assert_eq!(shared_expert_row_tile(16), 4);
+}
+
+fn assert_batched_moe_matches_single_row(
+    runtime: &runtime_integration::MlxRuntime,
+    kernels: &super::FusedMoeDecodeKernels,
+    moe_weights: &super::Qwen3_5MoEFeedForwardWeights,
+    views: &super::FusedMoeSingleExpertViews,
+    row_count: i32,
+) {
+    use super::super::fused_moe_decode_proof::deterministic_bf16;
+
+    let hidden_states =
+        deterministic_bf16(runtime, &[1, row_count, 512], 509 + row_count as u32, 0.5).unwrap();
+    let batched = kernels
+        .forward_resident_layer(runtime, &hidden_states, moe_weights, views, 128, 8, true)
+        .unwrap()
+        .expect("batched forward applies");
+    let batched_f32 = runtime
+        .astype(&batched.output, mlx_bridge::MlxDtype::Float32)
+        .unwrap();
+    runtime.evaluate_arrays(&[&batched_f32]).unwrap();
+    let batched_values = batched_f32.to_vec_f32().unwrap();
+    for row_index in 0..row_count {
+        let single_hidden = runtime
+            .slice(
+                &hidden_states,
+                &[0, row_index, 0],
+                &[1, row_index + 1, 512],
+                &[1, 1, 1],
+            )
+            .unwrap();
+        let single = kernels
+            .forward_resident_layer(runtime, &single_hidden, moe_weights, views, 128, 8, true)
+            .unwrap()
+            .expect("single-row forward applies");
+        let single_f32 = runtime
+            .astype(&single.output, mlx_bridge::MlxDtype::Float32)
+            .unwrap();
+        runtime.evaluate_arrays(&[&single_f32]).unwrap();
+        let row_start = (row_index as usize) * 512;
+        let max_diff = batched_values[row_start..row_start + 512]
+            .iter()
+            .zip(single_f32.to_vec_f32().unwrap().iter())
+            .map(|(batched_value, single_value)| (batched_value - single_value).abs())
+            .fold(0.0_f32, f32::max);
+        // `M = 1` uses `RPS = 2` in `down_combine` whereas `M > 1` uses
+        // `RPS = 4` (and `gate_up_topk` vs `softmax_topk + gate_up`), allowing
+        // small bf16 rounding differences well within `1e-2`.
+        assert!(
+            max_diff <= 1e-2,
+            "row_count={row_count} row={row_index} max_diff={max_diff} exceeded tolerance"
+        );
+    }
+}
+
+#[test]
+#[serial_test::file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_match_single_row_fused_moe_for_five_six_and_eight_row_shared_expert_on_gpu() {
+    use super::super::fused_moe_decode_proof::build_synthetic_moe_layer_for_tests;
+    use super::{FusedMoeDecodeKernels, build_single_expert_views};
+
+    let runtime = runtime_integration::MlxRuntime::initialize(
+        runtime_integration::MlxMemoryLimits::new(2 * 1_073_741_824, 256 * 1024 * 1024).unwrap(),
+    )
+    .expect("MLX runtime initializes");
+    let kernels = FusedMoeDecodeKernels::declare().unwrap();
+    let (moe_weights, routed_gate, routed_up, routed_down) =
+        build_synthetic_moe_layer_for_tests(&runtime).unwrap();
+    let views = build_single_expert_views(&runtime, &routed_gate, &routed_up, &routed_down)
+        .unwrap()
+        .expect("synthetic views build");
+
+    // Covers odd `M = 5` (single-row fallback) and tiled `M = 6` (2x3) and `M = 8` (2x4).
+    for row_count in [5_i32, 6_i32, 8_i32] {
+        assert_batched_moe_matches_single_row(&runtime, &kernels, &moe_weights, &views, row_count);
+    }
+}
 
 #[test]
 fn should_classify_mlx_qmv_fast_layout_for_qwen4_and_flash_next_shapes() {
@@ -12,9 +112,14 @@ fn should_classify_mlx_qmv_fast_layout_for_qwen4_and_flash_next_shapes() {
     // Flash-Next: K=640 for down_proj is not divisible by 512 (4-bit) or 256 (8-bit) -> general qmv
     assert!(uses_mlx_qmv_fast_layout(2560, 640, 4, true));
     assert!(!uses_mlx_qmv_fast_layout(640, 2560, 4, true));
-    // Boundary: gathered requires N % 8 == 0, non-gathered allows N = 1
+    // Boundary: gathered requires N % 8 == 0, non-gathered allows N = 1; invalid bits return false
     assert!(!uses_mlx_qmv_fast_layout(2048, 4, 4, true));
     assert!(uses_mlx_qmv_fast_layout(2048, 4, 4, false));
+    assert!(uses_mlx_qmv_fast_layout(2048, 8, 3, true));
+    assert!(uses_mlx_qmv_fast_layout(2048, 8, 5, true));
+    assert!(uses_mlx_qmv_fast_layout(2048, 8, 6, true));
+    assert!(!uses_mlx_qmv_fast_layout(2048, 8, 0, true));
+    assert!(!uses_mlx_qmv_fast_layout(0, 8, 4, true));
 }
 
 #[test]

@@ -2,10 +2,27 @@ use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::file_serial;
 
-use super::{SparseAttentionKernels, SparseBlockSdpaInputs, should_use_in_place_sparse_attention};
+use super::{
+    DEFAULT_SPLIT_K, SMALL_KEPT_SPLIT_K, SparseAttentionKernels, SparseBlockSdpaInputs,
+    WIDE_KEPT_SPLIT_K, should_use_in_place_sparse_attention, split_k_for_kept_blocks,
+};
 use crate::qwen4_exp::sparse_attention_proof::{
     deterministic_proof_bf16, float_arrays_agree, proven_sparse_attention_kernels,
 };
+
+#[test]
+fn should_select_adaptive_split_k_for_decode_and_verify_widths() {
+    // Narrow decode (Q <= 2) uses WIDE_KEPT_SPLIT_K=32 at kept_blocks >= 128.
+    assert_eq!(split_k_for_kept_blocks(512, 1), WIDE_KEPT_SPLIT_K);
+    assert_eq!(split_k_for_kept_blocks(128, 2), WIDE_KEPT_SPLIT_K);
+    assert_eq!(split_k_for_kept_blocks(127, 1), DEFAULT_SPLIT_K);
+    // Wider verify (Q >= 3) stays at DEFAULT_SPLIT_K=16 to avoid reduce overhead.
+    assert_eq!(split_k_for_kept_blocks(512, 3), DEFAULT_SPLIT_K);
+    assert_eq!(split_k_for_kept_blocks(32, 3), DEFAULT_SPLIT_K);
+    // Small kept counts fall back to SMALL_KEPT_SPLIT_K=4.
+    assert_eq!(split_k_for_kept_blocks(31, 1), SMALL_KEPT_SPLIT_K);
+    assert_eq!(split_k_for_kept_blocks(4, 3), SMALL_KEPT_SPLIT_K);
+}
 
 fn test_runtime() -> MlxRuntime {
     let limits = MlxMemoryLimits::new(2 * 1_073_741_824, 256 * 1_048_576).expect("valid limits");
@@ -389,4 +406,133 @@ fn should_match_contiguous_and_paged_sparse_sdpa_bit_exact_at_qwen4_serving_vec4
         float_arrays_agree(&paged_f32, &contiguous_f32, 0.0).unwrap(),
         "paged and contiguous D=256 VEC_W=4 SPLIT_K=16 sparse SDPA must match bit-exact (0.00e0)"
     );
+}
+
+fn assert_contiguous_matches_paged_sdpa(
+    runtime: &MlxRuntime,
+    kernels: &SparseAttentionKernels,
+    inputs: &SparseBlockSdpaInputs<'_>,
+    complete_blocks: i32,
+    tail_count: i32,
+) {
+    use super::super::sparse_attention_paged_kernels::PagedSparseBlockSdpaInputs;
+
+    let key_shape = inputs.key_slab.shape();
+    let (kv_heads, head_dimension) = (key_shape[1], key_shape[3]);
+    let contiguous = kernels
+        .sparse_block_sdpa(runtime, inputs)
+        .unwrap()
+        .expect("contiguous sparse SDPA runs");
+    let (key_pool, tail_key_slab) = pack_identity_paged_pool(
+        runtime,
+        inputs.key_slab,
+        kv_heads,
+        complete_blocks,
+        inputs.compress_ratio,
+        head_dimension,
+    );
+    let (value_pool, tail_value_slab) = pack_identity_paged_pool(
+        runtime,
+        inputs.value_slab,
+        kv_heads,
+        complete_blocks,
+        inputs.compress_ratio,
+        head_dimension,
+    );
+    let tail_counts = runtime.array_from_i32(&[tail_count], &[1]).unwrap();
+    let tail_offsets = runtime.array_from_i32(&[0], &[1]).unwrap();
+    let paged = kernels
+        .sparse_block_sdpa_paged(
+            runtime,
+            &PagedSparseBlockSdpaInputs {
+                queries: inputs.queries,
+                key_pool: &key_pool,
+                value_pool: &value_pool,
+                tail_key_slab: &tail_key_slab,
+                tail_value_slab: &tail_value_slab,
+                kept_physical_slots: inputs.kept_blocks,
+                tail_counts: &tail_counts,
+                tail_offsets: &tail_offsets,
+                attention_scale: inputs.attention_scale,
+            },
+        )
+        .unwrap()
+        .expect("paged sparse SDPA runs");
+    let contiguous_f32 = runtime.astype(&contiguous, MlxDtype::Float32).unwrap();
+    let paged_f32 = runtime.astype(&paged, MlxDtype::Float32).unwrap();
+    runtime
+        .evaluate_arrays(&[&contiguous_f32, &paged_f32])
+        .unwrap();
+    assert!(
+        float_arrays_agree(&paged_f32, &contiguous_f32, 0.0).unwrap(),
+        "paged and contiguous sparse SDPA must match bit-exact (0.00e0)"
+    );
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_match_contiguous_and_paged_sparse_sdpa_bit_exact_for_wide_split_k_32() {
+    let runtime = test_runtime();
+    let kernels = SparseAttentionKernels::declare().expect("kernels declare");
+    // Q = 1 with 129 kept blocks exercises WIDE_KEPT_SPLIT_K = 32 (uneven splits).
+    let (kv_heads, complete_blocks, compress_ratio, head_dimension) =
+        (2_i32, 132_i32, 4_i32, 256_i32);
+    let capacity = complete_blocks * compress_ratio + 2;
+    let queries = deterministic_proof_bf16(&runtime, &[1, 16, 1, head_dimension], 0.3).unwrap();
+    let key_slab =
+        deterministic_proof_bf16(&runtime, &[1, kv_heads, capacity, head_dimension], 1.1).unwrap();
+    let value_slab =
+        deterministic_proof_bf16(&runtime, &[1, kv_heads, capacity, head_dimension], 2.3).unwrap();
+    let kept_ids: Vec<i32> = (0..129).map(|block_index| 131 - block_index).collect();
+    let kept_blocks = runtime
+        .astype(
+            &runtime.array_from_i32(&kept_ids, &[1, 1, 129]).unwrap(),
+            MlxDtype::UInt32,
+        )
+        .unwrap();
+    let query_ends = runtime.array_from_i32(&[capacity], &[1]).unwrap();
+    let complete_counts = runtime.array_from_i32(&[complete_blocks], &[1]).unwrap();
+    let inputs = SparseBlockSdpaInputs {
+        queries: &queries,
+        key_slab: &key_slab,
+        value_slab: &value_slab,
+        kept_blocks: &kept_blocks,
+        query_ends: &query_ends,
+        complete_counts: &complete_counts,
+        compress_ratio,
+        attention_scale: (head_dimension as f32).sqrt().recip(),
+    };
+    assert_contiguous_matches_paged_sdpa(&runtime, &kernels, &inputs, complete_blocks, 2);
+}
+
+#[test]
+#[file_serial]
+fn should_reject_zero_kv_heads_in_paged_sparse_sdpa_without_panicking() {
+    use super::super::sparse_attention_paged_kernels::PagedSparseBlockSdpaInputs;
+
+    let runtime = test_runtime();
+    let kernels = SparseAttentionKernels::declare().expect("kernels declare");
+    let queries = runtime.zeros(&[1, 16, 1, 64], MlxDtype::BFloat16).unwrap();
+    let empty_pool = runtime.zeros(&[4, 0, 4, 64], MlxDtype::BFloat16).unwrap();
+    let empty_tail = runtime.zeros(&[1, 0, 4, 64], MlxDtype::BFloat16).unwrap();
+    let kept = runtime.zeros(&[1, 1, 4], MlxDtype::UInt32).unwrap();
+    let ones = runtime.array_from_i32(&[0], &[1]).unwrap();
+    let declined = kernels
+        .sparse_block_sdpa_paged(
+            &runtime,
+            &PagedSparseBlockSdpaInputs {
+                queries: &queries,
+                key_pool: &empty_pool,
+                value_pool: &empty_pool,
+                tail_key_slab: &empty_tail,
+                tail_value_slab: &empty_tail,
+                kept_physical_slots: &kept,
+                tail_counts: &ones,
+                tail_offsets: &ones,
+                attention_scale: 0.125,
+            },
+        )
+        .expect("zero kv_heads must return Ok(None) rather than panicking");
+    assert!(declined.is_none());
 }
