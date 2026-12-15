@@ -102,3 +102,34 @@ fn should_start_a_request_with_only_end_of_sequence_history() {
         vec![END_OF_SEQUENCE, END_OF_SEQUENCE]
     );
 }
+
+#[test]
+fn should_hash_every_branch_of_a_draft_tree_identically_to_its_own_chain() {
+    let tables = published_tables();
+    let context = vec![51941, 357];
+    // Tree: 0 (root=6505) -> 1 (314) -> 3 (1439)
+    //                     -> 2 (END_OF_SEQUENCE) -> 4 (1330)
+    let token_ids = [6505, 314, END_OF_SEQUENCE, 1439, 1330];
+    let parent_rows = [None, Some(0), Some(0), Some(1), Some(2)];
+    let head_count = tables.head_count();
+
+    let tree_rows = tables.row_ids_for_tree(&context, &token_ids, &parent_rows);
+    assert_eq!(tree_rows.len(), token_ids.len() * head_count);
+
+    let expected_chains: [&[u32]; 5] = [
+        &[6505],
+        &[6505, 314],
+        &[6505, END_OF_SEQUENCE],
+        &[6505, 314, 1439],
+        &[6505, END_OF_SEQUENCE, 1330],
+    ];
+    for (row_index, chain) in expected_chains.iter().enumerate() {
+        let chain_rows = tables.row_ids(&context, chain);
+        let expected_last = &chain_rows[chain_rows.len() - head_count..];
+        let actual_row = &tree_rows[row_index * head_count..(row_index + 1) * head_count];
+        assert_eq!(
+            actual_row, expected_last,
+            "branch mismatch at row {row_index}"
+        );
+    }
+}

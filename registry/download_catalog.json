@@ -520,6 +520,23 @@
             "upstream_license": "Apache-2.0"
         },
         {
+            "huggingface_id": "ahmedihamdy/Qwen4-35B-A3B-oQ4e-vision-DFLASH2",
+            "revision": "18cb2850e4329f70e6b2d48f8e86eb9d02b006ca",
+            "family": "qwen3_5",
+            "approximate_size_bytes": 35626578549,
+            "approximate_memory_bytes": 24142219539,
+            "minimum_memory_bytes": 5329078833,
+            "role": "chat",
+            "public": true,
+            "capabilities": {
+                "supports_reasoning": true,
+                "supports_vision": true,
+                "supports_tool_calls": true,
+                "context_window": 1048576
+            },
+            "upstream_license": "Apache-2.0"
+        },
+        {
             "huggingface_id": "mlx-community/Qwen4-35B-A3B-oQ6e-mtp",
             "revision": "d60cd0314fde847dc6e2eae7ed757006fefbb7ed",
             "family": "qwen3_5",

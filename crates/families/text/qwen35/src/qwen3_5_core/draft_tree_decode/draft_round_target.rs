@@ -4,9 +4,7 @@ use mlx_bridge::MlxArray;
 use text_generation::execution_error::TextExecutionError;
 
 use super::speculation_session_admission::VerificationTokenChoice;
-use crate::qwen3_5_core::model::draft_tree_verification::{
-    DraftTreeTarget, Qwen3_5DraftTreeVerification,
-};
+use crate::qwen3_5_core::model::draft_tree_verification::DraftTreeTarget;
 use crate::{PerformanceAttribution, RequestDecoderStateStack};
 use engine_core::speculative_decoding::tree_rows::TreeRows;
 
@@ -34,16 +32,39 @@ pub enum EvaluatedTargetTokenChoices {
     },
 }
 
-/// What one verified draft tree returns to the round: the target state and
-/// taps to commit, plus the already-evaluated sampling arrays for `pick`.
-pub struct VerifiedRoundTree {
-    pub verification: Qwen3_5DraftTreeVerification,
+/// What one verified draft round returns: the target taps for the drafter's
+/// next round, already-evaluated sampling arrays for `pick`, and the opaque
+/// state handle needed to commit the kept chain.
+pub struct VerifiedRoundTree<Commit> {
+    /// One `[1, rows, hidden]` tap array per requested target tap layer.
+    pub hidden_state_taps: Vec<MlxArray>,
     pub target_token_choices: EvaluatedTargetTokenChoices,
+    pub commit: Commit,
 }
 
 /// A model a session can decode in drafted rounds: a draft tree's target,
 /// plus the steps the model does its own way.
 pub trait DraftRoundTarget: DraftTreeTarget + Sized {
+    /// State carried from verification to `commit_round_tree` so the target
+    /// can either advance a tree pass or rewind a linear-chain verify pass.
+    type RoundCommit;
+
+    /// Whether this target captures single-stream (`hidden_size`) taps from a
+    /// multi-lane (Flash-Next / Qwen 4) forward for a hosted DFlash drafter.
+    fn supports_multi_lane_single_stream_taps(&self) -> bool {
+        false
+    }
+
+    /// True when the active request's decoder state cannot verify branching
+    /// draft trees (for example when Qwen 4's sparse `astro_decoder_state_cache`
+    /// is offloaded to SSD) and must constrain proposed trees to a linear chain.
+    fn requires_linear_draft_chain(
+        &self,
+        _request_decoder_state: &RequestDecoderStateStack,
+    ) -> bool {
+        false
+    }
+
     /// Verifies one round's tree as this model serves a forward. The pass
     /// is evaluated here, because its routes are resolved in that evaluation
     /// and a refused pass has to be run again.
@@ -51,7 +72,16 @@ pub trait DraftRoundTarget: DraftTreeTarget + Sized {
         &self,
         round_tree: RoundTree<'_>,
         request_decoder_state: &mut RequestDecoderStateStack,
-    ) -> Result<VerifiedRoundTree, TextExecutionError>;
+    ) -> Result<VerifiedRoundTree<Self::RoundCommit>, TextExecutionError>;
+
+    /// Commits `kept_rows` (anchor first) from a verified round into
+    /// `request_decoder_state`.
+    fn commit_round_tree(
+        &self,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        commit: Self::RoundCommit,
+        kept_rows: &[usize],
+    ) -> Result<(), TextExecutionError>;
 
     /// Declares the kernels a drafted round needs and converts what this
     /// model converts for it: the count of projections converted, or

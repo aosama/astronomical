@@ -16,6 +16,8 @@
 use mlx_bridge::{MlxArray, MlxDtype};
 use text_generation::execution_error::TextExecutionError;
 
+use super::drafted_rows_verification::DraftedRowsRewindState;
+use super::flash_next_tree_verification::FlashNextDraftTreeCommit;
 use super::streaming_model::Qwen3_5TextModel;
 use crate::qwen3_5_core::configuration::Qwen3_5FeedForwardArchitecture;
 use crate::qwen3_5_core::draft_tree_decode::draft_round_target::{
@@ -153,6 +155,7 @@ impl Qwen3_5TextModel {
         target_hidden_state_tap_layer_ids: &[i32],
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<Option<Qwen3_5DraftTreeVerification>, TextExecutionError> {
+        self.discard_previous_forward_leftovers();
         // The rows are reply tokens, whatever their number.
         self.paged_forward_missing_route_collector
             .set_serves_reply_rows(true);
@@ -176,58 +179,114 @@ impl Qwen3_5TextModel {
             PagedRouteValidationOutcome::MissedExperts => None,
         })
     }
-    /// Verifies `tree_rows` and evaluates the target's sampling choices and
-    /// requested taps in one GPU evaluation so `pick` performs zero extra syncs.
-    fn verify_and_evaluate_round_tree(
+    /// Runs `build_pass` with reply-row route tracking and resolves any paged
+    /// expert misses, evaluating target sampling choices and taps in one sync.
+    pub(super) fn verify_round_tree_resolving_expert_routes<Commit>(
         &self,
         round_tree: RoundTree<'_>,
         request_decoder_state: &mut RequestDecoderStateStack,
         performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<Option<VerifiedRoundTree>, TextExecutionError> {
-        self.paged_forward_missing_route_collector
-            .set_serves_reply_rows(true);
-        let verification = self.verify_draft_tree(
-            round_tree.tree_rows,
-            round_tree.anchor_position,
+        build_pass: impl Fn(
+            &TreeRows,
+            u32,
+            &[i32],
+            &mut RequestDecoderStateStack,
+        ) -> Result<(MlxArray, Vec<MlxArray>, Commit), TextExecutionError>,
+    ) -> Result<VerifiedRoundTree<Commit>, TextExecutionError> {
+        let RoundTree {
+            tree_rows,
+            anchor_position,
+            tap_layer_ids,
+            target_token_choice,
+        } = round_tree;
+        self.serve_reply_rows_resolving_expert_routes(
+            tree_rows.row_count(),
             request_decoder_state,
-            round_tree.tap_layer_ids,
-        );
-        self.paged_forward_missing_route_collector
-            .set_serves_reply_rows(false);
-        let verification = verification?;
-        let target_token_choices = build_target_token_choice_arrays(
-            &self.runtime,
-            &verification.per_row_logits,
-            round_tree.target_token_choice,
-        )?;
-        let mut evaluation_arrays = Vec::with_capacity(2 + verification.hidden_state_taps.len());
-        match &target_token_choices {
-            EvaluatedTargetTokenChoices::HighestLogit { argmax_token_ids } => {
-                evaluation_arrays.push(argmax_token_ids);
-            }
-            EvaluatedTargetTokenChoices::TopKTopP {
-                distribution_token_ids,
-                distribution_probabilities,
-            } => {
-                evaluation_arrays.push(distribution_token_ids);
-                evaluation_arrays.push(distribution_probabilities);
-            }
-        }
-        evaluation_arrays.extend(verification.hidden_state_taps.iter());
+            |request_decoder_state| {
+                self.discard_previous_forward_leftovers();
+                self.paged_forward_missing_route_collector
+                    .set_serves_reply_rows(true);
+                let pass_result = build_pass(
+                    tree_rows,
+                    anchor_position,
+                    tap_layer_ids,
+                    request_decoder_state,
+                );
+                self.paged_forward_missing_route_collector
+                    .set_serves_reply_rows(false);
+                let (per_row_logits, hidden_state_taps, commit) = pass_result?;
+                self.evaluate_verified_round_logits_and_taps(
+                    &per_row_logits,
+                    hidden_state_taps,
+                    target_token_choice,
+                    request_decoder_state,
+                    commit,
+                    performance_attribution,
+                )
+            },
+        )
+    }
+
+    pub(super) fn evaluate_verified_round_logits_and_taps<Commit>(
+        &self,
+        per_row_logits: &MlxArray,
+        hidden_state_taps: Vec<MlxArray>,
+        target_token_choice: VerificationTokenChoice,
+        request_decoder_state: &RequestDecoderStateStack,
+        commit: Commit,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<Option<VerifiedRoundTree<Commit>>, TextExecutionError> {
+        let target_token_choices =
+            build_target_token_choice_arrays(&self.runtime, per_row_logits, target_token_choice)?;
+        let mut evaluation_arrays = Vec::with_capacity(2 + hidden_state_taps.len());
+        // Join any lazily committed family tensors from the previous round (such
+        // as Qwen 4's `IndexerLayerState` block/tail keys when still within the
+        // 2,048-token causal budget) into this round's single GPU evaluation so
+        // MLX never retains multi-round lazy graphs across replies.
+        request_decoder_state.append_family_state_evaluation_arrays(&mut evaluation_arrays);
+        append_target_token_choice_evaluation_arrays(&target_token_choices, &mut evaluation_arrays);
+        evaluation_arrays.extend(hidden_state_taps.iter());
         let validation_outcome = self
             .evaluate_arrays_resolving_paged_routes(&evaluation_arrays, performance_attribution)?;
         drop(evaluation_arrays);
         Ok(match validation_outcome {
             PagedRouteValidationOutcome::CompleteHit => Some(VerifiedRoundTree {
-                verification,
+                hidden_state_taps,
                 target_token_choices,
+                commit,
             }),
             PagedRouteValidationOutcome::MissedExperts => None,
         })
     }
 }
 
-fn build_target_token_choice_arrays(
+/// Commit handle for a verified DFlash round: single-stream tree, native
+/// Flash-Next branching tree, or causal linear-chain fallback.
+pub enum Qwen3_5RoundCommit {
+    Tree(Qwen3_5DraftTreeVerification),
+    FlashNextTree(FlashNextDraftTreeCommit),
+    LinearChain(DraftedRowsRewindState),
+}
+
+pub(super) fn append_target_token_choice_evaluation_arrays<'a>(
+    target_token_choices: &'a EvaluatedTargetTokenChoices,
+    evaluation_arrays: &mut Vec<&'a MlxArray>,
+) {
+    match target_token_choices {
+        EvaluatedTargetTokenChoices::HighestLogit { argmax_token_ids } => {
+            evaluation_arrays.push(argmax_token_ids);
+        }
+        EvaluatedTargetTokenChoices::TopKTopP {
+            distribution_token_ids,
+            distribution_probabilities,
+        } => {
+            evaluation_arrays.push(distribution_token_ids);
+            evaluation_arrays.push(distribution_probabilities);
+        }
+    }
+}
+
+pub(super) fn build_target_token_choice_arrays(
     runtime: &runtime_integration::MlxRuntime,
     per_row_logits: &MlxArray,
     target_token_choice: VerificationTokenChoice,
@@ -269,38 +328,102 @@ fn sampling_failure(sampling_error: crate::InferenceEngineError) -> TextExecutio
 }
 
 impl DraftRoundTarget for Qwen3_5TextModel {
+    type RoundCommit = Qwen3_5RoundCommit;
+
+    fn supports_multi_lane_single_stream_taps(&self) -> bool {
+        true
+    }
+
+    fn requires_linear_draft_chain(
+        &self,
+        request_decoder_state: &RequestDecoderStateStack,
+    ) -> bool {
+        self.config.qwen4_exp_architecture().is_some()
+            && !self.can_verify_flash_next_branching_tree(request_decoder_state)
+    }
+
     /// A streamed round's tree is evaluated where it is verified: its routes
     /// and sampling choices are resolved in that one evaluation, and a refused
-    /// pass is run again.
+    /// pass is run again. Flash-Next (Qwen 4) verifies branching draft trees
+    /// natively (`verify_flash_next_draft_tree_round`) when its sparse
+    /// `astro_decoder_state_cache` is resident, falling back to causal
+    /// linear-chain verification (`verify_linear_chain_round_with_taps`) when
+    /// sparse KV is offloaded to SSD.
     fn verify_round_tree(
         &self,
         round_tree: RoundTree<'_>,
         request_decoder_state: &mut RequestDecoderStateStack,
-    ) -> Result<VerifiedRoundTree, TextExecutionError> {
+    ) -> Result<VerifiedRoundTree<Self::RoundCommit>, TextExecutionError> {
         let mut performance_attribution = PerformanceAttribution::disabled();
-        self.serve_reply_rows_resolving_expert_routes(
-            round_tree.tree_rows.row_count(),
+        if self.can_verify_flash_next_branching_tree(request_decoder_state) {
+            let verified = self.verify_flash_next_draft_tree_round(
+                round_tree,
+                request_decoder_state,
+                &mut performance_attribution,
+            )?;
+            return Ok(VerifiedRoundTree {
+                hidden_state_taps: verified.hidden_state_taps,
+                target_token_choices: verified.target_token_choices,
+                commit: Qwen3_5RoundCommit::FlashNextTree(verified.commit),
+            });
+        }
+        if self.config.qwen4_exp_architecture().is_some() {
+            let verified = self.verify_linear_chain_round_with_taps(
+                round_tree,
+                request_decoder_state,
+                &mut performance_attribution,
+            )?;
+            return Ok(VerifiedRoundTree {
+                hidden_state_taps: verified.hidden_state_taps,
+                target_token_choices: verified.target_token_choices,
+                commit: Qwen3_5RoundCommit::LinearChain(verified.commit),
+            });
+        }
+        self.verify_round_tree_resolving_expert_routes(
+            round_tree,
             request_decoder_state,
-            |request_decoder_state| {
-                self.verify_and_evaluate_round_tree(
-                    RoundTree {
-                        tree_rows: round_tree.tree_rows,
-                        anchor_position: round_tree.anchor_position,
-                        tap_layer_ids: round_tree.tap_layer_ids,
-                        target_token_choice: round_tree.target_token_choice,
-                    },
+            &mut performance_attribution,
+            |tree_rows, anchor_position, tap_layer_ids, request_decoder_state| {
+                let mut verification = self.verify_draft_tree(
+                    tree_rows,
+                    anchor_position,
                     request_decoder_state,
-                    &mut performance_attribution,
-                )
+                    tap_layer_ids,
+                )?;
+                let per_row_logits = verification.per_row_logits.retain()?;
+                let hidden_state_taps = std::mem::take(&mut verification.hidden_state_taps);
+                Ok((
+                    per_row_logits,
+                    hidden_state_taps,
+                    Qwen3_5RoundCommit::Tree(verification),
+                ))
             },
         )
     }
 
+    fn commit_round_tree(
+        &self,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        commit: Self::RoundCommit,
+        kept_rows: &[usize],
+    ) -> Result<(), TextExecutionError> {
+        match commit {
+            Qwen3_5RoundCommit::Tree(verification) => {
+                self.commit_draft_tree(request_decoder_state, verification, kept_rows)
+            }
+            Qwen3_5RoundCommit::FlashNextTree(flash_next_commit) => self
+                .commit_flash_next_draft_tree(request_decoder_state, flash_next_commit, kept_rows),
+            Qwen3_5RoundCommit::LinearChain(rewind) => {
+                self.keep_drafted_rows_rewind(rewind, kept_rows.len(), request_decoder_state)
+            }
+        }
+    }
+
     /// Declares the tree kernels and converts a dense model's output head
     /// and the layers kept now to register order; a layer kept later
-    /// converts as it is read. The tree kernels are what make a drafted
-    /// round possible, so a model with nothing kept, or a sparse one, still
-    /// drafts with 0 converted.
+    /// converts as it is read. Both single-stream Qwen 3.5 and branching
+    /// Flash-Next (Qwen 4) targets use the tree verification and row-exact
+    /// tree attention kernels.
     fn prepare_for_draft_trees(
         &mut self,
         performance_attribution: &mut PerformanceAttribution,

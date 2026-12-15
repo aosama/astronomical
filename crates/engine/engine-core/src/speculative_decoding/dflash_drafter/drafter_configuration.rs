@@ -16,8 +16,8 @@ use serde_json::Value;
 use thiserror::Error;
 
 use super::drafter_configuration_fields::{
-    integer, integer_list, layer_attention, number, read_generation, refuse_unimplemented_fields,
-    rope_theta,
+    integer, integer_list, layer_attention, number, optional_integer, read_generation,
+    refuse_unimplemented_fields, rope_theta,
 };
 
 /// Candidates a drafter without a selector keeps at each slot for the draft
@@ -89,7 +89,10 @@ pub struct DFlashDrafterConfiguration {
     pub mask_token_id: u32,
     /// Target decoder layers whose outputs (counted from 0) feed the drafter.
     pub target_tap_layer_ids: Vec<i32>,
-    pub target_layer_count: i32,
+    /// Target layer count declared by the checkpoint, or `None` when the
+    /// exporter left `num_target_layers` null and defers bounds checks to
+    /// pairing against the runtime target.
+    pub target_layer_count: Option<i32>,
     /// Present for DFlash2 only.
     pub convolution: Option<GroupedConvolutionShape>,
     /// Present for DFlash2 only.
@@ -119,7 +122,7 @@ impl DFlashDrafterConfiguration {
                 .ok_or(DFlashDrafterConfigurationError::Field {
                     field: "dflash_config",
                 })?;
-        let model_shape = read_model_shape(document)?;
+        let model_shape = read_model_shape(document, dflash)?;
         let drafting_shape = read_drafting_shape(dflash, generation, model_shape.hidden_size)?;
         let configuration = Self::from_parts(generation, model_shape, drafting_shape);
         configuration.check_consistency()?;
@@ -203,6 +206,18 @@ impl DFlashDrafterConfiguration {
     }
 
     fn check_consistency(&self) -> Result<(), DFlashDrafterConfigurationError> {
+        if let Some(description) = self
+            .first_shape_or_vocabulary_problem()
+            .or_else(|| self.first_target_tap_problem())
+        {
+            return Err(DFlashDrafterConfigurationError::Inconsistent {
+                description: description.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    fn first_shape_or_vocabulary_problem(&self) -> Option<&'static str> {
         // A zero group or kernel size would divide by zero or build a
         // convolution with no taps when the weights bind, so it is refused
         // here as a malformed download rather than crashing the worker.
@@ -215,7 +230,7 @@ impl DFlashDrafterConfiguration {
         let selector_is_out_of_range = self.candidate_selector.is_some_and(|selector| {
             selector.candidate_count < 1 || selector.candidate_count > self.vocabulary_size
         });
-        let problems = [
+        [
             (
                 self.layer_attention.len() != self.layer_count as usize,
                 "layer_types must name every layer",
@@ -252,23 +267,30 @@ impl DFlashDrafterConfiguration {
                 self.mask_token_id as i32 >= self.vocabulary_size,
                 "mask_token_id must be within the vocabulary",
             ),
-            (
-                self.target_tap_layer_ids.is_empty(),
-                "target_layer_ids must name at least one layer",
-            ),
-            (
-                self.target_tap_layer_ids
-                    .iter()
-                    .any(|layer_id| !(0..self.target_layer_count).contains(layer_id)),
-                "target_layer_ids must be below num_target_layers",
-            ),
-        ];
-        match problems.iter().find(|(is_problem, _)| *is_problem) {
-            Some((_, description)) => Err(DFlashDrafterConfigurationError::Inconsistent {
-                description: (*description).to_owned(),
-            }),
-            None => Ok(()),
+        ]
+        .into_iter()
+        .find_map(|(is_problem, description)| is_problem.then_some(description))
+    }
+
+    fn first_target_tap_problem(&self) -> Option<&'static str> {
+        if self.target_tap_layer_ids.is_empty() {
+            return Some("target_layer_ids must name at least one layer");
         }
+        if self
+            .target_tap_layer_ids
+            .iter()
+            .any(|&layer_id| layer_id < 0)
+        {
+            return Some("target_layer_ids must be non-negative");
+        }
+        if self.target_layer_count.is_some_and(|layer_count| {
+            self.target_tap_layer_ids
+                .iter()
+                .any(|layer_id| !(0..layer_count).contains(layer_id))
+        }) {
+            return Some("target_layer_ids must be below num_target_layers");
+        }
+        None
     }
 }
 
@@ -286,10 +308,23 @@ struct ModelShape {
     sliding_window: i32,
     layer_attention: Vec<DrafterLayerAttention>,
     declared_block_causality: Option<bool>,
-    target_layer_count: i32,
+    target_layer_count: Option<i32>,
 }
 
-fn read_model_shape(document: &Value) -> Result<ModelShape, DFlashDrafterConfigurationError> {
+fn read_target_layer_count(
+    document: &Value,
+    dflash: &Value,
+) -> Result<Option<i32>, DFlashDrafterConfigurationError> {
+    match optional_integer(document, "num_target_layers")? {
+        Some(declared) => Ok(Some(declared)),
+        None => optional_integer(dflash, "num_target_layers"),
+    }
+}
+
+fn read_model_shape(
+    document: &Value,
+    dflash: &Value,
+) -> Result<ModelShape, DFlashDrafterConfigurationError> {
     Ok(ModelShape {
         hidden_size: integer(document, "hidden_size")?,
         layer_count: integer(document, "num_hidden_layers")?,
@@ -303,7 +338,7 @@ fn read_model_shape(document: &Value) -> Result<ModelShape, DFlashDrafterConfigu
         sliding_window: integer(document, "sliding_window")?,
         layer_attention: layer_attention(document)?,
         declared_block_causality: document.get("is_causal").and_then(Value::as_bool),
-        target_layer_count: integer(document, "num_target_layers")?,
+        target_layer_count: read_target_layer_count(document, dflash)?,
     })
 }
 

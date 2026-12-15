@@ -40,6 +40,8 @@ mod expert_storage_streaming;
 mod expert_streaming_stats;
 mod flash_next_mtp_head;
 #[cfg(feature = "direct-mlx")]
+mod flash_next_tree_verification;
+#[cfg(feature = "direct-mlx")]
 mod forward_layer_weights;
 mod lane_mixing_decoder_layer;
 #[cfg(feature = "direct-mlx")]

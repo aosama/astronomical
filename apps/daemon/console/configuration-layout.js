@@ -102,15 +102,50 @@ function configurationScopedPath(modelIdentifier, relativePath) {
         : [CONFIGURATION_MODELS_KEY, modelIdentifier].concat(relativePath);
 }
 
+// Built-in per-model baseline values shown in Observatory when config.json leaves a
+// model's setting unset. Installed Qwen 4 MoE models receive their artifact-verified
+// default temperature from `GET /v1/config` (`model_default_temperatures`), falling
+// back to `0.7` only for uninstalled pre-configured `qwen4-*` IDs.
+function configurationModelSpecificDefaultValue(modelIdentifier, descriptor, modelDefaultTemperatures) {
+    if (typeof modelIdentifier !== "string") { return undefined; }
+    if (descriptor.path.join(".") !== "generation_defaults.temperature") { return undefined; }
+    const leafIdentifier = modelIdentifier.split("/").pop();
+    if (modelDefaultTemperatures && typeof modelDefaultTemperatures === "object") {
+        if (Object.prototype.hasOwnProperty.call(modelDefaultTemperatures, modelIdentifier)) {
+            return modelDefaultTemperatures[modelIdentifier];
+        }
+        if (Object.prototype.hasOwnProperty.call(modelDefaultTemperatures, leafIdentifier)) {
+            return modelDefaultTemperatures[leafIdentifier];
+        }
+        if (Object.keys(modelDefaultTemperatures).length > 0) {
+            return undefined;
+        }
+    }
+    return leafIdentifier.toLowerCase().startsWith("qwen4-") ? 0.7 : undefined;
+}
+
 // What a setting falls back to when it is unset in this scope: a model inherits the
-// All models value when the file sets one, otherwise the schema default.
-function configurationBaselineValue(schema, configurationDocument, modelIdentifier, descriptor, stateDirectory) {
+// All models value when the file sets one, otherwise any built-in model-family default,
+// otherwise the schema default.
+function configurationBaselineValue(
+    schema,
+    configurationDocument,
+    modelIdentifier,
+    descriptor,
+    stateDirectory,
+    modelDefaultTemperatures,
+) {
     if (modelIdentifier !== null
         && configurationDefaultsForAllModels(schema).has(descriptor.path.join("."))) {
         const inheritedValue = configurationValueAtPath(configurationDocument, descriptor.path);
         if (inheritedValue !== undefined) {
             return { value: inheritedValue, isInherited: true };
         }
+    }
+    const modelSpecificDefault =
+        configurationModelSpecificDefaultValue(modelIdentifier, descriptor, modelDefaultTemperatures);
+    if (modelSpecificDefault !== undefined) {
+        return { value: modelSpecificDefault, isInherited: false };
     }
     // A folder setting left empty means a named folder inside this instance's own folder.
     // Showing that real path tells a person where things go, which "default" never did.

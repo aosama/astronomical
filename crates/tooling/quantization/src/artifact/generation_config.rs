@@ -46,6 +46,13 @@ pub fn recommended_sampling_for(base_model_name: &str) -> Option<Map<String, Val
             "repetition_penalty": 1.0,
             "presence_penalty": 1.5,
         })
+    } else if last_segment.starts_with("qwen4") {
+        json!({
+            "do_sample": true,
+            "temperature": 0.7,
+            "top_p": 0.95,
+            "top_k": 20,
+        })
     } else if last_segment.starts_with("minicpm5") {
         json!({ "do_sample": true, "temperature": 0.7, "top_p": 0.95 })
     } else {
@@ -54,10 +61,22 @@ pub fn recommended_sampling_for(base_model_name: &str) -> Option<Map<String, Val
     recipe.as_object().cloned()
 }
 
+fn is_qwen4_base_model(base_model_name: &str) -> bool {
+    base_model_name
+        .rsplit('/')
+        .next()
+        .unwrap_or(base_model_name)
+        .to_lowercase()
+        .starts_with("qwen4")
+}
+
 /// Fills the artifact's `generation_config.json` with the family recipe
 /// under whatever the source published (already copied into the artifact),
 /// returning whether the file was written. A family without a recipe, or a
-/// file that already holds every recommended key, is left untouched.
+/// file that already holds every recommended key, is left untouched. For
+/// Qwen 4 exports that serialized Transformers' stock `"temperature": 1.0`,
+/// replaces that stock placeholder with the `0.7` Qwen 4 default while
+/// preserving any non-`1.0` authored temperature.
 pub fn write_recommended_generation_config(
     artifact_directory: &Path,
     base_model_name: &str,
@@ -71,7 +90,11 @@ pub fn write_recommended_generation_config(
     } else {
         Map::new()
     };
+    let is_qwen4 = is_qwen4_base_model(base_model_name);
     for (published_key, published_value) in &published_entries {
+        if is_qwen4 && published_key == "temperature" && published_value.as_f64() == Some(1.0) {
+            continue;
+        }
         merged_entries.insert(published_key.clone(), published_value.clone());
     }
     if merged_entries == published_entries {

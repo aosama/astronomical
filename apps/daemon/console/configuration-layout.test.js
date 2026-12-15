@@ -128,6 +128,49 @@ test("should_fall_back_to_the_schema_default_for_all_models_and_for_a_model_with
     assert.equal(call("configurationBaselineValue", bundledSchema, document, "some-model", temperature).isInherited, false);
 });
 
+test("should_prepopulate_qwen4_family_baseline_temperature_to_0_7_while_leaving_other_models_unset", () => {
+    const temperature = { path: ["generation_defaults", "temperature"], defaultValue: undefined, applyMode: "next-request" };
+    const topP = { path: ["generation_defaults", "top_p"], defaultValue: undefined };
+    const qwen4DflashBaseline = call(
+        "configurationBaselineValue",
+        bundledSchema,
+        baseDocument,
+        "Qwen4-35B-A3B-oQ4e-vision-DFLASH2",
+        temperature,
+    );
+    const qwen4MtpOrgBaseline = call(
+        "configurationBaselineValue",
+        bundledSchema,
+        baseDocument,
+        "mlx-community/Qwen4-35B-A3B-oQ4e-mtp",
+        temperature,
+    );
+    assert.deepEqual(qwen4DflashBaseline, { value: 0.7, isInherited: false });
+    assert.deepEqual(qwen4MtpOrgBaseline, { value: 0.7, isInherited: false });
+    assert.equal(call("configurationFieldText", undefined, qwen4DflashBaseline.value), "0.7");
+    assert.equal(call("configurationSettingNote", temperature, qwen4DflashBaseline),
+        "Applies to the next request. Default: 0.7.");
+    assert.equal(call("configurationBaselineValue", bundledSchema, baseDocument, "Qwen3.5-2B-4bit", temperature).value,
+        undefined);
+    assert.equal(call("configurationBaselineValue", bundledSchema, baseDocument, "Qwen4-35B-A3B-oQ4e-mtp", topP).value,
+        undefined);
+
+    const artifactDefaults = { "custom-qwen4-finetune": 0.7, "Qwen4-35B-custom-t06": 0.6 };
+    assert.deepEqual(
+        call("configurationBaselineValue", bundledSchema, baseDocument, "custom-qwen4-finetune", temperature, null, artifactDefaults),
+        { value: 0.7, isInherited: false },
+    );
+    assert.deepEqual(
+        call("configurationBaselineValue", bundledSchema, baseDocument, "Qwen4-35B-custom-t06", temperature, null, artifactDefaults),
+        { value: 0.6, isInherited: false },
+    );
+    assert.equal(
+        call("configurationShouldRemoveValue", 0.7, 0.6, false),
+        false,
+        "an explicit 0.7 override must be preserved when the artifact's own default is 0.6",
+    );
+});
+
 test("should_show_the_reset_arrow_only_for_a_value_that_differs_from_its_baseline", () => {
     assert.equal(call("configurationValueDiffersFromBaseline", 3, 4), true);
     assert.equal(call("configurationValueDiffersFromBaseline", 4, 4), false);

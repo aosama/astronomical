@@ -19,6 +19,9 @@ use text_generation::{
     AstroSsdPromptCacheBoundaryCheckpoint, AstroSsdPromptCacheBoundaryCheckpointCollector,
 };
 
+use crate::qwen3_5_core::draft_tree_decode::draft_round_target::{
+    EvaluatedTargetTokenChoices, RoundTree, VerifiedRoundTree,
+};
 use crate::qwen3_5_core::model::target_forward_graph::Qwen3_5TargetForwardGraph;
 use crate::qwen3_5_core::model_math::forward_contract::decoder_state_arrays;
 use crate::qwen3_5_text::{PagedRouteValidationOutcome, Qwen3_5MoEPagedExecutionMode};
@@ -28,6 +31,7 @@ use crate::{PerformanceAttribution, RequestDecoderStateStack};
 
 use super::Qwen3_5Model;
 use super::mtp_drafting::{PendingTokenPicks, TargetTokenChoice, build_pending_token_picks};
+use super::tree_verification_forward::build_target_token_choice_arrays;
 
 /// Rewind metadata captured alongside a drafted-row target verification so
 /// rejected trailing rows can be unwound without re-running the target.
@@ -70,6 +74,12 @@ struct ForwardedDraftedRows {
 struct ForwardedDraftedRowsWithPicks {
     pending_picks: PendingTokenPicks,
     lanes: MlxArray,
+    row_boundaries: Vec<AstroSsdPromptCacheBoundaryCheckpoint>,
+}
+
+struct ForwardedLinearChainWithTaps {
+    target_token_choices: EvaluatedTargetTokenChoices,
+    hidden_state_taps: Vec<MlxArray>,
     row_boundaries: Vec<AstroSsdPromptCacheBoundaryCheckpoint>,
 }
 
@@ -165,6 +175,50 @@ impl Qwen3_5Model {
         })
     }
 
+    /// Verifies a linear-chain DFlash round through the causal multi-row
+    /// forward (supporting Flash-Next's 4-lane hyper-connections, PLE n-gram
+    /// table, and sparse attention indexer), capturing the drafter's
+    /// single-stream taps and target token picks in the same single GPU
+    /// evaluation.
+    pub(super) fn verify_linear_chain_round_with_taps(
+        &self,
+        round_tree: RoundTree<'_>,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<VerifiedRoundTree<DraftedRowsRewindState>, TextExecutionError> {
+        let token_ids = &round_tree.tree_rows.token_ids;
+        if !round_tree.tree_rows.is_linear_chain() || token_ids.len() < 2 {
+            return Err(TextExecutionError::InvalidInput {
+                description: "Flash-Next DFlash verification requires a linear chain of at least two rows",
+            });
+        }
+        let family_state_before = request_decoder_state.family_state_snapshot()?;
+        let forwarded = self.serve_reply_rows_resolving_expert_routes(
+            token_ids.len(),
+            request_decoder_state,
+            |request_decoder_state| {
+                self.forward_linear_chain_with_taps(
+                    token_ids,
+                    round_tree.anchor_position,
+                    round_tree.tap_layer_ids,
+                    round_tree.target_token_choice,
+                    request_decoder_state,
+                    performance_attribution,
+                )
+            },
+        )?;
+        Ok(VerifiedRoundTree {
+            hidden_state_taps: forwarded.hidden_state_taps,
+            target_token_choices: forwarded.target_token_choices,
+            commit: DraftedRowsRewindState {
+                row_boundaries: forwarded.row_boundaries,
+                family_state_before,
+                token_ids: token_ids.clone(),
+                starting_position_tokens: round_tree.anchor_position,
+            },
+        })
+    }
+
     /// One forward of the block and its one evaluation. `None` when an
     /// in-graph lookup refused a layer, so the block's outputs are wrong.
     fn forward_drafted_rows(
@@ -232,6 +286,53 @@ impl Qwen3_5Model {
         Ok(Some(ForwardedDraftedRowsWithPicks {
             pending_picks,
             lanes,
+            row_boundaries,
+        }))
+    }
+
+    fn forward_linear_chain_with_taps(
+        &self,
+        token_ids: &[u32],
+        starting_position_tokens: u32,
+        tap_layer_ids: &[i32],
+        target_token_choice: crate::qwen3_5_core::draft_tree_decode::speculation_session_admission::VerificationTokenChoice,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<Option<ForwardedLinearChainWithTaps>, TextExecutionError> {
+        self.begin_draft_tap_capture(tap_layer_ids, token_ids.len());
+        let (lanes, per_row_logits, row_boundary_collector) = self
+            .build_drafted_rows_graph_and_logits(
+                token_ids,
+                starting_position_tokens,
+                request_decoder_state,
+                performance_attribution,
+            )?;
+        let Some((_, hidden_state_taps)) = self.take_draft_taps()? else {
+            return Err(TextExecutionError::InvalidInput {
+                description: "a requested DFlash target hidden-state tap was never captured",
+            });
+        };
+        let target_token_choices =
+            build_target_token_choice_arrays(&self.runtime, &per_row_logits, target_token_choice)?;
+        let mut extra_roots = Vec::with_capacity(2 + hidden_state_taps.len());
+        super::tree_verification_forward::append_target_token_choice_evaluation_arrays(
+            &target_token_choices,
+            &mut extra_roots,
+        );
+        extra_roots.extend(hidden_state_taps.iter());
+        let Some(row_boundaries) = self.evaluate_drafted_rows_graph(
+            request_decoder_state,
+            row_boundary_collector,
+            &lanes,
+            &extra_roots,
+            performance_attribution,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(ForwardedLinearChainWithTaps {
+            target_token_choices,
+            hidden_state_taps,
             row_boundaries,
         }))
     }
@@ -321,7 +422,7 @@ impl Qwen3_5Model {
         self.keep_drafted_rows_rewind(verification.rewind, kept_row_count, request_decoder_state)
     }
 
-    fn keep_drafted_rows_rewind(
+    pub(super) fn keep_drafted_rows_rewind(
         &self,
         rewind: DraftedRowsRewindState,
         kept_row_count: usize,

@@ -1,0 +1,618 @@
+//! Branching draft-tree forward and commit for Flash-Next's Qwen Sparse
+//! Attention (QSA) layers.
+//!
+//! Below the indexer token budget (`<= 2,048` tokens), every tree row attends
+//! through the shared exact tree attention path (`tree_attention`). Past the
+//! budget, each tree row scores all completed past blocks plus any 1–2 blocks
+//! completed along its own ancestor chain inside the tree, builds an exact
+//! sparse tree mask over `[past_keys, tree_keys]`, and runs one batched masked
+//! SDPA reading the shared `astro_decoder_state_cache` sequence once across all
+//! tree rows. Both `astro_decoder_state_cache` and `IndexerLayerState` stay
+//! committed only to the kept chain on `commit_tree_sparse_attention_rows`.
+
+use engine_core::speculative_decoding::tree_rows::TreeRows;
+use mlx_bridge::{MlxArray, MlxDtype};
+use text_generation::execution_error::TextExecutionError;
+
+use crate::astro_decoder_state_cache::FullAttentionKeyValueState;
+use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
+use crate::qwen3_5_core::model::Qwen3_5ModelBase;
+use crate::qwen3_5_core::model::tree_layer_attention::TreeRowInputs;
+use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights;
+
+use super::layer_weights::SparseAttentionIndexerWeights;
+use super::request_state::IndexerLayerState;
+use super::sparse_attention::{
+    IndexerQueries, SparseAttentionIndexerForwardOptions, SubBlockIndexerKeys,
+};
+use super::sparse_attention_tree_geometry::{
+    TreeSparseBlockGeometry, build_tree_sparse_block_geometry,
+};
+
+/// Per-layer sparse-attention tensors retained between tree verification and commit.
+pub struct TreeSparseAttentionRows {
+    /// `[1, kv_heads, rows, head_dim]`
+    pub rotated_keys: MlxArray,
+    /// `[1, kv_heads, rows, head_dim]`
+    pub transposed_values: MlxArray,
+    /// `[1, rows, indexer_head_dim]` raw unrotated indexer keys for commit folding.
+    pub raw_indexer_keys: MlxArray,
+    pub layer_index: usize,
+}
+
+impl Qwen3_5ModelBase {
+    /// Runs one Flash-Next QSA full-attention layer over `tree_rows` without
+    /// mutating `indexer_state` (`astro_decoder_state_cache` appends all rows
+    /// and is truncated to the kept chain on commit).
+    #[allow(clippy::too_many_arguments)]
+    pub fn tree_sparse_full_attention(
+        &self,
+        block_input: &MlxArray,
+        tree_rows: &TreeRows,
+        tree: &TreeRowInputs,
+        layer_index: usize,
+        full_weights: &Qwen3_5FullAttentionWeights,
+        indexer: &SparseAttentionIndexerWeights,
+        key_value_state: &mut FullAttentionKeyValueState,
+        indexer_state: Option<&IndexerLayerState>,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<(MlxArray, TreeSparseAttentionRows), TextExecutionError> {
+        let (combined_qkv_and_indexer, precomputed_indexer_qk) =
+            self.project_fused_qkv_and_indexer(block_input, full_weights)?;
+        let inputs = self.rotated_attention_inputs_with_optional_combined(
+            block_input,
+            combined_qkv_and_indexer.as_ref(),
+            tree.row_count,
+            0,
+            full_weights,
+            Some(&tree.positions),
+        )?;
+        let context_offset = key_value_state.offset_tokens();
+        let (active_keys, active_values) = key_value_state.update_and_fetch(
+            &self.runtime,
+            &inputs.rotated_keys,
+            &inputs.transposed_values,
+            context_offset,
+        )?;
+        let (attended, raw_indexer_keys) = self.attend_tree_sparse_or_dense(
+            block_input,
+            precomputed_indexer_qk.as_ref(),
+            &inputs.rotated_queries,
+            (&active_keys, &active_values),
+            key_value_state,
+            indexer_state,
+            indexer,
+            tree_rows,
+            tree,
+            context_offset,
+            architecture,
+        )?;
+        let projected = self.project_gated_sparse_attention_output(
+            &attended,
+            &inputs.output_gate,
+            tree.row_count,
+            full_weights,
+        )?;
+        Ok((
+            projected,
+            TreeSparseAttentionRows {
+                rotated_keys: inputs.rotated_keys,
+                transposed_values: inputs.transposed_values,
+                raw_indexer_keys,
+                layer_index,
+            },
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn attend_tree_sparse_or_dense(
+        &self,
+        block_input: &MlxArray,
+        precomputed_indexer_qk: Option<&MlxArray>,
+        rotated_queries: &MlxArray,
+        active_key_values: (&MlxArray, &MlxArray),
+        key_value_state: &FullAttentionKeyValueState,
+        indexer_state: Option<&IndexerLayerState>,
+        indexer: &SparseAttentionIndexerWeights,
+        tree_rows: &TreeRows,
+        tree: &TreeRowInputs,
+        context_offset: i32,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<(MlxArray, MlxArray), TextExecutionError> {
+        let scale = (self.config.head_dimension() as f32).sqrt().recip();
+        let compress_ratio = architecture.indexer_compress_ratio as i32;
+        let kept_block_count = architecture.indexer_selected_block_count() as i32;
+        let geometry = build_tree_sparse_block_geometry(
+            &tree_rows.parent_rows,
+            context_offset,
+            compress_ratio,
+        );
+        let max_complete_blocks = geometry
+            .complete_blocks_per_row
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0);
+        if max_complete_blocks <= kept_block_count {
+            let raw_indexer_keys = self.raw_indexer_keys_only(
+                block_input,
+                precomputed_indexer_qk,
+                indexer,
+                architecture,
+            )?;
+            let attended = self.tree_attention(
+                rotated_queries,
+                active_key_values,
+                key_value_state,
+                context_offset,
+                tree,
+                scale,
+            )?;
+            return Ok((attended, raw_indexer_keys));
+        }
+        let (raw_indexer_queries, raw_indexer_keys) =
+            self.indexer_projections(block_input, precomputed_indexer_qk, indexer, architecture)?;
+        let layer_state = indexer_state.ok_or(TextExecutionError::InvalidInput {
+            description: "sparse tree attention past the indexer budget requires indexer state",
+        })?;
+        let attended = self.sparse_tree_masked_attention(
+            rotated_queries,
+            active_key_values,
+            key_value_state,
+            &raw_indexer_queries,
+            &raw_indexer_keys,
+            layer_state,
+            indexer,
+            tree_rows.is_linear_chain(),
+            context_offset,
+            tree,
+            &geometry,
+            scale,
+            architecture,
+        )?;
+        Ok((attended, raw_indexer_keys))
+    }
+
+    /// Commits only `kept_row_indices` into both `key_value_state` and `indexer_state`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_tree_sparse_attention_rows(
+        &self,
+        rows: TreeSparseAttentionRows,
+        kept_row_indices: &MlxArray,
+        context_offset: i32,
+        key_value_state: &mut FullAttentionKeyValueState,
+        indexer_state: &mut Option<IndexerLayerState>,
+        indexer: &SparseAttentionIndexerWeights,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<(), TextExecutionError> {
+        let runtime = &self.runtime;
+        key_value_state.truncate_to_offset(context_offset)?;
+        key_value_state.update_and_fetch(
+            runtime,
+            &runtime.take_axis(&rows.rotated_keys, kept_row_indices, 2)?,
+            &runtime.take_axis(&rows.transposed_values, kept_row_indices, 2)?,
+            context_offset,
+        )?;
+        let kept_indexer_keys = runtime.take_axis(&rows.raw_indexer_keys, kept_row_indices, 1)?;
+        let layer_state = self.ensure_indexer_layer_state(
+            indexer_state,
+            kept_indexer_keys.dtype(),
+            architecture,
+        )?;
+        self.fold_new_indexer_keys(
+            layer_state,
+            &kept_indexer_keys,
+            indexer,
+            context_offset,
+            architecture,
+            SparseAttentionIndexerForwardOptions::plain(rows.layer_index),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sparse_tree_masked_attention(
+        &self,
+        rotated_queries: &MlxArray,
+        (active_keys, active_values): (&MlxArray, &MlxArray),
+        key_value_state: &FullAttentionKeyValueState,
+        raw_indexer_queries: &MlxArray,
+        raw_indexer_keys: &MlxArray,
+        layer_state: &IndexerLayerState,
+        indexer: &SparseAttentionIndexerWeights,
+        is_linear_chain: bool,
+        context_offset: i32,
+        tree: &TreeRowInputs,
+        geometry: &TreeSparseBlockGeometry,
+        attention_scale: f32,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let runtime = &self.runtime;
+        let rotated_indexer_queries = runtime.rope_with_token_position_offsets(
+            raw_indexer_queries,
+            &tree.positions,
+            self.config.rotary_dimension() as i32,
+            f32::from_bits(self.config.rope_theta_bits()),
+        )?;
+        let all_scores = self.tree_indexer_block_scores(
+            &rotated_indexer_queries,
+            raw_indexer_keys,
+            layer_state,
+            indexer,
+            geometry,
+            architecture,
+        )?;
+        let kept_block_count = architecture.indexer_selected_block_count() as i32;
+        let compress_ratio = architecture.indexer_compress_ratio as i32;
+        let kept_blocks = self.select_topk_blocks_from_scores(&all_scores, kept_block_count)?;
+        if is_linear_chain
+            && let Some(attended) = self.try_in_place_linear_sparse_tree_attention(
+                rotated_queries,
+                key_value_state,
+                &kept_blocks,
+                context_offset,
+                geometry,
+                kept_block_count,
+                compress_ratio,
+                attention_scale,
+            )?
+        {
+            return Ok(attended);
+        }
+        let mask =
+            self.build_sparse_tree_mask(&kept_blocks, geometry, kept_block_count, compress_ratio)?;
+        Ok(runtime.masked_scaled_dot_product_attention(
+            rotated_queries,
+            active_keys,
+            active_values,
+            attention_scale,
+            &mask,
+        )?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_in_place_linear_sparse_tree_attention(
+        &self,
+        rotated_queries: &MlxArray,
+        key_value_state: &FullAttentionKeyValueState,
+        kept_blocks: &MlxArray,
+        context_offset: i32,
+        geometry: &TreeSparseBlockGeometry,
+        kept_block_count: i32,
+        compress_ratio: i32,
+        attention_scale: f32,
+    ) -> Result<Option<MlxArray>, TextExecutionError> {
+        let min_complete_blocks = geometry
+            .complete_blocks_per_row
+            .iter()
+            .copied()
+            .min()
+            .unwrap_or(0);
+        if min_complete_blocks <= kept_block_count
+            || !super::sparse_attention_kernels::should_use_in_place_sparse_attention(
+                geometry.row_count,
+                context_offset + geometry.row_count,
+                kept_block_count,
+                compress_ratio,
+            )
+        {
+            return Ok(None);
+        }
+        let (Some(key_slab), Some(value_slab)) =
+            (key_value_state.keys_state(), key_value_state.values_state())
+        else {
+            return Ok(None);
+        };
+        let runtime = &self.runtime;
+        let query_ends: Vec<i32> = (0..geometry.row_count)
+            .map(|row| context_offset + row + 1)
+            .collect();
+        let query_ends_array = runtime.array_from_i32(&query_ends, &[geometry.row_count])?;
+        let complete_counts_array =
+            runtime.array_from_i32(&geometry.complete_blocks_per_row, &[geometry.row_count])?;
+        self.run_in_place_sparse_block_sdpa(
+            rotated_queries,
+            (key_slab, value_slab),
+            kept_blocks,
+            &query_ends_array,
+            &complete_counts_array,
+            compress_ratio,
+            attention_scale,
+        )
+    }
+
+    fn tree_indexer_block_scores(
+        &self,
+        rotated_indexer_queries: &MlxArray,
+        raw_indexer_keys: &MlxArray,
+        layer_state: &IndexerLayerState,
+        indexer: &SparseAttentionIndexerWeights,
+        geometry: &TreeSparseBlockGeometry,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let runtime = &self.runtime;
+        let past_block_keys = layer_state.block_keys.used(runtime)?;
+        let past_complete_counts = runtime.array_from_i32(
+            &vec![geometry.past_complete_blocks; geometry.row_count as usize],
+            &[geometry.row_count],
+        )?;
+        let indexer_queries = IndexerQueries {
+            rotated: rotated_indexer_queries.retain()?,
+            past_token_count: 0,
+            token_count: geometry.row_count,
+        };
+        let past_scores = self.masked_block_scores(
+            &indexer_queries,
+            &SubBlockIndexerKeys {
+                block_keys: &past_block_keys,
+                block_keys_f32_transposed: None,
+            },
+            &past_complete_counts,
+            architecture,
+        )?;
+        if geometry.max_extra_blocks == 0 {
+            return Ok(past_scores);
+        }
+        self.append_extra_tree_block_scores(
+            &past_scores,
+            rotated_indexer_queries,
+            raw_indexer_keys,
+            layer_state,
+            indexer,
+            geometry,
+            architecture,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn append_extra_tree_block_scores(
+        &self,
+        past_scores: &MlxArray,
+        rotated_indexer_queries: &MlxArray,
+        raw_indexer_keys: &MlxArray,
+        layer_state: &IndexerLayerState,
+        indexer: &SparseAttentionIndexerWeights,
+        geometry: &TreeSparseBlockGeometry,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let runtime = &self.runtime;
+        let source_keys = self.extra_tree_block_source_keys(
+            raw_indexer_keys,
+            layer_state,
+            geometry,
+            architecture,
+        )?;
+        let queries_f32 = runtime.astype(rotated_indexer_queries, MlxDtype::Float32)?;
+        let zero_f32 = runtime.full(&[], 0.0, MlxDtype::Float32)?;
+        let negative_infinity = runtime.array_from_f32(&[f32::NEG_INFINITY], &[1])?;
+        let mut block_score_columns: Vec<MlxArray> =
+            Vec::with_capacity(1 + geometry.max_extra_blocks as usize);
+        block_score_columns.push(past_scores.retain()?);
+        for slot in 0..geometry.max_extra_blocks {
+            block_score_columns.push(self.score_one_extra_tree_block_slot(
+                &source_keys,
+                &queries_f32,
+                (&zero_f32, &negative_infinity),
+                slot,
+                indexer,
+                geometry,
+                architecture,
+            )?);
+        }
+        let block_score_column_references: Vec<&MlxArray> = block_score_columns.iter().collect();
+        Ok(runtime.concatenate_axis(&block_score_column_references, -1)?)
+    }
+
+    fn extra_tree_block_source_keys(
+        &self,
+        raw_indexer_keys: &MlxArray,
+        layer_state: &IndexerLayerState,
+        geometry: &TreeSparseBlockGeometry,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<MlxArray, TextExecutionError> {
+        if geometry.past_tail_len == 0 {
+            return Ok(raw_indexer_keys.retain()?);
+        }
+        let head_dimension = architecture.indexer_head_dimension as i32;
+        let tail_prefix = self.runtime.slice(
+            &layer_state.tail_keys,
+            &[0, 0, 0],
+            &[1, geometry.past_tail_len, head_dimension],
+            &[1, 1, 1],
+        )?;
+        Ok(self
+            .runtime
+            .concatenate_axis(&[&tail_prefix, raw_indexer_keys], 1)?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn score_one_extra_tree_block_slot(
+        &self,
+        source_keys: &MlxArray,
+        queries_f32: &MlxArray,
+        (zero_f32, negative_infinity): (&MlxArray, &MlxArray),
+        slot: i32,
+        indexer: &SparseAttentionIndexerWeights,
+        geometry: &TreeSparseBlockGeometry,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let runtime = &self.runtime;
+        let inverse_sqrt_head_dimension =
+            (architecture.indexer_head_dimension as f32).sqrt().recip();
+        let block_key = self.fold_extra_tree_block_slot(
+            source_keys,
+            &geometry.extra_block_source_indices[slot as usize],
+            geometry.past_complete_blocks + slot,
+            geometry.row_count,
+            indexer,
+            architecture,
+        )?;
+        let block_key_f32 = runtime.astype(&block_key, MlxDtype::Float32)?;
+        let per_head_products =
+            runtime.sum_axis(&runtime.multiply(queries_f32, &block_key_f32)?, -1, false)?;
+        let relu_sum =
+            runtime.sum_axis(&runtime.maximum(&per_head_products, zero_f32)?, 1, false)?;
+        let scaled = runtime.multiply_scalar(&relu_sum, inverse_sqrt_head_dimension)?;
+        let valid_flags: Vec<i32> = geometry
+            .extra_blocks_per_row
+            .iter()
+            .map(|&extra| i32::from(slot < extra))
+            .collect();
+        let valid_mask = runtime.greater(
+            &runtime.array_from_i32(&valid_flags, &[1, geometry.row_count])?,
+            &runtime.array_from_i32(&[0], &[1, 1])?,
+        )?;
+        let masked = runtime.where_select(&valid_mask, &scaled, negative_infinity)?;
+        Ok(runtime.expand_dims(&masked, -1)?)
+    }
+
+    fn fold_extra_tree_block_slot(
+        &self,
+        source_keys: &MlxArray,
+        slot_indices: &[i32],
+        block_index: i32,
+        row_count: i32,
+        indexer: &SparseAttentionIndexerWeights,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let runtime = &self.runtime;
+        let compress_ratio = architecture.indexer_compress_ratio as i32;
+        let index_array = runtime.array_from_i32(slot_indices, &[slot_indices.len() as i32])?;
+        let gathered = runtime.take_axis(source_keys, &index_array, 1)?;
+        let block_positions = runtime.array_from_i32(
+            &vec![block_index * compress_ratio; row_count as usize],
+            &[row_count],
+        )?;
+        self.mean_normalize_and_rotate_indexer_blocks(
+            &gathered,
+            row_count,
+            &block_positions,
+            indexer,
+            architecture,
+        )
+    }
+
+    /// `[1, 1, row_count, context_offset + row_count]` boolean sparse tree mask.
+    fn build_sparse_tree_mask(
+        &self,
+        kept_blocks: &MlxArray,
+        geometry: &TreeSparseBlockGeometry,
+        kept_block_count: i32,
+        compress_ratio: i32,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let runtime = &self.runtime;
+        let row_count = geometry.row_count;
+        let (marked_blocks, complete_counts, spare_block_column) =
+            self.build_marked_kept_block_table(kept_blocks, geometry)?;
+        let past_token_mask =
+            self.expand_past_kept_block_token_mask(&marked_blocks, geometry, compress_ratio)?;
+        let suffix_column_count = geometry.past_tail_len + row_count;
+        let gates = runtime.array_from_i32(
+            &geometry.suffix_column_gate_blocks,
+            &[1, row_count, suffix_column_count],
+        )?;
+        let suffix_mask =
+            self.build_suffix_visibility_mask(&marked_blocks, &gates, &spare_block_column)?;
+        let sparse_mask = runtime.concatenate_axis(&[&past_token_mask, &suffix_mask], -1)?;
+        self.select_causal_or_sparse_tree_rows(
+            &sparse_mask,
+            &complete_counts,
+            &gates,
+            geometry,
+            kept_block_count,
+            compress_ratio,
+        )
+    }
+
+    fn expand_past_kept_block_token_mask(
+        &self,
+        marked_blocks: &MlxArray,
+        geometry: &TreeSparseBlockGeometry,
+        compress_ratio: i32,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let runtime = &self.runtime;
+        let row_count = geometry.row_count;
+        let past_block_mask = runtime.slice(
+            marked_blocks,
+            &[0, 0, 0],
+            &[1, row_count, geometry.past_complete_blocks],
+            &[1, 1, 1],
+        )?;
+        Ok(runtime.reshape(
+            &runtime.broadcast_to(
+                &runtime.expand_dims(&past_block_mask, -1)?,
+                &[1, row_count, geometry.past_complete_blocks, compress_ratio],
+            )?,
+            &[1, row_count, geometry.past_complete_blocks * compress_ratio],
+        )?)
+    }
+
+    fn select_causal_or_sparse_tree_rows(
+        &self,
+        sparse_mask: &MlxArray,
+        complete_counts: &MlxArray,
+        gates: &MlxArray,
+        geometry: &TreeSparseBlockGeometry,
+        kept_block_count: i32,
+        compress_ratio: i32,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let runtime = &self.runtime;
+        let within_budget = runtime.less_equal(
+            complete_counts,
+            &runtime.array_from_i32(&[kept_block_count], &[1, 1, 1])?,
+        )?;
+        let all_past_true = runtime.ones(
+            &[
+                1,
+                geometry.row_count,
+                geometry.past_complete_blocks * compress_ratio,
+            ],
+            MlxDtype::Bool,
+        )?;
+        let ancestor_suffix_visible =
+            runtime.not_equal(gates, &runtime.array_from_i32(&[-2], &[1, 1, 1])?)?;
+        let full_causal_tree_mask =
+            runtime.concatenate_axis(&[&all_past_true, &ancestor_suffix_visible], -1)?;
+        let combined = runtime.where_select(&within_budget, &full_causal_tree_mask, sparse_mask)?;
+        Ok(runtime.expand_dims(&combined, 1)?)
+    }
+
+    fn build_marked_kept_block_table(
+        &self,
+        kept_blocks: &MlxArray,
+        geometry: &TreeSparseBlockGeometry,
+    ) -> Result<(MlxArray, MlxArray, MlxArray), TextExecutionError> {
+        let runtime = &self.runtime;
+        let row_count = geometry.row_count;
+        let all_blocks = geometry.past_complete_blocks + geometry.max_extra_blocks;
+        let kept_block_indices = runtime.astype(kept_blocks, MlxDtype::Int32)?;
+        let complete_counts =
+            runtime.array_from_i32(&geometry.complete_blocks_per_row, &[1, row_count, 1])?;
+        let block_valid = runtime.less(&kept_block_indices, &complete_counts)?;
+        let spare_block_column = runtime.array_from_i32(&[all_blocks], &[1, 1, 1])?;
+        let safe_indices =
+            runtime.where_select(&block_valid, &kept_block_indices, &spare_block_column)?;
+        let empty = runtime.zeros(&[1, row_count, all_blocks + 1], MlxDtype::Bool)?;
+        let marked_blocks = runtime.put_along_axis(&empty, &safe_indices, &block_valid, -1)?;
+        Ok((marked_blocks, complete_counts, spare_block_column))
+    }
+
+    fn build_suffix_visibility_mask(
+        &self,
+        marked_blocks: &MlxArray,
+        gates: &MlxArray,
+        spare_block_column: &MlxArray,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let runtime = &self.runtime;
+        let always_visible = runtime.equal(gates, &runtime.array_from_i32(&[-1], &[1, 1, 1])?)?;
+        let is_block_gated =
+            runtime.greater_equal(gates, &runtime.array_from_i32(&[0], &[1, 1, 1])?)?;
+        let clamped_gate_block_indices =
+            runtime.where_select(&is_block_gated, gates, spare_block_column)?;
+        let block_gated_hit =
+            runtime.take_along_axis(marked_blocks, &clamped_gate_block_indices, -1)?;
+        Ok(runtime.logical_or(
+            &always_visible,
+            &runtime.logical_and(&is_block_gated, &block_gated_hit)?,
+        )?)
+    }
+}

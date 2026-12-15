@@ -28,7 +28,10 @@ type LayerRows = Vec<Vec<Vec<f32>>>;
 fn should_locate_the_layer_where_window_rows_first_leave_the_one_token_step() {
     let pair = load_pair();
     // The drafter names the target layer count it pairs with.
-    let layer_count = pair.drafter_configuration.target_layer_count as usize;
+    let layer_count = pair.drafter_configuration.target_layer_count.map_or_else(
+        || pair.target.config().layer_count() as usize,
+        |declared_layer_count| declared_layer_count as usize,
+    );
     let every_layer: Vec<i32> = (0..layer_count as i32).collect();
     let (tokens, step_layers) = one_token_step_layers(&pair, &every_layer);
     for window_row_count in WINDOW_ROW_COUNTS {
@@ -54,7 +57,10 @@ fn should_locate_the_layer_where_tree_rows_first_leave_the_one_token_step() {
     pair.target
         .enable_draft_tree_verification()
         .expect("the tree kernel declares");
-    let layer_count = pair.drafter_configuration.target_layer_count as usize;
+    let layer_count = pair.drafter_configuration.target_layer_count.map_or_else(
+        || pair.target.config().layer_count() as usize,
+        |declared_layer_count| declared_layer_count as usize,
+    );
     let every_layer: Vec<i32> = (0..layer_count as i32).collect();
     let (tokens, step_layers) = one_token_step_layers(&pair, &every_layer);
     for tree_row_count in WINDOW_ROW_COUNTS {

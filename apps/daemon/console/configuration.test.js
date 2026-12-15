@@ -348,6 +348,9 @@ function createFakeElement(elementTag) {
         click() {
             for (const eventHandler of listenersByEvent.get("click") || []) { eventHandler({ target: fakeElement }); }
         },
+        dispatch(eventName) {
+            for (const eventHandler of listenersByEvent.get(eventName) || []) { eventHandler({ target: fakeElement }); }
+        },
     };
     return fakeElement;
 }
@@ -659,4 +662,28 @@ test("should_offer_show_in_finder_in_the_drawer_for_a_model_the_catalog_does_not
     // to compare it against a value from this realm.
     assert.deepEqual(JSON.parse(JSON.stringify(revealedIdentity)), { huggingfaceId: "", modelId: "Hand-placed" },
         "the drawer reveals by model ID when there is no catalog row");
+});
+
+test("should_show_0_7_for_qwen4_in_observatory_and_let_user_override_or_reset_it", () => {
+    const modelId = "Qwen4-35B-A3B-oQ4e-vision-DFLASH2";
+    const { tuningContext, elementsById } = createTuningPageContext(baseDocument, [{ id: modelId, servesChat: true }]);
+    const controlsScriptPath = path.join(__dirname, "configuration-controls.js");
+    vm.runInContext(fs.readFileSync(controlsScriptPath, "utf8"), tuningContext, { filename: controlsScriptPath });
+    vm.runInContext(`selectConfigurationModel(${JSON.stringify(modelId)});`, tuningContext);
+    const findTemperatureInput = () => findElementsByClass(elementsById.get("tuning-detail"), "configuration-input")
+        .find((input) => input.attributes && input.attributes["aria-label"] === "Temperature");
+
+    const initialInput = findTemperatureInput();
+    assert.ok(initialInput, "Temperature control should render in the model drawer");
+    assert.equal(initialInput.value, "0.7", "Qwen4 Temperature starts pre-populated with 0.7");
+
+    initialInput.value = "1.0";
+    initialInput.dispatch("input");
+    const workingAfterOverride = JSON.parse(vm.runInContext("JSON.stringify(configurationEditorState.workingDocument)", tuningContext));
+    assert.equal(workingAfterOverride.models[modelId].generation_defaults.temperature, 1);
+
+    vm.runInContext("resetSelectedConfigurationModel();", tuningContext);
+    const workingAfterReset = JSON.parse(vm.runInContext("JSON.stringify(configurationEditorState.workingDocument)", tuningContext));
+    assert.equal(workingAfterReset.models, undefined, "reset removes the override cleanly");
+    assert.equal(findTemperatureInput().value, "0.7", "reset returns Observatory field to 0.7");
 });

@@ -314,3 +314,8 @@ measurements:
     test: "prism_hadamard"
     filter: "should_profile_qwen4_mtp_draft_and_verify_payoff"
     case_budget_seconds: 300
+  - name: qwen4-dflash2-payoff
+    description: "Verifies Qwen 4 DFlash2 sparse-context branching tree exactness and 1..=8 rewind equivalence, and profiles branching draft-tree verify (M=1,4,6,8) vs. drafter cost in mlx-performance-profiler (#3157). Needs --configuration."
+    test: "prism_hadamard"
+    filter: "should_profile_qwen4_dflash2_acceptance_parity_and_payoff"
+    case_budget_seconds: 600

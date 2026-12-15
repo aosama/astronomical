@@ -135,13 +135,10 @@ impl Qwen3_5EngineState {
         if !is_forcing_thinking_transition
             && let Some(unrun_token_id) = drafting.emission_queue.pop_front()
         {
-            let pending_token = self
-                .core
-                .loaded_model()?
-                .runtime()
-                .array_from_u32(&[unrun_token_id], &[1, 1])
-                .map_err(text_generation::engine_errors::fatal_runtime_error)?;
-            active_request.pending_generated_token = Some(pending_token);
+            active_request.pending_generated_token = Some(pending_token_array(
+                self.core.loaded_model()?,
+                unrun_token_id,
+            )?);
         }
         Ok(())
     }
@@ -281,6 +278,17 @@ pub(super) fn queued_or_pending_token(
         return Ok(None);
     };
     synchronize_generated_token_id(active_request, &pending_generated_token).map(Some)
+}
+
+/// A decided token as the plain step expects its pending token: `[1, 1]`.
+pub(super) fn pending_token_array(
+    model: &crate::qwen3_5_text::model::Qwen3_5Model,
+    token_id: u32,
+) -> Result<mlx_bridge::MlxArray, InferenceEngineError> {
+    model
+        .runtime()
+        .array_from_u32(&[token_id], &[1, 1])
+        .map_err(text_generation::engine_errors::fatal_runtime_error)
 }
 
 /// Whether the request's own settings let a round stand in for plain steps.

@@ -253,3 +253,49 @@ fn should_refuse_a_convolution_with_no_group_width_or_no_taps() {
         );
     }
 }
+
+#[test]
+fn should_accept_null_num_target_layers_for_specforge_exports() {
+    let mut document = qwen38_27b_drafter_document();
+    document["num_target_layers"] = Value::Null;
+    document["dflash_config"]["num_target_layers"] = Value::Null;
+    let configuration = DFlashDrafterConfiguration::from_config_document(&document)
+        .expect("null num_target_layers should parse");
+    assert_eq!(configuration.target_layer_count, None);
+    assert_eq!(configuration.target_tap_layer_ids, vec![5, 19, 33, 47, 61]);
+    let mut nested_count = qwen38_27b_drafter_document();
+    nested_count["num_target_layers"] = Value::Null;
+    nested_count["dflash_config"]["num_target_layers"] = json!(64);
+    let nested_configuration = DFlashDrafterConfiguration::from_config_document(&nested_count)
+        .expect("nested dflash_config.num_target_layers should supply target_layer_count");
+    assert_eq!(nested_configuration.target_layer_count, Some(64));
+}
+
+#[test]
+fn should_refuse_malformed_or_negative_num_target_layers_and_negative_tap_ids() {
+    let mut non_integer = qwen38_27b_drafter_document();
+    non_integer["num_target_layers"] = json!("forty");
+    assert_eq!(
+        DFlashDrafterConfiguration::from_config_document(&non_integer),
+        Err(DFlashDrafterConfigurationError::Field {
+            field: "num_target_layers"
+        })
+    );
+
+    let mut negative_count = qwen38_27b_drafter_document();
+    negative_count["num_target_layers"] = json!(-1);
+    assert_eq!(
+        DFlashDrafterConfiguration::from_config_document(&negative_count),
+        Err(DFlashDrafterConfigurationError::Field {
+            field: "num_target_layers"
+        })
+    );
+
+    let mut negative_tap = qwen38_27b_drafter_document();
+    negative_tap["num_target_layers"] = Value::Null;
+    negative_tap["dflash_config"]["target_layer_ids"] = json!([-1, 19]);
+    assert!(matches!(
+        DFlashDrafterConfiguration::from_config_document(&negative_tap),
+        Err(DFlashDrafterConfigurationError::Inconsistent { .. })
+    ));
+}
