@@ -189,23 +189,31 @@ fn discovered_model_default_temperatures(
     defaults
 }
 
+fn is_qwen4_moe_config_json(config_json: &serde_json::Value) -> bool {
+    let top_level_model_type = config_json
+        .get("model_type")
+        .and_then(serde_json::Value::as_str);
+    let text_model_type = config_json
+        .get("text_config")
+        .and_then(|text| text.get("model_type"))
+        .and_then(serde_json::Value::as_str);
+    matches!(top_level_model_type, Some("qwen4_moe"))
+        || matches!(text_model_type, Some("qwen4_moe" | "qwen4_moe_text"))
+}
+
 fn artifact_default_temperature_for_observatory(model_directory: &Path) -> Option<f64> {
     let config_bytes = fs::read(model_directory.join("config.json")).ok()?;
     let config_json: serde_json::Value = serde_json::from_slice(&config_bytes).ok()?;
-    let model_type = config_json
-        .get("text_config")
-        .and_then(|text| text.get("model_type"))
-        .or_else(|| config_json.get("model_type"))
-        .and_then(serde_json::Value::as_str);
-    if model_type != Some("qwen4_moe") {
+    if !is_qwen4_moe_config_json(&config_json) {
         return None;
     }
-    let generation_temperature_thousandths = fs::read(model_directory.join("generation_config.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|doc| doc.get("temperature").and_then(serde_json::Value::as_f64))
-        .filter(|temp| temp.is_finite() && *temp >= 0.0)
-        .map(|temp| (temp * 1_000.0).round() as i64);
+    let generation_temperature_thousandths =
+        fs::read(model_directory.join("generation_config.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .and_then(|doc| doc.get("temperature").and_then(serde_json::Value::as_f64))
+            .filter(|temp| temp.is_finite() && *temp >= 0.0)
+            .map(|temp| (temp * 1_000.0).round() as i64);
     match generation_temperature_thousandths {
         None | Some(1_000) => Some(0.7),
         Some(thousandths) => Some(thousandths as f64 / 1_000.0),
