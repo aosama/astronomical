@@ -32,6 +32,10 @@ impl Qwen3_5TextModel {
                 self.base.gdn_decode_prework_kernel.is_some(),
             ),
             (
+                "gdn_tree_prework",
+                self.base.gdn_tree_prework_kernel.is_some(),
+            ),
+            (
                 "sorted_expert_weighted_sum",
                 self.base.sorted_expert_weighted_sum_kernel.is_some(),
             ),

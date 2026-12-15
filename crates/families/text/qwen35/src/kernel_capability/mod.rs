@@ -11,6 +11,8 @@ pub mod fused_jangtq2_gathered_projection_probe;
 #[cfg(feature = "direct-mlx")]
 pub mod gated_delta_probes;
 #[cfg(feature = "direct-mlx")]
+pub mod gdn_tree_prework_probe;
+#[cfg(feature = "direct-mlx")]
 pub mod prism_hadamard_probes;
 #[cfg(all(test, feature = "direct-mlx"))]
 mod probe_test_runtime;
@@ -39,6 +41,8 @@ pub use fused_jangtq2_gathered_projection_probe::FUSED_JANGTQ2_GATHERED_PROJECTI
 pub use gated_delta_probes::{
     GATED_DELTA_BOUNDARY_CHECKPOINT, GATED_DELTA_SEQUENCE, GDN_DECODE_PREWORK,
 };
+#[cfg(feature = "direct-mlx")]
+pub use gdn_tree_prework_probe::{GDN_TREE_PREWORK, GdnTreePreworkProbe};
 #[cfg(feature = "direct-mlx")]
 pub use prism_hadamard_probes::PRISM_HADAMARD_SIGNED_ROTATION;
 #[cfg(feature = "direct-mlx")]

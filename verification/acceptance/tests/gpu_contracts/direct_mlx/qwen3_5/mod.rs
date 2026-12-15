@@ -27,6 +27,7 @@ mod gated_delta_far_from_zero;
 mod gated_delta_vjp_profile;
 mod gdn_decode_prework_numerics;
 mod gdn_prompt_prework_numerics;
+mod gdn_tree_prework_numerics;
 mod interleaved_probe_support;
 mod kept_prompt_state;
 mod linear_attention_norm_scale;

@@ -319,3 +319,10 @@ measurements:
     test: "prism_hadamard"
     filter: "should_profile_qwen4_dflash2_acceptance_parity_and_payoff"
     case_budget_seconds: 600
+  - name: tree-gdn-prework-verdict
+    description: "Profiles draft-tree Gated DeltaNet prework across 36-layer Ornith 122B, 48-layer Dense 27B, and 30-layer 35B-A3B shapes at 4, 8, and 16 rows via mlx-performance-profiler (#2654, #2962). No model; under a minute."
+    test: "performance_measurement"
+    filter: "tree_gdn_prework"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 180
+    builds_workspace_binaries: true

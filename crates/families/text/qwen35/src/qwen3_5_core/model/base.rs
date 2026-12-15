@@ -167,6 +167,8 @@ pub struct Qwen3_5ModelBase {
     pub gated_delta_checkpoint_kernel: Option<MlxMetalKernel>,
     /// Fused decode prework kernel; None when demoted or environment-disabled.
     pub gdn_decode_prework_kernel: Option<MlxMetalKernel>,
+    /// Fused draft-tree prework kernel; None when demoted.
+    pub gdn_tree_prework_kernel: Option<MlxMetalKernel>,
     /// Faster paths a model turns on only after proving them on this machine.
     pub optional_accelerators: Qwen3_5OptionalAccelerators,
     pub sorted_expert_weighted_sum_kernel: Option<MlxMetalKernel>,
