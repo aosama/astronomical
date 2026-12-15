@@ -1,0 +1,335 @@
+{
+  "astronomical_version": "0.2.162",
+  "source_commit": "8b1689ec3fdc",
+  "measured_on_date": "2026-12-15",
+  "machine": {
+    "chip": "M5 Pro",
+    "memory_bytes": 51539607552
+  },
+  "measurements": [
+    {
+      "model_id": "Qwen3.8-27B-MLX-4bit-vision-DFLASH2",
+      "model_revision": "3ea6c842336d4a78cdeea6ffaf6908efc906bee1",
+      "maximum_mlx_memory_gb": 24,
+      "mlx_memory_limit_bytes": 25769803776,
+      "weights_placement": "in_memory",
+      "drafter": "dflash2",
+      "multi_token_prediction_draft_tokens": null,
+      "task": "code_long_prompt",
+      "temperature": 0.7,
+      "reply_tokens_requested": 500,
+      "macos_file_cache": "warm",
+      "figures": {
+        "round_count": 1,
+        "prompt_tokens": 1060,
+        "prefill_tokens_per_second": {
+          "median": 407.53,
+          "lowest": 407.53,
+          "highest": 407.53
+        },
+        "seconds_to_first_token": {
+          "median": 2.6,
+          "lowest": 2.6,
+          "highest": 2.6
+        },
+        "reply_tokens_per_second": {
+          "median": 50.85,
+          "lowest": 50.85,
+          "highest": 50.85
+        },
+        "drafting": {
+          "rounds_a_reply": {
+            "median": 118.0,
+            "lowest": 118.0,
+            "highest": 118.0
+          },
+          "kept_drafts_a_round": {
+            "median": 3.24,
+            "lowest": 3.24,
+            "highest": 3.24
+          },
+          "drafted_share_of_reply": {
+            "median": 0.76,
+            "lowest": 0.76,
+            "highest": 0.76
+          }
+        },
+        "peak_mlx_memory_bytes": {
+          "median": 16464173286.0,
+          "lowest": 16464173286.0,
+          "highest": 16464173286.0
+        }
+      }
+    },
+    {
+      "model_id": "Qwen3.8-27B-MLX-4bit-vision-DFLASH2",
+      "model_revision": "3ea6c842336d4a78cdeea6ffaf6908efc906bee1",
+      "maximum_mlx_memory_gb": 24,
+      "mlx_memory_limit_bytes": 25769803776,
+      "weights_placement": "in_memory",
+      "drafter": "dflash2",
+      "multi_token_prediction_draft_tokens": null,
+      "task": "code_short_prompt",
+      "temperature": 0.7,
+      "reply_tokens_requested": 500,
+      "macos_file_cache": "warm",
+      "figures": {
+        "round_count": 1,
+        "prompt_tokens": 27,
+        "prefill_tokens_per_second": {
+          "median": 129.81,
+          "lowest": 129.81,
+          "highest": 129.81
+        },
+        "seconds_to_first_token": {
+          "median": 0.21,
+          "lowest": 0.21,
+          "highest": 0.21
+        },
+        "reply_tokens_per_second": {
+          "median": 62.63,
+          "lowest": 62.63,
+          "highest": 62.63
+        },
+        "drafting": {
+          "rounds_a_reply": {
+            "median": 98.0,
+            "lowest": 98.0,
+            "highest": 98.0
+          },
+          "kept_drafts_a_round": {
+            "median": 4.1,
+            "lowest": 4.1,
+            "highest": 4.1
+          },
+          "drafted_share_of_reply": {
+            "median": 0.8,
+            "lowest": 0.8,
+            "highest": 0.8
+          }
+        },
+        "peak_mlx_memory_bytes": {
+          "median": 16057430798.0,
+          "lowest": 16057430798.0,
+          "highest": 16057430798.0
+        }
+      }
+    },
+    {
+      "model_id": "Qwen4-35B-A3B-oQ4e-vision-DFLASH2",
+      "model_revision": "18cb2850e4329f70e6b2d48f8e86eb9d02b006ca",
+      "maximum_mlx_memory_gb": 24,
+      "mlx_memory_limit_bytes": 25769803776,
+      "weights_placement": "in_memory",
+      "drafter": "dflash2",
+      "multi_token_prediction_draft_tokens": null,
+      "task": "code_long_prompt",
+      "temperature": 0.7,
+      "reply_tokens_requested": 500,
+      "macos_file_cache": "warm",
+      "figures": {
+        "round_count": 1,
+        "prompt_tokens": 5019,
+        "prefill_tokens_per_second": {
+          "median": 1829.11,
+          "lowest": 1829.11,
+          "highest": 1829.11
+        },
+        "seconds_to_first_token": {
+          "median": 2.74,
+          "lowest": 2.74,
+          "highest": 2.74
+        },
+        "reply_tokens_per_second": {
+          "median": 89.13,
+          "lowest": 89.13,
+          "highest": 89.13
+        },
+        "drafting": {
+          "rounds_a_reply": {
+            "median": 195.0,
+            "lowest": 195.0,
+            "highest": 195.0
+          },
+          "kept_drafts_a_round": {
+            "median": 1.56,
+            "lowest": 1.56,
+            "highest": 1.56
+          },
+          "drafted_share_of_reply": {
+            "median": 0.61,
+            "lowest": 0.61,
+            "highest": 0.61
+          }
+        },
+        "peak_mlx_memory_bytes": {
+          "median": 22958033806.0,
+          "lowest": 22958033806.0,
+          "highest": 22958033806.0
+        }
+      }
+    },
+    {
+      "model_id": "Qwen4-35B-A3B-oQ4e-vision-DFLASH2",
+      "model_revision": "18cb2850e4329f70e6b2d48f8e86eb9d02b006ca",
+      "maximum_mlx_memory_gb": 24,
+      "mlx_memory_limit_bytes": 25769803776,
+      "weights_placement": "in_memory",
+      "drafter": "dflash2",
+      "multi_token_prediction_draft_tokens": null,
+      "task": "code_short_prompt",
+      "temperature": 0.7,
+      "reply_tokens_requested": 500,
+      "macos_file_cache": "warm",
+      "figures": {
+        "round_count": 1,
+        "prompt_tokens": 39,
+        "prefill_tokens_per_second": {
+          "median": 255.15,
+          "lowest": 255.15,
+          "highest": 255.15
+        },
+        "seconds_to_first_token": {
+          "median": 0.15,
+          "lowest": 0.15,
+          "highest": 0.15
+        },
+        "reply_tokens_per_second": {
+          "median": 103.47,
+          "lowest": 103.47,
+          "highest": 103.47
+        },
+        "drafting": {
+          "rounds_a_reply": {
+            "median": 180.0,
+            "lowest": 180.0,
+            "highest": 180.0
+          },
+          "kept_drafts_a_round": {
+            "median": 1.77,
+            "lowest": 1.77,
+            "highest": 1.77
+          },
+          "drafted_share_of_reply": {
+            "median": 0.64,
+            "lowest": 0.64,
+            "highest": 0.64
+          }
+        },
+        "peak_mlx_memory_bytes": {
+          "median": 21614825758.0,
+          "lowest": 21614825758.0,
+          "highest": 21614825758.0
+        }
+      }
+    },
+    {
+      "model_id": "Ternary-Bonsai-2.5-27B-MLX-2bit-vision-DFLASH2",
+      "model_revision": "281b55883c801633002c9d7c6fdee17cf4c7c547",
+      "maximum_mlx_memory_gb": 16,
+      "mlx_memory_limit_bytes": 17179869184,
+      "weights_placement": "in_memory",
+      "drafter": "dflash2",
+      "multi_token_prediction_draft_tokens": null,
+      "task": "code_long_prompt",
+      "temperature": 0.7,
+      "reply_tokens_requested": 500,
+      "macos_file_cache": "warm",
+      "figures": {
+        "round_count": 1,
+        "prompt_tokens": 5007,
+        "prefill_tokens_per_second": {
+          "median": 423.64,
+          "lowest": 423.64,
+          "highest": 423.64
+        },
+        "seconds_to_first_token": {
+          "median": 11.82,
+          "lowest": 11.82,
+          "highest": 11.82
+        },
+        "reply_tokens_per_second": {
+          "median": 51.97,
+          "lowest": 51.97,
+          "highest": 51.97
+        },
+        "drafting": {
+          "rounds_a_reply": {
+            "median": 132.0,
+            "lowest": 132.0,
+            "highest": 132.0
+          },
+          "kept_drafts_a_round": {
+            "median": 2.79,
+            "lowest": 2.79,
+            "highest": 2.79
+          },
+          "drafted_share_of_reply": {
+            "median": 0.74,
+            "lowest": 0.74,
+            "highest": 0.74
+          }
+        },
+        "peak_mlx_memory_bytes": {
+          "median": 9856724442.0,
+          "lowest": 9856724442.0,
+          "highest": 9856724442.0
+        }
+      }
+    },
+    {
+      "model_id": "Ternary-Bonsai-2.5-27B-MLX-2bit-vision-DFLASH2",
+      "model_revision": "281b55883c801633002c9d7c6fdee17cf4c7c547",
+      "maximum_mlx_memory_gb": 16,
+      "mlx_memory_limit_bytes": 17179869184,
+      "weights_placement": "in_memory",
+      "drafter": "dflash2",
+      "multi_token_prediction_draft_tokens": null,
+      "task": "code_short_prompt",
+      "temperature": 0.7,
+      "reply_tokens_requested": 500,
+      "macos_file_cache": "warm",
+      "figures": {
+        "round_count": 1,
+        "prompt_tokens": 27,
+        "prefill_tokens_per_second": {
+          "median": 127.11,
+          "lowest": 127.11,
+          "highest": 127.11
+        },
+        "seconds_to_first_token": {
+          "median": 0.21,
+          "lowest": 0.21,
+          "highest": 0.21
+        },
+        "reply_tokens_per_second": {
+          "median": 73.37,
+          "lowest": 73.37,
+          "highest": 73.37
+        },
+        "drafting": {
+          "rounds_a_reply": {
+            "median": 101.0,
+            "lowest": 101.0,
+            "highest": 101.0
+          },
+          "kept_drafts_a_round": {
+            "median": 3.95,
+            "lowest": 3.95,
+            "highest": 3.95
+          },
+          "drafted_share_of_reply": {
+            "median": 0.8,
+            "lowest": 0.8,
+            "highest": 0.8
+          }
+        },
+        "peak_mlx_memory_bytes": {
+          "median": 8924250988.0,
+          "lowest": 8924250988.0,
+          "highest": 8924250988.0
+        }
+      }
+    }
+  ]
+}
