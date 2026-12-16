@@ -9,7 +9,8 @@ use runtime_integration::MlxRuntime;
 
 use crate::qwen3_5_core::model::disk_embedding_rows::Qwen3_5DiskEmbeddingRows;
 use crate::qwen3_5_core::model::loading_geometry::{
-    ExpertPayloadGeometry, measured_astro_decoder_state_cache_layout, model_memory_facts,
+    ExpertPayloadGeometry, measured_astro_decoder_state_cache_layout_with_kv_format,
+    model_memory_facts, resolve_startup_kv_cache_format,
 };
 use crate::qwen3_5_core::model::loading_pipeline::{
     BoundLanguageArtifact, InvariantLinearScales, ModelKernelVerdicts, bind_language_artifact,
@@ -111,11 +112,15 @@ impl Qwen3_5Model {
             decode_astro_expert_cache_policy,
             performance_attribution,
         )?;
-        let astro_decoder_state_cache_layout = measured_astro_decoder_state_cache_layout(
-            &bound_sources.config,
+        let (
+            astro_decoder_state_cache_layout,
+            quantized_kv_attention_kernels,
+            quantized_sparse_attention_kernels,
+            target_rope_scaling,
+        ) = prepare_decoder_state_and_rope_resources(
+            &runtime,
+            &bound_sources,
             &chunking,
-            &bound_sources.weights,
-            pager_layer_plans(bound_sources.expert_pager.as_ref()),
             performance_attribution,
         )?;
         let astro_ssd_prompt_cache_persistence_layout =
@@ -160,6 +165,9 @@ impl Qwen3_5Model {
                 ngram_table,
                 startup_kernels,
                 streaming_expert_budget,
+                quantized_kv_attention_kernels,
+                quantized_sparse_attention_kernels,
+                target_rope_scaling,
             },
         ))
     }
@@ -220,6 +228,9 @@ impl Qwen3_5Model {
             ngram_table,
             startup_kernels,
             streaming_expert_budget,
+            quantized_kv_attention_kernels,
+            quantized_sparse_attention_kernels,
+            target_rope_scaling,
         } = loaded_stages;
         let StartupKernelResources {
             invariant_linear_scales,
@@ -260,6 +271,9 @@ impl Qwen3_5Model {
                 );
                 accelerators.gated_delta_chunkwise_nax_kernels =
                     kernel_verdicts.gated_delta_chunkwise_nax_kernels;
+                accelerators.quantized_kv_attention_kernels = quantized_kv_attention_kernels;
+                accelerators.quantized_sparse_attention_kernels =
+                    quantized_sparse_attention_kernels;
                 accelerators
             },
             sorted_expert_weighted_sum_kernel: bound_sources.expert_kernels.sorted_weighted_sum,
@@ -273,6 +287,7 @@ impl Qwen3_5Model {
             query_normalization_scale_weight: invariant_linear_scales
                 .query_normalization_scale_weight,
             key_normalization_scale_weight: invariant_linear_scales.key_normalization_scale_weight,
+            target_rope_scaling,
             layer_additions: RefCell::new(None),
         }
     }
@@ -312,6 +327,13 @@ struct LoadedModelStages {
     ngram_table: Option<NgramTable>,
     startup_kernels: StartupKernelResources,
     streaming_expert_budget: StreamingExpertBudgetOutcome,
+    quantized_kv_attention_kernels: Option<
+        crate::qwen3_5_core::model_math::quantized_kv_attention::QuantizedKvAttentionKernels,
+    >,
+    quantized_sparse_attention_kernels: Option<
+        crate::qwen4_exp::sparse_attention_quantized_kernels::QuantizedSparseAttentionKernels,
+    >,
+    target_rope_scaling: Option<crate::qwen3_5_core::model::base::PreparedTargetRopeScaling>,
 }
 
 /// Binds the language artifact and plans how its experts, embedding rows and
@@ -576,4 +598,63 @@ fn folded_signed_rotation_kernel(
     performance_attribution: &mut PerformanceAttribution,
 ) -> Option<crate::qwen3_5_core::model_math::signed_rotation_kernel::SignedRotationKernels> {
     folded_ternary_rotations?.signed_rotation_kernel(runtime, performance_attribution)
+}
+
+type PreparedDecoderStateAndRopeResources = (
+    crate::AstroDecoderStateCacheLayout,
+    Option<crate::qwen3_5_core::model_math::quantized_kv_attention::QuantizedKvAttentionKernels>,
+    Option<crate::qwen4_exp::sparse_attention_quantized_kernels::QuantizedSparseAttentionKernels>,
+    Option<crate::qwen3_5_core::model::base::PreparedTargetRopeScaling>,
+);
+
+fn prepare_decoder_state_and_rope_resources(
+    runtime: &MlxRuntime,
+    bound_sources: &BoundModelSources,
+    chunking: &super::TextModelChunkingConfiguration,
+    performance_attribution: &mut PerformanceAttribution,
+) -> Result<PreparedDecoderStateAndRopeResources, TextExecutionError> {
+    let core_weight_estimate_bytes =
+        crate::qwen3_5_core::model::loading_pipeline::model_core_payload_bytes(
+            &bound_sources.weights,
+            embedding_residency_of(bound_sources.disk_embedding_rows.as_ref()),
+            &bound_sources.vision_model,
+        );
+    let streamable_weight_estimate_bytes = bound_sources
+        .expert_pager
+        .as_ref()
+        .and_then(|pager| pager.maximum_complete_expert_source_payload_bytes().ok())
+        .unwrap_or(0);
+    let active_kv_format = resolve_startup_kv_cache_format(
+        runtime,
+        &bound_sources.config,
+        chunking,
+        core_weight_estimate_bytes,
+        streamable_weight_estimate_bytes,
+        performance_attribution,
+    );
+    let astro_decoder_state_cache_layout =
+        measured_astro_decoder_state_cache_layout_with_kv_format(
+            &bound_sources.config,
+            chunking,
+            &bound_sources.weights,
+            pager_layer_plans(bound_sources.expert_pager.as_ref()),
+            active_kv_format,
+            performance_attribution,
+        )?;
+    let (quantized_kv_attention_kernels, quantized_sparse_attention_kernels) =
+        crate::qwen3_5_core::model::loading_geometry::declare_quantized_kv_kernels(
+            &bound_sources.config,
+            active_kv_format,
+        )?;
+    let target_rope_scaling =
+        crate::qwen3_5_core::model::loading_geometry::prepare_target_rope_scaling(
+            runtime,
+            &bound_sources.config,
+        )?;
+    Ok((
+        astro_decoder_state_cache_layout,
+        quantized_kv_attention_kernels,
+        quantized_sparse_attention_kernels,
+        target_rope_scaling,
+    ))
 }

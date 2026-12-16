@@ -75,6 +75,13 @@ pub enum AstroSsdPromptCacheBlockError {
         expected_format_version: String,
     },
     #[error(
+        "persistent astro-ssd-prompt-cache block KV format is {actual_kv_format}, expected {expected_kv_format}"
+    )]
+    KvCacheFormatMismatch {
+        actual_kv_format: String,
+        expected_kv_format: String,
+    },
+    #[error(
         "persistent astro-ssd-prompt-cache block token count is {actual_block_token_count}, expected {expected_block_token_count}"
     )]
     BlockTokenCountMismatch {

@@ -1,3 +1,5 @@
+use memory_policy::kv_cache_format::AstroDecoderStateCacheKvMode;
+
 use crate::execution_error::TextExecutionError;
 
 /// Validated model-local work boundaries supplied by the standard user configuration.
@@ -18,6 +20,9 @@ pub struct TextModelChunkingConfiguration {
     /// measured best count differs (one on Flash-Next, none on a dense pack);
     /// zero drafts nothing.
     pub multi_token_prediction_draft_tokens: Option<u32>,
+    /// Configured `astro_decoder_state_cache` KV precision policy (`Auto`,
+    /// `Unquantized`, `Int8`, `K8V5`, or opt-in `Kv4`).
+    pub kv_cache_mode: AstroDecoderStateCacheKvMode,
 }
 
 impl TextModelChunkingConfiguration {
@@ -29,6 +34,14 @@ impl TextModelChunkingConfiguration {
         draft_tokens: Option<u32>,
     ) -> Self {
         self.multi_token_prediction_draft_tokens = draft_tokens;
+        self
+    }
+
+    /// The same configuration with an explicit `astro_decoder_state_cache` KV
+    /// precision policy.
+    #[must_use]
+    pub const fn with_kv_cache_mode(mut self, kv_cache_mode: AstroDecoderStateCacheKvMode) -> Self {
+        self.kv_cache_mode = kv_cache_mode;
         self
     }
 
@@ -52,6 +65,7 @@ impl TextModelChunkingConfiguration {
             prefill_graph_submission_layer_interval,
             experimental_ssd_paging_generation_graph_submission_layer_interval,
             multi_token_prediction_draft_tokens: None,
+            kv_cache_mode: AstroDecoderStateCacheKvMode::Auto,
         })
     }
 }

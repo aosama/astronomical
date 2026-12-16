@@ -147,14 +147,15 @@ fn should_reject_a_missing_declared_tensor() {
     assert!(rejection.is_err());
 }
 
-#[test]
-fn should_reject_a_foreign_storage_contract_fingerprint_before_payload_use() {
+fn assert_rejected_after_metadata_override(
+    file_name: &str,
+    metadata_name: &str,
+    metadata_value: String,
+) {
     let astro_ssd_prompt_cache_model_contract =
         qwen3_5_moe::astro_ssd_prompt_cache_model_contract();
     let temporary_directory = tempfile::tempdir().expect("the test directory should exist");
-    let sequence_state_file_path = temporary_directory
-        .path()
-        .join("foreign-contract.safetensors");
+    let sequence_state_file_path = temporary_directory.path().join(file_name);
     write_contract_generated_file(
         &sequence_state_file_path,
         &astro_ssd_prompt_cache_model_contract,
@@ -162,21 +163,33 @@ fn should_reject_a_foreign_storage_contract_fingerprint_before_payload_use() {
         None,
         None,
     );
-    replace_metadata_value(
-        &sequence_state_file_path,
-        "storage_contract_fingerprint",
-        "00".repeat(32),
-    );
-
-    let sequence_state_file = File::open(&sequence_state_file_path)
-        .expect("the generated foreign-contract file should reopen");
+    replace_metadata_value(&sequence_state_file_path, metadata_name, metadata_value);
+    let sequence_state_file =
+        File::open(&sequence_state_file_path).expect("the modified block file should reopen");
     let rejection = AstroSsdPromptCacheBlockHeader::read_kv_block_from_file(
         &sequence_state_file,
         &sequence_state_file_path,
         &astro_ssd_prompt_cache_model_contract,
     );
-
     assert!(rejection.is_err());
+}
+
+#[test]
+fn should_reject_a_foreign_storage_contract_fingerprint_before_payload_use() {
+    assert_rejected_after_metadata_override(
+        "foreign-contract.safetensors",
+        "storage_contract_fingerprint",
+        "00".repeat(32),
+    );
+}
+
+#[test]
+fn should_reject_mismatched_kv_cache_format_header_before_payload_use() {
+    assert_rejected_after_metadata_override(
+        "mismatched-kv-format.safetensors",
+        "kv_cache_format",
+        "k8v5".to_owned(),
+    );
 }
 
 #[test]
@@ -203,7 +216,7 @@ fn should_reject_a_previous_disposable_format_version() {
     )
     .expect_err("the old disposable format must be rejected");
 
-    assert!(rejection.to_string().contains("expected 13"));
+    assert!(rejection.to_string().contains("expected 14"));
 }
 
 fn write_contract_generated_file(
@@ -271,9 +284,13 @@ fn write_contract_generated_file(
     header_entries.insert(
         "__metadata__".to_owned(),
         json!({
-            "format_version": "13",
+            "format_version": "14",
             "block_token_count": astro_ssd_prompt_cache_model_contract.block_token_count().to_string(),
             "storage_contract_fingerprint": astro_ssd_prompt_cache_model_contract.storage_contract_fingerprint_hex(),
+            "kv_cache_format": astro_ssd_prompt_cache_model_contract
+                .astro_decoder_state_cache_layout()
+                .kv_format()
+                .format_tag(),
         }),
     );
     let header_bytes = serde_json::to_vec(&Value::Object(header_entries))

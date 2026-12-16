@@ -17,6 +17,8 @@ pub mod prism_hadamard_probes;
 #[cfg(all(test, feature = "direct-mlx"))]
 mod probe_test_runtime;
 #[cfg(feature = "direct-mlx")]
+pub mod quantized_kv_attention_probe;
+#[cfg(feature = "direct-mlx")]
 pub mod row_batched_matmul_probe;
 #[cfg(feature = "direct-mlx")]
 pub mod sorted_expert_matmul_probe;
@@ -45,6 +47,8 @@ pub use gated_delta_probes::{
 pub use gdn_tree_prework_probe::{GDN_TREE_PREWORK, GdnTreePreworkProbe};
 #[cfg(feature = "direct-mlx")]
 pub use prism_hadamard_probes::PRISM_HADAMARD_SIGNED_ROTATION;
+#[cfg(feature = "direct-mlx")]
+pub use quantized_kv_attention_probe::QUANTIZED_KV_ATTENTION;
 #[cfg(feature = "direct-mlx")]
 pub use row_batched_matmul_probe::ROW_BATCHED_MATMUL;
 #[cfg(feature = "direct-mlx")]

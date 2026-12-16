@@ -263,7 +263,8 @@ fn should_keep_a_user_block_whose_chain_fits_the_ssd_quota() {
         resolved_geometry.sequence_state_file_bytes,
         exact_state_file_bytes(
             16,
-            astro_decoder_state_cache_layout.sequence_tensor_layouts()
+            astro_decoder_state_cache_layout.kv_format().format_tag(),
+            astro_decoder_state_cache_layout.sequence_tensor_layouts(),
         )
         .expect("the fixture sequence file size should resolve")
     );
@@ -271,7 +272,8 @@ fn should_keep_a_user_block_whose_chain_fits_the_ssd_quota() {
         resolved_geometry.boundary_state_file_bytes,
         exact_state_file_bytes(
             16,
-            astro_decoder_state_cache_layout.boundary_tensor_layouts()
+            astro_decoder_state_cache_layout.kv_format().format_tag(),
+            astro_decoder_state_cache_layout.boundary_tensor_layouts(),
         )
         .expect("the fixture boundary file size should resolve")
     );
@@ -334,7 +336,8 @@ fn should_grow_an_automatic_block_until_its_chain_fits_the_ssd_quota() {
         grown_geometry.sequence_state_file_bytes,
         exact_state_file_bytes(
             8,
-            astro_decoder_state_cache_layout.sequence_tensor_layouts()
+            astro_decoder_state_cache_layout.kv_format().format_tag(),
+            astro_decoder_state_cache_layout.sequence_tensor_layouts(),
         )
         .expect("the grown sequence file size should resolve")
     );

@@ -76,7 +76,8 @@ impl Qwen3_5ModelBase {
         Ok((query_ends, complete_counts, kept_blocks, compress_ratio))
     }
 
-    /// Invokes the in-place `sparse_block_sdpa` kernel when compiled and enabled.
+    /// Invokes the in-place `sparse_block_sdpa` kernel (or its quantized
+    /// counterpart when `astro_decoder_state_cache` is quantized).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_in_place_sparse_block_sdpa(
         &self,
@@ -88,6 +89,40 @@ impl Qwen3_5ModelBase {
         compress_ratio: i32,
         attention_scale: f32,
     ) -> Result<Option<MlxArray>, TextExecutionError> {
+        let kv_format = self.active_kv_cache_format();
+        if kv_format.is_quantized() {
+            // The quantized sparse block SDPA kernel uses SPLIT_K = 4..32 for
+            // decode and speculative verify (Q <= 16). Larger prefill sub-blocks
+            // (Q > 16) return None so callers use the bounded sub-blocked path
+            // instead of allocating gigabytes of split-K partial buffers.
+            if queries.shape().get(2).copied().unwrap_or(0)
+                > super::sparse_attention_kernels::SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS
+            {
+                return Ok(None);
+            }
+            let (Some(quant_kernels), Some(quant_sparse)) =
+                (self.quantized_kv_kernels(), self.quantized_sparse_kernels())
+            else {
+                return Err(TextExecutionError::InvalidInput {
+                    description: "quantized sparse attention requires proven quantized KV kernels",
+                });
+            };
+            return Ok(Some(quant_sparse.attend_contiguous(
+                &self.runtime,
+                quant_kernels,
+                &super::sparse_attention_quantized_kernels::QuantizedSparseBlockSdpaInputs {
+                    queries,
+                    key_slab: kv_slabs.0,
+                    value_slab: kv_slabs.1,
+                    kept_blocks,
+                    query_ends,
+                    complete_counts,
+                    attention_scale,
+                    compress_ratio,
+                    kv_format,
+                },
+            )?));
+        }
         let Some(sparse_kernels) = self.optional_accelerators.sparse_attention_kernels.as_ref()
         else {
             return Ok(None);
@@ -121,11 +156,16 @@ impl Qwen3_5ModelBase {
         attention_scale: f32,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<Option<MlxArray>, TextExecutionError> {
-        if self
-            .optional_accelerators
-            .sparse_attention_kernels
-            .is_none()
-        {
+        let has_kernel = if self.active_kv_cache_format().is_quantized() {
+            self.optional_accelerators
+                .quantized_sparse_attention_kernels
+                .is_some()
+        } else {
+            self.optional_accelerators
+                .sparse_attention_kernels
+                .is_some()
+        };
+        if !has_kernel {
             return Ok(None);
         }
         let (query_ends, complete_counts, kept_blocks, compress_ratio) = self

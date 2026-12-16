@@ -62,6 +62,7 @@ pub fn persistence_layout_from_live_layout(
     let Some(architecture) = config.qwen4_exp_architecture() else {
         return Ok(live_layout.clone());
     };
+    let fallback_activation_dtype = unquantized_activation_dtype(live_layout);
     let mut persisted_layers = Vec::with_capacity(live_layout.layer_count());
     for layer_index in 0..live_layout.layer_count() {
         let Some(live_layer) = live_layout.layer(layer_index) else {
@@ -72,9 +73,39 @@ pub fn persistence_layout_from_live_layout(
             &architecture,
             layer_index,
             live_layer,
+            live_layout.kv_format().is_quantized(),
+            fallback_activation_dtype,
         ));
     }
-    AstroDecoderStateCacheLayout::new(persisted_layers)
+    AstroDecoderStateCacheLayout::new_with_contract_metadata(
+        persisted_layers,
+        live_layout.kv_format(),
+        live_layout.rope_scaling_signature(),
+    )
+}
+
+fn unquantized_activation_dtype(
+    live_layout: &AstroDecoderStateCacheLayout,
+) -> AstroDecoderStateCacheTensorDtype {
+    for layer_index in 0..live_layout.layer_count() {
+        match live_layout.layer(layer_index) {
+            Some(AstroDecoderStateCacheLayerLayout::Composite { components }) => {
+                if let Some(AstroDecoderStateCacheLayerLayout::RecurrentTensor { tensor }) =
+                    components.first()
+                    && tensor.dtype() != AstroDecoderStateCacheTensorDtype::UInt8
+                {
+                    return tensor.dtype();
+                }
+            }
+            Some(AstroDecoderStateCacheLayerLayout::AppendOnlyAttention { keys, .. })
+                if keys.dtype() != AstroDecoderStateCacheTensorDtype::UInt8 =>
+            {
+                return keys.dtype();
+            }
+            _ => {}
+        }
+    }
+    AstroDecoderStateCacheTensorDtype::BFloat16
 }
 
 fn extend_layer_for_qwen4_persistence(
@@ -82,20 +113,30 @@ fn extend_layer_for_qwen4_persistence(
     architecture: &Qwen4ExpArchitecture,
     layer_index: usize,
     live_layer: &AstroDecoderStateCacheLayerLayout,
+    kv_is_quantized: bool,
+    fallback_activation_dtype: AstroDecoderStateCacheTensorDtype,
 ) -> AstroDecoderStateCacheLayerLayout {
     if let AstroDecoderStateCacheLayerLayout::AppendOnlyAttention { keys, .. } = live_layer {
         let compress_ratio = architecture.indexer_compress_ratio as usize;
         let head_dimension = architecture.indexer_head_dimension as usize;
+        // Indexer block/tail keys always stay in the model's unquantized
+        // floating-point activation dtype even when full-attention K/V slabs
+        // are packed as UInt8.
+        let indexer_dtype = if kv_is_quantized {
+            fallback_activation_dtype
+        } else {
+            keys.dtype()
+        };
         let indexer_block_keys_tensor = AstroDecoderStateCacheTensorLayout::sequence_grouped(
             QWEN4_INDEXER_BLOCK_KEYS_ROLE,
-            keys.dtype(),
+            indexer_dtype,
             vec![1, 1, 0, head_dimension],
             2,
             compress_ratio,
         );
         let indexer_tail_keys_tensor = AstroDecoderStateCacheTensorLayout::fixed(
             QWEN4_INDEXER_TAIL_KEYS_ROLE,
-            keys.dtype(),
+            indexer_dtype,
             vec![1, compress_ratio, head_dimension],
         );
         return AstroDecoderStateCacheLayerLayout::composite(vec![

@@ -22,5 +22,6 @@ pub use sliding_window_visibility::{
 };
 pub use yarn_frequencies::{
     RopeFrequencyError, YarnRopeFrequencyDenominators, compute_default_rope_frequency_denominators,
+    compute_linear_rope_frequency_denominators, compute_yarn_mscale,
     compute_yarn_rope_frequency_denominators,
 };

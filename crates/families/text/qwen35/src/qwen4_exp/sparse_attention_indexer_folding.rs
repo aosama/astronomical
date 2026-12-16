@@ -400,12 +400,12 @@ impl Qwen3_5ModelBase {
             head_dimension,
             f32::from_bits(self.config.rms_norm_epsilon_bits()),
         )?;
-        Ok(runtime.rope_with_token_position_offsets(
+        self.apply_target_rope_single(
             &runtime.expand_dims(&normalized, 1)?,
-            block_positions,
+            Some(block_positions),
             self.config.rotary_dimension() as i32,
-            f32::from_bits(self.config.rope_theta_bits()),
-        )?)
+            0,
+        )
     }
 }
 

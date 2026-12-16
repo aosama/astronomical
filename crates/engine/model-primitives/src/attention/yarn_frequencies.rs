@@ -66,6 +66,104 @@ pub fn compute_default_rope_frequency_denominators(
     Ok(frequency_denominators)
 }
 
+/// Builds linearly scaled RoPE denominators `factor * theta^(2i/d)` so
+/// positions divide uniformly by `factor` (Position Interpolation / `linear`
+/// RoPE scaling, issue #3176).
+pub fn compute_linear_rope_frequency_denominators(
+    theta: f64,
+    rotary_dimension: u32,
+    factor: f64,
+) -> Result<Vec<f32>, RopeFrequencyError> {
+    validate_rotary_dimension(rotary_dimension)?;
+    validate_theta(theta)?;
+    if !factor.is_finite() || factor <= 0.0 {
+        return Err(RopeFrequencyError::InvalidFactor {
+            factor,
+            description: "linear RoPE factor must be a positive finite value",
+        });
+    }
+    let pair_count = rotary_dimension / 2;
+    let mut frequency_denominators = Vec::with_capacity(pair_count as usize);
+    for pair_index in 0..pair_count {
+        frequency_denominators.push(
+            (factor * default_frequency_denominator(theta, rotary_dimension, pair_index)) as f32,
+        );
+    }
+    Ok(frequency_denominators)
+}
+
+/// Computes the YaRN attention temperature factor `t` (where `Q` and `K` are
+/// equivalently scaled by `t`, multiplying dot-product attention scale by
+/// `t * t`, Peng et al. 2023).
+pub fn compute_yarn_mscale(
+    factor: f64,
+    mscale: Option<f64>,
+    mscale_all_dim: Option<f64>,
+) -> Result<f32, RopeFrequencyError> {
+    if !factor.is_finite() || factor <= 0.0 {
+        return Err(RopeFrequencyError::InvalidFactor {
+            factor,
+            description: "YaRN factor must be a positive finite value",
+        });
+    }
+    if let Some(value) = mscale
+        && !value.is_finite()
+    {
+        return Err(RopeFrequencyError::InvalidFactor {
+            factor,
+            description: "YaRN mscale must be finite",
+        });
+    }
+    if let Some(value) = mscale_all_dim
+        && !value.is_finite()
+    {
+        return Err(RopeFrequencyError::InvalidFactor {
+            factor,
+            description: "YaRN mscale_all_dim must be finite",
+        });
+    }
+    let temperature = match (mscale, mscale_all_dim) {
+        (Some(numerator_mscale), Some(denominator_mscale)) => {
+            let numerator = yarn_mscale_component(factor, numerator_mscale);
+            let denominator = yarn_mscale_component(factor, denominator_mscale);
+            if denominator <= 0.0 {
+                return Err(RopeFrequencyError::InvalidFactor {
+                    factor,
+                    description: "YaRN mscale_all_dim denominator must be positive",
+                });
+            }
+            numerator / denominator
+        }
+        (Some(numerator_mscale), None) => yarn_mscale_component(factor, numerator_mscale),
+        (None, Some(denominator_mscale)) => {
+            let denominator = yarn_mscale_component(factor, denominator_mscale);
+            if denominator <= 0.0 {
+                return Err(RopeFrequencyError::InvalidFactor {
+                    factor,
+                    description: "YaRN mscale_all_dim denominator must be positive",
+                });
+            }
+            1.0 / denominator
+        }
+        (None, None) => yarn_mscale_component(factor, 1.0),
+    };
+    if !temperature.is_finite() || temperature <= 0.0 {
+        return Err(RopeFrequencyError::InvalidFactor {
+            factor,
+            description: "YaRN computed attention mscale temperature must be positive",
+        });
+    }
+    Ok(temperature as f32)
+}
+
+fn yarn_mscale_component(factor: f64, coefficient: f64) -> f64 {
+    if factor <= 1.0 {
+        1.0
+    } else {
+        0.1 * coefficient * factor.ln() + 1.0
+    }
+}
+
 /// Builds YaRN-blended frequency denominators for MLX `fast.rope`.
 pub fn compute_yarn_rope_frequency_denominators(
     theta: f64,

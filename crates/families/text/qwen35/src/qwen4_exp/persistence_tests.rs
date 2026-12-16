@@ -121,6 +121,53 @@ fn should_build_valid_persistence_layout_for_flash_next_too() {
     );
 }
 
+#[test]
+fn should_keep_qwen4_indexer_tensors_unquantized_when_kv_cache_is_quantized() {
+    use crate::qwen3_5_core::decoder::astro_decoder_state_cache_layout::qwen3_5_astro_decoder_state_cache_layout_with_kv_format;
+    use memory_policy::kv_cache_format::AstroDecoderStateCacheKvFormat;
+
+    let config = frozen_qwen4_35b_a3b_config();
+    let dtypes = bfloat16_layer_dtypes(&config);
+    for kv_format in [
+        AstroDecoderStateCacheKvFormat::Int8,
+        AstroDecoderStateCacheKvFormat::K8V5,
+        AstroDecoderStateCacheKvFormat::Kv4,
+    ] {
+        let live_layout = qwen3_5_astro_decoder_state_cache_layout_with_kv_format(
+            &config, 256, &dtypes, kv_format,
+        )
+        .expect("quantized live layout builds");
+        let persisted_layout = persistence_layout_from_live_layout(&config, &live_layout)
+            .expect("quantized persisted layout builds");
+        let layer3_indexer = persisted_layout
+            .sequence_tensor_layouts()
+            .into_iter()
+            .find(|entry| {
+                entry.persistent_tensor_name()
+                    == qwen4_persisted_tensor_name(3, QWEN4_INDEXER_BLOCK_KEYS_ROLE)
+            })
+            .expect("indexer block keys present");
+        assert_eq!(
+            layer3_indexer.tensor_layout().dtype(),
+            AstroDecoderStateCacheTensorDtype::BFloat16,
+            "{kv_format:?}: Qwen4 indexer block keys must remain unquantized BFloat16"
+        );
+        let layer3_tail = persisted_layout
+            .boundary_tensor_layouts()
+            .into_iter()
+            .find(|entry| {
+                entry.persistent_tensor_name()
+                    == qwen4_persisted_tensor_name(3, QWEN4_INDEXER_TAIL_KEYS_ROLE)
+            })
+            .expect("indexer tail keys present");
+        assert_eq!(
+            layer3_tail.tensor_layout().dtype(),
+            AstroDecoderStateCacheTensorDtype::BFloat16,
+            "{kv_format:?}: Qwen4 indexer tail keys must remain unquantized BFloat16"
+        );
+    }
+}
+
 #[cfg(feature = "direct-mlx")]
 mod direct_mlx_round_trip_tests {
     use std::collections::HashMap;

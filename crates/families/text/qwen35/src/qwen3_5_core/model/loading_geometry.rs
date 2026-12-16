@@ -4,6 +4,10 @@
 
 use std::collections::HashMap;
 
+use memory_policy::kv_cache_format::{
+    AstroDecoderStateCacheKvFormat, KvFormatPolicyInputs,
+    select_astro_decoder_state_cache_kv_format,
+};
 use runtime_integration::MlxRuntime;
 
 use crate::qwen3_5_core::artifacts::{QuantizedExpertLayerPlan, Qwen3_5ShardIndex};
@@ -108,6 +112,26 @@ pub fn measured_astro_decoder_state_cache_layout(
     expert_layer_plans: &[QuantizedExpertLayerPlan],
     performance_attribution: &mut PerformanceAttribution,
 ) -> Result<AstroDecoderStateCacheLayout, TextExecutionError> {
+    measured_astro_decoder_state_cache_layout_with_kv_format(
+        config,
+        chunking,
+        weights,
+        expert_layer_plans,
+        AstroDecoderStateCacheKvFormat::Unquantized,
+        performance_attribution,
+    )
+}
+
+/// Like [`measured_astro_decoder_state_cache_layout`], applying a resolved
+/// [`AstroDecoderStateCacheKvFormat`] and target RoPE scaling contract.
+pub fn measured_astro_decoder_state_cache_layout_with_kv_format(
+    config: &Qwen3_5Config,
+    chunking: &TextModelChunkingConfiguration,
+    weights: &Qwen3_5Weights,
+    expert_layer_plans: &[QuantizedExpertLayerPlan],
+    kv_format: AstroDecoderStateCacheKvFormat,
+    performance_attribution: &mut PerformanceAttribution,
+) -> Result<AstroDecoderStateCacheLayout, TextExecutionError> {
     performance_attribution.measure_operation(
         PerformanceOperation::ModelTensorBinding,
         |_performance_attribution| {
@@ -116,9 +140,62 @@ pub fn measured_astro_decoder_state_cache_layout(
                 chunking,
                 weights,
                 expert_layer_plans,
+                kv_format,
             )
         },
     )
+}
+
+/// Resolves the active `astro_decoder_state_cache` KV format at model load
+/// from explicit configuration, memory ceiling headroom, and the live
+/// `QUANTIZED_KV_ATTENTION` Metal probe verdict (issue #3176).
+pub fn resolve_startup_kv_cache_format(
+    runtime: &MlxRuntime,
+    config: &Qwen3_5Config,
+    chunking: &TextModelChunkingConfiguration,
+    core_weight_bytes: u64,
+    streamable_weight_bytes: u64,
+    performance_attribution: &mut PerformanceAttribution,
+) -> AstroDecoderStateCacheKvFormat {
+    let limit_bytes =
+        u64::try_from(runtime.memory_limits().active_memory_limit_bytes()).unwrap_or(0);
+    let available_headroom_bytes = limit_bytes.saturating_sub(core_weight_bytes);
+    let full_attention_layer_count = (0..config.layer_count() as usize)
+        .filter(|&layer_index| config.decoder_layer_is_full_attention(layer_index))
+        .count();
+    let decision = select_astro_decoder_state_cache_kv_format(KvFormatPolicyInputs {
+        configured_mode: chunking.kv_cache_mode,
+        full_attention_layer_count,
+        kv_head_count: config.key_value_head_count() as usize,
+        head_dim: config.head_dimension() as usize,
+        native_scalar_bytes: 2,
+        target_context_tokens: u64::from(config.maximum_position_count()),
+        available_headroom_bytes,
+        streamable_weight_bytes,
+    });
+    if !decision.format.is_quantized() {
+        return AstroDecoderStateCacheKvFormat::Unquantized;
+    }
+    let supported = crate::kernel_capability::worker_process_kernel_capabilities(
+        runtime,
+        performance_attribution,
+    )
+    .is_custom_kernel_supported(crate::kernel_capability::QUANTIZED_KV_ATTENTION);
+    if !supported {
+        tracing::warn!(
+            requested_format = decision.format.format_tag(),
+            "quantized_kv_attention capability probe did not pass; keeping unquantized 16-bit astro_decoder_state_cache"
+        );
+        return AstroDecoderStateCacheKvFormat::Unquantized;
+    }
+    tracing::info!(
+        kv_format = decision.format.format_tag(),
+        reason = ?decision.reason,
+        bytes_per_token = decision.bytes_per_token,
+        projected_full_context_gib = decision.projected_full_context_bytes as f64 / 1_073_741_824.0,
+        "selected astro_decoder_state_cache KV precision format at model startup"
+    );
+    decision.format
 }
 
 fn astro_decoder_state_cache_layout_at_tensor_binding(
@@ -126,6 +203,7 @@ fn astro_decoder_state_cache_layout_at_tensor_binding(
     chunking: &TextModelChunkingConfiguration,
     weights: &Qwen3_5Weights,
     expert_layer_plans: &[QuantizedExpertLayerPlan],
+    kv_format: AstroDecoderStateCacheKvFormat,
 ) -> Result<AstroDecoderStateCacheLayout, TextExecutionError> {
     let astro_decoder_state_cache_layer_dtypes =
         derive_astro_decoder_state_cache_layer_dtypes(weights, expert_layer_plans)?;
@@ -135,14 +213,95 @@ fn astro_decoder_state_cache_layout_at_tensor_binding(
                 description: "full-attention key/value growth tokens exceed the usize range",
             }
         })?;
-    crate::qwen3_5_core::decoder::qwen3_5_astro_decoder_state_cache_layout(
+    crate::qwen3_5_core::decoder::astro_decoder_state_cache_layout::qwen3_5_astro_decoder_state_cache_layout_with_kv_format(
         config,
         full_attention_key_value_growth_tokens,
         &astro_decoder_state_cache_layer_dtypes,
+        kv_format,
     )
     .map_err(|astro_decoder_state_cache_layout_error| {
         TextExecutionError::InvalidAstroDecoderStateCacheLayout {
             description: astro_decoder_state_cache_layout_error.to_string(),
         }
     })
+}
+
+pub(crate) type DeclaredQuantizedKvKernels = (
+    Option<crate::qwen3_5_core::model_math::quantized_kv_attention::QuantizedKvAttentionKernels>,
+    Option<crate::qwen4_exp::sparse_attention_quantized_kernels::QuantizedSparseAttentionKernels>,
+);
+
+/// Declares quantized KV attention (and sparse quantized SDPA for Qwen4) once
+/// at model load when the resolved `astro_decoder_state_cache` format is
+/// quantized.
+pub(crate) fn declare_quantized_kv_kernels(
+    config: &Qwen3_5Config,
+    kv_format: AstroDecoderStateCacheKvFormat,
+) -> Result<DeclaredQuantizedKvKernels, TextExecutionError> {
+    if !kv_format.is_quantized() {
+        return Ok((None, None));
+    }
+    let quant_kernels =
+        crate::qwen3_5_core::model_math::quantized_kv_attention::QuantizedKvAttentionKernels::declare(
+        )?;
+    let sparse_kernels = if config.qwen4_exp_architecture().is_some() {
+        Some(
+            crate::qwen4_exp::sparse_attention_quantized_kernels::QuantizedSparseAttentionKernels::declare(
+            )?,
+        )
+    } else {
+        None
+    };
+    Ok((Some(quant_kernels), sparse_kernels))
+}
+
+/// Evaluates target-only `linear` or `YaRN` RoPE frequency denominators and
+/// attention-logit `mscale` once at model load.
+pub(crate) fn prepare_target_rope_scaling(
+    runtime: &MlxRuntime,
+    config: &Qwen3_5Config,
+) -> Result<Option<crate::qwen3_5_core::model::base::PreparedTargetRopeScaling>, TextExecutionError>
+{
+    let theta = f64::from(f32::from_bits(config.rope_theta_bits()));
+    let rotary_dimension = config.rotary_dimension();
+    let Some(resolved) = config
+        .target_rope_scaling()
+        .resolve_frequencies_and_attention_scale(theta, rotary_dimension)
+        .map_err(|rope_error| TextExecutionError::InvalidInput {
+            description: rope_frequency_error_description(rope_error),
+        })?
+    else {
+        return Ok(None);
+    };
+    let frequency_denominators = runtime.array_from_f32(
+        &resolved.frequency_denominators,
+        &[resolved.frequency_denominators.len() as i32],
+    )?;
+    runtime.evaluate_arrays(&[&frequency_denominators])?;
+    Ok(Some(
+        crate::qwen3_5_core::model::base::PreparedTargetRopeScaling {
+            frequency_denominators,
+            attention_logit_scale_multiplier: resolved.attention_logit_scale_multiplier,
+        },
+    ))
+}
+
+fn rope_frequency_error_description(
+    rope_error: model_primitives::attention::RopeFrequencyError,
+) -> &'static str {
+    match rope_error {
+        model_primitives::attention::RopeFrequencyError::InvalidRotaryDimension {
+            description,
+            ..
+        }
+        | model_primitives::attention::RopeFrequencyError::InvalidTheta { description, .. }
+        | model_primitives::attention::RopeFrequencyError::InvalidFactor { description, .. }
+        | model_primitives::attention::RopeFrequencyError::InvalidOriginalMaximumPositionCount {
+            description,
+            ..
+        }
+        | model_primitives::attention::RopeFrequencyError::InvalidBeta { description } => {
+            description
+        }
+    }
 }

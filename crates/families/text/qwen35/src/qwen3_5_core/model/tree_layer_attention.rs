@@ -356,39 +356,56 @@ impl Qwen3_5ModelBase {
             weights,
             Some(&tree.positions),
         )?;
-        let context_offset = kv_state.offset_tokens();
-        let (active_keys, active_values) = kv_state.update_and_fetch(
-            &self.runtime,
-            &rotated_keys,
-            &transposed_values,
-            context_offset,
-        )?;
-        let scale = (self.config.head_dimension() as f32).sqrt().recip();
+        let appended =
+            self.append_rotated_tensors_with_stored(kv_state, &rotated_keys, &transposed_values)?;
+        let scale = self.attention_logit_scale();
         let attended = self.tree_attention(
             &rotated_queries,
-            (&active_keys, &active_values),
+            (&appended.active_keys, &appended.active_values),
             kv_state,
-            context_offset,
+            appended.context_offset,
             tree,
             scale,
         )?;
-        let merged_heads = self.runtime.reshape(
-            &self.runtime.transpose_axes(&attended, &[0, 2, 1, 3])?,
-            &[1, tree.row_count, output_gate.shape()[2]],
-        )?;
-        let gated = self.runtime.apply_compiled_attention_output_gate(
-            &self.compiled_elementwise_graphs,
-            &merged_heads,
+        let projected = self.gate_and_project_attended_output(
+            &attended,
+            tree.row_count,
             &output_gate,
+            weights,
         )?;
-        let projected = self.quantized_linear(&gated, &weights.output_projection)?;
         Ok((
             projected,
             TreeLayerRows::FullAttention {
-                rotated_keys,
-                transposed_values,
+                rotated_keys: appended.stored_keys,
+                transposed_values: appended.stored_values,
             },
         ))
+    }
+
+    fn try_quantized_tree_attention(
+        &self,
+        rotated_queries: &MlxArray,
+        kv_state: &FullAttentionKeyValueState,
+        context_offset: i32,
+        tree: &TreeRowInputs,
+        scale: f32,
+    ) -> Result<Option<MlxArray>, TextExecutionError> {
+        match self.active_quantized_kv_slabs(kv_state)? {
+            Some((kv_format, quant_kernels, key_slab, value_slab)) => Ok(Some(
+                quant_kernels.attend_tree(
+                    &self.runtime,
+                    &crate::qwen3_5_core::model_math::quantized_kv_attention::QuantizedKvAttentionInputs::new(
+                        rotated_queries,
+                        (key_slab, value_slab),
+                        context_offset,
+                        scale,
+                        kv_format,
+                    ),
+                    &tree.row_chains,
+                )?,
+            )),
+            None => Ok(None),
+        }
     }
 
     /// A tree's attention over the context and each row's ancestors: the
@@ -405,44 +422,24 @@ impl Qwen3_5ModelBase {
         tree: &TreeRowInputs,
         scale: f32,
     ) -> Result<MlxArray, TextExecutionError> {
-        if let (Some(kernels), Some(key_slab), Some(value_slab)) = (
-            self.optional_accelerators
-                .row_exact_tree_attention_kernels
-                .as_ref(),
-            kv_state.keys_state(),
-            kv_state.values_state(),
-        ) && (context_offset >= ROW_EXACT_TREE_ATTENTION_MINIMUM_CONTEXT_TOKENS
-            || self.attends_row_exactly_at_every_position())
-        {
-            let kernel_inputs = row_exact_tree_attention::RowExactTreeAttentionInputs {
-                queries: rotated_queries,
-                key_slab,
-                value_slab,
-                context_length: context_offset,
-                row_chains: &tree.row_chains,
-                scale,
-            };
-            if row_exact_tree_attention::row_exact_tree_attention_accepts(&kernel_inputs) {
-                let attended = row_exact_tree_attention::row_exact_tree_attention(
-                    &self.runtime,
-                    kernels,
-                    &kernel_inputs,
-                )?;
-                if self
-                    .optional_accelerators
-                    .tree_attention_error_record
-                    .is_some()
-                {
-                    self.record_tree_attention_errors(
-                        &attended,
-                        rotated_queries,
-                        (active_keys, active_values),
-                        tree,
-                        scale,
-                    )?;
-                }
-                return Ok(attended);
-            }
+        if let Some(quantized) = self.try_quantized_tree_attention(
+            rotated_queries,
+            kv_state,
+            context_offset,
+            tree,
+            scale,
+        )? {
+            return Ok(quantized);
+        }
+        if let Some(row_exact) = self.try_row_exact_tree_attention(
+            rotated_queries,
+            (active_keys, active_values),
+            kv_state,
+            context_offset,
+            tree,
+            scale,
+        )? {
+            return Ok(row_exact);
         }
         if self
             .optional_accelerators
@@ -462,6 +459,55 @@ impl Qwen3_5ModelBase {
             active_values,
             scale,
         )
+    }
+
+    fn try_row_exact_tree_attention(
+        &self,
+        rotated_queries: &MlxArray,
+        (active_keys, active_values): (&MlxArray, &MlxArray),
+        kv_state: &FullAttentionKeyValueState,
+        context_offset: i32,
+        tree: &TreeRowInputs,
+        scale: f32,
+    ) -> Result<Option<MlxArray>, TextExecutionError> {
+        let Some((kernels, key_slab, value_slab)) = self.active_row_exact_kv_slabs(kv_state) else {
+            return Ok(None);
+        };
+        if context_offset < ROW_EXACT_TREE_ATTENTION_MINIMUM_CONTEXT_TOKENS
+            && !self.attends_row_exactly_at_every_position()
+        {
+            return Ok(None);
+        }
+        let kernel_inputs = row_exact_tree_attention::RowExactTreeAttentionInputs {
+            queries: rotated_queries,
+            key_slab,
+            value_slab,
+            context_length: context_offset,
+            row_chains: &tree.row_chains,
+            scale,
+        };
+        if !row_exact_tree_attention::row_exact_tree_attention_accepts(&kernel_inputs) {
+            return Ok(None);
+        }
+        let attended = row_exact_tree_attention::row_exact_tree_attention(
+            &self.runtime,
+            kernels,
+            &kernel_inputs,
+        )?;
+        if self
+            .optional_accelerators
+            .tree_attention_error_record
+            .is_some()
+        {
+            self.record_tree_attention_errors(
+                &attended,
+                rotated_queries,
+                (active_keys, active_values),
+                tree,
+                scale,
+            )?;
+        }
+        Ok(Some(attended))
     }
 
     fn tree_kernel(&self) -> Result<&MlxMetalKernel, TextExecutionError> {

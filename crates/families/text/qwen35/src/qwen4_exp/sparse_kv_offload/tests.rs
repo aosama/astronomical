@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine_core::astro_decoder_state_cache::FullAttentionKeyValueState;
 use engine_core::async_storage_io::PosixPreadPool;
+use memory_policy::kv_cache_format::AstroDecoderStateCacheKvFormat;
 use mlx_bridge::MlxDtype;
 use runtime_integration::{MlxMemoryLimits, MlxRuntime};
 use serial_test::file_serial;
@@ -71,6 +72,7 @@ fn should_match_full_memory_sparse_sdpa_bit_exact_across_evictions_and_ssd_rehyd
         tokens_per_block: 4,
         head_dim: 64,
         dtype: MlxDtype::BFloat16,
+        kv_format: AstroDecoderStateCacheKvFormat::Unquantized,
     };
     let mut session = OffloadedSparseKvSession::new(
         &runtime,
@@ -232,6 +234,7 @@ fn should_remove_ephemeral_paged_store_file_when_session_drops() {
         tokens_per_block: 4,
         head_dim: 64,
         dtype: MlxDtype::BFloat16,
+        kv_format: AstroDecoderStateCacheKvFormat::Unquantized,
     };
     let session = OffloadedSparseKvSession::new(
         &runtime,
@@ -263,6 +266,7 @@ fn should_rewind_offloaded_sparse_kv_tail_bit_exact_after_drafted_rejection() {
         tokens_per_block: 4,
         head_dim: 64,
         dtype: MlxDtype::BFloat16,
+        kv_format: AstroDecoderStateCacheKvFormat::Unquantized,
     };
     let mut session = OffloadedSparseKvSession::new(
         &runtime,
@@ -345,6 +349,7 @@ fn should_bypass_lookahead_at_zero_and_match_full_memory_with_lookahead_ring() {
         tokens_per_block: 4,
         head_dim: 64,
         dtype: MlxDtype::BFloat16,
+        kv_format: AstroDecoderStateCacheKvFormat::Unquantized,
     };
     let mut session = OffloadedSparseKvSession::new(
         &runtime,
@@ -448,6 +453,141 @@ fn should_bypass_lookahead_at_zero_and_match_full_memory_with_lookahead_ring() {
             },
         )
         .unwrap()
+        .unwrap();
+    let paged_f32 = runtime.astype(&paged, MlxDtype::Float32).unwrap();
+    let ref_f32 = runtime.astype(&reference, MlxDtype::Float32).unwrap();
+    runtime.evaluate_arrays(&[&paged_f32, &ref_f32]).unwrap();
+    assert!(float_arrays_agree(&paged_f32, &ref_f32, 0.0).unwrap());
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_offload_and_hydrate_quantized_k8v5_asymmetric_blocks_bit_exact() {
+    use crate::qwen3_5_core::model_math::quantized_kv_attention::QuantizedKvAttentionKernels;
+    use crate::qwen4_exp::sparse_attention_quantized_kernels::{
+        QuantizedPagedSparseBlockSdpaInputs, QuantizedSparseAttentionKernels,
+        QuantizedSparseBlockSdpaInputs,
+    };
+
+    let runtime = test_runtime();
+    let quant_kernels = QuantizedKvAttentionKernels::declare().unwrap();
+    let sparse_quant = QuantizedSparseAttentionKernels::declare().unwrap();
+    let kv_format = AstroDecoderStateCacheKvFormat::K8V5;
+    let store_path = temp_store_path("quantized_k8v5_parity");
+    let config = OffloadedSparseKvConfig {
+        pool_slot_count: 4,
+        sparse_layer_count: 1,
+        kv_heads: 2,
+        tokens_per_block: 4,
+        head_dim: 64,
+        dtype: MlxDtype::UInt8,
+        kv_format,
+    };
+    let mut session = OffloadedSparseKvSession::new(
+        &runtime,
+        config,
+        &store_path,
+        Arc::new(PosixPreadPool::new(2)),
+    )
+    .unwrap()
+    .with_remove_store_file_on_drop(true);
+    assert_eq!(
+        session.paged_store().header().kv_format_id,
+        kv_format.metal_format_id() as u32
+    );
+
+    let prefill_k = deterministic_proof_bf16(&runtime, &[1, 2, 34, 64], 0.3).unwrap();
+    let prefill_v = deterministic_proof_bf16(&runtime, &[1, 2, 34, 64], 0.9).unwrap();
+    let packed_k = quant_kernels
+        .quantize_pack(&runtime, &prefill_k, kv_format, false)
+        .unwrap();
+    let packed_v = quant_kernels
+        .quantize_pack(&runtime, &prefill_v, kv_format, true)
+        .unwrap();
+    let mut full_kv = FullAttentionKeyValueState::empty_with_growth_tokens(64).unwrap();
+    full_kv
+        .update_and_fetch(&runtime, &packed_k, &packed_v, 0)
+        .unwrap();
+    let mut ref_kv = FullAttentionKeyValueState::empty_with_growth_tokens(64).unwrap();
+    ref_kv
+        .update_and_fetch(&runtime, &packed_k, &packed_v, 0)
+        .unwrap();
+    assert_eq!(
+        session
+            .offload_layer_from_full_kv(&runtime, 0, &mut full_kv, &[0, 2])
+            .unwrap(),
+        8
+    );
+    session.flush_background_writes().unwrap();
+
+    let step_k = deterministic_proof_bf16(&runtime, &[1, 2, 1, 64], 1.7).unwrap();
+    let step_v = deterministic_proof_bf16(&runtime, &[1, 2, 1, 64], 2.1).unwrap();
+    let packed_step_k = quant_kernels
+        .quantize_pack(&runtime, &step_k, kv_format, false)
+        .unwrap();
+    let packed_step_v = quant_kernels
+        .quantize_pack(&runtime, &step_v, kv_format, true)
+        .unwrap();
+    let tail_window = session
+        .ingest_new_kv(&runtime, 0, 34, &packed_step_k, &packed_step_v)
+        .unwrap();
+    ref_kv
+        .update_and_fetch(&runtime, &packed_step_k, &packed_step_v, 34)
+        .unwrap();
+
+    let queries = deterministic_proof_bf16(&runtime, &[1, 4, 1, 64], 3.3).unwrap();
+    let kept_blocks = runtime.array_from_i32(&[0, 3, 5, 7], &[1, 1, 4]).unwrap();
+    let ends_arr = runtime.array_from_i32(&[35], &[1]).unwrap();
+    let comp_arr = runtime.array_from_i32(&[8], &[1]).unwrap();
+    let hydrated = session
+        .plan_and_hydrate_layer_step(
+            &runtime,
+            0,
+            &kept_blocks,
+            &ends_arr,
+            &comp_arr,
+            &tail_window,
+        )
+        .unwrap();
+    assert_eq!(hydrated.miss_count, 3);
+
+    let scale = (64.0_f32).sqrt().recip();
+    let paged = sparse_quant
+        .attend_paged(
+            &runtime,
+            &quant_kernels,
+            &QuantizedPagedSparseBlockSdpaInputs {
+                queries: &queries,
+                key_pool: session.key_pool(),
+                value_pool: session.value_pool().unwrap(),
+                tail_key_slab: &tail_window.tail_key_slab,
+                tail_value_slab: &tail_window.tail_value_slab,
+                kept_physical_slots: &hydrated.kept_physical_slots,
+                tail_counts: &hydrated.tail_counts,
+                tail_offsets: &hydrated.tail_offsets,
+                attention_scale: scale,
+                compress_ratio: 4,
+                kv_format,
+            },
+        )
+        .unwrap();
+    let reference = sparse_quant
+        .attend_contiguous(
+            &runtime,
+            &quant_kernels,
+            &QuantizedSparseBlockSdpaInputs {
+                queries: &queries,
+                key_slab: ref_kv.keys_state().unwrap(),
+                value_slab: ref_kv.values_state().unwrap(),
+                kept_blocks: &kept_blocks,
+                query_ends: &ends_arr,
+                complete_counts: &comp_arr,
+                compress_ratio: 4,
+                attention_scale: scale,
+                kv_format,
+            },
+        )
         .unwrap();
     let paged_f32 = runtime.astype(&paged, MlxDtype::Float32).unwrap();
     let ref_f32 = runtime.astype(&reference, MlxDtype::Float32).unwrap();

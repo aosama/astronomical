@@ -185,6 +185,32 @@ impl Qwen3_5Config {
             .unwrap_or_default()
     }
 
+    /// Returns the validated target-only RoPE scaling contract (`Default`,
+    /// `Linear`, or `Yarn`, issue #3176).
+    #[must_use]
+    pub fn target_rope_scaling(&self) -> super::Qwen3_5RopeScaling {
+        if let Some(rope_scaling) = self.text_config.rope_scaling.as_ref() {
+            let rope_type = rope_scaling.rope_type.as_deref().unwrap_or("default");
+            if let Ok(resolved) = super::Qwen3_5RopeScaling::from_raw(
+                rope_type,
+                rope_scaling,
+                self.text_config.max_position_embeddings,
+            ) {
+                return resolved;
+            }
+        }
+        if let Some(rope_parameters) = self.text_config.rope_parameters.as_ref()
+            && let Ok(resolved) = super::Qwen3_5RopeScaling::from_raw(
+                &rope_parameters.rope_type,
+                &rope_parameters.scaling,
+                self.text_config.max_position_embeddings,
+            )
+        {
+            return resolved;
+        }
+        super::Qwen3_5RopeScaling::Default
+    }
+
     /// Returns the exact partial rotary factor bits.
     /// Falls back to rope_parameters.partial_rotary_factor when the top-level
     /// text_config.partial_rotary_factor is absent, matching the Qwen3.5

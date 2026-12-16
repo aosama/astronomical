@@ -143,6 +143,25 @@ pub struct Qwen3_5OptionalAccelerators {
     pub gated_delta_chunkwise_nax_kernels: Option<
         crate::qwen3_5_core::model_math::gated_delta_chunkwise_nax::GatedDeltaChunkwiseNaxKernels,
     >,
+    /// Pre-declared quantized `astro_decoder_state_cache` codec, FWHT-D, and
+    /// width-invariant attention kernels (`INT8`, `K8V5`, `KV4`, issue #3176).
+    pub quantized_kv_attention_kernels: Option<
+        crate::qwen3_5_core::model_math::quantized_kv_attention::QuantizedKvAttentionKernels,
+    >,
+    /// Pre-declared quantized sparse block SDPA kernels (contiguous + paged)
+    /// for Qwen 4 / Flash-Next when quantized KV is active (issue #3176).
+    pub quantized_sparse_attention_kernels: Option<
+        crate::qwen4_exp::sparse_attention_quantized_kernels::QuantizedSparseAttentionKernels,
+    >,
+}
+
+/// Pre-evaluated target-only RoPE scaling frequencies (`linear` or `YaRN`) and
+/// attention logit scale multiplier (`1.0` for `linear`, `mscale^2` for `YaRN`),
+/// held once on `Qwen3_5ModelBase` while DFlash2 drafter RoPE stays unscaled.
+#[derive(Debug)]
+pub struct PreparedTargetRopeScaling {
+    pub frequency_denominators: MlxArray,
+    pub attention_logit_scale_multiplier: f32,
 }
 
 /// One resident native Qwen3.5 text model, optional vision tower, and its direct MLX runtime.
@@ -197,6 +216,9 @@ pub struct Qwen3_5ModelBase {
     /// scale into one `fast_rms_norm` launch on the prefill composed path
     /// (issue #915 item 5); per-channel values equal the scalar scale exactly.
     pub key_normalization_scale_weight: MlxArray,
+    /// Pre-evaluated target-only `linear`/`YaRN` RoPE scaling (`None` for
+    /// standard unscaled RoPE; DFlash2 drafter stays unscaled, issue #3176).
+    pub target_rope_scaling: Option<PreparedTargetRopeScaling>,
     /// What a decision model adds to the forward pass; empty for chat.
     pub layer_additions:
         RefCell<Option<std::rc::Rc<super::layer_additions::Qwen3_5LayerAdditions>>>,
@@ -263,6 +285,86 @@ impl Qwen3_5ModelBase {
     #[must_use]
     pub const fn config(&self) -> &Qwen3_5Config {
         &self.config
+    }
+
+    /// Returns the active `astro_decoder_state_cache` KV precision format.
+    #[must_use]
+    pub const fn active_kv_cache_format(
+        &self,
+    ) -> memory_policy::kv_cache_format::AstroDecoderStateCacheKvFormat {
+        self.astro_decoder_state_cache_layout.kv_format()
+    }
+
+    pub(crate) fn quantized_kv_kernels(
+        &self,
+    ) -> Option<&crate::qwen3_5_core::model_math::quantized_kv_attention::QuantizedKvAttentionKernels>
+    {
+        self.optional_accelerators
+            .quantized_kv_attention_kernels
+            .as_ref()
+    }
+
+    pub(crate) fn quantized_sparse_kernels(
+        &self,
+    ) -> Option<
+        &crate::qwen4_exp::sparse_attention_quantized_kernels::QuantizedSparseAttentionKernels,
+    > {
+        self.optional_accelerators
+            .quantized_sparse_attention_kernels
+            .as_ref()
+    }
+
+    /// Returns the full-attention logit scale (`1 / sqrt(head_dim)` multiplied
+    /// by YaRN `mscale^2` when target YaRN RoPE scaling is active).
+    #[must_use]
+    pub fn attention_logit_scale(&self) -> f32 {
+        let base_scale = (self.config.head_dimension() as f32).sqrt().recip();
+        let multiplier = self
+            .target_rope_scaling
+            .as_ref()
+            .map_or(1.0, |scaling| scaling.attention_logit_scale_multiplier);
+        base_scale * multiplier
+    }
+
+    /// Applies target-model RoPE (default, `linear`, or `YaRN`) to one
+    /// `[1, H, T, D]` attention or sparse-indexer tensor.
+    pub(crate) fn apply_target_rope_single(
+        &self,
+        tensor: &MlxArray,
+        token_position_offsets: Option<&MlxArray>,
+        rotary_dimension: i32,
+        rope_offset_tokens: i32,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let rope_base = f32::from_bits(self.config.rope_theta_bits());
+        match (self.target_rope_scaling.as_ref(), token_position_offsets) {
+            (Some(scaling), Some(offsets)) => {
+                Ok(self.runtime.rope_with_custom_frequencies_at_positions(
+                    tensor,
+                    offsets,
+                    rotary_dimension,
+                    &scaling.frequency_denominators,
+                    1.0,
+                )?)
+            }
+            (Some(scaling), None) => Ok(self.runtime.rope_with_custom_frequencies(
+                tensor,
+                rotary_dimension,
+                &scaling.frequency_denominators,
+                1.0,
+                rope_offset_tokens,
+            )?),
+            (None, Some(offsets)) => Ok(self.runtime.rope_with_token_position_offsets(
+                tensor,
+                offsets,
+                rotary_dimension,
+                rope_base,
+            )?),
+            (None, None) => {
+                Ok(self
+                    .runtime
+                    .rope(tensor, rotary_dimension, rope_base, rope_offset_tokens)?)
+            }
+        }
     }
 
     /// Returns the validated astro decoder state cache layout bound to this model artifact.

@@ -69,14 +69,26 @@ pub fn resolve_model_chunking_configuration(
     chunking: &WorkerChunkingConfiguration,
 ) -> Result<TextModelChunkingConfiguration, InferenceEngineError> {
     let draft_tokens = chunking.multi_token_prediction_draft_tokens;
+    let kv_format_name = chunking.resolved_kv_cache_format_name();
+    let kv_cache_mode =
+        memory_policy::kv_cache_format::AstroDecoderStateCacheKvMode::from_config_name(
+            kv_format_name,
+        )
+        .ok_or_else(|| {
+            fatal_engine_error(format!(
+                "failed to validate model chunking configuration: unsupported kv_cache_format {kv_format_name:?}"
+            ))
+        })?;
     TextModelChunkingConfiguration::new(
         chunking.full_attention_key_value_growth_tokens,
         chunking.prefill_graph_submission_layer_interval,
         chunking.experimental_ssd_paging_generation_graph_submission_layer_interval,
     )
-    // One closure beside the error's: the count is applied only to a
-    // configuration that validated, without a second exit from this step.
-    .map(|model_chunking| model_chunking.with_multi_token_prediction_draft_tokens(draft_tokens))
+    .map(|model_chunking| {
+        model_chunking
+            .with_multi_token_prediction_draft_tokens(draft_tokens)
+            .with_kv_cache_mode(kv_cache_mode)
+    })
     .map_err(|configuration_error| {
         fatal_engine_error(format!(
             "failed to validate model chunking configuration: {configuration_error}"

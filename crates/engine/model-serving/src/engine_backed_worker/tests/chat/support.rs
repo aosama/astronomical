@@ -52,6 +52,7 @@ pub(crate) fn worker_model_configuration(model_id: &str) -> WorkerModelConfigura
             experimental_in_memory_prefix_adoption_enabled: false,
             experimental_neural_engine_prefill_enabled: false,
             multi_token_prediction_draft_tokens: None,
+            kv_cache_format: None,
         },
     })
 }

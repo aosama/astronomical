@@ -78,6 +78,10 @@ pub mod mtp_head_layer_weights;
 #[cfg(feature = "direct-mlx")]
 pub mod output_combination;
 #[cfg(feature = "direct-mlx")]
+pub mod quantized_kv_attention;
+#[cfg(feature = "direct-mlx")]
+mod quantized_kv_attention_launch;
+#[cfg(feature = "direct-mlx")]
 pub mod routing;
 #[cfg(feature = "direct-mlx")]
 pub mod row_exact_one_row_attention;

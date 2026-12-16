@@ -5,6 +5,7 @@ const TEST_TRANSPORT_CAPACITY_BYTES: usize = 256 * 1024;
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn should_preserve_generation_and_chunking_configuration_in_acknowledgement() {
+    use crate::worker_chunking_test_support::worker_chunking_with_prompt_chunks;
     use crate::{
         WorkerChunkingConfiguration, WorkerLoadedAutoregressiveModelRuntimeConfiguration,
         WorkerLoadedModelRuntimeConfiguration,
@@ -22,16 +23,9 @@ async fn should_preserve_generation_and_chunking_configuration_in_acknowledgemen
                     maximum_context_tokens: 32_768,
                     maximum_output_tokens: 4_096,
                     chunking: WorkerChunkingConfiguration {
-                        prompt_processing_chunk_size_tokens: Some(2_048),
-                        fixed_ssd_streaming_prompt_processing_chunk_size_tokens: 256,
-                        full_attention_key_value_growth_tokens: 256,
-                        prefill_graph_submission_layer_interval: 0,
                         experimental_ssd_paging_generation_graph_submission_layer_interval: 0,
                         ssd_prompt_cache_block_tokens: Some(128),
-                        ssd_prompt_cache_common_prefix_stride_blocks: 4,
-                        experimental_in_memory_prefix_adoption_enabled: false,
-                        experimental_neural_engine_prefill_enabled: false,
-                        multi_token_prediction_draft_tokens: None,
+                        ..worker_chunking_with_prompt_chunks(Some(2_048), 256)
                     },
                 },
             )),

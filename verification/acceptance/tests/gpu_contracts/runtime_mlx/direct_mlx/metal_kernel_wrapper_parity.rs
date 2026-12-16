@@ -220,12 +220,13 @@ fn template_arguments(
 }
 
 /// The Metal type names the signature blocks use, with the MLX dtype of each.
-const METAL_TYPE_DTYPES: [(&str, MlxDtype); 6] = [
+const METAL_TYPE_DTYPES: [(&str, MlxDtype); 7] = [
     ("bfloat16_t", MlxDtype::BFloat16),
     ("float16_t", MlxDtype::Float16),
     ("float", MlxDtype::Float32),
     ("uint32_t", MlxDtype::UInt32),
     ("int32_t", MlxDtype::Int32),
+    ("uint8_t", MlxDtype::UInt8),
     ("bool", MlxDtype::Bool),
 ];
 

@@ -10,7 +10,9 @@ use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 
 use super::sparse_attention::{IndexerQueries, SubBlockIndexerKeys};
 use super::sparse_attention_gathered::should_use_gathered_sparse_attention;
-use super::sparse_attention_kernels::should_use_in_place_sparse_attention;
+use super::sparse_attention_kernels::{
+    SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS, should_use_in_place_sparse_attention,
+};
 
 /// Maximum sparse-attention queries per masked SDPA sub-block so earlier
 /// queries past the indexer budget do not pay masked SDPA over later keys
@@ -88,8 +90,7 @@ impl Qwen3_5ModelBase {
             rotated_keys,
             transposed_values,
         )?;
-        let head_dimension = self.config.head_dimension() as i32;
-        let attention_scale = (head_dimension as f32).sqrt().recip();
+        let attention_scale = self.attention_logit_scale();
         let mut attended_segments = Vec::new();
         if sparse_plan.causal_query_count > 0 {
             attended_segments.push(self.causal_prefix_attention_segment(
@@ -146,6 +147,26 @@ impl Qwen3_5ModelBase {
             &[1, query_heads, causal_query_count, head_dimension],
             &[1, 1, 1, 1],
         )?;
+        let kv_format = self.active_kv_cache_format();
+        if kv_format.is_quantized() {
+            let quant_kernels = self.quantized_kv_kernels().ok_or(
+                TextExecutionError::InvalidInput {
+                    description:
+                        "quantized causal prefix attention requires proven quantized KV kernels",
+                },
+            )?;
+            return Ok(quant_kernels.attend_causal_prefill(
+                runtime,
+                &crate::qwen3_5_core::model_math::quantized_kv_attention::QuantizedKvAttentionInputs {
+                    queries: &prefix_queries,
+                    key_slab: active_keys,
+                    value_slab: active_values,
+                    context_length: rope_offset_tokens,
+                    scale: attention_scale,
+                    kv_format,
+                },
+            )?);
+        }
         let prefix_keys = runtime.slice(
             active_keys,
             &[0, 0, 0, 0],
@@ -193,13 +214,17 @@ impl Qwen3_5ModelBase {
         )>,
     ) -> Result<(), TextExecutionError> {
         let total_sparse_query_count = sparse_plan.sparse_indexer_queries.token_count;
-        let query_block_tokens = sparse_query_block_tokens(
-            kv_slabs.is_some(),
-            rope_offset_tokens + sparse_plan.causal_query_count + total_sparse_query_count,
-            total_sparse_query_count,
-            architecture.indexer_selected_block_count() as i32,
-            architecture.indexer_compress_ratio as i32,
-        );
+        let query_block_tokens = if self.active_kv_cache_format().is_quantized() {
+            SPARSE_ATTENTION_QUERY_BLOCK_TOKENS
+        } else {
+            sparse_query_block_tokens(
+                kv_slabs.is_some(),
+                rope_offset_tokens + sparse_plan.causal_query_count + total_sparse_query_count,
+                total_sparse_query_count,
+                architecture.indexer_selected_block_count() as i32,
+                architecture.indexer_compress_ratio as i32,
+            )
+        };
         let mut sub_block_offset = 0_i32;
         while sub_block_offset < total_sparse_query_count {
             let sub_block_token_count =
@@ -272,13 +297,15 @@ impl Qwen3_5ModelBase {
             )?;
         }
         let kept_block_count = architecture.indexer_selected_block_count() as i32;
+        let use_in_place = should_use_in_place_sparse_attention(
+            sub_block_token_count,
+            sub_block_key_count,
+            kept_block_count,
+            compress_ratio,
+        ) || (self.active_kv_cache_format().is_quantized()
+            && sub_block_token_count <= SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS);
         if let Some(slabs) = kv_slabs
-            && should_use_in_place_sparse_attention(
-                sub_block_token_count,
-                sub_block_key_count,
-                kept_block_count,
-                compress_ratio,
-            )
+            && use_in_place
             && let Some(in_place_attended) = self.try_in_place_sparse_attention(
                 &sub_block_queries,
                 slabs,
@@ -320,9 +347,15 @@ impl Qwen3_5ModelBase {
     ) -> Result<MlxArray, TextExecutionError> {
         let runtime = &self.runtime;
         let (active_keys, active_values) = active_kv;
-        let active_sub_block_keys = slice_axis(runtime, active_keys, 2, 0, sub_block_key_count)?;
-        let active_sub_block_values =
-            slice_axis(runtime, active_values, 2, 0, sub_block_key_count)?;
+        let sliced_keys = slice_axis(runtime, active_keys, 2, 0, sub_block_key_count)?;
+        let sliced_values = slice_axis(runtime, active_values, 2, 0, sub_block_key_count)?;
+        let (active_sub_block_keys, active_sub_block_values) = self
+            .decode_kv_tensors_if_quantized(
+                &sliced_keys,
+                &sliced_values,
+                sub_block_queries.dtype(),
+                sub_block_queries.shape()[3],
+            )?;
         if should_use_gathered_sparse_attention(
             sub_block_token_count,
             sub_block_key_count,

@@ -21,22 +21,12 @@ use runtime_integration::MlxRuntime;
 use text_generation::execution_error::TextExecutionError;
 
 use super::super::sparse_attention_paged_kernels::PAGED_SDPA_SKIP_PHYSICAL_SLOT;
+pub use super::block_packing::OffloadedSparseKvConfig;
 use super::block_packing::{
     dtype_element_bytes, extract_contiguous_block_payloads, pool_err_to_exec,
     slice_evaluated_tail_pair, store_err_to_exec,
 };
 use super::warmup::PrefillTailWarmupTracker;
-
-/// Static geometry and pool sizing for one [`OffloadedSparseKvSession`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct OffloadedSparseKvConfig {
-    pub pool_slot_count: usize,
-    pub sparse_layer_count: u32,
-    pub kv_heads: i32,
-    pub tokens_per_block: i32,
-    pub head_dim: i32,
-    pub dtype: MlxDtype,
-}
 
 /// Cumulative latency and transfer counters for offloaded sparse KV serving.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -120,11 +110,23 @@ impl OffloadedSparseKvSession {
         store_path: impl AsRef<Path>,
         reader: Arc<PosixPreadPool>,
     ) -> Result<Self, TextExecutionError> {
-        let slab_layout = SparseKvSlabLayout::SeparateKeyValue {
-            kv_heads: config.kv_heads,
-            tokens_per_block: config.tokens_per_block,
-            head_dim: config.head_dim,
-            dtype: config.dtype,
+        let key_width = config.key_slab_width()?;
+        let value_width = config.value_slab_width()?;
+        let slab_layout = if key_width == value_width {
+            SparseKvSlabLayout::SeparateKeyValue {
+                kv_heads: config.kv_heads,
+                tokens_per_block: config.tokens_per_block,
+                head_dim: key_width,
+                dtype: config.dtype,
+            }
+        } else {
+            SparseKvSlabLayout::AsymmetricKeyValue {
+                kv_heads: config.kv_heads,
+                tokens_per_block: config.tokens_per_block,
+                key_width,
+                value_width,
+                dtype: config.dtype,
+            }
         };
         let block_payload_bytes = slab_layout
             .block_payload_bytes()
@@ -144,7 +146,8 @@ impl OffloadedSparseKvSession {
             config.head_dim as u32,
             element_bytes,
         )
-        .map_err(store_err_to_exec)?;
+        .map_err(store_err_to_exec)?
+        .with_kv_format_id(config.kv_format.metal_format_id() as u32);
         let mut pool_index =
             SparseKvPoolIndex::new(config.pool_slot_count).map_err(pool_err_to_exec)?;
         let request_generation = pool_index.allocate_request_generation();
