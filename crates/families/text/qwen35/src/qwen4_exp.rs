@@ -26,7 +26,13 @@ pub mod layer_weights;
 pub mod mtp_head_weights;
 pub mod ngram_hashing;
 #[cfg(feature = "direct-mlx")]
+mod ngram_host_batch;
+#[cfg(feature = "direct-mlx")]
+pub mod ngram_lane_gate_kernel;
+#[cfg(feature = "direct-mlx")]
 pub mod ngram_layer;
+#[cfg(feature = "direct-mlx")]
+pub mod ngram_row_memo;
 #[cfg(feature = "direct-mlx")]
 pub mod ngram_table;
 pub mod ngram_table_geometry;

@@ -6,11 +6,16 @@
 //! alignment validation, and direct-into-buffer reads live in one place.
 
 mod error;
+mod macos_nocache;
 mod posix_pread_pool;
 mod reader;
 mod types;
 
 pub use error::StorageIoError;
+pub use macos_nocache::{
+    enable_direct_storage_read_bypassing_macos_file_cache,
+    open_independent_direct_read_file_bypassing_macos_file_cache,
+};
 pub use posix_pread_pool::{DEFAULT_POSIX_PREAD_CONCURRENCY, PosixPreadPool};
 pub use reader::{AsyncBlockReader, PendingStorageBatch};
 pub use types::{

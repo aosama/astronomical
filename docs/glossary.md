@@ -59,7 +59,7 @@ MLX compiles its GPU programs (kernels) the first time each is used on a Mac. ma
 Qwen3.8-Flash-Next adds to its second layer rows looked up in a table of about 30 GB, chosen by hashing the last two and three tokens. The table is model weights, not a cache, and it has no room under the memory limit.
 
 - Each token's rows are read from storage when the token is processed (`crates/families/text/qwen35/src/qwen4_exp/ngram_table.rs`); only those rows become MLX arrays, for that step.
-- It is never held in the `astro_expert_cache`. Rows read again come from the `macos_file_cache`, which macOS sizes and empties on its own.
+- It is never held in the `astro_expert_cache`. Independent n-gram shard descriptors use macOS `F_NOCACHE` to bypass the `macos_file_cache` so scattered lookups never evict unified memory pages; hot recurring rows are served in-process from a bounded lazy 8-way LRU `NgramRowMemo` (~7.25 MiB at 4-bit row width).
 
 ## How the limit is divided
 

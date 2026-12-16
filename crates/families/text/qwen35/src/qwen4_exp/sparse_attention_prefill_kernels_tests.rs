@@ -130,10 +130,10 @@ fn should_return_none_when_prefill_sparse_kernel_preconditions_fail() {
 fn should_match_exact_topk_for_single_row_register_cached_and_streaming_paths() {
     let runtime = test_runtime();
     let kernels = SparseAttentionPrefillKernels::declare().expect("kernels declare");
-    // Uneven register-cached row (`4093 <= 16384`), wide prefill row (`Q = 5`, TG = 256),
+    // Uneven register-cached row (`4093 <= 16384`), wide prefill row (`Q = 9`, TG = 256),
     // and streaming row (`16500 > 16384`, bypassing register cache at `Q = 1`, TG = 1024).
     for (query_count, block_count, kept_count) in
-        [(1, 4_093, 512), (5, 4_093, 512), (1, 16_500, 512)]
+        [(1, 4_093, 512), (9, 4_093, 512), (1, 16_500, 512)]
     {
         assert!(
             prove_topk_block_indices_for_rows(
@@ -145,6 +145,27 @@ fn should_match_exact_topk_for_single_row_register_cached_and_streaming_paths() 
             )
             .expect("topk proof runs"),
             "topk_block_indices must be exact for Q={query_count}, B={block_count}, KEPT={kept_count}"
+        );
+    }
+
+    // Multi-step tie-break boundary on TG = 256 (`KEPT = 512 > TG = 256`, all-equal
+    // scores across `Q = 9` rows) must emit exact strictly ascending `0..512`.
+    let tied_scores = runtime
+        .full(&[1, 9, 1_024], 2.5_f32, MlxDtype::Float32)
+        .unwrap();
+    let tied_selected = kernels
+        .topk_block_indices(&runtime, &tied_scores, 512)
+        .expect("tied topk runs")
+        .expect("tied topk accepted");
+    let tied_i32 = runtime.astype(&tied_selected, MlxDtype::Int32).unwrap();
+    runtime.evaluate_arrays(&[&tied_i32]).unwrap();
+    let flat_indices = tied_i32.to_vec_i32().unwrap();
+    let expected_row: Vec<i32> = (0..512).collect();
+    for row_index in 0..9 {
+        assert_eq!(
+            &flat_indices[row_index * 512..(row_index + 1) * 512],
+            expected_row.as_slice(),
+            "all-tied TG=256 topk row {row_index} must emit strictly ascending 0..512"
         );
     }
 }
@@ -405,11 +426,11 @@ fn should_match_float32_reference_for_nax_prefill_indexer_tiles_and_edge_cases()
         "D=64 over-allocated slab with zero complete rows must match float32 reference"
     );
 
-    // Boundary: smallest prefill query count (Q=5 > INDEXER_DIRECT_MAX_QUERY_ROWS) and B=1.
-    let queries_min = deterministic_proof_bf16(&runtime, &[1, 4, 5, 128], 0.5).expect("min q");
+    // Boundary: smallest prefill query count (Q=9 > INDEXER_DIRECT_MAX_QUERY_ROWS) and B=1.
+    let queries_min = deterministic_proof_bf16(&runtime, &[1, 4, 9, 128], 0.5).expect("min q");
     let keys_min = deterministic_proof_bf16(&runtime, &[1, 1, 1, 128], 0.8).expect("min k");
     let complete_min = runtime
-        .array_from_i32(&[0, 1, 1, 0, 1], &[5])
+        .array_from_i32(&[0, 1, 1, 0, 1, 1, 0, 1, 1], &[9])
         .expect("min complete");
     let inputs_min = PrefillIndexerBlockScoreInputs {
         queries: &queries_min,
@@ -430,7 +451,7 @@ fn should_match_float32_reference_for_nax_prefill_indexer_tiles_and_edge_cases()
         .expect("evaluate min boundary");
     assert!(
         float_arrays_agree(&nax_min, &reference_min, 1e-4).expect("agree min boundary"),
-        "Q=5, B=1 boundary must match float32 reference"
+        "Q=9, B=1 boundary must match float32 reference"
     );
 
     // Edge: all queries causally masked (`complete_counts = 0`) triggers full causal early-out.
@@ -495,10 +516,10 @@ fn should_return_none_from_nax_prefill_indexer_when_disabled_or_unsupported() {
     kernels.set_nax_indexer_enabled(true);
     assert!(kernels.can_score_indexer_blocks_prefill_nax(&queries, &keys));
 
-    // Q <= 4 belongs to indexer_block_scores_direct -> returns Ok(None).
-    let queries_small = deterministic_proof_bf16(&runtime, &[1, 4, 4, 128], 0.3).expect("small q");
+    // Q <= 8 belongs to indexer_block_scores_direct -> returns Ok(None).
+    let queries_small = deterministic_proof_bf16(&runtime, &[1, 4, 8, 128], 0.3).expect("small q");
     let complete_small = runtime
-        .array_from_i32(&[4; 4], &[4])
+        .array_from_i32(&[8; 8], &[8])
         .expect("small complete");
     assert!(!kernels.can_score_indexer_blocks_prefill_nax(&queries_small, &keys));
     assert!(

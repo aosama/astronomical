@@ -13,7 +13,7 @@ use crate::{AstroDecoderStateCacheState, PerformanceAttribution};
 use text_generation::AstroSsdPromptCacheBoundaryCheckpointCollector;
 
 use super::Qwen3_5Model;
-use super::layer_submission::{CompletedLayerRoots, LayerGroupSubmission};
+use super::layer_submission::{CompletedLayerRoots, LayerGroupSubmission, LayerSubmission};
 use super::{RequestDecoderStateStack, TextExecutionError};
 
 impl Qwen3_5Model {
@@ -129,6 +129,130 @@ impl Qwen3_5Model {
                 .keep_layer_rows(layer_index, rope_offset_tokens, hidden_states);
         }
     }
+    /// Runs one Flash-Next decoder layer with deferred end-of-layer write-back,
+    /// materializing the write-back only at submission boundaries or the last layer.
+    fn advance_flash_next_decoder_layer(
+        &self,
+        lane_state: super::lane_mixing_decoder_layer::FlashNextLaneState,
+        forward_layer_weights: &super::forward_layer_weights::ForwardLayerWeights<'_>,
+        flash_next: &crate::qwen4_exp::layer_weights::FlashNextLayerWeights,
+        layer_index: usize,
+        layer_group_submission: LayerGroupSubmission,
+        step_context: &mut ForwardLayerStepContext<'_>,
+    ) -> Result<super::lane_mixing_decoder_layer::FlashNextLaneState, TextExecutionError> {
+        let (layer_model_state, qwen4_exp_state) =
+            layer_and_qwen4_exp_state(step_context.request_decoder_state, layer_index)?;
+        let deferred = self.forward_flash_next_decoder_layer_deferring_write_back(
+            lane_state,
+            super::lane_mixing_decoder_layer::FlashNextLayerStep {
+                decoder_layer_weights: forward_layer_weights.decoder_layer_weights(),
+                flash_next,
+                layer_model_state,
+                inputs: super::lane_mixing_decoder_layer::LaneMixingLayerInputs {
+                    token_count: step_context.forward_positions.token_count,
+                    rope_offset_tokens: step_context.rope_offset_tokens,
+                    layer_index,
+                    paged_execution_mode: step_context.paged_execution_mode,
+                    request_state: qwen4_exp_state,
+                    boundary_checkpoint_collector: step_context
+                        .boundary_checkpoint_collector
+                        .as_deref_mut(),
+                },
+                performance_attribution: step_context.performance_attribution,
+            },
+        )?;
+        let submission = forward_layer_weights.submission(layer_group_submission);
+        let must_materialize = layer_index + 1 == layer_group_submission.decoder_layer_count
+            || submission != LayerSubmission::ConfiguredGroup
+            || layer_group_submission.is_due();
+        if must_materialize {
+            let materialized =
+                super::lane_mixing_decoder_layer::FlashNextLaneState::PendingWriteBack(deferred)
+                    .into_materialized(self)?;
+            self.submit_layer_output(
+                forward_layer_weights,
+                &materialized,
+                layer_index,
+                layer_group_submission,
+                step_context,
+            )?;
+            Ok(super::lane_mixing_decoder_layer::FlashNextLaneState::Materialized(materialized))
+        } else {
+            Ok(super::lane_mixing_decoder_layer::FlashNextLaneState::PendingWriteBack(deferred))
+        }
+    }
+
+    fn submit_layer_output(
+        &self,
+        forward_layer_weights: &super::forward_layer_weights::ForwardLayerWeights<'_>,
+        layer_output: &MlxArray,
+        layer_index: usize,
+        layer_group_submission: LayerGroupSubmission,
+        step_context: &mut ForwardLayerStepContext<'_>,
+    ) -> Result<(), TextExecutionError> {
+        self.submit_completed_layer(
+            forward_layer_weights,
+            completed_layer_roots(
+                layer_output,
+                layer_index,
+                step_context.request_decoder_state,
+                step_context.boundary_checkpoint_collector.as_deref(),
+            ),
+            &mut step_context.previous_layer_output,
+            layer_group_submission,
+            step_context.performance_attribution,
+        )
+    }
+
+    fn advance_single_stream_decoder_layer(
+        &self,
+        lane_state: super::lane_mixing_decoder_layer::FlashNextLaneState,
+        forward_layer_weights: &super::forward_layer_weights::ForwardLayerWeights<'_>,
+        layer_index: usize,
+        layer_group_submission: LayerGroupSubmission,
+        step_context: &mut ForwardLayerStepContext<'_>,
+    ) -> Result<super::lane_mixing_decoder_layer::FlashNextLaneState, TextExecutionError> {
+        let hidden_states = lane_state.into_materialized(self)?;
+        let (layer_model_state, qwen4_exp_state) =
+            layer_and_qwen4_exp_state(step_context.request_decoder_state, layer_index)?;
+        let updated = self.forward_decoder_layer(
+            &hidden_states,
+            step_context.forward_positions.token_count,
+            step_context.rope_offset_tokens,
+            layer_index,
+            forward_layer_weights.decoder_layer_weights(),
+            layer_model_state,
+            step_context.forward_positions.token_position_offsets,
+            step_context.boundary_checkpoint_collector.as_deref_mut(),
+            step_context.paged_execution_mode,
+            qwen4_exp_state,
+            step_context.performance_attribution,
+        )?;
+        self.maybe_keep_single_stream_tap_rows(
+            layer_index,
+            step_context.rope_offset_tokens,
+            &updated,
+        );
+        self.submit_layer_output(
+            forward_layer_weights,
+            &updated,
+            layer_index,
+            layer_group_submission,
+            step_context,
+        )?;
+        Ok(super::lane_mixing_decoder_layer::FlashNextLaneState::Materialized(updated))
+    }
+}
+
+struct ForwardLayerStepContext<'step> {
+    forward_positions: Qwen3_5ForwardPositions<'step>,
+    rope_offset_tokens: i32,
+    paged_execution_mode: Qwen3_5MoEPagedExecutionMode,
+    request_decoder_state: &'step mut RequestDecoderStateStack,
+    boundary_checkpoint_collector:
+        Option<&'step mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
+    previous_layer_output: Option<MlxArray>,
+    performance_attribution: &'step mut PerformanceAttribution,
 }
 
 impl Qwen3_5TargetForwardGraph for Qwen3_5Model {
@@ -138,12 +262,10 @@ impl Qwen3_5TargetForwardGraph for Qwen3_5Model {
     /// model's expert pages, and submits each finished layer itself.
     fn build_decoder_layers(
         &self,
-        mut hidden_states: MlxArray,
+        initial_hidden_states: MlxArray,
         forward_positions: Qwen3_5ForwardPositions<'_>,
         request_decoder_state: &mut RequestDecoderStateStack,
-        mut boundary_checkpoint_collector: Option<
-            &mut AstroSsdPromptCacheBoundaryCheckpointCollector,
-        >,
+        boundary_checkpoint_collector: Option<&mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
         paged_execution_mode: Qwen3_5MoEPagedExecutionMode,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
@@ -160,59 +282,61 @@ impl Qwen3_5TargetForwardGraph for Qwen3_5Model {
             .pacing_token_count(token_count);
         let graph_submission_layer_interval =
             self.reply_graph_submission_layer_interval(pacing_token_count);
-        let mut previous_layer_output = None;
+        let mut step_context = ForwardLayerStepContext {
+            forward_positions,
+            rope_offset_tokens,
+            paged_execution_mode,
+            request_decoder_state,
+            boundary_checkpoint_collector,
+            previous_layer_output: None,
+            performance_attribution,
+        };
+        let mut lane_state = super::lane_mixing_decoder_layer::FlashNextLaneState::Materialized(
+            initial_hidden_states,
+        );
         for layer_index in 0..decoder_layer_count {
-            // A dense model's streamer supplies its layers: a kept layer, or
-            // one read from the SSD for this forward alone.
             let forward_layer_weights = self.forward_layer_weights(layer_index)?;
-            let decoder_layer_weights = forward_layer_weights.decoder_layer_weights();
-            let (layer_model_state, qwen4_exp_state) =
-                layer_and_qwen4_exp_state(request_decoder_state, layer_index)?;
-            hidden_states = self.forward_decoder_layer(
-                &hidden_states,
-                token_count,
-                rope_offset_tokens,
-                layer_index,
-                decoder_layer_weights,
-                layer_model_state,
-                forward_positions.token_position_offsets,
-                boundary_checkpoint_collector.as_deref_mut(),
-                paged_execution_mode,
-                qwen4_exp_state,
-                performance_attribution,
-            )?;
-            self.maybe_keep_single_stream_tap_rows(layer_index, rope_offset_tokens, &hidden_states);
-            self.submit_completed_layer(
-                &forward_layer_weights,
-                completed_layer_roots(
-                    &hidden_states,
+            let layer_group_submission = LayerGroupSubmission {
+                completed_layer_count: layer_index + 1,
+                decoder_layer_count,
+                graph_submission_layer_interval,
+                forward_token_count: pacing_token_count,
+            };
+            lane_state = if let Some(flash_next) =
+                forward_layer_weights.decoder_layer_weights().flash_next()
+            {
+                self.advance_flash_next_decoder_layer(
+                    lane_state,
+                    &forward_layer_weights,
+                    flash_next,
                     layer_index,
-                    request_decoder_state,
-                    boundary_checkpoint_collector.as_deref(),
-                ),
-                &mut previous_layer_output,
-                LayerGroupSubmission {
-                    completed_layer_count: layer_index + 1,
-                    decoder_layer_count,
-                    graph_submission_layer_interval,
-                    forward_token_count: pacing_token_count,
-                },
-                performance_attribution,
-            )?;
-            // Expert pages are lazy loads on MLX's own stream, so this read
-            // overlaps the layers still computing instead of stalling graph
-            // submission; its bytes are the plan's second prefill stream slot.
+                    layer_group_submission,
+                    &mut step_context,
+                )?
+            } else {
+                self.advance_single_stream_decoder_layer(
+                    lane_state,
+                    &forward_layer_weights,
+                    layer_index,
+                    layer_group_submission,
+                    &mut step_context,
+                )?
+            };
             if pacing_token_count > 1
                 && matches!(
                     paged_execution_mode,
                     Qwen3_5MoEPagedExecutionMode::ProductionDefault
                 )
             {
-                self.read_next_chunk_layer_ahead(layer_index, token_count, performance_attribution);
+                self.read_next_chunk_layer_ahead(
+                    layer_index,
+                    token_count,
+                    step_context.performance_attribution,
+                );
             }
         }
         self.discard_prefill_complete_layer_prefetch();
-        Ok(hidden_states)
+        lane_state.into_materialized(self)
     }
 }
 

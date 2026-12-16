@@ -231,8 +231,67 @@ fn auxiliary_kernels_match_composed(
     )? {
         return Ok(false);
     }
+    if !ngram_lane_gate_matches_composed(
+        runtime,
+        kernels,
+        lanes.shape()[1],
+        hidden_width,
+        operand_spread,
+    )? {
+        return Ok(false);
+    }
     Ok(indexer_block_scores_match_composed(runtime, kernels)?
         && sparse_attention_mask_matches_composed(runtime, kernels)?)
+}
+
+fn proof_bf16_normal(
+    runtime: &MlxRuntime,
+    shape: &[i32],
+    spread: f32,
+    seed: u64,
+) -> Result<MlxArray, TextExecutionError> {
+    let key = runtime.random_key(seed)?;
+    Ok(runtime.random_normal(shape, mlx_bridge::MlxDtype::BFloat16, 0.0, spread, &key)?)
+}
+
+fn ngram_lane_gate_matches_composed(
+    runtime: &MlxRuntime,
+    kernels: &LaneMixingKernels,
+    token_count: i32,
+    hidden_width: i32,
+    operand_spread: f32,
+) -> Result<bool, TextExecutionError> {
+    let lane_count = 4_i32;
+    let raw_scores = proof_bf16_normal(
+        runtime,
+        &[1, token_count, lane_count, 1],
+        operand_spread * 8.0,
+        3_175,
+    )?;
+    let values = proof_bf16_normal(
+        runtime,
+        &[1, token_count, hidden_width],
+        operand_spread,
+        3_176,
+    )?;
+    let Some(fused) = kernels.ngram_lane_gate.gate_and_modulate(
+        runtime,
+        &raw_scores,
+        &values,
+        lane_count,
+        hidden_width,
+    )?
+    else {
+        return Ok(false);
+    };
+    let composed = super::ngram_lane_gate_kernel::composed_ngram_lane_gate_values(
+        runtime,
+        &raw_scores,
+        &values,
+        lane_count,
+        hidden_width,
+    )?;
+    have_the_same_bits(runtime, &fused, &composed)
 }
 
 fn indexer_block_scores_match_composed(

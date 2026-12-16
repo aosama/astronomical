@@ -284,7 +284,7 @@ impl Qwen3_5TextModel {
     #[allow(clippy::too_many_arguments)]
     fn run_flash_next_tree_layers(
         &self,
-        mut lanes: MlxArray,
+        initial_lanes: MlxArray,
         tree_rows: &TreeRows,
         tree: &TreeRowInputs,
         tap_layer_ids: &[i32],
@@ -292,6 +292,8 @@ impl Qwen3_5TextModel {
         request_decoder_state: &mut RequestDecoderStateStack,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<FlashNextTreeLayersOutput, TextExecutionError> {
+        use super::lane_mixing_decoder_layer::FlashNextLaneState;
+
         let layer_count = self.config.layer_count() as usize;
         let should_start_layers_asynchronously =
             self.should_start_flash_next_tree_layers_asynchronously();
@@ -299,33 +301,39 @@ impl Qwen3_5TextModel {
         let mut ngram_rows = None;
         let mut tap_slots: Vec<Option<MlxArray>> = Vec::new();
         tap_slots.resize_with(tap_layer_ids.len(), Option::default);
+        let mut lane_state = FlashNextLaneState::Materialized(initial_lanes);
         for layer_index in 0..layer_count {
-            let (next_lanes, tree_layer_rows, captured_ngram) = self
-                .forward_flash_next_tree_layer(
-                    &lanes,
-                    tree_rows,
-                    tree,
-                    layer_index,
-                    tap_layer_ids,
-                    &mut tap_slots,
-                    pending_ngram_read,
-                    request_decoder_state,
-                    architecture,
-                )?;
-            lanes = next_lanes;
+            let (deferred, tree_layer_rows, captured_ngram) = self.forward_flash_next_tree_layer(
+                lane_state,
+                tree_rows,
+                tree,
+                layer_index,
+                tap_layer_ids,
+                &mut tap_slots,
+                pending_ngram_read,
+                request_decoder_state,
+                architecture,
+            )?;
             layer_rows.push(tree_layer_rows);
             if captured_ngram.is_some() {
                 ngram_rows = captured_ngram;
             }
-            if should_start_layers_asynchronously
+            let is_async_boundary = should_start_layers_asynchronously
                 && layer_index + 1 < layer_count
-                && (layer_index + 1) % FLASH_NEXT_TREE_LAYERS_PER_ASYNC_START == 0
-            {
-                self.runtime.async_eval_arrays(&[&lanes])?;
+                && (layer_index + 1) % FLASH_NEXT_TREE_LAYERS_PER_ASYNC_START == 0;
+            if layer_index + 1 == layer_count || is_async_boundary {
+                let materialized =
+                    FlashNextLaneState::PendingWriteBack(deferred).into_materialized(self)?;
+                if is_async_boundary {
+                    self.runtime.async_eval_arrays(&[&materialized])?;
+                }
+                lane_state = FlashNextLaneState::Materialized(materialized);
+            } else {
+                lane_state = FlashNextLaneState::PendingWriteBack(deferred);
             }
         }
         Ok(FlashNextTreeLayersOutput {
-            lanes,
+            lanes: lane_state.into_materialized(self)?,
             layer_rows,
             ngram_rows,
             tap_slots,
@@ -335,7 +343,7 @@ impl Qwen3_5TextModel {
     #[allow(clippy::too_many_arguments)]
     fn forward_flash_next_tree_layer(
         &self,
-        lanes: &MlxArray,
+        lane_state: super::lane_mixing_decoder_layer::FlashNextLaneState,
         tree_rows: &TreeRows,
         tree: &TreeRowInputs,
         layer_index: usize,
@@ -344,7 +352,14 @@ impl Qwen3_5TextModel {
         pending_ngram_read: &mut Option<PendingNgramHostRead>,
         request_decoder_state: &mut RequestDecoderStateStack,
         architecture: &Qwen4ExpArchitecture,
-    ) -> Result<(MlxArray, FlashNextTreeLayerRows, Option<TreeNgramRows>), TextExecutionError> {
+    ) -> Result<
+        (
+            super::lane_mixing_decoder_layer::OwnedPendingLaneWriteBack,
+            FlashNextTreeLayerRows,
+            Option<TreeNgramRows>,
+        ),
+        TextExecutionError,
+    > {
         let forward_layer_weights = self.forward_layer_weights(layer_index)?;
         let decoder_weights = forward_layer_weights.decoder_layer_weights();
         let flash_next =
@@ -359,19 +374,14 @@ impl Qwen3_5TextModel {
         let qwen4_state = qwen4_state.ok_or(TextExecutionError::InvalidInput {
             description: "Flash-Next tree layer requires Flash-Next request state",
         })?;
-        let (lanes_after_ngram, captured_ngram) = self.apply_optional_tree_ngram(
-            lanes,
-            flash_next.ngram_layer.as_ref(),
+        let (attention_read, captured_ngram) = self.read_tree_layer_attention_lanes(
+            lane_state,
+            decoder_weights,
+            flash_next,
             tree_rows,
             qwen4_state,
             architecture,
-            pending_ngram_read.take(),
-        )?;
-        let attention_read = self.read_lanes_for_block(
-            &lanes_after_ngram,
-            &decoder_weights.input_normalization_weight,
-            &flash_next.lane_connections.attention,
-            architecture,
+            pending_ngram_read,
         )?;
         capture_preceding_layer_tap(
             layer_index,
@@ -397,38 +407,59 @@ impl Qwen3_5TextModel {
             &flash_next.lane_connections.feed_forward,
             architecture,
         )?;
-        let next_lanes = self.forward_flash_next_layer_feed_forward(
-            &feed_forward_read,
+        let pending_next = self.forward_flash_next_layer_feed_forward_deferring_write_back(
+            feed_forward_read,
             decoder_weights,
             layer_index,
             tree.row_count,
             Qwen3_5MoEPagedExecutionMode::ProductionDefault,
             &mut PerformanceAttribution::disabled(),
         )?;
-        Ok((next_lanes, layer_rows, captured_ngram))
+        Ok((pending_next, layer_rows, captured_ngram))
     }
 
-    fn apply_optional_tree_ngram(
+    #[allow(clippy::too_many_arguments)]
+    fn read_tree_layer_attention_lanes(
         &self,
-        lanes: &MlxArray,
-        ngram_layer: Option<&crate::qwen4_exp::layer_weights::NgramLayerWeights>,
+        lane_state: super::lane_mixing_decoder_layer::FlashNextLaneState,
+        decoder_weights: &crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5DecoderLayerWeights,
+        flash_next: &crate::qwen4_exp::layer_weights::FlashNextLayerWeights,
         tree_rows: &TreeRows,
         qwen4_state: &Qwen4ExpRequestState,
         architecture: &Qwen4ExpArchitecture,
-        pending_ngram_read: Option<PendingNgramHostRead>,
-    ) -> Result<(MlxArray, Option<TreeNgramRows>), TextExecutionError> {
-        let Some(ngram_layer) = ngram_layer else {
-            return Ok((lanes.retain()?, None));
+        pending_ngram_read: &mut Option<PendingNgramHostRead>,
+    ) -> Result<
+        (
+            crate::qwen4_exp::hyper_connection::LaneRead,
+            Option<TreeNgramRows>,
+        ),
+        TextExecutionError,
+    > {
+        let Some(ngram_layer) = &flash_next.ngram_layer else {
+            let read = lane_state.read_lanes_for_block(
+                self,
+                &decoder_weights.input_normalization_weight,
+                &flash_next.lane_connections.attention,
+                architecture,
+            )?;
+            return Ok((read, None));
         };
-        let (lanes_with_ngram, tree_ngram_rows) = self.add_tree_ngram_contribution(
-            lanes,
+        let lanes_before_ngram = lane_state.into_materialized(self)?;
+        let (lanes_after_ngram, captured) = self.add_tree_ngram_contribution(
+            &lanes_before_ngram,
             ngram_layer,
             tree_rows,
             qwen4_state,
             architecture,
-            pending_ngram_read,
+            pending_ngram_read.take(),
         )?;
-        Ok((lanes_with_ngram, Some(tree_ngram_rows)))
+        let read = self.read_lanes_for_block(
+            &lanes_after_ngram,
+            &decoder_weights.input_normalization_weight,
+            &flash_next.lane_connections.attention,
+            architecture,
+        )?;
+        Ok((read, Some(captured)))
     }
 
     #[allow(clippy::too_many_arguments)]

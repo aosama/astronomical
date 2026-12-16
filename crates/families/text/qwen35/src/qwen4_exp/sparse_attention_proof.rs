@@ -378,9 +378,9 @@ fn prove_topk_block_indices_kernel(
     runtime: &MlxRuntime,
     kernels: &SparseAttentionPrefillKernels,
 ) -> Result<bool, MlxRuntimeError> {
-    // Prove both TG = 1024 (`Q = 1, 2`) and TG = 256 (`Q = 5`) specializations
+    // Prove both TG = 1024 (`Q = 1, 2`) and TG = 256 (`Q = 9`) specializations
     // before enabling `topk_block_indices` for decode, verify, and prefill.
-    for query_count in [1, 2, 5] {
+    for query_count in [1, 2, 9] {
         if !prove_topk_block_indices_for_rows(runtime, kernels, query_count, 64, 4)? {
             return Ok(false);
         }
@@ -418,21 +418,31 @@ pub(super) fn prove_topk_block_indices_for_rows(
     let selected_indices = selected_i32.to_vec_i32()?;
     for query_row in 0..query_count {
         let row_scores = &scores_vec[query_row * block_count..(query_row + 1) * block_count];
-        let mut sorted_desc: Vec<f32> = row_scores.to_vec();
-        sorted_desc.sort_by(|left_score, right_score| right_score.total_cmp(left_score));
-        let kth_largest_score = sorted_desc[kept_count - 1];
         let row_selected = &selected_indices[query_row * kept_count..(query_row + 1) * kept_count];
-        let mut seen = HashSet::new();
-        for &block_index in row_selected {
-            if !(0..block_count as i32).contains(&block_index)
-                || !seen.insert(block_index)
-                || row_scores[block_index as usize] < kth_largest_score
-            {
-                return Ok(false);
-            }
+        if !selected_topk_row_is_exact_and_ascending(row_scores, row_selected, kept_count) {
+            return Ok(false);
         }
     }
     Ok(true)
+}
+
+fn selected_topk_row_is_exact_and_ascending(
+    row_scores: &[f32],
+    row_selected: &[i32],
+    kept_count: usize,
+) -> bool {
+    let mut sorted_desc: Vec<f32> = row_scores.to_vec();
+    sorted_desc.sort_by(|left_score, right_score| right_score.total_cmp(left_score));
+    let kth_largest_score = sorted_desc[kept_count - 1];
+    if !row_selected.windows(2).all(|pair| pair[0] < pair[1]) {
+        return false;
+    }
+    let mut seen = HashSet::new();
+    row_selected.iter().all(|&block_index| {
+        (0..row_scores.len() as i32).contains(&block_index)
+            && seen.insert(block_index)
+            && row_scores[block_index as usize] >= kth_largest_score
+    })
 }
 
 fn prove_prefill_sdpa_kernel(

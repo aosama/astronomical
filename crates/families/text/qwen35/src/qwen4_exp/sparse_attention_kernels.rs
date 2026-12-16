@@ -26,10 +26,11 @@ use crate::metal_kernels::{
 /// kernels (covers 1-row decode, 2..4-row MTP verify, and 16-row wide copy).
 pub const SPARSE_BLOCK_SDPA_MAX_QUERY_ROWS: i32 = 16;
 /// Maximum query rows routed to the direct bf16->f32 indexer block-scoring
-/// kernel. Profiling with `mlx-performance-profiler` at K=12K..49K proved
-/// 1.42x-2.66x GPU speedup for Q=1..4 (bit-exact `0.00e0`), whereas MLX's
-/// matrix-unit GEMM wins at Q=16 (`187.8 us` vs `428.6 us`).
-pub const INDEXER_DIRECT_MAX_QUERY_ROWS: i32 = 4;
+/// kernel (`Q = 1..=8`, tiled in 4-row register chunks across `grid.z` so
+/// 5..=8-row speculative verification windows avoid the float32 composed
+/// fallback without register spilling, #3175).
+pub const INDEXER_DIRECT_MAX_QUERY_ROWS: i32 = 8;
+const INDEXER_DIRECT_QUERY_TILE: i32 = 4;
 const INDEXER_SIMDGROUPS_PER_THREADGROUP: i32 = 4;
 const INDEXER_BLOCKS_PER_SIMDGROUP: i32 = 16;
 pub(super) const SIMD_WIDTH: i32 = 32;
@@ -155,6 +156,7 @@ impl SparseAttentionKernels {
         let rounded_simd_groups = ((simd_groups_needed + INDEXER_SIMDGROUPS_PER_THREADGROUP - 1)
             / INDEXER_SIMDGROUPS_PER_THREADGROUP)
             * INDEXER_SIMDGROUPS_PER_THREADGROUP;
+        let query_tiles = (query_count + INDEXER_DIRECT_QUERY_TILE - 1) / INDEXER_DIRECT_QUERY_TILE;
         let outputs = runtime.apply_metal_kernel(
             &self.indexer_block_scores_direct,
             &[
@@ -168,7 +170,7 @@ impl SparseAttentionKernels {
                 vec![1, query_count, block_count],
                 MlxDtype::Float32,
             )],
-            [SIMD_WIDTH, rounded_simd_groups, 1],
+            [SIMD_WIDTH, rounded_simd_groups, query_tiles],
             [SIMD_WIDTH, INDEXER_SIMDGROUPS_PER_THREADGROUP, 1],
             &[
                 dtype_template_argument("T", MlxDtype::BFloat16),
@@ -287,8 +289,8 @@ impl SparseAttentionKernels {
     }
 }
 
-/// Shared bfloat16 rank/batch/dimension validation for both decode (`Q <= 4`)
-/// and M5 NAX prefill (`Q > 4`) sparse-attention indexer block-scoring kernels.
+/// Shared bfloat16 rank/batch/dimension validation for both decode/verify (`Q <= 8`)
+/// and M5 NAX prefill (`Q > 8`) sparse-attention indexer block-scoring kernels.
 pub(super) fn validated_indexer_bf16_shapes(
     queries: &MlxArray,
     block_keys: &MlxArray,
@@ -325,6 +327,7 @@ fn validated_indexer_block_geometry(
         validated_indexer_bf16_shapes(queries, block_keys)?;
     let dims_ok = complete_counts.dtype() == MlxDtype::Int32
         && complete_counts.shape() == [query_count]
+        && (1..=8).contains(&head_count)
         && (1..=INDEXER_DIRECT_MAX_QUERY_ROWS).contains(&query_count)
         && head_dimension % SIMD_WIDTH == 0
         && block_count > 0

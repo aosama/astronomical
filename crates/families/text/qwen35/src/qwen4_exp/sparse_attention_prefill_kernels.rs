@@ -3,12 +3,12 @@
 //!
 //! 1. `topk_block_indices`: exact single-launch 11+11+10-bit radix-select
 //!    top-K selector replacing MLX's full-row `argpartition_axis` for all
-//!    `Q >= 1` (`TG = 1024` register-cached for `Q <= 4`, `TG = 256` for
-//!    `Q > 4`, with parallel SIMD reverse prefix scan, early exit, and
-//!    warp-aggregated emit). 12-round `mlx-performance-profiler` verdicts
-//!    (`qwen4-kernel-verdicts`) proved `-81.5%` to `-84.6%` GPU span at `Q = 1`
-//!    (`16K–115K`), `-84.5%` to `-87.2%` at `Q = 3`, and `-82.6%` to `-91.7%`
-//!    at `Q = 512`.
+//!    `Q >= 1` (`TG = 1024` register-cached for `Q <= 8`, `TG = 256` for
+//!    `Q > 8`, with parallel SIMD reverse prefix scan, early exit, and
+//!    zero-atomic SIMD prefix-scan ascending emit, #3175). 12-round
+//!    `mlx-performance-profiler` verdicts (`qwen4-kernel-verdicts`) proved
+//!    `-81.5%` to `-84.6%` GPU span at `Q = 1` (`16K–115K`), `-84.5%` to
+//!    `-87.2%` at `Q = 3`, and `-82.6%` to `-91.7%` at `Q = 512`.
 //! 2. `sparse_block_sdpa_prefill`: single-launch, zero-SRAM in-place
 //!    block-indexed sparse GQA SDPA reading `key_slab` and `value_slab` via
 //!    `kept_blocks` with coalesced `vec<T, 4>` loads, per-block `fast::exp2`
@@ -21,7 +21,7 @@
 //!    queries (load-time GPU-proven, falling back to `sparse_block_sdpa_prefill`
 //!    on non-M5 GPUs or unsupported geometries).
 //! 4. `indexer_block_scores_prefill_nax`: M5 NAX matrix-unit fused prefill
-//!    indexer block scorer (`Q > 4`, `32 x 32` per `execution_simdgroup`, exact
+//!    indexer block scorer (`Q > 8`, `32 x 32` per `execution_simdgroup`, exact
 //!    BF16 -> FP32 NAX accumulation) that eliminates float32 query/key casts,
 //!    the transient `[1, H_IDX, Q, B]` float32 product buffer (`150.9 MiB` at
 //!    16K context), and the second scoring pass (`456.2 us/layer`, `5.4x`
@@ -47,8 +47,8 @@ const SIMD_WIDTH: i32 = 32;
 const TOPK_WIDE_Q_THREADS: i32 = 256;
 const TOPK_SMALL_Q_THREADS: i32 = 1024;
 /// Maximum query rows routed to the 1024-thread register-cached radix top-K
-/// specialization (`Q = 1..=4` decode/verify windows).
-const TOPK_SMALL_Q_MAX_ROWS: i32 = 4;
+/// specialization (`Q = 1..=8` decode/verify windows, #3175).
+const TOPK_SMALL_Q_MAX_ROWS: i32 = 8;
 /// Minimum query rows routed to `topk_block_indices` (`Q >= 1` after the
 /// `TG = 1024` parallel-SIMD-scan upgrade eliminates the `Q = 1` fallback to
 /// MLX's `argpartition_axis`, issue #3101).
