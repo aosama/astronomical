@@ -1,66 +1,38 @@
-//! How many nodes a draft tree verifies past its anchor, chosen once per
-//! target when its drafter loads.
+//! How many nodes and branching factor a draft tree verifies past its anchor,
+//! chosen once per target when its drafter loads.
 //!
-//! One DFlash2 forward serves every target. The tree size is a separate
+//! One DFlash2 forward serves every target. The tree shape is a separate
 //! policy, because a round pays the target's forward over every tree row and
-//! the tokens it keeps grow more slowly than the rows. The policy is a short
-//! list of measured shapes, not one budget for every model with experts:
+//! the tokens it keeps grow more slowly than the rows:
 //!
 //! - A dense target reads every weight once a forward whatever its rows,
 //!   so a plain step is already expensive and extra rows are nearly free.
-//!   TensorFold's 15-node tree serves the 27B.
-//! - A mixture-of-experts target whose full attention has 6 or 8 query heads
-//!   per key-value head was priced on the 35B-A3B across 8 GB, 16 GB and 24 GB
-//!   under cold `macos_file_cache` streaming and held-in-memory serving. The
-//!   row-exact tree attention kernel supports up to `MAXIMUM_ROW_TILE_COUNT * 16`
-//!   vectors (16 rows for query group 8). While a 4-node tree (5 rows) slightly
-//!   helps 8–10 GB cold short prompts, it expands the per-round routed expert
-//!   union by ~25% and increases verify cost, regressing 16 GB short decode by
-//!   13% (60.2 vs 69.5 tok/s), 16 GB long decode by 11% (52.4 vs 58.6 tok/s),
-//!   and 24 GB held-in-memory long decode by 11% (82.1 vs 92.1 tok/s). On
-//!   `Qwen4-35B-A3B` (query group 8 with 10 Qwen Sparse Attention layers),
-//!   widening from 3 nodes (4 rows) to 5 nodes (6 rows) also crosses
-//!   `INDEXER_DIRECT_MAX_QUERY_ROWS = 4`, dropping 5,000-token `measure-speed`
-//!   decode from 89.9 tok/s to 72.9 tok/s. That shape therefore keeps a 3-node
-//!   tree: a 4-row round.
-//! - Any other query group keeps that same 3-node budget and names the
-//!   35B-A3B as the shape it is borrowing. The Ornith 122B is in this set:
-//!   32 query heads over 2 key-value heads (a group of 16, which the row-exact
-//!   kernel verifies up to 8 rows) and a drafter block of 16. Its block can keep
-//!   more tokens than 4 rows, but a larger tree is not chosen from the block
-//!   size alone. It waits on a priced round for that query group (#2962).
-//!
-//! What a larger tree keeps on code at temperature 0.7, on the 35B-A3B
-//! OptiQ 4-bit pair (`cargo measure dflash2-tree-rounds`, the 3- to 6-node
-//! comparison; tokens a round, the bonus token included):
-//!
-//! | Nodes | After a short prompt | After a long prompt |
-//! |---|---|---|
-//! | 3 (priced budget) | 2.92 | 2.78 |
-//! | 4 | 3.28 | 3.25 |
-//! | 5 | 3.79 | 3.49 |
-//! | 6 | 3.94 | 3.76 |
-//!
-//! Code keeps more with every node than the 3-node budget was chosen on, so a
-//! 4- or 5-node tree may pay for coders. That is not settled: it needs what
-//! a round costs at each size from the profiler, and that journey's own
-//! timings wait on the GPU at every stage, so they are not the served
-//! round's. Until a shape has that price, it keeps the closest priced budget.
-//!
-//! The nodes stay free to branch rather than forming a chain: a chain
-//! wastes its later nodes whenever its first guess is rejected, where a
-//! tree spends them on alternatives for the next token.
+//!   TensorFold's 15-node branching tree serves dense targets, with
+//!   `DenseBlockWidener` (`8 <-> 16`) and single-path collapse optimizing
+//!   low-acceptance and nearly-linear rounds.
+//! - A mixture-of-experts target serves DFlash2 as a **linear causal chain**
+//!   (`children_per_node = 1`, up to `MIXTURE_OF_EXPERTS_NODE_BUDGET = 7`
+//!   proposals = 8 verify rows, capped by the drafter block). Coherent
+//!   single-path continuations reuse routed experts across adjacent tokens,
+//!   require zero post-verify `astro_decoder_state_cache` compaction, and keep
+//!   Flash-Next / Qwen 4 100% on the fast `is_linear_chain` `sparse_block_sdpa`
+//!   and `NQ = 1..=8` sparse indexer kernels at all context lengths (#3173,
+//!   #3175). `DraftPolicy` then dynamically selects the throughput-maximizing
+//!   verify width `T*` from discrete buckets (`&[1, 4, 6, 8]`) bounded by
+//!   calibrated acceptance, factored latency `s * b(T)`, and `MemoryLedger`
+//!   headroom.
 
 use engine_core::speculative_decoding::dflash_drafter::DraftTreeOptions;
 
-/// Nodes past the anchor for a priced mixture-of-experts target: a 4-row round.
-pub const MIXTURE_OF_EXPERTS_NODE_BUDGET: usize = 3;
+/// Maximum linear proposals past the anchor for a sparse mixture-of-experts
+/// target: an 8-row causal-chain verify ceiling (`anchor + 7 proposals`),
+/// dynamically pruned per round by `DraftPolicy` (`&[1, 4, 6, 8]`).
+pub const MIXTURE_OF_EXPERTS_NODE_BUDGET: usize = 7;
 
-/// Query groups whose mixture-of-experts tree was priced on the 35B-A3B.
-const PRICED_MIXTURE_OF_EXPERTS_QUERY_GROUPS: [u32; 2] = [6, 8];
+/// Linear causal-chain branching factor for sparse mixture-of-experts targets.
+pub const MIXTURE_OF_EXPERTS_CHILDREN_PER_NODE: usize = 1;
 
-/// The facts the tree budget is allowed to see. A new budget is a new match
-/// on these facts after that shape's round has been priced, not a new drafter.
+/// The facts the tree budget is allowed to see.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DraftTreeTargetShape {
     /// Routed experts in one layer. Zero is a dense target.
@@ -90,30 +62,25 @@ pub fn draft_tree_options_for_target(shape: DraftTreeTargetShape) -> DraftTreeOp
     }
     DraftTreeOptions {
         node_budget: mixture_of_experts_node_budget(shape),
+        children_per_node: MIXTURE_OF_EXPERTS_CHILDREN_PER_NODE,
         ..default_options
     }
 }
 
-/// The priced 35B-A3B budget for query groups 6 and 8. Every other group,
-/// including the 122B's group of 16, keeps that budget. A longer block does
-/// not raise it: on that model one short round spent 7.9 ms in the drafter
-/// and 440 ms verifying the block, and the visible GPU work was the expert
-/// gather, so another row is another gather. The result is also capped at
-/// the proposals in the drafter block.
+/// Linear causal-chain node budget for sparse mixture-of-experts targets: up to
+/// `MIXTURE_OF_EXPERTS_NODE_BUDGET` (7 proposals = 8 verify rows), capped at
+/// the proposals in the drafter block and at the row-exact attention tile
+/// limit when a query group cannot verify 8 rows.
 fn mixture_of_experts_node_budget(shape: DraftTreeTargetShape) -> usize {
-    let priced_budget =
-        if PRICED_MIXTURE_OF_EXPERTS_QUERY_GROUPS.contains(&shape.query_heads_per_key_value_head) {
-            MIXTURE_OF_EXPERTS_NODE_BUDGET
-        } else {
-            unpriced_query_group_node_budget()
-        };
-    priced_budget.min(proposals_in_drafter_block(shape.drafter_block_size))
-}
-
-/// Budget for a query group whose round has not been priced. It stays on the
-/// 35B-A3B figure until a profiler comparison names a replacement.
-fn unpriced_query_group_node_budget() -> usize {
+    let attention_tile_proposal_cap = if shape.query_heads_per_key_value_head == 0 {
+        MIXTURE_OF_EXPERTS_NODE_BUDGET
+    } else {
+        let max_rows = (128 / shape.query_heads_per_key_value_head as usize).max(1);
+        max_rows.saturating_sub(1).max(1)
+    };
     MIXTURE_OF_EXPERTS_NODE_BUDGET
+        .min(attention_tile_proposal_cap)
+        .min(proposals_in_drafter_block(shape.drafter_block_size))
 }
 
 /// Proposal rows in one drafter block, after its anchor row.

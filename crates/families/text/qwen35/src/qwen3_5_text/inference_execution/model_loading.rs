@@ -134,6 +134,7 @@ fn load_and_materialize_streaming_model(
     host_fused_moe_mtp_head(&mut model, fused_moe_head_load);
     host_tokenizer_draft_accelerators(&mut model, model_directory);
     host_coarse_draft_lm_head_if_needed(&mut model);
+    super::draft_policy_runtime::seed_draft_baseline_at_load(&model);
     Ok(model)
 }
 

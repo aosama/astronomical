@@ -21,10 +21,7 @@ fn should_admit_a_plain_greedy_session() {
 }
 
 #[test]
-fn should_admit_a_sampled_top_k_top_p_session() {
-    // Sampled decoding preserves exactly under token-equality verification:
-    // every emitted token is the target's own tempered sample, so a
-    // temperature-above-zero session may run draft-and-verify.
+fn should_admit_sampled_structured_penalized_and_post_prefill_visual_sessions() {
     let mut sampled = plain_greedy_request();
     sampled.sampling_strategy = Some(VerificationTokenChoice::TopKTopP {
         temperature_thousandths: 700,
@@ -33,53 +30,43 @@ fn should_admit_a_sampled_top_k_top_p_session() {
     });
     assert!(should_admit_speculation_for_session(&sampled));
 
-    // The sampled strategy does not unlock the conflicting properties.
     let mut sampled_with_penalty = sampled.clone();
     sampled_with_penalty.repetition_penalty_is_active = true;
-    assert!(!should_admit_speculation_for_session(&sampled_with_penalty));
+    assert!(should_admit_speculation_for_session(&sampled_with_penalty));
 
-    let mut sampled_with_structured_generation = sampled;
+    let mut sampled_with_structured_generation = sampled.clone();
     sampled_with_structured_generation.structured_generation_is_active = true;
-    assert!(!should_admit_speculation_for_session(
+    assert!(should_admit_speculation_for_session(
         &sampled_with_structured_generation
     ));
+
+    let mut visual_and_structured = sampled;
+    visual_and_structured.visual_embeddings_are_active = true;
+    visual_and_structured.structured_generation_is_active = true;
+    visual_and_structured.repetition_penalty_is_active = true;
+    assert!(should_admit_speculation_for_session(&visual_and_structured));
 }
 
 #[test]
-fn should_reject_sessions_the_token_equality_contract_cannot_preserve() {
-    let mut sampled = plain_greedy_request();
-    sampled.sampling_strategy = None;
-    assert!(!should_admit_speculation_for_session(&sampled));
-
-    let mut structured = plain_greedy_request();
-    structured.structured_generation_is_active = true;
-    assert!(!should_admit_speculation_for_session(&structured));
+fn should_reject_sessions_with_unreproducible_sampling_or_forced_thinking_transition() {
+    let mut missing_strategy = plain_greedy_request();
+    missing_strategy.sampling_strategy = None;
+    assert!(!should_admit_speculation_for_session(&missing_strategy));
 
     let mut forced = plain_greedy_request();
     forced.forced_thinking_transition_is_pending = true;
     assert!(!should_admit_speculation_for_session(&forced));
-
-    let mut visual = plain_greedy_request();
-    visual.visual_embeddings_are_active = true;
-    assert!(!should_admit_speculation_for_session(&visual));
-
-    let mut penalized = plain_greedy_request();
-    penalized.repetition_penalty_is_active = true;
-    assert!(!should_admit_speculation_for_session(&penalized));
 }
 
 #[test]
 fn should_map_request_strategies_onto_verification_token_choices() {
     use crate::TextSamplingStrategy;
 
-    // Greedy maps to per-position argmax.
     assert_eq!(
         verification_token_choice_for_strategy(&TextSamplingStrategy::HighestLogit),
         Some(VerificationTokenChoice::HighestLogit)
     );
 
-    // The sampled strategy carries its parameters across exactly, so the
-    // verifier reproduces the classic per-token choice bit for bit.
     assert_eq!(
         verification_token_choice_for_strategy(&TextSamplingStrategy::TopKTopP {
             temperature_thousandths: 700,

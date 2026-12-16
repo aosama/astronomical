@@ -187,9 +187,9 @@ impl Qwen3_5Model {
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<VerifiedRoundTree<DraftedRowsRewindState>, TextExecutionError> {
         let token_ids = &round_tree.tree_rows.token_ids;
-        if !round_tree.tree_rows.is_linear_chain() || token_ids.len() < 2 {
+        if !round_tree.tree_rows.is_linear_chain() || token_ids.is_empty() {
             return Err(TextExecutionError::InvalidInput {
-                description: "Flash-Next DFlash verification requires a linear chain of at least two rows",
+                description: "Flash-Next DFlash verification requires a non-empty linear chain",
             });
         }
         let family_state_before = request_decoder_state.family_state_snapshot()?;
@@ -202,6 +202,7 @@ impl Qwen3_5Model {
                     round_tree.anchor_position,
                     round_tree.tap_layer_ids,
                     round_tree.target_token_choice,
+                    round_tree.retain_raw_logits_for_constraints,
                     request_decoder_state,
                     performance_attribution,
                 )
@@ -273,29 +274,30 @@ impl Qwen3_5Model {
             build_pending_token_picks(&self.runtime, &per_row_logits, target_token_choice)?;
         let mut extra_roots = Vec::with_capacity(2);
         pending_picks.append_evaluation_arrays(&mut extra_roots);
-        let Some(row_boundaries) = self.evaluate_drafted_rows_graph(
+        let row_boundaries = self.evaluate_drafted_rows_graph(
             request_decoder_state,
             row_boundary_collector,
             &lanes,
             &extra_roots,
             performance_attribution,
-        )?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(ForwardedDraftedRowsWithPicks {
-            pending_picks,
-            lanes,
-            row_boundaries,
-        }))
+        )?;
+        Ok(
+            row_boundaries.map(|row_boundaries| ForwardedDraftedRowsWithPicks {
+                pending_picks,
+                lanes,
+                row_boundaries,
+            }),
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn forward_linear_chain_with_taps(
         &self,
         token_ids: &[u32],
         starting_position_tokens: u32,
         tap_layer_ids: &[i32],
         target_token_choice: crate::qwen3_5_core::draft_tree_decode::speculation_session_admission::VerificationTokenChoice,
+        retain_raw_logits_for_constraints: bool,
         request_decoder_state: &mut RequestDecoderStateStack,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<Option<ForwardedLinearChainWithTaps>, TextExecutionError> {
@@ -312,35 +314,38 @@ impl Qwen3_5Model {
                 description: "a requested DFlash target hidden-state tap was never captured",
             });
         };
-        let target_token_choices =
-            build_target_token_choice_arrays(&self.runtime, &per_row_logits, target_token_choice)?;
+        let target_token_choices = build_target_token_choice_arrays(
+            &self.runtime,
+            &per_row_logits,
+            target_token_choice,
+            retain_raw_logits_for_constraints,
+        )?;
         let mut extra_roots = Vec::with_capacity(2 + hidden_state_taps.len());
         super::tree_verification_forward::append_target_token_choice_evaluation_arrays(
             &target_token_choices,
             &mut extra_roots,
         );
         extra_roots.extend(hidden_state_taps.iter());
-        let Some(row_boundaries) = self.evaluate_drafted_rows_graph(
+        let row_boundaries = self.evaluate_drafted_rows_graph(
             request_decoder_state,
             row_boundary_collector,
             &lanes,
             &extra_roots,
             performance_attribution,
-        )?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(ForwardedLinearChainWithTaps {
-            target_token_choices,
-            hidden_state_taps,
-            row_boundaries,
-        }))
+        )?;
+        Ok(
+            row_boundaries.map(|row_boundaries| ForwardedLinearChainWithTaps {
+                target_token_choices,
+                hidden_state_taps,
+                row_boundaries,
+            }),
+        )
     }
 
     fn evaluate_drafted_rows_graph(
         &self,
         request_decoder_state: &mut RequestDecoderStateStack,
-        row_boundary_collector: AstroSsdPromptCacheBoundaryCheckpointCollector,
+        row_boundary_collector: Option<AstroSsdPromptCacheBoundaryCheckpointCollector>,
         lanes: &MlxArray,
         extra_roots: &[&MlxArray],
         performance_attribution: &mut PerformanceAttribution,
@@ -350,7 +355,9 @@ impl Qwen3_5Model {
         // layer's lookup, which only they depend on, has to run before the
         // forward is judged.
         let mut evaluation_arrays = decoder_state_arrays(request_decoder_state)?;
-        evaluation_arrays.extend(row_boundary_collector.evaluation_arrays());
+        if let Some(collector) = row_boundary_collector.as_ref() {
+            evaluation_arrays.extend(collector.evaluation_arrays());
+        }
         evaluation_arrays.extend_from_slice(extra_roots);
         evaluation_arrays.push(lanes);
         let validation_outcome = self
@@ -359,7 +366,10 @@ impl Qwen3_5Model {
         if validation_outcome == PagedRouteValidationOutcome::MissedExperts {
             return Ok(None);
         }
-        Ok(Some(row_boundary_collector.complete()?))
+        match row_boundary_collector {
+            Some(collector) => Ok(Some(collector.complete()?)),
+            None => Ok(Some(Vec::new())),
+        }
     }
 
     fn build_drafted_rows_graph_and_logits(
@@ -372,12 +382,18 @@ impl Qwen3_5Model {
         (
             MlxArray,
             MlxArray,
-            AstroSsdPromptCacheBoundaryCheckpointCollector,
+            Option<AstroSsdPromptCacheBoundaryCheckpointCollector>,
         ),
         TextExecutionError,
     > {
-        let mut row_boundary_collector = self.drafted_row_boundary_collector(token_ids.len())?;
-        set_qwen4_retain_drafted_inputs(request_decoder_state, true);
+        // A 1-row plain fallback needs no rewind boundary checkpoints because
+        // `keep_drafted_rows_rewind` keeps all `1` forwarded rows.
+        let mut row_boundary_collector = if token_ids.len() > 1 {
+            Some(self.drafted_row_boundary_collector(token_ids.len())?)
+        } else {
+            None
+        };
+        set_qwen4_retain_drafted_inputs(request_decoder_state, token_ids.len() > 1);
         // The rows are reply tokens, whatever their number.
         self.paged_forward_missing_route_collector
             .set_serves_reply_rows(true);
@@ -385,7 +401,7 @@ impl Qwen3_5Model {
             token_ids,
             starting_position_tokens,
             request_decoder_state,
-            Some(&mut row_boundary_collector),
+            row_boundary_collector.as_mut(),
             Qwen3_5MoEPagedExecutionMode::ProductionDefault,
             performance_attribution,
         );
@@ -420,6 +436,63 @@ impl Qwen3_5Model {
         request_decoder_state: &mut RequestDecoderStateStack,
     ) -> Result<(), TextExecutionError> {
         self.keep_drafted_rows_rewind(verification.rewind, kept_row_count, request_decoder_state)
+    }
+
+    /// Verifies a drafted MTP chain sequentially under active structured
+    /// generation or repetition-penalty constraints and rewinds state to the
+    /// matched prefix.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn verify_and_rewind_constrained_mtp_rows(
+        &self,
+        verified_token_ids: &[u32],
+        draft_token_ids: &[u32],
+        anchor_token_id: u32,
+        starting_position_tokens: u32,
+        target_token_choice: TargetTokenChoice,
+        logit_constraints: &crate::qwen3_5_core::draft_tree_decode::sequential_constrained_verification::SequentialLogitConstraints,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<(Vec<u32>, usize, MlxArray), TextExecutionError> {
+        let verification = self.verify_drafted_rows(
+            verified_token_ids,
+            starting_position_tokens,
+            request_decoder_state,
+            performance_attribution,
+        )?;
+        let tree_rows = engine_core::speculative_decoding::tree_rows::TreeRows::from_linear_chain(
+            anchor_token_id,
+            draft_token_ids,
+        );
+        let mut constraints = logit_constraints.clone();
+        let kept = constraints.verify_tree_rows_from_mlx_logits(
+            &self.runtime,
+            &tree_rows,
+            starting_position_tokens as i32,
+            &verification.per_row_logits,
+            target_token_choice.to_verification_token_choice(),
+            target_token_choice.keyed_seed,
+        )?;
+        let accepted_draft_count = kept.rows.len().saturating_sub(1);
+        let mut reply_token_ids = Vec::with_capacity(accepted_draft_count + 1);
+        reply_token_ids.extend_from_slice(&draft_token_ids[..accepted_draft_count]);
+        reply_token_ids.push(kept.next_token_id);
+        let kept_row_count = accepted_draft_count + 1;
+        let kept_target_rows = self.slice_kept_lane_rows(&verification.lanes, kept_row_count)?;
+        self.keep_drafted_rows(verification, kept_row_count, request_decoder_state)?;
+        Ok((reply_token_ids, accepted_draft_count, kept_target_rows))
+    }
+
+    pub(super) fn slice_kept_lane_rows(
+        &self,
+        lanes: &MlxArray,
+        kept_row_count: usize,
+    ) -> Result<MlxArray, TextExecutionError> {
+        Ok(self.runtime.slice(
+            lanes,
+            &[0, 0, 0],
+            &[1, kept_row_count as i32, lanes.shape()[2]],
+            &[1, 1, 1],
+        )?)
     }
 
     pub(super) fn keep_drafted_rows_rewind(

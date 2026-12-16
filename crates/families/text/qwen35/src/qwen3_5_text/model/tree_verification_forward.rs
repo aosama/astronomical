@@ -198,6 +198,7 @@ impl Qwen3_5TextModel {
             anchor_position,
             tap_layer_ids,
             target_token_choice,
+            retain_raw_logits_for_constraints,
         } = round_tree;
         self.serve_reply_rows_resolving_expert_routes(
             tree_rows.row_count(),
@@ -219,6 +220,7 @@ impl Qwen3_5TextModel {
                     &per_row_logits,
                     hidden_state_taps,
                     target_token_choice,
+                    retain_raw_logits_for_constraints,
                     request_decoder_state,
                     commit,
                     performance_attribution,
@@ -227,17 +229,23 @@ impl Qwen3_5TextModel {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn evaluate_verified_round_logits_and_taps<Commit>(
         &self,
         per_row_logits: &MlxArray,
         hidden_state_taps: Vec<MlxArray>,
         target_token_choice: VerificationTokenChoice,
+        retain_raw_logits_for_constraints: bool,
         request_decoder_state: &RequestDecoderStateStack,
         commit: Commit,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<Option<VerifiedRoundTree<Commit>>, TextExecutionError> {
-        let target_token_choices =
-            build_target_token_choice_arrays(&self.runtime, per_row_logits, target_token_choice)?;
+        let target_token_choices = build_target_token_choice_arrays(
+            &self.runtime,
+            per_row_logits,
+            target_token_choice,
+            retain_raw_logits_for_constraints,
+        )?;
         let mut evaluation_arrays = Vec::with_capacity(2 + hidden_state_taps.len());
         // Join any lazily committed family tensors from the previous round (such
         // as Qwen 4's `IndexerLayerState` block/tail keys when still within the
@@ -283,6 +291,9 @@ pub(super) fn append_target_token_choice_evaluation_arrays<'a>(
             evaluation_arrays.push(distribution_token_ids);
             evaluation_arrays.push(distribution_probabilities);
         }
+        EvaluatedTargetTokenChoices::RawLogits { per_row_logits } => {
+            evaluation_arrays.push(per_row_logits);
+        }
     }
 }
 
@@ -290,7 +301,13 @@ pub(super) fn build_target_token_choice_arrays(
     runtime: &runtime_integration::MlxRuntime,
     per_row_logits: &MlxArray,
     target_token_choice: VerificationTokenChoice,
+    retain_raw_logits_for_constraints: bool,
 ) -> Result<EvaluatedTargetTokenChoices, TextExecutionError> {
+    if retain_raw_logits_for_constraints {
+        return Ok(EvaluatedTargetTokenChoices::RawLogits {
+            per_row_logits: per_row_logits.retain()?,
+        });
+    }
     match target_token_choice {
         VerificationTokenChoice::HighestLogit => {
             let argmax_token_ids =

@@ -18,6 +18,7 @@ pub mod draft_tree_round;
 pub mod draft_tree_size;
 mod drafter_target_rows;
 pub mod engine_draft_runtime;
+pub mod sequential_constrained_verification;
 mod shortlist_candidates;
 pub mod speculation_session_admission;
 
@@ -25,5 +26,7 @@ pub mod speculation_session_admission;
 mod draft_tree_round_tests;
 #[cfg(test)]
 mod draft_tree_size_tests;
+#[cfg(test)]
+mod sequential_constrained_verification_tests;
 #[cfg(test)]
 mod speculation_session_admission_tests;

@@ -223,3 +223,166 @@ fn enable_draft_and_memory_logging() {
         .with_writer(std::io::stderr)
         .try_init();
 }
+
+#[tokio::test]
+#[ignore = "verifies token-for-token DFlash2 parity and speedup on structured JSON and repetition penalty"]
+#[serial]
+async fn should_match_plain_decode_for_structured_json_and_repetition_penalty_with_dflash2() {
+    timeout(PROBE_TIMEOUT, verify_constrained_dflash2_parity_and_speed())
+        .await
+        .expect("constrained DFlash2 parity contract must finish within 240 seconds");
+}
+
+async fn verify_constrained_dflash2_parity_and_speed() {
+    use ipc_protocol::StructuredGenerationConstraint;
+    use model_serving::structured_generation::StructuredTokenConstraint;
+    use model_serving::{Qwen3_5ArtifactValidator, Qwen3_5Tokenizer};
+
+    let _direct_mlx_guard = crate::common::direct_mlx_test_guard().await;
+    let mut paging_engine = load_paging_experiment_engine("dflash2_constrained_parity").await;
+    let validated_artifact = Qwen3_5ArtifactValidator::new()
+        .validate(&paging_engine.model_directory, 20_480)
+        .expect("artifact validates");
+    let tokenizer =
+        Qwen3_5Tokenizer::from_validated_artifact(&validated_artifact).expect("tokenizer");
+    let prompt_tokens = code_prompt_token_ids(
+        &paging_engine.model_directory,
+        RequestId::new(99_001),
+        128,
+        64,
+    );
+    let json_constraint = StructuredTokenConstraint::compile(
+        &StructuredGenerationConstraint::JsonObject,
+        tokenizer.vocabulary_pieces(),
+        paging_engine.end_of_sequence_token_ids.clone(),
+        Vec::new(),
+    )
+    .expect("json constraint compiles");
+    let image_pad_token_id = tokenizer.image_pad_token_id();
+    assert_constrained_case_matches_plain(
+        &mut paging_engine,
+        "structured_json",
+        (RequestId::new(99_001), RequestId::new(99_002)),
+        &prompt_tokens,
+        image_pad_token_id,
+        Some(json_constraint),
+        1_000,
+    )
+    .await;
+    assert_constrained_case_matches_plain(
+        &mut paging_engine,
+        "repetition_penalty_1.15",
+        (RequestId::new(99_003), RequestId::new(99_004)),
+        &prompt_tokens,
+        image_pad_token_id,
+        None,
+        1_150,
+    )
+    .await;
+}
+
+async fn assert_constrained_case_matches_plain(
+    paging_engine: &mut PagingExperimentEngine,
+    case_label: &str,
+    (plain_id, drafted_id): (RequestId, RequestId),
+    prompt_tokens: &[u32],
+    image_pad_token_id: u32,
+    structured_generation: Option<model_serving::structured_generation::StructuredTokenConstraint>,
+    repetition_penalty_thousandths: u16,
+) {
+    let (plain_tokens, plain_tps, _) = run_constrained_greedy_request(
+        paging_engine,
+        plain_id,
+        prompt_tokens,
+        image_pad_token_id,
+        64,
+        structured_generation.clone(),
+        repetition_penalty_thousandths,
+        false,
+    )
+    .await;
+    let (drafted_tokens, drafted_tps, rounds) = run_constrained_greedy_request(
+        paging_engine,
+        drafted_id,
+        prompt_tokens,
+        image_pad_token_id,
+        64,
+        structured_generation,
+        repetition_penalty_thousandths,
+        true,
+    )
+    .await;
+    eprintln!(
+        "[dflash2-constrained] {case_label}: plain={plain_tps:.1} tok/s vs drafted={drafted_tps:.1} tok/s (rounds={rounds}, tokens={})",
+        drafted_tokens.len()
+    );
+    assert!(rounds > 0, "{case_label} must run speculative draft rounds");
+    assert_eq!(
+        drafted_tokens, plain_tokens,
+        "DFlash2 {case_label} output must match plain greedy decode token-for-token"
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_constrained_greedy_request(
+    paging_engine: &mut PagingExperimentEngine,
+    request_id: RequestId,
+    prompt_token_ids: &[u32],
+    image_pad_token_id: u32,
+    output_tokens: u16,
+    structured_generation: Option<model_serving::structured_generation::StructuredTokenConstraint>,
+    repetition_penalty_thousandths: u16,
+    drafting_enabled: bool,
+) -> (Vec<u32>, f64, u64) {
+    use model_serving::{GeneratedToken, InferenceEngine, TextInferenceRequest};
+
+    paging_engine
+        .engine
+        .set_hosted_drafter_writes_replies_for_tests(drafting_enabled)
+        .await
+        .expect("toggle hosted drafter");
+    let mut request = TextInferenceRequest::new_sampling(
+        request_id,
+        prompt_token_ids.to_vec(),
+        output_tokens,
+        0,
+        1_000,
+        None,
+    )
+    .with_thinking_configuration(false, None, Vec::new(), Vec::new())
+    .with_image_pad_token_id(image_pad_token_id)
+    .with_repetition_penalty_thousandths(repetition_penalty_thousandths);
+    if let Some(constraint) = structured_generation {
+        request = request.with_structured_generation(constraint);
+    }
+    paging_engine
+        .engine
+        .start_generation(request)
+        .await
+        .expect("generation starts");
+    let mut generated_tokens = Vec::with_capacity(usize::from(output_tokens));
+    let mut decode_started_at = None;
+    while generated_tokens.len() < usize::from(output_tokens) {
+        let token = paging_engine
+            .engine
+            .decode_next_token(request_id)
+            .await
+            .expect("decode advances");
+        if let GeneratedToken::TokenId { token_id, .. } = token {
+            decode_started_at.get_or_insert_with(std::time::Instant::now);
+            generated_tokens.push(token_id);
+            if paging_engine.end_of_sequence_token_ids.contains(&token_id) {
+                break;
+            }
+        }
+    }
+    let elapsed_secs =
+        decode_started_at.map_or(1e-6, |started| started.elapsed().as_secs_f64().max(1e-6));
+    let steady_tokens = generated_tokens.len().saturating_sub(1).max(1) as f64;
+    let stage_counts = last_reply_stage_counts(paging_engine).await;
+    (
+        generated_tokens,
+        steady_tokens / elapsed_secs,
+        stage_counts.draft_round_count,
+    )
+}

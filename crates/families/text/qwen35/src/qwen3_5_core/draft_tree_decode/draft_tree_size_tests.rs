@@ -1,6 +1,6 @@
 use super::draft_tree_size::{
-    DraftTreeTargetShape, MIXTURE_OF_EXPERTS_NODE_BUDGET, draft_tree_options_for_target,
-    query_heads_per_key_value_head,
+    DraftTreeTargetShape, MIXTURE_OF_EXPERTS_CHILDREN_PER_NODE, MIXTURE_OF_EXPERTS_NODE_BUDGET,
+    draft_tree_options_for_target, query_heads_per_key_value_head,
 };
 use engine_core::speculative_decoding::dflash_drafter::DraftTreeOptions;
 
@@ -27,23 +27,24 @@ fn should_keep_the_default_fifteen_node_tree_for_a_dense_target() {
 }
 
 #[test]
-fn should_verify_a_four_row_tree_for_a_priced_mixture_of_experts_target() {
-    let priced_mixture = shape(256, 8, 16);
-    let options = draft_tree_options_for_target(priced_mixture);
+fn should_verify_an_eight_row_linear_chain_for_a_mixture_of_experts_target() {
+    let moe_35b = shape(256, 8, 16);
+    let options = draft_tree_options_for_target(moe_35b);
     assert_eq!(options.node_budget, MIXTURE_OF_EXPERTS_NODE_BUDGET);
-    assert_eq!(options.node_budget + 1, 4);
+    assert_eq!(options.node_budget + 1, 8);
+    assert_eq!(
+        options.children_per_node,
+        MIXTURE_OF_EXPERTS_CHILDREN_PER_NODE
+    );
 }
 
-/// The 122B's query group of 16 has no priced round, so it keeps the 35B-A3B
-/// budget even though its drafter block is 16.
 #[test]
-fn should_keep_the_priced_budget_for_the_ornith_122b_query_group() {
+fn should_verify_an_eight_row_linear_chain_for_the_ornith_122b_query_group() {
     let ornith_122b = shape(256, query_heads_per_key_value_head(32, 2), 16);
     assert_eq!(ornith_122b.query_heads_per_key_value_head, 16);
-    assert_eq!(
-        draft_tree_options_for_target(ornith_122b).node_budget,
-        MIXTURE_OF_EXPERTS_NODE_BUDGET
-    );
+    let options = draft_tree_options_for_target(ornith_122b);
+    assert_eq!(options.node_budget, MIXTURE_OF_EXPERTS_NODE_BUDGET);
+    assert_eq!(options.children_per_node, 1);
 }
 
 #[test]
@@ -62,15 +63,16 @@ fn should_not_budget_more_nodes_than_the_drafter_block_can_propose() {
     assert_eq!(draft_tree_options_for_target(short_block).node_budget, 1);
 }
 
-/// Only the size changes: the search keeps TensorFold's scoring, so a
-/// smaller tree still follows the same best paths first.
 #[test]
-fn should_change_only_the_node_budget_for_a_mixture_of_experts_target() {
+fn should_change_only_budget_and_linear_branching_for_a_mixture_of_experts_target() {
     let options = draft_tree_options_for_target(shape(1, 6, 8));
     let default_options = DraftTreeOptions::default();
+    assert_eq!(options.node_budget, 7);
+    assert_eq!(options.children_per_node, 1);
     assert_eq!(
         DraftTreeOptions {
             node_budget: default_options.node_budget,
+            children_per_node: default_options.children_per_node,
             ..options
         },
         default_options

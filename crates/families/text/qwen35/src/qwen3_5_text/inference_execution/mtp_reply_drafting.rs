@@ -12,8 +12,8 @@
 //!
 //! Drafting starts from the reply token the plain step left pending, with
 //! one forward that keeps the target's lanes for the head, and steps aside
-//! for whatever the round cannot honour: a forced thinking transition, a
-//! structured reply, a repetition penalty or image input.
+//! only for a forced thinking transition (structured replies, repetition
+//! penalties, and post-prefill image chats are verified sequentially, #3173).
 
 use std::collections::VecDeque;
 
@@ -32,6 +32,11 @@ use super::Qwen3_5EngineState;
 use super::adaptive_mtp_depth::AdaptiveMtpDepthController;
 use super::completed_forward_memory::measure_completed_reply_forward;
 use super::context_copy_proposer::{ContextCopyProposer, MAXIMUM_WIDE_COPY_TOKENS};
+use super::draft_policy_runtime::{
+    available_speculative_headroom_bytes, build_sequential_logit_constraints,
+    ensure_model_draft_policy, observe_context_copy_round_in_policy,
+    propose_headroom_capped_context_copy,
+};
 use super::engine_request::Qwen3_5EngineRequest;
 
 /// One reply's drafting.
@@ -175,6 +180,9 @@ impl Qwen3_5EngineState {
         active_request: &mut Qwen3_5EngineRequest,
         reply_token_id: u32,
     ) -> Result<ActiveRequestAdvance, InferenceEngineError> {
+        if active_request.repetition_penalty_thousandths != 1_000 {
+            active_request.observe_penalized_token_id(reply_token_id);
+        }
         Ok(build_generated_token_emission(
             self.core.loaded_model()?,
             &self.core.end_of_sequence_token_ids,
@@ -292,10 +300,12 @@ pub(super) fn pending_token_array(
 }
 
 /// Whether the request's own settings let a round stand in for plain steps.
+///
+/// Structured generation, non-neutral repetition penalties (verified via exact
+/// sequential prefix masking/penalization), and post-prefill multimodal chats
+/// are all eligible (#3173); only forced thinking transitions step aside.
 pub(super) fn request_can_draft(active_request: &Qwen3_5EngineRequest) -> bool {
-    active_request.structured_generation.is_none()
-        && active_request.repetition_penalty_thousandths == 1_000
-        && !active_request.has_visual_inputs
+    !active_request.is_forcing_thinking_transition()
 }
 
 /// The token the next forward runs: the queue's last, or the one the plain
@@ -361,8 +371,17 @@ fn run_target_step(
         return run_initial_mtp_session_step(model, active_request, drafting, last_chosen_token_id);
     }
     let remaining_after_current = ContextCopyProposer::remaining_draft_budget(active_request);
-    let copy_limit = remaining_after_current.min(MAXIMUM_WIDE_COPY_TOKENS);
-    let copied_draft_ids = drafting.context_copy.propose(copy_limit);
+    ensure_model_draft_policy(model);
+    let (available_headroom_bytes, marginal_bytes_per_extra_row) =
+        available_speculative_headroom_bytes(model);
+    let (copied_draft_ids, copy_match_length) = propose_headroom_capped_context_copy(
+        model,
+        &mut drafting.context_copy,
+        remaining_after_current.min(MAXIMUM_WIDE_COPY_TOKENS),
+        available_headroom_bytes,
+        marginal_bytes_per_extra_row,
+        false,
+    );
     if !copied_draft_ids.is_empty() {
         return run_context_copy_round(
             model,
@@ -370,6 +389,7 @@ fn run_target_step(
             drafting,
             last_chosen_token_id,
             &copied_draft_ids,
+            copy_match_length,
         );
     }
     run_adaptive_mtp_round(model, active_request, drafting, last_chosen_token_id)
@@ -395,11 +415,30 @@ fn run_one_ordinary_target_step(
         .pre_final_normalization_hidden_states()
         .retain()
         .map_err(crate::TextExecutionError::from)?;
-    let next_token_ids = model.target_token_picks(
-        &model.drafted_row_logits(&lanes)?,
-        starting_position_tokens,
-        target_token_choice,
-    )?;
+    let row_logits = model.drafted_row_logits(&lanes)?;
+    let next_token_ids = if let Some(mut constraints) =
+        build_sequential_logit_constraints(active_request)
+    {
+        model
+            .runtime()
+            .evaluate_arrays(&[&row_logits])
+            .map_err(crate::TextExecutionError::from)?;
+        let single_row = engine_core::speculative_decoding::tree_rows::TreeRows::from_linear_chain(
+            last_chosen_token_id,
+            &[],
+        );
+        let kept = constraints.verify_tree_rows_from_mlx_logits(
+            model.runtime(),
+            &single_row,
+            starting_position_tokens as i32,
+            &row_logits,
+            target_token_choice.to_verification_token_choice(),
+            target_token_choice.keyed_seed,
+        )?;
+        vec![kept.next_token_id]
+    } else {
+        model.target_token_picks(&row_logits, starting_position_tokens, target_token_choice)?
+    };
     let elapsed_milliseconds = started_at.elapsed().as_secs_f64() * 1_000.0;
     Ok((lanes, next_token_ids, elapsed_milliseconds))
 }
@@ -419,6 +458,9 @@ fn run_parked_ordinary_step(
     drafting
         .adaptive_depth
         .observe_ordinary_step(elapsed_milliseconds);
+    if let Some(policy) = model.reply_measurement.draft_policy.borrow_mut().as_mut() {
+        policy.observe_latency(1, elapsed_milliseconds);
+    }
     drafting.context_copy.extend_committed(&next_token_ids);
     Ok(next_token_ids)
 }
@@ -438,6 +480,9 @@ fn run_initial_mtp_session_step(
     drafting
         .adaptive_depth
         .observe_ordinary_step(ordinary_step_milliseconds);
+    if let Some(policy) = model.reply_measurement.draft_policy.borrow_mut().as_mut() {
+        policy.observe_latency(1, ordinary_step_milliseconds);
+    }
     drafting.session = Some(model.begin_mtp_drafting(
         &[last_chosen_token_id],
         &lanes,
@@ -462,11 +507,13 @@ fn run_context_copy_round(
     drafting: &mut MtpReplyDrafting,
     last_chosen_token_id: u32,
     copied_draft_ids: &[u32],
+    copy_match_length: Option<usize>,
 ) -> Result<Vec<u32>, InferenceEngineError> {
     let session = drafting.session.as_mut().ok_or_else(|| {
         text_generation::engine_errors::fatal_engine_error("missing MTP session for context copy")
     })?;
     let starting_position_tokens = active_request.next_position_tokens;
+    let logit_constraints = build_sequential_logit_constraints(active_request);
     model.begin_decode_astro_expert_cache_forward_of_rows(copied_draft_ids.len() + 1);
     let outcome = model.advance_external_draft_round(
         session,
@@ -478,14 +525,26 @@ fn run_context_copy_round(
         copied_draft_ids,
         &mut active_request.request_decoder_state,
         drafting.target_token_choice,
+        logit_constraints.as_ref(),
         &mut active_request.performance_attribution,
     );
     model.end_decode_astro_expert_cache_forward();
     let round_outcome = outcome?;
-    drafting.context_copy.observe_round(
-        round_outcome.accepted_draft_count,
+    observe_context_copy_round_in_policy(
+        model,
+        &mut drafting.context_copy,
+        copy_match_length,
         round_outcome.drafted_token_count,
+        round_outcome.accepted_draft_count,
     );
+    Ok(finish_mtp_round(active_request, drafting, round_outcome))
+}
+
+fn finish_mtp_round(
+    active_request: &mut Qwen3_5EngineRequest,
+    drafting: &mut MtpReplyDrafting,
+    round_outcome: crate::qwen3_5_text::model::mtp_drafting::MtpRoundOutcome,
+) -> Vec<u32> {
     drafting
         .context_copy
         .extend_committed(&round_outcome.reply_token_ids);
@@ -494,7 +553,7 @@ fn run_context_copy_round(
         round_outcome.drafted_token_count,
         round_outcome.accepted_draft_count,
     );
-    Ok(round_outcome.reply_token_ids)
+    round_outcome.reply_token_ids
 }
 
 fn extend_mtp_draft_with_suffix_chain(
@@ -584,6 +643,7 @@ fn run_adaptive_mtp_round(
         &mut prepared.draft_token_ids,
     );
     let verified_row_count = prepared.draft_token_ids.len() + 1;
+    let logit_constraints = build_sequential_logit_constraints(active_request);
     let session = drafting.session.as_mut().ok_or_else(|| {
         text_generation::engine_errors::fatal_engine_error("missing MTP session for drafted round")
     })?;
@@ -594,11 +654,17 @@ fn run_adaptive_mtp_round(
         prepared,
         &mut active_request.request_decoder_state,
         drafting.target_token_choice,
+        logit_constraints.as_ref(),
         &mut active_request.performance_attribution,
     );
     model.end_decode_astro_expert_cache_forward();
     let round_outcome = outcome?;
     let round_milliseconds = started_at.elapsed().as_secs_f64() * 1_000.0;
+    if let Some(policy) = model.reply_measurement.draft_policy.borrow_mut().as_mut() {
+        policy.observe_latency(verified_row_count, round_milliseconds);
+        policy
+            .observe_neural_throughput(round_outcome.accepted_draft_count + 1, round_milliseconds);
+    }
     observe_adaptive_mtp_round_outcome(
         drafting,
         depth,
@@ -609,13 +675,5 @@ fn run_adaptive_mtp_round(
     if let Some(latency_seed) = drafting.adaptive_depth.export_latency_seed() {
         *model.reply_measurement.mtp_depth_latency_seed.borrow_mut() = Some(latency_seed);
     }
-    drafting
-        .context_copy
-        .extend_committed(&round_outcome.reply_token_ids);
-    record_drafted_round(
-        active_request,
-        round_outcome.drafted_token_count,
-        round_outcome.accepted_draft_count,
-    );
-    Ok(round_outcome.reply_token_ids)
+    Ok(finish_mtp_round(active_request, drafting, round_outcome))
 }

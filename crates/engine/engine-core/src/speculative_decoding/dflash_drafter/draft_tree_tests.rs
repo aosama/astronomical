@@ -254,3 +254,46 @@ fn should_handle_boundary_and_negative_dinkelbach_prefix_cases() {
     assert_eq!(uncertain_tree.prefix_for_renewal_reward(2, cost_model), 0);
     assert_eq!(uncertain_tree.prefix_for_renewal_reward(0, cost_model), 0);
 }
+
+#[test]
+fn should_collapse_nearly_single_path_tree_and_preserve_genuinely_branching_tree() {
+    // 5-node primary path + 1 tiny off-path leaf (5/6 = 83.3% share, 0.08 off-path reach) -> collapses.
+    let mut nearly_linear = DraftTree {
+        token_ids: vec![10, 20, 30, 40, 50, 99],
+        parent_indices: vec![None, Some(0), Some(1), Some(2), Some(3), Some(1)],
+        depths: vec![0, 1, 2, 3, 4, 2],
+        reach_probabilities: vec![0.95, 0.90, 0.85, 0.80, 0.72, 0.08],
+    };
+    assert!(!nearly_linear.is_linear_chain());
+    assert!(nearly_linear.collapse_to_linear_chain_if_nearly_single_path());
+    assert!(nearly_linear.is_linear_chain());
+    assert_eq!(nearly_linear.token_ids, vec![10, 20, 30, 40, 50]);
+    assert_eq!(
+        nearly_linear.parent_indices,
+        vec![None, Some(0), Some(1), Some(2), Some(3)]
+    );
+
+    // Genuinely branching tree with substantial sibling reach must NOT collapse.
+    let mut branching = DraftTree {
+        token_ids: vec![10, 11, 20, 21],
+        parent_indices: vec![None, None, Some(0), Some(1)],
+        depths: vec![0, 0, 1, 1],
+        reach_probabilities: vec![0.52, 0.48, 0.45, 0.40],
+    };
+    assert!(!branching.collapse_to_linear_chain_if_nearly_single_path());
+    assert_eq!(branching.token_ids.len(), 4);
+}
+
+#[test]
+fn should_compute_conditional_step_confidences_and_sanitize_non_finite_reaches() {
+    let tree = DraftTree {
+        token_ids: vec![1, 2, 3],
+        parent_indices: vec![None, Some(0), Some(1)],
+        depths: vec![0, 1, 2],
+        reach_probabilities: vec![0.8, 0.4, f32::NAN],
+    };
+    let confidences = tree.conditional_step_confidences();
+    assert!((confidences[0] - 0.8).abs() < 1e-6);
+    assert!((confidences[1] - 0.5).abs() < 1e-6);
+    assert_eq!(confidences[2], 0.0);
+}
