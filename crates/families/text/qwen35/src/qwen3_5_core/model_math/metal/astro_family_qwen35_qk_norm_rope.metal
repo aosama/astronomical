@@ -67,16 +67,17 @@
     const float log2_base = params[1];
 
     constexpr uint HALF_ROT = uint(ROT_DIM) / 2u;
-    constexpr float INV_ROT_DIM = -2.0f / float(ROT_DIM);
     for (uint i = lane; i < HALF_ROT; i += 32u) {
         const float lo = (float(src[i]) * inv_rms) * float(norm_w[i]);
         const float hi = (float(src[i + HALF_ROT]) * inv_rms) * float(norm_w[i + HALF_ROT]);
-        const float inv_freq = exp2(float(i) * INV_ROT_DIM * log2_base);
+        // Match MLX's rope.metal (`metal::exp2(-d * log2_base)` + `fast::cos`/`fast::sin`)
+        // so fused QK norm+RoPE agrees with MLX's `fast.rope` across all Apple GPU
+        // generations (M1..M5), including large positions (`pos >= 65536`).
+        const float d = float(i) / float(HALF_ROT);
+        const float inv_freq = metal::exp2(-d * log2_base);
         const float angle = pos * inv_freq;
-        // Use Metal precise trig so long-context positions (pos >= 65536) match
-        // MLX's RoPE range reduction instead of drifting under fast-math.
-        const float cos_val = metal::precise::cos(angle);
-        const float sin_val = metal::precise::sin(angle);
+        const float cos_val = metal::fast::cos(angle);
+        const float sin_val = metal::fast::sin(angle);
         dst[i] = T(lo * cos_val - hi * sin_val);
         dst[i + HALF_ROT] = T(lo * sin_val + hi * cos_val);
     }
