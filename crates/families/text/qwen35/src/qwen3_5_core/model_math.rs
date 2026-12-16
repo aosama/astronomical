@@ -78,6 +78,10 @@ pub mod output_combination;
 #[cfg(feature = "direct-mlx")]
 pub mod routing;
 #[cfg(feature = "direct-mlx")]
+pub mod row_exact_one_row_attention;
+#[cfg(all(test, feature = "direct-mlx"))]
+mod row_exact_one_row_attention_tests;
+#[cfg(feature = "direct-mlx")]
 pub mod row_exact_tree_attention;
 #[cfg(feature = "direct-mlx")]
 mod row_exact_tree_attention_launch;

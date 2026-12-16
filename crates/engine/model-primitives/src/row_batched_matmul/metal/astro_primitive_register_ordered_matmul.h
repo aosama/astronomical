@@ -1,8 +1,13 @@
-// The per-group load one lane of the register-ordered projection holds, its
-// fetch, and the 2-bit quad unpack into matrix-unit right-input registers.
+// Per-group loads for multi-row and single-row register-ordered projections,
+// their fetch helpers, and the 2-bit quad unpack into matrix-unit right-input
+// registers. Pairwise group-sum reductions live in the shared header
+// `astro_primitive_pairwise_group_sum.h`.
 
 // One lane's codes, its two scale-and-bias quads and its two row sums for one group.
 struct RegisterGroupLoad { uint4 low_codes, high_codes, low_pairs, high_pairs; float low_sum, high_sum; };
+
+// One lane's codes, scale-and-bias quads, and single-row group sum for M == 1.
+struct OneRowRegisterGroupLoad { uint4 low_codes, high_codes, low_pairs, high_pairs; float row_sum; };
 
 inline RegisterGroupLoad fetch_register_group(
     const device uint4* lane_codes, const device uint4* pair_quads, const device float* row_sums,
@@ -11,6 +16,25 @@ inline RegisterGroupLoad fetch_register_group(
           pair_quads[((size_t)group * output_width + column) / 4],
           pair_quads[((size_t)group * output_width + column + 16) / 4],
           row_sums[group * row_stride + row], row_sums[group * row_stride + row + 8]};
+}
+
+inline OneRowRegisterGroupLoad fetch_one_row_register_group_4bit(
+    const device uint4* lane_codes, const device uint4* pair_quads, const device bfloat* input_row,
+    int group, int output_width, int column, int lane) {
+  return {lane_codes[(size_t)group * 64], lane_codes[(size_t)group * 64 + 32],
+          pair_quads[((size_t)group * output_width + column) / 4],
+          pair_quads[((size_t)group * output_width + column + 16) / 4],
+          simd_pairwise_group_sum_64(input_row + (size_t)group * 64, lane)};
+}
+
+template <typename T>
+inline OneRowRegisterGroupLoad fetch_one_row_register_group_2bit(
+    const device uint4* lane_codes, const device uint4* pair_quads, const device T* input_row,
+    int group, int output_width, int column, int lane) {
+  return {lane_codes[(size_t)group * 64], lane_codes[(size_t)group * 64 + 32],
+          pair_quads[((size_t)group * output_width + column) / 4],
+          pair_quads[((size_t)group * output_width + column + 16) / 4],
+          simd_pairwise_group_sum_128(input_row + (size_t)group * 128, lane)};
 }
 
 // Unpacks one lane's uint4 of 64 two-bit codes (four 8-column quadrants, 16

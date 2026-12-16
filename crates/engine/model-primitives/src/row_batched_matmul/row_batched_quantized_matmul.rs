@@ -18,7 +18,9 @@ use crate::metal_kernels::{
     ASTRO_PRIMITIVE_REGISTER_ORDER_CONVERSION_2BIT, ASTRO_PRIMITIVE_REGISTER_ORDER_CONVERSION_4BIT,
     ASTRO_PRIMITIVE_REGISTER_ORDER_RESTORATION_2BIT,
     ASTRO_PRIMITIVE_REGISTER_ORDER_RESTORATION_4BIT, ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_2BIT,
-    ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_4BIT, ASTRO_PRIMITIVE_ROW_BATCHED_GROUP_SUM,
+    ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_2BIT_ONE_ROW,
+    ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_4BIT,
+    ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_4BIT_ONE_ROW, ASTRO_PRIMITIVE_ROW_BATCHED_GROUP_SUM,
     ASTRO_PRIMITIVE_ROW_BATCHED_MATMUL_4BIT,
 };
 
@@ -29,8 +31,10 @@ pub struct RowBatchedMatmulKernels {
     matmul: MlxMetalKernel,
     pub register_order_conversion: MlxMetalKernel,
     pub register_ordered_matmul: MlxMetalKernel,
+    pub register_ordered_matmul_one_row: MlxMetalKernel,
     pub register_order_conversion_2bit: MlxMetalKernel,
     pub register_ordered_matmul_2bit: MlxMetalKernel,
+    pub register_ordered_matmul_2bit_one_row: MlxMetalKernel,
     pub register_order_restoration_4bit: MlxMetalKernel,
     pub register_order_restoration_2bit: MlxMetalKernel,
     /// `[rows, padded rows]` int32 arrays already uploaded, by row count: a
@@ -57,23 +61,22 @@ impl RowBatchedMatmulKernels {
     /// units too: it is not a capability check, and serving must prove the
     /// kernel by evaluating it before routing rows to it.
     pub fn declare() -> Result<Self, MlxRuntimeError> {
-        let (group_sum, matmul, register_order_conversion, register_ordered_matmul) =
-            declare_four_bit_kernels()?;
-        let (
-            register_order_conversion_2bit,
-            register_ordered_matmul_2bit,
-            register_order_restoration_4bit,
-            register_order_restoration_2bit,
-        ) = declare_two_bit_and_restoration_kernels()?;
+        let four_bit = FourBitKernels::declare()?;
+        let two_bit_and_restoration = TwoBitAndRestorationKernels::declare()?;
         Ok(Self {
-            group_sum,
-            matmul,
-            register_order_conversion,
-            register_ordered_matmul,
-            register_order_conversion_2bit,
-            register_ordered_matmul_2bit,
-            register_order_restoration_4bit,
-            register_order_restoration_2bit,
+            group_sum: four_bit.group_sum,
+            matmul: four_bit.matmul,
+            register_order_conversion: four_bit.register_order_conversion,
+            register_ordered_matmul: four_bit.register_ordered_matmul,
+            register_ordered_matmul_one_row: four_bit.register_ordered_matmul_one_row,
+            register_order_conversion_2bit: two_bit_and_restoration.register_order_conversion_2bit,
+            register_ordered_matmul_2bit: two_bit_and_restoration.register_ordered_matmul_2bit,
+            register_ordered_matmul_2bit_one_row: two_bit_and_restoration
+                .register_ordered_matmul_2bit_one_row,
+            register_order_restoration_4bit: two_bit_and_restoration
+                .register_order_restoration_4bit,
+            register_order_restoration_2bit: two_bit_and_restoration
+                .register_order_restoration_2bit,
             row_dimension_arrays: std::cell::RefCell::default(),
             identity_tile_id_arrays: std::cell::RefCell::default(),
         })
@@ -114,38 +117,68 @@ impl RowBatchedMatmulKernels {
     }
 }
 
-fn declare_four_bit_kernels() -> Result<
-    (
-        MlxMetalKernel,
-        MlxMetalKernel,
-        MlxMetalKernel,
-        MlxMetalKernel,
-    ),
-    MlxRuntimeError,
-> {
-    Ok((
-        declare_metal_kernel(&ASTRO_PRIMITIVE_ROW_BATCHED_GROUP_SUM, &[])?,
-        declare_metal_kernel(&ASTRO_PRIMITIVE_ROW_BATCHED_MATMUL_4BIT, &[])?,
-        declare_metal_kernel(&ASTRO_PRIMITIVE_REGISTER_ORDER_CONVERSION_4BIT, &[])?,
-        declare_metal_kernel(&ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_4BIT, &[])?,
-    ))
+struct FourBitKernels {
+    group_sum: MlxMetalKernel,
+    matmul: MlxMetalKernel,
+    register_order_conversion: MlxMetalKernel,
+    register_ordered_matmul: MlxMetalKernel,
+    register_ordered_matmul_one_row: MlxMetalKernel,
 }
 
-fn declare_two_bit_and_restoration_kernels() -> Result<
-    (
-        MlxMetalKernel,
-        MlxMetalKernel,
-        MlxMetalKernel,
-        MlxMetalKernel,
-    ),
-    MlxRuntimeError,
-> {
-    Ok((
-        declare_metal_kernel(&ASTRO_PRIMITIVE_REGISTER_ORDER_CONVERSION_2BIT, &[])?,
-        declare_metal_kernel(&ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_2BIT, &[])?,
-        declare_metal_kernel(&ASTRO_PRIMITIVE_REGISTER_ORDER_RESTORATION_4BIT, &[])?,
-        declare_metal_kernel(&ASTRO_PRIMITIVE_REGISTER_ORDER_RESTORATION_2BIT, &[])?,
-    ))
+impl FourBitKernels {
+    fn declare() -> Result<Self, MlxRuntimeError> {
+        Ok(Self {
+            group_sum: declare_metal_kernel(&ASTRO_PRIMITIVE_ROW_BATCHED_GROUP_SUM, &[])?,
+            matmul: declare_metal_kernel(&ASTRO_PRIMITIVE_ROW_BATCHED_MATMUL_4BIT, &[])?,
+            register_order_conversion: declare_metal_kernel(
+                &ASTRO_PRIMITIVE_REGISTER_ORDER_CONVERSION_4BIT,
+                &[],
+            )?,
+            register_ordered_matmul: declare_metal_kernel(
+                &ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_4BIT,
+                &[],
+            )?,
+            register_ordered_matmul_one_row: declare_metal_kernel(
+                &ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_4BIT_ONE_ROW,
+                &[],
+            )?,
+        })
+    }
+}
+
+struct TwoBitAndRestorationKernels {
+    register_order_conversion_2bit: MlxMetalKernel,
+    register_ordered_matmul_2bit: MlxMetalKernel,
+    register_ordered_matmul_2bit_one_row: MlxMetalKernel,
+    register_order_restoration_4bit: MlxMetalKernel,
+    register_order_restoration_2bit: MlxMetalKernel,
+}
+
+impl TwoBitAndRestorationKernels {
+    fn declare() -> Result<Self, MlxRuntimeError> {
+        Ok(Self {
+            register_order_conversion_2bit: declare_metal_kernel(
+                &ASTRO_PRIMITIVE_REGISTER_ORDER_CONVERSION_2BIT,
+                &[],
+            )?,
+            register_ordered_matmul_2bit: declare_metal_kernel(
+                &ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_2BIT,
+                &[],
+            )?,
+            register_ordered_matmul_2bit_one_row: declare_metal_kernel(
+                &ASTRO_PRIMITIVE_REGISTER_ORDERED_MATMUL_2BIT_ONE_ROW,
+                &[],
+            )?,
+            register_order_restoration_4bit: declare_metal_kernel(
+                &ASTRO_PRIMITIVE_REGISTER_ORDER_RESTORATION_4BIT,
+                &[],
+            )?,
+            register_order_restoration_2bit: declare_metal_kernel(
+                &ASTRO_PRIMITIVE_REGISTER_ORDER_RESTORATION_2BIT,
+                &[],
+            )?,
+        })
+    }
 }
 
 /// `rows` [..., input] bf16 times MLX's packed 4-bit, group-64 `packed_weight`

@@ -13,12 +13,6 @@ use super::row_exact_tree_attention::{
     TreeAttentionShape, attention_error,
 };
 
-/// Single-row threshold below which the per-row tail kernel already reads every
-/// key-value head once with one tile per chunk, so skipping the extra prefix
-/// dispatch saves one kernel launch per full-attention layer (16 per decode
-/// step on a 27B model) while keeping identical 64-key prefix arithmetic.
-const SINGLE_ROW_PREFIX_SPLIT_THRESHOLD_CHUNKS: i32 = 16;
-
 struct PrefixDispatchArrays<'arrays> {
     packed_queries: &'arrays MlxArray,
     scale: &'arrays MlxArray,
@@ -50,14 +44,8 @@ pub(super) fn dispatch_row_exact_tree_attention(
 ) -> Result<MlxArray, MlxRuntimeError> {
     let packed_queries = packed_queries(runtime, inputs.queries, shape)?;
     let context_length = runtime.array_from_i32(&[inputs.context_length], &[1])?;
-    let scale = runtime.array_from_f32(&[inputs.scale], &[1])?;
-    let raw_prefix_chunks = inputs.context_length / shape.chunk_key_count;
-    let full_prefix_chunks =
-        if shape.row_count == 1 && raw_prefix_chunks < SINGLE_ROW_PREFIX_SPLIT_THRESHOLD_CHUNKS {
-            0
-        } else {
-            raw_prefix_chunks
-        };
+    let scale = kernels.scale_memo.scale_array(runtime, inputs.scale)?;
+    let full_prefix_chunks = inputs.context_length / shape.chunk_key_count;
     let tail_chunk_count = shape.chunk_count - full_prefix_chunks;
     let prefix_chunk_count_array = runtime.array_from_i32(&[full_prefix_chunks], &[1])?;
     let tail_partials = run_tail_partials(
@@ -211,9 +199,8 @@ fn run_prefix_partials(
     )?)
 }
 
-/// Chunks from `start_chunk` onward (1 or 2 tail chunks for trees and long
-/// single-row steps, or all chunks for short single-row steps below
-/// `SINGLE_ROW_PREFIX_SPLIT_THRESHOLD_CHUNKS`), parallelized with one
+/// Chunks from `start_chunk` onward (the 1 or 2 tail chunks containing the
+/// straddling 64-key tile and each row's ancestor chain), parallelized with one
 /// 2-simdgroup threadgroup per `(key_value_head, local_chunk, tree_row)`.
 fn run_tail_partials(
     runtime: &MlxRuntime,

@@ -8,10 +8,11 @@
 //! call: over the dense 27B's 16 attention layers a 16-row tree cost 34.6 ms
 //! that way at 2,048 keys and 61.7 ms at 10,240, against 19.2 and 33.9 ms
 //! for one inexact call. The row-exact kernel costs 11.0 and 18.1 ms for the
-//! tree and is the same arithmetic for one row, so it serves both. Its one
-//! row costs more than MLX's (8.1 against 6.4 ms at 2,048 keys, 7.9 against
-//! 5.5 at 10,240; `cargo measure row-exact-tree-attention`), which a dense
-//! target that hosts a drafter pays on the tokens it does not draft.
+//! tree and is the same arithmetic for one row, so it serves both. Combined
+//! with position-keyed chunk widths (issue #2917), the dedicated zero-SRAM
+//! single-row path (`row_exact_one_row_attention`, issue #2651) beats MLX
+//! across measured context lengths (2,048 to 61,440 keys: 1.06x-1.28x faster)
+//! while remaining bit-equal to verified tree rows.
 //!
 //! A mixture-of-experts target keeps MLX's attention for its one-token
 //! step: its expert pass rounds a tree's rows differently already, so its
@@ -24,9 +25,8 @@ use super::Qwen3_5ModelBase;
 use crate::astro_decoder_state_cache::FullAttentionKeyValueState;
 use crate::qwen3_5_core::configuration::Qwen3_5FeedForwardArchitecture;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights;
-use crate::qwen3_5_core::model_math::gated_delta_tree::TreeRowChains;
-use crate::qwen3_5_core::model_math::row_exact_tree_attention::{
-    RowExactTreeAttentionInputs, row_exact_tree_attention, row_exact_tree_attention_accepts,
+use crate::qwen3_5_core::model_math::row_exact_one_row_attention::{
+    RowExactOneRowAttentionInputs, row_exact_one_row_attention, row_exact_one_row_attention_accepts,
 };
 
 impl Qwen3_5ModelBase {
@@ -111,7 +111,9 @@ impl Qwen3_5ModelBase {
         kv_state: &FullAttentionKeyValueState,
         scale: f32,
     ) -> Result<Option<MlxArray>, TextExecutionError> {
-        if rotated_queries.shape()[2] != 1 || !self.attends_row_exactly_at_every_position() {
+        if rotated_queries.shape().get(2) != Some(&1)
+            || !self.attends_row_exactly_at_every_position()
+        {
             return Ok(None);
         }
         let (Some(kernels), Some(key_slab), Some(value_slab)) = (
@@ -123,21 +125,19 @@ impl Qwen3_5ModelBase {
         ) else {
             return Ok(None);
         };
-        // The token's own key and value are already stored: it is a tree of
-        // one row whose context is everything before it.
-        let single_row_chain = TreeRowChains::from_parent_rows(&[None]).upload(&self.runtime)?;
-        let kernel_inputs = RowExactTreeAttentionInputs {
+        // The token's own key and value are already stored at `offset_tokens - 1`:
+        // run the dedicated single-row fast path without uploading chain tables.
+        let kernel_inputs = RowExactOneRowAttentionInputs {
             queries: rotated_queries,
             key_slab,
             value_slab,
             context_length: kv_state.offset_tokens() - 1,
-            row_chains: &single_row_chain,
             scale,
         };
-        if !row_exact_tree_attention_accepts(&kernel_inputs) {
+        if !row_exact_one_row_attention_accepts(&kernel_inputs) {
             return Ok(None);
         }
-        Ok(Some(row_exact_tree_attention(
+        Ok(Some(row_exact_one_row_attention(
             &self.runtime,
             kernels,
             &kernel_inputs,

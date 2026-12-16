@@ -604,3 +604,55 @@ fn assert_two_bit_restoration_round_trip(
         "2-bit biases round-trip bit-exact"
     );
 }
+
+#[test]
+#[ignore = "runs MLX Metal kernels on the GPU"]
+#[serial]
+fn should_handle_single_row_shapes_dispatch_boundaries_and_reject_mismatched_inputs() {
+    let runtime = initialize_runtime();
+    let kernels = RowBatchedMatmulKernels::declare().expect("the kernels declare");
+    let random_key = runtime.random_key(2_651).expect("a key builds");
+    let fixture = shape_fixture(&runtime, &random_key, 64, 128);
+    let weight = converted(&runtime, &kernels, &fixture);
+
+    // Positive + boundary: 129 rows splits into a 128-row dispatch and a 1-row
+    // dispatch; row 128 must match [1, K], [1, 1, K], and [K] bit-for-bit.
+    let rows_129 = runtime
+        .random_normal(&[129, 128], MlxDtype::BFloat16, 0.0, 1.0, &random_key)
+        .expect("129 rows build");
+    let out_129 = register_ordered_matmul_any_rows(&runtime, &kernels, &rows_129, &weight)
+        .expect("129 rows run");
+    let row_128_from_batch = runtime
+        .slice(&out_129, &[128, 0], &[129, 64], &[1, 1])
+        .expect("row 128 slices");
+    let expected_bits = bf16_bits(&runtime, &row_128_from_batch);
+
+    let row_128 = runtime
+        .slice(&rows_129, &[128, 0], &[129, 128], &[1, 1])
+        .expect("row 128 input slices");
+    for (shape, expected_out_shape) in [
+        (&[1, 128][..], &[1, 64][..]),
+        (&[1, 1, 128][..], &[1, 1, 64][..]),
+        (&[128][..], &[64][..]),
+    ] {
+        let reshaped = runtime.reshape(&row_128, shape).expect("row reshapes");
+        let projected = register_ordered_matmul(&runtime, &kernels, &reshaped, &weight)
+            .expect("single row runs");
+        assert_eq!(projected.shape(), expected_out_shape);
+        assert_eq!(bf16_bits(&runtime, &projected), expected_bits);
+    }
+
+    // Negative: wrong input width, wrong dtype, and zero rows must be rejected.
+    let wrong_width = runtime
+        .zeros(&[1, 64], MlxDtype::BFloat16)
+        .expect("wrong width builds");
+    assert!(register_ordered_matmul(&runtime, &kernels, &wrong_width, &weight).is_err());
+    let wrong_dtype = runtime
+        .zeros(&[1, 128], MlxDtype::Float16)
+        .expect("wrong dtype builds");
+    assert!(register_ordered_matmul(&runtime, &kernels, &wrong_dtype, &weight).is_err());
+    let zero_rows = runtime
+        .zeros(&[0, 128], MlxDtype::BFloat16)
+        .expect("zero rows build");
+    assert!(register_ordered_matmul(&runtime, &kernels, &zero_rows, &weight).is_err());
+}
