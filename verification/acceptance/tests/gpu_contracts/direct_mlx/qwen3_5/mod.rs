@@ -7,6 +7,7 @@ mod batched_kernel_row_exactness;
 mod convolution_prefill_performance;
 mod convolution_state;
 mod dflash2_draft_tree_support;
+mod dflash2_drafter_pass_profile;
 mod dflash2_journey_support;
 mod dflash2_kept_per_round;
 mod dflash2_round_cost;

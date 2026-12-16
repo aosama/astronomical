@@ -326,3 +326,15 @@ measurements:
     features: ["direct-mlx", "performance-measurement"]
     case_budget_seconds: 180
     builds_workspace_binaries: true
+  - name: grouped-dynamic-conv-verdict
+    description: "Paired 12-round A/B verdicts comparing composed vs fused DFlash2 grouped dynamic causal convolution across one 5-layer drafter round (20 stages) at 27B (H=5120) and 35B-A3B (H=2048) shapes, asserting bit-exactness (#2656). No model; seconds."
+    test: "performance_measurement"
+    filter: "grouped_dynamic_convolution_verdict"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 120
+    builds_workspace_binaries: true
+  - name: dflash2-drafter-pass-profile
+    description: "Kernel-by-kernel profile and paired 12-round A/B verdict (composed vs fused grouped dynamic convolution) of one real DFlash2 drafter pass via mlx-performance-profiler (#2656)."
+    test: "direct_mlx"
+    filter: "should_profile_one_dflash2_drafter_pass_kernel_by_kernel"
+    case_budget_seconds: 180

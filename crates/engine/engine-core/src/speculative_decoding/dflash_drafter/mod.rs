@@ -34,7 +34,7 @@ pub mod drafter_serving_packing;
 #[cfg(feature = "direct-mlx")]
 pub mod drafter_weights;
 #[cfg(feature = "direct-mlx")]
-mod grouped_dynamic_convolution;
+pub mod grouped_dynamic_convolution;
 #[cfg(feature = "direct-mlx")]
 pub mod head_only_draft_lattice;
 
@@ -66,7 +66,9 @@ pub use drafter_configuration::{
 #[cfg(feature = "direct-mlx")]
 pub use drafter_context_state::{AttendedRows, DrafterContextStates};
 #[cfg(feature = "direct-mlx")]
-pub use drafter_forward::{DFlashDraftTarget, drafted_hidden_rows};
+pub use drafter_forward::{
+    DFlashDraftTarget, drafted_hidden_rows, drafted_hidden_rows_with_composed_convolution,
+};
 #[cfg(feature = "direct-mlx")]
 pub use drafter_serving_packing::drafter_tensors_at_serving_packing;
 #[cfg(feature = "direct-mlx")]
