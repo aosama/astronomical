@@ -13,7 +13,7 @@
 // memory latency with the second matrix-unit multiply and FMA without extending
 // code register live ranges.
 //
-// @header astro_primitive_matrix_unit_tensor_ops.h astro_primitive_register_ordered_matmul.h
+// @header astro_primitive_matrix_unit_tensor_ops.h astro_primitive_pairwise_group_sum.h astro_primitive_register_ordered_matmul.h
 // @input X T
 // @input XS float
 // @input W uint32_t

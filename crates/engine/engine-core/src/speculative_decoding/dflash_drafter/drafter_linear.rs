@@ -35,7 +35,7 @@ pub enum DrafterLinear {
     /// host objects; MLX compiles each kernel once per process.
     RegisterOrdered {
         weight: RegisterOrderedWeight,
-        kernels: RowBatchedMatmulKernels,
+        kernels: Box<RowBatchedMatmulKernels>,
     },
 }
 
@@ -122,7 +122,7 @@ impl DrafterLinear {
                 runtime.evaluate_arrays(&[&converted.codes, &converted.scale_bias_words])?;
                 *self = Self::RegisterOrdered {
                     weight: converted,
-                    kernels,
+                    kernels: Box::new(kernels),
                 };
                 Ok(())
             }

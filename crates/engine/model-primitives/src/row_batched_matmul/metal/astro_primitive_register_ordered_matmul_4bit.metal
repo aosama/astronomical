@@ -25,7 +25,7 @@
 // in slice order, so a row's bits depend on the weight shape and SK only,
 // never on how many rows share the call.
 //
-// @header astro_primitive_matrix_unit_tensor_ops.h astro_primitive_register_ordered_matmul.h
+// @header astro_primitive_matrix_unit_tensor_ops.h astro_primitive_pairwise_group_sum.h astro_primitive_register_ordered_matmul.h
 // @input X bfloat16_t
 // @input XS float
 // @input W uint32_t

@@ -8,10 +8,12 @@
 // multiple of GS) for one row. Padded rows (M <= row < MP) zero their group
 // sum entries and exit without touching activations or rotated. For real rows,
 // the rounded T values are written to rotated and parked back in threadgroup
-// SRAM so GROUPS_PER_BLOCK threads reduce each GS-element group in exact
-// index order 0..GS-1.
+// SRAM so GROUPS_PER_BLOCK threads reduce each GS-element group using the
+// shared 32-leaf pairwise tree for GS in {64, 128} (bit-identical to
+// astro_primitive_row_batched_group_sum and the single-row register-ordered
+// kernels) or sequential index order 0..GS-1 for other group sizes.
 //
-// @header astro_family_qwen35_signed_hadamard_rotation.h
+// @header astro_primitive_pairwise_group_sum.h astro_family_qwen35_signed_hadamard_rotation.h
 // @input activations T
 // @input signs float
 // @input row_dimensions int32_t always-small
@@ -83,8 +85,14 @@
     if (int(thread_index) < GROUPS_PER_BLOCK) {
         const int group_base = int(thread_index) * GS;
         float group_sum = 0.0f;
-        for (int value_index = 0; value_index < GS; value_index++) {
-            group_sum += block_values[group_base + value_index];
+        if constexpr (GS == 64) {
+            group_sum = pairwise_sum_64_threadgroup(block_values + group_base);
+        } else if constexpr (GS == 128) {
+            group_sum = pairwise_sum_128_threadgroup(block_values + group_base);
+        } else {
+            for (int value_index = 0; value_index < GS; value_index++) {
+                group_sum += block_values[group_base + value_index];
+            }
         }
         const int group_index = block_in_row * GROUPS_PER_BLOCK + int(thread_index);
         group_sums[group_index * MP + row] = group_sum;

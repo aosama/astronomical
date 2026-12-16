@@ -4,6 +4,7 @@
 // the same rows shares them, since the affine dequantization is applied after
 // the product: y += scale * (x . q) + bias * sum(x).
 //
+// @header astro_primitive_pairwise_group_sum.h
 // @input X T
 // @input row_dimensions int32_t always-small
 // @output XS float
@@ -24,8 +25,15 @@
   if (group >= K / GS || int(row) >= MP) return;
   float group_sum = 0.0f;
   if (int(row) < M) {
-    for (int value_index = 0; value_index < GS; value_index++) {
-      group_sum += float(X[row * K + group * GS + value_index]);
+    const device T* group_base = X + (size_t)row * K + (size_t)group * GS;
+    if constexpr (GS == 64) {
+      group_sum = pairwise_sum_64_device(group_base);
+    } else if constexpr (GS == 128) {
+      group_sum = pairwise_sum_128_device(group_base);
+    } else {
+      for (int value_index = 0; value_index < GS; value_index++) {
+        group_sum += float(group_base[value_index]);
+      }
     }
   }
   XS[group * MP + row] = group_sum;

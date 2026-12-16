@@ -1,7 +1,8 @@
 //! A 4-bit group-64 or 2-bit group-128 affine projection over 1 to 128 token
 //! rows from a weight converted once into the register order the matrix-unit
-//! kernels read (see `metal/astro_primitive_register_ordered_matmul_4bit.metal`
-//! and `metal/astro_primitive_register_ordered_matmul_2bit.metal`).
+//! kernels read (`metal/astro_primitive_register_ordered_matmul_4bit.metal`,
+//! `metal/astro_primitive_register_ordered_matmul_2bit.metal`, and their
+//! single-row fast paths `*_one_row.metal` for issue #2651).
 //!
 //! The converted weight replaces MLX's packed one rather than sitting beside
 //! it: the codes take the same bytes, and scale and bias pairs the same bytes
@@ -327,6 +328,27 @@ pub fn register_ordered_matmul(
     rows: &MlxArray,
     weight: &RegisterOrderedWeight,
 ) -> Result<MlxArray, RowBatchedProjectionError> {
+    let rows_shape = rows.shape();
+    let input_width = *rows_shape.last().unwrap_or(&0);
+    let leading_shape = &rows_shape[..rows_shape.len().saturating_sub(1)];
+    let row_count: i32 = leading_shape.iter().product();
+    if row_count == 1 && !rows_shape.is_empty() {
+        if input_width != weight.input_width
+            || rows.dtype() != weight.parameter_dtype
+            || !format_supports_parameter_dtype(weight.format, rows.dtype())
+        {
+            return Err(RowBatchedProjectionError::UnsupportedQuantization {
+                description: format!(
+                    "rows are {:?} {rows_shape:?}, weight expects {:?} {:?} width {}",
+                    rows.dtype(),
+                    weight.format,
+                    weight.parameter_dtype,
+                    weight.input_width
+                ),
+            });
+        }
+        return register_ordered_one_row_projection(runtime, kernels, rows, leading_shape, weight);
+    }
     let input = ProjectionInput::prepare_for_format(runtime, kernels, rows, weight.format)?;
     register_ordered_projection(runtime, kernels, &input, weight)
 }
@@ -422,6 +444,18 @@ pub fn register_ordered_projection(
     weight: &RegisterOrderedWeight,
 ) -> Result<MlxArray, RowBatchedProjectionError> {
     validate_projection_input(input, weight)?;
+    // The single-row kernel computes the bit-identical pairwise group sum
+    // inline to shrink slice_partials threadgroup SRAM 16x and halve registers,
+    // so precomputed group_sums are not needed when projecting a single row.
+    if input.row_count == 1 {
+        return register_ordered_one_row_projection(
+            runtime,
+            kernels,
+            &input.flat_rows,
+            &input.leading_shape,
+            weight,
+        );
+    }
     let dispatch_plan = RegisterOrderedDispatchPlan::plan_for_format(
         input.row_count,
         weight.output_width,
@@ -429,10 +463,9 @@ pub fn register_ordered_projection(
         weight.input_slice_count,
         weight.format,
     )?;
-    let mut computed_shape = input.leading_shape.clone();
-    computed_shape.push(weight.output_width);
     let (kernel, template_arguments) = projection_kernel_and_templates(kernels, weight);
-    let mut outputs = runtime.apply_metal_kernel(
+    dispatch_register_ordered_kernel(
+        runtime,
         kernel,
         &[
             &input.flat_rows,
@@ -441,26 +474,113 @@ pub fn register_ordered_projection(
             &weight.scale_bias_words,
             &input.row_dimensions,
         ],
+        &input.leading_shape,
+        dispatch_plan,
+        &template_arguments,
+        weight,
+    )
+}
+
+fn register_ordered_one_row_projection(
+    runtime: &MlxRuntime,
+    kernels: &RowBatchedMatmulKernels,
+    rows: &MlxArray,
+    leading_shape: &[i32],
+    weight: &RegisterOrderedWeight,
+) -> Result<MlxArray, RowBatchedProjectionError> {
+    let dispatch_plan = RegisterOrderedDispatchPlan::plan_for_format(
+        1,
+        weight.output_width,
+        weight.input_width,
+        weight.input_slice_count,
+        weight.format,
+    )?;
+    let (kernel, template_arguments) = one_row_projection_kernel_and_templates(kernels, weight);
+    dispatch_register_ordered_kernel(
+        runtime,
+        kernel,
+        &[rows, &weight.codes, &weight.scale_bias_words],
+        leading_shape,
+        dispatch_plan,
+        &template_arguments,
+        weight,
+    )
+}
+
+fn dispatch_register_ordered_kernel(
+    runtime: &MlxRuntime,
+    kernel: &mlx_bridge::MlxMetalKernel,
+    kernel_inputs: &[&MlxArray],
+    leading_shape: &[i32],
+    dispatch_plan: RegisterOrderedDispatchPlan,
+    template_arguments: &[mlx_bridge::MlxMetalKernelTemplateArgument],
+    weight: &RegisterOrderedWeight,
+) -> Result<MlxArray, RowBatchedProjectionError> {
+    let mut computed_shape = leading_shape.to_vec();
+    computed_shape.push(weight.output_width);
+    let mut outputs = runtime.apply_metal_kernel(
+        kernel,
+        kernel_inputs,
         &[MlxMetalKernelOutput::new(
             computed_shape.clone(),
             weight.parameter_dtype,
         )],
         dispatch_plan.grid,
         dispatch_plan.threadgroup,
-        &template_arguments,
+        template_arguments,
     )?;
     let projected = outputs
         .pop()
         .ok_or(RowBatchedProjectionError::MissingOutput)?;
+    trim_padded_output_columns(runtime, projected, computed_shape, weight)
+}
+
+fn trim_padded_output_columns(
+    runtime: &MlxRuntime,
+    projected: MlxArray,
+    mut computed_shape: Vec<i32>,
+    weight: &RegisterOrderedWeight,
+) -> Result<MlxArray, RowBatchedProjectionError> {
     if weight.logical_output_width == weight.output_width {
         return Ok(projected);
     }
     // A padded narrow projection: cut the zero columns off the last axis.
-    let mut logical_shape = computed_shape;
-    *logical_shape.last_mut().expect("the output has a width") = weight.logical_output_width;
-    let starts = vec![0; logical_shape.len()];
-    let strides = vec![1; logical_shape.len()];
-    Ok(runtime.slice(&projected, &starts, &logical_shape, &strides)?)
+    *computed_shape.last_mut().expect("the output has a width") = weight.logical_output_width;
+    let starts = vec![0; computed_shape.len()];
+    let strides = vec![1; computed_shape.len()];
+    Ok(runtime.slice(&projected, &starts, &computed_shape, &strides)?)
+}
+
+fn projection_template_arguments(
+    weight: &RegisterOrderedWeight,
+) -> Vec<mlx_bridge::MlxMetalKernelTemplateArgument> {
+    match weight.format {
+        RegisterOrderedFormat::FourBitGroup64 => vec![
+            integer("N", weight.output_width),
+            integer("K", weight.input_width),
+            integer("SK", weight.input_slice_count),
+        ],
+        RegisterOrderedFormat::TwoBitGroup128 => vec![
+            dtype("T", weight.parameter_dtype),
+            integer("N", weight.output_width),
+            integer("K", weight.input_width),
+            integer("SK", weight.input_slice_count),
+        ],
+    }
+}
+
+fn one_row_projection_kernel_and_templates<'kernels>(
+    kernels: &'kernels RowBatchedMatmulKernels,
+    weight: &RegisterOrderedWeight,
+) -> (
+    &'kernels mlx_bridge::MlxMetalKernel,
+    Vec<mlx_bridge::MlxMetalKernelTemplateArgument>,
+) {
+    let kernel = match weight.format {
+        RegisterOrderedFormat::FourBitGroup64 => &kernels.register_ordered_matmul_one_row,
+        RegisterOrderedFormat::TwoBitGroup128 => &kernels.register_ordered_matmul_2bit_one_row,
+    };
+    (kernel, projection_template_arguments(weight))
 }
 
 fn projection_kernel_and_templates<'kernels>(
@@ -470,23 +590,9 @@ fn projection_kernel_and_templates<'kernels>(
     &'kernels mlx_bridge::MlxMetalKernel,
     Vec<mlx_bridge::MlxMetalKernelTemplateArgument>,
 ) {
-    match weight.format {
-        RegisterOrderedFormat::FourBitGroup64 => (
-            &kernels.register_ordered_matmul,
-            vec![
-                integer("N", weight.output_width),
-                integer("K", weight.input_width),
-                integer("SK", weight.input_slice_count),
-            ],
-        ),
-        RegisterOrderedFormat::TwoBitGroup128 => (
-            &kernels.register_ordered_matmul_2bit,
-            vec![
-                dtype("T", weight.parameter_dtype),
-                integer("N", weight.output_width),
-                integer("K", weight.input_width),
-                integer("SK", weight.input_slice_count),
-            ],
-        ),
-    }
+    let kernel = match weight.format {
+        RegisterOrderedFormat::FourBitGroup64 => &kernels.register_ordered_matmul,
+        RegisterOrderedFormat::TwoBitGroup128 => &kernels.register_ordered_matmul_2bit,
+    };
+    (kernel, projection_template_arguments(weight))
 }

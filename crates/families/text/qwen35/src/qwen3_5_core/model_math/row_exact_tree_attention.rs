@@ -4,8 +4,8 @@
 //! A draft-tree round verifies several rows, and a row verified there must
 //! give the bits its one-row step gives, or a near-tied greedy pick flips.
 //! MLX's attention changes kernels with the number of query rows (exact up
-//! to 4 rows at this shape, then not), so this kernel is the same code for
-//! one row and for a tree.
+//! to 4 rows at this shape, then not), so multi-row trees and one-row steps
+//! execute identical tiled matrix-unit arithmetic and base-2 online softmax.
 //!
 //! The arithmetic follows TensorFold's tree attention (`attention_mpp.metal`,
 //! `q27_attn_prefix` and `q27_attn_tail`, release 1.2.9, Apache-2.0): a row
@@ -21,8 +21,11 @@
 //! keys a tile directly from device memory (`prefix_partials`). Tail chunks
 //! containing the straddling 64-key tile and each row's ancestor chain run in
 //! parallel with one threadgroup per `(key_value_head, local_chunk, tree_row)`
-//! (`partials`), and `merge` combines both with coalesced `float4` loads. A
-//! row in a tree therefore takes the exact same tiles as its one-token step.
+//! (`partials`), and `merge` combines both with coalesced `float4` loads. One-
+//! row steps take the dedicated zero-SRAM single-row path (`one_row_partials`
+//! and `one_row_merge` in `row_exact_one_row_attention`, issue #2651) with the
+//! exact same 64-key tile arithmetic and chunk-order base-2 merge. A row in a
+//! tree therefore takes the exact same tiles as its one-token step.
 //!
 //! A mixture-of-experts target verifies a tree through this kernel once the
 //! context reaches `ROW_EXACT_TREE_ATTENTION_MINIMUM_CONTEXT_TOKENS` (below
@@ -42,9 +45,7 @@
 //! 16,384 on. Both the tree and the one-token step ask
 //! `chunk_key_count_for_token_position` so a tree row stays bit-identical to
 //! its one-token step while long contexts cut partial-output write/read traffic
-//! by 2x-4x. Full prefix chunks run through a dedicated zero-SRAM shared-prefix
-//! kernel (`prefix_partials`), tail chunks run in parallel per tree row
-//! (`partials`), and `merge` joins both with coalesced `float4` loads.
+//! by 2x-4x.
 //!
 //! Earlier versions, all exact, were set aside on speed, measured with
 //! `cargo measure row-exact-tree-attention` at 65,536 keys over 10 layers:
@@ -59,6 +60,9 @@ use mlx_bridge::{MlxArray, MlxDtype, MlxMetalKernel};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::gated_delta_tree::UploadedTreeRowChains;
+use super::row_exact_one_row_attention::{
+    MemoizedScale, OneRowAttentionKernels, RowExactOneRowAttentionInputs, run_one_row_attention,
+};
 use super::row_exact_tree_attention_launch::dispatch_row_exact_tree_attention;
 use crate::metal_kernels::{
     ASTRO_FAMILY_QWEN35_ROW_EXACT_TREE_ATTENTION_MERGE,
@@ -81,15 +85,15 @@ const MEDIUM_CHUNK_THRESHOLD: i32 = 8_192;
 const LONG_CHUNK_THRESHOLD: i32 = 16_384;
 /// Default chunk width used by shape-acceptance checks.
 const CHUNK_KEY_COUNT: i32 = BASE_CHUNK_KEY_COUNT;
-/// Shared-prefix tile the serving path reads. A 128-key tile is a measured trial.
-const SERVED_PREFIX_TILE_KEYS: i32 = 64;
+/// Shared-prefix tile the serving path reads.
+pub(super) const SERVED_PREFIX_TILE_KEYS: i32 = 64;
 /// Keys one staged tile holds. A chunk must be a whole number of these, or
 /// the next chunk would start in the middle of a tile.
 const KEY_TILE_COUNT: i32 = 32;
 pub const HEAD_SIZE: i32 = 256;
 pub(super) const SIMDGROUP_WIDTH: i32 = 32;
 /// Query vectors a matrix tile holds.
-const TILE_VECTOR_COUNT: i32 = 16;
+pub(super) const TILE_VECTOR_COUNT: i32 = 16;
 /// Query heads a key-value head serves, for the targets the kernel is
 /// proven on: 6 on the dense 27B, 8 on the 35B-A3B, and 16 on the Ornith 1.5 122B.
 /// A row's vectors are `rows * group`, packed 16 to a matrix tile, and nothing
@@ -117,13 +121,16 @@ pub fn fits_attention_shape(
         && SUPPORTED_QUERY_GROUPS.contains(&((query_head_count / key_value_head_count) as i32))
 }
 
-/// The three passes (shared-prefix partials, ancestor-tail partials, merge),
-/// declared once per model.
+/// The multi-row passes (shared-prefix partials, ancestor-tail partials, merge)
+/// plus the dedicated zero-SRAM single-row path (issue #2651), declared once
+/// per model.
 #[derive(Debug)]
 pub struct RowExactTreeAttentionKernels {
     prefix_partials: MlxMetalKernel,
     partials: MlxMetalKernel,
     merge: MlxMetalKernel,
+    pub(super) one_row: OneRowAttentionKernels,
+    pub(super) scale_memo: MemoizedScale,
 }
 
 impl RowExactTreeAttentionKernels {
@@ -137,6 +144,8 @@ impl RowExactTreeAttentionKernels {
             prefix_partials,
             partials,
             merge,
+            one_row: OneRowAttentionKernels::declare()?,
+            scale_memo: MemoizedScale::default(),
         })
     }
 
@@ -372,6 +381,20 @@ pub fn launched_row_exact_tree_attention(
         query_tiles_per_threadgroup,
         prefix_tile_keys,
     )?;
+    if shape.row_count == 1 && query_tiles_per_threadgroup <= 0 {
+        return run_one_row_attention(
+            runtime,
+            kernels,
+            &RowExactOneRowAttentionInputs {
+                queries: inputs.queries,
+                key_slab: inputs.key_slab,
+                value_slab: inputs.value_slab,
+                context_length: inputs.context_length,
+                scale: inputs.scale,
+            },
+            &shape,
+        );
+    }
     dispatch_row_exact_tree_attention(runtime, kernels, inputs, &shape)
 }
 
@@ -405,7 +428,11 @@ fn padded_to_whole_tiles(vector_count: i32) -> i32 {
 /// The query heads a key-value head serves, when it is a whole number the
 /// kernel is proven on and the tree's vectors fit the matrix tiles a
 /// threadgroup holds.
-fn supported_query_group(query_shape: &[i32], slab_shape: &[i32], row_count: i32) -> Option<i32> {
+pub(super) fn supported_query_group(
+    query_shape: &[i32],
+    slab_shape: &[i32],
+    row_count: i32,
+) -> Option<i32> {
     let (query_head_count, key_value_head_count) = (*query_shape.get(1)?, *slab_shape.get(1)?);
     if key_value_head_count <= 0 || query_head_count % key_value_head_count != 0 {
         return None;
@@ -484,13 +511,18 @@ fn buffers_fit_the_tree(
     row_count: i32,
     query_group: i32,
 ) -> bool {
-    ranks_and_head_size(inputs, query_shape, slab_shape, row_count, query_group)
-        && dtypes_are_supported_half_precision(inputs)
+    ranks_and_head_size(
+        inputs.value_slab,
+        query_shape,
+        slab_shape,
+        row_count,
+        query_group,
+    ) && dtypes_are_supported_half_precision(inputs.queries, inputs.key_slab, inputs.value_slab)
         && rows_fit_after_the_context(inputs, slab_shape, row_count)
 }
 
-fn ranks_and_head_size(
-    inputs: &RowExactTreeAttentionInputs<'_>,
+pub(super) fn ranks_and_head_size(
+    value_slab: &MlxArray,
     query_shape: &[i32],
     slab_shape: &[i32],
     row_count: i32,
@@ -504,16 +536,20 @@ fn ranks_and_head_size(
         && slab_shape[3] == HEAD_SIZE
         && query_shape[2] == row_count
         && row_count <= MAXIMUM_ROW_COUNT
-        && inputs.value_slab.shape() == slab_shape
+        && value_slab.shape() == slab_shape
         && slab_shape[1] > 0
         && query_group > 0
 }
 
-fn dtypes_are_supported_half_precision(inputs: &RowExactTreeAttentionInputs<'_>) -> bool {
-    let activation_dtype = inputs.queries.dtype();
+pub(super) fn dtypes_are_supported_half_precision(
+    queries: &MlxArray,
+    key_slab: &MlxArray,
+    value_slab: &MlxArray,
+) -> bool {
+    let activation_dtype = queries.dtype();
     matches!(activation_dtype, MlxDtype::BFloat16 | MlxDtype::Float16)
-        && inputs.key_slab.dtype() == activation_dtype
-        && inputs.value_slab.dtype() == activation_dtype
+        && key_slab.dtype() == activation_dtype
+        && value_slab.dtype() == activation_dtype
 }
 
 /// A chain is never longer than the tree's rows, and the rows are what the
@@ -531,7 +567,7 @@ fn rows_fit_after_the_context(
             .is_some_and(|total_tokens| total_tokens <= slab_shape[2])
 }
 
-fn chunk_and_tiles_divide(
+pub(super) fn chunk_and_tiles_divide(
     chunk_key_count: i32,
     prefix_tile_keys: i32,
     tiles_per_threadgroup: i32,
