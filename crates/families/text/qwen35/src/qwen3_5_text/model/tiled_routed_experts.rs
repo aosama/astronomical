@@ -20,9 +20,8 @@
 //! less GPU time than MLX's sorted route, faster in 12 of 12 rounds, with the
 //! same down outputs (`cargo measure ornith-122b-tiled-expert-verdict`).
 //! A draft verify stays on MLX's gather: a served 4-row round has 32
-//! assignments, under the 64-assignment sort floor, and these kernels want
-//! 32 rows an expert on average. The 122B block verify spent about 440 ms
-//! there, against an 8 ms drafter pass.
+//! assignments, under the 64-assignment sort floor, and these kernels take
+//! chunks averaging at least 4 rows an expert (`TILED_MINIMUM_AVERAGE_ROWS_PER_EXPERT`).
 
 use mlx_bridge::MlxArray;
 use text_generation::execution_error::TextExecutionError;
@@ -31,11 +30,13 @@ use super::streamed_expert_assignment_steps::SortedAssignments;
 use super::token_row_gate_up::{experts_per_token, is_refusal};
 
 /// The fewest sorted rows per expert, on average, at which a chunk takes the
-/// fused tiled gate/up/SwiGLU + down kernels. Lowering from 32 to 16 lets
-/// medium tail spans (e.g. a 900-token tail after a 4,096-token chunk on a
-/// 256-expert / 8-top-k model = 28 rows/expert) stay on the fused kernels
-/// instead of falling back to MLX's sorted copy + gather_qmm.
-const TILED_MINIMUM_AVERAGE_ROWS_PER_EXPERT: usize = 16;
+/// fused tiled gate/up/SwiGLU + down kernels. Lowering from 16 to 4 paired with
+/// 64-row narrow gate/up tiles (`NARROW_GATE_UP_SCHEDULE`, #3174) keeps
+/// 128–511-token prompts and prefill tail chunks on the fused kernels
+/// (-13.7% at 128 tokens and -21.9% combined at 256 tokens vs the untiled
+/// route, 12 of 12 rounds, 0 mismatched bits) while leaving 64-token chunks
+/// (2 rows/expert) on the existing route.
+const TILED_MINIMUM_AVERAGE_ROWS_PER_EXPERT: usize = 4;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
 use crate::qwen3_5_text::expert_streaming::expert_pager::Qwen3_5PagedExpertWeights;
 use crate::qwen3_5_text::model::Qwen3_5Model;
@@ -118,10 +119,24 @@ impl Qwen3_5Model {
         ]
         .iter()
         .all(|rotation| *rotation == Jangtq2CodebookRotation::NoRotation);
-        rotations_absent
-            && selected_expert_indices.element_count()
-                >= TILED_MINIMUM_AVERAGE_ROWS_PER_EXPERT * self.config.expert_count() as usize
+        should_take_tiled_routed_experts(
+            rotations_absent,
+            selected_expert_indices.element_count(),
+            self.config.expert_count() as usize,
+        )
     }
+}
+
+/// Pure eligibility predicate for [`Qwen3_5Model::takes_tiled_routed_experts`].
+#[must_use]
+const fn should_take_tiled_routed_experts(
+    rotations_absent: bool,
+    assignment_count: usize,
+    expert_count: usize,
+) -> bool {
+    rotations_absent
+        && expert_count > 0
+        && assignment_count >= TILED_MINIMUM_AVERAGE_ROWS_PER_EXPERT * expert_count
 }
 
 /// The kernels' view of an affine group-64 stack at a width they read
@@ -149,4 +164,21 @@ fn tiled_kernel_error(projection_error: SortedExpertProjectionError) -> TextExec
         operation: "multiply the routed experts through the tiled sorted-expert kernels",
         description: projection_error.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tiled_routed_experts_tests {
+    use super::should_take_tiled_routed_experts;
+
+    #[test]
+    fn should_enable_tiled_routed_experts_at_four_or_more_rows_per_expert_without_rotations() {
+        // Positive & boundary (256 experts, top-8): 128 tokens = 1,024 assignments = 4 rows/expert.
+        assert!(should_take_tiled_routed_experts(true, 128 * 8, 256));
+        assert!(should_take_tiled_routed_experts(true, 512 * 8, 256));
+        // Negative: 64 tokens = 2 rows/expert, 127 tokens < 4 rows/expert, rotated, or 0 experts.
+        assert!(!should_take_tiled_routed_experts(true, 64 * 8, 256));
+        assert!(!should_take_tiled_routed_experts(true, 128 * 8 - 1, 256));
+        assert!(!should_take_tiled_routed_experts(false, 2048 * 8, 256));
+        assert!(!should_take_tiled_routed_experts(true, 2048 * 8, 0));
+    }
 }

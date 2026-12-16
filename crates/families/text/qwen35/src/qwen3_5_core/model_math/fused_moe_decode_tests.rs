@@ -81,8 +81,11 @@ fn assert_batched_moe_matches_single_row(
 #[test]
 #[serial_test::file_serial]
 #[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
-fn should_match_single_row_fused_moe_for_five_six_and_eight_row_shared_expert_on_gpu() {
-    use super::super::fused_moe_decode_proof::build_synthetic_moe_layer_for_tests;
+fn should_match_single_row_fused_moe_across_tiled_fast_and_general_shared_down_widths_on_gpu() {
+    use super::super::fused_moe_decode_proof::{
+        build_synthetic_moe_layer_for_tests,
+        build_synthetic_moe_layer_with_intermediate_width_for_tests,
+    };
     use super::{FusedMoeDecodeKernels, build_single_expert_views};
 
     let runtime = runtime_integration::MlxRuntime::initialize(
@@ -90,15 +93,39 @@ fn should_match_single_row_fused_moe_for_five_six_and_eight_row_shared_expert_on
     )
     .expect("MLX runtime initializes");
     let kernels = FusedMoeDecodeKernels::declare().unwrap();
-    let (moe_weights, routed_gate, routed_up, routed_down) =
-        build_synthetic_moe_layer_for_tests(&runtime).unwrap();
-    let views = build_single_expert_views(&runtime, &routed_gate, &routed_up, &routed_down)
-        .unwrap()
-        .expect("synthetic views build");
 
-    // Covers odd `M = 5` (single-row fallback) and tiled `M = 6` (2x3) and `M = 8` (2x4).
-    for row_count in [5_i32, 6_i32, 8_i32] {
-        assert_batched_moe_matches_single_row(&runtime, &kernels, &moe_weights, &views, row_count);
+    // `KS = 256` exercises `FAST_S = 1` main K-loop across tiled (`M = 2, 3, 4, 6, 8, 16`)
+    // and odd inline fallback (`M = 5`) widths (#3174).
+    let (fast_moe_weights, fast_gate, fast_up, fast_down) =
+        build_synthetic_moe_layer_for_tests(&runtime).unwrap();
+    let fast_views = build_single_expert_views(&runtime, &fast_gate, &fast_up, &fast_down)
+        .unwrap()
+        .expect("fast synthetic views build");
+    for row_count in [2_i32, 3_i32, 4_i32, 5_i32, 6_i32, 8_i32, 16_i32] {
+        assert_batched_moe_matches_single_row(
+            &runtime,
+            &kernels,
+            &fast_moe_weights,
+            &fast_views,
+            row_count,
+        );
+    }
+
+    // `KS = 384` exercises `FAST_S = 0` with two main K-loop iterations plus partial tail.
+    let (general_moe_weights, general_gate, general_up, general_down) =
+        build_synthetic_moe_layer_with_intermediate_width_for_tests(&runtime, 384).unwrap();
+    let general_views =
+        build_single_expert_views(&runtime, &general_gate, &general_up, &general_down)
+            .unwrap()
+            .expect("general synthetic views build");
+    for row_count in [3_i32, 4_i32] {
+        assert_batched_moe_matches_single_row(
+            &runtime,
+            &kernels,
+            &general_moe_weights,
+            &general_views,
+            row_count,
+        );
     }
 }
 

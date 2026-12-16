@@ -104,10 +104,10 @@ impl Qwen3_5TextModel {
 
     /// Converts what this model holds into register order for a drafter
     /// that is binding, once this GPU's capability probe has run the
-    /// kernels: a dense model's output head and the layers kept now, while a
-    /// layer kept later converts as it is read. Returns how many projections
-    /// converted, 0 for a sparse model, or `None` on a GPU without the
-    /// matrix units, where nothing can convert.
+    /// kernels: any eligible 4-bit/2-bit output head (dense or sparse MoE,
+    /// issue #3174) and the dense layers kept now, while a dense layer kept
+    /// later converts as it is read. Returns how many projections converted,
+    /// or `None` on a GPU without the matrix units, where nothing can convert.
     pub fn convert_projections_to_register_order(
         &mut self,
         performance_attribution: &mut crate::PerformanceAttribution,
@@ -117,7 +117,7 @@ impl Qwen3_5TextModel {
         }
         self.declare_register_ordered_kernels()?;
         Ok(Some(
-            self.convert_dense_output_head_to_register_order()?
+            self.convert_hosted_output_head_to_register_order()?
                 + self.convert_kept_dense_layers_to_register_order()?,
         ))
     }
@@ -138,16 +138,13 @@ impl Qwen3_5TextModel {
             .convert_kept_layers_to_register_order(&self.runtime, register_order_kernels)
     }
 
-    /// Converts a dense model's output head, for a drafter that is binding.
-    /// A sparse model's head keeps MLX's layout with the rest of it: its
-    /// tree rows multiply the expert stacks through the gathered kernels,
-    /// so its drafted reply is held to rounding either way.
-    pub(super) fn convert_dense_output_head_to_register_order(
+    /// Converts an eligible 4-bit/2-bit output head to register order when a
+    /// drafter binds, on both dense and sparse MoE targets (issue #3174).
+    /// Heads with other bit widths (e.g. 6-bit/8-bit) or tied embeddings are
+    /// left unchanged and return 0.
+    pub(super) fn convert_hosted_output_head_to_register_order(
         &mut self,
     ) -> Result<usize, TextExecutionError> {
-        if self.dense_layer_streamer.is_none() {
-            return Ok(0);
-        }
         let Some(register_order_kernels) = self
             .optional_accelerators
             .register_ordered_matmul_kernels
@@ -155,8 +152,9 @@ impl Qwen3_5TextModel {
         else {
             return Ok(0);
         };
-        let converted_head = self.convert_output_head_to_register_order(&register_order_kernels);
+        let converted_head_count =
+            self.convert_output_head_to_register_order(&register_order_kernels);
         self.optional_accelerators.register_ordered_matmul_kernels = Some(register_order_kernels);
-        converted_head
+        converted_head_count
     }
 }

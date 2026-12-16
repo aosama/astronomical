@@ -425,4 +425,49 @@ pub(super) fn gate_up_common_template(
     ]
 }
 
+pub(super) fn shared_down_template(
+    plan: &FusedMoeDispatchPlan<'_>,
+    simdgroups: i32,
+    rows_per_simdgroup: i32,
+) -> [MlxMetalKernelTemplateArgument; 11] {
+    [
+        dtype_arg("T", plan.activation_dtype),
+        int_arg("K", plan.routed_intermediate_width),
+        int_arg("KS", plan.shared_intermediate_width),
+        int_arg("N", plan.hidden_width),
+        int_arg("TOPK", plan.top_k),
+        int_arg("M", plan.row_count),
+        int_arg("BITS_S", plan.shared_down.bits),
+        int_arg("GS_S", plan.shared_down.group_size),
+        int_arg("FAST_S", i32::from(plan.shared_down.is_fast)),
+        int_arg("NSG", simdgroups),
+        int_arg("RPS", rows_per_simdgroup),
+    ]
+}
+
+pub(super) fn down_combine_template(
+    plan: &FusedMoeDispatchPlan<'_>,
+    participant_count: i32,
+    rows_per_simdgroup: i32,
+    uses_precomputed_shared: bool,
+) -> [MlxMetalKernelTemplateArgument; 15] {
+    [
+        dtype_arg("T", plan.activation_dtype),
+        int_arg("K", plan.routed_intermediate_width),
+        int_arg("KS", plan.shared_intermediate_width),
+        int_arg("N", plan.hidden_width),
+        int_arg("TOPK", plan.top_k),
+        int_arg("M", plan.row_count),
+        int_arg("BITS_R", plan.routed_down.bits),
+        int_arg("GS_R", plan.routed_down.group_size),
+        int_arg("FAST_R", i32::from(plan.routed_down.is_fast)),
+        int_arg("BITS_S", plan.shared_down.bits),
+        int_arg("GS_S", plan.shared_down.group_size),
+        int_arg("FAST_S", i32::from(plan.shared_down.is_fast)),
+        int_arg("NPART", participant_count),
+        int_arg("RPS", rows_per_simdgroup),
+        int_arg("USE_PRECOMPUTED_SHARED", i32::from(uses_precomputed_shared)),
+    ]
+}
+
 pub(super) use model_primitives::metal_kernel_template::{dtype as dtype_arg, integer as int_arg};

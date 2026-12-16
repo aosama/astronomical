@@ -419,11 +419,11 @@ impl DraftRoundTarget for Qwen3_5TextModel {
         }
     }
 
-    /// Declares the tree kernels and converts a dense model's output head
-    /// and the layers kept now to register order; a layer kept later
-    /// converts as it is read. Both single-stream Qwen 3.5 and branching
-    /// Flash-Next (Qwen 4) targets use the tree verification and row-exact
-    /// tree attention kernels.
+    /// Declares the tree kernels and converts any eligible output head (dense
+    /// or sparse MoE, #3174) and the dense layers kept now to register order; a
+    /// dense layer kept later converts as it is read. Both single-stream Qwen
+    /// 3.5 and branching Flash-Next (Qwen 4) targets use the tree verification
+    /// and row-exact tree attention kernels.
     fn prepare_for_draft_trees(
         &mut self,
         performance_attribution: &mut PerformanceAttribution,

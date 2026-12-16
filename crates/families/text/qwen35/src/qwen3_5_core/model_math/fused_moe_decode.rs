@@ -3,9 +3,12 @@
 //! Replaces the ~15 per-layer MoE launches (`router matmul -> softmax ->
 //! argpartition -> slice -> take -> sum -> divide -> remap -> 2× gather_qmm ->
 //! SwiGLU -> gather_qmm -> 3× shared quantized_matmul -> SwiGLU -> shared gate
-//! -> weighted sum -> combine`) with 3 dependent Metal launches for 1..3 rows
-//! (`router_gemv -> gate_up_topk -> down_combine`) and 4 launches for 4..16
-//! rows (`router_gemv -> softmax_topk -> gate_up -> down_combine`).
+//! -> weighted sum -> combine`) with 3–5 dependent Metal launches:
+//! - `M = 1`: 3 launches (`router_gemv -> gate_up_topk -> down_combine`)
+//! - `M = 2`: 4 launches (`router_gemv -> gate_up_topk -> shared_down -> down_combine`)
+//! - `M = 3..16`: 4 launches when `shared_expert_row_tile(M) == 1` (inline
+//!   shared down) or 5 launches when `shared_expert_row_tile(M) > 1` (tiled
+//!   `shared_down` + power-of-2 `TOPK`-simdgroup `down_combine`, #3174).
 //!
 //! Resident stacked expert buffers are bound through evaluated 1-expert views
 //! at offset 0 (`FusedMoeSingleExpertViews`), so MLX's 50 MB command-buffer
@@ -20,8 +23,8 @@ use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use crate::metal_kernels::{
     ASTRO_FAMILY_QWEN35_MOE_DECODE_DOWN_COMBINE, ASTRO_FAMILY_QWEN35_MOE_DECODE_GATE_UP,
-    ASTRO_FAMILY_QWEN35_MOE_DECODE_GATE_UP_TOPK, ASTRO_FAMILY_QWEN35_MOE_ROUTER_GEMV,
-    ASTRO_FAMILY_QWEN35_MOE_SOFTMAX_TOPK,
+    ASTRO_FAMILY_QWEN35_MOE_DECODE_GATE_UP_TOPK, ASTRO_FAMILY_QWEN35_MOE_DECODE_SHARED_DOWN,
+    ASTRO_FAMILY_QWEN35_MOE_ROUTER_GEMV, ASTRO_FAMILY_QWEN35_MOE_SOFTMAX_TOPK,
 };
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5AffineWeights;
 use crate::qwen3_5_core::model_math::feed_forward_weights::{
@@ -29,7 +32,8 @@ use crate::qwen3_5_core::model_math::feed_forward_weights::{
 };
 
 use super::fused_moe_decode_plan::{
-    build_dispatch_plan, dtype_arg, gate_up_common_template, gate_up_total_threadgroups, int_arg,
+    build_dispatch_plan, down_combine_template, dtype_arg, gate_up_common_template,
+    gate_up_total_threadgroups, int_arg, shared_down_template, shared_expert_row_tile,
 };
 pub use super::fused_moe_decode_plan::{build_single_expert_views, uses_mlx_qmv_fast_layout};
 
@@ -47,6 +51,11 @@ pub(super) const GATE_UP_ROWS_PER_SIMDGROUP: i32 = 2;
 pub(super) const GATE_UP_SIMDGROUPS: i32 = 2;
 pub(super) const GATE_UP_BLOCK_ROWS: i32 = GATE_UP_ROWS_PER_SIMDGROUP * GATE_UP_SIMDGROUPS;
 const ROUTER_GEMV_SIMDGROUPS: i32 = 4;
+const SHARED_DOWN_SIMDGROUPS: i32 = 2;
+/// Four output rows per simdgroup beat two rows on Qwen 4 at both `M = 6`
+/// (26.42 vs 26.66 ms) and `M = 8` (30.43 vs 30.73 ms); `build_dispatch_plan`
+/// guarantees `hidden_width % 256 == 0`, so `2 * 4 = 8` always divides it.
+const SHARED_DOWN_ROWS_PER_SIMDGROUP: i32 = 4;
 
 /// Evaluated 1-expert offset-0 views over one projection's stacked expert
 /// buffers (`[1, N, K_packed]` sharing the full `[E, N, K_packed]` allocation
@@ -115,17 +124,19 @@ pub struct FusedMoeDecodeKernels {
     softmax_topk: MlxMetalKernel,
     gate_up_topk: MlxMetalKernel,
     gate_up: MlxMetalKernel,
+    shared_down: MlxMetalKernel,
     down_combine: MlxMetalKernel,
 }
 
 impl FusedMoeDecodeKernels {
-    /// Declares the five fused MoE decode/verify kernels.
+    /// Declares the six fused MoE decode/verify kernels.
     pub fn declare() -> Result<Self, MlxRuntimeError> {
         Ok(Self {
             router_gemv: declare_metal_kernel(&ASTRO_FAMILY_QWEN35_MOE_ROUTER_GEMV, &[])?,
             softmax_topk: declare_metal_kernel(&ASTRO_FAMILY_QWEN35_MOE_SOFTMAX_TOPK, &[])?,
             gate_up_topk: declare_metal_kernel(&ASTRO_FAMILY_QWEN35_MOE_DECODE_GATE_UP_TOPK, &[])?,
             gate_up: declare_metal_kernel(&ASTRO_FAMILY_QWEN35_MOE_DECODE_GATE_UP, &[])?,
+            shared_down: declare_metal_kernel(&ASTRO_FAMILY_QWEN35_MOE_DECODE_SHARED_DOWN, &[])?,
             down_combine: declare_metal_kernel(&ASTRO_FAMILY_QWEN35_MOE_DECODE_DOWN_COMBINE, &[])?,
         })
     }
@@ -206,9 +217,10 @@ impl FusedMoeDecodeKernels {
         }))
     }
 
-    /// Runs the 2-launch fused gate/up/SwiGLU + down/combine path when
-    /// `page_slot_indices` and `selected_scores` are already computed (e.g.,
-    /// partial `astro_expert_cache` tables or MTP head with precomputed routes).
+    /// Runs the fused gate/up/SwiGLU + (optional tiled `shared_down`) +
+    /// down/combine path (2 or 3 launches) when `page_slot_indices` and
+    /// `selected_scores` are already computed (e.g., partial
+    /// `astro_expert_cache` tables or MTP head with precomputed routes).
     #[allow(clippy::too_many_arguments)]
     pub fn forward_from_precomputed_slots(
         &self,
@@ -406,6 +418,37 @@ impl FusedMoeDecodeKernels {
         only_output(outputs)
     }
 
+    fn apply_shared_down_tiled(
+        &self,
+        runtime: &MlxRuntime,
+        gate_up_activations: &MlxArray,
+        plan: &FusedMoeDispatchPlan<'_>,
+        shared_row_tile: i32,
+    ) -> Result<MlxArray, MlxRuntimeError> {
+        let block_rows = SHARED_DOWN_SIMDGROUPS * SHARED_DOWN_ROWS_PER_SIMDGROUP;
+        let blocks_per_row = plan.hidden_width / block_rows;
+        let total_threadgroups = (plan.row_count / shared_row_tile) * blocks_per_row;
+        let template =
+            shared_down_template(plan, SHARED_DOWN_SIMDGROUPS, SHARED_DOWN_ROWS_PER_SIMDGROUP);
+        let outputs = runtime.apply_metal_kernel(
+            &self.shared_down,
+            &[
+                gate_up_activations,
+                plan.shared_down.packed_weight,
+                plan.shared_down.scales,
+                plan.shared_down.biases,
+            ],
+            &[MlxMetalKernelOutput::new(
+                vec![plan.row_count, plan.hidden_width],
+                plan.activation_dtype,
+            )],
+            [32, total_threadgroups * SHARED_DOWN_SIMDGROUPS, 1],
+            [32, SHARED_DOWN_SIMDGROUPS, 1],
+            &template,
+        )?;
+        only_output(outputs)
+    }
+
     fn apply_down_combine(
         &self,
         runtime: &MlxRuntime,
@@ -414,9 +457,32 @@ impl FusedMoeDecodeKernels {
         selected_scores: &MlxArray,
         plan: &FusedMoeDispatchPlan<'_>,
     ) -> Result<MlxArray, MlxRuntimeError> {
+        let shared_row_tile = shared_expert_row_tile(plan.row_count);
+        let uses_precomputed_shared = shared_row_tile > 1;
+        let precomputed_shared_down = if uses_precomputed_shared {
+            Some(self.apply_shared_down_tiled(
+                runtime,
+                gate_up_activations,
+                plan,
+                shared_row_tile,
+            )?)
+        } else {
+            None
+        };
+        let shared_down_input = precomputed_shared_down.as_ref().unwrap_or(selected_scores);
         let rows_per_simdgroup = if plan.row_count == 1 { 2 } else { 4 };
-        let participant_count = plan.top_k + 1;
+        let participant_count = if uses_precomputed_shared {
+            plan.top_k
+        } else {
+            plan.top_k + 1
+        };
         let blocks_per_row = plan.hidden_width / rows_per_simdgroup;
+        let template = down_combine_template(
+            plan,
+            participant_count,
+            rows_per_simdgroup,
+            uses_precomputed_shared,
+        );
         let outputs = runtime.apply_metal_kernel(
             &self.down_combine,
             &[
@@ -429,6 +495,7 @@ impl FusedMoeDecodeKernels {
                 plan.shared_down.biases,
                 slot_indices,
                 selected_scores,
+                shared_down_input,
             ],
             &[MlxMetalKernelOutput::new(
                 vec![1, plan.row_count, plan.hidden_width],
@@ -436,22 +503,7 @@ impl FusedMoeDecodeKernels {
             )],
             [32, blocks_per_row * plan.row_count * participant_count, 1],
             [32, participant_count, 1],
-            &[
-                dtype_arg("T", plan.activation_dtype),
-                int_arg("K", plan.routed_intermediate_width),
-                int_arg("KS", plan.shared_intermediate_width),
-                int_arg("N", plan.hidden_width),
-                int_arg("TOPK", plan.top_k),
-                int_arg("M", plan.row_count),
-                int_arg("BITS_R", plan.routed_down.bits),
-                int_arg("GS_R", plan.routed_down.group_size),
-                int_arg("FAST_R", i32::from(plan.routed_down.is_fast)),
-                int_arg("BITS_S", plan.shared_down.bits),
-                int_arg("GS_S", plan.shared_down.group_size),
-                int_arg("FAST_S", i32::from(plan.shared_down.is_fast)),
-                int_arg("NPART", participant_count),
-                int_arg("RPS", rows_per_simdgroup),
-            ],
+            &template,
         )?;
         only_output(outputs)
     }

@@ -29,7 +29,8 @@ pub use sorted_expert_quantized_matmul::{
 };
 #[cfg(feature = "direct-mlx")]
 pub use tiled_expert_projection::{
-    DOWN_SCHEDULE, GATE_UP_SCHEDULE, TILED_WEIGHT_BITS, TiledExpertKernels, TiledExpertSchedule,
+    DOWN_SCHEDULE, GATE_UP_SCHEDULE, MEDIUM_GATE_UP_AVERAGE_ROWS_PER_EXPERT,
+    NARROW_GATE_UP_SCHEDULE, TILED_WEIGHT_BITS, TiledExpertKernels, TiledExpertSchedule,
     WIDE_GATE_UP_AVERAGE_ROWS_PER_EXPERT, WIDE_GATE_UP_SCHEDULE,
     gate_up_schedule_for_average_rows_per_expert, sorted_expert_swiglu_from_token_rows,
     sorted_expert_swiglu_from_token_rows_with_schedule, tiled_sorted_expert_matmul,

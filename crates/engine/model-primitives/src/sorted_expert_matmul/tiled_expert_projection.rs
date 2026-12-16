@@ -59,7 +59,8 @@ pub const TILED_WEIGHT_BITS: [i32; 4] = [2, 4, 6, 8];
 
 use super::tiled_expert_schedule::require_launchable_schedule;
 pub use super::tiled_expert_schedule::{
-    DOWN_SCHEDULE, GATE_UP_SCHEDULE, TiledExpertSchedule, WIDE_GATE_UP_AVERAGE_ROWS_PER_EXPERT,
+    DOWN_SCHEDULE, GATE_UP_SCHEDULE, MEDIUM_GATE_UP_AVERAGE_ROWS_PER_EXPERT,
+    NARROW_GATE_UP_SCHEDULE, TiledExpertSchedule, WIDE_GATE_UP_AVERAGE_ROWS_PER_EXPERT,
     WIDE_GATE_UP_SCHEDULE, gate_up_schedule_for_average_rows_per_expert,
 };
 
