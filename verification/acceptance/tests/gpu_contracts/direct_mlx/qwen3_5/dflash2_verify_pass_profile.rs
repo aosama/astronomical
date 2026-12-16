@@ -10,7 +10,7 @@
 use std::path::Path;
 
 use mlx_bridge::MlxArray;
-use mlx_performance_profiler::{MeasuredJob, ReportLocation, measure_job};
+use mlx_performance_profiler::{JobSummary, MeasuredJob, ReportLocation, measure_job};
 use model_serving::DraftTreeTarget;
 use model_serving::speculative_decoding::tree_rows::TreeRows;
 use model_serving::{Qwen3_5TextModel, RequestDecoderStateStack};
@@ -94,8 +94,12 @@ fn should_profile_one_draft_rounds_verify_pass_kernel_by_kernel() {
         },
     )
     .expect("the verify pass is profiled");
+    print_job_summary("[verify-pass-profile]", &summary, &report_directory);
+}
+
+pub(super) fn print_job_summary(prefix: &str, summary: &JobSummary, report_directory: &Path) {
     eprintln!(
-        "[verify-pass-profile] job median {:.2} ms (lowest {:.2}, highest {:.2}) gpu {:.2} ms nodes {} pages={}",
+        "{prefix} job median {:.2} ms (lowest {:.2}, highest {:.2}) gpu {:.2} ms nodes {} pages={}",
         summary.job_wall_median_microseconds / 1_000.0,
         summary.job_wall_lowest_microseconds / 1_000.0,
         summary.job_wall_highest_microseconds / 1_000.0,

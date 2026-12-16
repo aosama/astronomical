@@ -1,6 +1,7 @@
 #[cfg(feature = "performance-measurement")]
 mod draft_output_head_rows_verdict;
 #[cfg(feature = "performance-measurement")]
+mod grouped_dynamic_convolution_verdict;
 #[cfg(feature = "performance-measurement")]
 mod k_row_fused_projection_cost;
 #[cfg(feature = "performance-measurement")]
@@ -29,7 +30,6 @@ mod qwen4_kernel_verdict_fixtures;
 mod qwen4_kernel_verdicts;
 #[cfg(feature = "performance-measurement")]
 mod register_order_layout_verdict;
-#[cfg(feature = "performance-measurement")]
 #[cfg(feature = "performance-measurement")]
 mod register_order_slice_verdict;
 #[cfg(feature = "performance-measurement")]

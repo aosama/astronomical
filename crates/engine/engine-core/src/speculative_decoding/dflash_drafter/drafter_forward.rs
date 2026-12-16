@@ -3,6 +3,7 @@
 //! anchor come out normalized, ready for the target's head.
 
 use mlx_bridge::{MlxArray, MlxDtype};
+use model_primitives::grouped_dynamic_convolution::GroupedDynamicConvolutionKernel;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::drafter_attention::{BlockAttentionRows, attend_block_to_context};
@@ -44,30 +45,97 @@ pub fn drafted_hidden_rows(
     block_token_ids: &MlxArray,
     target_tap_rows: &MlxArray,
 ) -> Result<MlxArray, MlxRuntimeError> {
-    let fused_context_rows =
-        fused_target_context(runtime, weights, configuration, target_tap_rows)?;
-    let mut block_rows = embedded_block(runtime, weights, target, block_token_ids)?;
-    let layer_states = weights.layers.iter().zip(context_states.layers.iter_mut());
+    let inputs = DrafterPassInputs {
+        weights,
+        convolution_kernel: weights.grouped_dynamic_convolution_kernel.as_ref(),
+        configuration,
+        target,
+        block_token_ids,
+        target_tap_rows,
+    };
+    run_drafter_pass(runtime, inputs, context_states)
+}
+
+/// Runs `drafted_hidden_rows` forcing the composed MLX grouped dynamic
+/// convolution path so paired A/B measurements can compare composed vs fused
+/// on the exact same loaded drafter weights (issue #2656).
+pub fn drafted_hidden_rows_with_composed_convolution(
+    runtime: &MlxRuntime,
+    weights: &DFlashDrafterWeights,
+    configuration: &DFlashDrafterConfiguration,
+    target: &dyn DFlashDraftTarget,
+    context_states: &mut DrafterContextStates,
+    block_token_ids: &MlxArray,
+    target_tap_rows: &MlxArray,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let inputs = DrafterPassInputs {
+        weights,
+        convolution_kernel: None,
+        configuration,
+        target,
+        block_token_ids,
+        target_tap_rows,
+    };
+    run_drafter_pass(runtime, inputs, context_states)
+}
+
+struct DrafterPassInputs<'pass> {
+    weights: &'pass DFlashDrafterWeights,
+    convolution_kernel: Option<&'pass GroupedDynamicConvolutionKernel>,
+    configuration: &'pass DFlashDrafterConfiguration,
+    target: &'pass dyn DFlashDraftTarget,
+    block_token_ids: &'pass MlxArray,
+    target_tap_rows: &'pass MlxArray,
+}
+
+fn run_drafter_pass(
+    runtime: &MlxRuntime,
+    inputs: DrafterPassInputs<'_>,
+    context_states: &mut DrafterContextStates,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let fused_context_rows = fused_target_context(
+        runtime,
+        inputs.weights,
+        inputs.configuration,
+        inputs.target_tap_rows,
+    )?;
+    let mut block_rows = embedded_block(
+        runtime,
+        inputs.weights,
+        inputs.target,
+        inputs.block_token_ids,
+    )?;
+    let layer_states = inputs
+        .weights
+        .layers
+        .iter()
+        .zip(context_states.layers.iter_mut());
     for (layer_index, (layer, context_state)) in layer_states.enumerate() {
         let attention_inputs = LayerAttentionInputs {
-            configuration,
+            configuration: inputs.configuration,
             context_state,
             fused_context_rows: &fused_context_rows,
-            block_is_causal: configuration.layer_block_is_causal(layer_index),
+            block_is_causal: inputs.configuration.layer_block_is_causal(layer_index),
         };
-        block_rows = drafter_layer(runtime, layer, attention_inputs, &block_rows)?;
+        block_rows = drafter_layer(
+            runtime,
+            layer,
+            inputs.convolution_kernel,
+            attention_inputs,
+            &block_rows,
+        )?;
     }
     let block_size = block_rows.shape()[1];
     let proposal_rows = runtime.slice(
         &block_rows,
         &[0, 1, 0],
-        &[1, block_size, configuration.hidden_size],
+        &[1, block_size, inputs.configuration.hidden_size],
         &[1, 1, 1],
     )?;
     Ok(runtime.rms_norm(
         &proposal_rows,
-        &weights.final_normalization,
-        configuration.rms_norm_epsilon,
+        &inputs.weights.final_normalization,
+        inputs.configuration.rms_norm_epsilon,
     )?)
 }
 
@@ -150,13 +218,19 @@ struct LayerAttentionInputs<'layer> {
 fn drafter_layer(
     runtime: &MlxRuntime,
     layer: &DrafterLayerWeights,
+    convolution_kernel: Option<&GroupedDynamicConvolutionKernel>,
     attention_inputs: LayerAttentionInputs<'_>,
     layer_input: &MlxArray,
 ) -> Result<MlxArray, MlxRuntimeError> {
     match &layer.convolutions {
-        Some(convolutions) => {
-            convolved_drafter_layer(runtime, layer, convolutions, attention_inputs, layer_input)
-        }
+        Some(convolutions) => convolved_drafter_layer(
+            runtime,
+            layer,
+            convolutions,
+            convolution_kernel,
+            attention_inputs,
+            layer_input,
+        ),
         None => plain_drafter_layer(runtime, layer, attention_inputs, layer_input),
     }
 }
@@ -186,6 +260,7 @@ fn convolved_drafter_layer(
     runtime: &MlxRuntime,
     layer: &DrafterLayerWeights,
     convolutions: &LayerConvolutionWeights,
+    convolution_kernel: Option<&GroupedDynamicConvolutionKernel>,
     attention_inputs: LayerAttentionInputs<'_>,
     layer_input: &MlxArray,
 ) -> Result<MlxArray, MlxRuntimeError> {
@@ -193,6 +268,7 @@ fn convolved_drafter_layer(
     let attention_input = convolve_sublayer_input(
         runtime,
         &convolutions.attention,
+        convolution_kernel,
         &runtime.rms_norm(layer_input, &layer.input_normalization, epsilon)?,
     )?;
     let attended = attend(
@@ -206,13 +282,15 @@ fn convolved_drafter_layer(
         &convolve_sublayer_output(
             runtime,
             &convolutions.attention,
+            convolution_kernel,
             &attended,
-            &attention_input.finishing_kernel,
+            &attention_input.predicted_kernels,
         )?,
     )?;
     let mlp_input = convolve_sublayer_input(
         runtime,
         &convolutions.mlp,
+        convolution_kernel,
         &runtime.rms_norm(
             &after_attention,
             &layer.post_attention_normalization,
@@ -225,8 +303,9 @@ fn convolved_drafter_layer(
         &convolve_sublayer_output(
             runtime,
             &convolutions.mlp,
+            convolution_kernel,
             &mlp_output,
-            &mlp_input.finishing_kernel,
+            &mlp_input.predicted_kernels,
         )?,
     )?)
 }

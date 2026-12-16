@@ -2,6 +2,7 @@
 //! shape checked against the configuration before any is used.
 
 use mlx_bridge::{MlxArray, MlxDtype};
+use model_primitives::grouped_dynamic_convolution::GroupedDynamicConvolutionKernel;
 use runtime_integration::{MlxRuntime, MlxRuntimeError, MlxSafetensors};
 use thiserror::Error;
 
@@ -86,6 +87,10 @@ pub struct DFlashDrafterWeights {
     pub final_normalization: MlxArray,
     /// DFlash2 only.
     pub candidate_selector: Option<CandidateSelectorWeights>,
+    /// Fused grouped dynamic causal convolution kernel shared by every DFlash2
+    /// layer and stage (issue #2656); `None` for plain DFlash drafters or
+    /// non-Metal runtimes where the composed fallback runs instead.
+    pub grouped_dynamic_convolution_kernel: Option<GroupedDynamicConvolutionKernel>,
 }
 
 /// Binds every tensor of the drafter from an opened checkpoint.
@@ -99,28 +104,55 @@ pub fn bind_drafter_weights(
         checkpoint,
     };
     let hidden = configuration.hidden_size;
-    let mut layers = Vec::with_capacity(configuration.layer_count as usize);
-    for layer_index in 0..configuration.layer_count {
-        layers.push(bind_layer(
-            &binder,
-            configuration,
-            &format!("layers.{layer_index}"),
-        )?);
-    }
+    let layers = bind_drafter_layers(&binder, configuration)?;
+    let grouped_dynamic_convolution_kernel = declare_convolution_kernel(&layers)?;
     Ok(DFlashDrafterWeights {
         tap_fusion: binder.linear("fc.weight", &[hidden, configuration.tap_width()])?,
         tap_fusion_normalization: binder.tensor("hidden_norm.weight", &[hidden])?,
         layers,
         final_normalization: binder.tensor("norm.weight", &[hidden])?,
-        candidate_selector: match configuration.candidate_selector {
-            Some(selector_shape) => Some(bind_candidate_selector(
-                &binder,
-                selector_shape,
-                configuration,
-            )?),
-            None => None,
-        },
+        candidate_selector: bind_optional_candidate_selector(&binder, configuration)?,
+        grouped_dynamic_convolution_kernel,
     })
+}
+
+fn bind_drafter_layers(
+    binder: &TensorBinder<'_>,
+    configuration: &DFlashDrafterConfiguration,
+) -> Result<Vec<DrafterLayerWeights>, DFlashDrafterWeightsError> {
+    let mut layers = Vec::with_capacity(configuration.layer_count as usize);
+    for layer_index in 0..configuration.layer_count {
+        layers.push(bind_layer(
+            binder,
+            configuration,
+            &format!("layers.{layer_index}"),
+        )?);
+    }
+    Ok(layers)
+}
+
+fn bind_optional_candidate_selector(
+    binder: &TensorBinder<'_>,
+    configuration: &DFlashDrafterConfiguration,
+) -> Result<Option<CandidateSelectorWeights>, DFlashDrafterWeightsError> {
+    match configuration.candidate_selector {
+        Some(selector_shape) => Ok(Some(bind_candidate_selector(
+            binder,
+            selector_shape,
+            configuration,
+        )?)),
+        None => Ok(None),
+    }
+}
+
+fn declare_convolution_kernel(
+    layers: &[DrafterLayerWeights],
+) -> Result<Option<GroupedDynamicConvolutionKernel>, MlxRuntimeError> {
+    let has_convolutions = layers.iter().any(|layer| layer.convolutions.is_some());
+    if has_convolutions && mlx_bridge::metal_is_available().unwrap_or(false) {
+        return Ok(Some(GroupedDynamicConvolutionKernel::declare()?));
+    }
+    Ok(None)
 }
 
 fn bind_candidate_selector(

@@ -41,6 +41,9 @@ pub mod fp32_layers;
 pub mod gpu_token_sampling;
 
 #[cfg(feature = "direct-mlx")]
+pub mod grouped_dynamic_convolution;
+
+#[cfg(feature = "direct-mlx")]
 pub mod live_memory_ceiling;
 
 #[cfg(feature = "direct-mlx")]

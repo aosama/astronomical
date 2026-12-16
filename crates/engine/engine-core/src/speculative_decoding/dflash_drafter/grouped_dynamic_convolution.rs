@@ -8,65 +8,109 @@
 //! these convolutions with keeping late block positions from decaying.
 
 use mlx_bridge::MlxArray;
+use model_primitives::grouped_dynamic_convolution::{
+    GroupedDynamicConvolutionInputs, GroupedDynamicConvolutionKernel, grouped_dynamic_convolution,
+    grouped_dynamic_convolution_accepts,
+};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::drafter_configuration::GroupedConvolutionShape;
 use super::drafter_weights::GroupedConvolutionWeights;
 
-/// The convolved sublayer input, and the predicted kernel kept for the
-/// sublayer's output.
+/// The convolved sublayer input, and the projected two-stage dynamic kernels
+/// kept for the sublayer's output stage.
 pub struct ConvolvedSublayerInput {
     pub convolved_rows: MlxArray,
-    pub finishing_kernel: MlxArray,
+    pub predicted_kernels: MlxArray,
 }
 
 /// Stage one: predicts both stages' kernels from `normalized_rows` [1, L, H]
-/// and convolves those rows with the first.
+/// and convolves those rows with stage `0`.
 pub fn convolve_sublayer_input(
     runtime: &MlxRuntime,
     weights: &GroupedConvolutionWeights,
+    fused_kernel: Option<&GroupedDynamicConvolutionKernel>,
     normalized_rows: &MlxArray,
 ) -> Result<ConvolvedSublayerInput, MlxRuntimeError> {
-    let row_count = normalized_rows.shape()[1];
-    let kernel_size = weights.shape.kernel_size;
-    let group_count = weights.shape.group_count();
-    let predicted_kernels = runtime.reshape(
-        &weights
-            .kernel_projection
-            .forward(runtime, normalized_rows)?,
-        &[1, row_count, 2, kernel_size, group_count],
-    )?;
-    let starting_kernel = stage_slice(runtime, &predicted_kernels, 0)?;
-    let finishing_kernel = stage_slice(runtime, &predicted_kernels, 1)?;
-    let convolved_rows = convolve(
+    let predicted_kernels = weights
+        .kernel_projection
+        .forward(runtime, normalized_rows)?;
+    let convolved_rows = convolve_stage(
         runtime,
+        fused_kernel,
         normalized_rows,
-        &starting_kernel,
+        &predicted_kernels,
         &weights.base_kernel,
         0,
         &weights.shape,
     )?;
     Ok(ConvolvedSublayerInput {
         convolved_rows,
-        finishing_kernel,
+        predicted_kernels,
     })
 }
 
-/// Stage two: convolves the sublayer's output with the kept kernel.
+/// Stage two: convolves the sublayer's output with stage `1` of the kept
+/// predicted kernels.
 pub fn convolve_sublayer_output(
     runtime: &MlxRuntime,
     weights: &GroupedConvolutionWeights,
+    fused_kernel: Option<&GroupedDynamicConvolutionKernel>,
     sublayer_output: &MlxArray,
-    finishing_kernel: &MlxArray,
+    predicted_kernels: &MlxArray,
 ) -> Result<MlxArray, MlxRuntimeError> {
-    convolve(
+    convolve_stage(
         runtime,
+        fused_kernel,
         sublayer_output,
-        finishing_kernel,
+        predicted_kernels,
         &weights.base_kernel,
         1,
         &weights.shape,
     )
+}
+
+fn convolve_stage(
+    runtime: &MlxRuntime,
+    fused_kernel: Option<&GroupedDynamicConvolutionKernel>,
+    rows: &MlxArray,
+    predicted_kernels: &MlxArray,
+    base_kernel: &MlxArray,
+    stage: i32,
+    shape: &GroupedConvolutionShape,
+) -> Result<MlxArray, MlxRuntimeError> {
+    if let Some(kernel) = fused_kernel {
+        let inputs = GroupedDynamicConvolutionInputs {
+            rows,
+            predicted_kernels,
+            base_kernel,
+            stage,
+            kernel_size: shape.kernel_size,
+            group_size: shape.group_size,
+        };
+        if grouped_dynamic_convolution_accepts(&inputs) {
+            return grouped_dynamic_convolution(runtime, kernel, &inputs);
+        }
+    }
+    convolve_stage_composed(runtime, rows, predicted_kernels, base_kernel, stage, shape)
+}
+
+/// Composed MLX reference fallback for one convolution stage.
+pub fn convolve_stage_composed(
+    runtime: &MlxRuntime,
+    rows: &MlxArray,
+    predicted_kernels: &MlxArray,
+    base_kernel: &MlxArray,
+    stage: i32,
+    shape: &GroupedConvolutionShape,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let row_count = rows.shape()[1];
+    let predicted_5d = runtime.reshape(
+        predicted_kernels,
+        &[1, row_count, 2, shape.kernel_size, shape.group_count()],
+    )?;
+    let staged_kernel = stage_slice(runtime, &predicted_5d, stage)?;
+    convolve(runtime, rows, &staged_kernel, base_kernel, stage, shape)
 }
 
 /// `[1, L, 2, kernel, groups]` → one stage's `[1, L, kernel, groups]`.
@@ -178,6 +222,9 @@ fn shifted_down(
         return Ok(grouped_rows.retain()?);
     }
     let shape = grouped_rows.shape();
+    if tap >= shape[1] {
+        return Ok(runtime.zeros(&shape, grouped_rows.dtype())?);
+    }
     let kept_rows = runtime.slice(
         grouped_rows,
         &[0, 0, 0, 0],
