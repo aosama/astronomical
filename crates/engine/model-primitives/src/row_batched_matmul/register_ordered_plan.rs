@@ -58,6 +58,14 @@ pub const REGISTER_ORDERED_ROWS_PER_DISPATCH: i32 = 128;
 /// projection can amortize the weight restore over the GEMM.
 pub const DIRECT_PREFILL_MINIMUM_RESTORE_ROWS: i32 = 256;
 
+/// Largest row count where direct 4-bit group-64 register-ordered prefill GEMM
+/// beats or matches MLX's restored double-buffered NAX GEMM.
+pub const DIRECT_PREFILL_MAXIMUM_ROWS_4BIT: i32 = 512;
+
+/// Largest row count where direct 2-bit group-128 register-ordered prefill GEMM
+/// beats MLX's restored double-buffered NAX GEMM.
+pub const DIRECT_PREFILL_MAXIMUM_ROWS_2BIT: i32 = 256;
+
 /// Smallest input width (`K`) at which a narrow/square projection (`N <= K`)
 /// benefits from MLX's restored GEMM instead of the direct register-ordered
 /// prefill kernel (avoiding wide-input `group_sums` + long serial K loops).
@@ -67,16 +75,35 @@ pub const DIRECT_PREFILL_MINIMUM_RESTORE_INPUT_WIDTH: i32 = 4096;
 /// should run through the direct register-ordered prefill GEMM without
 /// restoring a transient MLX-layout weight copy (`#3177`).
 ///
-/// `mlx-performance-profiler` measured the direct prefill GEMM `-0.8%` faster
-/// than restored MLX on wide fused shapes (`34816x5120 M=512`, 12/12 rounds)
-/// and at parity on `17408x5120`, while large narrow-output long-K shapes
-/// (`5120x17408 M=512`) measured `+11%` slower directly.
+/// 12-round interleaved `mlx-performance-profiler` verdicts across wide fused
+/// shapes (`34816x5120`, `16512x5120`, `14336x5120`) on Apple Silicon:
+/// - `FourBitGroup64` (BF16): direct wins `-7.2%` to `-10.5%` at `M = 256`
+///   (12/12) and `-2.3%` to parity at `M = 512`, then loses `+2.4%` to `+6.3%`
+///   at `M = 1024` and `+7.1%` to `+8.0%` at `M = 2048` (0/12) to MLX's
+///   double-buffered NAX GEMM; large narrow-output long-K (`5120x17408 M=512`)
+///   loses `+11%`.
+/// - `TwoBitGroup128` (FP16): direct wins `-3.3%` to `-3.5%` at `M = 256`
+///   (12/12) on wide shapes, then loses `+0.8%` to `+2.5%` at `M = 512`,
+///   `+4.6%` to `+6.0%` at `M = 1024`, and `+3.6%` to `+6.6%` at `M = 2048`
+///   (0/12). Both formats apply the same narrow-output long-K (`N <= K &&
+///   K >= 4096`) exclusion at `M >= 256`.
 #[must_use]
 pub const fn uses_direct_prefill_matmul(
     row_count: i32,
     output_width: i32,
     input_width: i32,
+    format: RegisterOrderedFormat,
 ) -> bool {
+    if row_count <= 0 || output_width <= 0 || input_width <= 0 {
+        return false;
+    }
+    let format_maximum_rows = match format {
+        RegisterOrderedFormat::FourBitGroup64 => DIRECT_PREFILL_MAXIMUM_ROWS_4BIT,
+        RegisterOrderedFormat::TwoBitGroup128 => DIRECT_PREFILL_MAXIMUM_ROWS_2BIT,
+    };
+    if row_count > format_maximum_rows {
+        return false;
+    }
     output_width > input_width
         || row_count < DIRECT_PREFILL_MINIMUM_RESTORE_ROWS
         || input_width < DIRECT_PREFILL_MINIMUM_RESTORE_INPUT_WIDTH

@@ -59,23 +59,45 @@ fn should_convert_one_block_per_tile_and_group() {
 }
 
 #[test]
-fn should_route_wide_and_small_prefill_shapes_to_direct_matmul_and_narrow_long_k_to_restored() {
+fn should_route_wide_and_small_prefill_shapes_to_direct_matmul_and_large_chunks_to_restored() {
     use super::register_ordered_plan::uses_direct_prefill_matmul;
 
-    // Positive: wide expansion shapes (N > K) always use direct prefill GEMM.
-    assert!(uses_direct_prefill_matmul(512, 34816, 5120));
-    assert!(uses_direct_prefill_matmul(2_048, 16512, 5120));
-    assert!(uses_direct_prefill_matmul(512, 14336, 5120));
+    let four_bit = RegisterOrderedFormat::FourBitGroup64;
+    let two_bit = RegisterOrderedFormat::TwoBitGroup128;
 
-    // Boundary: row_count < 256 or input_width < 4096 stays on direct prefill.
-    assert!(uses_direct_prefill_matmul(255, 5120, 17408));
-    assert!(uses_direct_prefill_matmul(512, 1024, 2048));
+    // Positive: 4-bit wide shapes up to M = 512 and 2-bit wide shapes up to M = 256.
+    assert!(uses_direct_prefill_matmul(129, 34816, 5120, four_bit));
+    assert!(uses_direct_prefill_matmul(256, 34816, 5120, four_bit));
+    assert!(uses_direct_prefill_matmul(512, 34816, 5120, four_bit));
+    assert!(uses_direct_prefill_matmul(512, 14336, 5120, four_bit));
+    assert!(uses_direct_prefill_matmul(129, 34816, 5120, two_bit));
+    assert!(uses_direct_prefill_matmul(256, 34816, 5120, two_bit));
 
-    // Negative: large chunks (M >= 256) on huge square/narrow-output shapes
-    // (K >= 4096 && N <= K) route to restored MLX layout.
-    assert!(!uses_direct_prefill_matmul(256, 5120, 17408));
-    assert!(!uses_direct_prefill_matmul(512, 5120, 5120));
-    assert!(!uses_direct_prefill_matmul(512, 48, 5120));
+    // Boundary: row_count < 256, input_width < 4096 (within format row cap), and N > K.
+    assert!(uses_direct_prefill_matmul(255, 5120, 17408, four_bit));
+    assert!(uses_direct_prefill_matmul(255, 5120, 17408, two_bit));
+    assert!(uses_direct_prefill_matmul(256, 4032, 4032, four_bit));
+    assert!(uses_direct_prefill_matmul(256, 4128, 4096, four_bit));
+    assert!(uses_direct_prefill_matmul(512, 1024, 2048, four_bit));
+    assert!(!uses_direct_prefill_matmul(513, 1024, 2048, four_bit));
+    assert!(!uses_direct_prefill_matmul(256, 4096, 4096, four_bit));
+    assert!(!uses_direct_prefill_matmul(256, 5120, 17408, two_bit));
+
+    // Negative: large chunks above format ceilings, narrow/long-K at M >= 256,
+    // and non-positive degenerate dimensions.
+    assert!(!uses_direct_prefill_matmul(513, 34816, 5120, four_bit));
+    assert!(!uses_direct_prefill_matmul(1_024, 34816, 5120, four_bit));
+    assert!(!uses_direct_prefill_matmul(2_048, 16512, 5120, four_bit));
+    assert!(!uses_direct_prefill_matmul(257, 34816, 5120, two_bit));
+    assert!(!uses_direct_prefill_matmul(512, 16512, 5120, two_bit));
+    assert!(!uses_direct_prefill_matmul(2_048, 34816, 5120, two_bit));
+    assert!(!uses_direct_prefill_matmul(256, 5120, 17408, four_bit));
+    assert!(!uses_direct_prefill_matmul(512, 5120, 5120, four_bit));
+    assert!(!uses_direct_prefill_matmul(512, 48, 5120, four_bit));
+    assert!(!uses_direct_prefill_matmul(0, 34816, 5120, four_bit));
+    assert!(!uses_direct_prefill_matmul(-1, 34816, 5120, two_bit));
+    assert!(!uses_direct_prefill_matmul(256, 0, 5120, four_bit));
+    assert!(!uses_direct_prefill_matmul(256, 34816, 0, four_bit));
 }
 
 #[test]

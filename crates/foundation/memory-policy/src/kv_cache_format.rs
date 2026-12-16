@@ -250,13 +250,15 @@ pub struct KvFormatPolicyInputs {
     pub head_dim: usize,
     /// Native uncompressed scalar width in bytes (`2` for BF16/FP16, `4` for FP32).
     pub native_scalar_bytes: usize,
-    /// Target context token count configured for this model/session.
+    /// Context-length horizon being planned for (capped at
+    /// [`AUTO_DEFAULT_WORKING_CONTEXT_TOKENS`] during model startup).
     pub target_context_tokens: u64,
     /// Memory headroom remaining under the MLX active memory ceiling after
     /// core model weights (`active_memory_limit_bytes - core_weight_bytes`).
     pub available_headroom_bytes: u64,
-    /// Streamable model weight bytes competing for `astro_expert_cache` (`0` for
-    /// fully resident models).
+    /// Total streamable expert weight payload across all sparse layers (`0`
+    /// only when all weights are already counted inside `core_weight_bytes`,
+    /// such as dense models).
     pub streamable_weight_bytes: u64,
 }
 
@@ -276,14 +278,23 @@ pub struct KvFormatPolicyDecision {
     pub format: AstroDecoderStateCacheKvFormat,
     pub reason: KvFormatSelectionReason,
     pub bytes_per_token: u64,
-    pub projected_full_context_bytes: u64,
+    pub projected_target_context_bytes: u64,
 }
 
 /// Minimum context length where `Auto` considers quantized KV compression so
 /// short-context sessions keep zero-overhead native 16-bit slabs.
 pub const AUTO_QUANTIZED_KV_MINIMUM_CONTEXT_TOKENS: u64 = 16_384;
+/// Default working-context horizon used by `Auto` startup KV-format selection
+/// when evaluating memory pressure at model load. Using a model's raw
+/// architectural RoPE ceiling (`262,144`–`1,048,576`) would force quantized KV
+/// unconditionally at startup even on machines with ample headroom for normal
+/// serving, incurring quantization overhead on short/medium prompts.
+pub const AUTO_DEFAULT_WORKING_CONTEXT_TOKENS: u64 = 16_384;
+const _: () =
+    assert!(AUTO_DEFAULT_WORKING_CONTEXT_TOKENS >= AUTO_QUANTIZED_KV_MINIMUM_CONTEXT_TOKENS);
 /// Share of available headroom (`25%`) that native 16-bit KV may occupy before
-/// `Auto` steps down to `INT8` to protect `astro_expert_cache` and working room.
+/// `Auto` steps down to `INT8` to protect `astro_expert_cache`,
+/// `mlx_working_buffers`, and `mlx_buffer_cache`.
 const AUTO_UNQUANTIZED_HEADROOM_NUMERATOR: u64 = 1;
 const AUTO_UNQUANTIZED_HEADROOM_DENOMINATOR: u64 = 4;
 /// Share of available headroom (`35%`) that `INT8` KV may occupy before `Auto`
@@ -340,7 +351,7 @@ fn explicit_or_fallback(
 }
 
 fn select_auto_kv_format(inputs: KvFormatPolicyInputs) -> KvFormatPolicyDecision {
-    let unquantized = build_decision(
+    let unquantized_decision = build_decision(
         inputs,
         AstroDecoderStateCacheKvFormat::Unquantized,
         KvFormatSelectionReason::AutoAmpleHeadroom,
@@ -349,28 +360,33 @@ fn select_auto_kv_format(inputs: KvFormatPolicyInputs) -> KvFormatPolicyDecision
         || inputs.full_attention_layer_count == 0
         || !AstroDecoderStateCacheKvFormat::Int8.supports_head_dimension(inputs.head_dim)
     {
-        return unquantized;
+        return unquantized_decision;
     }
-    let effective_headroom = inputs
+    // Subtract the full streamable expert payload so fully resident models
+    // judge KV against true post-weight headroom while SSD-streaming MoE models
+    // (where streamable weights exceed headroom) treat KV bytes as directly
+    // displacing hot `astro_expert_cache` slots.
+    let effective_headroom_bytes = inputs
         .available_headroom_bytes
-        .saturating_sub(inputs.streamable_weight_bytes / 2);
-    let unquantized_budget = effective_headroom.saturating_mul(AUTO_UNQUANTIZED_HEADROOM_NUMERATOR)
+        .saturating_sub(inputs.streamable_weight_bytes);
+    let unquantized_budget_bytes = effective_headroom_bytes
+        .saturating_mul(AUTO_UNQUANTIZED_HEADROOM_NUMERATOR)
         / AUTO_UNQUANTIZED_HEADROOM_DENOMINATOR;
-    if unquantized.projected_full_context_bytes <= unquantized_budget {
-        return unquantized;
+    if unquantized_decision.projected_target_context_bytes <= unquantized_budget_bytes {
+        return unquantized_decision;
     }
 
-    let int8 = build_decision(
+    let int8_decision = build_decision(
         inputs,
         AstroDecoderStateCacheKvFormat::Int8,
         KvFormatSelectionReason::AutoContextPressureInt8,
     );
-    let int8_budget = effective_headroom.saturating_mul(AUTO_INT8_HEADROOM_NUMERATOR)
+    let int8_budget_bytes = effective_headroom_bytes.saturating_mul(AUTO_INT8_HEADROOM_NUMERATOR)
         / AUTO_INT8_HEADROOM_DENOMINATOR;
-    if int8.projected_full_context_bytes <= int8_budget
+    if int8_decision.projected_target_context_bytes <= int8_budget_bytes
         || !AstroDecoderStateCacheKvFormat::K8V5.supports_head_dimension(inputs.head_dim)
     {
-        return int8;
+        return int8_decision;
     }
     build_decision(
         inputs,
@@ -392,12 +408,13 @@ fn build_decision(
             inputs.native_scalar_bytes,
         )
         .unwrap_or(0);
-    let projected_full_context_bytes = bytes_per_token.saturating_mul(inputs.target_context_tokens);
+    let projected_target_context_bytes =
+        bytes_per_token.saturating_mul(inputs.target_context_tokens);
     KvFormatPolicyDecision {
         format,
         reason,
         bytes_per_token,
-        projected_full_context_bytes,
+        projected_target_context_bytes,
     }
 }
 

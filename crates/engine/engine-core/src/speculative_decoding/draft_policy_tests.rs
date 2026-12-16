@@ -127,29 +127,30 @@ fn should_evaluate_tree_expected_tokens_matching_chain_for_linear_parents() {
 #[test]
 fn should_widen_and_narrow_dense_block_with_hysteresis() {
     let mut widener = DenseBlockWidener::new();
-    assert_eq!(widener.current_block_rows(), DENSE_COMPACT_BLOCK_ROWS);
-
-    // Below threshold stays compact.
-    widener.observe_round(5, 8);
-    assert_eq!(widener.current_block_rows(), DENSE_COMPACT_BLOCK_ROWS);
-
-    // >= 6 of 8 kept widens immediately to 16.
-    widener.observe_round(6, 8);
     assert_eq!(widener.current_block_rows(), DENSE_WIDE_BLOCK_ROWS);
 
-    // One or two low wide rounds do not thrash back to 8.
-    widener.observe_round(3, 16);
-    assert_eq!(widener.current_block_rows(), DENSE_WIDE_BLOCK_ROWS);
-
-    // Medium/high round (>= 4) resets streak.
-    widener.observe_round(4, 16);
-    widener.observe_round(3, 16);
+    // One to three low wide rounds (< 3) do not thrash back to 8.
+    widener.observe_round(2, 16);
+    widener.observe_round(2, 16);
     widener.observe_round(2, 16);
     assert_eq!(widener.current_block_rows(), DENSE_WIDE_BLOCK_ROWS);
 
-    // Third consecutive low wide round (< 4) narrows back to 8.
+    // Medium/high round (>= 3) resets streak.
+    widener.observe_round(3, 16);
+    widener.observe_round(2, 16);
+    widener.observe_round(1, 16);
+    widener.observe_round(2, 16);
+    assert_eq!(widener.current_block_rows(), DENSE_WIDE_BLOCK_ROWS);
+
+    // Fourth consecutive low wide round (< 3) narrows to 8.
     widener.observe_round(2, 16);
     assert_eq!(widener.current_block_rows(), DENSE_COMPACT_BLOCK_ROWS);
+
+    // Below widen threshold (< 4) stays compact; >= 4 widens back to 16.
+    widener.observe_round(3, 8);
+    assert_eq!(widener.current_block_rows(), DENSE_COMPACT_BLOCK_ROWS);
+    widener.observe_round(4, 8);
+    assert_eq!(widener.current_block_rows(), DENSE_WIDE_BLOCK_ROWS);
 }
 
 #[test]

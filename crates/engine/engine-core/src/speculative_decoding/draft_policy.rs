@@ -15,9 +15,12 @@
 //! - **Memory-headroom bound:** caps maximum candidate `T` from `MemoryLedger`
 //!   headroom and per-extra-row working-set cost so speculative verification
 //!   never triggers `ActiveMemoryLimitExceeded`.
-//! - **Adaptive dense DFlash2 block widening (`8 <-> 16`):** runs an 8-row
-//!   drafter block by default and widens to 16 rows on high-acceptance runs
-//!   (`>= 6` of 8 rows kept), narrowing back after consecutive low wide rounds.
+//! - **Adaptive dense DFlash2 block narrowing (`16 <-> 8`):** starts at the
+//!   full 16-row (15-node) tree so register-ordered dense targets get full
+//!   branching acceptance in one 16-row matrix-unit tile, narrows to 8 rows
+//!   only after four consecutive low wide rounds (`< 3` rows kept, i.e. `<= 1`
+//!   draft kept), and widens immediately back to 16 when a compact round keeps
+//!   `>= 4` rows.
 //! - **Calibrated `context_copy` arbitration:** tracks empirical acceptance
 //!   across 4 match-length buckets (`<6`, `6..12`, `12..24`, `>=24`) and
 //!   overrides the neural drafter only when copy token rate exceeds the neural
@@ -51,9 +54,9 @@ const RATE_TIE_EPSILON: f64 = 1e-6;
 const COPY_BUCKET_COUNT: usize = 4;
 const COPY_BUCKET_PRIOR_STRENGTH: f64 = 4.0;
 const COPY_BUCKET_DECAY: f64 = 0.98;
-const DENSE_WIDEN_KEPT_ROW_THRESHOLD: usize = 6;
-const DENSE_NARROW_KEPT_ROW_THRESHOLD: usize = 4;
-const DENSE_NARROW_LOW_ROUND_STREAK: u32 = 3;
+const DENSE_WIDEN_KEPT_ROW_THRESHOLD: usize = 4;
+const DENSE_NARROW_KEPT_ROW_THRESHOLD: usize = 3;
+const DENSE_NARROW_LOW_ROUND_STREAK: u32 = 4;
 
 /// Target memory/compute shape used to initialize the prior relative cost curve
 /// `b(T)` before empirical round timings refine each width.
@@ -113,11 +116,13 @@ impl BetaBin {
     }
 }
 
-/// Adaptive dense DFlash2 block widener (`8 <-> 16` rows).
+/// Adaptive dense DFlash2 block controller (`16 <-> 8` rows).
 ///
-/// Runs an 8-row block by default to cut drafter forward cost on low-acceptance
-/// prose, widens to 16 rows immediately after a round keeps `>= 6` of 8 rows,
-/// and narrows back to 8 rows after three consecutive wide rounds keep `< 4`.
+/// Starts at 16 rows (one full 16-row register-ordered matrix-unit tile on
+/// dense targets, where 16 rows cost nearly the same as 8 while yielding
+/// substantially higher branching acceptance), narrows to 8 rows only after
+/// four consecutive low wide rounds keep `< 3` rows (`<= 1` kept draft), and
+/// widens back to 16 immediately after a compact round keeps `>= 4` rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DenseBlockWidener {
     current_block_rows: usize,
@@ -134,7 +139,7 @@ impl DenseBlockWidener {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            current_block_rows: DENSE_COMPACT_BLOCK_ROWS,
+            current_block_rows: DENSE_WIDE_BLOCK_ROWS,
             consecutive_low_wide_rounds: 0,
         }
     }
@@ -166,7 +171,7 @@ impl DenseBlockWidener {
     }
 
     pub fn reset(&mut self) {
-        self.current_block_rows = DENSE_COMPACT_BLOCK_ROWS;
+        self.current_block_rows = DENSE_WIDE_BLOCK_ROWS;
         self.consecutive_low_wide_rounds = 0;
     }
 }
