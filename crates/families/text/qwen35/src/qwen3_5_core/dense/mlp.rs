@@ -5,6 +5,8 @@ use mlx_bridge::MlxArray;
 use crate::qwen3_5_core::configuration::Qwen3_5Config;
 use crate::qwen3_5_core::model::Qwen3_5ModelBase;
 use crate::qwen3_5_core::model_math::dense_projection::Qwen3_5DenseProjection;
+use crate::qwen3_5_core::model_math::fused_projections::FusedDenseMlpGateUp;
+use crate::qwen3_5_core::model_math::tensor_slicing;
 use crate::qwen3_5_core::model_math::weights;
 use text_generation::execution_error::TextExecutionError;
 
@@ -14,6 +16,7 @@ pub struct Qwen3_5DenseMlpWeights {
     pub gate_projection: Qwen3_5DenseProjection,
     pub up_projection: Qwen3_5DenseProjection,
     pub down_projection: Qwen3_5DenseProjection,
+    pub fused_gate_up_projection: Option<FusedDenseMlpGateUp>,
 }
 
 impl Qwen3_5DenseMlpWeights {
@@ -21,6 +24,9 @@ impl Qwen3_5DenseMlpWeights {
         self.gate_projection.append_array_references(arrays);
         self.up_projection.append_array_references(arrays);
         self.down_projection.append_array_references(arrays);
+        if let Some(fused) = &self.fused_gate_up_projection {
+            fused.combined.append_array_references(arrays);
+        }
     }
 }
 
@@ -46,6 +52,7 @@ pub fn bind_qwen3_5_dense_mlp_weights(
             qwen3_5_config,
             &format!("{dense_mlp_prefix}.down_proj"),
         )?,
+        fused_gate_up_projection: None,
     })
 }
 
@@ -55,9 +62,28 @@ impl Qwen3_5ModelBase {
         normalized_attention: &MlxArray,
         dense_mlp_weights: &Qwen3_5DenseMlpWeights,
     ) -> Result<MlxArray, TextExecutionError> {
-        let shared_input = self.shared_projection_source(normalized_attention);
-        let gate_activations = shared_input.project(&dense_mlp_weights.gate_projection)?;
-        let up_activations = shared_input.project(&dense_mlp_weights.up_projection)?;
+        let (gate_activations, up_activations) =
+            if let Some(fused) = &dense_mlp_weights.fused_gate_up_projection {
+                let combined = self.quantized_linear(normalized_attention, &fused.combined)?;
+                let gate = tensor_slicing::slice_last_dimension(
+                    &self.runtime,
+                    &combined,
+                    0,
+                    fused.gate_width,
+                )?;
+                let up = tensor_slicing::slice_last_dimension(
+                    &self.runtime,
+                    &combined,
+                    fused.gate_width,
+                    fused.gate_width + fused.up_width,
+                )?;
+                (gate, up)
+            } else {
+                let shared_input = self.shared_projection_source(normalized_attention);
+                let gate = shared_input.project(&dense_mlp_weights.gate_projection)?;
+                let up = shared_input.project(&dense_mlp_weights.up_projection)?;
+                (gate, up)
+            };
         let activated_intermediate_states = self.runtime.apply_compiled_swiglu(
             &self.compiled_swiglu,
             &gate_activations,

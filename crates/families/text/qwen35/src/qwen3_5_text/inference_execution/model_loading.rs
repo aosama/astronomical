@@ -24,6 +24,9 @@ impl TextModelLoadingHooks for Qwen3_5EngineState {
             &self.core.model_directory,
             self.streaming_forward_shape(model_chunking),
             self.decode_astro_expert_cache_policy,
+            self.core
+                .chunking
+                .experimental_neural_engine_prefill_enabled,
             model_loading_performance_attribution,
         )
     }
@@ -94,6 +97,7 @@ fn load_and_materialize_streaming_model(
     model_directory: &std::path::Path,
     streaming_forward_shape: StreamingForwardShape,
     decode_astro_expert_cache_policy: WorkerDecodeAstroExpertCachePolicy,
+    reserve_linear_output_gate_for_neural_engine: bool,
     model_loading_performance_attribution: &mut PerformanceAttribution,
 ) -> Result<Qwen3_5Model, InferenceEngineError> {
     // Opens the Qwen4 MTP head's shard files lazily from disk so shared-shard
@@ -123,6 +127,11 @@ fn load_and_materialize_streaming_model(
         model_loading_performance_attribution,
     )?;
     let mut model = finish_streaming_model_load(model)?;
+    model
+        .base
+        .optional_accelerators
+        .reserve_linear_output_gate_for_neural_engine =
+        reserve_linear_output_gate_for_neural_engine;
     host_paired_drafter(
         &mut model,
         model_directory,
@@ -439,34 +448,35 @@ fn enable_optional_decode_accelerators(model: &mut Qwen3_5Model) {
     }
 }
 
-/// Fuses eligible sibling dense projections on bound decoder layers after
-/// paired drafter registration so DFlash2 register-order conversion runs first
-/// on 4-bit/2-bit projections. Skipped whenever `dense_layer_streamer` owns
-/// layer residency, because `weights.decoder_layer_weights` holds lazy unused
-/// layer shells whose evaluation would materialize gigabytes of dead weights
-/// (#3042).
+/// Fuses eligible sibling dense projections on materialized layers after
+/// paired drafter registration. When `dense_layer_streamer` owns layer
+/// residency, only already-kept layers are fused so lazy unused layer shells in
+/// `weights.decoder_layer_weights` are never materialized (#3042, #3177).
 fn fuse_eligible_shared_input_projections(model: &mut Qwen3_5Model) {
-    if !should_fuse_shared_input_projections(model.dense_layer_streamer.is_some()) {
-        return;
-    }
-    let fused_counts = model.base.fuse_shared_input_projections();
+    let fused_counts = if should_fuse_base_decoder_layers(model.dense_layer_streamer.is_some()) {
+        model.base.fuse_shared_input_projections()
+    } else {
+        model.fuse_kept_dense_layer_projections()
+    };
     if fused_counts.total() > 0 {
         tracing::info!(
             hyper_connections = fused_counts.hyper_connections,
             linear_attention_layers = fused_counts.linear_attention_layers,
             full_attention_layers = fused_counts.full_attention_layers,
+            dense_mlp_layers = fused_counts.dense_mlp_layers,
             "decode path: fused shared-input projections"
         );
     }
-    if fused_counts.added_padding_bytes > 0 {
+    if fused_counts.added_padding_bytes > 0 || model.total_fused_projection_padding_bytes() > 0 {
         model.open_memory_governor();
     }
 }
 
-/// Shared-input projection fusion mutates `weights.decoder_layer_weights`, so
-/// it is disabled whenever `dense_layer_streamer` owns layer residency (#3042).
+/// Base `weights.decoder_layer_weights` fusion is skipped whenever
+/// `dense_layer_streamer` owns layer residency (#3042); kept streamer layers
+/// fuse through `fuse_kept_dense_layer_projections` instead (#3177).
 #[must_use]
-const fn should_fuse_shared_input_projections(has_dense_layer_streamer: bool) -> bool {
+const fn should_fuse_base_decoder_layers(has_dense_layer_streamer: bool) -> bool {
     !has_dense_layer_streamer
 }
 
@@ -513,11 +523,11 @@ fn load_materialize_and_probe_streaming_model(
 
 #[cfg(test)]
 mod model_loading_tests {
-    use super::should_fuse_shared_input_projections;
+    use super::should_fuse_base_decoder_layers;
 
     #[test]
-    fn should_skip_shared_input_fusion_when_dense_layer_streamer_owns_layers() {
-        assert!(!should_fuse_shared_input_projections(true));
-        assert!(should_fuse_shared_input_projections(false));
+    fn should_skip_base_decoder_layer_fusion_when_dense_layer_streamer_owns_layers() {
+        assert!(!should_fuse_base_decoder_layers(true));
+        assert!(should_fuse_base_decoder_layers(false));
     }
 }

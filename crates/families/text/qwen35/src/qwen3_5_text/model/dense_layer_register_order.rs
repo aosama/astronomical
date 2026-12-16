@@ -28,6 +28,9 @@ use super::streaming_model::Qwen3_5TextModel;
 use crate::qwen3_5_core::configuration::Qwen3_5Config;
 use crate::qwen3_5_core::model::register_ordered_projections::convert_layer_projections_to_register_order;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5DecoderLayerWeights;
+use crate::qwen3_5_core::model_math::fused_projections::{
+    FusedProjectionCounts, fuse_decoder_layer_shared_projections,
+};
 use crate::row_batched_matmul::RowBatchedMatmulKernels;
 
 /// How a layer read from the SSD is bound: the model's configuration and
@@ -48,14 +51,31 @@ impl Qwen3_5DenseLayerStreamer {
         layer_binding: LayerBinding<'_>,
         layer_index: usize,
         register_order_kernels: Option<&RowBatchedMatmulKernels>,
-    ) -> Result<Qwen3_5DecoderLayerWeights, TextExecutionError> {
+        fusion_policy: (bool, bool),
+    ) -> Result<(Qwen3_5DecoderLayerWeights, u64), TextExecutionError> {
         let mut layer_weights = self.read_layer(
             runtime,
             layer_binding.qwen3_5_config,
             layer_binding.raw_hugging_face_norm_offsets_apply,
             layer_index,
         )?;
+        let mut added_padding_bytes = 0_u64;
         if let Some(register_order_kernels) = register_order_kernels {
+            match fuse_decoder_layer_shared_projections(
+                runtime,
+                &mut layer_weights,
+                fusion_policy.0,
+                fusion_policy.1,
+            ) {
+                Ok(layer_counts) => added_padding_bytes = layer_counts.added_padding_bytes,
+                Err(fusion_error) => {
+                    tracing::warn!(
+                        layer_index,
+                        %fusion_error,
+                        "skipping shared-input projection fusion while keeping dense layer"
+                    );
+                }
+            }
             convert_layer_projections_to_register_order(
                 runtime,
                 register_order_kernels,
@@ -65,7 +85,42 @@ impl Qwen3_5DenseLayerStreamer {
         let mut layer_arrays = Vec::new();
         layer_weights.append_array_references(&mut layer_arrays);
         runtime.evaluate_arrays(&layer_arrays)?;
-        Ok(layer_weights)
+        Ok((layer_weights, added_padding_bytes))
+    }
+
+    /// Fuses eligible sibling shared-input projections on the currently kept
+    /// dense layers without materializing lazy unused layer shells (#3177).
+    pub fn fuse_kept_layers_shared_projections(
+        &self,
+        runtime: &MlxRuntime,
+        allow_attention_fusion: bool,
+        allow_linear_output_gate_fusion: bool,
+    ) -> FusedProjectionCounts {
+        let mut total = FusedProjectionCounts::default();
+        let mut kept_layers = self.kept_layer_weights.borrow_mut();
+        let mut padding_by_layer = self.kept_layer_padding_bytes.borrow_mut();
+        padding_by_layer.resize(kept_layers.len(), 0);
+        for (layer_index, kept_layer_weights) in kept_layers.iter_mut().enumerate() {
+            let Some(solely_held_layer_weights) = Rc::get_mut(kept_layer_weights) else {
+                continue;
+            };
+            match fuse_decoder_layer_shared_projections(
+                runtime,
+                solely_held_layer_weights,
+                allow_attention_fusion,
+                allow_linear_output_gate_fusion,
+            ) {
+                Ok(layer_counts) => {
+                    padding_by_layer[layer_index] = padding_by_layer[layer_index]
+                        .saturating_add(layer_counts.added_padding_bytes);
+                    total.add_assign(layer_counts);
+                }
+                Err(fusion_error) => {
+                    tracing::warn!(%fusion_error, "skipping kept dense-layer shared-input fusion");
+                }
+            }
+        }
+        total
     }
 
     /// Converts the layers kept now and returns how many projections were
@@ -122,12 +177,51 @@ impl Qwen3_5TextModel {
         ))
     }
 
+    /// Fuses shared-input sibling projections on the currently kept dense
+    /// layers without touching lazy unused layer shells (#3177). Padding bytes
+    /// are recorded per kept layer on `dense_layer_streamer` so eviction drops
+    /// them automatically.
+    pub fn fuse_kept_dense_layer_projections(&self) -> FusedProjectionCounts {
+        let Some(dense_layer_streamer) = &self.dense_layer_streamer else {
+            return FusedProjectionCounts::default();
+        };
+        let (allow_attention_fusion, allow_linear_output_gate_fusion) =
+            self.base.shared_projection_fusion_policy();
+        let counts = dense_layer_streamer.fuse_kept_layers_shared_projections(
+            &self.runtime,
+            allow_attention_fusion,
+            allow_linear_output_gate_fusion,
+        );
+        if counts.total() > 0 {
+            let _ = self
+                .runtime
+                .synchronize_gpu_stream_and_clear_mlx_buffer_cache();
+        }
+        counts
+    }
+
     /// Converts the dense layers kept now, for a drafter that is binding.
     /// Returns 0 for a sparse model, whose expert stacks stay in MLX's
     /// layout for the gathered expert kernels, and before the kernels are
     /// declared.
     #[doc(hidden)]
     pub fn convert_kept_dense_layers_to_register_order(&self) -> Result<usize, TextExecutionError> {
+        if self.dense_layer_streamer.is_none() || self.kept_layer_register_order_kernels().is_none()
+        {
+            return Ok(0);
+        }
+        // Fuse eligible sibling projections before register-order conversion so
+        // `[q; k; v]`, `[qkv; z; b; a]`, and `[gate; up]` each convert into one
+        // contiguous register-ordered projection (#3177).
+        let fused_counts = self.fuse_kept_dense_layer_projections();
+        if fused_counts.total() > 0 {
+            tracing::info!(
+                linear_attention_layers = fused_counts.linear_attention_layers,
+                full_attention_layers = fused_counts.full_attention_layers,
+                dense_mlp_layers = fused_counts.dense_mlp_layers,
+                "decode path: fused kept dense-layer projections before register-order conversion"
+            );
+        }
         let (Some(dense_layer_streamer), Some(register_order_kernels)) = (
             &self.dense_layer_streamer,
             self.kept_layer_register_order_kernels(),

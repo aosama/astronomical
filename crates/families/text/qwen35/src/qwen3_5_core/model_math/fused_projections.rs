@@ -20,10 +20,11 @@ use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use super::decoder_layer_weights::{
-    Qwen3_5AffineWeights, Qwen3_5AttentionWeights, Qwen3_5DecoderLayerWeights,
-    Qwen3_5FullAttentionWeights, Qwen3_5LinearAttentionWeights,
+    Qwen3_5AffineWeights, Qwen3_5AttentionWeights, Qwen3_5DecoderFeedForwardWeights,
+    Qwen3_5DecoderLayerWeights, Qwen3_5FullAttentionWeights, Qwen3_5LinearAttentionWeights,
 };
 use super::dense_projection::{Qwen3_5DenseProjection, Qwen3_5ProjectionStorage};
+use crate::qwen3_5_core::dense::mlp::Qwen3_5DenseMlpWeights;
 use crate::qwen4_exp::hyper_connection::HyperConnectionWeights;
 
 /// Concatenated `[mix_down; write_back]` projection sharing normalized lanes.
@@ -55,6 +56,14 @@ pub struct FusedFullAttentionQkv {
     pub indexer_qk_width: i32,
 }
 
+/// Concatenated `[gate_proj; up_proj]` projection for one dense SwiGLU MLP.
+#[derive(Debug)]
+pub struct FusedDenseMlpGateUp {
+    pub combined: Qwen3_5DenseProjection,
+    pub gate_width: i32,
+    pub up_width: i32,
+}
+
 /// Summary of how many sibling projection groups were fused at load time,
 /// plus any zero-padding bytes added to align concatenated row counts to 64.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -62,12 +71,26 @@ pub struct FusedProjectionCounts {
     pub hyper_connections: usize,
     pub linear_attention_layers: usize,
     pub full_attention_layers: usize,
+    pub dense_mlp_layers: usize,
     pub added_padding_bytes: u64,
 }
 
 impl FusedProjectionCounts {
     pub fn total(self) -> usize {
-        self.hyper_connections + self.linear_attention_layers + self.full_attention_layers
+        self.hyper_connections
+            + self.linear_attention_layers
+            + self.full_attention_layers
+            + self.dense_mlp_layers
+    }
+
+    pub fn add_assign(&mut self, other: Self) {
+        self.hyper_connections += other.hyper_connections;
+        self.linear_attention_layers += other.linear_attention_layers;
+        self.full_attention_layers += other.full_attention_layers;
+        self.dense_mlp_layers += other.dense_mlp_layers;
+        self.added_padding_bytes = self
+            .added_padding_bytes
+            .saturating_add(other.added_padding_bytes);
     }
 }
 
@@ -299,29 +322,71 @@ pub fn fuse_decoder_layer_shared_projections(
         }
     }
     if allow_attention_fusion {
-        match &mut layer.attention_weights {
-            Qwen3_5AttentionWeights::Linear(linear) if allow_linear_output_gate_fusion => {
-                if let Some(added_bytes) = fuse_linear_attention_inputs(runtime, linear)? {
-                    counts.linear_attention_layers += 1;
-                    counts.added_padding_bytes =
-                        counts.added_padding_bytes.saturating_add(added_bytes);
-                }
-            }
-            Qwen3_5AttentionWeights::Full(full) => {
-                let sparse_indexer = layer
-                    .flash_next
-                    .as_mut()
-                    .and_then(|flash_next| flash_next.sparse_attention_indexer.as_mut());
-                if let Some(added_bytes) = fuse_full_attention_qkv(runtime, full, sparse_indexer)? {
-                    counts.full_attention_layers += 1;
-                    counts.added_padding_bytes =
-                        counts.added_padding_bytes.saturating_add(added_bytes);
-                }
-            }
-            Qwen3_5AttentionWeights::Linear(_) => {}
-        }
+        fuse_layer_attention_and_mlp_projections(
+            runtime,
+            layer,
+            allow_linear_output_gate_fusion,
+            &mut counts,
+        )?;
     }
     Ok(counts)
+}
+
+fn fuse_layer_attention_and_mlp_projections(
+    runtime: &MlxRuntime,
+    layer: &mut Qwen3_5DecoderLayerWeights,
+    allow_linear_output_gate_fusion: bool,
+    counts: &mut FusedProjectionCounts,
+) -> Result<(), MlxRuntimeError> {
+    match &mut layer.attention_weights {
+        Qwen3_5AttentionWeights::Linear(linear) if allow_linear_output_gate_fusion => {
+            if let Some(added_bytes) = fuse_linear_attention_inputs(runtime, linear)? {
+                counts.linear_attention_layers += 1;
+                counts.added_padding_bytes = counts.added_padding_bytes.saturating_add(added_bytes);
+            }
+        }
+        Qwen3_5AttentionWeights::Full(full) => {
+            let sparse_indexer = layer
+                .flash_next
+                .as_mut()
+                .and_then(|flash_next| flash_next.sparse_attention_indexer.as_mut());
+            if let Some(added_bytes) = fuse_full_attention_qkv(runtime, full, sparse_indexer)? {
+                counts.full_attention_layers += 1;
+                counts.added_padding_bytes = counts.added_padding_bytes.saturating_add(added_bytes);
+            }
+        }
+        Qwen3_5AttentionWeights::Linear(_) => {}
+    }
+    if let Qwen3_5DecoderFeedForwardWeights::Dense(mlp) = &mut layer.mlp_weights
+        && let Some(added_bytes) = fuse_dense_mlp_gate_up(runtime, mlp)?
+    {
+        counts.dense_mlp_layers += 1;
+        counts.added_padding_bytes = counts.added_padding_bytes.saturating_add(added_bytes);
+    }
+    Ok(())
+}
+
+fn fuse_dense_mlp_gate_up(
+    runtime: &MlxRuntime,
+    mlp: &mut Qwen3_5DenseMlpWeights,
+) -> Result<Option<u64>, MlxRuntimeError> {
+    let fused_name = format!("{}+up", mlp.gate_projection.module_name);
+    let Some((combined, widths, added_padding_bytes)) = concatenate_bound_projections(
+        runtime,
+        &fused_name,
+        &[&mlp.gate_projection, &mlp.up_projection],
+    )?
+    else {
+        return Ok(None);
+    };
+    mlp.gate_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
+    mlp.up_projection.storage = Qwen3_5ProjectionStorage::FusedIntoParent;
+    mlp.fused_gate_up_projection = Some(FusedDenseMlpGateUp {
+        combined,
+        gate_width: widths[0],
+        up_width: widths[1],
+    });
+    Ok(Some(added_padding_bytes))
 }
 
 fn fuse_hyper_connection(

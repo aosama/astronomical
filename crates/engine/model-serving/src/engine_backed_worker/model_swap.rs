@@ -173,6 +173,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         }
         // Creation and modality validation preserve the prior runtime on a rejected selection.
         // Once validated, release it before load so large model payloads never overlap.
+        self.agx_residency_keep_alive.clear();
         drop(self.loaded_runtime.take());
         let LoadedReplacement {
             replacement_runtime,

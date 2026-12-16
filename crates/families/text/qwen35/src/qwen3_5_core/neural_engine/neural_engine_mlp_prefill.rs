@@ -14,7 +14,7 @@ mod token_split_forward;
 
 pub use program_loading::{
     FP16_BYTES_PER_WEIGHT, MlpProgramPlan, plan_neural_engine_mlp_programs, program_surface_bytes,
-    unavailable, weight_as_fp16_bits,
+    unavailable, weight_as_fp16_bits, weight_rows_as_fp16_bits,
 };
 
 use std::cell::{Cell, RefCell};

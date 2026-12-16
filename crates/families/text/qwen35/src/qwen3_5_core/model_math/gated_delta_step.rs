@@ -1,5 +1,6 @@
 use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
+use text_generation::execution_error::TextExecutionError;
 
 use super::gated_delta_input_rules::{
     GatedDeltaDtypeViolation, GatedDeltaHeadGeometry, check_gated_delta_dtypes,
@@ -194,6 +195,32 @@ pub fn gated_delta_error(description: &'static str) -> MlxRuntimeError {
         operation: GATED_DELTA_STEP_OPERATION,
         description: description.to_owned(),
     }
+}
+
+/// Ensures the depthwise conv1d weight is in MLX `[output, kernel, input]` layout.
+pub fn normalize_linear_attention_convolution_weight(
+    runtime: &MlxRuntime,
+    convolution_weight: &MlxArray,
+    output_channel_count: i32,
+    convolution_kernel_width: i32,
+) -> Result<MlxArray, TextExecutionError> {
+    let execution_shape = [output_channel_count, convolution_kernel_width, 1];
+    let published_pytorch_shape = [output_channel_count, 1, convolution_kernel_width];
+    let actual_weight_shape = convolution_weight.shape();
+    if actual_weight_shape == execution_shape {
+        return Ok(convolution_weight.retain()?);
+    }
+    if actual_weight_shape == published_pytorch_shape {
+        // MLX stores Conv1d weights as [output, kernel, input]; the published
+        // PyTorch layout is [output, input, kernel]. This axis permutation
+        // preserves every value and restores the layout consumed by both the
+        // standard and fused convolution paths.
+        return Ok(runtime.transpose_axes(convolution_weight, &[0, 2, 1])?);
+    }
+    Err(TextExecutionError::InvalidTensor {
+        tensor_name: "linear_attention.conv1d.weight".to_owned(),
+        description: "convolution weight shape is neither the MLX nor published PyTorch layout",
+    })
 }
 
 #[cfg(test)]

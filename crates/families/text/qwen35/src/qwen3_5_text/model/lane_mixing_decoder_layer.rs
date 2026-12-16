@@ -89,6 +89,10 @@ pub struct LaneMixingLayerInputs<'forward> {
     /// names, so a drafted block can be rewound to its kept rows.
     pub boundary_checkpoint_collector:
         Option<&'forward mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
+    /// True only when early post-tap `async_eval_arrays` is sound (configured
+    /// lazy group without an open `InGraphRouteLookup` CPU-stream window or
+    /// `PromptLayer` per-layer memory pacing).
+    pub allow_early_tap_overlap: bool,
 }
 
 pub(super) struct FlashNextLayerStep<'step> {
@@ -254,13 +258,21 @@ impl Qwen3_5TextModel {
         // (`qwen4_exp.py`, PR #55681). Measured on Qwen4-35B-A3B-Dflash2 GSM8K:
         // capturing at `L + 1` yields AL=6.33 vs AL=3.05 at `L`.
         if let Some(preceding_layer_index) = inputs.layer_index.checked_sub(1) {
-            self.paged_forward_missing_route_collector
-                .draft_tap_capture
-                .keep_layer_rows(
+            let capture = &self.paged_forward_missing_route_collector.draft_tap_capture;
+            if inputs.allow_early_tap_overlap {
+                let _ = capture.keep_layer_rows_and_overlap_taps(
+                    &self.runtime,
                     preceding_layer_index,
                     inputs.rope_offset_tokens,
                     &attention_read.block_input,
                 );
+            } else {
+                capture.keep_layer_rows(
+                    preceding_layer_index,
+                    inputs.rope_offset_tokens,
+                    &attention_read.block_input,
+                );
+            }
         }
         let attention_output = self.lane_mixing_attention(
             &attention_read.block_input,

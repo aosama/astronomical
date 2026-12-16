@@ -249,7 +249,7 @@ impl Qwen3_5Model {
             .saturating_add(model_geometry.complete_expert_payload_bytes)
             .saturating_add(head.payload_byte_count())
             .saturating_add(draft_head_auxiliary_bytes)
-            .saturating_add(self.optional_accelerators.fused_projection_padding_bytes)
+            .saturating_add(self.total_fused_projection_padding_bytes())
             .saturating_add(RESIDENT_MTP_WORKING_HEADROOM_BYTES);
         resident_footprint_bytes <= self.memory_facts().mlx_active_memory_ceiling_bytes()
     }
@@ -308,8 +308,21 @@ impl Qwen3_5Model {
         model_geometry.model_core_payload_bytes = model_geometry
             .model_core_payload_bytes
             .saturating_add(drafter_bytes)
-            .saturating_add(self.optional_accelerators.fused_projection_padding_bytes);
+            .saturating_add(self.total_fused_projection_padding_bytes());
         model_geometry
+    }
+
+    /// Total alignment padding bytes currently held by fused sibling
+    /// projections across both base decoder layers and kept dense streamer layers.
+    #[must_use]
+    pub fn total_fused_projection_padding_bytes(&self) -> u64 {
+        let kept_streamer_padding_bytes = self
+            .dense_layer_streamer
+            .as_ref()
+            .map_or(0, |streamer| streamer.total_fused_padding_bytes());
+        self.optional_accelerators
+            .fused_projection_padding_bytes
+            .saturating_add(kept_streamer_padding_bytes)
     }
 
     /// Runs the head over `token_indices` (`[1, tokens]` int32), each paired

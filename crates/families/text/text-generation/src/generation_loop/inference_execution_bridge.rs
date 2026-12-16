@@ -81,6 +81,11 @@ macro_rules! text_shared_inference_execution_methods {
                 requested_mlx_memory_ceiling_bytes,
             )
         }
+
+        fn pulse_agx_residency(&mut self) {
+            $crate::generation_loop::execution_core::TextExecutionCoreOwner::execution_core(self)
+                .pulse_agx_residency();
+        }
     };
 }
 

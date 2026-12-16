@@ -147,6 +147,16 @@ pub trait InferenceEngine {
         async move { Ok(None) }
     }
 
+    /// Submits a minimal idle GPU touch to keep Apple Silicon AGX clocks and
+    /// resident pages warm during short interactive pauses between replies.
+    /// The worker gates calls behind its opt-out window and macOS VM-pressure
+    /// check so idle engines stay quiet under pressure or past the timeout.
+    fn pulse_agx_residency(
+        &mut self,
+    ) -> impl Future<Output = Result<(), InferenceEngineError>> + Send {
+        async move { Ok(()) }
+    }
+
     /// Collects persistent astro SSD prompt cache observability stats for IPC emission.
     ///
     /// Returns `Ok(None)` when the engine has no astro SSD prompt cache. The
@@ -256,6 +266,10 @@ pub trait MlxInferenceExecution: 'static {
     fn advance_neural_engine_preparation(&mut self) -> Option<NeuralEnginePrefillStatus> {
         None
     }
+
+    /// Submits a minimal idle GPU touch on the MLX owner thread when a model is
+    /// resident and no request is active.
+    fn pulse_agx_residency(&mut self) {}
 
     /// Reports optional persistent astro SSD prompt cache state.
     fn collect_astro_ssd_prompt_cache_stats(

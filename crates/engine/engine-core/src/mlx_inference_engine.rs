@@ -166,6 +166,12 @@ where
         self.advance_owner_neural_engine_preparation().await
     }
 
+    async fn pulse_agx_residency(&mut self) -> Result<(), InferenceEngineError> {
+        let (completion_sender, completion_receiver) = oneshot::channel();
+        self.send_command(MlxInferenceCommand::PulseAgxResidency(completion_sender))?;
+        receive_owner_result(completion_receiver).await
+    }
+
     async fn collect_astro_ssd_prompt_cache_stats(
         &self,
     ) -> Result<Option<WorkerEvent>, InferenceEngineError> {
@@ -273,6 +279,7 @@ where
         completion_sender: OwnerResultSender<GenerationFinalization>,
     },
     AdvanceNeuralEnginePreparation(OwnerResultSender<Option<NeuralEnginePrefillStatus>>),
+    PulseAgxResidency(OwnerResultSender<()>),
     CollectAstroSsdPromptCacheStats(OwnerResultSender<Option<WorkerEvent>>),
     ClearAstroSsdPromptCache {
         model_id: Option<String>,
@@ -360,8 +367,26 @@ fn run_mlx_owner<Execution>(
                     .is_err();
             }
             MlxInferenceCommand::Shutdown => return,
-            maintenance_command => serve_maintenance_command(&mut execution, maintenance_command),
+            idle_or_maintenance => {
+                serve_idle_or_maintenance_command(&mut execution, idle_or_maintenance);
+            }
         }
+    }
+}
+
+/// Serves between-request AGX residency pulses before delegating the remaining
+/// maintenance commands.
+fn serve_idle_or_maintenance_command<Execution>(
+    execution: &mut Execution,
+    command: MlxInferenceCommand<Execution>,
+) where
+    Execution: MlxInferenceExecution,
+{
+    if let MlxInferenceCommand::PulseAgxResidency(completion_sender) = command {
+        execution.pulse_agx_residency();
+        let _receiver_was_dropped = completion_sender.send(Ok(())).is_err();
+    } else {
+        serve_maintenance_command(execution, command);
     }
 }
 
@@ -411,6 +436,7 @@ fn serve_maintenance_command<Execution>(
         | MlxInferenceCommand::DecodeNextToken { .. }
         | MlxInferenceCommand::InjectInputTokens { .. }
         | MlxInferenceCommand::CancelGeneration { .. }
+        | MlxInferenceCommand::PulseAgxResidency(_)
         | MlxInferenceCommand::Shutdown => {}
         #[cfg(feature = "direct-mlx")]
         MlxInferenceCommand::RunOwnerTestOperation { .. } => {}

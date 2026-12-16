@@ -1,5 +1,4 @@
 use mlx_bridge::MlxArray;
-use runtime_integration::MlxRuntime;
 
 use super::base::Qwen3_5ModelBase;
 use crate::astro_decoder_state_cache::{ConvolutionState, GatedDeltaRecurrentState};
@@ -8,6 +7,7 @@ use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5LinearAttenti
 use crate::qwen3_5_core::model_math::gated_delta_boundary_checkpoints;
 use crate::qwen3_5_core::model_math::gated_delta_inputs::GatedDeltaInputs;
 use crate::qwen3_5_core::model_math::gated_delta_sequence;
+pub(super) use crate::qwen3_5_core::model_math::gated_delta_step::normalize_linear_attention_convolution_weight;
 use crate::qwen3_5_core::model_math::gated_delta_step::{
     evaluate_linear_attention_section, gated_delta_error,
 };
@@ -129,17 +129,40 @@ impl Qwen3_5ModelBase {
         token_count: i32,
         linear_attention_weights: &Qwen3_5LinearAttentionWeights,
     ) -> Result<MlxArray, TextExecutionError> {
+        let rms_norm_epsilon = f32::from_bits(self.config.rms_norm_epsilon_bits());
+        let gates_with_sigmoid = self.uses_sigmoid_linear_attention_output_gate();
+        if let Some(kernels) = self.fused_norm_rope_and_gate_kernels.as_ref()
+            && let Some(fused_gated) = kernels.try_rms_norm_gated_output(
+                &self.runtime,
+                recurrent_output,
+                output_gate,
+                &linear_attention_weights.normalization_weight,
+                gates_with_sigmoid,
+            )?
+        {
+            return self
+                .quantized_linear(&fused_gated, &linear_attention_weights.output_projection);
+        }
         let linear_value_dimension = self.config.linear_value_dimension() as i32;
         let normalized_output = self.runtime.rms_norm(
             recurrent_output,
             &linear_attention_weights.normalization_weight,
-            f32::from_bits(self.config.rms_norm_epsilon_bits()),
+            rms_norm_epsilon,
         )?;
         let gated_output = self.gate_linear_attention_output(&normalized_output, output_gate)?;
         let gated_output = self
             .runtime
             .reshape(&gated_output, &[-1, token_count, linear_value_dimension])?;
         self.quantized_linear(&gated_output, &linear_attention_weights.output_projection)
+    }
+
+    fn uses_sigmoid_linear_attention_output_gate(&self) -> bool {
+        self.config
+            .qwen4_exp_architecture()
+            .is_some_and(|architecture| {
+                architecture.linear_attention_output_gate
+                    == crate::qwen3_5_core::configuration::LinearAttentionOutputGate::Sigmoid
+            })
     }
 
     /// `normalized * activation(gate)` in float32, cast back: SiLU for Qwen
@@ -149,14 +172,7 @@ impl Qwen3_5ModelBase {
         normalized_output: &MlxArray,
         output_gate: &MlxArray,
     ) -> Result<MlxArray, TextExecutionError> {
-        let gates_with_sigmoid = self
-            .config
-            .qwen4_exp_architecture()
-            .is_some_and(|architecture| {
-                architecture.linear_attention_output_gate
-                    == crate::qwen3_5_core::configuration::LinearAttentionOutputGate::Sigmoid
-            });
-        if !gates_with_sigmoid {
+        if !self.uses_sigmoid_linear_attention_output_gate() {
             return Ok(self.runtime.apply_compiled_precise_swiglu(
                 &self.compiled_elementwise_graphs,
                 normalized_output,
@@ -600,50 +616,29 @@ impl Qwen3_5ModelBase {
             &[&convolution_output],
             token_count,
         )?;
-        let queries = tensor_slicing::slice_last_dimension(
-            &self.runtime,
+        let queries = self.slice_and_reshape_convolution_heads(
             &convolution_output,
             0,
             linear_key_dimension,
+            token_count,
+            linear_key_head_count,
+            linear_head_dimension,
         )?;
-        let queries = self.runtime.reshape(
-            &queries,
-            &[
-                -1,
-                token_count,
-                linear_key_head_count,
-                linear_head_dimension,
-            ],
-        )?;
-        let keys = tensor_slicing::slice_last_dimension(
-            &self.runtime,
+        let keys = self.slice_and_reshape_convolution_heads(
             &convolution_output,
             linear_key_dimension,
             linear_key_dimension * 2,
+            token_count,
+            linear_key_head_count,
+            linear_head_dimension,
         )?;
-        let keys = self.runtime.reshape(
-            &keys,
-            &[
-                -1,
-                token_count,
-                linear_key_head_count,
-                linear_head_dimension,
-            ],
-        )?;
-        let values = tensor_slicing::slice_last_dimension(
-            &self.runtime,
+        let values = self.slice_and_reshape_convolution_heads(
             &convolution_output,
             linear_key_dimension * 2,
             linear_convolution_dimension,
-        )?;
-        let values = self.runtime.reshape(
-            &values,
-            &[
-                -1,
-                token_count,
-                linear_value_head_count,
-                linear_head_dimension,
-            ],
+            token_count,
+            linear_value_head_count,
+            linear_head_dimension,
         )?;
         // Each scale folds into `fast_rms_norm`'s per-channel weight: one
         // fused launch per tensor replaces the norm kernel plus the separate
@@ -664,29 +659,24 @@ impl Qwen3_5ModelBase {
         )?;
         Ok((queries, keys, values))
     }
-}
 
-pub(super) fn normalize_linear_attention_convolution_weight(
-    runtime: &MlxRuntime,
-    convolution_weight: &MlxArray,
-    output_channel_count: i32,
-    convolution_kernel_width: i32,
-) -> Result<MlxArray, TextExecutionError> {
-    let execution_shape = [output_channel_count, convolution_kernel_width, 1];
-    let published_pytorch_shape = [output_channel_count, 1, convolution_kernel_width];
-    let actual_weight_shape = convolution_weight.shape();
-    if actual_weight_shape == execution_shape {
-        return Ok(convolution_weight.retain()?);
+    fn slice_and_reshape_convolution_heads(
+        &self,
+        convolution_output: &MlxArray,
+        start_channel: i32,
+        end_channel: i32,
+        token_count: i32,
+        head_count: i32,
+        head_dimension: i32,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let sliced = tensor_slicing::slice_last_dimension(
+            &self.runtime,
+            convolution_output,
+            start_channel,
+            end_channel,
+        )?;
+        Ok(self
+            .runtime
+            .reshape(&sliced, &[-1, token_count, head_count, head_dimension])?)
     }
-    if actual_weight_shape == published_pytorch_shape {
-        // MLX stores Conv1d weights as [output, kernel, input]; the published
-        // PyTorch layout is [output, input, kernel]. This axis permutation
-        // preserves every value and restores the layout consumed by both the
-        // standard and fused convolution paths.
-        return Ok(runtime.transpose_axes(convolution_weight, &[0, 2, 1])?);
-    }
-    Err(TextExecutionError::InvalidTensor {
-        tensor_name: "linear_attention.conv1d.weight".to_owned(),
-        description: "convolution weight shape is neither the MLX nor published PyTorch layout",
-    })
 }

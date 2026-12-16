@@ -71,23 +71,16 @@ pub fn qwen3_5_full_attention_step(
         ],
     )?;
 
-    // Qwen's Q projection includes a separate output gate. Sigmoid turns its
-    // numbers into weights between zero and one, then elementwise multiplication
-    // controls how much of each attention-output feature continues onward.
-    // Prefill uses a retained compiled MLX graph for the same sigmoid/multiply
-    // calculation; decode keeps the small direct graph.
-    if is_causal {
-        runtime
-            .apply_compiled_attention_output_gate(
-                compiled_elementwise_graphs,
-                &attention_output,
-                output_gate,
-            )
-            .map_err(MlxRuntimeError::from)
-    } else {
-        let gate_weights = runtime.sigmoid(output_gate)?;
-        Ok(runtime.multiply(&attention_output, &gate_weights)?)
-    }
+    // Qwen's Q projection includes a separate output gate. Use the retained
+    // shapeless compiled sigmoid*multiply graph for both prefill and decode
+    // (#3177), eliminating one launch per full-attention layer on 1-row decode.
+    runtime
+        .apply_compiled_attention_output_gate(
+            compiled_elementwise_graphs,
+            &attention_output,
+            output_gate,
+        )
+        .map_err(MlxRuntimeError::from)
 }
 /// One forward's rotated queries and keys, head-first values, and output gate.
 pub(crate) struct RotatedAttentionInputs {
@@ -286,25 +279,54 @@ impl Qwen3_5ModelBase {
         };
         let rotary_dimension = self.config.rotary_dimension() as i32;
         let rms_norm_epsilon = f32::from_bits(self.config.rms_norm_epsilon_bits());
-        let normalized_queries = self.rms_normalize_attention_tensor(
-            &queries,
-            &full_attention_weights.query_normalization_weight,
-            rms_norm_epsilon,
-        )?;
-        let normalized_keys = self.rms_normalize_attention_tensor(
-            &keys,
-            &full_attention_weights.key_normalization_weight,
-            rms_norm_epsilon,
-        )?;
-        let (transposed_queries, transposed_keys, transposed_values) =
-            self.transpose_attention_heads_forward(&normalized_queries, &normalized_keys, &values)?;
-        let (rotated_queries, rotated_keys) = self.apply_rotary_positional_embedding(
-            &transposed_queries,
-            &transposed_keys,
-            token_position_offsets,
-            rotary_dimension,
-            rope_offset_tokens,
-        )?;
+        let cast_back_to_input_dtype = self.config.qwen4_exp_architecture().is_some();
+        // Single fused Metal kernel for per-head QK RMSNorm + [0,2,1,3]
+        // transpose + NeoX RoPE (#3177); falls back to composed ops for 3D
+        // multimodal M-RoPE, FP32-promoted Qwen3.5 norm weights, or non-standard layouts.
+        let fused_qk = match self.fused_norm_rope_and_gate_kernels.as_ref() {
+            Some(kernels) => kernels.try_qk_norm_rope(
+                &self.runtime,
+                &queries,
+                &keys,
+                &full_attention_weights.query_normalization_weight,
+                &full_attention_weights.key_normalization_weight,
+                token_position_offsets,
+                rotary_dimension,
+                rope_offset_tokens,
+                cast_back_to_input_dtype,
+            )?,
+            None => None,
+        };
+        let (rotated_queries, rotated_keys, transposed_values) =
+            if let Some((rotated_queries, rotated_keys)) = fused_qk {
+                let transposed_values = self.runtime.transpose_axes(&values, &[0, 2, 1, 3])?;
+                (rotated_queries, rotated_keys, transposed_values)
+            } else {
+                let normalized_queries = self.rms_normalize_attention_tensor(
+                    &queries,
+                    &full_attention_weights.query_normalization_weight,
+                    rms_norm_epsilon,
+                )?;
+                let normalized_keys = self.rms_normalize_attention_tensor(
+                    &keys,
+                    &full_attention_weights.key_normalization_weight,
+                    rms_norm_epsilon,
+                )?;
+                let (transposed_queries, transposed_keys, transposed_values) = self
+                    .transpose_attention_heads_forward(
+                        &normalized_queries,
+                        &normalized_keys,
+                        &values,
+                    )?;
+                let (rotated_queries, rotated_keys) = self.apply_rotary_positional_embedding(
+                    &transposed_queries,
+                    &transposed_keys,
+                    token_position_offsets,
+                    rotary_dimension,
+                    rope_offset_tokens,
+                )?;
+                (rotated_queries, rotated_keys, transposed_values)
+            };
         Ok(RotatedAttentionInputs {
             rotated_queries,
             rotated_keys,

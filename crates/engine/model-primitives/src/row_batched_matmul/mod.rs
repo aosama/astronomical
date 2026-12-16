@@ -14,6 +14,8 @@ pub mod register_order_restoration;
 pub mod register_ordered_matmul;
 pub mod register_ordered_plan;
 #[cfg(feature = "direct-mlx")]
+pub mod register_ordered_prefill_matmul;
+#[cfg(feature = "direct-mlx")]
 pub mod row_batched_quantized_matmul;
 
 #[cfg(test)]
@@ -33,6 +35,8 @@ pub use register_ordered_plan::{
     REGISTER_ORDERED_ROWS_PER_DISPATCH, RegisterOrderedFormat, register_ordered_slice_count,
     register_ordered_slice_count_for_format,
 };
+#[cfg(feature = "direct-mlx")]
+pub use register_ordered_prefill_matmul::register_ordered_prefill_matmul;
 #[cfg(feature = "direct-mlx")]
 pub use row_batched_quantized_matmul::{
     RowBatchedMatmulKernels, RowBatchedProjectionError, row_batched_quantized_matmul,

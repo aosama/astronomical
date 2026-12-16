@@ -63,6 +63,7 @@ impl Qwen3_5Model {
             self.weights.raw_hugging_face_norm_offsets_apply(),
             dense_layer_streamer.layer_payload_bytes().len(),
             self.kept_layer_register_order_kernels(),
+            self.base.shared_projection_fusion_policy(),
         )
     }
 
@@ -121,6 +122,7 @@ impl Qwen3_5Model {
                 self.weights.raw_hugging_face_norm_offsets_apply(),
                 pinned_kept_layer_count,
                 self.kept_layer_register_order_kernels(),
+                self.base.shared_projection_fusion_policy(),
             )?,
             None => self.keep_dense_layers_the_governor_has_room_for()?,
         }
@@ -188,6 +190,7 @@ impl Qwen3_5Model {
             self.weights.raw_hugging_face_norm_offsets_apply(),
             kept_layer_count,
             self.kept_layer_register_order_kernels(),
+            self.base.shared_projection_fusion_policy(),
         )?;
         tracing::info!(
             kept_layer_count,

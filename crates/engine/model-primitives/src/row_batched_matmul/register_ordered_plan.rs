@@ -50,30 +50,36 @@ impl RegisterOrderedFormat {
 
 /// Rows one dispatch takes: eight 16-row blocks on the grid's second axis.
 /// TensorFold's figure (`reg_rows`); a prompt chunk with more rows takes
-/// several dispatches, each reading the weight once for its 128 rows.
+/// the direct register-ordered prefill GEMM or MLX's restored GEMM per
+/// [`uses_direct_prefill_matmul`].
 pub const REGISTER_ORDERED_ROWS_PER_DISPATCH: i32 = 128;
-/// The fewest rows for which a pass restores MLX's layout for itself and
-/// multiplies with MLX's own kernel (`restored_layout_matmul`).
-///
-/// A prompt chunk's bits need not match a reply token's, so a chunk is free
-/// to take whichever kernel is fastest, and for many rows that is MLX's on
-/// MLX's layout. Restoring costs one read and one write of the projection,
-/// the same whatever the rows, so it pays once the rows are many. Dense 27B
-/// shapes on MLX 0.32.5, against MLX's layout
-/// (`cargo measure register-order-verdict`, twelve interleaved rounds):
-///
-/// | Rows  | Register-ordered kernel | Restored for the pass |
-/// |-------|-------------------------|-----------------------|
-/// | 256   | +13 to +29%             | +16 to +22%           |
-/// | 512   | +13 to +33%             | +7 to +11%            |
-/// | 1,024 | +12 to +38%             | +4 to +7%             |
-/// | 2,048 | +11 to +38%             | +1 to +4%             |
-pub const FEWEST_ROWS_A_PASS_RESTORES_MLX_LAYOUT_FOR: i32 = 512;
 
-/// Whether a pass of `row_count` rows restores MLX's layout for itself.
+/// Smallest row count at which restoring MLX layout for a narrow-output long-K
+/// projection can amortize the weight restore over the GEMM.
+pub const DIRECT_PREFILL_MINIMUM_RESTORE_ROWS: i32 = 256;
+
+/// Smallest input width (`K`) at which a narrow/square projection (`N <= K`)
+/// benefits from MLX's restored GEMM instead of the direct register-ordered
+/// prefill kernel (avoiding wide-input `group_sums` + long serial K loops).
+pub const DIRECT_PREFILL_MINIMUM_RESTORE_INPUT_WIDTH: i32 = 4096;
+
+/// Whether a multi-row pass (`row_count > REGISTER_ORDERED_ROWS_PER_DISPATCH`)
+/// should run through the direct register-ordered prefill GEMM without
+/// restoring a transient MLX-layout weight copy (`#3177`).
+///
+/// `mlx-performance-profiler` measured the direct prefill GEMM `-0.8%` faster
+/// than restored MLX on wide fused shapes (`34816x5120 M=512`, 12/12 rounds)
+/// and at parity on `17408x5120`, while large narrow-output long-K shapes
+/// (`5120x17408 M=512`) measured `+11%` slower directly.
 #[must_use]
-pub const fn pass_restores_mlx_layout(row_count: i32) -> bool {
-    row_count >= FEWEST_ROWS_A_PASS_RESTORES_MLX_LAYOUT_FOR
+pub const fn uses_direct_prefill_matmul(
+    row_count: i32,
+    output_width: i32,
+    input_width: i32,
+) -> bool {
+    output_width > input_width
+        || row_count < DIRECT_PREFILL_MINIMUM_RESTORE_ROWS
+        || input_width < DIRECT_PREFILL_MINIMUM_RESTORE_INPUT_WIDTH
 }
 
 const ROW_BLOCK_HEIGHT: i32 = 16;
@@ -91,7 +97,12 @@ pub const REGISTER_BLOCK_WORDS: i32 = 256;
 /// and up 4 (4% faster than 2), down 8 (12% faster than 4 at 16 rows),
 /// 12,288 wide 8 (6% faster than 2), 6,144 wide 1 and 1,024 wide 4 (5%
 /// faster than the default 8).
-const MEASURED_SLICE_COUNTS: [(i32, i32, i32); 9] = [
+/// Fused dense 27B shapes (`34816x5120` = `[gate; up]`, `16512x5120` =
+/// `[qkv; z; b; a]`, `14336x5120` = `[q; k; v]`) were swept across `SK = 1,2,4,8`
+/// in `mlx-performance-profiler` (#3177): `SK = 8` beat default splits in 12/12
+/// rounds on all three (`-8.9%` at M=16 / `-4.0%` at M=1 on `34816x5120`,
+/// `-3.9%` / `-4.4%` on `16512x5120`, `-0.5%` at M=16 on `14336x5120`).
+const MEASURED_SLICE_COUNTS: [(i32, i32, i32); 12] = [
     (10240, 5120, 2),
     (6240, 5120, 4),
     (5120, 6144, 4),
@@ -101,6 +112,9 @@ const MEASURED_SLICE_COUNTS: [(i32, i32, i32); 9] = [
     (5120, 17408, 8),
     (6144, 5120, 1),
     (1024, 5120, 4),
+    (34816, 5120, 8),
+    (16512, 5120, 8),
+    (14336, 5120, 8),
 ];
 
 /// The input slices a 4-bit register-ordered weight of this shape always takes.

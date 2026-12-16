@@ -114,6 +114,19 @@ impl Qwen3_5Model {
         }
     }
 
+    /// Early post-tap `async_eval` is only sound when layers build lazily as a
+    /// configured group without an open `InGraphRouteLookup` CPU-stream window
+    /// (which borrows `astro_expert_cache` through a non-`Sync` `RefCell`),
+    /// without `PromptLayer` per-layer memory pacing, and without a
+    /// whole-pass measurement capture.
+    fn allows_early_draft_tap_overlap(&self, submission: LayerSubmission) -> bool {
+        submission == LayerSubmission::ConfiguredGroup
+            && !self.in_graph_table_serving().is_serving_forward()
+            && !self
+                .optional_accelerators
+                .tree_pass_built_whole_for_measurement
+    }
+
     /// Flash-Next captures its single-stream attention hyper-connection output
     /// (`attention_read.block_input`) inside the layer; single-stream models
     /// capture the post-layer hidden states here.
@@ -122,11 +135,21 @@ impl Qwen3_5Model {
         layer_index: usize,
         rope_offset_tokens: i32,
         hidden_states: &MlxArray,
+        submission: LayerSubmission,
     ) {
-        if self.config.qwen4_exp_architecture().is_none() {
-            self.paged_forward_missing_route_collector
-                .draft_tap_capture
-                .keep_layer_rows(layer_index, rope_offset_tokens, hidden_states);
+        if self.config.qwen4_exp_architecture().is_some() {
+            return;
+        }
+        let capture = &self.paged_forward_missing_route_collector.draft_tap_capture;
+        if self.allows_early_draft_tap_overlap(submission) {
+            let _ = capture.keep_layer_rows_and_overlap_taps(
+                &self.runtime,
+                layer_index,
+                rope_offset_tokens,
+                hidden_states,
+            );
+        } else {
+            capture.keep_layer_rows(layer_index, rope_offset_tokens, hidden_states);
         }
     }
     /// Runs one Flash-Next decoder layer with deferred end-of-layer write-back,
@@ -140,6 +163,8 @@ impl Qwen3_5Model {
         layer_group_submission: LayerGroupSubmission,
         step_context: &mut ForwardLayerStepContext<'_>,
     ) -> Result<super::lane_mixing_decoder_layer::FlashNextLaneState, TextExecutionError> {
+        let submission = forward_layer_weights.submission(layer_group_submission);
+        let allow_early_tap_overlap = self.allows_early_draft_tap_overlap(submission);
         let (layer_model_state, qwen4_exp_state) =
             layer_and_qwen4_exp_state(step_context.request_decoder_state, layer_index)?;
         let deferred = self.forward_flash_next_decoder_layer_deferring_write_back(
@@ -157,11 +182,11 @@ impl Qwen3_5Model {
                     boundary_checkpoint_collector: step_context
                         .boundary_checkpoint_collector
                         .as_deref_mut(),
+                    allow_early_tap_overlap,
                 },
                 performance_attribution: step_context.performance_attribution,
             },
         )?;
-        let submission = forward_layer_weights.submission(layer_group_submission);
         let must_materialize = layer_index + 1 == layer_group_submission.decoder_layer_count
             || submission != LayerSubmission::ConfiguredGroup
             || layer_group_submission.is_due();
@@ -228,10 +253,12 @@ impl Qwen3_5Model {
             qwen4_exp_state,
             step_context.performance_attribution,
         )?;
+        let submission = forward_layer_weights.submission(layer_group_submission);
         self.maybe_keep_single_stream_tap_rows(
             layer_index,
             step_context.rope_offset_tokens,
             &updated,
+            submission,
         );
         self.submit_layer_output(
             forward_layer_weights,

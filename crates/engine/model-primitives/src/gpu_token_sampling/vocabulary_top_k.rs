@@ -50,6 +50,17 @@ pub fn vocabulary_top_k(
     Ok(token_ids)
 }
 
+/// Output of `vocabulary_top_k_with_values_and_logsumexp`: the `K` largest-logit
+/// token ids, their float32 logits, their exact full-vocabulary softmax
+/// probabilities (`exp(logit - row_logsumexp)`), and each row's exact float32
+/// `logsumexp` over the entire vocabulary (`#3177`).
+pub struct VocabularyTopKWithLogsumexp {
+    pub token_ids: MlxArray,
+    pub values: MlxArray,
+    pub full_vocabulary_probabilities: MlxArray,
+    pub row_logsumexp: MlxArray,
+}
+
 /// The `kept_count` largest-logit token ids (`uint32`) and their `float32`
 /// logit values for every row of `logits` `[1, rows, vocabulary]`, best first:
 /// `([1, rows, kept_count] uint32, [1, rows, kept_count] float32)`.
@@ -61,6 +72,27 @@ pub fn vocabulary_top_k_with_values(
     logits: &MlxArray,
     kept_count: i32,
 ) -> Result<(MlxArray, MlxArray), TokenSamplingError> {
+    let output = run_vocabulary_top_k(runtime, logits, kept_count, false)?;
+    Ok((output.token_ids, output.values))
+}
+
+/// Single-pass top-k selection fused with exact float32 online `logsumexp`
+/// across the full vocabulary (`#3177`). Avoids allocating and scanning
+/// `[1, rows, vocabulary]` in `softmax_last_axis` and removes `2x take_along_axis`.
+pub fn vocabulary_top_k_with_values_and_logsumexp(
+    runtime: &MlxRuntime,
+    logits: &MlxArray,
+    kept_count: i32,
+) -> Result<VocabularyTopKWithLogsumexp, TokenSamplingError> {
+    run_vocabulary_top_k(runtime, logits, kept_count, true)
+}
+
+fn run_vocabulary_top_k(
+    runtime: &MlxRuntime,
+    logits: &MlxArray,
+    kept_count: i32,
+    need_logsumexp: bool,
+) -> Result<VocabularyTopKWithLogsumexp, TokenSamplingError> {
     let shape = logits.shape();
     if shape.len() != 3 || shape[0] != 1 || !(1..=MAXIMUM_TOP_K).contains(&kept_count) {
         return Err(sampling_failure(
@@ -73,18 +105,33 @@ pub fn vocabulary_top_k_with_values(
             "top-k requires at least one row and vocabulary width >= kept_count",
         ));
     }
+    let need_lse_flag = i32::from(need_logsumexp);
     let chunk_count = chunk_count_for(row_count, vocabulary_size);
     if chunk_count == 1 {
-        return single_pass_top_k(runtime, logits, row_count, kept_count, vocabulary_size);
+        return single_pass_top_k(
+            runtime,
+            logits,
+            row_count,
+            kept_count,
+            vocabulary_size,
+            need_lse_flag,
+        );
     }
     let row_shape = RowShape {
         row_count,
         kept_count,
         vocabulary_size,
         chunk_count,
+        need_lse_flag,
     };
-    let (chunk_values, chunk_ids) = chunk_lists(runtime, logits, &row_shape)?;
-    merged_chunk_lists(runtime, &chunk_values, &chunk_ids, &row_shape)
+    let (chunk_values, chunk_ids, chunk_logsumexp) = chunk_lists(runtime, logits, &row_shape)?;
+    merged_chunk_lists(
+        runtime,
+        &chunk_values,
+        &chunk_ids,
+        &chunk_logsumexp,
+        &row_shape,
+    )
 }
 
 /// The shape one chunked call runs at.
@@ -93,24 +140,27 @@ struct RowShape {
     kept_count: i32,
     vocabulary_size: i32,
     chunk_count: i32,
+    need_lse_flag: i32,
 }
 
 impl RowShape {
-    fn template_arguments(&self) -> [MlxMetalKernelTemplateArgument; 3] {
+    fn template_arguments(&self) -> [MlxMetalKernelTemplateArgument; 4] {
         [
             integer_template_argument("K", self.kept_count),
             integer_template_argument("V", self.vocabulary_size),
             integer_template_argument("C", self.chunk_count),
+            integer_template_argument("NEED_LSE", self.need_lse_flag),
         ]
     }
 }
 
-/// Every chunk's best `K` logits and token ids, [rows, C, K] each.
+/// Every chunk's best `K` logits and token ids (`[rows, C, K]` each) plus each
+/// chunk's float32 `logsumexp` (`[rows, C]`).
 fn chunk_lists(
     runtime: &MlxRuntime,
     logits: &MlxArray,
     row_shape: &RowShape,
-) -> Result<(MlxArray, MlxArray), TokenSamplingError> {
+) -> Result<(MlxArray, MlxArray, MlxArray), TokenSamplingError> {
     // Declared per call: MLX compiles each source once per process.
     let chunk_kernel = declare_metal_kernel(&ASTRO_PRIMITIVE_VOCABULARY_TOP_K_CHUNKS, &[])
         .map_err(sampling_runtime_error)?;
@@ -119,6 +169,7 @@ fn chunk_lists(
         row_shape.chunk_count,
         row_shape.kept_count,
     ];
+    let lse_shape = vec![row_shape.row_count, row_shape.chunk_count];
     let mut outputs = runtime
         .apply_metal_kernel(
             &chunk_kernel,
@@ -126,6 +177,7 @@ fn chunk_lists(
             &[
                 MlxMetalKernelOutput::new(list_shape.clone(), MlxDtype::Float32),
                 MlxMetalKernelOutput::new(list_shape, MlxDtype::UInt32),
+                MlxMetalKernelOutput::new(lse_shape, MlxDtype::Float32),
             ],
             [
                 THREADS_PER_ROW * row_shape.chunk_count,
@@ -137,45 +189,36 @@ fn chunk_lists(
         )
         .map_err(sampling_runtime_error)?
         .into_iter();
-    match (outputs.next(), outputs.next()) {
-        (Some(chunk_values), Some(chunk_ids)) => Ok((chunk_values, chunk_ids)),
+    match (outputs.next(), outputs.next(), outputs.next()) {
+        (Some(chunk_values), Some(chunk_ids), Some(chunk_logsumexp)) => {
+            Ok((chunk_values, chunk_ids, chunk_logsumexp))
+        }
         _ => Err(sampling_failure(
             "the top-k chunk pass returned the wrong outputs",
         )),
     }
 }
 
-/// A row's best `K` token ids and float32 values from its chunks' lists,
-/// `([1, rows, K] uint32, [1, rows, K] float32)`.
+/// A row's best `K` token ids, float32 values, full-vocabulary probabilities,
+/// and exact row `logsumexp` merged from its chunks.
 fn merged_chunk_lists(
     runtime: &MlxRuntime,
     chunk_values: &MlxArray,
     chunk_ids: &MlxArray,
+    chunk_logsumexp: &MlxArray,
     row_shape: &RowShape,
-) -> Result<(MlxArray, MlxArray), TokenSamplingError> {
+) -> Result<VocabularyTopKWithLogsumexp, TokenSamplingError> {
     let merge_kernel = declare_metal_kernel(&ASTRO_PRIMITIVE_VOCABULARY_TOP_K_MERGE, &[])
         .map_err(sampling_runtime_error)?;
-    let output_shape = vec![1, row_shape.row_count, row_shape.kept_count];
-    let mut outputs = runtime
-        .apply_metal_kernel(
-            &merge_kernel,
-            &[chunk_values, chunk_ids],
-            &[
-                MlxMetalKernelOutput::new(output_shape.clone(), MlxDtype::UInt32),
-                MlxMetalKernelOutput::new(output_shape, MlxDtype::Float32),
-            ],
-            [THREADS_PER_ROW, row_shape.row_count, 1],
-            [THREADS_PER_ROW, 1, 1],
-            &row_shape.template_arguments(),
-        )
-        .map_err(sampling_runtime_error)?
-        .into_iter();
-    match (outputs.next(), outputs.next()) {
-        (Some(token_ids), Some(values)) => Ok((token_ids, values)),
-        _ => Err(sampling_failure(
-            "the top-k merge kernel returned the wrong outputs",
-        )),
-    }
+    dispatch_final_top_k_kernel(
+        runtime,
+        &merge_kernel,
+        &[chunk_values, chunk_ids, chunk_logsumexp],
+        row_shape.row_count,
+        row_shape.kept_count,
+        &row_shape.template_arguments(),
+        "the top-k merge kernel returned the wrong outputs",
+    )
 }
 
 /// One launch, one threadgroup a row: what one or two rows run, since a
@@ -187,32 +230,77 @@ fn single_pass_top_k(
     row_count: i32,
     kept_count: i32,
     vocabulary_size: i32,
-) -> Result<(MlxArray, MlxArray), TokenSamplingError> {
+    need_lse_flag: i32,
+) -> Result<VocabularyTopKWithLogsumexp, TokenSamplingError> {
     let kernel = declare_metal_kernel(&ASTRO_PRIMITIVE_VOCABULARY_TOP_K, &[])
         .map_err(sampling_runtime_error)?;
+    dispatch_final_top_k_kernel(
+        runtime,
+        &kernel,
+        &[logits],
+        row_count,
+        kept_count,
+        &[
+            integer_template_argument("K", kept_count),
+            integer_template_argument("V", vocabulary_size),
+            integer_template_argument("NEED_LSE", need_lse_flag),
+        ],
+        "the top-k kernel returned the wrong outputs",
+    )
+}
+
+fn dispatch_final_top_k_kernel(
+    runtime: &MlxRuntime,
+    kernel: &mlx_bridge::MlxMetalKernel,
+    inputs: &[&MlxArray],
+    row_count: i32,
+    kept_count: i32,
+    template_arguments: &[MlxMetalKernelTemplateArgument],
+    error_message: &'static str,
+) -> Result<VocabularyTopKWithLogsumexp, TokenSamplingError> {
     let output_shape = vec![1, row_count, kept_count];
+    let lse_shape = vec![1, row_count, 1];
     let mut outputs = runtime
         .apply_metal_kernel(
-            &kernel,
-            &[logits],
+            kernel,
+            inputs,
             &[
                 MlxMetalKernelOutput::new(output_shape.clone(), MlxDtype::UInt32),
+                MlxMetalKernelOutput::new(output_shape.clone(), MlxDtype::Float32),
                 MlxMetalKernelOutput::new(output_shape, MlxDtype::Float32),
+                MlxMetalKernelOutput::new(lse_shape, MlxDtype::Float32),
             ],
             [THREADS_PER_ROW, row_count, 1],
             [THREADS_PER_ROW, 1, 1],
-            &[
-                integer_template_argument("K", kept_count),
-                integer_template_argument("V", vocabulary_size),
-            ],
+            template_arguments,
         )
         .map_err(sampling_runtime_error)?
         .into_iter();
-    match (outputs.next(), outputs.next()) {
-        (Some(token_ids), Some(values)) => Ok((token_ids, values)),
-        _ => Err(sampling_failure(
-            "the top-k kernel returned the wrong outputs",
-        )),
+    unpack_final_top_k_outputs(&mut outputs, error_message)
+}
+
+fn unpack_final_top_k_outputs(
+    outputs: &mut impl Iterator<Item = MlxArray>,
+    error_message: &'static str,
+) -> Result<VocabularyTopKWithLogsumexp, TokenSamplingError> {
+    match (
+        outputs.next(),
+        outputs.next(),
+        outputs.next(),
+        outputs.next(),
+    ) {
+        (
+            Some(token_ids),
+            Some(values),
+            Some(full_vocabulary_probabilities),
+            Some(row_logsumexp),
+        ) => Ok(VocabularyTopKWithLogsumexp {
+            token_ids,
+            values,
+            full_vocabulary_probabilities,
+            row_logsumexp,
+        }),
+        _ => Err(sampling_failure(error_message)),
     }
 }
 

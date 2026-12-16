@@ -443,6 +443,25 @@ fn read_failure(_mlx_error: mlx_bridge::MlxCError) -> &'static str {
     WEIGHT_READ_FAILURE
 }
 
+/// Extracts a contiguous row slice (`start_row..start_row + row_count`) from a
+/// projection weight as fp16 bits so ANE encoders can read logical slices out
+/// of a fused sibling projection without touching padding rows.
+pub fn weight_rows_as_fp16_bits(
+    runtime: &MlxRuntime,
+    projection: &Qwen3_5DenseProjection,
+    start_row: usize,
+    row_count: usize,
+    input_channels: usize,
+) -> Result<Vec<u16>, &'static str> {
+    let combined = weight_as_fp16_bits(runtime, projection)?;
+    let start = start_row * input_channels;
+    let end = start + row_count * input_channels;
+    combined
+        .get(start..end)
+        .map(<[u16]>::to_vec)
+        .ok_or("fused projection weight did not cover the requested row slice")
+}
+
 /// One decoder layer's whole MLP, read from the model as fp16 when it is compiled.
 struct MlpProgramSource<'model> {
     runtime: &'model MlxRuntime,
@@ -455,12 +474,23 @@ struct MlpProgramSource<'model> {
 impl MlpProgramSource<'_> {
     /// `(gate then up, down)`, the two blocks the encoder takes.
     fn fp16_weights(&self) -> Result<(Vec<u16>, Vec<u16>), &'static str> {
-        let mut gate_and_up =
-            weight_as_fp16_bits(self.runtime, &self.dense_mlp_weights.gate_projection)?;
-        gate_and_up.extend(weight_as_fp16_bits(
-            self.runtime,
-            &self.dense_mlp_weights.up_projection,
-        )?);
+        let gate_and_up = if let Some(fused) = &self.dense_mlp_weights.fused_gate_up_projection {
+            weight_rows_as_fp16_bits(
+                self.runtime,
+                &fused.combined,
+                0,
+                (fused.gate_width + fused.up_width) as usize,
+                self.shape.input_channels(),
+            )?
+        } else {
+            let mut separate =
+                weight_as_fp16_bits(self.runtime, &self.dense_mlp_weights.gate_projection)?;
+            separate.extend(weight_as_fp16_bits(
+                self.runtime,
+                &self.dense_mlp_weights.up_projection,
+            )?);
+            separate
+        };
         let down = weight_as_fp16_bits(self.runtime, &self.dense_mlp_weights.down_projection)?;
         Ok((gate_and_up, down))
     }

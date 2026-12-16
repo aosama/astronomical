@@ -6,10 +6,10 @@
 use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::MlxRuntime;
 
-use super::vocabulary_top_k::MAXIMUM_TOP_K;
+use super::vocabulary_top_k::{MAXIMUM_TOP_K, vocabulary_top_k_with_values_and_logsumexp};
 use super::{
     apply_top_p_mask, sampling_failure, sampling_runtime_error, softmax_last_axis,
-    validate_sampled_logits, vocabulary_top_k,
+    validate_sampled_logits,
 };
 use crate::gpu_token_sampling::TokenSamplingError;
 
@@ -22,11 +22,11 @@ use crate::gpu_token_sampling::TokenSamplingError;
 /// verification compares drafts against exactly this law, so a drafted reply
 /// is distributed as the undrafted one: keep the two in step.
 ///
-/// It runs the law's own steps in the law's own dtype, on the kept tokens
-/// only after the one full-vocabulary softmax the top-p mask reads. The law
-/// as written scatters the masked tokens back over the vocabulary, takes a
-/// second softmax and a second partition there, which cost 6.6 ms for 16
-/// rows of the 27B's 248,320-token vocabulary on an M5 Pro.
+/// For `top_k <= MAXIMUM_TOP_K`, computes the kept tokens and their exact
+/// float32 full-vocabulary probabilities in one fused Metal pass without
+/// allocating `[1, rows, vocabulary]` (`#3177`), then applies top-p masking
+/// and temperature scaling on the `top_k` candidates only. Larger `top_k`
+/// values fall back to full-vocabulary softmax + `argpartition`.
 pub fn sampling_distribution_rows(
     runtime: &MlxRuntime,
     logits: &MlxArray,
@@ -59,34 +59,6 @@ pub fn sampling_distribution_rows(
     Ok((kept.token_ids, probabilities))
 }
 
-/// Each row's `kept_count` largest-logit ids: the one-pass top-k kernel for
-/// the sampler's usual few tokens, MLX's argpartition for a larger top-k.
-fn largest_logit_ids(
-    runtime: &MlxRuntime,
-    logits: &MlxArray,
-    kept_count: i32,
-) -> Result<MlxArray, TokenSamplingError> {
-    if kept_count <= MAXIMUM_TOP_K {
-        return vocabulary_top_k(runtime, logits, kept_count);
-    }
-    let row_count = logits.shape()[1];
-    let partitioned = runtime
-        .argpartition_axis(
-            &runtime.negative(logits).map_err(sampling_runtime_error)?,
-            kept_count - 1,
-            -1,
-        )
-        .map_err(sampling_runtime_error)?;
-    runtime
-        .slice(
-            &partitioned,
-            &[0, 0, 0],
-            &[1, row_count, kept_count],
-            &[1, 1, 1],
-        )
-        .map_err(sampling_runtime_error)
-}
-
 /// One row's `top_k` most likely tokens, chosen as the law chooses them.
 struct KeptTopK {
     token_ids: MlxArray,
@@ -95,13 +67,64 @@ struct KeptTopK {
     full_vocabulary_probabilities: MlxArray,
 }
 
+/// Each row's `kept_count` largest-logit ids, logits, and exact full-vocabulary
+/// softmax probabilities. For `kept_count <= MAXIMUM_TOP_K`, uses the fused
+/// single-pass top-k + online `logsumexp` kernel (`#3177`), avoiding both the
+/// `[1, rows, vocabulary]` `softmax_last_axis` allocation/scan and `2x
+/// take_along_axis`. Larger `top_k` values fall back to MLX's `argpartition`.
 fn kept_top_k(
     runtime: &MlxRuntime,
     logits: &MlxArray,
     kept_count: i32,
 ) -> Result<KeptTopK, TokenSamplingError> {
+    if kept_count <= MAXIMUM_TOP_K {
+        return kept_top_k_fused(runtime, logits, kept_count);
+    }
+    kept_top_k_partitioned(runtime, logits, kept_count)
+}
+
+fn kept_top_k_fused(
+    runtime: &MlxRuntime,
+    logits: &MlxArray,
+    kept_count: i32,
+) -> Result<KeptTopK, TokenSamplingError> {
+    let fused = vocabulary_top_k_with_values_and_logsumexp(runtime, logits, kept_count)?;
+    let kept_logits = if logits.dtype() == MlxDtype::Float32 {
+        fused.values
+    } else {
+        runtime
+            .astype(&fused.values, logits.dtype())
+            .map_err(sampling_runtime_error)?
+    };
+    Ok(KeptTopK {
+        token_ids: fused.token_ids,
+        logits: kept_logits,
+        full_vocabulary_probabilities: fused.full_vocabulary_probabilities,
+    })
+}
+
+fn kept_top_k_partitioned(
+    runtime: &MlxRuntime,
+    logits: &MlxArray,
+    kept_count: i32,
+) -> Result<KeptTopK, TokenSamplingError> {
     let probabilities = softmax_last_axis(runtime, logits)?;
-    let token_ids = largest_logit_ids(runtime, logits, kept_count)?;
+    let row_count = logits.shape()[1];
+    let partitioned = runtime
+        .argpartition_axis(
+            &runtime.negative(logits).map_err(sampling_runtime_error)?,
+            kept_count - 1,
+            -1,
+        )
+        .map_err(sampling_runtime_error)?;
+    let token_ids = runtime
+        .slice(
+            &partitioned,
+            &[0, 0, 0],
+            &[1, row_count, kept_count],
+            &[1, 1, 1],
+        )
+        .map_err(sampling_runtime_error)?;
     Ok(KeptTopK {
         logits: runtime
             .take_along_axis(logits, &token_ids, -1)

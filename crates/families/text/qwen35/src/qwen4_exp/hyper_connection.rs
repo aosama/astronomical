@@ -560,9 +560,8 @@ impl Qwen3_5ModelBase {
     /// materialized decoder layer, dropping shard-map and replaced handles so
     /// the original weights are freed immediately.
     pub fn fuse_shared_input_projections(&mut self) -> FusedProjectionCounts {
-        let allow_attention_fusion = self.layer_additions.borrow().is_none();
-        let allow_linear_output_gate_fusion =
-            allow_attention_fusion && self.optional_accelerators.output_gate_engine.is_none();
+        let (allow_attention_fusion, allow_linear_output_gate_fusion) =
+            self.shared_projection_fusion_policy();
         // Drop shard-map tensor references first so replacing constituent
         // projections with `FusedIntoParent` releases their original bytes
         // immediately rather than keeping both copies resident (same reason
@@ -576,14 +575,7 @@ impl Qwen3_5ModelBase {
                 allow_attention_fusion,
                 allow_linear_output_gate_fusion,
             ) {
-                Ok(layer_counts) => {
-                    total.hyper_connections += layer_counts.hyper_connections;
-                    total.linear_attention_layers += layer_counts.linear_attention_layers;
-                    total.full_attention_layers += layer_counts.full_attention_layers;
-                    total.added_padding_bytes = total
-                        .added_padding_bytes
-                        .saturating_add(layer_counts.added_padding_bytes);
-                }
+                Ok(layer_counts) => total.add_assign(layer_counts),
                 Err(fusion_error) => {
                     tracing::warn!(%fusion_error, "skipping shared-input projection fusion for layer");
                 }

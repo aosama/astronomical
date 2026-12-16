@@ -286,6 +286,29 @@ impl<Model, RequestExtension, Artifact: TextServingArtifact>
             bytes_freed: clear_outcome.bytes_freed,
         }))
     }
+
+    /// Runs a minimal 1-element GPU operation when a model is loaded and no
+    /// request is active, keeping Apple Silicon AGX clocks and the Metal
+    /// command queue warm across brief interactive pauses between replies.
+    pub fn pulse_agx_residency(&self)
+    where
+        Model: TextServingModel,
+    {
+        if self.active_request.is_some() {
+            return;
+        }
+        let Some(model) = self.model.as_ref() else {
+            return;
+        };
+        let Ok(zero_scalar) = mlx_bridge::MlxArray::from_f32(&[0.0], &[1]) else {
+            return;
+        };
+        let runtime = model.runtime();
+        let Ok(touched) = runtime.add(&zero_scalar, &zero_scalar) else {
+            return;
+        };
+        let _ = runtime.evaluate_arrays(&[&touched]);
+    }
 }
 
 #[cfg(test)]

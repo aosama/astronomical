@@ -74,6 +74,7 @@ pub mod mlx_buffer_cache_reply_record;
 // tests own it without the graphics-processor runtime.
 #[cfg(any(feature = "direct-mlx", test))]
 pub mod reply_expert_route_record;
+pub mod vm_pressure;
 #[cfg(feature = "direct-mlx")]
 pub use reply_expert_route_record::SessionExpertRouteSample;
 // The telemetry and ceiling-utilization records are plain values, so they
@@ -138,3 +139,4 @@ pub use memory_policy::serving_ceiling::{
 };
 pub use memory_policy::utilization::MemoryCeilingUtilization;
 pub use memory_policy::vocabulary::MemoryBoundary;
+pub use vm_pressure::{VmPressureLevel, read_system_vm_pressure_level};

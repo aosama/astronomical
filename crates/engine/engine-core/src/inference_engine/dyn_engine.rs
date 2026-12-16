@@ -65,6 +65,8 @@ pub trait DynInferenceEngine<Request>: Send {
         &mut self,
     ) -> EngineFuture<'_, Option<NeuralEnginePrefillStatus>>;
 
+    fn pulse_agx_residency_boxed(&mut self) -> EngineFuture<'_, ()>;
+
     fn collect_astro_ssd_prompt_cache_stats_boxed(&self) -> EngineFuture<'_, Option<WorkerEvent>>;
 
     fn clear_astro_ssd_prompt_cache_boxed(
@@ -136,6 +138,10 @@ where
         &mut self,
     ) -> EngineFuture<'_, Option<NeuralEnginePrefillStatus>> {
         Box::pin(self.advance_neural_engine_preparation())
+    }
+
+    fn pulse_agx_residency_boxed(&mut self) -> EngineFuture<'_, ()> {
+        Box::pin(self.pulse_agx_residency())
     }
 
     fn collect_astro_ssd_prompt_cache_stats_boxed(&self) -> EngineFuture<'_, Option<WorkerEvent>> {
@@ -225,6 +231,12 @@ where
     ) -> impl Future<Output = Result<Option<NeuralEnginePrefillStatus>, InferenceEngineError>> + Send
     {
         self.as_mut().advance_neural_engine_preparation_boxed()
+    }
+
+    fn pulse_agx_residency(
+        &mut self,
+    ) -> impl Future<Output = Result<(), InferenceEngineError>> + Send {
+        self.as_mut().pulse_agx_residency_boxed()
     }
 
     fn collect_astro_ssd_prompt_cache_stats(

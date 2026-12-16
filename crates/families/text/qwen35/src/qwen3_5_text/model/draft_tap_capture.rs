@@ -16,6 +16,7 @@
 use std::cell::RefCell;
 
 use mlx_bridge::MlxArray;
+use runtime_integration::MlxRuntime;
 
 /// The taps asked of the forward in progress, and the rows kept so far.
 #[derive(Debug, Default)]
@@ -28,6 +29,9 @@ pub struct DraftTapCapture {
 struct RequestedTaps {
     /// The layers whose output rows are kept, in the drafter's order.
     tap_layer_ids: Vec<i32>,
+    /// Highest requested tap layer index; once this layer records rows for a
+    /// span, every tap for that span is already in the MLX graph.
+    highest_tap_layer_id: Option<usize>,
     /// The most rows kept a tap; older spans give way to newer ones.
     row_limit: usize,
     /// For each requested layer, its kept spans in position order.
@@ -58,8 +62,13 @@ impl DraftTapCapture {
     pub fn begin(&self, tap_layer_ids: &[i32], row_limit: usize) {
         let mut kept_spans_by_tap = Vec::new();
         kept_spans_by_tap.resize_with(tap_layer_ids.len(), Vec::new);
+        let highest_tap_layer_id = tap_layer_ids
+            .iter()
+            .filter_map(|&layer_id| usize::try_from(layer_id).ok())
+            .max();
         *self.requested.borrow_mut() = Some(RequestedTaps {
             tap_layer_ids: tap_layer_ids.to_vec(),
+            highest_tap_layer_id,
             row_limit: row_limit.max(1),
             kept_spans_by_tap,
         });
@@ -97,6 +106,43 @@ impl DraftTapCapture {
             });
             drop_spans_beyond_the_row_limit(kept_spans, row_limit);
         }
+    }
+
+    /// Keeps `layer_rows` and, once the highest requested tap layer has
+    /// recorded rows for `first_position` across all taps, kicks off an
+    /// asynchronous MLX evaluation of the captured tap tensors so GPU
+    /// materialization overlaps encoding of the remaining target layers and
+    /// `lm_head`. Returns `true` when early evaluation was triggered.
+    pub fn keep_layer_rows_and_overlap_taps(
+        &self,
+        runtime: &MlxRuntime,
+        layer_index: usize,
+        first_position: i32,
+        layer_rows: &MlxArray,
+    ) -> bool {
+        self.keep_layer_rows(layer_index, first_position, layer_rows);
+        let requested = self.requested.borrow();
+        let Some(requested_taps) = requested.as_ref() else {
+            return false;
+        };
+        if requested_taps.highest_tap_layer_id != Some(layer_index)
+            || requested_taps.kept_spans_by_tap.is_empty()
+        {
+            return false;
+        }
+        let mut tap_arrays = Vec::with_capacity(requested_taps.kept_spans_by_tap.len());
+        for kept_spans in &requested_taps.kept_spans_by_tap {
+            let Some(latest_span) = kept_spans.last() else {
+                return false;
+            };
+            if latest_span.first_position != first_position {
+                return false;
+            }
+            tap_arrays.push(&latest_span.rows);
+        }
+        // Best-effort overlap: a failed async kick leaves the lazy graph intact
+        // so the target forward still completes normally.
+        runtime.async_eval_arrays(&tap_arrays).is_ok()
     }
 
     /// Ends the request and returns what was kept; `None` when no taps

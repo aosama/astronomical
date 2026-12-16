@@ -318,12 +318,38 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 active_request = self
                     .serve_idle_command(worker_command, &mut event_writer)
                     .await?;
-                self.has_request_run_since_settling |= active_request.is_some();
+                self.record_idle_command_outcome(&active_request);
                 continue;
             };
             active_request = self
                 .serve_active_request(current_request, &mut command_reader, &mut event_writer)
                 .await?;
+            self.record_active_request_step_outcome(&active_request);
+        }
+    }
+
+    fn record_idle_command_outcome(
+        &mut self,
+        active_request: &Option<ActiveWorkerRequest<RequestOutputOf<Engines>>>,
+    ) {
+        self.has_request_run_since_settling |= active_request.is_some();
+        if matches!(active_request, Some(ActiveWorkerRequest::Autoregressive(_))) {
+            self.agx_residency_keep_alive
+                .record_activity(tokio::time::Instant::now());
+        } else if !matches!(self.loaded_runtime, Some(LoadedRuntime::Autoregressive(_))) {
+            self.agx_residency_keep_alive.clear();
+        }
+    }
+
+    fn record_active_request_step_outcome(
+        &mut self,
+        active_request: &Option<ActiveWorkerRequest<RequestOutputOf<Engines>>>,
+    ) {
+        if active_request.is_none()
+            && matches!(self.loaded_runtime, Some(LoadedRuntime::Autoregressive(_)))
+        {
+            self.agx_residency_keep_alive
+                .record_activity(tokio::time::Instant::now());
         }
     }
 

@@ -151,17 +151,26 @@ fn attention_dtypes(
 > {
     Ok(match attention_weights {
         Qwen3_5AttentionWeights::Linear(linear_attention_weights) => {
+            let input_qkv_projection = linear_attention_weights
+                .fused_input_projections
+                .as_ref()
+                .map_or(
+                    &linear_attention_weights.input_queries_keys_values_projection,
+                    |fused| &fused.combined,
+                );
+            let output_gate_projection = linear_attention_weights
+                .fused_input_projections
+                .as_ref()
+                .map_or(&linear_attention_weights.output_gate_projection, |fused| {
+                    &fused.combined
+                });
             linear_attention_dtypes(&LinearAttentionDtypeFlow {
                 normalized_input_dtype,
                 invariant_scale_dtype,
-                input_queries_keys_values_projection: dense_contract(
-                    &linear_attention_weights.input_queries_keys_values_projection,
-                ),
+                input_queries_keys_values_projection: dense_contract(input_qkv_projection),
                 convolution_weight_dtype: linear_attention_weights.convolution_weight.dtype(),
                 normalization_weight_dtype: linear_attention_weights.normalization_weight.dtype(),
-                output_gate_projection: dense_contract(
-                    &linear_attention_weights.output_gate_projection,
-                ),
+                output_gate_projection: dense_contract(output_gate_projection),
                 output_projection: dense_contract(&linear_attention_weights.output_projection),
             })?
         }
@@ -208,15 +217,33 @@ fn full_attention_dtype_flow(
     full_attention_weights: &crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights,
     norm_output_dtype: Option<mlx_bridge::MlxDtype>,
 ) -> FullAttentionDtypeFlow {
+    let query_projection = full_attention_weights
+        .fused_qkv_projection
+        .as_ref()
+        .map_or(&full_attention_weights.query_projection, |fused| {
+            &fused.combined
+        });
+    let key_projection = full_attention_weights
+        .fused_qkv_projection
+        .as_ref()
+        .map_or(&full_attention_weights.key_projection, |fused| {
+            &fused.combined
+        });
+    let value_projection = full_attention_weights
+        .fused_qkv_projection
+        .as_ref()
+        .map_or(&full_attention_weights.value_projection, |fused| {
+            &fused.combined
+        });
     FullAttentionDtypeFlow {
         normalized_input_dtype,
-        query_projection: dense_contract(&full_attention_weights.query_projection),
+        query_projection: dense_contract(query_projection),
         query_normalization_weight_dtype: norm_output_dtype
             .unwrap_or(full_attention_weights.query_normalization_weight.dtype()),
-        key_projection: dense_contract(&full_attention_weights.key_projection),
+        key_projection: dense_contract(key_projection),
         key_normalization_weight_dtype: norm_output_dtype
             .unwrap_or(full_attention_weights.key_normalization_weight.dtype()),
-        value_projection: dense_contract(&full_attention_weights.value_projection),
+        value_projection: dense_contract(value_projection),
         output_projection: dense_contract(&full_attention_weights.output_projection),
     }
 }
@@ -230,10 +257,18 @@ fn feed_forward_output_dtype(
 ) -> Result<mlx_bridge::MlxDtype, TextExecutionError> {
     Ok(match mlp_weights {
         Qwen3_5DecoderFeedForwardWeights::Dense(dense_mlp_weights) => {
+            let gate_projection = dense_mlp_weights
+                .fused_gate_up_projection
+                .as_ref()
+                .map_or(&dense_mlp_weights.gate_projection, |fused| &fused.combined);
+            let up_projection = dense_mlp_weights
+                .fused_gate_up_projection
+                .as_ref()
+                .map_or(&dense_mlp_weights.up_projection, |fused| &fused.combined);
             dense_mlp_output_dtype(&DenseMlpDtypeFlow {
                 normalized_attention_dtype,
-                gate_projection: dense_contract(&dense_mlp_weights.gate_projection),
-                up_projection: dense_contract(&dense_mlp_weights.up_projection),
+                gate_projection: dense_contract(gate_projection),
+                up_projection: dense_contract(up_projection),
                 down_projection: dense_contract(&dense_mlp_weights.down_projection),
             })?
         }
