@@ -10,8 +10,9 @@ use serial_test::file_serial;
 
 use super::gated_delta_tree::TreeRowChains;
 use super::row_exact_tree_attention::{
-    RowExactTreeAttentionInputs, chunk_key_count_for_token_position, chunk_key_counts_for_rows,
-    fits_attention_shape, row_exact_tree_attention_accepts,
+    RowExactTreeAttentionInputs, RowExactTreeAttentionKernels, chunk_key_count_for_token_position,
+    chunk_key_counts_for_rows, fits_attention_shape, launched_row_exact_tree_attention,
+    row_exact_tree_attention_accepts,
 };
 
 const HEAD_SIZE: i32 = 256;
@@ -231,25 +232,115 @@ fn should_not_fit_another_head_size_group_or_an_uneven_grouping() {
 }
 
 #[test]
-fn should_use_256_keys_at_every_token_position() {
+fn should_scale_chunk_width_with_token_position() {
     assert_eq!(chunk_key_count_for_token_position(0), 256);
     assert_eq!(chunk_key_count_for_token_position(8_191), 256);
-    assert_eq!(chunk_key_count_for_token_position(8_192), 256);
-    assert_eq!(chunk_key_count_for_token_position(61_440), 256);
+    assert_eq!(chunk_key_count_for_token_position(8_192), 512);
+    assert_eq!(chunk_key_count_for_token_position(16_383), 512);
+    assert_eq!(chunk_key_count_for_token_position(16_384), 1_024);
+    assert_eq!(chunk_key_count_for_token_position(61_440), 1_024);
 }
 
-/// A one-token step and every row of a tree, including one that crosses
-/// 8,192, take the same served width.
+/// A one-token step and every row of a tree, including trees straddling 8,192
+/// or 16,384, take the exact width of their own token position.
 #[test]
 fn should_give_each_tree_row_the_width_of_its_own_token() {
-    let widths = chunk_key_counts_for_rows(8_190, &[1, 2, 3]);
-    assert_eq!(widths, vec![256, 256, 256]);
+    assert_eq!(
+        chunk_key_counts_for_rows(8_190, &[1, 2, 3]),
+        vec![256, 256, 512]
+    );
+    assert_eq!(
+        chunk_key_counts_for_rows(16_382, &[1, 2, 3]),
+        vec![512, 512, 1_024]
+    );
     assert_eq!(chunk_key_counts_for_rows(2_048, &[1, 16]), vec![256, 256]);
-    assert_eq!(chunk_key_counts_for_rows(61_440, &[1, 16]), vec![256, 256]);
-    assert_eq!(chunk_key_counts_for_rows(8_192, &[1]), vec![256]);
+    assert_eq!(
+        chunk_key_counts_for_rows(61_440, &[1, 16]),
+        vec![1_024, 1_024]
+    );
+    assert_eq!(chunk_key_counts_for_rows(8_192, &[1]), vec![512]);
     assert_eq!(chunk_key_counts_for_rows(8_191, &[1]), vec![256]);
     assert_eq!(
         chunk_key_counts_for_rows(8_192, &[1])[0],
         chunk_key_counts_for_rows(8_190, &[1, 2, 3])[2]
     );
+    assert_eq!(
+        chunk_key_counts_for_rows(8_190, &[1, 3, 2, 3]),
+        vec![256, 512, 256, 512]
+    );
+    assert_eq!(
+        chunk_key_counts_for_rows(16_384, &[1])[0],
+        chunk_key_counts_for_rows(16_382, &[1, 2, 3])[2]
+    );
+}
+
+#[test]
+#[file_serial]
+fn should_accept_zero_context_and_reject_invalid_batch_context_and_launch_parameters() {
+    let runtime = test_runtime();
+    let kernels = RowExactTreeAttentionKernels::declare().expect("kernels declare");
+    let batch_two_queries = runtime
+        .zeros(&[2, 24, 1, 256], MlxDtype::BFloat16)
+        .expect("batch-2 queries");
+    let single_queries = runtime
+        .zeros(&[1, 24, 1, 256], MlxDtype::BFloat16)
+        .expect("batch-1 queries");
+    let slab = runtime
+        .zeros(&[1, 4, 16, 256], MlxDtype::BFloat16)
+        .expect("slab");
+    let chains = TreeRowChains::from_parent_rows(&[None])
+        .upload(&runtime)
+        .expect("chains");
+
+    let zero_context = RowExactTreeAttentionInputs {
+        queries: &single_queries,
+        key_slab: &slab,
+        value_slab: &slab,
+        context_length: 0,
+        row_chains: &chains,
+        scale: 0.0625,
+    };
+    assert!(row_exact_tree_attention_accepts(&zero_context));
+
+    // Negative: non-unit batch, negative context, and overflowing context + rows.
+    for (queries, context_length) in [
+        (&batch_two_queries, 8),
+        (&single_queries, -1),
+        (&single_queries, i32::MAX),
+    ] {
+        assert!(!row_exact_tree_attention_accepts(
+            &RowExactTreeAttentionInputs {
+                queries,
+                key_slab: &slab,
+                value_slab: &slab,
+                context_length,
+                row_chains: &chains,
+                scale: 0.0625,
+            }
+        ));
+    }
+
+    // Negative launch arguments: invalid chunk_key_count, prefix_tile_keys, and
+    // non-dividing query_tiles_per_threadgroup.
+    for (chunk_keys, tiles_per_group, prefix_keys) in [
+        (0, 0, 64),
+        (-256, 0, 64),
+        (32, 0, 64),
+        (256, 0, 32),
+        (256, 0, 128),
+        (256, 2, 64),
+    ] {
+        assert!(
+            launched_row_exact_tree_attention(
+                &runtime,
+                &kernels,
+                &zero_context,
+                chunk_keys,
+                tiles_per_group,
+                prefix_keys,
+            )
+            .is_err(),
+            "chunk={chunk_keys} tiles={tiles_per_group} prefix={prefix_keys} must be rejected"
+        );
+    }
 }

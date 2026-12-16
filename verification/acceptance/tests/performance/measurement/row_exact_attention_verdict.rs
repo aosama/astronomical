@@ -4,8 +4,8 @@
 //! One sitting covers a reply token, an 8-row tree and a 16-row tree after
 //! 2,048, 8,192, 20,480 and 61,440 stored keys. The 8-row cell leaves MLX's
 //! mask off, so its baseline is the fused unmasked call. The same sitting
-//! races the position-keyed chunk width (128 keys before position 8,192,
-//! 512 from there on) against a fixed 256. Sixteen layers' worth of distinct
+//! races the position-keyed chunk width (256 keys before position 8,192,
+//! 512 from 8,192 to 16,383, and 1,024 from 16,384 on) against a fixed 256. Sixteen layers' worth of distinct
 //! key and value slabs a job. Twelve rounds with the order flipped every
 //! round; "faster" or "slower" only when the interval for the median
 //! difference excludes zero.
@@ -31,9 +31,8 @@ const KEY_VALUE_HEAD_COUNT: i32 = 4;
 const HEAD_SIZE: i32 = 256;
 const ATTENTION_LAYER_COUNT: usize = 16;
 const TREE_ROW_COUNT: i32 = 16;
-/// Stored keys before the tree. The position rule (128 before 8,192, 512
-/// from there on) lost this sitting: it slowed the one-token step at
-/// 20,480 keys. The served width is 256, which this race compares.
+/// Stored keys before the tree, covering all three position-keyed chunk width
+/// tiers (256, 512, and 1,024) raced against fixed 256 and MLX.
 const STORED_KEY_COUNTS: [i32; 4] = [2_048, 8_192, 20_480, 61_440];
 const VERDICT_ROW_COUNTS: [i32; 3] = [1, 8, 16];
 /// The fixed width the position rule is raced against in this sitting.
@@ -217,13 +216,10 @@ fn shared_position_width(context_length: i32, row_count: i32) -> i32 {
     anchor
 }
 
-/// A 1,024-key chunk against today's 256, at the lengths that decide it.
-///
-/// On this shape a 1,024-key chunk was faster for an 8-row and a 16-row
-/// tree at 20,480 and 61,440 keys, and slower at 2,048 and 8,192. A one-row
-/// step was slower at every length through 20,480 and tied at 61,440, so
-/// the wider chunk is not the default: a tree and its one-row step have to
-/// use the same chunk width or their bits diverge.
+/// Races a 1,024-key chunk against fixed 256-key chunks across 2,048 to 61,440
+/// keys (issue #2917): on the split zero-SRAM shared-prefix kernel, 1,024-key
+/// chunks beat 256 across 1, 8, and 16 rows from 16,384 keys upward while 256
+/// stays faster at 2,048 keys.
 #[test]
 #[ignore = "performance measurement on the GPU; run through cargo measure row-exact-attention-verdict"]
 #[serial]
@@ -262,8 +258,7 @@ fn should_race_a_1024_key_chunk_at_the_lengths_that_decided_it() {
     }
 }
 
-/// One candidate against today's launch: every query tile in one
-/// threadgroup, 256 keys a chunk, the tree mask applied.
+/// One candidate raced against a fixed 256-key chunk baseline.
 #[derive(Clone, Copy)]
 struct LaunchCandidate {
     file_label: &'static str,
@@ -352,7 +347,7 @@ fn compare_cell(
     .expect("the two attentions are compared")
 }
 
-/// Today's launch against `candidate` over the same slabs.
+/// Fixed 256-key chunk baseline against `candidate` over the same slabs.
 fn compare_launch(
     (runtime, kernels, random_key): (&MlxRuntime, &RowExactTreeAttentionKernels, &MlxArray),
     (layers, context_length, row_count): (&[AttentionLayer], i32, i32),
