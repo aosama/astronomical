@@ -372,103 +372,179 @@ fn should_match_composed_gdn_rms_norm_and_swiglu_or_sigmoid_output_gate() {
     let recurrent_key = runtime.random_key(3_178).expect("rec key");
     let gate_key = runtime.random_key(3_179).expect("gate key");
     let norm_key = runtime.random_key(3_180).expect("norm key");
-    let token_count = 16;
+    let token_count = 1;
     let value_heads = 32;
     let head_dim = 128;
     let rms_norm_epsilon = 1e-6_f32;
     let kernels = FusedNormRopeAndGateKernels::declare(&runtime, rms_norm_epsilon, 10_000_000.0)
         .expect("declare kernels");
-    let recurrent_output = runtime
-        .random_normal(
-            &[1, token_count, value_heads, head_dim],
-            MlxDtype::BFloat16,
-            0.0,
-            1.0,
-            &recurrent_key,
-        )
-        .expect("recurrent_output");
-    let output_gate = runtime
-        .random_normal(
-            &[1, token_count, value_heads, head_dim],
-            MlxDtype::BFloat16,
-            0.0,
-            1.0,
-            &gate_key,
-        )
-        .expect("output_gate");
-    let norm_weight = runtime
-        .random_normal(&[head_dim], MlxDtype::BFloat16, 1.0, 0.2, &norm_key)
-        .expect("norm_weight");
 
-    let normalized_f32 = runtime
-        .astype(
-            &runtime
-                .rms_norm(&recurrent_output, &norm_weight, rms_norm_epsilon)
-                .expect("norm"),
-            MlxDtype::Float32,
-        )
-        .expect("norm f32");
-    let gate_f32 = runtime
-        .astype(&output_gate, MlxDtype::Float32)
-        .expect("gate f32");
-    let sigmoid_gate = runtime.sigmoid(&gate_f32).expect("sigmoid");
-    let silu_gate = runtime.multiply(&gate_f32, &sigmoid_gate).expect("silu");
+    for (activation_dtype, max_relative_tolerance) in [
+        (MlxDtype::BFloat16, 2e-2_f32),
+        (MlxDtype::Float16, 5e-3_f32),
+        (MlxDtype::Float32, 1e-5_f32),
+    ] {
+        let recurrent_output = runtime
+            .random_normal(
+                &[1, token_count, value_heads, head_dim],
+                activation_dtype,
+                0.0,
+                1.0,
+                &recurrent_key,
+            )
+            .expect("recurrent_output");
+        let output_gate = runtime
+            .random_normal(
+                &[1, token_count, value_heads, head_dim],
+                activation_dtype,
+                0.0,
+                1.0,
+                &gate_key,
+            )
+            .expect("output_gate");
+        let norm_weight = runtime
+            .random_normal(&[head_dim], activation_dtype, 1.0, 0.2, &norm_key)
+            .expect("norm_weight");
 
-    for (use_sigmoid_gate, expected_gate) in [(false, &silu_gate), (true, &sigmoid_gate)] {
-        let expected_flat = runtime
-            .reshape(
+        let normalized_f32 = runtime
+            .astype(
                 &runtime
-                    .astype(
-                        &runtime
-                            .multiply(&normalized_f32, expected_gate)
-                            .expect("mul"),
-                        MlxDtype::BFloat16,
-                    )
-                    .expect("bf16"),
-                &[1, token_count, value_heads * head_dim],
+                    .rms_norm(&recurrent_output, &norm_weight, rms_norm_epsilon)
+                    .expect("norm"),
+                MlxDtype::Float32,
             )
-            .expect("reshape");
-        let actual_flat = kernels
-            .try_rms_norm_gated_output(
-                &runtime,
-                &recurrent_output,
-                &output_gate,
-                &norm_weight,
-                use_sigmoid_gate,
+            .expect("norm f32");
+        let gate_f32 = runtime
+            .astype(&output_gate, MlxDtype::Float32)
+            .expect("gate f32");
+        let sigmoid_gate = runtime.sigmoid(&gate_f32).expect("sigmoid");
+        let silu_gate = runtime.multiply(&gate_f32, &sigmoid_gate).expect("silu");
+
+        for (uses_sigmoid_gate, expected_gate) in [(false, &silu_gate), (true, &sigmoid_gate)] {
+            let expected_flat = runtime
+                .reshape(
+                    &runtime
+                        .astype(
+                            &runtime
+                                .multiply(&normalized_f32, expected_gate)
+                                .expect("mul"),
+                            activation_dtype,
+                        )
+                        .expect("cast"),
+                    &[1, token_count, value_heads * head_dim],
+                )
+                .expect("reshape");
+            let actual_flat = kernels
+                .try_rms_norm_gated_output(
+                    &runtime,
+                    &recurrent_output,
+                    &output_gate,
+                    &norm_weight,
+                    uses_sigmoid_gate,
+                )
+                .expect("fused gdn")
+                .expect("eligible");
+            assert_eq!(actual_flat.shape(), expected_flat.shape());
+            let (abs_diff, rel_diff) = max_abs_diff(&runtime, &actual_flat, &expected_flat);
+            assert!(
+                rel_diff < max_relative_tolerance,
+                "gdn dtype={activation_dtype:?} sigmoid={uses_sigmoid_gate}: abs={abs_diff} rel={rel_diff}"
+            );
+        }
+    }
+}
+
+#[test]
+#[file_serial]
+fn should_reject_ineligible_gdn_rms_norm_gated_output_inputs() {
+    let runtime = test_runtime();
+    let value_heads = 32;
+    let head_dim = 128;
+    let kernels =
+        FusedNormRopeAndGateKernels::declare(&runtime, 1e-6_f32, 10_000_000.0).expect("declare");
+    let valid_recurrent = runtime
+        .zeros(&[1, 1, value_heads, head_dim], MlxDtype::BFloat16)
+        .expect("valid recurrent");
+    let valid_weight = runtime
+        .ones(&[head_dim], MlxDtype::BFloat16)
+        .expect("valid norm weight");
+
+    // Exact boundary: T = 0, T = 2 (just above T = 1), and T = 16 defer to composed path.
+    for rejected_token_count in [0, 2, 16] {
+        let tensor = runtime
+            .zeros(
+                &[1, rejected_token_count, value_heads, head_dim],
+                MlxDtype::BFloat16,
             )
-            .expect("fused gdn")
-            .expect("eligible");
-        assert_eq!(actual_flat.shape(), expected_flat.shape());
-        let (abs_diff, rel_diff) = max_abs_diff(&runtime, &actual_flat, &expected_flat);
+            .expect("token count tensor");
         assert!(
-            rel_diff < 2e-2,
-            "gdn sigmoid={use_sigmoid_gate}: abs={abs_diff} rel={rel_diff}"
+            kernels
+                .try_rms_norm_gated_output(&runtime, &tensor, &tensor, &valid_weight, false)
+                .expect("token count check")
+                .is_none(),
+            "T={rejected_token_count} must fall back"
         );
     }
 
-    // Negative: mismatched norm weight dtype or batch != 1 falls back cleanly.
-    let fp32_norm_weight = runtime
-        .astype(&norm_weight, MlxDtype::Float32)
-        .expect("fp32 norm");
-    assert!(
-        kernels
-            .try_rms_norm_gated_output(
-                &runtime,
-                &recurrent_output,
-                &output_gate,
-                &fp32_norm_weight,
-                false,
-            )
-            .expect("mixed dtype")
-            .is_none()
-    );
-    let batch_two = runtime
-        .zeros(&[2, 4, value_heads, head_dim], MlxDtype::BFloat16)
-        .expect("batch 2");
-    assert!(
-        kernels
-            .try_rms_norm_gated_output(&runtime, &batch_two, &batch_two, &norm_weight, false)
-            .expect("batch 2")
-            .is_none()
-    );
+    let cases = [
+        (
+            "batch != 1",
+            runtime
+                .zeros(&[2, 1, value_heads, head_dim], MlxDtype::BFloat16)
+                .expect("b2"),
+            runtime
+                .zeros(&[2, 1, value_heads, head_dim], MlxDtype::BFloat16)
+                .expect("b2 gate"),
+            valid_weight.retain().expect("w"),
+        ),
+        (
+            "mixed norm weight dtype",
+            valid_recurrent.retain().expect("r"),
+            valid_recurrent.retain().expect("g"),
+            runtime.ones(&[head_dim], MlxDtype::Float32).expect("fp32w"),
+        ),
+        (
+            "mixed gate dtype",
+            valid_recurrent.retain().expect("r"),
+            runtime
+                .zeros(&[1, 1, value_heads, head_dim], MlxDtype::Float16)
+                .expect("fp16g"),
+            valid_weight.retain().expect("w"),
+        ),
+        (
+            "mismatched gate shape",
+            valid_recurrent.retain().expect("r"),
+            runtime
+                .zeros(&[1, 1, value_heads, head_dim / 2], MlxDtype::BFloat16)
+                .expect("halfg"),
+            valid_weight.retain().expect("w"),
+        ),
+        (
+            "wrong norm weight shape",
+            valid_recurrent.retain().expect("r"),
+            valid_recurrent.retain().expect("g"),
+            runtime
+                .ones(&[head_dim / 2], MlxDtype::BFloat16)
+                .expect("halfw"),
+        ),
+        (
+            "unsupported integer dtype",
+            runtime
+                .zeros(&[1, 1, value_heads, head_dim], MlxDtype::Int32)
+                .expect("i32r"),
+            runtime
+                .zeros(&[1, 1, value_heads, head_dim], MlxDtype::Int32)
+                .expect("i32g"),
+            runtime.ones(&[head_dim], MlxDtype::Int32).expect("i32w"),
+        ),
+    ];
+    for (label, recurrent, gate, weight) in &cases {
+        assert!(
+            kernels
+                .try_rms_norm_gated_output(&runtime, recurrent, gate, weight, false)
+                .expect(label)
+                .is_none(),
+            "{label} must fall back"
+        );
+    }
 }

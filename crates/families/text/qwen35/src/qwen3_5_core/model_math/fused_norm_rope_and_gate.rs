@@ -84,15 +84,17 @@ impl FusedNormRopeAndGateKernels {
     }
 
     /// Runs fused GDN per-head RMSNorm + float32 SiLU/Sigmoid output gate into
-    /// flat `[1, T, H_V * D]` output. Returns `Ok(None)` if dtypes differ
-    /// (preserving composed RMSNorm promotion) or shapes are ineligible.
+    /// flat `[1, 1, H_V * D]` output on single-token decode. Multi-token inputs
+    /// (`T > 1`) intentionally return `Ok(None)` so MLX's strided `rms_norm` +
+    /// compiled gate avoids copying non-contiguous `output_gate` views; mixed
+    /// dtypes and ineligible shapes likewise return `Ok(None)`.
     pub fn try_rms_norm_gated_output(
         &self,
         runtime: &MlxRuntime,
         recurrent_output: &MlxArray,
         output_gate: &MlxArray,
         norm_weight: &MlxArray,
-        use_sigmoid_gate: bool,
+        uses_sigmoid_gate: bool,
     ) -> Result<Option<MlxArray>, MlxRuntimeError> {
         dispatch_fused_rms_norm_gated_output(
             runtime,
@@ -101,7 +103,7 @@ impl FusedNormRopeAndGateKernels {
             recurrent_output,
             output_gate,
             norm_weight,
-            use_sigmoid_gate,
+            uses_sigmoid_gate,
         )
     }
 }
@@ -283,6 +285,20 @@ fn dispatch_fused_qk_norm_rope(
     }
 }
 
+/// Largest token count where the fused GDN RMSNorm+output-gate Metal kernel
+/// beats MLX's composed `rms_norm` + compiled SwiGLU/sigmoid gate on strided
+/// `output_gate` views sliced from fused `in_proj_qkvz`.
+///
+/// 12-round interleaved `mlx-performance-profiler` verdicts on real strided
+/// slices (`27B H_V=48 D=128` SiLU and `Qwen4 H_V=32 D=128` Sigmoid):
+/// - `T = 1`: fused wins `-9.1%` to `-10.1%` wall / `-13.9%` to `-16.0%` GPU
+///   (11–12/12 rounds) because dispatch fusion dominates the tiny slice.
+/// - `T = 16..4096`: fused loses `+4.8%` to `+38.6%` wall / `+9.2%` to
+///   `+28.0%` GPU (0/12 rounds) because `apply_metal_kernel` forces a
+///   contiguous DRAM copy of the strided `output_gate` slice, whereas MLX's
+///   composed path reads the strided view in place.
+const FUSED_RMS_NORM_GATED_OUTPUT_MAXIMUM_TOKENS: i32 = 1;
+
 fn dispatch_fused_rms_norm_gated_output(
     runtime: &MlxRuntime,
     kernel: &MlxMetalKernel,
@@ -290,20 +306,28 @@ fn dispatch_fused_rms_norm_gated_output(
     recurrent_output: &MlxArray,
     output_gate: &MlxArray,
     norm_weight: &MlxArray,
-    use_sigmoid_gate: bool,
+    uses_sigmoid_gate: bool,
 ) -> Result<Option<MlxArray>, MlxRuntimeError> {
-    let shape = recurrent_output.shape();
-    if shape.len() != 4 || shape[0] != 1 || output_gate.shape() != shape {
+    let recurrent_output_shape = recurrent_output.shape();
+    if recurrent_output_shape.len() != 4
+        || recurrent_output_shape[0] != 1
+        || output_gate.shape() != recurrent_output_shape
+    {
         return Ok(None);
     }
-    let (token_count, value_heads, head_dim) = (shape[1], shape[2], shape[3]);
-    let io_dtype = recurrent_output.dtype();
+    let (token_count, value_heads, head_dim) = (
+        recurrent_output_shape[1],
+        recurrent_output_shape[2],
+        recurrent_output_shape[3],
+    );
+    let activation_dtype = recurrent_output.dtype();
     if token_count <= 0
+        || token_count > FUSED_RMS_NORM_GATED_OUTPUT_MAXIMUM_TOKENS
         || value_heads <= 0
         || head_dim <= 0
-        || output_gate.dtype() != io_dtype
-        || norm_weight.dtype() != io_dtype
-        || !is_supported_half_or_float(io_dtype)
+        || output_gate.dtype() != activation_dtype
+        || norm_weight.dtype() != activation_dtype
+        || !is_supported_half_or_float(activation_dtype)
         || norm_weight.shape() != [head_dim]
     {
         return Ok(None);
@@ -313,16 +337,16 @@ fn dispatch_fused_rms_norm_gated_output(
         &[recurrent_output, output_gate, norm_weight, epsilon_param],
         &[MlxMetalKernelOutput::new(
             vec![1, token_count, value_heads * head_dim],
-            io_dtype,
+            activation_dtype,
         )],
         [32, token_count, value_heads],
         [32, 1, 1],
         &[
-            dtype_arg("T", io_dtype),
+            dtype_arg("T", activation_dtype),
             dtype_arg("TW", norm_weight.dtype()),
             int_arg("H_V", value_heads),
             int_arg("D", head_dim),
-            int_arg("USE_SIGMOID", i32::from(use_sigmoid_gate)),
+            int_arg("USE_SIGMOID", i32::from(uses_sigmoid_gate)),
         ],
     )?;
     Ok(outputs.pop())

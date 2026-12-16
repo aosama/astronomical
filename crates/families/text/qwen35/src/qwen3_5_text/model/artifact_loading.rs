@@ -619,11 +619,14 @@ fn prepare_decoder_state_and_rope_resources(
             embedding_residency_of(bound_sources.disk_embedding_rows.as_ref()),
             &bound_sources.vision_model,
         );
-    let streamable_weight_estimate_bytes = bound_sources
-        .expert_pager
-        .as_ref()
-        .and_then(|pager| pager.maximum_complete_expert_source_payload_bytes().ok())
-        .unwrap_or(0);
+    let streamable_weight_estimate_bytes = match bound_sources.expert_pager.as_ref() {
+        Some(expert_pager) => expert_pager
+            .complete_expert_payload_byte_count()
+            .map_err(|_| TextExecutionError::InvalidInput {
+                description: "complete expert payload byte count overflowed during model load",
+            })?,
+        None => 0,
+    };
     let active_kv_format = resolve_startup_kv_cache_format(
         runtime,
         &bound_sources.config,

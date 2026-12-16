@@ -243,42 +243,75 @@ impl Qwen3_5Model {
         let Some(architecture) = self.config.qwen4_exp_architecture() else {
             return Ok(());
         };
-        let compress_ratio = architecture.indexer_compress_ratio as i32;
-        let indexer_head_dim = architecture.indexer_head_dimension as i32;
-        let kv_heads = self.config.key_value_head_count() as i32;
-        let head_dim = self.config.head_dimension() as i32;
-        let past_blocks = past_token_count / compress_ratio.max(1);
-        let keys = self.runtime.zeros(
-            &[1, kv_heads, past_token_count, head_dim],
+        self.seed_probe_attention_kv_state(request_decoder_state, layer_index, past_token_count)?;
+        self.seed_probe_qwen4_indexer_state(
+            request_decoder_state,
+            layer_index,
+            past_token_count,
+            &architecture,
+        )?;
+        self.evaluate_seeded_probe_state(request_decoder_state, layer_index)
+    }
+
+    fn seed_probe_attention_kv_state(
+        &self,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        layer_index: usize,
+        past_token_count: i32,
+    ) -> Result<(), TextExecutionError> {
+        let key_value_head_count = self.config.key_value_head_count() as i32;
+        let head_dimension = self.config.head_dimension() as i32;
+        let zero_keys = self.runtime.zeros(
+            &[1, key_value_head_count, past_token_count, head_dimension],
             MlxDtype::BFloat16,
         )?;
-        let values = self.runtime.zeros(
-            &[1, kv_heads, past_token_count, head_dim],
+        let zero_values = self.runtime.zeros(
+            &[1, key_value_head_count, past_token_count, head_dimension],
             MlxDtype::BFloat16,
         )?;
+        // Quantized `astro_decoder_state_cache` slabs expect packed `UInt8`
+        // trailing widths matching the active KV format, so raw BF16 zeros
+        // must be encoded before seeding `AppendOnlyAttention`.
+        let (stored_keys, stored_values) =
+            self.encode_kv_tensors_for_storage(&zero_keys, &zero_values)?;
         if let Some(AstroDecoderStateCacheState::AppendOnlyAttention { attention }) =
             request_decoder_state.layer_mut(layer_index)
         {
-            let _ = attention.update_and_fetch(&self.runtime, &keys, &values, 0)?;
+            let _ = attention.update_and_fetch(&self.runtime, &stored_keys, &stored_values, 0)?;
         }
-        let block_keys_tensor = self
-            .runtime
-            .zeros(&[1, 1, past_blocks, indexer_head_dim], MlxDtype::BFloat16)?;
-        let tail_keys = self
-            .runtime
-            .zeros(&[1, compress_ratio, indexer_head_dim], MlxDtype::BFloat16)?;
+        Ok(())
+    }
+
+    fn seed_probe_qwen4_indexer_state(
+        &self,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        layer_index: usize,
+        past_token_count: i32,
+        architecture: &crate::qwen3_5_core::configuration::Qwen4ExpArchitecture,
+    ) -> Result<(), TextExecutionError> {
+        let compress_ratio = architecture.indexer_compress_ratio as i32;
+        let indexer_head_dimension = architecture.indexer_head_dimension as i32;
+        let past_blocks = past_token_count / compress_ratio.max(1);
+        let block_keys_tensor = self.runtime.zeros(
+            &[1, 1, past_blocks, indexer_head_dimension],
+            MlxDtype::BFloat16,
+        )?;
+        let tail_keys = self.runtime.zeros(
+            &[1, compress_ratio, indexer_head_dimension],
+            MlxDtype::BFloat16,
+        )?;
         let mut block_keys = GrowingSequence::empty(
             &self.runtime,
-            &[1, 1, 0, indexer_head_dim],
+            &[1, 1, 0, indexer_head_dimension],
             MlxDtype::BFloat16,
             2,
         )?;
         block_keys.append(&self.runtime, &block_keys_tensor)?;
         self.install_empty_qwen4_exp_state_if_needed(request_decoder_state)?;
         if let Some(qwen4_state) = request_decoder_state.family_state_mut::<Qwen4ExpRequestState>()
-            && let Some(slot) = qwen4_state.indexer_by_layer.get_mut(layer_index)
+            && let Some(indexer_layer_slot) = qwen4_state.indexer_by_layer.get_mut(layer_index)
         {
-            *slot = Some(IndexerLayerState {
+            *indexer_layer_slot = Some(IndexerLayerState {
                 block_keys,
                 tail_keys,
                 tail_token_count: 0,
@@ -286,6 +319,14 @@ impl Qwen3_5Model {
                 last_drafted_tail_window: None,
             });
         }
+        Ok(())
+    }
+
+    fn evaluate_seeded_probe_state(
+        &self,
+        request_decoder_state: &RequestDecoderStateStack,
+        layer_index: usize,
+    ) -> Result<(), TextExecutionError> {
         let mut seeded_arrays = Vec::new();
         if let Some(AstroDecoderStateCacheState::AppendOnlyAttention { attention }) =
             request_decoder_state.layer(layer_index)

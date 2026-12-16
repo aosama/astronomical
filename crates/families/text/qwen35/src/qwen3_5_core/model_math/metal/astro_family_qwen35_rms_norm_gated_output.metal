@@ -3,9 +3,11 @@
 // (#3177).
 //
 // Replaces rms_norm + precise_swiglu / precise_sigmoid_gate + reshape with one
-// Metal launch per linear-attention layer (48 launches saved per round on
-// 27B; 30 launches saved per round on 35B-A3B). Each 32-lane simdgroup owns
-// one (token, value_head) independently so output bits are strictly row-exact.
+// Metal launch per linear-attention layer on single-token decode (48 launches
+// saved per round on 27B; 30 launches saved per round on 35B-A3B). Each
+// 32-lane simdgroup owns one (token, value_head) independently and rounds the
+// normalized value to `T` before float32 gating so single-token decode matches
+// multi-token composed `rms_norm` + precise gate precision.
 //
 // Inputs:
 //   recurrent_output [1, T, H_V, D]   (dtype T)
@@ -48,7 +50,7 @@
     const float inv_rms = rsqrt(simd_sum(sum_sq) / float(D) + epsilon_param[0]);
 
     for (uint d = lane; d < uint(D); d += 32u) {
-        const float normed = (float(x_ptr[d]) * inv_rms) * float(norm_weight[d]);
+        const float normed = float(T((float(x_ptr[d]) * inv_rms) * float(norm_weight[d])));
         const float gate_val = float(g_ptr[d]);
         const float sig = 1.0f / (1.0f + exp(-gate_val));
         const float activated = (USE_SIGMOID != 0) ? sig : (gate_val * sig);

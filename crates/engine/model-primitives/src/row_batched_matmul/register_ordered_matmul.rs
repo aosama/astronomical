@@ -391,8 +391,9 @@ pub fn register_ordered_matmul(
 /// `register_ordered_matmul` for any number of rows. Up to 128 rows take the
 /// row-exact decode/verify kernel (`SK` slices); larger prompt chunks route
 /// through `uses_direct_prefill_matmul` (direct register-ordered prefill GEMM
-/// for wide/moderate shapes, restored MLX GEMM for large narrow-output long-K
-/// projections).
+/// within the format's profiler-proven row ceiling (`<= 512` 4-bit, `<= 256`
+/// 2-bit), restored MLX double-buffered NAX GEMM above that ceiling or on
+/// large narrow-output long-K projections).
 pub fn register_ordered_matmul_any_rows(
     runtime: &MlxRuntime,
     kernels: &RowBatchedMatmulKernels,
@@ -406,7 +407,12 @@ pub fn register_ordered_matmul_any_rows(
     if row_count <= REGISTER_ORDERED_ROWS_PER_DISPATCH {
         return register_ordered_matmul(runtime, kernels, rows, weight);
     }
-    if uses_direct_prefill_matmul(row_count, weight.output_width, weight.input_width) {
+    if uses_direct_prefill_matmul(
+        row_count,
+        weight.output_width,
+        weight.input_width,
+        weight.format,
+    ) {
         return register_ordered_prefill_matmul(runtime, kernels, rows, weight);
     }
     restored_layout_matmul(runtime, kernels, rows, weight)
