@@ -185,6 +185,7 @@ fn assert_sparse_branch_matches_direct(
                 anchor_position: sparse_prompt_tokens.len() as u32,
                 tap_layer_ids,
                 target_token_choice: VerificationTokenChoice::HighestLogit,
+                retain_raw_logits_for_constraints: false,
             },
             &mut decoder_state,
         )
@@ -249,6 +250,7 @@ fn rewound_step_logits(
                 anchor_position: offset,
                 tap_layer_ids,
                 target_token_choice: VerificationTokenChoice::HighestLogit,
+                retain_raw_logits_for_constraints: false,
             },
             &mut decoder_state,
         )
@@ -424,6 +426,7 @@ impl MeasuredProcedure for BranchingTreeVerifyProcedure<'_> {
                     anchor_position: offset,
                     tap_layer_ids: &self.tap_layer_ids,
                     target_token_choice: VerificationTokenChoice::HighestLogit,
+                    retain_raw_logits_for_constraints: false,
                 },
                 &mut decoder_state,
             )

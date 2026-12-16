@@ -8,6 +8,7 @@
 
 pub mod context_copy;
 pub mod dflash_drafter;
+pub mod draft_policy;
 pub mod drafter_discovery;
 pub mod keyed_sampling;
 pub mod numeric_progression;
@@ -20,6 +21,8 @@ pub mod verification_decision;
 
 #[cfg(test)]
 mod context_copy_tests;
+#[cfg(test)]
+mod draft_policy_tests;
 #[cfg(test)]
 mod drafter_discovery_tests;
 #[cfg(test)]

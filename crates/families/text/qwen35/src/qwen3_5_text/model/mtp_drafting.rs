@@ -18,6 +18,8 @@
 use mlx_bridge::MlxArray;
 use text_generation::execution_error::TextExecutionError;
 
+use crate::qwen3_5_core::draft_tree_decode::sequential_constrained_verification::SequentialLogitConstraints;
+use crate::qwen3_5_core::draft_tree_decode::speculation_session_admission::VerificationTokenChoice;
 use crate::{PerformanceAttribution, RequestDecoderStateStack};
 
 use super::Qwen3_5Model;
@@ -53,6 +55,18 @@ impl TargetTokenChoice {
         Self {
             sampling: None,
             keyed_seed: 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn to_verification_token_choice(self) -> VerificationTokenChoice {
+        match self.sampling {
+            None => VerificationTokenChoice::HighestLogit,
+            Some(sampling) => VerificationTokenChoice::TopKTopP {
+                temperature_thousandths: sampling.temperature_thousandths,
+                top_k: sampling.top_k,
+                top_p_thousandths: sampling.top_p_thousandths,
+            },
         }
     }
 }
@@ -172,7 +186,9 @@ impl Qwen3_5Model {
     }
 
     /// Verifies a prepared (and optionally suffix-extended) MTP round on the
-    /// target and advances the MTP head asynchronously on the kept tokens.
+    /// target, honoring optional sequential logit constraints, and advances the
+    /// MTP head asynchronously on the kept tokens.
+    #[allow(clippy::too_many_arguments)]
     pub fn verify_prepared_mtp_round(
         &self,
         session: &mut MtpDraftingSession,
@@ -180,6 +196,7 @@ impl Qwen3_5Model {
         prepared_round: PreparedMtpDraftRound,
         request_decoder_state: &mut RequestDecoderStateStack,
         target_token_choice: TargetTokenChoice,
+        logit_constraints: Option<&SequentialLogitConstraints>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MtpRoundOutcome, TextExecutionError> {
         self.verify_and_advance_mtp_round(
@@ -190,6 +207,7 @@ impl Qwen3_5Model {
             prepared_round.draft_duration,
             request_decoder_state,
             target_token_choice,
+            logit_constraints,
             performance_attribution,
         )
     }
@@ -216,6 +234,7 @@ impl Qwen3_5Model {
             prepared,
             request_decoder_state,
             target_token_choice,
+            None,
             performance_attribution,
         )
     }
@@ -223,6 +242,7 @@ impl Qwen3_5Model {
     /// Verifies externally proposed draft tokens (for example from a
     /// context-copy suffix proposer) without running the MTP head for drafting,
     /// while still updating the MTP head asynchronously on the kept tokens.
+    #[allow(clippy::too_many_arguments)]
     pub fn advance_external_draft_round(
         &self,
         session: &mut MtpDraftingSession,
@@ -230,6 +250,7 @@ impl Qwen3_5Model {
         proposed_draft_token_ids: &[u32],
         request_decoder_state: &mut RequestDecoderStateStack,
         target_token_choice: TargetTokenChoice,
+        logit_constraints: Option<&SequentialLogitConstraints>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MtpRoundOutcome, TextExecutionError> {
         if proposed_draft_token_ids.is_empty() {
@@ -249,6 +270,7 @@ impl Qwen3_5Model {
             std::time::Duration::ZERO,
             request_decoder_state,
             target_token_choice,
+            logit_constraints,
             performance_attribution,
         )
     }
@@ -263,39 +285,39 @@ impl Qwen3_5Model {
         draft_duration: std::time::Duration,
         request_decoder_state: &mut RequestDecoderStateStack,
         target_token_choice: TargetTokenChoice,
+        logit_constraints: Option<&SequentialLogitConstraints>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MtpRoundOutcome, TextExecutionError> {
         let mut verified_token_ids = Vec::with_capacity(draft_token_ids.len() + 1);
         verified_token_ids.push(round_start.last_chosen_token_id);
         verified_token_ids.extend_from_slice(draft_token_ids);
         let verify_started_at = std::time::Instant::now();
-        let verification = self.verify_drafted_rows_for_token_choice(
-            &verified_token_ids,
-            round_start.starting_position_tokens,
-            target_token_choice,
-            request_decoder_state,
-            performance_attribution,
-        )?;
+        let (reply_token_ids, accepted_draft_count, kept_target_rows) =
+            if let Some(constraints) = logit_constraints.filter(|c| c.is_active()) {
+                self.verify_and_rewind_constrained_mtp_rows(
+                    &verified_token_ids,
+                    draft_token_ids,
+                    round_start.last_chosen_token_id,
+                    round_start.starting_position_tokens,
+                    target_token_choice,
+                    constraints,
+                    request_decoder_state,
+                    performance_attribution,
+                )?
+            } else {
+                self.verify_and_rewind_unconstrained_mtp_rows(
+                    &verified_token_ids,
+                    draft_token_ids,
+                    round_start,
+                    target_token_choice,
+                    request_decoder_state,
+                    performance_attribution,
+                )?
+            };
         let verified_at = std::time::Instant::now();
-        let mut accepted_draft_count = 0;
-        while accepted_draft_count < draft_token_ids.len()
-            && verification.target_token_ids[accepted_draft_count]
-                == draft_token_ids[accepted_draft_count]
-        {
-            accepted_draft_count += 1;
-        }
-        let reply_token_ids = verification.target_token_ids[..=accepted_draft_count].to_vec();
         session.round_count += 1;
         session.drafted_token_count += draft_token_ids.len() as u64;
         session.accepted_draft_count += accepted_draft_count as u64;
-        let kept_row_count = accepted_draft_count + 1;
-        let kept_target_rows = self.runtime.slice(
-            &verification.lanes,
-            &[0, 0, 0],
-            &[1, kept_row_count as i32, verification.lanes.shape()[2]],
-            &[1, 1, 1],
-        )?;
-        self.keep_verified_rows_with_picks(verification, kept_row_count, request_decoder_state)?;
         // The head's own draft rows give way to the kept tokens with the
         // target's rows.
         session.head_state.restore_to_round_checkpoint(
@@ -324,6 +346,37 @@ impl Qwen3_5Model {
             drafted_token_count: draft_token_ids.len(),
             accepted_draft_count,
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn verify_and_rewind_unconstrained_mtp_rows(
+        &self,
+        verified_token_ids: &[u32],
+        draft_token_ids: &[u32],
+        round_start: MtpRoundStart,
+        target_token_choice: TargetTokenChoice,
+        request_decoder_state: &mut RequestDecoderStateStack,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<(Vec<u32>, usize, MlxArray), TextExecutionError> {
+        let verification = self.verify_drafted_rows_for_token_choice(
+            verified_token_ids,
+            round_start.starting_position_tokens,
+            target_token_choice,
+            request_decoder_state,
+            performance_attribution,
+        )?;
+        let mut accepted_draft_count = 0;
+        while accepted_draft_count < draft_token_ids.len()
+            && verification.target_token_ids[accepted_draft_count]
+                == draft_token_ids[accepted_draft_count]
+        {
+            accepted_draft_count += 1;
+        }
+        let reply_token_ids = verification.target_token_ids[..=accepted_draft_count].to_vec();
+        let kept_row_count = accepted_draft_count + 1;
+        let kept_target_rows = self.slice_kept_lane_rows(&verification.lanes, kept_row_count)?;
+        self.keep_verified_rows_with_picks(verification, kept_row_count, request_decoder_state)?;
+        Ok((reply_token_ids, accepted_draft_count, kept_target_rows))
     }
 
     /// The target's choice after every row of `per_row_logits`

@@ -111,6 +111,12 @@ pub struct ReplyMeasurement {
     /// Learned MTP round latencies carried across replies on the same loaded
     /// model while keeping acceptance probabilities fresh per reply.
     pub mtp_depth_latency_seed: std::cell::RefCell<Option<MtpDepthLatencySeed>>,
+    /// Online throughput-maximizing speculative drafting policy (`#3173`)
+    /// shared across replies on the same loaded model so factored latency
+    /// `s * b(T)`, Beta reliability bins, and `context_copy` match-length
+    /// buckets stay calibrated across turns.
+    pub draft_policy:
+        std::cell::RefCell<Option<engine_core::speculative_decoding::draft_policy::DraftPolicy>>,
 }
 
 fn nanoseconds(duration: Duration) -> u64 {

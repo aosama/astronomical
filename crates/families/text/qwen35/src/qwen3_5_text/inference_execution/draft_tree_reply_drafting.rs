@@ -23,12 +23,13 @@
 
 use std::collections::VecDeque;
 
+use engine_core::speculative_decoding::draft_policy::DenseBlockWidener;
 use text_generation::generation_loop::decode_step::ActiveRequestAdvance;
 use text_generation::generation_loop::generated_token_emission::generated_token_will_be_terminal;
 
 use crate::InferenceEngineError;
 use crate::qwen3_5_core::draft_tree_decode::draft_tree_round::{
-    DraftSession, DraftTreeRoundRequest, run_draft_tree_round,
+    DraftRoundPolicyInput, DraftSession, DraftTreeRoundRequest, run_draft_tree_round,
 };
 use crate::qwen3_5_core::draft_tree_decode::draft_tree_size::query_heads_per_key_value_head;
 use crate::qwen3_5_core::draft_tree_decode::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime;
@@ -37,6 +38,11 @@ use crate::qwen3_5_text::model::Qwen3_5Model;
 
 use super::Qwen3_5EngineState;
 use super::context_copy_proposer::ContextCopyProposer;
+use super::draft_policy_runtime::{
+    available_speculative_headroom_bytes, build_sequential_logit_constraints,
+    candidate_verify_widths_for_model, ensure_model_draft_policy,
+    observe_context_copy_round_in_policy, propose_headroom_capped_context_copy,
+};
 use super::draft_round_payoff::{DraftRoundPayoff, NextReplyStep};
 use super::engine_request::Qwen3_5EngineRequest;
 use super::mtp_reply_drafting::{
@@ -64,6 +70,8 @@ pub(in crate::qwen3_5_text) struct DraftTreeReplyDrafting {
     /// Zero-GPU indexed suffix + lazy JSON/diff shadow copier that skips
     /// DFlash drafter passes during verbatim, JSON-escaped, or diff copies.
     context_copy: ContextCopyProposer,
+    /// Adaptive `8 <-> 16` drafter block controller for dense targets (#3173).
+    dense_block_widener: DenseBlockWidener,
     has_indexed_first_reply_token: bool,
 }
 
@@ -181,6 +189,7 @@ impl Qwen3_5EngineState {
                 payoff: DraftRoundPayoff::default(),
                 tokens_decided_by_the_last_step: 0,
                 context_copy,
+                dense_block_widener: DenseBlockWidener::new(),
                 has_indexed_first_reply_token: false,
             });
         }
@@ -480,46 +489,145 @@ fn execute_draft_tree_or_copied_round(
         drafting.session.note_committed_tokens(&[bonus_token_id]);
         drafting.has_indexed_first_reply_token = true;
     }
-    let copy_limit = ContextCopyProposer::remaining_draft_budget(active_request)
-        .min(maximum_copied_nodes_for_tree_target(model));
-    let copied_chain = drafting.context_copy.propose_for_dflash_skip(copy_limit);
-    let used_copied_chain = !copied_chain.is_empty();
-    // Do not dynamically vary tree row counts on DFlash2 rounds: dense 27B
-    // extra rows are nearly free (59 vs 62 ms across 8 vs 16 rows) and MoE
-    // budgets are already priced at 3 nodes, while varying row counts per round
-    // churns `mlx_buffer_cache` shapes (measured 64.4 vs 50.4 tok/s on 27B).
-    let round_request = DraftTreeRoundRequest {
-        bonus_token_id,
-        context_length_tokens: active_request.next_position_tokens,
-        target_token_choice: verification_token_choice_for_strategy(
-            &active_request.sampling_strategy,
-        )
-        .ok_or_else(|| fatal("a draft tree round needs a sampling it can reproduce"))?,
-        renewal_reward_cost_model: None,
-        copied_chain: used_copied_chain.then_some(copied_chain.as_slice()),
-    };
-    let planned_rows = if used_copied_chain {
-        copied_chain.len() + 1
-    } else {
-        draft_runtime.tree_options.node_budget + 1
-    };
-    model.begin_decode_astro_expert_cache_forward_of_rows(planned_rows);
-    let round_outcome = run_draft_tree_round(
+    ensure_model_draft_policy(model);
+    let (available_headroom_bytes, marginal_bytes_per_extra_row) =
+        available_speculative_headroom_bytes(model);
+    let (copied_chain, copy_match_length) = propose_headroom_capped_context_copy(
         model,
-        &mut active_request.request_decoder_state,
-        draft_runtime,
-        &mut drafting.session,
-        &round_request,
+        &mut drafting.context_copy,
+        ContextCopyProposer::remaining_draft_budget(active_request)
+            .min(maximum_copied_nodes_for_tree_target(model)),
+        available_headroom_bytes,
+        marginal_bytes_per_extra_row,
+        true,
     );
+    let dense_block_row_limit = (model.config.expert_count() == 0)
+        .then(|| drafting.dense_block_widener.current_block_rows());
+    let used_copied_chain = !copied_chain.is_empty();
+    let logit_constraints = build_sequential_logit_constraints(active_request);
+    let target_token_choice =
+        verification_token_choice_for_strategy(&active_request.sampling_strategy)
+            .ok_or_else(|| fatal("a draft tree round needs a sampling it can reproduce"))?;
+    let planned_rows = planned_verify_rows_for_round(
+        model,
+        draft_runtime,
+        used_copied_chain,
+        copied_chain.len(),
+        dense_block_row_limit,
+        available_headroom_bytes,
+        marginal_bytes_per_extra_row,
+    );
+    let round_started_at = std::time::Instant::now();
+    model.begin_decode_astro_expert_cache_forward_of_rows(planned_rows);
+    let round_outcome = {
+        let policy_borrow = model.reply_measurement.draft_policy.borrow();
+        let policy_input = policy_borrow.as_ref().map(|policy| DraftRoundPolicyInput {
+            policy,
+            candidate_widths: candidate_verify_widths_for_model(model),
+            available_headroom_bytes,
+            marginal_bytes_per_extra_row,
+            dense_block_row_limit,
+        });
+        let round_request = DraftTreeRoundRequest {
+            bonus_token_id,
+            context_length_tokens: active_request.next_position_tokens,
+            target_token_choice,
+            renewal_reward_cost_model: None,
+            policy_input,
+            logit_constraints: logit_constraints.as_ref(),
+            copied_chain: used_copied_chain.then_some(copied_chain.as_slice()),
+        };
+        run_draft_tree_round(
+            model,
+            &mut active_request.request_decoder_state,
+            draft_runtime,
+            &mut drafting.session,
+            &round_request,
+        )
+    };
     model.end_decode_astro_expert_cache_forward();
     let round_outcome = round_outcome?;
-    if used_copied_chain {
-        drafting.context_copy.observe_round(
-            round_outcome.accepted_proposal_count,
-            round_outcome.drafted_token_count,
-        );
-    }
+    observe_completed_draft_tree_round(
+        model,
+        drafting,
+        &round_outcome,
+        round_started_at.elapsed().as_secs_f64() * 1_000.0,
+        used_copied_chain,
+        copy_match_length,
+    );
     Ok(round_outcome)
+}
+
+fn planned_verify_rows_for_round(
+    model: &crate::qwen3_5_text::model::Qwen3_5Model,
+    draft_runtime: &crate::qwen3_5_core::draft_tree_decode::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime,
+    used_copied_chain: bool,
+    copied_len: usize,
+    dense_block_row_limit: Option<usize>,
+    available_headroom_bytes: u64,
+    marginal_bytes_per_extra_row: u64,
+) -> usize {
+    let base_rows = if used_copied_chain {
+        copied_len + 1
+    } else {
+        let budget_rows = draft_runtime.tree_options.node_budget + 1;
+        dense_block_row_limit.map_or(budget_rows, |limit| budget_rows.min(limit))
+    };
+    let policy_cap = model
+        .reply_measurement
+        .draft_policy
+        .borrow()
+        .as_ref()
+        .map_or(base_rows, |policy| {
+            policy.headroom_capped_max_rows(available_headroom_bytes, marginal_bytes_per_extra_row)
+        });
+    base_rows.min(policy_cap).max(1)
+}
+
+fn observe_completed_draft_tree_round(
+    model: &crate::qwen3_5_text::model::Qwen3_5Model,
+    drafting: &mut DraftTreeReplyDrafting,
+    round_outcome: &crate::qwen3_5_core::draft_tree_decode::draft_tree_round::DraftTreeRoundOutcome,
+    round_elapsed_ms: f64,
+    used_copied_chain: bool,
+    copy_match_length: Option<usize>,
+) {
+    if used_copied_chain {
+        observe_context_copy_round_in_policy(
+            model,
+            &mut drafting.context_copy,
+            copy_match_length,
+            round_outcome.drafted_token_count,
+            round_outcome.accepted_proposal_count,
+        );
+        return;
+    }
+    if model.config.expert_count() == 0 {
+        let kept_rows = round_outcome.accepted_proposal_count + 1;
+        drafting
+            .dense_block_widener
+            .observe_round(kept_rows, round_outcome.verified_row_count);
+    }
+    if let Some(policy) = model.reply_measurement.draft_policy.borrow_mut().as_mut() {
+        if round_outcome.verified_row_count <= 1 {
+            // Exclude drafter latency from the T=1 plain decode scale.
+            let verify_only_ms = round_outcome.stages.verify.elapsed.as_secs_f64() * 1_000.0;
+            policy.observe_latency(1, verify_only_ms);
+        } else {
+            policy.observe_round(
+                round_outcome.verified_row_count,
+                round_elapsed_ms,
+                &round_outcome.step_confidences,
+                round_outcome.accepted_proposal_count,
+            );
+        }
+        if let Some(baseline_ms) = policy.baseline_step_ms() {
+            model
+                .reply_measurement
+                .draft_round_costs
+                .refine_warmup_plain_token_seconds(baseline_ms / 1_000.0);
+        }
+    }
 }
 
 /// Maximum linear copied nodes that still fit the row-exact tree attention

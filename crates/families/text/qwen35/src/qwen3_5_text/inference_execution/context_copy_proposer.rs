@@ -10,6 +10,7 @@
 use engine_core::speculative_decoding::context_copy::{
     IndexedSuffixProposer, IndexedSuffixProposerConfig, SuffixProposal, SuffixProposalSource,
 };
+use engine_core::speculative_decoding::draft_policy::DraftPolicy;
 
 use crate::qwen3_5_core::text::shadow_codec::SuffixShadowResources;
 use crate::qwen3_5_text::model::Qwen3_5Model;
@@ -50,6 +51,7 @@ pub(in crate::qwen3_5_text) struct ContextCopyProposer {
     wide_window_enabled: bool,
     inner: IndexedSuffixProposer,
     last_standalone_source: Option<SuffixProposalSource>,
+    last_standalone_match_length: Option<usize>,
 }
 
 impl ContextCopyProposer {
@@ -120,6 +122,7 @@ impl ContextCopyProposer {
                 digit_zero_token_id,
             ),
             last_standalone_source: None,
+            last_standalone_match_length: None,
         }
     }
 
@@ -131,9 +134,38 @@ impl ContextCopyProposer {
     /// Proposes up to `token_limit` standalone draft tokens (skipping the MTP
     /// head) when a high-confidence raw, shadow, or numeric continuation matches.
     pub(in crate::qwen3_5_text) fn propose(&mut self, token_limit: usize) -> Vec<u32> {
-        self.last_standalone_source = None;
-        if token_limit < MINIMUM_COPY_TOKENS {
+        self.propose_with_match_length(token_limit)
+            .map_or_else(Vec::new, |(tokens, _)| tokens)
+    }
+
+    /// Proposes standalone copy tokens only when `policy`'s calibrated rate for
+    /// this match-length bucket beats the neural drafter by the safety margin.
+    pub(in crate::qwen3_5_text) fn propose_with_policy(
+        &mut self,
+        token_limit: usize,
+        policy: &DraftPolicy,
+        neural_expected_rate_tok_per_ms: f64,
+    ) -> Vec<u32> {
+        let Some((tokens, match_length)) = self.propose_with_match_length(token_limit) else {
             return Vec::new();
+        };
+        if !policy.should_prefer_context_copy(
+            match_length,
+            tokens.len(),
+            neural_expected_rate_tok_per_ms,
+        ) {
+            self.last_standalone_source = None;
+            self.last_standalone_match_length = None;
+            return Vec::new();
+        }
+        tokens
+    }
+
+    fn propose_with_match_length(&mut self, token_limit: usize) -> Option<(Vec<u32>, usize)> {
+        self.last_standalone_source = None;
+        self.last_standalone_match_length = None;
+        if token_limit < MINIMUM_COPY_TOKENS {
+            return None;
         }
         let max_request = if self.wide_window_enabled && self.inner.previous_round_accepted_whole()
         {
@@ -141,11 +173,9 @@ impl ContextCopyProposer {
         } else {
             token_limit.min(NARROW_COPY_TOKENS)
         };
-        let Some(mut proposal) = self.inner.propose(max_request) else {
-            return Vec::new();
-        };
+        let mut proposal = self.inner.propose(max_request)?;
         if !meets_standalone_threshold(&proposal) {
-            return Vec::new();
+            return None;
         }
         let allowed_count = if self.wide_window_enabled
             && self.inner.previous_round_accepted_whole()
@@ -157,10 +187,11 @@ impl ContextCopyProposer {
         };
         proposal.tokens.truncate(allowed_count);
         if proposal.tokens.len() < MINIMUM_COPY_TOKENS {
-            return Vec::new();
+            return None;
         }
         self.last_standalone_source = Some(proposal.source);
-        proposal.tokens
+        self.last_standalone_match_length = Some(proposal.match_length);
+        Some((proposal.tokens, proposal.match_length))
     }
 
     /// Proposes up to `extra_limit` free suffix tokens to chain after an MTP
@@ -184,22 +215,50 @@ impl ContextCopyProposer {
     }
 
     /// Proposes a standalone copied chain strong enough to skip a DFlash2
+    /// drafter forward altogether, gated by `policy`'s calibrated rate margin.
+    pub(in crate::qwen3_5_text) fn propose_for_dflash_skip_with_policy(
+        &mut self,
+        token_limit: usize,
+        policy: &DraftPolicy,
+        neural_expected_rate_tok_per_ms: f64,
+    ) -> Vec<u32> {
+        let candidate = if token_limit >= MINIMUM_DFLASH_SKIP_TOKENS {
+            self.propose_with_policy(token_limit, policy, neural_expected_rate_tok_per_ms)
+        } else {
+            Vec::new()
+        };
+        self.accept_dflash_skip_or_clear(candidate)
+    }
+
+    /// Proposes a standalone copied chain strong enough to skip a DFlash2
     /// drafter forward altogether, saving drafter GPU time on verbatim copies,
     /// JSON-escaped tool arguments, and unified diffs.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::qwen3_5_text) fn propose_for_dflash_skip(
         &mut self,
         token_limit: usize,
     ) -> Vec<u32> {
-        self.last_standalone_source = None;
-        if token_limit < MINIMUM_DFLASH_SKIP_TOKENS {
-            return Vec::new();
-        }
-        let proposal_tokens = self.propose(token_limit);
+        let candidate = if token_limit >= MINIMUM_DFLASH_SKIP_TOKENS {
+            self.propose(token_limit)
+        } else {
+            Vec::new()
+        };
+        self.accept_dflash_skip_or_clear(candidate)
+    }
+
+    fn accept_dflash_skip_or_clear(&mut self, proposal_tokens: Vec<u32>) -> Vec<u32> {
         if proposal_tokens.len() < MINIMUM_DFLASH_SKIP_TOKENS {
             self.last_standalone_source = None;
+            self.last_standalone_match_length = None;
             return Vec::new();
         }
         proposal_tokens
+    }
+
+    /// Match length of the most recent standalone proposal, if any.
+    #[must_use]
+    pub(in crate::qwen3_5_text) fn take_last_standalone_match_length(&mut self) -> Option<usize> {
+        self.last_standalone_match_length.take()
     }
 
     /// Records verification outcome for the most recent standalone proposal.

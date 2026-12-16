@@ -52,6 +52,33 @@ impl DraftRoundCosts {
         }
     }
 
+    /// Seeds the plain-token baseline from a load/warmup measurement so the
+    /// first user reply already has a break-even figure without pausing rounds
+    /// to time plain tokens, while keeping `plain_token_sample_count` below
+    /// `MINIMUM_PLAIN_TOKEN_SAMPLES_FOR_LOCKOUT`.
+    pub fn seed_warmup_plain_token(&self, elapsed: Duration) {
+        if elapsed.is_zero() || self.plain_token_seconds.get().is_some() {
+            return;
+        }
+        self.plain_token_seconds.set(Some(elapsed.as_secs_f64()));
+    }
+
+    /// Lowers an unconfirmed warmup seed if `DraftPolicy` self-healed its
+    /// `T = 1` scale downward after cold load-time expert fetches settled.
+    pub fn refine_warmup_plain_token_seconds(&self, refined_seconds: f64) {
+        if self.plain_token_sample_count.get() > 0
+            || !refined_seconds.is_finite()
+            || refined_seconds <= 0.0
+        {
+            return;
+        }
+        if let Some(current) = self.plain_token_seconds.get()
+            && refined_seconds < current
+        {
+            self.plain_token_seconds.set(Some(refined_seconds));
+        }
+    }
+
     pub fn record_round(&self, elapsed: Duration) {
         record(&self.round_seconds, elapsed);
     }

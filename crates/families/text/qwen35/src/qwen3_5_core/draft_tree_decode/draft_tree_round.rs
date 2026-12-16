@@ -16,7 +16,7 @@ use mlx_bridge::MlxArray;
 
 use text_generation::execution_error::TextExecutionError;
 
-use super::draft_round_target::{DraftRoundTarget, EvaluatedTargetTokenChoices, RoundTree};
+use super::draft_round_target::{DraftRoundTarget, RoundTree};
 use engine_core::speculative_decoding::dflash_drafter::{
     DFlashDraftTarget, DraftLattice, DraftTreeOptions, DrafterContextStates,
     DynamicContextShortlist, KeyedNoise, RenewalRewardCostModel, SlotCandidates,
@@ -24,13 +24,16 @@ use engine_core::speculative_decoding::dflash_drafter::{
     drafted_hidden_rows, head_only_draft_lattice, head_only_draft_lattice_from_candidates,
     served_longest_block_row_count, tree_block_row_count,
 };
-use engine_core::speculative_decoding::keyed_sampling::{RequestKeyedNoise, keyed_sample};
-use engine_core::speculative_decoding::tree_rows::TreeRows;
-use engine_core::speculative_decoding::verification_decision::TargetDistribution;
+use engine_core::speculative_decoding::draft_policy::DraftPolicy;
+use engine_core::speculative_decoding::keyed_sampling::RequestKeyedNoise;
+use engine_core::speculative_decoding::tree_rows::{KeptChain, TreeRows};
 use std::sync::Arc;
 use text_generation::decoder_state::request_state::RequestDecoderStateStack;
 
 use super::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime;
+use super::sequential_constrained_verification::{
+    SequentialLogitConstraints, matched_path_step_confidences, resolve_verified_kept_chain,
+};
 use super::shortlist_candidates::{DynamicShortlistDeviceMemo, score_shortlist_candidates};
 use super::speculation_session_admission::VerificationTokenChoice;
 
@@ -225,6 +228,20 @@ pub fn rows_beyond_the_context_limit(
     }
 }
 
+/// Online `DraftPolicy` inputs governing verify width and dense block sizing
+/// for one speculative round.
+#[derive(Debug, Clone, Copy)]
+pub struct DraftRoundPolicyInput<'a> {
+    pub policy: &'a DraftPolicy,
+    /// Discrete verify-row buckets (e.g. `&[1, 4, 6, 8]` for MoE, `&[1, 8, 16]`
+    /// for dense) so `mlx_buffer_cache` never churns arbitrary intermediate shapes.
+    pub candidate_widths: &'a [usize],
+    pub available_headroom_bytes: u64,
+    pub marginal_bytes_per_extra_row: u64,
+    /// Optional dense drafter block-row cap (`8` or `16` from `DenseBlockWidener`).
+    pub dense_block_row_limit: Option<usize>,
+}
+
 /// Everything one round needs besides the owners it mutates.
 #[derive(Debug, Clone, Copy)]
 pub struct DraftTreeRoundRequest<'a> {
@@ -237,6 +254,10 @@ pub struct DraftTreeRoundRequest<'a> {
     /// Optional Dinkelbach renewal-reward cost model to prune low-reach tail
     /// nodes before target verification.
     pub renewal_reward_cost_model: Option<RenewalRewardCostModel>,
+    /// Optional online `DraftPolicy` width/block control bounded by headroom.
+    pub policy_input: Option<DraftRoundPolicyInput<'a>>,
+    /// Optional sequential structured-generation and repetition-penalty state.
+    pub logit_constraints: Option<&'a SequentialLogitConstraints>,
     /// Optional precomputed linear suffix-copy chain: when `Some`, skips the
     /// DFlash drafter forward and verifies `[bonus_token_id, copied...]` while
     /// still capturing and appending kept target taps for future DFlash rounds.
@@ -244,7 +265,7 @@ pub struct DraftTreeRoundRequest<'a> {
 }
 
 /// What one round produced.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DraftTreeRoundOutcome {
     /// Tokens the round emits, in order: the bonus, the kept drafts, and
     /// the target's pick after the last kept row (not yet in its state).
@@ -253,6 +274,11 @@ pub struct DraftTreeRoundOutcome {
     pub accepted_proposal_count: usize,
     /// Drafted tokens the target verified this round.
     pub drafted_token_count: usize,
+    /// Total rows verified by the target this round (anchor + drafted tokens).
+    pub verified_row_count: usize,
+    /// Conditional step confidences of the verified proposals (for Beta
+    /// reliability calibration in `DraftPolicy`; empty for `copied_chain`).
+    pub step_confidences: Vec<f32>,
     /// Tokens in the target's state after the round.
     pub context_length_after_round: u32,
     /// Where the round's time and waits went.
@@ -322,7 +348,7 @@ pub fn run_draft_tree_round<Target: DraftRoundTarget>(
     })?;
     let requires_linear_chain = model.requires_linear_draft_chain(request_decoder_state);
     let round_began = StageMark::now();
-    let tree_rows = resolve_round_tree_rows(
+    let (tree_rows, all_node_confidences) = resolve_round_tree_rows(
         model,
         draft_runtime,
         draft_session,
@@ -330,37 +356,49 @@ pub fn run_draft_tree_round<Target: DraftRoundTarget>(
         requires_linear_chain,
     )?;
     let drafted = StageMark::now();
+    let retain_raw_logits_for_constraints = round_request
+        .logit_constraints
+        .is_some_and(SequentialLogitConstraints::is_active);
     let verified_round = model.verify_round_tree(
         RoundTree {
             tree_rows: &tree_rows,
             anchor_position: round_request.context_length_tokens,
             tap_layer_ids: &draft_runtime.drafter_configuration.target_tap_layer_ids,
             target_token_choice: round_request.target_token_choice,
+            retain_raw_logits_for_constraints,
         },
         request_decoder_state,
     )?;
     let verified = StageMark::now();
-    let picks = target_picks_from_evaluated(
+    let kept = resolve_verified_kept_chain(
+        model.draft_tree_model_base().runtime(),
+        &tree_rows,
+        anchor_position,
         &verified_round.target_token_choices,
-        &tree_rows.positions(anchor_position),
+        round_request.target_token_choice,
+        round_request.logit_constraints,
         draft_session.keyed_seed,
     )?;
     let picked = StageMark::now();
+    let step_confidences = matched_path_step_confidences(&tree_rows, &kept, &all_node_confidences);
     let (emitted_token_ids, kept_row_count) = commit_kept_round_chain(
         model,
         request_decoder_state,
         draft_runtime,
         draft_session,
         &tree_rows,
-        &picks,
+        &kept,
         &verified_round.hidden_state_taps,
         verified_round.commit,
         anchor_position,
     )?;
+    let verified_row_count = tree_rows.row_count();
     Ok(DraftTreeRoundOutcome {
         emitted_token_ids,
         accepted_proposal_count: kept_row_count - 1,
-        drafted_token_count: tree_rows.row_count() - 1,
+        drafted_token_count: verified_row_count - 1,
+        verified_row_count,
+        step_confidences,
         context_length_after_round: round_request.context_length_tokens + kept_row_count as u32,
         stages: DraftTreeRoundStages {
             draft: round_began.until(&drafted),
@@ -378,12 +416,11 @@ fn commit_kept_round_chain<Target: DraftRoundTarget>(
     draft_runtime: &Qwen3_5SpeculativeDraftRuntime,
     draft_session: &mut DraftSession,
     tree_rows: &TreeRows,
-    picks: &[u32],
+    kept: &KeptChain,
     hidden_state_taps: &[MlxArray],
     round_commit: Target::RoundCommit,
     anchor_position: i32,
 ) -> Result<(Vec<u32>, usize), TextExecutionError> {
-    let kept = tree_rows.kept_chain(picks);
     let mut kept_row_ids = Vec::with_capacity(kept.rows.len());
     let mut emitted_token_ids = Vec::with_capacity(kept.rows.len() + 1);
     for &kept_row in &kept.rows {
@@ -413,13 +450,13 @@ fn resolve_round_tree_rows<Target: DraftRoundTarget>(
     draft_session: &mut DraftSession,
     round_request: &DraftTreeRoundRequest,
     requires_linear_chain: bool,
-) -> Result<TreeRows, TextExecutionError> {
+) -> Result<(TreeRows, Vec<f32>), TextExecutionError> {
     if let Some(copied_token_ids) = round_request.copied_chain
         && !copied_token_ids.is_empty()
     {
-        return Ok(TreeRows::from_linear_chain(
-            round_request.bonus_token_id,
-            copied_token_ids,
+        return Ok((
+            TreeRows::from_linear_chain(round_request.bonus_token_id, copied_token_ids),
+            Vec::new(),
         ));
     }
     drafted_tree_rows(
@@ -433,9 +470,20 @@ fn resolve_round_tree_rows<Target: DraftRoundTarget>(
 
 fn prune_tree_if_requested(
     tree: &mut engine_core::speculative_decoding::dflash_drafter::DraftTree,
-    renewal_reward_cost_model: Option<RenewalRewardCostModel>,
+    round_request: &DraftTreeRoundRequest,
 ) {
-    if let Some(cost_model) = renewal_reward_cost_model
+    if let Some(policy_input) = round_request.policy_input {
+        let decision = policy_input.policy.select_tree_verify_rows(
+            policy_input.candidate_widths,
+            &tree.parent_indices,
+            &tree.reach_probabilities,
+            policy_input.available_headroom_bytes,
+            policy_input.marginal_bytes_per_extra_row,
+        );
+        tree.truncate_to(decision.verify_row_count.saturating_sub(1));
+        return;
+    }
+    if let Some(cost_model) = round_request.renewal_reward_cost_model
         && tree.token_ids.len() > 1
     {
         // Keep at least one draft node because the DFlash forward already ran.
@@ -454,7 +502,7 @@ fn drafted_tree_rows<Target: DraftRoundTarget>(
     draft_session: &mut DraftSession,
     round_request: &DraftTreeRoundRequest,
     requires_linear_chain: bool,
-) -> Result<TreeRows, TextExecutionError> {
+) -> Result<(TreeRows, Vec<f32>), TextExecutionError> {
     let runtime = model.draft_tree_model_base().runtime();
     let configuration = &draft_runtime.drafter_configuration;
     let pending_tap_rows =
@@ -470,6 +518,14 @@ fn drafted_tree_rows<Target: DraftRoundTarget>(
     let mut tree_options = draft_runtime.tree_options;
     if requires_linear_chain {
         tree_options.children_per_node = 1;
+    }
+    if let Some(dense_block_rows) = round_request
+        .policy_input
+        .and_then(|input| input.dense_block_row_limit)
+    {
+        tree_options.node_budget = tree_options
+            .node_budget
+            .min(dense_block_rows.saturating_sub(1));
     }
     let longest_block_row_count =
         served_longest_block_row_count(configuration.generation, configuration.block_size as usize);
@@ -551,7 +607,7 @@ fn select_tree_rows_from_lattice(
     round_request: &DraftTreeRoundRequest,
     tree_options: DraftTreeOptions,
     keyed_seed: u64,
-) -> TreeRows {
+) -> (TreeRows, Vec<f32>) {
     let keyed_noise = RequestKeyedNoise { seed: keyed_seed };
     let (noise, sampling_temperature): (Option<&dyn KeyedNoise>, f64) =
         match round_request.target_token_choice {
@@ -573,8 +629,15 @@ fn select_tree_rows_from_lattice(
         },
         noise,
     );
-    prune_tree_if_requested(&mut tree, round_request.renewal_reward_cost_model);
-    TreeRows::from_draft_tree(round_request.bonus_token_id, &tree)
+    prune_tree_if_requested(&mut tree, round_request);
+    if tree_options.children_per_node > 1 {
+        tree.collapse_to_linear_chain_if_nearly_single_path();
+    }
+    let step_confidences = tree.conditional_step_confidences();
+    (
+        TreeRows::from_draft_tree(round_request.bonus_token_id, &tree),
+        step_confidences,
+    )
 }
 
 /// The block's candidate lattice from pre-selected shortlist `candidates`.
@@ -622,44 +685,4 @@ fn drafted_lattice<Target: DraftRoundTarget>(
         None => head_only_draft_lattice(runtime, configuration, draft_logits)?,
     };
     Ok(lattice)
-}
-
-/// The target's pick after every verified row, read directly from arrays
-/// already evaluated during `verify_round_tree` (zero extra GPU syncs).
-fn target_picks_from_evaluated(
-    target_token_choices: &EvaluatedTargetTokenChoices,
-    row_positions: &[i32],
-    keyed_seed: u64,
-) -> Result<Vec<u32>, TextExecutionError> {
-    let (distribution_token_ids, distribution_probabilities) = match target_token_choices {
-        EvaluatedTargetTokenChoices::HighestLogit { argmax_token_ids } => {
-            return Ok(argmax_token_ids.to_vec_u32()?);
-        }
-        EvaluatedTargetTokenChoices::TopKTopP {
-            distribution_token_ids,
-            distribution_probabilities,
-        } => (distribution_token_ids, distribution_probabilities),
-    };
-    let kept_ids = distribution_token_ids.to_vec_u32()?;
-    // `sampling_distribution_rows` already produces Float32 probabilities and
-    // `verify_round_tree` already evaluated them, so `.to_vec_f32()` reads the
-    // host buffer directly without triggering another blocking GPU evaluation.
-    let kept_probabilities = distribution_probabilities.to_vec_f32()?;
-    let kept_per_row = kept_ids.len() / row_positions.len();
-    let mut picks = Vec::with_capacity(row_positions.len());
-    for (row_index, row_position) in row_positions.iter().enumerate() {
-        let row_range = row_index * kept_per_row..(row_index + 1) * kept_per_row;
-        let distribution = TargetDistribution {
-            token_ids: &kept_ids[row_range.clone()],
-            probabilities: &kept_probabilities[row_range],
-        };
-        // A row's pick takes the position after the row's own.
-        let pick = keyed_sample(keyed_seed, *row_position as u64 + 1, &distribution).ok_or(
-            TextExecutionError::InvalidInput {
-                description: "a verified row's sampling distribution kept no token",
-            },
-        )?;
-        picks.push(pick);
-    }
-    Ok(picks)
 }

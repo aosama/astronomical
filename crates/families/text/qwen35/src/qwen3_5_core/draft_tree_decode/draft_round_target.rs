@@ -18,6 +18,10 @@ pub struct RoundTree<'round> {
     /// How the target chooses its token after every verified row, folded into
     /// the verify pass's single evaluation so picking needs no extra GPU wait.
     pub target_token_choice: VerificationTokenChoice,
+    /// When `true` (structured generation or active repetition penalty), keep
+    /// `[1, rows, vocabulary]` float32 logits in the single GPU evaluation so
+    /// sequential per-row masking and penalization run along the matched chain.
+    pub retain_raw_logits_for_constraints: bool,
 }
 
 /// Already-evaluated sampling arrays produced inside the verify pass's single
@@ -30,6 +34,9 @@ pub enum EvaluatedTargetTokenChoices {
         distribution_token_ids: MlxArray,
         distribution_probabilities: MlxArray,
     },
+    /// `[1, rows, vocabulary]` float32 logits retained for sequential
+    /// structured-generation / repetition-penalty verification.
+    RawLogits { per_row_logits: MlxArray },
 }
 
 /// What one verified draft round returns: the target taps for the drafter's

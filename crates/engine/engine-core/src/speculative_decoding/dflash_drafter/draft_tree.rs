@@ -239,6 +239,134 @@ impl DraftTree {
         self.depths.truncate(kept_nodes);
         self.reach_probabilities.truncate(kept_nodes);
     }
+
+    /// True when every node forms one linear chain (`parent[0] == None`,
+    /// `parent[k] == Some(k - 1)`).
+    #[must_use]
+    pub fn is_linear_chain(&self) -> bool {
+        self.parent_indices
+            .iter()
+            .enumerate()
+            .all(|(node_index, parent_index)| {
+                let expected = if node_index == 0 {
+                    None
+                } else {
+                    Some(node_index - 1)
+                };
+                *parent_index == expected
+            })
+    }
+
+    /// Per-node conditional confidence `reach[node] / reach[parent]` in `[0, 1]`.
+    #[must_use]
+    pub fn conditional_step_confidences(&self) -> Vec<f32> {
+        let mut step_confidences = Vec::with_capacity(self.reach_probabilities.len());
+        for (node_index, &reach) in self.reach_probabilities.iter().enumerate() {
+            let parent_reach = match self.parent_indices.get(node_index).copied().flatten() {
+                Some(parent_index) => self
+                    .reach_probabilities
+                    .get(parent_index)
+                    .copied()
+                    .unwrap_or(0.0),
+                None => 1.0,
+            };
+            let conditional =
+                if reach.is_finite() && parent_reach.is_finite() && parent_reach > 1e-6 {
+                    (reach / parent_reach).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+            step_confidences.push(conditional);
+        }
+        step_confidences
+    }
+
+    /// Collapses a nearly single-path tree (at least 80% of selected nodes on
+    /// the deepest path and all off-path siblings totaling `<= 0.10` expected
+    /// reach) into a plain linear chain so targets with linear-chain fast paths
+    /// avoid branching masks and `astro_decoder_state_cache` compaction with
+    /// negligible acceptance loss.
+    ///
+    /// Returns `true` when the tree is a linear chain after this call.
+    pub fn collapse_to_linear_chain_if_nearly_single_path(&mut self) -> bool {
+        const MINIMUM_PRIMARY_PATH_SHARE: f64 = 0.80;
+        const MAXIMUM_OFF_PATH_REACH_SUM: f64 = 0.10;
+        let total_nodes = self.token_ids.len();
+        if total_nodes <= 1 || self.is_linear_chain() {
+            return true;
+        }
+        let primary_path = self.deepest_primary_path_indices();
+        let primary_share = primary_path.len() as f64 / total_nodes as f64;
+        if primary_share < MINIMUM_PRIMARY_PATH_SHARE {
+            return false;
+        }
+        let mut on_primary_path = vec![false; total_nodes];
+        for &node_index in &primary_path {
+            on_primary_path[node_index] = true;
+        }
+        let mut off_path_reach = 0.0f64;
+        for (node_index, &is_primary) in on_primary_path.iter().enumerate() {
+            if !is_primary {
+                let reach = self
+                    .reach_probabilities
+                    .get(node_index)
+                    .copied()
+                    .unwrap_or(0.0);
+                if reach.is_finite() && reach > 0.0 {
+                    off_path_reach += f64::from(reach);
+                }
+            }
+        }
+        if off_path_reach > MAXIMUM_OFF_PATH_REACH_SUM {
+            return false;
+        }
+        self.retain_linear_path(&primary_path);
+        true
+    }
+
+    fn deepest_primary_path_indices(&self) -> Vec<usize> {
+        let mut best_leaf_index = 0usize;
+        for node_index in 1..self.token_ids.len() {
+            let candidate_depth = self.depths[node_index];
+            let best_depth = self.depths[best_leaf_index];
+            let candidate_reach = self.reach_probabilities[node_index];
+            let best_reach = self.reach_probabilities[best_leaf_index];
+            if candidate_depth > best_depth
+                || (candidate_depth == best_depth && candidate_reach > best_reach)
+            {
+                best_leaf_index = node_index;
+            }
+        }
+        let mut path_reversed = Vec::with_capacity(self.depths[best_leaf_index] + 1);
+        let mut cursor = Some(best_leaf_index);
+        while let Some(node_index) = cursor {
+            path_reversed.push(node_index);
+            cursor = self.parent_indices.get(node_index).copied().flatten();
+        }
+        path_reversed.reverse();
+        path_reversed
+    }
+
+    fn retain_linear_path(&mut self, primary_path: &[usize]) {
+        let mut token_ids = Vec::with_capacity(primary_path.len());
+        let mut parent_indices = Vec::with_capacity(primary_path.len());
+        let mut depths = Vec::with_capacity(primary_path.len());
+        let mut reach_probabilities = Vec::with_capacity(primary_path.len());
+        for (chain_index, &old_index) in primary_path.iter().enumerate() {
+            token_ids.push(self.token_ids[old_index]);
+            parent_indices.push(if chain_index == 0 {
+                None
+            } else {
+                Some(chain_index - 1)
+            });
+            depths.push(chain_index);
+            reach_probabilities.push(self.reach_probabilities[old_index]);
+        }
+        self.token_ids = token_ids;
+        self.parent_indices = parent_indices;
+        self.depths = depths;
+        self.reach_probabilities = reach_probabilities;
+    }
 }
 
 /// A candidate waiting on the search frontier.
