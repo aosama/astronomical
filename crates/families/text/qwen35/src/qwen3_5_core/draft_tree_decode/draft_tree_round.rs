@@ -20,7 +20,7 @@ use super::draft_round_target::{DraftRoundTarget, EvaluatedTargetTokenChoices, R
 use engine_core::speculative_decoding::dflash_drafter::{
     DFlashDraftTarget, DraftLattice, DraftTreeOptions, DrafterContextStates, KeyedNoise,
     RenewalRewardCostModel, best_first_draft_tree, draft_lattice, drafted_hidden_rows,
-    head_only_draft_lattice, tree_block_row_count,
+    head_only_draft_lattice, served_longest_block_row_count, tree_block_row_count,
 };
 use engine_core::speculative_decoding::keyed_sampling::{RequestKeyedNoise, keyed_sample};
 use engine_core::speculative_decoding::tree_rows::TreeRows;
@@ -67,8 +67,20 @@ impl DraftSession {
         let tap_references: Vec<&MlxArray> = layer_taps.iter().collect();
         let joined_taps = runtime.concatenate_axis(&tap_references, -1)?;
         let pending_tap_rows = match self.pending_tap_rows.take() {
-            Some(pending) => runtime.concatenate_axis(&[&pending, &joined_taps], 1)?,
-            None => {
+            Some(pending)
+                if pending_tap_span_is_contiguous(
+                    self.first_pending_position,
+                    pending.shape()[1],
+                    first_position,
+                ) =>
+            {
+                runtime.concatenate_axis(&[&pending, &joined_taps], 1)?
+            }
+            // When `DraftTapCapture` already dropped earlier spans (e.g., on a
+            // later prompt stretch that filled the window on its own) or a span
+            // is replayed, reset the pending base position instead of creating
+            // a non-contiguous gap and misaligning drafter RoPE positions.
+            _ => {
                 self.first_pending_position = first_position;
                 joined_taps
             }
@@ -86,7 +98,27 @@ impl DraftSession {
         } else {
             pending_tap_rows
         });
+        self.invalidate_context_states_if_misaligned();
         Ok(())
+    }
+
+    /// Drops retained drafter context states if `first_pending_position` moved
+    /// away from their `next_context_position` (for example after long
+    /// `copied_chain` runs trimmed pending taps past the sliding window, or a
+    /// non-contiguous stretch reset), so the next round re-seeds cleanly at
+    /// `first_pending_position` instead of misaligning RoPE positions.
+    fn invalidate_context_states_if_misaligned(&mut self) {
+        let is_misaligned = self.context_states.as_ref().is_some_and(|context_states| {
+            context_states.layers.first().is_some_and(|first_layer| {
+                !context_position_matches_pending(
+                    first_layer.next_context_position(),
+                    self.first_pending_position,
+                )
+            })
+        });
+        if is_misaligned {
+            self.context_states = None;
+        }
     }
 
     /// Bytes the session holds for the drafter: its layers' kept context
@@ -124,6 +156,31 @@ impl DraftSession {
         }
         Ok(())
     }
+}
+
+/// Whether an incoming tap span starting at `next_first_position` directly
+/// continues the existing pending taps covering
+/// `[first_pending_position, first_pending_position + pending_row_count)`.
+pub fn pending_tap_span_is_contiguous(
+    first_pending_position: i32,
+    pending_row_count: i32,
+    next_first_position: i32,
+) -> bool {
+    if first_pending_position < 0 || pending_row_count < 0 {
+        return false;
+    }
+    first_pending_position
+        .checked_add(pending_row_count)
+        .is_some_and(|pending_end_position| pending_end_position == next_first_position)
+}
+
+/// Whether retained drafter context states ending at `context_next_position`
+/// align directly with pending taps starting at `first_pending_position`.
+pub const fn context_position_matches_pending(
+    context_next_position: i32,
+    first_pending_position: i32,
+) -> bool {
+    context_next_position >= 0 && context_next_position == first_pending_position
 }
 
 /// How many of the oldest `pending_row_count` rows lie beyond what the
@@ -384,8 +441,9 @@ fn drafted_tree_rows<Target: DraftRoundTarget>(
     if requires_linear_chain {
         tree_options.children_per_node = 1;
     }
-    let block_row_count =
-        tree_block_row_count(tree_options.node_budget, configuration.block_size as usize);
+    let longest_block_row_count =
+        served_longest_block_row_count(configuration.generation, configuration.block_size as usize);
+    let block_row_count = tree_block_row_count(tree_options.node_budget, longest_block_row_count);
     let mut block_ids = vec![configuration.mask_token_id; block_row_count];
     block_ids[0] = round_request.bonus_token_id;
     let block = runtime.array_from_u32(&block_ids, &[1, block_row_count as i32])?;

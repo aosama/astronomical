@@ -147,6 +147,69 @@ fn should_draft_a_block_as_deep_as_the_node_budget_up_to_the_longest_block() {
 }
 
 #[test]
+fn should_select_served_longest_block_row_count_by_generation() {
+    use super::draft_tree::{
+        TENSORFOLD_TREE_BLOCK_ROW_COUNT, served_longest_block_row_count, tree_block_row_count,
+    };
+    use super::drafter_configuration::DrafterGeneration;
+
+    // Positive & edge: DFlash2 extrapolates 8-row checkpoints to 16 rows and preserves >= 16.
+    assert_eq!(
+        served_longest_block_row_count(DrafterGeneration::DFlash2, 8),
+        TENSORFOLD_TREE_BLOCK_ROW_COUNT
+    );
+    assert_eq!(
+        served_longest_block_row_count(DrafterGeneration::DFlash2, 16),
+        16
+    );
+    assert_eq!(
+        served_longest_block_row_count(DrafterGeneration::DFlash2, 24),
+        24
+    );
+    assert_eq!(
+        tree_block_row_count(
+            15,
+            served_longest_block_row_count(DrafterGeneration::DFlash2, 8)
+        ),
+        16
+    );
+    assert_eq!(
+        tree_block_row_count(
+            15,
+            served_longest_block_row_count(DrafterGeneration::DFlash2, 24)
+        ),
+        16
+    );
+    assert_eq!(
+        tree_block_row_count(
+            3,
+            served_longest_block_row_count(DrafterGeneration::DFlash2, 8)
+        ),
+        4
+    );
+    // Negative / first-generation DFlash keeps its trained block length even under dense budgets.
+    assert_eq!(
+        served_longest_block_row_count(DrafterGeneration::DFlash, 8),
+        8
+    );
+    assert_eq!(
+        served_longest_block_row_count(DrafterGeneration::DFlash, 16),
+        16
+    );
+    assert_eq!(
+        tree_block_row_count(
+            15,
+            served_longest_block_row_count(DrafterGeneration::DFlash, 8)
+        ),
+        8
+    );
+    assert_eq!(
+        served_longest_block_row_count(DrafterGeneration::DFlash, 0),
+        0
+    );
+}
+
+#[test]
 fn should_prune_low_reach_tail_nodes_with_dinkelbach_renewal_reward() {
     let mut tree = DraftTree {
         token_ids: vec![10, 11, 12, 13, 14],
