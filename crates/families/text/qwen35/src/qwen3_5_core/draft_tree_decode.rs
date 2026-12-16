@@ -18,6 +18,7 @@ pub mod draft_tree_round;
 pub mod draft_tree_size;
 mod drafter_target_rows;
 pub mod engine_draft_runtime;
+mod shortlist_candidates;
 pub mod speculation_session_admission;
 
 #[cfg(test)]

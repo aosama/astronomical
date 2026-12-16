@@ -45,9 +45,10 @@ pub fn select_path(
     path_choice: &mut PathChoice<'_>,
 ) -> Result<ProposedPath, MlxRuntimeError> {
     let proposal_count = proposal_logits.shape()[1];
-    let candidate_ids = kept_candidate_ids(runtime, configuration, proposal_logits)?;
+    let (candidate_ids, candidate_logits) =
+        kept_candidates(runtime, configuration, proposal_logits)?;
     let selector_inputs = SelectorInputs {
-        candidate_logits: runtime.take_along_axis(proposal_logits, &candidate_ids, -1)?,
+        candidate_logits,
         projected_hidden: weights
             .hidden_projection
             .forward(runtime, proposal_hidden_rows)?,
@@ -61,7 +62,7 @@ pub fn select_path(
             runtime,
             slot,
             candidate_count: configuration.lattice_candidate_count(),
-            rank: weights.predecessor_codebook.shape()[1],
+            rank: weights.predecessor_codebook.rank(),
         };
         let slot_choice = choose_slot(
             &slot_view,
@@ -98,14 +99,15 @@ struct SelectorInputs {
     projected_hidden: MlxArray,
 }
 
-/// The `lattice_candidate_count` highest-logit ids at every slot, best first,
-/// [1, proposals, candidates], from one top-k pass over the vocabulary.
-pub(super) fn kept_candidate_ids(
+/// The `lattice_candidate_count` highest-logit ids (`uint32`) and float32
+/// logits at every slot, best first, `[1, proposals, candidates]` each, from
+/// one top-k pass over the vocabulary.
+pub(super) fn kept_candidates(
     runtime: &MlxRuntime,
     configuration: &DFlashDrafterConfiguration,
     proposal_logits: &MlxArray,
-) -> Result<MlxArray, MlxRuntimeError> {
-    model_primitives::gpu_token_sampling::vocabulary_top_k(
+) -> Result<(MlxArray, MlxArray), MlxRuntimeError> {
+    model_primitives::gpu_token_sampling::vocabulary_top_k_with_values(
         runtime,
         proposal_logits,
         configuration.lattice_candidate_count(),
@@ -208,17 +210,17 @@ impl SlotView<'_> {
         slot_candidates: &MlxArray,
     ) -> Result<MlxArray, MlxRuntimeError> {
         let runtime = self.runtime;
-        let predecessor_row =
-            runtime.take_axis(&weights.predecessor_codebook, predecessor_id, 0)?;
+        let predecessor_row = weights
+            .predecessor_codebook
+            .gather_rows(runtime, predecessor_id)?;
         let weighted_predecessor = runtime.multiply(
             &predecessor_row,
             &self.slot_row(projected_hidden, self.rank)?,
         )?;
         let successor_rows = runtime.reshape(
-            &runtime.take_axis(
-                &weights.successor_codebook,
+            &weights.successor_codebook.gather_rows(
+                runtime,
                 &runtime.reshape(slot_candidates, &[self.candidate_count])?,
-                0,
             )?,
             &[1, self.candidate_count, self.rank],
         )?;

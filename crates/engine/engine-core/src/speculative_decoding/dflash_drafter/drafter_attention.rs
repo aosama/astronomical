@@ -5,14 +5,28 @@
 //! then kept; the block's queries and keys sit just after the newest context
 //! row. Both follow z-lab's `DFlashAttention`.
 
-use mlx_bridge::MlxArray;
+use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
-use super::block_attention_mask::block_attention_visibility;
 use super::drafter_configuration::DFlashDrafterConfiguration;
 use super::drafter_context_state::DrafterLayerContextState;
 use super::drafter_linear::DrafterLinear;
 use super::drafter_weights::DrafterLayerWeights;
+
+/// Memoizes device-built attention masks across layers within one drafter pass
+/// (typically 1–2 distinct mask keys) so layers reuse one GPU mask with zero
+/// CPU allocation or host upload.
+pub(super) type RoundAttentionMaskMemo = Vec<(AttentionMaskKey, MlxArray)>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct AttentionMaskKey {
+    kept_row_count: i32,
+    block_row_count: i32,
+    sliding_window: Option<i32>,
+    block_is_causal: bool,
+    trained_block_row_count: i32,
+    dtype: MlxDtype,
+}
 
 /// The rows one layer's attention reads this round.
 pub struct BlockAttentionRows<'rows> {
@@ -26,12 +40,13 @@ pub struct BlockAttentionRows<'rows> {
 
 /// Attends the block rows to the layer's kept context plus this round's
 /// fused context rows.
-pub fn attend_block_to_context(
+pub(super) fn attend_block_to_context(
     runtime: &MlxRuntime,
     layer: &DrafterLayerWeights,
     configuration: &DFlashDrafterConfiguration,
     context_state: &mut DrafterLayerContextState,
     attention_rows: BlockAttentionRows<'_>,
+    mask_memo: &mut RoundAttentionMaskMemo,
 ) -> Result<MlxArray, MlxRuntimeError> {
     let BlockAttentionRows {
         block_rows,
@@ -39,18 +54,10 @@ pub fn attend_block_to_context(
         block_is_causal,
     } = attention_rows;
     let block_row_count = block_rows.shape()[1];
-    let incoming_row_count = fused_context_rows.shape()[1];
-    let skipped_row_count = context_state.skip_rows_beyond_window(incoming_row_count);
-    let new_context_rows = runtime.slice(
-        fused_context_rows,
-        &[0, skipped_row_count, 0],
-        &[1, incoming_row_count, configuration.hidden_size],
-        &[1, 1, 1],
-    )?;
-    let new_context_row_count = incoming_row_count - skipped_row_count;
+    let new_context_rows =
+        slice_retained_context_rows(runtime, configuration, context_state, fused_context_rows)?;
     let context_position = context_state.next_context_position();
-    let block_position = context_position + new_context_row_count;
-
+    let block_position = context_position + new_context_rows.shape()[1];
     let head_shaper = HeadShaper {
         runtime,
         configuration,
@@ -62,45 +69,66 @@ pub fn attend_block_to_context(
         configuration.attention_head_count,
         block_position,
     )?;
-    let block_keys = head_shaper.rotated_heads(
-        &layer.key_projection,
-        &layer.key_head_normalization,
-        block_rows,
-        configuration.key_value_head_count,
-        block_position,
-    )?;
-    let block_values = head_shaper.value_heads(&layer.value_projection, block_rows)?;
-    let context_keys = head_shaper.rotated_heads(
-        &layer.key_projection,
-        &layer.key_head_normalization,
+    let (context_keys, context_values, block_keys, block_values) = project_key_value_heads(
+        &head_shaper,
+        layer,
         &new_context_rows,
-        configuration.key_value_head_count,
+        block_rows,
         context_position,
     )?;
-    let context_values = head_shaper.value_heads(&layer.value_projection, &new_context_rows)?;
     let attended_rows = context_state.attended_rows(
         runtime,
         (&context_keys, &context_values),
         (&block_keys, &block_values),
     )?;
-    let kept_row_count = attended_rows.kept_row_count;
-    let (keys, values) = (attended_rows.keys, attended_rows.values);
-    let mask = additive_mask(
+    let mask = memoized_additive_mask(
         runtime,
-        configuration,
-        context_state,
-        MaskRows {
-            kept_row_count,
+        mask_memo,
+        AttentionMaskKey {
+            kept_row_count: attended_rows.kept_row_count,
             block_row_count,
+            sliding_window: context_state.retained_row_limit().map(|limit| limit + 1),
             block_is_causal,
+            trained_block_row_count: configuration.block_size,
+            dtype: queries.dtype(),
         },
-        &queries,
     )?;
     let scale = (configuration.head_dimension as f32).powf(-0.5);
-    let attended =
-        runtime.masked_scaled_dot_product_attention(&queries, &keys, &values, scale, &mask)?;
+    let attended = runtime.masked_scaled_dot_product_attention(
+        &queries,
+        &attended_rows.keys,
+        &attended_rows.values,
+        scale,
+        &mask,
+    )?;
+    project_attended_heads(runtime, layer, configuration, &attended, block_row_count)
+}
+
+fn slice_retained_context_rows(
+    runtime: &MlxRuntime,
+    configuration: &DFlashDrafterConfiguration,
+    context_state: &mut DrafterLayerContextState,
+    fused_context_rows: &MlxArray,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let incoming_row_count = fused_context_rows.shape()[1];
+    let skipped_row_count = context_state.skip_rows_beyond_window(incoming_row_count);
+    Ok(runtime.slice(
+        fused_context_rows,
+        &[0, skipped_row_count, 0],
+        &[1, incoming_row_count, configuration.hidden_size],
+        &[1, 1, 1],
+    )?)
+}
+
+fn project_attended_heads(
+    runtime: &MlxRuntime,
+    layer: &DrafterLayerWeights,
+    configuration: &DFlashDrafterConfiguration,
+    attended: &MlxArray,
+    block_row_count: i32,
+) -> Result<MlxArray, MlxRuntimeError> {
     let merged_heads = runtime.reshape(
-        &runtime.transpose_axes(&attended, &[0, 2, 1, 3])?,
+        &runtime.transpose_axes(attended, &[0, 2, 1, 3])?,
         &[
             1,
             block_row_count,
@@ -110,46 +138,303 @@ pub fn attend_block_to_context(
     layer.output_projection.forward(runtime, &merged_heads)
 }
 
-/// The key rows a block mask covers, and whether the block is causal.
-struct MaskRows {
-    kept_row_count: i32,
-    block_row_count: i32,
-    block_is_causal: bool,
+/// Projects both context and block K/V heads in one fused matmul + one norm +
+/// one RoPE when `key_value_projection` is fused (block rows immediately follow
+/// `new_context_rows` at `context_position + new_context_rows.shape()[1]`),
+/// falling back to separate projections on unfused test fixtures.
+fn project_key_value_heads(
+    head_shaper: &HeadShaper<'_>,
+    layer: &DrafterLayerWeights,
+    new_context_rows: &MlxArray,
+    block_rows: &MlxArray,
+    context_position: i32,
+) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), MlxRuntimeError> {
+    if let Some(key_value_projection) = layer.key_value_projection.as_ref() {
+        return project_fused_key_value_heads(
+            head_shaper,
+            key_value_projection,
+            &layer.key_head_normalization,
+            new_context_rows,
+            block_rows,
+            context_position,
+        );
+    }
+    let block_position = context_position + new_context_rows.shape()[1];
+    let kv_heads = head_shaper.configuration.key_value_head_count;
+    let block_keys = head_shaper.rotated_heads(
+        &layer.key_projection,
+        &layer.key_head_normalization,
+        block_rows,
+        kv_heads,
+        block_position,
+    )?;
+    let block_values = head_shaper.value_heads(&layer.value_projection, block_rows)?;
+    let context_keys = head_shaper.rotated_heads(
+        &layer.key_projection,
+        &layer.key_head_normalization,
+        new_context_rows,
+        kv_heads,
+        context_position,
+    )?;
+    let context_values = head_shaper.value_heads(&layer.value_projection, new_context_rows)?;
+    Ok((context_keys, context_values, block_keys, block_values))
 }
 
-/// 0 where a block row may attend to a key, negative infinity where not, in
-/// the queries' dtype so the fused attention keeps its low-precision path.
-fn additive_mask(
+fn project_fused_key_value_heads(
+    head_shaper: &HeadShaper<'_>,
+    key_value_projection: &DrafterLinear,
+    key_head_normalization: &MlxArray,
+    new_context_rows: &MlxArray,
+    block_rows: &MlxArray,
+    context_position: i32,
+) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), MlxRuntimeError> {
+    let runtime = head_shaper.runtime;
+    let configuration = head_shaper.configuration;
+    let context_count = new_context_rows.shape()[1];
+    let total_count = context_count + block_rows.shape()[1];
+    let key_value_width = configuration.key_value_head_count * configuration.head_dimension;
+    let combined_rows = if context_count > 0 {
+        runtime.concatenate_axis(&[new_context_rows, block_rows], 1)?
+    } else {
+        block_rows.retain()?
+    };
+    let projected_kv = key_value_projection.forward(runtime, &combined_rows)?;
+    let raw_keys = runtime.slice(
+        &projected_kv,
+        &[0, 0, 0],
+        &[1, total_count, key_value_width],
+        &[1, 1, 1],
+    )?;
+    let raw_values = runtime.slice(
+        &projected_kv,
+        &[0, 0, key_value_width],
+        &[1, total_count, 2 * key_value_width],
+        &[1, 1, 1],
+    )?;
+    let rotated_keys = normalize_and_rotate_keys(
+        runtime,
+        configuration,
+        key_head_normalization,
+        &raw_keys,
+        total_count,
+        context_position,
+    )?;
+    let head_values = shape_value_heads(runtime, configuration, &raw_values, total_count)?;
+    let (context_keys, block_keys) = split_context_and_block_heads(
+        runtime,
+        configuration,
+        &rotated_keys,
+        context_count,
+        total_count,
+    )?;
+    let (context_values, block_values) = split_context_and_block_heads(
+        runtime,
+        configuration,
+        &head_values,
+        context_count,
+        total_count,
+    )?;
+    Ok((context_keys, context_values, block_keys, block_values))
+}
+
+fn normalize_and_rotate_keys(
     runtime: &MlxRuntime,
     configuration: &DFlashDrafterConfiguration,
-    context_state: &DrafterLayerContextState,
-    mask_rows: MaskRows,
-    queries: &MlxArray,
+    key_head_normalization: &MlxArray,
+    raw_keys: &MlxArray,
+    total_count: i32,
+    context_position: i32,
 ) -> Result<MlxArray, MlxRuntimeError> {
-    let MaskRows {
-        kept_row_count,
-        block_row_count,
-        block_is_causal,
-    } = mask_rows;
-    let sliding_window = context_state
-        .retained_row_limit()
-        .map(|row_limit| row_limit + 1);
-    let visibility = block_attention_visibility(
-        kept_row_count,
-        block_row_count,
-        sliding_window,
-        block_is_causal,
-        configuration.block_size,
-    );
-    let mut additive_values = Vec::with_capacity(visibility.len());
-    for is_visible in visibility {
-        additive_values.push(if is_visible { 0.0 } else { f32::NEG_INFINITY });
-    }
-    let mask = runtime.array_from_f32(
-        &additive_values,
-        &[block_row_count, kept_row_count + block_row_count],
+    let shaped_keys = runtime.reshape(
+        raw_keys,
+        &[
+            1,
+            total_count,
+            configuration.key_value_head_count,
+            configuration.head_dimension,
+        ],
     )?;
-    Ok(runtime.astype(&mask, queries.dtype())?)
+    let normalized_keys = runtime.rms_norm(
+        &shaped_keys,
+        key_head_normalization,
+        configuration.rms_norm_epsilon,
+    )?;
+    Ok(runtime.rope(
+        &runtime.transpose_axes(&normalized_keys, &[0, 2, 1, 3])?,
+        configuration.head_dimension,
+        configuration.rope_theta,
+        context_position,
+    )?)
+}
+
+fn shape_value_heads(
+    runtime: &MlxRuntime,
+    configuration: &DFlashDrafterConfiguration,
+    raw_values: &MlxArray,
+    total_count: i32,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let reshaped = runtime.reshape(
+        raw_values,
+        &[
+            1,
+            total_count,
+            configuration.key_value_head_count,
+            configuration.head_dimension,
+        ],
+    )?;
+    Ok(runtime.transpose_axes(&reshaped, &[0, 2, 1, 3])?)
+}
+
+fn split_context_and_block_heads(
+    runtime: &MlxRuntime,
+    configuration: &DFlashDrafterConfiguration,
+    head_tensor: &MlxArray,
+    context_count: i32,
+    total_count: i32,
+) -> Result<(MlxArray, MlxArray), MlxRuntimeError> {
+    let heads = configuration.key_value_head_count;
+    let head_dimension = configuration.head_dimension;
+    let context_part = runtime.slice(
+        head_tensor,
+        &[0, 0, 0, 0],
+        &[1, heads, context_count, head_dimension],
+        &[1, 1, 1, 1],
+    )?;
+    let block_part = runtime.slice(
+        head_tensor,
+        &[0, 0, context_count, 0],
+        &[1, heads, total_count, head_dimension],
+        &[1, 1, 1, 1],
+    )?;
+    Ok((context_part, block_part))
+}
+
+fn memoized_additive_mask(
+    runtime: &MlxRuntime,
+    mask_memo: &mut RoundAttentionMaskMemo,
+    key: AttentionMaskKey,
+) -> Result<MlxArray, MlxRuntimeError> {
+    if let Some((_, memoized_mask)) = mask_memo.iter().find(|(entry_key, _)| *entry_key == key) {
+        return Ok(memoized_mask.retain()?);
+    }
+    let built_mask = build_device_additive_mask(runtime, key)?;
+    mask_memo.push((key, built_mask.retain()?));
+    Ok(built_mask)
+}
+
+struct MaskCoordinateGrids {
+    block_rows: MlxArray,
+    query_indices: MlxArray,
+    key_indices: MlxArray,
+    is_context: MlxArray,
+    true_scalar: MlxArray,
+    false_scalar: MlxArray,
+}
+
+fn build_mask_coordinate_grids(
+    runtime: &MlxRuntime,
+    key: AttentionMaskKey,
+) -> Result<MaskCoordinateGrids, MlxRuntimeError> {
+    let key_count = key.kept_row_count + key.block_row_count;
+    let block_rows = runtime.reshape(
+        &runtime.arange_i32(0, key.block_row_count)?,
+        &[key.block_row_count, 1],
+    )?;
+    let query_indices = runtime.reshape(
+        &runtime.arange_i32(key.kept_row_count, key_count)?,
+        &[key.block_row_count, 1],
+    )?;
+    let key_indices = runtime.reshape(&runtime.arange_i32(0, key_count)?, &[1, key_count])?;
+    let kept_scalar = runtime.array_from_i32(&[key.kept_row_count], &[])?;
+    let is_context = runtime.less(&key_indices, &kept_scalar)?;
+    let true_scalar = runtime.ones(&[1, 1], MlxDtype::Bool)?;
+    let false_scalar = runtime.zeros(&[1, 1], MlxDtype::Bool)?;
+    Ok(MaskCoordinateGrids {
+        block_rows,
+        query_indices,
+        key_indices,
+        is_context,
+        true_scalar,
+        false_scalar,
+    })
+}
+
+/// Builds `[block_rows, kept_rows + block_rows]` directly on the GPU matching
+/// `block_attention_visibility` with zero CPU allocation or host-to-device copy.
+fn build_device_additive_mask(
+    runtime: &MlxRuntime,
+    key: AttentionMaskKey,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let grids = build_mask_coordinate_grids(runtime, key)?;
+    let context_visible = context_visibility_mask(
+        runtime,
+        &grids.query_indices,
+        &grids.key_indices,
+        key.sliding_window,
+        &grids.true_scalar,
+    )?;
+    let block_visible = block_visibility_mask(
+        runtime,
+        &grids.block_rows,
+        &grids.query_indices,
+        &grids.key_indices,
+        key,
+        (&grids.true_scalar, &grids.false_scalar),
+    )?;
+    let is_visible = runtime.where_select(&grids.is_context, &context_visible, &block_visible)?;
+    select_additive_mask_values(runtime, &is_visible, key.dtype)
+}
+
+fn select_additive_mask_values(
+    runtime: &MlxRuntime,
+    is_visible: &MlxArray,
+    dtype: MlxDtype,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let zero_scalar = runtime.astype(&runtime.array_from_f32(&[0.0], &[])?, dtype)?;
+    let neg_inf_scalar =
+        runtime.astype(&runtime.array_from_f32(&[f32::NEG_INFINITY], &[])?, dtype)?;
+    Ok(runtime.where_select(is_visible, &zero_scalar, &neg_inf_scalar)?)
+}
+
+fn context_visibility_mask(
+    runtime: &MlxRuntime,
+    query_indices: &MlxArray,
+    key_indices: &MlxArray,
+    sliding_window: Option<i32>,
+    true_scalar: &MlxArray,
+) -> Result<MlxArray, MlxRuntimeError> {
+    match sliding_window {
+        Some(window) => {
+            let window_scalar = runtime.array_from_i32(&[window], &[])?;
+            let window_limit = runtime.add(key_indices, &window_scalar)?;
+            Ok(runtime.less(query_indices, &window_limit)?)
+        }
+        None => Ok(true_scalar.retain()?),
+    }
+}
+
+fn block_visibility_mask(
+    runtime: &MlxRuntime,
+    block_rows: &MlxArray,
+    query_indices: &MlxArray,
+    key_indices: &MlxArray,
+    key: AttentionMaskKey,
+    bool_scalars: (&MlxArray, &MlxArray),
+) -> Result<MlxArray, MlxRuntimeError> {
+    let (true_scalar, false_scalar) = bool_scalars;
+    let trained_scalar = runtime.array_from_i32(&[key.trained_block_row_count], &[])?;
+    let within_trained = runtime.less(block_rows, &trained_scalar)?;
+    let trained_key_boundary =
+        runtime.array_from_i32(&[key.kept_row_count + key.trained_block_row_count], &[])?;
+    let key_past_trained = runtime.greater_equal(key_indices, &trained_key_boundary)?;
+    let past_trained = runtime.where_select(&within_trained, &key_past_trained, false_scalar)?;
+    let not_past_trained = runtime.where_select(&past_trained, false_scalar, true_scalar)?;
+    if key.block_is_causal {
+        let causal_ok = runtime.greater_equal(query_indices, key_indices)?;
+        Ok(runtime.where_select(&not_past_trained, &causal_ok, false_scalar)?)
+    } else {
+        Ok(not_past_trained)
+    }
 }
 
 /// Projects rows to attention heads: `[1, rows, H]` → `[1, heads, rows, head_dim]`.
@@ -203,5 +488,57 @@ impl HeadShaper<'_> {
             ],
         )?;
         Ok(self.runtime.transpose_axes(&projected, &[0, 2, 1, 3])?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mlx_bridge::MlxDtype;
+    use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+    use serial_test::file_serial;
+
+    use super::{AttentionMaskKey, build_device_additive_mask};
+    use crate::speculative_decoding::dflash_drafter::block_attention_mask::block_attention_visibility;
+
+    #[test]
+    #[file_serial]
+    #[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+    fn should_match_host_block_attention_visibility_across_all_mask_modes() {
+        let runtime = MlxRuntime::initialize(
+            MlxMemoryLimits::new(512 * 1024 * 1024, 128 * 1024 * 1024).expect("limits"),
+        )
+        .expect("runtime");
+        let cases = [
+            (0, 16, None, false, 8),
+            (0, 8, Some(4), true, 8),
+            (12, 16, Some(10), false, 8),
+            (12, 16, Some(10), true, 8),
+            (5, 4, None, true, 8),
+        ];
+        for (kept, block, sliding_window, block_is_causal, trained) in cases {
+            let gpu_mask = build_device_additive_mask(
+                &runtime,
+                AttentionMaskKey {
+                    kept_row_count: kept,
+                    block_row_count: block,
+                    sliding_window,
+                    block_is_causal,
+                    trained_block_row_count: trained,
+                    dtype: MlxDtype::Float32,
+                },
+            )
+            .expect("gpu mask");
+            let gpu_values = gpu_mask.to_vec_f32().expect("read mask");
+            let host_visible =
+                block_attention_visibility(kept, block, sliding_window, block_is_causal, trained);
+            let expected: Vec<f32> = host_visible
+                .into_iter()
+                .map(|is_visible| if is_visible { 0.0 } else { f32::NEG_INFINITY })
+                .collect();
+            assert_eq!(
+                gpu_values, expected,
+                "mask mismatch for kept={kept}, block={block}"
+            );
+        }
     }
 }

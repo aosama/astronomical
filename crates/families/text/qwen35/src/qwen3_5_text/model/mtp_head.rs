@@ -287,14 +287,17 @@ impl Qwen3_5Model {
         &self,
         mut model_geometry: crate::ModelMemoryGeometry,
     ) -> crate::ModelMemoryGeometry {
-        if self.mtp_draft_token_count() > 0
-            && let Some(head) = self.mtp_head()
-        {
-            let draft_head_auxiliary_bytes = self.draft_head_auxiliary_payload_bytes();
+        let has_active_mtp = self.mtp_draft_token_count() > 0 && self.mtp_head().is_some();
+        let has_active_dflash = self.optional_accelerators.draft_runtime.is_some();
+        if has_active_mtp && let Some(head) = self.mtp_head() {
             model_geometry.model_core_payload_bytes = model_geometry
                 .model_core_payload_bytes
-                .saturating_add(head.payload_byte_count())
-                .saturating_add(draft_head_auxiliary_bytes);
+                .saturating_add(head.payload_byte_count());
+        }
+        if has_active_mtp || has_active_dflash {
+            model_geometry.model_core_payload_bytes = model_geometry
+                .model_core_payload_bytes
+                .saturating_add(self.draft_head_auxiliary_payload_bytes());
         }
         // A hosted DFlash drafter never pages either; one that is loading
         // is counted by the room set aside for it.

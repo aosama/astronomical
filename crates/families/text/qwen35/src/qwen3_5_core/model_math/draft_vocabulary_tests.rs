@@ -59,3 +59,32 @@ fn should_refuse_an_id_beyond_the_output_head() {
     let vocabulary = vocabulary_with_every_ranked_token();
     assert_eq!(ranked_code_token_ids(&vocabulary, 1_000), None);
 }
+
+#[test]
+fn should_expand_shortlist_with_bpe_base_tokens_aligned_to_64_without_duplicates() {
+    let expanded = super::expand_shortlist_with_bpe_base_tokens(vec![50_000, 10, 20_000], 60_000);
+    assert_eq!(expanded.len() % 64, 0);
+    assert!(expanded.len() >= 16_384);
+    assert_eq!(expanded[0], 50_000);
+    assert_eq!(expanded[1], 10);
+    assert_eq!(expanded[2], 20_000);
+    let unique: std::collections::HashSet<u32> = expanded.iter().copied().collect();
+    assert_eq!(unique.len(), expanded.len());
+    for base_id in 0_u32..16_384 {
+        assert!(unique.contains(&base_id));
+    }
+
+    // Boundary: vocabulary smaller than BPE_BASE_TOKEN_LIMIT and not a multiple of 64.
+    let small_vocab = super::expand_shortlist_with_bpe_base_tokens(vec![5, 1], 100);
+    assert_eq!(small_vocab.len(), 100);
+    // Boundary: zero-row vocabulary and empty input.
+    assert!(super::expand_shortlist_with_bpe_base_tokens(Vec::new(), 0).is_empty());
+    let from_empty = super::expand_shortlist_with_bpe_base_tokens(Vec::new(), 20_000);
+    assert_eq!(from_empty.len(), 16_384);
+    // Boundary: already aligned input containing all base tokens stays unchanged.
+    let already_aligned: Vec<u32> = (0_u32..16_384).collect();
+    assert_eq!(
+        super::expand_shortlist_with_bpe_base_tokens(already_aligned.clone(), 20_000),
+        already_aligned
+    );
+}

@@ -33,10 +33,13 @@ pub mod drafter_linear;
 pub mod drafter_serving_packing;
 #[cfg(feature = "direct-mlx")]
 pub mod drafter_weights;
+pub mod dynamic_context_shortlist;
 #[cfg(feature = "direct-mlx")]
 pub mod grouped_dynamic_convolution;
 #[cfg(feature = "direct-mlx")]
 pub mod head_only_draft_lattice;
+#[cfg(feature = "direct-mlx")]
+pub mod selector_codebook;
 
 #[cfg(test)]
 mod block_attention_mask_tests;
@@ -46,11 +49,13 @@ mod draft_tree_tests;
 mod drafter_checkpoint_format_tests;
 #[cfg(test)]
 mod drafter_configuration_tests;
+#[cfg(test)]
+mod dynamic_context_shortlist_tests;
 
 #[cfg(feature = "direct-mlx")]
 pub use candidate_selector::{PathChoice, ProposedPath, select_path};
 #[cfg(feature = "direct-mlx")]
-pub use draft_lattice::draft_lattice;
+pub use draft_lattice::{SlotCandidates, draft_lattice, draft_lattice_from_candidates};
 pub use draft_tree::{
     DraftLattice, DraftTree, DraftTreeOptions, KeyedNoise, RenewalRewardCostModel,
     TENSORFOLD_TREE_BLOCK_ROW_COUNT, best_first_draft_tree, served_longest_block_row_count,
@@ -73,6 +78,14 @@ pub use drafter_forward::{
 #[cfg(feature = "direct-mlx")]
 pub use drafter_serving_packing::drafter_tensors_at_serving_packing;
 #[cfg(feature = "direct-mlx")]
-pub use drafter_weights::{DFlashDrafterWeights, DFlashDrafterWeightsError, bind_drafter_weights};
+pub use drafter_weights::{
+    DFlashDrafterWeights, DFlashDrafterWeightsError, SelectorCodebook, bind_drafter_weights,
+};
+pub use dynamic_context_shortlist::{
+    DEFAULT_DYNAMIC_CONTEXT_RING_CAPACITY, DEFAULT_PROMPT_DYNAMIC_BUDGET, DynamicContextShortlist,
+    StaticShortlistLookup,
+};
 #[cfg(feature = "direct-mlx")]
-pub use head_only_draft_lattice::head_only_draft_lattice;
+pub use head_only_draft_lattice::{
+    head_only_draft_lattice, head_only_draft_lattice_from_candidates,
+};

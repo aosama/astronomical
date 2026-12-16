@@ -109,6 +109,34 @@ fn served_drafter_weights(
 /// Every array the served drafter multiplies or gathers, named, in a fixed
 /// order: each linear's codes, scales and biases, then the codebooks.
 fn served_arrays(drafter_weights: &DFlashDrafterWeights) -> Vec<(String, MlxArray)> {
+    let mut arrays = Vec::new();
+    for (linear_name, linear) in collect_served_linears(drafter_weights) {
+        let DrafterLinear::Quantized {
+            packed_weight,
+            scales,
+            biases,
+        } = linear
+        else {
+            panic!("{linear_name} is served in MLX's 4-bit packing");
+        };
+        push_quantized_parts(&mut arrays, &linear_name, packed_weight, scales, biases);
+    }
+    if let Some(candidate_selector) = &drafter_weights.candidate_selector {
+        push_codebook_arrays(
+            &mut arrays,
+            "predecessor_codebook",
+            &candidate_selector.predecessor_codebook,
+        );
+        push_codebook_arrays(
+            &mut arrays,
+            "successor_codebook",
+            &candidate_selector.successor_codebook,
+        );
+    }
+    arrays
+}
+
+fn collect_served_linears(drafter_weights: &DFlashDrafterWeights) -> Vec<(String, &DrafterLinear)> {
     let mut named_linears: Vec<(String, &DrafterLinear)> =
         vec![("fc".to_owned(), &drafter_weights.tap_fusion)];
     for (layer_index, layer) in drafter_weights.layers.iter().enumerate() {
@@ -137,47 +165,61 @@ fn served_arrays(drafter_weights: &DFlashDrafterWeights) -> Vec<(String, MlxArra
             ));
         }
     }
-    let mut arrays = Vec::new();
-    for (linear_name, linear) in named_linears {
-        let DrafterLinear::Quantized {
-            packed_weight,
-            scales,
-            biases,
-        } = linear
-        else {
-            panic!("{linear_name} is served in MLX's 4-bit packing");
-        };
-        for (part_name, part) in [
-            ("weight", packed_weight),
-            ("scales", scales),
-            ("biases", biases),
-        ] {
-            arrays.push((
-                format!("{linear_name}.{part_name}"),
-                part.retain().expect("the array handle retains"),
-            ));
-        }
-    }
     if let Some(candidate_selector) = &drafter_weights.candidate_selector {
-        for (codebook_name, codebook) in [
-            (
-                "predecessor_codebook",
-                &candidate_selector.predecessor_codebook,
-            ),
-            ("successor_codebook", &candidate_selector.successor_codebook),
-        ] {
+        named_linears.push((
+            "candidate_selector.hidden_projection".to_owned(),
+            &candidate_selector.hidden_projection,
+        ));
+    }
+    named_linears
+}
+
+fn push_quantized_parts(
+    arrays: &mut Vec<(String, MlxArray)>,
+    prefix: &str,
+    packed_weight: &MlxArray,
+    scales: &MlxArray,
+    biases: &MlxArray,
+) {
+    for (part_name, part) in [
+        ("weight", packed_weight),
+        ("scales", scales),
+        ("biases", biases),
+    ] {
+        arrays.push((
+            format!("{prefix}.{part_name}"),
+            part.retain().expect("the array handle retains"),
+        ));
+    }
+}
+
+fn push_codebook_arrays(
+    arrays: &mut Vec<(String, MlxArray)>,
+    codebook_name: &str,
+    codebook: &model_serving::speculative_decoding::dflash_drafter::SelectorCodebook,
+) {
+    use model_serving::speculative_decoding::dflash_drafter::SelectorCodebook;
+    match codebook {
+        SelectorCodebook::FullPrecision(array) => {
             assert_eq!(
-                codebook.dtype(),
+                array.dtype(),
                 mlx_bridge::MlxDtype::BFloat16,
                 "the selector reads its {codebook_name} in bf16"
             );
             arrays.push((
                 codebook_name.to_owned(),
-                codebook.retain().expect("the array handle retains"),
+                array.retain().expect("the array handle retains"),
             ));
         }
+        SelectorCodebook::Quantized8Bit {
+            packed_weight,
+            scales,
+            biases,
+            ..
+        } => {
+            push_quantized_parts(arrays, codebook_name, packed_weight, scales, biases);
+        }
     }
-    arrays
 }
 
 fn arrays_are_equal(runtime: &MlxRuntime, first_array: &MlxArray, second_array: &MlxArray) -> bool {

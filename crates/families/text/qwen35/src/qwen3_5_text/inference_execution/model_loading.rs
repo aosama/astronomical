@@ -122,12 +122,13 @@ fn load_and_materialize_streaming_model(
         decode_astro_expert_cache_policy,
         model_loading_performance_attribution,
     )?;
-    let mut model = finish_streaming_model_load(model, mtp_head_load)?;
+    let mut model = finish_streaming_model_load(model)?;
     host_paired_drafter(
         &mut model,
         model_directory,
         model_loading_performance_attribution,
     );
+    host_flash_next_mtp_head(&mut model, mtp_head_load)?;
     fuse_eligible_shared_input_projections(&mut model);
     host_bundled_dense_mtp_head(&mut model, model_directory);
     host_fused_moe_mtp_head(&mut model, fused_moe_head_load);
@@ -167,7 +168,7 @@ fn host_coarse_draft_lm_head_if_needed(model: &mut Qwen3_5Model) {
 
 /// Loads the model's tokenizer once when any speculative drafter (MTP or
 /// DFlash) is hosted, wiring both the lazy JSON/diff shadow suffix codec and
-/// (for MTP heads) the ranked code draft vocabulary.
+/// the ranked code draft vocabulary (shared by MTP heads and DFlash2 drafters).
 fn host_tokenizer_draft_accelerators(model: &mut Qwen3_5Model, model_directory: &std::path::Path) {
     let has_any_drafter =
         model.mtp_head().is_some() || model.base.optional_accelerators.draft_runtime.is_some();
@@ -183,9 +184,7 @@ fn host_tokenizer_draft_accelerators(model: &mut Qwen3_5Model, model_directory: 
         );
         return;
     };
-    if model.mtp_head().is_some() {
-        host_draft_vocabulary(model, &tokenizer_backend);
-    }
+    host_draft_vocabulary(model, &tokenizer_backend);
     model.base.optional_accelerators.suffix_shadow_resources = Some(
         crate::qwen3_5_core::text::shadow_codec::suffix_shadow_resources_from_tokenizer(
             tokenizer_backend,
@@ -193,30 +192,53 @@ fn host_tokenizer_draft_accelerators(model: &mut Qwen3_5Model, model_directory: 
     );
 }
 
-/// Gathers the output head's rows a hosted head's drafts score, when the
-/// model hosts a multi-token-prediction head and its vocabulary holds the
-/// ranked code tokens (`draft_vocabulary.rs`). Without them, drafts score
-/// the whole output head, as before.
+fn resolve_draft_vocabulary_token_ids(
+    model: &Qwen3_5Model,
+    tokenizer_backend: &crate::qwen3_5_core::text::TokenizerBackend,
+    output_row_count: usize,
+) -> Option<Vec<u32>> {
+    use crate::qwen3_5_core::model_math::draft_vocabulary::{
+        expand_shortlist_with_bpe_base_tokens, ranked_code_token_ids,
+    };
+    let code_token_ids =
+        ranked_code_token_ids(&tokenizer_backend.vocabulary_map(), output_row_count)?;
+    Some(
+        if model.base.optional_accelerators.draft_runtime.is_some() {
+            expand_shortlist_with_bpe_base_tokens(code_token_ids, output_row_count)
+        } else {
+            code_token_ids
+        },
+    )
+}
+
+/// Gathers the output head's rows a hosted MTP head or DFlash2 drafter scores
+/// when the model's vocabulary holds the ranked code tokens
+/// (`draft_vocabulary.rs`). Without them, drafts score the whole output head.
 fn host_draft_vocabulary(
     model: &mut Qwen3_5Model,
     tokenizer_backend: &crate::qwen3_5_core::text::TokenizerBackend,
 ) {
-    use crate::qwen3_5_core::model_math::draft_vocabulary::{
-        gather_draft_vocabulary, ranked_code_token_ids,
-    };
+    use crate::qwen3_5_core::model_math::draft_vocabulary::gather_draft_vocabulary;
     let output_row_count = model.config.vocabulary_size() as usize;
     let Some(token_ids) =
-        ranked_code_token_ids(&tokenizer_backend.vocabulary_map(), output_row_count)
+        resolve_draft_vocabulary_token_ids(model, tokenizer_backend, output_row_count)
     else {
         tracing::info!(
             "the model's vocabulary lacks the ranked code tokens; drafts score the whole output head"
         );
         return;
     };
+    let register_ordered_kernels = model
+        .base
+        .optional_accelerators
+        .register_ordered_matmul_kernels
+        .as_ref();
     match gather_draft_vocabulary(
         model.runtime(),
         &model.weights.language_model_head_weights,
         token_ids,
+        output_row_count,
+        register_ordered_kernels,
     ) {
         Ok(Some(draft_vocabulary)) => {
             tracing::info!(
@@ -225,7 +247,9 @@ fn host_draft_vocabulary(
                 "drafts score the draft vocabulary's rows of the output head"
             );
             model.base.optional_accelerators.draft_vocabulary = Some(Box::new(draft_vocabulary));
-            if model.mtp_draft_token_count() > 0 {
+            if model.mtp_draft_token_count() > 0
+                || model.base.optional_accelerators.draft_runtime.is_some()
+            {
                 model.open_memory_governor();
             }
         }
@@ -235,6 +259,30 @@ fn host_draft_vocabulary(
             "the draft vocabulary's rows could not be gathered; drafts score the whole output head"
         ),
     }
+}
+
+/// Hosts a Qwen 4 / Flash-Next MTP head when no paired DFlash drafter bound,
+/// avoiding ~0.8-1.6 GB of unused MTP weights alongside DFlash2 (issue #3172).
+fn host_flash_next_mtp_head(
+    model: &mut Qwen3_5Model,
+    mtp_head_load: Result<
+        Option<crate::qwen4_exp::mtp_head_weights::FlashNextMtpHeadWeights>,
+        crate::TextExecutionError,
+    >,
+) -> Result<(), InferenceEngineError> {
+    if model.base.optional_accelerators.draft_runtime.is_some() {
+        return Ok(());
+    }
+    model.base.optional_accelerators.mtp_head = mtp_head_load?
+        .map(Box::new)
+        .map(crate::qwen3_5_core::model_math::mtp_head_kind::MtpHead::FlashNext);
+    // The memory governor opened while the model loaded, before it had its
+    // head. A head that drafts is 1.6 GB of core weights on Flash-Next;
+    // opened again, the governor counts it.
+    if model.mtp_head().is_some() {
+        model.open_memory_governor();
+    }
+    Ok(())
 }
 
 /// Hosts the multi-token-prediction head a mixture-of-experts checkpoint
@@ -362,29 +410,14 @@ fn memory_around_a_load(model: &Qwen3_5Model) -> super::hosted_drafter_bytes::Me
 }
 
 /// Bounds the `mlx_buffer_cache` to what the loaded model measured and
-/// hands it the multi-token-prediction head its checkpoint ships, if any.
+/// enables optional decode accelerators.
 fn finish_streaming_model_load(
     mut model: Qwen3_5Model,
-    mtp_head_load: Result<
-        Option<crate::qwen4_exp::mtp_head_weights::FlashNextMtpHeadWeights>,
-        crate::TextExecutionError,
-    >,
 ) -> Result<Qwen3_5Model, InferenceEngineError> {
     model
         .bound_mlx_buffer_cache_to_measured_working_buffers()
         .map_err(text_generation::engine_errors::fatal_runtime_error)?;
-    model.base.optional_accelerators.mtp_head = mtp_head_load?
-        .map(Box::new)
-        .map(crate::qwen3_5_core::model_math::mtp_head_kind::MtpHead::FlashNext);
     enable_optional_decode_accelerators(&mut model);
-    // The memory governor opened while the model loaded, before it had its
-    // head. A head that drafts is 1.6 GB of core weights on Flash-Next;
-    // left out, the `astro_expert_cache` was given that room too, and MLX
-    // refused an ordinary expert read mid-reply (a multi-turn chat at a
-    // 34 GB limit, four runs in eight). Opened again, the governor counts it.
-    if model.mtp_head().is_some() {
-        model.open_memory_governor();
-    }
     // Reply tokens of a model that streams experts look their routes up
     // inside the graph, which needs MLX's fast synch to pay. A dense model
     // has no routes to look up and leaves the setting alone: it is

@@ -6,8 +6,9 @@
 //! arrays ahead of time, made by that same call, so a package that ships
 //! them serves bit for bit the weights the engine would have made from the
 //! bf16 file, at about a third of the download. Every other tensor (norms,
-//! convolution kernels, the selector's codebooks) is kept as stored, as the
-//! engine keeps it.
+//! convolution kernels, the selector's codebooks) is kept as stored in the
+//! checkpoint (serving quantizes large BF16 codebooks to 8-bit group-64 at
+//! load time via `prepare_for_serving`).
 
 use std::path::Path;
 

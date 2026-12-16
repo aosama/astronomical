@@ -46,6 +46,21 @@ pub fn vocabulary_top_k(
     logits: &MlxArray,
     kept_count: i32,
 ) -> Result<MlxArray, TokenSamplingError> {
+    let (token_ids, _values) = vocabulary_top_k_with_values(runtime, logits, kept_count)?;
+    Ok(token_ids)
+}
+
+/// The `kept_count` largest-logit token ids (`uint32`) and their `float32`
+/// logit values for every row of `logits` `[1, rows, vocabulary]`, best first:
+/// `([1, rows, kept_count] uint32, [1, rows, kept_count] float32)`.
+///
+/// Emitting the already-computed float32 top-k values directly avoids a
+/// follow-up `take_along_axis` gather over the full vocabulary tensor.
+pub fn vocabulary_top_k_with_values(
+    runtime: &MlxRuntime,
+    logits: &MlxArray,
+    kept_count: i32,
+) -> Result<(MlxArray, MlxArray), TokenSamplingError> {
     let shape = logits.shape();
     if shape.len() != 3 || shape[0] != 1 || !(1..=MAXIMUM_TOP_K).contains(&kept_count) {
         return Err(sampling_failure(
@@ -53,6 +68,11 @@ pub fn vocabulary_top_k(
         ));
     }
     let (row_count, vocabulary_size) = (shape[1], shape[2]);
+    if row_count < 1 || vocabulary_size < kept_count {
+        return Err(sampling_failure(
+            "top-k requires at least one row and vocabulary width >= kept_count",
+        ));
+    }
     let chunk_count = chunk_count_for(row_count, vocabulary_size);
     if chunk_count == 1 {
         return single_pass_top_k(runtime, logits, row_count, kept_count, vocabulary_size);
@@ -125,31 +145,37 @@ fn chunk_lists(
     }
 }
 
-/// A row's best `K` token ids from its chunks' lists, [1, rows, K].
+/// A row's best `K` token ids and float32 values from its chunks' lists,
+/// `([1, rows, K] uint32, [1, rows, K] float32)`.
 fn merged_chunk_lists(
     runtime: &MlxRuntime,
     chunk_values: &MlxArray,
     chunk_ids: &MlxArray,
     row_shape: &RowShape,
-) -> Result<MlxArray, TokenSamplingError> {
+) -> Result<(MlxArray, MlxArray), TokenSamplingError> {
     let merge_kernel = declare_metal_kernel(&ASTRO_PRIMITIVE_VOCABULARY_TOP_K_MERGE, &[])
         .map_err(sampling_runtime_error)?;
+    let output_shape = vec![1, row_shape.row_count, row_shape.kept_count];
     let mut outputs = runtime
         .apply_metal_kernel(
             &merge_kernel,
             &[chunk_values, chunk_ids],
-            &[MlxMetalKernelOutput::new(
-                vec![1, row_shape.row_count, row_shape.kept_count],
-                MlxDtype::UInt32,
-            )],
+            &[
+                MlxMetalKernelOutput::new(output_shape.clone(), MlxDtype::UInt32),
+                MlxMetalKernelOutput::new(output_shape, MlxDtype::Float32),
+            ],
             [THREADS_PER_ROW, row_shape.row_count, 1],
             [THREADS_PER_ROW, 1, 1],
             &row_shape.template_arguments(),
         )
-        .map_err(sampling_runtime_error)?;
-    outputs
-        .pop()
-        .ok_or_else(|| sampling_failure("the top-k kernel returned no output"))
+        .map_err(sampling_runtime_error)?
+        .into_iter();
+    match (outputs.next(), outputs.next()) {
+        (Some(token_ids), Some(values)) => Ok((token_ids, values)),
+        _ => Err(sampling_failure(
+            "the top-k merge kernel returned the wrong outputs",
+        )),
+    }
 }
 
 /// One launch, one threadgroup a row: what one or two rows run, since a
@@ -161,17 +187,18 @@ fn single_pass_top_k(
     row_count: i32,
     kept_count: i32,
     vocabulary_size: i32,
-) -> Result<MlxArray, TokenSamplingError> {
+) -> Result<(MlxArray, MlxArray), TokenSamplingError> {
     let kernel = declare_metal_kernel(&ASTRO_PRIMITIVE_VOCABULARY_TOP_K, &[])
         .map_err(sampling_runtime_error)?;
+    let output_shape = vec![1, row_count, kept_count];
     let mut outputs = runtime
         .apply_metal_kernel(
             &kernel,
             &[logits],
-            &[MlxMetalKernelOutput::new(
-                vec![1, row_count, kept_count],
-                MlxDtype::UInt32,
-            )],
+            &[
+                MlxMetalKernelOutput::new(output_shape.clone(), MlxDtype::UInt32),
+                MlxMetalKernelOutput::new(output_shape, MlxDtype::Float32),
+            ],
             [THREADS_PER_ROW, row_count, 1],
             [THREADS_PER_ROW, 1, 1],
             &[
@@ -179,10 +206,14 @@ fn single_pass_top_k(
                 integer_template_argument("V", vocabulary_size),
             ],
         )
-        .map_err(sampling_runtime_error)?;
-    outputs
-        .pop()
-        .ok_or_else(|| sampling_failure("the top-k kernel returned no output"))
+        .map_err(sampling_runtime_error)?
+        .into_iter();
+    match (outputs.next(), outputs.next()) {
+        (Some(token_ids), Some(values)) => Ok((token_ids, values)),
+        _ => Err(sampling_failure(
+            "the top-k kernel returned the wrong outputs",
+        )),
+    }
 }
 
 /// Chunks a row is cut into: enough threadgroups in all to fill the GPU

@@ -6,7 +6,9 @@ use mlx_bridge::{MlxArray, MlxDtype};
 use model_primitives::grouped_dynamic_convolution::GroupedDynamicConvolutionKernel;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
-use super::drafter_attention::{BlockAttentionRows, attend_block_to_context};
+use super::drafter_attention::{
+    BlockAttentionRows, RoundAttentionMaskMemo, attend_block_to_context,
+};
 use super::drafter_configuration::DFlashDrafterConfiguration;
 use super::drafter_context_state::{DrafterContextStates, DrafterLayerContextState};
 use super::drafter_linear::DrafterLinear;
@@ -110,12 +112,14 @@ fn run_drafter_pass(
         .layers
         .iter()
         .zip(context_states.layers.iter_mut());
+    let mut mask_memo = RoundAttentionMaskMemo::new();
     for (layer_index, (layer, context_state)) in layer_states.enumerate() {
         let attention_inputs = LayerAttentionInputs {
             configuration: inputs.configuration,
             context_state,
             fused_context_rows: &fused_context_rows,
             block_is_causal: inputs.configuration.layer_block_is_causal(layer_index),
+            mask_memo: &mut mask_memo,
         };
         block_rows = drafter_layer(
             runtime,
@@ -198,9 +202,9 @@ fn in_weights_dtype(
 fn weights_dtype(weights: &DFlashDrafterWeights) -> MlxDtype {
     match &weights.tap_fusion {
         DrafterLinear::FullPrecision { transposed_weight } => transposed_weight.dtype(),
-        DrafterLinear::Quantized { .. } | DrafterLinear::RegisterOrdered { .. } => {
-            MlxDtype::BFloat16
-        }
+        DrafterLinear::Quantized { .. }
+        | DrafterLinear::RegisterOrdered { .. }
+        | DrafterLinear::FusedIntoSibling => MlxDtype::BFloat16,
     }
 }
 
@@ -211,6 +215,7 @@ struct LayerAttentionInputs<'layer> {
     context_state: &'layer mut DrafterLayerContextState,
     fused_context_rows: &'layer MlxArray,
     block_is_causal: bool,
+    mask_memo: &'layer mut RoundAttentionMaskMemo,
 }
 
 /// One drafter layer: the plain DFlash layer, or DFlash2's with a
@@ -326,6 +331,7 @@ fn attend(
             fused_context_rows: attention_inputs.fused_context_rows,
             block_is_causal: attention_inputs.block_is_causal,
         },
+        attention_inputs.mask_memo,
     )
 }
 
@@ -334,7 +340,37 @@ fn swiglu(
     layer: &DrafterLayerWeights,
     rows: &MlxArray,
 ) -> Result<MlxArray, MlxRuntimeError> {
-    let gate = runtime.silu(&layer.gate_projection.forward(runtime, rows)?)?;
-    let gated = runtime.multiply(&gate, &layer.up_projection.forward(runtime, rows)?)?;
+    let (gate_raw, up) = project_gate_and_up(runtime, layer, rows)?;
+    let gate = runtime.silu(&gate_raw)?;
+    let gated = runtime.multiply(&gate, &up)?;
     layer.down_projection.forward(runtime, &gated)
+}
+
+fn project_gate_and_up(
+    runtime: &MlxRuntime,
+    layer: &DrafterLayerWeights,
+    rows: &MlxArray,
+) -> Result<(MlxArray, MlxArray), MlxRuntimeError> {
+    let Some(gate_up_projection) = layer.gate_up_projection.as_ref() else {
+        return Ok((
+            layer.gate_projection.forward(runtime, rows)?,
+            layer.up_projection.forward(runtime, rows)?,
+        ));
+    };
+    let gate_up = gate_up_projection.forward(runtime, rows)?;
+    let row_count = gate_up.shape()[1];
+    let intermediate = gate_up.shape()[2] / 2;
+    let gate_raw = runtime.slice(
+        &gate_up,
+        &[0, 0, 0],
+        &[1, row_count, intermediate],
+        &[1, 1, 1],
+    )?;
+    let up = runtime.slice(
+        &gate_up,
+        &[0, 0, intermediate],
+        &[1, row_count, 2 * intermediate],
+        &[1, 1, 1],
+    )?;
+    Ok((gate_raw, up))
 }

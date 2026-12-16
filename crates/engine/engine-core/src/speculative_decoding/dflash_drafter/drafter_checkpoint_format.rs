@@ -12,7 +12,9 @@ use super::drafter_configuration::DFlashDrafterConfiguration;
 /// A safetensors header names every tensor once; a few hundred tensors take
 /// tens of kilobytes. A larger header is not a drafter's.
 const MAXIMUM_HEADER_BYTES: u64 = 16 * 1024 * 1024;
-/// The checkpoint's codebooks are dequantized to bf16 at load.
+/// Upper-bound byte size per codebook element when estimating peak load memory
+/// (bf16 for full-precision checkpoints or non-8-bit quantized codebooks; 8-bit
+/// group-64 codebooks stay compact at load and serving).
 const BFLOAT16_BYTES: u64 = 2;
 /// The predecessor and successor codebooks of the DFlash2 selector.
 const SELECTOR_CODEBOOK_COUNT: u64 = 2;
@@ -91,8 +93,8 @@ const LOAD_PEAK_EIGHTHS_OF_CHECKPOINT: u64 = 3;
 
 /// What loading a drafter whose checkpoint file is `checkpoint_bytes` holds at
 /// its peak, so a load check asks for that room and no more. A packed
-/// checkpoint is served as stored, so all of it stays, plus its selector
-/// codebooks once dequantized to bf16.
+/// checkpoint is served as stored (with 8-bit group-64 codebooks staying
+/// compact and other quantized codebooks dequantized to bf16 as an upper bound).
 #[must_use]
 pub fn drafter_load_peak_bytes(
     checkpoint_bytes: u64,
