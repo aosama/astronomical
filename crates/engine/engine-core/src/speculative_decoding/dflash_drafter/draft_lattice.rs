@@ -4,8 +4,9 @@
 //!
 //! A node's parent is always one of the previous slot's candidates (or the
 //! anchor, for the first slot), so a `[slots - 1, candidates, candidates]`
-//! table holds every edge the search can ask for: 6 x 16 x 16 scores for the
-//! 27B's drafter, against walking the codebooks once per node on the host.
+//! table holds every edge the search can ask for: 14 x 16 x 16 scores for the
+//! 27B's 16-row served block, against walking the codebooks once per node on
+//! the host.
 
 use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};

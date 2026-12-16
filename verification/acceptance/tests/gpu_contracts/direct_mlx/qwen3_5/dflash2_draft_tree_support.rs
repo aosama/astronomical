@@ -10,7 +10,7 @@ use model_serving::RequestDecoderStateStack;
 use model_serving::gpu_token_sampling::sampling_distribution_rows;
 use model_serving::speculative_decoding::dflash_drafter::{
     DFlashDraftTarget, DraftTree, DraftTreeOptions, DrafterContextStates, KeyedNoise,
-    TENSORFOLD_TREE_BLOCK_ROW_COUNT, best_first_draft_tree, draft_lattice, drafted_hidden_rows,
+    best_first_draft_tree, draft_lattice, drafted_hidden_rows, served_longest_block_row_count,
     tree_block_row_count,
 };
 use model_serving::speculative_decoding::keyed_sampling::{RequestKeyedNoise, keyed_sample};
@@ -49,16 +49,12 @@ const fn journey_cell(
     }
 }
 
-/// How each round drafts: one chain verified as drafted, or the tree with the
-/// recorded reference's continuation verified in its place.
+/// How each round drafts: a single chain (one child per node) or the served
+/// best-first draft tree.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Drafting {
     SinglePath,
     Tree,
-    /// The tree against a text another engine wrote: the reference's tokens
-    /// stand in for the target's picks, so the count is how many rounds this
-    /// drafter and tree need for exactly that text.
-    TreeOnForcedText,
 }
 
 /// Reads the prompt, once per pair for a prompt it has read before
@@ -205,14 +201,16 @@ pub(super) fn staged_draft_tree(
     }
 }
 
-/// Rows the drafted block holds: the checkpoint's trained block, as the
-/// engine serves, or TensorFold's 16 rows when its own text is replayed, so
-/// the rounds are compared like for like.
+/// Rows the drafted block holds: the same block length the engine serves
+/// (`served_longest_block_row_count`) for trees, or the checkpoint's trained
+/// block for a single chain.
 fn block_row_count(pair: &JourneyPair, drafting: Drafting, node_budget: usize) -> usize {
-    let longest_block_row_count = if drafting == Drafting::TreeOnForcedText {
-        TENSORFOLD_TREE_BLOCK_ROW_COUNT
-    } else {
-        pair.drafter_configuration.block_size as usize
+    let longest_block_row_count = match drafting {
+        Drafting::SinglePath => pair.drafter_configuration.block_size as usize,
+        Drafting::Tree => served_longest_block_row_count(
+            pair.drafter_configuration.generation,
+            pair.drafter_configuration.block_size as usize,
+        ),
     };
     tree_block_row_count(node_budget, longest_block_row_count)
 }

@@ -13,6 +13,8 @@
 //! rows against 8 measured 62 against 59 ms of projections on the 27B), and a
 //! branch that misses still leaves its siblings to match.
 
+use super::drafter_configuration::DrafterGeneration;
+
 /// The candidate lattice of one drafted block, read back from the GPU once.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DraftLattice {
@@ -98,16 +100,32 @@ pub const TENSORFOLD_TREE_BLOCK_ROW_COUNT: usize = 16;
 /// Rows a tree round's drafted block holds, the anchor included: as deep as
 /// a tree of `node_budget` nodes can reach, up to `longest_block_row_count`.
 ///
-/// The engine serves with the checkpoint's trained block. TensorFold's
-/// 16-row block reproduces its rounds one for one on its own greedy code
-/// completion (5.81 tokens kept a round against 5.62) and lifted raw code
-/// completion from 65.7 to 72.0 tok/s on the 27B, but through the real
-/// worker after a 10,011-token prompt it kept fewer tokens a round and
-/// decoded slower than the trained block, a loss the model-level journeys
-/// do not show and that is not yet explained.
+/// DFlash2 serves up to `TENSORFOLD_TREE_BLOCK_ROW_COUNT` (16 rows, masking
+/// rows past the trained block from the trained rows in
+/// `block_attention_visibility`). With row-exact dense verification (#2599),
+/// 8-row and 16-row blocks emit identical text for the same keyed seed; on
+/// dense Qwen 27B 16-row blocks gain +5% to +26% tokens/s across short code,
+/// long code, and 10K prose (#2272), while MoE targets with `node_budget = 3`
+/// stay capped at 4 rows.
 #[must_use]
 pub fn tree_block_row_count(node_budget: usize, longest_block_row_count: usize) -> usize {
     longest_block_row_count.min(node_budget + 1)
+}
+
+/// Longest draft block a serving tree round fills for `generation`: DFlash2
+/// extrapolates checkpoints shorter than `TENSORFOLD_TREE_BLOCK_ROW_COUNT` to
+/// 16 rows (keeping trained rows masked from later ones) while preserving
+/// checkpoints trained on more than 16 rows; first-generation DFlash keeps its
+/// checkpoint's trained block length.
+#[must_use]
+pub fn served_longest_block_row_count(
+    generation: DrafterGeneration,
+    trained_block_row_count: usize,
+) -> usize {
+    match generation {
+        DrafterGeneration::DFlash2 => TENSORFOLD_TREE_BLOCK_ROW_COUNT.max(trained_block_row_count),
+        DrafterGeneration::DFlash => trained_block_row_count,
+    }
 }
 
 /// A tree of drafted tokens in the order they were chosen: every node comes
