@@ -71,13 +71,23 @@ fn should_give_every_row_of_a_dense_targets_tree_its_one_row_steps_bits() {
     // layer, not a model.
     let runtime = long_context_runtime();
     let kernels = RowExactTreeAttentionKernels::declare().expect("the kernels declare");
-    // 8_188 puts this tree's short chains before position 8,192 and its
-    // longest chains on it, so one round uses both chunk widths.
+    // Covers empty prefix (0), exact 64/256 tile/chunk boundaries (64, 256),
+    // intra-chunk straddling + 32-key staged tail (190), chunk boundary cross
+    // (255), single-row prefix-split threshold (4_095 vs 4_096), and both
+    // chunk-width threshold crossings (8_188 across 8_192; 16_380 across 16_384).
     for (context_length, query_sharpness) in [
-        (1_000, 1.0_f32),
-        (9_000, 1.0),
+        (0, 1.0_f32),
+        (64, 1.0),
+        (190, 1.0),
+        (255, 1.0),
+        (256, 1.0),
+        (1_000, 1.0),
         (3_000, 24.0),
+        (4_095, 1.0),
+        (4_096, 1.0),
         (8_188, 1.0),
+        (9_000, 1.0),
+        (16_380, 1.0),
         (20_480, 1.0),
         (61_440, 1.0),
     ] {
@@ -332,80 +342,115 @@ fn should_give_every_row_of_a_query_group_16_tree_its_one_row_steps_bits() {
 fn should_give_every_row_of_a_float16_dense_targets_tree_its_one_row_steps_bits() {
     let runtime = long_context_runtime();
     let kernels = RowExactTreeAttentionKernels::declare().expect("the kernels declare");
-    for context_length in [1_000, 5_120] {
-        let case = AttentionCase::random_of_shape(DENSE_TARGET_SHAPE, context_length, &DENSE_TREE);
-        let row_count = DENSE_TREE.len() as i32;
-        let slab_length = context_length + row_count;
-        let queries = float16_array(
-            &runtime,
-            &case.queries,
-            &[1, DENSE_TARGET_SHAPE.query_head_count, row_count, HEAD_SIZE],
-        );
-        let key_slab = float16_array(
-            &runtime,
-            &case.keys,
-            &[
-                1,
-                DENSE_TARGET_SHAPE.key_value_head_count,
-                slab_length,
-                HEAD_SIZE,
-            ],
-        );
-        let value_slab = float16_array(
-            &runtime,
-            &case.values,
-            &[
-                1,
-                DENSE_TARGET_SHAPE.key_value_head_count,
-                slab_length,
-                HEAD_SIZE,
-            ],
-        );
-        let tree_output = attend(
-            &runtime,
-            &kernels,
-            &queries,
-            &key_slab,
-            &value_slab,
-            context_length,
-            &DENSE_TREE,
-        );
-        let single_query = runtime
-            .slice(
-                &queries,
-                &[0, 0, 0, 0],
-                &[1, DENSE_TARGET_SHAPE.query_head_count, 1, HEAD_SIZE],
-                &[1, 1, 1, 1],
-            )
-            .expect("anchor query");
-        let single_output = attend(
-            &runtime,
-            &kernels,
-            &single_query,
-            &key_slab,
-            &value_slab,
-            context_length,
-            &[None],
-        );
-        assert_eq!(
-            row_of(&runtime, &tree_output, 0),
-            row_of(&runtime, &single_output, 0),
-            "float16 dense tree anchor row at {context_length} keys must match its one-row step bit for bit"
-        );
-        for row in 0..DENSE_TREE.len() {
-            let row_in_tree = row_of(&runtime, &tree_output, row);
-            let exact = case.reference_row(&runtime, row, MlxDtype::Float32);
-            let kernel_error = largest_difference(&exact, &row_in_tree);
-            let mlx_error = largest_difference(
-                &exact,
-                &case.reference_row(&runtime, row, MlxDtype::Float16),
-            );
-            assert!(
-                kernel_error <= mlx_error + MAXIMUM_DIFFERENCE_FROM_MLX,
-                "float16 dense tree row {row} at {context_length} keys is {kernel_error} from float32 where MLX fp16 is {mlx_error}"
-            );
-        }
+    for context_length in [1_000, 5_120, 9_000, 20_480] {
+        verify_float16_dense_tree_exactness(&runtime, &kernels, context_length);
     }
+}
+
+fn verify_float16_dense_tree_exactness(
+    runtime: &MlxRuntime,
+    kernels: &RowExactTreeAttentionKernels,
+    context_length: i32,
+) {
+    let case = AttentionCase::random_of_shape(DENSE_TARGET_SHAPE, context_length, &DENSE_TREE);
+    let row_count = DENSE_TREE.len() as i32;
+    let slab_length = context_length + row_count;
+    let queries = float16_array(
+        runtime,
+        &case.queries,
+        &[1, DENSE_TARGET_SHAPE.query_head_count, row_count, HEAD_SIZE],
+    );
+    let key_slab = float16_array(
+        runtime,
+        &case.keys,
+        &[
+            1,
+            DENSE_TARGET_SHAPE.key_value_head_count,
+            slab_length,
+            HEAD_SIZE,
+        ],
+    );
+    let value_slab = float16_array(
+        runtime,
+        &case.values,
+        &[
+            1,
+            DENSE_TARGET_SHAPE.key_value_head_count,
+            slab_length,
+            HEAD_SIZE,
+        ],
+    );
+    let tree_output = attend(
+        runtime,
+        kernels,
+        &queries,
+        &key_slab,
+        &value_slab,
+        context_length,
+        &DENSE_TREE,
+    );
+    for row in 0..DENSE_TREE.len() {
+        let row_in_tree = row_of(runtime, &tree_output, row);
+        let single_output = float16_one_row_step(runtime, kernels, &case, row);
+        assert_eq!(
+            row_in_tree, single_output,
+            "float16 dense tree row {row} at {context_length} keys must match its one-row step bit for bit"
+        );
+        let exact = case.reference_row(runtime, row, MlxDtype::Float32);
+        let kernel_error = largest_difference(&exact, &row_in_tree);
+        let mlx_error =
+            largest_difference(&exact, &case.reference_row(runtime, row, MlxDtype::Float16));
+        assert!(
+            kernel_error <= mlx_error + MAXIMUM_DIFFERENCE_FROM_MLX,
+            "float16 dense tree row {row} at {context_length} keys is {kernel_error} from float32 where MLX fp16 is {mlx_error}"
+        );
+    }
+}
+
+fn float16_one_row_step(
+    runtime: &MlxRuntime,
+    kernels: &RowExactTreeAttentionKernels,
+    case: &AttentionCase,
+    row: usize,
+) -> Vec<f32> {
+    let (single_queries, single_keys, single_values, step_context) =
+        case.one_row_step_host_buffers(row);
+    let token_count = step_context + 1;
+    let queries = float16_array(
+        runtime,
+        &single_queries,
+        &[1, DENSE_TARGET_SHAPE.query_head_count, 1, HEAD_SIZE],
+    );
+    let keys = float16_array(
+        runtime,
+        &single_keys,
+        &[
+            1,
+            DENSE_TARGET_SHAPE.key_value_head_count,
+            token_count,
+            HEAD_SIZE,
+        ],
+    );
+    let values = float16_array(
+        runtime,
+        &single_values,
+        &[
+            1,
+            DENSE_TARGET_SHAPE.key_value_head_count,
+            token_count,
+            HEAD_SIZE,
+        ],
+    );
+    let output = attend(
+        runtime,
+        kernels,
+        &queries,
+        &keys,
+        &values,
+        step_context,
+        &[None],
+    );
+    row_of(runtime, &output, 0)
 }
 
 fn float16_array(runtime: &MlxRuntime, values: &[f32], shape: &[i32]) -> mlx_bridge::MlxArray {

@@ -247,6 +247,19 @@ impl AttentionCase {
         )
     }
 
+    /// Host query, key, value buffers and context length for `row` executed as
+    /// a standalone one-row step with its ancestor chain appended to context.
+    pub(super) fn one_row_step_host_buffers(
+        &self,
+        row: usize,
+    ) -> (Vec<f32>, Vec<f32>, Vec<f32>, i32) {
+        let chain = chain_of(&self.parent_rows, row);
+        let step_context = self.context_length + chain.len() as i32 - 1;
+        let (keys, values) = self.step_slabs(&chain);
+        let query = self.row_queries(row);
+        (query, keys, values, step_context)
+    }
+
     /// Row `row` as a one-row step: its ancestors' keys and values right
     /// after the context, then attention for its query alone.
     pub(super) fn one_row_step_output(
@@ -255,16 +268,13 @@ impl AttentionCase {
         kernels: &RowExactTreeAttentionKernels,
         row: usize,
     ) -> Vec<f32> {
-        let chain = chain_of(&self.parent_rows, row);
-        let step_context = self.context_length + chain.len() as i32 - 1;
-        let (keys, values) = self.step_slabs(&chain);
+        let (query, keys, values, step_context) = self.one_row_step_host_buffers(row);
         let shape = [
             1,
             self.shape.key_value_head_count,
             step_context + 1,
             HEAD_SIZE,
         ];
-        let query = self.row_queries(row);
         let output = attend(
             runtime,
             kernels,
