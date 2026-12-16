@@ -103,13 +103,19 @@ impl Qwen3_5ModelBase {
         let full_attention_layers: Vec<usize> = (0..self.config.layer_count() as usize)
             .filter(|&layer_index| self.config.decoder_layer_is_full_attention(layer_index))
             .collect();
+        let kv_format = self.active_kv_cache_format();
         let config = OffloadedSparseKvConfig {
             pool_slot_count,
             sparse_layer_count: full_attention_layers.len() as u32,
             kv_heads: self.config.key_value_head_count() as i32,
             tokens_per_block: architecture.indexer_compress_ratio as i32,
             head_dim: self.config.head_dimension() as i32,
-            dtype: MlxDtype::BFloat16,
+            dtype: if kv_format.is_quantized() {
+                MlxDtype::UInt8
+            } else {
+                MlxDtype::BFloat16
+            },
+            kv_format,
         };
         let mut session = OffloadedSparseKvSession::new(&self.runtime, config, store_path, reader)?
             .with_remove_store_file_on_drop(options.remove_store_file_on_drop)
@@ -186,13 +192,19 @@ impl Qwen3_5ModelBase {
         session_handle: &Rc<RefCell<OffloadedSparseKvSession>>,
         retain_tail_for_rewind: bool,
     ) -> Result<MlxArray, TextExecutionError> {
-        let sparse_kernels = self
-            .optional_accelerators
-            .sparse_attention_kernels
-            .as_ref()
-            .ok_or(TextExecutionError::InvalidInput {
-                description: "offloaded sparse attention requires proven sparse attention Metal kernels",
-            })?;
+        let sparse_kernels = if self.active_kv_cache_format().is_quantized() {
+            None
+        } else {
+            Some(
+                self.optional_accelerators
+                    .sparse_attention_kernels
+                    .as_ref()
+                    .ok_or(TextExecutionError::InvalidInput {
+                        description:
+                            "offloaded sparse attention requires proven sparse attention Metal kernels",
+                    })?,
+            )
+        };
         self.execute_paged_sparse_layer_attention(
             context,
             qkv,
@@ -211,11 +223,17 @@ impl Qwen3_5ModelBase {
         qkv: (&MlxArray, &MlxArray, &MlxArray),
         sparse_plan: &super::super::sparse_attention_sub_blocks::SparseAttentionPlan,
         key_value_state: &mut FullAttentionKeyValueState,
-        sparse_kernels: &super::super::sparse_attention_kernels::SparseAttentionKernels,
+        sparse_kernels: Option<&super::super::sparse_attention_kernels::SparseAttentionKernels>,
         session_handle: &Rc<RefCell<OffloadedSparseKvSession>>,
         retain_tail_for_rewind: bool,
     ) -> Result<MlxArray, TextExecutionError> {
         let (rotated_queries, rotated_keys, transposed_values) = qkv;
+        let quantized_step_kv =
+            self.quantize_step_kv_for_offload(rotated_keys, transposed_values)?;
+        let (ingest_keys, ingest_values) = match &quantized_step_kv {
+            Some((packed_k, packed_v)) => (packed_k, packed_v),
+            None => (rotated_keys, transposed_values),
+        };
         let layer_u16 = context.layer_index as u16;
         let mut session = session_handle.try_borrow_mut().map_err(|_| {
             TextExecutionError::Runtime(MlxRuntimeError::RuntimeOperation {
@@ -227,8 +245,8 @@ impl Qwen3_5ModelBase {
             &self.runtime,
             layer_u16,
             context.rope_offset_tokens,
-            rotated_keys,
-            transposed_values,
+            ingest_keys,
+            ingest_values,
             retain_tail_for_rewind,
         )?;
         key_value_state
@@ -251,27 +269,89 @@ impl Qwen3_5ModelBase {
             &complete_counts,
             &tail_window,
         )?;
-        let attention_scale = (self.config.head_dimension() as f32).sqrt().recip();
+        let attention_scale = self.attention_logit_scale();
         let value_pool = session
             .value_pool()
             .ok_or(TextExecutionError::InvalidInput {
                 description: "Qwen4 paged sparse SDPA requires separate key/value pool slabs",
             })?;
-        sparse_kernels
-            .sparse_block_sdpa_paged(
+        self.dispatch_paged_sparse_sdpa(
+            sparse_kernels,
+            &PagedSparseBlockSdpaInputs {
+                queries: rotated_queries,
+                key_pool: session.key_pool(),
+                value_pool,
+                tail_key_slab: &tail_window.tail_key_slab,
+                tail_value_slab: &tail_window.tail_value_slab,
+                kept_physical_slots: &hydrated.kept_physical_slots,
+                tail_counts: &hydrated.tail_counts,
+                tail_offsets: &hydrated.tail_offsets,
+                attention_scale,
+            },
+            context.architecture.indexer_compress_ratio as i32,
+        )
+    }
+
+    fn quantize_step_kv_for_offload(
+        &self,
+        rotated_keys: &MlxArray,
+        transposed_values: &MlxArray,
+    ) -> Result<Option<(MlxArray, MlxArray)>, TextExecutionError> {
+        let kv_format = self.active_kv_cache_format();
+        if !kv_format.is_quantized() {
+            return Ok(None);
+        }
+        let quant_kernels =
+            self.quantized_kv_kernels()
+                .ok_or(TextExecutionError::InvalidInput {
+                    description:
+                        "quantized paged sparse attention requires proven quantized KV kernels",
+                })?;
+        let packed_k =
+            quant_kernels.quantize_pack(&self.runtime, rotated_keys, kv_format, false)?;
+        let packed_v =
+            quant_kernels.quantize_pack(&self.runtime, transposed_values, kv_format, true)?;
+        Ok(Some((packed_k, packed_v)))
+    }
+
+    fn dispatch_paged_sparse_sdpa(
+        &self,
+        sparse_kernels: Option<&crate::qwen4_exp::sparse_attention_kernels::SparseAttentionKernels>,
+        inputs: &PagedSparseBlockSdpaInputs<'_>,
+        compress_ratio: i32,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let kv_format = self.active_kv_cache_format();
+        if kv_format.is_quantized() {
+            let (Some(quant_kernels), Some(quant_sparse)) =
+                (self.quantized_kv_kernels(), self.quantized_sparse_kernels())
+            else {
+                return Err(TextExecutionError::InvalidInput {
+                    description: "quantized paged sparse SDPA requires proven quantized KV and sparse kernels",
+                });
+            };
+            return Ok(quant_sparse.attend_paged(
                 &self.runtime,
-                &PagedSparseBlockSdpaInputs {
-                    queries: rotated_queries,
-                    key_pool: session.key_pool(),
-                    value_pool,
-                    tail_key_slab: &tail_window.tail_key_slab,
-                    tail_value_slab: &tail_window.tail_value_slab,
-                    kept_physical_slots: &hydrated.kept_physical_slots,
-                    tail_counts: &hydrated.tail_counts,
-                    tail_offsets: &hydrated.tail_offsets,
-                    attention_scale,
+                quant_kernels,
+                &crate::qwen4_exp::sparse_attention_quantized_kernels::QuantizedPagedSparseBlockSdpaInputs {
+                    queries: inputs.queries,
+                    key_pool: inputs.key_pool,
+                    value_pool: inputs.value_pool,
+                    tail_key_slab: inputs.tail_key_slab,
+                    tail_value_slab: inputs.tail_value_slab,
+                    kept_physical_slots: inputs.kept_physical_slots,
+                    tail_counts: inputs.tail_counts,
+                    tail_offsets: inputs.tail_offsets,
+                    attention_scale: inputs.attention_scale,
+                    compress_ratio,
+                    kv_format,
                 },
-            )?
+            )?);
+        }
+        let sparse_kernels = sparse_kernels.ok_or(TextExecutionError::InvalidInput {
+            description: "unquantized paged sparse SDPA requires sparse attention Metal kernels",
+        })?;
+        sparse_kernels
+            .sparse_block_sdpa_paged(&self.runtime, inputs)?
             .ok_or(TextExecutionError::InvalidInput {
                 description: "paged sparse SDPA kernel declined geometry",
             })

@@ -37,7 +37,10 @@ use super::persistent_safetensors_header::{
 /// Version 13: persists block-compressed Qwen4 sparse-attention indexer block
 /// keys in sequence blocks alongside fixed-shape tail keys in boundary
 /// snapshots instead of raw per-token indexer keys.
-pub const ASTRO_SSD_PROMPT_CACHE_FORMAT_VERSION: &str = "13";
+/// Version 14: binds `astro_decoder_state_cache` quantized KV format metadata
+/// (`unquantized`, `int8`, `k8v5`, `kv4`) and target RoPE scaling signatures
+/// in block headers and storage contract fingerprints (issue #3176).
+pub const ASTRO_SSD_PROMPT_CACHE_FORMAT_VERSION: &str = "14";
 
 /// Parsed and validated metadata for one Qwen3.5-MoE persistent astro SSD prompt cache block on disk.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -154,6 +157,7 @@ enum AstroSsdPromptCacheFileKind {
 struct RequiredMetadata {
     format_version: String,
     storage_contract_fingerprint: String,
+    kv_cache_format: String,
     block_token_count: usize,
 }
 
@@ -161,26 +165,26 @@ fn extract_required_metadata(
     metadata: &HashMap<String, String>,
     astro_ssd_prompt_cache_block_path: &Path,
 ) -> Result<RequiredMetadata, AstroSsdPromptCacheBlockError> {
-    let format_version = metadata
-        .get("format_version")
-        .ok_or_else(|| AstroSsdPromptCacheBlockError::MissingMetadata {
-            astro_ssd_prompt_cache_block_path: astro_ssd_prompt_cache_block_path.to_path_buf(),
-            field_name: "format_version",
-        })?
-        .clone();
-    let storage_contract_fingerprint = metadata
-        .get("storage_contract_fingerprint")
-        .ok_or_else(|| AstroSsdPromptCacheBlockError::MissingMetadata {
-            astro_ssd_prompt_cache_block_path: astro_ssd_prompt_cache_block_path.to_path_buf(),
-            field_name: "storage_contract_fingerprint",
-        })?
-        .clone();
-    let block_token_count_text = metadata.get("block_token_count").ok_or_else(|| {
-        AstroSsdPromptCacheBlockError::MissingMetadata {
-            astro_ssd_prompt_cache_block_path: astro_ssd_prompt_cache_block_path.to_path_buf(),
-            field_name: "block_token_count",
-        }
-    })?;
+    let format_version = required_metadata_field(
+        metadata,
+        astro_ssd_prompt_cache_block_path,
+        "format_version",
+    )?;
+    let storage_contract_fingerprint = required_metadata_field(
+        metadata,
+        astro_ssd_prompt_cache_block_path,
+        "storage_contract_fingerprint",
+    )?;
+    let kv_cache_format = required_metadata_field(
+        metadata,
+        astro_ssd_prompt_cache_block_path,
+        "kv_cache_format",
+    )?;
+    let block_token_count_text = required_metadata_field(
+        metadata,
+        astro_ssd_prompt_cache_block_path,
+        "block_token_count",
+    )?;
     let block_token_count = block_token_count_text.parse::<usize>().map_err(|source| {
         AstroSsdPromptCacheBlockError::InvalidMetadata {
             astro_ssd_prompt_cache_block_path: astro_ssd_prompt_cache_block_path.to_path_buf(),
@@ -191,7 +195,21 @@ fn extract_required_metadata(
     Ok(RequiredMetadata {
         format_version,
         storage_contract_fingerprint,
+        kv_cache_format,
         block_token_count,
+    })
+}
+
+fn required_metadata_field(
+    metadata: &HashMap<String, String>,
+    astro_ssd_prompt_cache_block_path: &Path,
+    field_name: &'static str,
+) -> Result<String, AstroSsdPromptCacheBlockError> {
+    metadata.get(field_name).cloned().ok_or_else(|| {
+        AstroSsdPromptCacheBlockError::MissingMetadata {
+            astro_ssd_prompt_cache_block_path: astro_ssd_prompt_cache_block_path.to_path_buf(),
+            field_name,
+        }
     })
 }
 
@@ -201,11 +219,22 @@ fn validate_metadata(
     astro_ssd_prompt_cache_model_contract: &AstroSsdPromptCacheModelContract,
 ) -> Result<(), AstroSsdPromptCacheBlockError> {
     // A content hash proves prompt ancestry, not tensor compatibility. The storage-contract
-    // fingerprint binds model identity, revision, tensor geometry, and execution dtype.
+    // fingerprint binds model identity, revision, KV format, RoPE scaling, tensor geometry,
+    // and execution dtype.
     if metadata.format_version != ASTRO_SSD_PROMPT_CACHE_FORMAT_VERSION {
         return Err(AstroSsdPromptCacheBlockError::UnsupportedFormatVersion {
             actual_format_version: metadata.format_version.clone(),
             expected_format_version: ASTRO_SSD_PROMPT_CACHE_FORMAT_VERSION.to_owned(),
+        });
+    }
+    let expected_kv_format = astro_ssd_prompt_cache_model_contract
+        .astro_decoder_state_cache_layout()
+        .kv_format()
+        .format_tag();
+    if metadata.kv_cache_format != expected_kv_format {
+        return Err(AstroSsdPromptCacheBlockError::KvCacheFormatMismatch {
+            actual_kv_format: metadata.kv_cache_format.clone(),
+            expected_kv_format: expected_kv_format.to_owned(),
         });
     }
     // Partial blocks (astro SSD prompt cache prefix tails) store fewer tokens than a full block

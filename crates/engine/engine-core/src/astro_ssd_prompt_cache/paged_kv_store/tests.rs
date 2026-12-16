@@ -69,6 +69,29 @@ fn should_reject_unaligned_headers_corrupt_checksums_missing_blocks_and_bad_payl
         Err(PagedKvStoreError::HeaderChecksumMismatch { .. })
     ));
 
+    // v1 headers must report UnsupportedFormatVersion before CRC check.
+    let mut legacy_v1 = valid_page;
+    legacy_v1[8..12].copy_from_slice(&1_u32.to_le_bytes());
+    assert!(matches!(
+        PagedKvStoreHeader::decode_page(&legacy_v1),
+        Err(PagedKvStoreError::UnsupportedFormatVersion {
+            found_version: 1,
+            expected_version: 2,
+        })
+    ));
+
+    // v2 header round-trips kv_format_id 0..=3 and rejects unknown ids (> 3).
+    for kv_format_id in 0..=3_u32 {
+        let tagged = qwen4_8kib_header().with_kv_format_id(kv_format_id);
+        let decoded = PagedKvStoreHeader::decode_page(&tagged.encode_page()).expect("v2 decode");
+        assert_eq!(decoded.kv_format_id, kv_format_id);
+    }
+    let bad_format_page = qwen4_8kib_header().with_kv_format_id(99).encode_page();
+    assert!(matches!(
+        PagedKvStoreHeader::decode_page(&bad_format_page),
+        Err(PagedKvStoreError::InvalidHeader { .. })
+    ));
+
     let path = temp_store_path("negative");
     let mut store = PagedKvStore::create(&path, qwen4_8kib_header()).unwrap();
     let reader = PosixPreadPool::new(4);

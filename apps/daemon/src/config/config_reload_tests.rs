@@ -598,6 +598,7 @@ pub(super) fn sample_runtime_model_policy() -> RuntimeModelPolicy {
                     experimental_in_memory_prefix_adoption_enabled: false,
                     experimental_neural_engine_prefill_enabled: false,
                     multi_token_prediction_draft_tokens: None,
+                    kv_cache_format: None,
                 },
             },
         ),

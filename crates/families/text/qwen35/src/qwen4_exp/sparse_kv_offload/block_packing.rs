@@ -1,11 +1,54 @@
 //! Contiguous block packing and error-mapping helpers for
 //! `OffloadedSparseKvSession`.
 
+use memory_policy::kv_cache_format::AstroDecoderStateCacheKvFormat;
 use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxRuntime, MlxRuntimeError, RetainedEvaluatedArray};
 use text_generation::execution_error::TextExecutionError;
 
-use super::session::OffloadedSparseKvConfig;
+/// Static geometry and pool sizing for one [`super::session::OffloadedSparseKvSession`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OffloadedSparseKvConfig {
+    pub pool_slot_count: usize,
+    pub sparse_layer_count: u32,
+    pub kv_heads: i32,
+    pub tokens_per_block: i32,
+    pub head_dim: i32,
+    pub dtype: MlxDtype,
+    pub kv_format: AstroDecoderStateCacheKvFormat,
+}
+
+impl OffloadedSparseKvConfig {
+    /// Trailing tensor dimension for packed or unquantized K slabs.
+    pub fn key_slab_width(self) -> Result<i32, TextExecutionError> {
+        if self.kv_format.is_quantized() {
+            let packed_bytes = self
+                .kv_format
+                .packed_key_bytes_per_head(self.head_dim as usize, 2)
+                .ok_or(TextExecutionError::InvalidInput {
+                    description: "unsupported head_dim for quantized sparse offload key slab",
+                })?;
+            Ok(packed_bytes as i32)
+        } else {
+            Ok(self.head_dim)
+        }
+    }
+
+    /// Trailing tensor dimension for packed or unquantized V slabs.
+    pub fn value_slab_width(self) -> Result<i32, TextExecutionError> {
+        if self.kv_format.is_quantized() {
+            let packed_bytes = self
+                .kv_format
+                .packed_value_bytes_per_head(self.head_dim as usize, 2)
+                .ok_or(TextExecutionError::InvalidInput {
+                    description: "unsupported head_dim for quantized sparse offload value slab",
+                })?;
+            Ok(packed_bytes as i32)
+        } else {
+            Ok(self.head_dim)
+        }
+    }
+}
 
 pub(super) fn extract_contiguous_block_payloads(
     runtime: &MlxRuntime,
@@ -14,23 +57,34 @@ pub(super) fn extract_contiguous_block_payloads(
     complete_block_count: i32,
     config: OffloadedSparseKvConfig,
 ) -> Result<Vec<Vec<u8>>, TextExecutionError> {
-    let contiguous_keys =
-        pack_slab_blocks_row_major(runtime, keys_slab, complete_block_count, config)?;
-    let contiguous_values =
-        pack_slab_blocks_row_major(runtime, values_slab, complete_block_count, config)?;
+    let contiguous_keys = pack_slab_blocks_row_major(
+        runtime,
+        keys_slab,
+        complete_block_count,
+        config,
+        config.key_slab_width()?,
+    )?;
+    let contiguous_values = pack_slab_blocks_row_major(
+        runtime,
+        values_slab,
+        complete_block_count,
+        config,
+        config.value_slab_width()?,
+    )?;
     runtime.evaluate_arrays(&[&contiguous_keys, &contiguous_values])?;
     let keys_retained = RetainedEvaluatedArray::retain_from(&contiguous_keys)?;
     let values_retained = RetainedEvaluatedArray::retain_from(&contiguous_values)?;
     let keys_bytes = keys_retained.as_bytes();
     let values_bytes = values_retained.as_bytes();
-    let half_block_bytes = keys_bytes.len() / (complete_block_count as usize);
+    let key_block_bytes = keys_bytes.len() / (complete_block_count as usize);
+    let value_block_bytes = values_bytes.len() / (complete_block_count as usize);
     let mut payloads = Vec::with_capacity(complete_block_count as usize);
     for block_index in 0..(complete_block_count as usize) {
-        let start = block_index * half_block_bytes;
-        let end = start + half_block_bytes;
-        let mut combined = Vec::with_capacity(half_block_bytes * 2);
-        combined.extend_from_slice(&keys_bytes[start..end]);
-        combined.extend_from_slice(&values_bytes[start..end]);
+        let key_start = block_index * key_block_bytes;
+        let value_start = block_index * value_block_bytes;
+        let mut combined = Vec::with_capacity(key_block_bytes + value_block_bytes);
+        combined.extend_from_slice(&keys_bytes[key_start..key_start + key_block_bytes]);
+        combined.extend_from_slice(&values_bytes[value_start..value_start + value_block_bytes]);
         payloads.push(combined);
     }
     Ok(payloads)
@@ -41,9 +95,10 @@ fn pack_slab_blocks_row_major(
     slab: &MlxArray,
     complete_block_count: i32,
     config: OffloadedSparseKvConfig,
+    trailing_width: i32,
 ) -> Result<MlxArray, TextExecutionError> {
     let complete_tokens = complete_block_count * config.tokens_per_block;
-    let prefix = slice_token_range(runtime, slab, 0, complete_tokens, config)?;
+    let prefix = slice_token_range(runtime, slab, 0, complete_tokens, config, trailing_width)?;
     let grouped = runtime.transpose_axes(
         &runtime.reshape(
             &prefix,
@@ -51,7 +106,7 @@ fn pack_slab_blocks_row_major(
                 config.kv_heads,
                 complete_block_count,
                 config.tokens_per_block,
-                config.head_dim,
+                trailing_width,
             ],
         )?,
         &[1, 0, 2, 3],
@@ -72,8 +127,22 @@ pub(super) fn slice_evaluated_tail_pair(
     if end_token <= start_token {
         return Ok((None, None));
     }
-    let sliced_keys = slice_token_range(runtime, keys, start_token, end_token, config)?;
-    let sliced_values = slice_token_range(runtime, values, start_token, end_token, config)?;
+    let sliced_keys = slice_token_range(
+        runtime,
+        keys,
+        start_token,
+        end_token,
+        config,
+        config.key_slab_width()?,
+    )?;
+    let sliced_values = slice_token_range(
+        runtime,
+        values,
+        start_token,
+        end_token,
+        config,
+        config.value_slab_width()?,
+    )?;
     runtime.evaluate_arrays(&[&sliced_keys, &sliced_values])?;
     Ok((Some(sliced_keys), Some(sliced_values)))
 }
@@ -84,11 +153,12 @@ fn slice_token_range(
     start_token: i32,
     end_token: i32,
     config: OffloadedSparseKvConfig,
+    trailing_width: i32,
 ) -> Result<MlxArray, TextExecutionError> {
     Ok(runtime.slice(
         tensor,
         &[0, 0, start_token, 0],
-        &[1, config.kv_heads, end_token, config.head_dim],
+        &[1, config.kv_heads, end_token, trailing_width],
         &[1, 1, 1, 1],
     )?)
 }

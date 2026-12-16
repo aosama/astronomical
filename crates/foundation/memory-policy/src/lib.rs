@@ -70,6 +70,7 @@ pub mod ceiling;
 pub mod expert_paging;
 pub mod forward_pass_utilization;
 pub mod geometry_floor;
+pub mod kv_cache_format;
 pub mod ledger;
 pub mod linux_memory_bound;
 pub mod live_memory_limit;

@@ -118,6 +118,13 @@ measurements:
     features: ["direct-mlx", "performance-measurement"]
     case_budget_seconds: 600
     builds_workspace_binaries: true
+  - name: quantized-kv-attention-verdict
+    description: "Quantized astro_decoder_state_cache attention (INT8, Walsh-Hadamard K8V5, opt-in Hadamard KV4) vs 16-bit BF16 row-exact attention over 16 layers at 32,768 and 61,440 stored keys via mlx-performance-profiler (#3176). No model; about a minute."
+    test: "performance_measurement"
+    filter: "quantized_kv_attention_against_bf16_row_exact"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 300
+    builds_workspace_binaries: true
   - name: tf32-float32-matmul-verdict
     description: "What forbidding TF32 costs a float32 matmul, reported by the MLX performance profiler's own test."
     package: "mlx-performance-profiler"

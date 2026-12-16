@@ -51,6 +51,8 @@ pub(crate) struct ChunkingConfigFile {
     pub(crate) experimental_in_memory_prefix_adoption_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) experimental_neural_engine_prefill_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kv_cache_format: Option<String>,
 }
 
 /// Presence map for advanced chunking fields after global/model inheritance.
@@ -66,6 +68,7 @@ pub struct ConfiguredChunkingFields {
     pub ssd_prompt_cache_common_prefix_stride_blocks: bool,
     pub experimental_in_memory_prefix_adoption_enabled: bool,
     pub experimental_neural_engine_prefill_enabled: bool,
+    pub kv_cache_format: bool,
 }
 
 fn deserialize_present_nullable_u32<'de, Deserializer>(
@@ -134,6 +137,7 @@ impl ChunkingConfigFile {
             experimental_neural_engine_prefill_enabled: self
                 .experimental_neural_engine_prefill_enabled
                 .is_some(),
+            kv_cache_format: self.kv_cache_format.is_some(),
         }
     }
 
@@ -176,6 +180,10 @@ impl ChunkingConfigFile {
             experimental_neural_engine_prefill_enabled: model
                 .experimental_neural_engine_prefill_enabled
                 .or(global.experimental_neural_engine_prefill_enabled),
+            kv_cache_format: model
+                .kv_cache_format
+                .clone()
+                .or_else(|| global.kv_cache_format.clone()),
         }
     }
 }
@@ -266,6 +274,7 @@ pub struct ChunkingConfig {
     ssd_prompt_cache_common_prefix_stride_blocks: u32,
     experimental_in_memory_prefix_adoption_enabled: bool,
     experimental_neural_engine_prefill_enabled: bool,
+    kv_cache_format: String,
 }
 
 impl ChunkingConfig {
@@ -314,6 +323,10 @@ impl ChunkingConfig {
             experimental_neural_engine_prefill_enabled: configured
                 .experimental_neural_engine_prefill_enabled
                 .unwrap_or(false),
+            kv_cache_format: configured
+                .kv_cache_format
+                .clone()
+                .unwrap_or_else(|| DEFAULT_KV_CACHE_FORMAT.to_owned()),
         };
         resolved.validate()?;
         Ok(resolved)
@@ -331,7 +344,7 @@ impl ChunkingConfig {
                 description: "must fit the signed 32-bit MLX dimension range",
             });
         }
-        Ok(())
+        validate_kv_cache_format(&self.kv_cache_format)
     }
 
     /// Counts that must always hold a positive number.
@@ -449,6 +462,28 @@ impl ChunkingConfig {
     pub const fn experimental_neural_engine_prefill_enabled(&self) -> bool {
         self.experimental_neural_engine_prefill_enabled
     }
+
+    /// Configured `astro_decoder_state_cache` KV precision mode (`"auto"`,
+    /// `"unquantized"`, `"int8"`, `"k8v5"`, or `"kv4"`).
+    #[must_use]
+    pub fn kv_cache_format(&self) -> &str {
+        &self.kv_cache_format
+    }
+}
+
+pub const DEFAULT_KV_CACHE_FORMAT: &str = "auto";
+
+fn validate_kv_cache_format(format_name: &str) -> Result<(), AstronomicalConfigError> {
+    if !matches!(
+        format_name,
+        "auto" | "unquantized" | "int8" | "k8v5" | "kv4"
+    ) {
+        return Err(AstronomicalConfigError::InvalidChunkingValue {
+            field_name: "chunking.kv_cache_format",
+            description: "must be one of \"auto\", \"unquantized\", \"int8\", \"k8v5\", or \"kv4\"",
+        });
+    }
+    Ok(())
 }
 
 impl Default for ChunkingConfig {
@@ -456,6 +491,7 @@ impl Default for ChunkingConfig {
         Self {
             experimental_in_memory_prefix_adoption_enabled: true,
             experimental_neural_engine_prefill_enabled: false,
+            kv_cache_format: DEFAULT_KV_CACHE_FORMAT.to_owned(),
             prompt_processing_chunk_size_tokens: None,
             fixed_ssd_streaming_prompt_processing_chunk_size_tokens:
                 DEFAULT_FIXED_SSD_STREAMING_PROMPT_PROCESSING_CHUNK_SIZE_TOKENS,

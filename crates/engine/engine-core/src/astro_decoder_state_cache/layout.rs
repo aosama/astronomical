@@ -1,5 +1,7 @@
 use std::collections::HashSet;
 
+use memory_policy::kv_cache_format::AstroDecoderStateCacheKvFormat;
+
 use super::layout_error::AstroDecoderStateCacheLayoutError;
 
 /// Scalar type required by one persisted astro decoder state cache tensor.
@@ -9,6 +11,7 @@ pub enum AstroDecoderStateCacheTensorDtype {
     BFloat16,
     Float32,
     Int32,
+    UInt8,
 }
 
 impl AstroDecoderStateCacheTensorDtype {
@@ -20,6 +23,7 @@ impl AstroDecoderStateCacheTensorDtype {
             Self::BFloat16 => 2,
             Self::Float32 => 4,
             Self::Int32 => 4,
+            Self::UInt8 => 1,
         }
     }
 
@@ -31,6 +35,7 @@ impl AstroDecoderStateCacheTensorDtype {
             Self::BFloat16 => "BF16",
             Self::Float32 => "F32",
             Self::Int32 => "I32",
+            Self::UInt8 => "U8",
         }
     }
 
@@ -42,6 +47,7 @@ impl AstroDecoderStateCacheTensorDtype {
             "BF16" => Some(Self::BFloat16),
             "F32" => Some(Self::Float32),
             "I32" => Some(Self::Int32),
+            "U8" => Some(Self::UInt8),
             _ => None,
         }
     }
@@ -55,6 +61,7 @@ impl AstroDecoderStateCacheTensorDtype {
             Self::BFloat16 => mlx_bridge::MlxDtype::BFloat16,
             Self::Float32 => mlx_bridge::MlxDtype::Float32,
             Self::Int32 => mlx_bridge::MlxDtype::Int32,
+            Self::UInt8 => mlx_bridge::MlxDtype::UInt8,
         }
     }
 }
@@ -370,12 +377,28 @@ pub struct AstroDecoderStateCacheLayout {
     layers: Vec<AstroDecoderStateCacheLayerLayout>,
     sequence_tensor_count: usize,
     boundary_tensor_count: usize,
+    kv_format: AstroDecoderStateCacheKvFormat,
+    rope_scaling_signature: String,
 }
 
 impl AstroDecoderStateCacheLayout {
     /// Validates a model-owned astro decoder state cache layout before it creates live state or opens SSD files.
     pub fn new(
         layers: Vec<AstroDecoderStateCacheLayerLayout>,
+    ) -> Result<Self, AstroDecoderStateCacheLayoutError> {
+        Self::new_with_contract_metadata(
+            layers,
+            AstroDecoderStateCacheKvFormat::Unquantized,
+            String::new(),
+        )
+    }
+
+    /// Validates a model-owned astro decoder state cache layout tagged with its
+    /// active KV quantization format and target RoPE scaling signature.
+    pub fn new_with_contract_metadata(
+        layers: Vec<AstroDecoderStateCacheLayerLayout>,
+        kv_format: AstroDecoderStateCacheKvFormat,
+        rope_scaling_signature: impl Into<String>,
     ) -> Result<Self, AstroDecoderStateCacheLayoutError> {
         let mut sequence_tensor_count = 0_usize;
         let mut boundary_tensor_count = 0_usize;
@@ -384,6 +407,7 @@ impl AstroDecoderStateCacheLayout {
             validate_layer_layout(
                 layer_layout,
                 layer_index,
+                kv_format,
                 &mut layer_tensor_role_names,
                 &mut sequence_tensor_count,
                 &mut boundary_tensor_count,
@@ -393,7 +417,22 @@ impl AstroDecoderStateCacheLayout {
             layers,
             sequence_tensor_count,
             boundary_tensor_count,
+            kv_format,
+            rope_scaling_signature: rope_scaling_signature.into(),
         })
+    }
+
+    /// Returns the active KV quantization format for full-attention layers.
+    #[must_use]
+    pub const fn kv_format(&self) -> AstroDecoderStateCacheKvFormat {
+        self.kv_format
+    }
+
+    /// Returns the deterministic target RoPE scaling signature bound into
+    /// `astro_ssd_prompt_cache` contracts (`""` for default unscaled RoPE).
+    #[must_use]
+    pub fn rope_scaling_signature(&self) -> &str {
+        &self.rope_scaling_signature
     }
 
     /// Returns the number of decoder layers with astro decoder state cache state.
@@ -423,6 +462,7 @@ impl AstroDecoderStateCacheLayout {
 fn validate_layer_layout(
     layer_layout: &AstroDecoderStateCacheLayerLayout,
     layer_index: usize,
+    kv_format: AstroDecoderStateCacheKvFormat,
     layer_tensor_role_names: &mut HashSet<String>,
     sequence_tensor_count: &mut usize,
     boundary_tensor_count: &mut usize,
@@ -440,10 +480,7 @@ fn validate_layer_layout(
             }
             validate_sequence_tensor(keys, layer_index, layer_tensor_role_names)?;
             validate_sequence_tensor(values, layer_index, layer_tensor_role_names)?;
-            if keys.dimensions != values.dimensions
-                || keys.sequence_axis != values.sequence_axis
-                || keys.tokens_per_sequence_element != values.tokens_per_sequence_element
-            {
+            if !append_only_attention_tensors_match_format(keys, values, kv_format) {
                 return Err(
                     AstroDecoderStateCacheLayoutError::AttentionTensorContractMismatch {
                         layer_index,
@@ -482,6 +519,7 @@ fn validate_layer_layout(
                 validate_layer_layout(
                     component_layout,
                     layer_index,
+                    kv_format,
                     layer_tensor_role_names,
                     sequence_tensor_count,
                     boundary_tensor_count,
@@ -490,6 +528,30 @@ fn validate_layer_layout(
         }
     }
     Ok(())
+}
+
+fn append_only_attention_tensors_match_format(
+    keys: &AstroDecoderStateCacheTensorLayout,
+    values: &AstroDecoderStateCacheTensorLayout,
+    kv_format: AstroDecoderStateCacheKvFormat,
+) -> bool {
+    if keys.sequence_axis != values.sequence_axis
+        || keys.tokens_per_sequence_element != values.tokens_per_sequence_element
+    {
+        return false;
+    }
+    if !kv_format.is_quantized() {
+        return keys.dimensions == values.dimensions;
+    }
+    keys.dtype == AstroDecoderStateCacheTensorDtype::UInt8
+        && values.dtype == AstroDecoderStateCacheTensorDtype::UInt8
+        && keys.dimensions.len() == 4
+        && values.dimensions.len() == 4
+        && keys.dimensions[..3] == values.dimensions[..3]
+        && keys.dimensions[3] > 0
+        && keys.dimensions[3].is_multiple_of(4)
+        && values.dimensions[3] > 0
+        && values.dimensions[3].is_multiple_of(4)
 }
 
 fn validate_rotating_window_attention_layer(

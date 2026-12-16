@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine_core::async_storage_io::PosixPreadPool;
 use ipc_protocol::RequestId;
+use memory_policy::kv_cache_format::AstroDecoderStateCacheKvFormat;
 use memory_policy::ledger::{
     LedgerAccounts, SparseKvOffloadBudgetInputs, SparseKvOffloadGeometry, SparseKvRetentionMode,
     plan_sparse_kv_offload_budget,
@@ -64,6 +65,7 @@ pub(super) struct SparseKvOffloadPlanInputs {
     pub(super) reply_accounts: LedgerAccounts,
     pub(super) streamable_weight_bytes: u64,
     pub(super) lookahead_layers: u8,
+    pub(super) kv_format: AstroDecoderStateCacheKvFormat,
 }
 
 /// Evaluates whether a Qwen 4 prompt should offload sparse KV blocks after
@@ -135,11 +137,15 @@ fn build_sparse_kv_offload_geometry(
     if projected_total_blocks == 0 {
         return None;
     }
+    let per_head_kv_bytes = inputs.kv_format.kv_bytes_per_token(
+        1,
+        1,
+        inputs.head_dim as usize,
+        BF16_ELEMENT_BYTES as usize,
+    )?;
     let block_payload_bytes = u64::from(inputs.kv_heads)
         .saturating_mul(u64::from(inputs.compress_ratio))
-        .saturating_mul(u64::from(inputs.head_dim))
-        .saturating_mul(BF16_ELEMENT_BYTES)
-        .saturating_mul(2);
+        .saturating_mul(per_head_kv_bytes);
     let pinned_tail_and_sink_bytes =
         block_payload_bytes.saturating_mul(u64::from(inputs.sparse_layer_count));
     let selected_blocks_per_row = (inputs.sparse_attention_budget / inputs.compress_ratio).max(1);
@@ -277,6 +283,7 @@ fn plan_offload_for_model(
         reply_accounts,
         streamable_weight_bytes,
         lookahead_layers: DEFAULT_QWEN4_LOOKAHEAD_LAYERS,
+        kv_format: model.active_kv_cache_format(),
     })
 }
 

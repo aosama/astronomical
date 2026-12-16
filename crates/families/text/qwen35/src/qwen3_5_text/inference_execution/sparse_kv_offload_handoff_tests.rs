@@ -1,3 +1,4 @@
+use memory_policy::kv_cache_format::AstroDecoderStateCacheKvFormat;
 use memory_policy::ledger::LedgerAccounts;
 
 use super::{
@@ -33,6 +34,7 @@ fn flash_next_streamed_inputs(prompt_token_count: u64, limit_gb: u64) -> SparseK
         },
         streamable_weight_bytes: 64 * BYTES_PER_GB,
         lookahead_layers: 0,
+        kv_format: AstroDecoderStateCacheKvFormat::Unquantized,
     }
 }
 
@@ -89,6 +91,7 @@ fn should_keep_full_retention_on_resident_model_with_abundant_headroom() {
         },
         streamable_weight_bytes: 18 * BYTES_PER_GB,
         lookahead_layers: 0,
+        kv_format: AstroDecoderStateCacheKvFormat::Unquantized,
     };
     assert_eq!(decide_qwen4_sparse_kv_offload(resident_32k), None);
 }
@@ -131,6 +134,7 @@ fn should_activate_offloaded_global_pool_when_long_context_exceeds_savings_floor
         },
         streamable_weight_bytes: 18 * BYTES_PER_GB,
         lookahead_layers: 2,
+        kv_format: AstroDecoderStateCacheKvFormat::Unquantized,
     };
     assert_eq!(decide_qwen4_sparse_kv_offload(resident_long), None);
     resident_long.prompt_token_count = 600_000;
@@ -138,4 +142,9 @@ fn should_activate_offloaded_global_pool_when_long_context_exceeds_savings_floor
         .expect("600K resident prompt exceeding free headroom should activate sparse KV offload");
     assert!(resident_decision.projected_saved_bytes >= MINIMUM_SPARSE_KV_OFFLOAD_SAVINGS_BYTES);
     assert_eq!(resident_decision.lookahead_layers, 2);
+
+    // Under K8V5 (~55% smaller blocks), the same 600K prompt fits in unified
+    // memory without needing SSD offload at all!
+    resident_long.kv_format = AstroDecoderStateCacheKvFormat::K8V5;
+    assert_eq!(decide_qwen4_sparse_kv_offload(resident_long), None);
 }

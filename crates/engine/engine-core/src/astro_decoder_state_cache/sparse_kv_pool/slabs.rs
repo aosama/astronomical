@@ -21,6 +21,16 @@ pub enum SparseKvSlabLayout {
         head_dim: i32,
         dtype: MlxDtype,
     },
+    /// Separate K and V slabs with distinct trailing widths (used by asymmetric
+    /// quantized `astro_decoder_state_cache` formats such as `K8V5`, where
+    /// packed K and V `UInt8` byte widths differ per token).
+    AsymmetricKeyValue {
+        kv_heads: i32,
+        tokens_per_block: i32,
+        key_width: i32,
+        value_width: i32,
+        dtype: MlxDtype,
+    },
     /// Single shared-KV slab shaped `[pool_slot_count, tokens_per_block, shared_dim]`
     /// (for Design 3 shared-KV MQA models where K and V share one payload buffer).
     SharedRoPeSplit {
@@ -33,22 +43,26 @@ pub enum SparseKvSlabLayout {
 impl SparseKvSlabLayout {
     /// Exact byte size of one physical block slot across all tensors in this layout.
     pub fn block_payload_bytes(&self) -> Result<usize, SparseKvPoolError> {
-        let single_tensor_bytes = self.per_tensor_slot_bytes()?;
-        match *self {
-            Self::SeparateKeyValue { .. } => {
-                single_tensor_bytes
-                    .checked_mul(2)
-                    .ok_or(SparseKvPoolError::InvalidSlabGeometry {
-                        description: "separate K/V block byte count overflowed",
-                    })
-            }
-            Self::SharedRoPeSplit { .. } => Ok(single_tensor_bytes),
-        }
+        let key_bytes = self.key_tensor_slot_bytes()?;
+        let value_bytes = self.value_tensor_slot_bytes()?;
+        key_bytes
+            .checked_add(value_bytes)
+            .ok_or(SparseKvPoolError::InvalidSlabGeometry {
+                description: "sparse KV block byte count overflowed",
+            })
     }
 
-    /// Exact byte size of one half (K or V) in `SeparateKeyValue` layout, or
-    /// the whole slot in `SharedRoPeSplit` layout.
-    pub fn per_tensor_slot_bytes(&self) -> Result<usize, SparseKvPoolError> {
+    /// Exact byte size of the primary (K or shared) tensor slot.
+    pub fn key_tensor_slot_bytes(&self) -> Result<usize, SparseKvPoolError> {
+        self.tensor_slot_bytes(false)
+    }
+
+    /// Exact byte size of the secondary (V) tensor slot, or `0` for shared slabs.
+    pub fn value_tensor_slot_bytes(&self) -> Result<usize, SparseKvPoolError> {
+        self.tensor_slot_bytes(true)
+    }
+
+    fn tensor_slot_bytes(&self, is_value: bool) -> Result<usize, SparseKvPoolError> {
         let element_bytes = dtype_byte_width(self.dtype())?;
         match *self {
             Self::SeparateKeyValue {
@@ -57,6 +71,17 @@ impl SparseKvSlabLayout {
                 head_dim,
                 ..
             } => checked_product(&[kv_heads, tokens_per_block, head_dim], element_bytes),
+            Self::AsymmetricKeyValue {
+                kv_heads,
+                tokens_per_block,
+                key_width,
+                value_width,
+                ..
+            } => {
+                let width = if is_value { value_width } else { key_width };
+                checked_product(&[kv_heads, tokens_per_block, width], element_bytes)
+            }
+            Self::SharedRoPeSplit { .. } if is_value => Ok(0),
             Self::SharedRoPeSplit {
                 tokens_per_block,
                 shared_dim,
@@ -65,10 +90,18 @@ impl SparseKvSlabLayout {
         }
     }
 
+    /// Exact byte size of one half (K or V) in `SeparateKeyValue` layout, or
+    /// the whole slot in `SharedRoPeSplit` layout.
+    pub fn per_tensor_slot_bytes(&self) -> Result<usize, SparseKvPoolError> {
+        self.key_tensor_slot_bytes()
+    }
+
     #[must_use]
     pub const fn dtype(&self) -> MlxDtype {
         match *self {
-            Self::SeparateKeyValue { dtype, .. } | Self::SharedRoPeSplit { dtype, .. } => dtype,
+            Self::SeparateKeyValue { dtype, .. }
+            | Self::AsymmetricKeyValue { dtype, .. }
+            | Self::SharedRoPeSplit { dtype, .. } => dtype,
         }
     }
 }
@@ -77,7 +110,8 @@ impl SparseKvSlabLayout {
 pub struct SparseKvPoolSlabs {
     layout: SparseKvSlabLayout,
     pool_slot_count: usize,
-    per_tensor_slot_bytes: usize,
+    key_tensor_slot_bytes: usize,
+    value_tensor_slot_bytes: usize,
     block_payload_bytes: usize,
     primary_slab: MlxArray,
     secondary_value_slab: Option<MlxArray>,
@@ -98,7 +132,8 @@ impl SparseKvPoolSlabs {
             i32::try_from(pool_slot_count).map_err(|_| SparseKvPoolError::InvalidSlabGeometry {
                 description: "pool slot count exceeds i32",
             })?;
-        let per_tensor_slot_bytes = layout.per_tensor_slot_bytes()?;
+        let key_tensor_slot_bytes = layout.key_tensor_slot_bytes()?;
+        let value_tensor_slot_bytes = layout.value_tensor_slot_bytes()?;
         let block_payload_bytes = layout.block_payload_bytes()?;
         let (primary_slab, secondary_value_slab) = match layout {
             SparseKvSlabLayout::SeparateKeyValue {
@@ -106,28 +141,24 @@ impl SparseKvPoolSlabs {
                 tokens_per_block,
                 head_dim,
                 dtype,
-            } => {
-                let shape = [slot_count_i32, kv_heads, tokens_per_block, head_dim];
-                let key_slab = runtime.zeros(&shape, dtype).map_err(|err| {
-                    SparseKvPoolError::MlxSlabFailure {
-                        operation: "allocate sparse key pool slab",
-                        description: err.to_string(),
-                    }
-                })?;
-                let value_slab = runtime.zeros(&shape, dtype).map_err(|err| {
-                    SparseKvPoolError::MlxSlabFailure {
-                        operation: "allocate sparse value pool slab",
-                        description: err.to_string(),
-                    }
-                })?;
-                runtime
-                    .evaluate_arrays(&[&key_slab, &value_slab])
-                    .map_err(|err| SparseKvPoolError::MlxSlabFailure {
-                        operation: "evaluate sparse K/V pool slabs",
-                        description: err.to_string(),
-                    })?;
-                (key_slab, Some(value_slab))
-            }
+            } => allocate_separate_kv_slabs(
+                runtime,
+                [slot_count_i32, kv_heads, tokens_per_block, head_dim],
+                [slot_count_i32, kv_heads, tokens_per_block, head_dim],
+                dtype,
+            )?,
+            SparseKvSlabLayout::AsymmetricKeyValue {
+                kv_heads,
+                tokens_per_block,
+                key_width,
+                value_width,
+                dtype,
+            } => allocate_separate_kv_slabs(
+                runtime,
+                [slot_count_i32, kv_heads, tokens_per_block, key_width],
+                [slot_count_i32, kv_heads, tokens_per_block, value_width],
+                dtype,
+            )?,
             SparseKvSlabLayout::SharedRoPeSplit {
                 tokens_per_block,
                 shared_dim,
@@ -152,7 +183,8 @@ impl SparseKvPoolSlabs {
         Ok(Self {
             layout,
             pool_slot_count,
-            per_tensor_slot_bytes,
+            key_tensor_slot_bytes,
+            value_tensor_slot_bytes,
             block_payload_bytes,
             primary_slab,
             secondary_value_slab,
@@ -307,7 +339,8 @@ impl SparseKvPoolSlabs {
         misses: &[ColdBlockFetch],
         hydrated_block_slices: &[&[u8]],
     ) -> Result<(), SparseKvPoolError> {
-        let per_tensor_slot_bytes = self.per_tensor_slot_bytes;
+        let key_slot_bytes = self.key_tensor_slot_bytes;
+        let value_slot_bytes = self.value_tensor_slot_bytes;
         let primary_bytes = evaluated_array_storage_mut(&mut self.primary_slab).map_err(|err| {
             SparseKvPoolError::MlxSlabFailure {
                 operation: "borrow sparse key pool storage",
@@ -323,26 +356,54 @@ impl SparseKvPoolSlabs {
                     }
                 })?;
                 for (cold_fetch, block_bytes) in misses.iter().zip(hydrated_block_slices.iter()) {
-                    let slot_offset =
-                        (cold_fetch.physical_slot_id as usize) * per_tensor_slot_bytes;
-                    let slot_end = slot_offset + per_tensor_slot_bytes;
-                    primary_bytes[slot_offset..slot_end]
-                        .copy_from_slice(&block_bytes[..per_tensor_slot_bytes]);
-                    secondary_bytes[slot_offset..slot_end]
-                        .copy_from_slice(&block_bytes[per_tensor_slot_bytes..]);
+                    let slot = cold_fetch.physical_slot_id as usize;
+                    let key_offset = slot * key_slot_bytes;
+                    let value_offset = slot * value_slot_bytes;
+                    primary_bytes[key_offset..key_offset + key_slot_bytes]
+                        .copy_from_slice(&block_bytes[..key_slot_bytes]);
+                    secondary_bytes[value_offset..value_offset + value_slot_bytes]
+                        .copy_from_slice(&block_bytes[key_slot_bytes..]);
                 }
             }
             None => {
                 for (cold_fetch, block_bytes) in misses.iter().zip(hydrated_block_slices.iter()) {
-                    let slot_offset =
-                        (cold_fetch.physical_slot_id as usize) * per_tensor_slot_bytes;
-                    let slot_end = slot_offset + per_tensor_slot_bytes;
+                    let slot_offset = (cold_fetch.physical_slot_id as usize) * key_slot_bytes;
+                    let slot_end = slot_offset + key_slot_bytes;
                     primary_bytes[slot_offset..slot_end].copy_from_slice(block_bytes);
                 }
             }
         }
         Ok(())
     }
+}
+
+fn allocate_separate_kv_slabs(
+    runtime: &MlxRuntime,
+    key_shape: [i32; 4],
+    value_shape: [i32; 4],
+    dtype: MlxDtype,
+) -> Result<(MlxArray, Option<MlxArray>), SparseKvPoolError> {
+    let key_slab =
+        runtime
+            .zeros(&key_shape, dtype)
+            .map_err(|err| SparseKvPoolError::MlxSlabFailure {
+                operation: "allocate sparse key pool slab",
+                description: err.to_string(),
+            })?;
+    let value_slab =
+        runtime
+            .zeros(&value_shape, dtype)
+            .map_err(|err| SparseKvPoolError::MlxSlabFailure {
+                operation: "allocate sparse value pool slab",
+                description: err.to_string(),
+            })?;
+    runtime
+        .evaluate_arrays(&[&key_slab, &value_slab])
+        .map_err(|err| SparseKvPoolError::MlxSlabFailure {
+            operation: "evaluate sparse K/V pool slabs",
+            description: err.to_string(),
+        })?;
+    Ok((key_slab, Some(value_slab)))
 }
 
 fn dtype_byte_width(dtype: MlxDtype) -> Result<usize, SparseKvPoolError> {

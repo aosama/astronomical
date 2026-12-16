@@ -210,12 +210,15 @@ fn state_file_kind_and_serialization_operation(
 
 /// The safetensors header metadata a state file carries: the format version,
 /// the block's own token count (so partial tails self-describe their
-/// geometry), and the model contract's storage fingerprint (so a layout
-/// change can never be silently mixed with old blocks). Owns the two derived
-/// strings so the borrowed entries live as long as one serialization call.
+/// geometry), the model contract's storage fingerprint (so a layout change
+/// can never be silently mixed with old blocks), and the `kv_cache_format`
+/// tag (so blocks captured under one KV precision format cannot match
+/// another). Owns the two derived strings so the borrowed entries live as
+/// long as one serialization call.
 struct PreparedSafetensorsMetadata {
     block_token_count_metadata: String,
     storage_contract_fingerprint_metadata: String,
+    kv_cache_format_metadata: &'static str,
 }
 
 impl PreparedSafetensorsMetadata {
@@ -227,10 +230,14 @@ impl PreparedSafetensorsMetadata {
             block_token_count_metadata: block_token_count.to_string(),
             storage_contract_fingerprint_metadata: astro_ssd_prompt_cache_model_contract
                 .storage_contract_fingerprint_hex(),
+            kv_cache_format_metadata: astro_ssd_prompt_cache_model_contract
+                .astro_decoder_state_cache_layout()
+                .kv_format()
+                .format_tag(),
         }
     }
 
-    fn entries(&self) -> [(&str, &str); 3] {
+    fn entries(&self) -> [(&str, &str); 4] {
         [
             (
                 "format_version",
@@ -244,6 +251,7 @@ impl PreparedSafetensorsMetadata {
                 "storage_contract_fingerprint",
                 self.storage_contract_fingerprint_metadata.as_str(),
             ),
+            ("kv_cache_format", self.kv_cache_format_metadata),
         ]
     }
 }

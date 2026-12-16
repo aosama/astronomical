@@ -216,6 +216,9 @@ impl AstroSsdPromptCacheModelContract {
         exact_state_file_bytes(
             block_token_count,
             self.astro_decoder_state_cache_layout
+                .kv_format()
+                .format_tag(),
+            self.astro_decoder_state_cache_layout
                 .sequence_tensor_layouts(),
         )
     }
@@ -233,6 +236,9 @@ impl AstroSsdPromptCacheModelContract {
         }
         exact_state_file_bytes(
             block_token_count,
+            self.astro_decoder_state_cache_layout
+                .kv_format()
+                .format_tag(),
             self.astro_decoder_state_cache_layout
                 .boundary_tensor_layouts(),
         )
@@ -367,6 +373,19 @@ fn storage_contract_fingerprint(
     update_length_prefixed_bytes(&mut fingerprint_digest, model_revision.as_bytes());
     fingerprint_digest.update((block_token_count as u64).to_be_bytes());
     fingerprint_digest.update(common_prefix_checkpoint_stride_blocks.to_be_bytes());
+    update_length_prefixed_bytes(
+        &mut fingerprint_digest,
+        astro_decoder_state_cache_layout
+            .kv_format()
+            .format_tag()
+            .as_bytes(),
+    );
+    update_length_prefixed_bytes(
+        &mut fingerprint_digest,
+        astro_decoder_state_cache_layout
+            .rope_scaling_signature()
+            .as_bytes(),
+    );
     update_tensor_layout_fingerprint(
         &mut fingerprint_digest,
         b"sequence",
@@ -524,14 +543,20 @@ fn block_file_geometry_within_ssd_quota(
     // disagree with configuration.
     let mut block_token_count = initial_block_token_count;
     Ok(loop {
+        let kv_format_tag = block_file_sizing_inputs
+            .astro_decoder_state_cache_layout
+            .kv_format()
+            .format_tag();
         let sequence_state_file_bytes = exact_state_file_bytes(
             block_token_count,
+            kv_format_tag,
             block_file_sizing_inputs
                 .astro_decoder_state_cache_layout
                 .sequence_tensor_layouts(),
         )?;
         let boundary_state_file_bytes = exact_state_file_bytes(
             block_token_count,
+            kv_format_tag,
             block_file_sizing_inputs
                 .astro_decoder_state_cache_layout
                 .boundary_tensor_layouts(),

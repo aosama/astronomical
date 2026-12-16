@@ -279,24 +279,13 @@ impl Qwen3_5ModelBase {
         };
         let rotary_dimension = self.config.rotary_dimension() as i32;
         let rms_norm_epsilon = f32::from_bits(self.config.rms_norm_epsilon_bits());
-        let cast_back_to_input_dtype = self.config.qwen4_exp_architecture().is_some();
-        // Single fused Metal kernel for per-head QK RMSNorm + [0,2,1,3]
-        // transpose + NeoX RoPE (#3177); falls back to composed ops for 3D
-        // multimodal M-RoPE, FP32-promoted Qwen3.5 norm weights, or non-standard layouts.
-        let fused_qk = match self.fused_norm_rope_and_gate_kernels.as_ref() {
-            Some(kernels) => kernels.try_qk_norm_rope(
-                &self.runtime,
-                &queries,
-                &keys,
-                &full_attention_weights.query_normalization_weight,
-                &full_attention_weights.key_normalization_weight,
-                token_position_offsets,
-                rotary_dimension,
-                rope_offset_tokens,
-                cast_back_to_input_dtype,
-            )?,
-            None => None,
-        };
+        let fused_qk = self.try_fused_qk_norm_rope(
+            (&queries, &keys),
+            full_attention_weights,
+            token_position_offsets,
+            rotary_dimension,
+            rope_offset_tokens,
+        )?;
         let (rotated_queries, rotated_keys, transposed_values) =
             if let Some((rotated_queries, rotated_keys)) = fused_qk {
                 let transposed_values = self.runtime.transpose_axes(&values, &[0, 2, 1, 3])?;
@@ -333,6 +322,38 @@ impl Qwen3_5ModelBase {
             transposed_values,
             output_gate,
         })
+    }
+
+    // Single fused Metal kernel for per-head QK RMSNorm + [0,2,1,3] transpose
+    // + NeoX RoPE (#3177); skip when custom target RoPE scaling (`linear` /
+    // `YaRN`, #3176) is active, and fall back to composed ops for 3D M-RoPE,
+    // FP32-promoted norm weights, or non-standard layouts.
+    fn try_fused_qk_norm_rope(
+        &self,
+        (queries, keys): (&MlxArray, &MlxArray),
+        full_attention_weights: &Qwen3_5FullAttentionWeights,
+        token_position_offsets: Option<&MlxArray>,
+        rotary_dimension: i32,
+        rope_offset_tokens: i32,
+    ) -> Result<Option<(MlxArray, MlxArray)>, TextExecutionError> {
+        if self.target_rope_scaling.is_some() {
+            return Ok(None);
+        }
+        let Some(kernels) = self.fused_norm_rope_and_gate_kernels.as_ref() else {
+            return Ok(None);
+        };
+        let cast_back_to_input_dtype = self.config.qwen4_exp_architecture().is_some();
+        Ok(kernels.try_qk_norm_rope(
+            &self.runtime,
+            queries,
+            keys,
+            &full_attention_weights.query_normalization_weight,
+            &full_attention_weights.key_normalization_weight,
+            token_position_offsets,
+            rotary_dimension,
+            rope_offset_tokens,
+            cast_back_to_input_dtype,
+        )?)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -384,27 +405,6 @@ impl Qwen3_5ModelBase {
             attention_head_dimension,
         )?;
         Ok((queries, output_gate, keys, values))
-    }
-
-    /// Appends this step's rotated keys and transposed values to the append-only
-    /// KV state and returns views over the complete used prefix. Only the new
-    /// tensors are stored; the owner grows storage in fixed steps to avoid
-    /// copying all prior context for each generated token. The returned views
-    /// span [0..offset] and already include this step's new positions.
-    pub(crate) fn append_rotated_tensors_to_kv_state(
-        &self,
-        kv_state: &mut FullAttentionKeyValueState,
-        rotated_keys: &MlxArray,
-        transposed_values: &MlxArray,
-    ) -> Result<(MlxArray, MlxArray), TextExecutionError> {
-        let previous_storage_offset_tokens = kv_state.offset_tokens();
-        let (active_keys, active_values) = kv_state.update_and_fetch(
-            &self.runtime,
-            rotated_keys,
-            transposed_values,
-            previous_storage_offset_tokens,
-        )?;
-        Ok((active_keys, active_values))
     }
 
     /// Executes the foundational attention formula against the active key/value
@@ -488,33 +488,18 @@ impl Qwen3_5ModelBase {
         rotary_dimension: i32,
         rope_offset_tokens: i32,
     ) -> Result<(MlxArray, MlxArray), TextExecutionError> {
-        // Rope base is the model's rotary theta, read from configuration the
-        // same way it was read at the layer's start.
-        let rope_base = f32::from_bits(self.config.rope_theta_bits());
-        let (rotated_queries, rotated_keys) =
-            if let Some(token_position_offsets) = token_position_offsets {
-                (
-                    self.runtime.rope_with_token_position_offsets(
-                        queries,
-                        token_position_offsets,
-                        rotary_dimension,
-                        rope_base,
-                    )?,
-                    self.runtime.rope_with_token_position_offsets(
-                        keys,
-                        token_position_offsets,
-                        rotary_dimension,
-                        rope_base,
-                    )?,
-                )
-            } else {
-                (
-                    self.runtime
-                        .rope(queries, rotary_dimension, rope_base, rope_offset_tokens)?,
-                    self.runtime
-                        .rope(keys, rotary_dimension, rope_base, rope_offset_tokens)?,
-                )
-            };
+        let rotated_queries = self.apply_target_rope_single(
+            queries,
+            token_position_offsets,
+            rotary_dimension,
+            rope_offset_tokens,
+        )?;
+        let rotated_keys = self.apply_target_rope_single(
+            keys,
+            token_position_offsets,
+            rotary_dimension,
+            rope_offset_tokens,
+        )?;
         Ok((rotated_queries, rotated_keys))
     }
 

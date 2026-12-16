@@ -97,6 +97,7 @@ pub(crate) fn standard_worker_chunking_configuration() -> ipc_protocol::WorkerCh
         experimental_in_memory_prefix_adoption_enabled: false,
         experimental_neural_engine_prefill_enabled: false,
         multi_token_prediction_draft_tokens: None,
+        kv_cache_format: None,
     }
 }
 

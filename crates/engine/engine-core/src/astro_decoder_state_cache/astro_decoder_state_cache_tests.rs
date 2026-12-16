@@ -414,3 +414,33 @@ fn should_reject_a_grouped_sequence_tensor_with_zero_tokens_per_element() {
         Err(AstroDecoderStateCacheLayoutError::ZeroSequenceTokensPerElement { layer_index: 0, .. })
     ));
 }
+
+#[cfg(feature = "direct-mlx")]
+#[test]
+#[serial_test::file_serial]
+fn should_checkpoint_and_restore_asymmetric_quantized_uint8_kv_slabs() {
+    use crate::astro_decoder_state_cache::FullAttentionKeyValueState;
+    use mlx_bridge::MlxDtype;
+    use runtime_integration::{MlxMemoryLimits, MlxRuntime};
+
+    let runtime = MlxRuntime::initialize(MlxMemoryLimits::new(1 << 28, 1 << 26).expect("limits"))
+        .expect("runtime");
+    let mut state = FullAttentionKeyValueState::empty_with_growth_tokens(16).expect("state");
+    // Asymmetric K8V5 packed UInt8 widths for D = 256: 272 B K vs 192 B V.
+    let keys = runtime.zeros(&[1, 2, 4, 272], MlxDtype::UInt8).expect("k");
+    let vals = runtime.zeros(&[1, 2, 4, 192], MlxDtype::UInt8).expect("v");
+    state
+        .update_and_fetch(&runtime, &keys, &vals, 0)
+        .expect("initial asymmetric append");
+    let checkpoint = state.allocation_checkpoint().expect("checkpoint");
+    let more_k = runtime.zeros(&[1, 2, 4, 272], MlxDtype::UInt8).expect("k2");
+    let more_v = runtime.zeros(&[1, 2, 4, 192], MlxDtype::UInt8).expect("v2");
+    state
+        .update_and_fetch(&runtime, &more_k, &more_v, 4)
+        .expect("second asymmetric append");
+    assert_eq!(state.offset_tokens(), 8);
+    state
+        .restore_allocation_checkpoint(checkpoint)
+        .expect("restore asymmetric quantized checkpoint");
+    assert_eq!(state.offset_tokens(), 4);
+}

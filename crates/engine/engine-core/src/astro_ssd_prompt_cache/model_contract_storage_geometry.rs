@@ -11,6 +11,7 @@ use super::model_contract_error::AstroSsdPromptCacheModelContractError;
 
 pub(super) fn exact_state_file_bytes(
     block_token_count: usize,
+    kv_cache_format_tag: &str,
     persisted_tensor_layouts: Vec<AstroDecoderStateCachePersistedTensorLayout>,
 ) -> Result<u64, AstroSsdPromptCacheModelContractError> {
     if persisted_tensor_layouts.is_empty() {
@@ -36,6 +37,7 @@ pub(super) fn exact_state_file_bytes(
     let metadata = serde_json::json!({
         "block_token_count": block_token_count.to_string(),
         "format_version": ASTRO_SSD_PROMPT_CACHE_FORMAT_VERSION,
+        "kv_cache_format": kv_cache_format_tag,
         "storage_contract_fingerprint": "0".repeat(64),
     });
     let mut header = serde_json::Map::new();

@@ -312,10 +312,10 @@ impl Qwen3_5ModelBase {
         };
         let sparse_query_count = token_count - causal_query_count;
         Ok(IndexerQueries {
-            rotated: self.runtime.rope(
+            rotated: self.apply_target_rope_single(
                 &sparse_raw_queries,
+                None,
                 self.config.rotary_dimension() as i32,
-                f32::from_bits(self.config.rope_theta_bits()),
                 past_token_count + causal_query_count,
             )?,
             past_token_count: past_token_count + causal_query_count,

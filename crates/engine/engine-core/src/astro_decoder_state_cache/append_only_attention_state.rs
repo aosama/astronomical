@@ -146,15 +146,15 @@ impl FullAttentionKeyValueState {
         Ok((active_keys, active_values))
     }
 
-    /// Read-only access to the current K storage tensor. Used by the SSD
-    /// astro SSD prompt cache bridge to extract full-attention KV blocks for persistence.
+    /// Read-only access to the current K storage tensor. Used by the
+    /// `astro_ssd_prompt_cache` bridge to extract full-attention KV blocks for persistence.
     #[must_use]
     pub fn keys_state(&self) -> Option<&MlxArray> {
         self.keys.as_ref()
     }
 
-    /// Read-only access to the current V storage tensor. Used by the SSD
-    /// astro SSD prompt cache bridge to extract full-attention KV blocks for persistence.
+    /// Read-only access to the current V storage tensor. Used by the
+    /// `astro_ssd_prompt_cache` bridge to extract full-attention KV blocks for persistence.
     #[must_use]
     pub fn values_state(&self) -> Option<&MlxArray> {
         self.values.as_ref()
@@ -215,10 +215,14 @@ impl FullAttentionKeyValueState {
         if let (Some(checkpoint_keys), Some(checkpoint_values)) = (
             allocation_checkpoint.keys.as_ref(),
             allocation_checkpoint.values.as_ref(),
-        ) && checkpoint_keys.shape() != checkpoint_values.shape()
-        {
+        ) && !key_value_shapes_are_compatible(
+            checkpoint_keys,
+            checkpoint_values,
+            &checkpoint_keys.shape(),
+            &checkpoint_values.shape(),
+        ) {
             return Err(full_attention_error(
-                "allocation checkpoint K and V storage shapes must match",
+                "allocation checkpoint K and V storage shapes must be compatible",
             ));
         }
         self.keys = allocation_checkpoint.keys;
@@ -304,17 +308,45 @@ impl FullAttentionKeyValueState {
     }
 }
 
+fn key_value_shapes_are_compatible(
+    keys: &MlxArray,
+    values: &MlxArray,
+    key_shape: &[i32],
+    value_shape: &[i32],
+) -> bool {
+    if key_shape.len() != 4 || value_shape.len() != 4 {
+        return false;
+    }
+    if key_shape[..3] != value_shape[..3]
+        || key_shape[STATE_DIMENSION_TOKEN_AXIS] <= 0
+        || key_shape[3] <= 0
+        || value_shape[3] <= 0
+    {
+        return false;
+    }
+    // Packed quantized slabs (for example asymmetric K8V5) store UInt8 payloads
+    // whose key and value byte strides differ while batch/heads/tokens match.
+    if keys.dtype() == mlx_bridge::MlxDtype::UInt8 && values.dtype() == mlx_bridge::MlxDtype::UInt8
+    {
+        return true;
+    }
+    key_shape[3] == value_shape[3]
+}
+
 fn validate_restored_key_value_slabs(
     restored_keys: &MlxArray,
     restored_values: &MlxArray,
 ) -> Result<Vec<i32>, MlxRuntimeError> {
     let restored_key_shape = restored_keys.shape();
-    if restored_key_shape.len() != 4
-        || restored_key_shape != restored_values.shape()
-        || restored_key_shape[STATE_DIMENSION_TOKEN_AXIS] <= 0
-    {
+    let restored_value_shape = restored_values.shape();
+    if !key_value_shapes_are_compatible(
+        restored_keys,
+        restored_values,
+        &restored_key_shape,
+        &restored_value_shape,
+    ) {
         return Err(full_attention_error(
-            "restored K and V slabs must have identical rank-four nonempty shapes",
+            "restored K and V slabs must have compatible rank-four nonempty shapes",
         ));
     }
     Ok(restored_key_shape)
@@ -327,12 +359,10 @@ fn validate_key_value_update(
     previous_token_count: i32,
 ) -> Result<Vec<i32>, MlxRuntimeError> {
     let key_shape = new_keys.shape();
-    if key_shape.len() != 4
-        || key_shape != new_values.shape()
-        || key_shape[STATE_DIMENSION_TOKEN_AXIS] <= 0
-    {
+    let value_shape = new_values.shape();
+    if !key_value_shapes_are_compatible(new_keys, new_values, &key_shape, &value_shape) {
         return Err(full_attention_error(
-            "new K and V tensors must have identical rank-four nonempty shapes",
+            "new K and V tensors must have compatible rank-four nonempty shapes",
         ));
     }
     if previous_token_count != state.offset_tokens {
@@ -350,11 +380,15 @@ fn validate_key_value_update(
     {
         let existing_key_shape = existing_keys.shape();
         let existing_value_shape = existing_values.shape();
-        if existing_key_shape.len() != 4
-            || existing_key_shape != existing_value_shape
-            || existing_key_shape[0] != key_shape[0]
+        if !key_value_shapes_are_compatible(
+            existing_keys,
+            existing_values,
+            &existing_key_shape,
+            &existing_value_shape,
+        ) || existing_key_shape[0] != key_shape[0]
             || existing_key_shape[1] != key_shape[1]
             || existing_key_shape[3] != key_shape[3]
+            || existing_value_shape[3] != value_shape[3]
             || existing_key_shape[STATE_DIMENSION_TOKEN_AXIS] < previous_token_count
         {
             return Err(full_attention_error(

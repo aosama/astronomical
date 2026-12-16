@@ -64,6 +64,8 @@ pub(super) struct Qwen3_5TextConfig {
     pub(super) legacy_rope_theta_bits: Option<u32>,
     #[serde(default)]
     pub(super) rope_parameters: Option<Qwen3_5RopeParameters>,
+    #[serde(default)]
+    pub(super) rope_scaling: Option<super::rope_scaling::RawRopeScalingFields>,
     #[serde(
         rename = "partial_rotary_factor",
         default,
@@ -123,9 +125,7 @@ impl Qwen3_5TextConfig {
         // The rope-parameter contract is checked between the pinned wire tokens
         // and the boolean flags so a config reporting both failures still
         // surfaces the rope failure first, matching the original pass order.
-        if let Some(rope_parameters) = &self.rope_parameters {
-            rope_parameters.validate()?;
-        }
+        validate_rope_fields(self)?;
         validate_boolean_flags_and_mamba_dtype(self)?;
         validate_numeric_fields_are_positive(self, feed_forward_architecture)?;
         validate_attention_and_expert_head_counts(self, feed_forward_architecture)?;
@@ -143,6 +143,21 @@ impl Qwen3_5TextConfig {
                     .saturating_mul(u64::from(self.linear_value_head_dim)),
             )
     }
+}
+
+fn validate_rope_fields(text_config: &Qwen3_5TextConfig) -> Result<(), Qwen3_5ConfigError> {
+    if let Some(rope_parameters) = &text_config.rope_parameters {
+        rope_parameters.validate(text_config.max_position_embeddings)?;
+    }
+    if let Some(rope_scaling) = &text_config.rope_scaling {
+        let rope_type = rope_scaling.rope_type.as_deref().unwrap_or("default");
+        super::rope_scaling::Qwen3_5RopeScaling::from_raw(
+            rope_type,
+            rope_scaling,
+            text_config.max_position_embeddings,
+        )?;
+    }
+    Ok(())
 }
 
 /// The text `model_type` a document of this generation must declare.
@@ -345,11 +360,13 @@ pub(super) struct Qwen3_5RopeParameters {
     #[serde(rename = "rope_theta", deserialize_with = "deserialize_f32_bits")]
     pub(super) rope_theta_bits: u32,
     #[serde(rename = "type", alias = "rope_type")]
-    rope_type: String,
+    pub(super) rope_type: String,
+    #[serde(flatten)]
+    pub(super) scaling: super::rope_scaling::RawRopeScalingFields,
 }
 
 impl Qwen3_5RopeParameters {
-    fn validate(&self) -> Result<(), Qwen3_5ConfigError> {
+    fn validate(&self, max_position_embeddings: u32) -> Result<(), Qwen3_5ConfigError> {
         validate_exact_boolean(
             "text_config.rope_parameters.mrope_interleaved",
             self.mrope_interleaved,
@@ -360,11 +377,12 @@ impl Qwen3_5RopeParameters {
                 actual_section: self.mrope_section,
             });
         }
-        validate_exact_value(
-            "text_config.rope_parameters.type",
+        super::rope_scaling::Qwen3_5RopeScaling::from_raw(
             &self.rope_type,
-            "default",
+            &self.scaling,
+            max_position_embeddings,
         )
+        .map(|_| ())
     }
 }
 

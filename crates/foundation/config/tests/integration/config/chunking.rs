@@ -616,3 +616,62 @@ fn should_leave_neural_engine_prefill_off_on_a_fresh_install() {
         );
     }
 }
+
+#[test]
+fn should_default_merge_and_validate_kv_cache_format_in_chunking_config() {
+    let default_home = tempfile::tempdir().expect("temp home");
+    write_config(default_home.path(), r#"{}"#);
+    let default_loaded =
+        AstronomicalConfig::load_from_home_directory(default_home.path()).expect("default loads");
+    assert_eq!(
+        default_loaded
+            .chunking()
+            .expect("chunking")
+            .kv_cache_format(),
+        "auto"
+    );
+
+    let override_home = tempfile::tempdir().expect("temp home");
+    write_config(
+        override_home.path(),
+        r#"{
+          "$schema": "./astronomical-config.schema.json",
+          "schema_version": 1,
+          "runtime": { "model_directories": [] },
+          "chunking": { "kv_cache_format": "int8" },
+          "models": {
+            "long-context-model": { "chunking": { "kv_cache_format": "k8v5" } }
+          }
+        }"#,
+    );
+    let override_loaded =
+        AstronomicalConfig::load_from_home_directory(override_home.path()).expect("override loads");
+    assert_eq!(
+        override_loaded
+            .chunking()
+            .expect("global")
+            .kv_cache_format(),
+        "int8"
+    );
+    assert_eq!(
+        override_loaded
+            .resolved_model_config("long-context-model", 262_144)
+            .expect("model")
+            .chunking()
+            .kv_cache_format(),
+        "k8v5"
+    );
+
+    let invalid_home = tempfile::tempdir().expect("temp home");
+    write_config(
+        invalid_home.path(),
+        r#"{ "chunking": { "kv_cache_format": "fp3" } }"#,
+    );
+    assert!(matches!(
+        AstronomicalConfig::load_from_home_directory(invalid_home.path()),
+        Err(AstronomicalConfigError::InvalidChunkingValue {
+            field_name: "chunking.kv_cache_format",
+            ..
+        })
+    ));
+}
