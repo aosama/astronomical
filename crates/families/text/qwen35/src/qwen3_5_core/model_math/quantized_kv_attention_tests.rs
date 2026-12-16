@@ -36,6 +36,47 @@ fn slice_row(runtime: &MlxRuntime, tensor: &MlxArray, row: i32) -> MlxArray {
         .expect("slice row")
 }
 
+/// Probes whether this macOS GPU can load Metal 4 NAX `matmul2d` kernels.
+/// On non-M5 Apple Silicon CI runners (M1–M4), Metal declines kernel loading
+/// with `Unable to load kernel`; production serving falls back cleanly via
+/// `QUANTIZED_KV_ATTENTION` capability probing, and NAX-only assertions skip.
+fn gpu_supports_nax_quantized_kv(
+    runtime: &MlxRuntime,
+    kernels: &QuantizedKvAttentionKernels,
+) -> bool {
+    let q = runtime
+        .zeros(&[1, 4, 1, 64], MlxDtype::BFloat16)
+        .expect("probe q");
+    let k = runtime
+        .zeros(&[1, 1, 4, 64], MlxDtype::BFloat16)
+        .expect("probe k");
+    let pk = kernels
+        .quantize_pack(runtime, &k, AstroDecoderStateCacheKvFormat::Int8, false)
+        .expect("probe pk");
+    let pv = kernels
+        .quantize_pack(runtime, &k, AstroDecoderStateCacheKvFormat::Int8, true)
+        .expect("probe pv");
+    let out = match kernels.attend_one_row(
+        runtime,
+        &QuantizedKvAttentionInputs::new(
+            &q,
+            (&pk, &pv),
+            0,
+            0.125,
+            AstroDecoderStateCacheKvFormat::Int8,
+        ),
+    ) {
+        Ok(arr) => arr,
+        Err(err) if err.to_string().contains("Unable to load kernel") => return false,
+        Err(err) => panic!("unexpected quantized KV NAX probe launch error: {err}"),
+    };
+    match runtime.evaluate_arrays(&[&out]) {
+        Ok(()) => true,
+        Err(err) if err.to_string().contains("Unable to load kernel") => false,
+        Err(err) => panic!("unexpected quantized KV NAX probe eval error: {err}"),
+    }
+}
+
 fn max_abs_diff(actual: &[f32], expected: &[f32]) -> f32 {
     assert_eq!(actual.len(), expected.len());
     actual
@@ -136,6 +177,9 @@ fn should_satisfy_fwht_involution_exactness_and_reject_invalid_inputs() {
 fn should_preserve_width_invariant_bit_parity_across_t1_t4_t8_t16_and_all_kv_formats() {
     let runtime = test_runtime();
     let kernels = QuantizedKvAttentionKernels::declare().expect("declare kernels");
+    if !gpu_supports_nax_quantized_kv(&runtime, &kernels) {
+        return;
+    }
 
     let head_dim = 256_i32;
     let kv_heads = 2_i32;
@@ -173,14 +217,13 @@ fn should_preserve_width_invariant_bit_parity_across_t1_t4_t8_t16_and_all_kv_for
         let out_t16 = kernels
             .attend_tree(
                 &runtime,
-                &QuantizedKvAttentionInputs {
-                    queries: &all_queries,
-                    key_slab: &packed_k,
-                    value_slab: &packed_v,
-                    context_length: prefix_len,
+                &QuantizedKvAttentionInputs::new(
+                    &all_queries,
+                    (&packed_k, &packed_v),
+                    prefix_len,
                     scale,
                     kv_format,
-                },
+                ),
                 &full_chains,
             )
             .expect("tree T=16");
@@ -191,14 +234,13 @@ fn should_preserve_width_invariant_bit_parity_across_t1_t4_t8_t16_and_all_kv_for
             let out_t1 = kernels
                 .attend_one_row(
                     &runtime,
-                    &QuantizedKvAttentionInputs {
-                        queries: &single_q,
-                        key_slab: &packed_k,
-                        value_slab: &packed_v,
-                        context_length: prefix_len + check_row,
+                    &QuantizedKvAttentionInputs::new(
+                        &single_q,
+                        (&packed_k, &packed_v),
+                        prefix_len + check_row,
                         scale,
                         kv_format,
-                    },
+                    ),
                 )
                 .expect("one row");
             let tree_row = slice_row(&runtime, &out_t16, check_row);
@@ -216,14 +258,13 @@ fn should_preserve_width_invariant_bit_parity_across_t1_t4_t8_t16_and_all_kv_for
         let prefill_out = kernels
             .attend_causal_prefill(
                 &runtime,
-                &QuantizedKvAttentionInputs {
-                    queries: &all_queries,
-                    key_slab: &packed_k,
-                    value_slab: &packed_v,
-                    context_length: prefix_len,
+                &QuantizedKvAttentionInputs::new(
+                    &all_queries,
+                    (&packed_k, &packed_v),
+                    prefix_len,
                     scale,
                     kv_format,
-                },
+                ),
             )
             .expect("prefill sdpa");
         let sim = cosine_similarity(
@@ -242,6 +283,9 @@ fn should_preserve_width_invariant_bit_parity_across_t1_t4_t8_t16_and_all_kv_for
 fn should_meet_teacher_forced_kl_thresholds_and_retrieve_needles_at_32k() {
     let runtime = test_runtime();
     let kernels = QuantizedKvAttentionKernels::declare().expect("declare kernels");
+    if !gpu_supports_nax_quantized_kv(&runtime, &kernels) {
+        return;
+    }
     let key = runtime.random_key(202).expect("key");
     let head_dim = 256_i32;
     let kv_heads = 2_i32;
@@ -477,10 +521,14 @@ fn should_handle_odd_row_tiles_boundary_contexts_dequantize_and_reject_bad_slabs
     let kernels = QuantizedKvAttentionKernels::declare().expect("declare kernels");
     let head_dim = 64_i32;
     let scale = (head_dim as f32).sqrt().recip();
+    let has_nax = gpu_supports_nax_quantized_kv(&runtime, &kernels);
 
     // Case 1: odd total_row_tiles = 5 (Q=12, GQA=6 -> 72 vectors, 3 row-tile pairs
     // where the trailing row_tile is inactive) and total_row_tiles = 10 (Q=10, GQA=16).
     for (query_rows, query_heads, prefix_len) in [(12_i32, 6_i32, 260_i32), (10, 16, 260)] {
+        if !has_nax {
+            break;
+        }
         let total_keys = prefix_len + query_rows;
         let queries =
             random_bf16_normal(&runtime, &[1, query_heads, query_rows, head_dim], 0.6, 501);
@@ -502,14 +550,13 @@ fn should_handle_odd_row_tiles_boundary_contexts_dequantize_and_reject_bad_slabs
         let tree_out = kernels
             .attend_tree(
                 &runtime,
-                &QuantizedKvAttentionInputs {
-                    queries: &queries,
-                    key_slab: &pk,
-                    value_slab: &pv,
-                    context_length: prefix_len,
+                &QuantizedKvAttentionInputs::new(
+                    &queries,
+                    (&pk, &pv),
+                    prefix_len,
                     scale,
                     kv_format,
-                },
+                ),
                 &chains,
             )
             .expect("tree");
@@ -518,14 +565,13 @@ fn should_handle_odd_row_tiles_boundary_contexts_dequantize_and_reject_bad_slabs
         let one_row_out = kernels
             .attend_one_row(
                 &runtime,
-                &QuantizedKvAttentionInputs {
-                    queries: &single_q,
-                    key_slab: &pk,
-                    value_slab: &pv,
-                    context_length: prefix_len + last_row,
+                &QuantizedKvAttentionInputs::new(
+                    &single_q,
+                    (&pk, &pv),
+                    prefix_len + last_row,
                     scale,
                     kv_format,
-                },
+                ),
             )
             .expect("one row");
         let tree_last = slice_row(&runtime, &tree_out, last_row);
@@ -555,24 +601,19 @@ fn should_handle_odd_row_tiles_boundary_contexts_dequantize_and_reject_bad_slabs
             .quantize_pack(&runtime, &boundary_vals, kv_format, true)
             .expect("pack v");
         // context_length = 0 (first token) and context_length = 8199 (straddling 8192).
-        for ctx in [0_i32, 8_199] {
-            let out = kernels
-                .attend_one_row(
-                    &runtime,
-                    &QuantizedKvAttentionInputs {
-                        queries: &one_q,
-                        key_slab: &pk,
-                        value_slab: &pv,
-                        context_length: ctx,
-                        scale,
-                        kv_format,
-                    },
-                )
-                .expect("boundary attend");
-            assert!(
-                as_f32_vec(&runtime, &out).iter().all(|v| v.is_finite()),
-                "{kv_format:?} ctx={ctx} produced non-finite output"
-            );
+        if has_nax {
+            for ctx in [0_i32, 8_199] {
+                let out = kernels
+                    .attend_one_row(
+                        &runtime,
+                        &QuantizedKvAttentionInputs::new(&one_q, (&pk, &pv), ctx, scale, kv_format),
+                    )
+                    .expect("boundary attend");
+                assert!(
+                    as_f32_vec(&runtime, &out).iter().all(|v| v.is_finite()),
+                    "{kv_format:?} ctx={ctx} produced non-finite output"
+                );
+            }
         }
         let unpacked = kernels
             .dequantize_unpack(
@@ -619,14 +660,13 @@ fn should_handle_odd_row_tiles_boundary_contexts_dequantize_and_reject_bad_slabs
         kernels
             .attend_one_row(
                 &runtime,
-                &QuantizedKvAttentionInputs {
-                    queries: &one_q,
-                    key_slab: &small_k,
-                    value_slab: &small_v,
-                    context_length: 4,
+                &QuantizedKvAttentionInputs::new(
+                    &one_q,
+                    (&small_k, &small_v),
+                    4,
                     scale,
-                    kv_format: AstroDecoderStateCacheKvFormat::Int8,
-                },
+                    AstroDecoderStateCacheKvFormat::Int8,
+                ),
             )
             .is_err(),
         "slab capacity < context_length + 1 must be rejected"
@@ -638,14 +678,13 @@ fn should_handle_odd_row_tiles_boundary_contexts_dequantize_and_reject_bad_slabs
         kernels
             .attend_one_row(
                 &runtime,
-                &QuantizedKvAttentionInputs {
-                    queries: &q_gqa20,
-                    key_slab: &small_k,
-                    value_slab: &small_v,
-                    context_length: 0,
+                &QuantizedKvAttentionInputs::new(
+                    &q_gqa20,
+                    (&small_k, &small_v),
+                    0,
                     scale,
-                    kv_format: AstroDecoderStateCacheKvFormat::Int8,
-                },
+                    AstroDecoderStateCacheKvFormat::Int8,
+                ),
             )
             .is_err(),
         "GQA ratio > 16 must be rejected"
