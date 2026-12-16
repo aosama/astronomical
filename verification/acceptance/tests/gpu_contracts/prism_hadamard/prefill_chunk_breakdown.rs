@@ -97,6 +97,7 @@ impl OneLayerAttentionForward<'_> {
                 paged_execution_mode: Qwen3_5MoEPagedExecutionMode::ProductionDefault,
                 request_state: qwen4_exp_state,
                 boundary_checkpoint_collector: None,
+                allow_early_tap_overlap: false,
             },
             &mut PerformanceAttribution::disabled(),
         )

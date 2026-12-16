@@ -27,6 +27,9 @@ pub struct EngineBackedWorker<Engines: worker_engines::WorkerEngines> {
     /// Only a request can teach anything about running programs, so an idle worker
     /// that has served none never crosses to the owner thread to ask.
     pub(crate) has_request_run_since_settling: bool,
+    /// Opt-out, VM-pressure-aware idle keep-alive for Apple Silicon AGX clocks
+    /// and resident pages between interactive replies.
+    pub(crate) agx_residency_keep_alive: agx_residency_keep_alive::AgxResidencyKeepAliveState,
 }
 
 pub(crate) enum LoadedRuntime<
@@ -51,6 +54,7 @@ pub(crate) struct LoadedModel<Processor, Engine> {
     pub(crate) engine: Engine,
 }
 
+mod agx_residency_keep_alive;
 mod construction;
 mod decision_training;
 mod decisions;

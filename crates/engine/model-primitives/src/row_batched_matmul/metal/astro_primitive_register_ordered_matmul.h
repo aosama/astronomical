@@ -6,6 +6,18 @@
 // One lane's codes, its two scale-and-bias quads and its two row sums for one group.
 struct RegisterGroupLoad { uint4 low_codes, high_codes, low_pairs, high_pairs; float low_sum, high_sum; };
 
+// One lane's codes and scale-and-bias quads for a direct prefill group (row sums
+// are loaded per 16-row block so one weight decode feeds RB consecutive blocks).
+struct PrefillRegisterGroupLoad { uint4 low_codes, high_codes, low_pairs, high_pairs; };
+
+inline PrefillRegisterGroupLoad fetch_prefill_register_group(
+    const device uint4* lane_codes, const device uint4* pair_quads,
+    int group, int output_width, int column) {
+  return {lane_codes[(size_t)group * 64], lane_codes[(size_t)group * 64 + 32],
+          pair_quads[((size_t)group * output_width + column) / 4],
+          pair_quads[((size_t)group * output_width + column + 16) / 4]};
+}
+
 // One lane's codes, scale-and-bias quads, and single-row group sum for M == 1.
 struct OneRowRegisterGroupLoad { uint4 low_codes, high_codes, low_pairs, high_pairs; float row_sum; };
 

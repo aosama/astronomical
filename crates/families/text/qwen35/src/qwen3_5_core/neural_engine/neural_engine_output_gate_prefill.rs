@@ -173,15 +173,29 @@ fn chunk_fits_surface_rows(chunk_token_count: u32) -> bool {
 /// One linear-attention layer's output gate projection as its own program.
 struct OutputGateProgramSource<'model> {
     runtime: &'model MlxRuntime,
-    output_gate_projection:
-        &'model crate::qwen3_5_core::model_math::dense_projection::Qwen3_5DenseProjection,
+    linear_attention_weights:
+        &'model crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5LinearAttentionWeights,
     shape: ProgramShape,
     contraction_part_count: usize,
 }
 
 impl OutputGateProgramSource<'_> {
     fn write_package(&self, package_directory: &Path) -> Result<PathBuf, &'static str> {
-        let fp16_weights = weight_as_fp16_bits(self.runtime, self.output_gate_projection)?;
+        let fp16_weights =
+            if let Some(fused) = &self.linear_attention_weights.fused_input_projections {
+                super::neural_engine_mlp_prefill::weight_rows_as_fp16_bits(
+                    self.runtime,
+                    &fused.combined,
+                    fused.qkv_width as usize,
+                    fused.output_gate_width as usize,
+                    self.shape.input_channels(),
+                )?
+            } else {
+                weight_as_fp16_bits(
+                    self.runtime,
+                    &self.linear_attention_weights.output_gate_projection,
+                )?
+            };
         let Ok(package_contents) = encode_ml_program_projection(
             self.shape,
             MlProgramWeights::Fp16(&fp16_weights),
@@ -342,7 +356,7 @@ impl OutputGateProgramPlan {
             Qwen3_5AttentionWeights::Linear(linear_attention_weights) => Some(
                 OutputGateProgramSource {
                     runtime: request.host.model_base().runtime(),
-                    output_gate_projection: &linear_attention_weights.output_gate_projection,
+                    linear_attention_weights,
                     shape: self.shape,
                     contraction_part_count: self.contraction_part_count,
                 }

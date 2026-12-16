@@ -29,6 +29,8 @@ where
             engine_placement: Some(crate::EnginePlacement::CompleteResidencyFits),
             is_neural_engine_preparation_running: false,
             has_request_run_since_settling: false,
+            agx_residency_keep_alive:
+                super::agx_residency_keep_alive::AgxResidencyKeepAliveState::default(),
         }
     }
 }
@@ -64,6 +66,8 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             engine_placement: None,
             is_neural_engine_preparation_running: false,
             has_request_run_since_settling: false,
+            agx_residency_keep_alive:
+                super::agx_residency_keep_alive::AgxResidencyKeepAliveState::default(),
         }
     }
 

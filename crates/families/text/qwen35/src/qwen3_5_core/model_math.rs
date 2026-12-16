@@ -36,6 +36,8 @@ mod fused_moe_decode_plan;
 #[cfg(feature = "direct-mlx")]
 pub mod fused_moe_decode_proof;
 #[cfg(feature = "direct-mlx")]
+pub mod fused_norm_rope_and_gate;
+#[cfg(feature = "direct-mlx")]
 pub mod fused_projections;
 #[cfg(feature = "direct-mlx")]
 pub mod gated_delta_boundary_checkpoints;

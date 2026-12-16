@@ -20,6 +20,9 @@ fn should_take_the_measured_slices_for_listed_shapes_and_the_rule_for_others() {
     assert_eq!(register_ordered_slice_count(17408, 5120), 4);
     assert_eq!(register_ordered_slice_count(6144, 5120), 1);
     assert_eq!(register_ordered_slice_count(10240, 5120), 2);
+    assert_eq!(register_ordered_slice_count(34816, 5120), 8);
+    assert_eq!(register_ordered_slice_count(16512, 5120), 8);
+    assert_eq!(register_ordered_slice_count(14336, 5120), 8);
     assert_eq!(
         register_ordered_slice_count(64, 5120),
         input_slice_count(64, 5120)
@@ -56,29 +59,23 @@ fn should_convert_one_block_per_tile_and_group() {
 }
 
 #[test]
-fn should_restore_mlx_layout_for_a_prompt_chunk() {
-    for chunk_row_count in [512, 2_048, 4_096] {
-        assert!(
-            super::register_ordered_plan::pass_restores_mlx_layout(chunk_row_count),
-            "{chunk_row_count} rows are a prompt chunk"
-        );
-    }
-}
+fn should_route_wide_and_small_prefill_shapes_to_direct_matmul_and_narrow_long_k_to_restored() {
+    use super::register_ordered_plan::uses_direct_prefill_matmul;
 
-#[test]
-fn should_keep_a_reply_token_and_a_draft_tree_on_the_register_ordered_kernel() {
-    for served_row_count in [0, 1, 16, 128] {
-        assert!(
-            !super::register_ordered_plan::pass_restores_mlx_layout(served_row_count),
-            "{served_row_count} rows must keep the row-exact kernel"
-        );
-    }
-}
+    // Positive: wide expansion shapes (N > K) always use direct prefill GEMM.
+    assert!(uses_direct_prefill_matmul(512, 34816, 5120));
+    assert!(uses_direct_prefill_matmul(2_048, 16512, 5120));
+    assert!(uses_direct_prefill_matmul(512, 14336, 5120));
 
-#[test]
-fn should_start_restoring_at_exactly_the_measured_row_count() {
-    assert!(!super::register_ordered_plan::pass_restores_mlx_layout(511));
-    assert!(super::register_ordered_plan::pass_restores_mlx_layout(512));
+    // Boundary: row_count < 256 or input_width < 4096 stays on direct prefill.
+    assert!(uses_direct_prefill_matmul(255, 5120, 17408));
+    assert!(uses_direct_prefill_matmul(512, 1024, 2048));
+
+    // Negative: large chunks (M >= 256) on huge square/narrow-output shapes
+    // (K >= 4096 && N <= K) route to restored MLX layout.
+    assert!(!uses_direct_prefill_matmul(256, 5120, 17408));
+    assert!(!uses_direct_prefill_matmul(512, 5120, 5120));
+    assert!(!uses_direct_prefill_matmul(512, 48, 5120));
 }
 
 #[test]

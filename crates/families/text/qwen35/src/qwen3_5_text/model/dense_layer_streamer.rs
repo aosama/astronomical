@@ -52,6 +52,9 @@ pub struct Qwen3_5DenseLayerStreamer {
     /// mutability lets request admission give kept layers back, so they
     /// stream, when a request needs their room.
     pub(super) kept_layer_weights: RefCell<Vec<Rc<Qwen3_5DecoderLayerWeights>>>,
+    /// Alignment padding bytes added when sibling projections on each kept
+    /// layer are fused; stays length-synchronized with `kept_layer_weights`.
+    pub(super) kept_layer_padding_bytes: RefCell<Vec<u64>>,
     /// MLX working buffers the load-time probe measured, reused whenever the kept
     /// layers are planned again; `None` when the probe could not run, and
     /// then nothing is kept, since a plan without it would overrun.
@@ -145,6 +148,7 @@ impl Qwen3_5DenseLayerStreamer {
             layer_tensor_profiles: decoder_layer_tensor_profiles(qwen3_5_config)?,
             layer_payload_bytes,
             kept_layer_weights: RefCell::new(Vec::new()),
+            kept_layer_padding_bytes: RefCell::new(Vec::new()),
             measured_mlx_working_buffer_bytes: Cell::new(None),
             folded_ternary_rotations: None,
         })
@@ -208,6 +212,16 @@ impl Qwen3_5DenseLayerStreamer {
         largest_layer_payload_bytes
     }
 
+    /// Total alignment padding bytes currently held by fused projections on
+    /// kept dense layers.
+    pub fn total_fused_padding_bytes(&self) -> u64 {
+        self.kept_layer_padding_bytes
+            .borrow()
+            .iter()
+            .copied()
+            .fold(0_u64, u64::saturating_add)
+    }
+
     /// Gives back kept layers from the last one down until at least
     /// `required_bytes` are freed or none are kept, returning the bytes freed.
     /// Those layers stream from then on.
@@ -221,6 +235,9 @@ impl Qwen3_5DenseLayerStreamer {
             required_bytes,
         );
         kept_layer_weights.truncate(kept_layer_count);
+        self.kept_layer_padding_bytes
+            .borrow_mut()
+            .truncate(kept_layer_count);
         released_bytes
     }
 
@@ -265,13 +282,17 @@ impl Qwen3_5DenseLayerStreamer {
         raw_hugging_face_norm_offsets_apply: bool,
         kept_layer_count: usize,
         register_order_kernels: Option<&RowBatchedMatmulKernels>,
+        fusion_policy: (bool, bool),
     ) -> Result<(), TextExecutionError> {
         let kept_layer_count = kept_layer_count.min(self.layer_payload_bytes.len());
         self.kept_layer_weights
             .borrow_mut()
             .truncate(kept_layer_count);
+        self.kept_layer_padding_bytes
+            .borrow_mut()
+            .truncate(kept_layer_count);
         while self.kept_layer_count() < kept_layer_count {
-            let layer_weights = self.read_layer_to_keep(
+            let (layer_weights, added_padding_bytes) = self.read_layer_to_keep(
                 runtime,
                 LayerBinding {
                     qwen3_5_config,
@@ -279,10 +300,14 @@ impl Qwen3_5DenseLayerStreamer {
                 },
                 self.kept_layer_count(),
                 register_order_kernels,
+                fusion_policy,
             )?;
             self.kept_layer_weights
                 .borrow_mut()
                 .push(Rc::new(layer_weights));
+            self.kept_layer_padding_bytes
+                .borrow_mut()
+                .push(added_padding_bytes);
         }
         Ok(())
     }

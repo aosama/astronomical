@@ -18,6 +18,7 @@ use super::{
 };
 use crate::row_batched_matmul::{
     RegisterOrderedFormat, RegisterOrderedWeight, RowBatchedMatmulKernels, register_ordered_matmul,
+    register_ordered_prefill_matmul,
 };
 
 /// Registry identifier of the row-batched 4-bit matmul.
@@ -71,13 +72,15 @@ impl CustomMetalKernelProbe for RowBatchedMatmulProbe<'_> {
             }
         })?;
         for spec in [&FOUR_BIT_PROBE, &TWO_BIT_PROBE] {
-            let probe_output =
+            let (decode_output, prefill_output) =
                 run_format_probe_projection(self.runtime, &kernels, spec).map_err(|error| {
                     KernelCapabilityError::Execution {
                         description: error.to_string(),
                     }
                 })?;
-            validate_probe_outputs(&probe_output, &expected_format_probe_outputs(spec))?;
+            let expected = expected_format_probe_outputs(spec);
+            validate_probe_outputs(&decode_output, &expected)?;
+            validate_probe_outputs(&prefill_output, &expected)?;
         }
         Ok(())
     }
@@ -102,11 +105,10 @@ fn expected_format_probe_outputs(spec: &FormatProbeSpec) -> Vec<f32> {
     expected
 }
 
-fn run_format_probe_projection(
+fn build_probe_packed_weight(
     runtime: &MlxRuntime,
-    kernels: &RowBatchedMatmulKernels,
     spec: &FormatProbeSpec,
-) -> Result<Vec<f32>, MlxRuntimeError> {
+) -> Result<MlxArray, MlxRuntimeError> {
     let values_per_word = spec.format.values_per_word() as usize;
     let bits = spec.format.bits() as usize;
     let words_per_row = PROBE_INPUT_WIDTH / values_per_word;
@@ -122,27 +124,40 @@ fn run_format_probe_projection(
             packed_words.push(word);
         }
     }
-    let packed_weight = runtime.array_from_u32(
+    Ok(runtime.array_from_u32(
         &packed_words,
         &[PROBE_OUTPUT_WIDTH as i32, words_per_row as i32],
-    )?;
-    let group_count = PROBE_INPUT_WIDTH / spec.format.group_size() as usize;
-    let scale_shape = [PROBE_OUTPUT_WIDTH as i32, group_count as i32];
-    let scales = dtype_filled(runtime, 1.0, &scale_shape, spec.parameter_dtype)?;
-    let biases = dtype_filled(runtime, spec.bias, &scale_shape, spec.parameter_dtype)?;
+    )?)
+}
+
+fn build_probe_rows(
+    runtime: &MlxRuntime,
+    spec: &FormatProbeSpec,
+) -> Result<MlxArray, MlxRuntimeError> {
     let mut row_values = vec![0.0_f32; PROBE_ROW_COUNT * PROBE_INPUT_WIDTH];
     for row in 0..PROBE_ROW_COUNT {
         for &offset in spec.one_offsets {
             row_values[row * PROBE_INPUT_WIDTH + offset + row] = 1.0;
         }
     }
-    let rows = runtime.astype(
-        &runtime.array_from_f32(
-            &row_values,
-            &[PROBE_ROW_COUNT as i32, PROBE_INPUT_WIDTH as i32],
-        )?,
-        spec.parameter_dtype,
+    let rows_f32 = runtime.array_from_f32(
+        &row_values,
+        &[PROBE_ROW_COUNT as i32, PROBE_INPUT_WIDTH as i32],
     )?;
+    Ok(runtime.astype(&rows_f32, spec.parameter_dtype)?)
+}
+
+fn run_format_probe_projection(
+    runtime: &MlxRuntime,
+    kernels: &RowBatchedMatmulKernels,
+    spec: &FormatProbeSpec,
+) -> Result<(Vec<f32>, Vec<f32>), MlxRuntimeError> {
+    let packed_weight = build_probe_packed_weight(runtime, spec)?;
+    let group_count = PROBE_INPUT_WIDTH / spec.format.group_size() as usize;
+    let scale_shape = [PROBE_OUTPUT_WIDTH as i32, group_count as i32];
+    let scales = dtype_filled(runtime, 1.0, &scale_shape, spec.parameter_dtype)?;
+    let biases = dtype_filled(runtime, spec.bias, &scale_shape, spec.parameter_dtype)?;
+    let rows = build_probe_rows(runtime, spec)?;
     let converted = RegisterOrderedWeight::convert_with_format(
         runtime,
         kernels,
@@ -154,7 +169,13 @@ fn run_format_probe_projection(
     .map_err(probe_failure)?;
     let projected =
         register_ordered_matmul(runtime, kernels, &rows, &converted).map_err(probe_failure)?;
-    Ok(runtime.array_to_vec_f32(&runtime.astype(&projected, MlxDtype::Float32)?)?)
+    let prefill_projected = register_ordered_prefill_matmul(runtime, kernels, &rows, &converted)
+        .map_err(probe_failure)?;
+    let decode_values =
+        runtime.array_to_vec_f32(&runtime.astype(&projected, MlxDtype::Float32)?)?;
+    let prefill_values =
+        runtime.array_to_vec_f32(&runtime.astype(&prefill_projected, MlxDtype::Float32)?)?;
+    Ok((decode_values, prefill_values))
 }
 
 fn dtype_filled(

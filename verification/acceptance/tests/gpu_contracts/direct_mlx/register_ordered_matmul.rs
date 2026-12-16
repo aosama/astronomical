@@ -138,36 +138,17 @@ fn should_match_mlx_quantized_matmul_for_every_27b_shape_and_row_count() {
                     &random_key,
                 )
                 .expect("rows build");
-            let kernel_values = values(
+            let kernel_output = register_ordered_matmul(&runtime, &kernels, &rows, &weight)
+                .expect("the kernel runs");
+            assert_output_matches_mlx(
                 &runtime,
-                &register_ordered_matmul(&runtime, &kernels, &rows, &weight)
-                    .expect("the kernel runs"),
+                &kernel_output,
+                &rows,
+                &fixture,
+                64,
+                4,
+                &format!("[register-ordered] {output_width}x{input_width} K={row_count}"),
             );
-            let mlx_values = values(
-                &runtime,
-                &runtime
-                    .quantized_matmul_affine(
-                        &rows,
-                        &fixture.packed_weight,
-                        &fixture.scales,
-                        &fixture.biases,
-                        true,
-                        64,
-                        4,
-                    )
-                    .expect("MLX's matmul builds"),
-            );
-            let similarity = cosine_similarity(&kernel_values, &mlx_values);
-            let difference = OutputDifference::between(&kernel_values, &mlx_values);
-            eprintln!(
-                "[register-ordered] {output_width}x{input_width} K={row_count}: cosine {similarity:.7}, \
-                 {} of {} values differ, largest difference {:.4} of the RMS",
-                difference.differing_value_count,
-                kernel_values.len(),
-                difference.largest_difference_over_rms
-            );
-            assert!(similarity >= MINIMUM_COSINE_SIMILARITY);
-            assert!(difference.largest_difference_over_rms <= MAXIMUM_DIFFERENCE_OVER_RMS);
         }
     }
 }
@@ -328,24 +309,14 @@ fn should_pad_a_48_wide_projection_to_a_whole_tile_and_return_only_its_48_column
     let kernel_output =
         register_ordered_matmul(&runtime, &kernels, &rows, &weight).expect("the kernel runs");
     assert_eq!(kernel_output.shape(), vec![16, 48]);
-    let mlx_output = runtime
-        .quantized_matmul_affine(
-            &rows,
-            &fixture.packed_weight,
-            &fixture.scales,
-            &fixture.biases,
-            true,
-            64,
-            4,
-        )
-        .expect("MLX's matmul builds");
-    let similarity = cosine_similarity(
-        &values(&runtime, &kernel_output),
-        &values(&runtime, &mlx_output),
-    );
-    assert!(
-        similarity >= MINIMUM_COSINE_SIMILARITY,
-        "cosine {similarity}"
+    assert_output_matches_mlx(
+        &runtime,
+        &kernel_output,
+        &rows,
+        &fixture,
+        64,
+        4,
+        "48-wide padded projection",
     );
     let restored = weight
         .restored_mlx_layout(&runtime)
@@ -360,55 +331,8 @@ fn should_pad_a_48_wide_projection_to_a_whole_tile_and_return_only_its_48_column
     );
 }
 
-/// A prompt chunk through a converted weight must come out with the bits a
-/// weight in MLX's layout gives: it restores the layout for the pass and
-/// takes MLX's own kernel. One row fewer keeps the register-ordered kernel,
-/// whose rounding differs, so the two must not be bit-equal there: a pass
-/// that silently restored at every row count would lose the row-exactness a
-/// drafted reply depends on. The 48-wide projection is the padded edge.
-#[test]
-#[ignore = "runs custom Metal kernels on the GPU"]
-#[serial]
-fn should_give_a_prompt_chunk_the_bits_mlx_layout_gives_and_keep_the_kernel_below_it() {
-    let runtime = initialize_runtime();
-    let kernels = RowBatchedMatmulKernels::declare().expect("the kernels are declared");
-    let random_key = runtime.random_key(47).expect("a key builds");
-    for (output_width, row_count, must_equal_mlx) in
-        [(6144, 512, true), (48, 512, true), (6144, 511, false)]
-    {
-        let fixture = shape_fixture(&runtime, &random_key, output_width, 5120);
-        let weight = converted(&runtime, &kernels, &fixture);
-        let rows = runtime
-            .random_normal(
-                &[row_count, 5120],
-                MlxDtype::BFloat16,
-                0.0,
-                1.0,
-                &random_key,
-            )
-            .expect("rows build");
-        let converted_output = register_ordered_matmul_any_rows(&runtime, &kernels, &rows, &weight)
-            .expect("the converted weight multiplies");
-        let mlx_output = runtime
-            .quantized_matmul_affine_on_platform(
-                &rows,
-                &fixture.packed_weight,
-                &fixture.scales,
-                &fixture.biases,
-                true,
-                64,
-                4,
-            )
-            .expect("MLX's matmul builds");
-        assert_eq!(converted_output.shape(), vec![row_count, output_width]);
-        let is_bit_equal =
-            bf16_bits(&runtime, &converted_output) == bf16_bits(&runtime, &mlx_output);
-        assert_eq!(
-            is_bit_equal, must_equal_mlx,
-            "{row_count} rows through a {output_width}-wide projection"
-        );
-    }
-}
+#[path = "register_ordered_prefill_matmul.rs"]
+mod prefill_contracts;
 
 /// Projections that read one input may share one preparation of it (its
 /// per-group sums): each must then give the bits it gives preparing the
@@ -511,6 +435,58 @@ fn should_match_mlx_and_round_trip_two_bit_group_128_for_float16_and_bfloat16() 
     }
 }
 
+fn converted_two_bit(
+    runtime: &MlxRuntime,
+    kernels: &RowBatchedMatmulKernels,
+    fixture: &ShapeFixture,
+) -> RegisterOrderedWeight {
+    let weight = RegisterOrderedWeight::convert_with_format(
+        runtime,
+        kernels,
+        &fixture.packed_weight,
+        &fixture.scales,
+        &fixture.biases,
+        RegisterOrderedFormat::TwoBitGroup128,
+    )
+    .expect("2-bit weight converts");
+    runtime
+        .evaluate_arrays(&[&weight.codes, &weight.scale_bias_words])
+        .expect("2-bit converted weight materializes");
+    weight
+}
+
+fn assert_output_matches_mlx(
+    runtime: &MlxRuntime,
+    actual: &MlxArray,
+    rows: &MlxArray,
+    fixture: &ShapeFixture,
+    group_size: i32,
+    bits: i32,
+    label: &str,
+) {
+    let mlx_output = runtime
+        .quantized_matmul_affine_on_platform(
+            rows,
+            &fixture.packed_weight,
+            &fixture.scales,
+            &fixture.biases,
+            true,
+            group_size,
+            bits,
+        )
+        .expect("MLX quantized matmul runs");
+    let actual_values = values(runtime, actual);
+    let mlx_values = values(runtime, &mlx_output);
+    let difference = OutputDifference::between(&actual_values, &mlx_values);
+    let similarity = cosine_similarity(&actual_values, &mlx_values);
+    assert!(
+        difference.largest_difference_over_rms <= MAXIMUM_DIFFERENCE_OVER_RMS
+            && similarity >= MINIMUM_COSINE_SIMILARITY,
+        "{label}: max/rms={} cosine={similarity}",
+        difference.largest_difference_over_rms
+    );
+}
+
 fn assert_two_bit_shape_parity(
     runtime: &MlxRuntime,
     kernels: &RowBatchedMatmulKernels,
@@ -526,44 +502,21 @@ fn assert_two_bit_shape_parity(
         input_width,
         parameter_dtype,
     );
-    let weight = RegisterOrderedWeight::convert_with_format(
-        runtime,
-        kernels,
-        &fixture.packed_weight,
-        &fixture.scales,
-        &fixture.biases,
-        RegisterOrderedFormat::TwoBitGroup128,
-    )
-    .expect("2-bit weight converts");
-    runtime
-        .evaluate_arrays(&[&weight.codes, &weight.scale_bias_words])
-        .expect("2-bit converted weight materializes");
+    let weight = converted_two_bit(runtime, kernels, &fixture);
     assert_two_bit_restoration_round_trip(runtime, &fixture, &weight);
     let rows = runtime
         .random_normal(&[16, input_width], parameter_dtype, 0.0, 1.0, random_key)
         .expect("rows build");
     let own_output =
         register_ordered_matmul(runtime, kernels, &rows, &weight).expect("2-bit matmul runs");
-    let mlx_output = runtime
-        .quantized_matmul_affine_on_platform(
-            &rows,
-            &fixture.packed_weight,
-            &fixture.scales,
-            &fixture.biases,
-            true,
-            128,
-            2,
-        )
-        .expect("MLX 2-bit matmul runs");
-    let own_values = values(runtime, &own_output);
-    let mlx_values = values(runtime, &mlx_output);
-    let difference = OutputDifference::between(&own_values, &mlx_values);
-    let similarity = cosine_similarity(&own_values, &mlx_values);
-    assert!(
-        difference.largest_difference_over_rms <= MAXIMUM_DIFFERENCE_OVER_RMS
-            && similarity >= MINIMUM_COSINE_SIMILARITY,
-        "2-bit {parameter_dtype:?} ({output_width}, {input_width}): max/rms={} cosine={similarity}",
-        difference.largest_difference_over_rms
+    assert_output_matches_mlx(
+        runtime,
+        &own_output,
+        &rows,
+        &fixture,
+        128,
+        2,
+        &format!("2-bit {parameter_dtype:?} ({output_width}, {input_width})"),
     );
     let single_row = runtime
         .slice(&rows, &[3, 0], &[4, input_width], &[1, 1])
@@ -615,8 +568,9 @@ fn should_handle_single_row_shapes_dispatch_boundaries_and_reject_mismatched_inp
     let fixture = shape_fixture(&runtime, &random_key, 64, 128);
     let weight = converted(&runtime, &kernels, &fixture);
 
-    // Positive + boundary: 129 rows splits into a 128-row dispatch and a 1-row
-    // dispatch; row 128 must match [1, K], [1, 1, K], and [K] bit-for-bit.
+    // Positive + boundary: 129 rows routes to the direct register-ordered
+    // prefill GEMM (same K-group accumulation order for SK=1); row 128 must
+    // match [1, K], [1, 1, K], and [K] bit-for-bit.
     let rows_129 = runtime
         .random_normal(&[129, 128], MlxDtype::BFloat16, 0.0, 1.0, &random_key)
         .expect("129 rows build");

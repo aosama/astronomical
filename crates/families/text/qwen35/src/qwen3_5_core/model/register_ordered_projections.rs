@@ -181,9 +181,48 @@ impl Qwen3_5ModelBase {
         )))
     }
 
+    /// Prepares per-group sums once for non-Hadamard register-ordered sibling
+    /// projections when `activations` fit one multi-row dispatch (`2..=128`).
+    pub fn prepare_plain_register_ordered_input(
+        &self,
+        activations: &MlxArray,
+        format: RegisterOrderedFormat,
+        parameter_dtype: MlxDtype,
+    ) -> Result<Option<ProjectionInput>, TextExecutionError> {
+        let Some(kernels) = self
+            .optional_accelerators
+            .register_ordered_matmul_kernels
+            .as_ref()
+        else {
+            return Ok(None);
+        };
+        let rows_shape = activations.shape();
+        if rows_shape.is_empty() {
+            return Ok(None);
+        }
+        let row_count: i32 = rows_shape[..rows_shape.len() - 1].iter().product();
+        // Single-row decode computes group sums inline without a separate launch;
+        // >128 rows take the prefill path.
+        if !(2..=REGISTER_ORDERED_ROWS_PER_DISPATCH).contains(&row_count) {
+            return Ok(None);
+        }
+        let matched_activations;
+        let input_rows = if activations.dtype() == parameter_dtype {
+            activations
+        } else {
+            matched_activations = self.runtime.astype(activations, parameter_dtype)?;
+            &matched_activations
+        };
+        let prepared =
+            ProjectionInput::prepare_for_format(&self.runtime, kernels, input_rows, format)
+                .map_err(projection_failure)?;
+        Ok(Some(prepared))
+    }
+
     /// Wraps `activations` so sibling projections sharing this normalized
-    /// input reuse one signed Hadamard rotation (and one fused `ProjectionInput`
-    /// when register-ordered) instead of repeating the transform per sibling.
+    /// input reuse one signed Hadamard rotation (and one `ProjectionInput`
+    /// with memoized group sums when register-ordered) instead of repeating
+    /// the transform or group-sum pass per sibling (#3177).
     pub fn shared_projection_source<'model>(
         &'model self,
         activations: &'model MlxArray,
@@ -202,6 +241,7 @@ pub struct SharedProjectionSource<'model> {
     activations: &'model MlxArray,
     rotated_input: RefCell<Option<(usize, MlxArray)>>,
     prepared_input: RefCell<Option<(usize, RegisterOrderedFormat, MlxDtype, ProjectionInput)>>,
+    plain_prepared_input: RefCell<Option<(RegisterOrderedFormat, MlxDtype, ProjectionInput)>>,
 }
 
 impl<'model> SharedProjectionSource<'model> {
@@ -211,6 +251,7 @@ impl<'model> SharedProjectionSource<'model> {
             activations,
             rotated_input: RefCell::new(None),
             prepared_input: RefCell::new(None),
+            plain_prepared_input: RefCell::new(None),
         }
     }
 
@@ -235,9 +276,9 @@ impl<'model> SharedProjectionSource<'model> {
             Qwen3_5ProjectionStorage::Bound(bound_weights) => {
                 self.model.bound_linear(self.activations, bound_weights)?
             }
-            Qwen3_5ProjectionStorage::RegisterOrdered(converted) => self
-                .model
-                .register_ordered_projection(self.activations, converted)?,
+            Qwen3_5ProjectionStorage::RegisterOrdered(converted) => {
+                self.project_plain_register_ordered(converted)?
+            }
             Qwen3_5ProjectionStorage::FusedIntoParent => {
                 return Err(TextExecutionError::InvalidInput {
                     description: "a projection fused into its sibling group cannot be invoked individually",
@@ -246,6 +287,34 @@ impl<'model> SharedProjectionSource<'model> {
         };
         self.model
             .with_layer_add_on(&projection.module_name, self.activations, base_output)
+    }
+
+    fn project_plain_register_ordered(
+        &self,
+        weight: &RegisterOrderedWeight,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let key = (weight.format, weight.parameter_dtype);
+        if let Some((stored_format, stored_dtype, prepared)) =
+            self.plain_prepared_input.borrow().as_ref()
+            && (*stored_format, *stored_dtype) == key
+        {
+            return self
+                .model
+                .register_ordered_prepared_projection(prepared, weight);
+        }
+        if let Some(prepared) = self.model.prepare_plain_register_ordered_input(
+            self.activations,
+            weight.format,
+            weight.parameter_dtype,
+        )? {
+            let output = self
+                .model
+                .register_ordered_prepared_projection(&prepared, weight)?;
+            *self.plain_prepared_input.borrow_mut() = Some((key.0, key.1, prepared));
+            return Ok(output);
+        }
+        self.model
+            .register_ordered_projection(self.activations, weight)
     }
 
     fn project_rotated_register_ordered(
@@ -328,24 +397,39 @@ pub(crate) fn layer_projections<'layer>(
     feed_forward_weights: &'layer mut Qwen3_5DecoderFeedForwardWeights,
 ) -> Vec<&'layer mut Qwen3_5DenseProjection> {
     let mut projections: Vec<&mut Qwen3_5DenseProjection> = match attention_weights {
-        Qwen3_5AttentionWeights::Linear(linear) => vec![
-            &mut linear.input_queries_keys_values_projection,
-            &mut linear.output_gate_projection,
-            &mut linear.update_rate_projection,
-            &mut linear.decay_interval_projection,
-            &mut linear.output_projection,
-        ],
-        Qwen3_5AttentionWeights::Full(full) => vec![
-            &mut full.query_projection,
-            &mut full.key_projection,
-            &mut full.value_projection,
-            &mut full.output_projection,
-        ],
+        Qwen3_5AttentionWeights::Linear(linear) => {
+            let mut list = vec![
+                &mut linear.input_queries_keys_values_projection,
+                &mut linear.output_gate_projection,
+                &mut linear.update_rate_projection,
+                &mut linear.decay_interval_projection,
+                &mut linear.output_projection,
+            ];
+            if let Some(fused) = &mut linear.fused_input_projections {
+                list.push(&mut fused.combined);
+            }
+            list
+        }
+        Qwen3_5AttentionWeights::Full(full) => {
+            let mut list = vec![
+                &mut full.query_projection,
+                &mut full.key_projection,
+                &mut full.value_projection,
+                &mut full.output_projection,
+            ];
+            if let Some(fused) = &mut full.fused_qkv_projection {
+                list.push(&mut fused.combined);
+            }
+            list
+        }
     };
     if let Qwen3_5DecoderFeedForwardWeights::Dense(mlp) = feed_forward_weights {
         projections.push(&mut mlp.gate_projection);
         projections.push(&mut mlp.up_projection);
         projections.push(&mut mlp.down_projection);
+        if let Some(fused) = &mut mlp.fused_gate_up_projection {
+            projections.push(&mut fused.combined);
+        }
     }
     projections
 }

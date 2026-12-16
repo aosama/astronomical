@@ -61,6 +61,10 @@ pub struct Qwen3_5OptionalAccelerators {
     /// Extra zero-padding bytes added to align fused sibling projections to
     /// 64 output rows, so the memory governor counts them as core weights.
     pub fused_projection_padding_bytes: u64,
+    /// Set during loading when experimental Neural Engine prefill is enabled so
+    /// linear-attention output gates stay unfused for ANE prefill programs that
+    /// attach after initial model loading finishes.
+    pub reserve_linear_output_gate_for_neural_engine: bool,
     /// Opt-in engine for linear-attention output gates during prefill; `None`
     /// keeps them on the GPU.
     /// Whole dense MLP programs on the Neural Engine, one a decoder layer,
@@ -169,6 +173,10 @@ pub struct Qwen3_5ModelBase {
     pub gdn_decode_prework_kernel: Option<MlxMetalKernel>,
     /// Fused draft-tree prework kernel; None when demoted.
     pub gdn_tree_prework_kernel: Option<MlxMetalKernel>,
+    /// Pre-declared fused QK-Norm+RoPE and GDN post-norm gate kernels (#3177).
+    pub fused_norm_rope_and_gate_kernels: Option<
+        crate::qwen3_5_core::model_math::fused_norm_rope_and_gate::FusedNormRopeAndGateKernels,
+    >,
     /// Faster paths a model turns on only after proving them on this machine.
     pub optional_accelerators: Qwen3_5OptionalAccelerators,
     pub sorted_expert_weighted_sum_kernel: Option<MlxMetalKernel>,
@@ -209,6 +217,20 @@ impl Qwen3_5ModelBase {
         final_position_logits: &MlxArray,
     ) -> Result<MlxArray, TextExecutionError> {
         Ok(self.runtime.argmax_axis(final_position_logits, -1)?)
+    }
+
+    /// Returns `(allow_attention_fusion, allow_linear_output_gate_fusion)` for
+    /// shared-input projection fusion, respecting decision-model layer
+    /// additions and Neural Engine output-gate prefill reservation.
+    #[must_use]
+    pub fn shared_projection_fusion_policy(&self) -> (bool, bool) {
+        let allow_attention_fusion = self.layer_additions.borrow().is_none();
+        let allow_linear_output_gate_fusion = allow_attention_fusion
+            && !self
+                .optional_accelerators
+                .reserve_linear_output_gate_for_neural_engine
+            && self.optional_accelerators.output_gate_engine.is_none();
+        (allow_attention_fusion, allow_linear_output_gate_fusion)
     }
 
     /// Returns the MLX runtime used by this model.

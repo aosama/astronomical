@@ -403,6 +403,7 @@ impl Qwen3_5TextModel {
                 paged_execution_mode,
                 request_state: qwen4_exp_state,
                 boundary_checkpoint_collector,
+                allow_early_tap_overlap: false,
             },
             performance_attribution,
         )

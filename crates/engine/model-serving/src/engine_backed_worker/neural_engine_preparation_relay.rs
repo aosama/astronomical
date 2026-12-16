@@ -14,6 +14,7 @@ use ipc_protocol::{
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 
+use super::agx_residency_keep_alive::KeepAliveWaitPlan;
 use super::support::WorkerRuntimeError;
 use super::{EngineBackedWorker, LoadedRuntime};
 use crate::InferenceEngine;
@@ -24,8 +25,10 @@ use crate::InferenceEngine;
 const PREPARATION_STEP_INTERVAL: Duration = Duration::from_millis(100);
 
 impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
-    /// The next command, stepping any preparation along until one arrives. Without
-    /// a preparation running this is a plain wait, so an idle worker never wakes.
+    /// The next command, stepping any Neural Engine preparation along and
+    /// pulsing AGX keep-alive within its bounded post-reply window until one
+    /// arrives. Outside preparation and the bounded window (or under VM
+    /// pressure), this is a plain wait so an idle worker never wakes.
     pub(super) async fn next_idle_command_preparing_neural_engine<ReadTransport, WriteTransport>(
         &mut self,
         command_reader: &mut ProtocolReader<ReadTransport>,
@@ -41,7 +44,24 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                     self.report_what_the_last_request_settled(event_writer)
                         .await?;
                 }
-                return Ok(command_reader.next_command().await?);
+                let has_autoregressive =
+                    matches!(self.loaded_runtime, Some(LoadedRuntime::Autoregressive(_)));
+                match self
+                    .agx_residency_keep_alive
+                    .plan_next_wait(tokio::time::Instant::now(), has_autoregressive)
+                {
+                    KeepAliveWaitPlan::Stop => return Ok(command_reader.next_command().await?),
+                    KeepAliveWaitPlan::PulseAfter(pulse_delay) => {
+                        tokio::select! {
+                            biased;
+                            next_command = command_reader.next_command() => return Ok(next_command?),
+                            () = tokio::time::sleep(pulse_delay) => {
+                                self.maybe_pulse_agx_residency().await;
+                            }
+                        }
+                        continue;
+                    }
+                }
             }
             tokio::select! {
                 biased;
@@ -50,6 +70,25 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                     self.step_neural_engine_preparation(event_writer).await?;
                 }
             }
+        }
+    }
+
+    async fn maybe_pulse_agx_residency(&mut self) {
+        let has_autoregressive =
+            matches!(self.loaded_runtime, Some(LoadedRuntime::Autoregressive(_)));
+        if !self
+            .agx_residency_keep_alive
+            .should_emit_pulse_now(tokio::time::Instant::now(), has_autoregressive)
+        {
+            return;
+        }
+        let Some(LoadedRuntime::Autoregressive(loaded_model)) = self.loaded_runtime.as_mut() else {
+            self.agx_residency_keep_alive.clear();
+            return;
+        };
+        if let Err(engine_error) = loaded_model.engine.pulse_agx_residency().await {
+            tracing::warn!(error = %engine_error, "AGX residency keep-alive pulse stopped");
+            self.agx_residency_keep_alive.clear();
         }
     }
 

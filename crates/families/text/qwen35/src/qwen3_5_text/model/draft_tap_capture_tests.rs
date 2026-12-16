@@ -131,3 +131,27 @@ fn should_yield_nothing_when_a_requested_layer_never_ran_or_fell_short() {
         "taps that cover different rows cannot be joined"
     );
 }
+
+#[test]
+#[file_serial]
+fn should_trigger_early_async_eval_once_highest_requested_tap_layer_completes() {
+    let runtime = test_runtime();
+    let capture = DraftTapCapture::default();
+    // Out-of-order tap list: layer 2 runs before layer 5, so overlap must fire
+    // only once layer 5 finishes and every tap covers position 16.
+    capture.begin(&[5, 2], 1_000);
+    assert!(!capture.keep_layer_rows_and_overlap_taps(&runtime, 0, 16, &span_rows(0, 4)));
+    assert!(!capture.keep_layer_rows_and_overlap_taps(&runtime, 2, 16, &span_rows(2, 4)));
+    assert!(!capture.keep_layer_rows_and_overlap_taps(&runtime, 4, 16, &span_rows(4, 4)));
+    assert!(capture.keep_layer_rows_and_overlap_taps(&runtime, 5, 16, &span_rows(5, 4)));
+    assert!(!capture.keep_layer_rows_and_overlap_taps(&runtime, 6, 16, &span_rows(6, 4)));
+    let taps = capture.take().expect("both requested taps ran");
+    assert_eq!(markers(&taps.span_rows_by_tap[0]), vec![5]);
+    assert_eq!(markers(&taps.span_rows_by_tap[1]), vec![2]);
+
+    // Negative: if an earlier tap never ran, the highest tap must not trigger
+    // early async evaluation on an incomplete set.
+    let incomplete = DraftTapCapture::default();
+    incomplete.begin(&[2, 5], 1_000);
+    assert!(!incomplete.keep_layer_rows_and_overlap_taps(&runtime, 5, 0, &span_rows(5, 4)));
+}
