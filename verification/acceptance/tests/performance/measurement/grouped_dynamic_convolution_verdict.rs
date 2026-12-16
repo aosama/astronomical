@@ -106,22 +106,16 @@ fn should_give_a_verdict_on_fused_grouped_dynamic_convolution_at_dflash2_shapes(
             group_size: GROUP_SIZE,
         };
         let sublayers = build_sublayer_fixtures(&runtime, shape_index as u64, shape);
-        let mut composed = ConvolutionRoundPass {
-            name: "composed_grouped_dynamic_conv",
-            use_fused_kernel: false,
+        let build_pass = |name, use_fused_kernel| ConvolutionRoundPass {
+            name,
+            use_fused_kernel,
             runtime: &runtime,
             kernel: &kernel,
             shape,
             sublayers: &sublayers,
         };
-        let mut fused = ConvolutionRoundPass {
-            name: "fused_grouped_dynamic_conv",
-            use_fused_kernel: true,
-            runtime: &runtime,
-            kernel: &kernel,
-            shape,
-            sublayers: &sublayers,
-        };
+        let mut composed = build_pass("composed_grouped_dynamic_conv", false);
+        let mut fused = build_pass("fused_grouped_dynamic_conv", true);
         let comparison = compare_jobs(
             &mut composed,
             &mut fused,

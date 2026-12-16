@@ -354,7 +354,21 @@ fn should_reject_invalid_stages_shapes_and_dtypes() {
         .zeros(&[2, 2, 64], MlxDtype::BFloat16)
         .expect("base");
 
-    let assert_rejected = |inputs: GroupedDynamicConvolutionInputs<'_>, label: &str| {
+    let assert_rejected = |r: &MlxArray,
+                           p: &MlxArray,
+                           b: &MlxArray,
+                           stage: i32,
+                           kernel_size: i32,
+                           group_size: i32,
+                           label: &str| {
+        let inputs = GroupedDynamicConvolutionInputs {
+            rows: r,
+            predicted_kernels: p,
+            base_kernel: b,
+            stage,
+            kernel_size,
+            group_size,
+        };
         assert!(!grouped_dynamic_convolution_accepts(&inputs), "{label}");
         assert!(
             grouped_dynamic_convolution(&runtime, &kernel, &inputs).is_err(),
@@ -364,27 +378,23 @@ fn should_reject_invalid_stages_shapes_and_dtypes() {
 
     for invalid_stage in [-1, 2] {
         assert_rejected(
-            GroupedDynamicConvolutionInputs {
-                rows: &rows,
-                predicted_kernels: &predicted,
-                base_kernel: &base_kernel,
-                stage: invalid_stage,
-                kernel_size: 2,
-                group_size: 16,
-            },
+            &rows,
+            &predicted,
+            &base_kernel,
+            invalid_stage,
+            2,
+            16,
             "invalid stage",
         );
     }
     for (kernel_size, group_size) in [(0, 16), (2, 0), (2, 12)] {
         assert_rejected(
-            GroupedDynamicConvolutionInputs {
-                rows: &rows,
-                predicted_kernels: &predicted,
-                base_kernel: &base_kernel,
-                stage: 0,
-                kernel_size,
-                group_size,
-            },
+            &rows,
+            &predicted,
+            &base_kernel,
+            0,
+            kernel_size,
+            group_size,
             "invalid kernel or group size",
         );
     }
@@ -440,16 +450,6 @@ fn should_reject_invalid_stages_shapes_and_dtypes() {
         ),
     ];
     for (bad_rows, bad_predicted, bad_base, label) in &invalid_cases {
-        assert_rejected(
-            GroupedDynamicConvolutionInputs {
-                rows: bad_rows,
-                predicted_kernels: bad_predicted,
-                base_kernel: bad_base,
-                stage: 0,
-                kernel_size: 2,
-                group_size: 16,
-            },
-            label,
-        );
+        assert_rejected(bad_rows, bad_predicted, bad_base, 0, 2, 16, label);
     }
 }
