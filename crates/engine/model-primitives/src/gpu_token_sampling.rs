@@ -19,7 +19,7 @@ mod vocabulary_top_k_tests;
 pub use sampling_distribution::sampling_distribution_rows;
 pub use token_sampling_error::TokenSamplingError;
 pub use top_p_mask::apply_top_p_mask;
-pub use vocabulary_top_k::vocabulary_top_k;
+pub use vocabulary_top_k::{vocabulary_top_k, vocabulary_top_k_with_values};
 
 /// Builds one lazy sampled token using a fully GPU-resident top-k + top-p pipeline.
 ///

@@ -369,8 +369,20 @@ fn cast_grouped_convolution_to_bfloat16(
 
 fn cast_selector_to_bfloat16(runtime: &MlxRuntime, selector: &mut CandidateSelectorWeights) {
     cast_linear_to_bfloat16(runtime, &mut selector.hidden_projection);
-    cast_array_to_bfloat16(runtime, &mut selector.predecessor_codebook);
-    cast_array_to_bfloat16(runtime, &mut selector.successor_codebook);
+    cast_codebook_to_bfloat16(runtime, &mut selector.predecessor_codebook);
+    cast_codebook_to_bfloat16(runtime, &mut selector.successor_codebook);
+}
+
+fn cast_codebook_to_bfloat16(
+    runtime: &MlxRuntime,
+    codebook: &mut model_serving::speculative_decoding::dflash_drafter::SelectorCodebook,
+) {
+    if let model_serving::speculative_decoding::dflash_drafter::SelectorCodebook::FullPrecision(
+        array,
+    ) = codebook
+    {
+        cast_array_to_bfloat16(runtime, array);
+    }
 }
 
 fn cast_linear_to_bfloat16(runtime: &MlxRuntime, linear: &mut DrafterLinear) {

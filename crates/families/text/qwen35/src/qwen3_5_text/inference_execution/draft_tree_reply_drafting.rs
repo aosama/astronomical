@@ -164,10 +164,19 @@ impl Qwen3_5EngineState {
         }
         if opens_the_reply_s_drafting {
             let context_copy = ContextCopyProposer::for_request(model, active_request);
+            let mut session = DraftSession::new(
+                target_token_choice_for(&active_request.sampling_strategy).keyed_seed,
+            );
+            if let Some(draft_vocabulary) =
+                model.base.optional_accelerators.draft_vocabulary.as_deref()
+            {
+                session.configure_dynamic_shortlist(
+                    std::sync::Arc::clone(&draft_vocabulary.static_lookup),
+                    &active_request.input_token_ids,
+                );
+            }
             active_request.engine_extension.draft_tree_drafting = Some(DraftTreeReplyDrafting {
-                session: DraftSession::new(
-                    target_token_choice_for(&active_request.sampling_strategy).keyed_seed,
-                ),
+                session,
                 emission_queue: VecDeque::new(),
                 payoff: DraftRoundPayoff::default(),
                 tokens_decided_by_the_last_step: 0,
@@ -436,6 +445,7 @@ impl Qwen3_5EngineState {
         // last of them the target's own next choice, which no forward ran.
         let decided_token_ids = &round_outcome.emitted_token_ids[1..];
         drafting.context_copy.extend_committed(decided_token_ids);
+        drafting.session.note_committed_tokens(decided_token_ids);
         active_request.advance_position(decided_token_ids.len())?;
         drafting
             .emission_queue
@@ -467,6 +477,7 @@ fn execute_draft_tree_or_copied_round(
 > {
     if !drafting.has_indexed_first_reply_token {
         drafting.context_copy.extend_committed(&[bonus_token_id]);
+        drafting.session.note_committed_tokens(&[bonus_token_id]);
         drafting.has_indexed_first_reply_token = true;
     }
     let copy_limit = ContextCopyProposer::remaining_draft_budget(active_request)

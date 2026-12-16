@@ -2,6 +2,9 @@
 //! shape checked against the configuration before any is used.
 
 use mlx_bridge::{MlxArray, MlxDtype};
+use model_primitives::dflash_bilinear_lattice::{
+    BILINEAR_LATTICE_Q8_BITS, BILINEAR_LATTICE_Q8_GROUP_SIZE, DFlashBilinearLatticeKernels,
+};
 use model_primitives::grouped_dynamic_convolution::GroupedDynamicConvolutionKernel;
 use runtime_integration::{MlxRuntime, MlxRuntimeError, MlxSafetensors};
 use thiserror::Error;
@@ -59,24 +62,32 @@ pub struct DrafterLayerWeights {
     pub query_projection: DrafterLinear,
     pub key_projection: DrafterLinear,
     pub value_projection: DrafterLinear,
+    /// Fused `[key_projection; value_projection]` built by `prepare_for_serving`.
+    pub key_value_projection: Option<DrafterLinear>,
     pub output_projection: DrafterLinear,
     pub query_head_normalization: MlxArray,
     pub key_head_normalization: MlxArray,
     pub gate_projection: DrafterLinear,
     pub up_projection: DrafterLinear,
+    /// Fused `[gate_projection; up_projection]` built by `prepare_for_serving`.
+    pub gate_up_projection: Option<DrafterLinear>,
     pub down_projection: DrafterLinear,
     /// DFlash2 only; a DFlash layer is attention and MLP alone.
     pub convolutions: Option<LayerConvolutionWeights>,
 }
+
+pub use super::selector_codebook::SelectorCodebook;
 
 /// The selector's low-rank score of how well one token follows another at a
 /// given block position.
 pub struct CandidateSelectorWeights {
     pub hidden_projection: DrafterLinear,
     /// `[vocabulary, rank]`, gathered by the previous token on the path.
-    pub predecessor_codebook: MlxArray,
+    pub predecessor_codebook: SelectorCodebook,
     /// `[vocabulary, rank]`, gathered by each candidate token.
-    pub successor_codebook: MlxArray,
+    pub successor_codebook: SelectorCodebook,
+    /// Fused bilinear lattice Metal kernels when Metal is available.
+    pub bilinear_lattice_kernels: Option<DFlashBilinearLatticeKernels>,
 }
 
 pub struct DFlashDrafterWeights {
@@ -161,6 +172,11 @@ fn bind_candidate_selector(
     configuration: &DFlashDrafterConfiguration,
 ) -> Result<CandidateSelectorWeights, DFlashDrafterWeightsError> {
     let codebook_shape = [configuration.vocabulary_size, selector_shape.rank];
+    let bilinear_lattice_kernels = if mlx_bridge::metal_is_available().unwrap_or(false) {
+        Some(DFlashBilinearLatticeKernels::declare()?)
+    } else {
+        None
+    };
     Ok(CandidateSelectorWeights {
         hidden_projection: binder.linear(
             "candidate_selector.hidden_projection.weight",
@@ -170,6 +186,7 @@ fn bind_candidate_selector(
             .codebook("candidate_selector.predecessor_codebook", &codebook_shape)?,
         successor_codebook: binder
             .codebook("candidate_selector.successor_codebook", &codebook_shape)?,
+        bilinear_lattice_kernels,
     })
 }
 
@@ -203,6 +220,7 @@ fn bind_layer(
             &format!("{attention}.v_proj.weight"),
             &[key_value_width, hidden],
         )?,
+        key_value_projection: None,
         output_projection: binder.linear(
             &format!("{attention}.o_proj.weight"),
             &[hidden, query_width],
@@ -218,6 +236,7 @@ fn bind_layer(
         gate_projection: binder
             .linear(&format!("{mlp}.gate_proj.weight"), &[intermediate, hidden])?,
         up_projection: binder.linear(&format!("{mlp}.up_proj.weight"), &[intermediate, hidden])?,
+        gate_up_projection: None,
         down_projection: binder
             .linear(&format!("{mlp}.down_proj.weight"), &[hidden, intermediate])?,
         convolutions: bind_layer_convolutions(binder, configuration, layer_prefix)?,
@@ -333,33 +352,23 @@ impl TensorBinder<'_> {
         Ok(DrafterLinear::full_precision(self.runtime, &weight)?)
     }
 
-    /// A selector codebook `[vocabulary, rank]` in bf16. A checkpoint
-    /// published already quantized stores it as `<name>.weight` in MLX's
-    /// affine packing (8 bits in the one published so far); it is
-    /// dequantized once here, because the selector gathers a few rows of it
-    /// a round and reads them as bf16. Dequantizing yields the scales'
-    /// dtype, so a pack with float16 scales is cast to bf16 after.
+    /// A selector codebook `[vocabulary, rank]`. Keeps 8-bit group-64 affine
+    /// checkpoints directly in compact form (zero load-time dequantization);
+    /// other affine packings dequantize to bf16, and unquantized checkpoints
+    /// bind directly.
     fn codebook(
         &self,
         tensor_name: &str,
         expected_shape: &[i32],
-    ) -> Result<MlxArray, DFlashDrafterWeightsError> {
+    ) -> Result<SelectorCodebook, DFlashDrafterWeightsError> {
         let packed_tensor_name = format!("{tensor_name}.weight");
         match self.packed_affine(&packed_tensor_name, expected_shape)? {
             Some(packed_affine) => {
-                let dequantized = self
-                    .runtime
-                    .dequantize_affine(
-                        &packed_affine.packed_weight,
-                        &packed_affine.scales,
-                        &packed_affine.biases,
-                        packed_affine.group_size,
-                        packed_affine.bits,
-                    )
-                    .map_err(MlxRuntimeError::from)?;
-                Ok(in_bfloat16(self.runtime, dequantized)?)
+                bind_packed_codebook(self.runtime, packed_affine, expected_shape[1])
             }
-            None => self.tensor(tensor_name, expected_shape),
+            None => Ok(SelectorCodebook::FullPrecision(
+                self.tensor(tensor_name, expected_shape)?,
+            )),
         }
     }
 
@@ -421,6 +430,37 @@ fn served_packed_linear(
     })
 }
 
+fn bind_packed_codebook(
+    runtime: &MlxRuntime,
+    packed_affine: PackedAffineTensors,
+    rank: i32,
+) -> Result<SelectorCodebook, DFlashDrafterWeightsError> {
+    if packed_affine.bits == BILINEAR_LATTICE_Q8_BITS
+        && packed_affine.group_size == BILINEAR_LATTICE_Q8_GROUP_SIZE
+        && rank % BILINEAR_LATTICE_Q8_GROUP_SIZE == 0
+    {
+        return Ok(SelectorCodebook::Quantized8Bit {
+            packed_weight: packed_affine.packed_weight,
+            scales: packed_affine.scales,
+            biases: packed_affine.biases,
+            rank,
+        });
+    }
+    let dequantized = runtime
+        .dequantize_affine(
+            &packed_affine.packed_weight,
+            &packed_affine.scales,
+            &packed_affine.biases,
+            packed_affine.group_size,
+            packed_affine.bits,
+        )
+        .map_err(MlxRuntimeError::from)?;
+    Ok(SelectorCodebook::FullPrecision(in_bfloat16(
+        runtime,
+        dequantized,
+    )?))
+}
+
 /// `tensor` in bf16, the dtype the drafter's weights are stored and run in.
 pub(super) fn in_bfloat16(
     runtime: &MlxRuntime,
@@ -442,12 +482,11 @@ struct PackedAffineTensors {
 }
 
 impl DFlashDrafterWeights {
-    /// Quantizes every linear layer to 4 bits, group 64, in place: about
-    /// 1 GB to stream a round instead of the checkpoint's 3.6 GB for the 27B's
-    /// drafter. The selector's codebooks stay bf16: they are gathered, a few
-    /// rows a round, never streamed whole. `use_register_order` converts
-    /// them into register order for the register-ordered matmul; pass it only
-    /// when this GPU's capability probe has proven the kernel.
+    /// Quantizes every linear layer to 4 bits, group 64, in place without
+    /// sibling fusion or codebook quantization (used by unfused packing
+    /// contracts; serving uses `prepare_for_serving` to also fuse `k/v` and
+    /// `gate/up` and quantize large selector codebooks to 8-bit group-64).
+    /// `use_register_order` converts linears into register order when proven.
     pub fn quantize_linears(
         &mut self,
         runtime: &MlxRuntime,
@@ -464,15 +503,24 @@ impl DFlashDrafterWeights {
         Ok(())
     }
 
-    /// Everything a bound drafter needs before it is hosted: its linears
-    /// quantized, then the tensors served as stored read into memory, so
-    /// what the host measures across the load is all the drafter holds.
+    /// Everything a bound drafter needs before it is hosted: sibling
+    /// projections (`k/v`, `gate/up`) fused and quantized, remaining linears
+    /// quantized, large selector codebooks quantized to 8-bit group-64 affine
+    /// packing, and stored tensors materialized so the load footprint reflects
+    /// everything the drafter holds.
     pub fn prepare_for_serving(
         &mut self,
         runtime: &MlxRuntime,
         use_register_order: bool,
     ) -> Result<(), MlxRuntimeError> {
-        self.quantize_linears(runtime, use_register_order)?;
+        self.tap_fusion
+            .quantize_in_place(runtime, use_register_order)?;
+        if let Some(candidate_selector) = self.candidate_selector.as_mut() {
+            candidate_selector.prepare_for_serving(runtime, use_register_order)?;
+        }
+        for layer in &mut self.layers {
+            layer.prepare_for_serving(runtime, use_register_order)?;
+        }
         self.read_tensors_served_as_stored(runtime)
     }
 
@@ -500,8 +548,12 @@ impl DFlashDrafterWeights {
     pub fn tensors_served_as_stored(&self) -> Vec<&MlxArray> {
         let mut stored_tensors = vec![&self.tap_fusion_normalization, &self.final_normalization];
         if let Some(candidate_selector) = self.candidate_selector.as_ref() {
-            stored_tensors.push(&candidate_selector.predecessor_codebook);
-            stored_tensors.push(&candidate_selector.successor_codebook);
+            candidate_selector
+                .predecessor_codebook
+                .append_array_references(&mut stored_tensors);
+            candidate_selector
+                .successor_codebook
+                .append_array_references(&mut stored_tensors);
         }
         for layer in &self.layers {
             stored_tensors.extend([
@@ -541,10 +593,55 @@ impl DrafterLayerWeights {
         }
         Ok(())
     }
+    fn prepare_for_serving(
+        &mut self,
+        runtime: &MlxRuntime,
+        use_register_order: bool,
+    ) -> Result<(), MlxRuntimeError> {
+        if self.key_value_projection.is_none() {
+            self.key_value_projection = DrafterLinear::fuse_siblings(
+                runtime,
+                &mut self.key_projection,
+                &mut self.value_projection,
+                use_register_order,
+            )?;
+        }
+        if self.gate_up_projection.is_none() {
+            self.gate_up_projection = DrafterLinear::fuse_siblings(
+                runtime,
+                &mut self.gate_projection,
+                &mut self.up_projection,
+                use_register_order,
+            )?;
+        }
+        for linear in [
+            &mut self.query_projection,
+            &mut self.output_projection,
+            &mut self.down_projection,
+        ] {
+            linear.quantize_in_place(runtime, use_register_order)?;
+        }
+        if self.key_value_projection.is_none() {
+            self.key_projection
+                .quantize_in_place(runtime, use_register_order)?;
+            self.value_projection
+                .quantize_in_place(runtime, use_register_order)?;
+        }
+        if self.gate_up_projection.is_none() {
+            self.gate_projection
+                .quantize_in_place(runtime, use_register_order)?;
+            self.up_projection
+                .quantize_in_place(runtime, use_register_order)?;
+        }
+        if let Some(convolutions) = self.convolutions.as_mut() {
+            convolutions.quantize_kernel_projections(runtime, use_register_order)?;
+        }
+        Ok(())
+    }
 }
 
 impl CandidateSelectorWeights {
-    /// Quantizes the hidden projection; the codebooks stay bf16.
+    /// Quantizes the hidden projection; the codebooks stay as bound.
     fn quantize_projection(
         &mut self,
         runtime: &MlxRuntime,
@@ -552,6 +649,19 @@ impl CandidateSelectorWeights {
     ) -> Result<(), MlxRuntimeError> {
         self.hidden_projection
             .quantize_in_place(runtime, use_register_order)
+    }
+
+    /// Quantizes both the hidden projection and large selector codebooks (8-bit
+    /// group-64 affine packing) for serving.
+    fn prepare_for_serving(
+        &mut self,
+        runtime: &MlxRuntime,
+        use_register_order: bool,
+    ) -> Result<(), MlxRuntimeError> {
+        self.quantize_projection(runtime, use_register_order)?;
+        self.predecessor_codebook
+            .quantize_to_8bit_in_place(runtime)?;
+        self.successor_codebook.quantize_to_8bit_in_place(runtime)
     }
 }
 

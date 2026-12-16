@@ -9,12 +9,17 @@
 //! the host.
 
 use mlx_bridge::{MlxArray, MlxDtype};
+use model_primitives::dflash_bilinear_lattice::{
+    BilinearLatticeDenseInputs, BilinearLatticeOutputs, BilinearLatticeQ8Codebook,
+    BilinearLatticeQ8Inputs, DFlashBilinearLatticeKernels, dflash_bilinear_lattice_dense,
+    dflash_bilinear_lattice_q8,
+};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
-use super::candidate_selector::kept_candidate_ids;
+use super::candidate_selector::kept_candidates;
 use super::draft_tree::DraftLattice;
 use super::drafter_configuration::DFlashDrafterConfiguration;
-use super::drafter_weights::CandidateSelectorWeights;
+use super::drafter_weights::{CandidateSelectorWeights, SelectorCodebook};
 
 /// The lattice of one drafted block: `proposal_hidden_rows` [1, slots, H]
 /// from the drafter, `proposal_logits` [1, slots, vocabulary] from the
@@ -27,18 +32,39 @@ pub fn draft_lattice(
     proposal_logits: &MlxArray,
     anchor_token_id: u32,
 ) -> Result<DraftLattice, MlxRuntimeError> {
-    let slot_count = proposal_logits.shape()[1];
     let candidates = SlotCandidates::kept(runtime, configuration, proposal_logits)?;
+    draft_lattice_from_candidates(
+        runtime,
+        weights,
+        proposal_hidden_rows,
+        candidates,
+        anchor_token_id,
+    )
+}
+
+/// The lattice of one drafted block given already-selected top-K global
+/// `candidates` (`[slots, K]` uint32 ids and `[slots, K]` float32 logits),
+/// enabling shortlist/dynamic-context head scoring without full-vocab logits.
+pub fn draft_lattice_from_candidates(
+    runtime: &MlxRuntime,
+    weights: &CandidateSelectorWeights,
+    proposal_hidden_rows: &MlxArray,
+    candidates: SlotCandidates,
+    anchor_token_id: u32,
+) -> Result<DraftLattice, MlxRuntimeError> {
+    let slot_count = candidates.token_ids.shape()[0];
+    let candidate_count = candidates.token_ids.shape()[1];
     let projected = projected_slots(runtime, weights, proposal_hidden_rows, slot_count)?;
-    let codebook_rows = CodebookRows::of(runtime, weights, &candidates.token_ids)?;
-    let anchor_edges = anchor_edge_scores(
+    let BilinearLatticeOutputs {
+        anchor_edges,
+        slot_edges,
+    } = compute_bilinear_edges(
         runtime,
         weights,
         &projected,
-        &codebook_rows,
+        &candidates.token_ids,
         anchor_token_id,
     )?;
-    let slot_edges = slot_edge_scores(runtime, &projected, &codebook_rows, slot_count)?;
     runtime.evaluate_arrays(&[
         &candidates.token_ids,
         &candidates.logits,
@@ -47,7 +73,7 @@ pub fn draft_lattice(
     ])?;
     Ok(DraftLattice {
         depth: slot_count as usize,
-        candidate_count: configuration.lattice_candidate_count() as usize,
+        candidate_count: candidate_count as usize,
         candidate_ids: candidates.token_ids.to_vec_u32()?,
         unary_scores: candidates.logits.to_vec_f32()?,
         anchor_edge_scores: anchor_edges.to_vec_f32()?,
@@ -55,40 +81,33 @@ pub fn draft_lattice(
     })
 }
 
-/// Each slot's kept candidates: `[slots, candidates]` uint32 ids and their
-/// float32 logits.
-pub(super) struct SlotCandidates {
-    pub(super) token_ids: MlxArray,
-    pub(super) logits: MlxArray,
+/// Each slot's kept candidates: `[slots, candidates]` uint32 global token ids
+/// and their `[slots, candidates]` float32 logits.
+pub struct SlotCandidates {
+    pub token_ids: MlxArray,
+    pub logits: MlxArray,
 }
 
 impl SlotCandidates {
-    pub(super) fn kept(
+    pub fn kept(
         runtime: &MlxRuntime,
         configuration: &DFlashDrafterConfiguration,
         proposal_logits: &MlxArray,
     ) -> Result<Self, MlxRuntimeError> {
         let slot_count = proposal_logits.shape()[1];
         let candidate_count = configuration.lattice_candidate_count();
-        let candidate_ids = kept_candidate_ids(runtime, configuration, proposal_logits)?;
-        let logits = runtime.take_along_axis(proposal_logits, &candidate_ids, -1)?;
+        let (candidate_ids, candidate_logits) =
+            kept_candidates(runtime, configuration, proposal_logits)?;
         Ok(Self {
-            token_ids: runtime.reshape(
-                &runtime.astype(&candidate_ids, MlxDtype::UInt32)?,
-                &[slot_count, candidate_count],
-            )?,
-            logits: runtime.reshape(
-                &runtime.astype(&logits, MlxDtype::Float32)?,
-                &[slot_count, candidate_count],
-            )?,
+            token_ids: runtime.reshape(&candidate_ids, &[slot_count, candidate_count])?,
+            logits: runtime.reshape(&candidate_logits, &[slot_count, candidate_count])?,
         })
     }
 }
 
-/// `[slots, rank]` float32: each slot's hidden row through the selector's
-/// projection. Edge sums run in float32, as TensorFold's run in double
-/// precision from the same bf16 values: a bf16 sum over 256 ranks can reorder
-/// close candidates.
+/// `[slots, rank]` in the hidden projection's native dtype (`bf16`/`f32`);
+/// bilinear dot-product accumulation runs in float32 inside the fused Metal
+/// kernel (or after widening on the composed fallback).
 fn projected_slots(
     runtime: &MlxRuntime,
     weights: &CandidateSelectorWeights,
@@ -99,10 +118,136 @@ fn projected_slots(
         .hidden_projection
         .forward(runtime, proposal_hidden_rows)?;
     let rank = projected.shape()[2];
-    Ok(runtime.astype(
-        &runtime.reshape(&projected, &[slot_count, rank])?,
-        MlxDtype::Float32,
-    )?)
+    Ok(runtime.reshape(&projected, &[slot_count, rank])?)
+}
+
+fn compute_bilinear_edges(
+    runtime: &MlxRuntime,
+    weights: &CandidateSelectorWeights,
+    projected: &MlxArray,
+    candidate_ids: &MlxArray,
+    anchor_token_id: u32,
+) -> Result<BilinearLatticeOutputs, MlxRuntimeError> {
+    if let Some(kernels) = weights.bilinear_lattice_kernels.as_ref()
+        && let Some(fused) = try_fused_bilinear_edges(
+            runtime,
+            kernels,
+            weights,
+            projected,
+            candidate_ids,
+            anchor_token_id,
+        )?
+    {
+        return Ok(fused);
+    }
+    composed_bilinear_edges(runtime, weights, projected, candidate_ids, anchor_token_id)
+}
+
+fn try_fused_bilinear_edges(
+    runtime: &MlxRuntime,
+    kernels: &DFlashBilinearLatticeKernels,
+    weights: &CandidateSelectorWeights,
+    projected: &MlxArray,
+    candidate_ids: &MlxArray,
+    anchor_token_id: u32,
+) -> Result<Option<BilinearLatticeOutputs>, MlxRuntimeError> {
+    let anchor = runtime.array_from_u32(&[anchor_token_id], &[1])?;
+    match (&weights.predecessor_codebook, &weights.successor_codebook) {
+        (SelectorCodebook::Quantized8Bit { .. }, SelectorCodebook::Quantized8Bit { .. }) => {
+            launch_q8_bilinear_lattice(runtime, kernels, weights, projected, candidate_ids, &anchor)
+        }
+        (
+            SelectorCodebook::FullPrecision(predecessor_codebook),
+            SelectorCodebook::FullPrecision(successor_codebook),
+        ) => Ok(Some(dflash_bilinear_lattice_dense(
+            runtime,
+            kernels,
+            BilinearLatticeDenseInputs {
+                projected,
+                predecessor_codebook,
+                successor_codebook,
+                candidate_ids,
+                anchor_token_id: &anchor,
+            },
+        )?)),
+        _ => Ok(None),
+    }
+}
+
+fn launch_q8_bilinear_lattice(
+    runtime: &MlxRuntime,
+    kernels: &DFlashBilinearLatticeKernels,
+    weights: &CandidateSelectorWeights,
+    projected: &MlxArray,
+    candidate_ids: &MlxArray,
+    anchor_token_id: &MlxArray,
+) -> Result<Option<BilinearLatticeOutputs>, MlxRuntimeError> {
+    let (
+        SelectorCodebook::Quantized8Bit {
+            packed_weight: predecessor_packed_weight,
+            scales: predecessor_scales,
+            biases: predecessor_biases,
+            rank,
+        },
+        SelectorCodebook::Quantized8Bit {
+            packed_weight: successor_packed_weight,
+            scales: successor_scales,
+            biases: successor_biases,
+            ..
+        },
+    ) = (&weights.predecessor_codebook, &weights.successor_codebook)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(dflash_bilinear_lattice_q8(
+        runtime,
+        kernels,
+        BilinearLatticeQ8Inputs {
+            projected,
+            predecessor: BilinearLatticeQ8Codebook {
+                packed_weight: predecessor_packed_weight,
+                scales: predecessor_scales,
+                biases: predecessor_biases,
+            },
+            successor: BilinearLatticeQ8Codebook {
+                packed_weight: successor_packed_weight,
+                scales: successor_scales,
+                biases: successor_biases,
+            },
+            candidate_ids,
+            anchor_token_id,
+            rank: *rank,
+        },
+    )?))
+}
+
+fn composed_bilinear_edges(
+    runtime: &MlxRuntime,
+    weights: &CandidateSelectorWeights,
+    projected: &MlxArray,
+    candidate_ids: &MlxArray,
+    anchor_token_id: u32,
+) -> Result<BilinearLatticeOutputs, MlxRuntimeError> {
+    let slot_count = candidate_ids.shape()[0];
+    let projected_f32 = runtime.astype(projected, MlxDtype::Float32)?;
+    let codebook_rows = CodebookRows::of(runtime, weights, candidate_ids)?;
+    let anchor_edges = anchor_edge_scores(
+        runtime,
+        weights,
+        &projected_f32,
+        &codebook_rows,
+        anchor_token_id,
+    )?;
+    let slot_edges = if slot_count > 1 {
+        slot_edge_scores(runtime, &projected_f32, &codebook_rows, slot_count)?
+    } else {
+        let candidate_count = candidate_ids.shape()[1];
+        runtime.zeros(&[0, candidate_count, candidate_count], MlxDtype::Float32)?
+    };
+    Ok(BilinearLatticeOutputs {
+        anchor_edges,
+        slot_edges,
+    })
 }
 
 /// The codebook rows of every kept candidate, `[slots, candidates, rank]`
@@ -119,7 +264,7 @@ impl CodebookRows {
         candidate_ids: &MlxArray,
     ) -> Result<Self, MlxRuntimeError> {
         let [slot_count, candidate_count] = [candidate_ids.shape()[0], candidate_ids.shape()[1]];
-        let rank = weights.predecessor_codebook.shape()[1];
+        let rank = weights.predecessor_codebook.rank();
         let flat_candidate_ids = runtime.reshape(candidate_ids, &[slot_count * candidate_count])?;
         let shape = [slot_count, candidate_count, rank];
         Ok(Self {
@@ -151,7 +296,7 @@ fn anchor_edge_scores(
     let candidate_count = codebook_rows.successor.shape()[1];
     let anchor = runtime.array_from_u32(&[anchor_token_id], &[1])?;
     let anchor_row = runtime.astype(
-        &runtime.take_axis(&weights.predecessor_codebook, &anchor, 0)?,
+        &weights.predecessor_codebook.gather_rows(runtime, &anchor)?,
         MlxDtype::Float32,
     )?;
     let first_projected = runtime.slice(projected, &[0, 0], &[1, rank], &[1, 1])?;
@@ -204,12 +349,12 @@ fn slot_edge_scores(
 /// Codebook rows of `token_ids` as float32, shaped `shape`.
 fn float32_rows(
     runtime: &MlxRuntime,
-    codebook: &MlxArray,
+    codebook: &SelectorCodebook,
     token_ids: &MlxArray,
     shape: [i32; 3],
 ) -> Result<MlxArray, MlxRuntimeError> {
     Ok(runtime.astype(
-        &runtime.reshape(&runtime.take_axis(codebook, token_ids, 0)?, &shape)?,
+        &runtime.reshape(&codebook.gather_rows(runtime, token_ids)?, &shape)?,
         MlxDtype::Float32,
     )?)
 }

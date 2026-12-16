@@ -22,12 +22,22 @@ pub fn head_only_draft_lattice(
     configuration: &DFlashDrafterConfiguration,
     proposal_logits: &MlxArray,
 ) -> Result<DraftLattice, MlxRuntimeError> {
-    let slot_count = proposal_logits.shape()[1];
     let candidates = SlotCandidates::kept(runtime, configuration, proposal_logits)?;
+    head_only_draft_lattice_from_candidates(runtime, candidates)
+}
+
+/// The lattice of one drafted block without a candidate selector given
+/// already-selected top-K global `candidates`.
+pub fn head_only_draft_lattice_from_candidates(
+    runtime: &MlxRuntime,
+    candidates: SlotCandidates,
+) -> Result<DraftLattice, MlxRuntimeError> {
+    let slot_count = candidates.token_ids.shape()[0] as usize;
+    let candidate_count = candidates.token_ids.shape()[1] as usize;
     runtime.evaluate_arrays(&[&candidates.token_ids, &candidates.logits])?;
     Ok(DraftLattice::without_edges(
-        slot_count as usize,
-        configuration.lattice_candidate_count() as usize,
+        slot_count,
+        candidate_count,
         candidates.token_ids.to_vec_u32()?,
         candidates.logits.to_vec_f32()?,
     ))

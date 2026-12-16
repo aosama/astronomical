@@ -18,20 +18,25 @@ use text_generation::execution_error::TextExecutionError;
 
 use super::draft_round_target::{DraftRoundTarget, EvaluatedTargetTokenChoices, RoundTree};
 use engine_core::speculative_decoding::dflash_drafter::{
-    DFlashDraftTarget, DraftLattice, DraftTreeOptions, DrafterContextStates, KeyedNoise,
-    RenewalRewardCostModel, best_first_draft_tree, draft_lattice, drafted_hidden_rows,
-    head_only_draft_lattice, served_longest_block_row_count, tree_block_row_count,
+    DFlashDraftTarget, DraftLattice, DraftTreeOptions, DrafterContextStates,
+    DynamicContextShortlist, KeyedNoise, RenewalRewardCostModel, SlotCandidates,
+    StaticShortlistLookup, best_first_draft_tree, draft_lattice, draft_lattice_from_candidates,
+    drafted_hidden_rows, head_only_draft_lattice, head_only_draft_lattice_from_candidates,
+    served_longest_block_row_count, tree_block_row_count,
 };
 use engine_core::speculative_decoding::keyed_sampling::{RequestKeyedNoise, keyed_sample};
 use engine_core::speculative_decoding::tree_rows::TreeRows;
 use engine_core::speculative_decoding::verification_decision::TargetDistribution;
+use std::sync::Arc;
 use text_generation::decoder_state::request_state::RequestDecoderStateStack;
 
 use super::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime;
+use super::shortlist_candidates::{DynamicShortlistDeviceMemo, score_shortlist_candidates};
 use super::speculation_session_admission::VerificationTokenChoice;
 
 /// One request's drafting state: the drafter's kept context, the target
-/// tap rows it has not absorbed yet, and the request's sampling key.
+/// tap rows it has not absorbed yet, the request's sampling key, and its
+/// dynamic context shortlist ring.
 pub struct DraftSession {
     context_states: Option<DrafterContextStates>,
     /// [1, rows, taps x hidden]: taps of rows committed since the drafter
@@ -39,6 +44,8 @@ pub struct DraftSession {
     pending_tap_rows: Option<MlxArray>,
     first_pending_position: i32,
     keyed_seed: u64,
+    dynamic_shortlist: Option<DynamicContextShortlist>,
+    dynamic_shortlist_device_memo: DynamicShortlistDeviceMemo,
 }
 
 impl DraftSession {
@@ -48,6 +55,27 @@ impl DraftSession {
             pending_tap_rows: None,
             first_pending_position: 0,
             keyed_seed,
+            dynamic_shortlist: None,
+            dynamic_shortlist_device_memo: DynamicShortlistDeviceMemo::new(),
+        }
+    }
+
+    /// Initializes the per-session dynamic context vocabulary ring from the
+    /// model's static shortlist lookup and prompt tokens.
+    pub fn configure_dynamic_shortlist(
+        &mut self,
+        static_lookup: Arc<StaticShortlistLookup>,
+        prompt_tokens: &[u32],
+    ) {
+        let mut shortlist = DynamicContextShortlist::new(static_lookup);
+        shortlist.note_prompt(prompt_tokens);
+        self.dynamic_shortlist = Some(shortlist);
+    }
+
+    /// Records target-committed tokens into the dynamic context ring.
+    pub fn note_committed_tokens(&mut self, committed_tokens: &[u32]) {
+        if let Some(shortlist) = self.dynamic_shortlist.as_mut() {
+            shortlist.note_committed_tokens(committed_tokens);
         }
     }
 
@@ -133,7 +161,9 @@ impl DraftSession {
             .pending_tap_rows
             .as_ref()
             .map_or(0, |pending_tap_rows| pending_tap_rows.byte_count() as u64);
-        context_bytes.saturating_add(pending_tap_bytes)
+        context_bytes
+            .saturating_add(pending_tap_bytes)
+            .saturating_add(self.dynamic_shortlist_device_memo.payload_byte_count())
     }
 
     /// Whether the drafter has rows to read: a round cannot start without
@@ -447,7 +477,8 @@ fn drafted_tree_rows<Target: DraftRoundTarget>(
     let mut block_ids = vec![configuration.mask_token_id; block_row_count];
     block_ids[0] = round_request.bonus_token_id;
     let block = runtime.array_from_u32(&block_ids, &[1, block_row_count as i32])?;
-    let target: &dyn DFlashDraftTarget = model.draft_tree_model_base();
+    let model_base = model.draft_tree_model_base();
+    let target: &dyn DFlashDraftTarget = model_base;
     let hidden_rows = drafted_hidden_rows(
         runtime,
         &draft_runtime.drafter_weights,
@@ -457,12 +488,11 @@ fn drafted_tree_rows<Target: DraftRoundTarget>(
         &block,
         &pending_tap_rows,
     )?;
-    let draft_logits = target.head_logits(runtime, &hidden_rows)?;
-    let lattice = drafted_lattice(
+    let lattice = draft_block_lattice(
         model,
         draft_runtime,
+        draft_session,
         &hidden_rows,
-        &draft_logits,
         round_request.bonus_token_id,
     )?;
     Ok(select_tree_rows_from_lattice(
@@ -471,6 +501,49 @@ fn drafted_tree_rows<Target: DraftRoundTarget>(
         tree_options,
         draft_session.keyed_seed,
     ))
+}
+
+fn draft_block_lattice<Target: DraftRoundTarget>(
+    model: &Target,
+    draft_runtime: &Qwen3_5SpeculativeDraftRuntime,
+    draft_session: &mut DraftSession,
+    hidden_rows: &MlxArray,
+    bonus_token_id: u32,
+) -> Result<DraftLattice, TextExecutionError> {
+    let model_base = model.draft_tree_model_base();
+    let runtime = model_base.runtime();
+    let configuration = &draft_runtime.drafter_configuration;
+    if let Some(draft_vocabulary) = model_base
+        .optional_accelerators
+        .draft_vocabulary
+        .as_deref()
+        .filter(|draft_vocabulary| draft_vocabulary.is_serving)
+    {
+        let candidates = score_shortlist_candidates(
+            model_base,
+            draft_vocabulary,
+            draft_session.dynamic_shortlist.as_ref(),
+            &mut draft_session.dynamic_shortlist_device_memo,
+            hidden_rows,
+            configuration.lattice_candidate_count(),
+        )?;
+        return drafted_lattice_from_candidates(
+            model,
+            draft_runtime,
+            hidden_rows,
+            candidates,
+            bonus_token_id,
+        );
+    }
+    let target: &dyn DFlashDraftTarget = model_base;
+    let draft_logits = target.head_logits(runtime, hidden_rows)?;
+    drafted_lattice(
+        model,
+        draft_runtime,
+        hidden_rows,
+        &draft_logits,
+        bonus_token_id,
+    )
 }
 
 fn select_tree_rows_from_lattice(
@@ -502,6 +575,28 @@ fn select_tree_rows_from_lattice(
     );
     prune_tree_if_requested(&mut tree, round_request.renewal_reward_cost_model);
     TreeRows::from_draft_tree(round_request.bonus_token_id, &tree)
+}
+
+/// The block's candidate lattice from pre-selected shortlist `candidates`.
+fn drafted_lattice_from_candidates<Target: DraftRoundTarget>(
+    model: &Target,
+    draft_runtime: &Qwen3_5SpeculativeDraftRuntime,
+    hidden_rows: &MlxArray,
+    candidates: SlotCandidates,
+    bonus_token_id: u32,
+) -> Result<DraftLattice, TextExecutionError> {
+    let runtime = model.draft_tree_model_base().runtime();
+    let lattice = match &draft_runtime.drafter_weights.candidate_selector {
+        Some(selector_weights) => draft_lattice_from_candidates(
+            runtime,
+            selector_weights,
+            hidden_rows,
+            candidates,
+            bonus_token_id,
+        )?,
+        None => head_only_draft_lattice_from_candidates(runtime, candidates)?,
+    };
+    Ok(lattice)
 }
 
 /// The block's candidate lattice: scored by DFlash2's candidate selector,

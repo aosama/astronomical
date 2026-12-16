@@ -32,6 +32,9 @@ pub mod attention;
 pub mod family_engine_settings;
 
 #[cfg(feature = "direct-mlx")]
+pub mod dflash_bilinear_lattice;
+
+#[cfg(feature = "direct-mlx")]
 pub mod forward_pass_memory;
 
 #[cfg(feature = "direct-mlx")]
