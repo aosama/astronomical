@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-// Fused 1..16-row MoE routed down projection + shared expert down projection +
-// score-weighted reduction + gated shared expert combine in one Metal launch.
+// Fused 1..16-row MoE routed down projection + optional inline or pre-tiled
+// shared expert down projection + score-weighted reduction + gated shared
+// expert combine in one Metal launch (issue #3174).
+//
+// When `USE_PRECOMPUTED_SHARED == 1`, `NPART == TOPK` (e.g., 8 power-of-2
+// simdgroups) and the shared-expert down output is read directly from the
+// L2-resident `[M, N]` buffer computed by `moe_decode_shared_down` (which
+// tiles `shared_expert_down_projection` across `SHARE_TILE` rows). When `0`,
+// `NPART == TOPK + 1` computes the shared expert inline (`M = 1, 5, 7, ...`).
 //
 // Matches MLX's one-row `col_reduce_small` reduction order and `Sigmoid`
 // rounding bit for bit. `rd_w/rd_s/rd_b` are bound as 1-expert offset-0 views
@@ -20,6 +27,7 @@
 // @input sd_b T
 // @input rhs uint32_t
 // @input scores T
+// @input shared_down T may-be-small
 // @output y T
 // @template T typename
 // @template K int
@@ -35,9 +43,12 @@
 // @template FAST_S int
 // @template NPART int
 // @template RPS int
-// @compile-with T=bfloat16_t K=512 KS=512 N=2048 TOPK=8 M=1 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=8 GS_S=128 FAST_S=1 NPART=9 RPS=2
-// @compile-with T=bfloat16_t K=512 KS=512 N=2048 TOPK=8 M=3 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=8 GS_S=128 FAST_S=1 NPART=9 RPS=4
-// @compile-with T=bfloat16_t K=640 KS=640 N=2560 TOPK=10 M=1 BITS_R=4 GS_R=64 FAST_R=0 BITS_S=4 GS_S=64 FAST_S=0 NPART=11 RPS=2
+// @template USE_PRECOMPUTED_SHARED int
+// @compile-with T=bfloat16_t K=512 KS=512 N=2048 TOPK=8 M=1 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=8 GS_S=128 FAST_S=1 NPART=9 RPS=2 USE_PRECOMPUTED_SHARED=0
+// @compile-with T=bfloat16_t K=512 KS=512 N=2048 TOPK=8 M=4 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=8 GS_S=128 FAST_S=1 NPART=8 RPS=4 USE_PRECOMPUTED_SHARED=1
+// @compile-with T=half K=512 KS=512 N=2048 TOPK=8 M=4 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=8 GS_S=128 FAST_S=1 NPART=8 RPS=4 USE_PRECOMPUTED_SHARED=1
+// @compile-with T=bfloat16_t K=640 KS=640 N=2560 TOPK=10 M=1 BITS_R=4 GS_R=64 FAST_R=0 BITS_S=4 GS_S=64 FAST_S=0 NPART=11 RPS=2 USE_PRECOMPUTED_SHARED=0
+// @compile-with T=bfloat16_t K=640 KS=640 N=2560 TOPK=10 M=4 BITS_R=4 GS_R=64 FAST_R=0 BITS_S=4 GS_S=64 FAST_S=0 NPART=10 RPS=4 USE_PRECOMPUTED_SHARED=1
 // @contract direct_mlx::fused_moe_decode
 // @probe none, the model compares it with the composed steps when it loads (enable_fused_moe_decode)
 
@@ -55,12 +66,22 @@
     const device T* scores_row = scores + size_t(window_row) * size_t(TOPK);
     device T* y_row = y + size_t(window_row) * size_t(N);
 
-    if (slot == TOPK) {
-        astro_qmv_rows<T, BITS_S, GS_S, FAST_S, KS, RPS, 0>(
-            (const device uint8_t*)sd_w, sd_s, sd_b, size_t(out_row),
-            (const device uint8_t*)sd_w, sd_s, sd_b, size_t(out_row),
-            x_row + size_t(TOPK * K), simd_lid, result
-        );
+    if constexpr (USE_PRECOMPUTED_SHARED == 0) {
+        if (slot == TOPK) {
+            astro_qmv_rows<T, BITS_S, GS_S, FAST_S, KS, RPS, 0>(
+                (const device uint8_t*)sd_w, sd_s, sd_b, size_t(out_row),
+                (const device uint8_t*)sd_w, sd_s, sd_b, size_t(out_row),
+                x_row + size_t(TOPK * K), simd_lid, result
+            );
+        } else {
+            const size_t expert = size_t(rhs_row[slot]);
+            const size_t expert_row = expert * size_t(N) + size_t(out_row);
+            astro_qmv_rows<T, BITS_R, GS_R, FAST_R, K, RPS, 0>(
+                (const device uint8_t*)rd_w, rd_s, rd_b, expert_row,
+                (const device uint8_t*)rd_w, rd_s, rd_b, expert_row,
+                x_row + size_t(slot * K), simd_lid, result
+            );
+        }
     } else {
         const size_t expert = size_t(rhs_row[slot]);
         const size_t expert_row = expert * size_t(N) + size_t(out_row);
@@ -70,13 +91,13 @@
             x_row + size_t(slot * K), simd_lid, result
         );
     }
-    if (simd_lid == 0) {
+    if (simd_lid == 0u) {
         for (int row = 0; row < RPS; row++) {
             part[slot * RPS + row] = static_cast<T>(result[row]);
         }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (simd_gid == 0 && int(simd_lid) < RPS) {
+    if (simd_gid == 0u && int(simd_lid) < RPS) {
         const int h = out_row + int(simd_lid);
         T lane[8];
         for (int l = 0; l < 8; ++l) {
@@ -100,6 +121,12 @@
             const T sy = T(metal::precise::divide(1.0f, float(e)));
             sg = g < 0.0f ? sy : T(1.0f - float(sy));
         }
-        const T sh = T(float(sg) * float(part[TOPK * RPS + int(simd_lid)]));
+        T shared_val;
+        if constexpr (USE_PRECOMPUTED_SHARED != 0) {
+            shared_val = shared_down[size_t(window_row) * size_t(N) + size_t(h)];
+        } else {
+            shared_val = part[TOPK * RPS + int(simd_lid)];
+        }
+        const T sh = T(float(sg) * float(shared_val));
         y_row[h] = T(float(acc) + float(sh));
     }

@@ -211,10 +211,11 @@ impl Qwen3_5ModelBase {
         let (active_keys, active_values) =
             self.append_rotated_tensors_to_kv_state(kv_state, &rotated_keys, &transposed_values)?;
 
-        // A dense target that verifies draft trees attends its one-token
-        // steps through the row-exact kernel; everything else through MLX's
-        // attention against the active prefix. Either way the gated output
-        // is projected back into the decoder's hidden-size space.
+        // A non-Flash-Next target (dense or sparse MoE, #3174) that verifies
+        // draft trees attends its one-token steps through the row-exact kernel;
+        // everything else through MLX's attention against the active prefix.
+        // Either way the gated output is projected back into the decoder's
+        // hidden-size space.
         self.attended_gated_and_projected(
             (&rotated_queries, &output_gate),
             (&active_keys, &active_values),

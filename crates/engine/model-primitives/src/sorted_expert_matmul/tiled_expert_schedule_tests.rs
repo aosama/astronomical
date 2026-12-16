@@ -1,5 +1,6 @@
 use super::{
-    DOWN_SCHEDULE, GATE_UP_SCHEDULE, TiledExpertSchedule, WIDE_GATE_UP_AVERAGE_ROWS_PER_EXPERT,
+    DOWN_SCHEDULE, GATE_UP_SCHEDULE, MEDIUM_GATE_UP_AVERAGE_ROWS_PER_EXPERT,
+    NARROW_GATE_UP_SCHEDULE, TiledExpertSchedule, WIDE_GATE_UP_AVERAGE_ROWS_PER_EXPERT,
     WIDE_GATE_UP_SCHEDULE, gate_up_schedule_for_average_rows_per_expert,
     require_launchable_schedule,
 };
@@ -38,6 +39,7 @@ fn should_accept_the_served_schedules_and_one_simdgroup() {
         rows_per_tile: 32,
         tiles_per_grid_group: 0,
     };
+    assert!(require_launchable_schedule(NARROW_GATE_UP_SCHEDULE).is_ok());
     assert!(require_launchable_schedule(GATE_UP_SCHEDULE).is_ok());
     assert!(require_launchable_schedule(DOWN_SCHEDULE).is_ok());
     assert!(require_launchable_schedule(WIDE_GATE_UP_SCHEDULE).is_ok());
@@ -57,9 +59,25 @@ fn should_keep_96_row_gate_tiles_when_the_average_is_not_positive() {
 }
 
 #[test]
-fn should_keep_96_row_gate_tiles_below_the_wide_band() {
+fn should_select_64_row_gate_tiles_in_the_narrow_band() {
     assert_eq!(
-        gate_up_schedule_for_average_rows_per_expert(64),
+        gate_up_schedule_for_average_rows_per_expert(1),
+        NARROW_GATE_UP_SCHEDULE
+    );
+    assert_eq!(
+        gate_up_schedule_for_average_rows_per_expert(16),
+        NARROW_GATE_UP_SCHEDULE
+    );
+    assert_eq!(
+        gate_up_schedule_for_average_rows_per_expert(MEDIUM_GATE_UP_AVERAGE_ROWS_PER_EXPERT - 1),
+        NARROW_GATE_UP_SCHEDULE
+    );
+}
+
+#[test]
+fn should_keep_96_row_gate_tiles_between_medium_and_wide_bands() {
+    assert_eq!(
+        gate_up_schedule_for_average_rows_per_expert(MEDIUM_GATE_UP_AVERAGE_ROWS_PER_EXPERT),
         GATE_UP_SCHEDULE
     );
     assert_eq!(

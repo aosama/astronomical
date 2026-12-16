@@ -7,12 +7,14 @@ use super::sorted_expert_quantized_matmul::{SortedExpertProjectionError, unsuppo
 pub struct TiledExpertSchedule {
     /// Rows of one expert a tile holds. A positive multiple of 32, one row
     /// simdgroup. The served down tile stays 64. The served gate and up tile
-    /// is 96 below [`WIDE_GATE_UP_AVERAGE_ROWS_PER_EXPERT`] average rows and
-    /// 128 at or above it. At Ornith 1.5 122B shapes and 4,096 tokens,
-    /// 128-row tiles on both multiplies stayed within GPU spread and 64-row
-    /// tiles on both were slower. An earlier 35B prompt was also slower with
-    /// 128-row tiles on both multiplies as one global constant; the 128-row
-    /// gate tile is only the wide-band schedule, with down left at 64.
+    /// is 64 below [`MEDIUM_GATE_UP_AVERAGE_ROWS_PER_EXPERT`] average rows
+    /// (matching `kLoaderThreads = 128` with zero idle simdgroups, #3174), 96
+    /// from there up to [`WIDE_GATE_UP_AVERAGE_ROWS_PER_EXPERT`], and 128 at
+    /// or above it. At Ornith 1.5 122B shapes and 4,096 tokens, 128-row tiles
+    /// on both multiplies stayed within GPU spread and 64-row tiles on both
+    /// were slower. An earlier 35B prompt was also slower with 128-row tiles
+    /// on both multiplies as one global constant; the 128-row gate tile is
+    /// only the wide-band schedule, with down left at 64.
     pub rows_per_tile: i32,
     /// 0: grid (column block, tile). Otherwise the tile on the grid's x
     /// axis in groups of this many tiles, so a row tile's column blocks run
@@ -20,12 +22,32 @@ pub struct TiledExpertSchedule {
     pub tiles_per_grid_group: i32,
 }
 
+/// Gate and up at 64-row tiles for narrow/medium chunks (`1..63` average rows
+/// per expert, e.g. 128–1,536-token prompts and prefill tail chunks on a
+/// 256-expert / top-8 model, #3174). Four simdgroups (128 threads) match
+/// `kLoaderThreads = 128` without leaving extra simdgroups idle at K-step
+/// barriers. Measured on 4-bit 35B-A3B layers with `mlx-performance-profiler`
+/// against [`GATE_UP_SCHEDULE`] (`96`-row tiles), 0 mismatched bits:
+/// - 256 tokens (8 rows/expert): -8.4% wall / -8.4% GPU (12 of 12 rounds)
+/// - 512 tokens (16 rows/expert): -7.6% wall / -7.9% GPU (12 of 12 rounds)
+/// - 1,024 tokens (32 rows/expert): -3.9% wall / -3.6% GPU (12 of 12 wall)
+/// - 1,536 tokens (48 rows/expert): -2.9% wall / -2.7% GPU (11 of 12 wall)
+///
+/// At 2,048 tokens (64 rows/expert), `96`-row tiles win by 2.4% wall / 4.0% GPU.
+pub const NARROW_GATE_UP_SCHEDULE: TiledExpertSchedule = TiledExpertSchedule {
+    rows_per_tile: 64,
+    tiles_per_grid_group: 32,
+};
+
+/// Average sorted rows an expert at which [`GATE_UP_SCHEDULE`] (96-row tiles)
+/// replaces [`NARROW_GATE_UP_SCHEDULE`] (64-row tiles) (#3174).
+pub const MEDIUM_GATE_UP_AVERAGE_ROWS_PER_EXPERT: i32 = 64;
+
 /// Gate and up over a 2,048-token chunk of a 35B-A3B layer (64 rows an
-/// expert, K 2,048): 96-row tiles on the grid's x axis, the configuration
-/// oMLX's planner picks at 48-95 rows an expert and K of 1,024 or more.
-/// The served path uses this when the average rows an expert are below
-/// [`WIDE_GATE_UP_AVERAGE_ROWS_PER_EXPERT`]; at or above that band it uses
-/// [`WIDE_GATE_UP_SCHEDULE`].
+/// expert, K 2,048): 96-row tiles on the grid's x axis. The served path uses
+/// this for `[MEDIUM_GATE_UP_AVERAGE_ROWS_PER_EXPERT, WIDE_GATE_UP_AVERAGE_ROWS_PER_EXPERT)`;
+/// below that band it uses [`NARROW_GATE_UP_SCHEDULE`] and at or above
+/// [`WIDE_GATE_UP_AVERAGE_ROWS_PER_EXPERT`] it uses [`WIDE_GATE_UP_SCHEDULE`].
 pub const GATE_UP_SCHEDULE: TiledExpertSchedule = TiledExpertSchedule {
     rows_per_tile: 96,
     tiles_per_grid_group: 32,
@@ -59,6 +81,10 @@ pub const fn gate_up_schedule_for_average_rows_per_expert(
 ) -> TiledExpertSchedule {
     if average_rows_per_expert >= WIDE_GATE_UP_AVERAGE_ROWS_PER_EXPERT {
         WIDE_GATE_UP_SCHEDULE
+    } else if average_rows_per_expert > 0
+        && average_rows_per_expert < MEDIUM_GATE_UP_AVERAGE_ROWS_PER_EXPERT
+    {
+        NARROW_GATE_UP_SCHEDULE
     } else {
         GATE_UP_SCHEDULE
     }

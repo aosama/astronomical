@@ -22,7 +22,9 @@ use crate::sparse_experts::{
 };
 
 const PROOF_HIDDEN_WIDTH: i32 = 512;
-const PROOF_INTERMEDIATE_WIDTH: i32 = 128;
+// 256 exercises `FAST_S = 1` (main K-loop) for 8-bit group-128 shared down in
+// the startup GPU proof rather than degenerating to tail-only `K - BLOCK == 0`.
+const PROOF_INTERMEDIATE_WIDTH: i32 = 256;
 const PROOF_EXPERT_COUNT: i32 = 128;
 const PROOF_TOP_K: i32 = 8;
 
@@ -93,7 +95,23 @@ pub(super) fn build_synthetic_moe_layer_for_tests(
     ),
     MlxRuntimeError,
 > {
-    let synthetic = build_synthetic_moe_layer(runtime)?;
+    build_synthetic_moe_layer_with_intermediate_width_for_tests(runtime, PROOF_INTERMEDIATE_WIDTH)
+}
+
+#[cfg(test)]
+pub(super) fn build_synthetic_moe_layer_with_intermediate_width_for_tests(
+    runtime: &MlxRuntime,
+    intermediate_width: i32,
+) -> Result<
+    (
+        Qwen3_5MoEFeedForwardWeights,
+        Qwen3_5AffineWeights,
+        Qwen3_5AffineWeights,
+        Qwen3_5AffineWeights,
+    ),
+    MlxRuntimeError,
+> {
+    let synthetic = build_synthetic_moe_layer_with_intermediate_width(runtime, intermediate_width)?;
     Ok((
         synthetic.moe_weights,
         synthetic.routed_gate,
@@ -103,13 +121,20 @@ pub(super) fn build_synthetic_moe_layer_for_tests(
 }
 
 fn build_synthetic_moe_layer(runtime: &MlxRuntime) -> Result<SyntheticMoeLayer, MlxRuntimeError> {
+    build_synthetic_moe_layer_with_intermediate_width(runtime, PROOF_INTERMEDIATE_WIDTH)
+}
+
+fn build_synthetic_moe_layer_with_intermediate_width(
+    runtime: &MlxRuntime,
+    intermediate_width: i32,
+) -> Result<SyntheticMoeLayer, MlxRuntimeError> {
     let router_weight =
         deterministic_bf16(runtime, &[PROOF_EXPERT_COUNT, PROOF_HIDDEN_WIDTH], 11, 0.25)?;
     let moe_weights = Qwen3_5MoEFeedForwardWeights {
         router_projection: Qwen3_5MoERouterGateWeights::Unquantized(router_weight),
         shared_expert_gate_projection: synthetic_quantized_2d(
             runtime,
-            PROOF_INTERMEDIATE_WIDTH,
+            intermediate_width,
             PROOF_HIDDEN_WIDTH,
             8,
             128,
@@ -117,7 +142,7 @@ fn build_synthetic_moe_layer(runtime: &MlxRuntime) -> Result<SyntheticMoeLayer, 
         )?,
         shared_expert_up_projection: synthetic_quantized_2d(
             runtime,
-            PROOF_INTERMEDIATE_WIDTH,
+            intermediate_width,
             PROOF_HIDDEN_WIDTH,
             8,
             128,
@@ -126,7 +151,7 @@ fn build_synthetic_moe_layer(runtime: &MlxRuntime) -> Result<SyntheticMoeLayer, 
         shared_expert_down_projection: synthetic_quantized_2d(
             runtime,
             PROOF_HIDDEN_WIDTH,
-            PROOF_INTERMEDIATE_WIDTH,
+            intermediate_width,
             8,
             128,
             53,
@@ -143,7 +168,7 @@ fn build_synthetic_moe_layer(runtime: &MlxRuntime) -> Result<SyntheticMoeLayer, 
     let routed_gate = synthetic_quantized_3d(
         runtime,
         PROOF_EXPERT_COUNT,
-        PROOF_INTERMEDIATE_WIDTH,
+        intermediate_width,
         PROOF_HIDDEN_WIDTH,
         4,
         64,
@@ -152,7 +177,7 @@ fn build_synthetic_moe_layer(runtime: &MlxRuntime) -> Result<SyntheticMoeLayer, 
     let routed_up = synthetic_quantized_3d(
         runtime,
         PROOF_EXPERT_COUNT,
-        PROOF_INTERMEDIATE_WIDTH,
+        intermediate_width,
         PROOF_HIDDEN_WIDTH,
         4,
         64,
@@ -162,7 +187,7 @@ fn build_synthetic_moe_layer(runtime: &MlxRuntime) -> Result<SyntheticMoeLayer, 
         runtime,
         PROOF_EXPERT_COUNT,
         PROOF_HIDDEN_WIDTH,
-        PROOF_INTERMEDIATE_WIDTH,
+        intermediate_width,
         4,
         64,
         163,

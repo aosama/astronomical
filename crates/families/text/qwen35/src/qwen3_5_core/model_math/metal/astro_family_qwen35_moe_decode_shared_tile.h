@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Shared-expert multi-row tiling helpers used by both `moe_decode_gate_up` and
-// `moe_decode_gate_up_topk`.
+// Shared-expert multi-row tiling helpers used by `moe_decode_gate_up`,
+// `moe_decode_gate_up_topk`, and `moe_decode_shared_down`.
 
 // Exact divisor of `row_count` in `{2, 3, 4}` used to tile shared-expert QMV
 // across multiple rows without exceeding the 4-row register budget (must match
@@ -11,6 +11,116 @@ constexpr int astro_shared_expert_row_tile(int row_count) {
         : ((row_count % 4 == 0) ? 4
         : ((row_count % 3 == 0) ? 3
         : ((row_count % 2 == 0) ? 2 : 1))));
+}
+
+template <typename T, int BITS, int W_BYTES, int VPT, int NA, int NB, int RM>
+inline void astro_qmv_step_multi_m(
+    const device uint8_t* wa, const device T* sa, const device T* ba,
+    const device uint8_t* wb, const device T* sb, const device T* bb,
+    int in_vec_size_w, int in_vec_size_g,
+    const thread float x_thread[RM][VPT], const thread float x_sum[RM],
+    int count, thread float result[RM][NA + NB]
+) {
+    #pragma unroll
+    for (int row = 0; row < NA + NB; ++row) {
+        const bool is_a = row < NA;
+        const int r = is_a ? row : row - NA;
+        const device uint8_t* wl = (is_a ? wa : wb) + r * in_vec_size_w;
+        uint8_t w_reg[W_BYTES];
+        #pragma unroll
+        for (int bi = 0; bi < W_BYTES; ++bi) {
+            w_reg[bi] = wl[bi];
+        }
+        const float s = float((is_a ? sa : sb)[r * in_vec_size_g]);
+        const float b = float((is_a ? ba : bb)[r * in_vec_size_g]);
+        #pragma unroll
+        for (int m = 0; m < RM; ++m) {
+            result[m][row] += astro_qdot_cached_bytes<BITS>(w_reg, x_thread[m], s, b, x_sum[m], count);
+        }
+    }
+}
+
+// Multi-row shared-expert QMV with compile-time input row stride `X_STRIDE`,
+// reusing every DRAM weight/scale/bias load across all `RM` verify rows
+// (`RM = 2..4`), bit-identical to per-row `astro_qmv_rows` while cutting
+// shared-expert DRAM reads by `RM`x with all accumulators kept in registers
+// (issues #3092, #3174).
+template <typename T, int BITS, int GS, int FAST, int K, int X_STRIDE, int NA, int NB, int RM>
+METAL_FUNC void astro_qmv_rows_multi_m_strided(
+    const device uint8_t* wa, const device T* sa, const device T* ba, size_t row_a,
+    const device uint8_t* wb, const device T* sb, const device T* bb, size_t row_b,
+    const device T* x_base, uint simd_lid, thread float result[RM][NA + NB]
+) {
+    constexpr int PF = astro_pack_factor<BITS>();
+    constexpr int BP = astro_bytes_per_pack<BITS>();
+    constexpr int PPT = astro_packs_per_thread<BITS, FAST>();
+    constexpr int VPT = PF * PPT;
+    constexpr int W_BYTES = PPT * BP;
+    constexpr int BLOCK = VPT * 32;
+    constexpr int SCALE_STEP = GS / VPT;
+    constexpr int in_vec_size_w = K * BP / PF;
+    constexpr int in_vec_size_g = K / GS;
+    const int lane_w = int(simd_lid) * W_BYTES;
+    const int lane_g = int(simd_lid) / SCALE_STEP;
+    wa += row_a * size_t(in_vec_size_w) + lane_w;
+    sa += row_a * size_t(in_vec_size_g) + lane_g;
+    ba += row_a * size_t(in_vec_size_g) + lane_g;
+    wb += row_b * size_t(in_vec_size_w) + lane_w;
+    sb += row_b * size_t(in_vec_size_g) + lane_g;
+    bb += row_b * size_t(in_vec_size_g) + lane_g;
+    const int x_lane_offset = int(simd_lid) * VPT;
+    float x_thread[RM][VPT];
+    float x_sum[RM];
+    #pragma unroll
+    for (int m = 0; m < RM; ++m) {
+        #pragma unroll
+        for (int row = 0; row < NA + NB; ++row) {
+            result[m][row] = 0.0f;
+        }
+    }
+    int k = 0;
+    for (; k < (FAST ? K : K - BLOCK); k += BLOCK) {
+        #pragma unroll
+        for (int m = 0; m < RM; ++m) {
+            x_sum[m] = astro_qmv_load_vector<T, BITS, VPT>(
+                x_base + size_t(m) * size_t(X_STRIDE) + size_t(k + x_lane_offset), x_thread[m]);
+        }
+        astro_qmv_step_multi_m<T, BITS, W_BYTES, VPT, NA, NB, RM>(
+            wa, sa, ba, wb, sb, bb, in_vec_size_w, in_vec_size_g, x_thread, x_sum, VPT, result);
+        wa += BLOCK * BP / PF; wb += BLOCK * BP / PF;
+        sa += BLOCK / GS; ba += BLOCK / GS; sb += BLOCK / GS; bb += BLOCK / GS;
+    }
+    if constexpr (!FAST) {
+        const int remaining = clamp(int(K - k - x_lane_offset), 0, VPT);
+        if (remaining > 0) {
+            #pragma unroll
+            for (int m = 0; m < RM; ++m) {
+                x_sum[m] = astro_qmv_load_vector_safe<T, BITS, VPT>(
+                    x_base + size_t(m) * size_t(X_STRIDE) + size_t(k + x_lane_offset),
+                    x_thread[m], remaining);
+            }
+            astro_qmv_step_multi_m<T, BITS, W_BYTES, VPT, NA, NB, RM>(
+                wa, sa, ba, wb, sb, bb, in_vec_size_w, in_vec_size_g, x_thread, x_sum, remaining, result);
+        }
+    }
+    #pragma unroll
+    for (int m = 0; m < RM; ++m) {
+        #pragma unroll
+        for (int row = 0; row < NA + NB; ++row) {
+            result[m][row] = simd_sum(result[m][row]);
+        }
+    }
+}
+
+// Contiguous-row (`X_STRIDE == K`) specialization of `astro_qmv_rows_multi_m_strided`.
+template <typename T, int BITS, int GS, int FAST, int K, int NA, int NB, int RM>
+METAL_FUNC void astro_qmv_rows_multi_m(
+    const device uint8_t* wa, const device T* sa, const device T* ba, size_t row_a,
+    const device uint8_t* wb, const device T* sb, const device T* bb, size_t row_b,
+    const device T* x_base, uint simd_lid, thread float result[RM][NA + NB]
+) {
+    astro_qmv_rows_multi_m_strided<T, BITS, GS, FAST, K, K, NA, NB, RM>(
+        wa, sa, ba, row_a, wb, sb, bb, row_b, x_base, simd_lid, result);
 }
 
 template <typename T, int BITS_S, int GS_S, int FAST_S, int K, int NI, int NS, int TOPK, int M, int NSG, int RPS>

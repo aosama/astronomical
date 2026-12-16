@@ -1,6 +1,6 @@
-//! A dense target's one-token step attended through the row-exact kernel,
-//! so that a draft tree's rows, which the same kernel verifies in one pass,
-//! get the bits their one-token steps give (issue #2599).
+//! A target's one-token step attended through the row-exact kernel, so that a
+//! draft tree's rows, which the same kernel verifies in one pass, get the bits
+//! their one-token steps give (issues #2599 and #3174).
 //!
 //! MLX's attention changes kernels with the number of query rows, so a tree
 //! verified in one MLX call does not match the one-token step. Scoring the
@@ -12,18 +12,14 @@
 //! with position-keyed chunk widths (issue #2917), the dedicated zero-SRAM
 //! single-row path (`row_exact_one_row_attention`, issue #2651) beats MLX
 //! across measured context lengths (2,048 to 61,440 keys: 1.06x-1.28x faster)
-//! while remaining bit-equal to verified tree rows.
-//!
-//! A mixture-of-experts target keeps MLX's attention for its one-token
-//! step: its expert pass rounds a tree's rows differently already, so its
-//! drafted reply is held to rounding either way.
+//! while remaining bit-equal to verified tree rows on both dense and
+//! mixture-of-experts targets.
 
 use mlx_bridge::MlxArray;
 use text_generation::execution_error::TextExecutionError;
 
 use super::Qwen3_5ModelBase;
 use crate::astro_decoder_state_cache::FullAttentionKeyValueState;
-use crate::qwen3_5_core::configuration::Qwen3_5FeedForwardArchitecture;
 use crate::qwen3_5_core::model_math::decoder_layer_weights::Qwen3_5FullAttentionWeights;
 use crate::qwen3_5_core::model_math::row_exact_one_row_attention::{
     RowExactOneRowAttentionInputs, row_exact_one_row_attention, row_exact_one_row_attention_accepts,
@@ -31,14 +27,19 @@ use crate::qwen3_5_core::model_math::row_exact_one_row_attention::{
 
 impl Qwen3_5ModelBase {
     /// Whether this target attends row-exactly at every context length, for
-    /// its one-token steps and its trees alike: a dense target whose kernels
-    /// were enabled when its drafter bound. Both must take the same kernel
-    /// at the same positions, so a dense target has no context threshold.
+    /// its one-token steps and its trees alike: any non-Flash-Next target
+    /// (dense or sparse MoE) whose row-exact tree attention kernels were
+    /// enabled when its drafter bound (issue #3174). Flash-Next / Qwen 4
+    /// models route past-budget full-attention layers through sparse block
+    /// attention and compare short-context linear chains against MLX SDPA,
+    /// so they keep the `>= 2,048` threshold.
     pub(super) fn attends_row_exactly_at_every_position(&self) -> bool {
-        self.optional_accelerators
-            .row_exact_tree_attention_kernels
-            .is_some()
-            && self.config.feed_forward_architecture() == Qwen3_5FeedForwardArchitecture::Dense
+        should_attend_row_exactly_at_every_position(
+            self.optional_accelerators
+                .row_exact_tree_attention_kernels
+                .is_some(),
+            self.config.qwen4_exp_architecture().is_some(),
+        )
     }
 
     /// A forward's attention half once its keys and values are stored: a
@@ -142,5 +143,26 @@ impl Qwen3_5ModelBase {
             kernels,
             &kernel_inputs,
         )?))
+    }
+}
+
+/// Pure policy predicate for [`Qwen3_5ModelBase::attends_row_exactly_at_every_position`].
+const fn should_attend_row_exactly_at_every_position(
+    has_row_exact_kernels: bool,
+    is_qwen4_exp: bool,
+) -> bool {
+    has_row_exact_kernels && !is_qwen4_exp
+}
+
+#[cfg(test)]
+mod one_row_exact_attention_tests {
+    use super::should_attend_row_exactly_at_every_position;
+
+    #[test]
+    fn should_enable_row_exact_attention_for_dense_and_standard_moe_targets_only() {
+        assert!(should_attend_row_exactly_at_every_position(true, false));
+        assert!(!should_attend_row_exactly_at_every_position(true, true));
+        assert!(!should_attend_row_exactly_at_every_position(false, false));
+        assert!(!should_attend_row_exactly_at_every_position(false, true));
     }
 }
