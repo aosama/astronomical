@@ -81,6 +81,12 @@ impl NgramTableGeometry {
         shard_end - self.shard_first_rows[shard_index]
     }
 
+    /// First global row stored in `shard_index`, or `None` if out of bounds.
+    #[must_use]
+    pub fn shard_first_row(&self, shard_index: usize) -> Option<u64> {
+        self.shard_first_rows.get(shard_index).copied()
+    }
+
     /// The shard holding `row` and the row's index inside it, or `None` for
     /// a row past the table.
     #[must_use]

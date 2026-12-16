@@ -2,15 +2,15 @@
 // for Qwen 4 and Flash-Next sparse attention (issues #3068, #3101).
 //
 // Replaces MLX's full-row `argpartition_axis` sort over `[1, Q, B]` float32
-// scores with one threadgroup per query row (`TG = 1024` for small `Q <= 4`
-// decode/verify windows, `TG = 256` for wide `Q > 4` prefill chunks):
+// scores with one threadgroup per query row (`TG = 1024` for small `Q <= 8`
+// decode/verify windows, `TG = 256` for wide `Q > 8` prefill chunks):
 // - Parallel SIMD reverse prefix scan replaces the serial thread-0 bucket loop.
 // - Register-cached IEEE-754 order-preserving keys (`TG == 1024` and
 //   `B <= 16,384`, covering up to 65,536-token context) read `scores` once.
 // - Early exit skips Pass 2 (and Pass 1 when exact) whenever the pivot bucket
 //   count equals `remaining`.
-// - Warp-aggregated `simd_prefix_exclusive_sum` + `simd_sum` emit cuts
-//   threadgroup atomic contention by 32x.
+// - Zero-atomic 2-stage SIMD prefix scan emits `kept_blocks` in strictly
+//   ascending memory order (`idx_0 < idx_1 < ... < idx_{KEPT-1}`).
 //
 // @input scores float
 // @input block_count_input int32_t always-small
@@ -33,8 +33,8 @@
     const uint sg = simdgroup_index_in_threadgroup;
     const uint query_index = threadgroup_position_in_grid.y;
     const uint block_count = uint(block_count_input[0]);
-    const uint row_base = query_index * block_count;
-    const uint out_base = query_index * uint(KEPT);
+    const size_t row_base = size_t(query_index) * size_t(block_count);
+    const size_t out_base = size_t(query_index) * size_t(KEPT);
 
     threadgroup metal::atomic_uint hist[2048];
     threadgroup uint sg_totals[SIMD_GROUPS];
@@ -165,17 +165,24 @@
         }
     }
 
-    const uint gt_total = uint(KEPT) - remaining;
-    threadgroup metal::atomic_uint emit_gt;
-    threadgroup metal::atomic_uint emit_eq;
-    if (tid == 0u) {
-        metal::atomic_store_explicit(&emit_gt, 0u, metal::memory_order_relaxed);
-        metal::atomic_store_explicit(&emit_eq, 0u, metal::memory_order_relaxed);
-    }
-    threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+    // Emit the `KEPT` surviving block indices in strictly ascending index order
+    // using a single fused `(is_gt, is_eq)` 2-stage SIMD prefix scan per step
+    // (zero threadgroup atomics, deterministic tie-breaking, half the barriers,
+    // coalesced downstream `astro_decoder_state_cache` gathers, issue #3175).
+    threadgroup uint sg_gt_totals[SIMD_GROUPS];
+    threadgroup uint sg_gt_offsets[SIMD_GROUPS];
+    threadgroup uint sg_eq_totals[SIMD_GROUPS];
+    threadgroup uint sg_eq_offsets[SIMD_GROUPS];
+    threadgroup uint shared_step_gt_total;
+    threadgroup uint shared_step_eq_total;
 
+    uint eq_emitted = 0u;
+    uint out_emitted = 0u;
     const uint step_count = (block_count + TG_THREADS - 1u) / TG_THREADS;
     for (uint c = 0u; c < step_count; ++c) {
+        if (out_emitted >= uint(KEPT)) {
+            break;
+        }
         const uint idx = c * TG_THREADS + tid;
         bool is_gt = false;
         bool is_eq = false;
@@ -194,29 +201,43 @@
 
         const uint gt_rank = metal::simd_prefix_exclusive_sum(uint(is_gt));
         const uint gt_count = metal::simd_sum(uint(is_gt));
-        uint gt_base = 0u;
-        if (lane == 0u && gt_count > 0u) {
-            gt_base = metal::atomic_fetch_add_explicit(&emit_gt, gt_count, metal::memory_order_relaxed);
+        const uint eq_rank = metal::simd_prefix_exclusive_sum(uint(is_eq));
+        const uint eq_count = metal::simd_sum(uint(is_eq));
+        if (lane == 0u) {
+            sg_gt_totals[sg] = gt_count;
+            sg_eq_totals[sg] = eq_count;
         }
-        gt_base = metal::simd_broadcast_first(gt_base);
-        if (is_gt) {
-            const uint slot = gt_base + gt_rank;
-            if (slot < gt_total) {
+        threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+        if (sg == 0u) {
+            const uint gt_val = (lane < SIMD_GROUPS) ? sg_gt_totals[lane] : 0u;
+            const uint eq_val = (lane < SIMD_GROUPS) ? sg_eq_totals[lane] : 0u;
+            const uint gt_exc = metal::simd_prefix_exclusive_sum(gt_val);
+            const uint gt_tot = metal::simd_sum(gt_val);
+            const uint eq_exc = metal::simd_prefix_exclusive_sum(eq_val);
+            const uint eq_tot = metal::simd_sum(eq_val);
+            if (lane < SIMD_GROUPS) {
+                sg_gt_offsets[lane] = gt_exc;
+                sg_eq_offsets[lane] = eq_exc;
+            }
+            if (lane == 0u) {
+                shared_step_gt_total = gt_tot;
+                shared_step_eq_total = eq_tot;
+            }
+        }
+        threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+
+        const uint eq_budget = (remaining > eq_emitted) ? (remaining - eq_emitted) : 0u;
+        const uint gt_before = sg_gt_offsets[sg] + gt_rank;
+        const uint eq_before = sg_eq_offsets[sg] + eq_rank;
+        const bool keep = is_gt || (is_eq && (eq_before < eq_budget));
+        if (keep) {
+            // Every `is_eq` thread with `eq_before < eq_budget` is kept, so
+            // `min(eq_before, eq_budget)` is the exact kept tie count before `tid`.
+            const uint slot = out_emitted + gt_before + metal::min(eq_before, eq_budget);
+            if (slot < uint(KEPT)) {
                 kept_blocks[out_base + slot] = idx;
             }
         }
-
-        const uint eq_rank = metal::simd_prefix_exclusive_sum(uint(is_eq));
-        const uint eq_count = metal::simd_sum(uint(is_eq));
-        uint eq_base = 0u;
-        if (lane == 0u && eq_count > 0u) {
-            eq_base = metal::atomic_fetch_add_explicit(&emit_eq, eq_count, metal::memory_order_relaxed);
-        }
-        eq_base = metal::simd_broadcast_first(eq_base);
-        if (is_eq) {
-            const uint eq_slot = eq_base + eq_rank;
-            if (eq_slot < remaining) {
-                kept_blocks[out_base + gt_total + eq_slot] = idx;
-            }
-        }
+        eq_emitted += shared_step_eq_total;
+        out_emitted += shared_step_gt_total + metal::min(shared_step_eq_total, eq_budget);
     }

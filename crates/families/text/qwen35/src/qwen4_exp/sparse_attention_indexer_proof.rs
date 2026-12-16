@@ -17,31 +17,43 @@ pub(crate) fn prove_indexer_direct_kernel(
     runtime: &MlxRuntime,
     kernels: &SparseAttentionKernels,
 ) -> Result<bool, MlxRuntimeError> {
-    let queries = deterministic_proof_bf16(runtime, &[1, 4, 2, 64], 0.7)?;
-    let block_keys = deterministic_proof_bf16(runtime, &[1, 1, 12, 64], 1.3)?;
-    let complete_counts = runtime.array_from_i32(&[8, 10], &[2])?;
-    let inverse_sqrt_head_dimension = (64.0_f32).sqrt().recip();
-    let direct = kernels.indexer_block_scores_direct(
-        runtime,
-        &queries,
-        &block_keys,
-        &complete_counts,
-        12,
-        inverse_sqrt_head_dimension,
-    )?;
-    let inputs = PrefillIndexerBlockScoreInputs {
-        queries: &queries,
-        block_keys: &block_keys,
-        complete_counts: &complete_counts,
-        block_count: 12,
-        inverse_sqrt_head_dimension,
-    };
-    verify_indexer_scores_against_composed(
-        runtime,
-        direct,
-        &inputs,
-        "prove direct indexer block scores",
-    )
+    // Prove both single-tile `Q <= 4, D = 64` (`VEC_W = 2`) and multi-tile
+    // `Q = 7, D = 128` (`grid.z = 2`, partial tile `q >= NQ`, `VEC_W = 4`).
+    let cases: &[(i32, i32, i32, &[i32])] = &[
+        (2, 64, 12, &[8, 10]),
+        (7, 128, 24, &[10, 12, 14, 16, 18, 20, 22]),
+    ];
+    for &(query_count, head_dimension, block_count, complete_values) in cases {
+        let queries = deterministic_proof_bf16(runtime, &[1, 4, query_count, head_dimension], 0.7)?;
+        let block_keys =
+            deterministic_proof_bf16(runtime, &[1, 1, block_count, head_dimension], 1.3)?;
+        let complete_counts = runtime.array_from_i32(complete_values, &[query_count])?;
+        let inverse_sqrt_head_dimension = (head_dimension as f32).sqrt().recip();
+        let direct = kernels.indexer_block_scores_direct(
+            runtime,
+            &queries,
+            &block_keys,
+            &complete_counts,
+            block_count,
+            inverse_sqrt_head_dimension,
+        )?;
+        let inputs = PrefillIndexerBlockScoreInputs {
+            queries: &queries,
+            block_keys: &block_keys,
+            complete_counts: &complete_counts,
+            block_count,
+            inverse_sqrt_head_dimension,
+        };
+        if !verify_indexer_scores_against_composed(
+            runtime,
+            direct,
+            &inputs,
+            "prove direct indexer block scores",
+        )? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Verifies the M5 NAX fused prefill indexer block-scoring kernel against the

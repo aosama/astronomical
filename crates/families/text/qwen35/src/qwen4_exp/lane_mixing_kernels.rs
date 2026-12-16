@@ -5,7 +5,7 @@
 //! A Flash-Next or Qwen4 reply token evaluates thousands of small GPU
 //! primitives, and small element-wise chains pay fixed launch and intermediate
 //! bandwidth costs on both decode and prefill (`cargo measure
-//! primitive-dispatch-cost`). These nine kernels replace multi-primitive
+//! primitive-dispatch-cost`). These ten kernels replace multi-primitive
 //! chains with one launch each:
 //!
 //! - the mix gate, `silu(x / lanes)`: 5 primitives;
@@ -19,6 +19,7 @@
 //! - the float32 sigmoid output gate: 5 primitives and float32 intermediates;
 //! - the dilated depthwise conv1d + SiLU (`groups == channels`): replaces
 //!   MLX's general grouped `conv1d` fallback and SiLU launch;
+//! - the Layer-1 PLE n-gram lane gate + value broadcast (`#3175`): 10 primitives;
 //! - the sparse-attention indexer scorer and threadgroup-bitset mask builder.
 //!
 //! Each rounds to bfloat16 where the composed steps do, copying MLX's exact
@@ -72,6 +73,7 @@ pub struct LaneMixingKernels {
     dilated_depthwise_conv1d_silu: MlxMetalKernel,
     indexer_block_scores: MlxMetalKernel,
     sparse_attention_mask: MlxMetalKernel,
+    pub(crate) ngram_lane_gate: super::ngram_lane_gate_kernel::NgramLaneGateKernel,
     rms_norm_epsilon_bits: u32,
 }
 
@@ -105,6 +107,7 @@ impl LaneMixingKernels {
             dilated_depthwise_conv1d_silu,
             indexer_block_scores,
             sparse_attention_mask,
+            ngram_lane_gate: super::ngram_lane_gate_kernel::NgramLaneGateKernel::declare()?,
             rms_norm_epsilon_bits: rms_norm_epsilon.to_bits(),
         }))
     }

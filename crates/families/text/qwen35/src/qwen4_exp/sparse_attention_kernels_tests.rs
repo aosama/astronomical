@@ -81,18 +81,18 @@ fn should_return_none_when_sparse_attention_kernel_preconditions_fail() {
         .expect("dtype mismatch returns Ok(None)");
     assert!(rejected_dtype.is_none());
 
-    let too_many_queries = runtime.zeros(&[1, 4, 5, 64], MlxDtype::BFloat16).unwrap();
-    let five_counts = runtime.array_from_i32(&[4; 5], &[5]).unwrap();
+    let too_many_queries = runtime.zeros(&[1, 4, 9, 64], MlxDtype::BFloat16).unwrap();
+    let nine_counts = runtime.array_from_i32(&[4; 9], &[9]).unwrap();
     let rejected_q = kernels
         .indexer_block_scores_direct(
             &runtime,
             &too_many_queries,
             &bf16_keys,
-            &five_counts,
+            &nine_counts,
             8,
             0.125,
         )
-        .expect("Q > 4 returns Ok(None) so MLX GEMM handles wide queries");
+        .expect("Q > 8 returns Ok(None) so prefill NAX or MLX GEMM handles wide queries");
     assert!(rejected_q.is_none());
 
     let bad_sdpa = kernels
@@ -535,4 +535,78 @@ fn should_reject_zero_kv_heads_in_paged_sparse_sdpa_without_panicking() {
         )
         .expect("zero kv_heads must return Ok(None) rather than panicking");
     assert!(declined.is_none());
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_match_composed_indexer_scores_for_five_through_eight_queries_and_emit_ascending_topk() {
+    let runtime = test_runtime();
+    let kernels = SparseAttentionKernels::declare().expect("kernels declare");
+    let block_count = 64_i32;
+    let block_keys = deterministic_proof_bf16(&runtime, &[1, 1, block_count, 128], 1.3).unwrap();
+    let inv_sqrt_d = (128.0_f32).sqrt().recip();
+    for query_count in [5_i32, 6_i32, 7_i32, 8_i32] {
+        let queries = deterministic_proof_bf16(
+            &runtime,
+            &[1, 4, query_count, 128],
+            0.4 + query_count as f32,
+        )
+        .unwrap();
+        let complete_vec: Vec<i32> = (0..query_count)
+            .map(|q_index| (block_count - 4 + q_index).min(block_count))
+            .collect();
+        let complete_counts = runtime
+            .array_from_i32(&complete_vec, &[query_count])
+            .unwrap();
+        let direct = kernels
+            .indexer_block_scores_direct(
+                &runtime,
+                &queries,
+                &block_keys,
+                &complete_counts,
+                block_count,
+                inv_sqrt_d,
+            )
+            .expect("direct indexer launches")
+            .expect("Q=5..=8 accepted by direct indexer");
+        let q_f32 = runtime.astype(&queries, MlxDtype::Float32).unwrap();
+        let k_f32 = runtime.astype(&block_keys, MlxDtype::Float32).unwrap();
+        let kt_f32 = runtime.transpose_axes(&k_f32, &[0, 1, 3, 2]).unwrap();
+        let dots = runtime.matmul(&q_f32, &kt_f32).unwrap();
+        let zero = runtime.zeros(&[1], MlxDtype::Float32).unwrap();
+        let relu = runtime.maximum(&dots, &zero).unwrap();
+        let summed = runtime.sum_axis(&relu, 1, false).unwrap();
+        let scaled = runtime.multiply_scalar(&summed, inv_sqrt_d).unwrap();
+        let block_ids = runtime
+            .array_from_i32(&(0..block_count).collect::<Vec<_>>(), &[1, 1, block_count])
+            .unwrap();
+        let comp_col = runtime
+            .reshape(&complete_counts, &[1, query_count, 1])
+            .unwrap();
+        let valid = runtime.less(&block_ids, &comp_col).unwrap();
+        let neg_inf = runtime.array_from_f32(&[f32::NEG_INFINITY], &[1]).unwrap();
+        let reference = runtime.where_select(&valid, &scaled, &neg_inf).unwrap();
+        runtime.evaluate_arrays(&[&direct, &reference]).unwrap();
+        assert!(
+            float_arrays_agree(&direct, &reference, 1e-4).unwrap(),
+            "Q={query_count} direct indexer scores must match float32 reference"
+        );
+
+        let kept = kernels
+            .prefill
+            .topk_block_indices(&runtime, &direct, 16)
+            .expect("radix top-K runs")
+            .expect("radix top-K accepted");
+        let kept_i32 = runtime.astype(&kept, MlxDtype::Int32).unwrap();
+        runtime.evaluate_arrays(&[&kept_i32]).unwrap();
+        let kept_values = kept_i32.to_vec_i32().unwrap();
+        for q_index in 0..query_count as usize {
+            let row = &kept_values[q_index * 16..(q_index + 1) * 16];
+            assert!(
+                row.windows(2).all(|pair| pair[0] < pair[1]),
+                "Q={query_count} row={q_index} top-K indices must be strictly ascending: {row:?}"
+            );
+        }
+    }
 }

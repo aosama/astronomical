@@ -16,10 +16,67 @@ use crate::qwen3_5_core::model_math::decoder_layer_weights::{
 };
 use crate::qwen3_5_text::Qwen3_5MoEPagedExecutionMode;
 use crate::qwen3_5_text::model::streaming_model::Qwen3_5TextModel;
+use crate::qwen4_exp::hyper_connection::LaneRead;
 use crate::qwen4_exp::layer_weights::FlashNextLayerWeights;
 use crate::qwen4_exp::request_state::Qwen4ExpRequestState;
 use crate::{AstroDecoderStateCacheState, PerformanceAttribution};
 use text_generation::AstroSsdPromptCacheBoundaryCheckpointCollector;
+
+/// Deferred end-of-layer MoE residual write-back carried across a decoder
+/// layer boundary so the next layer's attention hyper-connection folds
+/// `lanes + block_output * write_back_weights` into `hc_decode_write_norm_down`
+/// instead of running a standalone `lane_mixing_write_back` launch (#3175).
+pub struct OwnedPendingLaneWriteBack {
+    pub block_output: MlxArray,
+    pub lane_read: LaneRead,
+}
+
+/// Multi-lane residual state carried between Flash-Next decoder layers: either
+/// already materialized as `lanes`, or holding an unapplied end-of-layer
+/// write-back without keeping stale `lanes` alive (#3175).
+pub enum FlashNextLaneState {
+    Materialized(MlxArray),
+    PendingWriteBack(OwnedPendingLaneWriteBack),
+}
+
+impl FlashNextLaneState {
+    /// Materializes any deferred write-back into `lanes`, returning the array directly
+    /// if already materialized.
+    pub fn into_materialized(
+        self,
+        model: &crate::qwen3_5_core::model::Qwen3_5ModelBase,
+    ) -> Result<MlxArray, TextExecutionError> {
+        match self {
+            Self::Materialized(lanes) => Ok(lanes),
+            Self::PendingWriteBack(pending) => {
+                model.write_back_to_lanes(&pending.block_output, &pending.lane_read)
+            }
+        }
+    }
+
+    /// Reads the attention block input from `self`, folding any deferred
+    /// write-back straight into `read_lanes_for_block_after_write_back`.
+    pub fn read_lanes_for_block(
+        self,
+        model: &crate::qwen3_5_core::model::Qwen3_5ModelBase,
+        norm_weight: &MlxArray,
+        connection: &crate::qwen4_exp::hyper_connection::HyperConnectionWeights,
+        architecture: &Qwen4ExpArchitecture,
+    ) -> Result<LaneRead, TextExecutionError> {
+        match self {
+            Self::PendingWriteBack(deferred) => model.read_lanes_for_block_after_write_back(
+                &deferred.block_output,
+                &deferred.lane_read,
+                norm_weight,
+                connection,
+                architecture,
+            ),
+            Self::Materialized(lanes) => {
+                model.read_lanes_for_block(&lanes, norm_weight, connection, architecture)
+            }
+        }
+    }
+}
 
 /// Where one layer forward runs and what it reads beyond its lanes.
 pub struct LaneMixingLayerInputs<'forward> {
@@ -34,6 +91,14 @@ pub struct LaneMixingLayerInputs<'forward> {
         Option<&'forward mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
 }
 
+pub(super) struct FlashNextLayerStep<'step> {
+    pub decoder_layer_weights: &'step Qwen3_5DecoderLayerWeights,
+    pub flash_next: &'step FlashNextLayerWeights,
+    pub layer_model_state: &'step mut AstroDecoderStateCacheState,
+    pub inputs: LaneMixingLayerInputs<'step>,
+    pub performance_attribution: &'step mut PerformanceAttribution,
+}
+
 impl Qwen3_5TextModel {
     /// `lanes` after one Flash-Next decoder layer.
     pub fn forward_flash_next_decoder_layer(
@@ -45,38 +110,62 @@ impl Qwen3_5TextModel {
         inputs: LaneMixingLayerInputs<'_>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
-        let token_count = inputs.token_count;
-        let layer_index = inputs.layer_index;
-        let paged_execution_mode = inputs.paged_execution_mode;
-        let feed_forward_read = self.prepare_flash_next_feed_forward_read(
-            lanes,
-            decoder_layer_weights,
-            flash_next,
-            layer_model_state,
-            inputs,
-            performance_attribution,
+        let pending = self.forward_flash_next_decoder_layer_deferring_write_back(
+            FlashNextLaneState::Materialized(lanes.retain()?),
+            FlashNextLayerStep {
+                decoder_layer_weights,
+                flash_next,
+                layer_model_state,
+                inputs,
+                performance_attribution,
+            },
         )?;
-        self.forward_flash_next_layer_feed_forward(
-            &feed_forward_read,
+        FlashNextLaneState::PendingWriteBack(pending).into_materialized(self)
+    }
+
+    /// Runs one Flash-Next decoder layer while folding an incoming
+    /// `FlashNextLaneState::PendingWriteBack` from the previous layer's MoE output
+    /// into this layer's attention hyper-connection and returning this layer's MoE
+    /// write-back deferred for the next layer (#3175).
+    pub(super) fn forward_flash_next_decoder_layer_deferring_write_back(
+        &self,
+        lane_state: FlashNextLaneState,
+        step: FlashNextLayerStep<'_>,
+    ) -> Result<OwnedPendingLaneWriteBack, TextExecutionError> {
+        let token_count = step.inputs.token_count;
+        let layer_index = step.inputs.layer_index;
+        let paged_execution_mode = step.inputs.paged_execution_mode;
+        let decoder_layer_weights = step.decoder_layer_weights;
+        let feed_forward_read = self.prepare_flash_next_feed_forward_read(
+            lane_state,
+            decoder_layer_weights,
+            step.flash_next,
+            step.layer_model_state,
+            step.inputs,
+            step.performance_attribution,
+        )?;
+        self.forward_flash_next_layer_feed_forward_deferring_write_back(
+            feed_forward_read,
             decoder_layer_weights,
             layer_index,
             token_count,
             paged_execution_mode,
-            performance_attribution,
+            step.performance_attribution,
         )
     }
 
     /// Runs the routed MoE feed-forward block on `feed_forward_read.block_input`
-    /// and writes the result back to all residual lanes.
-    pub(super) fn forward_flash_next_layer_feed_forward(
+    /// and returns its output paired with `feed_forward_read` so the caller can
+    /// fold the write-back into the next layer's hyper-connection (#3175).
+    pub(super) fn forward_flash_next_layer_feed_forward_deferring_write_back(
         &self,
-        feed_forward_read: &crate::qwen4_exp::hyper_connection::LaneRead,
+        feed_forward_read: LaneRead,
         decoder_layer_weights: &Qwen3_5DecoderLayerWeights,
         layer_index: usize,
         token_count: i32,
         paged_execution_mode: Qwen3_5MoEPagedExecutionMode,
         performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<MlxArray, TextExecutionError> {
+    ) -> Result<OwnedPendingLaneWriteBack, TextExecutionError> {
         let Qwen3_5DecoderFeedForwardWeights::MixtureOfExperts(expert_weights) =
             &decoder_layer_weights.mlp_weights
         else {
@@ -99,7 +188,10 @@ impl Qwen3_5TextModel {
             paged_execution_mode,
             performance_attribution,
         )?;
-        self.write_back_to_lanes(&feed_forward_output, feed_forward_read)
+        Ok(OwnedPendingLaneWriteBack {
+            block_output: feed_forward_output,
+            lane_read: feed_forward_read,
+        })
     }
 
     /// Runs only the attention + lane-mixing half of one Flash-Next decoder
@@ -114,7 +206,7 @@ impl Qwen3_5TextModel {
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
         let feed_forward_read = self.prepare_flash_next_feed_forward_read(
-            lanes,
+            FlashNextLaneState::Materialized(lanes.retain()?),
             decoder_layer_weights,
             flash_next,
             layer_model_state,
@@ -124,15 +216,16 @@ impl Qwen3_5TextModel {
         Ok(feed_forward_read.block_input)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn prepare_flash_next_feed_forward_read(
         &self,
-        lanes: &MlxArray,
+        lane_state: FlashNextLaneState,
         decoder_layer_weights: &Qwen3_5DecoderLayerWeights,
         flash_next: &FlashNextLayerWeights,
         layer_model_state: &mut AstroDecoderStateCacheState,
         mut inputs: LaneMixingLayerInputs<'_>,
         performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<crate::qwen4_exp::hyper_connection::LaneRead, TextExecutionError> {
+    ) -> Result<LaneRead, TextExecutionError> {
         let architecture =
             self.config
                 .qwen4_exp_architecture()
@@ -146,22 +239,13 @@ impl Qwen3_5TextModel {
                 .ok_or(TextExecutionError::InvalidInput {
                     description: "a Flash-Next layer needs the request's Flash-Next state",
                 })?;
-        let lane_connections = &flash_next.lane_connections;
-        let lanes = match &flash_next.ngram_layer {
-            Some(ngram_layer) => self.add_ngram_contribution(
-                lanes,
-                ngram_layer,
-                request_state,
-                &architecture,
-                inputs.boundary_checkpoint_collector.as_deref_mut(),
-            )?,
-            None => lanes.retain()?,
-        };
-        let attention_read = self.read_lanes_for_block(
-            &lanes,
-            &decoder_layer_weights.input_normalization_weight,
-            &lane_connections.attention,
+        let attention_read = self.read_attention_lanes_for_layer(
+            lane_state,
+            decoder_layer_weights,
+            flash_next,
+            request_state,
             &architecture,
+            inputs.boundary_checkpoint_collector.as_deref_mut(),
         )?;
         // DFlash `target_layer_ids` name 0-based HF layer outputs (`after layer L`).
         // On Flash-Next (Qwen 4), layer `L` outputs a 4-lane residual; the next
@@ -192,8 +276,42 @@ impl Qwen3_5TextModel {
             &attention_output,
             &attention_read,
             &decoder_layer_weights.post_attention_normalization_weight,
-            &lane_connections.feed_forward,
+            &flash_next.lane_connections.feed_forward,
             &architecture,
+        )
+    }
+
+    fn read_attention_lanes_for_layer(
+        &self,
+        lane_state: FlashNextLaneState,
+        decoder_layer_weights: &Qwen3_5DecoderLayerWeights,
+        flash_next: &FlashNextLayerWeights,
+        request_state: &mut Qwen4ExpRequestState,
+        architecture: &Qwen4ExpArchitecture,
+        boundary_checkpoint_collector: Option<&mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
+    ) -> Result<LaneRead, TextExecutionError> {
+        let attention_connection = &flash_next.lane_connections.attention;
+        let Some(ngram_layer) = &flash_next.ngram_layer else {
+            return lane_state.read_lanes_for_block(
+                self,
+                &decoder_layer_weights.input_normalization_weight,
+                attention_connection,
+                architecture,
+            );
+        };
+        let lanes_before_ngram = lane_state.into_materialized(self)?;
+        let lanes_after_ngram = self.add_ngram_contribution(
+            &lanes_before_ngram,
+            ngram_layer,
+            request_state,
+            architecture,
+            boundary_checkpoint_collector,
+        )?;
+        self.read_lanes_for_block(
+            &lanes_after_ngram,
+            &decoder_layer_weights.input_normalization_weight,
+            attention_connection,
+            architecture,
         )
     }
 

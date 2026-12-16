@@ -20,10 +20,6 @@ use super::persistence::{
 };
 use super::request_state::Qwen4ExpRequestState;
 
-/// Scores below this magnitude gate as if they were it, so the square root
-/// never sees zero; the reference's floor.
-const MINIMUM_GATE_MAGNITUDE: f32 = 1e-6;
-
 impl Qwen3_5ModelBase {
     /// `lanes` plus the n-gram layer's contribution for the forward's tokens.
     pub fn add_ngram_contribution(
@@ -172,7 +168,6 @@ impl Qwen3_5ModelBase {
         ngram_layer: &NgramLayerWeights,
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<MlxArray, TextExecutionError> {
-        let runtime = &self.runtime;
         let hidden_size = self.config.hidden_size() as i32;
         let epsilon = f32::from_bits(self.config.rms_norm_epsilon_bits());
         let lane_shape = [
@@ -193,26 +188,19 @@ impl Qwen3_5ModelBase {
             hidden_size,
             epsilon,
         )?;
-        let gates = self.ngram_lane_gates(&keys, &queries, &lane_shape)?;
-        let values = runtime.expand_dims(
-            &self.quantized_linear(embeddings, &ngram_layer.value_projection)?,
-            -2,
-        )?;
-        let gated = runtime.multiply(&gates, &values)?;
-        Ok(runtime.reshape(&gated, &lanes.shape())?)
+        let projected_values = self.quantized_linear(embeddings, &ngram_layer.value_projection)?;
+        self.apply_ngram_lane_gates_to_values(&keys, &queries, &projected_values, &lane_shape)
     }
 
-    /// Each lane's gate: its key's agreement with its state, as
-    /// `sigmoid(sign(s) * sqrt(max(|s|, floor)))` with `s = k·q / sqrt(d)`.
-    fn ngram_lane_gates(
+    fn apply_ngram_lane_gates_to_values(
         &self,
         keys: &MlxArray,
         queries: &MlxArray,
-        lane_shape: &[i32],
+        projected_values: &MlxArray,
+        lane_shape: &[i32; 4],
     ) -> Result<MlxArray, TextExecutionError> {
         let runtime = &self.runtime;
-        let hidden_size = lane_shape[3];
-        let scores = runtime.sum_axis(
+        let raw_scores = runtime.sum_axis(
             &runtime.multiply(
                 &runtime.reshape(keys, lane_shape)?,
                 &runtime.reshape(queries, lane_shape)?,
@@ -220,10 +208,28 @@ impl Qwen3_5ModelBase {
             -1,
             true,
         )?;
-        let scores = runtime.multiply_scalar(&scores, (hidden_size as f32).sqrt().recip())?;
-        let floor = runtime.full(&[], MINIMUM_GATE_MAGNITUDE, scores.dtype())?;
-        let root_magnitude = runtime.sqrt(&runtime.maximum(&runtime.abs(&scores)?, &floor)?)?;
-        Ok(runtime.sigmoid(&runtime.multiply(&runtime.sign(&scores)?, &root_magnitude)?)?)
+        let lane_count = lane_shape[2];
+        let hidden_size = lane_shape[3];
+        if let Some(lane_kernels) = self.optional_accelerators.lane_mixing_kernels.as_ref()
+            && let Some(fused_gated) = lane_kernels.ngram_lane_gate.gate_and_modulate(
+                runtime,
+                &raw_scores,
+                projected_values,
+                lane_count,
+                hidden_size,
+            )?
+        {
+            return Ok(fused_gated);
+        }
+        Ok(
+            super::ngram_lane_gate_kernel::composed_ngram_lane_gate_values(
+                runtime,
+                &raw_scores,
+                projected_values,
+                lane_count,
+                hidden_size,
+            )?,
+        )
     }
 
     /// `silu` of the depthwise dilated convolution over the normalized gated
