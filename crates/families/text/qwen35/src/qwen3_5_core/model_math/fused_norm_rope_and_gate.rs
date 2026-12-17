@@ -20,6 +20,9 @@ pub struct FusedNormRopeAndGateKernels {
     rms_norm_gated_output: MlxMetalKernel,
     qk_norm_rope_params: MlxArray,
     rms_norm_epsilon_param: MlxArray,
+    // Cached once at declaration so non-Metal callers degrade to `Ok(None)`
+    // without paying a per-layer FFI probe on the Apple Silicon hot path.
+    is_metal_available: bool,
 }
 
 impl FusedNormRopeAndGateKernels {
@@ -41,11 +44,13 @@ impl FusedNormRopeAndGateKernels {
             runtime.array_from_f32(&[rms_norm_epsilon, rope_base.log2()], &[2])?;
         let rms_norm_epsilon_param = runtime.array_from_f32(&[rms_norm_epsilon], &[1])?;
         runtime.evaluate_arrays(&[&qk_norm_rope_params, &rms_norm_epsilon_param])?;
+        let is_metal_available = mlx_bridge::metal_is_available().unwrap_or(false);
         Ok(Self {
             qk_norm_rope,
             rms_norm_gated_output,
             qk_norm_rope_params,
             rms_norm_epsilon_param,
+            is_metal_available,
         })
     }
 
@@ -55,6 +60,7 @@ impl FusedNormRopeAndGateKernels {
     /// `(BFloat16, Float32)` norm weights must promote to `Float32` to match
     /// `bound_weight_dtype_flow` and `astro_decoder_state_cache`, so this
     /// returns `Ok(None)` to let the composed fallback preserve promotion.
+    /// Also returns `Ok(None)` when Metal is unavailable (e.g. Linux CPU MLX).
     #[allow(clippy::too_many_arguments)]
     pub fn try_qk_norm_rope(
         &self,
@@ -68,6 +74,9 @@ impl FusedNormRopeAndGateKernels {
         rope_offset_tokens: i32,
         cast_back_to_input_dtype: bool,
     ) -> Result<Option<(MlxArray, MlxArray)>, MlxRuntimeError> {
+        if !self.is_metal_available {
+            return Ok(None);
+        }
         dispatch_fused_qk_norm_rope(
             runtime,
             &self.qk_norm_rope,
@@ -87,7 +96,8 @@ impl FusedNormRopeAndGateKernels {
     /// flat `[1, 1, H_V * D]` output on single-token decode. Multi-token inputs
     /// (`T > 1`) intentionally return `Ok(None)` so MLX's strided `rms_norm` +
     /// compiled gate avoids copying non-contiguous `output_gate` views; mixed
-    /// dtypes and ineligible shapes likewise return `Ok(None)`.
+    /// dtypes, ineligible shapes, and non-Metal backends (e.g. Linux CPU MLX)
+    /// likewise return `Ok(None)`.
     pub fn try_rms_norm_gated_output(
         &self,
         runtime: &MlxRuntime,
@@ -96,6 +106,9 @@ impl FusedNormRopeAndGateKernels {
         norm_weight: &MlxArray,
         uses_sigmoid_gate: bool,
     ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        if !self.is_metal_available {
+            return Ok(None);
+        }
         dispatch_fused_rms_norm_gated_output(
             runtime,
             &self.rms_norm_gated_output,

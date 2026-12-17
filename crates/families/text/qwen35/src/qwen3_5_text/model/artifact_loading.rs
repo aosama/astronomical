@@ -238,13 +238,17 @@ impl Qwen3_5Model {
             compiled_swiglu,
             compiled_elementwise_graphs,
         } = startup_kernels;
-        let fused_norm_rope_and_gate_kernels =
+        let fused_norm_rope_and_gate_kernels = if mlx_bridge::metal_is_available().unwrap_or(false)
+        {
             crate::qwen3_5_core::model_math::fused_norm_rope_and_gate::FusedNormRopeAndGateKernels::declare(
                 &runtime,
                 f32::from_bits(bound_sources.config.rms_norm_epsilon_bits()),
                 f32::from_bits(bound_sources.config.rope_theta_bits()),
             )
-            .ok();
+            .ok()
+        } else {
+            None
+        };
         Qwen3_5ModelBase {
             runtime,
             config: bound_sources.config,

@@ -66,6 +66,7 @@ fn split_to_paged_pool_and_tail(
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_match_contiguous_and_paged_quantized_sparse_block_sdpa_bit_for_bit() {
     let runtime = sparse_test_runtime();
     let quant_kernels = QuantizedKvAttentionKernels::declare().expect("declare quant");
