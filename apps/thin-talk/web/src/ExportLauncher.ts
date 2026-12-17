@@ -7,7 +7,7 @@ import type { BriefNotice } from "./BriefNotice";
 import type { SessionBridge } from "./SessionBridge";
 import type { TranscriptView } from "./TranscriptView";
 import { ASTRO_NAME } from "./astro/AstroPresentation";
-import type { ExportEnvironment, ExportFeature } from "./export/ExportEnvironment";
+import type { ExportableCanvasDocument, ExportEnvironment, ExportFeature } from "./export/ExportEnvironment";
 import type { ExportScope } from "./export/ExportOptions";
 
 /** Said when there is nothing finished to export yet, instead of a menu
@@ -28,6 +28,9 @@ export interface ExportLauncherTargets {
   readonly notice: BriefNotice;
   /** Draws a diagram's source again in the light theme, for paper. */
   readonly drawDiagramForPaper: (diagramSource: string) => Promise<string | null>;
+  /** Returns the currently open Markdown/Code canvas document, if any, so the
+   * toolbar Export button defaults to it while still offering the chat. */
+  readonly activeCanvasDocument?: () => ExportableCanvasDocument | null;
   /** Loads the export script; replaced in tests, where it is bundled in. */
   readonly loadExportFeature?: () => Promise<ExportFeature>;
 }
@@ -70,22 +73,29 @@ export class ExportLauncher {
     return exportableMessages(this.targets.transcript).length > 0;
   }
 
-  /** Opens the sheet on the chat on screen. An empty chat gets a short
-   * notice instead of a sheet with nothing in it. */
+  /** Opens the sheet on the chat (or active canvas document when invoked from
+   * the toolbar while a document is open). */
   public async open(scope: ExportScope): Promise<void> {
-    if (!this.hasExportableMessages) {
+    const activeCanvas = scope.kind === "wholeChat" ? this.targets.activeCanvasDocument?.() ?? null : null;
+    if (activeCanvas === null && !this.hasExportableMessages) {
       this.targets.notice.show(NOTHING_TO_EXPORT_NOTICE);
       return;
     }
     const exportFeature = await this.loadFeature();
-    exportFeature.open(this.environment(), scope);
+    const initialScope: ExportScope = activeCanvas !== null ? { kind: "canvasDocument" } : scope;
+    exportFeature.open(this.environment(), initialScope);
   }
 
-  /** Opens the existing export sheet (PDF, Word, HTML) for a single canvas
-   * document instead of the chat transcript. */
-  public async openDocument(title: string, renderedBody: HTMLElement): Promise<void> {
+  /** Opens the existing export sheet (PDF, Word, HTML) directly for a single
+   * canvas document, hiding the chat scope picker. */
+  public async openDocument(title: string, renderedBody: HTMLElement, kindLabel = "Document"): Promise<void> {
     const exportFeature = await this.loadFeature();
-    exportFeature.open(this.documentEnvironment(title, renderedBody), { kind: "oneAnswer", messageID: "canvas-document" });
+    exportFeature.open(this.documentEnvironment(title, renderedBody, kindLabel), { kind: "canvasDocument" });
+  }
+
+  /** Shows the standard saved-file notice (used by standalone HTML/SVG exports). */
+  public announceSaved(fileName: string): void {
+    this.targets.notice.show(`Saved “${fileName}”`);
   }
 
   private async loadFeature(): Promise<ExportFeature> {
@@ -110,6 +120,7 @@ export class ExportLauncher {
       conversationTitle: () => this.conversationTitle(),
       assistantName: () => (transcript.persona.isAstroShown ? ASTRO_NAME : null),
       exportableMessages: () => exportableMessages(transcript),
+      canvasDocument: () => this.targets.activeCanvasDocument?.() ?? null,
       loadPicture: (imageName) => bridge.loadGeneratedImage(imageName),
       drawDiagramForPaper: this.targets.drawDiagramForPaper,
       saveDocument: (saveRequest) => bridge.saveExport(saveRequest),
@@ -124,21 +135,18 @@ export class ExportLauncher {
     };
   }
 
-  private documentEnvironment(title: string, renderedBody: HTMLElement): ExportEnvironment {
+  private documentEnvironment(title: string, renderedBody: HTMLElement, kindLabel: string): ExportEnvironment {
     const baseEnvironment = this.environment();
     return {
       ...baseEnvironment,
+      isCanvasDocumentOnly: true,
       conversationTitle: () => title,
-      exportableMessages: () => [
-        {
-          messageID: "canvas-document",
-          isQuestion: false,
-          // Clone on every preview/save read because ExportContentBuilder mutates the subtree.
-          renderedBody: renderedBody.cloneNode(true) as HTMLElement,
-          generatedImageNames: [],
-          generatedImageDescriptions: new Map(),
-        },
-      ],
+      canvasDocument: () => ({
+        title,
+        kindLabel,
+        // Clone on every preview/save read because ExportContentBuilder mutates the subtree.
+        renderedBody: renderedBody.cloneNode(true) as HTMLElement,
+      }),
       pickMessages: () => Promise.resolve(null),
     };
   }

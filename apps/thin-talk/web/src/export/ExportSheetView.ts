@@ -11,10 +11,14 @@ import type { PaperSize } from "./PaperSize";
 export type ExportScopeKind = ExportScope["kind"];
 
 /** The three switches under "Include". */
-export type ExportToggle = "includesQuestions" | "includesPictures" | "includesAiNote";
+export type ExportToggle = "includesQuestions" | "includesPictures";
 
 /** What the sheet draws besides the options themselves. */
 export interface ExportSheetFacts {
+  readonly heading?: string;
+  readonly subtitle?: string;
+  readonly hideScopePicker?: boolean;
+  readonly canExportCanvasDocument?: boolean;
   readonly canExportOneAnswer: boolean;
   readonly hasQuestions: boolean;
   readonly hasPictures: boolean;
@@ -30,6 +34,7 @@ export interface ExportSheetCallbacks {
 }
 
 const SCOPE_LABELS: Readonly<Record<ExportScopeKind, string>> = {
+  canvasDocument: "This document",
   wholeChat: "Whole chat",
   oneAnswer: "This answer",
   pickedMessages: "Pick messages…",
@@ -38,7 +43,6 @@ const SCOPE_LABELS: Readonly<Record<ExportScopeKind, string>> = {
 const TOGGLE_LABELS: Readonly<Record<ExportToggle, string>> = {
   includesQuestions: "My questions",
   includesPictures: "Pictures",
-  includesAiNote: "A line saying an AI helped",
 };
 
 function makeElement<K extends keyof HTMLElementTagNameMap>(tagName: K, className: string, text?: string): HTMLElementTagNameMap[K] {
@@ -108,8 +112,15 @@ export function previewSidePixels(sideInches: number): number {
 export class ExportSheetView {
   private readonly sheetElement: HTMLElement;
   private readonly callbacks: ExportSheetCallbacks;
+  private readonly previewPaper: HTMLElement;
   private readonly previewRoot: ShadowRoot;
   private readonly pageCount: HTMLElement;
+  private readonly headingElement: HTMLElement;
+  private readonly subtitleElement: HTMLElement;
+  private readonly scopeLabelElement: HTMLElement;
+  private readonly scopeGroupElement: HTMLElement;
+  private readonly includeLabelElement: HTMLElement;
+  private readonly includeGroupElement: HTMLElement;
   private readonly scopeButtons = new Map<ExportScopeKind, HTMLButtonElement>();
   private readonly formatButtons = new Map<ExportFormat, HTMLButtonElement>();
   private readonly toggleRows = new Map<ExportToggle, { row: HTMLElement; checkbox: HTMLInputElement }>();
@@ -130,10 +141,22 @@ export class ExportSheetView {
     // and taller than Letter, and the box shows which one the file is for.
     previewPaper.style.width = `${previewSidePixels(paper.widthInches)}px`;
     previewPaper.style.height = `${previewSidePixels(paper.heightInches)}px`;
+    this.previewPaper = previewPaper;
     this.previewRoot = previewPaper.attachShadow({ mode: "open" });
     this.pageCount = makeElement("p", "export-sheet__pages");
     this.pageCount.dataset.testid = "export-page-count";
     previewColumn.append(previewPaper, this.pageCount);
+    this.headingElement = makeElement("h2", "export-sheet__title", "Export");
+    this.headingElement.id = "export-sheet-title";
+    this.headingElement.dataset.testid = "export-sheet-title";
+    this.sheetElement.setAttribute("aria-labelledby", this.headingElement.id);
+    this.subtitleElement = makeElement("p", "export-sheet__subtitle");
+    this.subtitleElement.dataset.testid = "export-sheet-subtitle";
+    this.subtitleElement.hidden = true;
+    this.scopeLabelElement = makeElement("p", "export-sheet__label", "What");
+    this.scopeGroupElement = this.scopeGroup();
+    this.includeLabelElement = makeElement("p", "export-sheet__label", "Include");
+    this.includeGroupElement = this.toggleGroup();
     this.status = makeElement("p", "export-sheet__status");
     this.status.setAttribute("role", "status");
     this.status.dataset.testid = "export-status";
@@ -146,21 +169,19 @@ export class ExportSheetView {
 
   private controlsColumn(): HTMLElement {
     const controls = makeElement("div", "export-sheet__controls");
-    const heading = makeElement("h2", "export-sheet__title", "Export");
-    heading.id = "export-sheet-title";
-    this.sheetElement.setAttribute("aria-labelledby", heading.id);
     const actions = makeElement("div", "export-sheet__actions");
     actions.append(this.cancelButton, this.saveButton);
     this.cancelButton.addEventListener("click", () => this.callbacks.cancel());
     this.saveButton.addEventListener("click", () => this.callbacks.save());
     controls.append(
-      heading,
-      makeElement("p", "export-sheet__label", "What"),
-      this.scopeGroup(),
+      this.headingElement,
+      this.subtitleElement,
+      this.scopeLabelElement,
+      this.scopeGroupElement,
       makeElement("p", "export-sheet__label", "As"),
       this.formatGroup(),
-      makeElement("p", "export-sheet__label", "Include"),
-      this.toggleGroup(),
+      this.includeLabelElement,
+      this.includeGroupElement,
       this.status,
       actions,
     );
@@ -235,6 +256,7 @@ export class ExportSheetView {
 
   public show(): void {
     this.sheetElement.hidden = false;
+    this.previewPaper.scrollTop = 0;
     this.setWindowBehindInert(true);
     this.saveButton.focus();
   }
@@ -249,9 +271,22 @@ export class ExportSheetView {
   }
 
   public render(options: ExportOptions, facts: ExportSheetFacts): void {
+    this.headingElement.textContent = facts.heading ?? "Export";
+    const subtitleText = facts.subtitle ?? "";
+    this.subtitleElement.textContent = subtitleText;
+    this.subtitleElement.hidden = subtitleText.length === 0;
+    const hideScope = facts.hideScopePicker === true;
+    this.scopeLabelElement.hidden = hideScope;
+    this.scopeGroupElement.hidden = hideScope;
     for (const [scopeKind, scopeButton] of this.scopeButtons) {
       scopeButton.setAttribute("aria-checked", String(options.scope.kind === scopeKind));
-      scopeButton.hidden = scopeKind === "oneAnswer" && !facts.canExportOneAnswer;
+      if (scopeKind === "oneAnswer") {
+        scopeButton.hidden = !facts.canExportOneAnswer;
+      } else if (scopeKind === "canvasDocument") {
+        scopeButton.hidden = facts.canExportCanvasDocument !== true;
+      } else {
+        scopeButton.hidden = false;
+      }
     }
     const pickedButton = this.scopeButtons.get("pickedMessages");
     if (pickedButton !== undefined) {
@@ -264,7 +299,9 @@ export class ExportSheetView {
     setTabStop(this.formatButtons.values());
     this.renderToggle("includesQuestions", options.includesQuestions, facts.hasQuestions);
     this.renderToggle("includesPictures", options.includesPictures, facts.hasPictures);
-    this.renderToggle("includesAiNote", options.includesAiNote, true);
+    const hideInclude = !facts.hasQuestions && !facts.hasPictures;
+    this.includeLabelElement.hidden = hideInclude;
+    this.includeGroupElement.hidden = hideInclude;
     this.saveButton.textContent = exportFormatOffer(options.format).saveLabel;
   }
 
@@ -280,6 +317,7 @@ export class ExportSheetView {
 
   public showPreview(previewMarkup: string, pageCountText: string): void {
     this.previewRoot.innerHTML = previewMarkup;
+    this.previewPaper.scrollTop = 0;
     this.pageCount.textContent = pageCountText;
   }
 

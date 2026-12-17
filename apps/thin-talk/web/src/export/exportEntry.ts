@@ -15,7 +15,7 @@ export function createExportFeature(): ExportFeature {
   return {
     open(environment: ExportEnvironment, scope: ExportScope): void {
       openSheet ??= new ExportSheet(environment);
-      openSheet.open(scope);
+      openSheet.open(scope, environment);
     },
   };
 }

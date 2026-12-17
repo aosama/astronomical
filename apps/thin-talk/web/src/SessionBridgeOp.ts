@@ -35,4 +35,12 @@ export enum SessionBridgeOp {
   SHOW_CONVERSATION_MENU = "showConversationMenu",
   /** Asks where to save an exported file and writes it there. */
   SAVE_EXPORT = "saveExport",
+  /** Runs one validated embedded-browser tool in the native side pane. */
+  USE_BROWSER_TOOL = "useBrowserTool",
+  /** Shows or hides the native side browser pane (without clearing its session). */
+  SET_BROWSER_PANE_OPEN = "setBrowserPaneOpen",
+  /** Registers an HTML or SVG artifact with the host and returns its sandbox URL. */
+  RENDER_ARTIFACT = "renderArtifact",
+  /** Downloads a YouTube video's public caption transcript natively. */
+  GET_YOUTUBE_TRANSCRIPT = "getYouTubeTranscript",
 }

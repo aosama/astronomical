@@ -13,6 +13,8 @@ export interface HostCommandHandlers {
   focusComposer(): void;
   openSettings(): void;
   toggleAstro(): void;
+  closeDocumentPane?(): void;
+  toggleDocumentPane?(): void;
   fillDraft(draftText: string): void;
   selectChatModel(modelID: string): void;
   setTitlebarInset(titlebarInsetPixels: number): void;
@@ -97,6 +99,12 @@ export class HostCommandRouter {
         return;
       case HostCommand.TOGGLE_ASTRO:
         this.handlers.toggleAstro();
+        return;
+      case HostCommand.CLOSE_DOCUMENT_PANE:
+        this.handlers.closeDocumentPane?.();
+        return;
+      case HostCommand.TOGGLE_DOCUMENT_PANE:
+        this.handlers.toggleDocumentPane?.();
         return;
     }
   }

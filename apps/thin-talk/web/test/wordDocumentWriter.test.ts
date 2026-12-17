@@ -14,7 +14,7 @@ const ONE_PIXEL_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAY
 function answerContent(answerHtml: string): ExportContent {
   const answerBody = document.createElement("div");
   answerBody.innerHTML = answerHtml;
-  return { title: "Mitosis explained", dateText: "November 10, 2026", entries: [{ isQuestion: false, body: answerBody }], aiNote: "Written with help from Astro, an AI on this Mac." };
+  return { title: "Mitosis explained", dateText: "November 10, 2026", entries: [{ isQuestion: false, body: answerBody }] };
 }
 
 async function wordFileParts(content: ExportContent, rasteriseDiagram: DiagramRasteriser, paper: PaperSize = LETTER_PAPER): Promise<Record<string, string>> {
@@ -50,7 +50,7 @@ test("should_write_a_word_file_with_real_headings_lists_tables_code_and_equation
   assert.match(documentXml, /<m:oMath>/, "the maths is one of Word's own equations");
   assert.match(documentXml, /<m:f>/);
   assert.match(documentXml, /print\(&quot;phase&quot;\)|print\("phase"\)/);
-  assert.match(documentXml, /Written with help from Astro/);
+  assert.doesNotMatch(documentXml, /Written with help/);
 });
 
 test("should_keep_headings_in_the_apps_ink_instead_of_words_blue", async () => {

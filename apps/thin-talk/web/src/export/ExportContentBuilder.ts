@@ -17,8 +17,6 @@ export interface ExportContent {
   readonly title: string;
   readonly dateText: string;
   readonly entries: readonly ExportEntry[];
-  /** The closing line saying an AI helped; null when the person left it out. */
-  readonly aiNote: string | null;
 }
 
 const UNTITLED_CONVERSATION_TITLE = "Conversation";
@@ -34,13 +32,12 @@ export function suggestedExportName(title: string): string {
   return safeName.length > 0 ? safeName : UNTITLED_CONVERSATION_TITLE;
 }
 
-export function aiNoteText(assistantName: string | null): string {
-  return assistantName !== null ? `Written with help from ${assistantName}, an AI on this Mac.` : "Written with help from an AI on this Mac.";
-}
-
 /** The messages a scope covers, in conversation order. One answer brings the
  * question right before it, so "My questions" has something to show or hide. */
 export function messagesInScope(messages: readonly ExportableMessage[], scope: ExportScope): ExportableMessage[] {
+  if (scope.kind === "canvasDocument") {
+    return [];
+  }
   if (scope.kind === "wholeChat") {
     return [...messages];
   }
@@ -90,7 +87,7 @@ function standsAsOneAnswer(scope: ExportScope, entries: readonly ExportEntry[]):
   return entries.filter((entry) => !entry.isQuestion).length === 1;
 }
 
-type ContentSource = Pick<ExportEnvironment, "conversationTitle" | "assistantName" | "exportableMessages" | "loadPicture" | "drawDiagramForPaper">;
+type ContentSource = Pick<ExportEnvironment, "conversationTitle" | "exportableMessages" | "canvasDocument" | "loadPicture" | "drawDiagramForPaper">;
 
 /**
  * Builds the document a person asked for from the conversation on screen.
@@ -113,6 +110,9 @@ export class ExportContentBuilder {
   }
 
   public async build(options: ExportOptions): Promise<ExportContent> {
+    if (options.scope.kind === "canvasDocument") {
+      return this.buildCanvasDocument(options);
+    }
     const scopedMessages = messagesInScope(this.source.exportableMessages(), options.scope);
     const includedMessages = scopedMessages.filter((message) => options.includesQuestions || !message.isQuestion);
     const entries: ExportEntry[] = [];
@@ -132,7 +132,37 @@ export class ExportContentBuilder {
       title: title.length > 0 ? title : UNTITLED_CONVERSATION_TITLE,
       dateText: new Intl.DateTimeFormat(undefined, { dateStyle: "long" }).format(this.currentDate()),
       entries,
-      aiNote: options.includesAiNote ? aiNoteText(this.source.assistantName()) : null,
+    };
+  }
+
+  private async buildCanvasDocument(options: ExportOptions): Promise<ExportContent> {
+    const canvasDocument = this.source.canvasDocument?.() ?? null;
+    const entries: ExportEntry[] = [];
+    let title = canvasDocument?.title.trim() ?? "";
+    if (canvasDocument !== null) {
+      const clonedBody = canvasDocument.renderedBody.cloneNode(true) as HTMLElement;
+      await this.redrawDiagramsForPaper(clonedBody);
+      await this.inlineGeneratedImages(clonedBody);
+      const body = cleanExportBody(clonedBody, this.isDarkAppearance);
+      if ((body.textContent ?? "").trim().length > 0 || body.querySelector("img, svg, math") !== null) {
+        entries.push({ isQuestion: false, body });
+      }
+      // Drop a redundant opening heading that repeats the document's own title.
+      const openingElement = entries[0]?.body.firstElementChild ?? null;
+      if (openingElement !== null && /^H[1-3]$/.test(openingElement.tagName)) {
+        const headingText = (openingElement.textContent ?? "").trim();
+        if (headingText.length > 0 && headingText.toLowerCase() === title.toLowerCase()) {
+          openingElement.remove();
+        } else if (title.length === 0 && headingText.length > 0) {
+          title = headingText;
+          openingElement.remove();
+        }
+      }
+    }
+    return {
+      title: title.length > 0 ? title : "Document",
+      dateText: new Intl.DateTimeFormat(undefined, { dateStyle: "long" }).format(this.currentDate()),
+      entries,
     };
   }
 
@@ -173,6 +203,21 @@ export class ExportContentBuilder {
       pictureFigures.push(pictureFigure);
     }
     body.prepend(...pictureFigures);
+  }
+
+  private async inlineGeneratedImages(renderedBody: HTMLElement): Promise<void> {
+    const prefix = "thintalk-asset://generated/";
+    for (const imageElement of [...renderedBody.querySelectorAll<HTMLImageElement>("img[src]")]) {
+      const source = imageElement.getAttribute("src") ?? "";
+      if (!source.startsWith(prefix)) {
+        continue;
+      }
+      const imageName = source.slice(prefix.length);
+      const pictureData = await this.loadPictureOnce(imageName);
+      if (pictureData !== null) {
+        imageElement.setAttribute("src", `data:${pictureData.mimeType};base64,${pictureData.base64}`);
+      }
+    }
   }
 
   private loadPictureOnce(imageName: string): Promise<ExportPictureData | null> {

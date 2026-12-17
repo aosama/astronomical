@@ -63,6 +63,14 @@
       case "saveAstroProfile" /* SAVE_ASTRO_PROFILE */:
         adapter.saveAstroProfile(payload);
         return null;
+      case "useBrowserTool" /* USE_BROWSER_TOOL */:
+        return { outcome: "unavailable", reason: "the side browser is only available in the macOS app" };
+      case "setBrowserPaneOpen" /* SET_BROWSER_PANE_OPEN */:
+        return null;
+      case "renderArtifact" /* RENDER_ARTIFACT */:
+        return { url: "" };
+      case "getYouTubeTranscript" /* GET_YOUTUBE_TRANSCRIPT */:
+        return { outcome: "unavailable", reason: "YouTube transcripts are only available in the macOS app" };
       default:
         throw new SessionBridgeError(`host does not know op "${op}"`);
     }

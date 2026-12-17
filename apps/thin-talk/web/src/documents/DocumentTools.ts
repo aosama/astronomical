@@ -1,6 +1,6 @@
 import type { ConversationTool, ToolOutput } from "../ConversationTool";
 import type { DocumentStore } from "./DocumentStore";
-import { countDocumentWords } from "./CanvasDocument";
+import { CANVAS_DOCUMENT_KINDS, countDocumentWords, normalizeDocumentLanguage, parseDocumentKind } from "./CanvasDocument";
 import type { CanvasDocument } from "./CanvasDocument";
 
 export const CREATE_DOCUMENT_TOOL_NAME = "create_document";
@@ -36,7 +36,8 @@ function optionalString(toolArguments: Record<string, unknown>, fieldName: strin
 
 function formatDocumentSummary(canvasDocument: CanvasDocument, verb: string): string {
   const wordCount = countDocumentWords(canvasDocument.content);
-  return `${verb} "${canvasDocument.title}" (id: ${canvasDocument.id}, version ${canvasDocument.version}, ${wordCount} words). It is now open in the side document pane.`;
+  const kindLabel = canvasDocument.kind === "markdown" ? "document" : `${canvasDocument.kind} artifact`;
+  return `${verb} ${kindLabel} "${canvasDocument.title}" (id: ${canvasDocument.id}, version ${canvasDocument.version}, ${wordCount} words). It is now open in the side canvas pane.`;
 }
 
 function createDocumentTool(documentStore: DocumentStore): ConversationTool {
@@ -44,12 +45,14 @@ function createDocumentTool(documentStore: DocumentStore): ConversationTool {
     name: CREATE_DOCUMENT_TOOL_NAME,
     label: "Write document",
     description:
-      "Create a new long-form Markdown document and open it in the side pane. Use this for reports, essays, plans, specs, letters, guides, or substantial drafts instead of putting the whole text in chat.",
+      "Create a new artifact or long-form document and open it in the side pane. Use `markdown` for reports, essays, plans, specs, or guides; `html` for self-contained interactive HTML/CSS/JS widgets or charts (rendered in an isolated offline sandbox); `svg` for vector graphics/diagrams; `code` for standalone source files.",
     parameters: {
       type: "object",
       properties: {
-        title: { type: "string", description: "Short, clear title for the document." },
-        content: { type: "string", description: "Full Markdown body of the document." },
+        title: { type: "string", description: "Short, clear title for the document or artifact." },
+        content: { type: "string", description: "Full body (Markdown, HTML, SVG, or source code)." },
+        kind: { type: "string", enum: [...CANVAS_DOCUMENT_KINDS], description: "Content kind (default markdown)." },
+        language: { type: "string", description: "Programming language when kind is code (e.g. python, typescript, rust)." },
       },
       required: ["title", "content"],
       additionalProperties: false,
@@ -58,9 +61,11 @@ function createDocumentTool(documentStore: DocumentStore): ConversationTool {
       ensureNotAborted(signal);
       const title = requireString(toolArguments, "title");
       const content = requireString(toolArguments, "content");
-      const createdDocument = documentStore.createDocument(title, content, "assistant");
+      const kind = parseDocumentKind(optionalString(toolArguments, "kind"));
+      const language = normalizeDocumentLanguage(optionalString(toolArguments, "language"));
+      const createdDocument = documentStore.createDocument(title, content, "assistant", kind, language);
       return {
-        text: formatDocumentSummary(createdDocument, "Created document"),
+        text: formatDocumentSummary(createdDocument, "Created"),
         documentID: createdDocument.id,
         documentTitle: createdDocument.title,
       };
@@ -79,7 +84,9 @@ function updateDocumentTool(documentStore: DocumentStore): ConversationTool {
       properties: {
         document_id: { type: "string", description: "The id of the document to update." },
         title: { type: "string", description: "Optional replacement title." },
-        content: { type: "string", description: "Optional full replacement Markdown content. Cannot be combined with old_text/new_text." },
+        content: { type: "string", description: "Optional full replacement content. Cannot be combined with old_text/new_text." },
+        kind: { type: "string", enum: [...CANVAS_DOCUMENT_KINDS], description: "Optional replacement kind." },
+        language: { type: "string", description: "Optional replacement language when kind is code." },
         old_text: { type: "string", description: "Exact unique text to replace. Must be paired with new_text." },
         new_text: { type: "string", description: "Replacement text for old_text." },
       },
@@ -91,18 +98,24 @@ function updateDocumentTool(documentStore: DocumentStore): ConversationTool {
       const documentID = requireString(toolArguments, "document_id");
       const title = optionalString(toolArguments, "title");
       const content = optionalString(toolArguments, "content");
+      const rawKind = optionalString(toolArguments, "kind");
+      const kind = rawKind !== undefined ? parseDocumentKind(rawKind) : undefined;
+      const rawLanguage = optionalString(toolArguments, "language");
+      const language = rawLanguage !== undefined ? normalizeDocumentLanguage(rawLanguage) : undefined;
       const oldText = optionalString(toolArguments, "old_text");
       const newText = optionalString(toolArguments, "new_text");
       const updatedDocument = documentStore.updateDocument({
         documentID,
         title,
         content,
+        kind,
+        language,
         oldText,
         newText,
         editedBy: "assistant",
       });
       return {
-        text: formatDocumentSummary(updatedDocument, "Updated document"),
+        text: formatDocumentSummary(updatedDocument, "Updated"),
         documentID: updatedDocument.id,
         documentTitle: updatedDocument.title,
       };
@@ -135,6 +148,7 @@ function readDocumentTool(documentStore: DocumentStore): ConversationTool {
       return [
         `Title: ${foundDocument.title}`,
         `ID: ${foundDocument.id}`,
+        `Kind: ${foundDocument.kind}${foundDocument.language ? ` (${foundDocument.language})` : ""}`,
         `Version: ${foundDocument.version} (last edited by ${editorLabel})`,
         "",
         foundDocument.content,

@@ -38,7 +38,6 @@ th { background: #f1f0ec; }
 li.export-task { list-style: none; }
 blockquote { color: #4a4843; border-left: 3px solid #c9c6bf; margin: 8pt 0; padding-left: 10pt; }
 a { color: #5a33b8; }
-p.export-note { color: #6a6761; font-size: 9pt; margin-top: 24pt; }
 `;
 
 /** WebKit lays a printed page out 1.25 times wider than the paper's text
@@ -78,7 +77,6 @@ img { max-width: 100%; height: auto; }
 .export-diagram svg { max-width: 100%; max-height: 4.8in; width: auto; height: auto; }
 .export-diagram--dark { background: #1f1f1d; padding: 10pt; border-radius: 4pt; }
 math[display="block"] { margin: 8pt 0; }
-p.export-note { border-top: 1px solid #c9c6bf; padding-top: 6pt; }
 `;
 
 /** A saved page may be opened anywhere, so it is told to load nothing but
@@ -99,7 +97,6 @@ function plainBodyMarkup(body: HTMLElement): string {
 }
 
 function articleHtml(content: ExportContent, bodyMarkup: EntryBodyMarkup): string {
-  const noteHtml = content.aiNote !== null ? `<p class="export-note">${escapeExportText(content.aiNote)}</p>` : "";
   let entriesHtml = "";
   for (const entry of content.entries) {
     entriesHtml += `<div class="${entryClass(entry)}">${bodyMarkup(entry.body)}</div>`;
@@ -109,7 +106,6 @@ function articleHtml(content: ExportContent, bodyMarkup: EntryBodyMarkup): strin
     `<h1 class="export-title">${escapeExportText(content.title)}</h1>` +
     `<p class="export-date">${escapeExportText(content.dateText)}</p>` +
     entriesHtml +
-    noteHtml +
     `</article>`
   );
 }

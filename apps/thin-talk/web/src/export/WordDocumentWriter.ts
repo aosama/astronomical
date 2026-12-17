@@ -79,10 +79,8 @@ export async function writeWordDocument(content: ExportContent, rasteriseDiagram
   const wordContent = htmlToContent(article.innerHTML, { stylesheet: SHARED_EXPORT_RULES });
   const wordDocument = new Document({
     title: content.title,
-    // Nothing about the person or the Mac goes into the file's properties: a
-    // document handed in is read by others.
+    // Keep personal/Mac info out of Word core properties (docx defaults to "Un-named").
     creator: "Astronomical",
-    description: content.aiNote ?? "",
     styles: {
       default: {
         document: { run: { color: INK_COLOUR, size: 22, font: BODY_FONT } },

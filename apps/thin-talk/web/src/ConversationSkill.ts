@@ -33,6 +33,7 @@ const SKILL_BY_TOOL_NAME: Readonly<Record<string, ConversationSkill>> = {
   // their calls, which keep the skill they showed when they were made.
   describe_image: ConversationSkill.LOOK,
   read_file: ConversationSkill.READ,
+  get_youtube_transcript: ConversationSkill.READ,
 };
 
 /** Display maths ($$…$$, \[…\]) or inline \(…\) in the answer. A lone dollar

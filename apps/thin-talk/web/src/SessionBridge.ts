@@ -10,6 +10,14 @@ import { parseConversationSkill } from "./ConversationSkill";
 import { isGeneratedImageName } from "./ToolStep";
 import type { ExportSaveOutcome, ExportSaveRequest } from "./export/ExportEnvironment";
 
+/** Result of storing a generated image on the host. */
+export interface StoredGeneratedImage {
+  readonly imageName: string;
+  /** Real file path on disk in non-sandboxed builds so the agent never has to
+   * search the filesystem for an image it just generated; null when sandboxed. */
+  readonly filePath: string | null;
+}
+
 interface PendingSessionCall {
   resolve: (payload: unknown) => void;
   reject: (error: Error) => void;
@@ -107,17 +115,20 @@ export class SessionBridge {
   }
 
   /** Hands a generated image (base64 PNG or JPEG) to the host to keep, and
-   * returns the stored name the conversation records and loads it by. */
-  public storeGeneratedImage(base64Image: string): Promise<string> {
+   * returns the stored name (plus the file path when running unsandboxed). */
+  public storeGeneratedImage(base64Image: string): Promise<StoredGeneratedImage> {
     return this.call(SessionBridgeOp.STORE_GENERATED_IMAGE, { base64: base64Image }, STORE_IMAGE_TIMEOUT_MILLISECONDS).then(
       (payload) => {
-        const imageName = typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>)["imageName"] : null;
+        const record = typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>) : null;
+        const imageName = record?.["imageName"];
         // A name the transcript would refuse to show must fail the tool here,
         // or the model is told the image was shown when it was not.
         if (typeof imageName !== "string" || !isGeneratedImageName(imageName)) {
           throw new Error("the host did not return a usable stored image name");
         }
-        return imageName;
+        const rawPath = record?.["filePath"];
+        const filePath = typeof rawPath === "string" && rawPath.length > 0 ? rawPath : null;
+        return { imageName, filePath };
       },
     );
   }
@@ -156,6 +167,48 @@ export class SessionBridge {
       SessionBridgeOp.USE_WORK_FOLDER_TOOL,
       { toolName, arguments: toolArguments, conversationID },
       WORK_FOLDER_TOOL_TIMEOUT_MILLISECONDS,
+      signal,
+    );
+    return SessionBridge.textFieldsOf(hostAnswer);
+  }
+
+  /** One use of an embedded-browser tool in the native side pane. Stopping the
+   * turn cancels the active navigation. */
+  public async useBrowserTool(
+    toolName: string,
+    toolArguments: Record<string, unknown>,
+    conversationID: string,
+    signal: AbortSignal,
+  ): Promise<Record<string, string>> {
+    const hostAnswer = await this.cancellableCall(
+      SessionBridgeOp.USE_BROWSER_TOOL,
+      { toolName, arguments: toolArguments, conversationID },
+      USER_CHOICE_TIMEOUT_MILLISECONDS,
+      signal,
+    );
+    return SessionBridge.textFieldsOf(hostAnswer);
+  }
+
+  /** Shows or hides the native side browser pane without wiping its session. */
+  public setBrowserPaneOpen(isOpen: boolean): Promise<void> {
+    return this.call(SessionBridgeOp.SET_BROWSER_PANE_OPEN, { isOpen }).then(() => undefined);
+  }
+
+  /** Registers an HTML/SVG artifact with the isolated `thintalk-artifact://`
+   * scheme handler and returns its token URL (retained until evicted from the
+   * bounded cache so reloads work). */
+  public async renderArtifact(content: string, kind: "html" | "svg"): Promise<string> {
+    const payload = await this.call(SessionBridgeOp.RENDER_ARTIFACT, { content, kind });
+    const fields = SessionBridge.textFieldsOf(payload);
+    return fields["url"] ?? "";
+  }
+
+  /** Fetches a YouTube video's public caption transcript via the native host. */
+  public async getYouTubeTranscript(toolArguments: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, string>> {
+    const hostAnswer = await this.cancellableCall(
+      SessionBridgeOp.GET_YOUTUBE_TRANSCRIPT,
+      { arguments: toolArguments },
+      USER_CHOICE_TIMEOUT_MILLISECONDS,
       signal,
     );
     return SessionBridge.textFieldsOf(hostAnswer);

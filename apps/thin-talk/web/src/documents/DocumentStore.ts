@@ -1,5 +1,5 @@
-import { CanvasDocument, normalizeDocumentTitle } from "./CanvasDocument";
-import type { DocumentEditor } from "./CanvasDocument";
+import { CanvasDocument, MAXIMUM_DOCUMENT_REVISIONS, normalizeDocumentLanguage, normalizeDocumentTitle, parseDocumentKind } from "./CanvasDocument";
+import type { CanvasDocumentKind, DocumentEditor } from "./CanvasDocument";
 
 /** Whether the document pane shows rendered Markdown or raw editable Markdown. */
 export type DocumentPaneMode = "preview" | "edit";
@@ -16,6 +16,8 @@ export interface DocumentUpdatePatch {
   readonly documentID: string;
   readonly title?: string;
   readonly content?: string;
+  readonly kind?: CanvasDocumentKind;
+  readonly language?: string | null;
   readonly oldText?: string;
   readonly newText?: string;
   readonly editedBy?: DocumentEditor;
@@ -92,12 +94,21 @@ export class DocumentStore {
     this.publish();
   }
 
-  public createDocument(title: string, content: string, editedBy: DocumentEditor = "assistant"): CanvasDocument {
+  public createDocument(
+    title: string,
+    content: string,
+    editedBy: DocumentEditor = "assistant",
+    kind: CanvasDocumentKind = "markdown",
+    language: string | null = null,
+    initialMode: DocumentPaneMode = "preview",
+  ): CanvasDocument {
     const timestamp = this.now();
     const createdDocument = new CanvasDocument({
       id: this.createIdentifier(),
       title,
       content,
+      kind,
+      language,
       createdAt: timestamp,
       updatedAt: timestamp,
       version: 1,
@@ -106,7 +117,7 @@ export class DocumentStore {
     this.documents.push(createdDocument);
     this.activeDocumentID = createdDocument.id;
     this.isOpen = true;
-    this.mode = "preview";
+    this.mode = initialMode;
     this.notifyPersisted(true);
     this.publish();
     return createdDocument;
@@ -123,17 +134,23 @@ export class DocumentStore {
     const existingDocument = this.documents[documentIndex] as CanvasDocument;
     const nextContent = DocumentStore.resolveUpdatedContent(existingDocument.content, patch);
     const nextTitle = patch.title !== undefined ? normalizeDocumentTitle(patch.title) : existingDocument.title;
-    if (patch.title === undefined && nextContent === null) {
+    const nextKind = patch.kind !== undefined ? parseDocumentKind(patch.kind) : existingDocument.kind;
+    const nextLanguage = patch.language !== undefined ? normalizeDocumentLanguage(patch.language) : existingDocument.language;
+    if (patch.title === undefined && nextContent === null && patch.kind === undefined && patch.language === undefined) {
       throw new Error("Provide content, both old_text and new_text, or a new title to update the document.");
     }
+    const nextRevisions = [...existingDocument.revisions, existingDocument.toRevision()].slice(-MAXIMUM_DOCUMENT_REVISIONS);
     const updatedDocument = new CanvasDocument({
       id: existingDocument.id,
       title: nextTitle,
       content: nextContent ?? existingDocument.content,
+      kind: nextKind,
+      language: nextLanguage,
       createdAt: existingDocument.createdAt,
       updatedAt: this.now(),
       version: existingDocument.version + 1,
       lastEditedBy: patch.editedBy ?? "assistant",
+      revisions: nextRevisions,
     });
     this.documents[documentIndex] = updatedDocument;
     this.activeDocumentID = updatedDocument.id;
@@ -154,17 +171,24 @@ export class DocumentStore {
     if (existingDocument.content === content) {
       return existingDocument;
     }
-    // Bump version once per continuous unsaved edit burst so typing a sentence
-    // does not inflate the version number on every keystroke.
-    const nextVersion = this.hasUnflushedUserEdit ? existingDocument.version : existingDocument.version + 1;
+    // Bump version and snapshot the prior revision once per continuous unsaved
+    // edit burst so typing a sentence does not inflate version history.
+    const isNewBurst = !this.hasUnflushedUserEdit;
+    const nextVersion = isNewBurst ? existingDocument.version + 1 : existingDocument.version;
+    const nextRevisions = isNewBurst
+      ? [...existingDocument.revisions, existingDocument.toRevision()].slice(-MAXIMUM_DOCUMENT_REVISIONS)
+      : existingDocument.revisions;
     const updatedDocument = new CanvasDocument({
       id: existingDocument.id,
       title: existingDocument.title,
       content,
+      kind: existingDocument.kind,
+      language: existingDocument.language,
       createdAt: existingDocument.createdAt,
       updatedAt: this.now(),
       version: nextVersion,
       lastEditedBy: "user",
+      revisions: nextRevisions,
     });
     this.documents[documentIndex] = updatedDocument;
     this.hasUnflushedUserEdit = true;
@@ -187,15 +211,84 @@ export class DocumentStore {
       id: existingDocument.id,
       title: nextTitle,
       content: existingDocument.content,
+      kind: existingDocument.kind,
+      language: existingDocument.language,
       createdAt: existingDocument.createdAt,
       updatedAt: this.now(),
       version: existingDocument.version + 1,
       lastEditedBy: "user",
+      revisions: existingDocument.revisions,
     });
     this.documents[documentIndex] = updatedDocument;
     this.notifyPersisted(true);
     this.publish();
     return updatedDocument;
+  }
+
+  /** Restores an earlier saved revision as a new version so the restore itself
+   * remains undoable. Returns null if the document or revision is missing. */
+  public restoreRevision(documentID: string, targetVersion: number): CanvasDocument | null {
+    const documentIndex = this.documents.findIndex((document) => document.id === documentID);
+    if (documentIndex === -1) {
+      return null;
+    }
+    const existingDocument = this.documents[documentIndex] as CanvasDocument;
+    const revision = existingDocument.revisions.find((entry) => entry.version === targetVersion);
+    if (!revision) {
+      return null;
+    }
+    const nextRevisions = [...existingDocument.revisions, existingDocument.toRevision()].slice(-MAXIMUM_DOCUMENT_REVISIONS);
+    const restoredDocument = new CanvasDocument({
+      id: existingDocument.id,
+      title: revision.title,
+      content: revision.content,
+      kind: revision.kind,
+      language: revision.language,
+      createdAt: existingDocument.createdAt,
+      updatedAt: this.now(),
+      version: existingDocument.version + 1,
+      lastEditedBy: "user",
+      revisions: nextRevisions,
+    });
+    this.documents[documentIndex] = restoredDocument;
+    this.activeDocumentID = restoredDocument.id;
+    this.isOpen = true;
+    this.notifyPersisted(true);
+    this.publish();
+    return restoredDocument;
+  }
+
+  /** Deletes a document from the conversation, switching to another document if
+   * one remains or closing the pane when empty. */
+  public deleteDocument(documentID: string): boolean {
+    const documentIndex = this.documents.findIndex((document) => document.id === documentID);
+    if (documentIndex === -1) {
+      return false;
+    }
+    this.documents.splice(documentIndex, 1);
+    if (this.activeDocumentID === documentID) {
+      const replacement = this.documents[Math.max(0, documentIndex - 1)] ?? null;
+      this.activeDocumentID = replacement?.id ?? null;
+      if (replacement === null) {
+        this.isOpen = false;
+      }
+    }
+    this.hasUnflushedUserEdit = false;
+    this.notifyPersisted(true);
+    this.publish();
+    return true;
+  }
+
+  /** Toggles the document pane; when the conversation has no documents yet,
+   * opens a fresh blank Markdown document in edit mode so the button always works. */
+  public togglePane(): void {
+    if (this.isOpen) {
+      this.closePane();
+      return;
+    }
+    if (!this.openLatestDocument()) {
+      this.createDocument("Untitled document", "", "user", "markdown", null, "edit");
+    }
   }
 
   public openDocument(documentID: string): boolean {

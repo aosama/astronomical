@@ -2,6 +2,15 @@ import type { ExportFormat } from "./ExportFormat";
 import type { ExportChoices, ExportScope } from "./ExportOptions";
 import type { PaperSize } from "./PaperSize";
 
+/** The active canvas document handed to the export sheet when exporting from
+ * the canvas pane or when the toolbar Export button opens beside it. */
+export interface ExportableCanvasDocument {
+  readonly title: string;
+  readonly kindLabel: string;
+  /** A detached copy of the rendered body; the export pipeline may mutate it. */
+  readonly renderedBody: HTMLElement;
+}
+
 /** One finished message as the export feature receives it: the rendered
  * answer body, cloned out of the transcript, and the stored names of the
  * pictures it generated. The feature never reads the transcript itself. */
@@ -54,6 +63,11 @@ export interface ExportEnvironment {
   /** "Astro" while Astro is shown; null for the plain chat. */
   assistantName(): string | null;
   exportableMessages(): readonly ExportableMessage[];
+  /** Returns a fresh clone of the active canvas document when one is open. */
+  canvasDocument?(): ExportableCanvasDocument | null;
+  /** True when the sheet was opened directly from the canvas pane's Export
+   * button, so the chat-only "What" scope picker stays hidden. */
+  readonly isCanvasDocumentOnly?: boolean;
   loadPicture(imageName: string): Promise<ExportPictureData | null>;
   /** Draws a diagram's source again for a white page, as SVG markup; null
    * when it cannot, and the drawing on screen is used as it is. */

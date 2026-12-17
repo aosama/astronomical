@@ -30,6 +30,7 @@ public final class ConversationCanvasView: NSView {
   private let sessionFileStore: SessionFileStore
   private let generatedImageStore: GeneratedImageStore
   private let runtimeConfig: CanvasRuntimeConfig
+  private let browserPaneController: BrowserPaneController?
   /// Restarts the local engine when the page asks; nil where the host cannot.
   private let restartEngine: (@MainActor () -> Void)?
   private var webView: WKWebView?
@@ -54,6 +55,7 @@ public final class ConversationCanvasView: NSView {
   // WebKit does not retain scheme handlers, so the view owns this one for as
   // long as the web view lives.
   private var assetSchemeHandler: CanvasAssetSchemeHandler?
+  private var artifactSchemeHandler: ArtifactSchemeHandler?
   /// Receives the View menu's zoom intents. Set by the hosting view layer; the
   /// canvas registers itself on assignment so the commands reach the live web
   /// view once it exists.
@@ -71,7 +73,8 @@ public final class ConversationCanvasView: NSView {
     assetRegistry: TranscriptAssetRegistry,
     sessionFileStore: SessionFileStore,
     runtimeConfig: CanvasRuntimeConfig,
-    restartEngine: (@MainActor () -> Void)? = nil
+    restartEngine: (@MainActor () -> Void)? = nil,
+    browserPaneController: BrowserPaneController? = nil
   ) {
     self.webDirectory = webDirectory
     self.assetRegistry = assetRegistry
@@ -79,6 +82,7 @@ public final class ConversationCanvasView: NSView {
     self.generatedImageStore = GeneratedImageStore(directory: sessionFileStore.generatedImagesDirectory)
     self.runtimeConfig = runtimeConfig
     self.restartEngine = restartEngine
+    self.browserPaneController = browserPaneController
     self.titlebarInsetPoints = runtimeConfig.titlebarInset
     super.init(frame: NSRect(x: 0, y: 0, width: 1080, height: 720))
   }
@@ -107,8 +111,11 @@ public final class ConversationCanvasView: NSView {
     // because it throws on any URL that is not a `file://` URL.
     let assetSchemeHandler = CanvasAssetSchemeHandler(
       webDirectory: webDirectory, assetRegistry: assetRegistry, generatedImageStore: generatedImageStore)
+    let artifactSchemeHandler = ArtifactSchemeHandler()
     configuration.setURLSchemeHandler(
       assetSchemeHandler, forURLScheme: CanvasSecurityPolicy.shellScheme)
+    configuration.setURLSchemeHandler(
+      artifactSchemeHandler, forURLScheme: CanvasSecurityPolicy.artifactScheme)
     let approvalSheets = ApprovalSheets()
     let coordinator = CanvasCoordinator(
       sessionFileStore: sessionFileStore,
@@ -120,6 +127,9 @@ public final class ConversationCanvasView: NSView {
         runtimeConfig: runtimeConfig, backupsDirectory: sessionFileStore.codingToolBackupsDirectory,
         approvalSheets: approvalSheets, windowProvider: { [weak self] in self?.window }),
       webViewProvider: { [weak self] in self?.webView },
+      browserPaneController: browserPaneController,
+      artifactSchemeHandler: artifactSchemeHandler,
+      onWillOpenBrowserPane: { [weak self] in self?.runPageCommand(.closeDocumentPane) },
       takeFolderForNextExport: { [weak self] in self?.takeFolderForNextExport() },
       onPageLoaded: { [weak self] in self?.pageDidLoad() }
     )
@@ -156,6 +166,7 @@ public final class ConversationCanvasView: NSView {
       return
     }
     self.assetSchemeHandler = assetSchemeHandler
+    self.artifactSchemeHandler = artifactSchemeHandler
     _ = webview.load(URLRequest(url: shellURL))
   }
   // MARK: - Zoom
@@ -291,10 +302,16 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
   static let messageHandlerName = "thintalk"
 
   private let sessionFileStore: SessionFileStore
-  private let generatedImageStore: GeneratedImageStore
+  let generatedImageStore: GeneratedImageStore
   private let assetRegistry: TranscriptAssetRegistry
-  private let restartEngine: (@MainActor () -> Void)?
+  let restartEngine: (@MainActor () -> Void)?
   let webViewProvider: () -> WKWebView?
+  let browserPaneController: BrowserPaneController?
+  let artifactSchemeHandler: ArtifactSchemeHandler?
+  private(set) lazy var browserToolHost: BrowserToolHost? = browserPaneController.map { controller in
+    BrowserToolHost(browserController: controller, onWillOpenBrowserPane: onWillOpenBrowserPane)
+  }
+  private let onWillOpenBrowserPane: () -> Void
   /// Hands over, once, the folder a Development export-folder link named.
   private let takeFolderForNextExport: () -> URL?
   private let onPageLoaded: () -> Void
@@ -321,6 +338,9 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     approvalSheets: ApprovalSheets,
     codingToolConnector: CodingToolConnector,
     webViewProvider: @escaping () -> WKWebView?,
+    browserPaneController: BrowserPaneController? = nil,
+    artifactSchemeHandler: ArtifactSchemeHandler? = nil,
+    onWillOpenBrowserPane: @escaping () -> Void = {},
     takeFolderForNextExport: @escaping () -> URL?,
     onPageLoaded: @escaping () -> Void
   ) {
@@ -331,6 +351,9 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     self.approvalSheets = approvalSheets
     self.codingToolConnector = codingToolConnector
     self.webViewProvider = webViewProvider
+    self.browserPaneController = browserPaneController
+    self.artifactSchemeHandler = artifactSchemeHandler
+    self.onWillOpenBrowserPane = onWillOpenBrowserPane
     self.takeFolderForNextExport = takeFolderForNextExport
     self.onPageLoaded = onPageLoaded
   }
@@ -338,6 +361,8 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
   // MARK: - WKScriptMessageHandler
 
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    // Reject messages from any subframe (such as sandboxed artifact iframes).
+    guard message.frameInfo.isMainFrame else { return }
     guard let envelope = message.body as? [String: Any], let kind = envelope["kind"] as? String else {
       NSLog("ThinTalk canvas: ignoring message without a kind: \(String(describing: message.body))")
       return
@@ -371,6 +396,10 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     }
     if Self.sheetCallOps.contains(op) {
       handleSheetCall(callID: callID, op: op, payloadObject: envelope["payload"] as? [String: Any])
+      return
+    }
+    if Self.browserCallOps.contains(op) {
+      handleBrowserCall(callID: callID, op: op, payloadObject: envelope["payload"] as? [String: Any])
       return
     }
     if op == "showConversationMenu" {
@@ -503,7 +532,13 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
       return .failure(.init(message: "storeGeneratedImage requires base64 image data"))
     }
     let imageName = try generatedImageStore.save(base64Image: encodedImage)
-    return .success(try encodedJSONString(["imageName": imageName]))
+    var reply: [String: String] = ["imageName": imageName]
+    if ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] == nil,
+      let filePath = generatedImageStore.fileURL(forImageName: imageName)?.path
+    {
+      reply["filePath"] = filePath
+    }
+    return .success(try encodedJSONString(reply))
   }
 
   /// `useHostTool` waits for the user, so it settles when they answer;
@@ -516,6 +551,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
       if let cancelledCallID = payloadObject?["callId"] as? String {
         approvalSheets.stop(callID: cancelledCallID)
         workFolderToolHost.stopWork(callID: cancelledCallID)
+        browserToolHost?.stopWork(callID: cancelledCallID)
       }
       settleSessionCall(callID: callID, outcome: .success("null"))
       return
@@ -591,53 +627,6 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     webView.evaluateJavaScript(script, completionHandler: nil)
   }
 
-  private func handleAction(_ envelope: [String: Any]) {
-    guard let action = envelope["action"] as? String else { return }
-    switch action {
-    case "copy":
-      let copiedDetail: String
-      if let storedDetail = envelope["detail"] as? String {
-        copiedDetail = storedDetail
-      } else {
-        copiedDetail = ""
-      }
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.setString(copiedDetail, forType: .string)
-    case "openExternal":
-      guard let rawURL = envelope["detail"] as? String,
-            let externalURL = CanvasSecurityPolicy.externalURL(fromRawValue: rawURL)
-      else {
-        NSLog("ThinTalk canvas: refusing to open unapproved external URL")
-        return
-      }
-      NSWorkspace.shared.open(externalURL)
-    case "saveGeneratedImage", "copyGeneratedImage":
-      // The store checks the name before any path is built, so a crafted
-      // name cannot reach a file outside the generated-images folder.
-      guard let imageName = envelope["detail"] as? String,
-            let imageURL = generatedImageStore.fileURL(forImageName: imageName)
-      else {
-        NSLog("ThinTalk canvas: no stored picture to \(action)")
-        return
-      }
-      if action == "saveGeneratedImage" {
-        GeneratedImageSharing.saveCopy(of: imageURL, from: webViewProvider()?.window)
-      } else {
-        GeneratedImageSharing.copyToPasteboard(imageURL)
-      }
-    case "restartEngine":
-      // Astro's welcome offers this when the engine never answered; a host
-      // without the ability never advertises it, so nil only logs.
-      guard let restartEngine else {
-        NSLog("ThinTalk canvas: this host cannot restart the engine")
-        return
-      }
-      restartEngine()
-    default:
-      NSLog("ThinTalk canvas: ignoring unknown action: \(action)")
-    }
-  }
-
   // MARK: - WKNavigationDelegate
 
   /// The shell's scripts have run by the time the load finishes, so its
@@ -648,6 +637,9 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
 
   func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
     guard let requestURL = navigationAction.request.url else { return .cancel }
+    if navigationAction.targetFrame?.isMainFrame == false {
+      return CanvasSecurityPolicy.isArtifactURL(requestURL) ? .allow : .cancel
+    }
     if CanvasSecurityPolicy.isShellDocument(requestURL) || CanvasSecurityPolicy.isInternalAsset(requestURL) {
       return .allow
     }

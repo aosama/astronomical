@@ -134,3 +134,33 @@ test("should_reset_state_on_session_load_without_triggering_save", () => {
   assert.equal(store.openLatestDocument(), false);
   assert.equal(store.snapshot().isOpen, false);
 });
+
+test("should_track_revisions_restore_as_new_version_delete_and_toggle", () => {
+  const { store } = makeStore();
+  // Toggling an empty conversation opens a blank markdown document in edit mode.
+  store.togglePane();
+  assert.equal(store.snapshot().isOpen, true);
+  assert.equal(store.snapshot().mode, "edit");
+  assert.equal(store.snapshot().documents.length, 1);
+  const blankID = store.snapshot().activeDocument!.id;
+
+  const first = store.createDocument("Widget", "<h1>One</h1>", "assistant", "html");
+  store.updateDocument({ documentID: first.id, content: "<h1>Two</h1>" });
+  const afterUpdate = store.findDocument(first.id)!;
+  assert.equal(afterUpdate.version, 2);
+  assert.equal(afterUpdate.revisions.length, 1);
+  assert.equal(afterUpdate.revisions[0]?.content, "<h1>One</h1>");
+
+  const restored = store.restoreRevision(first.id, 1);
+  assert.equal(restored?.version, 3);
+  assert.equal(restored?.content, "<h1>One</h1>");
+  assert.equal(restored?.revisions.length, 2);
+  assert.equal(store.restoreRevision(first.id, 99), null);
+  assert.equal(store.restoreRevision("missing", 1), null);
+
+  assert.equal(store.deleteDocument("missing"), false);
+  assert.equal(store.deleteDocument(first.id), true);
+  assert.equal(store.snapshot().activeDocument?.id, blankID);
+  assert.equal(store.deleteDocument(blankID), true);
+  assert.equal(store.snapshot().isOpen, false);
+});

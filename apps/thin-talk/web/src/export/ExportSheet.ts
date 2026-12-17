@@ -53,7 +53,7 @@ export function pageCountText(format: ExportFormat, measuredHeightPixels: number
  * the real document after every change, and the save.
  */
 export class ExportSheet {
-  private readonly environment: ExportEnvironment;
+  private environment: ExportEnvironment;
   private readonly view: ExportSheetView;
   private readonly rasteriseDiagram: DiagramRasteriser;
   private builder: ExportContentBuilder;
@@ -85,7 +85,10 @@ export class ExportSheet {
 
   /** Opens the sheet on a fresh reading of the conversation, starting from
    * the choices of the last export that was saved. */
-  public open(scope: ExportScope): void {
+  public open(scope: ExportScope, environment?: ExportEnvironment): void {
+    if (environment !== undefined) {
+      this.environment = environment;
+    }
     this.builder = this.freshBuilder();
     this.openedAnswerID = scope.kind === "oneAnswer" ? scope.messageID : null;
     this.pickedMessageIDs = scope.kind === "pickedMessages" ? scope.messageIDs : [];
@@ -95,8 +98,15 @@ export class ExportSheet {
   }
 
   private facts(): ExportSheetFacts {
-    const scopedMessages = messagesInScope(this.environment.exportableMessages(), this.options.scope);
+    const activeCanvas = this.environment.canvasDocument?.() ?? null;
+    const isCanvasScope = this.options.scope.kind === "canvasDocument";
+    const scopedMessages = isCanvasScope ? [] : messagesInScope(this.environment.exportableMessages(), this.options.scope);
+    const hasChatMessages = this.environment.exportableMessages().length > 0;
     return {
+      heading: isCanvasScope ? "Export document" : "Export",
+      subtitle: isCanvasScope && activeCanvas !== null ? `${activeCanvas.title} · ${activeCanvas.kindLabel}` : "",
+      hideScopePicker: this.environment.isCanvasDocumentOnly === true || (isCanvasScope && !hasChatMessages),
+      canExportCanvasDocument: activeCanvas !== null,
       canExportOneAnswer: this.openedAnswerID !== null,
       hasQuestions: scopedMessages.some((message) => message.isQuestion),
       hasPictures: scopedMessages.some((message) => message.generatedImageNames.length > 0),
@@ -115,6 +125,10 @@ export class ExportSheet {
   }
 
   private async chooseScope(scopeKind: ExportScopeKind): Promise<void> {
+    if (scopeKind === "canvasDocument") {
+      this.update({ ...this.options, scope: { kind: "canvasDocument" }, includesQuestions: false });
+      return;
+    }
     if (scopeKind === "wholeChat") {
       this.update({ ...this.options, scope: { kind: "wholeChat" }, includesQuestions: true });
       return;
@@ -188,8 +202,8 @@ export class ExportSheet {
       if (saveOutcome.outcome === "saved") {
         // Kept only once a file was really saved: choices tried and
         // cancelled are not what the person settled on.
-        const { format, includesPictures, includesAiNote } = this.options;
-        this.environment.rememberChoices({ format, includesPictures, includesAiNote });
+        const { format, includesPictures } = this.options;
+        this.environment.rememberChoices({ format, includesPictures });
         this.view.hide();
         this.environment.announceSaved(saveOutcome.fileName);
       }

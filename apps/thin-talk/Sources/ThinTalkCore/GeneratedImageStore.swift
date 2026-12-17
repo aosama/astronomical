@@ -18,10 +18,11 @@ public enum GeneratedImageStoreError: Error, Equatable, Sendable {
 /// reading conversations, which only the page does.
 ///
 /// Each image gets a fresh random name; the page stores only that name and the
-/// canvas loads the image through the private scheme's `generated` host. The
-/// page therefore never learns a file path, and a name it sends back is checked
-/// against a strict pattern before it touches the disk, so a crafted name
-/// cannot read anything outside this directory.
+/// canvas loads the image through the private scheme's `generated` host. A name
+/// the page sends back is checked against a strict pattern before it touches
+/// the disk, so the page can never choose a path or read outside this folder.
+/// In unsandboxed builds, `storeGeneratedImage` also returns the saved path in
+/// its reply so the agent can reference the file without scanning the disk.
 public final class GeneratedImageStore: @unchecked Sendable {
   /// The largest image the store accepts. A 1024 by 1024 PNG from the image
   /// model is a few megabytes; the cap only stops a runaway payload.

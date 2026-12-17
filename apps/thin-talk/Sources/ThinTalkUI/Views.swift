@@ -12,32 +12,43 @@ public struct RootView: View {
   private let commandController: CanvasCommandController?
   private let titlebarInset: Int?
   private let restartEngine: (@MainActor () -> Void)?
+  private let browserController: BrowserPaneController?
+  @ObservedObject private var browserModel: BrowserPaneModel
 
   public init(
     applicationIdentity: ThinTalkApplicationIdentity,
     zoomController: CanvasZoomController? = nil,
     commandController: CanvasCommandController? = nil,
     titlebarInset: Int? = nil,
-    restartEngine: (@MainActor () -> Void)? = nil
+    restartEngine: (@MainActor () -> Void)? = nil,
+    browserController: BrowserPaneController? = nil
   ) {
     self.applicationIdentity = applicationIdentity
     self.zoomController = zoomController
     self.commandController = commandController
     self.titlebarInset = titlebarInset
     self.restartEngine = restartEngine
+    self.browserController = browserController
+    self.browserModel = browserController?.model ?? BrowserPaneModel()
   }
 
   public var body: some View {
     if let webDirectory = CanvasWebResources.bundledDirectory() {
-      CanvasWebView(
-        webDirectory: webDirectory,
-        applicationIdentity: applicationIdentity,
-        zoomController: zoomController,
-        commandController: commandController,
-        titlebarInset: titlebarInset,
-        restartEngine: restartEngine
-      )
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      HStack(spacing: 0) {
+        CanvasWebView(
+          webDirectory: webDirectory,
+          applicationIdentity: applicationIdentity,
+          zoomController: zoomController,
+          commandController: commandController,
+          titlebarInset: titlebarInset,
+          restartEngine: restartEngine,
+          browserController: browserController
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        if let browserController, browserModel.isVisible {
+          BrowserPaneView(controller: browserController, model: browserModel, titlebarInset: titlebarInset ?? 0)
+        }
+      }
       // The page runs under the transparent title bar and pads itself by
       // `titlebarInset`; respecting the safe area as well would push it down
       // twice and leave the window's grey background showing in the strip.
@@ -57,6 +68,7 @@ private struct CanvasWebView: NSViewRepresentable {
   let commandController: CanvasCommandController?
   let titlebarInset: Int?
   let restartEngine: (@MainActor () -> Void)?
+  let browserController: BrowserPaneController?
 
   /// The paper the PDF printer will cut pages to, read from the same place
   /// (`ExportPDFPrinter` defaults to it), so the preview and the print agree.
@@ -73,7 +85,8 @@ private struct CanvasWebView: NSViewRepresentable {
       runtimeConfig: CanvasRuntimeConfig(
         applicationIdentity: applicationIdentity, titlebarInset: titlebarInset,
         canRestartEngine: restartEngine != nil, printedPaper: Self.macPrintedPaper()),
-      restartEngine: restartEngine
+      restartEngine: restartEngine,
+      browserPaneController: browserController
     )
     canvas.zoomController = zoomController
     canvas.commandController = commandController

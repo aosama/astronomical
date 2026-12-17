@@ -4,14 +4,14 @@ import { exportArticleHtml, exportPreviewMarkup, hostPrintedExportPage, standalo
 import type { ExportContent } from "../src/export/ExportContentBuilder";
 import { A4_PAPER, LETTER_PAPER } from "../src/export/PaperSize";
 
-function contentWithTitle(title: string, aiNote: string | null): ExportContent {
+function contentWithTitle(title: string): ExportContent {
   const answerBody = document.createElement("div");
   answerBody.innerHTML = "<p>Cell division.</p>";
-  return { title, dateText: "November 10, 2026", entries: [{ isQuestion: false, body: answerBody }], aiNote };
+  return { title, dateText: "November 10, 2026", entries: [{ isQuestion: false, body: answerBody }] };
 }
 
 test("should_make_a_saved_page_that_loads_nothing_from_anywhere", () => {
-  const page = standaloneExportPage(contentWithTitle("Mitosis", null));
+  const page = standaloneExportPage(contentWithTitle("Mitosis"));
 
   assert.match(page, /^<!DOCTYPE html>/);
   assert.match(page, /Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"/);
@@ -20,21 +20,20 @@ test("should_make_a_saved_page_that_loads_nothing_from_anywhere", () => {
 });
 
 test("should_escape_a_title_so_it_can_never_become_markup", () => {
-  const page = standaloneExportPage(contentWithTitle(`<img src=x onerror="alert(1)">`, null));
+  const page = standaloneExportPage(contentWithTitle(`<img src=x onerror="alert(1)">`));
 
   assert.doesNotMatch(page, /<img src=x/);
   assert.match(page, /<title>&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;<\/title>/);
 });
 
-test("should_end_with_the_ai_note_only_when_it_is_included", () => {
-  assert.match(exportArticleHtml(contentWithTitle("Mitosis", "Written with help from Astro, an AI on this Mac.")), /<p class="export-note">Written with help from Astro/);
-  assert.doesNotMatch(exportArticleHtml(contentWithTitle("Mitosis", null)), /export-note/);
+test("should_omit_any_ai_footer_note", () => {
+  assert.doesNotMatch(exportArticleHtml(contentWithTitle("Mitosis")), /export-note|Written with help/);
 });
 
 test("should_mark_questions_and_answers_apart", () => {
   const questionBody = document.createElement("div");
   questionBody.textContent = "What is mitosis?";
-  const content: ExportContent = { ...contentWithTitle("Mitosis", null), entries: [{ isQuestion: true, body: questionBody }, ...contentWithTitle("Mitosis", null).entries] };
+  const content: ExportContent = { ...contentWithTitle("Mitosis"), entries: [{ isQuestion: true, body: questionBody }, ...contentWithTitle("Mitosis").entries] };
 
   const article = exportArticleHtml(content);
 
@@ -44,7 +43,7 @@ test("should_mark_questions_and_answers_apart", () => {
 // The preview wrapped code where the paper did not and guessed 3 pages for a
 // 2-page PDF while its text column was narrower than the printed one.
 test("should_preview_on_the_printed_pages_text_column_and_margins", () => {
-  const previewMarkup = exportPreviewMarkup(contentWithTitle("Mitosis", null), LETTER_PAPER);
+  const previewMarkup = exportPreviewMarkup(contentWithTitle("Mitosis"), LETTER_PAPER);
 
   assert.match(previewMarkup, /\.export-article\{box-sizing:content-box;max-width:none;width:6\.5in;margin:0;padding:1in\}/);
   assert.match(previewMarkup, /\.export-preview-scaler\{width:8\.5in;transform:scale\(0\.3\);transform-origin:0 0\}/);
@@ -56,7 +55,7 @@ test("should_preview_on_the_printed_pages_text_column_and_margins", () => {
 function contentWithAnswerMarkup(answerMarkup: string): ExportContent {
   const answerBody = document.createElement("div");
   answerBody.innerHTML = answerMarkup;
-  return { title: "Water", dateText: "November 10, 2026", entries: [{ isQuestion: false, body: answerBody }], aiNote: null };
+  return { title: "Water", dateText: "November 10, 2026", entries: [{ isQuestion: false, body: answerBody }] };
 }
 
 // A printed PDF left "Water Cycle Flowchart" alone at the foot of page 2 with

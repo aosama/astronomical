@@ -25,6 +25,7 @@ public final class ThinTalkConversationWindow {
   // NSToolbar holds its delegate weakly, so the window object owns it.
   private let toolbarController: ThinTalkToolbarController
   private let commandController: CanvasCommandController
+  private let browserController: BrowserPaneController
   private var fullScreenObservers: [NSObjectProtocol] = []
 
   /// `restartEngine` is the host's way to restart the local engine, offered
@@ -33,9 +34,11 @@ public final class ThinTalkConversationWindow {
   public init(applicationIdentity: ThinTalkApplicationIdentity, restartEngine: (@MainActor () -> Void)? = nil) {
     let zoomController = CanvasZoomController()
     let commandController = CanvasCommandController()
+    let browserController = BrowserPaneController()
     self.commandController = commandController
+    self.browserController = browserController
     conversationActions = ThinTalkConversationActions(
-      commandController: commandController, zoomController: zoomController)
+      commandController: commandController, zoomController: zoomController, browserController: browserController)
     toolbarController = ThinTalkToolbarController(conversationActions: conversationActions)
     window = Self.makeFramedWindow(
       title: applicationIdentity.windowTitle, toolbar: toolbarController.makeToolbar())
@@ -46,7 +49,8 @@ public final class ThinTalkConversationWindow {
         zoomController: zoomController,
         commandController: commandController,
         titlebarInset: Self.titlebarInset(of: window),
-        restartEngine: restartEngine))
+        restartEngine: restartEngine,
+        browserController: browserController))
     window.center()
     observeTitlebarHeightChanges()
   }

@@ -118,3 +118,4 @@ import "./canvasDocument.test";
 import "./documentStore.test";
 import "./documentTools.test";
 import "./documentPane.test";
+import "./browserTools.test";

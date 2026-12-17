@@ -54,9 +54,25 @@
 }
 
 .export-sheet__title {
-  margin: 0 0 6px;
+  margin: 0 0 4px;
   font-size: 20px;
   font-weight: 600;
+}
+
+.export-sheet__subtitle {
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.export-sheet__subtitle[hidden],
+.export-sheet__label[hidden],
+.export-sheet__choices[hidden],
+.export-sheet__toggles[hidden] {
+  display: none;
 }
 
 .export-sheet__label {
