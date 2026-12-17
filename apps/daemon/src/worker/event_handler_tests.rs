@@ -435,3 +435,78 @@ fn should_refuse_a_chat_failure_when_no_request_is_active() {
         "failure without an active request"
     );
 }
+
+#[test]
+fn should_classify_unsolicited_health_publications_and_exclude_control_and_lifecycle_events() {
+    let health_events = [
+        WorkerEvent::ExpertMemoryModeChanged {
+            expert_memory_mode: ipc_protocol::ExpertMemoryMode::Resident,
+        },
+        WorkerEvent::NeuralEnginePrefillChanged {
+            neural_engine_prefill: ipc_protocol::NeuralEnginePrefillStatus::Off,
+        },
+        WorkerEvent::PromptProcessingChunkChanged {
+            prompt_processing_chunk: ipc_protocol::PromptProcessingChunkReport {
+                chunk_tokens: 2_048,
+                reason: ipc_protocol::PromptProcessingChunkReason::ModelWithoutExperts,
+            },
+        },
+        WorkerEvent::NeuralEngineChunkFinished {
+            report: ipc_protocol::NeuralEngineChunkReport {
+                placement: ipc_protocol::NeuralEngineChunkPlacement::BothEngines,
+                chunk_token_count: 1_024,
+                neural_engine_token_count: 512,
+                elapsed_millis: 100,
+                is_prompt_warm: false,
+            },
+        },
+        WorkerEvent::ModelLoadInFlight {
+            model_load_in_flight: ipc_protocol::ModelLoadInFlight::unnamed(),
+        },
+        WorkerEvent::MlxMemorySample {
+            mlx_memory_snapshot: None,
+            expert_residency: None,
+        },
+    ];
+    for health_event in health_events {
+        assert!(super::event_handler::is_health_publication_event(
+            &health_event
+        ));
+    }
+
+    let non_health_events = [
+        WorkerEvent::MlxMemoryLimitChanged {
+            effective_mlx_memory_ceiling_bytes: 32_212_254_720,
+            minimum_mlx_memory_ceiling_bytes: 25_769_803_776,
+            expert_memory_mode: ipc_protocol::ExpertMemoryMode::Resident,
+            mlx_memory_snapshot: None,
+            expert_residency: None,
+        },
+        WorkerEvent::MlxMemoryLimitRejected {
+            requested_mlx_memory_ceiling_bytes: 10_737_418_240,
+            minimum_mlx_memory_ceiling_bytes: 25_769_803_776,
+            machine_mlx_memory_ceiling_bytes: 51_539_607_552,
+            reason: "below minimum".to_owned(),
+        },
+        WorkerEvent::AstroSsdPromptCacheCleared {
+            model_id: None,
+            blocks_removed: 0,
+            bytes_freed: 0,
+        },
+        WorkerEvent::GenerationFinalized {
+            request_id: RequestId::new(1),
+            expert_memory_mode: None,
+            mlx_memory_snapshot: None,
+            expert_residency: None,
+        },
+        WorkerEvent::FirstDecodeCompleted {
+            request_id: RequestId::new(1),
+            elapsed_millis: 1,
+        },
+    ];
+    for non_health_event in non_health_events {
+        assert!(!super::event_handler::is_health_publication_event(
+            &non_health_event
+        ));
+    }
+}

@@ -13,7 +13,8 @@ use tokio::time::{Instant, timeout};
 use crate::{
     CompletionAttributionLog, GenerationPerformanceLog, RuntimeModelPolicy, WorkerControlError,
     WorkerHealthSnapshot, WorkerHealthStatus, WorkerProcess,
-    worker::event_handler::handle_worker_event, worker::health::publish_health,
+    worker::event_handler::{handle_worker_event, is_health_publication_event},
+    worker::health::publish_health,
     worker::loop_types::ActiveWorkerRequest,
 };
 
@@ -372,23 +373,8 @@ async fn read_candidate_acknowledgement(
                 }
                 runtime_feature_configuration = Some(worker_runtime_feature_configuration);
             }
-            event @ (WorkerEvent::MlxMemorySample { .. }
-            | WorkerEvent::ExpertMemoryModeChanged { .. }
-            | WorkerEvent::NeuralEnginePrefillChanged { .. }
-            | WorkerEvent::DraftModelChanged { .. }
-            | WorkerEvent::CustomMetalKernelsChanged { .. }
-            | WorkerEvent::AstroSsdPromptCacheStats { .. }) => {
-                if deferred_process_events.len() >= MAXIMUM_DEFERRED_CANDIDATE_PROCESS_EVENTS {
-                    return Err(WorkerControlError::CandidateProtocolViolation {
-                        description: "candidate emitted too many process events before acknowledgement",
-                    });
-                }
-                deferred_process_events.push(event);
-            }
-            unexpected_event => {
-                return Err(WorkerControlError::UnexpectedCandidateEvent {
-                    unexpected_worker_event_summary: unexpected_event.diagnostic_summary(),
-                });
+            candidate_event => {
+                defer_or_reject_candidate_event(candidate_event, &mut deferred_process_events)?;
             }
         }
         if let (Some(readiness_event), Some(runtime_feature_configuration)) = (
@@ -407,6 +393,30 @@ async fn read_candidate_acknowledgement(
             });
         }
     }
+}
+
+fn defer_or_reject_candidate_event(
+    candidate_event: WorkerEvent,
+    deferred_process_events: &mut Vec<WorkerEvent>,
+) -> Result<(), WorkerControlError> {
+    // Defense in depth: `next_event_without_load_progress` already drops
+    // `ModelLoadInFlight`, and it must never be replayed after `Ready` where
+    // it would clear loaded-model metadata and leave a stale loading banner.
+    if matches!(candidate_event, WorkerEvent::ModelLoadInFlight { .. }) {
+        return Ok(());
+    }
+    if !is_health_publication_event(&candidate_event) {
+        return Err(WorkerControlError::UnexpectedCandidateEvent {
+            unexpected_worker_event_summary: candidate_event.diagnostic_summary(),
+        });
+    }
+    if deferred_process_events.len() >= MAXIMUM_DEFERRED_CANDIDATE_PROCESS_EVENTS {
+        return Err(WorkerControlError::CandidateProtocolViolation {
+            description: "candidate emitted too many process events before acknowledgement",
+        });
+    }
+    deferred_process_events.push(candidate_event);
+    Ok(())
 }
 
 fn validate_candidate_model_binding(

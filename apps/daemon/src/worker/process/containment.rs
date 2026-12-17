@@ -9,7 +9,8 @@ use tokio::time::timeout;
 
 use crate::serving::chat_generation_executor;
 use crate::worker::event_handler::{
-    HealthEventDispatch, HealthPublicationRequestContext, try_apply_health_publication_event,
+    HealthEventDispatch, HealthPublicationRequestContext, is_health_publication_event,
+    try_apply_health_publication_event,
 };
 use crate::worker::health::{
     clear_active_request_progress, clear_latest_mlx_memory_snapshot, publish_activity,
@@ -196,16 +197,8 @@ async fn read_recovery_acknowledgement(
                     });
                 }
             }
-            WorkerEvent::MlxMemorySample { .. }
-            | WorkerEvent::ExpertMemoryModeChanged { .. }
-            | WorkerEvent::NeuralEnginePrefillChanged { .. }
-            | WorkerEvent::DraftModelChanged { .. }
-            | WorkerEvent::CustomMetalKernelsChanged { .. }
-            | WorkerEvent::AstroSsdPromptCacheStats { .. } => {}
-            _ => {
-                return Err(WorkerControlError::WorkerProtocolViolation {
-                    description: "replacement worker emitted an unexpected startup event",
-                });
+            recovery_event => {
+                validate_non_handshake_recovery_event(&recovery_event)?;
             }
         }
         if let Some(readiness_event) = readiness_event.clone()
@@ -214,6 +207,22 @@ async fn read_recovery_acknowledgement(
             return Ok((readiness_event, runtime_configuration));
         }
     }
+}
+
+/// Validates a non-readiness, non-configuration event arriving during recovery
+/// startup. Unsolicited health/telemetry events are intentionally discarded
+/// because `publish_recovery_acknowledgement` replaces `health_snapshot`
+/// wholesale once readiness completes (`ModelLoadInFlight` is already published
+/// by `next_event_publishing_load_progress`).
+fn validate_non_handshake_recovery_event(
+    recovery_event: &WorkerEvent,
+) -> Result<(), WorkerControlError> {
+    if is_health_publication_event(recovery_event) {
+        return Ok(());
+    }
+    Err(WorkerControlError::WorkerProtocolViolation {
+        description: "replacement worker emitted an unexpected startup event",
+    })
 }
 
 fn publish_recovery_acknowledgement(
@@ -426,24 +435,45 @@ fn react_to_cancellation_event(
         HealthEventDispatch::Applied => return Ok(CancellationEventReaction::KeepDraining),
         HealthEventDispatch::Unhandled(unhandled_event) => *unhandled_event,
     };
-    let reaction = match worker_event {
+    let reaction = if expects_stepped_finalization {
+        // An image, speech or decisions request reports progress and its
+        // outcome before the finalization that acknowledges the cancel; stray
+        // chat events with the same request ID must not acknowledge it early.
+        match worker_event {
+            stepped_event if stepped_event_request_id(&stepped_event) == Some(request_id) => {
+                react_to_stepped_cancellation_event(health_snapshot, stepped_event)
+            }
+            unexpected_worker_event => {
+                unexpected_cancellation_event(request_id, unexpected_worker_event)
+            }
+        }
+    } else {
+        react_to_non_stepped_cancellation_event(health_snapshot, worker_event, request_id)
+    }?;
+    if matches!(reaction, CancellationEventReaction::Acknowledged) {
+        // Clear any transient `model_load_in_flight` banner or last-chunk
+        // placement published while draining after the pre-cancel clear.
+        clear_active_request_progress(health_snapshot);
+    }
+    Ok(reaction)
+}
+
+fn react_to_non_stepped_cancellation_event(
+    health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
+    worker_event: WorkerEvent,
+    request_id: RequestId,
+) -> Result<CancellationEventReaction, WorkerControlError> {
+    match worker_event {
         progress_event if is_progress_of_request(&progress_event, request_id) => {
             Ok(CancellationEventReaction::KeepDraining)
         }
-        // An image, speech or decisions request reports progress and its
-        // outcome before the finalization that acknowledges the cancel.
-        stepped_event
-            if expects_stepped_finalization
-                && stepped_event_request_id(&stepped_event) == Some(request_id) =>
-        {
-            react_to_stepped_cancellation_event(health_snapshot, stepped_event)
-        }
         WorkerEvent::GenerationFinalized {
+            request_id: finalized_request_id,
             expert_memory_mode,
             mlx_memory_snapshot,
             expert_residency,
             ..
-        } => {
+        } if finalized_request_id == request_id => {
             publish_observed_memory_facts(
                 health_snapshot,
                 expert_memory_mode,
@@ -460,17 +490,20 @@ fn react_to_cancellation_event(
             request_id: failed_request_id,
             ..
         } if failed_request_id == request_id => Ok(CancellationEventReaction::Acknowledged),
-        unexpected_worker_event => Err(WorkerControlError::UnexpectedCancellationEvent {
-            request_id: request_id.value(),
-            unexpected_worker_event_summary: unexpected_worker_event.diagnostic_summary(),
-        }),
-    }?;
-    if matches!(reaction, CancellationEventReaction::Acknowledged) {
-        // Clear any transient `model_load_in_flight` banner or last-chunk
-        // placement published while draining after the pre-cancel clear.
-        clear_active_request_progress(health_snapshot);
+        unexpected_worker_event => {
+            unexpected_cancellation_event(request_id, unexpected_worker_event)
+        }
     }
-    Ok(reaction)
+}
+
+fn unexpected_cancellation_event(
+    request_id: RequestId,
+    unexpected_worker_event: WorkerEvent,
+) -> Result<CancellationEventReaction, WorkerControlError> {
+    Err(WorkerControlError::UnexpectedCancellationEvent {
+        request_id: request_id.value(),
+        unexpected_worker_event_summary: unexpected_worker_event.diagnostic_summary(),
+    })
 }
 
 pub(in crate::worker) async fn contain_worker_failure(
