@@ -120,7 +120,7 @@ fn should_refuse_progress_of_another_request_during_a_cancellation() {
     );
 }
 
-fn idle_health_snapshot() -> Arc<RwLock<WorkerHealthSnapshot>> {
+fn loading_health_snapshot() -> Arc<RwLock<WorkerHealthSnapshot>> {
     Arc::new(RwLock::new(WorkerHealthSnapshot::unavailable(
         WorkerHealthStatus::Loading,
     )))
@@ -137,7 +137,7 @@ fn training_progress_of(request_number: u64) -> WorkerEvent {
 
 #[test]
 fn should_drain_a_cancelled_trainings_progress_and_failure_then_take_its_finalization() {
-    let health_snapshot = idle_health_snapshot();
+    let health_snapshot = loading_health_snapshot();
     let cancelled_request = RequestId::new(7);
     let drained_events = [
         training_progress_of(7),
@@ -174,7 +174,7 @@ fn should_drain_a_cancelled_trainings_progress_and_failure_then_take_its_finaliz
 fn should_refuse_another_requests_training_progress_during_a_cancellation() {
     assert!(
         react_to_cancellation_event(
-            &idle_health_snapshot(),
+            &loading_health_snapshot(),
             training_progress_of(8),
             RequestId::new(7),
             true,
@@ -189,7 +189,7 @@ fn should_refuse_training_progress_while_cancelling_a_chat_request() {
     // there means the worker is answering something it was never asked.
     assert!(
         react_to_cancellation_event(
-            &idle_health_snapshot(),
+            &loading_health_snapshot(),
             training_progress_of(7),
             RequestId::new(7),
             false,
@@ -200,7 +200,7 @@ fn should_refuse_training_progress_while_cancelling_a_chat_request() {
 
 #[test]
 fn should_publish_prompt_processing_chunk_changed_during_a_cancellation() {
-    let health_snapshot = idle_health_snapshot();
+    let health_snapshot = loading_health_snapshot();
     let chunk_report = ipc_protocol::PromptProcessingChunkReport {
         chunk_tokens: 2_048,
         reason: ipc_protocol::PromptProcessingChunkReason::ModelWithoutExperts,
@@ -228,7 +228,7 @@ fn should_publish_prompt_processing_chunk_changed_during_a_cancellation() {
 
 #[test]
 fn should_preserve_all_loaded_model_metadata_and_clear_load_in_flight_on_cancellation_ack() {
-    let health_snapshot = idle_health_snapshot();
+    let health_snapshot = loading_health_snapshot();
     let chunk_report = ipc_protocol::PromptProcessingChunkReport {
         chunk_tokens: 4_096,
         reason: ipc_protocol::PromptProcessingChunkReason::ExpertModelOnM5OrNewer,
@@ -295,7 +295,7 @@ fn should_preserve_all_loaded_model_metadata_and_clear_load_in_flight_on_cancell
 
 #[test]
 fn should_publish_and_clear_mlx_memory_sample_during_a_cancellation() {
-    let health_snapshot = idle_health_snapshot();
+    let health_snapshot = loading_health_snapshot();
     let memory_sample = ipc_protocol::WorkerMlxMemorySnapshot {
         source: ipc_protocol::MlxMemorySnapshotSource::DecodeSubmitted,
         active_memory_bytes: 1_073_741_824,
@@ -378,7 +378,7 @@ fn should_reject_control_plane_acks_and_lifecycle_events_during_a_cancellation()
 
     for unexpected_event in unexpected_events {
         let cancellation_error = react_to_cancellation_event(
-            &idle_health_snapshot(),
+            &loading_health_snapshot(),
             unexpected_event,
             RequestId::new(7),
             false,
@@ -390,4 +390,105 @@ fn should_reject_control_plane_acks_and_lifecycle_events_during_a_cancellation()
             crate::WorkerControlError::UnexpectedCancellationEvent { request_id: 7, .. }
         ));
     }
+}
+
+fn generation_finalized_of(request_number: u64) -> WorkerEvent {
+    WorkerEvent::GenerationFinalized {
+        request_id: RequestId::new(request_number),
+        expert_memory_mode: None,
+        mlx_memory_snapshot: None,
+        expert_residency: None,
+    }
+}
+
+#[test]
+fn should_accept_matching_generation_finalized_during_chat_cancellation() {
+    let health_snapshot = loading_health_snapshot();
+    let finalized_sample = ipc_protocol::WorkerMlxMemorySnapshot {
+        source: ipc_protocol::MlxMemorySnapshotSource::DecodeSubmitted,
+        active_memory_bytes: 536_870_912,
+        mlx_buffer_cache_bytes: 0,
+        peak_memory_bytes: 1_073_741_824,
+        expert_payload_bytes: 0,
+        model_core_payload_bytes: 0,
+        context_state_payload_bytes: 0,
+        memory_ceiling_utilization: None,
+        memory_ledger: None,
+    };
+    let reaction = react_to_cancellation_event(
+        &health_snapshot,
+        WorkerEvent::GenerationFinalized {
+            request_id: RequestId::new(7),
+            expert_memory_mode: None,
+            mlx_memory_snapshot: Some(finalized_sample),
+            expert_residency: None,
+        },
+        RequestId::new(7),
+        false,
+    )
+    .expect("matching chat finalization should keep draining until terminal ack");
+
+    assert!(matches!(reaction, CancellationEventReaction::KeepDraining));
+    assert_eq!(
+        health_snapshot
+            .read()
+            .expect("the snapshot reads")
+            .latest_mlx_memory_snapshot,
+        Some(finalized_sample)
+    );
+}
+
+#[test]
+fn should_reject_mismatched_or_stepped_chat_events_during_cancellation() {
+    for (event, expects_stepped_finalization) in [
+        (generation_finalized_of(8), false),
+        (generation_finalized_of(7), true),
+        (first_decode_of(7), true),
+        (
+            WorkerEvent::Failed {
+                request_id: RequestId::new(7),
+                reason: ipc_protocol::ChatGenerationFailureReason::InvalidRequest {
+                    reason: "stray".to_owned(),
+                },
+            },
+            true,
+        ),
+    ] {
+        let cancellation_error = react_to_cancellation_event(
+            &loading_health_snapshot(),
+            event,
+            RequestId::new(7),
+            expects_stepped_finalization,
+        )
+        .expect_err("mismatched or stray chat event during stepped cancellation must fail");
+
+        assert!(matches!(
+            cancellation_error,
+            crate::WorkerControlError::UnexpectedCancellationEvent { request_id: 7, .. }
+        ));
+    }
+}
+
+#[test]
+fn should_accept_health_publications_and_reject_unexpected_events_during_recovery() {
+    let chunk_event = WorkerEvent::PromptProcessingChunkChanged {
+        prompt_processing_chunk: ipc_protocol::PromptProcessingChunkReport {
+            chunk_tokens: 2_048,
+            reason: ipc_protocol::PromptProcessingChunkReason::ModelWithoutExperts,
+        },
+    };
+    super::validate_non_handshake_recovery_event(&chunk_event)
+        .expect("PromptProcessingChunkChanged should be accepted during recovery startup");
+
+    let unexpected_error =
+        super::validate_non_handshake_recovery_event(&WorkerEvent::AstroSsdPromptCacheCleared {
+            model_id: None,
+            blocks_removed: 0,
+            bytes_freed: 0,
+        })
+        .expect_err("waited-for lifecycle events must fail recovery startup");
+    assert!(matches!(
+        unexpected_error,
+        crate::WorkerControlError::WorkerProtocolViolation { .. }
+    ));
 }
