@@ -195,9 +195,7 @@ pub enum ChatGenerationValidationError {
     EmptyAssistantToolCallFunctionName,
     #[error("tool result ID must not be empty")]
     EmptyToolResultId,
-    #[error(
-        "thinking_budget {thinking_budget} conflicts with reasoning_effort 'off'"
-    )]
+    #[error("thinking_budget {thinking_budget} conflicts with reasoning_effort 'off'")]
     ThinkingDisabledWithPositiveBudget { thinking_budget: u16 },
     #[error(
         "is_thinking_budget_effort_fallback requires a positive thinking_budget and an active reasoning_effort"

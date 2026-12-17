@@ -501,7 +501,8 @@ async fn should_fail_closed_when_discovered_model_has_invalid_reasoning_efforts(
     let ModelCapabilities::Chat(capabilities) = &mut invalid_model.capabilities else {
         panic!("the fixture should be a chat model");
     };
-    capabilities.reasoning_efforts = vec![config::ReasoningEffort::Off, config::ReasoningEffort::Low];
+    capabilities.reasoning_efforts =
+        vec![config::ReasoningEffort::Off, config::ReasoningEffort::Low];
     capabilities.default_reasoning_effort = Some(config::ReasoningEffort::High);
     let application = astronomical_daemon::build_application_with_discovered_models(
         ScriptedExecutor::ready(Vec::new()),

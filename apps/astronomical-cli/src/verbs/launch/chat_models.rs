@@ -108,10 +108,7 @@ fn advertises_string(advertised_model: &Value, field_name: &str, wanted_entry: &
 /// Reads unique non-empty advertised `reasoning_efforts` when the model
 /// advertises `supports_reasoning: true`; ignores malformed or duplicate
 /// entries so generated harness configs never emit invalid variants.
-fn advertised_reasoning_efforts(
-    advertised_model: &Value,
-    supports_reasoning: bool,
-) -> Vec<String> {
+fn advertised_reasoning_efforts(advertised_model: &Value, supports_reasoning: bool) -> Vec<String> {
     if !supports_reasoning {
         return Vec::new();
     }

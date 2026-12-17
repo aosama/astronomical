@@ -298,7 +298,9 @@ fn should_reject_inconsistent_reasoning_efforts_on_openai_model_parts() {
     );
 
     let mut blank_effort_model_parts = qwen4_model_parts_fixture();
-    blank_effort_model_parts.reasoning_efforts.push("  ".to_owned());
+    blank_effort_model_parts
+        .reasoning_efforts
+        .push("  ".to_owned());
     assert_eq!(
         OpenAiModel::from_parts(blank_effort_model_parts),
         Err(crate::OpenAiModelValidationError::ReasoningEffortMustBeNonEmpty)
@@ -310,9 +312,11 @@ fn should_reject_inconsistent_reasoning_efforts_on_openai_model_parts() {
         .push("high".to_owned());
     assert_eq!(
         OpenAiModel::from_parts(duplicate_effort_model_parts),
-        Err(crate::OpenAiModelValidationError::DuplicateReasoningEffort {
-            reasoning_effort: "high".to_owned(),
-        })
+        Err(
+            crate::OpenAiModelValidationError::DuplicateReasoningEffort {
+                reasoning_effort: "high".to_owned(),
+            }
+        )
     );
 
     let mut missing_default_model_parts = qwen4_model_parts_fixture();

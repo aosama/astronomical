@@ -24,12 +24,11 @@ fn qwen4_chat_capabilities() -> ChatModelCapabilities {
 #[test]
 fn should_accept_qwen4_native_reasoning_efforts_with_a_matching_default() {
     let valid_capabilities = qwen4_chat_capabilities();
-    let serialized_capabilities = serde_json::to_string(&valid_capabilities)
-        .expect("qwen4 capabilities should serialize");
-    let deserialized_capabilities: ChatModelCapabilities = serde_json::from_str(
-        &serialized_capabilities,
-    )
-    .expect("qwen4 capabilities should deserialize");
+    let serialized_capabilities =
+        serde_json::to_string(&valid_capabilities).expect("qwen4 capabilities should serialize");
+    let deserialized_capabilities: ChatModelCapabilities =
+        serde_json::from_str(&serialized_capabilities)
+            .expect("qwen4 capabilities should deserialize");
 
     assert_eq!(deserialized_capabilities, valid_capabilities);
     assert!(

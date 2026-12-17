@@ -370,9 +370,11 @@ fn should_validate_thinking_settings_invariants_across_the_ipc_boundary() {
             ..standard_settings()
         })
         .validate(),
-        Err(ChatGenerationValidationError::ThinkingDisabledWithPositiveBudget {
-            thinking_budget: 512,
-        })
+        Err(
+            ChatGenerationValidationError::ThinkingDisabledWithPositiveBudget {
+                thinking_budget: 512,
+            }
+        )
     );
 
     for invalid_fallback_settings in [

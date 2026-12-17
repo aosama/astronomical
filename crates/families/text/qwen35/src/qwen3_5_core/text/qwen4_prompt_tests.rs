@@ -48,15 +48,9 @@ fn should_render_reasoning_effort_system_turn_and_tight_think_prefix() {
         (ReasoningEffort::High, "high", "<think>"),
         (ReasoningEffort::Off, "off", "<think></think>"),
     ] {
-        let level_segments = Qwen4PromptEncoder::encode_segments(
-            &messages,
-            &[],
-            true,
-            Some(effort),
-            true,
-            &[],
-        )
-        .expect("effort encodes");
+        let level_segments =
+            Qwen4PromptEncoder::encode_segments(&messages, &[], true, Some(effort), true, &[])
+                .expect("effort encodes");
         let rendered = flatten_segments(&level_segments);
         assert!(rendered.starts_with(&format!(
             "<|im_start|>system\nReasoning effort is set to {expected_label}.<|im_end|>\n"

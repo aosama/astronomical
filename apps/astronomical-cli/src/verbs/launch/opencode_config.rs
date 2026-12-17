@@ -139,8 +139,7 @@ mod opencode_config_tests {
         let config_text =
             opencode_config_content("127.0.0.1:6733".parse().expect("address"), &chat_model)
                 .expect("config serializes");
-        let config: serde_json::Value =
-            serde_json::from_str(&config_text).expect("config is JSON");
+        let config: serde_json::Value = serde_json::from_str(&config_text).expect("config is JSON");
         let model_entry = &config["providers"]["astronomical"]["models"]["qwen4-chat-model"];
 
         assert_eq!(
