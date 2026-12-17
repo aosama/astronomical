@@ -1,4 +1,13 @@
-import { CODE_BLOCK_TOOLS_CLASS, COPY_CODE_ACTION, COPY_IMAGE_ACTION, EXPORT_ANSWER_ACTION, Renderer, SAVE_IMAGE_ACTION, SPEAK_ANSWER_ACTION } from "./Renderer";
+import {
+  CODE_BLOCK_TOOLS_CLASS,
+  COPY_CODE_ACTION,
+  COPY_IMAGE_ACTION,
+  EXPORT_ANSWER_ACTION,
+  OPEN_DOCUMENT_ACTION,
+  Renderer,
+  SAVE_IMAGE_ACTION,
+  SPEAK_ANSWER_ACTION,
+} from "./Renderer";
 import { TranscriptMessage } from "./TranscriptMessage";
 import { TranscriptAction } from "./TranscriptAction";
 import { ChatRole } from "./ChatRole";
@@ -208,7 +217,17 @@ export class TranscriptView {
       message.reasoning,
       message.state,
       message.attachments.map((attachment) => [attachment.id, attachment.assetURL, attachment.label]),
-      message.toolSteps.map((toolStep) => [toolStep.toolCallID, toolStep.label, toolStep.argumentsJSON, toolStep.resultText, toolStep.state, toolStep.generatedImageName, toolStep.generatedImageModelName]),
+      message.toolSteps.map((toolStep) => [
+        toolStep.toolCallID,
+        toolStep.label,
+        toolStep.argumentsJSON,
+        toolStep.resultText,
+        toolStep.state,
+        toolStep.generatedImageName,
+        toolStep.generatedImageModelName,
+        toolStep.documentID,
+        toolStep.documentTitle,
+      ]),
     ]);
   }
 
@@ -562,6 +581,12 @@ export class TranscriptView {
       if (kind === SPEAK_ANSWER_ACTION) {
         const speakingMessageID = article instanceof HTMLElement ? article.dataset.messageId : undefined;
         this.onAction(new TranscriptAction({ kind: "speakAnswer", messageID: speakingMessageID ?? "", detail: "" }));
+      }
+      if (kind === OPEN_DOCUMENT_ACTION) {
+        const documentID = actionButton.getAttribute("data-document-id") ?? "";
+        if (documentID.length > 0) {
+          this.onAction(new TranscriptAction({ kind: "openDocument", messageID: "", detail: documentID }));
+        }
       }
       if (kind === COPY_CODE_ACTION) {
         const copiedCode = actionButton.closest(".code-block")?.querySelector("pre > code")?.textContent ?? "";

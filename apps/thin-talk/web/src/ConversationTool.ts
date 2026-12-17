@@ -21,6 +21,10 @@ export interface ToolOutput {
   /** The id of the model that made `generatedImageName`, shown on the call's
    * row so the person can see which model drew the picture. */
   readonly generatedImageModelName?: string;
+  /** The canvas document created or updated by this tool call, rendered as a
+   * clickable card in the transcript. */
+  readonly documentID?: string;
+  readonly documentTitle?: string;
   readonly imageForModel?: ImageForModel;
   /** The tool did its job, but what it ran did not succeed: a command that
    * exited with an error. The model still reads the whole text, which is

@@ -77,13 +77,24 @@ export class ExportLauncher {
       this.targets.notice.show(NOTHING_TO_EXPORT_NOTICE);
       return;
     }
+    const exportFeature = await this.loadFeature();
+    exportFeature.open(this.environment(), scope);
+  }
+
+  /** Opens the existing export sheet (PDF, Word, HTML) for a single canvas
+   * document instead of the chat transcript. */
+  public async openDocument(title: string, renderedBody: HTMLElement): Promise<void> {
+    const exportFeature = await this.loadFeature();
+    exportFeature.open(this.documentEnvironment(title, renderedBody), { kind: "oneAnswer", messageID: "canvas-document" });
+  }
+
+  private async loadFeature(): Promise<ExportFeature> {
     this.pendingFeature ??= (this.targets.loadExportFeature ?? loadExportScript)().catch((error: unknown) => {
       // A failed load is retried on the next open rather than remembered.
       this.pendingFeature = null;
       throw error;
     });
-    const exportFeature = await this.pendingFeature;
-    exportFeature.open(this.environment(), scope);
+    return this.pendingFeature;
   }
 
   private conversationTitle(): string {
@@ -110,6 +121,25 @@ export class ExportLauncher {
       rememberedChoices: () => this.targets.controller.exportChoices,
       rememberChoices: (choices) => this.targets.controller.setExportChoices(choices),
       announceSaved: (fileName) => notice.show(`Saved “${fileName}”`),
+    };
+  }
+
+  private documentEnvironment(title: string, renderedBody: HTMLElement): ExportEnvironment {
+    const baseEnvironment = this.environment();
+    return {
+      ...baseEnvironment,
+      conversationTitle: () => title,
+      exportableMessages: () => [
+        {
+          messageID: "canvas-document",
+          isQuestion: false,
+          // Clone on every preview/save read because ExportContentBuilder mutates the subtree.
+          renderedBody: renderedBody.cloneNode(true) as HTMLElement,
+          generatedImageNames: [],
+          generatedImageDescriptions: new Map(),
+        },
+      ],
+      pickMessages: () => Promise.resolve(null),
     };
   }
 }

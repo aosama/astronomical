@@ -1,3 +1,5 @@
+import { isDocumentIdentifier } from "./documents/CanvasDocument";
+
 /** Where one tool call stands within an assistant turn. */
 export enum ToolStepState {
   RUNNING = "running",
@@ -52,6 +54,10 @@ export class ToolStep {
    * null for other tools and for steps saved before it was recorded. Steps saved
    * before models had one name may hold an older display name, shown as saved. */
   public readonly generatedImageModelName: string | null;
+  /** The canvas document created or updated by this call, shown as a clickable
+   * card outside the collapsed tool-step row. */
+  public readonly documentID: string | null;
+  public readonly documentTitle: string | null;
 
   public constructor(init: {
     toolCallID: string;
@@ -63,6 +69,8 @@ export class ToolStep {
     roundIndex?: number;
     generatedImageName?: string | null;
     generatedImageModelName?: string | null;
+    documentID?: string | null;
+    documentTitle?: string | null;
   }) {
     this.toolCallID = init.toolCallID;
     this.toolName = init.toolName;
@@ -76,10 +84,14 @@ export class ToolStep {
     this.generatedImageName = configuredImageName != null && isGeneratedImageName(configuredImageName) ? configuredImageName : null;
     const configuredImageModelName: string | null | undefined = init.generatedImageModelName;
     this.generatedImageModelName = this.generatedImageName != null && configuredImageModelName != null ? configuredImageModelName : null;
+    const configuredDocumentID: string | null | undefined = init.documentID;
+    this.documentID = configuredDocumentID != null && isDocumentIdentifier(configuredDocumentID) ? configuredDocumentID : null;
+    const configuredDocumentTitle: string | null | undefined = init.documentTitle;
+    this.documentTitle = this.documentID != null && configuredDocumentTitle != null ? configuredDocumentTitle : null;
   }
 
   public toPlain(): Record<string, string | number | null> {
-    return {
+    const plain: Record<string, string | number | null> = {
       generatedImageName: this.generatedImageName,
       generatedImageModelName: this.generatedImageModelName,
       toolCallID: this.toolCallID,
@@ -90,6 +102,12 @@ export class ToolStep {
       state: this.state,
       roundIndex: this.roundIndex,
     };
+    // Omit document fields for non-document steps so existing serialized shapes stay unchanged.
+    if (this.documentID != null) {
+      plain["documentID"] = this.documentID;
+      plain["documentTitle"] = this.documentTitle;
+    }
+    return plain;
   }
 
   /** Rebuilds a saved step, or returns null when it has no call id, so a
@@ -119,6 +137,22 @@ export class ToolStep {
     const generatedImageName = typeof savedImageName === "string" ? savedImageName : null;
     const savedImageModelName = record["generatedImageModelName"];
     const generatedImageModelName = typeof savedImageModelName === "string" ? savedImageModelName : null;
-    return new ToolStep({ toolCallID, toolName, label, argumentsJSON, resultText, state, roundIndex, generatedImageName, generatedImageModelName });
+    const savedDocumentID = record["documentID"];
+    const documentID = typeof savedDocumentID === "string" ? savedDocumentID : null;
+    const savedDocumentTitle = record["documentTitle"];
+    const documentTitle = typeof savedDocumentTitle === "string" ? savedDocumentTitle : null;
+    return new ToolStep({
+      toolCallID,
+      toolName,
+      label,
+      argumentsJSON,
+      resultText,
+      state,
+      roundIndex,
+      generatedImageName,
+      generatedImageModelName,
+      documentID,
+      documentTitle,
+    });
   }
 }

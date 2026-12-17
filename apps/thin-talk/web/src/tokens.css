@@ -51,6 +51,7 @@
   --syntax-deletion-ground: #fbd9da;
   --reading-column: 820px;
   --sidebar-width: 248px;
+  --document-pane-width: 520px;
 }
 
 /* The app follows the Mac's appearance; it has no switch of its own because the

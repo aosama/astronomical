@@ -2,6 +2,7 @@ import { SessionBridge } from "./SessionBridge";
 import { SessionDocument } from "./SessionDocument";
 import { SessionSummary } from "./SessionSummary";
 import { ChatMessage } from "./ChatMessage";
+import type { CanvasDocument } from "./documents/CanvasDocument";
 
 const AUTOSAVE_DEBOUNCE_MILLISECONDS = 500;
 
@@ -114,6 +115,15 @@ export class SessionStore {
           toolSteps: [...message.toolSteps],
         }),
     );
+    this.hasUnsavedChanges = true;
+  }
+
+  /** Copies the active conversation's canvas documents ahead of a save. */
+  public stageDocuments(documents: readonly CanvasDocument[]): void {
+    if (!this.activeDocument) {
+      return;
+    }
+    this.activeDocument.documents = [...documents];
     this.hasUnsavedChanges = true;
   }
 

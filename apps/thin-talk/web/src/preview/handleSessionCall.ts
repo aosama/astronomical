@@ -7,6 +7,8 @@ export interface SessionStoreRecord {
   title: string;
   updatedAt: string;
   messages: unknown[];
+  /** Canvas documents owned by the conversation, passed through opaquely. */
+  documents?: unknown[];
   /** The chat's main skill as the page saved it, passed back in the list. */
   skill?: string;
 }
@@ -52,6 +54,7 @@ function normalizeSave(payload: unknown): SessionStoreRecord {
     title: typeof record["title"] === "string" ? record["title"] : "",
     updatedAt: typeof record["updatedAt"] === "string" ? record["updatedAt"] : "",
     messages: Array.isArray(record["messages"]) ? record["messages"] : [],
+    ...(Array.isArray(record["documents"]) ? { documents: record["documents"] } : {}),
     ...(typeof record["skill"] === "string" ? { skill: record["skill"] } : {}),
   };
 }

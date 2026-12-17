@@ -7,7 +7,14 @@ export interface GeneratedImageRecord {
   readonly generatedImageModelName: string | null;
 }
 
+/** The canvas document a finished call created or updated. */
+export interface DocumentStepRecord {
+  readonly documentID: string | null;
+  readonly documentTitle: string | null;
+}
+
 const NO_GENERATED_IMAGE: GeneratedImageRecord = { generatedImageName: null, generatedImageModelName: null };
+const NO_DOCUMENT: DocumentStepRecord = { documentID: null, documentTitle: null };
 
 /**
  * Builds the tool steps of one turn from the agent loop's start and end
@@ -46,11 +53,12 @@ export class ToolStepTracker {
     toolResult: unknown,
     isError: boolean,
     generatedImage: GeneratedImageRecord = NO_GENERATED_IMAGE,
+    documentRecord: DocumentStepRecord = NO_DOCUMENT,
   ): ToolStep {
     const recordedArgumentsJSON = this.argumentsJSONByToolCallID.get(toolCallID);
     const argumentsJSON = recordedArgumentsJSON != null ? recordedArgumentsJSON : "{}";
     const resultState = isError ? ToolStepState.FAILED : ToolStepState.SUCCEEDED;
-    return this.step(toolCallID, toolName, argumentsJSON, ToolStepTracker.resultText(toolResult), resultState, generatedImage);
+    return this.step(toolCallID, toolName, argumentsJSON, ToolStepTracker.resultText(toolResult), resultState, generatedImage, documentRecord);
   }
 
   /** Starts counting rounds afresh for the answer to a queued message: each
@@ -71,6 +79,7 @@ export class ToolStepTracker {
     resultText: string,
     state: ToolStepState,
     generatedImage: GeneratedImageRecord = NO_GENERATED_IMAGE,
+    documentRecord: DocumentStepRecord = NO_DOCUMENT,
   ): ToolStep {
     const recordedRoundIndex = this.roundIndexByToolCallID.get(toolCallID);
     return new ToolStep({
@@ -83,6 +92,8 @@ export class ToolStepTracker {
       roundIndex: recordedRoundIndex != null ? recordedRoundIndex : this.completedRoundCount,
       generatedImageName: generatedImage.generatedImageName,
       generatedImageModelName: generatedImage.generatedImageModelName,
+      documentID: documentRecord.documentID,
+      documentTitle: documentRecord.documentTitle,
     });
   }
 

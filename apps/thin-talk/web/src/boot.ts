@@ -53,6 +53,11 @@ import { ModelLoadNotice, isWaitingForFirstWords } from "./ModelLoadNotice";
 import { SpeechClient } from "./speech/SpeechClient";
 import { SpeechAudioOutput, createWebAudioContext } from "./speech/SpeechAudioOutput";
 import { SpeechController } from "./speech/SpeechController";
+import { DocumentStore } from "./documents/DocumentStore";
+import type { CanvasDocument } from "./documents/CanvasDocument";
+import { documentTools } from "./documents/DocumentTools";
+import { DocumentPaneView } from "./documents/DocumentPaneView";
+import { DocumentPaneResizer } from "./documents/DocumentPaneResizer";
 
 function requireElement<T extends Element>(selector: string): T {
   const element = document.querySelector<T>(selector);
@@ -68,6 +73,47 @@ function showApplicationTitle(config: AppConfig): void {
   if (sidebarAppName) {
     sidebarAppName.textContent = config.applicationTitle;
   }
+}
+
+/** Wires the right-hand document canvas pane, its resizer, and the composer reopen pill. */
+function wireDocumentCanvas(
+  documentStore: DocumentStore,
+  renderer: Renderer,
+  host: HostChannel,
+  exportLauncher: ExportLauncher,
+  controller: ChatController,
+): DocumentPaneResizer {
+  const canvasPaneElement = requireElement<HTMLElement>("#canvas-pane");
+  const documentPaneView = new DocumentPaneView({
+    container: canvasPaneElement,
+    renderer,
+    callbacks: {
+      onSelectDocument: (documentID) => documentStore.openDocument(documentID),
+      onSetMode: (mode) => documentStore.setMode(mode),
+      onEditContent: (documentID, content) => documentStore.editDocumentByUser(documentID, content),
+      onFlushEdits: () => documentStore.flushEdits(),
+      onRename: (documentID, title) => documentStore.renameDocument(documentID, title),
+      onCopyMarkdown: (markdown) => host.postAction("copy", "", markdown),
+      onExport: (title, renderedBody) => void exportLauncher.openDocument(title, renderedBody),
+      onOpenExternal: (address) => host.postAction("openExternal", "", address),
+      onClose: () => documentStore.closePane(),
+    },
+  });
+  const documentsPillButton = requireElement<HTMLButtonElement>("#composer-documents");
+  const documentsPillLabel = requireElement<HTMLElement>('[data-testid="composer-documents-label"]');
+  documentsPillButton.addEventListener("click", () => documentStore.openLatestDocument());
+  documentStore.subscribe((paneSnapshot) => {
+    documentPaneView.render(paneSnapshot);
+    const documentCount = paneSnapshot.documents.length;
+    documentsPillButton.hidden = documentCount === 0 || paneSnapshot.isOpen;
+    if (documentCount > 0) {
+      documentsPillLabel.textContent = documentCount === 1 ? "Document" : `${documentCount} documents`;
+    }
+  });
+  return new DocumentPaneResizer({
+    paneElement: canvasPaneElement,
+    onResizeEnd: (widthPixels) => controller.setDocumentPaneWidth(widthPixels),
+  });
 }
 
 /** Wires exporting: the sheet the export script draws in, the message picker
@@ -150,6 +196,10 @@ export function bootChatClient(): AppShell {
       }
       if (action.kind === "exportAnswer") {
         void exportLauncher.open({ kind: "oneAnswer", messageID: action.messageID });
+        return;
+      }
+      if (action.kind === "openDocument") {
+        documentStore.openDocument(action.detail);
         return;
       }
       if (action.kind === "saveImage" || action.kind === "copyImage") {
@@ -242,6 +292,10 @@ export function bootChatClient(): AppShell {
     isHelperConversation: (conversationID) => conversationID === groundControlLink.conversationID(),
     installedChatModels: () => client.fetchModels(),
   });
+  let persistDocuments: (documents: readonly CanvasDocument[], immediate: boolean) => void = () => undefined;
+  const documentStore = new DocumentStore({
+    onDocumentsChanged: (documents, immediate) => persistDocuments(documents, immediate),
+  });
   const controller = new ChatController({
     client,
     streamer: new AgentTurnRunner(
@@ -252,6 +306,7 @@ export function bootChatClient(): AppShell {
         new CurrentTimeTool(),
         new GenerateImageTool(client, bridge, imageModelDirectory, imageModelSelection, pictureModelGuidance),
         new SearchConversationsTool(bridge),
+        ...documentTools(documentStore),
         ...workFolderTools(bridge, new ImageDescriber(client)),
       ]))],
       (imageName) => bridge.loadGeneratedImage(imageName),
@@ -260,7 +315,9 @@ export function bootChatClient(): AppShell {
     store,
     imageModelDirectory,
     imageModelSelection,
+    documentStore,
   });
+  persistDocuments = (documents, immediate) => controller.saveDocuments(documents, immediate);
   const modelLoadNotice = new ModelLoadNotice({
     readModelLoadActivity: () => client.modelLoadActivity(),
     transcriptElement: requireElement<HTMLElement>("#transcript"),
@@ -282,7 +339,8 @@ export function bootChatClient(): AppShell {
     transcript.showSpeech(speech.state, latestIsGenerating);
   });
   const exportLauncher = wireExport(controller, transcript, bridge, diagrams, config.printedPaper);
-  const shell = new AppShell({ controller, transcript, composer, sidebar, host, sidebarResizer });
+  const documentPaneResizer = wireDocumentCanvas(documentStore, renderer, host, exportLauncher, controller);
+  const shell = new AppShell({ controller, transcript, composer, sidebar, host, sidebarResizer, documentPaneResizer });
   shell.start();
   let shownConversationID: string | null = null;
   const astro = new AstroCompanion({

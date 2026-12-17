@@ -1,0 +1,334 @@
+/*
+ * Right-hand document canvas pane, inline transcript document cards, and the
+ * composer reopen pill. Drawn entirely from the shared design tokens so light
+ * and dark macOS appearances stay cohesive.
+ */
+#canvas-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 var(--document-pane-width);
+  max-width: calc(100% - 360px);
+  min-width: 0;
+  background: var(--surface);
+  border-left: 1px solid var(--line);
+  padding-top: var(--titlebar-inset, 0px);
+  position: relative;
+}
+
+/* `display: flex` above outranks the user-agent rule for `[hidden]`. */
+#canvas-pane[hidden] {
+  display: none;
+}
+
+.canvas-pane__resize-handle {
+  position: absolute;
+  top: 0;
+  left: -4px;
+  bottom: 0;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 2;
+  touch-action: none;
+}
+
+.is-resizing-document-pane,
+.is-resizing-document-pane * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+.canvas-pane__header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.canvas-pane__title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.canvas-pane__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font: 600 15px/1.3 inherit;
+  padding: 3px 6px;
+  margin-left: -6px;
+}
+
+.canvas-pane__title:hover {
+  background: var(--hover);
+}
+
+.canvas-pane__title:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--ground);
+}
+
+.canvas-pane__switcher {
+  flex: 0 1 160px;
+  max-width: 160px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ink-2);
+  background: var(--ground);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 6px;
+}
+
+.canvas-pane__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.canvas-pane__mode-group {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--ground);
+  border: 1px solid var(--line);
+}
+
+.canvas-pane__mode-button {
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 12px/1 inherit;
+  padding: 5px 10px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.canvas-pane__mode-button:hover {
+  color: var(--ink);
+}
+
+.canvas-pane__mode-button.is-active {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 8%);
+}
+
+.canvas-pane__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.canvas-pane__action {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: 500 12px/1 inherit;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.canvas-pane__action:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.canvas-pane__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.canvas-pane__close:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.canvas-pane__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.canvas-pane__preview {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px 28px 40px;
+  line-height: 1.65;
+}
+
+.canvas-pane__preview[hidden] {
+  display: none;
+}
+
+.canvas-pane__preview > * {
+  max-width: 70ch;
+}
+
+/* Reserve a top band inside fenced code blocks so the floating language label
+   and Copy button from transcript.css never overlap the first line of code. */
+.canvas-pane__preview .code-block pre {
+  padding-top: 34px;
+}
+
+.canvas-pane__preview .code-block__label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.canvas-pane__editor {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  resize: none;
+  padding: 20px 24px;
+  background: var(--ground);
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.canvas-pane__editor:focus {
+  outline: none;
+}
+
+.canvas-pane__editor[hidden] {
+  display: none;
+}
+
+.canvas-pane__footer {
+  display: flex;
+  align-items: center;
+  padding: 7px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+/* Inline clickable card shown inside an assistant message. */
+.document-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin: 8px 0 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.document-card:hover {
+  border-color: var(--line-strong);
+  background: var(--hover);
+}
+
+.document-card__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.document-card__icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.document-card__text {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 1px;
+}
+
+.document-card__title {
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.document-card__subtitle {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.document-card__open {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent-text);
+  flex-shrink: 0;
+}
+
+/* Composer pill to reopen the document pane when closed. */
+.composer__documents {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  height: 28px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--ink-2);
+  background: var(--fill);
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.composer__documents:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.composer__documents[hidden] {
+  display: none;
+}
+
+.composer__documents svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
