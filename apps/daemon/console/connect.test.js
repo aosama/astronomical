@@ -312,6 +312,9 @@ test("publishes a verification command that reaches an OpenAI-compatible endpoin
             publishedRequestBody.max_tokens >= 1024,
             `the published verification budget must survive reasoning, got ${publishedRequestBody.max_tokens}`
         );
+        assert.equal(publishedRequestBody.reasoning_effort, undefined);
+        assert.equal(publishedRequestBody.enable_thinking, undefined);
+        assert.equal(publishedRequestBody.thinking_budget, undefined);
     } finally {
         await new Promise((resolve) => stubServer.close(resolve));
     }

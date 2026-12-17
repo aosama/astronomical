@@ -1,6 +1,6 @@
 use crate::{
     OpenAiResponsesRequest, OpenAiResponsesRequestParts, OpenAiResponsesValidationError,
-    ThinkingControlsError,
+    ThinkingControlsError, ThinkingEffort,
 };
 
 #[test]
@@ -17,7 +17,7 @@ fn should_resolve_the_reasoning_object_max_tokens_into_the_thinking_budget() {
 
 #[test]
 fn should_resolve_the_reasoning_object_effort_levels() {
-    for (effort, expected_budget) in [
+    for (effort_name, expected_budget) in [
         ("minimal", 1024),
         ("low", 2048),
         ("medium", 8192),
@@ -29,13 +29,13 @@ fn should_resolve_the_reasoning_object_effort_levels() {
             r#"{{
                 "model": "astronomical/fake-mixture-of-experts",
                 "input": "Summarize this conversation.",
-                "reasoning": {{"effort": "{effort}"}}
+                "reasoning": {{"effort": "{effort_name}"}}
             }}"#
         ));
         assert_eq!(
             request_parts.thinking_budget,
             Some(expected_budget),
-            "reasoning.effort {effort} must enforce its token budget"
+            "reasoning.effort {effort_name} must enforce its token budget"
         );
     }
 }
@@ -44,10 +44,16 @@ fn should_resolve_the_reasoning_object_effort_levels() {
 fn should_disable_thinking_from_every_disable_spelling() {
     for disable_spelling in [
         r#""reasoning": {"effort": "none"}"#,
+        r#""reasoning": {"effort": "off"}"#,
         r#""reasoning": {"enabled": false}"#,
         r#""enable_thinking": false"#,
         r#""chat_template_kwargs": {"enable_thinking": false}"#,
+        r#""chat_template_kwargs": {"reasoning_effort": "off"}"#,
+        r#""chat_template_kwargs": {"reasoning_effort": "none"}"#,
         r#""reasoning_effort": "off""#,
+        r#""reasoning_effort": "none""#,
+        r#""thinking_budget": 0"#,
+        r#""reasoning": {"max_tokens": 0}"#,
     ] {
         let request_parts = parse_responses_request_parts(&format!(
             r#"{{
@@ -61,7 +67,186 @@ fn should_disable_thinking_from_every_disable_spelling() {
             Some(0),
             "disable spelling {disable_spelling} must close the thinking channel"
         );
+        assert_eq!(
+            request_parts.reasoning_effort,
+            Some(ThinkingEffort::Off),
+            "disable spelling {disable_spelling} must resolve reasoning_effort to Off"
+        );
     }
+}
+
+#[test]
+fn should_resolve_chat_template_kwargs_reasoning_effort_levels() {
+    for (effort_name, expected_budget, expected_effort) in [
+        ("minimal", 1024, ThinkingEffort::Low),
+        ("low", 2048, ThinkingEffort::Low),
+        ("medium", 8192, ThinkingEffort::High),
+        ("high", 16384, ThinkingEffort::High),
+        ("xhigh", 16384, ThinkingEffort::Xhigh),
+        ("max", 16384, ThinkingEffort::Xhigh),
+    ] {
+        let request_parts = parse_responses_request_parts(&format!(
+            r#"{{
+                "model": "astronomical/fake-mixture-of-experts",
+                "input": "Summarize this conversation.",
+                "chat_template_kwargs": {{"reasoning_effort": "{effort_name}"}}
+            }}"#
+        ));
+        assert_eq!(request_parts.thinking_budget, Some(expected_budget));
+        assert_eq!(request_parts.reasoning_effort, Some(expected_effort));
+    }
+}
+
+#[test]
+fn should_accept_agreeing_and_explicitly_budgeted_chat_template_kwargs_efforts() {
+    let agreed_request_parts = parse_responses_request_parts(
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "hello",
+            "reasoning_effort": "xhigh",
+            "chat_template_kwargs": {"reasoning_effort": "max"}
+        }"#,
+    );
+    assert_eq!(agreed_request_parts.thinking_budget, Some(16384));
+    assert_eq!(
+        agreed_request_parts.reasoning_effort,
+        Some(ThinkingEffort::Xhigh)
+    );
+
+    let budgeted_request_parts = parse_responses_request_parts(
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "hello",
+            "thinking_budget": 500,
+            "chat_template_kwargs": {"reasoning_effort": "high"}
+        }"#,
+    );
+    assert_eq!(budgeted_request_parts.thinking_budget, Some(500));
+    assert_eq!(
+        budgeted_request_parts.reasoning_effort,
+        Some(ThinkingEffort::High)
+    );
+}
+
+#[test]
+fn should_let_explicit_disables_beat_effort_level_names() {
+    for disable_plus_level in [
+        r#""reasoning_effort": "high", "chat_template_kwargs": {"reasoning_effort": "off"}"#,
+        r#""reasoning_effort": "off", "chat_template_kwargs": {"reasoning_effort": "high"}"#,
+        r#""enable_thinking": false, "reasoning_effort": "high""#,
+        r#""reasoning": {"enabled": false, "effort": "high"}"#,
+        r#""chat_template_kwargs": {"enable_thinking": false, "reasoning_effort": "high"}"#,
+        r#""thinking_budget": 0, "reasoning_effort": "high""#,
+        r#""reasoning": {"max_tokens": 0}, "chat_template_kwargs": {"reasoning_effort": "low"}"#,
+    ] {
+        let request_parts = parse_responses_request_parts(&format!(
+            r#"{{
+                "model": "astronomical/fake-mixture-of-experts",
+                "input": "hello",
+                {disable_plus_level}
+            }}"#
+        ));
+        assert_eq!(
+            request_parts.thinking_budget,
+            Some(0),
+            "explicit disable must beat level name: {disable_plus_level}"
+        );
+        assert_eq!(
+            request_parts.reasoning_effort,
+            Some(ThinkingEffort::Off),
+            "explicit disable must normalize effort to Off: {disable_plus_level}"
+        );
+    }
+}
+
+#[test]
+fn should_reject_conflicting_effort_levels_across_all_spellings() {
+    for conflicting_request in [
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "hello",
+            "reasoning_effort": "high",
+            "chat_template_kwargs": {"reasoning_effort": "low"}
+        }"#,
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "hello",
+            "reasoning_effort": "high",
+            "chat_template_kwargs": {"reasoning_effort": "xhigh"}
+        }"#,
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "hello",
+            "reasoning": {"effort": "low"},
+            "chat_template_kwargs": {"reasoning_effort": "xhigh"}
+        }"#,
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "hello",
+            "reasoning_effort": "minimal",
+            "chat_template_kwargs": {"reasoning_effort": "low"}
+        }"#,
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "hello",
+            "reasoning_effort": "medium",
+            "chat_template_kwargs": {"reasoning_effort": "high"}
+        }"#,
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "hello",
+            "reasoning_effort": "high",
+            "reasoning": {"effort": "low"},
+            "chat_template_kwargs": {"reasoning_effort": "off"}
+        }"#,
+    ] {
+        let validation_error = validate_responses_request(conflicting_request);
+        assert!(
+            matches!(
+                validation_error,
+                OpenAiResponsesValidationError::ThinkingControls(
+                    ThinkingControlsError::ConflictingReasoningEfforts { .. }
+                )
+            ),
+            "conflicting request must fail loudly: {conflicting_request}"
+        );
+    }
+}
+
+#[test]
+fn should_reject_unknown_or_budget_conflicting_chat_template_kwargs_reasoning_effort() {
+    let unknown_effort_error = validate_responses_request(
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "hello",
+            "chat_template_kwargs": {"reasoning_effort": "turbo"}
+        }"#,
+    );
+    assert_eq!(
+        unknown_effort_error,
+        OpenAiResponsesValidationError::ThinkingControls(
+            ThinkingControlsError::UnknownReasoningEffort {
+                reasoning_effort: "turbo".to_owned(),
+            }
+        )
+    );
+
+    let budget_conflict_error = validate_responses_request(
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "hello",
+            "thinking_budget": 5000,
+            "chat_template_kwargs": {"reasoning_effort": "off"}
+        }"#,
+    );
+    assert_eq!(
+        budget_conflict_error,
+        OpenAiResponsesValidationError::ThinkingControls(
+            ThinkingControlsError::ThinkingDisabledWhileBudgetRequested {
+                thinking_budget: 5000,
+            }
+        )
+    );
 }
 
 #[test]

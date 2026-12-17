@@ -3,7 +3,7 @@ mod tests;
 
 use ipc_protocol::{
     ChatGenerationCommand, ChatGenerationFailureReason, ChatGenerationOutput, ChatMessage,
-    ChatModelCapabilities, WorkerEvent,
+    ChatModelCapabilities, ReasoningEffort, WorkerEvent,
 };
 
 use crate::{PerformanceAttribution, TextInferenceRequest};
@@ -172,15 +172,16 @@ impl ModelGenerationProcessor for Qwen3_5GenerationProcessor {
         } else {
             PerformanceAttribution::disabled()
         };
-        let request_enable_thinking = qwen3_5_request_enables_thinking(
+        let request_enables_thinking = qwen3_5_request_enables_thinking(
             self.enable_thinking,
             chat_generation_command.settings.thinking_budget,
+            chat_generation_command.settings.reasoning_effort,
         );
         let inference_request = self
             .tokenizer
             .prepare_chat_with_performance_attribution(
                 chat_generation_command,
-                request_enable_thinking,
+                request_enables_thinking,
                 &mut performance_attribution,
             )
             .map_err(|validation_error| {
@@ -206,7 +207,7 @@ impl ModelGenerationProcessor for Qwen3_5GenerationProcessor {
                     Qwen3_5RequestOutput::new(
                         &self.tokenizer,
                         &chat_generation_command.tools,
-                        request_enable_thinking,
+                        request_enables_thinking,
                     )
                 },
             )
@@ -262,18 +263,23 @@ impl ModelGenerationProcessor for Qwen3_5GenerationProcessor {
 }
 
 /// Resolves per-request thinking mode without changing the model capability flag.
+///
+/// Both a zero thinking budget and an explicit `ReasoningEffort::Off` close the
+/// thinking channel so the prompt encoder and output parser agree even when an
+/// IPC caller sets `reasoning_effort` without a matching numeric budget.
 #[must_use]
 pub const fn qwen3_5_request_enables_thinking(
     model_supports_thinking: bool,
     thinking_budget: Option<u16>,
+    reasoning_effort: Option<ReasoningEffort>,
 ) -> bool {
     if !model_supports_thinking {
         return false;
     }
-    match thinking_budget {
-        Some(0) => false,
-        Some(_) | None => true,
+    if matches!(reasoning_effort, Some(ReasoningEffort::Off)) {
+        return false;
     }
+    !matches!(thinking_budget, Some(0))
 }
 
 /// Preserves model-native context overflow as a typed public failure signal.

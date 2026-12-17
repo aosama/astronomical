@@ -148,20 +148,17 @@ function shellSingleQuotedValue(value) {
     return `'${String(value).replace(/'/g, "'\\''")}'`;
 }
 
-// A reasoning model spends budget on thinking before it emits any answer, so a
-// stingy cap returns empty content and reads as a broken endpoint. Measured on a
-// thinking model: 1024 tokens completes in about 11 seconds, 4096 takes about 50
-// seconds, and neither is guaranteed to reach visible prose, because the contract
-// resolves `reasoning_effort` off/none to model-default thinking rather than
-// disabling it. The verification therefore publishes a JSON reply, not a finished
-// sentence, as the signal that the endpoint is reachable.
-const CONNECTION_VERIFICATION_TOKEN_BUDGET = 1024;
+// A reasoning model spends tokens on thinking before emitting visible prose.
+// The verification curl leaves `reasoning_effort` unset to exercise the model's
+// default chat path, so it requests a 1,024-token ceiling and treats a valid
+// JSON reply as the reachability signal.
+const CONNECTION_VERIFICATION_MAX_OUTPUT_TOKENS = 1024;
 
 function connectionVerificationCommand(apiBaseUrl, modelIdentifier) {
     const requestBody = JSON.stringify({
         model: modelIdentifier,
         messages: [{ role: "user", content: "Say hello in one short sentence." }],
-        max_tokens: CONNECTION_VERIFICATION_TOKEN_BUDGET
+        max_tokens: CONNECTION_VERIFICATION_MAX_OUTPUT_TOKENS
     });
     return [
         `curl -s ${shellSingleQuotedValue(`${apiBaseUrl}/chat/completions`)} \\`,
