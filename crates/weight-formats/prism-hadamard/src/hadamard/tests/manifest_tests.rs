@@ -62,7 +62,7 @@ fn should_refuse_overlapping_forward_and_inverse_manifests() {
 
 #[test]
 fn should_refuse_an_oversize_document_before_parsing() {
-    let error = crate::prism_hadamard_qwen35::hadamard::HadamardContract::from_json_bytes(
+    let error = crate::hadamard::HadamardContract::from_json_bytes(
         &oversize_contract_bytes(),
         &fixture_tensor_names(),
     )

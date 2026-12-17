@@ -278,7 +278,7 @@ SOFTWARE.
 
 Misaki
 Source: https://github.com/hexgrad/misaki
-The American English pronunciation lexicon (us_gold.json and us_silver.json) is distributed unchanged in crates/foundation/english-phonemes/lexicon, and Misaki's English stress, word-ending and number rules are translated into crates/foundation/english-phonemes and crates/foundation/english-number-words.
+The American English pronunciation lexicon (us_gold.json and us_silver.json) is distributed unchanged in crates/families/speech/english-phonemes/lexicon, and Misaki's English stress, word-ending and number rules are translated into crates/families/speech/english-phonemes and crates/families/speech/english-number-words.
 
 The upstream license file names no copyright holder; the work is by the hexgrad project.
 

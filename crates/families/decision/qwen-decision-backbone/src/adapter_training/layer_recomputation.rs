@@ -26,8 +26,8 @@ use mlx_bridge::{MlxArray, MlxArrayVector, MlxCError, MlxClosure};
 
 use crate::decision_models::decision_adapters::AdapterTarget;
 use crate::decision_models::forward_pass_planning::pass_exceeds_budget;
-use crate::decision_models::qwen_backbone::HoldsDecisionBackbone;
 use crate::linear_adapters::LinearAdapters;
+use crate::qwen_backbone::HoldsDecisionBackbone;
 use crate::qwen3_5_core::model::layer_additions::Qwen3_5LayerAdditions;
 use crate::qwen3_5_core::model_math::differentiable_gated_delta::DifferentiableGatedDelta;
 use crate::qwen3_5_text::{DecoderLayerRecomputation, Qwen3_5TextModel};

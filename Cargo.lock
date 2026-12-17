@@ -491,7 +491,7 @@ dependencies = [
  "decision-training",
  "mlx-bridge",
  "model-primitives",
- "qwen35",
+ "qwen-decision-backbone",
  "runtime-integration",
  "safetensors",
  "serde_json",
@@ -704,7 +704,6 @@ dependencies = [
  "memory-policy",
  "mlx-bridge",
  "model-primitives",
- "qwen35",
  "runtime-integration",
  "safetensors",
  "serde_json",
@@ -1500,7 +1499,7 @@ dependencies = [
  "decision-models",
  "decision-training",
  "mlx-bridge",
- "qwen35",
+ "qwen-decision-backbone",
  "runtime-integration",
  "safetensors",
  "serde_json",
@@ -1968,6 +1967,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "offline-model-tools"
+version = "0.2.163"
+dependencies = [
+ "artifact-validation",
+ "bonsai-ane-discovery",
+ "download-catalog",
+ "memory-policy",
+ "neural-engine",
+ "qwen35",
+ "serde_json",
+ "tempfile",
+ "tokenizers",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2099,6 +2113,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "prism-hadamard"
+version = "0.2.163"
+dependencies = [
+ "artifact-validation",
+ "safetensors",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2144,6 +2170,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
+]
+
+[[package]]
+name = "qwen-decision-backbone"
+version = "0.2.163"
+dependencies = [
+ "decision-contract",
+ "decision-models",
+ "mlx-bridge",
+ "model-primitives",
+ "qwen35",
+ "runtime-integration",
+ "serial_test",
 ]
 
 [[package]]
@@ -2205,6 +2244,7 @@ dependencies = [
  "mlx-c-fork",
  "model-primitives",
  "neural-engine",
+ "prism-hadamard",
  "runtime-integration",
  "safetensors",
  "serde",
@@ -3602,18 +3642,12 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 name = "xtask"
 version = "0.2.163"
 dependencies = [
- "artifact-validation",
- "bonsai-ane-discovery",
- "download-catalog",
  "libc",
  "lowercase-hex",
- "memory-policy",
  "metal-kernel-declarations",
  "native-build-orchestration",
  "native-identity",
- "neural-engine",
  "proc-macro2",
- "qwen35",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -3622,7 +3656,6 @@ dependencies = [
  "syn 3.0.10",
  "tempfile",
  "test-harness",
- "tokenizers",
 ]
 
 [[package]]

@@ -19,7 +19,7 @@ workspace = true
 
 [features]
 default = []
-direct-mlx = ["text-generation/direct-mlx", "dep:neural-engine", "dep:graph-host-step", "graph-host-step/direct-mlx", "dep:runtime-integration", "dep:mlx-bridge", "dep:mlx-c-fork", "dep:astro-expert-cache", "astro-expert-cache/direct-mlx", "jangtq2-qwen35/direct-mlx", "engine-core/direct-mlx", "model-primitives/direct-mlx", "artifact-validation/direct-mlx"]
+direct-mlx = ["text-generation/direct-mlx", "dep:neural-engine", "dep:graph-host-step", "graph-host-step/direct-mlx", "dep:runtime-integration", "dep:mlx-bridge", "dep:mlx-c-fork", "dep:astro-expert-cache", "astro-expert-cache/direct-mlx", "jangtq2-qwen35/direct-mlx", "prism-hadamard/direct-mlx", "engine-core/direct-mlx", "model-primitives/direct-mlx", "artifact-validation/direct-mlx"]
 
 # The Qwen 3.5 family (issue #2340). One-way edge: nothing here may depend on
 # model-serving or on the decision models above it;
@@ -33,7 +33,7 @@ config = { path = "../../../foundation/config" }
 # The astro_expert_cache tables and policy, holding this family's expert page.
 astro-expert-cache = { path = "../../../engine/astro-expert-cache", optional = true }
 engine-core = { path = "../../../engine/engine-core" }
-expert-atlas = { path = "../../../engine/expert-atlas" }
+expert-atlas = { path = "../../../weight-formats/expert-atlas" }
 expert-record-reader = { path = "../../../engine/expert-record-reader" }
 # The host step a streamed reply token looks its routes up with, inside the
 # token's graph.
@@ -44,6 +44,8 @@ text-generation = { path = "../text-generation" }
 ipc-protocol = { path = "../../../contracts/ipc-protocol" }
 # The jangtq2 weight family (issue #1427), consumed one way.
 jangtq2-qwen35 = { path = "../../../weight-formats/jangtq2-qwen35" }
+# The PrismML folded ternary Hadamard pack format (issue #3198), consumed one way.
+prism-hadamard = { path = "../../../weight-formats/prism-hadamard" }
 lowercase-hex = { path = "../../../foundation/lowercase-hex" }
 memory-policy = { path = "../../../foundation/memory-policy" }
 neural-engine = { path = "../../../hardware/neural-engine", features = ["mlx-hand-off"], optional = true }

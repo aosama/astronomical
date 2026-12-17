@@ -51,7 +51,7 @@ quantize-convert = [
 
 [dependencies]
 config = { path = "../../crates/foundation/config" }
-expert-atlas = { path = "../../crates/engine/expert-atlas" }
+expert-atlas = { path = "../../crates/weight-formats/expert-atlas" }
 decision-contract = { path = "../../crates/contracts/decision-contract" }
 decision-training = { path = "../../crates/tooling/decision-training" }
 ipc-protocol = { path = "../../crates/contracts/ipc-protocol" }

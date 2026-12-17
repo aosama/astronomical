@@ -19,16 +19,16 @@ workspace = true
 
 [features]
 default = []
-direct-mlx = ["dep:runtime-integration", "dep:mlx-bridge", "qwen35/direct-mlx", "engine-core/direct-mlx", "model-primitives/direct-mlx"]
+direct-mlx = ["dep:runtime-integration", "dep:mlx-bridge", "engine-core/direct-mlx", "model-primitives/direct-mlx"]
 # The directional gradient check (`training::directional_gradient_check`):
 # a diagnostic the acceptance journeys run on a real checkpoint to prove a
 # backend's backward pass, kept out of the serving build (issue #2699).
 gradient-check = ["direct-mlx"]
 
-# The decision shell (issues #2340, #2473): what every decision family
-# shares, above the Qwen 3.5 family the Kev and Clef backbone comes from.
+# The decision shell (issues #2340, #2473, #3198): what every decision family
+# shares, free of `qwen35` so ModernBERT families build without text engines.
 # Each family is a crate of its own beside it. One-way edge: nothing here may depend
-# on model-serving; `cargo xtask check-architecture` enforces it.
+# on model-serving or qwen35; `cargo xtask check-architecture` enforces both.
 [dependencies]
 # The decision-model contract: typed questions, calibration, typed answers and
 # each family's prompt layout.
@@ -40,7 +40,6 @@ engine-core = { path = "../../../engine/engine-core" }
 model-primitives = { path = "../../../engine/model-primitives" }
 ipc-protocol = { path = "../../../contracts/ipc-protocol" }
 memory-policy = { path = "../../../foundation/memory-policy" }
-qwen35 = { path = "../../text/qwen35" }
 runtime-integration = { path = "../../../foundation/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
 safetensors.workspace = true

@@ -19,10 +19,9 @@ pub mod kernel_capability;
 #[cfg(feature = "direct-mlx")]
 pub(crate) mod metal_kernels;
 
-// The folded ternary family ships its loader and straight text model as
-// crate API ahead of the serving-path integration; the acceptance crate
-// exercises it through this public surface.
-pub mod prism_hadamard_qwen35;
+// The folded ternary pack format lives in `prism-hadamard` under
+// `crates/weight-formats/`; this alias preserves internal module paths.
+pub use ::prism_hadamard as prism_hadamard_qwen35;
 
 // The jangtq2 weight family lives in its own crate,
 // `jangtq2-qwen35` (issue #1427); the streaming integration

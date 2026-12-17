@@ -14,6 +14,10 @@ use crate::check_architecture_discovery_crates::{
     DISCOVERY_RULE_NAMES, discovery_crate_violations,
 };
 use crate::check_architecture_family_layer::{FAMILY_LAYER_RULE_NAMES, family_layer_violations};
+use crate::check_architecture_test_lanes::{
+    TEST_LANE_OWNERSHIP_RULE_NAMES, test_lane_ownership_violations,
+};
+use crate::check_architecture_xtask_layer::{XTASK_LAYER_RULE_NAMES, xtask_layer_violations};
 
 /// One forbidden-dependency rule: the dependency graph must hold no path
 /// from `source_crate` to `forbidden_crate`, following every dependency
@@ -119,6 +123,41 @@ const FORBIDDEN_DEPENDENCY_RULES: &[ForbiddenDependencyRule] = &[
         forbidden_crate: "quantization",
         rationale: "the Qwen 3.5 crate must build without the quantizer, which its sensitivity probe crate brings in only for the CLI's convert verb and the acceptance tests",
     },
+    // The Qwen 3.5 backbone for Kev and Clef lives in `qwen-decision-backbone`
+    // (issue #3198), so the shared decision shell stays free of `qwen35` and
+    // ModernBERT families never compile it.
+    ForbiddenDependencyRule {
+        rule_name: "decision-models-without-qwen35",
+        source_crate: "decision-models",
+        forbidden_crate: "qwen35",
+        rationale: "the decision shell must build without qwen35 so ModernBERT families stay decoupled; Qwen-backed decision helpers live in qwen-decision-backbone",
+    },
+    // Standalone weight-format crates sit below families and never reach serving.
+    ForbiddenDependencyRule {
+        rule_name: "prism-hadamard-without-serving",
+        source_crate: "prism-hadamard",
+        forbidden_crate: "model-serving",
+        rationale: "the prism-hadamard weight-format crate must build and test without pulling in the serving crate",
+    },
+    ForbiddenDependencyRule {
+        rule_name: "expert-atlas-without-serving",
+        source_crate: "expert-atlas",
+        forbidden_crate: "model-serving",
+        rationale: "the expert-atlas weight-format crate must build and test without pulling in the serving crate",
+    },
+    // xtask runs on every CI gate; reaching mlx-bridge or mlx-c-fork would tie it to MLX.
+    ForbiddenDependencyRule {
+        rule_name: "xtask-without-mlx-bindings",
+        source_crate: "xtask",
+        forbidden_crate: "mlx-bridge",
+        rationale: "xtask must stay free of MLX bindings so CI tooling builds cleanly without the native runtime",
+    },
+    ForbiddenDependencyRule {
+        rule_name: "xtask-without-mlx-fork-bindings",
+        source_crate: "xtask",
+        forbidden_crate: "mlx-c-fork",
+        rationale: "xtask must stay free of MLX fork bindings so CI tooling builds cleanly without the native runtime",
+    },
 ];
 
 /// One detected violation with the offending dependency chain, source crate
@@ -137,6 +176,8 @@ pub fn run(repository_root: &Path) -> Result<(), String> {
     let mut violations = architecture_violations(&metadata_json_text)?;
     violations.extend(family_layer_violations(&metadata_json_text)?);
     violations.extend(discovery_crate_violations(&metadata_json_text)?);
+    violations.extend(xtask_layer_violations(&metadata_json_text)?);
+    violations.extend(test_lane_ownership_violations(&metadata_json_text)?);
     report_verdict(&violations)
 }
 
@@ -179,17 +220,21 @@ fn report_verdict(violations: &[ArchitectureViolation]) -> Result<(), String> {
     for rule in FORBIDDEN_DEPENDENCY_RULES {
         println!("[check-architecture] rule={} status=pass", rule.rule_name);
     }
-    for family_rule_name in FAMILY_LAYER_RULE_NAMES
+    for rule_name in FAMILY_LAYER_RULE_NAMES
         .into_iter()
         .chain(DISCOVERY_RULE_NAMES)
+        .chain(XTASK_LAYER_RULE_NAMES)
+        .chain(TEST_LANE_OWNERSHIP_RULE_NAMES)
     {
-        println!("[check-architecture] rule={family_rule_name} status=pass");
+        println!("[check-architecture] rule={rule_name} status=pass");
     }
     println!(
         "[check-architecture] status=success rules={}",
         FORBIDDEN_DEPENDENCY_RULES.len()
             + FAMILY_LAYER_RULE_NAMES.len()
             + DISCOVERY_RULE_NAMES.len()
+            + XTASK_LAYER_RULE_NAMES.len()
+            + TEST_LANE_OWNERSHIP_RULE_NAMES.len()
     );
     Ok(())
 }
@@ -307,6 +352,29 @@ pub(crate) fn package_manifest_paths(
     Ok(package_manifests)
 }
 
+/// Appends one violation for each crate in `source_crates` that reaches
+/// `target_crate`, tagging every finding with `rule_name` and `rationale`.
+pub(crate) fn reachability_violations<'crate_name>(
+    dependency_graph: &BTreeMap<String, BTreeSet<String>>,
+    source_crates: impl IntoIterator<Item = &'crate_name str>,
+    target_crate: &str,
+    rule_name: &'static str,
+    rationale: &'static str,
+) -> Vec<ArchitectureViolation> {
+    source_crates
+        .into_iter()
+        .filter_map(|source_crate| {
+            shortest_dependency_chain(dependency_graph, source_crate, target_crate).map(
+                |dependency_chain| ArchitectureViolation {
+                    rule_name,
+                    rationale,
+                    dependency_chain,
+                },
+            )
+        })
+        .collect()
+}
+
 /// Breadth-first search returning the shortest chain from `start_crate` to
 /// `target_crate`, inclusive of both endpoints, or `None` when the target is
 /// unreachable.
@@ -314,6 +382,18 @@ pub(crate) fn shortest_dependency_chain(
     dependency_graph: &BTreeMap<String, BTreeSet<String>>,
     start_crate: &str,
     target_crate: &str,
+) -> Option<Vec<String>> {
+    shortest_dependency_chain_excluding(dependency_graph, start_crate, target_crate, &[])
+}
+
+/// Like [`shortest_dependency_chain`], skipping any intermediate crate listed
+/// in `excluded_crates`. Used to prove that every path between two crates
+/// traverses a sanctioned bridge rather than taking a parallel bypass.
+pub(crate) fn shortest_dependency_chain_excluding(
+    dependency_graph: &BTreeMap<String, BTreeSet<String>>,
+    start_crate: &str,
+    target_crate: &str,
+    excluded_crates: &[&str],
 ) -> Option<Vec<String>> {
     let mut discovered_from: BTreeMap<&str, &str> = BTreeMap::new();
     let mut visit_queue: VecDeque<&str> = VecDeque::from([start_crate]);
@@ -331,7 +411,9 @@ pub(crate) fn shortest_dependency_chain(
             return Some(chain_crates.into_iter().map(str::to_owned).collect());
         }
         for neighbor_crate in dependency_graph.get(current_crate).into_iter().flatten() {
-            if !discovered_from.contains_key(neighbor_crate.as_str()) {
+            let is_excluded_intermediate = neighbor_crate != target_crate
+                && excluded_crates.contains(&neighbor_crate.as_str());
+            if !is_excluded_intermediate && !discovered_from.contains_key(neighbor_crate.as_str()) {
                 discovered_from.insert(neighbor_crate, current_crate);
                 visit_queue.push_back(neighbor_crate);
             }

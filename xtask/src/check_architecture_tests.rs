@@ -23,9 +23,9 @@ fn metadata_document_for(packages: &[(&str, Vec<&str>, &str)]) -> String {
     format!("{{\"packages\":[{}]}}", package_json_entries.join(","))
 }
 
-#[test]
-fn should_pass_when_no_rule_crate_reaches_the_forbidden_crate() {
-    let metadata_json_text = metadata_document_for(&[
+/// Baseline packages covering every rule endpoint with no violations.
+fn clean_rule_packages() -> Vec<(&'static str, Vec<&'static str>, &'static str)> {
+    vec![
         ("memory-policy", vec!["serde_json"], "normal"),
         ("model-discovery", vec!["serde_json"], "normal"),
         ("model-family-registry", vec!["model-discovery"], "normal"),
@@ -39,33 +39,39 @@ fn should_pass_when_no_rule_crate_reaches_the_forbidden_crate() {
         ("quantization", Vec::new(), "normal"),
         ("speech", vec!["mlx-bridge"], "normal"),
         ("model-primitives", vec!["mlx-bridge"], "normal"),
-        ("model-serving", vec!["mlx-bridge"], "normal"),
-        // The jangtq2 family crate clean of the serving crate: the one-way
-        // edge the family-crate rule exists to hold.
+        ("model-serving", Vec::new(), "normal"),
         ("jangtq2-qwen35", vec!["mlx-bridge"], "normal"),
-    ]);
+        ("prism-hadamard", Vec::new(), "normal"),
+        ("expert-atlas", Vec::new(), "normal"),
+        ("xtask", Vec::new(), "normal"),
+    ]
+}
+
+fn metadata_with_overrides(
+    overrides: &[(&'static str, Vec<&'static str>, &'static str)],
+) -> String {
+    let mut packages = clean_rule_packages();
+    for (package_name, dependency_names, dependency_kind) in overrides {
+        if let Some(existing) = packages.iter_mut().find(|entry| entry.0 == *package_name) {
+            existing.1 = dependency_names.clone();
+            existing.2 = dependency_kind;
+        } else {
+            packages.push((package_name, dependency_names.clone(), dependency_kind));
+        }
+    }
+    metadata_document_for(&packages)
+}
+
+#[test]
+fn should_pass_when_no_rule_crate_reaches_the_forbidden_crate() {
+    let metadata_json_text = metadata_with_overrides(&[]);
     let violations = architecture_violations(&metadata_json_text).unwrap();
     assert!(violations.is_empty());
 }
 
 #[test]
 fn should_detect_a_direct_family_to_serving_dependency() {
-    // The family crate depending back on the serving crate would rebuild the
-    // serving crate on every family edit, defeating the extraction.
-    let metadata_json_text = metadata_document_for(&[
-        ("memory-policy", vec!["serde_json"], "normal"),
-        ("model-discovery", vec!["serde_json"], "normal"),
-        ("model-family-registry", vec!["model-discovery"], "normal"),
-        ("mlx-bridge", Vec::new(), "normal"),
-        ("mlx-c-fork", Vec::new(), "normal"),
-        ("image-generation", vec!["mlx-bridge"], "normal"),
-        ("artifact-validation", Vec::new(), "normal"),
-        ("engine-core", vec!["mlx-bridge"], "normal"),
-        ("qwen35", vec!["mlx-bridge"], "normal"),
-        ("decision-models", vec!["mlx-bridge"], "normal"),
-        ("quantization", Vec::new(), "normal"),
-        ("speech", vec!["mlx-bridge"], "normal"),
-        ("model-primitives", vec!["mlx-bridge"], "normal"),
+    let metadata_json_text = metadata_with_overrides(&[
         (
             "model-serving",
             vec!["mlx-bridge", "jangtq2-qwen35"],
@@ -84,28 +90,13 @@ fn should_detect_a_direct_family_to_serving_dependency() {
 
 #[test]
 fn should_detect_a_model_primitives_to_serving_dependency() {
-    // The model primitives sit under every family; an edge back to the
-    // serving crate would let a shared kernel reach into one family.
-    let metadata_json_text = metadata_document_for(&[
-        ("memory-policy", vec!["serde_json"], "normal"),
-        ("model-discovery", vec!["serde_json"], "normal"),
-        ("model-family-registry", vec!["model-discovery"], "normal"),
-        ("mlx-bridge", Vec::new(), "normal"),
-        ("mlx-c-fork", Vec::new(), "normal"),
-        ("image-generation", vec!["mlx-bridge"], "normal"),
-        ("artifact-validation", Vec::new(), "normal"),
-        ("engine-core", vec!["mlx-bridge"], "normal"),
-        ("qwen35", vec!["mlx-bridge"], "normal"),
-        ("decision-models", vec!["mlx-bridge"], "normal"),
-        ("quantization", Vec::new(), "normal"),
-        ("speech", vec!["mlx-bridge"], "normal"),
+    let metadata_json_text = metadata_with_overrides(&[
         (
             "model-primitives",
             vec!["mlx-bridge", "model-serving"],
             "normal",
         ),
         ("model-serving", vec!["model-primitives"], "normal"),
-        ("jangtq2-qwen35", vec!["mlx-bridge"], "normal"),
     ]);
     let violations = architecture_violations(&metadata_json_text).unwrap();
     assert_eq!(violations.len(), 1);
@@ -118,23 +109,8 @@ fn should_detect_a_model_primitives_to_serving_dependency() {
 
 #[test]
 fn should_detect_a_artifact_validation_to_serving_dependency() {
-    // Every family validates through this crate; an edge to the serving
-    // crate would make each family depend on the engine.
-    let metadata_json_text = metadata_document_for(&[
-        ("memory-policy", vec!["serde_json"], "normal"),
-        ("model-discovery", vec!["serde_json"], "normal"),
-        ("model-family-registry", vec!["model-discovery"], "normal"),
-        ("mlx-bridge", Vec::new(), "normal"),
-        ("mlx-c-fork", Vec::new(), "normal"),
-        ("model-primitives", vec!["mlx-bridge"], "normal"),
-        ("speech", vec!["mlx-bridge"], "normal"),
-        ("image-generation", vec!["mlx-bridge"], "normal"),
+    let metadata_json_text = metadata_with_overrides(&[
         ("artifact-validation", vec!["model-serving"], "normal"),
-        ("jangtq2-qwen35", vec!["mlx-bridge"], "normal"),
-        ("engine-core", vec!["mlx-bridge"], "normal"),
-        ("qwen35", vec!["mlx-bridge"], "normal"),
-        ("decision-models", vec!["mlx-bridge"], "normal"),
-        ("quantization", Vec::new(), "normal"),
         ("model-serving", vec!["artifact-validation"], "normal"),
     ]);
     let violations = architecture_violations(&metadata_json_text).unwrap();
@@ -149,33 +125,12 @@ fn should_detect_a_artifact_validation_to_serving_dependency() {
     );
 }
 
-/// Every rule's crates, sound except for the engine core's own dependencies.
-fn workspace_metadata_with_engine_core_dependencies(engine_core_dependencies: Vec<&str>) -> String {
-    metadata_document_for(&[
-        ("memory-policy", vec!["serde_json"], "normal"),
-        ("model-discovery", vec!["serde_json"], "normal"),
-        ("model-family-registry", vec!["model-discovery"], "normal"),
-        ("mlx-bridge", Vec::new(), "normal"),
-        ("mlx-c-fork", Vec::new(), "normal"),
-        ("model-primitives", vec!["mlx-bridge"], "normal"),
-        ("speech", vec!["mlx-bridge"], "normal"),
-        ("image-generation", vec!["mlx-bridge"], "normal"),
-        ("artifact-validation", Vec::new(), "normal"),
-        ("jangtq2-qwen35", vec!["mlx-bridge"], "normal"),
-        ("qwen35", vec!["mlx-bridge"], "normal"),
-        ("decision-models", vec!["mlx-bridge"], "normal"),
-        ("quantization", Vec::new(), "normal"),
-        ("engine-core", engine_core_dependencies, "normal"),
-        ("model-serving", vec!["engine-core"], "normal"),
-    ])
-}
-
 #[test]
 fn should_detect_an_engine_core_to_serving_dependency() {
-    // Every family implements the engine core's contract; an edge back to
-    // the serving crate would make the split circular.
-    let metadata_json_text =
-        workspace_metadata_with_engine_core_dependencies(vec!["model-serving"]);
+    let metadata_json_text = metadata_with_overrides(&[
+        ("engine-core", vec!["model-serving"], "normal"),
+        ("model-serving", vec!["engine-core"], "normal"),
+    ]);
     let violations = architecture_violations(&metadata_json_text).unwrap();
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].rule_name, "engine-core-without-serving");
@@ -187,9 +142,7 @@ fn should_detect_an_engine_core_to_serving_dependency() {
 
 #[test]
 fn should_detect_an_engine_core_to_qwen35_family_dependency() {
-    // The engine core holds family-neutral machinery; an edge to the Qwen
-    // 3.5 family would let it name a family type again.
-    let metadata_json_text = workspace_metadata_with_engine_core_dependencies(vec!["qwen35"]);
+    let metadata_json_text = metadata_with_overrides(&[("engine-core", vec!["qwen35"], "normal")]);
     let violations = architecture_violations(&metadata_json_text).unwrap();
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].rule_name, "engine-core-without-qwen35-family");
@@ -201,25 +154,8 @@ fn should_detect_an_engine_core_to_qwen35_family_dependency() {
 
 #[test]
 fn should_detect_a_qwen35_to_quantizer_dependency() {
-    // The worker and daemon build on the Qwen 3.5 family; the quantizer must
-    // reach it only through the probe crate above it.
-    let metadata_json_text = metadata_document_for(&[
-        ("memory-policy", vec!["serde_json"], "normal"),
-        ("model-discovery", vec!["serde_json"], "normal"),
-        ("model-family-registry", vec!["model-discovery"], "normal"),
-        ("mlx-bridge", Vec::new(), "normal"),
-        ("mlx-c-fork", Vec::new(), "normal"),
-        ("model-primitives", vec!["mlx-bridge"], "normal"),
-        ("speech", vec!["mlx-bridge"], "normal"),
-        ("image-generation", vec!["mlx-bridge"], "normal"),
-        ("artifact-validation", Vec::new(), "normal"),
-        ("engine-core", vec!["mlx-bridge"], "normal"),
-        ("decision-models", vec!["mlx-bridge"], "normal"),
-        ("qwen35", vec!["mlx-bridge", "quantization"], "normal"),
-        ("quantization", Vec::new(), "normal"),
-        ("model-serving", Vec::new(), "normal"),
-        ("jangtq2-qwen35", vec!["mlx-bridge"], "normal"),
-    ]);
+    let metadata_json_text =
+        metadata_with_overrides(&[("qwen35", vec!["mlx-bridge", "quantization"], "normal")]);
     let violations = architecture_violations(&metadata_json_text).unwrap();
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].rule_name, "qwen35-without-quantizer");
@@ -230,26 +166,42 @@ fn should_detect_a_qwen35_to_quantizer_dependency() {
 }
 
 #[test]
+fn should_detect_new_issue_3198_boundary_violations() {
+    for (source_crate, forbidden_crate, expected_rule) in [
+        (
+            "decision-models",
+            "qwen35",
+            "decision-models-without-qwen35",
+        ),
+        (
+            "prism-hadamard",
+            "model-serving",
+            "prism-hadamard-without-serving",
+        ),
+        (
+            "expert-atlas",
+            "model-serving",
+            "expert-atlas-without-serving",
+        ),
+        ("xtask", "mlx-bridge", "xtask-without-mlx-bindings"),
+        ("xtask", "mlx-c-fork", "xtask-without-mlx-fork-bindings"),
+    ] {
+        let metadata_json_text =
+            metadata_with_overrides(&[(source_crate, vec![forbidden_crate], "normal")]);
+        let violations = architecture_violations(&metadata_json_text).unwrap();
+        assert_eq!(violations.len(), 1, "{expected_rule}: {violations:?}");
+        assert_eq!(violations[0].rule_name, expected_rule);
+        assert_eq!(
+            violations[0].dependency_chain,
+            vec![source_crate, forbidden_crate]
+        );
+    }
+}
+
+#[test]
 fn should_detect_a_direct_forbidden_fork_dependency() {
-    // The fork crate carries the same graphics-processor linkage as the
-    // stock bridge, so the memory policy crate must stay free of it too.
-    let metadata_json_text = metadata_document_for(&[
-        ("memory-policy", vec!["mlx-c-fork"], "normal"),
-        ("mlx-bridge", Vec::new(), "normal"),
-        ("model-discovery", vec!["serde_json"], "normal"),
-        ("model-family-registry", vec!["model-discovery"], "normal"),
-        ("mlx-c-fork", Vec::new(), "normal"),
-        ("image-generation", vec!["mlx-bridge"], "normal"),
-        ("artifact-validation", Vec::new(), "normal"),
-        ("engine-core", vec!["mlx-bridge"], "normal"),
-        ("qwen35", vec!["mlx-bridge"], "normal"),
-        ("decision-models", vec!["mlx-bridge"], "normal"),
-        ("quantization", Vec::new(), "normal"),
-        ("speech", vec!["mlx-bridge"], "normal"),
-        ("model-primitives", vec!["mlx-bridge"], "normal"),
-        ("model-serving", Vec::new(), "normal"),
-        ("jangtq2-qwen35", Vec::new(), "normal"),
-    ]);
+    let metadata_json_text =
+        metadata_with_overrides(&[("memory-policy", vec!["mlx-c-fork"], "normal")]);
     let violations = architecture_violations(&metadata_json_text).unwrap();
     assert_eq!(violations.len(), 1);
     assert_eq!(violations[0].rule_name, "policy-without-mlx-fork-bindings");
@@ -261,25 +213,8 @@ fn should_detect_a_direct_forbidden_fork_dependency() {
 
 #[test]
 fn should_detect_a_direct_forbidden_dependency() {
-    // Detector self-check carried over from the shell contract: a known MLX
-    // declaration must be caught so the check can never pass vacuously.
-    let metadata_json_text = metadata_document_for(&[
-        ("memory-policy", vec!["mlx-bridge"], "normal"),
-        ("mlx-bridge", Vec::new(), "normal"),
-        ("model-discovery", vec!["serde_json"], "normal"),
-        ("model-family-registry", vec!["model-discovery"], "normal"),
-        ("mlx-c-fork", Vec::new(), "normal"),
-        ("image-generation", vec!["mlx-bridge"], "normal"),
-        ("artifact-validation", Vec::new(), "normal"),
-        ("engine-core", vec!["mlx-bridge"], "normal"),
-        ("qwen35", vec!["mlx-bridge"], "normal"),
-        ("decision-models", vec!["mlx-bridge"], "normal"),
-        ("quantization", Vec::new(), "normal"),
-        ("speech", vec!["mlx-bridge"], "normal"),
-        ("model-primitives", vec!["mlx-bridge"], "normal"),
-        ("model-serving", Vec::new(), "normal"),
-        ("jangtq2-qwen35", Vec::new(), "normal"),
-    ]);
+    let metadata_json_text =
+        metadata_with_overrides(&[("memory-policy", vec!["mlx-bridge"], "normal")]);
     let violations = architecture_violations(&metadata_json_text).unwrap();
     assert_eq!(violations.len(), 1);
     assert_eq!(
@@ -290,9 +225,7 @@ fn should_detect_a_direct_forbidden_dependency() {
 
 #[test]
 fn should_detect_a_transitive_forbidden_dependency() {
-    // The capability the manifest grep this replaces could never have: the
-    // breach arrives through an intermediate crate, not a direct line.
-    let metadata_json_text = metadata_document_for(&[
+    let metadata_json_text = metadata_with_overrides(&[
         (
             "memory-policy",
             vec!["astronomical-new-intermediate"],
@@ -303,20 +236,6 @@ fn should_detect_a_transitive_forbidden_dependency() {
             vec!["mlx-bridge"],
             "normal",
         ),
-        ("mlx-bridge", Vec::new(), "normal"),
-        ("model-discovery", vec!["serde_json"], "normal"),
-        ("model-family-registry", vec!["model-discovery"], "normal"),
-        ("mlx-c-fork", Vec::new(), "normal"),
-        ("image-generation", vec!["mlx-bridge"], "normal"),
-        ("artifact-validation", Vec::new(), "normal"),
-        ("engine-core", vec!["mlx-bridge"], "normal"),
-        ("qwen35", vec!["mlx-bridge"], "normal"),
-        ("decision-models", vec!["mlx-bridge"], "normal"),
-        ("quantization", Vec::new(), "normal"),
-        ("speech", vec!["mlx-bridge"], "normal"),
-        ("model-primitives", vec!["mlx-bridge"], "normal"),
-        ("model-serving", Vec::new(), "normal"),
-        ("jangtq2-qwen35", Vec::new(), "normal"),
     ]);
     let violations = architecture_violations(&metadata_json_text).unwrap();
     assert_eq!(violations.len(), 1);
@@ -333,23 +252,8 @@ fn should_detect_a_transitive_forbidden_dependency() {
 #[test]
 fn should_count_dev_and_build_dependencies_as_reachability_edges() {
     for breach_kind in ["dev", "build"] {
-        let metadata_json_text = metadata_document_for(&[
-            ("memory-policy", vec!["mlx-bridge"], breach_kind),
-            ("mlx-bridge", Vec::new(), "normal"),
-            ("model-discovery", vec!["serde_json"], "normal"),
-            ("model-family-registry", vec!["model-discovery"], "normal"),
-            ("mlx-c-fork", Vec::new(), "normal"),
-            ("image-generation", vec!["mlx-bridge"], "normal"),
-            ("artifact-validation", Vec::new(), "normal"),
-            ("engine-core", vec!["mlx-bridge"], "normal"),
-            ("qwen35", vec!["mlx-bridge"], "normal"),
-            ("decision-models", vec!["mlx-bridge"], "normal"),
-            ("quantization", Vec::new(), "normal"),
-            ("speech", vec!["mlx-bridge"], "normal"),
-            ("model-primitives", vec!["mlx-bridge"], "normal"),
-            ("model-serving", Vec::new(), "normal"),
-            ("jangtq2-qwen35", Vec::new(), "normal"),
-        ]);
+        let metadata_json_text =
+            metadata_with_overrides(&[("memory-policy", vec!["mlx-bridge"], breach_kind)]);
         let violations = architecture_violations(&metadata_json_text).unwrap();
         assert_eq!(
             violations.len(),
@@ -400,23 +304,9 @@ fn should_fail_closed_when_the_metadata_is_malformed() {
 fn should_detect_model_discovery_reaching_the_mlx_bindings_through_another_crate() {
     // The daemon discovers models and never links MLX, so discovery reaching
     // the bindings through any crate fails, with the whole chain named.
-    let metadata_json_text = metadata_document_for(&[
-        ("memory-policy", vec!["serde_json"], "normal"),
-        ("mlx-bridge", Vec::new(), "normal"),
+    let metadata_json_text = metadata_with_overrides(&[
         ("model-discovery", vec!["expert-atlas"], "normal"),
-        ("model-family-registry", vec!["model-discovery"], "normal"),
         ("expert-atlas", vec!["mlx-bridge"], "normal"),
-        ("mlx-c-fork", Vec::new(), "normal"),
-        ("image-generation", vec!["mlx-bridge"], "normal"),
-        ("artifact-validation", Vec::new(), "normal"),
-        ("engine-core", vec!["mlx-bridge"], "normal"),
-        ("qwen35", vec!["mlx-bridge"], "normal"),
-        ("decision-models", vec!["mlx-bridge"], "normal"),
-        ("quantization", Vec::new(), "normal"),
-        ("speech", vec!["mlx-bridge"], "normal"),
-        ("model-primitives", vec!["mlx-bridge"], "normal"),
-        ("model-serving", Vec::new(), "normal"),
-        ("jangtq2-qwen35", Vec::new(), "normal"),
     ]);
     let violations = architecture_violations(&metadata_json_text).unwrap();
     // The family list reaches the bindings through discovery, so both rules

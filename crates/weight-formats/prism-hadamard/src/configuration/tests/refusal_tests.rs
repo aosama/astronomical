@@ -5,7 +5,7 @@ use super::{parse_config, shipped_shape_config_json};
 
 fn refusal(
     mutate: impl FnOnce(&mut serde_json::Value),
-) -> crate::prism_hadamard_qwen35::configuration::FoldedPackConfigError {
+) -> crate::configuration::FoldedPackConfigError {
     let mut document = shipped_shape_config_json();
     mutate(&mut document);
 

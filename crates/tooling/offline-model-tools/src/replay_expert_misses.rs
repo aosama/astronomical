@@ -43,7 +43,7 @@ use capacity_divisions::{
 };
 
 /// Runs the report over `arguments[0]`, the evidence directory.
-pub(crate) fn run(arguments: &[String]) -> Result<(), String> {
+pub fn run(arguments: &[String]) -> Result<(), String> {
     let [evidence_directory] = arguments else {
         return Err("usage: cargo xtask replay-expert-misses EVIDENCE_DIRECTORY".to_owned());
     };

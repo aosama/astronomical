@@ -19,19 +19,20 @@ workspace = true
 
 [features]
 default = []
-direct-mlx = ["decision-models/direct-mlx", "dep:runtime-integration", "dep:mlx-bridge", "qwen35/direct-mlx", "model-primitives/direct-mlx"]
+direct-mlx = ["decision-models/direct-mlx", "qwen-decision-backbone/direct-mlx", "dep:runtime-integration", "dep:mlx-bridge", "model-primitives/direct-mlx"]
 
 # The Clef decision family, on the shared Qwen 3.5 backbone.
 # One crate per family (issue #2473, Step 7); the decision-models shell
 # beside it holds what every decision family shares. One-way edges: nothing
-# here may depend on model-serving or on another decision family.
+# here may depend on model-serving or directly on another family crate
+# (the Qwen 3.5 backbone is reached solely through `qwen-decision-backbone`).
 [dependencies]
 # The decision shell every decision family shares.
 decision-models = { path = "../decision-models" }
 decision-contract = { path = "../../../contracts/decision-contract" }
 decision-training = { path = "../../../tooling/decision-training" }
 model-primitives = { path = "../../../engine/model-primitives" }
-qwen35 = { path = "../../text/qwen35" }
+qwen-decision-backbone = { path = "../qwen-decision-backbone" }
 runtime-integration = { path = "../../../foundation/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }
 safetensors.workspace = true

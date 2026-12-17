@@ -13,7 +13,7 @@ build = "build.rs"
 # lane's command from these declarations (issue #2473, Step 6), so no alias
 # lists packages by hand; an empty list says the package is in no lane.
 [package.metadata.astronomical]
-test-lanes = []
+test-lanes = ["integration", "integration-and-rest", "nextest"]
 
 [lints]
 workspace = true

@@ -1,13 +1,13 @@
-//! The decision shell of Astronomical (issues #2340, #2473): the decision
+//! The decision shell of Astronomical (issues #2340, #2473, #3198): the decision
 //! and embedding seams the worker drives, the engine shell every decision
-//! family runs in, calibration and training, the Qwen 3.5 backbone Kev and
-//! Clef score on, and the ModernBERT trunk Laya and the ModernBERT embedding
-//! family share. Each family is a crate of its own beside this one: `laya`,
-//! `kev`, `clef` and `modernbert`.
+//! family runs in, calibration and training, and the ModernBERT trunk Laya and
+//! the ModernBERT embedding family share. The Qwen 3.5 backbone Kev and Clef
+//! score on lives beside this crate in `qwen-decision-backbone`, keeping this
+//! shell free of `qwen35`. Each family is a crate of its own beside this one:
+//! `laya`, `kev`, `clef` and `modernbert`.
 //!
-//! The Qwen 3.5 backbone puts this crate above `qwen35`. It is the one consumer of
-//! `decision-training` among the model crates. The edge to the
-//! serving crate is one way, which `cargo xtask check-architecture`
+//! It is the one consumer of `decision-training` among the model crates. The
+//! edge to the serving crate is one way, which `cargo xtask check-architecture`
 //! enforces. The serving crate re-exports this crate's root with a glob, so
 //! every name at this root stays unique across the crates it re-exports.
 
@@ -24,12 +24,9 @@ pub mod modernbert_trunk;
 // The crates below these families, imported at the root so the families'
 // `crate::...` paths into them read as they did inside the serving crate.
 use engine_core::*;
-// Only the direct-MLX families reach the model primitives and the Qwen
-// backbone through these.
+// Only the direct-MLX families reach the model primitives through this.
 #[cfg(feature = "direct-mlx")]
 use model_primitives::*;
-#[cfg(feature = "direct-mlx")]
-use qwen35::*;
 
 pub use decision_engine::{
     DecisionEngine, DecisionEngineLoadResult, DecisionEngineOutput, DecisionTrainingStep,

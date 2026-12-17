@@ -21,7 +21,6 @@ mod bootstrap_native_dependencies_tests;
 mod cargo_citations;
 #[cfg(test)]
 mod cargo_citations_tests;
-mod catalog_numbers;
 mod check_architecture;
 mod check_architecture_discovery_crates;
 #[cfg(test)]
@@ -29,10 +28,16 @@ mod check_architecture_discovery_crates_tests;
 mod check_architecture_family_layer;
 #[cfg(test)]
 mod check_architecture_family_layer_tests;
+mod check_architecture_test_lanes;
+#[cfg(test)]
+mod check_architecture_test_lanes_tests;
 #[cfg(test)]
 mod check_architecture_test_support;
 #[cfg(test)]
 mod check_architecture_tests;
+mod check_architecture_xtask_layer;
+#[cfg(test)]
+mod check_architecture_xtask_layer_tests;
 mod check_crates_alone;
 #[cfg(test)]
 mod check_crates_alone_tests;
@@ -60,7 +65,6 @@ mod crap_baseline_tests;
 mod disposable_target;
 #[cfg(test)]
 mod disposable_target_tests;
-mod draft_vocabulary;
 mod fresh_mac;
 mod function_length_budget;
 #[cfg(test)]
@@ -99,10 +103,12 @@ mod native_store_paths_tests;
 mod notices;
 #[cfg(test)]
 mod notices_tests;
+mod offline_model_tools;
+#[cfg(test)]
+mod offline_model_tools_tests;
 mod opencode_plugin_release;
 #[cfg(test)]
 mod opencode_plugin_release_tests;
-mod package_bonsai_ane;
 mod pre_push_plan;
 #[cfg(test)]
 mod pre_push_plan_tests;
@@ -113,7 +119,6 @@ mod prewarm_native_build_tests;
 mod process_signals;
 mod release;
 mod release_speed;
-mod replay_expert_misses;
 mod retired_native_scan;
 #[cfg(test)]
 mod retired_native_scan_tests;
@@ -241,7 +246,11 @@ fn run_model_conversion_command(arguments: &[String]) -> ExitCode {
     match arguments.first().map(String::as_str) {
         Some("convert-laya") => run_command(convert_laya::run(&arguments[1..])),
         Some("convert-kev") => run_command(convert_kev::run(&arguments[1..])),
-        Some("package-bonsai-ane") => run_command(package_bonsai_ane::run(&arguments[1..])),
+        Some("package-bonsai-ane") => offline_model_tools::run(
+            &resolve_repository_root(),
+            "package-bonsai-ane",
+            &arguments[1..],
+        ),
         _ => run_code_shape_command(arguments),
     }
 }
@@ -269,7 +278,11 @@ fn run_code_shape_command(arguments: &[String]) -> ExitCode {
 /// command, and gets the usage.
 fn run_measurement_command(arguments: &[String]) -> ExitCode {
     match arguments.first().map(String::as_str) {
-        Some("replay-expert-misses") => run_command(replay_expert_misses::run(&arguments[1..])),
+        Some("replay-expert-misses") => offline_model_tools::run(
+            &resolve_repository_root(),
+            "replay-expert-misses",
+            &arguments[1..],
+        ),
         _ => run_app_release_command(arguments),
     }
 }
@@ -362,11 +375,16 @@ fn run_pre_release_probe_command(arguments: &[String]) -> ExitCode {
         Some("keep-model-cold") => {
             run_command(measure_speed::keep_model_cold::run(&arguments[1..]))
         }
-        Some("draft-vocabulary") => run_command(draft_vocabulary::run(&arguments[1..])),
-        Some("catalog-numbers") => run_command(catalog_numbers::run(
+        Some("draft-vocabulary") => offline_model_tools::run(
             &resolve_repository_root(),
+            "draft-vocabulary",
             &arguments[1..],
-        )),
+        ),
+        Some("catalog-numbers") => offline_model_tools::run(
+            &resolve_repository_root(),
+            "catalog-numbers",
+            &arguments[1..],
+        ),
         _ => run_release_notes_command(arguments),
     }
 }

@@ -46,7 +46,7 @@ test-decision-gpu-training = "test -p decision-models --features direct-mlx --li
 test-reply-token-reclaim = "test -p text-generation --features direct-mlx --lib reply_token_mlx_buffer_cache_reclaim"
 
 # Whole-model decision training (`decision train --whole-model`).
-test-decision-whole-model-training = "test -p decision-models -p model-primitives -p laya --features decision-models/direct-mlx,model-primitives/direct-mlx,laya/direct-mlx --lib -- adapter_training linear_adapters decision_adapters served_batches"
+test-decision-whole-model-training = "test -p decision-models -p qwen-decision-backbone -p model-primitives -p laya --features decision-models/direct-mlx,qwen-decision-backbone/direct-mlx,model-primitives/direct-mlx,laya/direct-mlx --lib -- adapter_training linear_adapters decision_adapters served_batches"
 
 # Vision tower journeys against public Hugging Face repositories (network).
 test-vision-tower-hub = "test -p vision-tower --test integration_tests -- --ignored"
@@ -188,7 +188,7 @@ test-in-graph-drafted-blocks = "run -p xtask -- test-run --without-workspace-bin
 test-in-graph-route-lookup = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --release --ignored --filter whichever_way_routes_are_looked_up"
 
 # The replay lab's report over replies `cargo measure expert-misses` recorded.
-replay-expert-misses = "run -p xtask --release -- replay-expert-misses"
+replay-expert-misses = "run -p offline-model-tools --release -- replay-expert-misses"
 
 # FLUX.2 Klein REST journeys on real models.
 test-flux2-klein-rest = "run -p xtask -- test-run --package astronomical-acceptance --features serving-acceptance --test chat_serving --filter flux2_klein_rest --ignored"
