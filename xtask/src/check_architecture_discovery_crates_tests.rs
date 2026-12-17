@@ -1,5 +1,6 @@
 use crate::check_architecture_discovery_crates::{
-    DISCOVERY_WITHOUT_MLX_RULE, DISCOVERY_WITHOUT_SERVING_RULE, discovery_crate_violations,
+    DISCOVERY_WITHOUT_ENGINE_RULE, DISCOVERY_WITHOUT_MLX_RULE, DISCOVERY_WITHOUT_SERVING_RULE,
+    discovery_crate_violations,
 };
 use crate::check_architecture_test_support::metadata_document_for;
 
@@ -30,6 +31,11 @@ fn discovery_workspace_packages(
             vec!["mlx-bridge"],
         ),
         ("mlx-bridge", "crates/foundation/mlx-bridge", Vec::new()),
+        (
+            "expert-record-reader",
+            "crates/engine/expert-record-reader",
+            Vec::new(),
+        ),
         (
             "model-serving",
             "crates/engine/model-serving",
@@ -96,4 +102,62 @@ fn should_fail_closed_when_the_mlx_bindings_are_absent() {
     packages.retain(|package| package.0 != "mlx-bridge" && package.0 != "kokoro");
     let error = discovery_crate_violations(&metadata_document_for(&packages)).unwrap_err();
     assert!(error.contains("unknown crate mlx-bridge"), "{error}");
+}
+
+#[test]
+fn should_detect_a_discovery_crate_reaching_an_engine_layer_crate() {
+    let mut packages =
+        discovery_workspace_packages(vec!["model-discovery", "expert-record-reader"]);
+    packages.push((
+        "expert-atlas",
+        "crates/weight-formats/expert-atlas",
+        Vec::new(),
+    ));
+    let violations = discovery_crate_violations(&metadata_document_for(&packages)).unwrap();
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert_eq!(violations[0].rule_name, DISCOVERY_WITHOUT_ENGINE_RULE);
+    assert_eq!(
+        violations[0].dependency_chain,
+        vec!["kokoro-discovery", "expert-record-reader"]
+    );
+
+    // Transitive reach through a foundation helper is caught too.
+    let mut transitive = discovery_workspace_packages(vec!["model-discovery", "relay"]);
+    transitive.push((
+        "relay",
+        "crates/foundation/relay",
+        vec!["expert-record-reader"],
+    ));
+    let transitive_violations =
+        discovery_crate_violations(&metadata_document_for(&transitive)).unwrap();
+    assert_eq!(transitive_violations.len(), 1, "{transitive_violations:?}");
+    assert_eq!(
+        transitive_violations[0].dependency_chain,
+        vec!["kokoro-discovery", "relay", "expert-record-reader"]
+    );
+
+    // Reaching a weight-format crate (such as expert-atlas) stays allowed.
+    let mut weight_format_only =
+        discovery_workspace_packages(vec!["model-discovery", "expert-atlas"]);
+    weight_format_only.push((
+        "expert-atlas",
+        "crates/weight-formats/expert-atlas",
+        Vec::new(),
+    ));
+    assert!(
+        discovery_crate_violations(&metadata_document_for(&weight_format_only))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn should_fail_closed_when_no_engine_crate_exists_beside_serving() {
+    let mut packages = discovery_workspace_packages(vec!["model-discovery"]);
+    packages.retain(|package| package.0 != "expert-record-reader");
+    let error = discovery_crate_violations(&metadata_document_for(&packages)).unwrap_err();
+    assert!(
+        error.contains("no crate sits under /crates/engine/"),
+        "{error}"
+    );
 }

@@ -34,7 +34,7 @@ speech-contract = { path = "../../../contracts/speech-contract" }
 memory-policy = { path = "../../../foundation/memory-policy" }
 # The rest serve only the direct-MLX engines.
 config = { path = "../../../foundation/config", optional = true }
-english-phonemes = { path = "../../../foundation/english-phonemes", optional = true }
+english-phonemes = { path = "../english-phonemes", optional = true }
 model-primitives = { path = "../../../engine/model-primitives", optional = true }
 runtime-integration = { path = "../../../foundation/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }

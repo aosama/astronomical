@@ -1,6 +1,6 @@
 //! The Kev decision family, a crate of its own beside the decision shell
 //! (issue #2473, Step 7). Kev answers typed questions about a text with a
-//! pointer head on the Qwen 3.5 backbone the shell holds.
+//! pointer head on the Qwen 3.5 backbone in `qwen-decision-backbone`.
 //!
 //! The crates below this family are imported at the root, as in the
 //! decision shell, so the family's `crate::...` paths into them read as they
@@ -20,4 +20,4 @@ pub use engine::{KevDecisionEngine, KevDecisionFamily, kev_question_row_layouts}
 pub use sequence::KevRowLayout;
 
 use ::decision_models::*;
-use ::qwen35::*;
+use ::qwen_decision_backbone::*;

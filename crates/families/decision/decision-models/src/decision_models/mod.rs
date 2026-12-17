@@ -11,6 +11,5 @@ pub mod decision_adapters;
 pub mod decision_engine_shell;
 pub mod forward_pass_planning;
 pub mod head_tuning;
-pub mod qwen_backbone;
 pub mod recorded_training;
 pub mod training;

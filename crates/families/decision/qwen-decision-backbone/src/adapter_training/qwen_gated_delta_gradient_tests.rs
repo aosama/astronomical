@@ -9,7 +9,7 @@ use mlx_bridge::{MlxArray, MlxBindingsContext, MlxCError};
 use runtime_integration::MlxRuntime;
 use serial_test::file_serial;
 
-use super::loss_gradient::{TrainableLoss, loss_gradients};
+use crate::decision_models::adapter_training::loss_gradient::{TrainableLoss, loss_gradients};
 use crate::qwen3_5_core::model_math::differentiable_gated_delta::DifferentiableGatedDelta;
 use crate::{GatedDeltaInputs, qwen3_5_gated_delta_kernel, qwen3_5_gated_delta_sequence};
 use model_primitives::synthetic_weights_test_support::{

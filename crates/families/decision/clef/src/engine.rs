@@ -39,11 +39,9 @@ use crate::decision_models::decision_engine_shell::{
     admit_questions_then_load, safetensors_bytes_in,
 };
 use crate::decision_models::head_tuning::read_head_tuning;
-use crate::decision_models::qwen_backbone::{
-    HoldsDecisionBackbone, PREFILL_CHUNK_TOKENS, QwenDecisionBackbone,
-};
 use crate::decision_models::training::question_selection::RowSource;
 use crate::decision_models::training::training_session::WholeModelScorer;
+use crate::qwen_backbone::{HoldsDecisionBackbone, PREFILL_CHUNK_TOKENS, QwenDecisionBackbone};
 
 /// The temperature a Clef logit is used at unless the folder's calibration
 /// names its kind: the reference applies none.

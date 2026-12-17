@@ -1,0 +1,28 @@
+[package]
+name = "prism-hadamard"
+description = "The PrismML folded ternary Hadamard pack format: configuration, sign-table rotation contract, and single-file safetensors inventory validation."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[package.metadata.astronomical]
+test-lanes = ["integration", "integration-and-rest", "nextest"]
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Retains validated file descriptors for direct-MLX pack loaders; links no MLX symbols.
+direct-mlx = ["artifact-validation/direct-mlx"]
+
+[dependencies]
+artifact-validation = { path = "../../foundation/artifact-validation" }
+safetensors.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true

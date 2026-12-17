@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ::safetensors::Dtype;
 
-use crate::artifact_validation::RawSafetensorsInventory;
+use artifact_validation::RawSafetensorsInventory;
 
 use super::super::configuration::{FoldedPackConfig, FoldedTextDimensions, PackedModule};
 use super::super::hadamard::HadamardContract;

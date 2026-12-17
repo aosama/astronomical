@@ -13,8 +13,8 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 #[cfg(feature = "direct-mlx")]
-use crate::ValidatedWeightsFile;
-use crate::artifact_validation::{
+use artifact_validation::ValidatedWeightsFile;
+use artifact_validation::{
     ArtifactValidationError, RequiredFileProfile, ValidatedRequiredFile,
     hugging_face_snapshot_model_id, read_bounded_required_file_bytes,
     read_raw_safetensors_inventory, validate_required_files,

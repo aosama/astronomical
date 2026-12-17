@@ -31,7 +31,7 @@ use super::head_layers::{ClefAttentionRoute, ClefHeadLayers};
 use super::head_weights::ClefHeadWeights;
 use super::joint_head::{ClefHeadInputs, SpanLayout};
 use super::prompt::{ClefSequence, build_clef_sequence};
-use crate::decision_models::adapter_training::layer_recomputation::{
+use crate::adapter_training::layer_recomputation::{
     CheckpointedDecoderLayers, PassRecomputation, as_layer_recomputation,
 };
 use crate::decision_models::adapter_training::loss_gradient::{TrainableLoss, loss_gradients};
@@ -45,7 +45,6 @@ use crate::decision_models::adapter_training::whole_model_layout::{
 use crate::decision_models::forward_pass_planning::{
     plan_forward_passes, recomputation_threshold_tokens, training_tokens_per_pass,
 };
-use crate::decision_models::qwen_backbone::{HoldsDecisionBackbone, backbone_memory_limit_bytes};
 use crate::decision_models::training::gpu_heads::clef_option_scores;
 use crate::decision_models::training::gpu_math::{GpuMath, GpuResult, GpuTrainingError};
 use crate::decision_models::training::question_batch::QuestionBatch;
@@ -53,8 +52,8 @@ use crate::decision_models::training::question_selection::RowSource;
 use crate::decision_models::training::row_objective::RowTargets;
 use crate::decision_models::training::trainable_scorer::TrainableScorer;
 use crate::decision_models::training::training_session::WholeModelScorer;
-use crate::qwen3_5_core::model::layer_additions::Qwen3_5LayerAdditions;
-use crate::qwen3_5_core::model_math::differentiable_gated_delta::DifferentiableGatedDelta;
+use crate::qwen_backbone::{HoldsDecisionBackbone, backbone_memory_limit_bytes};
+use crate::{DifferentiableGatedDelta, Qwen3_5LayerAdditions};
 
 /// What one padded token costs while a micro-batch runs backwards through
 /// Clef's 9B, measured with `cargo test-clef-whole-model-training-speed`:
