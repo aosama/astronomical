@@ -247,6 +247,13 @@ impl Qwen3_5Tokenizer {
         Ok(tokenizer)
     }
 
+    /// Whether the loaded checkpoint uses Qwen4's native prompt protocol with
+    /// trained formal reasoning-effort levels (`off`, `low`, `high`, `xhigh`).
+    #[must_use]
+    pub const fn supports_native_reasoning_efforts(&self) -> bool {
+        matches!(self.prompt_dialect, PromptDialect::Qwen4)
+    }
+
     #[must_use]
     pub const fn model_sampler_config(&self) -> &Qwen3_5SamplerConfig {
         &self.model_sampler_config
@@ -462,6 +469,7 @@ impl Qwen3_5Tokenizer {
         let effective_thinking_allowance = validate_thinking_budget_against_output_reservation(
             chat_generation_command,
             enable_thinking,
+            self.supports_native_reasoning_efforts(),
             self.forced_thinking_transition_token_ids.len(),
         )?;
         let tokenized_chat_prompt = self.tokenize_chat_prompt(
@@ -572,6 +580,7 @@ impl Qwen3_5Tokenizer {
                                 &chat_generation_command.tools,
                                 enable_thinking,
                                 chat_generation_command.settings.reasoning_effort,
+                                chat_generation_command.settings.preserve_thinking,
                                 image_token_counts_per_user_message,
                             )
                         },

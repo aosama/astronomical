@@ -3,6 +3,8 @@
 //! so image and embedding models, and any chat model serving another
 //! protocol only, never reach a harness that could not talk to them.
 
+use std::collections::HashSet;
+
 use serde_json::Value;
 
 use crate::verbs::launch::LaunchError;
@@ -23,6 +25,10 @@ pub struct InstalledChatModel {
     /// Whether the model answers with thinking (`supports_reasoning`), so a
     /// harness that offers thinking levels can offer them for it.
     pub supports_reasoning: bool,
+    /// Native reasoning-effort levels advertised by the model (for example,
+    /// `["off", "low", "high", "xhigh"]` on Qwen4 MoE); empty when the model
+    /// has no formal trained effort levels or does not support reasoning.
+    pub reasoning_efforts: Vec<String>,
 }
 
 #[cfg(test)]
@@ -37,6 +43,7 @@ impl InstalledChatModel {
             max_output_tokens: None,
             accepts_images: false,
             supports_reasoning: false,
+            reasoning_efforts: Vec::new(),
         }
     }
 }
@@ -57,16 +64,18 @@ pub fn chat_models_from_models_document(
         if !advertises_endpoint(advertised_model, harness_endpoint) {
             continue;
         }
+        let supports_reasoning = advertised_model
+            .get("supports_reasoning")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         chat_models.push(InstalledChatModel {
             model_id: model_id.to_owned(),
             context_window_tokens: advertised_token_count(advertised_model, "context_window"),
             max_input_tokens: advertised_token_count(advertised_model, "max_input_tokens"),
             max_output_tokens: advertised_token_count(advertised_model, "max_output_tokens"),
             accepts_images: advertises_string(advertised_model, "input_modalities", "image"),
-            supports_reasoning: advertised_model
-                .get("supports_reasoning")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            supports_reasoning,
+            reasoning_efforts: advertised_reasoning_efforts(advertised_model, supports_reasoning),
         });
     }
     Ok(chat_models)
@@ -94,6 +103,36 @@ fn advertises_string(advertised_model: &Value, field_name: &str, wanted_entry: &
         }
     }
     false
+}
+
+/// Reads unique non-empty advertised `reasoning_efforts` when the model
+/// advertises `supports_reasoning: true`; ignores malformed or duplicate
+/// entries so generated harness configs never emit invalid variants.
+fn advertised_reasoning_efforts(advertised_model: &Value, supports_reasoning: bool) -> Vec<String> {
+    if !supports_reasoning {
+        return Vec::new();
+    }
+    let Some(advertised_entries) = advertised_model
+        .get("reasoning_efforts")
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut seen_efforts = HashSet::with_capacity(advertised_entries.len());
+    let mut reasoning_efforts = Vec::with_capacity(advertised_entries.len());
+    for advertised_entry in advertised_entries {
+        let Some(effort_label) = advertised_entry
+            .as_str()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+        else {
+            continue;
+        };
+        if seen_efforts.insert(effort_label.to_owned()) {
+            reasoning_efforts.push(effort_label.to_owned());
+        }
+    }
+    reasoning_efforts
 }
 
 #[cfg(test)]

@@ -93,5 +93,7 @@ fn chat_model_capabilities() -> config::ModelCapabilities {
         supports_vision: true,
         supports_reasoning: true,
         supports_tool_calls: true,
+        reasoning_efforts: Vec::new(),
+        default_reasoning_effort: None,
     })
 }

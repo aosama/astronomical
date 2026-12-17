@@ -69,6 +69,8 @@ async fn should_list_complete_capabilities_for_a_ready_worker_model() {
             max_input_tokens: 262_143,
             max_output_tokens: 20_480,
             context_window: 262_144,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
         }));
     let application = astronomical_daemon::build_application(scripted_executor);
     let models_response = get_response(&application, "/v1/models").await;
@@ -422,6 +424,96 @@ async fn should_describe_one_model_in_both_the_openai_and_anthropic_shapes() {
     assert!(created_at.ends_with('Z'));
 }
 
+#[tokio::test]
+async fn should_broadcast_native_reasoning_efforts_for_qwen4_moe_and_omit_them_for_binary_models() {
+    let mut qwen4_model = discovered_model_with_vision_support(true);
+    qwen4_model.model_id = "Qwen4-35B-A3B".to_owned();
+    if let ModelCapabilities::Chat(capabilities) = &mut qwen4_model.capabilities {
+        capabilities.reasoning_efforts = vec![
+            config::ReasoningEffort::Off,
+            config::ReasoningEffort::Low,
+            config::ReasoningEffort::High,
+            config::ReasoningEffort::Xhigh,
+        ];
+        capabilities.default_reasoning_effort = Some(config::ReasoningEffort::High);
+    }
+    let binary_reasoning_model = discovered_model_with_vision_support(false);
+
+    let application = astronomical_daemon::build_application_with_discovered_models(
+        ScriptedExecutor::ready(Vec::new()),
+        vec![qwen4_model, binary_reasoning_model],
+    );
+
+    let model_list = get_json_document(application.clone(), "/v1/models").await;
+    let listed_models = model_list["data"]
+        .as_array()
+        .expect("data should be an array");
+    assert_eq!(listed_models.len(), 2);
+    assert_eq!(
+        listed_models[0]["reasoning_efforts"],
+        serde_json::json!(["off", "low", "high", "xhigh"])
+    );
+    assert_eq!(listed_models[0]["default_reasoning_effort"], "high");
+    assert!(listed_models[1].get("reasoning_efforts").is_none());
+    assert!(listed_models[1].get("default_reasoning_effort").is_none());
+
+    let single_qwen4 = get_json_document(application, "/v1/models/Qwen4-35B-A3B").await;
+    assert_eq!(
+        single_qwen4["reasoning_efforts"],
+        serde_json::json!(["off", "low", "high", "xhigh"])
+    );
+    assert_eq!(single_qwen4["default_reasoning_effort"], "high");
+}
+
+#[tokio::test]
+async fn should_broadcast_ready_worker_native_reasoning_efforts_when_no_discovered_models_exist() {
+    let mut scripted_executor = ScriptedExecutor::ready(Vec::new());
+    scripted_executor.health_snapshot.ready_model_capabilities =
+        Some(WorkerModelCapabilities::from(ChatModelCapabilities {
+            supports_reasoning: true,
+            supports_tool_calls: true,
+            has_vision: true,
+            max_input_tokens: 262_143,
+            max_output_tokens: 20_480,
+            context_window: 262_144,
+            reasoning_efforts: vec![
+                ipc_protocol::ReasoningEffort::Off,
+                ipc_protocol::ReasoningEffort::Low,
+                ipc_protocol::ReasoningEffort::High,
+                ipc_protocol::ReasoningEffort::Xhigh,
+            ],
+            default_reasoning_effort: Some(ipc_protocol::ReasoningEffort::High),
+        }));
+    let application = astronomical_daemon::build_application(scripted_executor);
+
+    let model_list = get_json_document(application, "/v1/models").await;
+    let advertised_model = &model_list["data"][0];
+    assert_eq!(
+        advertised_model["reasoning_efforts"],
+        serde_json::json!(["off", "low", "high", "xhigh"])
+    );
+    assert_eq!(advertised_model["default_reasoning_effort"], "high");
+}
+
+#[tokio::test]
+async fn should_fail_closed_when_discovered_model_has_invalid_reasoning_efforts() {
+    let mut invalid_model = discovered_model_with_vision_support(true);
+    let ModelCapabilities::Chat(capabilities) = &mut invalid_model.capabilities else {
+        panic!("the fixture should be a chat model");
+    };
+    capabilities.reasoning_efforts =
+        vec![config::ReasoningEffort::Off, config::ReasoningEffort::Low];
+    capabilities.default_reasoning_effort = Some(config::ReasoningEffort::High);
+    let application = astronomical_daemon::build_application_with_discovered_models(
+        ScriptedExecutor::ready(Vec::new()),
+        vec![invalid_model],
+    );
+
+    let models_response = get_response(&application, "/v1/models").await;
+
+    assert_eq!(models_response.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
 fn discovered_model_with_vision_support(has_vision: bool) -> DiscoveredModel {
     const CONTEXT_WINDOW: u32 = 262_144;
     DiscoveredModel {
@@ -437,6 +529,8 @@ fn discovered_model_with_vision_support(has_vision: bool) -> DiscoveredModel {
             supports_vision: has_vision,
             supports_reasoning: true,
             supports_tool_calls: true,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
         }),
         license: None,
         model_size_bytes: 0,

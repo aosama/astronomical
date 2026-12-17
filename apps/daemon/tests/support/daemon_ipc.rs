@@ -116,6 +116,8 @@ pub(crate) fn ipc_chat_discovered_model(model_id: &str) -> DiscoveredModel {
             supports_vision: false,
             supports_reasoning: false,
             supports_tool_calls: false,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
         }),
         license: None,
         model_size_bytes: 1_000_000_000,
@@ -452,6 +454,8 @@ pub(crate) fn ready_stub_executor(ready_model_id: &str) -> Arc<StubGenerationExe
         max_input_tokens: 1_024,
         max_output_tokens: 128,
         context_window: 2_048,
+        reasoning_efforts: Vec::new(),
+        default_reasoning_effort: None,
     };
     Arc::new(StubGenerationExecutor {
         stream_events: vec![

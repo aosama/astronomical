@@ -75,6 +75,7 @@ impl Qwen4PromptEncoder {
         tools: &[ChatToolDefinition],
         enable_thinking: bool,
         requested_effort: Option<ReasoningEffort>,
+        preserve_thinking: bool,
         image_token_counts_per_user_message: &[Vec<usize>],
     ) -> Result<Vec<Qwen4PromptSegment>, Qwen3_5PromptError> {
         if messages.is_empty() {
@@ -82,10 +83,13 @@ impl Qwen4PromptEncoder {
         }
         let effective_effort = Self::resolve_reasoning_effort(enable_thinking, requested_effort);
         let ordered_messages = reorder_tool_results(messages);
+        let last_user_message_index = ordered_messages
+            .iter()
+            .rposition(|message| matches!(message, ChatMessage::User { .. }));
         let mut segments = Vec::new();
         append_effort_and_tools_system_turn(&mut segments, effective_effort, tools)?;
         let mut user_message_image_index = 0_usize;
-        for message in &ordered_messages {
+        for (message_index, message) in ordered_messages.iter().enumerate() {
             match message {
                 ChatMessage::System { content } => {
                     append_system_turn(&mut segments, content);
@@ -103,10 +107,16 @@ impl Qwen4PromptEncoder {
                     reasoning_content,
                     tool_calls,
                 } => {
+                    let rendered_reasoning = effective_assistant_reasoning(
+                        reasoning_content.as_deref(),
+                        preserve_thinking,
+                        message_index,
+                        last_user_message_index,
+                    );
                     append_assistant_turn(
                         &mut segments,
                         content.as_deref().unwrap_or_default(),
-                        reasoning_content.as_deref().unwrap_or_default(),
+                        rendered_reasoning,
                         tool_calls,
                     )?;
                 }
@@ -133,6 +143,25 @@ impl Qwen4PromptEncoder {
         let effective_effort = Self::resolve_reasoning_effort(enable_thinking, None);
         append_generation_prefix(&mut segments, effective_effort);
         segments
+    }
+}
+
+/// Resolves historical assistant reasoning per `encoding_qwen4.py`:
+/// when `preserve_thinking` is false, strips reasoning from assistant turns
+/// strictly preceding the final user turn while retaining reasoning inside the
+/// active tool loop.
+fn effective_assistant_reasoning(
+    reasoning_content: Option<&str>,
+    preserve_thinking: bool,
+    message_index: usize,
+    last_user_message_index: Option<usize>,
+) -> &str {
+    let should_strip_reasoning = !preserve_thinking
+        && last_user_message_index.is_some_and(|last_user_index| message_index < last_user_index);
+    if should_strip_reasoning {
+        ""
+    } else {
+        reasoning_content.unwrap_or_default()
     }
 }
 

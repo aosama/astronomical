@@ -68,13 +68,10 @@ async fn run_romeo_continuation() {
                 tools: Vec::new(),
                 tool_choice: ChatToolChoice::None,
                 settings: ChatGenerationSettings {
-                    max_output_tokens: ROMEO_CONTINUATION_MAX_TOKENS as u16,
                     temperature_thousandths: Some(1_000),
-                    top_p_thousandths: None,
-                    seed: None,
-                    thinking_budget: None,
-                    reasoning_effort: None,
-                    repetition_penalty_thousandths: None,
+                    ..ChatGenerationSettings::with_max_output_tokens(
+                        ROMEO_CONTINUATION_MAX_TOKENS as u16,
+                    )
                 },
                 structured_generation: None,
             },

@@ -1,4 +1,4 @@
-use ipc_protocol::{ChatMessage, ChatToolChoice, RequestId};
+use ipc_protocol::{ChatMessage, ChatToolChoice, ReasoningEffort, RequestId};
 use rest_contract::{AnthropicMessagesRequest, AnthropicMessagesRequestParts};
 use serde_json::json;
 
@@ -267,4 +267,45 @@ fn should_fold_a_leading_system_turn_into_the_top_level_system_prompt() {
         }
     );
     assert!(matches!(&chat_messages[1], ChatMessage::User { content, .. } if content == "Speak."));
+}
+
+#[test]
+fn should_translate_adaptive_effort_as_fallback_and_explicit_budget_as_non_fallback() {
+    let adaptive_command = translate_anthropic_messages_request_parts(
+        RequestId::new(8),
+        request_parts_of(json!({
+            "model": "local-model",
+            "max_tokens": 64,
+            "thinking": {"type": "adaptive"},
+            "output_config": {"effort": "high"},
+            "messages": [{"role": "user", "content": "Think carefully."}]
+        })),
+    )
+    .expect("adaptive effort request should translate");
+    assert_eq!(
+        adaptive_command.settings.reasoning_effort,
+        Some(ReasoningEffort::High)
+    );
+    assert_eq!(adaptive_command.settings.thinking_budget, Some(16_384));
+    assert!(adaptive_command.settings.is_thinking_budget_effort_fallback);
+    assert!(adaptive_command.settings.preserve_thinking);
+
+    let explicit_command = translate_anthropic_messages_request_parts(
+        RequestId::new(9),
+        request_parts_of(json!({
+            "model": "local-model",
+            "max_tokens": 64,
+            "thinking": {"type": "enabled", "budget_tokens": 2048},
+            "output_config": {"effort": "xhigh"},
+            "messages": [{"role": "user", "content": "Think within a cap."}]
+        })),
+    )
+    .expect("explicit budget request should translate");
+    assert_eq!(
+        explicit_command.settings.reasoning_effort,
+        Some(ReasoningEffort::Xhigh)
+    );
+    assert_eq!(explicit_command.settings.thinking_budget, Some(2048));
+    assert!(!explicit_command.settings.is_thinking_budget_effort_fallback);
+    assert!(explicit_command.settings.preserve_thinking);
 }

@@ -25,17 +25,34 @@ const OPENCODE_OPENAI_COMPATIBLE_PACKAGE: &str = "@opencode/ai/providers/openai-
 /// OpenCode plugin.
 const OPENCODE_INFERENCE_TIMEOUT_MILLISECONDS: u64 = 600_000;
 
-/// The model entry: its name, and its real context window when the app
-/// advertises one, so OpenCode plans compaction around the model's actual
-/// capacity instead of a default.
+/// The model entry: its name, its real limits when advertised (so OpenCode
+/// plans compaction around the model's actual capacity), and its native
+/// reasoning-effort variants when the model declares formal effort levels.
 fn opencode_model_entry(chat_model: &InstalledChatModel) -> Value {
     let mut model_entry = Map::new();
     model_entry.insert("name".to_owned(), json!(chat_model.model_id));
+    let mut limits = Map::new();
     if let Some(context_window_tokens) = chat_model.context_window_tokens {
-        model_entry.insert(
-            "limit".to_owned(),
-            json!({ "context": context_window_tokens }),
-        );
+        limits.insert("context".to_owned(), json!(context_window_tokens));
+    }
+    if let Some(max_output_tokens) = chat_model.max_output_tokens {
+        limits.insert("output".to_owned(), json!(max_output_tokens));
+    }
+    if !limits.is_empty() {
+        model_entry.insert("limit".to_owned(), Value::Object(limits));
+    }
+    if !chat_model.reasoning_efforts.is_empty() {
+        let variants: Vec<Value> = chat_model
+            .reasoning_efforts
+            .iter()
+            .map(|effort_level| {
+                json!({
+                    "id": effort_level,
+                    "settings": { "reasoningEffort": effort_level },
+                })
+            })
+            .collect();
+        model_entry.insert("variants".to_owned(), Value::Array(variants));
     }
     Value::Object(model_entry)
 }
@@ -104,5 +121,39 @@ mod opencode_config_tests {
         let model_entry = &config["providers"]["astronomical"]["models"]["library-chat-model"];
         assert_eq!(model_entry["name"], "library-chat-model");
         assert!(model_entry.get("limit").is_none());
+        assert!(model_entry.get("variants").is_none());
+    }
+
+    #[test]
+    fn should_publish_opencode_variants_and_output_limit_for_native_reasoning_efforts() {
+        let mut chat_model = InstalledChatModel::text_model("qwen4-chat-model", Some(1_048_576));
+        chat_model.max_output_tokens = Some(65_535);
+        chat_model.supports_reasoning = true;
+        chat_model.reasoning_efforts = vec![
+            "off".to_owned(),
+            "low".to_owned(),
+            "high".to_owned(),
+            "xhigh".to_owned(),
+        ];
+
+        let config_text =
+            opencode_config_content("127.0.0.1:6733".parse().expect("address"), &chat_model)
+                .expect("config serializes");
+        let config: serde_json::Value = serde_json::from_str(&config_text).expect("config is JSON");
+        let model_entry = &config["providers"]["astronomical"]["models"]["qwen4-chat-model"];
+
+        assert_eq!(
+            model_entry["limit"],
+            serde_json::json!({ "context": 1_048_576, "output": 65_535 })
+        );
+        assert_eq!(
+            model_entry["variants"],
+            serde_json::json!([
+                { "id": "off", "settings": { "reasoningEffort": "off" } },
+                { "id": "low", "settings": { "reasoningEffort": "low" } },
+                { "id": "high", "settings": { "reasoningEffort": "high" } },
+                { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } },
+            ])
+        );
     }
 }

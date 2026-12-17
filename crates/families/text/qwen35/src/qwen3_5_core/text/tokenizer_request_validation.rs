@@ -27,23 +27,34 @@ pub(super) fn reject_mismatched_model_id(
 /// Validates that the effective thinking allowance still fits inside the
 /// caller's output budget once the forced-transition reservation and one
 /// visible answer token are counted, returning the effective allowance.
+///
+/// Checkpoints with native trained reasoning-effort levels (Qwen4 MoE) skip
+/// effort-derived fallback budgets so their native effort prompt governs
+/// reasoning length, while still honoring explicit numeric thinking budgets.
 pub(super) fn validate_thinking_budget_against_output_reservation(
     chat_generation_command: &ChatGenerationCommand,
     enable_thinking: bool,
+    supports_native_reasoning_efforts: bool,
     transition_token_count: usize,
 ) -> Result<Option<u16>, Qwen3_5TokenizerError> {
+    let requested_thinking_budget = if supports_native_reasoning_efforts
+        && chat_generation_command
+            .settings
+            .is_thinking_budget_effort_fallback
+    {
+        None
+    } else {
+        chat_generation_command.settings.thinking_budget
+    };
     let effective_thinking_allowance =
         super::thinking_allowance::resolve_effective_thinking_allowance(
-            chat_generation_command.settings.thinking_budget,
+            requested_thinking_budget,
             enable_thinking,
             chat_generation_command.settings.max_output_tokens,
             transition_token_count,
         );
     if let Some(effective_allowance) = effective_thinking_allowance
-        && chat_generation_command
-            .settings
-            .thinking_budget
-            .is_some_and(|budget| enable_thinking && budget > 0)
+        && requested_thinking_budget.is_some_and(|budget| enable_thinking && budget > 0)
     {
         let minimum_bounded_output_tokens =
             super::thinking_allowance::effective_thinking_reservation_token_count(
@@ -60,13 +71,10 @@ pub(super) fn validate_thinking_budget_against_output_reservation(
                 transition_token_count,
             });
         }
-        if Some(effective_allowance) != chat_generation_command.settings.thinking_budget {
+        if Some(effective_allowance) != requested_thinking_budget {
             tracing::warn!(
                 request_id = chat_generation_command.request_id.value(),
-                requested_thinking_budget = chat_generation_command
-                    .settings
-                    .thinking_budget
-                    .unwrap_or(0),
+                requested_thinking_budget = requested_thinking_budget.unwrap_or(0),
                 effective_thinking_budget = effective_allowance,
                 max_output_tokens = chat_generation_command.settings.max_output_tokens,
                 "clamped the thinking allowance to fit the requested output budget"

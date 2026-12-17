@@ -100,6 +100,31 @@ pub struct DecisionModelCapabilities {
     pub maximum_tokens_per_question: u32,
 }
 
+/// Canonical reasoning-effort level supported natively by a chat model family
+/// (for example, Qwen4 MoE's `off`, `low`, `high`, and `xhigh` levels).
+#[derive(Clone, Copy, Debug, serde::Deserialize, Eq, Hash, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffort {
+    Off,
+    Low,
+    High,
+    Xhigh,
+}
+
+impl ReasoningEffort {
+    /// Canonical lowercase wire label advertised on `/v1/models` and sent in
+    /// `reasoning_effort`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+        }
+    }
+}
+
 /// Token-streaming capabilities advertised by a chat model.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ChatModelCapabilities {
@@ -109,6 +134,13 @@ pub struct ChatModelCapabilities {
     pub supports_vision: bool,
     pub supports_reasoning: bool,
     pub supports_tool_calls: bool,
+    /// Ordered native reasoning-effort levels trained into the model family.
+    /// Empty for models without trained effort levels (such as binary thinking
+    /// on/off checkpoints).
+    pub reasoning_efforts: Vec<ReasoningEffort>,
+    /// Native reasoning-effort level applied when a request omits one; present
+    /// if and only if `reasoning_efforts` is non-empty.
+    pub default_reasoning_effort: Option<ReasoningEffort>,
 }
 
 /// Image operations advertised without inventing autoregressive token limits.

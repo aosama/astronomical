@@ -13,6 +13,8 @@ fn should_read_every_limit_and_ability_a_chat_model_advertises() {
         "supported_endpoints": ["/v1/chat/completions", "/v1/responses"],
         "input_modalities": ["text", "image"],
         "supports_reasoning": true,
+        "reasoning_efforts": ["off", "low", "high", "xhigh"],
+        "default_reasoning_effort": "high",
         "context_window": 262_144,
         "max_input_tokens": 262_143,
         "max_output_tokens": 65_535,
@@ -27,6 +29,10 @@ fn should_read_every_limit_and_ability_a_chat_model_advertises() {
     assert_eq!(chat_models[0].max_output_tokens, Some(65_535));
     assert!(chat_models[0].accepts_images);
     assert!(chat_models[0].supports_reasoning);
+    assert_eq!(
+        chat_models[0].reasoning_efforts,
+        vec!["off", "low", "high", "xhigh"]
+    );
 }
 
 #[test]
@@ -44,6 +50,7 @@ fn should_leave_unadvertised_limits_and_abilities_unset() {
     assert_eq!(chat_models[0].max_output_tokens, None);
     assert!(!chat_models[0].accepts_images);
     assert!(!chat_models[0].supports_reasoning);
+    assert!(chat_models[0].reasoning_efforts.is_empty());
 }
 
 #[test]
@@ -82,4 +89,28 @@ fn should_refuse_a_document_without_a_model_list() {
             .expect_err("no data array");
 
     assert!(matches!(launch_error, LaunchError::ModelListUnavailable));
+}
+
+#[test]
+fn should_deduplicate_and_guard_reasoning_efforts_on_supports_reasoning() {
+    let models_document = json!({"data": [
+        {
+            "id": "qwen4-padded-efforts",
+            "supported_endpoints": ["/v1/chat/completions"],
+            "supports_reasoning": true,
+            "reasoning_efforts": [" off ", "low", "low", "", "  ", 42, "high"],
+        },
+        {
+            "id": "non-reasoning-with-bogus-efforts",
+            "supported_endpoints": ["/v1/chat/completions"],
+            "supports_reasoning": false,
+            "reasoning_efforts": ["off", "low", "high", "xhigh"],
+        },
+    ]});
+
+    let chat_models = chat_models_from_models_document(&models_document, "/v1/chat/completions")
+        .expect("a model list");
+
+    assert_eq!(chat_models[0].reasoning_efforts, vec!["off", "low", "high"]);
+    assert!(chat_models[1].reasoning_efforts.is_empty());
 }

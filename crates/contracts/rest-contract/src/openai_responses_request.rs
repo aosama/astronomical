@@ -141,7 +141,9 @@ impl OpenAiResponsesRequest {
             top_p: self.top_p,
             stream: self.stream,
             thinking_budget: thinking_controls.budget,
+            is_thinking_budget_effort_fallback: thinking_controls.is_budget_effort_fallback,
             reasoning_effort: thinking_controls.reasoning_effort,
+            preserve_thinking: thinking_controls.preserve_thinking,
             reasoning_excluded: thinking_controls.reasoning_excluded,
             structured_output,
             enforced_structured_generation,
@@ -164,9 +166,14 @@ pub struct OpenAiResponsesRequestParts {
     pub top_p: Option<f32>,
     pub stream: bool,
     pub thinking_budget: Option<u32>,
+    /// True when `thinking_budget` is an effort-derived fallback rather than an
+    /// explicit numeric cap or disable.
+    pub is_thinking_budget_effort_fallback: bool,
     /// Normalized reasoning effort preserved for models whose prompt protocol
     /// takes an effort instruction.
     pub reasoning_effort: Option<crate::ThinkingEffort>,
+    /// Whether historical reasoning prior to the final user turn is preserved.
+    pub preserve_thinking: bool,
     /// Whether reasoning deltas must be withheld from the response stream.
     pub reasoning_excluded: bool,
     pub structured_output: Option<OpenAiStructuredOutput>,

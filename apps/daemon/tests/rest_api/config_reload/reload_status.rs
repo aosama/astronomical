@@ -487,6 +487,8 @@ fn discovered_model_for(model_id: &str) -> config::DiscoveredModel {
             supports_vision: false,
             supports_reasoning: true,
             supports_tool_calls: true,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
         }),
         license: None,
         model_size_bytes: 0,

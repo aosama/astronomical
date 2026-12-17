@@ -55,6 +55,8 @@ fn matching_autoregressive_capabilities() -> WorkerModelCapabilities {
             max_input_tokens: 65_535,
             max_output_tokens: 8_192,
             context_window: 65_536,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
         }),
         image_generation: None,
         embeddings: None,

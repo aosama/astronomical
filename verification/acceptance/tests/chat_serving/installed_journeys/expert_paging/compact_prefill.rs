@@ -164,13 +164,8 @@ pub(crate) fn prepare_reproduced_prompt_token_ids() -> Vec<u32> {
         tools: Vec::new(),
         tool_choice: ChatToolChoice::None,
         settings: ChatGenerationSettings {
-            max_output_tokens: 512,
-            temperature_thousandths: None,
-            top_p_thousandths: None,
-            seed: None,
             thinking_budget: Some(256),
-            reasoning_effort: None,
-            repetition_penalty_thousandths: None,
+            ..ChatGenerationSettings::with_max_output_tokens(512)
         },
         structured_generation: None,
     };

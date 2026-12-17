@@ -22,6 +22,7 @@ fn local_model(
         max_output_tokens,
         accepts_images,
         supports_reasoning: true,
+        reasoning_efforts: Vec::new(),
     }
 }
 

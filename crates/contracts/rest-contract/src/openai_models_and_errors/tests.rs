@@ -18,6 +18,8 @@ fn should_serialize_complete_ready_model_capability_metadata_without_losing_open
         reasoning_format: Some(
             "openai_chat_reasoning_content_and_responses_reasoning_summary_text".to_owned(),
         ),
+        reasoning_efforts: Vec::new(),
+        default_reasoning_effort: None,
         supports_tool_calls: true,
         tool_call_format: Some("openai_function_call".to_owned()),
         supported_endpoints: vec![
@@ -49,6 +51,8 @@ fn should_omit_reasoning_and_tool_formats_when_model_does_not_support_them() {
         supports_streaming: true,
         supports_reasoning: false,
         reasoning_format: None,
+        reasoning_efforts: Vec::new(),
+        default_reasoning_effort: None,
         supports_tool_calls: false,
         tool_call_format: None,
         supported_endpoints: vec![
@@ -80,6 +84,8 @@ fn should_accept_independent_input_and_output_maxima_that_share_one_context_wind
         supports_streaming: true,
         supports_reasoning: false,
         reasoning_format: None,
+        reasoning_efforts: Vec::new(),
+        default_reasoning_effort: None,
         supports_tool_calls: false,
         tool_call_format: None,
         supported_endpoints: vec!["/v1/chat/completions".to_owned()],
@@ -107,6 +113,8 @@ fn should_reject_an_independent_maximum_that_leaves_no_position_for_the_other_si
         supports_streaming: true,
         supports_reasoning: false,
         reasoning_format: None,
+        reasoning_efforts: Vec::new(),
+        default_reasoning_effort: None,
         supports_tool_calls: false,
         tool_call_format: None,
         supported_endpoints: vec!["/v1/chat/completions".to_owned()],
@@ -142,6 +150,8 @@ fn should_reject_an_output_maximum_that_leaves_no_prompt_position() {
         supports_streaming: true,
         supports_reasoning: false,
         reasoning_format: None,
+        reasoning_efforts: Vec::new(),
+        default_reasoning_effort: None,
         supports_tool_calls: false,
         tool_call_format: None,
         supported_endpoints: vec!["/v1/chat/completions".to_owned()],
@@ -226,6 +236,108 @@ fn should_serialize_a_standard_openai_invalid_request_error() {
     assert_eq!(
         serde_json::to_string(&error_response).expect("the OpenAI error response should serialize"),
         r#"{"error":{"message":"model is not loaded by the local worker","type":"invalid_request_error","param":"model","code":"model_not_found"}}"#
+    );
+}
+
+fn qwen4_model_parts_fixture() -> OpenAiModelParts {
+    OpenAiModelParts {
+        model_id: "Qwen4-35B-A3B".to_owned(),
+        created: 1_784_231_803,
+        owned_by: "astronomical".to_owned(),
+        context_window: 1_048_576,
+        max_input_tokens: 1_048_575,
+        max_output_tokens: 65_535,
+        input_modalities: vec!["text".to_owned(), "image".to_owned()],
+        output_modalities: vec!["text".to_owned()],
+        supports_streaming: true,
+        supports_reasoning: true,
+        reasoning_format: Some(
+            "openai_chat_reasoning_content_and_responses_reasoning_summary_text".to_owned(),
+        ),
+        reasoning_efforts: vec![
+            "off".to_owned(),
+            "low".to_owned(),
+            "high".to_owned(),
+            "xhigh".to_owned(),
+        ],
+        default_reasoning_effort: Some("high".to_owned()),
+        supports_tool_calls: true,
+        tool_call_format: Some("openai_function_call".to_owned()),
+        supported_endpoints: vec![
+            "/v1/chat/completions".to_owned(),
+            "/v1/responses".to_owned(),
+            "/v1/messages".to_owned(),
+        ],
+        supports_structured_outputs: true,
+        structured_output_enforcement: Some("logits_mask".to_owned()),
+    }
+}
+
+#[test]
+fn should_serialize_native_reasoning_efforts_and_default_when_declared() {
+    let advertised_model = OpenAiModel::from_parts(qwen4_model_parts_fixture())
+        .expect("qwen4 model parts with valid reasoning efforts should succeed");
+    let serialized_model_json =
+        serde_json::to_value(&advertised_model).expect("model should serialize to JSON");
+
+    assert_eq!(
+        serialized_model_json["reasoning_efforts"],
+        serde_json::json!(["off", "low", "high", "xhigh"])
+    );
+    assert_eq!(serialized_model_json["default_reasoning_effort"], "high");
+}
+
+#[test]
+fn should_reject_inconsistent_reasoning_efforts_on_openai_model_parts() {
+    let mut non_reasoning_model_parts = qwen4_model_parts_fixture();
+    non_reasoning_model_parts.supports_reasoning = false;
+    non_reasoning_model_parts.reasoning_format = None;
+    assert_eq!(
+        OpenAiModel::from_parts(non_reasoning_model_parts),
+        Err(crate::OpenAiModelValidationError::ReasoningEffortsRequireReasoningSupport)
+    );
+
+    let mut blank_effort_model_parts = qwen4_model_parts_fixture();
+    blank_effort_model_parts
+        .reasoning_efforts
+        .push("  ".to_owned());
+    assert_eq!(
+        OpenAiModel::from_parts(blank_effort_model_parts),
+        Err(crate::OpenAiModelValidationError::ReasoningEffortMustBeNonEmpty)
+    );
+
+    let mut duplicate_effort_model_parts = qwen4_model_parts_fixture();
+    duplicate_effort_model_parts
+        .reasoning_efforts
+        .push("high".to_owned());
+    assert_eq!(
+        OpenAiModel::from_parts(duplicate_effort_model_parts),
+        Err(
+            crate::OpenAiModelValidationError::DuplicateReasoningEffort {
+                reasoning_effort: "high".to_owned(),
+            }
+        )
+    );
+
+    let mut missing_default_model_parts = qwen4_model_parts_fixture();
+    missing_default_model_parts.default_reasoning_effort = None;
+    assert_eq!(
+        OpenAiModel::from_parts(missing_default_model_parts),
+        Err(crate::OpenAiModelValidationError::InvalidReasoningEffortDefault)
+    );
+
+    let mut unlisted_default_model_parts = qwen4_model_parts_fixture();
+    unlisted_default_model_parts.default_reasoning_effort = Some("medium".to_owned());
+    assert_eq!(
+        OpenAiModel::from_parts(unlisted_default_model_parts),
+        Err(crate::OpenAiModelValidationError::InvalidReasoningEffortDefault)
+    );
+
+    let mut orphan_default_model_parts = qwen4_model_parts_fixture();
+    orphan_default_model_parts.reasoning_efforts.clear();
+    assert_eq!(
+        OpenAiModel::from_parts(orphan_default_model_parts),
+        Err(crate::OpenAiModelValidationError::InvalidReasoningEffortDefault)
     );
 }
 

@@ -263,13 +263,8 @@ fn summarization_chat_command(model_id: String) -> ChatGenerationCommand {
         tools: Vec::new(),
         tool_choice: ChatToolChoice::None,
         settings: ChatGenerationSettings {
-            max_output_tokens: MAXIMUM_SUMMARY_TOKENS,
-            temperature_thousandths: None,
-            top_p_thousandths: None,
-            repetition_penalty_thousandths: None,
-            seed: None,
             thinking_budget: Some(256),
-            reasoning_effort: None,
+            ..ChatGenerationSettings::with_max_output_tokens(MAXIMUM_SUMMARY_TOKENS)
         },
         structured_generation: None,
     }

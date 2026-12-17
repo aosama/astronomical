@@ -37,6 +37,8 @@ async fn should_return_populated_astro_ssd_prompt_cache_stats_for_a_ready_worker
             max_input_tokens: 241_664,
             max_output_tokens: 20_480,
             context_window: 262_144,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
         },
     );
     health_snapshot.astro_ssd_prompt_cache_stats =
@@ -172,6 +174,8 @@ async fn should_compute_hit_rate_as_hits_over_total_queries() {
             max_input_tokens: 241_664,
             max_output_tokens: 20_480,
             context_window: 262_144,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
         },
     );
     health_snapshot.astro_ssd_prompt_cache_stats = Some(WorkerEvent::AstroSsdPromptCacheStats {

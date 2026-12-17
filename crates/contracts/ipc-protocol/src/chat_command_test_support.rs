@@ -26,13 +26,9 @@ pub fn single_user_turn_command(
         tools: Vec::new(),
         tool_choice: ChatToolChoice::None,
         settings: ChatGenerationSettings {
-            max_output_tokens,
             temperature_thousandths,
-            top_p_thousandths: None,
-            repetition_penalty_thousandths: None,
-            seed: None,
             thinking_budget: Some(0),
-            reasoning_effort: None,
+            ..ChatGenerationSettings::with_max_output_tokens(max_output_tokens)
         },
         structured_generation: None,
     }

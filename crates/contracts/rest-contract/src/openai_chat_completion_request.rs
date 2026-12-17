@@ -188,7 +188,9 @@ impl OpenAiChatCompletionRequest {
             top_p: self.top_p,
             seed: self.seed,
             thinking_budget: thinking_controls.budget,
+            is_thinking_budget_effort_fallback: thinking_controls.is_budget_effort_fallback,
             reasoning_effort: thinking_controls.reasoning_effort,
+            preserve_thinking: thinking_controls.preserve_thinking,
             reasoning_excluded: thinking_controls.reasoning_excluded,
             stream: self.stream,
             includes_usage_in_stream,
@@ -298,9 +300,14 @@ pub struct OpenAiChatCompletionRequestParts {
     /// Maximum tokens the model may spend inside the thinking block; `Some(0)`
     /// is an explicit disable that renders the thinking channel closed.
     pub thinking_budget: Option<u32>,
+    /// True when `thinking_budget` is an effort-derived fallback rather than an
+    /// explicit numeric cap or disable.
+    pub is_thinking_budget_effort_fallback: bool,
     /// Normalized reasoning effort preserved for models whose prompt protocol
     /// takes an effort instruction.
     pub reasoning_effort: Option<crate::ThinkingEffort>,
+    /// Whether historical reasoning prior to the final user turn is preserved.
+    pub preserve_thinking: bool,
     /// Whether reasoning deltas must be withheld from the response stream.
     pub reasoning_excluded: bool,
     /// Whether the client requested SSE streaming.

@@ -46,6 +46,8 @@ fn chat_model(model_id: &str) -> DiscoveredModel {
             supports_vision: false,
             supports_reasoning: false,
             supports_tool_calls: false,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
         }),
         license: None,
         model_size_bytes: 1,

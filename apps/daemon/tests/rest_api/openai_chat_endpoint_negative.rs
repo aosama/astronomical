@@ -228,6 +228,8 @@ fn ready_worker_health_snapshot() -> WorkerHealthSnapshot {
             max_input_tokens: 241_664,
             max_output_tokens: 20_480,
             context_window: 262_144,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
         },
     )
 }
@@ -246,6 +248,8 @@ fn discovered_model() -> DiscoveredModel {
             supports_vision: false,
             supports_reasoning: true,
             supports_tool_calls: true,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
         }),
         license: None,
         model_size_bytes: 0,

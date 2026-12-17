@@ -392,15 +392,9 @@ fn chat_prompt_token_ids(model_directory: &Path, messages: Vec<ChatMessage>) -> 
                 messages,
                 tools: Vec::new(),
                 tool_choice: ChatToolChoice::None,
-                settings: ChatGenerationSettings {
-                    max_output_tokens: MEASURED_OUTPUT_TOKEN_COUNT,
-                    temperature_thousandths: None,
-                    top_p_thousandths: None,
-                    seed: None,
-                    thinking_budget: None,
-                    reasoning_effort: None,
-                    repetition_penalty_thousandths: None,
-                },
+                settings: ChatGenerationSettings::with_max_output_tokens(
+                    MEASURED_OUTPUT_TOKEN_COUNT,
+                ),
                 structured_generation: None,
             },
             false,

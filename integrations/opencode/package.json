@@ -1,6 +1,6 @@
 {
   "name": "opencode-astronomical",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "OpenCode plugin that lists the chat models of Astronomical, the local model runner for Apple silicon Macs, in OpenCode's model picker and keeps the list current while the app runs.",
   "type": "module",
   "exports": {

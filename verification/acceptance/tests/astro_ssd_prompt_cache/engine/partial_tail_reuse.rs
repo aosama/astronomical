@@ -192,13 +192,8 @@ fn romeo_and_juliet_conversation_token_ids(
                     tools: Vec::new(),
                     tool_choice: ChatToolChoice::None,
                     settings: ChatGenerationSettings {
-                        max_output_tokens: 16,
-                        temperature_thousandths: None,
-                        top_p_thousandths: None,
-                        seed: None,
                         thinking_budget: Some(256),
-                        reasoning_effort: None,
-                        repetition_penalty_thousandths: None,
+                        ..ChatGenerationSettings::with_max_output_tokens(16)
                     },
                     structured_generation: None,
                 },

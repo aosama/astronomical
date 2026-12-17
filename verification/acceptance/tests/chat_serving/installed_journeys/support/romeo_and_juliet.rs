@@ -80,13 +80,9 @@ pub(crate) fn prepare_instructed_source_prompt(
                     tools: Vec::new(),
                     tool_choice: ChatToolChoice::None,
                     settings: ChatGenerationSettings {
-                        max_output_tokens: maximum_output_token_count,
                         temperature_thousandths: Some(1_000),
                         top_p_thousandths: Some(1_000),
-                        seed: None,
-                        thinking_budget: None,
-                        reasoning_effort: None,
-                        repetition_penalty_thousandths: None,
+                        ..ChatGenerationSettings::with_max_output_tokens(maximum_output_token_count)
                     },
                     structured_generation: None,
                 },

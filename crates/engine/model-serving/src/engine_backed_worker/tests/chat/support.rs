@@ -24,13 +24,10 @@ pub(crate) fn chat_command(request_number: u64, seed: u64) -> ChatGenerationComm
         }],
         tool_choice: ChatToolChoice::Auto,
         settings: ChatGenerationSettings {
-            max_output_tokens: 2,
             temperature_thousandths: Some(600),
             top_p_thousandths: Some(950),
-            repetition_penalty_thousandths: None,
             seed: Some(seed),
-            thinking_budget: None,
-            reasoning_effort: None,
+            ..ChatGenerationSettings::with_max_output_tokens(2)
         },
         structured_generation: None,
     }
@@ -67,6 +64,8 @@ pub(super) fn ready_event() -> WorkerEvent {
             max_input_tokens: 241_664,
             max_output_tokens: 20_480,
             context_window: 262_144,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
         }
         .into(),
     }

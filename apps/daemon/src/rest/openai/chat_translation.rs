@@ -1,15 +1,16 @@
 use ipc_protocol::{
     ChatAssistantToolCall, ChatAssistantToolFunction, ChatGenerationCommand,
     ChatGenerationSettings, ChatGenerationValidationError, ChatImageInput, ChatMessage,
-    ChatToolChoice, ChatToolDefinition, ReasoningEffort, RequestId,
+    ChatToolChoice, ChatToolDefinition, RequestId,
 };
 use rest_contract::{
     OpenAiChatCompletionRequest, OpenAiChatCompletionRequestParts,
     OpenAiChatCompletionValidationError, OpenAiChatMessageParts, OpenAiToolChoiceMode,
-    OpenAiToolDefinitionParts, ThinkingEffort,
+    OpenAiToolDefinitionParts,
 };
 use thiserror::Error;
 
+use crate::rest::reasoning_effort::translate_reasoning_effort;
 use crate::rest::tool_result_images::{PendingToolResultImages, chat_image_input};
 
 const CHRONOLOGICAL_SYSTEM_UPDATE_OPENING_TAG: &str = "<system-update>\n";
@@ -41,7 +42,9 @@ pub(crate) fn translate_openai_chat_completion_request_parts(
         top_p,
         seed,
         thinking_budget,
+        is_thinking_budget_effort_fallback,
         reasoning_effort,
+        preserve_thinking,
         reasoning_excluded: _,
         stream: _,
         includes_usage_in_stream: _,
@@ -57,7 +60,7 @@ pub(crate) fn translate_openai_chat_completion_request_parts(
         .map(u16::try_from)
         .transpose()
         .map_err(|_| OpenAiChatTranslationError::ThinkingBudgetTooLarge)?;
-    let mut chat_generation_command = ChatGenerationCommand {
+    let chat_generation_command = ChatGenerationCommand {
         request_id,
         model,
         messages: translate_messages(messages),
@@ -72,29 +75,18 @@ pub(crate) fn translate_openai_chat_completion_request_parts(
             repetition_penalty_thousandths: None,
             seed,
             thinking_budget,
+            is_thinking_budget_effort_fallback,
             reasoning_effort: reasoning_effort.map(translate_reasoning_effort),
+            preserve_thinking,
         },
-        structured_generation: crate::serving::structured_output::ipc_constraint_from_enforced(
-            enforced_structured_generation,
-        ),
+        structured_generation: None,
     };
-    crate::serving::structured_output::apply_structured_output_instruction(
-        &mut chat_generation_command.messages,
+    crate::serving::structured_output::finalize_structured_chat_command(
+        chat_generation_command,
+        enforced_structured_generation,
         structured_output.as_ref(),
-    );
-    chat_generation_command
-        .validate()
-        .map_err(OpenAiChatTranslationError::IpcValidation)?;
-    Ok(chat_generation_command)
-}
-
-pub(crate) const fn translate_reasoning_effort(thinking_effort: ThinkingEffort) -> ReasoningEffort {
-    match thinking_effort {
-        ThinkingEffort::Off => ReasoningEffort::Off,
-        ThinkingEffort::Low => ReasoningEffort::Low,
-        ThinkingEffort::High => ReasoningEffort::High,
-        ThinkingEffort::Xhigh => ReasoningEffort::Xhigh,
-    }
+    )
+    .map_err(OpenAiChatTranslationError::IpcValidation)
 }
 
 fn translate_messages(messages: Vec<OpenAiChatMessageParts>) -> Vec<ChatMessage> {
@@ -240,25 +232,12 @@ fn translate_thousandths(
     sampling_parameter: Option<f32>,
     parameter_name: &'static str,
 ) -> Result<Option<u16>, OpenAiChatTranslationError> {
-    let Some(sampling_parameter) = sampling_parameter else {
-        return Ok(None);
-    };
-    let scaled_sampling_parameter = sampling_parameter * 1_000.0;
-    let rounded_sampling_parameter = scaled_sampling_parameter.round();
-    if (scaled_sampling_parameter - rounded_sampling_parameter).abs() > 0.000_1 {
-        return Err(OpenAiChatTranslationError::SamplingPrecisionUnsupported {
+    crate::rest::reasoning_effort::translate_sampling_thousandths(sampling_parameter).map_err(
+        |requested_value| OpenAiChatTranslationError::SamplingPrecisionUnsupported {
             parameter_name,
-            requested_value: sampling_parameter,
-        });
-    }
-    u16::try_from(rounded_sampling_parameter as u32)
-        .map(Some)
-        .map_err(
-            |_| OpenAiChatTranslationError::SamplingPrecisionUnsupported {
-                parameter_name,
-                requested_value: sampling_parameter,
-            },
-        )
+            requested_value,
+        },
+    )
 }
 
 /// A typed failure while translating public OpenAI data into the worker protocol.

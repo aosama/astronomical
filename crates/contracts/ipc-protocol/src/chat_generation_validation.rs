@@ -3,7 +3,10 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::{ChatGenerationCommand, ChatMessage, ChatToolChoice, ChatToolDefinition};
+use crate::{
+    ChatGenerationCommand, ChatGenerationSettings, ChatMessage, ChatToolChoice, ChatToolDefinition,
+    ReasoningEffort,
+};
 
 const MAX_CHAT_TOOL_SCHEMA_NESTING_DEPTH: usize = 32;
 const MAX_CHAT_OUTPUT_TOKENS: u16 = u16::MAX;
@@ -19,28 +22,7 @@ impl ChatGenerationCommand {
         if self.messages.is_empty() {
             return Err(ChatGenerationValidationError::EmptyMessages);
         }
-        if self.settings.max_output_tokens == 0 {
-            return Err(ChatGenerationValidationError::OutputTokenCountOutOfRange {
-                actual_output_tokens: self.settings.max_output_tokens,
-                maximum_output_tokens: MAX_CHAT_OUTPUT_TOKENS,
-            });
-        }
-        if let Some(temperature_thousandths) = self.settings.temperature_thousandths
-            && temperature_thousandths > MAX_CHAT_TEMPERATURE_THOUSANDTHS
-        {
-            return Err(ChatGenerationValidationError::TemperatureOutOfRange {
-                actual_temperature_thousandths: temperature_thousandths,
-                maximum_temperature_thousandths: MAX_CHAT_TEMPERATURE_THOUSANDTHS,
-            });
-        }
-        if let Some(top_p_thousandths) = self.settings.top_p_thousandths
-            && top_p_thousandths > MAX_CHAT_TOP_P_THOUSANDTHS
-        {
-            return Err(ChatGenerationValidationError::TopPOutOfRange {
-                actual_top_p_thousandths: top_p_thousandths,
-                maximum_top_p_thousandths: MAX_CHAT_TOP_P_THOUSANDTHS,
-            });
-        }
+        validate_generation_settings(&self.settings)?;
         let declared_tool_names = self.validate_tools()?;
         self.validate_messages()?;
         match &self.tool_choice {
@@ -213,6 +195,69 @@ pub enum ChatGenerationValidationError {
     EmptyAssistantToolCallFunctionName,
     #[error("tool result ID must not be empty")]
     EmptyToolResultId,
+    #[error("thinking_budget {thinking_budget} conflicts with reasoning_effort 'off'")]
+    ThinkingDisabledWithPositiveBudget { thinking_budget: u16 },
+    #[error(
+        "is_thinking_budget_effort_fallback requires a positive thinking_budget and an active reasoning_effort"
+    )]
+    InvalidEffortFallbackThinkingBudget,
+}
+
+/// Validates output token limits, sampling bounds, and thinking-control invariants.
+fn validate_generation_settings(
+    generation_settings: &ChatGenerationSettings,
+) -> Result<(), ChatGenerationValidationError> {
+    if generation_settings.max_output_tokens == 0 {
+        return Err(ChatGenerationValidationError::OutputTokenCountOutOfRange {
+            actual_output_tokens: generation_settings.max_output_tokens,
+            maximum_output_tokens: MAX_CHAT_OUTPUT_TOKENS,
+        });
+    }
+    if let Some(temperature_thousandths) = generation_settings.temperature_thousandths
+        && temperature_thousandths > MAX_CHAT_TEMPERATURE_THOUSANDTHS
+    {
+        return Err(ChatGenerationValidationError::TemperatureOutOfRange {
+            actual_temperature_thousandths: temperature_thousandths,
+            maximum_temperature_thousandths: MAX_CHAT_TEMPERATURE_THOUSANDTHS,
+        });
+    }
+    if let Some(top_p_thousandths) = generation_settings.top_p_thousandths
+        && top_p_thousandths > MAX_CHAT_TOP_P_THOUSANDTHS
+    {
+        return Err(ChatGenerationValidationError::TopPOutOfRange {
+            actual_top_p_thousandths: top_p_thousandths,
+            maximum_top_p_thousandths: MAX_CHAT_TOP_P_THOUSANDTHS,
+        });
+    }
+    validate_thinking_settings(generation_settings)
+}
+
+/// Validates that IPC thinking settings cannot carry contradictory effort and
+/// budget flags across the worker trust boundary.
+fn validate_thinking_settings(
+    generation_settings: &ChatGenerationSettings,
+) -> Result<(), ChatGenerationValidationError> {
+    if generation_settings.reasoning_effort == Some(ReasoningEffort::Off)
+        && let Some(thinking_budget) = generation_settings.thinking_budget
+        && thinking_budget > 0
+    {
+        return Err(
+            ChatGenerationValidationError::ThinkingDisabledWithPositiveBudget { thinking_budget },
+        );
+    }
+    if generation_settings.is_thinking_budget_effort_fallback {
+        let has_positive_budget = generation_settings
+            .thinking_budget
+            .is_some_and(|thinking_budget| thinking_budget > 0);
+        let has_active_effort = matches!(
+            generation_settings.reasoning_effort,
+            Some(ReasoningEffort::Low | ReasoningEffort::High | ReasoningEffort::Xhigh)
+        );
+        if !has_positive_budget || !has_active_effort {
+            return Err(ChatGenerationValidationError::InvalidEffortFallbackThinkingBudget);
+        }
+    }
+    Ok(())
 }
 
 fn validate_assistant_tool_call(

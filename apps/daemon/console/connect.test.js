@@ -494,3 +494,68 @@ test("names the fictional example model when only picture and voice models are i
 
     assert.match(elements["connect-opencode-snippet"].textContent, /example-model-not-downloaded/);
 });
+
+test("should_include_opencode_variants_when_the_selected_model_advertises_reasoning_efforts", async () => {
+    const { elementFor } = await bootShippedObservatoryShell({
+        origin: "http://127.0.0.1:6733",
+        modelsResponse: {
+            data: [
+                {
+                    id: "Qwen4-35B-A3B",
+                    supported_endpoints: ["/v1/chat/completions", "/v1/responses"],
+                    supports_reasoning: true,
+                    reasoning_efforts: ["off", "low", "high", "xhigh"],
+                    default_reasoning_effort: "high"
+                }
+            ]
+        }
+    });
+    const parsedSnippet = JSON.parse(elementFor("connect-opencode-snippet").textContent);
+    const modelDefinition = parsedSnippet.providers.astronomical.models["Qwen4-35B-A3B"];
+    assert.deepEqual(modelDefinition.variants, [
+        { id: "off", settings: { reasoningEffort: "off" } },
+        { id: "low", settings: { reasoningEffort: "low" } },
+        { id: "high", settings: { reasoningEffort: "high" } },
+        { id: "xhigh", settings: { reasoningEffort: "xhigh" } }
+    ]);
+});
+
+test("should_omit_opencode_variants_when_no_reasoning_efforts_are_advertised", () => {
+    const scriptContext = createConnectContext();
+    const snippet = scriptContext.opencodeProviderConfigurationSnippet(
+        "http://127.0.0.1:6733/v1",
+        "example-selected-model"
+    );
+    const parsedSnippet = JSON.parse(snippet);
+    assert.equal(
+        parsedSnippet.providers.astronomical.models["example-selected-model"].variants,
+        undefined
+    );
+});
+
+test("should_deduplicate_and_ignore_reasoning_efforts_when_reasoning_is_disabled_in_connect", () => {
+    const scriptContext = createConnectContext();
+    const modelsResponse = {
+        data: [
+            {
+                id: "qwen4-padded",
+                supports_reasoning: true,
+                reasoning_efforts: [" off ", "low", "low", "", 42, "high"]
+            },
+            {
+                id: "plain-model",
+                supports_reasoning: false,
+                reasoning_efforts: ["off", "low", "high", "xhigh"]
+            }
+        ]
+    };
+
+    assert.deepEqual(
+        JSON.parse(JSON.stringify(scriptContext.advertisedModelReasoningEfforts(modelsResponse, "qwen4-padded"))),
+        ["off", "low", "high"]
+    );
+    assert.deepEqual(
+        JSON.parse(JSON.stringify(scriptContext.advertisedModelReasoningEfforts(modelsResponse, "plain-model"))),
+        []
+    );
+});

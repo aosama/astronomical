@@ -60,6 +60,8 @@ fn chat_model(model_id: &str, provider_model_id: Option<&str>) -> DiscoveredMode
             supports_vision: false,
             supports_reasoning: false,
             supports_tool_calls: false,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
         }),
     )
 }

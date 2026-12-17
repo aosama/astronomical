@@ -90,6 +90,8 @@ fn bonsai_ane_capabilities(context_window: u32, supports_vision: bool) -> ModelC
         supports_vision,
         supports_reasoning: true,
         supports_tool_calls: true,
+        reasoning_efforts: Vec::new(),
+        default_reasoning_effort: None,
     })
 }
 

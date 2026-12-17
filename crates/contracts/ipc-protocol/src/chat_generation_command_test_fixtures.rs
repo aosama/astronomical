@@ -4,13 +4,10 @@ use crate::{ChatGenerationSettings, ChatMessage};
 // varies one field cannot trip an unrelated range check.
 pub(crate) fn standard_settings() -> ChatGenerationSettings {
     ChatGenerationSettings {
-        max_output_tokens: 512,
         temperature_thousandths: Some(600),
         top_p_thousandths: Some(950),
-        repetition_penalty_thousandths: None,
         seed: Some(7),
-        thinking_budget: None,
-        reasoning_effort: None,
+        ..ChatGenerationSettings::with_max_output_tokens(512)
     }
 }
 

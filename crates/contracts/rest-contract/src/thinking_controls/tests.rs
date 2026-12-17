@@ -250,6 +250,97 @@ fn should_reject_unknown_or_budget_conflicting_chat_template_kwargs_reasoning_ef
 }
 
 #[test]
+fn should_mark_effort_only_budgets_as_fallback_and_explicit_budgets_or_disables_as_explicit() {
+    let effort_only = parse_responses_request_parts(
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "hello",
+            "reasoning_effort": "xhigh"
+        }"#,
+    );
+    assert_eq!(effort_only.thinking_budget, Some(16384));
+    assert!(effort_only.is_thinking_budget_effort_fallback);
+
+    let explicit_budget = parse_responses_request_parts(
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "hello",
+            "thinking_budget": 4096,
+            "reasoning_effort": "xhigh"
+        }"#,
+    );
+    assert_eq!(explicit_budget.thinking_budget, Some(4096));
+    assert!(!explicit_budget.is_thinking_budget_effort_fallback);
+
+    let disabled = parse_responses_request_parts(
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "hello",
+            "reasoning_effort": "off"
+        }"#,
+    );
+    assert_eq!(disabled.thinking_budget, Some(0));
+    assert!(!disabled.is_thinking_budget_effort_fallback);
+}
+
+#[test]
+fn should_resolve_and_validate_preserve_thinking_across_top_level_and_template_kwargs() {
+    let default_parts = parse_responses_request_parts(
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "hello"
+        }"#,
+    );
+    assert!(default_parts.preserve_thinking);
+
+    let top_level_false = parse_responses_request_parts(
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "hello",
+            "preserve_thinking": false
+        }"#,
+    );
+    assert!(!top_level_false.preserve_thinking);
+
+    let kwargs_false = parse_responses_request_parts(
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "hello",
+            "chat_template_kwargs": {"preserve_thinking": false}
+        }"#,
+    );
+    assert!(!kwargs_false.preserve_thinking);
+
+    let agreed_false = parse_responses_request_parts(
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "hello",
+            "preserve_thinking": false,
+            "chat_template_kwargs": {"preserve_thinking": false}
+        }"#,
+    );
+    assert!(!agreed_false.preserve_thinking);
+
+    let conflict_error = validate_responses_request(
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "hello",
+            "preserve_thinking": true,
+            "chat_template_kwargs": {"preserve_thinking": false}
+        }"#,
+    );
+    assert_eq!(
+        conflict_error,
+        OpenAiResponsesValidationError::ThinkingControls(
+            ThinkingControlsError::ConflictingPreserveThinkingFlags {
+                preserve_thinking: Some(true),
+                chat_template_preserve_thinking: Some(false),
+            }
+        )
+    );
+}
+
+#[test]
 fn should_flag_reasoning_exclusion_without_changing_the_budget() {
     let request_parts = parse_responses_request_parts(
         r#"{

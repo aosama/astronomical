@@ -17,6 +17,16 @@ use crate::model_generation_processor::ModelGenerationOutputError;
 use crate::model_generation_processor::ModelGenerationProcessor;
 use crate::model_generation_processor::PreparedModelGeneration;
 
+/// Native reasoning-effort levels post-trained into Qwen4 MoE checkpoints
+/// (`encoding_qwen4.py`), ordered ascending for client/TUI cycling.
+const QWEN4_MOE_NATIVE_REASONING_EFFORTS: [ReasoningEffort; 4] = [
+    ReasoningEffort::Off,
+    ReasoningEffort::Low,
+    ReasoningEffort::High,
+    ReasoningEffort::Xhigh,
+];
+const QWEN4_MOE_DEFAULT_REASONING_EFFORT: ReasoningEffort = ReasoningEffort::High;
+
 /// Model-specific structured-chat preparation and output translation for Qwen3.5.
 #[derive(Clone, Debug)]
 pub struct Qwen3_5GenerationProcessor {
@@ -131,6 +141,15 @@ impl ModelGenerationProcessor for Qwen3_5GenerationProcessor {
     type RequestOutput = Qwen3_5RequestOutput;
 
     fn ready_event(&self) -> WorkerEvent {
+        let (reasoning_efforts, default_reasoning_effort) =
+            if self.enable_thinking && self.tokenizer.supports_native_reasoning_efforts() {
+                (
+                    QWEN4_MOE_NATIVE_REASONING_EFFORTS.to_vec(),
+                    Some(QWEN4_MOE_DEFAULT_REASONING_EFFORT),
+                )
+            } else {
+                (Vec::new(), None)
+            };
         WorkerEvent::Ready {
             model_id: self.model_id.clone(),
             capabilities: ChatModelCapabilities {
@@ -140,6 +159,8 @@ impl ModelGenerationProcessor for Qwen3_5GenerationProcessor {
                 max_input_tokens: self.max_input_tokens,
                 max_output_tokens: self.max_output_tokens,
                 context_window: self.context_window,
+                reasoning_efforts,
+                default_reasoning_effort,
             }
             .into(),
         }

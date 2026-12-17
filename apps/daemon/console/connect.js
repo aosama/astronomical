@@ -102,10 +102,44 @@ function connectionModelGuidanceText({ modelIdentifiers, selectedModelIdentifier
     return `${sampleProvenance}, and any identifier in this list works. ${CONNECTION_MODEL_LIST_SENTENCE}`;
 }
 
+// Reads unique non-empty `reasoning_efforts` for the effective chat model from
+// `/v1/models` so copyable OpenCode configs only publish valid variants on
+// reasoning-capable models.
+function advertisedModelReasoningEfforts(modelsResponse, modelIdentifier) {
+    const advertisedModels = (modelsResponse && modelsResponse.data) || [];
+    const matchingModel = advertisedModels.find(
+        (advertisedModel) => advertisedModel && advertisedModel.id === modelIdentifier
+    );
+    if (
+        !matchingModel ||
+        matchingModel.supports_reasoning === false ||
+        !Array.isArray(matchingModel.reasoning_efforts)
+    ) {
+        return [];
+    }
+    const seenEfforts = new Set();
+    const reasoningEfforts = [];
+    for (const effortLevel of matchingModel.reasoning_efforts) {
+        if (typeof effortLevel !== "string") { continue; }
+        const trimmedEffort = effortLevel.trim();
+        if (trimmedEffort.length === 0 || seenEfforts.has(trimmedEffort)) { continue; }
+        seenEfforts.add(trimmedEffort);
+        reasoningEfforts.push(trimmedEffort);
+    }
+    return reasoningEfforts;
+}
+
 // OpenCode 2's configuration shape: `providers`, a runtime `package`, and the
 // endpoint and credential under `settings`. The earlier `provider` / `npm` /
 // `options` shape is deprecated in OpenCode's published schema.
-function opencodeProviderConfigurationSnippet(apiBaseUrl, modelIdentifier) {
+function opencodeProviderConfigurationSnippet(apiBaseUrl, modelIdentifier, reasoningEfforts = []) {
+    const modelDefinition = { name: modelIdentifier };
+    if (Array.isArray(reasoningEfforts) && reasoningEfforts.length > 0) {
+        modelDefinition.variants = reasoningEfforts.map((effortLevel) => ({
+            id: effortLevel,
+            settings: { reasoningEffort: effortLevel }
+        }));
+    }
     return JSON.stringify({
         "$schema": "https://opencode.ai/config.json",
         providers: {
@@ -117,7 +151,7 @@ function opencodeProviderConfigurationSnippet(apiBaseUrl, modelIdentifier) {
                     apiKey: CONNECTION_CREDENTIAL_PLACEHOLDER
                 },
                 models: {
-                    [modelIdentifier]: { name: modelIdentifier }
+                    [modelIdentifier]: modelDefinition
                 }
             }
         }
@@ -184,9 +218,24 @@ function renderConnectionListItems(elementId, listItemTexts) {
     container.replaceChildren(...listItemElements);
 }
 
-function renderConnectionMaterial({ consoleOrigin, modelIdentifiers, selectedModelIdentifier }) {
+function renderConnectionMaterial({
+    consoleOrigin,
+    modelsResponse = null,
+    modelIdentifiers,
+    selectedModelIdentifier,
+    selectedModelReasoningEfforts
+}) {
+    const resolvedModelIdentifiers = Array.isArray(modelIdentifiers)
+        ? modelIdentifiers
+        : connectionModelIdentifiers(modelsResponse);
     const apiBaseUrl = connectionApiBaseUrl(consoleOrigin);
-    const modelIdentifier = connectionModelIdentifier({ modelIdentifiers, selectedModelIdentifier });
+    const modelIdentifier = connectionModelIdentifier({
+        modelIdentifiers: resolvedModelIdentifiers,
+        selectedModelIdentifier
+    });
+    const resolvedReasoningEfforts = Array.isArray(selectedModelReasoningEfforts)
+        ? selectedModelReasoningEfforts
+        : advertisedModelReasoningEfforts(modelsResponse, modelIdentifier);
 
     renderConnectionText("connect-api-base-url", apiBaseUrl);
     renderConnectionText("connect-port-explanation", CONNECTION_ADDRESS_EXPLANATION);
@@ -195,12 +244,19 @@ function renderConnectionMaterial({ consoleOrigin, modelIdentifiers, selectedMod
     renderConnectionText("connect-credential-placeholder", CONNECTION_CREDENTIAL_PLACEHOLDER);
     renderConnectionText(
         "connect-model-guidance",
-        connectionModelGuidanceText({ modelIdentifiers, selectedModelIdentifier })
+        connectionModelGuidanceText({
+            modelIdentifiers: resolvedModelIdentifiers,
+            selectedModelIdentifier
+        })
     );
-    renderConnectionListItems("connect-model-identifiers", modelIdentifiers);
+    renderConnectionListItems("connect-model-identifiers", resolvedModelIdentifiers);
     renderConnectionText(
         "connect-opencode-snippet",
-        opencodeProviderConfigurationSnippet(apiBaseUrl, modelIdentifier)
+        opencodeProviderConfigurationSnippet(
+            apiBaseUrl,
+            modelIdentifier,
+            resolvedReasoningEfforts
+        )
     );
     renderConnectionText(
         "connect-pi-snippet",

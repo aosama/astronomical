@@ -30,13 +30,10 @@ pub(super) fn representative_long_generation_prompt_token_ids(
                     tools: Vec::new(),
                     tool_choice: ChatToolChoice::None,
                     settings: ChatGenerationSettings {
-                        max_output_tokens: LARGE_PREFILL_ACCEPTANCE_OUTPUT_TOKEN_COUNT as u16,
-                        temperature_thousandths: None,
-                        top_p_thousandths: None,
-                        seed: None,
                         thinking_budget: Some(256),
-                        reasoning_effort: None,
-                        repetition_penalty_thousandths: None,
+                        ..ChatGenerationSettings::with_max_output_tokens(
+                            LARGE_PREFILL_ACCEPTANCE_OUTPUT_TOKEN_COUNT as u16,
+                        )
                     },
                     structured_generation: None,
                 },
