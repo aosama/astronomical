@@ -197,3 +197,197 @@ fn should_refuse_training_progress_while_cancelling_a_chat_request() {
         .is_err()
     );
 }
+
+#[test]
+fn should_publish_prompt_processing_chunk_changed_during_a_cancellation() {
+    let health_snapshot = idle_health_snapshot();
+    let chunk_report = ipc_protocol::PromptProcessingChunkReport {
+        chunk_tokens: 2_048,
+        reason: ipc_protocol::PromptProcessingChunkReason::ModelWithoutExperts,
+    };
+
+    let reaction = react_to_cancellation_event(
+        &health_snapshot,
+        WorkerEvent::PromptProcessingChunkChanged {
+            prompt_processing_chunk: chunk_report,
+        },
+        RequestId::new(7),
+        false,
+    )
+    .expect("in-flight prompt chunk settlement must not kill a healthy worker during cancellation");
+
+    assert!(matches!(reaction, CancellationEventReaction::KeepDraining));
+    assert_eq!(
+        health_snapshot
+            .read()
+            .expect("the snapshot reads")
+            .prompt_processing_chunk,
+        Some(chunk_report)
+    );
+}
+
+#[test]
+fn should_preserve_all_loaded_model_metadata_and_clear_load_in_flight_on_cancellation_ack() {
+    let health_snapshot = idle_health_snapshot();
+    let chunk_report = ipc_protocol::PromptProcessingChunkReport {
+        chunk_tokens: 4_096,
+        reason: ipc_protocol::PromptProcessingChunkReason::ExpertModelOnM5OrNewer,
+    };
+    let prefill_status = NeuralEnginePrefillStatus::Off;
+    crate::worker::health::publish_prompt_processing_chunk(&health_snapshot, Some(chunk_report));
+    crate::worker::health::publish_neural_engine_prefill(
+        &health_snapshot,
+        Some(prefill_status.clone()),
+    );
+
+    let reaction = react_to_cancellation_event(
+        &health_snapshot,
+        WorkerEvent::ModelLoadInFlight {
+            model_load_in_flight: ipc_protocol::ModelLoadInFlight::unnamed(),
+        },
+        RequestId::new(7),
+        false,
+    )
+    .expect("lazy in-flight metadata updates should be accepted during cancellation");
+
+    assert!(matches!(reaction, CancellationEventReaction::KeepDraining));
+    {
+        let published_snapshot = health_snapshot.read().expect("the snapshot reads");
+        assert_eq!(
+            published_snapshot.prompt_processing_chunk,
+            Some(chunk_report)
+        );
+        assert_eq!(
+            published_snapshot.neural_engine_prefill,
+            Some(prefill_status.clone())
+        );
+        assert!(published_snapshot.model_load_in_flight.is_some());
+    }
+
+    let ack_reaction = react_to_cancellation_event(
+        &health_snapshot,
+        WorkerEvent::Failed {
+            request_id: RequestId::new(7),
+            reason: ipc_protocol::ChatGenerationFailureReason::InvalidRequest {
+                reason: "cancelled".to_owned(),
+            },
+        },
+        RequestId::new(7),
+        false,
+    )
+    .expect("the cancelled request failure acknowledges the cancel");
+
+    assert!(matches!(
+        ack_reaction,
+        CancellationEventReaction::Acknowledged
+    ));
+    let published_snapshot = health_snapshot.read().expect("the snapshot reads");
+    assert!(published_snapshot.model_load_in_flight.is_none());
+    assert_eq!(
+        published_snapshot.prompt_processing_chunk,
+        Some(chunk_report)
+    );
+    assert_eq!(
+        published_snapshot.neural_engine_prefill,
+        Some(prefill_status)
+    );
+}
+
+#[test]
+fn should_publish_and_clear_mlx_memory_sample_during_a_cancellation() {
+    let health_snapshot = idle_health_snapshot();
+    let memory_sample = ipc_protocol::WorkerMlxMemorySnapshot {
+        source: ipc_protocol::MlxMemorySnapshotSource::DecodeSubmitted,
+        active_memory_bytes: 1_073_741_824,
+        mlx_buffer_cache_bytes: 0,
+        peak_memory_bytes: 2_147_483_648,
+        expert_payload_bytes: 0,
+        model_core_payload_bytes: 0,
+        context_state_payload_bytes: 0,
+        memory_ceiling_utilization: None,
+        memory_ledger: None,
+    };
+
+    let publish_reaction = react_to_cancellation_event(
+        &health_snapshot,
+        WorkerEvent::MlxMemorySample {
+            mlx_memory_snapshot: Some(memory_sample),
+            expert_residency: None,
+        },
+        RequestId::new(7),
+        false,
+    )
+    .expect("memory sample should keep draining during cancellation");
+    assert!(matches!(
+        publish_reaction,
+        CancellationEventReaction::KeepDraining
+    ));
+    assert_eq!(
+        health_snapshot
+            .read()
+            .expect("the snapshot reads")
+            .latest_mlx_memory_snapshot,
+        Some(memory_sample)
+    );
+
+    let clear_reaction = react_to_cancellation_event(
+        &health_snapshot,
+        WorkerEvent::MlxMemorySample {
+            mlx_memory_snapshot: None,
+            expert_residency: None,
+        },
+        RequestId::new(7),
+        false,
+    )
+    .expect("empty memory sample should clear prior snapshot during cancellation");
+    assert!(matches!(
+        clear_reaction,
+        CancellationEventReaction::KeepDraining
+    ));
+    assert_eq!(
+        health_snapshot
+            .read()
+            .expect("the snapshot reads")
+            .latest_mlx_memory_snapshot,
+        None
+    );
+}
+
+#[test]
+fn should_reject_control_plane_acks_and_lifecycle_events_during_a_cancellation() {
+    let unexpected_events = [
+        WorkerEvent::MlxMemoryLimitChanged {
+            effective_mlx_memory_ceiling_bytes: 32_212_254_720,
+            minimum_mlx_memory_ceiling_bytes: 25_769_803_776,
+            expert_memory_mode: ipc_protocol::ExpertMemoryMode::Resident,
+            mlx_memory_snapshot: None,
+            expert_residency: None,
+        },
+        WorkerEvent::MlxMemoryLimitRejected {
+            requested_mlx_memory_ceiling_bytes: 10_737_418_240,
+            minimum_mlx_memory_ceiling_bytes: 25_769_803_776,
+            machine_mlx_memory_ceiling_bytes: 51_539_607_552,
+            reason: "below minimum".to_owned(),
+        },
+        WorkerEvent::AstroSsdPromptCacheCleared {
+            model_id: None,
+            blocks_removed: 0,
+            bytes_freed: 0,
+        },
+    ];
+
+    for unexpected_event in unexpected_events {
+        let cancellation_error = react_to_cancellation_event(
+            &idle_health_snapshot(),
+            unexpected_event,
+            RequestId::new(7),
+            false,
+        )
+        .expect_err("control-plane acks and waited-for lifecycle events must fail cancellation");
+
+        assert!(matches!(
+            cancellation_error,
+            crate::WorkerControlError::UnexpectedCancellationEvent { request_id: 7, .. }
+        ));
+    }
+}

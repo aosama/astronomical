@@ -2,8 +2,9 @@
 //!
 //! Process-scoped events (memory samples, readiness) are valid whenever their
 //! payload is valid. Generation-scoped events additionally require a matching
-//! active request. Model-swap waiting delegates here so both loops enforce the
-//! same protocol rules instead of maintaining competing event allowlists.
+//! active request. Model-swap waiting delegates here, and cancellation draining
+//! shares `try_apply_health_publication_event` for unsolicited telemetry and
+//! model-state events so serving and cancellation cannot drift.
 
 use ipc_protocol::WorkerEvent;
 use std::sync::{Arc, RwLock};
@@ -27,24 +28,69 @@ use crate::{
     worker::loop_types::ActiveWorkerRequest,
 };
 
-/// Applies one typed worker event to daemon-owned request and health state.
-///
-/// Process-scoped events such as memory samples are valid whenever their own
-/// payload is valid. Generation-scoped events additionally require a matching
-/// active request. Model-swap waiting delegates here so both loops enforce the
-/// same protocol rules instead of maintaining competing event allowlists.
-pub(super) fn handle_worker_event(
-    worker_event: WorkerEvent,
-    health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
-    is_ready: &mut bool,
-    model_load_deadline: &mut Option<Instant>,
-    active_request: &mut Option<ActiveWorkerRequest>,
-    performance_log: &mut GenerationPerformanceLog,
-    completion_log: &mut CompletionAttributionLog,
-) -> Result<(), WorkerControlError> {
+/// Request lifecycle context when applying a process-scoped health or
+/// model-state event. Making the three states explicit prevents callers from
+/// combining `None` with a contradictory `has_active_request = true` flag.
+pub(in crate::worker) enum HealthPublicationRequestContext<'a> {
+    /// No request is running (startup, idle, or model swap). A `ModelLoadInFlight`
+    /// event clears stale loaded-model metadata for the incoming model.
+    Idle,
+    /// A request is actively running and may fold `MlxMemorySample` peaks into
+    /// its record; `ModelLoadInFlight` preserves loaded-model metadata.
+    Active(&'a mut ActiveWorkerRequest),
+    /// A request was just taken for cancellation and is draining. Peak folding
+    /// is skipped, while `ModelLoadInFlight` still preserves loaded-model metadata.
+    Cancelling,
+}
+
+impl<'a> HealthPublicationRequestContext<'a> {
+    fn from_active_request(active_request: &'a mut Option<ActiveWorkerRequest>) -> Self {
+        match active_request.as_mut() {
+            Some(request) => Self::Active(request),
+            None => Self::Idle,
+        }
+    }
+
+    const fn preserves_loaded_model_metadata(&self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+
+    fn into_active_request(self) -> Option<&'a mut ActiveWorkerRequest> {
+        match self {
+            Self::Active(request) => Some(request),
+            Self::Idle | Self::Cancelling => None,
+        }
+    }
+}
+
+/// Outcome of attempting to handle a process-scoped health or observability
+/// event before checking request-scoped, control-plane, or lifecycle events.
+pub(in crate::worker) enum HealthEventDispatch {
+    Applied,
+    /// Boxed to keep the enum compact because `WorkerEvent` is over 1 KiB.
+    Unhandled(Box<WorkerEvent>),
+}
+
+/// Top-level routing partition for every `WorkerEvent`. Keeping the exhaustive
+/// classification in one place ensures serving and cancellation draining share
+/// the exact same allowlist for unsolicited telemetry and model-state reports,
+/// while keeping serialized control-plane acknowledgements (`ControlAck`)
+/// handled strictly by `handle_worker_event`.
+enum RoutedWorkerEvent {
+    HealthPublication(WorkerEvent),
+    ControlAck(WorkerEvent),
+    Readiness(WorkerEvent),
+    WaitedFor(WorkerEvent),
+    ChatGeneration(WorkerEvent),
+    Stepped(WorkerEvent),
+    SingleShot(WorkerEvent),
+}
+
+/// Classifies every `WorkerEvent` exhaustively without a wildcard so adding a
+/// new variant requires choosing its routing category at compile time.
+fn route_worker_event(worker_event: WorkerEvent) -> RoutedWorkerEvent {
     match worker_event {
-        health_event @ (WorkerEvent::RuntimeFeatureConfigurationApplied { .. }
-        | WorkerEvent::ExpertMemoryModeChanged { .. }
+        health_event @ (WorkerEvent::ExpertMemoryModeChanged { .. }
         | WorkerEvent::NeuralEnginePrefillChanged { .. }
         | WorkerEvent::DraftModelChanged { .. }
         | WorkerEvent::CustomMetalKernelsChanged { .. }
@@ -52,25 +98,22 @@ pub(super) fn handle_worker_event(
         | WorkerEvent::NeuralEngineChunkFinished { .. }
         | WorkerEvent::ModelLoadInFlight { .. }
         | WorkerEvent::MlxMemorySample { .. }
-        | WorkerEvent::MlxMemoryLimitChanged { .. }
-        | WorkerEvent::MlxMemoryLimitRejected { .. }
         | WorkerEvent::AstroSsdPromptCacheStats { .. }
         | WorkerEvent::ExpertStreamingStats { .. }) => {
-            apply_health_publication_event(health_event, health_snapshot, active_request)?;
+            RoutedWorkerEvent::HealthPublication(health_event)
+        }
+        control_ack_event @ (WorkerEvent::RuntimeFeatureConfigurationApplied { .. }
+        | WorkerEvent::MlxMemoryLimitChanged { .. }
+        | WorkerEvent::MlxMemoryLimitRejected { .. }) => {
+            RoutedWorkerEvent::ControlAck(control_ack_event)
         }
         readiness_event @ (WorkerEvent::Ready { .. } | WorkerEvent::Idle { .. }) => {
-            crate::worker::readiness_event::apply_worker_readiness_event(
-                readiness_event,
-                health_snapshot,
-                is_ready,
-                active_request,
-                model_load_deadline,
-            )?;
+            RoutedWorkerEvent::Readiness(readiness_event)
         }
         waited_for_event @ (WorkerEvent::ModelSwapped { .. }
         | WorkerEvent::ModelSwapFailed { .. }
         | WorkerEvent::AstroSsdPromptCacheCleared { .. }) => {
-            return Err(outside_its_wait_violation(&waited_for_event));
+            RoutedWorkerEvent::WaitedFor(waited_for_event)
         }
         chat_generation_event @ (WorkerEvent::GenerationFinalized { .. }
         | WorkerEvent::Output { .. }
@@ -81,15 +124,7 @@ pub(super) fn handle_worker_event(
         | WorkerEvent::PromptWorkReuse { .. }
         | WorkerEvent::DraftingReport { .. }
         | WorkerEvent::Completed { .. }
-        | WorkerEvent::Failed { .. }) => {
-            dispatch_chat_generation_event(
-                chat_generation_event,
-                health_snapshot,
-                active_request,
-                performance_log,
-                completion_log,
-            )?;
-        }
+        | WorkerEvent::Failed { .. }) => RoutedWorkerEvent::ChatGeneration(chat_generation_event),
         stepped_event @ (WorkerEvent::ImageGenerationProgress { .. }
         | WorkerEvent::ImageGenerationCompleted { .. }
         | WorkerEvent::ImageGenerationFailed { .. }
@@ -97,14 +132,7 @@ pub(super) fn handle_worker_event(
         | WorkerEvent::SpeechSegmentSpoken { .. }
         | WorkerEvent::SpeechCompleted { .. }
         | WorkerEvent::SpeechFailed { .. }
-        | WorkerEvent::SpeechFinalized { .. }) => {
-            dispatch_stepped_event(
-                stepped_event,
-                health_snapshot,
-                active_request,
-                performance_log,
-            )?;
-        }
+        | WorkerEvent::SpeechFinalized { .. }) => RoutedWorkerEvent::Stepped(stepped_event),
         single_shot_event @ (WorkerEvent::DecisionsCompleted { .. }
         | WorkerEvent::DecisionTrainingProgress { .. }
         | WorkerEvent::DecisionModelTrained { .. }
@@ -113,44 +141,149 @@ pub(super) fn handle_worker_event(
         | WorkerEvent::EmbeddingsCompleted { .. }
         | WorkerEvent::EmbeddingsFailed { .. }
         | WorkerEvent::EmbeddingsFinalized { .. }) => {
-            dispatch_single_shot_worker_event(single_shot_event, health_snapshot, active_request)?;
+            RoutedWorkerEvent::SingleShot(single_shot_event)
         }
     }
-    Ok(())
 }
 
-/// Applies the events that publish what the worker reports about itself: its
-/// runtime features, the loaded model's execution state, memory samples and
-/// limits, and the `astro_ssd_prompt_cache` and expert-streaming observations.
-/// The main dispatch match routes only these events here.
-fn apply_health_publication_event(
-    health_event: WorkerEvent,
+/// Applies `worker_event` when it is an unsolicited process-scoped health,
+/// telemetry, or model-state event, and returns it untouched otherwise.
+///
+/// Serialized control-plane acknowledgements (`RuntimeFeatureConfigurationApplied`,
+/// `MlxMemoryLimitChanged`, `MlxMemoryLimitRejected`) are intentionally returned
+/// as `Unhandled` so cancellation draining does not accept unsolicited control
+/// responses or bypass relaunch-ceiling tracking. Shared by cancellation draining
+/// so in-flight status reports (such as `PromptProcessingChunkChanged`) never
+/// kill a healthy worker due to a competing allowlist.
+pub(in crate::worker) fn try_apply_health_publication_event(
+    worker_event: WorkerEvent,
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
+    request_context: HealthPublicationRequestContext<'_>,
+) -> HealthEventDispatch {
+    match route_worker_event(worker_event) {
+        RoutedWorkerEvent::HealthPublication(health_event) => {
+            apply_health_publication_event(health_event, health_snapshot, request_context);
+            HealthEventDispatch::Applied
+        }
+        RoutedWorkerEvent::ControlAck(unhandled_event)
+        | RoutedWorkerEvent::Readiness(unhandled_event)
+        | RoutedWorkerEvent::WaitedFor(unhandled_event)
+        | RoutedWorkerEvent::ChatGeneration(unhandled_event)
+        | RoutedWorkerEvent::Stepped(unhandled_event)
+        | RoutedWorkerEvent::SingleShot(unhandled_event) => {
+            HealthEventDispatch::Unhandled(Box::new(unhandled_event))
+        }
+    }
+}
+
+/// Applies one typed worker event to daemon-owned request and health state.
+///
+/// Process-scoped events such as memory samples are valid whenever their own
+/// payload is valid. Generation-scoped events additionally require a matching
+/// active request. Model-swap waiting delegates here, and cancellation draining
+/// shares `try_apply_health_publication_event`, so serving and cancellation
+/// share one health-publication allowlist (startup recovery/candidate handshakes
+/// still use their own startup-specific filters).
+pub(super) fn handle_worker_event(
+    worker_event: WorkerEvent,
+    health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
+    is_ready: &mut bool,
+    model_load_deadline: &mut Option<Instant>,
     active_request: &mut Option<ActiveWorkerRequest>,
+    performance_log: &mut GenerationPerformanceLog,
+    completion_log: &mut CompletionAttributionLog,
 ) -> Result<(), WorkerControlError> {
-    match health_event {
+    match route_worker_event(worker_event) {
+        RoutedWorkerEvent::HealthPublication(health_event) => {
+            apply_health_publication_event(
+                health_event,
+                health_snapshot,
+                HealthPublicationRequestContext::from_active_request(active_request),
+            );
+            Ok(())
+        }
+        RoutedWorkerEvent::ControlAck(control_ack_event) => {
+            apply_control_acknowledgement_event(control_ack_event, health_snapshot)
+        }
+        RoutedWorkerEvent::Readiness(readiness_event) => {
+            crate::worker::readiness_event::apply_worker_readiness_event(
+                readiness_event,
+                health_snapshot,
+                is_ready,
+                active_request,
+                model_load_deadline,
+            )?;
+            Ok(())
+        }
+        RoutedWorkerEvent::WaitedFor(waited_for_event) => {
+            Err(outside_its_wait_violation(&waited_for_event))
+        }
+        RoutedWorkerEvent::ChatGeneration(chat_generation_event) => dispatch_chat_generation_event(
+            chat_generation_event,
+            health_snapshot,
+            active_request,
+            performance_log,
+            completion_log,
+        ),
+        RoutedWorkerEvent::Stepped(stepped_event) => dispatch_stepped_event(
+            stepped_event,
+            health_snapshot,
+            active_request,
+            performance_log,
+        ),
+        RoutedWorkerEvent::SingleShot(single_shot_event) => {
+            dispatch_single_shot_worker_event(single_shot_event, health_snapshot, active_request)
+        }
+    }
+}
+
+/// Applies serialized control-plane acknowledgements (runtime feature
+/// configuration and MLX memory-limit outcomes). `route_worker_event` routes
+/// only these three events here.
+fn apply_control_acknowledgement_event(
+    control_ack_event: WorkerEvent,
+    health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
+) -> Result<(), WorkerControlError> {
+    match control_ack_event {
         runtime_feature_event @ WorkerEvent::RuntimeFeatureConfigurationApplied { .. } => {
             apply_runtime_feature_configuration(runtime_feature_event, health_snapshot)
         }
-        memory_sample_event @ WorkerEvent::MlxMemorySample { .. } => {
-            apply_standalone_memory_sample(memory_sample_event, health_snapshot, active_request);
-            Ok(())
-        }
-        memory_limit_event @ (WorkerEvent::MlxMemoryLimitChanged { .. }
-        | WorkerEvent::MlxMemoryLimitRejected { .. }) => {
+        memory_limit_event => {
             apply_memory_limit_event(memory_limit_event, health_snapshot);
             Ok(())
+        }
+    }
+}
+
+/// Applies the unsolicited events that publish what the worker reports about
+/// itself: the loaded model's execution state, memory samples, and the
+/// `astro_ssd_prompt_cache` and expert-streaming observations.
+/// `route_worker_event` routes only these events here.
+fn apply_health_publication_event(
+    health_event: WorkerEvent,
+    health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
+    request_context: HealthPublicationRequestContext<'_>,
+) {
+    match health_event {
+        memory_sample_event @ WorkerEvent::MlxMemorySample { .. } => {
+            apply_standalone_memory_sample(
+                memory_sample_event,
+                health_snapshot,
+                request_context.into_active_request(),
+            );
         }
         observability_event @ (WorkerEvent::AstroSsdPromptCacheStats { .. }
         | WorkerEvent::ExpertStreamingStats { .. }) => {
             dispatch_observability_worker_event(observability_event, health_snapshot);
-            Ok(())
         }
-        // The dispatch match routes nothing else here, so what remains is a
+        // `route_worker_event` routes nothing else here, so what remains is a
         // model-state report.
         model_state_event => {
-            apply_model_state_event(model_state_event, health_snapshot, active_request.is_some());
-            Ok(())
+            apply_model_state_event(
+                model_state_event,
+                health_snapshot,
+                request_context.preserves_loaded_model_metadata(),
+            );
         }
     }
 }
@@ -158,7 +291,7 @@ fn apply_health_publication_event(
 /// Publishes astro SSD prompt cache and expert-streaming snapshots that ride alongside
 /// generation. They are observations, so they stay out of the generation match
 /// and do not change request ownership.
-pub(in crate::worker) fn dispatch_observability_worker_event(
+fn dispatch_observability_worker_event(
     worker_event: WorkerEvent,
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
 ) {
@@ -223,7 +356,7 @@ fn apply_memory_limit_event(
         limit_rejected_event @ WorkerEvent::MlxMemoryLimitRejected { .. } => {
             apply_mlx_memory_limit_rejected(limit_rejected_event, health_snapshot);
         }
-        // The dispatch match routes only the two events above here.
+        // `apply_control_acknowledgement_event` routes only the two memory-limit events here.
         _ => {}
     }
 }
@@ -277,9 +410,9 @@ fn apply_model_state_event(
 fn apply_standalone_memory_sample(
     memory_sample_event: WorkerEvent,
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
-    active_request: &mut Option<ActiveWorkerRequest>,
+    active_request: Option<&mut ActiveWorkerRequest>,
 ) {
-    // Routed from the dispatch match; total without a silent catch-all.
+    // Routed from `route_worker_event`; total without a silent catch-all.
     let WorkerEvent::MlxMemorySample {
         mlx_memory_snapshot,
         expert_residency,
@@ -288,10 +421,7 @@ fn apply_standalone_memory_sample(
         return;
     };
     if let Some(mlx_memory_snapshot) = mlx_memory_snapshot {
-        if let Some(chat_request) = active_request
-            .as_mut()
-            .and_then(ActiveWorkerRequest::chat_mut)
-        {
+        if let Some(chat_request) = active_request.and_then(ActiveWorkerRequest::chat_mut) {
             chat_request.fold_observed_mlx_peak_memory_bytes(mlx_memory_snapshot.peak_memory_bytes);
         }
         publish_latest_mlx_memory_snapshot(health_snapshot, mlx_memory_snapshot);

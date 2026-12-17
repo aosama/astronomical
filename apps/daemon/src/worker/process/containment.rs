@@ -8,7 +8,9 @@ use ipc_protocol::{
 use tokio::time::timeout;
 
 use crate::serving::chat_generation_executor;
-use crate::worker::event_handler::dispatch_observability_worker_event;
+use crate::worker::event_handler::{
+    HealthEventDispatch, HealthPublicationRequestContext, try_apply_health_publication_event,
+};
 use crate::worker::health::{
     clear_active_request_progress, clear_latest_mlx_memory_snapshot, publish_activity,
     publish_expert_memory_mode, publish_health, publish_latest_mlx_memory_snapshot,
@@ -298,6 +300,7 @@ async fn cancel_worker_request(
 
 /// What the cancellation drain does with one worker event: keep waiting for
 /// the acknowledgement, or stop because it arrived.
+#[derive(Debug)]
 enum CancellationEventReaction {
     KeepDraining,
     Acknowledged,
@@ -403,33 +406,27 @@ fn is_progress_of_request(worker_event: &WorkerEvent, request_id: RequestId) -> 
     event_request_id == request_id
 }
 
-/// Classifies one worker event during the cancellation drain: request-scoped
-/// progress events are drained silently, health-bearing events publish their
-/// facts, the request's terminal/finalization event acknowledges the
-/// cancellation, and anything else is a protocol violation.
+/// Classifies one worker event during the cancellation drain: unsolicited
+/// health/model-state events publish their facts, request-scoped progress
+/// events are drained silently, the request's terminal/finalization event
+/// clears any transient request progress (such as `model_load_in_flight` that
+/// arrived mid-drain) and acknowledges the cancellation, and anything else
+/// returns `UnexpectedCancellationEvent`.
 fn react_to_cancellation_event(
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
     worker_event: WorkerEvent,
     request_id: RequestId,
     expects_stepped_finalization: bool,
 ) -> Result<CancellationEventReaction, WorkerControlError> {
-    match worker_event {
-        // Sent while the worker was idle (after a load or an engine switch)
-        // and still unread when this request started.
-        engine_status_event @ (WorkerEvent::NeuralEnginePrefillChanged { .. }
-        | WorkerEvent::DraftModelChanged { .. }
-        | WorkerEvent::CustomMetalKernelsChanged { .. }) => {
-            crate::worker::health::publish_engine_status_event(
-                health_snapshot,
-                engine_status_event,
-            );
-            Ok(CancellationEventReaction::KeepDraining)
-        }
-        // The chunk did run, so it counts even though its request was cancelled.
-        WorkerEvent::NeuralEngineChunkFinished { report } => {
-            crate::worker::health::record_neural_engine_chunk(health_snapshot, report);
-            Ok(CancellationEventReaction::KeepDraining)
-        }
+    let worker_event = match try_apply_health_publication_event(
+        worker_event,
+        health_snapshot,
+        HealthPublicationRequestContext::Cancelling,
+    ) {
+        HealthEventDispatch::Applied => return Ok(CancellationEventReaction::KeepDraining),
+        HealthEventDispatch::Unhandled(unhandled_event) => *unhandled_event,
+    };
+    let reaction = match worker_event {
         progress_event if is_progress_of_request(&progress_event, request_id) => {
             Ok(CancellationEventReaction::KeepDraining)
         }
@@ -441,10 +438,6 @@ fn react_to_cancellation_event(
         {
             react_to_stepped_cancellation_event(health_snapshot, stepped_event)
         }
-        WorkerEvent::ExpertMemoryModeChanged { expert_memory_mode } => {
-            publish_expert_memory_mode(health_snapshot, expert_memory_mode);
-            Ok(CancellationEventReaction::KeepDraining)
-        }
         WorkerEvent::GenerationFinalized {
             expert_memory_mode,
             mlx_memory_snapshot,
@@ -454,27 +447,6 @@ fn react_to_cancellation_event(
             publish_observed_memory_facts(
                 health_snapshot,
                 expert_memory_mode,
-                mlx_memory_snapshot,
-                expert_residency,
-            );
-            Ok(CancellationEventReaction::KeepDraining)
-        }
-        telemetry_event @ (WorkerEvent::AstroSsdPromptCacheStats { .. }
-        | WorkerEvent::ExpertStreamingStats { .. }) => {
-            // Astro SSD prompt cache write-out and the per-generation expert-streaming report
-            // can land after the client drops the stream. Record them and
-            // keep the healthy worker; the serving path's dispatcher stays
-            // the one place that publishes them.
-            dispatch_observability_worker_event(telemetry_event, health_snapshot);
-            Ok(CancellationEventReaction::KeepDraining)
-        }
-        WorkerEvent::MlxMemorySample {
-            mlx_memory_snapshot,
-            expert_residency,
-        } => {
-            publish_observed_memory_facts(
-                health_snapshot,
-                None,
                 mlx_memory_snapshot,
                 expert_residency,
             );
@@ -492,7 +464,13 @@ fn react_to_cancellation_event(
             request_id: request_id.value(),
             unexpected_worker_event_summary: unexpected_worker_event.diagnostic_summary(),
         }),
+    }?;
+    if matches!(reaction, CancellationEventReaction::Acknowledged) {
+        // Clear any transient `model_load_in_flight` banner or last-chunk
+        // placement published while draining after the pre-cancel clear.
+        clear_active_request_progress(health_snapshot);
     }
+    Ok(reaction)
 }
 
 pub(in crate::worker) async fn contain_worker_failure(
