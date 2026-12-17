@@ -1,6 +1,7 @@
 import { cleanExportBody, PAPER_DRAWN_ATTRIBUTE } from "./ExportBodyCleaner";
 import type { ExportEnvironment, ExportableMessage, ExportPictureData } from "./ExportEnvironment";
 import type { ExportOptions, ExportScope } from "./ExportOptions";
+import type { ExportTypography } from "./ExportTypography";
 
 /** The class of a generated picture's figure in an exported body. */
 export const EXPORT_PICTURE_CLASS = "export-picture";
@@ -17,6 +18,7 @@ export interface ExportContent {
   readonly title: string;
   readonly dateText: string;
   readonly entries: readonly ExportEntry[];
+  readonly typography?: ExportTypography;
 }
 
 const UNTITLED_CONVERSATION_TITLE = "Conversation";
@@ -30,6 +32,26 @@ const UNSAFE_FILE_NAME_CHARACTERS = /[\\/:*?"<>|\u0000-\u001f]/g;
 export function suggestedExportName(title: string): string {
   const safeName = title.replace(UNSAFE_FILE_NAME_CHARACTERS, " ").replace(/\s+/g, " ").trim().slice(0, MAXIMUM_FILE_NAME_CHARACTERS).trim();
   return safeName.length > 0 ? safeName : UNTITLED_CONVERSATION_TITLE;
+}
+
+/** Returns the first child element that is not a standalone image/figure or a
+ * paragraph containing only media, so a title heading placed right after a hero
+ * banner is still detected and deduplicated. */
+function firstHeadingSkippingLeadingMedia(body: HTMLElement | null): Element | null {
+  if (body === null) {
+    return null;
+  }
+  for (const child of [...body.children]) {
+    const tag = child.tagName;
+    if (tag === "IMG" || tag === "FIGURE") {
+      continue;
+    }
+    if (tag === "P" && (child.textContent ?? "").trim().length === 0 && child.querySelector("img, figure") !== null) {
+      continue;
+    }
+    return child;
+  }
+  return null;
 }
 
 /** The messages a scope covers, in conversation order. One answer brings the
@@ -132,6 +154,7 @@ export class ExportContentBuilder {
       title: title.length > 0 ? title : UNTITLED_CONVERSATION_TITLE,
       dateText: new Intl.DateTimeFormat(undefined, { dateStyle: "long" }).format(this.currentDate()),
       entries,
+      typography: options.typography,
     };
   }
 
@@ -147,8 +170,8 @@ export class ExportContentBuilder {
       if ((body.textContent ?? "").trim().length > 0 || body.querySelector("img, svg, math") !== null) {
         entries.push({ isQuestion: false, body });
       }
-      // Drop a redundant opening heading that repeats the document's own title.
-      const openingElement = entries[0]?.body.firstElementChild ?? null;
+      // Drop a redundant opening heading (including right after a leading hero image).
+      const openingElement = firstHeadingSkippingLeadingMedia(entries[0]?.body ?? null);
       if (openingElement !== null && /^H[1-3]$/.test(openingElement.tagName)) {
         const headingText = (openingElement.textContent ?? "").trim();
         if (headingText.length > 0 && headingText.toLowerCase() === title.toLowerCase()) {
@@ -163,6 +186,7 @@ export class ExportContentBuilder {
       title: title.length > 0 ? title : "Document",
       dateText: new Intl.DateTimeFormat(undefined, { dateStyle: "long" }).format(this.currentDate()),
       entries,
+      typography: options.typography,
     };
   }
 

@@ -18,6 +18,7 @@ import { ExportLauncher } from "../src/ExportLauncher";
 import { createExportFeature } from "../src/export/exportEntry";
 import { ExportContentBuilder } from "../src/export/ExportContentBuilder";
 import { ExportFormat } from "../src/export/ExportFormat";
+import { DEFAULT_EXPORT_TYPOGRAPHY } from "../src/export/ExportTypography";
 import type { ExportEnvironment } from "../src/export/ExportEnvironment";
 import type { ExportScope } from "../src/export/ExportOptions";
 
@@ -431,12 +432,16 @@ test("should_deduplicate_matching_canvas_heading_and_default_blank_title", async
       format: ExportFormat.PDF,
       includesQuestions: false,
       includesPictures: true,
+      typography: DEFAULT_EXPORT_TYPOGRAPHY,
     });
   };
 
   const matching = await buildFor("Printer Deals", "<h1>printer deals</h1><p>Body</p>");
   assert.equal(matching.title, "Printer Deals");
   assert.equal(matching.entries[0]?.body.querySelector("h1"), null);
+
+  const afterHero = await buildFor("Printer Deals", `<p><img src="data:image/png;base64,AA==" alt="Hero"></p><h1>Printer Deals</h1><p>Body</p>`);
+  assert.equal(afterHero.entries[0]?.body.querySelector("h1"), null);
 
   const distinct = await buildFor("Printer Deals", "<h1>Summary</h1><p>Body</p>");
   assert.equal(distinct.entries[0]?.body.querySelector("h1")?.textContent, "Summary");
@@ -465,6 +470,7 @@ test("should_inline_embedded_generated_images_when_exporting_canvas_document", a
     format: ExportFormat.WEB_PAGE,
     includesQuestions: false,
     includesPictures: true,
+    typography: DEFAULT_EXPORT_TYPOGRAPHY,
   });
   const img = content.entries[0]?.body.querySelector("img");
   assert.equal(img?.getAttribute("src"), "data:image/png;base64,iVBORw0=");

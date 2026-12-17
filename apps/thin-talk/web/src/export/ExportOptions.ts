@@ -1,4 +1,6 @@
 import { ExportFormat } from "./ExportFormat";
+import { DEFAULT_EXPORT_TYPOGRAPHY, parseExportTypography } from "./ExportTypography";
+import type { ExportTypography } from "./ExportTypography";
 
 /** Which part of the conversation goes into the file. */
 export type ExportScope =
@@ -20,6 +22,8 @@ export interface ExportOptions {
   readonly includesQuestions: boolean;
   /** Generated pictures. */
   readonly includesPictures: boolean;
+  /** Font family, body size, and line spacing applied across preview and save. */
+  readonly typography: ExportTypography;
 }
 
 /** The choices worth keeping from one export to the next. Someone who hands
@@ -28,6 +32,7 @@ export interface ExportOptions {
 export interface ExportChoices {
   readonly format: ExportFormat;
   readonly includesPictures: boolean;
+  readonly typography?: ExportTypography;
 }
 
 /** Reads saved choices, or null when they are missing or not ones this
@@ -41,7 +46,13 @@ export function parseExportChoices(plain: unknown): ExportChoices | null {
   if (format === undefined || typeof record["includesPictures"] !== "boolean") {
     return null;
   }
-  return { format, includesPictures: record["includesPictures"] };
+  const rawTypographyValue = record["typography"];
+  const rawTypography =
+    typeof rawTypographyValue === "object" && rawTypographyValue !== null && !Array.isArray(rawTypographyValue)
+      ? (rawTypographyValue as Record<string, unknown>)
+      : null;
+  const typography = rawTypography !== null ? parseExportTypography(rawTypography) : undefined;
+  return typography !== undefined ? { format, includesPictures: record["includesPictures"], typography } : { format, includesPictures: record["includesPictures"] };
 }
 
 export function defaultExportOptions(scope: ExportScope, rememberedChoices: ExportChoices | null = null): ExportOptions {
@@ -50,5 +61,6 @@ export function defaultExportOptions(scope: ExportScope, rememberedChoices: Expo
     format: rememberedChoices?.format ?? ExportFormat.PDF,
     includesQuestions: scope.kind === "wholeChat" || scope.kind === "pickedMessages",
     includesPictures: rememberedChoices?.includesPictures ?? true,
+    typography: rememberedChoices?.typography ?? DEFAULT_EXPORT_TYPOGRAPHY,
   };
 }

@@ -5,6 +5,7 @@ import type { ExportEnvironment } from "./ExportEnvironment";
 import { ExportFormat, exportFormatOffer } from "./ExportFormat";
 import { defaultExportOptions } from "./ExportOptions";
 import type { ExportOptions, ExportScope } from "./ExportOptions";
+import { DEFAULT_EXPORT_TYPOGRAPHY } from "./ExportTypography";
 import { ExportSheetView } from "./ExportSheetView";
 import type { ExportScopeKind, ExportSheetFacts, ExportToggle } from "./ExportSheetView";
 import { exportSaveRequest } from "./ExportWriter";
@@ -72,6 +73,7 @@ export class ExportSheet {
     this.view = new ExportSheetView(environment.sheetElement, {
       chooseScope: (scopeKind) => void this.chooseScope(scopeKind),
       chooseFormat: (format) => this.update({ ...this.options, format }),
+      changeTypography: (patch) => this.update({ ...this.options, typography: { ...this.options.typography, ...patch } }),
       toggle: (toggle, isOn) => this.toggle(toggle, isOn),
       save: () => void this.save(),
       cancel: () => this.view.hide(),
@@ -163,7 +165,7 @@ export class ExportSheet {
       return;
     }
     this.latestContent = content;
-    this.view.showPreview(exportPreviewMarkup(content, this.environment.printedPaper), "");
+    this.view.showPreview(exportPreviewMarkup(content, this.environment.printedPaper, this.view.previewScale()), "");
     this.view.setCanSave(content.entries.length > 0);
     this.view.setStatus(content.entries.length > 0 ? "" : NOTHING_TO_EXPORT_STATUS);
     await this.view.previewPicturesLoaded();
@@ -202,8 +204,12 @@ export class ExportSheet {
       if (saveOutcome.outcome === "saved") {
         // Kept only once a file was really saved: choices tried and
         // cancelled are not what the person settled on.
-        const { format, includesPictures } = this.options;
-        this.environment.rememberChoices({ format, includesPictures });
+        const { format, includesPictures, typography } = this.options;
+        const isDefaultTypography =
+          typography.fontFamily === DEFAULT_EXPORT_TYPOGRAPHY.fontFamily &&
+          typography.fontSizePt === DEFAULT_EXPORT_TYPOGRAPHY.fontSizePt &&
+          typography.lineSpacing === DEFAULT_EXPORT_TYPOGRAPHY.lineSpacing;
+        this.environment.rememberChoices(isDefaultTypography ? { format, includesPictures } : { format, includesPictures, typography });
         this.view.hide();
         this.environment.announceSaved(saveOutcome.fileName);
       }

@@ -9,10 +9,12 @@
   position: fixed;
   inset: 0;
   z-index: 60;
-  display: grid;
-  place-items: center;
-  padding: calc(var(--titlebar-inset, 0px) + 16px) 24px 24px;
-  background: rgb(0 0 0 / 32%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(var(--titlebar-inset, 0px) + 14px) 28px 22px;
+  background: rgb(0 0 0 / 56%);
+  backdrop-filter: blur(8px);
 }
 
 .export-sheet[hidden] {
@@ -21,101 +23,290 @@
 
 .export-sheet__panel {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 24px;
-  width: min(760px, 100%);
-  max-height: 100%;
-  overflow: auto;
-  padding: 22px;
-  border-radius: 14px;
-  border: 1px solid var(--line);
+  grid-template-columns: minmax(0, 1fr) 444px;
+  width: min(1240px, 100%);
+  height: min(880px, 100%);
+  overflow: hidden;
+  border-radius: 20px;
+  border: 1px solid var(--line-strong);
   background: var(--surface);
-  box-shadow: var(--popover-shadow);
+  box-shadow: 0 28px 80px rgb(0 0 0 / 48%), 0 2px 8px rgb(0 0 0 / 16%);
+}
+
+/* ---------- Preview Stage ---------- */
+
+.export-sheet__preview-column {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  background: radial-gradient(circle at 50% 35%, var(--ground) 0%, var(--sunk) 100%);
+  overflow: hidden;
+}
+
+.export-sheet__preview-stage {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  min-height: 0;
+  padding: 24px 24px 12px;
+  overflow: auto;
 }
 
 /* The preview is a sheet of paper whatever the Mac's appearance, because the
-   exported file is: white, at a third of its printed size, scrolling through
-   every page. The size here is Letter; the sheet sets the Mac's own paper. */
+   exported file is: white, scaled to fill the preview stage, scrolling through
+   every page. */
 .export-sheet__paper {
-  width: 245px;
-  height: 317px;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-width: none;
   overflow-y: auto;
-  border-radius: 4px;
-  border: 1px solid var(--line-strong);
+  overflow-x: hidden;
+  border-radius: 6px;
+  border: 1px solid rgb(0 0 0 / 12%);
   background: #ffffff;
   color-scheme: light;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 14%), 0 20px 52px rgb(0 0 0 / 34%);
+}
+
+.export-sheet__preview-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 4px 0 16px;
+  padding: 5px 8px 5px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
 }
 
 .export-sheet__pages {
-  margin: 8px 0 0;
-  text-align: center;
+  margin: 0;
   font-size: 13.5px;
-  color: var(--ink-3);
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.export-sheet__zoom {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+}
+
+.export-sheet__zoom-btn,
+.export-sheet__zoom-readout {
+  height: 28px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  cursor: default;
+}
+
+.export-sheet__zoom-btn {
+  width: 28px;
+  display: grid;
+  place-items: center;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.export-sheet__zoom-readout {
+  min-width: 52px;
+  padding: 0 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.export-sheet__zoom-btn:hover:not(:disabled),
+.export-sheet__zoom-readout:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.export-sheet__zoom-btn:disabled {
+  opacity: 0.35;
+}
+
+/* ---------- Inspector Column ---------- */
+
+.export-sheet__controls {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface);
+}
+
+.export-sheet__header {
+  flex: 0 0 auto;
+  padding: 18px 24px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.export-sheet__title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .export-sheet__title {
-  margin: 0 0 4px;
-  font-size: 20px;
-  font-weight: 600;
+  margin: 0;
+  font-size: 23px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.export-sheet__close {
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: var(--fill);
+  color: var(--ink-2);
+  cursor: default;
+}
+
+.export-sheet__close:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.export-sheet__close-svg {
+  width: 17px;
+  height: 17px;
 }
 
 .export-sheet__subtitle {
-  margin: 0 0 6px;
-  font-size: 13px;
-  color: var(--ink-3);
+  margin: 8px 0 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 14.5px;
+  color: var(--ink-2);
+}
+
+.export-sheet__subtitle-name {
+  font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.export-sheet__subtitle-sep {
+  width: 0;
+  overflow: hidden;
+  opacity: 0;
+  font-size: 0;
+}
+
+.export-sheet__subtitle-badge {
+  flex: 0 0 auto;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.export-sheet__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 15px 24px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
+.export-sheet__section {
+  display: flex;
+  flex-direction: column;
+}
+
 .export-sheet__subtitle[hidden],
-.export-sheet__label[hidden],
+.export-sheet__section[hidden],
 .export-sheet__choices[hidden],
 .export-sheet__toggles[hidden] {
   display: none;
 }
 
 .export-sheet__label {
-  margin: 14px 0 6px;
-  font-size: 13.5px;
+  margin: 0 0 7px;
+  font-size: 12px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
   color: var(--ink-3);
 }
 
-.export-sheet__choices {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
+/* ---------- Keyboard Focus Rings ---------- */
 
-.export-sheet__choice,
-.export-sheet__format,
-.export-sheet__cancel,
-.export-sheet__save,
-.pick-bar__cancel,
-.pick-bar__done {
-  border: 1px solid var(--line-strong);
-  border-radius: 10px;
-  background: transparent;
-  color: var(--ink);
-  font: inherit;
-  cursor: default;
-}
-
-/* The arrow keys move through the radio groups, so where the focus is must
-   be plain to see on every control of the sheet. */
 .export-sheet__choice:focus-visible,
 .export-sheet__format:focus-visible,
+.export-sheet__close:focus-visible,
+.export-sheet__zoom-btn:focus-visible,
+.export-sheet__zoom-readout:focus-visible,
+.export-sheet__switch:focus-visible,
 .export-sheet__cancel:focus-visible,
 .export-sheet__save:focus-visible,
+.export-typo__font-card:focus-visible,
+.export-typo__segment:focus-visible,
+.export-typo__step-btn:focus-visible,
 .pick-bar__cancel:focus-visible,
 .pick-bar__done:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
+/* ---------- Scope Segmented Bar ---------- */
+
+.export-sheet__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--sunk);
+}
+
 .export-sheet__choice {
-  padding: 5px 12px;
-  font-size: 15px;
+  flex: 1 1 auto;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 550;
+  cursor: default;
+}
+
+.export-sheet__choice:hover {
+  color: var(--ink);
 }
 
 .export-sheet__choice[hidden] {
@@ -123,86 +314,446 @@
 }
 
 .export-sheet__choice[aria-checked="true"] {
-  border-color: transparent;
+  border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent-text);
+  font-weight: 650;
 }
+
+/* ---------- Format Cards ---------- */
 
 .export-sheet__formats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 
 .export-sheet__format {
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
+  text-align: left;
   gap: 2px;
-  padding: 10px 6px;
+  padding: 11px 12px;
+  border-radius: 13px;
+  border: 1.5px solid var(--line);
+  background: var(--fill);
+  color: var(--ink);
+  font: inherit;
+  cursor: default;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.export-sheet__format:hover {
+  background: var(--hover);
+  border-color: var(--line-strong);
+}
+
+.export-sheet__format-icon {
+  width: 32px;
+  height: 32px;
+  margin-bottom: 4px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+}
+
+.export-sheet__format-svg {
+  width: 19px;
+  height: 19px;
 }
 
 .export-sheet__format[aria-checked="true"] {
-  border: 2px solid var(--accent);
-  padding: 9px 5px;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.export-sheet__format[aria-checked="true"] .export-sheet__format-icon {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 .export-sheet__format-name {
-  font-size: 16px;
-  font-weight: 600;
+  font-size: 15.5px;
+  font-weight: 650;
+  line-height: 1.25;
 }
 
 .export-sheet__format-hint {
-  font-size: 13px;
+  font-size: 12.5px;
+  line-height: 1.3;
   color: var(--ink-3);
 }
 
-.export-sheet__toggles {
+.export-sheet__format[aria-checked="true"] .export-sheet__format-hint {
+  color: var(--accent-text);
+}
+
+/* ---------- Typography Inspector ---------- */
+
+.export-typo {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.export-typo__block {
+  display: flex;
+  flex-direction: column;
+}
+
+.export-typo__row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.export-typo__sublabel {
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--ink-2);
+}
+
+.export-typo__font-grid {
   display: grid;
-  gap: 6px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.export-typo__font-card {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: 11px;
+  border: 1.5px solid var(--line);
+  background: var(--fill);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: default;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.export-typo__font-card:hover {
+  background: var(--hover);
+  border-color: var(--line-strong);
+}
+
+.export-typo__font-glyph {
+  flex: 0 0 auto;
+  width: 31px;
+  height: 31px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.export-typo__font-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.export-typo__font-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.export-typo__font-hint {
+  font-size: 11.5px;
+  line-height: 1.2;
+  color: var(--ink-3);
+}
+
+.export-typo__font-card[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.export-typo__font-card[aria-checked="true"] .export-typo__font-glyph {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.export-typo__font-card[aria-checked="true"] .export-typo__font-hint {
+  color: var(--accent-text);
+}
+
+.export-typo__stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--sunk);
+}
+
+.export-typo__step-btn {
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: default;
+}
+
+.export-typo__step-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.export-typo__step-btn:disabled {
+  opacity: 0.35;
+}
+
+.export-typo__value-pill {
+  min-width: 44px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-text);
+}
+
+.export-typo__segment-track {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--sunk);
+}
+
+.export-typo__segment {
+  height: 36px;
+  padding: 0 4px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+}
+
+.export-typo__segment:hover {
+  color: var(--ink);
+}
+
+.export-typo__segment[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 650;
+}
+
+.export-typo__segment--stacked {
+  height: 42px;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.export-typo__segment-main {
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.1;
+}
+
+.export-typo__segment-sub {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.1;
+  color: var(--ink-3);
+}
+
+.export-typo__segment[aria-checked="true"] .export-typo__segment-main {
+  color: var(--accent-text);
+}
+
+.export-typo__segment[aria-checked="true"] .export-typo__segment-sub {
+  color: var(--ink-2);
+}
+
+/* ---------- Include Pill Switches ---------- */
+
+.export-sheet__toggles {
+  display: flex;
+  flex-direction: column;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: var(--fill);
+  overflow: hidden;
 }
 
 .export-sheet__toggle {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 15.5px;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 15px;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.export-sheet__toggle + .export-sheet__toggle {
+  border-top: 1px solid var(--line);
 }
 
 .export-sheet__toggle[hidden] {
   display: none;
 }
 
-.export-sheet__toggle input {
-  width: 16px;
-  height: 16px;
+.export-sheet__switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 24px;
   margin: 0;
-  accent-color: var(--accent);
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--sunk);
+  cursor: default;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.export-sheet__switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 28%);
+  transition: transform 140ms ease;
+}
+
+.export-sheet__switch:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.export-sheet__switch:checked::after {
+  transform: translateX(16px);
+}
+
+/* ---------- Footer & Primary Actions ---------- */
+
+.export-sheet__footer {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 24px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
 }
 
 .export-sheet__status {
-  min-height: 1.4em;
-  margin: 12px 0 0;
-  font-size: 14px;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--danger-soft);
   color: var(--danger);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+.export-sheet__status:empty {
+  display: none;
 }
 
 .export-sheet__actions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
-  margin-top: 6px;
+  align-items: center;
+  gap: 10px;
 }
 
 .export-sheet__cancel,
 .export-sheet__save,
 .pick-bar__cancel,
 .pick-bar__done {
+  border-radius: 11px;
+  font: inherit;
+  cursor: default;
+}
+
+.export-sheet__cancel {
+  height: 42px;
+  padding: 0 20px;
+  border: 1px solid var(--line-strong);
+  background: var(--fill);
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 550;
+}
+
+.export-sheet__cancel:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.export-sheet__save {
+  height: 42px;
+  padding: 0 24px;
+  border: 1px solid transparent;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 15.5px;
+  font-weight: 650;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.export-sheet__save:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.pick-bar__cancel,
+.pick-bar__done {
   padding: 6px 16px;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--ink);
   font-size: 15px;
 }
 
-.export-sheet__save,
 .pick-bar__done {
   border-color: transparent;
   background: var(--accent);
@@ -213,6 +764,7 @@
 .pick-bar__done:disabled,
 .export-sheet__cancel:disabled {
   opacity: 0.5;
+  box-shadow: none;
 }
 
 /* ---------- Picking messages ---------- */

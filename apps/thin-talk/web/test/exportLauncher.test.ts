@@ -4,7 +4,7 @@ import { assertNoElement, waitFor } from "./support/dom";
 import { bootJourney, sendUserMessage, waitUntilReady } from "./support/journey";
 import type { Journey } from "./support/journey";
 import { createExportFeature } from "../src/export/exportEntry";
-import { NOTHING_TO_EXPORT_NOTICE } from "../src/ExportLauncher";
+import { NOTHING_TO_EXPORT_NOTICE, exportScriptSource } from "../src/ExportLauncher";
 
 // The three ways into exporting (an answer's Export button, File ▸ Export…
 // and the toolbar, a conversation's right-click menu) all open one sheet, on
@@ -152,3 +152,10 @@ test("should_say_when_the_file_could_not_be_saved", async () => {
   assert.equal(element("export-sheet").hidden, false);
   assert.equal(element("brief-notice").hidden, true);
 }, { timeout: 30_000 });
+
+test("should_resolve_export_script_source_for_native_scheme_and_http_preview", () => {
+  assert.equal(exportScriptSource("thintalk-asset:"), "thintalk-asset://shell/export.js");
+  assert.equal(exportScriptSource("about:"), "thintalk-asset://shell/export.js");
+  assert.equal(exportScriptSource("http:"), "/export.js");
+  assert.equal(exportScriptSource("https:"), "/export.js");
+});

@@ -1,4 +1,5 @@
 import type { ExportContent, ExportEntry } from "./ExportContentBuilder";
+import { DEFAULT_EXPORT_TYPOGRAPHY, exportTypographyRules } from "./ExportTypography";
 import { PRINTED_MARGIN_INCHES, textWidthInches } from "./PaperSize";
 import type { PaperSize } from "./PaperSize";
 import { KEPT_TOGETHER_CLASS, markupKeepingBlocksTogether } from "./KeptTogether";
@@ -61,8 +62,8 @@ const HOST_PRINTED_PAGE_RULES = `@media print { body { zoom: ${PRINT_TRUE_SIZE_Z
 export const WHOLE_BLOCK_SELECTOR = `pre, table, figure, img, .${KEPT_TOGETHER_CLASS}`;
 
 /** Rules only a browser reads, on screen or when the host prints the PDF.
- * Word is given neither a font (it keeps its own default, which exists on
- * the machine that opens the file) nor page-break hints it would not follow. */
+ * Word applies `BODY_FONT` (or the person's chosen export font) through its own
+ * document styles in `WordDocumentWriter`, and skips browser page-break hints. */
 export const PAGE_ONLY_EXPORT_RULES = `
 html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 body { margin: 0; background: #ffffff; }
@@ -126,8 +127,8 @@ function pagedArticleHtml(content: ExportContent): string {
   return articleHtml(content, markupKeepingBlocksTogether);
 }
 
-/** The preview draws the page at this fraction of its size. */
-export const PREVIEW_SCALE = 0.3;
+/** The default preview scale before sizing to the live preview column. */
+export const PREVIEW_SCALE = 0.65;
 /** The element whose height the sheet sets to the scaled page's height. */
 export const PREVIEW_FRAME_CLASS = "export-preview-frame";
 
@@ -144,25 +145,27 @@ export const PREVIEW_FRAME_CLASS = "export-preview-frame";
  * Its layout keeps the full height, so the frame around it is given the
  * scaled height once the page is drawn (`ExportSheetView.fitPreviewFrame`).
  */
-export function exportPreviewMarkup(content: ExportContent, paper: PaperSize): string {
+export function exportPreviewMarkup(content: ExportContent, paper: PaperSize, scale: number = PREVIEW_SCALE): string {
+  const typographyRules = exportTypographyRules(content.typography ?? DEFAULT_EXPORT_TYPOGRAPHY);
   const previewPageRules =
     `:host{display:block}` +
     `.${PREVIEW_FRAME_CLASS}{overflow:hidden}` +
-    `.export-preview-scaler{width:${paper.widthInches}in;transform:scale(${PREVIEW_SCALE});transform-origin:0 0}` +
+    `.export-preview-scaler{width:${paper.widthInches}in;transform:scale(${scale});transform-origin:0 0}` +
     `.export-article{box-sizing:content-box;max-width:none;width:${textWidthInches(paper)}in;margin:0;padding:${PRINTED_MARGIN_INCHES}in}`;
   return (
-    `<style>${SHARED_EXPORT_RULES}${PAGE_ONLY_EXPORT_RULES}${previewPageRules}</style>` +
+    `<style>${SHARED_EXPORT_RULES}${PAGE_ONLY_EXPORT_RULES}${typographyRules}${previewPageRules}</style>` +
     `<div class="${PREVIEW_FRAME_CLASS}"><div class="export-preview-scaler">${pagedArticleHtml(content)}</div></div>`
   );
 }
 
 function standalonePage(content: ExportContent, extraRules: string): string {
+  const typographyRules = exportTypographyRules(content.typography ?? DEFAULT_EXPORT_TYPOGRAPHY);
   return (
     `<!DOCTYPE html><html><head><meta charset="utf-8">` +
     `<meta name="viewport" content="width=device-width, initial-scale=1">` +
     `<meta http-equiv="Content-Security-Policy" content="${STANDALONE_PAGE_POLICY}">` +
     `<title>${escapeExportText(content.title)}</title>` +
-    `<style>${SHARED_EXPORT_RULES}${PAGE_ONLY_EXPORT_RULES}${extraRules}</style>` +
+    `<style>${SHARED_EXPORT_RULES}${PAGE_ONLY_EXPORT_RULES}${typographyRules}${extraRules}</style>` +
     `</head><body>${pagedArticleHtml(content)}</body></html>`
   );
 }

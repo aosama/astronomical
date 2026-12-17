@@ -14,9 +14,14 @@ import type { ExportScope } from "./export/ExportOptions";
  * item or toolbar button that silently does nothing. */
 export const NOTHING_TO_EXPORT_NOTICE = "There's nothing to export yet. Ask something first.";
 
-/** Served by the host from the same private scheme as the page's own script,
- * which the page's content policy already allows. */
-const EXPORT_SCRIPT_SOURCE = "thintalk-asset://shell/export.js";
+/** Served by the host from the same private scheme as the page's own script
+ * inside the Mac app, and from same-origin `/export.js` in the HTTP preview
+ * server (`dev-server.mjs`), both allowed by the page's Content-Security-Policy. */
+export function exportScriptSource(locationProtocol: string = window.location.protocol): string {
+  return locationProtocol === "http:" || locationProtocol === "https:"
+    ? "/export.js"
+    : "thintalk-asset://shell/export.js";
+}
 
 export interface ExportLauncherTargets {
   readonly sheetElement: HTMLElement;
@@ -43,7 +48,7 @@ function loadExportScript(): Promise<ExportFeature> {
   }
   return new Promise((resolve, reject) => {
     const exportScript = document.createElement("script");
-    exportScript.src = EXPORT_SCRIPT_SOURCE;
+    exportScript.src = exportScriptSource();
     exportScript.onload = () => (window.__thintalkExport !== undefined ? resolve(window.__thintalkExport) : reject(new Error("export.js did not register")));
     exportScript.onerror = () => reject(new Error("export.js could not be loaded"));
     document.head.appendChild(exportScript);

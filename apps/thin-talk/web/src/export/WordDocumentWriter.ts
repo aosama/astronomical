@@ -4,6 +4,7 @@ import { Document, Packer } from "docx";
 import type { IBaseParagraphStyleOptions } from "docx";
 import { htmlToContent } from "docx/html";
 import { exportArticleHtml, SHARED_EXPORT_RULES } from "./ExportArticle";
+import { DEFAULT_EXPORT_TYPOGRAPHY, exportFontOption, exportTypographyRules } from "./ExportTypography";
 import { EXPORT_DIAGRAM_CLASS, EXPORT_DARK_DIAGRAM_CLASS } from "./ExportBodyCleaner";
 import type { ExportContent } from "./ExportContentBuilder";
 import { fittedDiagramSize } from "./DiagramRasteriser";
@@ -58,8 +59,11 @@ async function replaceDiagramsWithPictures(article: HTMLElement, rasteriseDiagra
   }
 }
 
-/** Word measures a page in twentieths of a point. */
+/** Word measures a page in twentieths of a point, font sizes in half-points,
+ * and proportional line spacing in 240ths of a single line. */
 const TWIPS_PER_INCH = 1440;
+const HALF_POINTS_PER_POINT = 2;
+const TWIPS_PER_SINGLE_LINE = 240;
 
 /** The page Word lays the document out on. Left unset, the library makes
  * every document A4, which on a Mac set to Letter printed with the foot of
@@ -73,22 +77,27 @@ function wordPageSetup(paper: PaperSize) {
 }
 
 export async function writeWordDocument(content: ExportContent, rasteriseDiagram: DiagramRasteriser, paper: PaperSize): Promise<string> {
+  const typography = content.typography ?? DEFAULT_EXPORT_TYPOGRAPHY;
+  const bodyFont = exportFontOption(typography.fontFamily).wordFont || BODY_FONT;
+  const bodySizeHalfPoints = Math.round(typography.fontSizePt * HALF_POINTS_PER_POINT);
+  const lineSpacingTwips = Math.round(typography.lineSpacing * TWIPS_PER_SINGLE_LINE);
+  const headingStyle: IBaseParagraphStyleOptions = { ...HEADING_STYLE, run: { color: INK_COLOUR, bold: true, font: bodyFont } };
   const article = document.createElement("div");
   article.innerHTML = exportArticleHtml(content);
   await replaceDiagramsWithPictures(article, rasteriseDiagram);
-  const wordContent = htmlToContent(article.innerHTML, { stylesheet: SHARED_EXPORT_RULES });
+  const wordContent = htmlToContent(article.innerHTML, { stylesheet: `${SHARED_EXPORT_RULES}${exportTypographyRules(typography)}` });
   const wordDocument = new Document({
     title: content.title,
     // Keep personal/Mac info out of Word core properties (docx defaults to "Un-named").
     creator: "Astronomical",
     styles: {
       default: {
-        document: { run: { color: INK_COLOUR, size: 22, font: BODY_FONT } },
-        title: HEADING_STYLE,
-        heading1: HEADING_STYLE,
-        heading2: HEADING_STYLE,
-        heading3: HEADING_STYLE,
-        heading4: HEADING_STYLE,
+        document: { run: { color: INK_COLOUR, size: bodySizeHalfPoints, font: bodyFont }, paragraph: { spacing: { line: lineSpacingTwips } } },
+        title: headingStyle,
+        heading1: headingStyle,
+        heading2: headingStyle,
+        heading3: headingStyle,
+        heading4: headingStyle,
       },
     },
     sections: [{ properties: { page: wordPageSetup(paper) }, children: [...wordContent] }],

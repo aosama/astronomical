@@ -313,14 +313,80 @@ test("should_count_pages_by_the_height_of_the_macs_paper", () => {
 });
 
 test("should_shape_the_preview_box_as_one_page_of_the_macs_paper", () => {
-  assert.equal(previewSidePixels(8.5), 245);
-  assert.equal(previewSidePixels(11), 317);
-  assert.equal(previewSidePixels(8.27), 238);
-  assert.equal(previewSidePixels(11.69), 337);
+  assert.equal(previewSidePixels(8.5), 530);
+  assert.equal(previewSidePixels(11), 686);
+  assert.equal(previewSidePixels(8.27), 516);
+  assert.equal(previewSidePixels(11.69), 729);
 
   const scene = sheetScene();
   scene.sheet.open({ kind: "wholeChat" });
   const previewPaper = scene.sheetElement.querySelector<HTMLElement>('[data-testid="export-preview"]');
-  assert.equal(previewPaper?.style.width, "245px");
-  assert.equal(previewPaper?.style.height, "317px");
+  assert.equal(previewPaper?.style.width, "530px");
+  assert.equal(previewPaper?.style.height, "686px");
+});
+
+test("should_apply_and_remember_custom_export_typography", async () => {
+  const scene = sheetScene();
+  scene.sheet.open({ kind: "wholeChat" });
+  click(control(scene, "export-font-georgia"));
+  click(control(scene, "export-font-size-12"));
+  click(control(scene, "export-font-size-up"));
+  click(control(scene, "export-line-spacing-1.8"));
+  assert.equal(control(scene, "export-font-georgia").getAttribute("aria-checked"), "true");
+  assert.equal(control(scene, "export-font-size-13").getAttribute("aria-checked"), "true");
+  assert.equal(control(scene, "export-font-size-value").textContent, "13 pt");
+  assert.equal(control(scene, "export-line-spacing-1.8").getAttribute("aria-checked"), "true");
+  await waitFor(
+    () => (scene.sheetElement.querySelector<HTMLElement>('[data-testid="export-preview"]')?.shadowRoot?.innerHTML ?? "").includes("Georgia"),
+    "preview updated with Georgia",
+  );
+  scene.setSaveAnswer({ outcome: "saved", fileName: "Mitosis.pdf" });
+  click(control(scene, "export-save"));
+  await waitFor(() => scene.announcedFileNames.length === 1, "save completed");
+  assert.deepEqual(scene.rememberedChoices(), {
+    format: ExportFormat.PDF,
+    includesPictures: true,
+    typography: { fontFamily: "georgia", fontSizePt: 13, lineSpacing: 1.8 },
+  });
+});
+
+test("should_clamp_size_stepper_and_preview_zoom_at_boundaries_and_reject_unknown_typography", () => {
+  const scene = sheetScene();
+  scene.sheet.open({ kind: "wholeChat" });
+
+  click(control(scene, "export-font-size-9"));
+  assert.equal(control<HTMLButtonElement>(scene, "export-font-size-down").disabled, true);
+  click(control(scene, "export-font-size-16"));
+  assert.equal(control<HTMLButtonElement>(scene, "export-font-size-up").disabled, true);
+
+  const previewPaper = control(scene, "export-preview");
+  assert.equal(control(scene, "export-zoom-reset").textContent, "100%");
+  click(control(scene, "export-zoom-in"));
+  assert.equal(control(scene, "export-zoom-reset").textContent, "115%");
+  assert.notEqual(previewPaper.style.width, "530px");
+  click(control(scene, "export-zoom-reset"));
+  assert.equal(control(scene, "export-zoom-reset").textContent, "100%");
+  assert.equal(previewPaper.style.width, "530px");
+
+  for (let stepCount = 0; stepCount < 6; stepCount += 1) {
+    click(control(scene, "export-zoom-out"));
+  }
+  assert.equal(control(scene, "export-zoom-reset").textContent, "75%");
+  assert.equal(control<HTMLButtonElement>(scene, "export-zoom-out").disabled, true);
+
+  click(control(scene, "export-close"));
+  assert.equal(scene.sheetElement.hidden, true);
+
+  assert.deepEqual(
+    parseExportChoices({
+      format: "pdf",
+      includesPictures: true,
+      typography: { fontFamily: "comic-sans", fontSizePt: 99, lineSpacing: 4.5 },
+    }),
+    {
+      format: ExportFormat.PDF,
+      includesPictures: true,
+      typography: { fontFamily: "system", fontSizePt: 11, lineSpacing: 1.5 },
+    },
+  );
 });
