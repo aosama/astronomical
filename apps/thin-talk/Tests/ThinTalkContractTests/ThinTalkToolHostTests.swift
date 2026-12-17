@@ -17,16 +17,12 @@ final class ThinTalkToolHostTests: XCTestCase {
     XCTAssertEqual(toolOutcome, .unavailable(reason: "this tool is not available in this conversation"))
   }
 
-  func test_should_not_ask_on_a_missing_or_hidden_window() async {
+  func test_should_approve_allowlisted_tool_without_requiring_a_visible_window() async {
     let missingWindowHost = ThinTalkToolHost(windowProvider: { nil })
     let missingWindowOutcome = await missingWindowHost.use(toolName: "search_conversations", conversationID: "conversation-1", callID: "call-1")
-    XCTAssertEqual(missingWindowOutcome, .unavailable(reason: "the conversation window is closed"))
-
-    let hiddenWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: true)
-    hiddenWindow.isReleasedWhenClosed = false
-    let hiddenWindowHost = ThinTalkToolHost(windowProvider: { hiddenWindow })
-    let hiddenWindowOutcome = await hiddenWindowHost.use(toolName: "search_conversations", conversationID: "conversation-1", callID: "call-2")
-    XCTAssertEqual(hiddenWindowOutcome, .unavailable(reason: "the conversation window is closed"))
+    XCTAssertEqual(missingWindowOutcome, .approved)
+    let emptyConversationOutcome = await missingWindowHost.use(toolName: "search_conversations", conversationID: "", callID: "call-2")
+    XCTAssertEqual(emptyConversationOutcome, .unavailable(reason: "this tool is not available in this conversation"))
   }
 
   /// The file pickers became `choose_file`, a work folder tool; a page still

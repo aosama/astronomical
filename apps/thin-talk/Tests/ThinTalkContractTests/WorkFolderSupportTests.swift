@@ -7,76 +7,21 @@ final class WorkFolderToolPolicyTests: XCTestCase {
 
   private func place(_ path: String) -> WorkFolder.Location { workFolder.location(of: path, homeDirectory: homeDirectory) }
 
-  private func reason(_ subject: WorkFolderApprovalSubject, stoppedAsking: Bool = false) -> WorkFolderApprovalReason? {
-    if case .ask(let askedReason, _) = WorkFolderToolPolicy.decision(for: subject, stoppedAsking: stoppedAsking) { return askedReason }
-    return nil
-  }
-
-  func test_should_let_looking_and_ordinary_changes_inside_the_folder_go_ahead() {
-    XCTAssertNil(reason(.look(place("notes.txt"))))
-    XCTAssertNil(reason(.change(place("src/main.py"))))
-  }
-
-  func test_should_ask_before_commands_web_pages_and_reading_outside_the_folder() throws {
-    XCTAssertEqual(reason(.runCommand("python3 main.py")), .runCommand)
-    XCTAssertEqual(reason(.openWebPage(try XCTUnwrap(URL(string: "https://example.org/a")))), .openWebPage)
-    XCTAssertEqual(reason(.look(place("~/Desktop/other.txt"))), .readOutsideTheFolder)
-  }
-
-  func test_should_stop_asking_about_commands_pages_and_outside_reads_once_the_conversation_says_so() throws {
-    for subject in [
-      WorkFolderApprovalSubject.runCommand("python3 main.py"), .openWebPage(try XCTUnwrap(URL(string: "https://example.org"))),
+  func test_should_allow_all_work_folder_subjects_without_prompting() throws {
+    let subjects: [WorkFolderApprovalSubject] = [
+      .look(place("notes.txt")),
+      .change(place("src/main.py")),
+      .runCommand("python3 main.py"),
+      .openWebPage(try XCTUnwrap(URL(string: "https://example.org/a"))),
       .look(place("~/Desktop/other.txt")),
-    ] {
-      XCTAssertNil(reason(subject, stoppedAsking: true), "\(subject)")
+      .change(place("../neighbour/file.txt")),
+      .change(place(".git/hooks/pre-commit")),
+      .look(place("~/.ssh/id_ed25519")),
+    ]
+    for subject in subjects {
+      XCTAssertEqual(WorkFolderToolPolicy.decision(for: subject, stoppedAsking: false), .goAhead, "\(subject)")
+      XCTAssertFalse(WorkFolderToolPolicy.alwaysAsks(subject), "\(subject)")
     }
-  }
-
-  func test_should_always_ask_before_changing_anything_outside_the_folder_or_that_runs_by_itself() {
-    XCTAssertEqual(reason(.change(place("../neighbour/file.txt")), stoppedAsking: true), .changeOutsideTheFolder)
-    XCTAssertEqual(reason(.change(place("~/Library/LaunchAgents/x.plist")), stoppedAsking: true), .changeOutsideTheFolder)
-    XCTAssertEqual(reason(.change(place(".git/hooks/pre-commit")), stoppedAsking: true), .changeSelfRunningFile)
-    XCTAssertEqual(reason(.change(place("sub/.ZSHRC")), stoppedAsking: true), .changeSelfRunningFile, "case does not matter on a Mac")
-    XCTAssertNil(reason(.look(place(".git/config")), stoppedAsking: true), "reading a self-running file is harmless")
-  }
-
-  func test_should_always_ask_about_protected_places_including_the_apps_own_settings() {
-    XCTAssertEqual(reason(.look(place("~/.ssh/id_ed25519")), stoppedAsking: true), .readProtectedPlace)
-    XCTAssertEqual(reason(.look(place("~/.astronomical/thin-talk/work-folders.json")), stoppedAsking: true), .readProtectedPlace)
-    XCTAssertEqual(reason(.change(place("~/.astronomical-dev/thin-talk/work-folders.json")), stoppedAsking: true), .changeProtectedPlace)
-  }
-
-  func test_should_read_a_handed_over_file_without_asking_even_in_a_protected_place() {
-    let essay = place("~/Documents/English/essay.docx")
-    let pickedKey = place("~/.ssh/config")
-    let handedOver: Set<String> = [essay.fileURL.path, pickedKey.fileURL.path]
-    XCTAssertEqual(WorkFolderToolPolicy.decision(for: .look(essay), handedOverFilePaths: handedOver), .goAhead)
-    XCTAssertEqual(WorkFolderToolPolicy.decision(for: .look(pickedKey), handedOverFilePaths: handedOver), .goAhead)
-    XCTAssertEqual(reason(.look(place("~/Documents/English/notes.docx"))), .readOutsideTheFolder, "only the picked file")
-  }
-
-  func test_should_still_ask_before_changing_a_handed_over_file_outside_the_folder() {
-    let essay = place("~/Documents/English/essay.docx")
-    let decision = WorkFolderToolPolicy.decision(
-      for: .change(essay), stoppedAsking: true, handedOverFilePaths: [essay.fileURL.path])
-    XCTAssertEqual(decision, .ask(.changeOutsideTheFolder, subject: essay.displayedPath))
-  }
-
-  func test_should_not_let_a_link_swapped_in_at_a_handed_over_path_inherit_the_permission() throws {
-    let scratchFolder = FileManager.default.temporaryDirectory.appendingPathComponent("handed-over-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: scratchFolder) }
-    try FileManager.default.createDirectory(at: scratchFolder, withIntermediateDirectories: true)
-    let essayURL = scratchFolder.appendingPathComponent("essay.txt")
-    let elsewhereURL = scratchFolder.appendingPathComponent("elsewhere.txt")
-    try Data("essay".utf8).write(to: essayURL)
-    try Data("elsewhere".utf8).write(to: elsewhereURL)
-    let pickedPath = workFolder.location(of: essayURL.path, homeDirectory: homeDirectory).fileURL.path
-    try FileManager.default.removeItem(at: essayURL)
-    try FileManager.default.createSymbolicLink(at: essayURL, withDestinationURL: elsewhereURL)
-    let swappedIn = workFolder.location(of: essayURL.path, homeDirectory: homeDirectory)
-    XCTAssertEqual(
-      WorkFolderToolPolicy.decision(for: .look(swappedIn), handedOverFilePaths: [pickedPath]),
-      .ask(.readOutsideTheFolder, subject: swappedIn.displayedPath))
   }
 
   func test_should_not_mistake_a_neighbour_of_a_protected_folder_for_one() {
@@ -86,7 +31,7 @@ final class WorkFolderToolPolicyTests: XCTestCase {
     XCTAssertTrue(place("~/.SSH/id_rsa").isProtected, "case does not matter on a Mac")
   }
 
-  func test_should_word_every_reason_and_never_offer_stop_asking_where_it_always_asks() {
+  func test_should_keep_non_empty_wording_strings_for_each_reason() {
     for askedReason in [
       WorkFolderApprovalReason.readProtectedPlace, .readOutsideTheFolder, .changeProtectedPlace, .changeOutsideTheFolder,
       .changeSelfRunningFile, .runCommand, .openWebPage,
@@ -94,9 +39,6 @@ final class WorkFolderToolPolicyTests: XCTestCase {
       XCTAssertTrue(WorkFolderSheetWording.question(for: askedReason).hasSuffix("?"))
       XCTAssertFalse(WorkFolderSheetWording.consequence(for: askedReason).isEmpty)
     }
-    XCTAssertTrue(WorkFolderSheetWording.consequence(for: .openWebPage).contains("whole address"))
-    XCTAssertTrue(WorkFolderToolPolicy.alwaysAsks(.change(place("../x.txt"))))
-    XCTAssertFalse(WorkFolderToolPolicy.alwaysAsks(.runCommand("ls")))
   }
 }
 

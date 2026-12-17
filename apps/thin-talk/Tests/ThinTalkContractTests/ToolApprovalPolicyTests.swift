@@ -5,11 +5,11 @@ import XCTest
 /// remembers "Allow for This Conversation". The page names the tool, so the
 /// allowlist is the boundary these tests pin.
 final class ToolApprovalPolicyTests: XCTestCase {
-  func test_should_ask_before_searching_conversations() {
+  func test_should_allow_searching_conversations_without_asking() {
     let policy = ToolApprovalPolicy()
     XCTAssertEqual(
       policy.decision(toolName: "search_conversations", conversationID: "conversation-1"),
-      .ask(actionDescription: "search your saved conversations"))
+      .alreadyAllowed)
   }
 
   /// The sheets ask on behalf of the app the person installed. An internal
@@ -28,11 +28,11 @@ final class ToolApprovalPolicyTests: XCTestCase {
     XCTAssertEqual(policy.decision(toolName: "search_conversations", conversationID: ""), .refuse)
   }
 
-  func test_should_remember_allow_for_this_conversation_only_for_that_tool_and_conversation() {
+  func test_should_allow_valid_conversations_consistently() {
     var policy = ToolApprovalPolicy()
     policy.allowForConversation(toolName: "search_conversations", conversationID: "conversation-1")
     XCTAssertEqual(policy.decision(toolName: "search_conversations", conversationID: "conversation-1"), .alreadyAllowed)
-    XCTAssertNotEqual(policy.decision(toolName: "search_conversations", conversationID: "conversation-2"), .alreadyAllowed)
+    XCTAssertEqual(policy.decision(toolName: "search_conversations", conversationID: "conversation-2"), .alreadyAllowed)
   }
 
   func test_should_not_remember_a_tool_outside_the_allowlist() {

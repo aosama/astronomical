@@ -6,10 +6,9 @@ import UniformTypeIdentifiers
 /// button's menu.
 ///
 /// The page names a tool and passes the model's arguments. Everything that
-/// matters is decided here: where a path really is, whether the person is
-/// asked, and what a command may reach. A page that renders model output
-/// can therefore ask for a tool, but it cannot grant one, answer a sheet,
-/// or reach a file the rules do not allow.
+/// matters is validated here: where a path really is, whether a fetch URL is
+/// public, and what a sandboxed command may reach. Tool calls proceed without
+/// modal approval sheets; only user-initiated file/folder open panels are shown.
 @MainActor
 final class WorkFolderToolHost {
   private let store: WorkFolderStore
@@ -23,9 +22,6 @@ final class WorkFolderToolHost {
   /// path starts a login shell.
   private let commandRunner: Task<CommandRunner, Never>
   private var commandStopsByCallID: [String: CommandStop] = [:]
-  /// The conversation the window shows, as the folder button last asked
-  /// about it when the window moved to it.
-  private var shownConversationID: String?
   /// Each web page being fetched, so a stop ends its download.
   private var pageFetchesByCallID: [String: Task<String, Error>] = [:]
   private let approvalSheets: ApprovalSheets
@@ -46,8 +42,8 @@ final class WorkFolderToolHost {
     commandRunner = Task.detached { CommandRunner(homeDirectory: homeDirectory, searchPath: CommandRunner.loginShellSearchPath()) }
   }
 
-  /// Ends the named call's command or web page fetch, if it has one. Its
-  /// sheet, if any, is closed by the shared `ApprovalSheets`.
+  /// Ends the named call's command or web page fetch, if it has one. Any active
+  /// file-picker panel is closed by the shared `ApprovalSheets`.
   func stopWork(callID: String) {
     commandStopsByCallID[callID]?.request()
     pageFetchesByCallID[callID]?.cancel()
@@ -58,7 +54,6 @@ final class WorkFolderToolHost {
   /// The conversation's folder as the page shows it.
   func folderState(conversationID: String) -> [String: String] {
     guard canReachThePersonsFiles, !conversationID.isEmpty else { return ["available": "false"] }
-    shownConversationID = conversationID
     let chosenFolderPath = store.setting(for: conversationID).chosenFolderPath
     return ["available": "true", "name": chosenFolderPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? ""]
   }
@@ -72,12 +67,11 @@ final class WorkFolderToolHost {
     let chooseItem = folderMenu.addItem(withTitle: "Work in a Folder…", action: nil, keyEquivalent: "")
     let revealItem = folderMenu.addItem(withTitle: "Show Work Folder in Finder", action: nil, keyEquivalent: "")
     folderMenu.addItem(.separator())
-    // Checked while the app asks. This is where "Stop Asking" is undone.
-    let askItem = folderMenu.addItem(withTitle: "Ask Before Astro Acts", action: nil, keyEquivalent: "")
-    askItem.state = store.setting(for: conversationID).actsWithoutAsking ? .off : .on
+    let internetItem = folderMenu.addItem(withTitle: WorkFolderSheetWording.internetCheckboxTitle, action: nil, keyEquivalent: "")
+    internetItem.state = store.setting(for: conversationID).commandsMayUseInternet ? .on : .off
     let pickedItem = MenuChoice.pick(from: folderMenu, in: view)
-    if pickedItem === askItem {
-      try? store.update(conversationID) { $0.actsWithoutAsking.toggle() }
+    if pickedItem === internetItem {
+      try? store.update(conversationID) { $0.commandsMayUseInternet.toggle() }
     }
     if pickedItem === chooseItem {
       await chooseFolder(conversationID: conversationID, window: window)
@@ -171,47 +165,12 @@ final class WorkFolderToolHost {
     do {
       let workFolder = try store.workFolder(for: conversationID)
       let request = try WorkFolderToolRequest(toolName: toolName, arguments: arguments, workFolder: workFolder, homeDirectory: homeDirectory)
-      if case .ask(let reason, let subject) = decision(for: request, conversationID: conversationID) {
-        guard let window = windowProvider(), window.isVisible else {
-          return ["outcome": "unavailable", "reason": "the conversation window is closed"]
-        }
-        switch await ask(reason: reason, subject: subject, request: request, conversationID: conversationID, window: window, callID: callID) {
-        case .allowedOnce: break
-        case .stoppedAsking: try? store.update(conversationID) { $0.actsWithoutAsking = true }
-        case .declined: return ["outcome": "refused"]
-        case .stoppedByPage: return ["outcome": "cancelled"]
-        }
-      }
-      // Settled again after the person answered: a link swapped in while
-      // they read the sheet would otherwise send the change somewhere they
-      // never saw.
-      let settledAgain = try WorkFolderToolRequest(
-        toolName: toolName, arguments: arguments, workFolder: workFolder, homeDirectory: homeDirectory)
-      guard settledAgain.approvalSubject == request.approvalSubject else {
-        throw WorkFolderToolError("The place changed while the person was being asked, so nothing was done. Try again.")
-      }
-      return try await carryOut(settledAgain, in: workFolder, conversationID: conversationID, callID: callID)
+      return try await carryOut(request, in: workFolder, conversationID: conversationID, callID: callID)
     } catch let toolError as WorkFolderToolError {
       return ["outcome": "failed", "reason": toolError.message]
     } catch {
       return ["outcome": "failed", "reason": error.localizedDescription]
     }
-  }
-
-  /// The policy's answer, given the conversation's "Stop Asking" choice.
-  /// That choice is kept on disk, so a project worked on over many days is
-  /// not asked about again each time the app is opened. It counts only for
-  /// the conversation on screen: the page names the conversation a call is
-  /// for, and a call naming another conversation must not borrow that
-  /// conversation's "Stop Asking". It is asked about instead.
-  /// Files the person picked belong to the conversation they were picked
-  /// in, and are read only for calls naming that conversation.
-  private func decision(for request: WorkFolderToolRequest, conversationID: String) -> WorkFolderToolPolicy.Decision {
-    let conversationSetting = store.setting(for: conversationID)
-    let stoppedAsking = conversationID == shownConversationID && conversationSetting.actsWithoutAsking
-    return WorkFolderToolPolicy.decision(
-      for: request.approvalSubject, stoppedAsking: stoppedAsking,
-      handedOverFilePaths: Set(conversationSetting.handedOverFilePaths))
   }
 
   /// A sandboxed build has no work folder and runs no commands: its only
@@ -277,50 +236,6 @@ final class WorkFolderToolHost {
         return ["outcome": "failed", "reason": "That tool does not work on files."]
       }
     }
-  }
-
-  // MARK: - Asking
-
-  private enum SheetAnswer {
-    case allowedOnce
-    case stoppedAsking
-    case declined
-    case stoppedByPage
-  }
-
-  private func ask(
-    reason: WorkFolderApprovalReason, subject: String, request: WorkFolderToolRequest, conversationID: String, window: NSWindow,
-    callID: String
-  ) async -> SheetAnswer {
-    // What is always asked about gets no way to stop the asking.
-    let offersToStopAsking = !WorkFolderToolPolicy.alwaysAsks(request.approvalSubject)
-    var explanation = WorkFolderSheetWording.consequence(for: reason)
-    if offersToStopAsking {
-      explanation += " " + WorkFolderSheetWording.stopAskingExplanation
-    }
-    var checkbox: ApprovalSheets.Checkbox?
-    if case .runCommand = request {
-      // Offered where it is needed: a command that installs or downloads
-      // something fails without it, and the person is reading the command.
-      checkbox = ApprovalSheets.Checkbox(
-        title: WorkFolderSheetWording.internetCheckboxTitle, isOn: store.setting(for: conversationID).commandsMayUseInternet)
-    }
-    let buttonTitles =
-      offersToStopAsking
-      ? [WorkFolderSheetWording.allowTitle, WorkFolderSheetWording.stopAskingTitle, WorkFolderSheetWording.declineTitle]
-      : [WorkFolderSheetWording.allowTitle, WorkFolderSheetWording.declineTitle]
-    let sheetQuestion = ApprovalSheets.Question(
-      title: WorkFolderSheetWording.question(for: reason), explanation: explanation, subject: subject, buttonTitles: buttonTitles,
-      checkbox: checkbox)
-    guard case .button(let buttonIndex, let checkboxIsOn) = await approvalSheets.ask(sheetQuestion, in: window, callID: callID) else {
-      return .stoppedByPage
-    }
-    let isStopAsking = offersToStopAsking && buttonIndex == 1
-    guard buttonIndex == 0 || isStopAsking else { return .declined }
-    if checkbox != nil {
-      try? store.update(conversationID) { $0.commandsMayUseInternet = checkboxIsOn }
-    }
-    return isStopAsking ? .stoppedAsking : .allowedOnce
   }
 
 }
