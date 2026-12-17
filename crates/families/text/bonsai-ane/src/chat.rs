@@ -192,6 +192,8 @@ impl ModelGenerationProcessor for BonsaiAneGenerationProcessor {
             max_input_tokens: context_window.saturating_sub(1),
             max_output_tokens: self.request_limits.max_output_tokens,
             context_window,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
         };
         WorkerEvent::Ready {
             model_id: self.model_id.clone(),

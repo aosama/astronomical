@@ -120,23 +120,25 @@ fn openai_model_from_ready_worker_capabilities(
             ready_model_capabilities,
         );
     };
-    OpenAiModel::from_parts(OpenAiModelParts {
+    let reasoning_efforts = chat_capabilities
+        .reasoning_efforts
+        .iter()
+        .map(|effort| effort.as_str().to_owned())
+        .collect();
+    let default_reasoning_effort = chat_capabilities
+        .default_reasoning_effort
+        .map(|effort| effort.as_str().to_owned());
+    build_chat_openai_model(ChatOpenAiModelProjection {
         model_id: ready_model_id,
         created: model_advertisement_created_at_unix_seconds,
-        owned_by: ASTRONOMICAL_MODEL_OWNER.to_owned(),
         context_window: chat_capabilities.context_window,
         max_input_tokens: chat_capabilities.max_input_tokens,
         max_output_tokens: chat_capabilities.max_output_tokens,
-        input_modalities: input_modalities_for_model(chat_capabilities.has_vision),
-        output_modalities: vec![TEXT_OUTPUT_MODALITY.to_owned()],
-        supports_streaming: true,
+        has_vision: chat_capabilities.has_vision,
         supports_reasoning: chat_capabilities.supports_reasoning,
-        reasoning_format: reasoning_format_for_model(chat_capabilities.supports_reasoning),
+        reasoning_efforts,
+        default_reasoning_effort,
         supports_tool_calls: chat_capabilities.supports_tool_calls,
-        tool_call_format: tool_call_format_for_model(chat_capabilities.supports_tool_calls),
-        supported_endpoints: supported_generation_endpoint_paths(),
-        supports_structured_outputs: true,
-        structured_output_enforcement: Some(STRUCTURED_OUTPUT_ENFORCEMENT_LOGITS_MASK.to_owned()),
     })
 }
 
@@ -314,28 +316,68 @@ fn openai_decision_model(
     })
 }
 
+struct ChatOpenAiModelProjection {
+    model_id: String,
+    created: u64,
+    context_window: u32,
+    max_input_tokens: u32,
+    max_output_tokens: u32,
+    has_vision: bool,
+    supports_reasoning: bool,
+    reasoning_efforts: Vec<String>,
+    default_reasoning_effort: Option<String>,
+    supports_tool_calls: bool,
+}
+
+fn build_chat_openai_model(
+    projection: ChatOpenAiModelProjection,
+) -> Result<OpenAiModel, OpenAiModelValidationError> {
+    OpenAiModel::from_parts(OpenAiModelParts {
+        model_id: projection.model_id,
+        created: projection.created,
+        owned_by: ASTRONOMICAL_MODEL_OWNER.to_owned(),
+        context_window: projection.context_window,
+        max_input_tokens: projection.max_input_tokens,
+        max_output_tokens: projection.max_output_tokens,
+        input_modalities: input_modalities_for_model(projection.has_vision),
+        output_modalities: vec![TEXT_OUTPUT_MODALITY.to_owned()],
+        supports_streaming: true,
+        supports_reasoning: projection.supports_reasoning,
+        reasoning_format: reasoning_format_for_model(projection.supports_reasoning),
+        reasoning_efforts: projection.reasoning_efforts,
+        default_reasoning_effort: projection.default_reasoning_effort,
+        supports_tool_calls: projection.supports_tool_calls,
+        tool_call_format: tool_call_format_for_model(projection.supports_tool_calls),
+        supported_endpoints: supported_generation_endpoint_paths(),
+        supports_structured_outputs: true,
+        structured_output_enforcement: Some(STRUCTURED_OUTPUT_ENFORCEMENT_LOGITS_MASK.to_owned()),
+    })
+}
+
 fn openai_model_from_discovered_chat_model(
     discovered_model: &DiscoveredModel,
     capabilities: &config::ChatModelCapabilities,
     model_advertisement_created_at_unix_seconds: u64,
 ) -> Result<OpenAiModel, OpenAiModelValidationError> {
-    OpenAiModel::from_parts(OpenAiModelParts {
+    let reasoning_efforts = capabilities
+        .reasoning_efforts
+        .iter()
+        .map(|effort| effort.as_str().to_owned())
+        .collect();
+    let default_reasoning_effort = capabilities
+        .default_reasoning_effort
+        .map(|effort| effort.as_str().to_owned());
+    build_chat_openai_model(ChatOpenAiModelProjection {
         model_id: discovered_model.model_id.clone(),
         created: model_advertisement_created_at_unix_seconds,
-        owned_by: ASTRONOMICAL_MODEL_OWNER.to_owned(),
         context_window: capabilities.context_window,
         max_input_tokens: capabilities.max_input_tokens,
         max_output_tokens: capabilities.max_output_tokens,
-        input_modalities: input_modalities_for_model(capabilities.supports_vision),
-        output_modalities: vec![TEXT_OUTPUT_MODALITY.to_owned()],
-        supports_streaming: true,
+        has_vision: capabilities.supports_vision,
         supports_reasoning: capabilities.supports_reasoning,
-        reasoning_format: reasoning_format_for_model(capabilities.supports_reasoning),
+        reasoning_efforts,
+        default_reasoning_effort,
         supports_tool_calls: capabilities.supports_tool_calls,
-        tool_call_format: tool_call_format_for_model(capabilities.supports_tool_calls),
-        supported_endpoints: supported_generation_endpoint_paths(),
-        supports_structured_outputs: true,
-        structured_output_enforcement: Some(STRUCTURED_OUTPUT_ENFORCEMENT_LOGITS_MASK.to_owned()),
     })
 }
 

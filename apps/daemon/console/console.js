@@ -343,12 +343,12 @@ async function pollModels() {
     try {
         const response = await fetch(MODELS_URL);
         if (!response.ok) { return; }
-        const data = await response.json();
-        const models = data.data || [];
+        const modelsResponse = await response.json();
+        const models = modelsResponse.data || [];
         const selectedModel = selectAdvertisedModel(models, selectedModelId);
         renderConnectionMaterial({
             consoleOrigin: connectionConsoleOrigin(),
-            modelIdentifiers: connectionModelIdentifiers(data),
+            modelsResponse,
             selectedModelIdentifier: selectedModel ? selectedModel.id : ""
         });
         if (selectedModel) {

@@ -210,13 +210,10 @@ async fn should_send_a_large_chat_command_as_one_bounded_frame() {
         tools: Vec::new(),
         tool_choice: ChatToolChoice::None,
         settings: ChatGenerationSettings {
-            max_output_tokens: 128,
             temperature_thousandths: Some(600),
             top_p_thousandths: Some(950),
-            repetition_penalty_thousandths: None,
             seed: Some(7),
-            thinking_budget: None,
-            reasoning_effort: None,
+            ..ChatGenerationSettings::with_max_output_tokens(128)
         },
         structured_generation: None,
     });
@@ -261,13 +258,10 @@ async fn should_round_trip_a_fifty_thousand_word_command_without_material_delay(
         tools: Vec::new(),
         tool_choice: ChatToolChoice::None,
         settings: ChatGenerationSettings {
-            max_output_tokens: 1,
             temperature_thousandths: Some(1_000),
             top_p_thousandths: Some(950),
-            repetition_penalty_thousandths: None,
             seed: Some(1),
-            thinking_budget: None,
-            reasoning_effort: None,
+            ..ChatGenerationSettings::with_max_output_tokens(1)
         },
         structured_generation: None,
     });

@@ -50,7 +50,7 @@ pub(crate) fn translate_openai_responses_request_parts(
         })?;
     let structured_output = request_parts.structured_output;
     let enforced_structured_generation = request_parts.enforced_structured_generation;
-    let mut chat_generation_command = ChatGenerationCommand {
+    let chat_generation_command = ChatGenerationCommand {
         request_id,
         model: request_parts.model,
         messages: chat_messages,
@@ -82,29 +82,25 @@ pub(crate) fn translate_openai_responses_request_parts(
             // in this change; the model's configured default always applies.
             repetition_penalty_thousandths: None,
             seed: None,
-            // Thinking-enabled Qwen otherwise spends max_output_tokens inside reasoning
-            // and never emits the JSON object structured output asked for.
             thinking_budget: request_parts
                 .thinking_budget
                 .map(u16::try_from)
                 .transpose()
                 .map_err(|_| OpenAiResponsesTranslationError::ThinkingBudgetTooLarge)?,
+            is_thinking_budget_effort_fallback: request_parts.is_thinking_budget_effort_fallback,
             reasoning_effort: request_parts
                 .reasoning_effort
-                .map(crate::rest::openai::chat_translation::translate_reasoning_effort),
+                .map(crate::rest::reasoning_effort::translate_reasoning_effort),
+            preserve_thinking: request_parts.preserve_thinking,
         },
-        structured_generation: crate::serving::structured_output::ipc_constraint_from_enforced(
-            enforced_structured_generation,
-        ),
+        structured_generation: None,
     };
-    crate::serving::structured_output::apply_structured_output_instruction(
-        &mut chat_generation_command.messages,
+    crate::serving::structured_output::finalize_structured_chat_command(
+        chat_generation_command,
+        enforced_structured_generation,
         structured_output.as_ref(),
-    );
-    chat_generation_command
-        .validate()
-        .map_err(OpenAiResponsesTranslationError::IpcValidation)?;
-    Ok(chat_generation_command)
+    )
+    .map_err(OpenAiResponsesTranslationError::IpcValidation)
 }
 
 #[derive(Default)]
@@ -204,27 +200,12 @@ fn translate_thousandths(
     sampling_parameter: Option<f32>,
     parameter_name: &'static str,
 ) -> Result<Option<u16>, OpenAiResponsesTranslationError> {
-    let Some(sampling_parameter) = sampling_parameter else {
-        return Ok(None);
-    };
-    let scaled_sampling_parameter = sampling_parameter * 1_000.0;
-    let rounded_sampling_parameter = scaled_sampling_parameter.round();
-    if (scaled_sampling_parameter - rounded_sampling_parameter).abs() > 0.000_1 {
-        return Err(
-            OpenAiResponsesTranslationError::SamplingPrecisionUnsupported {
-                parameter_name,
-                requested_value: sampling_parameter,
-            },
-        );
-    }
-    u16::try_from(rounded_sampling_parameter as u32)
-        .map(Some)
-        .map_err(
-            |_| OpenAiResponsesTranslationError::SamplingPrecisionUnsupported {
-                parameter_name,
-                requested_value: sampling_parameter,
-            },
-        )
+    crate::rest::reasoning_effort::translate_sampling_thousandths(sampling_parameter).map_err(
+        |requested_value| OpenAiResponsesTranslationError::SamplingPrecisionUnsupported {
+            parameter_name,
+            requested_value,
+        },
+    )
 }
 
 #[derive(Debug, Error)]

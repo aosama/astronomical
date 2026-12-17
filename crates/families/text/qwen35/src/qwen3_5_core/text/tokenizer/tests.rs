@@ -112,13 +112,10 @@ fn should_prepare_a_zero_budget_chat_to_generate_outside_the_thinking_block() {
         tools: Vec::new(),
         tool_choice: ChatToolChoice::None,
         settings: ChatGenerationSettings {
-            max_output_tokens: 8,
             temperature_thousandths: Some(1_000),
             top_p_thousandths: Some(950),
-            repetition_penalty_thousandths: None,
-            seed: None,
             thinking_budget: Some(0),
-            reasoning_effort: None,
+            ..ChatGenerationSettings::with_max_output_tokens(8)
         },
         structured_generation: None,
     };
@@ -250,13 +247,8 @@ fn thinking_budget_probe_command(
         tools: Vec::new(),
         tool_choice: ChatToolChoice::None,
         settings: ChatGenerationSettings {
-            max_output_tokens,
-            temperature_thousandths: None,
-            top_p_thousandths: None,
-            repetition_penalty_thousandths: None,
-            seed: None,
             thinking_budget,
-            reasoning_effort: None,
+            ..ChatGenerationSettings::with_max_output_tokens(max_output_tokens)
         },
         structured_generation: None,
     }
@@ -309,8 +301,13 @@ fn should_keep_a_thinking_allowance_that_fits_the_output_budget() {
     let chat_generation_command = thinking_budget_probe_command(Some(8), 100);
 
     assert_eq!(
-        validate_thinking_budget_against_output_reservation(&chat_generation_command, true, 3)
-            .expect("a fitting allowance should pass"),
+        validate_thinking_budget_against_output_reservation(
+            &chat_generation_command,
+            true,
+            false,
+            3
+        )
+        .expect("a fitting allowance should pass"),
         Some(8)
     );
 }
@@ -322,8 +319,13 @@ fn should_accept_an_output_budget_exactly_at_the_thinking_reservation_boundary()
     let chat_generation_command = thinking_budget_probe_command(Some(8), 12);
 
     assert_eq!(
-        validate_thinking_budget_against_output_reservation(&chat_generation_command, true, 3)
-            .expect("the exact reservation boundary should pass"),
+        validate_thinking_budget_against_output_reservation(
+            &chat_generation_command,
+            true,
+            false,
+            3
+        )
+        .expect("the exact reservation boundary should pass"),
         Some(8)
     );
 }
@@ -335,9 +337,13 @@ fn should_reject_an_output_budget_below_the_thinking_transition_reservation() {
     // the complete transition plus one visible token: 11 > 5.
     let chat_generation_command = thinking_budget_probe_command(Some(8), 5);
 
-    let tokenizer_error =
-        validate_thinking_budget_against_output_reservation(&chat_generation_command, true, 10)
-            .expect_err("an output budget below the reservation should be rejected");
+    let tokenizer_error = validate_thinking_budget_against_output_reservation(
+        &chat_generation_command,
+        true,
+        false,
+        10,
+    )
+    .expect_err("an output budget below the reservation should be rejected");
 
     assert!(matches!(
         tokenizer_error,
@@ -356,8 +362,13 @@ fn should_clamp_an_oversized_thinking_allowance_to_fit_the_output_budget() {
     let chat_generation_command = thinking_budget_probe_command(Some(64), 8);
 
     assert_eq!(
-        validate_thinking_budget_against_output_reservation(&chat_generation_command, true, 3)
-            .expect("the clamped allowance should pass"),
+        validate_thinking_budget_against_output_reservation(
+            &chat_generation_command,
+            true,
+            false,
+            3
+        )
+        .expect("the clamped allowance should pass"),
         Some(4)
     );
 }
@@ -367,8 +378,59 @@ fn should_resolve_no_thinking_allowance_when_thinking_is_disabled() {
     let chat_generation_command = thinking_budget_probe_command(Some(8), 8);
 
     assert_eq!(
-        validate_thinking_budget_against_output_reservation(&chat_generation_command, false, 3)
-            .expect("a disabled allowance should pass"),
+        validate_thinking_budget_against_output_reservation(
+            &chat_generation_command,
+            false,
+            false,
+            3
+        )
+        .expect("a disabled allowance should pass"),
         None
     );
+}
+
+#[test]
+fn should_skip_effort_fallback_budget_for_native_qwen4_efforts_while_honoring_explicit_budgets() {
+    let mut fallback_command = thinking_budget_probe_command(Some(16_384), 32_768);
+    fallback_command.settings.is_thinking_budget_effort_fallback = true;
+    fallback_command.settings.reasoning_effort = Some(ipc_protocol::ReasoningEffort::Xhigh);
+
+    assert_eq!(
+        validate_thinking_budget_against_output_reservation(&fallback_command, true, true, 3)
+            .expect("native Qwen4 effort fallback should leave allowance unbounded"),
+        None
+    );
+    assert_eq!(
+        validate_thinking_budget_against_output_reservation(&fallback_command, true, false, 3)
+            .expect("non-native Qwen3.5 should still enforce the fallback cap"),
+        Some(16_384)
+    );
+
+    let mut explicit_command = thinking_budget_probe_command(Some(4_096), 32_768);
+    explicit_command.settings.is_thinking_budget_effort_fallback = false;
+    explicit_command.settings.reasoning_effort = Some(ipc_protocol::ReasoningEffort::High);
+    assert_eq!(
+        validate_thinking_budget_against_output_reservation(&explicit_command, true, true, 3)
+            .expect("explicit numeric budget should still be enforced on Qwen4"),
+        Some(4_096)
+    );
+
+    // Boundary: a tiny max_output_tokens below the transition reservation still
+    // succeeds for a Qwen4 fallback effort (no forced transition applies),
+    // whereas an explicit numeric budget rejects with ThinkingBudgetOutputReservation.
+    let mut tiny_fallback = thinking_budget_probe_command(Some(2_048), 5);
+    tiny_fallback.settings.is_thinking_budget_effort_fallback = true;
+    tiny_fallback.settings.reasoning_effort = Some(ipc_protocol::ReasoningEffort::Low);
+    assert_eq!(
+        validate_thinking_budget_against_output_reservation(&tiny_fallback, true, true, 10)
+            .expect("native Qwen4 fallback effort does not reserve transition tokens"),
+        None
+    );
+
+    let mut tiny_explicit = thinking_budget_probe_command(Some(2_048), 5);
+    tiny_explicit.settings.is_thinking_budget_effort_fallback = false;
+    assert!(matches!(
+        validate_thinking_budget_against_output_reservation(&tiny_explicit, true, true, 10),
+        Err(Qwen3_5TokenizerError::ThinkingBudgetOutputReservation { .. })
+    ));
 }

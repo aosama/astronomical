@@ -424,6 +424,8 @@ fn warmup_generation_command(
             thinking_budget: (astro_ssd_prompt_cache_warmup_case.maximum_output_tokens > 1)
                 .then_some(256),
             reasoning_effort: None,
+            is_thinking_budget_effort_fallback: false,
+            preserve_thinking: true,
         },
         structured_generation: None,
     }

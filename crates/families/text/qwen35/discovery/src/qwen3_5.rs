@@ -1,10 +1,23 @@
-//! Family-owned shallow discovery rules for executable Qwen3.5 artifacts.
+//! Family-owned shallow discovery rules for executable Qwen3.5 and Qwen4 artifacts.
 
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use model_discovery::ModelFamily;
+use model_discovery::{ModelFamily, ReasoningEffort};
+
+/// Formal reasoning-effort levels post-trained into Qwen4 MoE (`qwen4_moe`)
+/// checkpoints (`encoding_qwen4.py`), ordered ascending for UI/TUI cycling.
+pub const QWEN4_MOE_REASONING_EFFORTS: [ReasoningEffort; 4] = [
+    ReasoningEffort::Off,
+    ReasoningEffort::Low,
+    ReasoningEffort::High,
+    ReasoningEffort::Xhigh,
+];
+
+/// Native default reasoning effort for Qwen4 MoE checkpoints when a request
+/// omits `reasoning_effort`.
+pub const QWEN4_MOE_DEFAULT_REASONING_EFFORT: ReasoningEffort = ReasoningEffort::High;
 
 /// Lowest context window disk discovery and download preflight accept: one token for the prompt
 /// and one for the completion. Anything smaller cannot serve a single user turn.
@@ -18,6 +31,8 @@ pub(super) struct Qwen3_5DiscoveredModelMetadata {
     pub has_vision: bool,
     pub supports_reasoning: bool,
     pub supports_tool_calls: bool,
+    pub reasoning_efforts: Vec<ReasoningEffort>,
+    pub default_reasoning_effort: Option<ReasoningEffort>,
     pub model_size_bytes: u64,
 }
 
@@ -40,6 +55,38 @@ pub fn recognizes_model_type(model_type: Option<&str>) -> bool {
 pub const QWEN4_EXP_MODEL_TYPE: &str = "qwen4_exp";
 /// The `model_type` of Qwen4 MoE checkpoints (such as Qwen4-35B-A3B).
 pub const QWEN4_MOE_MODEL_TYPE: &str = "qwen4_moe";
+
+/// Returns whether `config.json` declares a Qwen4 MoE checkpoint (`qwen4_moe`)
+/// either at the top level or under `text_config`.
+#[must_use]
+pub fn is_qwen4_moe_config(config_value: &serde_json::Value) -> bool {
+    let root_model_type = config_value
+        .get("model_type")
+        .and_then(serde_json::Value::as_str);
+    let text_model_type = config_value
+        .get("text_config")
+        .and_then(|text_config| text_config.get("model_type"))
+        .and_then(serde_json::Value::as_str);
+    root_model_type == Some(QWEN4_MOE_MODEL_TYPE) || text_model_type == Some(QWEN4_MOE_MODEL_TYPE)
+}
+
+/// Returns the native reasoning-effort levels and default for `config_value`.
+///
+/// Only `qwen4_moe` checkpoints use `encoding_qwen4.py` with formal trained
+/// effort levels (`off`, `low`, `high`, `xhigh`, default `high`). `qwen4_exp`
+/// and `qwen3_5` checkpoints run under binary thinking and advertise none.
+fn native_reasoning_efforts(
+    config_value: &serde_json::Value,
+) -> (Vec<ReasoningEffort>, Option<ReasoningEffort>) {
+    if is_qwen4_moe_config(config_value) {
+        (
+            QWEN4_MOE_REASONING_EFFORTS.to_vec(),
+            Some(QWEN4_MOE_DEFAULT_REASONING_EFFORT),
+        )
+    } else {
+        (Vec::new(), None)
+    }
+}
 
 /// Whether the folder's image input is served. Both Qwen3.5 and Qwen4 checkpoints
 /// share the same vision tower architecture and serve image requests (#2918).
@@ -100,6 +147,7 @@ pub(super) fn discover_model_metadata(
     }
     let protocol_maximum_output_tokens = u32::from(u16::MAX).min(context_window - 1);
 
+    let (reasoning_efforts, default_reasoning_effort) = native_reasoning_efforts(config_value);
     Some(Qwen3_5DiscoveredModelMetadata {
         context_window,
         max_input_tokens: context_window - 1,
@@ -108,6 +156,8 @@ pub(super) fn discover_model_metadata(
         // The Qwen text processor owns both structured output contracts.
         supports_reasoning: true,
         supports_tool_calls: true,
+        reasoning_efforts,
+        default_reasoning_effort,
         model_size_bytes: measure_model_weight_payload_bytes(model_directory)?,
     })
 }
@@ -184,6 +234,7 @@ fn discover_atlas_model_metadata(
     }
     let protocol_maximum_output_tokens = u32::from(u16::MAX).min(context_window - 1);
 
+    let (reasoning_efforts, default_reasoning_effort) = native_reasoning_efforts(config_value);
     Some(Qwen3_5DiscoveredModelMetadata {
         context_window,
         max_input_tokens: context_window - 1,
@@ -191,6 +242,8 @@ fn discover_atlas_model_metadata(
         has_vision,
         supports_reasoning: true,
         supports_tool_calls: true,
+        reasoning_efforts,
+        default_reasoning_effort,
         model_size_bytes: measure_model_weight_payload_bytes(model_directory)?,
     })
 }

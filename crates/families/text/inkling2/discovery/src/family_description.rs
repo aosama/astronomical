@@ -71,6 +71,8 @@ pub fn discover_inkling2_model(model_directory: &Path, model_id: &str) -> Option
             supports_vision: INKLING2_CAPABILITIES.images && has_vision_tower(&config_value),
             supports_reasoning: INKLING2_CAPABILITIES.reasoning,
             supports_tool_calls: INKLING2_CAPABILITIES.tool_calls,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
         }),
         license: None,
         model_size_bytes: model_weight_bytes(model_directory),

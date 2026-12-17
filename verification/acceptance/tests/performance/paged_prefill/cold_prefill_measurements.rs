@@ -422,13 +422,8 @@ fn summary_generation_command(
         tools: Vec::new(),
         tool_choice: ChatToolChoice::None,
         settings: ChatGenerationSettings {
-            max_output_tokens: measurement_case.maximum_output_tokens,
-            temperature_thousandths: None,
-            top_p_thousandths: None,
-            repetition_penalty_thousandths: None,
-            seed: None,
             thinking_budget: Some(256),
-            reasoning_effort: None,
+            ..ChatGenerationSettings::with_max_output_tokens(measurement_case.maximum_output_tokens)
         },
         structured_generation: None,
     }

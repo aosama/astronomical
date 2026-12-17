@@ -38,6 +38,8 @@ async fn should_publish_the_ready_model_identity_from_the_worker_readiness_event
                         max_input_tokens: 241_664,
                         max_output_tokens: 20_480,
                         context_window: 262_144,
+                        reasoning_efforts: Vec::new(),
+                        default_reasoning_effort: None,
                     },
                     ImageGenerationCapabilities {
                         minimum_width_pixels: 64,
@@ -80,6 +82,8 @@ async fn should_preserve_a_pending_astro_ssd_prompt_cache_clear_across_model_rep
             max_input_tokens: 1_024,
             max_output_tokens: 128,
             context_window: 2_048,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
         };
         let mut previous_health_snapshot = WorkerHealthSnapshot::ready_with_model(
             "example/old-model".to_owned(),
@@ -215,6 +219,8 @@ fn should_preserve_the_completed_serving_session_but_not_a_running_reply_when_th
         max_input_tokens: 100,
         max_output_tokens: 20,
         context_window: 120,
+        reasoning_efforts: Vec::new(),
+        default_reasoning_effort: None,
     };
     let mut previous_health_snapshot = astronomical_daemon::WorkerHealthSnapshot::ready_with_model(
         "first-model".to_owned(),

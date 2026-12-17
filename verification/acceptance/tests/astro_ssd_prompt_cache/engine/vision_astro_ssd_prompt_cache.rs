@@ -251,13 +251,8 @@ fn representative_visual_request_with_optional_later_image(
                     tools: Vec::new(),
                     tool_choice: ChatToolChoice::None,
                     settings: ChatGenerationSettings {
-                        max_output_tokens: 1,
-                        temperature_thousandths: None,
-                        top_p_thousandths: None,
                         seed: Some(VISUAL_ACCEPTANCE_SAMPLING_SEED),
-                        thinking_budget: None,
-                        reasoning_effort: None,
-                        repetition_penalty_thousandths: None,
+                        ..ChatGenerationSettings::with_max_output_tokens(1)
                     },
                     structured_generation: None,
                 },

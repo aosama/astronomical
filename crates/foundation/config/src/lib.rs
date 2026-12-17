@@ -70,7 +70,7 @@ pub use model_discovery::{
     EmbeddingModelCapabilities, ImageDirectoryEvidence, ImageGenerationCapabilities,
     ModelCapabilities, ModelDiscoveryDiagnostic, ModelDiscoveryDiagnosticCode,
     ModelDiscoveryDirectoryScan, ModelDiscoveryReport, ModelFamily, ModelFamilyClassificationError,
-    ModelLicense, requestable_model_id,
+    ModelLicense, ReasoningEffort, requestable_model_id,
 };
 pub use model_discovery::{ModelFamilyDescription, ModelKind};
 pub use model_discovery::{

@@ -39,18 +39,22 @@ pub(crate) struct ThinkingControlFields {
     /// Qwen-style flat switch for the thinking channel.
     #[serde(default)]
     enable_thinking: Option<bool>,
-    /// vLLM-style template-kwarg block carrying the thinking toggle and optional
-    /// reasoning effort.
+    /// Qwen4-style switch controlling whether historical assistant reasoning
+    /// prior to the final user turn is preserved (default `true`).
+    #[serde(default)]
+    preserve_thinking: Option<bool>,
+    /// vLLM-style template-kwarg block carrying the thinking toggle, optional
+    /// reasoning effort, and optional `preserve_thinking`.
     #[serde(default)]
     chat_template_kwargs: Option<ChatTemplateKwargsRequestObject>,
 }
 
 impl ThinkingControlFields {
     /// Resolves every submitted spelling into one thinking budget, normalized
-    /// reasoning effort, and stream exclusion preference, mirroring the
-    /// output-token budget rule: several spellings are fine while they agree,
-    /// and disagreement is a caller bug that must fail loudly instead of
-    /// silently picking one.
+    /// reasoning effort, historical-thinking retention preference, and stream
+    /// exclusion preference, mirroring the output-token budget rule: several
+    /// spellings are fine while they agree, and disagreement is a caller bug
+    /// that must fail loudly instead of silently picking one.
     pub(crate) fn resolve(&self) -> Result<ThinkingControls, ThinkingControlsError> {
         ThinkingControlsInputs {
             thinking_budget: self.thinking_budget,
@@ -59,6 +63,7 @@ impl ThinkingControlFields {
             reasoning: self.reasoning.as_ref(),
             reasoning_effort: self.reasoning_effort.as_deref(),
             enable_thinking: self.enable_thinking,
+            preserve_thinking: self.preserve_thinking,
             chat_template_kwargs: self.chat_template_kwargs.as_ref(),
         }
         .resolve()

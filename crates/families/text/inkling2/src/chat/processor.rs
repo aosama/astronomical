@@ -251,6 +251,8 @@ impl ModelGenerationProcessor for Inkling2GenerationProcessor {
                 max_input_tokens: self.request_limits.context_window.saturating_sub(1),
                 max_output_tokens: self.request_limits.max_output_tokens,
                 context_window: self.request_limits.context_window,
+                reasoning_efforts: Vec::new(),
+                default_reasoning_effort: None,
             }
             .into(),
         }

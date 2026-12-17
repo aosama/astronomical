@@ -46,6 +46,10 @@ function toModelInfo(
     ...(model.supports_reasoning
       ? { compatibility: { reasoningField: "reasoning_content" } }
       : {}),
+    variants: (model.reasoning_efforts ?? []).map((effortLevel) => ({
+      id: Model.VariantID.make(effortLevel),
+      settings: { reasoningEffort: effortLevel },
+    })),
     cost: [zeroCost()],
     limit: {
       context: model.context_window,

@@ -121,6 +121,9 @@ pub struct AnthropicMessagesRequestParts {
     pub stream: bool,
     /// `Some(0)` disables thinking; `None` leaves the model default in force.
     pub thinking_budget: Option<u32>,
+    /// True when `thinking_budget` is an effort-derived fallback rather than an
+    /// explicit `budget_tokens` cap or `disabled` switch.
+    pub is_thinking_budget_effort_fallback: bool,
     /// Normalized reasoning effort preserved for models whose prompt protocol
     /// takes an effort instruction.
     pub reasoning_effort: Option<crate::ThinkingEffort>,
@@ -157,32 +160,74 @@ impl AnthropicMessagesRequest {
             });
         }
         validate_request_scalars(&self)?;
-        let (thinking_budget, reasoning_effort) =
-            resolve_thinking_controls(self.thinking.as_ref(), self.output_config.as_ref())?;
-        let is_thinking_display_omitted = resolve_thinking_display(self.thinking.as_ref())?;
-        let tool_choice = resolve_tool_choice(self.tool_choice.as_ref())?;
-        let system = self
-            .system
-            .map(AnthropicSystemPrompt::into_text)
-            .transpose()?;
-        let messages = message_parts(self.messages)?;
-        let tools = with_added_tools(tool_definition_parts(self.tools)?, &messages);
-        validate_tool_references(&messages, &tools)?;
-        Ok(AnthropicMessagesRequestParts {
-            model: self.model,
-            system,
-            messages,
-            tools,
-            tool_choice,
-            maximum_output_tokens: self.max_tokens,
-            temperature: self.temperature,
-            top_p: self.top_p,
-            stream: self.stream,
-            thinking_budget,
-            reasoning_effort,
-            is_thinking_display_omitted,
-        })
+        assemble_anthropic_messages_parts(
+            AnthropicConversationInputs {
+                model: self.model,
+                system: self.system,
+                messages: self.messages,
+                tools: self.tools,
+                tool_choice: self.tool_choice,
+                thinking: self.thinking,
+                output_config: self.output_config,
+            },
+            self.max_tokens,
+            self.temperature,
+            self.top_p,
+            self.stream,
+        )
     }
+}
+
+/// Conversation fields shared between `POST /v1/messages` and
+/// `POST /v1/messages/count_tokens`.
+pub(crate) struct AnthropicConversationInputs {
+    pub(crate) model: String,
+    pub(crate) system: Option<AnthropicSystemPrompt>,
+    pub(crate) messages: Vec<AnthropicInputMessage>,
+    pub(crate) tools: Vec<AnthropicToolDefinition>,
+    pub(crate) tool_choice: Option<AnthropicToolChoice>,
+    pub(crate) thinking: Option<AnthropicThinkingConfiguration>,
+    pub(crate) output_config: Option<AnthropicOutputConfiguration>,
+}
+
+/// Validates and assembles the shared conversation, tool, and thinking parts
+/// so Messages and `count_tokens` cannot drift.
+pub(crate) fn assemble_anthropic_messages_parts(
+    conversation: AnthropicConversationInputs,
+    maximum_output_tokens: u32,
+    temperature: Option<f32>,
+    top_p: Option<f32>,
+    stream: bool,
+) -> Result<AnthropicMessagesRequestParts, AnthropicMessagesValidationError> {
+    let (thinking_budget, is_thinking_budget_effort_fallback, reasoning_effort) =
+        resolve_thinking_controls(
+            conversation.thinking.as_ref(),
+            conversation.output_config.as_ref(),
+        )?;
+    let is_thinking_display_omitted = resolve_thinking_display(conversation.thinking.as_ref())?;
+    let tool_choice = resolve_tool_choice(conversation.tool_choice.as_ref())?;
+    let system = conversation
+        .system
+        .map(AnthropicSystemPrompt::into_text)
+        .transpose()?;
+    let messages = message_parts(conversation.messages)?;
+    let tools = with_added_tools(tool_definition_parts(conversation.tools)?, &messages);
+    validate_tool_references(&messages, &tools)?;
+    Ok(AnthropicMessagesRequestParts {
+        model: conversation.model,
+        system,
+        messages,
+        tools,
+        tool_choice,
+        maximum_output_tokens,
+        temperature,
+        top_p,
+        stream,
+        thinking_budget,
+        is_thinking_budget_effort_fallback,
+        reasoning_effort,
+        is_thinking_display_omitted,
+    })
 }
 
 pub(crate) fn tool_definition_parts(
@@ -257,27 +302,37 @@ fn validate_sampling_parameter(
     }
 }
 
-/// An explicit thinking switch wins: `disabled` is the zero budget the worker
-/// renders as a closed thinking channel, and `enabled` carries its own
-/// budget. For `adaptive` or an absent object, `output_config.effort` picks
-/// the budget through the same level table the OpenAI surfaces use, so the
-/// effort a Claude Code user selects is the effort the local model spends;
-/// with no effort either, the model's own default stays in force.
+/// An explicit thinking switch governs whether thinking is active: `disabled`
+/// closes the thinking channel with a zero budget, and `enabled` carries its
+/// own explicit numeric `budget_tokens` (rejecting a conflicting `off`/`none`
+/// `output_config.effort` while preserving any positive effort tier). For
+/// `adaptive` or an absent object, `output_config.effort` picks both the
+/// normalized effort tier and the fallback budget through the same level table
+/// the OpenAI surfaces use; with no effort either, the model's default stays in
+/// force.
 pub(crate) fn resolve_thinking_controls(
     thinking: Option<&AnthropicThinkingConfiguration>,
     output_config: Option<&AnthropicOutputConfiguration>,
-) -> Result<(Option<u32>, Option<crate::ThinkingEffort>), AnthropicMessagesValidationError> {
-    let (effort_budget, effort_level) = resolve_effort_controls(output_config)?;
+) -> Result<(Option<u32>, bool, Option<crate::ThinkingEffort>), AnthropicMessagesValidationError> {
+    let (effort_budget, is_effort_fallback, effort_level) = resolve_effort_controls(output_config)?;
     let Some(thinking) = thinking else {
-        return Ok((effort_budget, effort_level));
+        return Ok((effort_budget, is_effort_fallback, effort_level));
     };
     match (thinking.thinking_type.as_str(), thinking.budget_tokens) {
         ("enabled", Some(budget_tokens)) if budget_tokens > 0 => {
-            Ok((Some(budget_tokens), effort_level))
+            if effort_level == Some(crate::ThinkingEffort::Off) {
+                return Err(
+                    ThinkingControlsError::ThinkingDisabledWhileBudgetRequested {
+                        thinking_budget: budget_tokens,
+                    }
+                    .into(),
+                );
+            }
+            Ok((Some(budget_tokens), false, effort_level))
         }
         ("enabled", _) => Err(AnthropicMessagesValidationError::ThinkingBudgetRequired),
-        ("disabled", _) => Ok((Some(0), Some(crate::ThinkingEffort::Off))),
-        ("adaptive", _) => Ok((effort_budget, effort_level)),
+        ("disabled", _) => Ok((Some(0), false, Some(crate::ThinkingEffort::Off))),
+        ("adaptive", _) => Ok((effort_budget, is_effort_fallback, effort_level)),
         _ => Err(AnthropicMessagesValidationError::UnsupportedOption {
             option_name: "thinking.type",
         }),
@@ -286,9 +341,9 @@ pub(crate) fn resolve_thinking_controls(
 
 fn resolve_effort_controls(
     output_config: Option<&AnthropicOutputConfiguration>,
-) -> Result<(Option<u32>, Option<crate::ThinkingEffort>), AnthropicMessagesValidationError> {
+) -> Result<(Option<u32>, bool, Option<crate::ThinkingEffort>), AnthropicMessagesValidationError> {
     let Some(output_config) = output_config else {
-        return Ok((None, None));
+        return Ok((None, false, None));
     };
     if !output_config.unknown_fields.is_empty() {
         return Err(AnthropicMessagesValidationError::UnsupportedOption {
@@ -300,7 +355,11 @@ fn resolve_effort_controls(
         ..ThinkingControlsInputs::default()
     }
     .resolve()?;
-    Ok((thinking_controls.budget, thinking_controls.reasoning_effort))
+    Ok((
+        thinking_controls.budget,
+        thinking_controls.is_budget_effort_fallback,
+        thinking_controls.reasoning_effort,
+    ))
 }
 
 pub(crate) fn resolve_thinking_display(

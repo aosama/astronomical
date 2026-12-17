@@ -3,7 +3,7 @@ use serde_json::json;
 use crate::{
     AnthropicMessageParts, AnthropicMessagesRequest, AnthropicMessagesRequestParts,
     AnthropicMessagesValidationError, AnthropicToolChoiceParts, AnthropicUserSegmentParts,
-    MAX_IMAGE_PARTS_PER_REQUEST,
+    MAX_IMAGE_PARTS_PER_REQUEST, ThinkingControlsError, ThinkingEffort,
 };
 
 // A one-pixel PNG, small enough to inline and real enough to decode.
@@ -322,6 +322,8 @@ fn should_accept_the_claude_code_request_shape_and_map_effort_to_a_budget() {
     let request_parts = parts_of(claude_code_shaped_request());
 
     assert_eq!(request_parts.thinking_budget, Some(16_384));
+    assert!(request_parts.is_thinking_budget_effort_fallback);
+    assert_eq!(request_parts.reasoning_effort, Some(ThinkingEffort::High));
 }
 
 #[test]
@@ -329,7 +331,40 @@ fn should_let_disabled_thinking_override_the_effort_level() {
     let mut request_document = claude_code_shaped_request();
     request_document["thinking"] = json!({"type": "disabled"});
 
-    assert_eq!(parts_of(request_document).thinking_budget, Some(0));
+    let request_parts = parts_of(request_document);
+    assert_eq!(request_parts.thinking_budget, Some(0));
+    assert!(!request_parts.is_thinking_budget_effort_fallback);
+    assert_eq!(request_parts.reasoning_effort, Some(ThinkingEffort::Off));
+}
+
+#[test]
+fn should_keep_explicit_enabled_budget_not_marked_as_effort_fallback_and_preserve_effort() {
+    let mut request_document = minimal_request();
+    request_document["thinking"] = json!({"type": "enabled", "budget_tokens": 2048});
+    request_document["output_config"] = json!({"effort": "xhigh"});
+
+    let request_parts = parts_of(request_document);
+    assert_eq!(request_parts.thinking_budget, Some(2048));
+    assert!(!request_parts.is_thinking_budget_effort_fallback);
+    assert_eq!(request_parts.reasoning_effort, Some(ThinkingEffort::Xhigh));
+}
+
+#[test]
+fn should_reject_enabled_thinking_budget_when_output_config_effort_disables_thinking() {
+    for disabling_effort in ["off", "none"] {
+        let mut request_document = minimal_request();
+        request_document["thinking"] = json!({"type": "enabled", "budget_tokens": 2048});
+        request_document["output_config"] = json!({"effort": disabling_effort});
+
+        assert_eq!(
+            rejection_of(request_document),
+            AnthropicMessagesValidationError::ThinkingControls(
+                ThinkingControlsError::ThinkingDisabledWhileBudgetRequested {
+                    thinking_budget: 2048,
+                }
+            )
+        );
+    }
 }
 
 #[test]

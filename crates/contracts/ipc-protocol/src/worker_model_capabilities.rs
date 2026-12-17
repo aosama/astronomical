@@ -1,10 +1,15 @@
 //! What a loaded model tells the daemon it can do, and the checks that
 //! make an advertisement safe to route requests by.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{ChatModelCapabilities, ImageGenerationCapabilities, WorkerEmbeddingCapabilities};
+use crate::{
+    ChatModelCapabilities, ImageGenerationCapabilities, ReasoningEffort,
+    WorkerEmbeddingCapabilities,
+};
 
 /// What one loaded model can be asked: chat, images, embeddings, decisions or speech.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -90,7 +95,7 @@ impl WorkerModelCapabilities {
         if let Some(speech) = &self.speech {
             speech.validate()?;
         }
-        self.validate_decisions()
+        self.validate_chat_and_decisions()
     }
 
     /// Whether the model offers nothing a request could use.
@@ -100,6 +105,14 @@ impl WorkerModelCapabilities {
             && self.embeddings.is_none()
             && self.decisions.is_none()
             && self.speech.is_none()
+    }
+
+    /// Validates chat reasoning-effort metadata and the decisions surface.
+    fn validate_chat_and_decisions(&self) -> Result<(), WorkerModelCapabilitiesValidationError> {
+        if let Some(chat_capabilities) = &self.chat {
+            validate_chat_reasoning_efforts(chat_capabilities)?;
+        }
+        self.validate_decisions()
     }
 
     /// A decisions surface must be able to hold at least one question.
@@ -130,11 +143,49 @@ impl From<ChatModelCapabilities> for WorkerModelCapabilities {
     }
 }
 
+/// Native reasoning-effort levels must be consistent with `supports_reasoning`,
+/// unique, and carry a default that belongs to the advertised set.
+fn validate_chat_reasoning_efforts(
+    chat_capabilities: &ChatModelCapabilities,
+) -> Result<(), WorkerModelCapabilitiesValidationError> {
+    if chat_capabilities.reasoning_efforts.is_empty() {
+        if chat_capabilities.default_reasoning_effort.is_some() {
+            return Err(WorkerModelCapabilitiesValidationError::InvalidChatReasoningEffortDefault);
+        }
+        return Ok(());
+    }
+    if !chat_capabilities.supports_reasoning {
+        return Err(
+            WorkerModelCapabilitiesValidationError::ChatReasoningEffortsRequireReasoningSupport,
+        );
+    }
+    let mut seen_efforts = HashSet::with_capacity(chat_capabilities.reasoning_efforts.len());
+    for &effort in &chat_capabilities.reasoning_efforts {
+        if !seen_efforts.insert(effort) {
+            return Err(
+                WorkerModelCapabilitiesValidationError::DuplicateChatReasoningEffort { effort },
+            );
+        }
+    }
+    match chat_capabilities.default_reasoning_effort {
+        Some(default_effort) if seen_efforts.contains(&default_effort) => Ok(()),
+        _ => Err(WorkerModelCapabilitiesValidationError::InvalidChatReasoningEffortDefault),
+    }
+}
+
 /// A bounded semantic failure in a worker capability advertisement.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum WorkerModelCapabilitiesValidationError {
     #[error("worker model must advertise at least one capability")]
     NoCapabilities,
+    #[error("chat model cannot advertise reasoning_efforts when supports_reasoning is false")]
+    ChatReasoningEffortsRequireReasoningSupport,
+    #[error("chat model advertised duplicate reasoning_effort {effort:?}")]
+    DuplicateChatReasoningEffort { effort: ReasoningEffort },
+    #[error(
+        "chat model default_reasoning_effort must be present and listed in reasoning_efforts exactly when reasoning_efforts is non-empty"
+    )]
+    InvalidChatReasoningEffortDefault,
     #[error("embedding vector width must be positive")]
     ZeroEmbeddingVectorWidth,
     #[error("embedding context must hold at least two positions, got {actual_context_tokens}")]
@@ -167,3 +218,7 @@ pub enum WorkerModelCapabilitiesValidationError {
     #[error("a speech model must offer at least one voice, and its default among them")]
     MissingSpeechVoice,
 }
+
+#[cfg(test)]
+#[path = "worker_model_capabilities_tests.rs"]
+mod worker_model_capabilities_tests;

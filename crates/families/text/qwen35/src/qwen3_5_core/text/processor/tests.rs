@@ -169,15 +169,7 @@ fn folded_pack_processor_with_a_small_configured_window() -> super::Qwen3_5Gener
 
 fn short_chat_command(max_output_tokens: u16) -> ipc_protocol::ChatGenerationCommand {
     // Only the output budget varies; the rest is the plainest chat turn.
-    let settings = ipc_protocol::ChatGenerationSettings {
-        thinking_budget: None,
-        reasoning_effort: None,
-        seed: None,
-        max_output_tokens,
-        repetition_penalty_thousandths: None,
-        top_p_thousandths: None,
-        temperature_thousandths: None,
-    };
+    let settings = ipc_protocol::ChatGenerationSettings::with_max_output_tokens(max_output_tokens);
     ipc_protocol::ChatGenerationCommand {
         structured_generation: None,
         tool_choice: ipc_protocol::ChatToolChoice::None,

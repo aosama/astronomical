@@ -34,6 +34,7 @@
       "context_window": 131072,
       "created": 1784231803,
       "created_at": "2026-07-16T19:56:43Z",
+      "default_reasoning_effort": "high",
       "display_name": "vision-model",
       "id": "vision-model",
       "input_modalities": [
@@ -47,6 +48,12 @@
         "text"
       ],
       "owned_by": "astronomical",
+      "reasoning_efforts": [
+        "off",
+        "low",
+        "high",
+        "xhigh"
+      ],
       "reasoning_format": "openai_chat_reasoning_content_and_responses_reasoning_summary_text",
       "structured_output_enforcement": "logits_mask",
       "supported_endpoints": [

@@ -26,24 +26,53 @@ fn should_render_reasoning_effort_system_turn_and_tight_think_prefix() {
             images: Vec::new(),
         },
     ];
-    let high_segments = Qwen4PromptEncoder::encode_segments(
+    let xhigh_segments = Qwen4PromptEncoder::encode_segments(
         &messages,
         &[],
         true,
         Some(ReasoningEffort::Xhigh),
+        true,
         &[],
     )
     .expect("xhigh encodes");
     assert_eq!(
-        flatten_segments(&high_segments),
+        flatten_segments(&xhigh_segments),
         "<|im_start|>system\nReasoning effort is set to xhigh.<|im_end|>\n\
          <|im_start|>system\nYou are helpful.<|im_end|>\n\
          <|im_start|>user\nWhat is 2 + 2?<|im_end|>\n\
          <|im_start|>assistant\n<think>"
     );
 
-    let off_segments =
-        Qwen4PromptEncoder::encode_segments(&messages, &[], false, None, &[]).expect("off encodes");
+    for (effort, expected_label, expected_prefix) in [
+        (ReasoningEffort::Low, "low", "<think>"),
+        (ReasoningEffort::High, "high", "<think>"),
+        (ReasoningEffort::Off, "off", "<think></think>"),
+    ] {
+        let level_segments = Qwen4PromptEncoder::encode_segments(
+            &messages,
+            &[],
+            true,
+            Some(effort),
+            true,
+            &[],
+        )
+        .expect("effort encodes");
+        let rendered = flatten_segments(&level_segments);
+        assert!(rendered.starts_with(&format!(
+            "<|im_start|>system\nReasoning effort is set to {expected_label}.<|im_end|>\n"
+        )));
+        assert!(rendered.ends_with(&format!("<|im_start|>assistant\n{expected_prefix}")));
+    }
+
+    let off_segments = Qwen4PromptEncoder::encode_segments(
+        &messages,
+        &[],
+        false,
+        Some(ReasoningEffort::Xhigh),
+        true,
+        &[],
+    )
+    .expect("disabled thinking overrides effort to off");
     assert_eq!(
         flatten_segments(&off_segments),
         "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n\
@@ -97,7 +126,7 @@ fn should_attach_tools_to_effort_turn_and_reorder_native_tool_results() {
             content: "val_A".to_owned(),
         },
     ];
-    let segments = Qwen4PromptEncoder::encode_segments(&messages, &tools, true, None, &[])
+    let segments = Qwen4PromptEncoder::encode_segments(&messages, &tools, true, None, true, &[])
         .expect("tool conversation encodes");
     let rendered = flatten_segments(&segments);
     assert!(
@@ -122,7 +151,7 @@ fn should_keep_user_control_token_strings_in_non_special_data_segments() {
         content: injected.to_owned(),
         images: Vec::new(),
     }];
-    let segments = Qwen4PromptEncoder::encode_segments(&messages, &[], true, None, &[])
+    let segments = Qwen4PromptEncoder::encode_segments(&messages, &[], true, None, true, &[])
         .expect("injected text encodes");
     let data_segment = segments
         .iter()
@@ -134,6 +163,88 @@ fn should_keep_user_control_token_strings_in_non_special_data_segments() {
 // Negative: empty message list is refused cleanly.
 #[test]
 fn should_reject_empty_message_history() {
-    let error = Qwen4PromptEncoder::encode_segments(&[], &[], true, None, &[]);
+    let error = Qwen4PromptEncoder::encode_segments(&[], &[], true, None, true, &[]);
     assert!(matches!(error, Err(Qwen3_5PromptError::MissingMessages)));
+}
+
+// Positive & boundary: preserve_thinking=false strips assistant reasoning from
+// turns before the final user message while keeping reasoning inside the active
+// tool loop after the final user message (matching encoding_qwen4.py).
+#[test]
+fn should_strip_prior_turn_reasoning_when_preserve_thinking_is_false_while_keeping_active_loop() {
+    let messages = vec![
+        ChatMessage::User {
+            content: "First question".to_owned(),
+            images: Vec::new(),
+        },
+        ChatMessage::Assistant {
+            content: Some("First answer".to_owned()),
+            reasoning_content: Some("Old private chain of thought.".to_owned()),
+            tool_calls: Vec::new(),
+        },
+        ChatMessage::User {
+            content: "Second question".to_owned(),
+            images: Vec::new(),
+        },
+        ChatMessage::Assistant {
+            content: None,
+            reasoning_content: Some("Active tool-loop thought.".to_owned()),
+            tool_calls: vec![ChatAssistantToolCall {
+                id: "call_1".to_owned(),
+                function: ChatAssistantToolFunction {
+                    name: "lookup".to_owned(),
+                    arguments_json: r#"{"key":"A"}"#.to_owned(),
+                },
+            }],
+        },
+        ChatMessage::Tool {
+            tool_call_id: "call_1".to_owned(),
+            content: "val_A".to_owned(),
+        },
+    ];
+
+    let stripped_segments = Qwen4PromptEncoder::encode_segments(
+        &messages,
+        &[],
+        true,
+        Some(ReasoningEffort::High),
+        false,
+        &[],
+    )
+    .expect("preserve_thinking=false encodes");
+    let stripped_prompt = flatten_segments(&stripped_segments);
+    assert!(!stripped_prompt.contains("Old private chain of thought."));
+    assert!(stripped_prompt.contains("<|im_start|>assistant\n<think></think>First answer"));
+    assert!(stripped_prompt.contains("Active tool-loop thought."));
+
+    let preserved_segments = Qwen4PromptEncoder::encode_segments(
+        &messages,
+        &[],
+        true,
+        Some(ReasoningEffort::High),
+        true,
+        &[],
+    )
+    .expect("preserve_thinking=true encodes");
+    let preserved_prompt = flatten_segments(&preserved_segments);
+    assert!(preserved_prompt.contains("Old private chain of thought."));
+    assert!(preserved_prompt.contains("Active tool-loop thought."));
+
+    // Boundary: when no user turn is present, retain assistant reasoning
+    // instead of guessing a history boundary (matching encoding_qwen4.py).
+    let no_user_messages = vec![ChatMessage::Assistant {
+        content: Some("Standalone note".to_owned()),
+        reasoning_content: Some("Keep without user boundary.".to_owned()),
+        tool_calls: Vec::new(),
+    }];
+    let no_user_segments = Qwen4PromptEncoder::encode_segments(
+        &no_user_messages,
+        &[],
+        true,
+        Some(ReasoningEffort::High),
+        false,
+        &[],
+    )
+    .expect("no-user history encodes");
+    assert!(flatten_segments(&no_user_segments).contains("Keep without user boundary."));
 }

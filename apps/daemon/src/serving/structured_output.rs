@@ -4,7 +4,10 @@ use axum::{
     http::{HeaderValue, header::WARNING},
     response::Response,
 };
-use ipc_protocol::{ChatMessage, StructuredGenerationConstraint};
+use ipc_protocol::{
+    ChatGenerationCommand, ChatGenerationValidationError, ChatMessage,
+    StructuredGenerationConstraint,
+};
 use rest_contract::{EnforcedStructuredGeneration, OpenAiStructuredOutput};
 
 /// Inserts the JSON-output prompt instruction ahead of the chat messages,
@@ -75,6 +78,20 @@ pub(crate) fn apply_structured_output_instruction(
     if let Some(structured_output) = structured_output {
         insert_json_output_instruction(chat_messages, structured_output.json_output_instruction());
     }
+}
+
+/// Attaches any enforced structured-generation constraint, injects any
+/// structured-output prompt instruction, and validates the IPC command.
+pub(crate) fn finalize_structured_chat_command(
+    mut chat_generation_command: ChatGenerationCommand,
+    enforced_structured_generation: Option<EnforcedStructuredGeneration>,
+    structured_output: Option<&OpenAiStructuredOutput>,
+) -> Result<ChatGenerationCommand, ChatGenerationValidationError> {
+    chat_generation_command.structured_generation =
+        ipc_constraint_from_enforced(enforced_structured_generation);
+    apply_structured_output_instruction(&mut chat_generation_command.messages, structured_output);
+    chat_generation_command.validate()?;
+    Ok(chat_generation_command)
 }
 
 pub(crate) fn attach_unenforced_structured_output_warning(

@@ -15,5 +15,7 @@ pub(super) fn swapped_chat_capabilities(
             .saturating_sub(1),
         max_output_tokens: autoregressive_configuration.maximum_output_tokens,
         context_window: autoregressive_configuration.maximum_context_tokens,
+        reasoning_efforts: Vec::new(),
+        default_reasoning_effort: None,
     }
 }

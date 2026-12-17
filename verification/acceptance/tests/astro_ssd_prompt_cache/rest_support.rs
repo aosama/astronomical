@@ -277,13 +277,10 @@ fn prepared_chat_token_count(
                 tools: Vec::new(),
                 tool_choice: ChatToolChoice::None,
                 settings: ChatGenerationSettings {
-                    max_output_tokens: MAXIMUM_OUTPUT_TOKEN_COUNT,
                     temperature_thousandths: Some(temperature_thousandths),
                     top_p_thousandths: Some(top_p_thousandths),
-                    seed: None,
                     thinking_budget: Some(THINKING_BUDGET_TOKEN_COUNT),
-                    reasoning_effort: None,
-                    repetition_penalty_thousandths: None,
+                    ..ChatGenerationSettings::with_max_output_tokens(MAXIMUM_OUTPUT_TOKEN_COUNT)
                 },
                 structured_generation: None,
             },

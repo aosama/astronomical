@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::anthropic_model_listing::{AnthropicModelIdentity, AnthropicModelListPage};
 use serde::Serialize;
 use thiserror::Error;
@@ -29,6 +31,13 @@ pub struct OpenAiModelParts {
     pub supports_reasoning: bool,
     /// Public wire format used when reasoning is supported.
     pub reasoning_format: Option<String>,
+    /// Ordered native reasoning-effort levels trained into the model family
+    /// (for example, `["off", "low", "high", "xhigh"]`). Empty when the model
+    /// has no native effort levels.
+    pub reasoning_efforts: Vec<String>,
+    /// Native default reasoning-effort level when a request omits one; present
+    /// if and only if `reasoning_efforts` is non-empty.
+    pub default_reasoning_effort: Option<String>,
     /// Whether the model emits validated function calls.
     pub supports_tool_calls: bool,
     /// Public wire format used when function calls are supported.
@@ -94,9 +103,7 @@ impl OpenAiModelParts {
         {
             return Err(OpenAiModelValidationError::OutputModalitiesMustContainText);
         }
-        if self.supports_reasoning != self.reasoning_format.is_some() {
-            return Err(OpenAiModelValidationError::ReasoningFormatMustMatchSupport);
-        }
+        self.validate_reasoning()?;
         if self.supports_tool_calls != self.tool_call_format.is_some() {
             return Err(OpenAiModelValidationError::ToolCallFormatMustMatchSupport);
         }
@@ -107,6 +114,18 @@ impl OpenAiModelParts {
             return Err(OpenAiModelValidationError::SupportedEndpointsMustNotBeEmpty);
         }
         Ok(())
+    }
+
+    /// Validates reasoning format and native reasoning-effort metadata together.
+    fn validate_reasoning(&self) -> Result<(), OpenAiModelValidationError> {
+        if self.supports_reasoning != self.reasoning_format.is_some() {
+            return Err(OpenAiModelValidationError::ReasoningFormatMustMatchSupport);
+        }
+        validate_reasoning_efforts(
+            self.supports_reasoning,
+            &self.reasoning_efforts,
+            self.default_reasoning_effort.as_deref(),
+        )
     }
 }
 
@@ -144,6 +163,21 @@ pub enum OpenAiModelValidationError {
     /// A reasoning format must be present exactly when reasoning is supported.
     #[error("reasoning format must be present exactly when reasoning is supported")]
     ReasoningFormatMustMatchSupport,
+    /// Native reasoning-effort levels cannot be advertised without reasoning support.
+    #[error("reasoning_efforts cannot be advertised when supports_reasoning is false")]
+    ReasoningEffortsRequireReasoningSupport,
+    /// Every advertised reasoning-effort label must be non-empty.
+    #[error("reasoning_efforts entries must be non-empty")]
+    ReasoningEffortMustBeNonEmpty,
+    /// Advertised reasoning-effort labels must be unique.
+    #[error("reasoning_efforts contains duplicate entry '{reasoning_effort}'")]
+    DuplicateReasoningEffort { reasoning_effort: String },
+    /// Default reasoning effort must be present and listed in `reasoning_efforts`
+    /// exactly when `reasoning_efforts` is non-empty.
+    #[error(
+        "default_reasoning_effort must be present and listed in reasoning_efforts exactly when reasoning_efforts is non-empty"
+    )]
+    InvalidReasoningEffortDefault,
     /// A tool-call format must be present exactly when tool calling is supported.
     #[error("tool-call format must be present exactly when tool calling is supported")]
     ToolCallFormatMustMatchSupport,
@@ -247,6 +281,12 @@ pub struct OpenAiModel {
     /// Public wire format for separately emitted reasoning.
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_format: Option<String>,
+    /// Ordered native reasoning-effort levels trained into the model family.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_efforts: Option<Vec<String>>,
+    /// Native default reasoning-effort level when a request omits one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_reasoning_effort: Option<String>,
     /// Whether the worker emits complete validated function calls.
     #[serde(skip_serializing_if = "Option::is_none")]
     supports_tool_calls: Option<bool>,
@@ -259,7 +299,7 @@ pub struct OpenAiModel {
     /// Whether Chat Completions and Responses accept `response_format`.
     #[serde(skip_serializing_if = "Option::is_none")]
     supports_structured_outputs: Option<bool>,
-    /// How structured output is enforced (`none` until sample-time grammar exists).
+    /// How structured output is enforced when supported (for example, `logits_mask`).
     #[serde(skip_serializing_if = "Option::is_none")]
     structured_output_enforcement: Option<String>,
     /// What a speech model offers; absent for every other kind of model.
@@ -296,6 +336,9 @@ impl OpenAiModel {
             supports_streaming: Some(model_parts.supports_streaming),
             supports_reasoning: Some(model_parts.supports_reasoning),
             reasoning_format: model_parts.reasoning_format,
+            reasoning_efforts: (!model_parts.reasoning_efforts.is_empty())
+                .then_some(model_parts.reasoning_efforts),
+            default_reasoning_effort: model_parts.default_reasoning_effort,
             supports_tool_calls: Some(model_parts.supports_tool_calls),
             tool_call_format: model_parts.tool_call_format,
             supported_endpoints: Some(model_parts.supported_endpoints),
@@ -345,6 +388,8 @@ impl OpenAiModel {
             supports_streaming: Some(false),
             supports_reasoning: Some(false),
             reasoning_format: None,
+            reasoning_efforts: None,
+            default_reasoning_effort: None,
             supports_tool_calls: Some(false),
             tool_call_format: None,
             supported_endpoints: Some(image_model_parts.supported_endpoints),
@@ -383,6 +428,8 @@ impl OpenAiModel {
             supports_streaming: Some(false),
             supports_reasoning: Some(false),
             reasoning_format: None,
+            reasoning_efforts: None,
+            default_reasoning_effort: None,
             supports_tool_calls: Some(false),
             tool_call_format: None,
             supported_endpoints: Some(vec!["/v1/embeddings".to_owned()]),
@@ -419,6 +466,8 @@ impl OpenAiModel {
             supports_streaming: Some(false),
             supports_reasoning: Some(false),
             reasoning_format: None,
+            reasoning_efforts: None,
+            default_reasoning_effort: None,
             supports_tool_calls: Some(false),
             tool_call_format: None,
             supported_endpoints: Some(vec![SYSTEM_ONE_ENDPOINT_PATH.to_owned()]),
@@ -459,6 +508,8 @@ impl OpenAiModel {
             supports_streaming: Some(false),
             supports_reasoning: Some(false),
             reasoning_format: None,
+            reasoning_efforts: None,
+            default_reasoning_effort: None,
             supports_tool_calls: Some(false),
             tool_call_format: None,
             supported_endpoints: Some(vec![AUDIO_SPEECH_ENDPOINT_PATH.to_owned()]),
@@ -473,6 +524,39 @@ impl OpenAiModel {
             }),
             anthropic_identity,
         })
+    }
+}
+
+/// Validates that advertised native reasoning-effort levels are non-empty,
+/// unique, paired with reasoning support, and carry a default within the set.
+fn validate_reasoning_efforts(
+    supports_reasoning: bool,
+    reasoning_efforts: &[String],
+    default_reasoning_effort: Option<&str>,
+) -> Result<(), OpenAiModelValidationError> {
+    if reasoning_efforts.is_empty() {
+        if default_reasoning_effort.is_some() {
+            return Err(OpenAiModelValidationError::InvalidReasoningEffortDefault);
+        }
+        return Ok(());
+    }
+    if !supports_reasoning {
+        return Err(OpenAiModelValidationError::ReasoningEffortsRequireReasoningSupport);
+    }
+    let mut seen_efforts = HashSet::with_capacity(reasoning_efforts.len());
+    for reasoning_effort in reasoning_efforts {
+        if reasoning_effort.trim().is_empty() {
+            return Err(OpenAiModelValidationError::ReasoningEffortMustBeNonEmpty);
+        }
+        if !seen_efforts.insert(reasoning_effort.as_str()) {
+            return Err(OpenAiModelValidationError::DuplicateReasoningEffort {
+                reasoning_effort: reasoning_effort.clone(),
+            });
+        }
+    }
+    match default_reasoning_effort {
+        Some(default_effort) if seen_efforts.contains(default_effort) => Ok(()),
+        _ => Err(OpenAiModelValidationError::InvalidReasoningEffortDefault),
     }
 }
 
@@ -544,94 +628,8 @@ pub struct OpenAiEmbeddingModelParts {
     pub max_input_tokens: u32,
 }
 
-/// A standard OpenAI-compatible error response.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct OpenAiErrorResponse {
-    error: OpenAiError,
-}
-
-impl OpenAiErrorResponse {
-    /// Builds an invalid-request response with optional public field and stable code context.
-    pub fn invalid_request(
-        message: impl Into<String>,
-        parameter: Option<&str>,
-        code: Option<&str>,
-    ) -> Self {
-        Self {
-            error: OpenAiError {
-                message: message.into(),
-                error_type: "invalid_request_error",
-                param: parameter.map(str::to_owned),
-                code: code.map(str::to_owned),
-                plain_message: None,
-                next_step: None,
-            },
-        }
-    }
-
-    /// Builds a service-unavailable response when no safe worker can serve the request.
-    pub fn service_unavailable(message: impl Into<String>, code: Option<&str>) -> Self {
-        Self {
-            error: OpenAiError {
-                message: message.into(),
-                error_type: "server_error",
-                param: None,
-                code: code.map(str::to_owned),
-                plain_message: None,
-                next_step: None,
-            },
-        }
-    }
-
-    /// Builds a service-unavailable response for a rejected model load, with
-    /// the sentence and next step a person should see for that failure.
-    pub fn model_load_failed(
-        model_load_failure_reason: String,
-        plain_message: &str,
-        next_step: &str,
-    ) -> Self {
-        let mut response = Self::service_unavailable(
-            format!("the requested model could not be loaded: {model_load_failure_reason}"),
-            Some("model_load_failed"),
-        );
-        response.error.plain_message = Some(plain_message.to_owned());
-        response.error.next_step = Some(next_step.to_owned());
-        response
-    }
-
-    /// Builds a capacity response when the one-worker scheduler cannot admit another request.
-    pub fn capacity_unavailable(message: impl Into<String>) -> Self {
-        Self {
-            error: OpenAiError {
-                message: message.into(),
-                error_type: "server_error",
-                param: None,
-                code: Some("server_capacity".to_owned()),
-                plain_message: None,
-                next_step: None,
-            },
-        }
-    }
-}
-
-/// Error content nested inside an OpenAI-compatible error response.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct OpenAiError {
-    message: String,
-    #[serde(rename = "type")]
-    error_type: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    param: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    code: Option<String>,
-    /// What happened, in words for a person, when the engine knows them;
-    /// `message` keeps the engine's own detail for logs and tools.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    plain_message: Option<String>,
-    /// What the person can do about it, when the engine knows.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    next_step: Option<String>,
-}
+mod error_response;
+pub use error_response::{OpenAiError, OpenAiErrorResponse};
 
 #[cfg(test)]
 mod tests;

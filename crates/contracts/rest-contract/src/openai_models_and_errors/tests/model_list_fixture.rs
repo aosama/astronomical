@@ -29,6 +29,8 @@ fn chat_model(
     context_window: u32,
     max_input_tokens: u32,
     input_modalities: &[&str],
+    reasoning_efforts: &[&str],
+    default_reasoning_effort: Option<&str>,
 ) -> OpenAiModel {
     OpenAiModel::from_parts(OpenAiModelParts {
         model_id: model_id.to_owned(),
@@ -44,6 +46,8 @@ fn chat_model(
         reasoning_format: Some(
             "openai_chat_reasoning_content_and_responses_reasoning_summary_text".to_owned(),
         ),
+        reasoning_efforts: owned_strings(reasoning_efforts),
+        default_reasoning_effort: default_reasoning_effort.map(str::to_owned),
         supports_tool_calls: true,
         tool_call_format: Some("openai_function_call".to_owned()),
         supported_endpoints: owned_strings(&[
@@ -100,8 +104,15 @@ fn helper_models() -> Vec<OpenAiModel> {
 /// plugin's tests index them, then one model of every other kind.
 fn fixture_model_list() -> OpenAiModelList {
     let mut advertised_models = vec![
-        chat_model("text-only-model", 262_144, 196_608, &["text"]),
-        chat_model("vision-model", 131_072, 65_536, &["text", "image"]),
+        chat_model("text-only-model", 262_144, 196_608, &["text"], &[], None),
+        chat_model(
+            "vision-model",
+            131_072,
+            65_536,
+            &["text", "image"],
+            &["off", "low", "high", "xhigh"],
+            Some("high"),
+        ),
     ];
     advertised_models.extend(helper_models());
     OpenAiModelList::from_models(advertised_models)

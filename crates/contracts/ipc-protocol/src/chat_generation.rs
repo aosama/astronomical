@@ -124,16 +124,18 @@ pub enum ChatToolChoice {
     },
 }
 
-/// Normalized reasoning-effort level preserved alongside `thinking_budget` for
-/// model families (such as Qwen4) whose native prompt protocol carries an
-/// explicit reasoning-effort instruction (`off`, `low`, `high`, `xhigh`).
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReasoningEffort {
-    Off,
-    Low,
-    High,
-    Xhigh,
+pub use model_discovery::ReasoningEffort;
+
+const fn default_preserve_thinking() -> bool {
+    true
+}
+
+const fn is_false(flag: &bool) -> bool {
+    !*flag
+}
+
+const fn is_true(flag: &bool) -> bool {
+    *flag
 }
 
 /// Bounded generation settings that influence model execution.
@@ -158,9 +160,22 @@ pub struct ChatGenerationSettings {
     /// freely up to `max_output_tokens`.
     #[serde(default)]
     pub thinking_budget: Option<u16>,
+    /// Whether `thinking_budget` was synthesized solely as a fallback from an
+    /// effort level name rather than supplied explicitly as a numeric token cap
+    /// or explicit disable. Model families with native trained effort levels
+    /// (such as Qwen4 MoE) ignore fallback caps so their native effort prompt
+    /// governs reasoning depth, while binary-thinking families still enforce
+    /// the fallback cap.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_thinking_budget_effort_fallback: bool,
     /// Optional normalized reasoning-effort level requested by the caller.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// Whether historical `reasoning_content` from assistant turns prior to the
+    /// final user message is retained in the prompt (default `true`, matching
+    /// Qwen4's `preserve_thinking`).
+    #[serde(default = "default_preserve_thinking", skip_serializing_if = "is_true")]
+    pub preserve_thinking: bool,
 }
 
 impl ChatGenerationSettings {
@@ -175,7 +190,9 @@ impl ChatGenerationSettings {
             repetition_penalty_thousandths: None,
             seed: None,
             thinking_budget: None,
+            is_thinking_budget_effort_fallback: false,
             reasoning_effort: None,
+            preserve_thinking: true,
         }
     }
 }
@@ -223,9 +240,16 @@ pub struct ChatModelCapabilities {
     /// Independent per-request output-token ceiling. The prompt must leave enough
     /// context positions for the selected output budget.
     pub max_output_tokens: u32,
-    /// Total prompt plus generation position capacity of the loaded model
-    /// (Qwen3.5-MoE `max_position_embeddings`).
+    /// Total prompt plus generation position capacity of the loaded model.
     pub context_window: u32,
+    /// Ordered native reasoning-effort levels trained into this checkpoint.
+    /// Empty for models without native effort levels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_efforts: Vec<ReasoningEffort>,
+    /// Native default reasoning-effort level when a request omits one; present
+    /// if and only if `reasoning_efforts` is non-empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_reasoning_effort: Option<ReasoningEffort>,
 }
 
 /// One ordered output emitted while structured chat generation is active.

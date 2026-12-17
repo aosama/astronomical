@@ -84,13 +84,8 @@ fn presence_with_penalty(repetition_penalty_present: bool) -> RequestGenerationS
 
 fn settings_with_penalty(repetition_penalty_thousandths: Option<u16>) -> ChatGenerationSettings {
     ChatGenerationSettings {
-        max_output_tokens: 256,
-        temperature_thousandths: None,
-        top_p_thousandths: None,
         repetition_penalty_thousandths,
-        seed: None,
-        thinking_budget: None,
-        reasoning_effort: None,
+        ..ChatGenerationSettings::with_max_output_tokens(256)
     }
 }
 

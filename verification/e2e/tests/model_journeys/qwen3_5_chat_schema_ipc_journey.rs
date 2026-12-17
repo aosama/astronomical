@@ -348,13 +348,8 @@ async fn connect_and_send_schema_chat_request(
                 images: Vec::new(),
             }],
             settings: ChatGenerationSettings {
-                max_output_tokens: MAXIMUM_OUTPUT_TOKEN_COUNT as u16,
-                temperature_thousandths: None,
-                top_p_thousandths: None,
-                repetition_penalty_thousandths: None,
-                seed: None,
                 thinking_budget: Some(THINKING_TOKEN_BUDGET as u16),
-                reasoning_effort: None,
+                ..ChatGenerationSettings::with_max_output_tokens(MAXIMUM_OUTPUT_TOKEN_COUNT as u16)
             },
             schema_json: Some(schema_json.to_owned()),
         }),

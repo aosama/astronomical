@@ -119,6 +119,8 @@ pub(crate) fn discovered_model_artifact(
             supports_vision: true,
             supports_reasoning: true,
             supports_tool_calls: true,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
         }),
         license: None,
         model_size_bytes: 0,

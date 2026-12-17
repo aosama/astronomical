@@ -198,13 +198,11 @@ fn build_vision_chat_command(png_bytes: Vec<u8>) -> ChatGenerationCommand {
         tool_choice: ChatToolChoice::Auto,
         structured_generation: None,
         settings: ChatGenerationSettings {
-            max_output_tokens: 64,
             temperature_thousandths: Some(0),
             top_p_thousandths: Some(1_000),
-            repetition_penalty_thousandths: None,
             seed: Some(42),
             thinking_budget: Some(0),
-            reasoning_effort: None,
+            ..ChatGenerationSettings::with_max_output_tokens(64)
         },
     }
 }

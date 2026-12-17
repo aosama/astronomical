@@ -10,8 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::anthropic_messages_request::{
-    message_parts, resolve_thinking_controls, resolve_thinking_display, resolve_tool_choice,
-    tool_definition_parts, validate_tool_references, with_added_tools,
+    AnthropicConversationInputs, assemble_anthropic_messages_parts,
 };
 use crate::{
     AnthropicInputMessage, AnthropicMessagesRequestParts, AnthropicMessagesValidationError,
@@ -63,31 +62,21 @@ impl AnthropicCountTokensRequest {
         if self.messages.is_empty() {
             return Err(AnthropicMessagesValidationError::EmptyMessages);
         }
-        let (thinking_budget, reasoning_effort) =
-            resolve_thinking_controls(self.thinking.as_ref(), self.output_config.as_ref())?;
-        let is_thinking_display_omitted = resolve_thinking_display(self.thinking.as_ref())?;
-        let tool_choice = resolve_tool_choice(self.tool_choice.as_ref())?;
-        let system = self
-            .system
-            .map(AnthropicSystemPrompt::into_text)
-            .transpose()?;
-        let messages = message_parts(self.messages)?;
-        let tools = with_added_tools(tool_definition_parts(self.tools)?, &messages);
-        validate_tool_references(&messages, &tools)?;
-        Ok(AnthropicMessagesRequestParts {
-            model: self.model,
-            system,
-            messages,
-            tools,
-            tool_choice,
-            maximum_output_tokens: COUNT_ONLY_OUTPUT_TOKENS,
-            temperature: None,
-            top_p: None,
-            stream: false,
-            thinking_budget,
-            reasoning_effort,
-            is_thinking_display_omitted,
-        })
+        assemble_anthropic_messages_parts(
+            AnthropicConversationInputs {
+                model: self.model,
+                system: self.system,
+                messages: self.messages,
+                tools: self.tools,
+                tool_choice: self.tool_choice,
+                thinking: self.thinking,
+                output_config: self.output_config,
+            },
+            COUNT_ONLY_OUTPUT_TOKENS,
+            None,
+            None,
+            false,
+        )
     }
 }
 

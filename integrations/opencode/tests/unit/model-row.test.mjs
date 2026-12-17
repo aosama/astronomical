@@ -30,9 +30,21 @@ describe("a well-formed wire row becomes a fully resolved chat row", () => {
       max_output_tokens: 65_535,
       input_modalities: ["text", "image"],
       supports_reasoning: true,
+      reasoning_efforts: [],
       supports_tool_calls: true,
       supported_endpoints: ["/v1/chat/completions"],
     });
+  });
+
+  it("should_parse_advertised_native_reasoning_efforts_with_matching_default", () => {
+    const parsed = parseAstronomicalModelRow(
+      row({
+        reasoning_efforts: ["off", "low", "high", "xhigh"],
+        default_reasoning_effort: "high",
+      }),
+    );
+    assert.deepEqual(parsed.reasoning_efforts, ["off", "low", "high", "xhigh"]);
+    assert.equal(Object.hasOwn(parsed, "default_reasoning_effort"), false);
   });
 
   it("trims a padded id, so a padded id cannot become a second provider key", () => {
@@ -125,6 +137,75 @@ describe("a row is rejected rather than registered on an invented value", () => 
       parseAstronomicalModelRow(row({ input_modalities: undefined }))
         .input_modalities,
       [],
+    );
+  });
+
+  it("should_reject_corrupt_or_inconsistent_reasoning_efforts", () => {
+    assert.equal(
+      parseAstronomicalModelRow(row({ reasoning_efforts: "high" })),
+      null,
+    );
+    assert.equal(
+      parseAstronomicalModelRow(row({ reasoning_efforts: [1, 2] })),
+      null,
+    );
+    assert.equal(
+      parseAstronomicalModelRow(
+        row({
+          reasoning_efforts: ["high", "  "],
+          default_reasoning_effort: "high",
+        }),
+      ),
+      null,
+    );
+    assert.equal(
+      parseAstronomicalModelRow(
+        row({
+          reasoning_efforts: ["high", " high "],
+          default_reasoning_effort: "high",
+        }),
+      ),
+      null,
+    );
+    assert.equal(
+      parseAstronomicalModelRow(
+        row({
+          supports_reasoning: false,
+          reasoning_efforts: ["off", "low", "high", "xhigh"],
+          default_reasoning_effort: "high",
+        }),
+      ),
+      null,
+    );
+    assert.equal(
+      parseAstronomicalModelRow(
+        row({
+          reasoning_efforts: ["off", "low", "high", "xhigh"],
+          default_reasoning_effort: "medium",
+        }),
+      ),
+      null,
+    );
+    assert.equal(
+      parseAstronomicalModelRow(
+        row({
+          reasoning_efforts: ["off", "low", "high", "xhigh"],
+        }),
+      ),
+      null,
+    );
+    assert.equal(
+      parseAstronomicalModelRow(row({ default_reasoning_effort: "high" })),
+      null,
+    );
+    assert.deepEqual(
+      parseAstronomicalModelRow(
+        row({
+          reasoning_efforts: [" off ", " high "],
+          default_reasoning_effort: " high ",
+        }),
+      ).reasoning_efforts,
+      ["off", "high"],
     );
   });
 });

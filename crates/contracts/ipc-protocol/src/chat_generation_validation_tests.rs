@@ -329,3 +329,81 @@ fn should_reject_a_tool_result_without_a_prior_assistant_tool_call() {
         })
     );
 }
+
+#[test]
+fn should_validate_thinking_settings_invariants_across_the_ipc_boundary() {
+    let command_with_settings = |settings: ChatGenerationSettings| ChatGenerationCommand {
+        request_id: RequestId::new(64),
+        model: "astronomical/fake-mixture-of-experts".to_owned(),
+        messages: user_messages(),
+        tools: Vec::new(),
+        tool_choice: ChatToolChoice::None,
+        settings,
+        structured_generation: None,
+    };
+
+    assert_eq!(
+        command_with_settings(ChatGenerationSettings {
+            thinking_budget: Some(16_384),
+            is_thinking_budget_effort_fallback: true,
+            reasoning_effort: Some(crate::ReasoningEffort::Xhigh),
+            ..standard_settings()
+        })
+        .validate(),
+        Ok(())
+    );
+    assert_eq!(
+        command_with_settings(ChatGenerationSettings {
+            thinking_budget: Some(0),
+            is_thinking_budget_effort_fallback: false,
+            reasoning_effort: Some(crate::ReasoningEffort::Off),
+            ..standard_settings()
+        })
+        .validate(),
+        Ok(())
+    );
+    assert_eq!(
+        command_with_settings(ChatGenerationSettings {
+            thinking_budget: Some(512),
+            is_thinking_budget_effort_fallback: false,
+            reasoning_effort: Some(crate::ReasoningEffort::Off),
+            ..standard_settings()
+        })
+        .validate(),
+        Err(ChatGenerationValidationError::ThinkingDisabledWithPositiveBudget {
+            thinking_budget: 512,
+        })
+    );
+
+    for invalid_fallback_settings in [
+        ChatGenerationSettings {
+            thinking_budget: None,
+            is_thinking_budget_effort_fallback: true,
+            reasoning_effort: Some(crate::ReasoningEffort::High),
+            ..standard_settings()
+        },
+        ChatGenerationSettings {
+            thinking_budget: Some(0),
+            is_thinking_budget_effort_fallback: true,
+            reasoning_effort: Some(crate::ReasoningEffort::High),
+            ..standard_settings()
+        },
+        ChatGenerationSettings {
+            thinking_budget: Some(2_048),
+            is_thinking_budget_effort_fallback: true,
+            reasoning_effort: None,
+            ..standard_settings()
+        },
+        ChatGenerationSettings {
+            thinking_budget: Some(0),
+            is_thinking_budget_effort_fallback: true,
+            reasoning_effort: Some(crate::ReasoningEffort::Off),
+            ..standard_settings()
+        },
+    ] {
+        assert_eq!(
+            command_with_settings(invalid_fallback_settings).validate(),
+            Err(ChatGenerationValidationError::InvalidEffortFallbackThinkingBudget)
+        );
+    }
+}

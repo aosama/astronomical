@@ -59,6 +59,8 @@ fn prism_discovered_model_artifact() -> DiscoveredModel {
             supports_vision: false,
             supports_reasoning: true,
             supports_tool_calls: true,
+            reasoning_efforts: Vec::new(),
+            default_reasoning_effort: None,
         }),
         license: Some(ModelLicense::Apache20),
         model_size_bytes: weights_bytes,

@@ -41,13 +41,11 @@ fn should_serialize_one_structured_chat_generation_command_without_rest_types() 
         }],
         tool_choice: ChatToolChoice::Auto,
         settings: ChatGenerationSettings {
-            max_output_tokens: 512,
             temperature_thousandths: Some(600),
             top_p_thousandths: Some(950),
             repetition_penalty_thousandths: Some(1_100),
             seed: Some(7),
-            thinking_budget: None,
-            reasoning_effort: None,
+            ..ChatGenerationSettings::with_max_output_tokens(512)
         },
         structured_generation: None,
     };
@@ -86,6 +84,8 @@ fn should_round_trip_ready_model_capabilities_with_vision_support() {
         max_input_tokens: 241_664,
         max_output_tokens: 20_480,
         context_window: 262_144,
+        reasoning_efforts: Vec::new(),
+        default_reasoning_effort: None,
     };
 
     let serialized_model_capabilities = serde_json::to_string(&model_capabilities)
@@ -96,6 +96,43 @@ fn should_round_trip_ready_model_capabilities_with_vision_support() {
 
     assert_eq!(deserialized_model_capabilities, model_capabilities);
     assert!(serialized_model_capabilities.contains(r#""has_vision":true"#));
+    assert!(!serialized_model_capabilities.contains("reasoning_efforts"));
+    assert!(!serialized_model_capabilities.contains("default_reasoning_effort"));
+}
+
+#[test]
+fn should_round_trip_non_default_thinking_settings_and_default_legacy_settings_json() {
+    use crate::ReasoningEffort;
+
+    let non_default_settings = ChatGenerationSettings {
+        max_output_tokens: 4_096,
+        temperature_thousandths: Some(700),
+        top_p_thousandths: Some(950),
+        repetition_penalty_thousandths: None,
+        seed: None,
+        thinking_budget: Some(16_384),
+        is_thinking_budget_effort_fallback: true,
+        reasoning_effort: Some(ReasoningEffort::Xhigh),
+        preserve_thinking: false,
+    };
+    let serialized_settings = serde_json::to_string(&non_default_settings)
+        .expect("non-default settings should serialize");
+    assert!(serialized_settings.contains(r#""is_thinking_budget_effort_fallback":true"#));
+    assert!(serialized_settings.contains(r#""reasoning_effort":"xhigh""#));
+    assert!(serialized_settings.contains(r#""preserve_thinking":false"#));
+    let deserialized_settings: ChatGenerationSettings = serde_json::from_str(&serialized_settings)
+        .expect("non-default settings should deserialize");
+    assert_eq!(deserialized_settings, non_default_settings);
+
+    let legacy_json = r#"{"max_output_tokens":512,"temperature_thousandths":null,"top_p_thousandths":null,"seed":null}"#;
+    let decoded_legacy_settings: ChatGenerationSettings = serde_json::from_str(legacy_json)
+        .expect("legacy settings JSON should decode with defaults");
+    assert!(!decoded_legacy_settings.is_thinking_budget_effort_fallback);
+    assert_eq!(decoded_legacy_settings.reasoning_effort, None);
+    assert!(decoded_legacy_settings.preserve_thinking);
+
+    let unknown_effort_json = r#"{"max_output_tokens":512,"temperature_thousandths":null,"top_p_thousandths":null,"seed":null,"reasoning_effort":"medium"}"#;
+    assert!(serde_json::from_str::<ChatGenerationSettings>(unknown_effort_json).is_err());
 }
 
 #[test]

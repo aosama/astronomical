@@ -114,6 +114,8 @@ async fn send_readiness_event(
                     max_input_tokens: 1,
                     max_output_tokens: 1,
                     context_window: 2,
+                    reasoning_efforts: Vec::new(),
+                    default_reasoning_effort: None,
                 }
                 .into(),
             })

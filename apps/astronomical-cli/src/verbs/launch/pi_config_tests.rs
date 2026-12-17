@@ -16,6 +16,7 @@ fn picture_reading_model() -> InstalledChatModel {
         max_output_tokens: Some(65_535),
         accepts_images: true,
         supports_reasoning: true,
+        reasoning_efforts: Vec::new(),
     }
 }
 

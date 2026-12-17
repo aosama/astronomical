@@ -98,6 +98,12 @@ describe("the provider definition reflects the live model list", () => {
       context: 131_072,
       output: 65_535,
     });
+    assert.deepEqual(visionModel.variants, [
+      { id: "off", settings: { reasoningEffort: "off" } },
+      { id: "low", settings: { reasoningEffort: "low" } },
+      { id: "high", settings: { reasoningEffort: "high" } },
+      { id: "xhigh", settings: { reasoningEffort: "xhigh" } },
+    ]);
   });
 
   it("should_mark_text_only_models_accurately_and_leave_non_reasoning_compatibility_unset", () => {
@@ -121,8 +127,10 @@ describe("the provider definition reflects the live model list", () => {
 
     assert.ok(textOnlyModel);
     assert.deepEqual(textOnlyModel.capabilities.input, ["text"]);
+    assert.deepEqual(textOnlyModel.variants, []);
     assert.ok(plainChatModel);
     assert.equal(plainChatModel.capabilities.tools, false);
     assert.equal(plainChatModel.compatibility, undefined);
+    assert.deepEqual(plainChatModel.variants, []);
   });
 });

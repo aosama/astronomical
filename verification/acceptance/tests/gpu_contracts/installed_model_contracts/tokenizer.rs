@@ -109,13 +109,11 @@ fn should_prepare_a_validated_structured_chat_command_for_prefill() {
         tools: Vec::new(),
         tool_choice: ChatToolChoice::None,
         settings: ChatGenerationSettings {
-            max_output_tokens: 512,
             temperature_thousandths: Some(600),
             top_p_thousandths: Some(950),
             seed: Some(7),
             thinking_budget: Some(256),
-            reasoning_effort: None,
-            repetition_penalty_thousandths: None,
+            ..ChatGenerationSettings::with_max_output_tokens(512)
         },
         structured_generation: None,
     };
@@ -177,13 +175,10 @@ fn should_prepare_image_chat_with_processed_visual_images_for_engine_prefill() {
         tools: Vec::new(),
         tool_choice: ChatToolChoice::None,
         settings: ChatGenerationSettings {
-            max_output_tokens: 8,
             temperature_thousandths: Some(1_000),
             top_p_thousandths: Some(950),
-            seed: None,
             thinking_budget: Some(0),
-            reasoning_effort: None,
-            repetition_penalty_thousandths: None,
+            ..ChatGenerationSettings::with_max_output_tokens(8)
         },
         structured_generation: None,
     };

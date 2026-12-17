@@ -3,7 +3,8 @@
 
 use ipc_protocol::{
     ChatAssistantToolCall, ChatAssistantToolFunction, ChatGenerationCommand,
-    ChatGenerationSettings, ChatMessage, ChatToolChoice, ChatToolDefinition, RequestId,
+    ChatGenerationSettings, ChatMessage, ChatToolChoice, ChatToolDefinition, ReasoningEffort,
+    RequestId,
 };
 use rest_contract::OpenAiResponsesRequest;
 
@@ -36,13 +37,9 @@ fn should_translate_string_input_into_one_user_chat_message() {
             tools: Vec::new(),
             tool_choice: ChatToolChoice::Auto,
             settings: ChatGenerationSettings {
-                max_output_tokens: 512,
                 temperature_thousandths: Some(600),
                 top_p_thousandths: Some(950),
-                repetition_penalty_thousandths: None,
-                seed: None,
-                thinking_budget: None,
-                reasoning_effort: None,
+                ..ChatGenerationSettings::with_max_output_tokens(512)
             },
             structured_generation: None,
         }
@@ -220,4 +217,60 @@ fn should_add_no_image_message_after_text_function_call_outputs() {
             "tool call_1 'Exit, pursued by a bear.'",
         ]
     );
+}
+
+#[test]
+fn should_translate_reasoning_effort_as_effort_fallback_budget() {
+    let request = serde_json::from_str::<OpenAiResponsesRequest>(
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "Solve this.",
+            "reasoning": {"effort": "xhigh"}
+        }"#,
+    )
+    .expect("the Responses request should deserialize");
+
+    let chat_generation_command =
+        crate::translate_openai_responses_request(RequestId::new(911), request)
+            .expect("the Responses request should translate");
+
+    assert_eq!(
+        chat_generation_command.settings.reasoning_effort,
+        Some(ReasoningEffort::Xhigh)
+    );
+    assert!(
+        chat_generation_command
+            .settings
+            .is_thinking_budget_effort_fallback
+    );
+    assert!(chat_generation_command.settings.thinking_budget.is_some());
+    assert!(chat_generation_command.settings.preserve_thinking);
+}
+
+#[test]
+fn should_translate_reasoning_effort_none_to_off_without_fallback_flag() {
+    let request = serde_json::from_str::<OpenAiResponsesRequest>(
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "input": "Answer briefly.",
+            "reasoning": {"effort": "none"}
+        }"#,
+    )
+    .expect("the Responses request should deserialize");
+
+    let chat_generation_command =
+        crate::translate_openai_responses_request(RequestId::new(912), request)
+            .expect("the Responses request should translate");
+
+    assert_eq!(
+        chat_generation_command.settings.reasoning_effort,
+        Some(ReasoningEffort::Off)
+    );
+    assert_eq!(chat_generation_command.settings.thinking_budget, Some(0));
+    assert!(
+        !chat_generation_command
+            .settings
+            .is_thinking_budget_effort_fallback
+    );
+    assert!(chat_generation_command.settings.preserve_thinking);
 }

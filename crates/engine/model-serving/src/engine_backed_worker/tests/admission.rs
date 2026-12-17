@@ -168,6 +168,8 @@ impl ModelGenerationProcessor for PassthroughProcessor {
                 max_input_tokens: 241_664,
                 max_output_tokens: 20_480,
                 context_window: 262_144,
+                reasoning_efforts: Vec::new(),
+                default_reasoning_effort: None,
             }
             .into(),
         }
@@ -220,6 +222,8 @@ impl ModelGenerationProcessor for FeedbackProcessor {
                 max_input_tokens: 241_664,
                 max_output_tokens: 20_480,
                 context_window: 262_144,
+                reasoning_efforts: Vec::new(),
+                default_reasoning_effort: None,
             }
             .into(),
         }

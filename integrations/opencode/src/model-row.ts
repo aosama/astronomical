@@ -15,15 +15,18 @@ import { isRecord } from "./wire-values.ts";
 // Every field the plugin reads is required and already resolved, so
 // downstream code never re-applies a fallback or invents a default. Fields the
 // app publishes but the plugin never reads (created, owned_by,
-// output_modalities, reasoning_format, tool_call_format, structured output
-// support) are deliberately absent: carrying unread wire facts invites
-// someone to act on a value nothing validated.
+// output_modalities, reasoning_format, default_reasoning_effort,
+// tool_call_format, structured output support) are deliberately absent:
+// carrying unread wire facts invites someone to act on a value nothing
+// validated. `default_reasoning_effort` is still validated against
+// `reasoning_efforts` below so malformed rows fail closed.
 export type AstronomicalModelRow = {
   readonly id: string;
   readonly context_window: number;
   readonly max_output_tokens: number;
   readonly input_modalities: readonly string[];
   readonly supports_reasoning: boolean;
+  readonly reasoning_efforts: readonly string[];
   readonly supports_tool_calls: boolean;
   readonly supported_endpoints: readonly string[];
 };
@@ -44,7 +47,17 @@ export function parseAstronomicalModelRow(
   // A corrupt supported_endpoints rejects the row, because the chat filter
   // depends on it and an empty list would silently drop a chat model.
   const supportedEndpoints = readStringArray(entry["supported_endpoints"]);
-  if (inputModalities === undefined || supportedEndpoints === undefined) {
+  const supportsReasoning = entry["supports_reasoning"] === true;
+  const reasoningEfforts = readReasoningEfforts(
+    entry["reasoning_efforts"],
+    entry["default_reasoning_effort"],
+    supportsReasoning,
+  );
+  if (
+    inputModalities === undefined ||
+    supportedEndpoints === undefined ||
+    reasoningEfforts === undefined
+  ) {
     return null;
   }
 
@@ -53,7 +66,8 @@ export function parseAstronomicalModelRow(
     context_window: contextWindow,
     max_output_tokens: maxOutputTokens,
     input_modalities: inputModalities,
-    supports_reasoning: entry["supports_reasoning"] === true,
+    supports_reasoning: supportsReasoning,
+    reasoning_efforts: reasoningEfforts,
     supports_tool_calls: entry["supports_tool_calls"] === true,
     supported_endpoints: supportedEndpoints,
   };
@@ -84,4 +98,37 @@ function readStringArray(value: unknown): readonly string[] | undefined {
     if (typeof item !== "string") return undefined;
   }
   return value as readonly string[];
+}
+
+// Absent `reasoning_efforts` means the model has no formal trained effort
+// tiers; a present value must hold unique non-empty strings paired with
+// `supports_reasoning: true` and a matching `default_reasoning_effort`.
+function readReasoningEfforts(
+  rawEfforts: unknown,
+  rawDefaultEffort: unknown,
+  supportsReasoning: boolean,
+): readonly string[] | undefined {
+  const efforts = readStringArray(rawEfforts);
+  if (efforts === undefined) return undefined;
+  if (efforts.length === 0) {
+    return rawDefaultEffort === undefined || rawDefaultEffort === null
+      ? []
+      : undefined;
+  }
+  if (!supportsReasoning) return undefined;
+  const uniqueEfforts = new Set<string>();
+  const normalizedEfforts: string[] = [];
+  for (const effort of efforts) {
+    const trimmedEffort = effort.trim();
+    if (trimmedEffort.length === 0 || uniqueEfforts.has(trimmedEffort)) {
+      return undefined;
+    }
+    uniqueEfforts.add(trimmedEffort);
+    normalizedEfforts.push(trimmedEffort);
+  }
+  const defaultEffort = readNonEmptyString(rawDefaultEffort);
+  if (defaultEffort === undefined || !uniqueEfforts.has(defaultEffort)) {
+    return undefined;
+  }
+  return normalizedEfforts;
 }

@@ -40,15 +40,18 @@ pub struct ReasoningRequestObject {
     pub summary: Option<String>,
 }
 
-/// vLLM-style template-kwarg block; thinking toggle and reasoning effort are
-/// honored here, while unknown template variables are absorbed because gateways
-/// add template-specific kwargs that are not thinking controls.
+/// vLLM-style template-kwarg block; thinking toggle, reasoning effort, and
+/// `preserve_thinking` are honored here, while unknown template variables are
+/// absorbed because gateways add template-specific kwargs that are not thinking
+/// controls.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct ChatTemplateKwargsRequestObject {
     #[serde(default)]
     pub enable_thinking: Option<bool>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub preserve_thinking: Option<bool>,
 }
 
 /// Normalized reasoning-effort level preserved alongside the numeric budget for
@@ -67,9 +70,17 @@ pub struct ThinkingControls {
     /// Worker hard budget. `Some(0)` is an explicit disable that renders the
     /// thinking channel closed; `None` leaves the model's default in force.
     pub budget: Option<u32>,
+    /// True when `budget` was synthesized purely as a fallback from an effort
+    /// level name rather than supplied explicitly as a numeric cap or disable.
+    /// Native-effort model families (Qwen4 MoE) ignore fallback caps while
+    /// binary-thinking families still enforce them.
+    pub is_budget_effort_fallback: bool,
     /// Normalized reasoning effort when the caller expressed an effort level or
     /// explicitly disabled thinking; `None` leaves the model's default in force.
     pub reasoning_effort: Option<ThinkingEffort>,
+    /// Whether historical `reasoning_content` from assistant turns prior to the
+    /// final user message is preserved (default `true`).
+    pub preserve_thinking: bool,
     /// Whether reasoning deltas must be withheld from the response stream.
     pub reasoning_excluded: bool,
 }
@@ -83,6 +94,7 @@ pub struct ThinkingControlsInputs<'a> {
     pub reasoning: Option<&'a ReasoningRequestObject>,
     pub reasoning_effort: Option<&'a str>,
     pub enable_thinking: Option<bool>,
+    pub preserve_thinking: Option<bool>,
     pub chat_template_kwargs: Option<&'a ChatTemplateKwargsRequestObject>,
 }
 
@@ -122,6 +134,7 @@ impl<'a> ThinkingControlsInputs<'a> {
             chat_template_reasoning_effort,
         )?;
         let thinking_enabled_by_flags = resolve_enable_flag_group(self, reasoning.enabled)?;
+        let preserve_thinking = resolve_preserve_thinking_group(self)?;
 
         let positive_numeric_budget =
             resolved_numeric_budget.filter(|numeric_budget| *numeric_budget > 0);
@@ -131,15 +144,18 @@ impl<'a> ThinkingControlsInputs<'a> {
             || !thinking_enabled_by_flags
             || matches!(resolved_effort, Some(ResolvedEffort::Disabled));
 
-        let (budget, reasoning_effort) = resolve_effective_budget_and_effort(
-            is_thinking_disabled,
-            positive_numeric_budget,
-            positive_level_budget,
-            level_effort,
-        )?;
+        let (budget, is_budget_effort_fallback, reasoning_effort) =
+            resolve_effective_budget_and_effort(
+                is_thinking_disabled,
+                positive_numeric_budget,
+                positive_level_budget,
+                level_effort,
+            )?;
         Ok(ThinkingControls {
             budget,
+            is_budget_effort_fallback,
             reasoning_effort,
+            preserve_thinking,
             reasoning_excluded: reasoning.exclude.unwrap_or(false),
         })
     }
@@ -160,11 +176,14 @@ fn resolve_effective_budget_and_effort(
     positive_numeric_budget: Option<u32>,
     positive_level_budget: Option<u32>,
     level_effort: Option<ThinkingEffort>,
-) -> Result<(Option<u32>, Option<ThinkingEffort>), ThinkingControlsError> {
+) -> Result<(Option<u32>, bool, Option<ThinkingEffort>), ThinkingControlsError> {
     if !is_thinking_disabled {
-        // Explicit numeric budgets beat effort-derived level budgets.
+        // Explicit numeric budgets beat effort-derived fallback budgets.
+        let is_budget_effort_fallback =
+            positive_numeric_budget.is_none() && positive_level_budget.is_some();
         return Ok((
             positive_numeric_budget.or(positive_level_budget),
+            is_budget_effort_fallback,
             level_effort,
         ));
     }
@@ -175,7 +194,31 @@ fn resolve_effective_budget_and_effort(
             ThinkingControlsError::ThinkingDisabledWhileBudgetRequested { thinking_budget },
         );
     }
-    Ok((Some(0), Some(ThinkingEffort::Off)))
+    Ok((Some(0), false, Some(ThinkingEffort::Off)))
+}
+
+fn resolve_preserve_thinking_group(
+    thinking_controls_inputs: ThinkingControlsInputs<'_>,
+) -> Result<bool, ThinkingControlsError> {
+    let chat_template_preserve_thinking = thinking_controls_inputs
+        .chat_template_kwargs
+        .and_then(|chat_template_kwargs| chat_template_kwargs.preserve_thinking);
+    match (
+        thinking_controls_inputs.preserve_thinking,
+        chat_template_preserve_thinking,
+    ) {
+        (Some(top_level_preserve_thinking), Some(chat_template_preserve_thinking))
+            if top_level_preserve_thinking != chat_template_preserve_thinking =>
+        {
+            Err(ThinkingControlsError::ConflictingPreserveThinkingFlags {
+                preserve_thinking: Some(top_level_preserve_thinking),
+                chat_template_preserve_thinking: Some(chat_template_preserve_thinking),
+            })
+        }
+        (Some(top_level_preserve_thinking), _) => Ok(top_level_preserve_thinking),
+        (None, Some(chat_template_preserve_thinking)) => Ok(chat_template_preserve_thinking),
+        (None, None) => Ok(true),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -288,9 +331,12 @@ fn resolve_enable_flag_group(
 /// Maps an effort level name to its normalized effort tier and the
 /// thinking-token budget coding agents display for that level. The budgets
 /// mirror Pi's default thinking budgets so the number an agent shows its user
-/// is the number this server enforces. `xhigh` and `max` preserve
-/// `ThinkingEffort::Xhigh` while clamping their numeric budget to `high`'s
-/// 16,384 tokens, and `off`/`none` disable the thinking channel entirely.
+/// is the number binary-thinking models enforce. Cross-gateway aliases
+/// `minimal` and `medium` normalize onto Qwen4's native `Low` and `High` tiers
+/// (while retaining distinct fallback token caps for binary-thinking models);
+/// `xhigh` and `max` preserve `ThinkingEffort::Xhigh` while clamping their
+/// fallback numeric budget to `high`'s 16,384 tokens, and `off`/`none` disable
+/// the thinking channel entirely.
 fn reasoning_effort_level(reasoning_effort: &str) -> Result<ResolvedEffort, ThinkingControlsError> {
     match reasoning_effort {
         "minimal" => Ok(ResolvedEffort::Budget {
@@ -314,8 +360,8 @@ fn reasoning_effort_level(reasoning_effort: &str) -> Result<ResolvedEffort, Thin
             effort: ThinkingEffort::Xhigh,
         }),
         "off" | "none" => Ok(ResolvedEffort::Disabled),
-        other => Err(ThinkingControlsError::UnknownReasoningEffort {
-            reasoning_effort: other.to_owned(),
+        unknown_reasoning_effort => Err(ThinkingControlsError::UnknownReasoningEffort {
+            reasoning_effort: unknown_reasoning_effort.to_owned(),
         }),
     }
 }
@@ -356,6 +402,14 @@ pub enum ThinkingControlsError {
         reasoning_enabled: Option<bool>,
         enable_thinking: Option<bool>,
         chat_template_enable_thinking: Option<bool>,
+    },
+    /// Historical thinking preservation flags were supplied and disagreed.
+    #[error(
+        "preserve_thinking flags disagree: preserve_thinking ({preserve_thinking:?}), chat_template_kwargs.preserve_thinking ({chat_template_preserve_thinking:?})"
+    )]
+    ConflictingPreserveThinkingFlags {
+        preserve_thinking: Option<bool>,
+        chat_template_preserve_thinking: Option<bool>,
     },
     /// The client disabled thinking while also requesting a positive budget.
     #[error(

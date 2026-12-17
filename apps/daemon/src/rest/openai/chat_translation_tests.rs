@@ -111,13 +111,11 @@ fn should_translate_captured_opencode_reasoning_effort_into_the_thinking_budget(
             tools: Vec::new(),
             tool_choice: ChatToolChoice::Auto,
             settings: ChatGenerationSettings {
-                max_output_tokens: 1024,
                 temperature_thousandths: Some(500),
-                top_p_thousandths: None,
-                repetition_penalty_thousandths: None,
-                seed: None,
                 thinking_budget: Some(2048),
+                is_thinking_budget_effort_fallback: true,
                 reasoning_effort: Some(ipc_protocol::ReasoningEffort::Low),
+                ..ChatGenerationSettings::with_max_output_tokens(1024)
             },
             structured_generation: None,
         }
@@ -424,13 +422,10 @@ fn expected_current_opencode_tool_result_command() -> ChatGenerationCommand {
         }],
         tool_choice: ChatToolChoice::Auto,
         settings: ChatGenerationSettings {
-            max_output_tokens: 512,
             temperature_thousandths: Some(600),
             top_p_thousandths: Some(950),
-            repetition_penalty_thousandths: None,
             seed: Some(7),
-            thinking_budget: None,
-            reasoning_effort: None,
+            ..ChatGenerationSettings::with_max_output_tokens(512)
         },
         structured_generation: None,
     }
