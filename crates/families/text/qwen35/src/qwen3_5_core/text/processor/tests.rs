@@ -4,7 +4,7 @@ use crate::qwen3_5_core::text::output_parser_error::Qwen3_5OutputParserError;
 use crate::qwen3_5_core::text::request_output::Qwen3_5RequestOutputError;
 use crate::qwen3_5_core::text::tokenizer_error::Qwen3_5TokenizerError;
 use crate::qwen3_5_core::vision::image_processor::Qwen3_5ImageProcessingError;
-use ipc_protocol::ChatGenerationFailureReason;
+use ipc_protocol::{ChatGenerationFailureReason, ReasoningEffort};
 
 use super::{
     qwen3_5_request_enables_thinking, translate_qwen3_5_preparation_error,
@@ -13,11 +13,56 @@ use super::{
 
 #[test]
 fn should_disable_thinking_for_a_zero_budget_without_removing_model_capability() {
-    assert!(!qwen3_5_request_enables_thinking(true, Some(0)));
-    assert!(qwen3_5_request_enables_thinking(true, Some(512)));
-    assert!(qwen3_5_request_enables_thinking(true, None));
-    assert!(!qwen3_5_request_enables_thinking(false, None));
-    assert!(!qwen3_5_request_enables_thinking(false, Some(512)));
+    assert!(!qwen3_5_request_enables_thinking(true, Some(0), None));
+    assert!(qwen3_5_request_enables_thinking(true, Some(512), None));
+    assert!(qwen3_5_request_enables_thinking(true, None, None));
+    assert!(!qwen3_5_request_enables_thinking(false, None, None));
+    assert!(!qwen3_5_request_enables_thinking(false, Some(512), None));
+}
+
+#[test]
+fn should_disable_thinking_when_reasoning_effort_is_off_even_without_a_thinking_budget() {
+    assert!(!qwen3_5_request_enables_thinking(
+        true,
+        None,
+        Some(ReasoningEffort::Off)
+    ));
+    assert!(!qwen3_5_request_enables_thinking(
+        false,
+        None,
+        Some(ReasoningEffort::Off)
+    ));
+    assert!(!qwen3_5_request_enables_thinking(
+        true,
+        Some(512),
+        Some(ReasoningEffort::Off)
+    ));
+    for active_effort in [
+        ReasoningEffort::Low,
+        ReasoningEffort::High,
+        ReasoningEffort::Xhigh,
+    ] {
+        assert!(qwen3_5_request_enables_thinking(
+            true,
+            None,
+            Some(active_effort)
+        ));
+        assert!(qwen3_5_request_enables_thinking(
+            true,
+            Some(512),
+            Some(active_effort)
+        ));
+        assert!(!qwen3_5_request_enables_thinking(
+            false,
+            None,
+            Some(active_effort)
+        ));
+        assert!(!qwen3_5_request_enables_thinking(
+            true,
+            Some(0),
+            Some(active_effort)
+        ));
+    }
 }
 
 #[test]
@@ -173,4 +218,33 @@ fn should_refuse_a_folded_pack_request_beyond_the_pack_range_as_a_context_overfl
             ..
         }
     ));
+}
+
+#[test]
+fn should_close_thinking_in_both_request_and_output_parser_when_ipc_reasoning_effort_is_off() {
+    use crate::model_generation_processor::ModelGenerationProcessor;
+    let processor = super::Qwen3_5GenerationProcessor::from_folded_pack_text_dialect(
+        &crate::qwen3_5_core::text::tokenizer::tests::ornith_tokenizer_json_bytes(248_056),
+        "synthetic-folded-pack",
+        248_320,
+        4_096,
+        4_096,
+        1_024,
+        true,
+        false,
+    )
+    .expect("thinking-enabled folded-pack processor should load");
+    let mut chat_command = short_chat_command(128);
+    chat_command.settings.thinking_budget = None;
+    chat_command.settings.reasoning_effort = Some(ReasoningEffort::Off);
+
+    let prepared = processor
+        .prepare_chat_generation(&chat_command)
+        .expect("ReasoningEffort::Off without a thinking budget should prepare");
+    assert!(
+        !prepared
+            .inference_request
+            .generation_starts_inside_thinking_block()
+    );
+    assert!(!prepared.request_output.enable_thinking());
 }

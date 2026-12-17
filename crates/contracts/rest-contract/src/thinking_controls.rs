@@ -1,12 +1,14 @@
-//! Unified resolution of the client spellings that control the thinking budget.
+//! Unified resolution of the client spellings that control the thinking budget
+//! and reasoning effort.
 //!
 //! Clients trained on different gateways express the same control in several
 //! shapes: the OpenAI `reasoning_effort` level and numeric budget aliases, the
 //! OpenRouter-style `reasoning` object, a flat `enable_thinking` flag, and the
 //! vLLM-style `chat_template_kwargs` block. This module is the single place
-//! that resolves every spelling into the worker's one hard thinking budget
-//! plus the stream exclusion preference, and fails loudly on any contradiction
-//! so a caller bug never silently changes how much a model thinks.
+//! that resolves every spelling into the worker's hard thinking budget,
+//! normalized `reasoning_effort`, and stream exclusion preference, and fails
+//! loudly on any contradiction so a caller bug never silently changes how much
+//! a model thinks.
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -38,13 +40,15 @@ pub struct ReasoningRequestObject {
     pub summary: Option<String>,
 }
 
-/// vLLM-style template-kwarg block; only the thinking toggle is meaningful here.
-/// Unknown template variables are absorbed: gateways add template-specific
-/// kwargs that are not thinking controls.
+/// vLLM-style template-kwarg block; thinking toggle and reasoning effort are
+/// honored here, while unknown template variables are absorbed because gateways
+/// add template-specific kwargs that are not thinking controls.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct ChatTemplateKwargsRequestObject {
     #[serde(default)]
     pub enable_thinking: Option<bool>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
 }
 
 /// Normalized reasoning-effort level preserved alongside the numeric budget for
@@ -83,13 +87,14 @@ pub struct ThinkingControlsInputs<'a> {
 }
 
 impl<'a> ThinkingControlsInputs<'a> {
-    /// Resolves all spellings into one budget plus the exclusion preference.
+    /// Resolves all spellings into one thinking budget, normalized reasoning
+    /// effort, and stream exclusion preference.
     ///
     /// Precedence: explicit numbers beat level names, and an explicit disable
-    /// (`off`/`none` level or any false flag) beats level names. Numbers
-    /// disagreeing with each other, levels disagreeing with each other, flags
-    /// disagreeing with each other, or a disable combined with a positive
-    /// budget are caller bugs that fail loudly.
+    /// (`off`/`none` level, any false flag, or numeric `0`) beats level names.
+    /// Numbers disagreeing with each other, levels disagreeing with each other,
+    /// flags disagreeing with each other, or a disable combined with a positive
+    /// explicit numeric budget are caller bugs that fail loudly.
     pub fn resolve(self) -> Result<ThinkingControls, ThinkingControlsError> {
         let reasoning = self.reasoning.unwrap_or(&ReasoningRequestObject {
             effort: None,
@@ -99,7 +104,7 @@ impl<'a> ThinkingControlsInputs<'a> {
             summary: None,
         });
 
-        let resolved_numeric = resolve_numeric_group(
+        let resolved_numeric_budget = resolve_numeric_group(
             [
                 self.thinking_budget,
                 self.thinking_token_budget,
@@ -108,20 +113,30 @@ impl<'a> ThinkingControlsInputs<'a> {
             ],
             self,
         )?;
-        let level_budget = resolve_level_group(self.reasoning_effort, reasoning.effort.as_deref())?;
+        let chat_template_reasoning_effort = self
+            .chat_template_kwargs
+            .and_then(|chat_template_kwargs| chat_template_kwargs.reasoning_effort.as_deref());
+        let resolved_effort = resolve_level_group(
+            self.reasoning_effort,
+            reasoning.effort.as_deref(),
+            chat_template_reasoning_effort,
+        )?;
         let thinking_enabled_by_flags = resolve_enable_flag_group(self, reasoning.enabled)?;
 
-        let positive_numeric_budget = resolved_numeric.filter(|numeric_budget| *numeric_budget > 0);
-        let (positive_level_budget, level_effort) = split_resolved_effort(level_budget);
-        // Explicit numbers beat level names.
-        let positive_budget = positive_numeric_budget.or(positive_level_budget);
-        // A zero budget, any false flag, or an off/none level disables thinking.
-        let disabled = matches!(resolved_numeric, Some(0))
+        let positive_numeric_budget =
+            resolved_numeric_budget.filter(|numeric_budget| *numeric_budget > 0);
+        let (positive_level_budget, level_effort) = split_resolved_effort(resolved_effort);
+        // A zero numeric budget, any false flag, or an off/none level disables thinking.
+        let is_thinking_disabled = matches!(resolved_numeric_budget, Some(0))
             || !thinking_enabled_by_flags
-            || matches!(level_budget, Some(ResolvedEffort::Disabled));
+            || matches!(resolved_effort, Some(ResolvedEffort::Disabled));
 
-        let (budget, reasoning_effort) =
-            resolve_effective_budget_and_effort(disabled, positive_budget, level_effort)?;
+        let (budget, reasoning_effort) = resolve_effective_budget_and_effort(
+            is_thinking_disabled,
+            positive_numeric_budget,
+            positive_level_budget,
+            level_effort,
+        )?;
         Ok(ThinkingControls {
             budget,
             reasoning_effort,
@@ -131,9 +146,9 @@ impl<'a> ThinkingControlsInputs<'a> {
 }
 
 fn split_resolved_effort(
-    level_budget: Option<ResolvedEffort>,
+    resolved_effort: Option<ResolvedEffort>,
 ) -> (Option<u32>, Option<ThinkingEffort>) {
-    match level_budget {
+    match resolved_effort {
         Some(ResolvedEffort::Budget { budget, effort }) => (Some(budget), Some(effort)),
         Some(ResolvedEffort::Disabled) => (None, Some(ThinkingEffort::Off)),
         None => (None, None),
@@ -141,14 +156,21 @@ fn split_resolved_effort(
 }
 
 fn resolve_effective_budget_and_effort(
-    disabled: bool,
-    positive_budget: Option<u32>,
+    is_thinking_disabled: bool,
+    positive_numeric_budget: Option<u32>,
+    positive_level_budget: Option<u32>,
     level_effort: Option<ThinkingEffort>,
 ) -> Result<(Option<u32>, Option<ThinkingEffort>), ThinkingControlsError> {
-    if !disabled {
-        return Ok((positive_budget, level_effort));
+    if !is_thinking_disabled {
+        // Explicit numeric budgets beat effort-derived level budgets.
+        return Ok((
+            positive_numeric_budget.or(positive_level_budget),
+            level_effort,
+        ));
     }
-    if let Some(thinking_budget) = positive_budget {
+    // Explicit disables beat effort level names, but conflict with an explicit
+    // positive numeric thinking budget.
+    if let Some(thinking_budget) = positive_numeric_budget {
         return Err(
             ThinkingControlsError::ThinkingDisabledWhileBudgetRequested { thinking_budget },
         );
@@ -164,79 +186,81 @@ enum ResolvedEffort {
 
 fn resolve_numeric_group(
     numeric_spellings: [Option<u32>; 4],
-    inputs: ThinkingControlsInputs<'_>,
+    thinking_controls_inputs: ThinkingControlsInputs<'_>,
 ) -> Result<Option<u32>, ThinkingControlsError> {
-    let mut resolved: Option<u32> = None;
+    let mut resolved_numeric_budget: Option<u32> = None;
     for numeric_spelling in numeric_spellings {
         let Some(numeric_spelling) = numeric_spelling else {
             continue;
         };
-        match resolved {
-            None => resolved = Some(numeric_spelling),
+        match resolved_numeric_budget {
+            None => resolved_numeric_budget = Some(numeric_spelling),
             Some(agreed_budget) if agreed_budget == numeric_spelling => {}
             Some(_) => {
                 return Err(ThinkingControlsError::ConflictingNumericThinkingBudgets {
-                    thinking_budget: inputs.thinking_budget,
-                    thinking_token_budget: inputs.thinking_token_budget,
-                    thinking_budget_tokens: inputs.thinking_budget_tokens,
-                    reasoning_max_tokens: inputs
+                    thinking_budget: thinking_controls_inputs.thinking_budget,
+                    thinking_token_budget: thinking_controls_inputs.thinking_token_budget,
+                    thinking_budget_tokens: thinking_controls_inputs.thinking_budget_tokens,
+                    reasoning_max_tokens: thinking_controls_inputs
                         .reasoning
                         .and_then(|reasoning| reasoning.max_tokens),
                 });
             }
         }
     }
-    Ok(resolved)
+    Ok(resolved_numeric_budget)
 }
 
 fn resolve_level_group(
     reasoning_effort: Option<&str>,
     reasoning_object_effort: Option<&str>,
+    chat_template_reasoning_effort: Option<&str>,
 ) -> Result<Option<ResolvedEffort>, ThinkingControlsError> {
-    let top_level_effort = reasoning_effort.map(reasoning_effort_level).transpose()?;
-    let nested_effort = reasoning_object_effort
-        .map(reasoning_effort_level)
-        .transpose()?;
-    match (top_level_effort, nested_effort) {
-        (None, None) => Ok(None),
-        (Some(top_level_effort), Some(nested_effort)) => {
-            if matches!(
-                (top_level_effort, nested_effort),
-                (
-                    ResolvedEffort::Budget { budget: actual, .. },
-                    ResolvedEffort::Budget { budget: expected, .. }
-                ) if actual != expected
-            ) {
-                return Err(ThinkingControlsError::ConflictingReasoningEfforts {
-                    reasoning_effort: reasoning_effort.map(String::from).unwrap_or_default(),
-                    reasoning_object_effort: reasoning_object_effort
-                        .map(String::from)
-                        .unwrap_or_default(),
-                });
+    let resolved_efforts = [
+        reasoning_effort.map(reasoning_effort_level).transpose()?,
+        reasoning_object_effort
+            .map(reasoning_effort_level)
+            .transpose()?,
+        chat_template_reasoning_effort
+            .map(reasoning_effort_level)
+            .transpose()?,
+    ];
+    let mut agreed_positive_effort: Option<ResolvedEffort> = None;
+    let mut has_disabled_effort = false;
+    for resolved_effort in resolved_efforts.into_iter().flatten() {
+        match resolved_effort {
+            ResolvedEffort::Disabled => has_disabled_effort = true,
+            positive_effort @ ResolvedEffort::Budget { .. } => {
+                if let Some(previous_effort) = agreed_positive_effort
+                    && previous_effort != positive_effort
+                {
+                    return Err(ThinkingControlsError::ConflictingReasoningEfforts {
+                        reasoning_effort: reasoning_effort.map(String::from),
+                        reasoning_object_effort: reasoning_object_effort.map(String::from),
+                        chat_template_reasoning_effort: chat_template_reasoning_effort
+                            .map(String::from),
+                    });
+                }
+                agreed_positive_effort = Some(positive_effort);
             }
-            // A disable in either spelling outranks a level name in the other.
-            let resolved_effort = if matches!(top_level_effort, ResolvedEffort::Disabled)
-                || matches!(nested_effort, ResolvedEffort::Disabled)
-            {
-                ResolvedEffort::Disabled
-            } else {
-                top_level_effort
-            };
-            Ok(Some(resolved_effort))
         }
-        (Some(top_level_effort), None) => Ok(Some(top_level_effort)),
-        (None, Some(nested_effort)) => Ok(Some(nested_effort)),
     }
+    // A disable in any effort spelling outranks a level name in another, after
+    // checking that no two positive level names disagree with each other.
+    if has_disabled_effort {
+        return Ok(Some(ResolvedEffort::Disabled));
+    }
+    Ok(agreed_positive_effort)
 }
 
 fn resolve_enable_flag_group(
-    inputs: ThinkingControlsInputs<'_>,
+    thinking_controls_inputs: ThinkingControlsInputs<'_>,
     reasoning_enabled: Option<bool>,
 ) -> Result<bool, ThinkingControlsError> {
     let flag_values = [
         reasoning_enabled,
-        inputs.enable_thinking,
-        inputs
+        thinking_controls_inputs.enable_thinking,
+        thinking_controls_inputs
             .chat_template_kwargs
             .and_then(|chat_template_kwargs| chat_template_kwargs.enable_thinking),
     ];
@@ -250,8 +274,8 @@ fn resolve_enable_flag_group(
         if flags_observed > 1 && flag_value != thinking_enabled {
             return Err(ThinkingControlsError::ConflictingThinkingEnableFlags {
                 reasoning_enabled,
-                enable_thinking: inputs.enable_thinking,
-                chat_template_enable_thinking: inputs
+                enable_thinking: thinking_controls_inputs.enable_thinking,
+                chat_template_enable_thinking: thinking_controls_inputs
                     .chat_template_kwargs
                     .and_then(|chat_template_kwargs| chat_template_kwargs.enable_thinking),
             });
@@ -261,11 +285,12 @@ fn resolve_enable_flag_group(
     Ok(thinking_enabled)
 }
 
-/// Maps an effort level name to the thinking-token budget coding agents
-/// display for that level. The values mirror Pi's default thinking budgets so
-/// the number an agent shows its user is the number this server enforces.
-/// `xhigh` and `max` clamp to `high`, matching the agents' own clamping, and
-/// `off`/`none` disable the thinking channel entirely.
+/// Maps an effort level name to its normalized effort tier and the
+/// thinking-token budget coding agents display for that level. The budgets
+/// mirror Pi's default thinking budgets so the number an agent shows its user
+/// is the number this server enforces. `xhigh` and `max` preserve
+/// `ThinkingEffort::Xhigh` while clamping their numeric budget to `high`'s
+/// 16,384 tokens, and `off`/`none` disable the thinking channel entirely.
 fn reasoning_effort_level(reasoning_effort: &str) -> Result<ResolvedEffort, ThinkingControlsError> {
     match reasoning_effort {
         "minimal" => Ok(ResolvedEffort::Budget {
@@ -309,13 +334,14 @@ pub enum ThinkingControlsError {
         thinking_budget_tokens: Option<u32>,
         reasoning_max_tokens: Option<u32>,
     },
-    /// Two level names mapped to different thinking budgets.
+    /// Two or more level spellings mapped to different thinking efforts or budgets.
     #[error(
-        "reasoning_effort '{reasoning_effort}' conflicts with reasoning.effort '{reasoning_object_effort}'"
+        "reasoning effort spellings disagree: reasoning_effort ({reasoning_effort:?}), reasoning.effort ({reasoning_object_effort:?}), chat_template_kwargs.reasoning_effort ({chat_template_reasoning_effort:?})"
     )]
     ConflictingReasoningEfforts {
-        reasoning_effort: String,
-        reasoning_object_effort: String,
+        reasoning_effort: Option<String>,
+        reasoning_object_effort: Option<String>,
+        chat_template_reasoning_effort: Option<String>,
     },
     /// An effort level name this server cannot enforce.
     #[error(

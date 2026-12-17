@@ -399,6 +399,48 @@ fn should_keep_resolved_thinking_controls_unchanged_beside_absorbed_fields() {
     assert!(!parts.reasoning_excluded);
 }
 
+#[test]
+fn should_resolve_and_validate_chat_template_kwargs_reasoning_effort_on_chat_completions() {
+    let xhigh_parts = parse_chat_request_parts(
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "messages": [{"role": "user", "content": "write a function"}],
+            "chat_template_kwargs": {"reasoning_effort": "xhigh"}
+        }"#,
+    );
+    assert_eq!(xhigh_parts.thinking_budget, Some(16384));
+    assert_eq!(
+        xhigh_parts.reasoning_effort,
+        Some(crate::ThinkingEffort::Xhigh)
+    );
+
+    let off_parts = parse_chat_request_parts(
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "messages": [{"role": "user", "content": "write a function"}],
+            "chat_template_kwargs": {"reasoning_effort": "off"}
+        }"#,
+    );
+    assert_eq!(off_parts.thinking_budget, Some(0));
+    assert_eq!(off_parts.reasoning_effort, Some(crate::ThinkingEffort::Off));
+
+    let conflicting_request = serde_json::from_str::<OpenAiChatCompletionRequest>(
+        r#"{
+            "model": "astronomical/fake-mixture-of-experts",
+            "messages": [{"role": "user", "content": "write a function"}],
+            "reasoning_effort": "low",
+            "chat_template_kwargs": {"reasoning_effort": "xhigh"}
+        }"#,
+    )
+    .expect("conflicting chat_template_kwargs effort should decode");
+    assert!(matches!(
+        conflicting_request.validate(),
+        Err(OpenAiChatCompletionValidationError::ThinkingControls(
+            ThinkingControlsError::ConflictingReasoningEfforts { .. }
+        ))
+    ));
+}
+
 fn parse_chat_request_parts(request_json: &str) -> OpenAiChatCompletionRequestParts {
     let chat_completion_request = serde_json::from_str::<OpenAiChatCompletionRequest>(request_json)
         .unwrap_or_else(|decode_error| panic!("request should decode: {decode_error}"));
