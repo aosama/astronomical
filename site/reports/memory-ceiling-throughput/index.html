@@ -92,7 +92,7 @@
                 <tr><th scope="row">8 GB</th><td>Read from the SSD (cold)</td><td>7.8 GB</td><td>31</td><td>47</td></tr>
               </tbody>
             </table>
-            <p>Peak model memory stayed under the limit in every row. The illustrative Observatory screenshots on the home page show an earlier single-reply capture of Ornith 1.5 35B from release 0.2.143 (28 tokens a second under 8 GB and 45 under 16 GB). One reply can differ from the next by about a fifth: on release 0.2.163, the same 24 GB Qwen 4 short-prompt run wrote 129 tokens a second.</p>
+            <p>Peak model memory stayed under the limit in every row. The Observatory screenshots on the home page are live single-reply captures of <code>Qwen4-35B-A3B-oQ4e-vision-DFLASH2</code> from release 0.2.164 under the same cold file-cache conditions: 36 tok/s mid-reply (38 tok/s finished, 90% of needed experts in RAM) under 8 GB, and 64 tok/s (93% of needed experts in RAM) under 16 GB. One reply can differ from the next by about a fifth: on release 0.2.163, the same 24 GB Qwen 4 short-prompt run wrote 129 tokens a second.</p>
           </section>
 
           <section id="method">
