@@ -16,6 +16,8 @@ export interface VoiceSettingsHost {
   chooseVoice(voiceChoice: VoiceChoice): void;
   /** Plays, or stops, a short sample in this voice. */
   previewVoice(voiceChoice: VoiceChoice): void;
+  /** Stops an active preview when the user picks a different voice or speed. */
+  stopPreview?: () => void;
   /** Calls `listener` with every speech state, for the Preview button. */
   onSpeechStateChange(listener: (speechState: SpeechState) => void): void;
   openModelsPage(): void;
@@ -25,7 +27,7 @@ const PREVIEW_LABELS: Record<SpeakPhase, string> = {
   [SpeakPhase.RESTING]: "Preview",
   [SpeakPhase.PREPARING]: "Preparing…",
   [SpeakPhase.PLAYING]: "Stop",
-  [SpeakPhase.PAUSED]: "Resume",
+  [SpeakPhase.PAUSED]: "Stop",
   [SpeakPhase.NO_VOICE]: "Preview",
   [SpeakPhase.BUSY]: "Busy, try again",
   [SpeakPhase.FAILED]: "Couldn't play",
@@ -80,11 +82,16 @@ export class SettingsVoice {
   }
 
   /** The voice the rows show: the saved choice while its model is still
-   * installed, otherwise the model the engine would pick, in its default voice. */
+   * installed (falling back to the model's default voice if the saved voice
+   * name was removed), otherwise the model the engine would pick. */
   private shownChoice(): VoiceChoice | null {
     const savedChoice = this.host.currentVoiceChoice();
-    if (savedChoice !== null && this.voiceModels.some((voiceModel) => voiceModel.id === savedChoice.voiceModelID)) {
-      return savedChoice;
+    const savedModel = savedChoice !== null ? this.voiceModels.find((voiceModel) => voiceModel.id === savedChoice.voiceModelID) : undefined;
+    if (savedChoice !== null && savedModel !== undefined) {
+      const voiceExists = savedModel.voices.length === 0 || savedModel.voices.includes(savedChoice.voiceName);
+      return voiceExists
+        ? savedChoice
+        : new VoiceChoice({ voiceModelID: savedModel.id, voiceName: savedModel.defaultVoice, speed: savedChoice.speed });
     }
     const engineModel = this.voiceModels.find((voiceModel) => voiceModel.id.toLowerCase().includes("kokoro")) ?? this.voiceModels[0];
     return engineModel !== undefined ? new VoiceChoice({ voiceModelID: engineModel.id, voiceName: engineModel.defaultVoice }) : null;
@@ -173,6 +180,9 @@ export class SettingsVoice {
    * had it, so changing a voice never drops VoiceOver. */
   private choose(voiceChoice: VoiceChoice): void {
     const focusedID = this.document.activeElement instanceof HTMLElement ? this.document.activeElement.id : "";
+    if (this.previewPhase !== SpeakPhase.RESTING) {
+      this.host.stopPreview?.();
+    }
     this.host.chooseVoice(voiceChoice);
     this.redraw();
     if (focusedID.length > 0) {

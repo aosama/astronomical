@@ -1,7 +1,16 @@
 import { COPY_CODE_ACTION } from "../Renderer";
 import type { Renderer } from "../Renderer";
-import { CANVAS_DOCUMENT_KINDS, countDocumentWords, parseDocumentKind } from "./CanvasDocument";
+import { CANVAS_DOCUMENT_KINDS, parseDocumentKind } from "./CanvasDocument";
 import type { CanvasDocument, CanvasDocumentKind } from "./CanvasDocument";
+import {
+  ICON_COPY,
+  createIconButton,
+  createTextButton,
+  fencedCodeMarkdown,
+  flashCopiedIcon,
+  flashCopiedText,
+  formatWordCount,
+} from "./DocumentPaneDom";
 import type { DocumentPaneMode, DocumentPaneSnapshot } from "./DocumentStore";
 import { DocumentSpeakButton } from "./DocumentSpeakButton";
 import type { SpeechState } from "../speech/SpeechState";
@@ -18,14 +27,12 @@ export interface DocumentPaneCallbacks {
   readonly onRename: (documentID: string, title: string) => void;
   readonly onCopyMarkdown: (markdown: string) => void;
   readonly onSpeak?: (activeDocument: CanvasDocument) => void;
+  readonly onStopSpeak?: () => void;
   readonly onExport: (title: string, renderedBody: HTMLElement, activeDocument?: CanvasDocument) => void;
   readonly onRenderArtifact?: (content: string, kind: "html" | "svg") => Promise<string>;
   readonly onOpenExternal: (address: string) => void;
   readonly onClose: () => void;
 }
-
-const COPIED_CONFIRMATION_MILLISECONDS = 1500;
-const COPY_BUTTON_LABEL = "Copy";
 
 const KIND_LABELS: Record<CanvasDocumentKind, string> = {
   markdown: "Markdown",
@@ -37,8 +44,6 @@ const KIND_LABELS: Record<CanvasDocumentKind, string> = {
 // App-owned icon paths (never model text), matching the composer's 1.6 stroke weight.
 const ICON_PLUS = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>`;
 const ICON_RELOAD = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.35-3.4M13 2.8v2.4h-2.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`;
-const ICON_COPY = `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="7.5" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M3.5 10.5H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1v.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/></svg>`;
-const ICON_CHECK = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8.4l3 3 6.6-6.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`;
 const ICON_EXPORT = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10V2.5M5.2 5.2L8 2.4l2.8 2.8M3 9.5v3a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`;
 const ICON_MORE = `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2" fill="currentColor"/><circle cx="8" cy="8" r="1.2" fill="currentColor"/><circle cx="12.5" cy="8" r="1.2" fill="currentColor"/></svg>`;
 const ICON_CLOSE = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>`;
@@ -49,63 +54,6 @@ const KIND_ICONS: Record<CanvasDocumentKind, string> = {
   svg: `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.4" y="2.4" width="11.2" height="11.2" rx="2.6" fill="currentColor" opacity=".2"/><circle cx="6.2" cy="6.4" r="1.6" fill="currentColor"/><path d="M3.2 11.4l3-2.8 2 1.8 2.2-2.4 2.4 3.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`,
   code: `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2.6" fill="currentColor" opacity=".2"/><path d="M6.2 5.4L3.8 8l2.4 2.6M9.8 5.4L12.2 8l-2.4 2.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`,
 };
-
-function flashCopiedText(button: Element): void {
-  button.textContent = "Copied";
-  window.setTimeout(() => {
-    button.textContent = COPY_BUTTON_LABEL;
-  }, COPIED_CONFIRMATION_MILLISECONDS);
-}
-
-function flashCopiedIcon(button: HTMLButtonElement): void {
-  button.innerHTML = ICON_CHECK;
-  button.classList.add("is-copied");
-  window.setTimeout(() => {
-    button.innerHTML = ICON_COPY;
-    button.classList.remove("is-copied");
-  }, COPIED_CONFIRMATION_MILLISECONDS);
-}
-
-function formatWordCount(markdown: string): string {
-  const wordCount = countDocumentWords(markdown);
-  return wordCount === 1 ? "1 word" : `${wordCount.toLocaleString()} words`;
-}
-
-/** Wraps source code in a backtick fence longer than any run inside `content`. */
-function fencedCodeMarkdown(content: string, language: string | null): string {
-  let longestRun = 2;
-  for (const match of content.matchAll(/`+/g)) {
-    longestRun = Math.max(longestRun, match[0].length);
-  }
-  const fence = "`".repeat(longestRun + 1);
-  return `${fence}${language ?? ""}\n${content}\n${fence}`;
-}
-
-function createTextButton(init: { id: string; className: string; label: string; text: string; title?: string }): HTMLButtonElement {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.id = init.id;
-  button.dataset.testid = init.id;
-  button.className = init.className;
-  button.setAttribute("aria-label", init.label);
-  if (init.title !== undefined) {
-    button.title = init.title;
-  }
-  button.textContent = init.text;
-  return button;
-}
-
-function createIconButton(init: { id: string; className: string; label: string; svg: string; title?: string }): HTMLButtonElement {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.id = init.id;
-  button.dataset.testid = init.id;
-  button.className = init.className;
-  button.setAttribute("aria-label", init.label);
-  button.title = init.title ?? init.label;
-  button.innerHTML = init.svg;
-  return button;
-}
 
 /**
  * Right-hand document & artifact canvas pane: renders Markdown (via `Renderer`),
@@ -145,6 +93,8 @@ export class DocumentPaneView {
   private renderedSwitcherSignature: string | null = null;
   private renderedHistorySignature: string | null = null;
   private frameRenderGeneration = 0;
+  private latestSpeechState: SpeechState | null = null;
+  private latestSpeechBlocked = false;
 
   public constructor(init: { container: HTMLElement; renderer: Renderer; callbacks: DocumentPaneCallbacks }) {
     this.container = init.container;
@@ -161,13 +111,16 @@ export class DocumentPaneView {
     this.editButton = headerParts.editButton;
     this.reloadButton = headerParts.reloadButton;
     this.copyButton = headerParts.copyButton;
-    this.speakButton = new DocumentSpeakButton(() => {
-      const activeDocument = this.latestSnapshot?.activeDocument;
-      if (activeDocument != null) {
-        this.callbacks.onSpeak?.(activeDocument);
-      }
-    });
-    this.copyButton.insertAdjacentElement("afterend", this.speakButton.element);
+    this.speakButton = new DocumentSpeakButton(
+      () => {
+        const activeDocument = this.latestSnapshot?.activeDocument;
+        if (activeDocument != null) {
+          this.callbacks.onSpeak?.(activeDocument);
+        }
+      },
+      () => this.callbacks.onStopSpeak?.(),
+    );
+    this.copyButton.insertAdjacentElement("afterend", this.speakButton.container);
     this.exportButton = headerParts.exportButton;
     this.moreButton = headerParts.moreButton;
     this.moreMenu = headerParts.moreMenu;
@@ -347,6 +300,7 @@ export class DocumentPaneView {
     }
     this.container.hidden = false;
     this.renderHeader(snapshot, activeDocument);
+    this.speakButton.sync(activeDocument, this.latestSpeechState, this.latestSpeechBlocked);
     this.renderBody(snapshot.mode, activeDocument);
     this.renderFooter(activeDocument);
   }
@@ -694,6 +648,8 @@ export class DocumentPaneView {
   }
 
   public showSpeechState(speechState: SpeechState, isGenerating: boolean): void {
-    this.speakButton.sync(this.latestSnapshot?.activeDocument?.id ?? null, speechState, isGenerating);
+    this.latestSpeechState = speechState;
+    this.latestSpeechBlocked = isGenerating;
+    this.speakButton.sync(this.latestSnapshot?.activeDocument ?? null, speechState, isGenerating);
   }
 }

@@ -12,11 +12,11 @@ import { TranscriptMessage } from "./TranscriptMessage";
 import { TranscriptAction } from "./TranscriptAction";
 import { ChatRole } from "./ChatRole";
 import { ChatMessageState } from "./ChatMessageState";
-import { REASONING_ACTIVE_ATTRIBUTE } from "./ReasoningDisclosure";
+import { ReasoningDisclosureTracker } from "./ReasoningDisclosureTracker";
 import type { TranscriptPersona } from "./TranscriptPersona";
-import { applySpeechToButtons } from "./speech/SpeakButtonSync";
+import { applySpeechToButtons, STOP_SPEAK_ACTION } from "./speech/SpeakButtonSync";
 import type { SpeechState } from "./speech/SpeechState";
-import { isWithinFollowThreshold } from "./JumpToLatestButton";
+import { isWithinFollowThreshold, preferredScrollBehavior } from "./JumpToLatestButton";
 import morphdom from "morphdom";
 
 /** Long enough to read, short enough that a second copy is not held up. */
@@ -56,29 +56,16 @@ export class TranscriptView {
   private readonly onError: (detail: string) => void;
   private readonly inner: HTMLElement;
   private readonly articlesByMessageID = new Map<string, HTMLElement>();
-  // Reader intent per reasoning block (keyed by the block's id, since a turn
-  // that thinks between tool calls has several): an explicit expand/collapse
-  // wins over the renderer's default for that block.
-  private readonly reasoningOpenByDisclosureID = new Map<string, boolean>();
-  // Reasoning blocks whose one-time terminal collapse has been applied. A
-  // block folds away exactly once, when the model moves on from it; after
-  // that the reader may reopen it and the choice must stick through later
-  // re-renders.
-  private readonly terminalCollapseAppliedByDisclosureID = new Set<string>();
-  // Disclosure elements already carrying the toggle listener; morphdom keeps a
-  // patched element's identity, so one install per element is enough, and the
-  // set simply misses nodes a patch has replaced.
-  private readonly disclosuresWithToggleListener = new WeakSet<HTMLDetailsElement>();
-  // True while applyMessage is mutating disclosures programmatically: morphdom
-  // attribute sync and the reconciliation itself fire `toggle` events that must
-  // never be mistaken for the reader's own expand/collapse choice.
-  private suppressReasoningRecording = false;
+  private readonly disclosures = new ReasoningDisclosureTracker();
   // Last-rendered content signature per message: unchanged bubbles skip the
   // markdown parse and DOM diff entirely.
   private readonly renderedSignatures = new Map<string, string>();
   private pendingMessages: TranscriptMessage[] = [];
   private flushRequested = false;
   private followScroll = true;
+  /** True while a programmatic jump-to-latest smooth scroll is animating down,
+   * so intermediate scroll events do not flash the button back on. */
+  private isJumpingToLatest = false;
   private onFollowChange: ((isAway: boolean) => void) | null = null;
   // The last snapshot drawn, so a persona change can redraw the conversation
   // without waiting for the controller to publish again.
@@ -108,29 +95,24 @@ export class TranscriptView {
     this.inner.className = "transcript__inner";
     this.transcript.appendChild(this.inner);
     this.transcript.addEventListener("scroll", () => {
+      if (this.isJumpingToLatest) {
+        if (this.shouldFollowScroll()) {
+          this.isJumpingToLatest = false;
+          this.followScroll = true;
+          this.onFollowChange?.(false);
+        }
+        return;
+      }
       this.followScroll = this.shouldFollowScroll();
       this.onFollowChange?.(!this.followScroll);
     });
+    const cancelJumpOnUserScroll = (): void => {
+      this.isJumpingToLatest = false;
+    };
+    this.transcript.addEventListener("wheel", cancelJumpOnUserScroll, { passive: true });
+    this.transcript.addEventListener("pointerdown", cancelJumpOnUserScroll, { passive: true });
     this.inner.addEventListener("click", (event) => this.handleClick(event));
   }
-
-  /**
-   * The one handler per disclosure element (attached when reconciled): `toggle`
-   * does not bubble, and delegating from an ancestor container is unreliable
-   * across engines, so the listener lives on the element itself. Recording the
-   * reader's choice here — rather than a click handler on the summary — also
-   * covers keyboard activation.
-   */
-  private handleDisclosureToggle = (event: Event): void => {
-    if (this.suppressReasoningRecording) {
-      return;
-    }
-    const target = event.target;
-    if (!(target instanceof HTMLDetailsElement) || target.id.length === 0) {
-      return;
-    }
-    this.reasoningOpenByDisclosureID.set(target.id, target.open);
-  };
 
   /** Renders one snapshot: removes articles the snapshot no longer carries,
    * patches the rest, and updates the empty state. */
@@ -143,7 +125,13 @@ export class TranscriptView {
         this.inner.removeChild(article);
         this.articlesByMessageID.delete(messageID);
         this.renderedSignatures.delete(messageID);
+        this.disclosures.pruneMessage(messageID);
       }
+    }
+    if (snapshot.messages.length === 0) {
+      this.isJumpingToLatest = false;
+      this.followScroll = true;
+      this.onFollowChange?.(false);
     }
     for (const message of snapshot.messages) {
       if (this.messageNeedsRender(message)) {
@@ -374,13 +362,20 @@ export class TranscriptView {
         this.applySpeechToButtons(redrawnArticle);
       }
     }
-    if (this.pendingScrollMessageID !== null && this.revealMessageIfPresent(this.pendingScrollMessageID)) {
+    if (this.pendingScrollMessageID !== null) {
+      const targetID = this.pendingScrollMessageID;
       this.pendingScrollMessageID = null;
-      return;
+      if (this.revealMessageIfPresent(targetID)) {
+        return;
+      }
     }
     const followNow = wasFollowing || batch.some((message) => message.role === ChatRole.USER);
     if (followNow) {
       this.scrollToBottom();
+      this.followScroll = true;
+      this.onFollowChange?.(false);
+    } else {
+      this.onFollowChange?.(!this.shouldFollowScroll());
     }
   }
 
@@ -400,10 +395,12 @@ export class TranscriptView {
     if (targetArticle === undefined) {
       return false;
     }
+    this.isJumpingToLatest = false;
     this.followScroll = false;
     if (typeof targetArticle.scrollIntoView === "function") {
-      targetArticle.scrollIntoView({ block: "center", behavior: "smooth" });
+      targetArticle.scrollIntoView({ block: "center", behavior: preferredScrollBehavior() });
     }
+    this.onFollowChange?.(!this.shouldFollowScroll());
     if (this.highlightTimer !== null) {
       clearTimeout(this.highlightTimer);
     }
@@ -447,8 +444,10 @@ export class TranscriptView {
 
   public jumpToLatest(): void {
     this.followScroll = true;
+    const behavior = preferredScrollBehavior();
+    this.isJumpingToLatest = behavior === "smooth" && !this.shouldFollowScroll();
     if (typeof this.transcript.scrollTo === "function") {
-      this.transcript.scrollTo({ top: this.transcript.scrollHeight, behavior: "smooth" });
+      this.transcript.scrollTo({ top: this.transcript.scrollHeight, behavior });
     } else {
       this.scrollToBottom();
     }
@@ -509,9 +508,9 @@ export class TranscriptView {
     this.renderer.stampExpensiveKeys(probe);
     // Every DOM mutation below — morphdom attribute sync included — can fire
     // `toggle`, and none of those mutations carry reader intent.
-    this.suppressReasoningRecording = true;
-    try {
-      morphdom(article, probe, {
+    const targetArticle = article;
+    this.disclosures.duringMutation(targetArticle, () => {
+      morphdom(targetArticle, probe, {
         childrenOnly: true,
         getNodeKey: (node) => this.renderer.nodeKey(node),
         onBeforeElUpdated: (fromElement: Element, toElement: Element) => {
@@ -519,10 +518,7 @@ export class TranscriptView {
           return this.renderer.beforeElUpdated(fromElement, toElement);
         },
       });
-      this.reconcileReasoningDisclosures(article);
-    } finally {
-      this.suppressReasoningRecording = false;
-    }
+    });
     this.renderer.highlightCodeBlocks(article);
     // Diagrams render once for finished messages; streamed ones show code until
     // the fence closes, exactly like code highlighting does.
@@ -536,52 +532,6 @@ export class TranscriptView {
   private static keepToolStepOpenState(fromElement: Element, toElement: Element): void {
     if (fromElement instanceof HTMLDetailsElement && toElement instanceof HTMLDetailsElement && fromElement.classList.contains("tool-step")) {
       toElement.open = fromElement.open;
-    }
-  }
-
-  /**
-   * Re-applies the disclosure state morphdom would otherwise undo: the fresh
-   * template always arrives with its own default (`open` while being written,
-   * collapsed afterwards), so without this step every streamed patch resets the
-   * element and a manual expansion survives exactly one frame. Rules, for each
-   * reasoning block of the turn, in order:
-   *
-   * 1. While the block is being written, the reader's recorded choice wins;
-   *    absent one, it starts open so the reasoning is visible as it arrives.
-   * 2. The first render after the model moves on from the block (to a tool
-   *    call, to text, or to the end of the turn) folds it away exactly once,
-   *    and clears any choice recorded while it was being written.
-   * 3. After that one-time collapse the reader may reopen the block and the
-   *    choice sticks through every later re-render.
-   */
-  private reconcileReasoningDisclosures(article: HTMLElement): void {
-    for (const disclosure of article.querySelectorAll<HTMLDetailsElement>("details.reasoning")) {
-      if (disclosure.id.length === 0) {
-        continue;
-      }
-      if (!this.disclosuresWithToggleListener.has(disclosure)) {
-        disclosure.addEventListener("toggle", this.handleDisclosureToggle);
-        this.disclosuresWithToggleListener.add(disclosure);
-      }
-      this.reconcileReasoningDisclosure(disclosure);
-    }
-  }
-
-  private reconcileReasoningDisclosure(disclosure: HTMLDetailsElement): void {
-    const disclosureID = disclosure.id;
-    const isBeingWritten = disclosure.getAttribute(REASONING_ACTIVE_ATTRIBUTE) === "true";
-    if (!isBeingWritten && !this.terminalCollapseAppliedByDisclosureID.has(disclosureID)) {
-      this.terminalCollapseAppliedByDisclosureID.add(disclosureID);
-      this.reasoningOpenByDisclosureID.delete(disclosureID);
-      if (disclosure.open) {
-        disclosure.open = false;
-      }
-      return;
-    }
-    const recordedPreference: boolean | undefined = this.reasoningOpenByDisclosureID.get(disclosureID);
-    const desiredOpen: boolean = recordedPreference != null ? recordedPreference : isBeingWritten;
-    if (disclosure.open !== desiredOpen) {
-      disclosure.open = desiredOpen;
     }
   }
 
@@ -656,7 +606,7 @@ export class TranscriptView {
         const speakingMessageID = article instanceof HTMLElement ? article.dataset.messageId : undefined;
         this.onAction(new TranscriptAction({ kind: "speakAnswer", messageID: speakingMessageID ?? "", detail: "" }));
       }
-      if (kind === "stop-speak-answer") {
+      if (kind === STOP_SPEAK_ACTION) {
         this.onAction(new TranscriptAction({ kind: "stopSpeakAnswer", messageID: "", detail: "" }));
       }
       if (kind === OPEN_DOCUMENT_ACTION) {

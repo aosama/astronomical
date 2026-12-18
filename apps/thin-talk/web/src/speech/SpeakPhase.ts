@@ -4,7 +4,7 @@ export enum SpeakPhase {
   RESTING = "resting",
   /** "Preparing…": the first piece is on its way; a click cancels. */
   PREPARING = "preparing",
-  /** "Stop": the reply is being read aloud; a click pauses it. */
+  /** "Pause": the reply is being read aloud; a click pauses it in place. */
   PLAYING = "playing",
   /** "Resume": reading is paused in memory; a click continues where it stopped. */
   PAUSED = "paused",

@@ -4,6 +4,8 @@ import type { TranscriptPersona } from "../TranscriptPersona";
 import { ToolStepState } from "../ToolStep";
 import type { ToolStep } from "../ToolStep";
 import { CONVERSATION_SKILL_LABELS, answerSkill, skillForToolName } from "../ConversationSkill";
+import { TurnSegmentKind } from "../TurnSegment";
+import { displayedSegments } from "../TurnTimeline";
 import { reasoningSummaryWords, stateWordsHtml } from "../MessageChrome";
 import type { EscapeHtml, MessageChrome } from "../MessageChrome";
 import { skillMomentWords } from "./SkillMomentWords";
@@ -33,7 +35,17 @@ export function astroMood(message: TranscriptMessage): AstroMood {
     if (message.toolSteps.some((toolStep) => toolStep.state === ToolStepState.RUNNING)) {
       return AstroMood.WORKING;
     }
-    return message.markdown.length === 0 ? AstroMood.THINKING : AstroMood.TALKING;
+    const segments = displayedSegments({
+      segments: message.segments,
+      reasoning: message.reasoning,
+      answerText: message.markdown,
+      toolSteps: message.toolSteps,
+    });
+    const lastSegment = segments[segments.length - 1];
+    if (lastSegment?.kind === TurnSegmentKind.REASONING || message.markdown.length === 0) {
+      return AstroMood.THINKING;
+    }
+    return AstroMood.TALKING;
   }
   return message.state === ChatMessageState.COMPLETE ? AstroMood.DONE : AstroMood.STOPPED;
 }

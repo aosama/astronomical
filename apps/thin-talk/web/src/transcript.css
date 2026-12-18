@@ -548,7 +548,7 @@
   color: var(--danger);
 }
 
-/* Speak: the label changes length (Speak, Preparing…, Stop), so a minimum
+/* Speak: the label changes length (Speak, Preparing…, Pause, Resume), so a minimum
  * width keeps Export from shifting under the pointer; a note (busy, couldn't
  * speak) reads as a note, not a button; and the reply making sound wears the
  * accent so it is the findable one. */
@@ -580,19 +580,38 @@
 .selection-speak-menu {
   position: fixed;
   z-index: 50;
-  padding: 6px 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
   border: 1px solid var(--line-strong);
-  border-radius: 9px;
+  border-radius: 10px;
   background: var(--surface);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 24%);
+}
+
+.selection-speak-menu[hidden] {
+  display: none;
+}
+
+.selection-speak-menu__button {
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
   color: var(--ink);
   font: 500 13.5px/1.2 -apple-system, system-ui, sans-serif;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 24%);
   cursor: pointer;
 }
 
-.selection-speak-menu:hover {
-  border-color: var(--accent);
+.selection-speak-menu__button:hover:not(:disabled) {
+  background: var(--hover);
   color: var(--accent-text, var(--accent));
+}
+
+.selection-speak-menu__button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .message__action--speak[data-speak-phase="busy"],

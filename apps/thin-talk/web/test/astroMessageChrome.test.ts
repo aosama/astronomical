@@ -5,6 +5,7 @@ import { ChatRole } from "../src/ChatRole";
 import { ToolStep, ToolStepState } from "../src/ToolStep";
 import { TranscriptMessage } from "../src/TranscriptMessage";
 import { TranscriptPersona } from "../src/TranscriptPersona";
+import { TurnSegment } from "../src/TurnSegment";
 import { AstroMessageChrome, AstroMood, astroMood } from "../src/astro/AstroMessageChrome";
 
 function escapeHtml(text: string): string {
@@ -28,6 +29,24 @@ test("should_pick_astros_mood_from_where_the_answer_stands", () => {
   assert.equal(astroMood(answer(ChatMessageState.COMPLETE, "Done")), AstroMood.DONE);
   assert.equal(astroMood(answer(ChatMessageState.STOPPED, "Half")), AstroMood.STOPPED);
   assert.equal(astroMood(answer(ChatMessageState.FAILED, "")), AstroMood.STOPPED);
+
+  // Round-2 reasoning after interim visible text and a completed tool call must show THINKING again.
+  const secondThought = new TranscriptMessage({
+    id: "answer-2",
+    role: ChatRole.ASSISTANT,
+    markdown: "Let me check that.",
+    reasoning: "First thoughtSecond thought",
+    state: ChatMessageState.STREAMING,
+    attachments: [],
+    toolSteps: [toolStep(ToolStepState.SUCCEEDED)],
+    segments: [
+      TurnSegment.reasoning("First thought"),
+      TurnSegment.text("Let me check that."),
+      TurnSegment.toolCall("call-1"),
+      TurnSegment.reasoning("Second thought"),
+    ],
+  });
+  assert.equal(astroMood(secondThought), AstroMood.THINKING);
 });
 
 test("should_name_astro_and_tag_the_answer_with_its_skill", () => {

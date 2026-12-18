@@ -8,6 +8,7 @@ import { Renderer } from "../src/Renderer";
 import { DocumentStore } from "../src/documents/DocumentStore";
 import { DocumentPaneView } from "../src/documents/DocumentPaneView";
 import { DocumentPaneResizer } from "../src/documents/DocumentPaneResizer";
+import { speakableDocumentText } from "../src/documents/DocumentSpeakButton";
 import { SpeakPhase } from "../src/speech/SpeakPhase";
 import { documentSpeakMessageID } from "../src/speech/SpeechController";
 import { TranscriptMessage } from "../src/TranscriptMessage";
@@ -98,8 +99,11 @@ test("should_fire_onSpeak_and_reflect_speech_phase_in_the_document_toolbar", () 
   installDom();
   const container = document.getElementById("canvas-pane") as HTMLElement;
   const spokenTitles: string[] = [];
-  const docID = "55555555-5555-4555-8555-555555555555";
-  const store = new DocumentStore({ createIdentifier: () => docID });
+  let stopCount = 0;
+  let counter = 0;
+  const store = new DocumentStore({
+    createIdentifier: () => `55555555-5555-4555-8555-00000000000${++counter}`,
+  });
   const view = new DocumentPaneView({
     container,
     renderer: makeRenderer(),
@@ -111,22 +115,52 @@ test("should_fire_onSpeak_and_reflect_speech_phase_in_the_document_toolbar", () 
       onRename: (id, title) => store.renameDocument(id, title),
       onCopyMarkdown: () => undefined,
       onSpeak: (activeDocument) => spokenTitles.push(activeDocument.title),
+      onStopSpeak: () => { stopCount += 1; },
       onExport: () => undefined,
       onOpenExternal: () => undefined,
       onClose: () => store.closePane(),
     },
   });
   store.subscribe((snapshot) => view.render(snapshot));
-  store.createDocument("Release notes", "Some spoken text.");
+  const firstDoc = store.createDocument("Release notes", "Some spoken text.");
   const speakButton = document.getElementById("canvas-doc-speak") as HTMLButtonElement;
+  const stopButton = document.getElementById("canvas-doc-speak-stop") as HTMLButtonElement;
   speakButton.click();
   assert.deepEqual(spokenTitles, ["Release notes"]);
-  view.showSpeechState({ messageID: documentSpeakMessageID(docID), phase: SpeakPhase.PLAYING }, false);
+  view.showSpeechState(
+    { messageID: documentSpeakMessageID(firstDoc.id), phase: SpeakPhase.PLAYING, currentPieceIndex: 0, pieceCount: 2 },
+    false,
+  );
   assert.equal(speakButton.dataset.speakPhase, SpeakPhase.PLAYING);
   assert.equal(speakButton.getAttribute("aria-label"), "Pause reading");
-  view.showSpeechState({ messageID: documentSpeakMessageID(docID), phase: SpeakPhase.PAUSED }, false);
+  assert.equal(speakButton.style.getPropertyValue("--speak-progress"), "50%");
+  assert.equal(stopButton.hidden, false);
+  stopButton.click();
+  assert.equal(stopCount, 1);
+
+  view.showSpeechState(
+    { messageID: documentSpeakMessageID(firstDoc.id), phase: SpeakPhase.PAUSED, currentPieceIndex: 0, pieceCount: 2 },
+    false,
+  );
   assert.equal(speakButton.dataset.speakPhase, SpeakPhase.PAUSED);
   assert.equal(speakButton.getAttribute("aria-label"), "Resume reading");
+
+  // Switching tabs while firstDoc is playing resets the toolbar for the newly active tab.
+  const secondDoc = store.createDocument("Second note", "Another note.");
+  assert.equal(store.snapshot().activeDocument?.id, secondDoc.id);
+  assert.equal(speakButton.dataset.speakPhase, SpeakPhase.RESTING);
+  assert.equal(stopButton.hidden, true);
+  assert.equal(speakButton.disabled, false);
+
+  // Switching to a code or SVG document disables Speak; HTML strips scripts, styles, and tags.
+  const codeDoc = store.createDocument("Script", "const x = 1;", "assistant", "code");
+  assert.equal(speakButton.disabled, true);
+  const svgDoc = store.createDocument("Diagram", "<svg><circle/></svg>", "assistant", "svg");
+  assert.equal(speakButton.disabled, true);
+  const htmlDoc = store.createDocument("Page", "<style>p{color:red}</style><script>alert(1)</script><h1>Hello</h1><p>World</p>", "assistant", "html");
+  assert.equal(speakableDocumentText(htmlDoc), "Hello World");
+  assert.equal(speakableDocumentText(codeDoc), "");
+  assert.equal(speakableDocumentText(svgDoc), "");
 });
 
 test("should_show_switcher_for_multiple_documents_and_allow_renaming", () => {

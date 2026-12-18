@@ -74,4 +74,18 @@ test("should_show_hide_and_pulse_the_jump_button_and_resume_following_on_click",
   assert.equal(latestIsAway, false);
   assert.equal(button.element.hidden, true);
   assert.equal(button.element.classList.contains("jump-to-latest--streaming"), false);
+
+  // Edge: intermediate smooth-scroll events while still away must NOT re-show the button.
+  transcriptElement.scrollTop = 250;
+  transcriptElement.dispatchEvent(new window.Event("scroll"));
+  assert.equal(button.element.hidden, true, "intermediate smooth scroll stays hidden");
+
+  // User wheel cancels the smooth-scroll latch so scrolling up shows the button again.
+  transcriptElement.dispatchEvent(new window.Event("wheel"));
+  transcriptElement.dispatchEvent(new window.Event("scroll"));
+  assert.equal(button.element.hidden, false);
+
+  // Switching to an empty conversation hides the button immediately.
+  transcript.render({ messages: [], notice: null });
+  assert.equal(button.element.hidden, true);
 });

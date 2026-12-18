@@ -127,13 +127,23 @@ export class SpeechAudioOutput {
     this.audioContext.suspend().catch(noop);
   }
 
-  /** Continues playback from the exact sample where `pause()` suspended it. */
+  /** Continues playback from the exact sample where `pause()` suspended it.
+   * Reports failure if the audio context refuses to resume so the UI never
+   * stays stuck claiming playback is running over silence. */
   public resume(): void {
     if (this.audioContext === null || !this.isPaused) {
       return;
     }
+    const resumeGeneration = this.playbackGeneration;
     this.isPaused = false;
-    this.audioContext.resume().catch(noop);
+    this.audioContext.resume().catch(() => {
+      if (resumeGeneration !== this.playbackGeneration) {
+        return;
+      }
+      const onFailed = this.callbacks.onFailed;
+      this.silence();
+      onFailed();
+    });
   }
 
   /** Says no more pieces are coming, so the reply ends when the queue drains. */
