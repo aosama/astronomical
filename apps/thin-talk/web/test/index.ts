@@ -114,3 +114,7 @@ import "./huggingfaceModelName.test";
 import "./domAssertions.test";
 import "./imageDescriber.test";
 import "./chooseFileTool.test";
+import "./canvasDocument.test";
+import "./documentStore.test";
+import "./documentTools.test";
+import "./documentPane.test";

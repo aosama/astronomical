@@ -54,9 +54,10 @@ test("should_round_trip_tool_steps_in_a_version_2_document", () => {
       },
     ],
   };
-  const reloadedPlain = SessionDocument.fromPlain(savedPlain).toPlain() as typeof savedPlain;
-  assert.equal(reloadedPlain.schemaVersion, 2);
+  const reloadedPlain = SessionDocument.fromPlain(savedPlain).toPlain() as typeof savedPlain & { documents: unknown[] };
+  assert.equal(reloadedPlain.schemaVersion, 3);
   assert.deepEqual(reloadedPlain.messages[1]?.toolSteps, savedPlain.messages[1]?.toolSteps);
+  assert.deepEqual(reloadedPlain.documents, []);
 });
 
 test("should_load_a_version_1_document_with_no_tool_steps", () => {
@@ -95,4 +96,23 @@ test("should_keep_a_turn_that_only_called_tools_when_saving", () => {
 test("should_reload_a_message_saved_while_queued_as_not_sent", () => {
   const document = SessionDocument.fromPlain({ id: "q", messages: [{ id: "m1", role: "user", content: "Later", reasoning: "", state: "queued" }] });
   assert.equal(document.messages[0]?.state, "failed");
+});
+
+test("should_round_trip_canvas_documents_and_drop_malformed_entries", () => {
+  const validID = "11111111-2222-3333-4444-555555555555";
+  const decoded = SessionDocument.fromPlain({
+    schemaVersion: 3,
+    id: "docs-1",
+    messages: [],
+    documents: [
+      { id: "not-a-uuid", title: "Bad", content: "x" },
+      { id: validID, title: "Design doc", content: "# Hello", createdAt: "2026-12-17T00:00:00Z", updatedAt: "2026-12-17T01:00:00Z", version: 2, lastEditedBy: "user" },
+    ],
+  });
+  assert.equal(decoded.documents.length, 1);
+  assert.equal(decoded.documents[0]?.id, validID);
+  assert.equal(decoded.documents[0]?.version, 2);
+  assert.equal(decoded.documents[0]?.lastEditedBy, "user");
+  const roundTripped = SessionDocument.fromPlain(decoded.toPlain());
+  assert.deepEqual(roundTripped.documents.map((canvasDocument) => canvasDocument.toPlain()), decoded.documents.map((canvasDocument) => canvasDocument.toPlain()));
 });

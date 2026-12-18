@@ -29,6 +29,8 @@ export const CODE_BLOCK_TOOLS_CLASS = "code-block__tools";
 export const EXPORT_ANSWER_ACTION = "export-answer";
 /** The `data-action` of an answer's Speak button. */
 export const SPEAK_ANSWER_ACTION = "speak-answer";
+/** The `data-action` of a clickable canvas-document card inside an answer. */
+export const OPEN_DOCUMENT_ACTION = "open-document";
 
 /** The classes of a checklist item's box, drawn by the stylesheet. */
 export const TASK_BOX_CLASS = "task-box";
@@ -125,7 +127,7 @@ export class Renderer {
       : "";
     const answerBody = this.renderMarkdown(message.markdown);
     const attachments = this.attachmentStripHtml(message.attachments);
-    const toolSteps = this.toolStepsHtml(message) + this.generatedImagesHtml(message);
+    const toolSteps = this.toolStepsHtml(message) + this.documentCardsHtml(message) + this.generatedImagesHtml(message);
     if (message.role === ChatRole.USER) {
       // The sender label lives inside the user bubble so stacked user turns
       // read as sent messages instead of extra compose fields.
@@ -190,6 +192,29 @@ export class Renderer {
     }
     const toolStepRows = message.toolSteps.map((toolStep) => this.toolStepHtml(message.id, toolStep)).join("");
     return `<div class="tool-steps" data-testid="tool-steps:${this.trust.escapeHtml(message.id)}">${toolStepRows}</div>`;
+  }
+
+  /** Clickable cards for canvas documents created or updated by this message,
+   * shown outside the collapsed tool-step rows so the reader can reopen them. */
+  private documentCardsHtml(message: TranscriptMessage): string {
+    return message.toolSteps
+      .filter((toolStep) => toolStep.documentID != null && toolStep.state === ToolStepState.SUCCEEDED)
+      .map((toolStep) => this.documentCardHtml(toolStep))
+      .join("");
+  }
+
+  private documentCardHtml(toolStep: ToolStep): string {
+    const escapedID = this.trust.escapeHtml(toolStep.documentID ?? "");
+    const escapedTitle = this.trust.escapeHtml(toolStep.documentTitle ?? "Document");
+    const escapedCallID = this.trust.escapeHtml(toolStep.toolCallID);
+    const subtitle = toolStep.toolName === "update_document" ? "Updated document" : "Document";
+    return (
+      `<button type="button" class="document-card" data-action="${OPEN_DOCUMENT_ACTION}" data-document-id="${escapedID}" data-testid="document-card:${escapedCallID}">` +
+      `<span class="document-card__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg></span>` +
+      `<span class="document-card__text"><span class="document-card__title">${escapedTitle}</span><span class="document-card__subtitle">${subtitle}</span></span>` +
+      `<span class="document-card__open">Open</span>` +
+      `</button>`
+    );
   }
 
   /** The images a message's tool steps generated, in call order. */
@@ -298,7 +323,7 @@ export class Renderer {
    * marked sees the text, the surviving prose is sanitised, and the rendered maths
    * is grafted back into that sanitised result.
    */
-  private renderMarkdown(markdown: string): string {
+  public renderMarkdown(markdown: string): string {
     const source = typeof markdown === "string" ? markdown : "";
     if (!source) {
       return "";

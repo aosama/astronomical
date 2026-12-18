@@ -43,6 +43,7 @@ test("should_post_call_envelopes_with_the_op_and_payload", async () => {
     updatedAt: "u",
     skill: "chat",
     messages: [],
+    documents: [],
   });
   window.__thintalkBridge?.resolve(posted[0].callId, null);
   await pending;

@@ -9,10 +9,7 @@ import { SessionBridge } from "./SessionBridge";
 import { SessionStore } from "./SessionStore";
 import { SessionPreferences } from "./SessionPreferences";
 import { ConversationLog } from "./ConversationLog";
-import { ChatSurfaceState } from "./ChatSurfaceState";
-import { TranscriptMessage } from "./TranscriptMessage";
-import type { TranscriptSnapshot } from "./TranscriptView";
-import { ComposerState } from "./ComposerState";
+import { buildChatSurfaceState, ChatSurfaceState } from "./ChatSurfaceState";
 import { ChatMessage } from "./ChatMessage";
 import { ChatMessageState } from "./ChatMessageState";
 import { ChatModel } from "./ChatModel";
@@ -20,11 +17,13 @@ import { ChatFailure } from "./ChatFailure";
 import { ChatFailureKind } from "./ChatFailureKind";
 import { StallWatchdog } from "./StallWatchdog";
 import { ToolStep, ToolStepState } from "./ToolStep";
-import { describeLoadFailure, loadNoticeAsksForAction, loadNoticeText } from "./LoadNotice";
+import { describeLoadFailure } from "./LoadNotice";
 import { OtherCopyAnsweredError } from "./OtherCopyAnsweredError";
 import type { LoadPhase } from "./LoadNotice";
 import { StartUpAttempts } from "./StartUpAttempts";
 import type { StartUpOutcome } from "./StartUpAttempts";
+import type { CanvasDocument } from "./documents/CanvasDocument";
+import type { DocumentStore } from "./documents/DocumentStore";
 
 /** Extra time before a stall is reported once tools finish: the next model
  * request may first reload the chat model, which an image tool swaps out, and
@@ -47,6 +46,7 @@ export class ChatController {
   private readonly streamer: ChatStreamer;
   private readonly bridge: SessionBridge;
   private readonly store: SessionStore;
+  private readonly documentStore: DocumentStore | null;
   private readonly log = new ConversationLog();
   private readonly listeners = new Set<(state: ChatSurfaceState) => void>();
   private readonly watchdog: StallWatchdog;
@@ -79,6 +79,7 @@ export class ChatController {
     store: SessionStore;
     imageModelDirectory: ImageModelDirectory;
     imageModelSelection: ImageModelSelection;
+    documentStore?: DocumentStore;
   }) {
     this.client = init.client;
     this.modelDescriptionDirectory = new ModelDescriptionDirectory(init.client, () => this.publish());
@@ -88,6 +89,7 @@ export class ChatController {
     this.streamer = init.streamer;
     this.bridge = init.bridge;
     this.store = init.store;
+    this.documentStore = init.documentStore ?? null;
     this.watchdog = new StallWatchdog(this.streamer.stallTimeoutMilliseconds, () => this.handleStall());
   }
 
@@ -136,6 +138,7 @@ export class ChatController {
       await this.restoreMostRecentSession();
     } catch {
       this.store.startNew();
+      this.documentStore?.loadForSession([]);
     }
     this.publish();
     // Image models and plain model names only decorate the composer, so they
@@ -151,14 +154,17 @@ export class ChatController {
     const mostRecent = sessions[0];
     if (!mostRecent) {
       this.store.startNew();
+      this.documentStore?.loadForSession([]);
       return;
     }
     const document = await this.store.open(mostRecent.id);
     if (document) {
       this.log.reset();
       this.log.messages = document.messages;
+      this.documentStore?.loadForSession(document.documents);
     } else {
       this.store.startNew();
+      this.documentStore?.loadForSession([]);
     }
   }
 
@@ -354,6 +360,7 @@ export class ChatController {
     await this.store.saveNow().catch(() => undefined);
     this.store.startNew();
     this.log.reset();
+    this.documentStore?.loadForSession([]);
     this.failure = null;
     this.publish();
   }
@@ -374,20 +381,39 @@ export class ChatController {
     }
     this.log.reset();
     this.log.messages = document.messages;
+    this.documentStore?.loadForSession(document.documents);
     this.failure = null;
     this.publish();
   }
 
-  /** Keeps the width the user dragged the sidebar to; null goes back to the
-   * default width. Saved so the sidebar opens at that width next launch. */
   public setSidebarWidth(widthPixels: number | null): void {
-    const sidebarWidthPixels = widthPixels != null ? SessionPreferences.clampSidebarWidth(widthPixels) : null;
-    if (sidebarWidthPixels === this.preferences.sidebarWidthPixels) {
-      return;
+    const nextWidth = widthPixels != null ? SessionPreferences.clampSidebarWidth(widthPixels) : null;
+    if (nextWidth !== this.preferences.sidebarWidthPixels) {
+      this.preferences.sidebarWidthPixels = nextWidth;
+      this.savePreferencesAndPublish();
     }
-    this.preferences.sidebarWidthPixels = sidebarWidthPixels;
+  }
+
+  public setDocumentPaneWidth(widthPixels: number | null): void {
+    const nextWidth = widthPixels != null ? SessionPreferences.clampDocumentPaneWidth(widthPixels) : null;
+    if (nextWidth !== this.preferences.documentPaneWidthPixels) {
+      this.preferences.documentPaneWidthPixels = nextWidth;
+      this.savePreferencesAndPublish();
+    }
+  }
+
+  private savePreferencesAndPublish(): void {
     void this.bridge.savePrefs(this.preferences).catch(() => undefined);
     this.publish();
+  }
+
+  public saveDocuments(documents: readonly CanvasDocument[], immediate: boolean): void {
+    this.store.stageDocuments(documents);
+    if (immediate) {
+      void this.store.saveNow().catch(() => undefined).then(() => this.publish());
+      return;
+    }
+    this.store.scheduleSave();
   }
 
   /** The choices of the last export that was saved, or null before the first. */
@@ -438,6 +464,7 @@ export class ChatController {
     if (isDeletingActiveSession) {
       this.store.startNew();
       this.log.reset();
+      this.documentStore?.loadForSession([]);
       this.failure = null;
     }
     this.publish();
@@ -634,59 +661,25 @@ export class ChatController {
   // MARK: - Surface state
 
   private publish(): void {
-    const state = new ChatSurfaceState({
-      transcript: this.transcriptSnapshot(),
-      composer: this.composerState(),
-      sessions: this.store.listSessions(),
-      activeSessionID: this.store.activeSessionID(),
-      sidebarWidthPixels: this.preferences.sidebarWidthPixels,
-    });
-    this.listeners.forEach((listener) => listener(state));
-  }
-
-  private transcriptSnapshot(): TranscriptSnapshot {
-    const messages = this.log.messages.map(
-      (message) =>
-        new TranscriptMessage({
-          id: message.id,
-          role: message.role,
-          markdown: message.content,
-          reasoning: message.reasoning,
-          state: this.viewState(message),
-          toolSteps: message.toolSteps,
-        }),
-    );
-    const noticeAsksForAction = loadNoticeAsksForAction(this.loadPhase, this.loadFailureMessage);
-    const snapshot: TranscriptSnapshot = { messages, notice: loadNoticeText(this.loadPhase, this.loadFailureMessage), noticeAsksForAction };
-    return snapshot;
-  }
-
-  private viewState(message: ChatMessage): ChatMessageState {
-    if (this.isStreaming && message.id === this.log.assistantMessageID) {
-      return ChatMessageState.STREAMING;
-    }
-    return message.state;
-  }
-
-  private composerState(): ComposerState {
-    return new ComposerState({
+    const state = buildChatSurfaceState({
+      messages: this.log.messages,
       isStreaming: this.isStreaming,
-      acceptsInput: this.loadPhase !== "loading",
-      isReady: this.loadPhase === "ready",
+      assistantMessageID: this.log.assistantMessageID,
+      loadPhase: this.loadPhase,
+      loadFailureMessage: this.loadFailureMessage,
       models: this.models,
+      selectedModel: this.selectedModel(),
       selectedModelID: this.selectedModelID,
       toolsEnabled: this.preferences.toolsEnabled,
-      toolsAvailable: this.selectedModel()?.supportsToolCalls === true,
       imageModels: this.imageModelSelection.installed,
       selectedImageModelID: this.selectedImageModelID(),
       modelDescriptions: this.modelDescriptionDirectory.descriptions,
-      failure: this.failure
-        ? {
-            message: this.failure.headline,
-            nextAction: this.failure.nextAction,
-            detail: this.failure.reason !== this.failure.headline ? this.failure.reason : null,
-          }
-        : null,
+      failure: this.failure,
+      sessions: this.store.listSessions(),
+      activeSessionID: this.store.activeSessionID(),
+      sidebarWidthPixels: this.preferences.sidebarWidthPixels,
+      documentPaneWidthPixels: this.preferences.documentPaneWidthPixels,
     });
+    this.listeners.forEach((listener) => listener(state));
   }
 }

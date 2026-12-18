@@ -5,6 +5,7 @@ import { SidebarView } from "./SidebarView";
 import { ChatSurfaceState } from "./ChatSurfaceState";
 import { HostChannel } from "./HostChannel";
 import type { SidebarResizer } from "./SidebarResizer";
+import type { DocumentPaneResizer } from "./documents/DocumentPaneResizer";
 
 
 /**
@@ -22,6 +23,7 @@ export class AppShell {
   private readonly sidebar: SidebarView;
   private readonly host: HostChannel;
   private readonly sidebarResizer: SidebarResizer;
+  private readonly documentPaneResizer: DocumentPaneResizer | null;
 
   public constructor(init: {
     controller: ChatController;
@@ -30,6 +32,7 @@ export class AppShell {
     sidebar: SidebarView;
     host: HostChannel;
     sidebarResizer: SidebarResizer;
+    documentPaneResizer?: DocumentPaneResizer;
   }) {
     this.controller = init.controller;
     this.transcript = init.transcript;
@@ -37,6 +40,7 @@ export class AppShell {
     this.sidebar = init.sidebar;
     this.host = init.host;
     this.sidebarResizer = init.sidebarResizer;
+    this.documentPaneResizer = init.documentPaneResizer ?? null;
   }
 
   public start(): void {
@@ -56,6 +60,7 @@ export class AppShell {
 
   private render(state: ChatSurfaceState): void {
     this.sidebarResizer.applyWidth(state.sidebarWidthPixels);
+    this.documentPaneResizer?.applyWidth(state.documentPaneWidthPixels);
     this.transcript.render(state.transcript);
     this.composer.render(state.composer);
     this.sidebar.render({ sessions: state.sessions, activeSessionID: state.activeSessionID });

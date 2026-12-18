@@ -1,6 +1,15 @@
 import type { TranscriptSnapshot } from "./TranscriptView";
+import { TranscriptMessage } from "./TranscriptMessage";
 import { ComposerState } from "./ComposerState";
 import { SessionSummary } from "./SessionSummary";
+import type { ChatMessage } from "./ChatMessage";
+import { ChatMessageState } from "./ChatMessageState";
+import type { ChatModel } from "./ChatModel";
+import type { ChatFailure } from "./ChatFailure";
+import type { ImageModel } from "./ImageModel";
+import type { ModelDescription } from "./ModelDescription";
+import { loadNoticeAsksForAction, loadNoticeText } from "./LoadNotice";
+import type { LoadPhase } from "./LoadNotice";
 
 /**
  * The complete surface state one controller refresh publishes: the transcript
@@ -14,6 +23,8 @@ export class ChatSurfaceState {
   public readonly activeSessionID: string | null;
   /** The dragged sidebar width, or null for the stylesheet default. */
   public readonly sidebarWidthPixels: number | null;
+  /** The dragged document canvas pane width, or null for the stylesheet default. */
+  public readonly documentPaneWidthPixels: number | null;
 
   public constructor(init: {
     transcript: TranscriptSnapshot;
@@ -21,11 +32,80 @@ export class ChatSurfaceState {
     sessions: readonly SessionSummary[];
     activeSessionID: string | null;
     sidebarWidthPixels: number | null;
+    documentPaneWidthPixels?: number | null;
   }) {
     this.transcript = init.transcript;
     this.composer = init.composer;
     this.sessions = init.sessions;
     this.activeSessionID = init.activeSessionID;
     this.sidebarWidthPixels = init.sidebarWidthPixels;
+    this.documentPaneWidthPixels = init.documentPaneWidthPixels ?? null;
   }
+}
+
+export interface ChatSurfaceSnapshotInputs {
+  readonly messages: readonly ChatMessage[];
+  readonly isStreaming: boolean;
+  readonly assistantMessageID: string | null;
+  readonly loadPhase: LoadPhase;
+  readonly loadFailureMessage: string;
+  readonly models: readonly ChatModel[];
+  readonly selectedModel: ChatModel | undefined;
+  readonly selectedModelID: string | null;
+  readonly toolsEnabled: boolean;
+  readonly imageModels: readonly ImageModel[];
+  readonly selectedImageModelID: string | null;
+  readonly modelDescriptions: ReadonlyMap<string, ModelDescription>;
+  readonly failure: ChatFailure | null;
+  readonly sessions: readonly SessionSummary[];
+  readonly activeSessionID: string | null;
+  readonly sidebarWidthPixels: number | null;
+  readonly documentPaneWidthPixels: number | null;
+}
+
+/** Projects the controller's live fields into one immutable surface snapshot. */
+export function buildChatSurfaceState(inputs: ChatSurfaceSnapshotInputs): ChatSurfaceState {
+  const transcriptMessages = inputs.messages.map(
+    (message) =>
+      new TranscriptMessage({
+        id: message.id,
+        role: message.role,
+        markdown: message.content,
+        reasoning: message.reasoning,
+        state: inputs.isStreaming && message.id === inputs.assistantMessageID ? ChatMessageState.STREAMING : message.state,
+        toolSteps: message.toolSteps,
+      }),
+  );
+  const transcript: TranscriptSnapshot = {
+    messages: transcriptMessages,
+    notice: loadNoticeText(inputs.loadPhase, inputs.loadFailureMessage),
+    noticeAsksForAction: loadNoticeAsksForAction(inputs.loadPhase, inputs.loadFailureMessage),
+  };
+  const composer = new ComposerState({
+    isStreaming: inputs.isStreaming,
+    acceptsInput: inputs.loadPhase !== "loading",
+    isReady: inputs.loadPhase === "ready",
+    models: inputs.models,
+    selectedModelID: inputs.selectedModelID,
+    toolsEnabled: inputs.toolsEnabled,
+    toolsAvailable: inputs.selectedModel?.supportsToolCalls === true,
+    imageModels: inputs.imageModels,
+    selectedImageModelID: inputs.selectedImageModelID,
+    modelDescriptions: inputs.modelDescriptions,
+    failure: inputs.failure
+      ? {
+          message: inputs.failure.headline,
+          nextAction: inputs.failure.nextAction,
+          detail: inputs.failure.reason !== inputs.failure.headline ? inputs.failure.reason : null,
+        }
+      : null,
+  });
+  return new ChatSurfaceState({
+    transcript,
+    composer,
+    sessions: inputs.sessions,
+    activeSessionID: inputs.activeSessionID,
+    sidebarWidthPixels: inputs.sidebarWidthPixels,
+    documentPaneWidthPixels: inputs.documentPaneWidthPixels,
+  });
 }

@@ -84,29 +84,39 @@ const chatModel = {
   supports_tool_calls: true,
 };
 
-/**
- * Streams a scripted reply that quotes the user's message, so the streaming
- * render is visibly tied to the request: the server you are watching arrived
- * over server-sent events, one token at a time.
- */
-function streamChatCompletion(requestBody, response) {
-  const turns = Array.isArray(requestBody?.messages) ? requestBody.messages : [];
-  const lastUserTurn = [...turns].reverse().find((turn) => turn?.role === "user");
-  const userText = typeof lastUserTurn?.content === "string" ? lastUserTurn.content.trim() : "";
-  const replyWords = (
-    `You asked: "${userText}". Here is the prologue's answer, streamed word by word: ` +
-    "Two households, both alike in dignity, in fair Verona, where we lay our scene. " +
-    "The stream you are watching arrived over server-sent events, one token at a time."
-  ).split(/(?<=\s)/);
-  response.writeHead(200, {
-    "content-type": "text/event-stream",
-    "cache-control": "no-store",
-    connection: "keep-alive",
-  });
+const PREVIEW_SAMPLE_DOCUMENT = {
+  title: "Q1 Launch Plan",
+  content: [
+    "# Q1 Launch Plan",
+    "",
+    "A concise guide for shipping the new **Document Canvas** alongside the conversation view.",
+    "",
+    "## Goals",
+    "",
+    "- Keep long-form drafts out of the chat transcript.",
+    "- Support instant switching between formatted **Preview** and raw **Edit** modes.",
+    "- Reuse the existing PDF, Word, and HTML export flow.",
+    "",
+    "## Milestones",
+    "",
+    "| Phase | Scope | Status |",
+    "| --- | --- | --- |",
+    "| Phase 1 | Document canvas pane | In review |",
+    "| Phase 2 | Isolated browser pane | Planned |",
+    "",
+    "## Example tool call",
+    "",
+    "```json",
+    '{ "title": "Q1 Launch Plan", "content": "# Q1 Launch Plan..." }',
+    "```",
+  ].join("\n"),
+};
+
+function streamWords(words, response, delayMs = 70) {
   let wordIndex = 0;
   const streamTimer = setInterval(() => {
-    if (wordIndex < replyWords.length) {
-      response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: replyWords[wordIndex] } }] })}\n\n`);
+    if (wordIndex < words.length) {
+      response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: words[wordIndex] } }] })}\n\n`);
       wordIndex += 1;
       return;
     }
@@ -117,7 +127,53 @@ function streamChatCompletion(requestBody, response) {
     response.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
     response.write("data: [DONE]\n\n");
     response.end();
-  }, 70);
+  }, delayMs);
+}
+
+/**
+ * Streams a scripted reply that quotes the user's message, or invokes
+ * `create_document` when the prompt asks for a document so the side canvas can
+ * be inspected end to end without a running model.
+ */
+function streamChatCompletion(requestBody, response) {
+  const turns = Array.isArray(requestBody?.messages) ? requestBody.messages : [];
+  const lastTurn = turns[turns.length - 1];
+  const lastUserTurn = [...turns].reverse().find((turn) => turn?.role === "user");
+  const userText = typeof lastUserTurn?.content === "string" ? lastUserTurn.content.trim() : "";
+  response.writeHead(200, {
+    "content-type": "text/event-stream",
+    "cache-control": "no-store",
+    connection: "keep-alive",
+  });
+  if (lastTurn?.role === "tool") {
+    const summaryWords = "I drafted **Q1 Launch Plan** in the side document pane. You can edit the Markdown directly or export it as PDF, Word, or HTML.".split(/(?<=\s)/);
+    streamWords(summaryWords, response, 25);
+    return;
+  }
+  if (/\bdocument\b/i.test(userText)) {
+    response.write(`data: ${JSON.stringify({
+      choices: [{
+        delta: {
+          tool_calls: [{
+            index: 0,
+            id: "preview-doc-call-1",
+            type: "function",
+            function: { name: "create_document", arguments: JSON.stringify(PREVIEW_SAMPLE_DOCUMENT) },
+          }],
+        },
+        finish_reason: "tool_calls",
+      }],
+    })}\n\n`);
+    response.write("data: [DONE]\n\n");
+    response.end();
+    return;
+  }
+  const replyWords = (
+    `You asked: "${userText}". Here is the prologue's answer, streamed word by word: ` +
+    "Two households, both alike in dignity, in fair Verona, where we lay our scene. " +
+    "The stream you are watching arrived over server-sent events, one token at a time."
+  ).split(/(?<=\s)/);
+  streamWords(replyWords, response, 70);
 }
 
 const contentTypes = {

@@ -1,5 +1,12 @@
 /** What a transcript interaction asks the host to do. */
-export type TranscriptActionKind = "copy" | "openExternal" | "saveImage" | "copyImage" | "exportAnswer" | "speakAnswer";
+export type TranscriptActionKind =
+  | "copy"
+  | "openExternal"
+  | "saveImage"
+  | "copyImage"
+  | "exportAnswer"
+  | "speakAnswer"
+  | "openDocument";
 
 /**
  * One interaction the transcript reported: copying text, opening a link

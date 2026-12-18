@@ -3,13 +3,15 @@ import { ChatRole } from "./ChatRole";
 import { ChatMessageState } from "./ChatMessageState";
 import { ToolStep } from "./ToolStep";
 import { dominantSkill } from "./ConversationSkill";
+import { CanvasDocument } from "./documents/CanvasDocument";
 
 /** The schema version this client writes. Bump when the document shape changes.
  * Version 2 adds `toolSteps` to assistant messages; a version 1 file has none
- * and loads unchanged. The top-level `skill` needs no bump: it is derived from
- * the messages on every save and only read back by the session list, so a
- * file without it simply lists as a chat. */
-export const SESSION_SCHEMA_VERSION = 2;
+ * and loads unchanged. Version 3 adds `documents` (long-form canvas documents);
+ * version 1 and 2 files have none and load unchanged. The top-level `skill`
+ * needs no bump: it is derived from the messages on every save and only read
+ * back by the session list, so a file without it simply lists as a chat. */
+export const SESSION_SCHEMA_VERSION = 3;
 
 /** The longest title derived from a first user message. */
 const MAX_TITLE_LENGTH = 48;
@@ -26,6 +28,7 @@ export class SessionDocument {
   public createdAt: string;
   public updatedAt: string;
   public messages: ChatMessage[];
+  public documents: CanvasDocument[];
 
   public constructor(init: {
     id: string;
@@ -33,6 +36,7 @@ export class SessionDocument {
     createdAt: string;
     updatedAt: string;
     messages: ChatMessage[];
+    documents?: CanvasDocument[];
     schemaVersion?: number;
   }) {
     const configuredSchemaVersion: number | undefined = init.schemaVersion;
@@ -43,6 +47,7 @@ export class SessionDocument {
     this.createdAt = init.createdAt;
     this.updatedAt = init.updatedAt;
     this.messages = init.messages;
+    this.documents = init.documents != null ? [...init.documents] : [];
   }
 
   /** Prepares messages for writing: an empty streaming placeholder is dropped
@@ -106,6 +111,7 @@ export class SessionDocument {
         state: message.state,
         toolSteps: message.toolSteps.map((toolStep) => toolStep.toPlain()),
       })),
+      documents: this.documents.map((canvasDocument) => canvasDocument.toPlain()),
     };
   }
 
@@ -132,7 +138,19 @@ export class SessionDocument {
     const updatedAt = typeof record["updatedAt"] === "string" ? record["updatedAt"] : createdAt;
     const rawMessages = Array.isArray(record["messages"]) ? record["messages"] : [];
     const messages = rawMessages.map((rawMessage) => SessionDocument.messageFromPlain(rawMessage));
-    return new SessionDocument({ id, title, createdAt, updatedAt, messages });
+    const documents = SessionDocument.documentsFromPlain(record["documents"]);
+    return new SessionDocument({ id, title, createdAt, updatedAt, messages, documents });
+  }
+
+  /** Canvas documents saved with the conversation; absent in v1/v2 files. A
+   * damaged entry is dropped on its own so the rest of the chat still opens. */
+  private static documentsFromPlain(rawDocuments: unknown): CanvasDocument[] {
+    if (!Array.isArray(rawDocuments)) {
+      return [];
+    }
+    return rawDocuments
+      .map((rawDocument) => CanvasDocument.fromPlain(rawDocument))
+      .filter((canvasDocument): canvasDocument is CanvasDocument => canvasDocument !== null);
   }
 
   private static messageFromPlain(rawMessage: unknown): ChatMessage {

@@ -29,6 +29,7 @@
       title: typeof record["title"] === "string" ? record["title"] : "",
       updatedAt: typeof record["updatedAt"] === "string" ? record["updatedAt"] : "",
       messages: Array.isArray(record["messages"]) ? record["messages"] : [],
+      ...Array.isArray(record["documents"]) ? { documents: record["documents"] } : {},
       ...typeof record["skill"] === "string" ? { skill: record["skill"] } : {}
     };
   }

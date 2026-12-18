@@ -78,6 +78,10 @@
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
                 <span class="composer__work-folder-name" data-testid="composer-work-folder-name" hidden></span>
               </button>
+              <button type="button" class="composer__documents" id="composer-documents" data-testid="composer-documents" title="Open document" aria-label="Open document" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></svg>
+                <span class="composer__documents-label" data-testid="composer-documents-label">Document</span>
+              </button>
               <!--
                 Astro's skill buttons. Each one only fills the message field with
                 a starter question (src/astro/AstroComposerChrome.ts); the person
@@ -140,6 +144,12 @@
         </div>
         <p id="brief-notice" class="brief-notice" role="status" data-testid="brief-notice" hidden></p>
       </div>
+      <!--
+        Right-hand document canvas pane (src/documents/DocumentPaneView.ts).
+        Shows long-form Markdown documents created in this conversation, beside
+        the transcript and composer, without leaving the private shell scheme.
+      -->
+      <aside id="canvas-pane" class="canvas-pane" data-testid="canvas-pane" aria-label="Document canvas" hidden></aside>
       <!--
         The get-started journey covers the whole window, sidebar included, for
         a newcomer (and from Settings' "Show the welcome again"). Settings

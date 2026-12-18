@@ -6,6 +6,10 @@ import type { ExportChoices } from "./export/ExportOptions";
 export const MIN_SIDEBAR_WIDTH_PIXELS = 180;
 export const MAX_SIDEBAR_WIDTH_PIXELS = 520;
 
+/** The right-hand document canvas pane's width range in CSS pixels. */
+export const MIN_DOCUMENT_PANE_WIDTH_PIXELS = 360;
+export const MAX_DOCUMENT_PANE_WIDTH_PIXELS = 900;
+
 /**
  * The user's durable chat preferences, persisted through the session bridge so a
  * deliberate choice survives a relaunch while a fresh install still starts on
@@ -27,6 +31,9 @@ export class SessionPreferences {
   /** The width the user dragged the sidebar to, or null for the stylesheet's
    * default width. */
   public sidebarWidthPixels: number | null;
+  /** The width the user dragged the document canvas pane to, or null for the
+   * stylesheet's default width. */
+  public documentPaneWidthPixels: number | null;
   /** The file type and Include switches of the last export that was saved,
    * or null before the first. */
   public exportChoices: ExportChoices | null;
@@ -36,6 +43,7 @@ export class SessionPreferences {
     imageModelID?: string | null;
     toolsEnabled?: boolean;
     sidebarWidthPixels?: number | null;
+    documentPaneWidthPixels?: number | null;
     exportChoices?: ExportChoices | null;
   }) {
     const configuredModelID: string | null | undefined = init.modelID;
@@ -45,11 +53,18 @@ export class SessionPreferences {
     this.toolsEnabled = init.toolsEnabled !== false;
     const configuredSidebarWidth: number | null | undefined = init.sidebarWidthPixels;
     this.sidebarWidthPixels = configuredSidebarWidth != null ? SessionPreferences.clampSidebarWidth(configuredSidebarWidth) : null;
+    const configuredDocumentPaneWidth: number | null | undefined = init.documentPaneWidthPixels;
+    this.documentPaneWidthPixels =
+      configuredDocumentPaneWidth != null ? SessionPreferences.clampDocumentPaneWidth(configuredDocumentPaneWidth) : null;
     this.exportChoices = init.exportChoices ?? null;
   }
 
   public static clampSidebarWidth(widthPixels: number): number {
     return Math.round(Math.max(MIN_SIDEBAR_WIDTH_PIXELS, Math.min(MAX_SIDEBAR_WIDTH_PIXELS, widthPixels)));
+  }
+
+  public static clampDocumentPaneWidth(widthPixels: number): number {
+    return Math.round(Math.max(MIN_DOCUMENT_PANE_WIDTH_PIXELS, Math.min(MAX_DOCUMENT_PANE_WIDTH_PIXELS, widthPixels)));
   }
 
   public static default(): SessionPreferences {
@@ -61,6 +76,7 @@ export class SessionPreferences {
     imageModelID: string | null;
     toolsEnabled: boolean;
     sidebarWidthPixels: number | null;
+    documentPaneWidthPixels: number | null;
     exportChoices: ExportChoices | null;
   } {
     return {
@@ -68,6 +84,7 @@ export class SessionPreferences {
       imageModelID: this.imageModelID,
       toolsEnabled: this.toolsEnabled,
       sidebarWidthPixels: this.sidebarWidthPixels,
+      documentPaneWidthPixels: this.documentPaneWidthPixels,
       exportChoices: this.exportChoices,
     };
   }
@@ -81,6 +98,7 @@ export class SessionPreferences {
       imageModelID?: unknown;
       toolsEnabled?: unknown;
       sidebarWidthPixels?: unknown;
+      documentPaneWidthPixels?: unknown;
       exportChoices?: unknown;
     };
     // A thinkingEffort saved by earlier versions is ignored: the model now
@@ -92,7 +110,10 @@ export class SessionPreferences {
     const toolsEnabled = record.toolsEnabled !== false;
     const storedSidebarWidth = record.sidebarWidthPixels;
     const sidebarWidthPixels = typeof storedSidebarWidth === "number" && Number.isFinite(storedSidebarWidth) ? storedSidebarWidth : null;
+    const storedDocumentPaneWidth = record.documentPaneWidthPixels;
+    const documentPaneWidthPixels =
+      typeof storedDocumentPaneWidth === "number" && Number.isFinite(storedDocumentPaneWidth) ? storedDocumentPaneWidth : null;
     const exportChoices = parseExportChoices(record.exportChoices);
-    return new SessionPreferences({ modelID, imageModelID, toolsEnabled, sidebarWidthPixels, exportChoices });
+    return new SessionPreferences({ modelID, imageModelID, toolsEnabled, sidebarWidthPixels, documentPaneWidthPixels, exportChoices });
   }
 }

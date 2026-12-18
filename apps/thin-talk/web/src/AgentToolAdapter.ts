@@ -43,6 +43,8 @@ export function agentTool(conversationTool: ConversationTool, context: ToolCallC
  * this file, so the two sides cannot drift. */
 const GENERATED_IMAGE_DETAIL = "generatedImageName";
 const GENERATED_IMAGE_MODEL_DETAIL = "generatedImageModelName";
+const DOCUMENT_ID_DETAIL = "documentID";
+const DOCUMENT_TITLE_DETAIL = "documentTitle";
 const RAN_UNSUCCESSFULLY_DETAIL = "ranUnsuccessfully";
 
 function resultDetails(toolOutput: ToolOutput): Record<string, string> | undefined {
@@ -52,6 +54,12 @@ function resultDetails(toolOutput: ToolOutput): Record<string, string> | undefin
     details[GENERATED_IMAGE_DETAIL] = toolOutput.generatedImageName;
     if (toolOutput.generatedImageModelName != null) {
       details[GENERATED_IMAGE_MODEL_DETAIL] = toolOutput.generatedImageModelName;
+    }
+  }
+  if (toolOutput.documentID != null) {
+    details[DOCUMENT_ID_DETAIL] = toolOutput.documentID;
+    if (toolOutput.documentTitle != null) {
+      details[DOCUMENT_TITLE_DETAIL] = toolOutput.documentTitle;
     }
   }
   if (toolOutput.ranUnsuccessfully === true) {
@@ -74,6 +82,16 @@ export function generatedImageNameFromToolResult(toolResult: unknown): string | 
 /** The name of the model that made a finished call's image, or null. */
 export function generatedImageModelNameFromToolResult(toolResult: unknown): string | null {
   return stringDetail(toolResult, GENERATED_IMAGE_MODEL_DETAIL);
+}
+
+/** The canvas document id a finished call created or updated, or null. */
+export function documentIDFromToolResult(toolResult: unknown): string | null {
+  return stringDetail(toolResult, DOCUMENT_ID_DETAIL);
+}
+
+/** The canvas document title a finished call created or updated, or null. */
+export function documentTitleFromToolResult(toolResult: unknown): string | null {
+  return stringDetail(toolResult, DOCUMENT_TITLE_DETAIL);
 }
 
 function stringDetail(toolResult: unknown, detailKey: string): string | null {
