@@ -7,9 +7,17 @@ import { SpeechFetchFailure } from "./SpeechFetchFailure";
 import { SpeechFetchFailureKind } from "./SpeechFetchFailureKind";
 import type { SpeechPieceRequest } from "./SpeechClient";
 import type { SpeechAudioOutput } from "./SpeechAudioOutput";
+import type { VoiceChoice } from "./VoiceChoice";
 
 /** How long a passing note ("Busy, try again") stays on the button. */
 const PASSING_NOTE_MILLISECONDS = 2500;
+
+/** The reading a voice preview plays under. No reply has this id, so no
+ * Speak button changes while the Voice settings play a sample. */
+export const VOICE_PREVIEW_MESSAGE_ID = "voice-preview";
+
+/** What a voice preview says: short, and with the sounds that tell voices apart. */
+export const VOICE_PREVIEW_TEXT = "Hello! This is how I'll sound when I read your answers aloud.";
 
 export interface SpeechControllerDependencies {
   output: SpeechAudioOutput;
@@ -17,6 +25,12 @@ export interface SpeechControllerDependencies {
   /** The installed voice models' ids, for when the daemon cannot pick one. */
   listVoiceModels: () => Promise<string[]>;
   openModelsPage: () => void;
+  /** The voice the person chose, read when a reading starts; without it (or
+   * when it answers null) the engine picks its default voice. */
+  currentVoiceChoice?: () => VoiceChoice | null;
+  /** The chosen voice could not be used and the reading went on in the
+   * default voice; the owner forgets the choice and says so. */
+  onChosenVoiceUnavailable?: () => void;
 }
 
 /** What the controller needs to know about the conversation on screen. */
@@ -48,6 +62,12 @@ export class SpeechController {
   private passingNoteTimer: ReturnType<typeof setTimeout> | null = null;
   private namedVoiceModel: string | null = null;
   private latestSessionID: string | null = null;
+  /** The voice the current reading uses; null once it fell back to the
+   * default voice, so every later piece of that reading uses the default too. */
+  private readingVoiceChoice: VoiceChoice | null = null;
+  /** False for a voice preview in Settings, so a failed preview never clears a
+   * different voice the person saved for Speak. */
+  private readingUsesSavedChoice = false;
 
   public constructor(dependencies: SpeechControllerDependencies) {
     this.dependencies = dependencies;
@@ -74,7 +94,18 @@ export class SpeechController {
       this.dependencies.openModelsPage();
       return;
     }
-    this.start(messageID, markdown);
+    this.start(messageID, markdown, this.dependencies.currentVoiceChoice?.() ?? null);
+  }
+
+  /** Plays a short sample in `voiceChoice`, for the Voice settings. A press
+   * while the sample plays stops it; it never changes the saved choice. */
+  public previewVoice(voiceChoice: VoiceChoice): void {
+    const isPreviewing = this.currentState.messageID === VOICE_PREVIEW_MESSAGE_ID;
+    if (isPreviewing && (this.currentState.phase === SpeakPhase.PREPARING || this.currentState.phase === SpeakPhase.PLAYING)) {
+      this.stop();
+      return;
+    }
+    this.start(VOICE_PREVIEW_MESSAGE_ID, VOICE_PREVIEW_TEXT, voiceChoice);
   }
 
   /** Stops any reading at once: a send, a stop, or the reply going away. */
@@ -100,12 +131,15 @@ export class SpeechController {
     if (speakingMessageID === null) {
       return;
     }
-    if (conversation.isGenerating || hasSessionChanged || !conversation.shownMessageIDs.has(speakingMessageID)) {
+    // A voice preview belongs to Settings, not to a reply: it ends when an
+    // answer starts or another chat opens, never because no reply shows it.
+    const isShown = speakingMessageID === VOICE_PREVIEW_MESSAGE_ID || conversation.shownMessageIDs.has(speakingMessageID);
+    if (conversation.isGenerating || hasSessionChanged || !isShown) {
       this.stop();
     }
   }
 
-  private start(messageID: string, markdown: string): void {
+  private start(messageID: string, markdown: string, voiceChoice: VoiceChoice | null): void {
     const pieces = speechPiecesOf(speakableTextOf(markdown));
     if (pieces.length === 0) {
       return;
@@ -113,6 +147,8 @@ export class SpeechController {
     this.fetchAbortController?.abort();
     const fetchAbortController = new AbortController();
     this.fetchAbortController = fetchAbortController;
+    this.readingVoiceChoice = voiceChoice;
+    this.readingUsesSavedChoice = messageID !== VOICE_PREVIEW_MESSAGE_ID;
     try {
       this.dependencies.output.wake({
         onFirstSound: () => this.publishIfCurrent(fetchAbortController, { messageID, phase: SpeakPhase.PLAYING }),
@@ -159,11 +195,42 @@ export class SpeechController {
     this.dependencies.output.markComplete();
   }
 
+  /** Reads one piece in the chosen voice when there is one. A chosen voice
+   * the engine refuses (its model removed, the voice or speed not offered)
+   * is dropped for the rest of the reading, which carries on in the default
+   * voice, and the owner hears about it once so the choice can be forgotten. */
+  private async fetchWithVoiceChoice(text: string, seed: number, signal: AbortSignal): Promise<ArrayBuffer> {
+    const voiceChoice = this.readingVoiceChoice;
+    if (voiceChoice === null) {
+      return this.fetchWithModelChoice(text, seed, signal);
+    }
+    try {
+      return await this.dependencies.fetchSpokenPiece({
+        text,
+        seed,
+        model: voiceChoice.voiceModelID,
+        voice: voiceChoice.voiceName,
+        speed: voiceChoice.speed,
+        signal,
+      });
+    } catch (fetchError) {
+      const isChosenVoiceRefused = fetchError instanceof SpeechFetchFailure && fetchError.kind === SpeechFetchFailureKind.CHOSEN_VOICE_UNAVAILABLE;
+      if (!isChosenVoiceRefused || signal.aborted) {
+        throw fetchError;
+      }
+      this.readingVoiceChoice = null;
+      if (this.readingUsesSavedChoice) {
+        this.dependencies.onChosenVoiceUnavailable?.();
+      }
+      return this.fetchWithModelChoice(text, seed, signal);
+    }
+  }
+
   /** Lets the daemon pick the voice model; when several are installed and none
    * is the default, names one and remembers it for later presses. A named
    * model that then fails is forgotten, so one uninstalled since is not tried
    * for the rest of the session. */
-  private async fetchWithVoiceChoice(text: string, seed: number, signal: AbortSignal): Promise<ArrayBuffer> {
+  private async fetchWithModelChoice(text: string, seed: number, signal: AbortSignal): Promise<ArrayBuffer> {
     try {
       return await this.dependencies.fetchSpokenPiece({ text, seed, model: this.namedVoiceModel, signal });
     } catch (fetchError) {

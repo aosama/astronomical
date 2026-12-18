@@ -8,6 +8,7 @@ import { AstroProfile } from "./AstroProfile";
 import { GetStartedView } from "./GetStartedView";
 import { EngineWatch } from "./EngineWatch";
 import { SettingsView } from "./SettingsView";
+import type { VoiceSettingsHost } from "./SettingsVoice";
 import { SkillCardKind } from "./SkillCard";
 import { AstroComposerChrome } from "./AstroComposerChrome";
 import { TranscriptPersona } from "../TranscriptPersona";
@@ -50,6 +51,8 @@ export class AstroCompanion {
     problemReports: ProblemReportClient;
     /** Copies a report or opens the page it is posted on. */
     reportActions: ReportActions;
+    /** The voices Settings lists, the saved choice and the preview player. */
+    voiceSettings: VoiceSettingsHost;
     getStartedOverlay: HTMLElement;
     settingsOverlay: HTMLElement;
     emptyState: HTMLElement;
@@ -98,7 +101,7 @@ export class AstroCompanion {
       library: init.library,
       onStarterPrompt: (prompt) => this.prepareMessage(prompt),
     });
-    this.settings = this.makeSettings(init.settingsOverlay, init.library, init.problemReports, init.reportActions);
+    this.settings = this.makeSettings(init.settingsOverlay, init.library, init.problemReports, init.reportActions, init.voiceSettings);
     init.library.onModelInstalled(() => this.welcomeNewModel(init.onModelInstalled));
   }
 
@@ -194,12 +197,19 @@ export class AstroCompanion {
     listener(this.profile.nickname);
   }
 
-  private makeSettings(overlay: HTMLElement, library: AstroLibrary, problemReports: ProblemReportClient, reportActions: ReportActions): SettingsView {
+  private makeSettings(
+    overlay: HTMLElement,
+    library: AstroLibrary,
+    problemReports: ProblemReportClient,
+    reportActions: ReportActions,
+    voiceSettings: VoiceSettingsHost,
+  ): SettingsView {
     return new SettingsView({
       overlay,
       library,
       problemReports,
       reportActions,
+      voiceSettings,
       callbacks: {
         currentProfile: () => this.profile,
         saveNickname: (typedNickname) => this.remember(this.profile.withNickname(typedNickname)),

@@ -73,6 +73,36 @@ test("should_classify_each_failure_the_button_must_tell_apart", withScopedFetch(
   assert.equal((await failureOf(client)).kind, SpeechFetchFailureKind.BUSY);
   answerWith(500, { error: { code: "speech_failed" } });
   assert.equal((await failureOf(client)).kind, SpeechFetchFailureKind.FAILED);
+  for (const refusalCode of ["model_not_found", "model_capability_mismatch", "voice_not_found", "speed_not_supported"]) {
+    answerWith(400, { error: { code: refusalCode } });
+    assert.equal((await failureOf(client)).kind, SpeechFetchFailureKind.CHOSEN_VOICE_UNAVAILABLE, refusalCode);
+  }
+}));
+
+test("should_send_voice_and_non_natural_speed_and_omit_natural_speed", withScopedFetch(async () => {
+  const sentBodies: Array<Record<string, unknown>> = [];
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    sentBodies.push(JSON.parse(String(init?.body)));
+    return new Response(new ArrayBuffer(2));
+  }) as typeof fetch;
+  await client.fetchSpokenPiece({ text: "Hi.", seed: 1, model: "Kokoro-82M-bf16", voice: "bf_emma", speed: 1.25, signal: new AbortController().signal });
+  await client.fetchSpokenPiece({ text: "Hi.", seed: 1, model: "Kokoro-82M-bf16", voice: "bf_emma", speed: 1, signal: new AbortController().signal });
+  assert.deepEqual(sentBodies[0], { input: "Hi.", seed: 1, response_format: "wav", model: "Kokoro-82M-bf16", voice: "bf_emma", speed: 1.25 });
+  assert.deepEqual(sentBodies[1], { input: "Hi.", seed: 1, response_format: "wav", model: "Kokoro-82M-bf16", voice: "bf_emma" });
+}));
+
+test("should_list_voice_model_details_for_speech_models", withScopedFetch(async () => {
+  answerWith(200, {
+    data: [
+      { id: "Kokoro-82M-bf16", supported_endpoints: ["/v1/audio/speech"], voices: ["af_heart"], default_voice: "af_heart", supports_speed: true },
+      { id: "chat-model", supported_endpoints: ["/v1/chat/completions"] },
+    ],
+  });
+  assert.deepEqual(await client.listVoiceModelDetails(), [
+    { id: "Kokoro-82M-bf16", voices: ["af_heart"], defaultVoice: "af_heart", supportsSpeed: true },
+  ]);
+  answerWith(500, "boom");
+  assert.deepEqual(await client.listVoiceModelDetails(), []);
 }));
 
 test("should_list_only_models_that_speak", withScopedFetch(async () => {

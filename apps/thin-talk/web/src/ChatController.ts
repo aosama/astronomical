@@ -24,6 +24,7 @@ import { StartUpAttempts } from "./StartUpAttempts";
 import type { StartUpOutcome } from "./StartUpAttempts";
 import type { CanvasDocument } from "./documents/CanvasDocument";
 import type { DocumentStore } from "./documents/DocumentStore";
+import type { VoiceChoice } from "./speech/VoiceChoice";
 
 /** Extra time before a stall is reported once tools finish: the next model
  * request may first reload the chat model, which an image tool swaps out, and
@@ -425,6 +426,18 @@ export class ChatController {
    * this launch and the next. */
   public setExportChoices(exportChoices: ExportChoices): void {
     this.preferences.exportChoices = exportChoices;
+    void this.bridge.savePrefs(this.preferences).catch(() => undefined);
+  }
+
+  /** The voice Speak reads with, or null for the engine's default voice. */
+  public get voiceChoice(): VoiceChoice | null {
+    return this.preferences.voiceChoice;
+  }
+
+  /** Keeps the voice Speak reads with, in this launch and the next; null goes
+   * back to the engine's default voice. */
+  public setVoiceChoice(voiceChoice: VoiceChoice | null): void {
+    this.preferences.voiceChoice = voiceChoice;
     void this.bridge.savePrefs(this.preferences).catch(() => undefined);
   }
 
