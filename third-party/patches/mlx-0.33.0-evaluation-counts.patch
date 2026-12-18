@@ -6,21 +6,21 @@ diff --git a/mlx/backend/metal/device.cpp b/mlx/backend/metal/device.cpp
  
 +#include "mlx/transforms.h"
  #include <cstdlib>
+ #include <functional>
  #include <sstream>
- 
-@@ -580,6 +581,12 @@
-        wait_events = std::move(wait_events_),
-        signal_events = std::move(signal_events_),
-        completion = std::move(completion)](MTL::CommandBuffer* cbuf) mutable {
-+        // Astronomical: see EvaluationCounts in transforms.h.
-+        const double busy_seconds = cbuf->GPUEndTime() - cbuf->GPUStartTime();
-+        if (busy_seconds > 0) {
-+          record_completed_gpu_command_buffer(
-+              static_cast<uint64_t>(busy_seconds * 1e9));
-+        }
-         if (completion) {
-           completion();
-         }
+@@ -624,6 +625,12 @@
+   buffer_->addCompletedHandler([done](MTL::CommandBuffer* cbuf) {
+     auto& [error, wait_events, signal_events, completion] = *done;
+     auto& error_ = *error;
++    // Astronomical: see EvaluationCounts in transforms.h.
++    const double busy_seconds = cbuf->GPUEndTime() - cbuf->GPUStartTime();
++    if (busy_seconds > 0) {
++      record_completed_gpu_command_buffer(
++          static_cast<uint64_t>(busy_seconds * 1e9));
++    }
+     if (completion) {
+       completion();
+     }
 diff --git a/mlx/transforms.cpp b/mlx/transforms.cpp
 --- a/mlx/transforms.cpp
 +++ b/mlx/transforms.cpp
@@ -32,9 +32,9 @@ diff --git a/mlx/transforms.cpp b/mlx/transforms.cpp
  #include <deque>
  #include <future>
  #include <numeric>
-@@ -134,6 +135,35 @@
+@@ -143,6 +144,35 @@
+   return counter_;
  }
- thread_local int detail::RetainGraph::tracing_counter{0};
  
 +// Astronomical: see EvaluationCounts in transforms.h. Relaxed atomics: the
 +// counts are read between evaluations and only ever compared as totals.
@@ -68,7 +68,7 @@ diff --git a/mlx/transforms.cpp b/mlx/transforms.cpp
  array eval_impl(std::vector<array> outputs, bool async) {
    std::deque<array> tape;
  
-@@ -316,6 +346,7 @@
+@@ -325,6 +355,7 @@
            // output arrays stream
            auto& info = it->second;
            fences.at(info.stream_index).wait(stream, in, info.value);
@@ -76,10 +76,10 @@ diff --git a/mlx/transforms.cpp b/mlx/transforms.cpp
          } else if (in.event().valid()) {
            if (in.event().is_signaled()) {
              in.detach_event();
-@@ -328,8 +359,10 @@
+@@ -337,8 +368,10 @@
  
        if (arr.primitive().device() == Device::gpu) {
-         gpu::eval(arr);
+         gpu::eval(arr, needs_fence.contains(arr.id()));
 +        gpu_primitive_count.fetch_add(1, std::memory_order_relaxed);
        } else {
          cpu::eval(arr);
@@ -87,7 +87,7 @@ diff --git a/mlx/transforms.cpp b/mlx/transforms.cpp
        }
  
  #ifndef NDEBUG
-@@ -425,6 +458,7 @@
+@@ -432,6 +465,7 @@
      return;
    }
  
@@ -95,7 +95,7 @@ diff --git a/mlx/transforms.cpp b/mlx/transforms.cpp
    eval_impl(std::move(outputs), true);
  }
  
-@@ -436,12 +470,14 @@
+@@ -443,12 +477,14 @@
    if (std::none_of(outputs.begin(), outputs.end(), [](array& x) {
          return x.status() == array::Status::unscheduled;
        })) {

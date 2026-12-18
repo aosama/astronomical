@@ -26,7 +26,7 @@
 //!
 //! That backward pass is Metal's fused kernel. On CUDA the same
 //! primitive runs the sequential kernel added by
-//! `mlx-0.32.5-cuda-gated-delta-update-vjp` for the head shapes Metal's
+//! `mlx-0.33.0-cuda-gated-delta-update-vjp` for the head shapes Metal's
 //! backward accepts, storing one entry state every 16 tokens so a pass stays
 //! near that size (issue #2727). Any other shape still differentiates MLX's
 //! one-token loop and keeps every token's state, as the plain-op route does.

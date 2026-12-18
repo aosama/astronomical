@@ -15,16 +15,16 @@ never resolves an upstream repository live.
 
 | Dependency | Pinned version | Upstream ref | Pin file | Class |
 | --- | --- | --- | --- | --- |
-| MLX | 0.32.5 | release tag `v0.32.5` (commit `cfc675e9e`) | `pins/mlx-v0.32.5.cmake` | core runtime |
+| MLX | 0.33.0 | release tag `v0.33.0` (commit `e3bfb8322`) | `pins/mlx-v0.33.0.cmake` | core runtime |
 | MLX-C | 0.8.0 | release tag `v0.8.0` (commit `a26f2d584`) | `pins/mlx-c-v0.8.0.cmake` | C-ABI bridge |
-| metal-cpp | 26 | Apple release download `metal-cpp_26.zip` | declared inside `pins/mlx-v0.32.5.cmake` | MLX transitive |
-| nlohmann/json | 3.11.3 | release artifact `v3.11.3/json.tar.xz` | declared inside `pins/mlx-v0.32.5.cmake` | MLX transitive |
-| fmt | 12.1.0 | release tag archive `12.1.0.tar.gz` | declared inside `pins/mlx-v0.32.5.cmake` | MLX transitive |
+| metal-cpp | 26 | Apple release download `metal-cpp_26.zip` | declared inside `pins/mlx-v0.33.0.cmake` | MLX transitive |
+| nlohmann/json | 3.11.3 | release artifact `v3.11.3/json.tar.xz` | declared inside `pins/mlx-v0.33.0.cmake` | MLX transitive |
+| fmt | 12.1.0 | release tag archive `12.1.0.tar.gz` | declared inside `pins/mlx-v0.33.0.cmake` | MLX transitive |
 | MLX performance profiler | 0.10.0 | release tag `v0.10.0` (commit `e1477d5ba`) | `pins/mlx-performance-profiler-v0.10.0.cmake` | measurement tooling, not shipped |
-| CCCL | 3.1.3 | release asset `v3.1.3/cccl-v3.1.3.zip` | `pins/mlx-cuda-sources-v0.32.5.cmake` | MLX CUDA transitive |
-| NVTX | 3.1.1 | tag `v3.1.1` (commit `6230bdf71`) | `pins/mlx-cuda-sources-v0.32.5.cmake` | MLX CUDA transitive |
-| cuDNN frontend | 1.16.0 | tag `v1.16.0` (commit `be6c079be`) | `pins/mlx-cuda-sources-v0.32.5.cmake` | MLX CUDA transitive |
-| CUTLASS | 4.4.2 | tag `v4.4.2` (commit `da5e086da`) | `pins/mlx-cuda-sources-v0.32.5.cmake` | MLX CUDA transitive |
+| CCCL | 3.1.3 | release asset `v3.1.3/cccl-v3.1.3.zip` | `pins/mlx-cuda-sources-v0.33.0.cmake` | MLX CUDA transitive |
+| NVTX | 3.1.1 | tag `v3.1.1` (commit `6230bdf71`) | `pins/mlx-cuda-sources-v0.33.0.cmake` | MLX CUDA transitive |
+| cuDNN frontend | 1.16.0 | tag `v1.16.0` (commit `be6c079be`) | `pins/mlx-cuda-sources-v0.33.0.cmake` | MLX CUDA transitive |
+| CUTLASS | 4.4.2 | tag `v4.4.2` (commit `da5e086da`) | `pins/mlx-cuda-sources-v0.33.0.cmake` | MLX CUDA transitive |
 
 metal-cpp, nlohmann/json, and fmt are source dependencies that MLX's own
 CMake declares through FetchContent, and so are CCCL, NVTX, the cuDNN
@@ -38,7 +38,7 @@ the network.
 The pin files are canonical for digests and URLs; the current values are
 recorded here for review:
 
-- MLX `v0.32.5`: `https://github.com/ml-explore/mlx/archive/cfc675e9e59cb6ee29a647cf8fe87ef844eff879.tar.gz` — SHA-256 `932473c50f96f776b60cb75914840c3e472c412558c3c9cb95c8c6fe87a93c44`
+- MLX `v0.33.0`: `https://github.com/ml-explore/mlx/archive/e3bfb83227c593f289824ee011d1e13e1f44ceb7.tar.gz` — SHA-256 `10301139e108dc304c8b7af7bf047608abbba7c52cd0fd49e42d1ae97e5c9c8d`
 - MLX-C `v0.8.0`: `https://github.com/ml-explore/mlx-c/archive/a26f2d584a14ec619ae8db9a09be03becd47598a.tar.gz` — SHA-256 `b2cd55408fb15e5cf44c622355ff3445b58fb835f691db07d620047dff24548c`
 - metal-cpp `26`: `https://developer.apple.com/metal/cpp/files/metal-cpp_26.zip` — SHA-256 `4df3c078b9aadcb516212e9cb03004cbc5ce9a3e9c068fa3144d021db585a3a4`
 - nlohmann/json `3.11.3`: `https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz` — SHA-256 `d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d`
@@ -69,9 +69,11 @@ development-commit pins, and no undocumented versions exist anywhere in the
 build path: the pin files are the only place a version, URL, or digest
 appears, and every other build file consumes them through CMake variables.
 
-No MLX-C release pairs with the pinned MLX v0.32.5 yet, so MLX-C stays at
-v0.8.0, the release authored against MLX v0.32.4, and carries two flagged
-compatibility bridge patches (`attention-window-size-for-mlx-0.32.5` and
+No MLX-C release pairs with the pinned MLX v0.33.0 yet, so MLX-C stays at
+v0.8.0, the release authored against MLX v0.32.4, and carries four flagged
+compatibility bridge patches (`attention-window-size-for-mlx-0.32.5`,
+`gated-delta-update-for-mlx-0.33.0`,
+`quantized-matmul-global-scale-for-mlx-0.33.0`, and
 `include-format-in-io-header`, in the registry below). Each is deleted at the
 MLX-C release that makes it unnecessary.
 
@@ -85,7 +87,7 @@ each pin bump and retired the moment the pinned upstream tree contains the
 equivalent behavior; each patch's rationale and evidence are
 recorded inline in this registry below.
 
-MLX patches (`mlx-0.32.5-*.patch`):
+MLX patches (`mlx-0.33.0-*.patch`):
 
 - `astronomical-active-memory-ceiling` — Astronomical feature. Gives the
   Metal allocator an enforced active-memory ceiling with a distinct error
@@ -161,7 +163,7 @@ MLX patches (`mlx-0.32.5-*.patch`):
   which on CUDA includes the clear at the end of every request, not only
   the reclaims above the threshold; it is not measured yet. Retires when
   upstream keeps graph executables valid across a pool trim.
-- `cuda-gated-delta-update-vjp` — upstream gap (issue #2727). MLX 0.32.5's
+- `cuda-gated-delta-update-vjp` — upstream gap (issue #2727). MLX 0.33.0's
   CUDA backend has a forward kernel for `gated_delta_update` and no backward
   one: `GatedDeltaUpdateVJP::use_fallback` returns true, and the one-token
   fallback keeps every token's state. Kev's and Clef's whole-model training
@@ -225,6 +227,19 @@ MLX-C patches (`mlx-c-0.8.0-*.patch`):
   unwindowed behavior. The published `mlx-bridge` crate carries the same
   edit for its own native build. Retires at the MLX-C release that forwards
   `window_size` itself.
+
+- `gated-delta-update-for-mlx-0.33.0` — compatibility bridge. MLX v0.33.0
+  inserted `std::optional<int> state_at = std::nullopt` and
+  `bool intermediate_states = false` before `StreamOrDevice s` in
+  `fast::gated_delta_update`. The patch passes MLX's own defaults so
+  `mlx_fast_gated_delta_update` keeps its v0.8.0 C signature and behavior.
+  Retires at the MLX-C release that forwards both arguments itself.
+
+- `quantized-matmul-global-scale-for-mlx-0.33.0` — compatibility bridge. MLX
+  v0.33.0 inserted `const std::optional<array>& global_scale = std::nullopt`
+  before `StreamOrDevice s` in `quantized_matmul`. The patch passes
+  `std::nullopt` so `mlx_quantized_matmul` keeps its v0.8.0 C signature and
+  behavior. Retires at the MLX-C release that forwards `global_scale` itself.
 
 - `include-format-in-io-header` — compatibility bridge. MLX-C v0.8.0's
   `mlx/c/private/io.h` calls `std::format` but includes only `<iostream>`,
@@ -321,7 +336,7 @@ To bump a pinned dependency:
    aosama/mlx-bridge#19); keep the dependency bindings-only.
    One lockfile property rides along with the crate: its build dependency
    bindgen declares a wildcard `syn = ">=2, <4"` range but only compiles
-   against the syn 3 line, so the lockfile pairs bindgen with `syn 3.0.3`.
+   against the syn 3 line, so the lockfile pairs bindgen with `syn 3.0.10`.
    A broad `cargo update` can silently re-resolve that edge onto the syn 2
    entry already in the graph and fail deep inside bindgen; a crate bump
    that turns the edge must set it back.
@@ -338,7 +353,7 @@ To bump a pinned dependency:
 
 The MLX-C binding surface spans two crates. The published `mlx-bridge`
 crate (crates.io, versioned against the MLX release line its bindings
-target — the 0.32.5 line matches the pinned MLX v0.32.5; the earlier
+target — the 0.33.0 line matches the pinned MLX v0.33.0; the earlier
 0.7.0-alpha spelling tracked the MLX-C release and was yanked upstream)
 owns the
 raw bindgen declarations over its vendored stock headers, the

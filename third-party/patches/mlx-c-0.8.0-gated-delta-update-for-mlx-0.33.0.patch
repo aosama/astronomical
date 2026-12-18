@@ -1,0 +1,12 @@
+diff --git a/mlx/c/fast.cpp b/mlx/c/fast.cpp
+--- a/mlx/c/fast.cpp
++++ b/mlx/c/fast.cpp
+@@ -294,6 +294,8 @@
+                  : std::nullopt),
+             (mask.ctx ? std::make_optional(mlx_array_get_(mask))
+                       : std::nullopt),
++            std::nullopt, // state_at: MLX's default
++            false, // intermediate_states: MLX's default
+             mlx_stream_get_(s)));
+   } catch (std::exception& e) {
+     mlx_error(e.what());
