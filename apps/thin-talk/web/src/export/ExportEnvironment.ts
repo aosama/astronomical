@@ -1,5 +1,5 @@
 import type { ExportFormat } from "./ExportFormat";
-import type { ExportChoices, ExportScope } from "./ExportOptions";
+import type { ExportChoices, ExportOptions, ExportScope } from "./ExportOptions";
 import type { PaperSize } from "./PaperSize";
 
 /** The active canvas document handed to the export sheet when exporting from
@@ -40,12 +40,29 @@ export interface ExportSaveRequest {
   readonly html: string | null;
   /** The file's bytes in base64, for a Word document. */
   readonly base64: string | null;
+  /** Optional PDF paper size in points; defaults to the Mac's paper when omitted. */
+  readonly paperWidthPoints?: number;
+  readonly paperHeightPoints?: number;
 }
 
 /** How a save ended. The page never learns where the file went. */
 export type ExportSaveOutcome =
   | { readonly outcome: "saved"; readonly fileName: string }
   | { readonly outcome: "cancelled" };
+
+/** Discrete PDF pages rasterized natively by the host for paginated preview. */
+export interface RenderedExportPreview {
+  readonly pageCount: number;
+  readonly pages: readonly string[];
+}
+
+/** A raster snapshot of a visible rectangle captured from the native web view. */
+export interface CanvasSnapshotResult {
+  readonly base64: string;
+  readonly mimeType: string;
+  readonly width: number;
+  readonly height: number;
+}
 
 /**
  * Everything the export feature needs from the rest of the page. It is an
@@ -73,6 +90,10 @@ export interface ExportEnvironment {
    * when it cannot, and the drawing on screen is used as it is. */
   drawDiagramForPaper(diagramSource: string): Promise<string | null>;
   saveDocument(request: ExportSaveRequest): Promise<ExportSaveOutcome>;
+  /** Opens the host's native print sheet (with print preview) for a PDF export. */
+  printDocument?(request: ExportSaveRequest): Promise<"printed" | "cancelled">;
+  /** Renders discrete paginated PDF page images matching the printed output. */
+  renderPdfPreview?(request: ExportSaveRequest): Promise<RenderedExportPreview | null>;
   /** Hides the sheet's host and lets the person tick messages; resolves with
    * the ticked ids, or null when they backed out. */
   pickMessages(alreadyPickedIDs: readonly string[]): Promise<readonly string[] | null>;
@@ -87,4 +108,6 @@ export interface ExportEnvironment {
 /** What the lazily loaded script registers on the window. */
 export interface ExportFeature {
   open(environment: ExportEnvironment, scope: ExportScope): void;
+  /** Builds the exact PDF export payload for a document without opening the sheet. */
+  buildDocumentPrintRequest?(environment: ExportEnvironment, options: ExportOptions): Promise<ExportSaveRequest>;
 }

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { DocumentStore } from "../src/documents/DocumentStore";
 import {
   CREATE_DOCUMENT_TOOL_NAME,
+  DELETE_DOCUMENT_TOOL_NAME,
   LIST_DOCUMENTS_TOOL_NAME,
   READ_DOCUMENT_TOOL_NAME,
   UPDATE_DOCUMENT_TOOL_NAME,
@@ -61,6 +62,20 @@ test("should_create_list_read_and_update_documents_via_tools", async () => {
   const listText = String(await listTool.execute({}, signal, CONTEXT));
   assert.match(listText, /Revised Essay/);
   assert.match(listText, /version 4/);
+
+  const deleteTool = toolByName(tools, DELETE_DOCUMENT_TOOL_NAME);
+  await assert.rejects(() => deleteTool.execute({}, signal, CONTEXT), /document_id.*all: true/);
+  await assert.rejects(() => deleteTool.execute({ document_id: "22222222-2222-4222-8222-222222222222", all: true }, signal, CONTEXT), /not both/);
+  await assert.rejects(() => deleteTool.execute({ all: "yes" }, signal, CONTEXT), /boolean/);
+  await assert.rejects(() => deleteTool.execute({ all: false }, signal, CONTEXT), /document_id.*all: true/);
+  await assert.rejects(() => deleteTool.execute({ all: "False" }, signal, CONTEXT), /document_id.*all: true/);
+  await assert.rejects(() => deleteTool.execute({ document_id: "missing" }, signal, CONTEXT), /No document found/);
+  assert.match(String(await deleteTool.execute({ document_id: "22222222-2222-4222-8222-222222222222" }, signal, CONTEXT)), /Deleted "Revised Essay"/);
+  assert.equal(store.listDocuments().length, 0);
+
+  store.createDocument("One", "a");
+  assert.match(String(await deleteTool.execute({ all: "True" }, signal, CONTEXT)), /Deleted all 1 document/);
+  assert.match(String(await deleteTool.execute({ all: true }, signal, CONTEXT)), /already has no documents/);
 });
 
 test("should_reject_invalid_arguments_unknown_ids_and_aborted_signals", async () => {
@@ -87,4 +102,5 @@ test("should_include_document_guidance_in_astro_instructions_only_when_offered",
   const withDocTool = astroInstructions(["get_current_time", CREATE_DOCUMENT_TOOL_NAME]);
   assert.match(withDocTool, new RegExp(CREATE_DOCUMENT_TOOL_NAME));
   assert.match(withDocTool, new RegExp(READ_DOCUMENT_TOOL_NAME));
+  assert.match(withDocTool, new RegExp(DELETE_DOCUMENT_TOOL_NAME));
 });

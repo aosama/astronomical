@@ -124,6 +124,20 @@ test("should_show_switcher_for_multiple_documents_and_allow_renaming", () => {
   assert.equal(switcher.hidden, false);
   assert.equal(switcher.options.length, 2);
 
+  const tabs = [...document.querySelectorAll<HTMLButtonElement>('#canvas-doc-tabs [role="tab"]')];
+  assert.equal(tabs.length, 2);
+  assert.equal(tabs[0]?.getAttribute("aria-selected"), "false");
+  assert.equal(tabs[1]?.getAttribute("aria-selected"), "true");
+  tabs[0]?.click();
+  assert.equal(store.snapshot().activeDocument?.id, first.id);
+
+  const refreshedTabs = [...document.querySelectorAll<HTMLButtonElement>('#canvas-doc-tabs [role="tab"]')];
+  refreshedTabs[0]?.focus();
+  refreshedTabs[0]?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  assert.equal(document.activeElement, refreshedTabs[1]);
+  refreshedTabs[1]?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+  assert.equal(document.activeElement, refreshedTabs[0]);
+
   switcher.value = first.id;
   switcher.dispatchEvent(new window.Event("change", { bubbles: true }));
   assert.equal(store.snapshot().activeDocument?.id, first.id);

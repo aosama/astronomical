@@ -1,7 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AppConfig } from "../src/AppConfig";
-import { A4_PAPER, LETTER_PAPER, paperSizeFromHost, textHeightInches, textWidthInches } from "../src/export/PaperSize";
+import {
+  A4_PAPER,
+  A5_PAPER,
+  LEGAL_PAPER,
+  LETTER_PAPER,
+  STATEMENT_PAPER,
+  paperPresetFor,
+  paperSizeForPreset,
+  paperSizeFromHost,
+  parseExportPaperPreset,
+  textHeightInches,
+  textWidthInches,
+} from "../src/export/PaperSize";
 
 test("should_read_the_hosts_paper_in_points_as_inches", () => {
   assert.deepEqual(paperSizeFromHost({ widthPoints: 612, heightPoints: 792 }), { widthInches: 8.5, heightInches: 11 });
@@ -36,4 +48,22 @@ test("should_carry_the_hosts_paper_in_the_page_configuration", () => {
   assert.deepEqual(AppConfig.fromWindow(hostConfiguration).printedPaper, LETTER_PAPER);
   assert.deepEqual(AppConfig.fromWindow({ ...hostConfiguration, printedPaper: { widthPoints: 612, heightPoints: 792 } }).printedPaper, LETTER_PAPER);
   assert.ok(Math.abs(AppConfig.fromWindow({ ...hostConfiguration, printedPaper: { widthPoints: 595, heightPoints: 842 } }).printedPaper.heightInches - 11.69) < 0.01);
+});
+
+test("should_map_standard_paper_presets_including_a5_and_statement_and_reject_unknown_values", () => {
+  assert.deepEqual(A5_PAPER, { widthInches: 5.83, heightInches: 8.27 });
+  assert.deepEqual(STATEMENT_PAPER, { widthInches: 5.5, heightInches: 8.5 });
+  assert.deepEqual(paperSizeForPreset("a5"), A5_PAPER);
+  assert.deepEqual(paperSizeForPreset("statement"), STATEMENT_PAPER);
+  assert.deepEqual(paperSizeForPreset("legal"), LEGAL_PAPER);
+  assert.equal(paperPresetFor({ widthInches: 5.5, heightInches: 8.5 }), "statement");
+  assert.equal(paperPresetFor({ widthInches: 419.53 / 72, heightInches: 595.28 / 72 }), "a5");
+  assert.equal(paperPresetFor({ widthInches: 7, heightInches: 10 }), null);
+  assert.equal(parseExportPaperPreset("statement"), "statement");
+  assert.equal(parseExportPaperPreset("a5"), "a5");
+  assert.equal(parseExportPaperPreset("a4"), undefined);
+  assert.equal(parseExportPaperPreset("tabloid"), undefined);
+  assert.equal(parseExportPaperPreset(42), undefined);
+  assert.equal(textWidthInches(STATEMENT_PAPER), 3.5);
+  assert.equal(textHeightInches(STATEMENT_PAPER), 6.5);
 });

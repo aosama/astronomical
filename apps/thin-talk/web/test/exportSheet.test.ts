@@ -14,8 +14,10 @@ interface SheetScene {
   sheet: ExportSheet;
   sheetElement: HTMLElement;
   saveRequests: ExportSaveRequest[];
+  printRequests: ExportSaveRequest[];
   announcedFileNames: string[];
   setSaveAnswer(answer: ExportSaveOutcome | Error): void;
+  setPrintAnswer(answer: "printed" | "cancelled" | Error): void;
   setPickAnswer(answer: readonly string[] | null): void;
   rememberedChoices(): ExportChoices | null;
 }
@@ -31,8 +33,10 @@ function sheetScene(): SheetScene {
   sheetElement.hidden = true;
   document.body.appendChild(sheetElement);
   const saveRequests: ExportSaveRequest[] = [];
+  const printRequests: ExportSaveRequest[] = [];
   const announcedFileNames: string[] = [];
   let saveAnswer: ExportSaveOutcome | Error = { outcome: "saved", fileName: "Mitosis explained.pdf" };
+  let printAnswer: "printed" | "cancelled" | Error = "printed";
   let pickAnswer: readonly string[] | null = null;
   let keptChoices: ExportChoices | null = null;
   const environment: ExportEnvironment = {
@@ -50,6 +54,13 @@ function sheetScene(): SheetScene {
       }
       return saveAnswer;
     },
+    printDocument: async (printRequest) => {
+      printRequests.push(printRequest);
+      if (printAnswer instanceof Error) {
+        throw printAnswer;
+      }
+      return printAnswer;
+    },
     pickMessages: async () => pickAnswer,
     rememberedChoices: () => keptChoices,
     rememberChoices: (choices) => { keptChoices = choices; },
@@ -57,8 +68,9 @@ function sheetScene(): SheetScene {
   };
   const sheet = new ExportSheet(environment, async () => null);
   return {
-    sheet, sheetElement, saveRequests, announcedFileNames,
+    sheet, sheetElement, saveRequests, printRequests, announcedFileNames,
     setSaveAnswer: (answer) => { saveAnswer = answer; },
+    setPrintAnswer: (answer) => { printAnswer = answer; },
     setPickAnswer: (answer) => { pickAnswer = answer; },
     rememberedChoices: () => keptChoices,
   };
@@ -389,4 +401,95 @@ test("should_clamp_size_stepper_and_preview_zoom_at_boundaries_and_reject_unknow
       typography: { fontFamily: "system", fontSizePt: 11, lineSpacing: 1.5 },
     },
   );
+});
+
+test("should_show_pdf_paper_sizes_resize_preview_for_statement_and_open_print_preview", async () => {
+  const scene = sheetScene();
+  scene.sheet.open({ kind: "wholeChat" });
+  await waitFor(() => previewText(scene).includes("You're welcome."), "preview loaded");
+
+  const paperGroup = scene.sheetElement.querySelector<HTMLElement>('[aria-label="Paper size"]');
+  const printButton = control<HTMLButtonElement>(scene, "export-print");
+  assert.ok(paperGroup);
+  assert.equal(paperGroup.closest<HTMLElement>(".export-sheet__section")?.hidden, false);
+  assert.equal(printButton.hidden, false);
+  assert.equal(control(scene, "export-paper-letter").getAttribute("aria-checked"), "true");
+  assert.equal(scene.sheetElement.querySelector('[data-testid="export-paper-a4"]'), null);
+  assert.ok(control(scene, "export-paper-a5"));
+
+  // Select A5 (148 x 210 mm = 5.83 x 8.27 in).
+  click(control(scene, "export-paper-a5"));
+  assert.equal(control(scene, "export-paper-a5").getAttribute("aria-checked"), "true");
+  assert.equal(control(scene, "export-preview").style.width, "364px");
+  assert.equal(control(scene, "export-preview").style.height, "516px");
+
+  // Select Statement (Half Letter: 5.5 x 8.5 in = 396 x 612 pt).
+  click(control(scene, "export-paper-statement"));
+  assert.equal(control(scene, "export-paper-statement").getAttribute("aria-checked"), "true");
+  assert.equal(control(scene, "export-preview").style.width, "343px");
+  assert.equal(control(scene, "export-preview").style.height, "530px");
+
+  // Trigger Print… and confirm Statement dimensions are sent.
+  click(printButton);
+  await waitFor(() => scene.printRequests.length === 1 && !printButton.disabled, "print request settled");
+  assert.equal(scene.printRequests[0]?.paperWidthPoints, 396);
+  assert.equal(scene.printRequests[0]?.paperHeightPoints, 612);
+  assert.deepEqual(scene.rememberedChoices(), { format: ExportFormat.PDF, includesPictures: true, paperSize: "statement" });
+
+  // Failed print reports status without closing.
+  scene.setPrintAnswer(new Error("printer offline"));
+  click(printButton);
+  await waitFor(() => control(scene, "export-status").textContent !== "", "print error shown");
+  assert.equal(scene.sheetElement.hidden, false);
+
+  // Switching to Word hides PDF-only paper size picker and Print button.
+  click(control(scene, "export-format-docx"));
+  assert.equal(paperGroup.closest<HTMLElement>(".export-sheet__section")?.hidden, true);
+  assert.equal(printButton.hidden, true);
+});
+
+test("should_render_discrete_pdf_pages_with_navigation_and_clear_on_format_switch", async () => {
+  const sheetElement = document.createElement("section");
+  sheetElement.hidden = true;
+  document.body.appendChild(sheetElement);
+  let renderCalls = 0;
+  const environment: ExportEnvironment = {
+    sheetElement,
+    printedPaper: LETTER_PAPER,
+    conversationTitle: () => "Story",
+    assistantName: () => "Astro",
+    exportableMessages: () => [exportableMessage("a1", false, "Once upon a time.")],
+    loadPicture: async () => null,
+    drawDiagramForPaper: async () => null,
+    saveDocument: async () => ({ outcome: "cancelled" }),
+    renderPdfPreview: async () => {
+      renderCalls += 1;
+      return { pageCount: 3, pages: ["data:image/jpeg;base64,AA==", "data:image/jpeg;base64,BB==", "data:image/jpeg;base64,CC=="] };
+    },
+    pickMessages: async () => null,
+    rememberedChoices: () => null,
+    rememberChoices: () => undefined,
+    announceSaved: () => undefined,
+  };
+  const sheet = new ExportSheet(environment, async () => null);
+  sheet.open({ kind: "wholeChat" });
+  await waitFor(() => !sheetElement.querySelector<HTMLElement>('[data-testid="export-pdf-pages"]')?.hidden, "PDF pages shown");
+  assert.equal(renderCalls, 1);
+  assert.equal(sheetElement.querySelectorAll(".export-sheet__pdf-sheet").length, 3);
+  assert.equal(sheetElement.querySelector('[data-testid="export-page-count"]')?.textContent, "Page 1 of 3");
+  const prev = sheetElement.querySelector<HTMLButtonElement>('[data-testid="export-page-prev"]')!;
+  const next = sheetElement.querySelector<HTMLButtonElement>('[data-testid="export-page-next"]')!;
+  assert.equal(prev.disabled, true);
+  assert.equal(next.disabled, false);
+
+  click(next);
+  assert.equal(sheetElement.querySelector('[data-testid="export-page-count"]')?.textContent, "Page 2 of 3");
+  assert.equal(prev.disabled, false);
+
+  // Switching to Web page clears stacked PDF pages and updates page label.
+  click(sheetElement.querySelector('[data-testid="export-format-html"]')!);
+  await waitFor(() => sheetElement.querySelector<HTMLElement>('[data-testid="export-pdf-pages"]')?.hidden === true, "PDF pages hidden");
+  assert.equal(sheetElement.querySelector('[data-testid="export-page-count"]')?.textContent, "One page that scrolls");
+  assert.equal(prev.hidden, true);
+  assert.equal(next.hidden, true);
 });

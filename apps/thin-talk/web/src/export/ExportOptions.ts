@@ -1,4 +1,6 @@
 import { ExportFormat } from "./ExportFormat";
+import { parseExportPaperPreset } from "./PaperSize";
+import type { ExportPaperPreset } from "./PaperSize";
 import { DEFAULT_EXPORT_TYPOGRAPHY, parseExportTypography } from "./ExportTypography";
 import type { ExportTypography } from "./ExportTypography";
 
@@ -24,6 +26,8 @@ export interface ExportOptions {
   readonly includesPictures: boolean;
   /** Font family, body size, and line spacing applied across preview and save. */
   readonly typography: ExportTypography;
+  /** Explicit PDF paper size preset; defaults to the Mac's system paper when unset. */
+  readonly paperSize?: ExportPaperPreset;
 }
 
 /** The choices worth keeping from one export to the next. Someone who hands
@@ -33,6 +37,7 @@ export interface ExportChoices {
   readonly format: ExportFormat;
   readonly includesPictures: boolean;
   readonly typography?: ExportTypography;
+  readonly paperSize?: ExportPaperPreset;
 }
 
 /** Reads saved choices, or null when they are missing or not ones this
@@ -52,7 +57,13 @@ export function parseExportChoices(plain: unknown): ExportChoices | null {
       ? (rawTypographyValue as Record<string, unknown>)
       : null;
   const typography = rawTypography !== null ? parseExportTypography(rawTypography) : undefined;
-  return typography !== undefined ? { format, includesPictures: record["includesPictures"], typography } : { format, includesPictures: record["includesPictures"] };
+  const paperSize = parseExportPaperPreset(record["paperSize"]);
+  return {
+    format,
+    includesPictures: record["includesPictures"],
+    ...(typography !== undefined ? { typography } : {}),
+    ...(paperSize !== undefined ? { paperSize } : {}),
+  };
 }
 
 export function defaultExportOptions(scope: ExportScope, rememberedChoices: ExportChoices | null = null): ExportOptions {
@@ -62,5 +73,6 @@ export function defaultExportOptions(scope: ExportScope, rememberedChoices: Expo
     includesQuestions: scope.kind === "wholeChat" || scope.kind === "pickedMessages",
     includesPictures: rememberedChoices?.includesPictures ?? true,
     typography: rememberedChoices?.typography ?? DEFAULT_EXPORT_TYPOGRAPHY,
+    ...(rememberedChoices?.paperSize !== undefined ? { paperSize: rememberedChoices.paperSize } : {}),
   };
 }

@@ -12,7 +12,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: calc(var(--titlebar-inset, 0px) + 14px) 28px 22px;
+  padding: calc(var(--titlebar-inset, 0px) + 10px) 22px 14px;
   background: rgb(0 0 0 / 56%);
   backdrop-filter: blur(8px);
 }
@@ -23,9 +23,9 @@
 
 .export-sheet__panel {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 444px;
-  width: min(1240px, 100%);
-  height: min(880px, 100%);
+  grid-template-columns: minmax(0, 1fr) 488px;
+  width: min(1280px, 100%);
+  height: min(920px, 100%);
   overflow: hidden;
   border-radius: 20px;
   border: 1px solid var(--line-strong);
@@ -73,23 +73,85 @@
   box-shadow: 0 2px 6px rgb(0 0 0 / 14%), 0 20px 52px rgb(0 0 0 / 34%);
 }
 
+.export-sheet__paper[hidden],
+.export-sheet__pdf-pages[hidden] {
+  display: none;
+}
+
+.export-sheet__pdf-pages {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+  padding-bottom: 12px;
+  transition: opacity 140ms ease;
+}
+
+.export-sheet__pdf-pages--updating {
+  opacity: 0.6;
+}
+
+.export-sheet__pdf-sheet {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  scroll-margin-top: 20px;
+}
+
+.export-sheet__pdf-card {
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid rgb(0 0 0 / 12%);
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 16%), 0 18px 42px rgb(0 0 0 / 34%);
+}
+
+.export-sheet__pdf-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.export-sheet__pdf-caption {
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+}
+
+.export-sheet__pdf-more {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
 .export-sheet__preview-bar {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 12px;
-  margin: 4px 0 16px;
-  padding: 5px 8px 5px 16px;
+  gap: 10px;
+  margin: 4px 0 14px;
+  padding: 5px 8px 5px 10px;
   border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--surface);
   box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
 }
 
+.export-sheet__page-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .export-sheet__pages {
   margin: 0;
+  padding: 0 4px;
   font-size: 13.5px;
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
   color: var(--ink-2);
   white-space: nowrap;
 }
@@ -122,6 +184,10 @@
   line-height: 1;
 }
 
+.export-sheet__zoom-btn[hidden] {
+  display: none;
+}
+
 .export-sheet__zoom-readout {
   min-width: 52px;
   padding: 0 8px;
@@ -152,7 +218,7 @@
 
 .export-sheet__header {
   flex: 0 0 auto;
-  padding: 18px 24px 14px;
+  padding: 14px 22px 11px;
   border-bottom: 1px solid var(--line);
 }
 
@@ -234,10 +300,10 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 15px 24px 18px;
+  padding: 11px 22px 12px;
   display: flex;
   flex-direction: column;
-  gap: 15px;
+  gap: 10px;
 }
 
 .export-sheet__section {
@@ -269,6 +335,7 @@
 .export-sheet__zoom-btn:focus-visible,
 .export-sheet__zoom-readout:focus-visible,
 .export-sheet__switch:focus-visible,
+.export-sheet__print:focus-visible,
 .export-sheet__cancel:focus-visible,
 .export-sheet__save:focus-visible,
 .export-typo__font-card:focus-visible,
@@ -330,12 +397,13 @@
 
 .export-sheet__format {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+  flex-direction: row;
+  align-items: center;
   text-align: left;
-  gap: 2px;
-  padding: 11px 12px;
-  border-radius: 13px;
+  gap: 8px;
+  min-width: 0;
+  padding: 9px 10px;
+  border-radius: 12px;
   border: 1.5px solid var(--line);
   background: var(--fill);
   color: var(--ink);
@@ -350,15 +418,22 @@
 }
 
 .export-sheet__format-icon {
-  width: 32px;
-  height: 32px;
-  margin-bottom: 4px;
-  border-radius: 9px;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
   display: grid;
   place-items: center;
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink-2);
+}
+
+.export-sheet__format-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
 }
 
 .export-sheet__format-svg {
@@ -379,15 +454,17 @@
 }
 
 .export-sheet__format-name {
-  font-size: 15.5px;
+  font-size: 14px;
   font-weight: 650;
-  line-height: 1.25;
+  line-height: 1.2;
+  white-space: nowrap;
 }
 
 .export-sheet__format-hint {
-  font-size: 12.5px;
-  line-height: 1.3;
+  font-size: 11px;
+  line-height: 1.2;
   color: var(--ink-3);
+  white-space: nowrap;
 }
 
 .export-sheet__format[aria-checked="true"] .export-sheet__format-hint {
@@ -399,7 +476,7 @@
 .export-typo {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 9px;
 }
 
 .export-typo__block {
@@ -411,11 +488,11 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 6px;
+  margin-bottom: 5px;
 }
 
 .export-typo__sublabel {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 550;
   color: var(--ink-2);
 }
@@ -423,16 +500,16 @@
 .export-typo__font-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 7px;
+  gap: 5px;
 }
 
 .export-typo__font-card {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   min-width: 0;
-  padding: 7px 10px;
-  border-radius: 11px;
+  padding: 6px 9px;
+  border-radius: 10px;
   border: 1.5px solid var(--line);
   background: var(--fill);
   color: var(--ink);
@@ -449,15 +526,15 @@
 
 .export-typo__font-glyph {
   flex: 0 0 auto;
-  width: 31px;
-  height: 31px;
-  border-radius: 8px;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
   display: grid;
   place-items: center;
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink);
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
   line-height: 1;
 }
@@ -553,7 +630,7 @@
 }
 
 .export-typo__segment {
-  height: 36px;
+  height: 33px;
   padding: 0 4px;
   border-radius: 8px;
   border: 1px solid transparent;
@@ -581,9 +658,9 @@
 }
 
 .export-typo__segment--stacked {
-  height: 42px;
+  height: 38px;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .export-typo__segment-main {
@@ -680,8 +757,8 @@
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 24px 16px;
+  gap: 8px;
+  padding: 10px 22px 14px;
   border-top: 1px solid var(--line);
   background: var(--surface);
 }
@@ -707,6 +784,7 @@
   gap: 10px;
 }
 
+.export-sheet__print,
 .export-sheet__cancel,
 .export-sheet__save,
 .pick-bar__cancel,
@@ -716,13 +794,44 @@
   cursor: default;
 }
 
-.export-sheet__cancel {
-  height: 42px;
-  padding: 0 20px;
+.export-sheet__print {
+  margin-right: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 15px;
   border: 1px solid var(--line-strong);
   background: var(--fill);
   color: var(--ink);
-  font-size: 15px;
+  font-size: 14.5px;
+  font-weight: 550;
+}
+
+.export-sheet__print[hidden] {
+  display: none;
+}
+
+.export-sheet__print:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.export-sheet__print:disabled {
+  opacity: 0.5;
+}
+
+.export-sheet__print-svg {
+  width: 17px;
+  height: 17px;
+}
+
+.export-sheet__cancel {
+  height: 38px;
+  padding: 0 18px;
+  border: 1px solid var(--line-strong);
+  background: var(--fill);
+  color: var(--ink);
+  font-size: 14.5px;
   font-weight: 550;
 }
 
@@ -731,8 +840,8 @@
 }
 
 .export-sheet__save {
-  height: 42px;
-  padding: 0 24px;
+  height: 38px;
+  padding: 0 22px;
   border: 1px solid transparent;
   background: var(--accent);
   color: var(--accent-ink);

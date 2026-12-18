@@ -12,7 +12,7 @@ import { exportSaveRequest } from "./ExportWriter";
 import { rasteriseDiagramOnCanvas } from "./DiagramRasteriser";
 import type { DiagramRasteriser } from "./DiagramRasteriser";
 import { pagedTextHeightPixels } from "./PageEstimate";
-import { PRINTED_MARGIN_INCHES, textHeightInches } from "./PaperSize";
+import { PRINTED_MARGIN_INCHES, paperPresetFor, paperSizeForPreset, textHeightInches } from "./PaperSize";
 import type { PaperSize } from "./PaperSize";
 
 const CSS_PIXELS_PER_INCH = 96;
@@ -38,6 +38,7 @@ export function previewTextHeightPixels(drawnWidthPixels: number, drawnHeightPix
 }
 
 const SAVE_FAILED_STATUS = "That file couldn't be saved. Try again.";
+const PRINT_FAILED_STATUS = "The print preview couldn't be opened. Try again.";
 const NOTHING_TO_EXPORT_STATUS = "There's nothing to export with these choices yet.";
 
 /** "About 3 pages", or what a web page is instead. */
@@ -65,6 +66,7 @@ export class ExportSheet {
   /** Rebuilding is asynchronous (pictures are fetched), so only the newest
    * rebuild may draw; an older one finishing late would show stale choices. */
   private previewGeneration = 0;
+  private pdfPreviewTimer: ReturnType<typeof setTimeout> | null = null;
 
   public constructor(environment: ExportEnvironment, rasteriseDiagram: DiagramRasteriser = rasteriseDiagramOnCanvas) {
     this.environment = environment;
@@ -73,10 +75,15 @@ export class ExportSheet {
     this.view = new ExportSheetView(environment.sheetElement, {
       chooseScope: (scopeKind) => void this.chooseScope(scopeKind),
       chooseFormat: (format) => this.update({ ...this.options, format }),
+      choosePaperSize: (paperSize) => this.update({ ...this.options, paperSize }),
       changeTypography: (patch) => this.update({ ...this.options, typography: { ...this.options.typography, ...patch } }),
       toggle: (toggle, isOn) => this.toggle(toggle, isOn),
+      print: () => void this.print(),
       save: () => void this.save(),
-      cancel: () => this.view.hide(),
+      cancel: () => {
+        this.cancelPendingPdfPreview();
+        this.view.hide();
+      },
     }, environment.printedPaper);
   }
 
@@ -95,6 +102,8 @@ export class ExportSheet {
     this.openedAnswerID = scope.kind === "oneAnswer" ? scope.messageID : null;
     this.pickedMessageIDs = scope.kind === "pickedMessages" ? scope.messageIDs : [];
     this.view.setStatus("");
+    this.cancelPendingPdfPreview();
+    this.view.clearPdfPages();
     this.update(defaultExportOptions(scope, this.environment.rememberedChoices()));
     this.view.show();
   }
@@ -113,11 +122,20 @@ export class ExportSheet {
       hasQuestions: scopedMessages.some((message) => message.isQuestion),
       hasPictures: scopedMessages.some((message) => message.generatedImageNames.length > 0),
       pickedMessageCount: this.pickedMessageIDs.length,
+      canPrint: typeof this.environment.printDocument === "function",
     };
+  }
+
+  private activePaper(): PaperSize {
+    if (this.options.format === ExportFormat.PDF && this.options.paperSize !== undefined) {
+      return paperSizeForPreset(this.options.paperSize);
+    }
+    return this.environment.printedPaper;
   }
 
   private update(options: ExportOptions): void {
     this.options = options;
+    this.view.setPaper(this.activePaper());
     this.view.render(options, this.facts());
     void this.refreshPreview();
   }
@@ -159,19 +177,68 @@ export class ExportSheet {
 
   private async refreshPreview(): Promise<void> {
     this.previewGeneration += 1;
+    this.cancelPendingPdfPreview();
     const generation = this.previewGeneration;
     const content = await this.builder.build(this.options);
     if (generation !== this.previewGeneration) {
       return;
     }
     this.latestContent = content;
-    this.view.showPreview(exportPreviewMarkup(content, this.environment.printedPaper, this.view.previewScale()), "");
+    const paper = this.activePaper();
+    this.view.showPreview(exportPreviewMarkup(content, paper, this.view.previewScale()), "");
     this.view.setCanSave(content.entries.length > 0);
     this.view.setStatus(content.entries.length > 0 ? "" : NOTHING_TO_EXPORT_STATUS);
     await this.view.previewPicturesLoaded();
-    if (generation === this.previewGeneration) {
-      this.view.fitPreviewFrame();
-      this.view.setPageCount(pageCountText(this.options.format, this.measuredTextHeightPixels(), this.environment.printedPaper));
+    if (generation !== this.previewGeneration) {
+      return;
+    }
+    this.view.fitPreviewFrame();
+    const renderPdfPreview = this.environment.renderPdfPreview;
+    if (this.options.format !== ExportFormat.PDF || content.entries.length === 0 || renderPdfPreview === undefined) {
+      this.view.clearPdfPages();
+      this.view.setPageCount(pageCountText(this.options.format, this.measuredTextHeightPixels(), paper));
+      return;
+    }
+    if (!this.view.isShowingPdfPages) {
+      this.view.setPageCount(pageCountText(this.options.format, this.measuredTextHeightPixels(), paper));
+    }
+    const runRender = () => void this.renderNativePdfPages(content, paper, generation, renderPdfPreview);
+    if (this.view.isShowingPdfPages) {
+      this.view.setPdfPagesUpdating(true);
+      this.pdfPreviewTimer = setTimeout(runRender, 150);
+    } else {
+      runRender();
+    }
+  }
+
+  private cancelPendingPdfPreview(): void {
+    if (this.pdfPreviewTimer !== null) {
+      clearTimeout(this.pdfPreviewTimer);
+      this.pdfPreviewTimer = null;
+    }
+  }
+
+  private async renderNativePdfPages(
+    content: ExportContent,
+    paper: PaperSize,
+    generation: number,
+    renderPdfPreview: NonNullable<ExportEnvironment["renderPdfPreview"]>,
+  ): Promise<void> {
+    try {
+      const request = await exportSaveRequest(content, ExportFormat.PDF, this.rasteriseDiagram, paper);
+      const rendered = await renderPdfPreview(request);
+      if (generation !== this.previewGeneration) {
+        return;
+      }
+      if (rendered !== null && rendered.pages.length > 0) {
+        this.view.showPdfPages(rendered.pages, rendered.pageCount);
+      } else {
+        this.view.clearPdfPages();
+      }
+    } catch {
+      if (generation === this.previewGeneration) {
+        this.view.clearPdfPages();
+      }
     }
   }
 
@@ -185,9 +252,10 @@ export class ExportSheet {
     if (previewArticle === null) {
       return 0;
     }
-    const flowingHeightPixels = previewTextHeightPixels(previewArticle.offsetWidth, previewArticle.offsetHeight, this.environment.printedPaper);
+    const paper = this.activePaper();
+    const flowingHeightPixels = previewTextHeightPixels(previewArticle.offsetWidth, previewArticle.offsetHeight, paper);
     const wholeBlocks = this.view.previewWholeBlocks(PRINTED_MARGIN_INCHES * CSS_PIXELS_PER_INCH);
-    return pagedTextHeightPixels(flowingHeightPixels, wholeBlocks, printedTextHeightPixels(this.environment.printedPaper));
+    return pagedTextHeightPixels(flowingHeightPixels, wholeBlocks, printedTextHeightPixels(paper));
   }
 
   private async save(): Promise<void> {
@@ -199,17 +267,12 @@ export class ExportSheet {
     this.view.setSaving(true, saveLabel);
     this.view.setStatus("");
     try {
-      const saveRequest = await exportSaveRequest(content, this.options.format, this.rasteriseDiagram, this.environment.printedPaper);
+      const saveRequest = await exportSaveRequest(content, this.options.format, this.rasteriseDiagram, this.activePaper());
       const saveOutcome = await this.environment.saveDocument(saveRequest);
       if (saveOutcome.outcome === "saved") {
         // Kept only once a file was really saved: choices tried and
         // cancelled are not what the person settled on.
-        const { format, includesPictures, typography } = this.options;
-        const isDefaultTypography =
-          typography.fontFamily === DEFAULT_EXPORT_TYPOGRAPHY.fontFamily &&
-          typography.fontSizePt === DEFAULT_EXPORT_TYPOGRAPHY.fontSizePt &&
-          typography.lineSpacing === DEFAULT_EXPORT_TYPOGRAPHY.lineSpacing;
-        this.environment.rememberChoices(isDefaultTypography ? { format, includesPictures } : { format, includesPictures, typography });
+        this.rememberCurrentChoices();
         this.view.hide();
         this.environment.announceSaved(saveOutcome.fileName);
       }
@@ -218,5 +281,42 @@ export class ExportSheet {
     } finally {
       this.view.setSaving(false, saveLabel);
     }
+  }
+
+  private async print(): Promise<void> {
+    const content = this.latestContent;
+    const printDocument = this.environment.printDocument;
+    if (content === null || content.entries.length === 0 || printDocument === undefined || this.options.format !== ExportFormat.PDF) {
+      return;
+    }
+    this.view.setPrinting(true);
+    this.view.setStatus("");
+    try {
+      const printRequest = await exportSaveRequest(content, ExportFormat.PDF, this.rasteriseDiagram, this.activePaper());
+      const printOutcome = await printDocument(printRequest);
+      if (printOutcome === "printed") {
+        this.rememberCurrentChoices();
+      }
+    } catch {
+      this.view.setStatus(PRINT_FAILED_STATUS);
+    } finally {
+      this.view.setPrinting(false);
+    }
+  }
+
+  private rememberCurrentChoices(): void {
+    const { format, includesPictures, typography, paperSize } = this.options;
+    const isDefaultTypography =
+      typography.fontFamily === DEFAULT_EXPORT_TYPOGRAPHY.fontFamily &&
+      typography.fontSizePt === DEFAULT_EXPORT_TYPOGRAPHY.fontSizePt &&
+      typography.lineSpacing === DEFAULT_EXPORT_TYPOGRAPHY.lineSpacing;
+    const hostPreset = paperPresetFor(this.environment.printedPaper);
+    const keepPaperSize = paperSize !== undefined && paperSize !== hostPreset;
+    this.environment.rememberChoices({
+      format,
+      includesPictures,
+      ...(!isDefaultTypography ? { typography } : {}),
+      ...(keepPaperSize ? { paperSize } : {}),
+    });
   }
 }

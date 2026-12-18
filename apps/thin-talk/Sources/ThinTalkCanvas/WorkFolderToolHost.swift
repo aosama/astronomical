@@ -134,7 +134,7 @@ final class WorkFolderToolHost {
     openPanel.canChooseDirectories = false
     openPanel.message = picturesOnly
       ? "Choose a photo for Astro to look at. It stays where it is."
-      : "Choose a file for Astro to read. It stays where it is, and Astro asks before changing it."
+      : "Choose a file for Astro to read. It stays where it is and cannot be changed outside the work folder."
     guard let pickedURL = await approvalSheets.choose(with: openPanel, in: window, callID: callID) else {
       return ["outcome": approvalSheets.wasStopped(callID: callID) ? "cancelled" : "nothingChosen"]
     }
@@ -165,6 +165,10 @@ final class WorkFolderToolHost {
     do {
       let workFolder = try store.workFolder(for: conversationID)
       let request = try WorkFolderToolRequest(toolName: toolName, arguments: arguments, workFolder: workFolder, homeDirectory: homeDirectory)
+      let handedOverFilePaths = Set(store.setting(for: conversationID).handedOverFilePaths)
+      if case .deny(let reason) = WorkFolderToolPolicy.decision(for: request.approvalSubject, handedOverFilePaths: handedOverFilePaths) {
+        return ["outcome": "failed", "reason": reason]
+      }
       return try await carryOut(request, in: workFolder, conversationID: conversationID, callID: callID)
     } catch let toolError as WorkFolderToolError {
       return ["outcome": "failed", "reason": toolError.message]
@@ -207,11 +211,15 @@ final class WorkFolderToolHost {
       commandStopsByCallID[callID] = stop
       defer { commandStopsByCallID[callID] = nil }
       let runner = await commandRunner.value
-      let allowsInternet = store.setting(for: conversationID).commandsMayUseInternet
+      let conversationSetting = store.setting(for: conversationID)
+      let allowsInternet = conversationSetting.commandsMayUseInternet
+      let handedOverFilePaths = Set(conversationSetting.handedOverFilePaths)
       // A command blocks its thread until it ends, so it is kept off the
       // main one, where the window lives.
       let commandResult = await Task.detached {
-        runner.run(command, in: workFolder, timeoutSeconds: timeoutSeconds, allowsInternet: allowsInternet, stop: stop)
+        runner.run(
+          command, in: workFolder, timeoutSeconds: timeoutSeconds, allowsInternet: allowsInternet,
+          handedOverFilePaths: handedOverFilePaths, stop: stop)
       }.value
       var commandAnswer = ["outcome": "done", "text": commandResult.report]
       if !commandResult.didSucceed {

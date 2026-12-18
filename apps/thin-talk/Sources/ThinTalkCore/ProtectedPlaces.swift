@@ -2,7 +2,7 @@ import Foundation
 
 /// The places on this Mac the tools treat with the most care, in one list.
 ///
-/// The file tools ask before touching them even after "Stop Asking", a
+/// The file tools refuse to read or modify them without showing a modal sheet, a
 /// work folder may not be, hold or sit inside them, and the command sandbox
 /// cannot read them at all. The search tool still looks inside a protected
 /// folder when it searches a folder that holds one: a known gap, left for a
@@ -28,6 +28,15 @@ public struct ProtectedPlaces: Sendable {
   /// could grant itself anything.
   static let appStateHomePaths = [".astronomical", ".astronomical-dev"]
 
+  /// Under the home folder: personal folders where the person keeps unrelated
+  /// documents, media, and cloud-synced files. The command sandbox blocks
+  /// reading these except for the conversation's active work folder and any
+  /// individual files explicitly handed over.
+  static let personalHomePaths = [
+    "Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music", "Public",
+    "Library/Mobile Documents", "Library/CloudStorage",
+  ]
+
   /// Under the home folder: what macOS, git or a shell run by themselves.
   /// A file written here runs later, outside any sandbox.
   static let selfRunningHomePaths = [
@@ -44,12 +53,15 @@ public struct ProtectedPlaces: Sendable {
   public let homePath: String
   /// Every protected place as a real absolute path.
   public let protectedPaths: [String]
+  /// Every personal folder under the home folder as a real absolute path.
+  public let personalPaths: [String]
   private let selfRunningPaths: [String]
 
   public init(homeDirectory: URL) {
     let resolvedHomePath = homeDirectory.resolvingSymlinksInPath().standardizedFileURL.path
     homePath = resolvedHomePath
     protectedPaths = (Self.secretHomePaths + Self.appStateHomePaths).map { "\(resolvedHomePath)/\($0)" }
+    personalPaths = Self.personalHomePaths.map { "\(resolvedHomePath)/\($0)" }
     selfRunningPaths = Self.selfRunningHomePaths.map { "\(resolvedHomePath)/\($0)" }
   }
 
