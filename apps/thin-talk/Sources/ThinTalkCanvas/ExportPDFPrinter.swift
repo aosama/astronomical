@@ -52,23 +52,49 @@ public final class ExportPDFPrinter: NSObject, WKNavigationDelegate {
   public func printPDF(html: String, to destinationURL: URL) async throws {
     // The window goes however the job ends, a page that never loaded included.
     defer { offscreenWindow.close() }
+    try await loadHTML(html)
+    let printOperation = webView.printOperation(with: Self.printInfo(savingTo: destinationURL, paperSize: paperSize))
+    printOperation.showsPrintPanel = false
+    printOperation.showsProgressPanel = false
+    let didPrint = await run(printOperation, on: offscreenWindow)
+    guard didPrint else { throw PrintError.printingFailed }
+  }
+
+  /// Presents macOS's native Print sheet (including live multi-page preview,
+  /// printer selection, scaling, and the PDF menu) attached to `window`.
+  /// Returns true when the person completes the print job, or false if cancelled.
+  public func showPrintPanel(html: String, jobTitle: String, from window: NSWindow) async throws -> Bool {
+    defer { offscreenWindow.close() }
+    // Ensure the hidden host panel has an active backing store so WebKit
+    // renders the live thumbnail preview inside macOS's Print sheet.
+    offscreenWindow.alphaValue = 0
+    offscreenWindow.orderBack(nil)
+    try await loadHTML(html)
+    let printOperation = webView.printOperation(with: Self.printInfo(forInteractivePrintWith: paperSize))
+    printOperation.jobTitle = jobTitle
+    printOperation.showsPrintPanel = true
+    printOperation.showsProgressPanel = true
+    printOperation.printPanel.options.formUnion([.showsCopies, .showsPageRange, .showsPaperSize, .showsOrientation, .showsScaling, .showsPreview])
+    return await run(printOperation, on: window)
+  }
+
+  private func loadHTML(_ html: String) async throws {
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
       pageLoaded = continuation
       webView.loadHTMLString(html, baseURL: nil)
     }
-    let printOperation = webView.printOperation(with: Self.printInfo(savingTo: destinationURL, paperSize: paperSize))
-    printOperation.showsPrintPanel = false
-    printOperation.showsProgressPanel = false
+  }
+
+  private func run(_ printOperation: NSPrintOperation, on hostWindow: NSWindow) async -> Bool {
     // WebKit's print view starts with no size of its own; without one the
     // operation lays out nothing.
     printOperation.view?.frame = webView.bounds
-    let didPrint = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+    return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
       printFinished = continuation
       printOperation.runModal(
-        for: offscreenWindow, delegate: self,
+        for: hostWindow, delegate: self,
         didRun: #selector(printOperationDidRun(_:success:contextInfo:)), contextInfo: nil)
     }
-    guard didPrint else { throw PrintError.printingFailed }
   }
 
   /// WebKit lays the page out this many CSS pixels wide for each point of
@@ -99,10 +125,21 @@ public final class ExportPDFPrinter: NSObject, WKNavigationDelegate {
   }
 
   static func printInfo(savingTo destinationURL: URL, paperSize: NSSize) -> NSPrintInfo {
-    let printInfo = (NSPrintInfo.shared.copy() as? NSPrintInfo) ?? NSPrintInfo()
-    printInfo.paperSize = paperSize
+    let printInfo = basePrintInfo(paperSize: paperSize)
     printInfo.jobDisposition = .save
     printInfo.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = destinationURL
+    return printInfo
+  }
+
+  static func printInfo(forInteractivePrintWith paperSize: NSSize) -> NSPrintInfo {
+    let printInfo = basePrintInfo(paperSize: paperSize)
+    printInfo.jobDisposition = .spool
+    return printInfo
+  }
+
+  private static func basePrintInfo(paperSize: NSSize) -> NSPrintInfo {
+    let printInfo = (NSPrintInfo.shared.copy() as? NSPrintInfo) ?? NSPrintInfo()
+    printInfo.paperSize = paperSize
     printInfo.topMargin = pageMarginPoints
     printInfo.bottomMargin = pageMarginPoints
     // Read back from the job: the print system snaps a size it is given to

@@ -32,11 +32,11 @@ const WORK_FOLDER_TOOL_DEFINITIONS: readonly WorkFolderToolDefinition[] = [
     name: "read",
     label: "Reading a file",
     description:
-      "Read the contents of a file. Supports text files, images (jpg, png), PDF and Word documents (.docx, .doc, .rtf, .odt). PDF and Word documents come back as their plain text: use this tool for them, never unzip them or install a library to read them. Images are sent as attachments. For text files, output is truncated to 2000 lines or 15KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+      "Read a file inside the work folder (or one handed over via choose_file). Supports text files, images (jpg, png), PDF and Word documents (.docx, .doc, .rtf, .odt). PDF and Word documents come back as plain text: use this tool for them, never unzip them or install a library. Output is truncated to 2000 lines or 15KB; use offset/limit to continue.",
     parameters: {
       type: "object",
       properties: {
-        path: { type: "string", description: "Path to the file to read (relative or absolute)" },
+        path: { type: "string", description: "Relative path inside the work folder, or a path handed over by choose_file" },
         offset: { type: "number", description: "Line number to start reading from (1-indexed)" },
         limit: { type: "number", description: "Maximum number of lines to read" },
       },
@@ -46,11 +46,11 @@ const WORK_FOLDER_TOOL_DEFINITIONS: readonly WorkFolderToolDefinition[] = [
   {
     name: "write",
     label: "Writing a file",
-    description: "Write content to a text file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories. PDF, Word, RTF, OpenDocument, Pages, Excel and PowerPoint files cannot be changed: give the changed words in your reply instead.",
+    description: "Write a text file inside the work folder (creates or overwrites, creating parent directories). Paths outside the work folder, protected areas, .git, and self-running files are blocked. PDF, Word, RTF, OpenDocument, Pages, Excel and PowerPoint files cannot be changed: give the changed words in your reply.",
     parameters: {
       type: "object",
       properties: {
-        path: { type: "string", description: "Path to the file to write (relative or absolute)" },
+        path: { type: "string", description: "Relative path inside the work folder" },
         content: { type: "string", description: "Content to write to the file" },
       },
       required: ["path", "content"],
@@ -60,11 +60,11 @@ const WORK_FOLDER_TOOL_DEFINITIONS: readonly WorkFolderToolDefinition[] = [
     name: "edit",
     label: "Editing a file",
     description:
-      "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes. PDF, Word, RTF, OpenDocument, Pages, Excel and PowerPoint files cannot be changed: give the changed words in your reply instead.",
+      "Edit a single text file inside the work folder using exact text replacement. Paths outside the work folder, protected areas, .git, and self-running files are blocked. Every edits[].oldText must match a unique, non-overlapping region of the original file. Merge nearby changes into one edit. PDF, Word, RTF, OpenDocument, Pages, Excel and PowerPoint files cannot be changed: give the changed words in your reply.",
     parameters: {
       type: "object",
       properties: {
-        path: { type: "string", description: "Path to the file to edit (relative or absolute)" },
+        path: { type: "string", description: "Relative path inside the work folder" },
         edits: {
           type: "array",
           description:
@@ -94,7 +94,7 @@ const WORK_FOLDER_TOOL_DEFINITIONS: readonly WorkFolderToolDefinition[] = [
     parameters: {
       type: "object",
       properties: {
-        path: { type: "string", description: "Directory to list (default: current directory)" },
+        path: { type: "string", description: "Directory inside the work folder (default: '.')" },
         limit: { type: "number", description: "Maximum number of entries to return (default: 500)" },
       },
     },
@@ -108,7 +108,7 @@ const WORK_FOLDER_TOOL_DEFINITIONS: readonly WorkFolderToolDefinition[] = [
       type: "object",
       properties: {
         pattern: { type: "string", description: "Search pattern (regex or literal string)" },
-        path: { type: "string", description: "Directory or file to search (default: current directory)" },
+        path: { type: "string", description: "Directory or file inside the work folder (default: '.')" },
         glob: {
           type: "string",
           description: "Filter files by glob pattern relative to path, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth",
@@ -124,7 +124,7 @@ const WORK_FOLDER_TOOL_DEFINITIONS: readonly WorkFolderToolDefinition[] = [
     name: "bash",
     label: "Running a command",
     description:
-      "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to the last 15KB. The command cannot read from the keyboard, so do not run anything that waits for typed input. Optionally provide a timeout in seconds (default 120, at most 600).",
+      "Execute a sandboxed bash command in the work folder. Writes only to the work folder and temp folders; cannot read personal or protected folders, drive other apps, or reach the internet unless enabled in the folder menu. Output is truncated to the last 15KB and cannot read keyboard input. Timeout in seconds (default 120, max 600).",
     parameters: {
       type: "object",
       properties: {

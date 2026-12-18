@@ -128,6 +128,38 @@ final class CommandRunnerTests: XCTestCase {
     XCTAssertTrue(keyRead.output.contains("Operation not permitted"), keyRead.output)
   }
 
+  func test_should_block_reading_personal_folders_except_work_folder_and_handed_over_files() throws {
+    let nestedWorkURL = homeDirectory.appendingPathComponent("Documents/Astronomical/work", isDirectory: true)
+    let otherDocURL = homeDirectory.appendingPathComponent("Documents/private.txt")
+    let sharedDocURL = homeDirectory.appendingPathComponent("Documents/shared.txt")
+    let desktopFileURL = homeDirectory.appendingPathComponent("Desktop/secret.txt")
+    try FileManager.default.createDirectory(at: nestedWorkURL, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: desktopFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try "INSIDE_WORK".write(to: nestedWorkURL.appendingPathComponent("ok.txt"), atomically: true, encoding: .utf8)
+    try "PRIVATE_DOC".write(to: otherDocURL, atomically: true, encoding: .utf8)
+    try "SHARED_DOC".write(to: sharedDocURL, atomically: true, encoding: .utf8)
+    try "DESKTOP_SECRET".write(to: desktopFileURL, atomically: true, encoding: .utf8)
+
+    let nestedWork = WorkFolder(rootURL: nestedWorkURL)
+    let okResult = runner().run(
+      "cat ok.txt && cat \"\(sharedDocURL.path)\"", in: nestedWork, timeoutSeconds: 20, allowsInternet: false,
+      handedOverFilePaths: [sharedDocURL.path])
+    XCTAssertEqual(okResult.exitCode, 0, okResult.output)
+    XCTAssertTrue(okResult.output.contains("INSIDE_WORK"), okResult.output)
+    XCTAssertTrue(okResult.output.contains("SHARED_DOC"), okResult.output)
+
+    let blockedDoc = runner().run("cat \"\(otherDocURL.path)\"", in: nestedWork, timeoutSeconds: 20, allowsInternet: false)
+    XCTAssertFalse(blockedDoc.output.contains("PRIVATE_DOC"), blockedDoc.output)
+    XCTAssertTrue(blockedDoc.output.contains("Operation not permitted"), blockedDoc.output)
+
+    let blockedDesktop = runner().run("cat \"\(desktopFileURL.path)\"", in: nestedWork, timeoutSeconds: 20, allowsInternet: false)
+    XCTAssertFalse(blockedDesktop.output.contains("DESKTOP_SECRET"), blockedDesktop.output)
+    XCTAssertTrue(blockedDesktop.output.contains("Operation not permitted"), blockedDesktop.output)
+
+    let blockedList = runner().run("ls \"\(homeDirectory.appendingPathComponent("Documents").path)\"", in: nestedWork, timeoutSeconds: 20, allowsInternet: false)
+    XCTAssertTrue(blockedList.output.contains("Operation not permitted"), blockedList.output)
+  }
+
   func test_should_keep_a_command_off_the_internet_unless_it_was_allowed() {
     let blocked = run("/usr/bin/curl -sS -m 5 -o /dev/null https://example.com; echo curl-exit=$?")
     XCTAssertFalse(blocked.output.contains("curl-exit=0"), blocked.output)

@@ -8,7 +8,7 @@ import { SessionSummary } from "./SessionSummary";
 import { SessionPreferences } from "./SessionPreferences";
 import { parseConversationSkill } from "./ConversationSkill";
 import { isGeneratedImageName } from "./ToolStep";
-import type { ExportSaveOutcome, ExportSaveRequest } from "./export/ExportEnvironment";
+import type { CanvasSnapshotResult, ExportSaveOutcome, ExportSaveRequest, RenderedExportPreview } from "./export/ExportEnvironment";
 
 /** Result of storing a generated image on the host. */
 export interface StoredGeneratedImage {
@@ -285,6 +285,62 @@ export class SessionBridge {
       return { outcome: "cancelled" };
     }
     throw new Error("the host returned an unknown save outcome");
+  }
+
+  /** Opens the native macOS Print sheet (with live print preview) for a PDF
+   * export request at its chosen paper size. */
+  public async printExport(printRequest: ExportSaveRequest): Promise<"printed" | "cancelled"> {
+    const hostAnswer = await this.call(SessionBridgeOp.PRINT_EXPORT, { ...printRequest }, USER_CHOICE_TIMEOUT_MILLISECONDS);
+    const answerRecord = typeof hostAnswer === "object" && hostAnswer !== null ? (hostAnswer as Record<string, unknown>) : {};
+    if (answerRecord["outcome"] === "printed") {
+      return "printed";
+    }
+    if (answerRecord["outcome"] === "cancelled") {
+      return "cancelled";
+    }
+    throw new Error("the host returned an unknown print outcome");
+  }
+
+  /** Renders a PDF export into discrete page images via native PDFKit so the
+   * export preview shows the exact printed pages and page breaks. Pass a 1-based
+   * `page` to rasterize only that page while still receiving the total count. */
+  public async renderExportPreview(previewRequest: ExportSaveRequest, page?: number): Promise<RenderedExportPreview | null> {
+    const payload = page !== undefined ? { ...previewRequest, page } : { ...previewRequest };
+    const hostAnswer = await this.call(SessionBridgeOp.RENDER_EXPORT_PREVIEW, payload, STORE_IMAGE_TIMEOUT_MILLISECONDS);
+    if (hostAnswer === null || typeof hostAnswer !== "object") {
+      return null;
+    }
+    const answerRecord = hostAnswer as Record<string, unknown>;
+    const pageCount = answerRecord["pageCount"];
+    const pages = answerRecord["pages"];
+    if (typeof pageCount !== "number" || !Array.isArray(pages) || !pages.every((entry) => typeof entry === "string")) {
+      return null;
+    }
+    return { pageCount, pages };
+  }
+
+  /** Captures a raster JPEG snapshot of a visible rect (DOM top-left points)
+   * inside the native web view so the agent can visually inspect rendered UI. */
+  public async captureCanvasRect(rect: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+    readonly maxWidthPixels?: number;
+  }): Promise<CanvasSnapshotResult | null> {
+    const hostAnswer = await this.call(SessionBridgeOp.CAPTURE_CANVAS_RECT, { ...rect }, STORE_IMAGE_TIMEOUT_MILLISECONDS);
+    if (hostAnswer === null || typeof hostAnswer !== "object") {
+      return null;
+    }
+    const snapshotRecord = hostAnswer as Record<string, unknown>;
+    const base64 = snapshotRecord["base64"];
+    const mimeType = snapshotRecord["mimeType"];
+    const width = snapshotRecord["width"];
+    const height = snapshotRecord["height"];
+    if (typeof base64 !== "string" || typeof mimeType !== "string" || typeof width !== "number" || typeof height !== "number") {
+      return null;
+    }
+    return { base64, mimeType, width, height };
   }
 
   /** Reads a generated image back, so a model that can see is shown it again

@@ -71,6 +71,12 @@
         return { url: "" };
       case "getYouTubeTranscript" /* GET_YOUTUBE_TRANSCRIPT */:
         return { outcome: "unavailable", reason: "YouTube transcripts are only available in the macOS app" };
+      case "printExport" /* PRINT_EXPORT */:
+        return { outcome: "cancelled" };
+      case "renderExportPreview" /* RENDER_EXPORT_PREVIEW */:
+        return null;
+      case "captureCanvasRect" /* CAPTURE_CANVAS_RECT */:
+        return null;
       default:
         throw new SessionBridgeError(`host does not know op "${op}"`);
     }

@@ -1,4 +1,4 @@
-import type { PaperSize } from "./export/PaperSize";
+import type { ExportPaperPreset, PaperSize } from "./export/PaperSize";
 import { ImageModelDirectory } from "./ImageModelDirectory";
 import { ImageModelSelection } from "./ImageModelSelection";
 import { AppConfig } from "./AppConfig";
@@ -48,7 +48,7 @@ import { applyAstroPresentation } from "./astro/AstroPresentation";
 import { PictureModelGuidance } from "./PictureModelGuidance";
 import { ExportLauncher } from "./ExportLauncher";
 import { ExportFormat } from "./export/ExportFormat";
-import type { ExportableCanvasDocument } from "./export/ExportEnvironment";
+import type { ExportableCanvasDocument, ExportSaveRequest } from "./export/ExportEnvironment";
 import { MessagePicker } from "./MessagePicker";
 import { BriefNotice } from "./BriefNotice";
 import { ModelLoadNotice, isWaitingForFirstWords } from "./ModelLoadNotice";
@@ -58,6 +58,7 @@ import { SpeechController } from "./speech/SpeechController";
 import { DocumentStore } from "./documents/DocumentStore";
 import type { CanvasDocument } from "./documents/CanvasDocument";
 import { documentTools } from "./documents/DocumentTools";
+import { documentInspectionTools } from "./documents/DocumentInspectionTools";
 import { DocumentPaneView } from "./documents/DocumentPaneView";
 import { DocumentPaneResizer } from "./documents/DocumentPaneResizer";
 import { browserTools } from "./browser/BrowserTools";
@@ -87,7 +88,11 @@ function wireDocumentCanvas(
   bridge: SessionBridge,
   exportLauncher: ExportLauncher,
   controller: ChatController,
-): { resizer: DocumentPaneResizer; activeExportableDocument: () => ExportableCanvasDocument | null } {
+): {
+  resizer: DocumentPaneResizer;
+  activeExportableDocument: () => ExportableCanvasDocument | null;
+  exportableBodyFor: (targetDocument: CanvasDocument) => HTMLElement;
+} {
   const canvasPaneElement = requireElement<HTMLElement>("#canvas-pane");
   const documentPaneView = new DocumentPaneView({
     container: canvasPaneElement,
@@ -161,7 +166,11 @@ function wireDocumentCanvas(
       renderedBody: documentPaneView.exportableBody(activeDocument),
     };
   };
-  return { resizer, activeExportableDocument };
+  return {
+    resizer,
+    activeExportableDocument,
+    exportableBodyFor: (targetDocument) => documentPaneView.exportableBody(targetDocument),
+  };
 }
 
 /** Wires exporting: the sheet the export script draws in, the message picker
@@ -352,6 +361,10 @@ export function bootChatClient(): AppShell {
   const documentStore = new DocumentStore({
     onDocumentsChanged: (documents, immediate) => persistDocuments(documents, immediate),
   });
+  const imageDescriber = new ImageDescriber(client);
+  let readSavedPaperPreset: () => ExportPaperPreset | undefined = () => undefined;
+  let buildDocumentPrintRequest: (targetDocument: CanvasDocument, paperSize: ExportPaperPreset | undefined) => Promise<ExportSaveRequest> = () =>
+    Promise.reject(new Error("Print preview is not ready yet."));
   const controller = new ChatController({
     client,
     streamer: new AgentTurnRunner(
@@ -363,9 +376,18 @@ export function bootChatClient(): AppShell {
         new GenerateImageTool(client, bridge, imageModelDirectory, imageModelSelection, pictureModelGuidance),
         new SearchConversationsTool(bridge),
         ...documentTools(documentStore),
+        ...documentInspectionTools({
+          documentStore,
+          imageDescriber,
+          defaultPaper: () => config.printedPaper,
+          savedPaperPreset: () => readSavedPaperPreset(),
+          buildDocumentPrintRequest: (targetDocument, paperSize) => buildDocumentPrintRequest(targetDocument, paperSize),
+          renderPdfPreview: (previewRequest, page) => bridge.renderExportPreview(previewRequest, page),
+          captureCanvasRect: (rect) => bridge.captureCanvasRect(rect),
+        }),
         ...browserTools(bridge),
         new YouTubeTranscriptTool(bridge),
-        ...workFolderTools(bridge, new ImageDescriber(client)),
+        ...workFolderTools(bridge, imageDescriber),
       ]))],
       (imageName) => bridge.loadGeneratedImage(imageName),
     ),
@@ -398,8 +420,15 @@ export function bootChatClient(): AppShell {
   });
   let readActiveCanvasDocument: () => ExportableCanvasDocument | null = () => null;
   const exportLauncher = wireExport(controller, transcript, bridge, diagrams, config.printedPaper, () => readActiveCanvasDocument());
-  const { resizer: documentPaneResizer, activeExportableDocument } = wireDocumentCanvas(documentStore, renderer, host, bridge, exportLauncher, controller);
+  const { resizer: documentPaneResizer, activeExportableDocument, exportableBodyFor } = wireDocumentCanvas(
+    documentStore, renderer, host, bridge, exportLauncher, controller,
+  );
   readActiveCanvasDocument = activeExportableDocument;
+  readSavedPaperPreset = () => controller.exportChoices?.paperSize;
+  buildDocumentPrintRequest = (targetDocument, paperSize) => {
+    const kindLabel = targetDocument.kind === "code" ? "Code" : "Markdown";
+    return exportLauncher.buildDocumentPrintRequest(targetDocument.title, exportableBodyFor(targetDocument), kindLabel, paperSize);
+  };
   const shell = new AppShell({ controller, transcript, composer, sidebar, host, sidebarResizer, documentPaneResizer });
   shell.start();
   let shownConversationID: string | null = null;

@@ -1,5 +1,6 @@
 import AppKit
 import PDFKit
+import WebKit
 import XCTest
 
 @testable import ThinTalkCanvas
@@ -237,5 +238,155 @@ final class ExportedFileTests: XCTestCase {
     }
     XCTAssertEqual(ExportPDFPrinter.trueSizeSideMargin(paperWidthPoints: 612), 71.975, accuracy: 0.0001, "Letter keeps its 585 pixels")
     XCTAssertEqual(ExportPDFPrinter.trueSizeSideMargin(paperWidthPoints: 100), 72, "paper too narrow for a column keeps the plain margin")
+  }
+
+  @MainActor
+  func test_should_parse_pdf_paper_size_and_print_statement_half_letter_and_spool_print_info() async throws {
+    let statementRequest = try XCTUnwrap(
+      ExportedFileRequest(payload: [
+        "format": "pdf",
+        "suggestedName": "Note",
+        "html": "<p>Half letter</p>",
+        "paperWidthPoints": 396,
+        "paperHeightPoints": 612,
+      ]))
+    XCTAssertEqual(statementRequest.paperSizePoints, CGSize(width: 396, height: 612))
+
+    let outOfRange = try XCTUnwrap(
+      ExportedFileRequest(payload: [
+        "format": "pdf",
+        "suggestedName": "Note",
+        "html": "<p>Bad</p>",
+        "paperWidthPoints": 100,
+        "paperHeightPoints": 612,
+      ]))
+    XCTAssertNil(outOfRange.paperSizePoints)
+
+    let booleanDimensions = try XCTUnwrap(
+      ExportedFileRequest(payload: [
+        "format": "pdf",
+        "suggestedName": "Note",
+        "html": "<p>Bad</p>",
+        "paperWidthPoints": true,
+        "paperHeightPoints": 612,
+      ]))
+    XCTAssertNil(booleanDimensions.paperSizePoints)
+
+    _ = try await ExportedFileSaver.save(statementRequest, into: scratchDirectory)
+    let printedDocument = try XCTUnwrap(PDFDocument(url: scratchDirectory.appendingPathComponent("Note.pdf")))
+    let firstPage = try XCTUnwrap(printedDocument.page(at: 0))
+    XCTAssertEqual(firstPage.bounds(for: .mediaBox).size.width, 396, accuracy: 2)
+    XCTAssertEqual(firstPage.bounds(for: .mediaBox).size.height, 612, accuracy: 2)
+
+    let interactiveInfo = ExportPDFPrinter.printInfo(forInteractivePrintWith: NSSize(width: 396, height: 612))
+    XCTAssertEqual(interactiveInfo.jobDisposition, .spool)
+    XCTAssertEqual(interactiveInfo.paperSize.width, 396, accuracy: 2)
+    XCTAssertEqual(interactiveInfo.paperSize.height, 612, accuracy: 2)
+
+    let a5Request = try XCTUnwrap(
+      ExportedFileRequest(payload: [
+        "format": "pdf",
+        "suggestedName": "A5Note",
+        "html": "<p>A5 page</p>",
+        "paperWidthPoints": 419.76,
+        "paperHeightPoints": 595.44,
+      ]))
+    _ = try await ExportedFileSaver.save(a5Request, into: scratchDirectory)
+    let a5Page = try XCTUnwrap(PDFDocument(url: scratchDirectory.appendingPathComponent("A5Note.pdf"))?.page(at: 0))
+    XCTAssertEqual(a5Page.bounds(for: .mediaBox).size.width, 419.53, accuracy: 2)
+    XCTAssertEqual(a5Page.bounds(for: .mediaBox).size.height, 595.28, accuracy: 2)
+
+    let legalRequest = try XCTUnwrap(
+      ExportedFileRequest(payload: [
+        "format": "pdf",
+        "suggestedName": "LegalNote",
+        "html": "<p>Legal page</p>",
+        "paperWidthPoints": 612,
+        "paperHeightPoints": 1008,
+      ]))
+    _ = try await ExportedFileSaver.save(legalRequest, into: scratchDirectory)
+    let legalPage = try XCTUnwrap(PDFDocument(url: scratchDirectory.appendingPathComponent("LegalNote.pdf"))?.page(at: 0))
+    XCTAssertEqual(legalPage.bounds(for: .mediaBox).size.width, 612, accuracy: 2)
+    XCTAssertEqual(legalPage.bounds(for: .mediaBox).size.height, 1008, accuracy: 2)
+
+    let printedWithoutWindow = try await ExportedFileSaver.print(statementRequest, from: nil)
+    XCTAssertFalse(printedWithoutWindow)
+  }
+
+  @MainActor
+  func test_should_render_multi_page_pdf_preview_as_jpeg_data_urls_matching_pdf_page_count() async throws {
+    let paragraph = "<p>Bob and Doge walked through the sunny forest discovering tiny footprints by the creek.</p>"
+    let html = "<!DOCTYPE html><html><body>\(String(repeating: paragraph, count: 40))</body></html>"
+    let a5Size = NSSize(width: 419.76, height: 595.44)
+
+    let preview = try await ExportPDFPreviewRenderer.render(html: html, paperSize: a5Size, targetWidthPixels: 400)
+    XCTAssertGreaterThan(preview.pageCount, 1)
+    XCTAssertEqual(preview.pages.count, preview.pageCount)
+    for dataURL in preview.pages {
+      XCTAssertTrue(dataURL.hasPrefix("data:image/jpeg;base64,"))
+      XCTAssertGreaterThan(dataURL.count, 500)
+    }
+
+    let secondPageOnly = try await ExportPDFPreviewRenderer.render(
+      html: html, paperSize: a5Size, targetWidthPixels: 400, singlePageIndex: 1)
+    XCTAssertEqual(secondPageOnly.pageCount, preview.pageCount)
+    XCTAssertEqual(secondPageOnly.pages.count, 1)
+    XCTAssertTrue(secondPageOnly.pages[0].hasPrefix("data:image/jpeg;base64,"))
+
+    let outOfRange = try await ExportPDFPreviewRenderer.render(
+      html: html, paperSize: a5Size, targetWidthPixels: 400, singlePageIndex: 999)
+    XCTAssertEqual(outOfRange.pageCount, preview.pageCount)
+    XCTAssertTrue(outOfRange.pages.isEmpty)
+
+    let negativeIndex = try await ExportPDFPreviewRenderer.render(
+      html: html, paperSize: a5Size, targetWidthPixels: 400, singlePageIndex: -1)
+    XCTAssertEqual(negativeIndex.pageCount, preview.pageCount)
+    XCTAssertTrue(negativeIndex.pages.isEmpty)
+  }
+
+  @MainActor
+  func test_should_clamp_and_capture_canvas_snapshot_as_encodable_jpeg() async throws {
+    let bounds = CGRect(x: 0, y: 0, width: 600, height: 800)
+    XCTAssertEqual(CanvasSnapshotCapturer.clampedRect(CGRect(x: 100, y: 50, width: 200, height: 300), within: bounds), CGRect(x: 100, y: 50, width: 200, height: 300))
+    XCTAssertEqual(CanvasSnapshotCapturer.clampedRect(CGRect(x: -50, y: 700, width: 200, height: 300), within: bounds), CGRect(x: 0, y: 700, width: 150, height: 100))
+    XCTAssertNil(CanvasSnapshotCapturer.clampedRect(CGRect(x: 700, y: 0, width: 100, height: 100), within: bounds))
+    XCTAssertNil(CanvasSnapshotCapturer.clampedRect(CGRect(x: 0, y: 0, width: 0, height: 100), within: bounds))
+    XCTAssertNil(CanvasSnapshotCapturer.clampedRect(CGRect(x: CGFloat.nan, y: 0, width: 100, height: 100), within: bounds))
+
+    let frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+    let webView = WKWebView(frame: frame)
+    let panel = NSPanel(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    panel.alphaValue = 0
+    panel.contentView = webView
+    panel.orderBack(nil)
+    defer { panel.orderOut(nil) }
+
+    let navigationFinished = expectation(description: "navigation finished")
+    final class FinishDelegate: NSObject, WKNavigationDelegate {
+      let onFinish: () -> Void
+      init(onFinish: @escaping () -> Void) { self.onFinish = onFinish }
+      func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { onFinish() }
+    }
+    let delegate = FinishDelegate { navigationFinished.fulfill() }
+    webView.navigationDelegate = delegate
+    webView.loadHTMLString("<html><body style='background:#1e1b2e;color:#f8fafc;font-family:sans-serif;padding:24px'><h1>Canvas Check</h1><p>Visible region</p></body></html>", baseURL: nil)
+    await fulfillment(of: [navigationFinished], timeout: 5)
+
+    let snapshot = try await CanvasSnapshotCapturer.capture(webView: webView, rect: CGRect(x: 10, y: 10, width: 380, height: 280), maxWidthPixels: 600)
+    XCTAssertEqual(snapshot.mimeType, "image/jpeg")
+    XCTAssertGreaterThan(snapshot.width, 0)
+    XCTAssertGreaterThan(snapshot.height, 0)
+    XCTAssertLessThanOrEqual(snapshot.width, 620)
+    let decodedBytes = try XCTUnwrap(Data(base64Encoded: snapshot.base64))
+    XCTAssertGreaterThan(decodedBytes.count, 500)
+    let encodedJSON = try JSONEncoder().encode(snapshot)
+    XCTAssertTrue(String(decoding: encodedJSON, as: UTF8.self).contains("\"mimeType\":\"image\\/jpeg\""))
+
+    do {
+      _ = try await CanvasSnapshotCapturer.capture(webView: webView, rect: CGRect(x: 900, y: 900, width: 50, height: 50))
+      XCTFail("expected emptyRegion")
+    } catch let error as CanvasSnapshotCapturer.CaptureError {
+      XCTAssertEqual(error, .emptyRegion)
+    }
   }
 }

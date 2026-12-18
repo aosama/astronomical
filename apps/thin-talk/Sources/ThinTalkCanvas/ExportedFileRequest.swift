@@ -28,6 +28,9 @@ public struct ExportedFileRequest: Sendable, Equatable {
   /// The longest name offered, before the extension.
   static let maximumSuggestedNameCharacters = 80
   static let untitledName = "Conversation"
+  /// Matches `PaperSize.ts` bounds (5–20 inches at 72 pt/in).
+  static let minimumPaperSidePoints: Double = 360
+  static let maximumPaperSidePoints: Double = 1440
 
   public let format: ExportedFileFormat
   public let suggestedName: String
@@ -35,6 +38,8 @@ public struct ExportedFileRequest: Sendable, Equatable {
   public let html: String?
   /// The file's bytes (a Word document).
   public let documentData: Data?
+  /// Optional PDF paper size in points; defaults to the Mac's paper when nil.
+  public let paperSizePoints: CGSize?
 
   /// Reads the page's `saveExport` payload, or nil when it does not carry
   /// what its format needs.
@@ -43,22 +48,37 @@ public struct ExportedFileRequest: Sendable, Equatable {
       return nil
     }
     let rawSuggestedName = payload["suggestedName"] as? String ?? ""
+    let paperSizePoints = Self.parsedPaperSize(from: payload)
     switch format {
     case .pdf, .html:
       guard let html = payload["html"] as? String, !html.isEmpty else { return nil }
-      self.init(format: format, suggestedName: rawSuggestedName, html: html, documentData: nil)
+      self.init(format: format, suggestedName: rawSuggestedName, html: html, documentData: nil, paperSizePoints: paperSizePoints)
     case .docx:
       guard let base64 = payload["base64"] as? String, let documentData = Data(base64Encoded: base64), !documentData.isEmpty
       else { return nil }
-      self.init(format: format, suggestedName: rawSuggestedName, html: nil, documentData: documentData)
+      self.init(format: format, suggestedName: rawSuggestedName, html: nil, documentData: documentData, paperSizePoints: nil)
     }
   }
 
-  init(format: ExportedFileFormat, suggestedName: String, html: String?, documentData: Data?) {
+  private static func parsedPaperSize(from payload: [String: Any]) -> CGSize? {
+    guard let width = (payload["paperWidthPoints"] as? NSNumber)?.doubleValue,
+          let height = (payload["paperHeightPoints"] as? NSNumber)?.doubleValue,
+          !(payload["paperWidthPoints"] is Bool), !(payload["paperHeightPoints"] is Bool),
+          width.isFinite, height.isFinite,
+          width >= minimumPaperSidePoints, width <= maximumPaperSidePoints,
+          height >= minimumPaperSidePoints, height <= maximumPaperSidePoints
+    else {
+      return nil
+    }
+    return CGSize(width: width, height: height)
+  }
+
+  init(format: ExportedFileFormat, suggestedName: String, html: String?, documentData: Data?, paperSizePoints: CGSize? = nil) {
     self.format = format
     self.suggestedName = Self.cleanedName(suggestedName)
     self.html = html
     self.documentData = documentData
+    self.paperSizePoints = paperSizePoints
   }
 
   /// The name the save panel offers, with its extension.

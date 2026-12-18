@@ -1,4 +1,4 @@
-import type { PaperSize } from "./export/PaperSize";
+import type { ExportPaperPreset, PaperSize } from "./export/PaperSize";
 import type { ChatController } from "./ChatController";
 import type { ChatSurfaceState } from "./ChatSurfaceState";
 import { exportableMessages } from "./ExportSource";
@@ -7,7 +7,9 @@ import type { BriefNotice } from "./BriefNotice";
 import type { SessionBridge } from "./SessionBridge";
 import type { TranscriptView } from "./TranscriptView";
 import { ASTRO_NAME } from "./astro/AstroPresentation";
-import type { ExportableCanvasDocument, ExportEnvironment, ExportFeature } from "./export/ExportEnvironment";
+import type { ExportableCanvasDocument, ExportEnvironment, ExportFeature, ExportSaveRequest } from "./export/ExportEnvironment";
+import { ExportFormat } from "./export/ExportFormat";
+import { defaultExportOptions } from "./export/ExportOptions";
 import type { ExportScope } from "./export/ExportOptions";
 
 /** Said when there is nothing finished to export yet, instead of a menu
@@ -98,6 +100,27 @@ export class ExportLauncher {
     exportFeature.open(this.documentEnvironment(title, renderedBody, kindLabel), { kind: "canvasDocument" });
   }
 
+  /** Builds the exact PDF print payload for a single canvas document using the
+   * lazily loaded export bundle so `bundle.js` stays compact. */
+  public async buildDocumentPrintRequest(
+    title: string,
+    renderedBody: HTMLElement,
+    kindLabel = "Document",
+    paperSize?: ExportPaperPreset,
+  ): Promise<ExportSaveRequest> {
+    const exportFeature = await this.loadFeature();
+    if (exportFeature.buildDocumentPrintRequest === undefined) {
+      throw new Error("Print preview builder is unavailable in this export bundle.");
+    }
+    const baseOptions = defaultExportOptions({ kind: "canvasDocument" }, this.targets.controller.exportChoices);
+    const printOptions = {
+      ...baseOptions,
+      format: ExportFormat.PDF,
+      ...(paperSize !== undefined ? { paperSize } : {}),
+    };
+    return exportFeature.buildDocumentPrintRequest(this.documentEnvironment(title, renderedBody, kindLabel), printOptions);
+  }
+
   /** Shows the standard saved-file notice (used by standalone HTML/SVG exports). */
   public announceSaved(fileName: string): void {
     this.targets.notice.show(`Saved “${fileName}”`);
@@ -129,6 +152,8 @@ export class ExportLauncher {
       loadPicture: (imageName) => bridge.loadGeneratedImage(imageName),
       drawDiagramForPaper: this.targets.drawDiagramForPaper,
       saveDocument: (saveRequest) => bridge.saveExport(saveRequest),
+      printDocument: (printRequest) => bridge.printExport(printRequest),
+      renderPdfPreview: (previewRequest) => bridge.renderExportPreview(previewRequest),
       pickMessages: (alreadyPickedIDs) =>
         picker.pick(
           exportableMessages(transcript).map((message) => message.messageID),

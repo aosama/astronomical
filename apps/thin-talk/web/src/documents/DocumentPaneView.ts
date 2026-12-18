@@ -40,6 +40,12 @@ const ICON_EXPORT = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10V
 const ICON_MORE = `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2" fill="currentColor"/><circle cx="8" cy="8" r="1.2" fill="currentColor"/><circle cx="12.5" cy="8" r="1.2" fill="currentColor"/></svg>`;
 const ICON_CLOSE = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>`;
 const ICON_CHEVRON = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.2L8 9.8l3.5-3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`;
+const KIND_ICONS: Record<CanvasDocumentKind, string> = {
+  markdown: `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2.6" fill="currentColor" opacity=".2"/><path d="M4.8 6h6.4M4.8 8.4h6.4M4.8 10.8h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
+  html: `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.6" fill="currentColor" opacity=".2"/><circle cx="8" cy="8" r="5.6" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="M2.6 8h10.8M8 2.4c1.6 1.6 2.4 3.5 2.4 5.6S9.6 12 8 13.6C6.4 12 5.6 10.1 5.6 8S6.4 4 8 2.4z" stroke="currentColor" stroke-width="1.2" fill="none"/></svg>`,
+  svg: `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.4" y="2.4" width="11.2" height="11.2" rx="2.6" fill="currentColor" opacity=".2"/><circle cx="6.2" cy="6.4" r="1.6" fill="currentColor"/><path d="M3.2 11.4l3-2.8 2 1.8 2.2-2.4 2.4 3.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`,
+  code: `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2.6" fill="currentColor" opacity=".2"/><path d="M6.2 5.4L3.8 8l2.4 2.6M9.8 5.4L12.2 8l-2.4 2.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>`,
+};
 
 function flashCopiedText(button: Element): void {
   button.textContent = "Copied";
@@ -102,7 +108,7 @@ function createIconButton(init: { id: string; className: string; label: string; 
  * Right-hand document & artifact canvas pane: renders Markdown (via `Renderer`),
  * standalone Code (syntax-highlighted), and sandboxed HTML/SVG artifacts (inside
  * an isolated `<iframe sandbox="allow-scripts">` served from `thintalk-artifact://`),
- * with a single borderless header bar, raw source editing, `+ New`, kind
+ * with a pill tab strip and action toolbar, raw source editing, `+ New`, kind
  * selector, reload, delete, version-history restore, copy, and export.
  */
 export class DocumentPaneView {
@@ -110,6 +116,7 @@ export class DocumentPaneView {
   private readonly renderer: Renderer;
   private readonly callbacks: DocumentPaneCallbacks;
   private readonly titleInput: HTMLInputElement;
+  private readonly tabList: HTMLElement;
   private readonly switcherWrap: HTMLElement;
   private readonly switcher: HTMLSelectElement;
   private readonly newButton: HTMLButtonElement;
@@ -141,6 +148,7 @@ export class DocumentPaneView {
     this.callbacks = init.callbacks;
 
     const headerParts = DocumentPaneView.buildHeader();
+    this.tabList = headerParts.tabList;
     this.switcherWrap = headerParts.switcherWrap;
     this.switcher = headerParts.switcher;
     this.titleInput = headerParts.titleInput;
@@ -173,21 +181,20 @@ export class DocumentPaneView {
     const header = document.createElement("header");
     header.className = "canvas-pane__header";
 
-    const identityGroup = document.createElement("div");
-    identityGroup.className = "canvas-pane__identity";
+    const tabsBar = document.createElement("div");
+    tabsBar.className = "canvas-pane__tabs-bar";
 
-    const titleInput = document.createElement("input");
-    titleInput.type = "text";
-    titleInput.id = "canvas-doc-title";
-    titleInput.dataset.testid = "canvas-doc-title";
-    titleInput.className = "canvas-pane__title";
-    titleInput.setAttribute("aria-label", "Document title");
-    titleInput.placeholder = "Untitled document";
+    const tabList = document.createElement("div");
+    tabList.id = "canvas-doc-tabs";
+    tabList.dataset.testid = "canvas-doc-tabs";
+    tabList.className = "canvas-pane__tablist";
+    tabList.setAttribute("role", "tablist");
+    tabList.setAttribute("aria-label", "Open documents");
 
-    // Compact chevron overlay so the title is never duplicated side by side.
+    // Compact overflow selector kept in sync for quick jumping and existing contracts.
     const switcherWrap = document.createElement("span");
     switcherWrap.className = "canvas-pane__switcher-wrap";
-    switcherWrap.title = "Switch document";
+    switcherWrap.title = "All documents";
     switcherWrap.hidden = true;
     switcherWrap.innerHTML = ICON_CHEVRON;
 
@@ -199,11 +206,12 @@ export class DocumentPaneView {
     switcher.hidden = true;
     switcherWrap.append(switcher);
 
-    const newButton = createIconButton({ id: "canvas-doc-new", className: "canvas-pane__icon-btn", label: "New document", svg: ICON_PLUS, title: "New blank document" });
-    identityGroup.append(titleInput, switcherWrap, newButton);
+    const newButton = createIconButton({ id: "canvas-doc-new", className: "canvas-pane__tab-action", label: "New document", svg: ICON_PLUS, title: "New document" });
+    const closeButton = createIconButton({ id: "canvas-doc-close", className: "canvas-pane__tab-action canvas-pane__tab-close", label: "Close document pane", svg: ICON_CLOSE, title: "Close pane" });
+    tabsBar.append(tabList, newButton, switcherWrap, closeButton);
 
-    const controlsGroup = document.createElement("div");
-    controlsGroup.className = "canvas-pane__controls";
+    const toolbar = document.createElement("div");
+    toolbar.className = "canvas-pane__toolbar";
 
     const modeGroup = document.createElement("div");
     modeGroup.className = "canvas-pane__mode-group";
@@ -213,6 +221,19 @@ export class DocumentPaneView {
     const editButton = createTextButton({ id: "canvas-doc-mode-edit", className: "canvas-pane__mode-button", label: "Edit source", text: "Edit" });
     modeGroup.append(previewButton, editButton);
 
+    const titlePill = document.createElement("div");
+    titlePill.className = "canvas-pane__title-pill";
+    const titleInput = document.createElement("input");
+    titleInput.type = "text";
+    titleInput.id = "canvas-doc-title";
+    titleInput.dataset.testid = "canvas-doc-title";
+    titleInput.className = "canvas-pane__title";
+    titleInput.setAttribute("aria-label", "Document title");
+    titleInput.placeholder = "Untitled document";
+    titlePill.append(titleInput);
+
+    const controlsGroup = document.createElement("div");
+    controlsGroup.className = "canvas-pane__controls";
     const reloadButton = createIconButton({ id: "canvas-doc-reload", className: "canvas-pane__icon-btn", label: "Reload artifact", svg: ICON_RELOAD, title: "Reload preview" });
     reloadButton.hidden = true;
     const copyButton = createIconButton({ id: "canvas-doc-copy", className: "canvas-pane__icon-btn", label: "Copy source", svg: ICON_COPY, title: "Copy" });
@@ -233,11 +254,10 @@ export class DocumentPaneView {
     moreMenu.append(deleteButton);
     moreAnchor.append(moreButton, moreMenu);
 
-    const closeButton = createIconButton({ id: "canvas-doc-close", className: "canvas-pane__icon-btn", label: "Close document pane", svg: ICON_CLOSE, title: "Close" });
-
-    controlsGroup.append(modeGroup, reloadButton, copyButton, exportButton, moreAnchor, closeButton);
-    header.append(identityGroup, controlsGroup);
-    return { header, switcherWrap, switcher, titleInput, newButton, previewButton, editButton, reloadButton, copyButton, exportButton, moreButton, moreMenu, deleteButton, closeButton };
+    controlsGroup.append(reloadButton, copyButton, exportButton, moreAnchor);
+    toolbar.append(modeGroup, titlePill, controlsGroup);
+    header.append(tabsBar, toolbar);
+    return { header, tabList, switcherWrap, switcher, titleInput, newButton, previewButton, editButton, reloadButton, copyButton, exportButton, moreButton, moreMenu, deleteButton, closeButton };
   }
 
   private static buildBody() {
@@ -328,22 +348,19 @@ export class DocumentPaneView {
     const hasMultiple = snapshot.documents.length > 1;
     this.switcherWrap.hidden = !hasMultiple;
     this.switcher.hidden = !hasMultiple;
-    if (hasMultiple) {
-      const nextSignature = JSON.stringify([activeDocument.id, snapshot.documents.map((candidate) => [candidate.id, candidate.title])]);
-      if (this.renderedSwitcherSignature !== nextSignature) {
-        this.switcher.replaceChildren(
-          ...snapshot.documents.map((candidate) => {
-            const option = document.createElement("option");
-            option.value = candidate.id;
-            option.textContent = candidate.title;
-            option.selected = candidate.id === activeDocument.id;
-            return option;
-          }),
-        );
-        this.renderedSwitcherSignature = nextSignature;
-      }
-    } else {
-      this.renderedSwitcherSignature = null;
+    const nextSignature = JSON.stringify([activeDocument.id, snapshot.documents.map((candidate) => [candidate.id, candidate.title, candidate.kind])]);
+    if (this.renderedSwitcherSignature !== nextSignature) {
+      this.renderTabs(snapshot.documents, activeDocument.id);
+      this.switcher.replaceChildren(
+        ...snapshot.documents.map((candidate) => {
+          const option = document.createElement("option");
+          option.value = candidate.id;
+          option.textContent = candidate.title;
+          option.selected = candidate.id === activeDocument.id;
+          return option;
+        }),
+      );
+      this.renderedSwitcherSignature = nextSignature;
     }
     const isPreview = snapshot.mode === "preview";
     const isArtifactFrame = activeDocument.kind === "html" || activeDocument.kind === "svg";
@@ -356,6 +373,36 @@ export class DocumentPaneView {
     this.reloadButton.hidden = !(isPreview && activeDocument.kind === "html");
     this.newButton.hidden = this.callbacks.onCreateNew === undefined;
     this.moreButton.hidden = this.callbacks.onDelete === undefined;
+  }
+
+  private renderTabs(documents: readonly CanvasDocument[], activeID: string): void {
+    let selectedTab: HTMLButtonElement | null = null;
+    const tabButtons = documents.map((candidate) => {
+      const isSelected = candidate.id === activeID;
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.role = "tab";
+      tab.className = "canvas-pane__tab";
+      tab.dataset.documentId = candidate.id;
+      tab.setAttribute("aria-selected", String(isSelected));
+      tab.tabIndex = isSelected ? 0 : -1;
+      tab.title = candidate.title;
+      const icon = document.createElement("span");
+      icon.className = "canvas-pane__tab-icon";
+      icon.innerHTML = KIND_ICONS[candidate.kind];
+      const label = document.createElement("span");
+      label.className = "canvas-pane__tab-label";
+      label.textContent = candidate.title;
+      tab.append(icon, label);
+      if (isSelected) {
+        selectedTab = tab;
+      }
+      return tab;
+    });
+    this.tabList.replaceChildren(...tabButtons);
+    if (selectedTab !== null && typeof (selectedTab as HTMLElement).scrollIntoView === "function") {
+      (selectedTab as HTMLElement).scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
   }
 
   private renderBody(mode: DocumentPaneMode, activeDocument: CanvasDocument): void {
@@ -457,6 +504,33 @@ export class DocumentPaneView {
   }
 
   private attachEvents(): void {
+    this.tabList.addEventListener("click", (event) => {
+      const tab = event.target instanceof Element ? event.target.closest<HTMLButtonElement>(".canvas-pane__tab") : null;
+      const targetID = tab?.dataset.documentId;
+      if (targetID !== undefined && targetID.length > 0 && targetID !== this.latestSnapshot?.activeDocument?.id) {
+        this.callbacks.onFlushEdits();
+        this.callbacks.onSelectDocument(targetID);
+      }
+    });
+    this.tabList.addEventListener("dblclick", (event) => {
+      if (event.target instanceof Element && event.target.closest('.canvas-pane__tab[aria-selected="true"]')) {
+        this.titleInput.focus();
+        this.titleInput.select();
+      }
+    });
+    this.tabList.addEventListener("keydown", (event) => {
+      const tabs = [...this.tabList.querySelectorAll<HTMLButtonElement>(".canvas-pane__tab")];
+      const currentIndex = tabs.indexOf(document.activeElement as HTMLButtonElement);
+      if (currentIndex === -1) return;
+      const nextIndex =
+        event.key === "ArrowRight" ? (currentIndex + 1) % tabs.length :
+        event.key === "ArrowLeft" ? (currentIndex - 1 + tabs.length) % tabs.length :
+        event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : -1;
+      if (nextIndex !== -1) {
+        event.preventDefault();
+        tabs[nextIndex]?.focus();
+      }
+    });
     this.switcher.addEventListener("change", () => {
       if (this.switcher.value.length > 0) {
         this.callbacks.onFlushEdits();

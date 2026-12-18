@@ -279,6 +279,21 @@ export class DocumentStore {
     return true;
   }
 
+  /** Removes every document in the conversation, closes the pane, and returns the count removed. */
+  public clearDocuments(): number {
+    const removedCount = this.documents.length;
+    if (removedCount === 0) {
+      return 0;
+    }
+    this.documents = [];
+    this.activeDocumentID = null;
+    this.isOpen = false;
+    this.hasUnflushedUserEdit = false;
+    this.notifyPersisted(true);
+    this.publish();
+    return removedCount;
+  }
+
   /** Toggles the document pane; when the conversation has no documents yet,
    * opens a fresh blank Markdown document in edit mode so the button always works. */
   public togglePane(): void {

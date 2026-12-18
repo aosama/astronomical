@@ -97,7 +97,10 @@ test("should_never_reach_the_host_without_a_conversation", async () => {
 });
 
 test("should_tell_astro_about_the_work_folder_only_when_the_turn_has_its_tools", () => {
-  assert.match(astroInstructions(["get_current_time", "bash", "read"]), /has a work folder on this Mac.*read, write and edit files/s);
+  const withWorkFolder = astroInstructions(["get_current_time", "bash", "read"]);
+  assert.match(withWorkFolder, /has a work folder on this Mac.*read, write and edit files/s);
+  assert.match(withWorkFolder, /strictly sandboxed.*choose_file.*read-only/s);
+  assert.match(withWorkFolder, /Protected locations.*blocked by design/s);
   assert.doesNotMatch(astroInstructions(["get_current_time", "bash"]), /You cannot run code/);
   assert.match(astroInstructions(["get_current_time"]), /You cannot run code/);
   assert.doesNotMatch(astroInstructions([]), /Your only tools/);

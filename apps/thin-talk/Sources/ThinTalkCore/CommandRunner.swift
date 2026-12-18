@@ -65,6 +65,7 @@ public struct CommandRunner: @unchecked Sendable {
   /// keeps it off the main one.
   public func run(
     _ command: String, in workFolder: WorkFolder, timeoutSeconds requestedTimeout: Int?, allowsInternet: Bool,
+    handedOverFilePaths: Set<String> = [],
     stop: CommandStop = CommandStop()
   ) -> CommandResult {
     if Self.needsDeveloperTools(command, searchPath: searchPath), !hasDeveloperTools() {
@@ -75,6 +76,8 @@ public struct CommandRunner: @unchecked Sendable {
         exitCode: nil, didTimeOut: false)
     }
     let temporaryFolderPath = Self.realPath(of: FileManager.default.temporaryDirectory.path)
+    let protectedPlaces = ProtectedPlaces(homeDirectory: URL(fileURLWithPath: Self.realPath(of: homeDirectory.path)))
+    let resolvedHandedOverPaths = handedOverFilePaths.map { Self.realPath(of: $0) }.sorted()
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
     process.arguments = [
@@ -82,8 +85,10 @@ public struct CommandRunner: @unchecked Sendable {
       CommandSandboxProfile.text(
         workFolderPath: Self.realPath(of: workFolder.rootURL.path), temporaryFolderPath: temporaryFolderPath,
         userCacheFolderPath: Self.userCacheFolderPath,
-        protectedPaths: ProtectedPlaces(homeDirectory: URL(fileURLWithPath: Self.realPath(of: homeDirectory.path))).protectedPaths,
-        allowsInternet: allowsInternet),
+        protectedPaths: protectedPlaces.protectedPaths,
+        allowsInternet: allowsInternet,
+        restrictedReadPaths: protectedPlaces.personalPaths,
+        readableFilePaths: resolvedHandedOverPaths),
       "/bin/bash", "-c", command,
     ]
     process.currentDirectoryURL = workFolder.rootURL

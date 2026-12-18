@@ -8,13 +8,60 @@ import type { ImageGenerationRequestBody } from "./ImageGenerationRequestBody";
 import { SessionBridge } from "./SessionBridge";
 import { PictureModelGuidance } from "./PictureModelGuidance";
 
-/** Image shapes the model may ask for, as width and height in pixels. All are
- * within the daemon's 1024-pixel limit and multiples of 16. */
+/** Image shapes the model may ask for, as width and height in pixels at full
+ * (`large`) resolution. All are within the daemon's 1024-pixel limit and multiples of 16. */
 const IMAGE_SIZES_BY_SHAPE: Record<string, { width: number; height: number }> = {
   square: { width: 1024, height: 1024 },
   landscape: { width: 1024, height: 768 },
   portrait: { width: 768, height: 1024 },
 };
+
+const IMAGE_SCALE_BY_SIZE: Record<string, number> = {
+  small: 0.5,
+  medium: 0.75,
+  large: 1,
+};
+
+const MIN_IMAGE_PIXELS = 64;
+const MAX_IMAGE_PIXELS = 1024;
+const IMAGE_DIMENSION_STEP = 16;
+
+function snapImageDimension(pixels: number): number {
+  return Math.min(MAX_IMAGE_PIXELS, Math.max(MIN_IMAGE_PIXELS, Math.round(pixels / IMAGE_DIMENSION_STEP) * IMAGE_DIMENSION_STEP));
+}
+
+function optionalPositiveDimension(toolArguments: Record<string, unknown>, fieldName: string): number | undefined {
+  const candidate = toolArguments[fieldName];
+  if (candidate === undefined || candidate === null) {
+    return undefined;
+  }
+  if (typeof candidate !== "number" || !Number.isFinite(candidate) || candidate <= 0) {
+    throw new Error(`${fieldName} must be a positive number of pixels (between ${MIN_IMAGE_PIXELS} and ${MAX_IMAGE_PIXELS}).`);
+  }
+  return candidate;
+}
+
+function resolveImageDimensions(toolArguments: Record<string, unknown>): { width: number; height: number } {
+  const requestedShape = typeof toolArguments["shape"] === "string" ? toolArguments["shape"] : "square";
+  const baseSize = IMAGE_SIZES_BY_SHAPE[requestedShape] ?? IMAGE_SIZES_BY_SHAPE["square"]!;
+  const explicitWidth = optionalPositiveDimension(toolArguments, "width");
+  const explicitHeight = optionalPositiveDimension(toolArguments, "height");
+  if (explicitWidth !== undefined || explicitHeight !== undefined) {
+    const aspectRatio = baseSize.width / baseSize.height;
+    const width = explicitWidth ?? explicitHeight! * aspectRatio;
+    const height = explicitHeight ?? explicitWidth! / aspectRatio;
+    return { width: snapImageDimension(width), height: snapImageDimension(height) };
+  }
+  const rawSize = toolArguments["size"];
+  if (rawSize !== undefined && rawSize !== null) {
+    if (typeof rawSize !== "string" || IMAGE_SCALE_BY_SIZE[rawSize] === undefined) {
+      throw new Error(`size must be one of: ${Object.keys(IMAGE_SCALE_BY_SIZE).join(", ")}.`);
+    }
+    const scale = IMAGE_SCALE_BY_SIZE[rawSize]!;
+    return { width: snapImageDimension(baseSize.width * scale), height: snapImageDimension(baseSize.height * scale) };
+  }
+  return baseSize;
+}
 
 /** Loading an image model, generating one image, then loading a vision model
  * to look at it can take well over the default tool timeout, especially on
@@ -52,7 +99,10 @@ export class GenerateImageTool implements ConversationTool {
     type: "object",
     properties: {
       prompt: { type: "string", description: "A detailed description of the image to create." },
-      shape: { type: "string", enum: Object.keys(IMAGE_SIZES_BY_SHAPE), description: "The image shape; square when omitted." },
+      shape: { type: "string", enum: Object.keys(IMAGE_SIZES_BY_SHAPE), description: "Aspect ratio: square (1:1), landscape (4:3), or portrait (3:4); square when omitted." },
+      size: { type: "string", enum: Object.keys(IMAGE_SCALE_BY_SIZE), description: "Resolution preset: small (half size, e.g. 512×512), medium (0.75×, e.g. 768×768), or large (full, e.g. 1024×1024; default)." },
+      width: { type: "integer", description: "Optional exact width in pixels (64–1024, snapped to a multiple of 16). Overrides size." },
+      height: { type: "integer", description: "Optional exact height in pixels (64–1024, snapped to a multiple of 16). Overrides size." },
     },
     required: ["prompt"],
   };
@@ -132,8 +182,7 @@ export class GenerateImageTool implements ConversationTool {
       // screens that do not exist, so it is told the one real place.
       throw new Error(this.pictureModelGuidance.noPictureModelResult());
     }
-    const requestedShape = typeof toolArguments["shape"] === "string" ? toolArguments["shape"] : "square";
-    const imageSize = IMAGE_SIZES_BY_SHAPE[requestedShape] ?? IMAGE_SIZES_BY_SHAPE["square"]!;
+    const imageSize = resolveImageDimensions(toolArguments);
     const requestBody: ImageGenerationRequestBody = {
       model: imageModel.id,
       prompt,
@@ -147,7 +196,7 @@ export class GenerateImageTool implements ConversationTool {
     const locationLines = [
       `Markdown embed (use inside canvas documents or chat): ![image](thintalk-asset://generated/${generatedImageName})`,
       ...(filePath !== null ? [`File path: ${filePath}`] : []),
-      "Do not search the filesystem with find or ls to locate this image; use the embed URL or exact file path above.",
+      "Do not search the filesystem with find or ls to locate this image (generated files live in a protected app folder outside the sandbox). Use the embed URL above, or call generate_image with size/width/height for a different resolution.",
     ];
     const generationReport = `Generated a ${imageSize.width}×${imageSize.height} image with ${imageModel.id} and showed it to the user.\n${locationLines.join("\n")}`;
     const visionModelIDs = await this.visionModelIDsOrNone(signal);

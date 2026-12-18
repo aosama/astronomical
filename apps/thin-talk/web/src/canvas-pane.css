@@ -3,16 +3,32 @@
  * and the composer reopen pill. Uses only the shared design tokens so light and
  * dark macOS appearances stay cohesive, with quiet borderless chrome.
  */
+@property --canvas-tab-fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --canvas-tab-fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 #canvas-pane {
   display: flex;
   flex-direction: column;
   flex: 0 0 var(--document-pane-width);
-  max-width: calc(100% - 360px);
+  max-width: calc(100% - var(--sidebar-width) - 340px);
   min-width: 0;
-  background: var(--surface);
+  background: var(--sunk);
   border-left: 1px solid var(--line);
   padding-top: var(--titlebar-inset, 0px);
   position: relative;
+}
+
+#app.app--sidebar-hidden #canvas-pane {
+  max-width: calc(100% - 340px);
 }
 
 /* `display: flex` above outranks the user-agent rule for `[hidden]`. */
@@ -37,62 +53,210 @@
   user-select: none !important;
 }
 
-/* Single sleek header bar sitting cleanly beneath the native toolbar strip. */
+/* Two-tier modern chrome: rounded pill tab strip in the deep top band,
+   followed by a crisp action & title toolbar. */
 .canvas-pane__header {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  height: 44px;
-  padding: 0 12px 0 16px;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface);
+  flex-direction: column;
   flex-shrink: 0;
+  background: var(--sunk);
 }
 
-.canvas-pane__identity {
+.canvas-pane__tabs-bar {
   display: flex;
   align-items: center;
-  gap: 2px;
-  flex: 1 1 auto;
-  min-width: 0;
+  gap: 8px;
+  height: 50px;
+  padding: 2px 12px 8px 14px;
+  background: var(--sunk);
+  border-bottom: 1px solid var(--line);
 }
 
-.canvas-pane__title {
-  flex: 1 1 auto;
+.canvas-pane__tablist {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
   min-width: 0;
-  border: 0;
-  border-radius: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  scroll-snap-type: inline proximity;
+  scroll-padding-inline: 16px;
+  padding: 2px 0;
+}
+
+@supports not (scrollbar-width: none) {
+  .canvas-pane__tablist::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+@supports (animation-timeline: scroll()) {
+  .canvas-pane__tablist {
+    --canvas-tab-fade-size: 28px;
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to right, black, transparent) 0 0 / var(--canvas-tab-fade-start) 100% no-repeat no-clip,
+      linear-gradient(to right, transparent, black) 100% 0 / var(--canvas-tab-fade-end) 100% no-repeat no-clip;
+    animation: canvas-tab-fade-in linear both, canvas-tab-fade-out linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: 0 var(--canvas-tab-fade-size), calc(100% - var(--canvas-tab-fade-size)) 100%;
+  }
+
+  @keyframes canvas-tab-fade-in {
+    to {
+      --canvas-tab-fade-start: var(--canvas-tab-fade-size);
+    }
+  }
+
+  @keyframes canvas-tab-fade-out {
+    from {
+      --canvas-tab-fade-end: var(--canvas-tab-fade-size);
+    }
+  }
+}
+
+.canvas-pane__tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 9px;
+  height: 38px;
+  padding: 0 15px;
+  flex: 0 1 auto;
+  min-inline-size: 96px;
+  max-inline-size: 220px;
+  border: 1px solid transparent;
+  border-radius: 999px;
   background: transparent;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-weight: 500;
+  font-size: 14.5px;
+  line-height: 1.2;
+  letter-spacing: -0.008em;
+  cursor: pointer;
+  scroll-snap-align: start;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.canvas-pane__tab:hover {
+  background: var(--hover);
   color: var(--ink);
-  font: 600 13.5px/1.3 inherit;
-  padding: 4px 6px;
-  margin-left: -6px;
+}
+
+.canvas-pane__tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Selected tab uses the same padding/font-weight/border width so switching never
+   shifts adjacent tabs, and includes a bottom border accent for non-color contrast. */
+.canvas-pane__tab[aria-selected="true"] {
+  min-inline-size: min(max-content, 280px);
+  max-inline-size: 280px;
+  background: var(--surface);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.canvas-pane__tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 22px 0;
+  border-block-end: 2px solid var(--accent);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.canvas-pane__tab-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  color: var(--ink-3);
+}
+
+.canvas-pane__tab[aria-selected="true"] .canvas-pane__tab-icon {
+  color: var(--accent);
+}
+
+.canvas-pane__tab-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.canvas-pane__tab-label {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.canvas-pane__title:hover {
+.canvas-pane__tab-action,
+.canvas-pane__icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.canvas-pane__tab-action:hover,
+.canvas-pane__icon-btn:hover {
   background: var(--hover);
+  color: var(--ink);
 }
 
-.canvas-pane__title:focus {
-  outline: none;
-  background: var(--fill);
-  box-shadow: inset 0 0 0 1px var(--accent);
+.canvas-pane__tab-action:focus-visible,
+.canvas-pane__icon-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
-/* Invisible native `<select>` layered over a crisp chevron so clicking opens
-   macOS's native menu without duplicating the document title side by side. */
+.canvas-pane__tab-action svg,
+.canvas-pane__icon-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.canvas-pane__tab-action[hidden],
+.canvas-pane__icon-btn[hidden] {
+  display: none;
+}
+
+.canvas-pane__icon-btn.is-copied {
+  color: var(--accent-text);
+}
+
+.canvas-pane__tab-close {
+  margin-left: auto;
+}
+
+/* Invisible native `<select>` layered over a crisp chevron when multiple
+   documents exist, offering an instant full-list jump alongside scrolling tabs. */
 .canvas-pane__switcher-wrap {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 34px;
+  height: 34px;
   flex-shrink: 0;
-  border-radius: 6px;
-  color: var(--ink-3);
+  border-radius: 999px;
+  color: var(--ink-2);
 }
 
 .canvas-pane__switcher-wrap:hover {
@@ -101,8 +265,8 @@
 }
 
 .canvas-pane__switcher-wrap svg {
-  width: 14px;
-  height: 14px;
+  width: 17px;
+  height: 17px;
   pointer-events: none;
 }
 
@@ -120,72 +284,101 @@
   border: 0;
 }
 
-.canvas-pane__controls {
-  display: inline-flex;
+.canvas-pane__toolbar {
+  display: flex;
   align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
+  gap: 10px;
+  height: 54px;
+  padding: 6px 14px;
+  background: var(--ground);
+  border-bottom: 1px solid var(--line);
 }
 
 .canvas-pane__mode-group {
   display: inline-flex;
-  padding: 2px;
-  margin-right: 4px;
-  border-radius: 8px;
-  background: var(--fill);
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--sunk);
+  border: 1px solid var(--line);
+  flex-shrink: 0;
 }
 
 .canvas-pane__mode-button {
-  border: 0;
+  border: 1px solid transparent;
   background: transparent;
-  color: var(--ink-3);
-  font: 500 12px/1 inherit;
-  padding: 5px 10px;
-  border-radius: 6px;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-weight: 500;
+  font-size: 14px;
+  line-height: 1;
+  padding: 8px 15px;
+  border-radius: 999px;
   cursor: pointer;
-  transition: color 0.12s ease, background 0.12s ease;
+  transition: color 0.12s ease, background 0.12s ease, border-color 0.12s ease;
 }
 
 .canvas-pane__mode-button:hover {
   color: var(--ink);
 }
 
+.canvas-pane__mode-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
 .canvas-pane__mode-button.is-active {
-  background: var(--active);
+  background: var(--surface);
+  border-color: var(--line-strong);
   color: var(--ink);
 }
 
-.canvas-pane__icon-btn {
+.canvas-pane__title-pill {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 120px;
+  height: 38px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: var(--sunk);
+  border: 1px solid var(--line);
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.canvas-pane__title-pill:hover {
+  border-color: var(--line-strong);
+}
+
+.canvas-pane__title-pill:focus-within {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.canvas-pane__title {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: inherit;
+  font-weight: 500;
+  font-size: 15px;
+  line-height: 1.25;
+  letter-spacing: -0.006em;
+  padding: 0;
+  text-overflow: ellipsis;
+}
+
+.canvas-pane__title:focus {
+  outline: none;
+}
+
+.canvas-pane__controls {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
+  gap: 2px;
   flex-shrink: 0;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--ink-2);
-  cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
-}
-
-.canvas-pane__icon-btn:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-
-.canvas-pane__icon-btn.is-copied {
-  color: var(--accent-text);
-}
-
-.canvas-pane__icon-btn svg {
-  width: 15px;
-  height: 15px;
-}
-
-.canvas-pane__icon-btn[hidden] {
-  display: none;
 }
 
 .canvas-pane__menu-anchor {
@@ -195,11 +388,11 @@
 
 .canvas-pane__menu {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 6px);
   right: 0;
-  min-width: 132px;
-  padding: 4px;
-  border-radius: 9px;
+  min-width: 148px;
+  padding: 5px;
+  border-radius: 11px;
   background: var(--surface);
   border: 1px solid var(--line-strong);
   box-shadow: var(--popover-shadow);
@@ -215,11 +408,14 @@
   align-items: center;
   width: 100%;
   border: 0;
-  border-radius: 6px;
+  border-radius: 7px;
   background: transparent;
   color: var(--ink);
-  font: 500 12.5px/1.2 inherit;
-  padding: 6px 10px;
+  font-family: inherit;
+  font-weight: 500;
+  font-size: 14px;
+  line-height: 1.25;
+  padding: 8px 12px;
   text-align: left;
   cursor: pointer;
 }
@@ -247,8 +443,26 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 28px 40px;
+  padding: 28px 34px 48px;
+  background: var(--ground);
   line-height: 1.65;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+@supports not (scrollbar-color: auto) {
+  .canvas-pane__preview {
+    scrollbar-width: auto;
+  }
+
+  .canvas-pane__preview::-webkit-scrollbar {
+    width: 8px;
+  }
+
+  .canvas-pane__preview::-webkit-scrollbar-thumb {
+    background: var(--line-strong);
+    border-radius: 999px;
+  }
 }
 
 .canvas-pane__preview > :first-child {
@@ -291,12 +505,12 @@
   width: 100%;
   border: 0;
   resize: none;
-  padding: 20px 24px;
+  padding: 24px 28px;
   background: var(--ground);
   color: var(--ink);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 13px;
-  line-height: 1.6;
+  font-size: 14.5px;
+  line-height: 1.65;
 }
 
 .canvas-pane__editor:focus {
@@ -307,37 +521,40 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  height: 30px;
-  padding: 0 14px;
+  gap: 10px;
+  height: 36px;
+  padding: 0 16px;
   border-top: 1px solid var(--line);
-  background: var(--surface);
-  font-size: 11.5px;
-  color: var(--ink-3);
+  background: var(--sunk);
+  font-size: 13px;
+  color: var(--ink-2);
   flex-shrink: 0;
 }
 
 .canvas-pane__meta {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
 }
 
 .canvas-pane__ghost-select {
   appearance: none;
   -webkit-appearance: none;
   border: 0;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
-  color: var(--ink-3);
-  font: 500 11.5px/1.2 inherit;
-  padding: 2px 14px 2px 4px;
-  margin-left: -4px;
+  color: var(--ink-2);
+  font-family: inherit;
+  font-weight: 500;
+  font-size: 13px;
+  line-height: 1.2;
+  padding: 4px 18px 4px 6px;
+  margin-left: -6px;
   cursor: pointer;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%23888' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%23999' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
-  background-position: right 2px center;
-  background-size: 10px 10px;
+  background-position: right 4px center;
+  background-size: 11px 11px;
 }
 
 .canvas-pane__ghost-select:hover {

@@ -73,8 +73,6 @@ export class ExportTypographyControls {
 
   private buildFontSection(): HTMLElement {
     const section = makeControlElement("div", "export-typo__block");
-    const header = makeControlElement("div", "export-typo__row-head");
-    header.append(makeControlElement("span", "export-typo__sublabel", "Typeface"));
     const grid = makeControlElement("div", "export-typo__font-grid");
     grid.setAttribute("role", "radiogroup");
     grid.setAttribute("aria-label", "Font");
@@ -94,7 +92,7 @@ export class ExportTypographyControls {
       grid.appendChild(card);
     }
     enableRadioArrowKeys(grid);
-    section.append(header, grid);
+    section.append(grid);
     return section;
   }
 

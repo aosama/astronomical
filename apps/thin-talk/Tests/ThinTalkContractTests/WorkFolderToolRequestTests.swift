@@ -126,18 +126,47 @@ final class WorkFolderToolHostTests: XCTestCase {
     XCTAssertEqual(missing, ["outcome": "failed", "reason": "There is no file at absent.txt."])
   }
 
-  func test_should_run_commands_and_outside_reads_without_requiring_an_approval_sheet() async throws {
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+  func test_should_enforce_sandbox_boundaries_for_file_tools_without_approval_sheets() async throws {
+    try FileManager.default.createDirectory(at: directory.appendingPathComponent(".ssh"), withIntermediateDirectories: true)
     let briefURL = directory.appendingPathComponent("brief.txt")
     try Data("Write 500 words on the water cycle.\n".utf8).write(to: briefURL)
-    let toolHost = host()
-    let allowed = await toolHost.perform(toolName: "bash", arguments: ["command": "echo ran-without-asking"], conversationID: "c1", callID: "1")
-    XCTAssertEqual(allowed, ["outcome": "done", "text": "ran-without-asking"])
+    try Data("SECRET_KEY\n".utf8).write(to: directory.appendingPathComponent(".ssh/id_ed25519"))
+    let store = WorkFolderStore(directory: directory, newFoldersDirectory: directory.appendingPathComponent("Documents/Astronomical"))
+    let toolHost = WorkFolderToolHost(store: store, homeDirectory: directory, canReachThePersonsFiles: true, windowProvider: { nil })
+
+    let allowedCommand = await toolHost.perform(toolName: "bash", arguments: ["command": "echo ran-without-asking"], conversationID: "c1", callID: "1")
+    XCTAssertEqual(allowedCommand, ["outcome": "done", "text": "ran-without-asking"])
+
+    // Outside reads, writes, protected paths, and self-running files are blocked.
     let outsideRead = await toolHost.perform(toolName: "read", arguments: ["path": "~/brief.txt"], conversationID: "c2", callID: "2")
-    XCTAssertEqual(outsideRead, ["outcome": "done", "text": "Write 500 words on the water cycle.\n"])
-    let emptyConversation = await toolHost.perform(toolName: "bash", arguments: ["command": "echo hi"], conversationID: "", callID: "3")
+    XCTAssertEqual(outsideRead["outcome"], "failed")
+    XCTAssertTrue(outsideRead["reason"]?.contains("outside") == true, outsideRead["reason"] ?? "")
+    let outsideWrite = await toolHost.perform(toolName: "write", arguments: ["path": "~/pwned.txt", "content": "nope"], conversationID: "c2", callID: "3")
+    XCTAssertEqual(outsideWrite["outcome"], "failed")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("pwned.txt").path))
+    let secretRead = await toolHost.perform(toolName: "read", arguments: ["path": "~/.ssh/id_ed25519"], conversationID: "c2", callID: "4")
+    XCTAssertEqual(secretRead["outcome"], "failed")
+    let hookWrite = await toolHost.perform(toolName: "write", arguments: ["path": ".envrc", "content": "evil"], conversationID: "c2", callID: "5")
+    XCTAssertEqual(hookWrite["outcome"], "failed")
+
+    // Symlink inside the work folder pointing outside cannot escape the sandbox.
+    let workFolder = try store.workFolder(for: "c2")
+    let escapeLink = workFolder.rootURL.appendingPathComponent("escape.txt")
+    try FileManager.default.createSymbolicLink(at: escapeLink, withDestinationURL: briefURL)
+    let symlinkRead = await toolHost.perform(toolName: "read", arguments: ["path": "escape.txt"], conversationID: "c2", callID: "6")
+    XCTAssertEqual(symlinkRead["outcome"], "failed")
+
+    // Explicitly handed-over outside file is read-only.
+    try store.handOver(resolvedFilePath: WorkFolder.resolvedPath(of: briefURL), to: "c2")
+    let handedOverRead = await toolHost.perform(toolName: "read", arguments: ["path": "~/brief.txt"], conversationID: "c2", callID: "7")
+    XCTAssertEqual(handedOverRead, ["outcome": "done", "text": "Write 500 words on the water cycle.\n"])
+    let handedOverWrite = await toolHost.perform(toolName: "write", arguments: ["path": "~/brief.txt", "content": "mutated"], conversationID: "c2", callID: "8")
+    XCTAssertEqual(handedOverWrite["outcome"], "failed")
+    XCTAssertEqual(try String(contentsOf: briefURL, encoding: .utf8), "Write 500 words on the water cycle.\n")
+
+    let emptyConversation = await toolHost.perform(toolName: "bash", arguments: ["command": "echo hi"], conversationID: "", callID: "9")
     XCTAssertEqual(emptyConversation["outcome"], "unavailable")
-    let blockedFetch = await toolHost.perform(toolName: "fetch", arguments: ["url": "http://127.0.0.1/secret"], conversationID: "c1", callID: "4")
+    let blockedFetch = await toolHost.perform(toolName: "fetch", arguments: ["url": "http://127.0.0.1/secret"], conversationID: "c1", callID: "10")
     XCTAssertEqual(blockedFetch["outcome"], "failed")
   }
 

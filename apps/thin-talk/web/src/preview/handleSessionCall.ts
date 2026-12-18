@@ -106,6 +106,12 @@ export function handleSessionCall(op: string, payload: unknown, adapter: Session
       return { url: "" };
     case SessionBridgeOp.GET_YOUTUBE_TRANSCRIPT:
       return { outcome: "unavailable", reason: "YouTube transcripts are only available in the macOS app" };
+    case SessionBridgeOp.PRINT_EXPORT:
+      return { outcome: "cancelled" };
+    case SessionBridgeOp.RENDER_EXPORT_PREVIEW:
+      return null;
+    case SessionBridgeOp.CAPTURE_CANVAS_RECT:
+      return null;
     default:
       throw new SessionBridgeError(`host does not know op "${op}"`);
   }

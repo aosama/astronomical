@@ -184,6 +184,32 @@ test("should_fall_back_to_a_square_image_for_an_unknown_shape", async () => {
   assert.equal(imageRequestBodies[0]?.["height"], 1024);
 });
 
+test("should_support_size_presets_and_snapped_explicit_dimensions", async () => {
+  const imageRequestBodies = installImageDaemon({ models: [IMAGE_MODEL] });
+  await imageTool().execute({ prompt: "A crown", shape: "landscape", size: "small" }, new AbortController().signal, TOOL_CONTEXT);
+  assert.equal(imageRequestBodies[0]?.["width"], 512);
+  assert.equal(imageRequestBodies[0]?.["height"], 384);
+
+  await imageTool().execute({ prompt: "A crown", shape: "portrait", size: "medium" }, new AbortController().signal, TOOL_CONTEXT);
+  assert.equal(imageRequestBodies[1]?.["width"], 576);
+  assert.equal(imageRequestBodies[1]?.["height"], 768);
+
+  await imageTool().execute({ prompt: "A crown", width: 500, height: 375 }, new AbortController().signal, TOOL_CONTEXT);
+  assert.equal(imageRequestBodies[2]?.["width"], 496);
+  assert.equal(imageRequestBodies[2]?.["height"], 368);
+
+  await imageTool().execute({ prompt: "A crown", shape: "landscape", width: 640 }, new AbortController().signal, TOOL_CONTEXT);
+  assert.equal(imageRequestBodies[3]?.["width"], 640);
+  assert.equal(imageRequestBodies[3]?.["height"], 480);
+
+  await imageTool().execute({ prompt: "A crown", width: 10, height: 9999 }, new AbortController().signal, TOOL_CONTEXT);
+  assert.equal(imageRequestBodies[4]?.["width"], 64);
+  assert.equal(imageRequestBodies[4]?.["height"], 1024);
+
+  await assert.rejects(() => imageTool().execute({ prompt: "A crown", size: "tiny" }, new AbortController().signal, TOOL_CONTEXT), /small, medium, large/);
+  await assert.rejects(() => imageTool().execute({ prompt: "A crown", width: 0 }, new AbortController().signal, TOOL_CONTEXT), /positive number/);
+});
+
 test("should_refuse_an_empty_prompt_without_calling_the_daemon", async () => {
   const imageRequestBodies = installImageDaemon({ models: [IMAGE_MODEL] });
   await assert.rejects(imageTool().execute({ prompt: "   " }, new AbortController().signal, TOOL_CONTEXT), /needs a description/);

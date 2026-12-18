@@ -35,7 +35,13 @@ public enum CommandSandboxProfile {
   ]
 
   public static func text(
-    workFolderPath: String, temporaryFolderPath: String, userCacheFolderPath: String, protectedPaths: [String], allowsInternet: Bool
+    workFolderPath: String,
+    temporaryFolderPath: String,
+    userCacheFolderPath: String,
+    protectedPaths: [String],
+    allowsInternet: Bool,
+    restrictedReadPaths: [String] = [],
+    readableFilePaths: [String] = []
   ) -> String {
     var profileLines = [
       "(version 1)",
@@ -57,10 +63,14 @@ public enum CommandSandboxProfile {
       "(allow user-preference-read)",
       "(allow ipc-posix-sem)",
       "(allow ipc-posix-shm*)",
-      // Reading is broad, so ordinary tools work, then closed off where
-      // keys, passwords and the app's own settings are kept. A work folder
-      // is never one of those places (`WorkFolder.reasonNotToWork`).
+      // Reading is broad for system libraries and developer toolchains, then
+      // closed off for personal folders (re-opening only the active work folder
+      // and explicitly handed-over files) and finally for protected places where
+      // keys, passwords and the app's own settings live. Denying file-read-data
+      // (rather than file-read-metadata) lets tools stat parent folders when
+      // resolving a work folder nested inside Documents or Desktop.
       "(allow file-read*)",
+      Self.restrictedReadRules(restrictedReadPaths: restrictedReadPaths, workFolderPath: workFolderPath, readableFilePaths: readableFilePaths),
       "(deny file-read* \(subpaths(protectedPaths)))",
       "(allow file-write* \(subpaths([workFolderPath, temporaryFolderPath, userCacheFolderPath, "/private/tmp", "/private/var/tmp"])))",
       "(allow file-write-data file-ioctl (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/fd/\"))",
@@ -82,6 +92,17 @@ public enum CommandSandboxProfile {
       profileLines.append("(allow mach-lookup \(internetSystemServices.map { "(global-name \(quoted($0)))" }.joined(separator: " ")))")
     }
     return profileLines.joined(separator: "\n") + "\n"
+  }
+
+  private static func restrictedReadRules(
+    restrictedReadPaths: [String], workFolderPath: String, readableFilePaths: [String]
+  ) -> String {
+    guard !restrictedReadPaths.isEmpty else { return "" }
+    let allowedReads = ["(subpath \(quoted(workFolderPath)))"] + readableFilePaths.map { "(literal \(quoted($0)))" }
+    return [
+      "(deny file-read-data \(subpaths(restrictedReadPaths)))",
+      "(allow file-read-data \(allowedReads.joined(separator: " ")))",
+    ].joined(separator: "\n")
   }
 
   /// Programs whose purpose is driving other apps.

@@ -186,4 +186,5 @@ test("should_apply_custom_typography_overrides_and_omit_them_for_defaults", () =
   assert.match(customPage, /h1\.export-title \{ font-size: 26pt; \}/);
   assert.match(customPage, /h2 \{ font-size: 16\.5pt; \}/);
   assert.match(exportPreviewMarkup(customContent, LETTER_PAPER), /font-size: 13pt; line-height: 1\.8;/);
+  assert.match(customPage, /\.export-picture img \{ max-width: min\(4\.5in, 100%\);/);
 });

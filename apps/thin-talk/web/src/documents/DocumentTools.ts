@@ -7,6 +7,7 @@ export const CREATE_DOCUMENT_TOOL_NAME = "create_document";
 export const UPDATE_DOCUMENT_TOOL_NAME = "update_document";
 export const READ_DOCUMENT_TOOL_NAME = "read_document";
 export const LIST_DOCUMENTS_TOOL_NAME = "list_documents";
+export const DELETE_DOCUMENT_TOOL_NAME = "delete_document";
 
 /** Throws if the turn was stopped before a synchronous document tool runs. */
 function ensureNotAborted(signal: AbortSignal): void {
@@ -183,12 +184,72 @@ function listDocumentsTool(documentStore: DocumentStore): ConversationTool {
   };
 }
 
-/** The four canvas-document tools offered to the conversation model. */
+function parseOptionalBoolean(rawValue: unknown, fieldName: string): boolean {
+  if (rawValue === undefined || rawValue === null) {
+    return false;
+  }
+  if (typeof rawValue === "boolean") {
+    return rawValue;
+  }
+  // Local models (e.g. Qwen4) emit Python-style "True"/"False" strings in XML tool calls.
+  if (typeof rawValue === "string") {
+    const normalized = rawValue.trim().toLowerCase();
+    if (normalized === "true") return true;
+    if (normalized === "false") return false;
+  }
+  throw new Error(`${fieldName} must be a boolean.`);
+}
+
+function deleteDocumentTool(documentStore: DocumentStore): ConversationTool {
+  return {
+    name: DELETE_DOCUMENT_TOOL_NAME,
+    label: "Delete document",
+    description:
+      "Delete one canvas document/artifact by `document_id`, or clear every document in this conversation by passing `all: true`.",
+    parameters: {
+      type: "object",
+      properties: {
+        document_id: { type: "string", description: "The id of the single document to delete." },
+        all: {
+          anyOf: [{ type: "boolean" }, { type: "string", enum: ["true", "false", "True", "False"] }],
+          description: "Set to true to delete every document in this conversation and close the pane.",
+        },
+      },
+      additionalProperties: false,
+    },
+    execute: async (toolArguments, signal): Promise<string> => {
+      ensureNotAborted(signal);
+      const documentID = optionalString(toolArguments, "document_id");
+      const deleteAll = parseOptionalBoolean(toolArguments["all"], "all");
+      if (deleteAll && documentID !== undefined) {
+        throw new Error("Pass either document_id or all: true, not both.");
+      }
+      if (!deleteAll && documentID === undefined) {
+        throw new Error("Pass document_id to delete one document, or all: true to clear all documents.");
+      }
+      if (deleteAll) {
+        const removedCount = documentStore.clearDocuments();
+        if (removedCount === 0) {
+          return "This conversation already has no documents.";
+        }
+        return `Deleted all ${removedCount} ${removedCount === 1 ? "document" : "documents"} from this conversation.`;
+      }
+      const targetDocument = documentStore.findDocument(documentID!);
+      if (targetDocument === null || !documentStore.deleteDocument(documentID!)) {
+        throw new Error(`No document found with id "${documentID}". Call ${LIST_DOCUMENTS_TOOL_NAME} to see available documents.`);
+      }
+      return `Deleted "${targetDocument.title}" (id: ${targetDocument.id}).`;
+    },
+  };
+}
+
+/** The five canvas-document tools offered to the conversation model. */
 export function documentTools(documentStore: DocumentStore): ConversationTool[] {
   return [
     createDocumentTool(documentStore),
     updateDocumentTool(documentStore),
     readDocumentTool(documentStore),
     listDocumentsTool(documentStore),
+    deleteDocumentTool(documentStore),
   ];
 }

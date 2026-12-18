@@ -3,7 +3,8 @@ import type { ToolCatalog } from "../ToolCatalog";
 import type { ConversationRole, TurnSetup } from "../roles/ConversationRole";
 import { RULES_FOR_USING_TOOLS, introduction } from "../roles/SharedInstructions";
 import { COMMAND_TOOL_NAME } from "../workfolder/WorkFolderTools";
-import { CREATE_DOCUMENT_TOOL_NAME, READ_DOCUMENT_TOOL_NAME } from "../documents/DocumentTools";
+import { CREATE_DOCUMENT_TOOL_NAME, DELETE_DOCUMENT_TOOL_NAME, READ_DOCUMENT_TOOL_NAME } from "../documents/DocumentTools";
+import { INSPECT_CANVAS_TOOL_NAME, INSPECT_PRINT_PREVIEW_TOOL_NAME } from "../documents/DocumentInspectionTools";
 import { BROWSER_OPEN_TOOL_NAME } from "../browser/BrowserTools";
 import { YOUTUBE_TRANSCRIPT_TOOL_NAME } from "../browser/YouTubeTranscriptTool";
 
@@ -17,14 +18,21 @@ const ABILITIES_WITHOUT_A_WORK_FOLDER = [
 
 /** What is true instead when the turn has the work folder tools. */
 const ABILITIES_WITH_A_WORK_FOLDER = [
-  "This conversation has a work folder on this Mac. With your tools you can read, write and edit files there, search them, run commands, and open web pages. Relative paths are relative to the work folder.",
-  "read opens Word and PDF documents as text, so use it for them.",
+  "This conversation has a work folder on this Mac. You are strictly sandboxed to it by design: you can read, write and edit files, list, and search only inside the work folder (use relative paths). Never attempt to browse, search, read, or modify files outside it (including /, ~, Desktop, Documents, Downloads, or system folders).",
+  "To read a file outside the work folder, call choose_file so the person can hand it over (read-only); to edit files in another folder, ask the person to switch the work folder with the folder button beside the message box.",
+  "Protected locations (keys, passwords, ~/.ssh, Keychains, browser/mail data, Astronomical settings) and self-running files (.git, .envrc, shell profiles) are blocked by design.",
+  "bash runs in a macOS sandbox inside the work folder: it writes only to the work folder and temp folders, cannot read personal or protected folders, cannot drive other apps or start background jobs, and has no internet unless enabled in the folder menu. Use fetch or browser_* for public web pages.",
+  "read opens Word and PDF documents as text, so use it for them. When a tool reports a sandbox block, accept it, do not try workarounds, and explain the boundary plainly.",
   "Do the work with your tools instead of describing it, check your work by running it when you can, and say plainly what you did.",
 ].join("\n");
 
 /** Guidance appended whenever the conversation offers the document/artifact canvas tools. */
 const DOCUMENT_CANVAS_GUIDANCE =
-  `Use ${CREATE_DOCUMENT_TOOL_NAME} to present long-form writing (kind: "markdown"), interactive self-contained HTML/CSS/JS widgets or charts (kind: "html", runs in an offline sandbox with no external network), vector graphics (kind: "svg"), or standalone code files (kind: "code", with language) in the side canvas pane instead of dumping them in chat, and keep your chat reply brief. To embed a generated image inside a Markdown document, use the ![alt](thintalk-asset://generated/...) URL returned by generate_image — never search disk for it. Before updating an item the person may have edited, call ${READ_DOCUMENT_TOOL_NAME} first.`;
+  `Use ${CREATE_DOCUMENT_TOOL_NAME} to present long-form writing (kind: "markdown"), interactive self-contained HTML/CSS/JS widgets or charts (kind: "html", runs in an offline sandbox with no external network), vector graphics (kind: "svg"), or standalone code files (kind: "code", with language) in the side canvas pane instead of dumping them in chat, and keep your chat reply brief. To embed a generated image inside a Markdown document, use the ![alt](thintalk-asset://generated/...) URL returned by generate_image — never search disk for it. Before updating an item the person may have edited, call ${READ_DOCUMENT_TOOL_NAME} first. Use ${DELETE_DOCUMENT_TOOL_NAME} to remove one document or pass all: true to clear all documents when asked.`;
+
+/** Guidance appended whenever visual inspection tools are offered. */
+const DOCUMENT_INSPECTION_GUIDANCE =
+  `You can visually inspect the rendered canvas with ${INSPECT_CANVAS_TOOL_NAME} and individual paginated print-preview pages with ${INSPECT_PRINT_PREVIEW_TOOL_NAME} to catch broken layout, clipped images, awkward page breaks, or garbled HTML/SVG before handing work back.`;
 
 /** Guidance appended whenever the conversation offers the embedded browser tools. */
 const SIDE_BROWSER_GUIDANCE =
@@ -45,6 +53,9 @@ export function astroInstructions(offeredToolNames: readonly string[]): string {
   const sections = [opening, abilities];
   if (offeredToolNames.includes(CREATE_DOCUMENT_TOOL_NAME)) {
     sections.push(DOCUMENT_CANVAS_GUIDANCE);
+  }
+  if (offeredToolNames.includes(INSPECT_CANVAS_TOOL_NAME) || offeredToolNames.includes(INSPECT_PRINT_PREVIEW_TOOL_NAME)) {
+    sections.push(DOCUMENT_INSPECTION_GUIDANCE);
   }
   if (offeredToolNames.includes(BROWSER_OPEN_TOOL_NAME)) {
     sections.push(SIDE_BROWSER_GUIDANCE);

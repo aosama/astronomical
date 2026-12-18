@@ -38,4 +38,86 @@ extension CanvasCoordinator {
       NSLog("ThinTalk canvas: ignoring unknown action: \(action)")
     }
   }
+
+  func handlePrintExportCall(callID: String, payloadObject: [String: Any]?) {
+    guard let payloadObject, let exportRequest = ExportedFileRequest(payload: payloadObject), exportRequest.format == .pdf else {
+      settleSessionCall(callID: callID, outcome: .failure(.init(message: "printExport requires a PDF payload")))
+      return
+    }
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      let encodedOutcome: Result<String?, SessionBridgeFailure>
+      do {
+        let didPrint = try await ExportedFileSaver.print(exportRequest, from: self.webViewProvider()?.window)
+        encodedOutcome = .success(try self.encodedJSONString(["outcome": didPrint ? "printed" : "cancelled"]))
+      } catch {
+        NSLog("ThinTalk canvas: the export could not be printed: \(error)")
+        encodedOutcome = .failure(.init(message: "printExport failed: \(error)"))
+      }
+      self.settleSessionCall(callID: callID, outcome: encodedOutcome)
+    }
+  }
+
+  func handleRenderExportPreviewCall(callID: String, payloadObject: [String: Any]?) {
+    guard let payloadObject, let exportRequest = ExportedFileRequest(payload: payloadObject), exportRequest.format == .pdf else {
+      settleSessionCall(callID: callID, outcome: .failure(.init(message: "renderExportPreview requires a PDF payload")))
+      return
+    }
+    let requestedPage = Self.jsonInteger(payloadObject["page"])
+    let singlePageIndex = requestedPage.map { $0 - 1 }
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      let encodedOutcome: Result<String?, SessionBridgeFailure>
+      do {
+        let paperSize = exportRequest.paperSizePoints ?? NSPrintInfo.shared.paperSize
+        let preview = try await ExportPDFPreviewRenderer.render(
+          html: exportRequest.html ?? "", paperSize: paperSize, singlePageIndex: singlePageIndex)
+        encodedOutcome = .success(try self.encodedJSONString(preview))
+      } catch {
+        NSLog("ThinTalk canvas: the export preview could not be rendered: \(error)")
+        encodedOutcome = .failure(.init(message: "renderExportPreview failed: \(error)"))
+      }
+      self.settleSessionCall(callID: callID, outcome: encodedOutcome)
+    }
+  }
+
+  func handleCaptureCanvasRectCall(callID: String, payloadObject: [String: Any]?) {
+    guard let payloadObject,
+          let originX = Self.jsonDouble(payloadObject["x"]),
+          let originY = Self.jsonDouble(payloadObject["y"]),
+          let rectWidth = Self.jsonDouble(payloadObject["width"]),
+          let rectHeight = Self.jsonDouble(payloadObject["height"]),
+          let webView = webViewProvider()
+    else {
+      settleSessionCall(callID: callID, outcome: .failure(.init(message: "captureCanvasRect requires x, y, width, height")))
+      return
+    }
+    let maxWidth = Self.jsonDouble(payloadObject["maxWidthPixels"]) ?? Double(CanvasSnapshotCapturer.defaultMaxWidthPixels)
+    let captureRect = CGRect(x: originX, y: originY, width: rectWidth, height: rectHeight)
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      let encodedOutcome: Result<String?, SessionBridgeFailure>
+      do {
+        let snapshot = try await CanvasSnapshotCapturer.capture(
+          webView: webView, rect: captureRect, maxWidthPixels: CGFloat(maxWidth))
+        encodedOutcome = .success(try self.encodedJSONString(snapshot))
+      } catch {
+        NSLog("ThinTalk canvas: snapshot capture failed: \(error)")
+        encodedOutcome = .failure(.init(message: "captureCanvasRect failed: \(error)"))
+      }
+      self.settleSessionCall(callID: callID, outcome: encodedOutcome)
+    }
+  }
+
+  private static func jsonDouble(_ rawValue: Any?) -> Double? {
+    // Reject booleans because Foundation bridges JSON true/false to NSNumber.
+    guard !(rawValue is Bool), let number = rawValue as? NSNumber else { return nil }
+    let value = number.doubleValue
+    return value.isFinite ? value : nil
+  }
+
+  private static func jsonInteger(_ rawValue: Any?) -> Int? {
+    guard let value = jsonDouble(rawValue), value.rounded() == value else { return nil }
+    return Int(exactly: value)
+  }
 }

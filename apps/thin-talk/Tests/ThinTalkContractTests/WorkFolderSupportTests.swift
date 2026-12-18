@@ -7,20 +7,45 @@ final class WorkFolderToolPolicyTests: XCTestCase {
 
   private func place(_ path: String) -> WorkFolder.Location { workFolder.location(of: path, homeDirectory: homeDirectory) }
 
-  func test_should_allow_all_work_folder_subjects_without_prompting() throws {
-    let subjects: [WorkFolderApprovalSubject] = [
+  func test_should_allow_inside_work_folder_and_deny_outside_protected_or_self_running_without_prompting() throws {
+    let allowedSubjects: [WorkFolderApprovalSubject] = [
       .look(place("notes.txt")),
       .change(place("src/main.py")),
       .runCommand("python3 main.py"),
       .openWebPage(try XCTUnwrap(URL(string: "https://example.org/a"))),
-      .look(place("~/Desktop/other.txt")),
-      .change(place("../neighbour/file.txt")),
-      .change(place(".git/hooks/pre-commit")),
-      .look(place("~/.ssh/id_ed25519")),
     ]
-    for subject in subjects {
-      XCTAssertEqual(WorkFolderToolPolicy.decision(for: subject, stoppedAsking: false), .goAhead, "\(subject)")
+    for subject in allowedSubjects {
+      XCTAssertEqual(WorkFolderToolPolicy.decision(for: subject), .goAhead, "\(subject)")
       XCTAssertFalse(WorkFolderToolPolicy.alwaysAsks(subject), "\(subject)")
+    }
+
+    let deniedSubjects: [(WorkFolderApprovalSubject, String)] = [
+      (.look(place("~/Desktop/other.txt")), "outside"),
+      (.change(place("../neighbour/file.txt")), "outside"),
+      (.change(place(".git/hooks/pre-commit")), "self-running"),
+      (.change(place(".envrc")), "self-running"),
+      (.look(place("~/.ssh/id_ed25519")), "protected"),
+      (.change(place("~/.astronomical-dev/config.json")), "protected"),
+    ]
+    for (subject, expectedWord) in deniedSubjects {
+      XCTAssertFalse(WorkFolderToolPolicy.alwaysAsks(subject), "\(subject)")
+      guard case .deny(let reason) = WorkFolderToolPolicy.decision(for: subject) else {
+        XCTFail("expected deny for \(subject)")
+        continue
+      }
+      XCTAssertTrue(reason.lowercased().contains(expectedWord), "expected \(expectedWord) in: \(reason)")
+    }
+
+    let handedOverPath = place("~/Desktop/other.txt").fileURL.path
+    XCTAssertEqual(
+      WorkFolderToolPolicy.decision(for: .look(place("~/Desktop/other.txt")), handedOverFilePaths: [handedOverPath]),
+      .goAhead, "handed-over files may be read")
+    if case .goAhead = WorkFolderToolPolicy.decision(for: .change(place("~/Desktop/other.txt")), handedOverFilePaths: [handedOverPath]) {
+      XCTFail("handed-over files outside the work folder must remain read-only")
+    }
+    let protectedHandedOver = place("~/.ssh/id_ed25519").fileURL.path
+    if case .goAhead = WorkFolderToolPolicy.decision(for: .look(place("~/.ssh/id_ed25519")), handedOverFilePaths: [protectedHandedOver]) {
+      XCTFail("protected files stay blocked even if listed as handed over")
     }
   }
 

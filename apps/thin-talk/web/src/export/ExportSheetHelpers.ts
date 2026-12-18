@@ -1,4 +1,18 @@
 import { ExportFormat } from "./ExportFormat";
+import type { ExportPaperPreset } from "./PaperSize";
+
+export interface ExportPaperOption {
+  readonly id: ExportPaperPreset;
+  readonly label: string;
+  readonly hint: string;
+}
+
+export const EXPORT_PAPER_OPTIONS: readonly ExportPaperOption[] = [
+  { id: "letter", label: "Letter", hint: "8.5 × 11″" },
+  { id: "a5", label: "A5", hint: "148 × 210 mm" },
+  { id: "statement", label: "Statement", hint: "Half Letter" },
+  { id: "legal", label: "Legal", hint: "8.5 × 14″" },
+];
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const NEXT_RADIO_KEYS = ["ArrowRight", "ArrowDown"];
@@ -47,6 +61,14 @@ export function makeFormatIcon(format: ExportFormat): SVGSVGElement {
 
 export function makeCloseIcon(): SVGSVGElement {
   return makeStrokeSvg("export-sheet__close-svg", ["M18 6L6 18", "M6 6l12 12"]);
+}
+
+export function makePrinterIcon(): SVGSVGElement {
+  return makeStrokeSvg("export-sheet__print-svg", [
+    "M6 9V2h12v7",
+    "M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2",
+    "M6 14h12v8H6z",
+  ]);
 }
 
 /**

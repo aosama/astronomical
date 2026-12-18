@@ -74,7 +74,7 @@ h1, h2, h3, h4 { break-after: avoid; }
 ${WHOLE_BLOCK_SELECTOR} { break-inside: avoid; }
 figure { margin: 10pt 0; }
 img { max-width: 100%; height: auto; }
-.export-picture img { max-width: 4.5in; border-radius: 4pt; }
+.export-picture img { max-width: min(4.5in, 100%); border-radius: 4pt; }
 .export-diagram svg { max-width: 100%; max-height: 4.8in; width: auto; height: auto; }
 .export-diagram--dark { background: #1f1f1d; padding: 10pt; border-radius: 4pt; }
 math[display="block"] { margin: 8pt 0; }

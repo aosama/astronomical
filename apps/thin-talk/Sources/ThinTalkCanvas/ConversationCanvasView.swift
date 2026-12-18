@@ -410,6 +410,18 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
       handleSaveExportCall(callID: callID, payloadObject: envelope["payload"] as? [String: Any])
       return
     }
+    if op == "printExport" {
+      handlePrintExportCall(callID: callID, payloadObject: envelope["payload"] as? [String: Any])
+      return
+    }
+    if op == "renderExportPreview" {
+      handleRenderExportPreviewCall(callID: callID, payloadObject: envelope["payload"] as? [String: Any])
+      return
+    }
+    if op == "captureCanvasRect" {
+      handleCaptureCanvasRectCall(callID: callID, payloadObject: envelope["payload"] as? [String: Any])
+      return
+    }
     // The payload is serialized to JSON on the main thread so only Sendable
     // data crosses into the store queue.
     let payloadData: Data?
@@ -650,7 +662,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
   // MARK: - JSON helpers
 
   nonisolated func encodedJSONString(_ object: some Encodable) throws -> String {
-    let data = try JSONSerialization.data(withJSONObject: object)
+    let data = try JSONEncoder().encode(object)
     return String(decoding: data, as: UTF8.self)
   }
 
