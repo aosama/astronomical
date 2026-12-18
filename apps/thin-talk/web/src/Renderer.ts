@@ -9,8 +9,10 @@ import { TranscriptMessage } from "./TranscriptMessage";
 import type { TranscriptAttachment } from "./TranscriptAttachment";
 import { ChatRole } from "./ChatRole";
 import { ChatMessageState } from "./ChatMessageState";
-import { reasoningDisclosureIdentifier } from "./ReasoningDisclosure";
+import { reasoningDisclosureIdentifier, REASONING_ACTIVE_ATTRIBUTE } from "./ReasoningDisclosure";
 import { ToolStep, ToolStepState } from "./ToolStep";
+import { TurnSegmentKind } from "./TurnSegment";
+import { displayedSegments } from "./TurnTimeline";
 import { TranscriptPersona } from "./TranscriptPersona";
 import { ClassicMessageChrome } from "./MessageChrome";
 import type { MessageChrome } from "./MessageChrome";
@@ -122,12 +124,7 @@ export class Renderer {
   }
 
   public messageHtml(message: TranscriptMessage): string {
-    const reasoning = message.reasoning
-      ? this.reasoningHtml(message)
-      : "";
-    const answerBody = this.renderMarkdown(message.markdown);
     const attachments = this.attachmentStripHtml(message.attachments);
-    const toolSteps = this.toolStepsHtml(message) + this.documentCardsHtml(message) + this.generatedImagesHtml(message);
     if (message.role === ChatRole.USER) {
       // The sender label lives inside the user bubble so stacked user turns
       // read as sent messages instead of extra compose fields.
@@ -135,7 +132,7 @@ export class Renderer {
         `<div class="message__answer message__answer--user">` +
         this.chrome.userRoleHtml() +
         this.userStateHtml(message.state) +
-        `<div class="markdown-body">${answerBody}</div>` +
+        `<div class="markdown-body">${this.renderMarkdown(message.markdown)}</div>` +
         attachments +
         `</div>` +
         this.actionsHtml(message)
@@ -144,13 +141,65 @@ export class Renderer {
     return (
       this.chrome.assistantHeaderHtml(message) +
       `<div class="message__answer">` +
-      reasoning +
-      toolSteps +
-      `<div class="markdown-body">${answerBody}</div>` +
+      this.timelineHtml(message) +
       attachments +
       `</div>` +
       this.actionsHtml(message)
     );
+  }
+
+  /**
+   * The turn in the order it happened: each stretch of reasoning, each run of
+   * tool calls (with the documents and pictures they made right after them),
+   * and each stretch of text. A thought that follows a tool call is drawn
+   * after it, never folded into an earlier block. Every turn has at least one
+   * answer body, empty until text arrives, because copy and export read it.
+   */
+  private timelineHtml(message: TranscriptMessage): string {
+    const segments = displayedSegments({
+      segments: message.segments,
+      reasoning: message.reasoning,
+      answerText: message.markdown,
+      toolSteps: message.toolSteps,
+    });
+    const toolStepsByCallID = new Map(message.toolSteps.map((toolStep) => [toolStep.toolCallID, toolStep]));
+    const isStreaming = message.state === ChatMessageState.STREAMING;
+    const timelineParts: string[] = [];
+    let pendingToolSteps: ToolStep[] = [];
+    let reasoningOrdinal = 0;
+    let toolGroupOrdinal = 0;
+    let hasAnswerBody = false;
+    const closeToolGroup = (): void => {
+      if (pendingToolSteps.length > 0) {
+        timelineParts.push(this.toolGroupHtml(message.id, toolGroupOrdinal, pendingToolSteps));
+        toolGroupOrdinal += 1;
+        pendingToolSteps = [];
+      }
+    };
+    for (const [segmentIndex, segment] of segments.entries()) {
+      if (segment.kind === TurnSegmentKind.TOOL) {
+        const toolStep = toolStepsByCallID.get(segment.toolCallID ?? "");
+        if (toolStep !== undefined) {
+          pendingToolSteps.push(toolStep);
+        }
+        continue;
+      }
+      closeToolGroup();
+      if (segment.kind === TurnSegmentKind.REASONING) {
+        // Only the last segment of a turn still streaming is being written.
+        const isBeingWritten = isStreaming && segmentIndex === segments.length - 1;
+        timelineParts.push(this.reasoningHtml(message.id, reasoningOrdinal, segment.text, isBeingWritten));
+        reasoningOrdinal += 1;
+        continue;
+      }
+      timelineParts.push(`<div class="markdown-body">${this.renderMarkdown(segment.text)}</div>`);
+      hasAnswerBody = true;
+    }
+    closeToolGroup();
+    if (!hasAnswerBody) {
+      timelineParts.push(`<div class="markdown-body"></div>`);
+    }
+    return timelineParts.join("");
   }
 
   /** A user message shows its state only when it was not simply sent: still
@@ -166,38 +215,44 @@ export class Renderer {
   }
 
   /**
-   * The reasoning disclosure carries a stable id plus a default-open state while
-   * the message is streaming. The id is what lets TranscriptView re-apply the
-   * reader's expand/collapse preference after each streamed patch; without it
-   * morphdom would re-apply this template's collapsed form and clobber every
-   * manual expansion the moment the next delta arrives.
+   * One reasoning disclosure. It carries a stable id and starts open while it
+   * is being written. The id is what lets TranscriptView re-apply the reader's
+   * expand/collapse preference after each streamed patch; without it morphdom
+   * would re-apply this template's form and clobber every manual expansion
+   * the moment the next delta arrives. The active attribute tells the
+   * transcript when the block is finished, so it can fold it away once.
    */
-  private reasoningHtml(message: TranscriptMessage): string {
-    const disclosureIdentifier = reasoningDisclosureIdentifier(message.id);
-    const openAttribute = message.state === ChatMessageState.STREAMING ? " open" : "";
+  private reasoningHtml(messageID: string, reasoningOrdinal: number, reasoningText: string, isBeingWritten: boolean): string {
+    const disclosureIdentifier = this.trust.escapeHtml(reasoningDisclosureIdentifier(messageID, reasoningOrdinal));
+    const openAttribute = isBeingWritten ? " open" : "";
     return (
-      `<details class="reasoning" id="${disclosureIdentifier}" data-testid="${disclosureIdentifier}"${openAttribute}>` +
-      `<summary>${this.chrome.reasoningSummary()}</summary>` +
-      `<div class="reasoning__body">${this.trust.escapeHtml(message.reasoning ?? "")}</div>` +
+      `<details class="reasoning" id="${disclosureIdentifier}" data-testid="${disclosureIdentifier}" ` +
+      `${REASONING_ACTIVE_ATTRIBUTE}="${isBeingWritten ? "true" : "false"}"${openAttribute}>` +
+      `<summary>${this.chrome.reasoningSummary(isBeingWritten)}</summary>` +
+      `<div class="reasoning__body">${this.trust.escapeHtml(reasoningText)}</div>` +
       `</details>`
     );
   }
 
-  /** One collapsed row per tool call: the label and outcome in the summary,
-   * the arguments and result inside. Every value is escaped, since both come
-   * from the model or from a tool, never from trusted markup. */
-  private toolStepsHtml(message: TranscriptMessage): string {
-    if (message.toolSteps.length === 0) {
-      return "";
-    }
-    const toolStepRows = message.toolSteps.map((toolStep) => this.toolStepHtml(message.id, toolStep)).join("");
-    return `<div class="tool-steps" data-testid="tool-steps:${this.trust.escapeHtml(message.id)}">${toolStepRows}</div>`;
+  /** One run of consecutive tool calls: a collapsed row per call (the label
+   * and outcome in the summary, the arguments and result inside, every value
+   * escaped), then the documents and pictures those calls made, outside the
+   * rows. The first run keeps the plain `tool-steps:<message id>` selector
+   * every turn has had; later runs add their position. */
+  private toolGroupHtml(messageID: string, toolGroupOrdinal: number, toolSteps: readonly ToolStep[]): string {
+    const groupIdentifier = toolGroupOrdinal === 0 ? `tool-steps:${messageID}` : `tool-steps:${messageID}:${toolGroupOrdinal}`;
+    const toolStepRows = toolSteps.map((toolStep) => this.toolStepHtml(messageID, toolStep)).join("");
+    return (
+      `<div class="tool-steps" data-testid="${this.trust.escapeHtml(groupIdentifier)}">${toolStepRows}</div>` +
+      this.documentCardsHtml(toolSteps) +
+      this.generatedImagesHtml(toolSteps)
+    );
   }
 
-  /** Clickable cards for canvas documents created or updated by this message,
+  /** Clickable cards for canvas documents these calls created or updated,
    * shown outside the collapsed tool-step rows so the reader can reopen them. */
-  private documentCardsHtml(message: TranscriptMessage): string {
-    return message.toolSteps
+  private documentCardsHtml(toolSteps: readonly ToolStep[]): string {
+    return toolSteps
       .filter((toolStep) => toolStep.documentID != null && toolStep.state === ToolStepState.SUCCEEDED)
       .map((toolStep) => this.documentCardHtml(toolStep))
       .join("");
@@ -217,9 +272,9 @@ export class Renderer {
     );
   }
 
-  /** The images a message's tool steps generated, in call order. */
-  private generatedImagesHtml(message: TranscriptMessage): string {
-    return message.toolSteps
+  /** The images these calls generated, in call order. */
+  private generatedImagesHtml(toolSteps: readonly ToolStep[]): string {
+    return toolSteps
       .filter((toolStep) => toolStep.generatedImageName != null)
       .map((toolStep) => this.generatedImageHtml(toolStep))
       .join("");

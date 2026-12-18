@@ -110,9 +110,10 @@ export class SessionStore {
           content: message.content,
           reasoning: message.reasoning,
           state: message.state,
-          // Steps are immutable values, so a copy of the list is enough to keep
-          // the save path from mutating the log.
+          // Steps and segments are immutable values, so a copy of each list is
+          // enough to keep the save path from mutating the log.
           toolSteps: [...message.toolSteps],
+          segments: [...message.segments],
         }),
     );
     this.hasUnsavedChanges = true;

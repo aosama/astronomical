@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SessionDocument } from "../src/SessionDocument";
+import { SESSION_SCHEMA_VERSION, SessionDocument } from "../src/SessionDocument";
+import { ChatMessage } from "../src/ChatMessage";
+import { ChatRole } from "../src/ChatRole";
+import { ChatMessageState } from "../src/ChatMessageState";
+import { TurnSegment, TurnSegmentKind } from "../src/TurnSegment";
 
 test("should_decode_a_plain_host_document", () => {
   const document = SessionDocument.fromPlain({
@@ -55,9 +59,10 @@ test("should_round_trip_tool_steps_in_a_version_2_document", () => {
     ],
   };
   const reloadedPlain = SessionDocument.fromPlain(savedPlain).toPlain() as typeof savedPlain & { documents: unknown[] };
-  assert.equal(reloadedPlain.schemaVersion, 3);
+  assert.equal(reloadedPlain.schemaVersion, SESSION_SCHEMA_VERSION);
   assert.deepEqual(reloadedPlain.messages[1]?.toolSteps, savedPlain.messages[1]?.toolSteps);
   assert.deepEqual(reloadedPlain.documents, []);
+  assert.equal("segments" in (reloadedPlain.messages[1] ?? {}), false, "a turn saved without segments is written back without them");
 });
 
 test("should_load_a_version_1_document_with_no_tool_steps", () => {
@@ -115,4 +120,64 @@ test("should_round_trip_canvas_documents_and_drop_malformed_entries", () => {
   assert.equal(decoded.documents[0]?.lastEditedBy, "user");
   const roundTripped = SessionDocument.fromPlain(decoded.toPlain());
   assert.deepEqual(roundTripped.documents.map((canvasDocument) => canvasDocument.toPlain()), decoded.documents.map((canvasDocument) => canvasDocument.toPlain()));
+});
+
+// Positive: a turn's segments survive saving and reloading, in order, next to
+// the by-kind fields an older build reads.
+test("should_round_trip_a_turns_segments_alongside_its_by_kind_fields", () => {
+  const thinkingTurn = new ChatMessage({
+    id: "m2",
+    role: ChatRole.ASSISTANT,
+    content: "Let me check.\n\nIt is 2 PM.",
+    reasoning: "Need the clock.Clock said 2 PM.",
+    state: ChatMessageState.COMPLETE,
+    segments: [
+      TurnSegment.reasoning("Need the clock."),
+      TurnSegment.text("Let me check."),
+      TurnSegment.toolCall("call-1"),
+      TurnSegment.reasoning("Clock said 2 PM."),
+      TurnSegment.text("\n\nIt is 2 PM."),
+    ],
+  });
+  const document = new SessionDocument({ id: "timeline-1", title: "t", createdAt: "c", updatedAt: "u", messages: [thinkingTurn] });
+  const plain = document.toPlain() as { messages: Array<Record<string, unknown>> };
+  assert.equal(plain.messages[0]?.["content"], "Let me check.\n\nIt is 2 PM.", "older builds still read the answer");
+  const reloadedTurn = SessionDocument.fromPlain(plain).messages[0];
+  assert.deepEqual(
+    reloadedTurn?.segments.map((segment) => [segment.kind, segment.text, segment.toolCallID]),
+    [
+      [TurnSegmentKind.REASONING, "Need the clock.", null],
+      [TurnSegmentKind.TEXT, "Let me check.", null],
+      [TurnSegmentKind.TOOL, "", "call-1"],
+      [TurnSegmentKind.REASONING, "Clock said 2 PM.", null],
+      [TurnSegmentKind.TEXT, "\n\nIt is 2 PM.", null],
+    ],
+  );
+});
+
+// Negative: damaged segment entries are dropped one by one; the rest load.
+test("should_drop_only_the_damaged_segments", () => {
+  const document = SessionDocument.fromPlain({
+    id: "damaged-segments",
+    messages: [{
+      id: "m1", role: "assistant", content: "Hi", reasoning: "", state: "complete",
+      segments: [{ kind: "text", text: "Hi" }, { kind: "tool" }, { kind: "poem", text: "x" }, "nope", { kind: "reasoning", text: 7 }],
+    }],
+  });
+  assert.deepEqual(document.messages[0]?.segments.map((segment) => segment.kind), [TurnSegmentKind.TEXT]);
+});
+
+// Edge: a turn caught mid-stream keeps its segments when saved as stopped.
+test("should_keep_segments_when_a_streaming_turn_is_saved_as_stopped", () => {
+  const streamingTurn = new ChatMessage({
+    id: "m1",
+    role: ChatRole.ASSISTANT,
+    content: "",
+    reasoning: "Thinking",
+    state: ChatMessageState.STREAMING,
+    segments: [TurnSegment.reasoning("Thinking")],
+  });
+  const [persistedTurn] = SessionDocument.persistableMessages([streamingTurn]);
+  assert.equal(persistedTurn?.state, ChatMessageState.STOPPED);
+  assert.deepEqual(persistedTurn?.segments.map((segment) => segment.text), ["Thinking"]);
 });

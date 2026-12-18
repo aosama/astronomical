@@ -74,6 +74,7 @@ export function buildChatSurfaceState(inputs: ChatSurfaceSnapshotInputs): ChatSu
         reasoning: message.reasoning,
         state: inputs.isStreaming && message.id === inputs.assistantMessageID ? ChatMessageState.STREAMING : message.state,
         toolSteps: message.toolSteps,
+        segments: message.segments,
       }),
   );
   const transcript: TranscriptSnapshot = {

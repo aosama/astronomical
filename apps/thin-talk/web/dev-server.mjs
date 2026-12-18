@@ -131,9 +131,70 @@ function streamWords(words, response, delayMs = 70) {
 }
 
 /**
+ * Streams scripted deltas: each entry is the `delta` object of one chunk, so a
+ * script can mix `reasoning_content` and `content` the way a thinking model
+ * does. The stream ends with `finishReason`, as the daemon always does, and
+ * with `toolCalls` in that last chunk when the round asks for tools.
+ */
+function streamScriptedDeltas(deltas, response, delayMs, finishReason, toolCalls = null) {
+  let deltaIndex = 0;
+  const streamTimer = setInterval(() => {
+    if (deltaIndex < deltas.length) {
+      response.write(`data: ${JSON.stringify({ choices: [{ delta: deltas[deltaIndex] }] })}\n\n`);
+      deltaIndex += 1;
+      return;
+    }
+    clearInterval(streamTimer);
+    const finalDelta = toolCalls !== null ? { tool_calls: toolCalls } : {};
+    response.write(`data: ${JSON.stringify({ choices: [{ delta: finalDelta, finish_reason: finishReason }] })}\n\n`);
+    response.write("data: [DONE]\n\n");
+    response.end();
+  }, delayMs);
+}
+
+/** Splits text into word-sized deltas of one field. */
+function wordDeltas(fieldName, text) {
+  return text.split(/(?<=\s)/).map((word) => ({ [fieldName]: word }));
+}
+
+/** The name of the last tool the conversation called, from the request. */
+function lastCalledToolName(turns) {
+  const lastToolCallingTurn = [...turns].reverse().find((turn) => turn?.role === "assistant" && Array.isArray(turn.tool_calls));
+  return lastToolCallingTurn?.tool_calls?.[0]?.function?.name ?? "";
+}
+
+/**
+ * A turn that thinks, says something, calls the clock tool, then thinks and
+ * answers again: the sequence whose order the transcript must keep. Asked for
+ * with a prompt asking "what time" it is. Each round finishes with the clock call or
+ * the answer, so the agent loop drives it exactly as it drives a real model.
+ */
+function streamThinkingClockRound(isAfterToolResult, response) {
+  if (isAfterToolResult) {
+    streamScriptedDeltas(
+      [
+        ...wordDeltas("reasoning_content", "The clock answered. I'll give the time plainly and add a short line about Verona, since the user likes the prologue."),
+        ...wordDeltas("content", "It is the time the clock tool reported above. In fair Verona the hour would be the same, give or take a sundial."),
+      ],
+      response,
+      40,
+      "stop",
+    );
+    return;
+  }
+  const thinkingAndNote = [
+    ...wordDeltas("reasoning_content", "The user wants the current time. I can't know it from memory, so I should ask the clock tool first."),
+    ...wordDeltas("content", "Let me check the clock."),
+  ];
+  const clockCall = { index: 0, id: `preview-clock-call-${Date.now()}`, type: "function", function: { name: "get_current_time", arguments: "{}" } };
+  streamScriptedDeltas(thinkingAndNote, response, 40, "tool_calls", [clockCall]);
+}
+
+/**
  * Streams a scripted reply that quotes the user's message, or invokes
  * `create_document` when the prompt asks for a document so the side canvas can
- * be inspected end to end without a running model.
+ * be inspected end to end without a running model, or thinks around a clock
+ * tool call when the prompt asks what time it is.
  */
 function streamChatCompletion(requestBody, response) {
   const turns = Array.isArray(requestBody?.messages) ? requestBody.messages : [];
@@ -145,6 +206,10 @@ function streamChatCompletion(requestBody, response) {
     "cache-control": "no-store",
     connection: "keep-alive",
   });
+  if (/\bwhat time\b/i.test(userText)) {
+    streamThinkingClockRound(lastTurn?.role === "tool" && lastCalledToolName(turns) === "get_current_time", response);
+    return;
+  }
   if (lastTurn?.role === "tool") {
     const summaryWords = "I drafted **Q1 Launch Plan** in the side document pane. You can edit the Markdown directly or export it as PDF, Word, or HTML.".split(/(?<=\s)/);
     streamWords(summaryWords, response, 25);

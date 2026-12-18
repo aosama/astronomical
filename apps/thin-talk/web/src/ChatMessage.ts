@@ -1,11 +1,14 @@
 import { ChatRole } from "./ChatRole";
 import { ChatMessageState } from "./ChatMessageState";
 import { ToolStep } from "./ToolStep";
+import type { TurnSegment } from "./TurnSegment";
 
 /**
  * One message the user typed or the assistant produced. Storage stays simple
  * (plain text, separate reasoning, and the tool steps of an assistant turn) so
  * richer modalities can be added later without rewriting the core model.
+ * An assistant turn also keeps its segments, the same output in the order it
+ * happened, which is what the transcript draws.
  */
 export class ChatMessage {
   public readonly id: string;
@@ -18,6 +21,11 @@ export class ChatMessage {
   /** The tools the assistant called while producing this answer, in call
    * order. Always empty for a user message. */
   public toolSteps: ToolStep[];
+  /** The turn's reasoning, text and tool calls in the order they happened.
+   * `content`, `reasoning` and `toolSteps` hold the same output by kind, for
+   * replay, search and files read by older builds. Empty for a user message
+   * and for a turn saved before segments existed. */
+  public segments: TurnSegment[];
 
   public constructor(init: {
     id: string;
@@ -26,6 +34,7 @@ export class ChatMessage {
     reasoning?: string;
     state?: ChatMessageState;
     toolSteps?: ToolStep[];
+    segments?: TurnSegment[];
   }) {
     this.id = init.id;
     this.role = init.role;
@@ -36,5 +45,6 @@ export class ChatMessage {
     this.state = configuredState != null ? configuredState : ChatMessageState.COMPLETE;
     const configuredToolSteps: ToolStep[] | undefined = init.toolSteps;
     this.toolSteps = configuredToolSteps != null ? configuredToolSteps : [];
+    this.segments = init.segments != null ? init.segments : [];
   }
 }

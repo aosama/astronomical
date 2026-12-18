@@ -2,16 +2,21 @@ import { ChatMessage } from "./ChatMessage";
 import { ChatRole } from "./ChatRole";
 import { ChatMessageState } from "./ChatMessageState";
 import { ToolStep } from "./ToolStep";
+import { TurnSegment } from "./TurnSegment";
 import { dominantSkill } from "./ConversationSkill";
 import { CanvasDocument } from "./documents/CanvasDocument";
 
 /** The schema version this client writes. Bump when the document shape changes.
  * Version 2 adds `toolSteps` to assistant messages; a version 1 file has none
  * and loads unchanged. Version 3 adds `documents` (long-form canvas documents);
- * version 1 and 2 files have none and load unchanged. The top-level `skill`
+ * version 1 and 2 files have none and load unchanged. Version 4 adds
+ * `segments` to assistant messages (the turn's output in the order it
+ * happened); earlier files have none and draw in the old order. Version 4 still
+ * writes `content`, `reasoning` and `toolSteps`, so an older build opens it.
+ * The top-level `skill`
  * needs no bump: it is derived from the messages on every save and only read
  * back by the session list, so a file without it simply lists as a chat. */
-export const SESSION_SCHEMA_VERSION = 3;
+export const SESSION_SCHEMA_VERSION = 4;
 
 /** The longest title derived from a first user message. */
 const MAX_TITLE_LENGTH = 48;
@@ -69,6 +74,7 @@ export class SessionDocument {
             reasoning: message.reasoning,
             state: ChatMessageState.STOPPED,
             toolSteps: message.toolSteps,
+            segments: message.segments,
           }),
         );
         return;
@@ -103,16 +109,26 @@ export class SessionDocument {
       // Derived on every save so the sidebar can colour the chat by its main
       // skill without the host or the list ever reading the messages.
       skill: this.mainSkill(),
-      messages: this.messages.map((message) => ({
-        id: message.id,
-        role: message.role,
-        content: message.content,
-        reasoning: message.reasoning,
-        state: message.state,
-        toolSteps: message.toolSteps.map((toolStep) => toolStep.toPlain()),
-      })),
+      messages: this.messages.map((message) => SessionDocument.messageToPlain(message)),
       documents: this.documents.map((canvasDocument) => canvasDocument.toPlain()),
     };
+  }
+
+  /** `segments` is written only when the turn has some, so user messages and
+   * turns from older files keep exactly the shape they had. */
+  private static messageToPlain(message: ChatMessage): Record<string, unknown> {
+    const plainMessage: Record<string, unknown> = {
+      id: message.id,
+      role: message.role,
+      content: message.content,
+      reasoning: message.reasoning,
+      state: message.state,
+      toolSteps: message.toolSteps.map((toolStep) => toolStep.toPlain()),
+    };
+    if (message.segments.length > 0) {
+      plainMessage["segments"] = message.segments.map((segment) => segment.toPlain());
+    }
+    return plainMessage;
   }
 
   private mainSkill(): string {
@@ -167,7 +183,19 @@ export class SessionDocument {
     const reasoning = typeof record["reasoning"] === "string" ? record["reasoning"] : "";
     const state = SessionDocument.stateFromPlain(record["state"]);
     const toolSteps = SessionDocument.toolStepsFromPlain(record["toolSteps"]);
-    return new ChatMessage({ id, role, content, reasoning, state, toolSteps });
+    const segments = SessionDocument.segmentsFromPlain(record["segments"]);
+    return new ChatMessage({ id, role, content, reasoning, state, toolSteps, segments });
+  }
+
+  /** A turn's segments; absent before version 4. A damaged entry is dropped
+   * on its own, as for tool steps. */
+  private static segmentsFromPlain(rawSegments: unknown): TurnSegment[] {
+    if (!Array.isArray(rawSegments)) {
+      return [];
+    }
+    return rawSegments
+      .map((rawSegment) => TurnSegment.fromPlain(rawSegment))
+      .filter((segment): segment is TurnSegment => segment !== null);
   }
 
   /** Tool steps saved with a message; absent in version 1 files. A damaged

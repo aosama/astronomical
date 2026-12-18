@@ -12,7 +12,7 @@ import { TranscriptMessage } from "./TranscriptMessage";
 import { TranscriptAction } from "./TranscriptAction";
 import { ChatRole } from "./ChatRole";
 import { ChatMessageState } from "./ChatMessageState";
-import { reasoningDisclosureIdentifier } from "./ReasoningDisclosure";
+import { REASONING_ACTIVE_ATTRIBUTE } from "./ReasoningDisclosure";
 import type { TranscriptPersona } from "./TranscriptPersona";
 import { SpeakPhase } from "./speech/SpeakPhase";
 import type { SpeechState } from "./speech/SpeechState";
@@ -53,13 +53,15 @@ export class TranscriptView {
   private readonly onError: (detail: string) => void;
   private readonly inner: HTMLElement;
   private readonly articlesByMessageID = new Map<string, HTMLElement>();
-  // Reader intent per message: an explicit expand/collapse wins over the
-  // renderer's default for that message while it streams.
-  private readonly reasoningOpenByMessageID = new Map<string, boolean>();
-  // Messages whose one-time terminal collapse has been applied. Completion must
-  // fold the reasoning away exactly once; after that the reader may reopen it
-  // and the choice must stick through later re-renders.
-  private readonly terminalCollapseAppliedByMessageID = new Set<string>();
+  // Reader intent per reasoning block (keyed by the block's id, since a turn
+  // that thinks between tool calls has several): an explicit expand/collapse
+  // wins over the renderer's default for that block.
+  private readonly reasoningOpenByDisclosureID = new Map<string, boolean>();
+  // Reasoning blocks whose one-time terminal collapse has been applied. A
+  // block folds away exactly once, when the model moves on from it; after
+  // that the reader may reopen it and the choice must stick through later
+  // re-renders.
+  private readonly terminalCollapseAppliedByDisclosureID = new Set<string>();
   // Disclosure elements already carrying the toggle listener; morphdom keeps a
   // patched element's identity, so one install per element is enough, and the
   // set simply misses nodes a patch has replaced.
@@ -116,15 +118,10 @@ export class TranscriptView {
       return;
     }
     const target = event.target;
-    if (!(target instanceof HTMLDetailsElement)) {
+    if (!(target instanceof HTMLDetailsElement) || target.id.length === 0) {
       return;
     }
-    const article = target.closest("[data-message-id]");
-    if (!(article instanceof HTMLElement) || !article.dataset.messageId) {
-      return;
-    }
-    const messageID: string = article.dataset.messageId;
-    this.reasoningOpenByMessageID.set(messageID, target.open);
+    this.reasoningOpenByDisclosureID.set(target.id, target.open);
   };
 
   /** Renders one snapshot: removes articles the snapshot no longer carries,
@@ -188,7 +185,7 @@ export class TranscriptView {
   /**
    * A message re-renders only when something the renderer reads — the
    * persona (classic or Astro), role, content, reasoning, state, attachments,
-   * or tool steps — changed since it was last drawn. Every value Renderer.messageHtml consumes must appear here: a
+   * tool steps or segments — changed since it was last drawn. Every value Renderer.messageHtml consumes must appear here: a
    * missing field would let a changed message keep its stale node.
    *
    * Without this gate every published snapshot re-ran the markdown parse and
@@ -228,6 +225,7 @@ export class TranscriptView {
         toolStep.documentID,
         toolStep.documentTitle,
       ]),
+      message.segments.map((segment) => [segment.kind, segment.text, segment.toolCallID]),
     ]);
   }
 
@@ -242,12 +240,30 @@ export class TranscriptView {
     return this.latestSnapshot?.messages ?? [];
   }
 
-  /** A detached copy of one message's rendered answer body, with its code
+  /** A detached copy of one message's rendered answer, with its code
    * highlighted, its maths drawn and its diagrams in place, for an export to
-   * reshape without touching the transcript. Null for a message not drawn. */
+   * reshape without touching the transcript. A turn that wrote text between
+   * tool calls has several answer bodies; they are joined, in order, into one.
+   * Null for a message not drawn. */
   public renderedBodyClone(messageID: string): HTMLElement | null {
-    const answerBody = this.articlesByMessageID.get(messageID)?.querySelector(".markdown-body");
-    return answerBody instanceof HTMLElement ? (answerBody.cloneNode(true) as HTMLElement) : null;
+    const answerBodies = this.answerBodiesOf(messageID);
+    const [firstAnswerBody] = answerBodies;
+    if (firstAnswerBody === undefined) {
+      return null;
+    }
+    const joinedBody = firstAnswerBody.cloneNode(true) as HTMLElement;
+    for (const laterAnswerBody of answerBodies.slice(1)) {
+      for (const childNode of [...laterAnswerBody.childNodes]) {
+        joinedBody.appendChild(childNode.cloneNode(true));
+      }
+    }
+    return joinedBody;
+  }
+
+  /** Every answer body of a drawn message, in the order they appear. */
+  private answerBodiesOf(messageID: string): HTMLElement[] {
+    const article = this.articlesByMessageID.get(messageID);
+    return article != null ? [...article.querySelectorAll<HTMLElement>(".markdown-body")] : [];
   }
 
   /** Draws any messages still waiting for the next frame, so a reader that
@@ -266,21 +282,27 @@ export class TranscriptView {
   }
 
   public renderedText(messageID: string): string {
-    const article = this.articlesByMessageID.get(messageID);
-    if (article == null) {
-      return "";
+    // Copy carries the rendered answer text only. The bubble also holds the
+    // role label, the state label, the collapsible reasoning, the tool rows
+    // and the action buttons; reading the whole article's text would paste
+    // that chrome into the clipboard alongside the reply. A turn that wrote
+    // text between tool calls has several answer bodies: each is trimmed and
+    // they are joined as paragraphs, in order. A single body is copied exactly
+    // as it renders, as it always was.
+    const answerTexts = this.answerBodiesOf(messageID).map((answerBody) => TranscriptView.answerBodyText(answerBody));
+    if (answerTexts.length <= 1) {
+      return answerTexts[0] ?? "";
     }
-    // Copy carries the rendered answer body only. The bubble also holds the
-    // role label, the state label, the collapsible reasoning, and the action
-    // buttons; reading the whole article's text would paste that chrome into
-    // the clipboard alongside the reply.
-    const answerBody = article.querySelector(".markdown-body");
-    if (answerBody == null) {
-      return "";
-    }
-    // A code block's language and Copy button sit inside the body, so they are
-    // taken out of a copy of it: reading the body as it stands pasted
-    // "pythonCopy" after every script.
+    return answerTexts
+      .map((answerText) => answerText.trim())
+      .filter((answerText) => answerText.length > 0)
+      .join("\n\n");
+  }
+
+  /** One answer body's text without its code blocks' tools: a code block's
+   * language and Copy button sit inside the body, and reading the body as it
+   * stands pasted "pythonCopy" after every script. */
+  private static answerBodyText(answerBody: Element): string {
     const copiedBody = answerBody.cloneNode(true) as Element;
     copiedBody.querySelectorAll(`.${CODE_BLOCK_TOOLS_CLASS}`).forEach((codeBlockTools) => codeBlockTools.remove());
     const answerText = copiedBody.textContent;
@@ -450,7 +472,7 @@ export class TranscriptView {
           return this.renderer.beforeElUpdated(fromElement, toElement);
         },
       });
-      this.reconcileReasoningDisclosure(article, message);
+      this.reconcileReasoningDisclosures(article);
     } finally {
       this.suppressReasoningRecording = false;
     }
@@ -472,40 +494,45 @@ export class TranscriptView {
 
   /**
    * Re-applies the disclosure state morphdom would otherwise undo: the fresh
-   * template always arrives with its own default (`open` while streaming,
+   * template always arrives with its own default (`open` while being written,
    * collapsed afterwards), so without this step every streamed patch resets the
-   * element and a manual expansion survives exactly one frame. Rules, in order:
+   * element and a manual expansion survives exactly one frame. Rules, for each
+   * reasoning block of the turn, in order:
    *
-   * 1. While streaming, the reader's recorded choice wins; absent one, the
-   *    disclosure starts open so the reasoning is visible as it arrives.
-   * 2. The first render after streaming folds the reasoning away exactly once —
-   *    the answer is ready, the scratch work is not needed — and clears any
-   *    recorded streaming-time choice.
-   * 3. After that one-time collapse the reader may reopen the reasoning and the
-   *    choice sticks through every later re-render of the finished message.
+   * 1. While the block is being written, the reader's recorded choice wins;
+   *    absent one, it starts open so the reasoning is visible as it arrives.
+   * 2. The first render after the model moves on from the block (to a tool
+   *    call, to text, or to the end of the turn) folds it away exactly once,
+   *    and clears any choice recorded while it was being written.
+   * 3. After that one-time collapse the reader may reopen the block and the
+   *    choice sticks through every later re-render.
    */
-  private reconcileReasoningDisclosure(article: HTMLElement, message: TranscriptMessage): void {
-    const disclosure = article.querySelector(
-      `details.reasoning#${CSS.escape(reasoningDisclosureIdentifier(message.id))}`,
-    );
-    if (!(disclosure instanceof HTMLDetailsElement)) {
-      return;
+  private reconcileReasoningDisclosures(article: HTMLElement): void {
+    for (const disclosure of article.querySelectorAll<HTMLDetailsElement>("details.reasoning")) {
+      if (disclosure.id.length === 0) {
+        continue;
+      }
+      if (!this.disclosuresWithToggleListener.has(disclosure)) {
+        disclosure.addEventListener("toggle", this.handleDisclosureToggle);
+        this.disclosuresWithToggleListener.add(disclosure);
+      }
+      this.reconcileReasoningDisclosure(disclosure);
     }
-    if (!this.disclosuresWithToggleListener.has(disclosure)) {
-      disclosure.addEventListener("toggle", this.handleDisclosureToggle);
-      this.disclosuresWithToggleListener.add(disclosure);
-    }
-    const isStreaming = message.state === ChatMessageState.STREAMING;
-    if (!isStreaming && !this.terminalCollapseAppliedByMessageID.has(message.id)) {
-      this.terminalCollapseAppliedByMessageID.add(message.id);
-      this.reasoningOpenByMessageID.delete(message.id);
+  }
+
+  private reconcileReasoningDisclosure(disclosure: HTMLDetailsElement): void {
+    const disclosureID = disclosure.id;
+    const isBeingWritten = disclosure.getAttribute(REASONING_ACTIVE_ATTRIBUTE) === "true";
+    if (!isBeingWritten && !this.terminalCollapseAppliedByDisclosureID.has(disclosureID)) {
+      this.terminalCollapseAppliedByDisclosureID.add(disclosureID);
+      this.reasoningOpenByDisclosureID.delete(disclosureID);
       if (disclosure.open) {
         disclosure.open = false;
       }
       return;
     }
-    const recordedPreference: boolean | undefined = this.reasoningOpenByMessageID.get(message.id);
-    const desiredOpen: boolean = recordedPreference != null ? recordedPreference : isStreaming;
+    const recordedPreference: boolean | undefined = this.reasoningOpenByDisclosureID.get(disclosureID);
+    const desiredOpen: boolean = recordedPreference != null ? recordedPreference : isBeingWritten;
     if (disclosure.open !== desiredOpen) {
       disclosure.open = desiredOpen;
     }

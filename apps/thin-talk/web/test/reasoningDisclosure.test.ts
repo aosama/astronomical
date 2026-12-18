@@ -10,6 +10,8 @@ import { TrustBoundary } from "../src/TrustBoundary";
 import { MathPipeline } from "../src/MathPipeline";
 import { DiagramPipeline } from "../src/DiagramPipeline";
 import { reasoningDisclosureIdentifier } from "../src/ReasoningDisclosure";
+import { TurnSegment, TurnSegmentKind } from "../src/TurnSegment";
+import { ToolStep, ToolStepState } from "../src/ToolStep";
 
 /**
  * Reasoning disclosure behaviour.
@@ -206,4 +208,59 @@ test("should_stream_the_reasoning_body_into_the_expanded_panel", async () => {
   assert.ok(body, "the disclosure exposes a body element");
   const bodyText: string | null = body.textContent;
   assert.match(bodyText != null ? bodyText : "", /star-crossed lovers/, "the reasoning text must be visible");
+});
+
+// A turn that thinks between tool calls has one block per stretch of thought
+// (issue #3227). These drive the same transcript through the stages of such a
+// turn as it streams.
+
+function thinkingTurn(segments: TurnSegment[], state: ChatMessageState): TranscriptMessage {
+  // Only calls the segments have reached exist yet, as in a live turn.
+  const calledToolIDs = segments.filter((segment) => segment.kind === TurnSegmentKind.TOOL).map((segment) => segment.toolCallID ?? "");
+  return new TranscriptMessage({
+    id: "m-rounds",
+    role: ChatRole.ASSISTANT,
+    markdown: segments.filter((segment) => segment.kind === TurnSegmentKind.TEXT).map((segment) => segment.text).join(""),
+    reasoning: segments.filter((segment) => segment.kind === TurnSegmentKind.REASONING).map((segment) => segment.text).join(""),
+    state,
+    toolSteps: calledToolIDs.map(
+      (toolCallID) => new ToolStep({ toolCallID, toolName: "get_current_time", label: "Current time", argumentsJSON: "{}", resultText: "2 PM", state: ToolStepState.SUCCEEDED }),
+    ),
+    segments,
+  });
+}
+
+// Positive: when the model moves on to a tool call, its first thought folds
+// away and the next thought opens below the call.
+test("should_fold_a_thought_once_the_model_moves_on_and_open_the_next_one", async () => {
+  installDom();
+  const view = buildTranscriptView();
+  renderMessages(view, [thinkingTurn([TurnSegment.reasoning("Need the clock.")], ChatMessageState.STREAMING)]);
+  await flushTranscript();
+  assert.equal(renderedDisclosure("m-rounds").open, true, "the first thought is open while written");
+
+  renderMessages(view, [
+    thinkingTurn([TurnSegment.reasoning("Need the clock."), TurnSegment.toolCall("call-1"), TurnSegment.reasoning("It said")], ChatMessageState.STREAMING),
+  ]);
+  await flushTranscript();
+  const secondDisclosure = document.querySelector<HTMLDetailsElement>(`details.reasoning#${CSS.escape(reasoningDisclosureIdentifier("m-rounds", 1))}`);
+  assert.equal(renderedDisclosure("m-rounds").open, false, "the first thought folds once the call starts");
+  assert.equal(secondDisclosure?.open, true, "the second thought is open while written");
+  assert.match(renderedDisclosure("m-rounds").querySelector(".reasoning__body")?.textContent ?? "", /^Need the clock\.$/, "the second thought never lands in the first block");
+});
+
+// Edge: a reader who reopens a finished thought keeps it open while a later
+// thought streams below it.
+test("should_keep_a_reopened_earlier_thought_open_while_a_later_one_streams", async () => {
+  installDom();
+  const view = buildTranscriptView();
+  const throughSecondThought = [TurnSegment.reasoning("Need the clock."), TurnSegment.toolCall("call-1"), TurnSegment.reasoning("It said")];
+  renderMessages(view, [thinkingTurn(throughSecondThought, ChatMessageState.STREAMING)]);
+  await flushTranscript();
+  clickDisclosure(renderedDisclosure("m-rounds"));
+  assert.equal(renderedDisclosure("m-rounds").open, true, "the reader reopened the first thought");
+
+  renderMessages(view, [thinkingTurn([...throughSecondThought.slice(0, 2), TurnSegment.reasoning("It said 2 PM.")], ChatMessageState.STREAMING)]);
+  await flushTranscript();
+  assert.equal(renderedDisclosure("m-rounds").open, true, "the reopened thought survives the next delta");
 });
