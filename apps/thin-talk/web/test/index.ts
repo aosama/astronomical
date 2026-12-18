@@ -54,6 +54,7 @@ import "./voiceModelDetails.test";
 import "./voiceLabel.test";
 import "./settingsVoice.test";
 import "./transcriptRenderSkip.test";
+import "./jumpToLatestButton.test";
 import "./attachmentTrust.test";
 import "./hostCommand.test";
 import "./chatCompletionChunk.test";

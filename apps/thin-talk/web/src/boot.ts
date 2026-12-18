@@ -16,6 +16,7 @@ import { MathPipeline } from "./MathPipeline";
 import { DiagramPipeline } from "./DiagramPipeline";
 import { Renderer } from "./Renderer";
 import { TranscriptView } from "./TranscriptView";
+import { JumpToLatestButton } from "./JumpToLatestButton";
 import { ComposerView } from "./ComposerView";
 import { SidebarView } from "./SidebarView";
 import { SidebarSearch } from "./SidebarSearch";
@@ -465,8 +466,18 @@ export function bootChatClient(): AppShell {
     syncDocumentSpeech(speechState, latestIsGenerating);
   });
   new SelectionSpeakMenu(requireElement<HTMLElement>("#transcript"), (selectedText) => speech.speakSelection(selectedText));
+  const jumpToLatestButton = new JumpToLatestButton(
+    requireElement<HTMLElement>("#surface"),
+    () => transcript.jumpToLatest(),
+  );
+  let latestIsAwayFromBottom = false;
+  transcript.observeFollowState((isAway) => {
+    latestIsAwayFromBottom = isAway;
+    jumpToLatestButton.update(isAway, latestIsGenerating);
+  });
   controller.subscribe((publishedState) => {
     latestIsGenerating = publishedState.composer.isStreaming;
+    jumpToLatestButton.update(latestIsAwayFromBottom, latestIsGenerating);
     speech.followConversation({
       isGenerating: latestIsGenerating,
       activeSessionID: publishedState.activeSessionID,
