@@ -2,6 +2,8 @@ import { ChatMessage } from "./ChatMessage";
 import { ChatRole } from "./ChatRole";
 import { ChatMessageState } from "./ChatMessageState";
 import { ToolStep } from "./ToolStep";
+import { TurnSegmentKind } from "./TurnSegment";
+import { appendTurnText, appendTurnToolCall } from "./TurnTimeline";
 
 /**
  * Owns the message history and folds stream deltas into it. Keeping the fold
@@ -112,38 +114,30 @@ export class ConversationLog {
   }
 
   public applyTextDelta(text: string): void {
-    const assistantTurn = this.currentAssistantTurn();
-    if (assistantTurn) {
-      assistantTurn.content += text;
-    } else {
-      const openedID = this.openAssistantTurn();
-      this.currentAssistantTurnByID(openedID).content += text;
-    }
+    const turn = this.currentOrOpenedAssistantTurn();
+    turn.content += text;
+    appendTurnText(turn.segments, TurnSegmentKind.TEXT, text);
   }
 
+  /** Reasoning can arrive before any visible text, so it opens the turn too. */
   public applyReasoningDelta(text: string): void {
-    const assistantTurn = this.currentAssistantTurn();
-    if (assistantTurn) {
-      assistantTurn.reasoning += text;
-    } else {
-      // Reasoning can arrive before any visible text: open the message now.
-      const openedID = this.openAssistantTurn();
-      this.currentAssistantTurnByID(openedID).reasoning += text;
-    }
+    const turn = this.currentOrOpenedAssistantTurn();
+    turn.reasoning += text;
+    appendTurnText(turn.segments, TurnSegmentKind.REASONING, text);
   }
 
   /** Records a tool step on the turn being answered: a new call is appended,
    * and a later update for the same call (its result) replaces it in place,
    * so steps stay in the order the model made them. */
   public applyToolStep(toolStep: ToolStep): void {
-    const assistantTurn = this.currentAssistantTurn();
-    const turn = assistantTurn != null ? assistantTurn : this.currentAssistantTurnByID(this.openAssistantTurn());
+    const turn = this.currentOrOpenedAssistantTurn();
     const existingIndex = turn.toolSteps.findIndex((recordedStep) => recordedStep.toolCallID === toolStep.toolCallID);
     if (existingIndex >= 0) {
       turn.toolSteps[existingIndex] = toolStep;
     } else {
       turn.toolSteps.push(toolStep);
     }
+    appendTurnToolCall(turn.segments, toolStep.toolCallID);
   }
 
   /** Clears the log for a fresh conversation, as when switching sessions. */
@@ -216,6 +210,11 @@ export class ConversationLog {
       (message) => message.id === this.assistantMessageID,
     );
     return assistantTurn != null ? assistantTurn : null;
+  }
+
+  private currentOrOpenedAssistantTurn(): ChatMessage {
+    const assistantTurn = this.currentAssistantTurn();
+    return assistantTurn != null ? assistantTurn : this.currentAssistantTurnByID(this.openAssistantTurn());
   }
 
   private currentAssistantTurnByID(id: string): ChatMessage {

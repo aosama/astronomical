@@ -17,7 +17,7 @@ export type EscapeHtml = (text: string) => string;
 export interface MessageChrome {
   userRoleHtml(): string;
   assistantHeaderHtml(message: TranscriptMessage): string;
-  reasoningSummary(): string;
+  reasoningSummary(isBeingWritten: boolean): string;
   /** Extra attributes for a tool step's <details>, with a leading space, or "". */
   toolStepAttributes(toolStep: ToolStep): string;
   /** `imageModelSuffix` is already escaped. */
@@ -59,6 +59,15 @@ export function stateWordsHtml(
   );
 }
 
+/**
+ * The words on a reasoning block's summary: "Thinking…" while the model is
+ * still writing it, "Reasoning" once it moved on, so a reader can tell the
+ * live thought from the finished ones in a turn that thinks more than once.
+ */
+export function reasoningSummaryWords(isBeingWritten: boolean): string {
+  return isBeingWritten ? "Thinking…" : "Reasoning";
+}
+
 /** Plain Thin Talk: "You" and "Assistant", and tool steps by their labels. */
 export class ClassicMessageChrome implements MessageChrome {
   private readonly escapeHtml: EscapeHtml;
@@ -80,8 +89,8 @@ export class ClassicMessageChrome implements MessageChrome {
     );
   }
 
-  public reasoningSummary(): string {
-    return "Reasoning";
+  public reasoningSummary(isBeingWritten: boolean): string {
+    return reasoningSummaryWords(isBeingWritten);
   }
 
   public toolStepAttributes(): string {

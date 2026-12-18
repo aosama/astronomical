@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { waitFor } from "./support/dom";
+import { installDom, waitFor } from "./support/dom";
 import { bootJourney, sendUserMessage, waitUntilReady } from "./support/journey";
+import { TranscriptView } from "../src/TranscriptView";
+import { Renderer } from "../src/Renderer";
+import { TranscriptMessage } from "../src/TranscriptMessage";
+import { TrustBoundary } from "../src/TrustBoundary";
+import { MathPipeline } from "../src/MathPipeline";
+import { DiagramPipeline } from "../src/DiagramPipeline";
+import { ChatRole } from "../src/ChatRole";
+import { ChatMessageState } from "../src/ChatMessageState";
+import { ToolStep, ToolStepState } from "../src/ToolStep";
+import { TurnSegment } from "../src/TurnSegment";
 
 // Copy must carry the reply and nothing else: the bubble also renders the role
 // label, the state label, and the action buttons, and an earlier version pasted
@@ -57,3 +67,45 @@ test("should_copy_a_user_turn_without_its_role_label", async () => {
   assert.match(copiedText, /What does the prologue ask of the audience\?/);
   assert.ok(!copiedText.includes("You"), "the sender label must not be copied");
 }, { timeout: 30_000 });
+
+// A turn that wrote text between tool calls has an answer body per stretch of
+// text (issue #3227); Copy and Export join them, in order, without the tool
+// rows or reasoning drawn between them.
+test("should_copy_and_export_every_stretch_of_text_in_order_without_tool_rows", async () => {
+  installDom();
+  const transcript = document.querySelector<HTMLElement>("#transcript");
+  const emptyState = document.querySelector<HTMLElement>("#empty-state");
+  assert.ok(transcript && emptyState, "index.html must carry #transcript and #empty-state");
+  const trust = new TrustBoundary();
+  const view = new TranscriptView({
+    transcript,
+    emptyState,
+    renderer: new Renderer({ trust, math: new MathPipeline(trust), diagrams: new DiagramPipeline() }),
+    onAction: () => undefined,
+    onError: (detail) => {
+      throw new Error(`transcript reported an error: ${detail}`);
+    },
+  });
+  view.render({
+    notice: null,
+    messages: [
+      new TranscriptMessage({
+        id: "m-joined",
+        role: ChatRole.ASSISTANT,
+        markdown: "Let me check.\n\nIt is 2 PM.",
+        reasoning: "Need the clock.",
+        state: ChatMessageState.COMPLETE,
+        toolSteps: [new ToolStep({ toolCallID: "call-1", toolName: "get_current_time", label: "Current time", argumentsJSON: "{}", resultText: "2 PM", state: ToolStepState.SUCCEEDED })],
+        segments: [TurnSegment.reasoning("Need the clock."), TurnSegment.text("Let me check."), TurnSegment.toolCall("call-1"), TurnSegment.text("\n\nIt is 2 PM.")],
+      }),
+    ],
+  });
+  view.flushPendingRender();
+
+  assert.equal(view.renderedText("m-joined"), "Let me check.\n\nIt is 2 PM.");
+  const exportedBody = view.renderedBodyClone("m-joined");
+  assert.equal(exportedBody?.className, "markdown-body");
+  const exportedText = exportedBody?.textContent ?? "";
+  assert.ok(exportedText.indexOf("Let me check.") >= 0 && exportedText.indexOf("Let me check.") < exportedText.indexOf("It is 2 PM."), "both stretches are exported, in order");
+  assert.equal(exportedBody?.querySelector(".tool-step, details"), null, "no tool row or reasoning is exported");
+});

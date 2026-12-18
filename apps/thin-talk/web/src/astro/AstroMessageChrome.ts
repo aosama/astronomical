@@ -4,7 +4,7 @@ import type { TranscriptPersona } from "../TranscriptPersona";
 import { ToolStepState } from "../ToolStep";
 import type { ToolStep } from "../ToolStep";
 import { CONVERSATION_SKILL_LABELS, answerSkill, skillForToolName } from "../ConversationSkill";
-import { stateWordsHtml } from "../MessageChrome";
+import { reasoningSummaryWords, stateWordsHtml } from "../MessageChrome";
 import type { EscapeHtml, MessageChrome } from "../MessageChrome";
 import { skillMomentWords } from "./SkillMomentWords";
 
@@ -82,8 +82,8 @@ export class AstroMessageChrome implements MessageChrome {
     );
   }
 
-  public reasoningSummary(): string {
-    return "Reasoning";
+  public reasoningSummary(isBeingWritten: boolean): string {
+    return reasoningSummaryWords(isBeingWritten);
   }
 
   /** The skill a step belongs to colours it (astro-conversation.css). */

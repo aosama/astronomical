@@ -145,3 +145,32 @@ test("should_find_no_question_to_retry_when_every_message_is_unsent", () => {
   log.markQueuedTurnsNotSent();
   assert.equal(log.lastUserTurn(), null);
 });
+
+// Positive: a turn that thinks between tool calls records its output in the
+// order it streamed, while the by-kind fields still hold everything.
+test("should_record_a_turns_reasoning_text_and_tool_calls_in_streamed_order", () => {
+  const log = new ConversationLog();
+  log.appendUserTurn("What time is it?");
+  log.openAssistantTurn();
+  log.applyReasoningDelta("Need the clock.");
+  log.applyTextDelta("Let me check.");
+  const runningStep = new ToolStep({ toolCallID: "call-1", toolName: "get_current_time", label: "Current time", argumentsJSON: "{}", resultText: "", state: ToolStepState.RUNNING });
+  log.applyToolStep(runningStep);
+  log.applyToolStep(new ToolStep({ ...runningStep, resultText: "2 PM", state: ToolStepState.SUCCEEDED }));
+  log.applyReasoningDelta("It said 2 PM.");
+  log.applyTextDelta("\n\nIt is 2 PM.");
+  const turn = log.messages[1];
+  assert.deepEqual(
+    turn?.segments.map((segment) => [segment.kind, segment.text || segment.toolCallID]),
+    [["reasoning", "Need the clock."], ["text", "Let me check."], ["tool", "call-1"], ["reasoning", "It said 2 PM."], ["text", "\n\nIt is 2 PM."]],
+  );
+  assert.equal(turn?.reasoning, "Need the clock.It said 2 PM.");
+  assert.equal(turn?.content, "Let me check.\n\nIt is 2 PM.");
+  assert.equal(turn?.toolSteps.length, 1, "the result replaces the running step instead of adding one");
+});
+
+// Edge: a user message never gets segments.
+test("should_give_a_user_message_no_segments", () => {
+  const log = new ConversationLog();
+  assert.deepEqual(log.appendUserTurn("Hello").segments, []);
+});
