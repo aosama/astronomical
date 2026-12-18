@@ -132,6 +132,7 @@ fn softmax_kl_nats(reference_logits: &[f32], candidate_logits: &[f32]) -> f64 {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_satisfy_fwht_involution_exactness_and_reject_invalid_inputs() {
     let runtime = test_runtime();
     let kernels = QuantizedKvAttentionKernels::declare().expect("declare kernels");
@@ -174,6 +175,7 @@ fn should_satisfy_fwht_involution_exactness_and_reject_invalid_inputs() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_preserve_width_invariant_bit_parity_across_t1_t4_t8_t16_and_all_kv_formats() {
     let runtime = test_runtime();
     let kernels = QuantizedKvAttentionKernels::declare().expect("declare kernels");
@@ -280,6 +282,7 @@ fn should_preserve_width_invariant_bit_parity_across_t1_t4_t8_t16_and_all_kv_for
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_meet_teacher_forced_kl_thresholds_and_retrieve_needles_at_32k() {
     let runtime = test_runtime();
     let kernels = QuantizedKvAttentionKernels::declare().expect("declare kernels");
@@ -516,6 +519,7 @@ fn should_meet_teacher_forced_kl_thresholds_and_retrieve_needles_at_32k() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_handle_odd_row_tiles_boundary_contexts_dequantize_and_reject_bad_slabs() {
     let runtime = test_runtime();
     let kernels = QuantizedKvAttentionKernels::declare().expect("declare kernels");

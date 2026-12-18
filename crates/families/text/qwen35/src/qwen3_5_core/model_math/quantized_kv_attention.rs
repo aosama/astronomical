@@ -516,3 +516,7 @@ pub(super) fn quantized_kv_error(description: &'static str) -> MlxRuntimeError {
 #[cfg(test)]
 #[path = "quantized_kv_attention_tests.rs"]
 mod quantized_kv_attention_tests;
+
+#[cfg(test)]
+#[path = "quantized_kv_attention_validation_tests.rs"]
+mod quantized_kv_attention_validation_tests;

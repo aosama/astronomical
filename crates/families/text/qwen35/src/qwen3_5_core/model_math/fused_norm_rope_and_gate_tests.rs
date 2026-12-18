@@ -185,6 +185,7 @@ fn assert_fused_qk_matches_composed(
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_match_composed_qk_norm_transpose_and_rope_across_dtypes_and_long_contexts() {
     let runtime = test_runtime();
     let rope_base = 10_000_000.0_f32;
@@ -224,6 +225,7 @@ fn should_match_composed_qk_norm_transpose_and_rope_across_dtypes_and_long_conte
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_match_composed_qk_norm_rope_for_tree_positions_and_preserve_row_invariance() {
     let runtime = test_runtime();
     let rope_base = 10_000_000.0_f32;
@@ -324,7 +326,8 @@ fn should_respect_qk_norm_rope_dtype_promotion_and_reject_ineligible_inputs() {
     );
 
     // Mixed (BFloat16, Float32) norm weights: Qwen3.5 (cast_back = false) must
-    // fall back to preserve FP32 KV promotion; Qwen4 (cast_back = true) engages.
+    // fall back to preserve FP32 KV promotion (the `cast_back = true` Metal
+    // path is verified separately below).
     let fp32_query_norm = runtime
         .astype(&query_norm_weight, MlxDtype::Float32)
         .expect("cast q norm");
@@ -347,6 +350,23 @@ fn should_respect_qk_norm_rope_dtype_promotion_and_reject_ineligible_inputs() {
             .expect("qwen35 fallback")
             .is_none()
     );
+}
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_cast_back_mixed_qk_norm_rope_to_input_dtype_when_requested() {
+    let runtime = test_runtime();
+    let kernels =
+        FusedNormRopeAndGateKernels::declare(&runtime, 1e-6, 10_000_000.0).expect("declare");
+    let (queries, keys, query_norm_weight, key_norm_weight) =
+        random_qk_inputs(&runtime, 3_179, 4, 8, 2, 128, MlxDtype::BFloat16);
+    let fp32_query_norm = runtime
+        .astype(&query_norm_weight, MlxDtype::Float32)
+        .expect("cast q norm");
+    let fp32_key_norm = runtime
+        .astype(&key_norm_weight, MlxDtype::Float32)
+        .expect("cast k norm");
     let (qwen4_queries, qwen4_keys) = kernels
         .try_qk_norm_rope(
             &runtime,
@@ -367,6 +387,7 @@ fn should_respect_qk_norm_rope_dtype_promotion_and_reject_ineligible_inputs() {
 
 #[test]
 #[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_match_composed_gdn_rms_norm_and_swiglu_or_sigmoid_output_gate() {
     let runtime = test_runtime();
     let recurrent_key = runtime.random_key(3_178).expect("rec key");
@@ -547,4 +568,38 @@ fn should_reject_ineligible_gdn_rms_norm_gated_output_inputs() {
             "{label} must fall back"
         );
     }
+}
+
+#[test]
+#[file_serial]
+fn should_return_none_for_valid_inputs_when_metal_is_unavailable() {
+    if mlx_bridge::metal_is_available().unwrap_or(false) {
+        return;
+    }
+    let runtime = test_runtime();
+    let kernels =
+        FusedNormRopeAndGateKernels::declare(&runtime, 1e-6_f32, 10_000_000.0).expect("declare");
+    let (queries, keys, q_weight, k_weight) =
+        random_qk_inputs(&runtime, 3_181, 1, 4, 2, 64, MlxDtype::BFloat16);
+    assert!(
+        kernels
+            .try_qk_norm_rope(
+                &runtime, &queries, &keys, &q_weight, &k_weight, None, 64, 0, true
+            )
+            .expect("qk fallback without Metal")
+            .is_none()
+    );
+    let recurrent = runtime
+        .zeros(&[1, 1, 4, 64], MlxDtype::BFloat16)
+        .expect("r");
+    let gate = runtime
+        .zeros(&[1, 1, 4, 64], MlxDtype::BFloat16)
+        .expect("g");
+    let weight = runtime.ones(&[64], MlxDtype::BFloat16).expect("w");
+    assert!(
+        kernels
+            .try_rms_norm_gated_output(&runtime, &recurrent, &gate, &weight, false)
+            .expect("gdn fallback without Metal")
+            .is_none()
+    );
 }
