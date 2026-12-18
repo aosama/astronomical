@@ -49,6 +49,48 @@
   display: flex;
 }
 
+/* Floating pill centered above the composer when the reader scrolls up. */
+.jump-to-latest {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 6;
+  padding: 7px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font: 500 13.5px/1.2 -apple-system, system-ui, sans-serif;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 22%);
+  cursor: pointer;
+}
+
+.jump-to-latest[hidden] {
+  display: none;
+}
+
+.jump-to-latest:hover {
+  border-color: var(--accent);
+  color: var(--accent-text, var(--accent));
+}
+
+.jump-to-latest--streaming {
+  border-color: var(--accent);
+  animation: jump-to-latest-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes jump-to-latest-pulse {
+  0%, 100% { box-shadow: 0 6px 20px rgb(0 0 0 / 22%), 0 0 0 0 var(--accent-soft); }
+  50% { box-shadow: 0 6px 20px rgb(0 0 0 / 22%), 0 0 0 5px var(--accent-soft); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jump-to-latest--streaming {
+    animation: none;
+  }
+}
+
 #transcript {
   flex: 1 1 auto;
   min-height: 0;

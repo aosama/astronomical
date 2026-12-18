@@ -14,8 +14,9 @@ import { ChatRole } from "./ChatRole";
 import { ChatMessageState } from "./ChatMessageState";
 import { REASONING_ACTIVE_ATTRIBUTE } from "./ReasoningDisclosure";
 import type { TranscriptPersona } from "./TranscriptPersona";
-import { SpeakPhase } from "./speech/SpeakPhase";
+import { applySpeechToButtons } from "./speech/SpeakButtonSync";
 import type { SpeechState } from "./speech/SpeechState";
+import { isWithinFollowThreshold } from "./JumpToLatestButton";
 import morphdom from "morphdom";
 
 /** Long enough to read, short enough that a second copy is not held up. */
@@ -78,6 +79,7 @@ export class TranscriptView {
   private pendingMessages: TranscriptMessage[] = [];
   private flushRequested = false;
   private followScroll = true;
+  private onFollowChange: ((isAway: boolean) => void) | null = null;
   // The last snapshot drawn, so a persona change can redraw the conversation
   // without waiting for the controller to publish again.
   private latestSnapshot: TranscriptSnapshot | null = null;
@@ -107,6 +109,7 @@ export class TranscriptView {
     this.transcript.appendChild(this.inner);
     this.transcript.addEventListener("scroll", () => {
       this.followScroll = this.shouldFollowScroll();
+      this.onFollowChange?.(!this.followScroll);
     });
     this.inner.addEventListener("click", (event) => this.handleClick(event));
   }
@@ -434,58 +437,26 @@ export class TranscriptView {
   }
 
   private applySpeechToButtons(scope: ParentNode): void {
-    const speechState = this.latestSpeechState;
-    for (const speakButton of scope.querySelectorAll<HTMLButtonElement>(`button[data-action="${SPEAK_ANSWER_ACTION}"]`)) {
-      const buttonMessageID = speakButton.closest<HTMLElement>("[data-message-id]")?.dataset.messageId;
-      const isActiveReply = speechState !== null && speechState.messageID === buttonMessageID;
-      const phase = isActiveReply ? speechState.phase : SpeakPhase.RESTING;
-      speakButton.dataset.speakPhase = phase;
-      speakButton.textContent = TranscriptView.speakLabels[phase];
-      speakButton.disabled = this.latestSpeechBlocked && phase === SpeakPhase.RESTING;
-      const pieceCount = isActiveReply ? (speechState.pieceCount ?? 0) : 0;
-      const pieceIndex = isActiveReply ? (speechState.currentPieceIndex ?? 0) : 0;
-      const showProgress = (phase === SpeakPhase.PLAYING || phase === SpeakPhase.PAUSED) && pieceCount > 0;
-      if (showProgress) {
-        const progressPercent = Math.min(100, Math.round(((pieceIndex + 1) / pieceCount) * 100));
-        speakButton.style.setProperty("--speak-progress", `${progressPercent}%`);
-      } else {
-        speakButton.style.removeProperty("--speak-progress");
-      }
-      this.syncInlineStopButton(speakButton, phase === SpeakPhase.PLAYING || phase === SpeakPhase.PAUSED);
-    }
+    applySpeechToButtons(scope, SPEAK_ANSWER_ACTION, this.latestSpeechState, this.latestSpeechBlocked);
   }
 
-  private syncInlineStopButton(speakButton: HTMLButtonElement, isVisible: boolean): void {
-    const nextSibling = speakButton.nextElementSibling;
-    const existingStop = nextSibling?.getAttribute("data-action") === "stop-speak-answer" ? nextSibling : null;
-    if (!isVisible) {
-      existingStop?.remove();
-      return;
-    }
-    if (existingStop !== null) {
-      return;
-    }
-    const stopButton = document.createElement("button");
-    stopButton.type = "button";
-    stopButton.className = "message__action message__action--stop-speak";
-    stopButton.dataset.action = "stop-speak-answer";
-    stopButton.textContent = "Stop";
-    stopButton.setAttribute("aria-label", "Stop speaking");
-    speakButton.insertAdjacentElement("afterend", stopButton);
+  public observeFollowState(listener: (isAway: boolean) => void): void {
+    this.onFollowChange = listener;
+    listener(!this.shouldFollowScroll());
   }
 
-  private static readonly speakLabels: Record<SpeakPhase, string> = {
-    [SpeakPhase.RESTING]: "Speak",
-    [SpeakPhase.PREPARING]: "Preparing…",
-    [SpeakPhase.PLAYING]: "Pause",
-    [SpeakPhase.PAUSED]: "Resume",
-    [SpeakPhase.NO_VOICE]: "Get a voice…",
-    [SpeakPhase.BUSY]: "Busy, try again",
-    [SpeakPhase.FAILED]: "Couldn't speak",
-  };
+  public jumpToLatest(): void {
+    this.followScroll = true;
+    if (typeof this.transcript.scrollTo === "function") {
+      this.transcript.scrollTo({ top: this.transcript.scrollHeight, behavior: "smooth" });
+    } else {
+      this.scrollToBottom();
+    }
+    this.onFollowChange?.(false);
+  }
 
   private shouldFollowScroll(): boolean {
-    return this.transcript.scrollHeight - this.transcript.scrollTop - this.transcript.clientHeight < 120;
+    return isWithinFollowThreshold(this.transcript);
   }
 
   private scrollToBottom(): void {
