@@ -106,3 +106,32 @@ fn should_find_a_model_in_the_development_models_folder_by_its_id() {
         None
     );
 }
+
+#[test]
+fn should_find_a_model_across_configured_runtime_model_directories() {
+    let home_directory = tempfile::tempdir().expect("a temporary home");
+    let shared_models_directory = home_directory.path().join("shared-models");
+    let expected_model_directory = shared_models_directory.join("org-a/Shared-Model-4bit");
+    std::fs::create_dir_all(&expected_model_directory).expect("shared model folder is made");
+    let config_json = serde_json::json!({
+        "runtime": {
+            "model_directories": [
+                "~/missing-models",
+                "~/shared-models"
+            ]
+        }
+    });
+    write_file(
+        &home_directory.path().join(".astronomical-dev/config.json"),
+        config_json.to_string().as_bytes(),
+    );
+
+    assert_eq!(
+        development_model_directory(home_directory.path(), "Shared-Model-4bit"),
+        Some(expected_model_directory)
+    );
+    assert_eq!(
+        development_model_directory(home_directory.path(), "Not-Present"),
+        None
+    );
+}

@@ -198,14 +198,68 @@ pub fn weight_file_paths(model_directory: &Path) -> Result<Vec<PathBuf>, String>
     Ok(weight_file_paths)
 }
 
-/// The folder of `model_id` in the Development app's models folder under
-/// `home_directory`, laid out `<publisher>/<model>` (each entry may be a
-/// link to a copy elsewhere); `None` when it is not there.
+/// The folder of `model_id` in the Development app's configured model
+/// directories (from `~/.astronomical-dev/config.json`'s
+/// `runtime.model_directories`, defaulting to `~/.astronomical-dev/models`),
+/// laid out `<publisher>/<model>` (each entry may be a link to a copy
+/// elsewhere); `None` when it is not there.
 pub fn development_model_directory(home_directory: &Path, model_id: &str) -> Option<PathBuf> {
-    let models_directory = home_directory
-        .join(DEVELOPMENT_STATE_DIRECTORY_NAME)
-        .join("models");
-    let publisher_entries = std::fs::read_dir(&models_directory).ok()?;
+    for models_directory in development_model_roots(home_directory) {
+        if let Some(found_directory) = model_directory_under_root(&models_directory, model_id) {
+            return Some(found_directory);
+        }
+    }
+    None
+}
+
+fn development_model_roots(home_directory: &Path) -> Vec<PathBuf> {
+    let state_directory = home_directory.join(DEVELOPMENT_STATE_DIRECTORY_NAME);
+    let default_models_directory = state_directory.join("models");
+    let configured_roots =
+        read_configured_model_directories(&state_directory.join("config.json"), home_directory);
+    if configured_roots.is_empty() {
+        return vec![default_models_directory];
+    }
+    let mut model_roots = configured_roots;
+    if !model_roots.contains(&default_models_directory) {
+        model_roots.push(default_models_directory);
+    }
+    model_roots
+}
+
+fn read_configured_model_directories(config_path: &Path, home_directory: &Path) -> Vec<PathBuf> {
+    let Ok(config_bytes) = std::fs::read(config_path) else {
+        return Vec::new();
+    };
+    let Ok(config_document) = serde_json::from_slice::<serde_json::Value>(&config_bytes) else {
+        return Vec::new();
+    };
+    let Some(directory_entries) = config_document
+        .pointer("/runtime/model_directories")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Vec::new();
+    };
+    directory_entries
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|entry| !entry.trim().is_empty())
+        .map(|entry| expand_home_prefix(entry, home_directory))
+        .collect()
+}
+
+fn expand_home_prefix(raw_path: &str, home_directory: &Path) -> PathBuf {
+    if let Some(relative_suffix) = raw_path.strip_prefix("~/") {
+        home_directory.join(relative_suffix)
+    } else if raw_path == "~" {
+        home_directory.to_path_buf()
+    } else {
+        PathBuf::from(raw_path)
+    }
+}
+
+fn model_directory_under_root(models_directory: &Path, model_id: &str) -> Option<PathBuf> {
+    let publisher_entries = std::fs::read_dir(models_directory).ok()?;
     let mut matching_directories = Vec::new();
     for publisher_entry in publisher_entries.flatten() {
         let candidate = publisher_entry.path().join(model_id);
