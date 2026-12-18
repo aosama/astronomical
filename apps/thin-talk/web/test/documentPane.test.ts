@@ -15,6 +15,10 @@ import { ToolStep, ToolStepState } from "../src/ToolStep";
 import { TranscriptView } from "../src/TranscriptView";
 import { MIN_DOCUMENT_PANE_WIDTH_PIXELS } from "../src/SessionPreferences";
 import { ExportLauncher } from "../src/ExportLauncher";
+import { createExportFeature } from "../src/export/exportEntry";
+import { ExportContentBuilder } from "../src/export/ExportContentBuilder";
+import { ExportFormat } from "../src/export/ExportFormat";
+import { DEFAULT_EXPORT_TYPOGRAPHY } from "../src/export/ExportTypography";
 import type { ExportEnvironment } from "../src/export/ExportEnvironment";
 import type { ExportScope } from "../src/export/ExportOptions";
 
@@ -264,17 +268,210 @@ test("should_open_export_sheet_with_cloned_canvas_document_body", async () => {
   });
   const sourceBody = document.createElement("div");
   sourceBody.innerHTML = "<p>Original body</p>";
-  await launcher.openDocument("Release Brief", sourceBody);
+  await launcher.openDocument("Release Brief", sourceBody, "Markdown");
 
-  assert.deepEqual(capturedScope, { kind: "oneAnswer", messageID: "canvas-document" });
+  assert.deepEqual(capturedScope, { kind: "canvasDocument" });
   const env = capturedEnvironment as ExportEnvironment | null;
   assert.ok(env);
+  assert.equal(env.isCanvasDocumentOnly, true);
   assert.equal(env.conversationTitle(), "Release Brief");
-  const firstRead = env.exportableMessages();
-  assert.equal(firstRead.length, 1);
-  assert.equal(firstRead[0]?.isQuestion, false);
+  const firstRead = env.canvasDocument?.();
+  assert.ok(firstRead);
+  assert.equal(firstRead.title, "Release Brief");
+  assert.equal(firstRead.kindLabel, "Markdown");
   // Mutating the exported clone must leave the original body and subsequent reads intact.
-  firstRead[0]!.renderedBody.textContent = "Mutated";
+  firstRead.renderedBody.textContent = "Mutated";
   assert.equal(sourceBody.textContent, "Original body");
-  assert.equal(env.exportableMessages()[0]?.renderedBody.textContent, "Original body");
+  assert.equal(env.canvasDocument?.()?.renderedBody.textContent, "Original body");
+});
+
+test("should_render_html_and_svg_artifacts_in_sandboxed_iframe_and_restore_history", async () => {
+  installDom();
+  const container = document.getElementById("canvas-pane") as HTMLElement;
+  let seq = 0;
+  const store = new DocumentStore({ createIdentifier: () => `66666666-6666-4666-8666-00000000000${++seq}` });
+  const renderedCalls: Array<{ kind: string; content: string }> = [];
+  const view = new DocumentPaneView({
+    container,
+    renderer: makeRenderer(),
+    callbacks: {
+      onSelectDocument: (id) => store.openDocument(id),
+      onCreateNew: (kind) => store.createDocument("Untitled", "", "user", kind, null, "edit"),
+      onChangeKind: (id, kind) => store.updateDocument({ documentID: id, kind, editedBy: "user" }),
+      onDelete: (id) => store.deleteDocument(id),
+      onRestoreRevision: (id, version) => store.restoreRevision(id, version),
+      onSetMode: (mode) => store.setMode(mode),
+      onEditContent: (id, content) => store.editDocumentByUser(id, content),
+      onFlushEdits: () => store.flushEdits(),
+      onRename: (id, title) => store.renameDocument(id, title),
+      onCopyMarkdown: () => undefined,
+      onExport: () => undefined,
+      onRenderArtifact: async (content, kind) => {
+        renderedCalls.push({ kind, content });
+        return `thintalk-artifact://render/tok-${renderedCalls.length}`;
+      },
+      onOpenExternal: () => undefined,
+      onClose: () => store.closePane(),
+    },
+  });
+  store.subscribe((snapshot) => view.render(snapshot));
+
+  const htmlDoc = store.createDocument("Counter", "<button>0</button>", "assistant", "html");
+  await Promise.resolve();
+  const frame = document.getElementById("canvas-doc-frame") as HTMLIFrameElement;
+  assert.equal(frame.hidden, false);
+  assert.equal(frame.getAttribute("sandbox"), "allow-scripts");
+  assert.equal(frame.getAttribute("sandbox")?.includes("allow-same-origin"), false);
+  assert.equal(frame.src, "thintalk-artifact://render/tok-1");
+  assert.equal((document.getElementById("canvas-doc-reload") as HTMLButtonElement).hidden, false);
+  assert.equal((document.getElementById("canvas-doc-mode-edit") as HTMLButtonElement).textContent, "Code");
+
+  store.updateDocument({ documentID: htmlDoc.id, kind: "svg", content: "<svg></svg>" });
+  await Promise.resolve();
+  assert.equal(frame.getAttribute("sandbox"), "");
+  assert.equal((document.getElementById("canvas-doc-reload") as HTMLButtonElement).hidden, true);
+
+  const history = document.getElementById("canvas-doc-history") as HTMLSelectElement;
+  assert.equal(history.hidden, false);
+  history.value = "1";
+  history.dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.equal(store.findDocument(htmlDoc.id)?.kind, "html");
+  assert.equal(store.findDocument(htmlDoc.id)?.version, 3);
+});
+
+function makeExportEnvironment(overrides: Partial<ExportEnvironment>): ExportEnvironment {
+  return {
+    sheetElement: document.getElementById("export-sheet") as HTMLElement,
+    printedPaper: { widthInches: 8.5, heightInches: 11 },
+    conversationTitle: () => "Chat Title",
+    assistantName: () => "Astro",
+    exportableMessages: () => [],
+    loadPicture: async () => null,
+    drawDiagramForPaper: async () => null,
+    saveDocument: async () => ({ outcome: "cancelled" }),
+    pickMessages: async () => null,
+    rememberedChoices: () => null,
+    rememberChoices: () => undefined,
+    announceSaved: () => undefined,
+    ...overrides,
+  };
+}
+
+test("should_switch_export_sheet_between_canvas_document_and_chat_contexts", () => {
+  installDom();
+  const exportFeature = createExportFeature();
+  const body = document.createElement("div");
+  body.innerHTML = "<p>Printer deals</p>";
+  const messageBody = document.createElement("div");
+  messageBody.innerHTML = "<p>Hello</p>";
+
+  // Canvas-only open (from the canvas pane Export button).
+  exportFeature.open(
+    makeExportEnvironment({
+      isCanvasDocumentOnly: true,
+      conversationTitle: () => "Release Brief",
+      canvasDocument: () => ({ title: "Release Brief", kindLabel: "Markdown", renderedBody: body.cloneNode(true) as HTMLElement }),
+    }),
+    { kind: "canvasDocument" },
+  );
+  const titleEl = document.querySelector<HTMLElement>('[data-testid="export-sheet-title"]');
+  const subtitleEl = document.querySelector<HTMLElement>('[data-testid="export-sheet-subtitle"]');
+  const scopeGroup = document.querySelector<HTMLElement>('[aria-label="What to export"]');
+  const paperEl = document.querySelector<HTMLElement>(".export-sheet__paper");
+  assert.equal(titleEl?.textContent, "Export document");
+  assert.equal(subtitleEl?.textContent, "Release Brief · Markdown");
+  assert.equal(subtitleEl?.hidden, false);
+  assert.equal(scopeGroup?.hidden, true);
+  assert.ok(paperEl);
+  paperEl.scrollTop = 240;
+
+  // Re-open the same cached feature for chat-only export (covers stale environment bug).
+  exportFeature.open(
+    makeExportEnvironment({
+      exportableMessages: () => [
+        { messageID: "m1", isQuestion: false, renderedBody: messageBody.cloneNode(true) as HTMLElement, generatedImageNames: [], generatedImageDescriptions: new Map() },
+      ],
+    }),
+    { kind: "wholeChat" },
+  );
+  assert.equal(titleEl?.textContent, "Export");
+  assert.equal(subtitleEl?.hidden, true);
+  assert.equal(scopeGroup?.hidden, false);
+  assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="export-scope-canvasDocument"]')?.hidden, true);
+  assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="export-scope-wholeChat"]')?.getAttribute("aria-checked"), "true");
+  assert.equal(paperEl.scrollTop, 0);
+
+  // Re-open from toolbar while a canvas document and chat messages both exist.
+  exportFeature.open(
+    makeExportEnvironment({
+      exportableMessages: () => [
+        { messageID: "m1", isQuestion: false, renderedBody: messageBody.cloneNode(true) as HTMLElement, generatedImageNames: [], generatedImageDescriptions: new Map() },
+      ],
+      canvasDocument: () => ({ title: "Snippet", kindLabel: "Code", renderedBody: body.cloneNode(true) as HTMLElement }),
+    }),
+    { kind: "canvasDocument" },
+  );
+  assert.equal(titleEl?.textContent, "Export document");
+  assert.equal(subtitleEl?.textContent, "Snippet · Code");
+  assert.equal(scopeGroup?.hidden, false);
+  assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="export-scope-canvasDocument"]')?.hidden, false);
+  assert.equal(document.querySelector<HTMLButtonElement>('[data-testid="export-scope-canvasDocument"]')?.getAttribute("aria-checked"), "true");
+});
+
+test("should_deduplicate_matching_canvas_heading_and_default_blank_title", async () => {
+  installDom();
+  const buildFor = async (title: string, html: string) => {
+    const renderedBody = document.createElement("div");
+    renderedBody.innerHTML = html;
+    const builder = new ExportContentBuilder(
+      makeExportEnvironment({ canvasDocument: () => ({ title, kindLabel: "Markdown", renderedBody }) }),
+      false,
+    );
+    return builder.build({
+      scope: { kind: "canvasDocument" },
+      format: ExportFormat.PDF,
+      includesQuestions: false,
+      includesPictures: true,
+      typography: DEFAULT_EXPORT_TYPOGRAPHY,
+    });
+  };
+
+  const matching = await buildFor("Printer Deals", "<h1>printer deals</h1><p>Body</p>");
+  assert.equal(matching.title, "Printer Deals");
+  assert.equal(matching.entries[0]?.body.querySelector("h1"), null);
+
+  const afterHero = await buildFor("Printer Deals", `<p><img src="data:image/png;base64,AA==" alt="Hero"></p><h1>Printer Deals</h1><p>Body</p>`);
+  assert.equal(afterHero.entries[0]?.body.querySelector("h1"), null);
+
+  const distinct = await buildFor("Printer Deals", "<h1>Summary</h1><p>Body</p>");
+  assert.equal(distinct.entries[0]?.body.querySelector("h1")?.textContent, "Summary");
+
+  const promoted = await buildFor("   ", "<h2>Picked Heading</h2><p>Body</p>");
+  assert.equal(promoted.title, "Picked Heading");
+  assert.equal(promoted.entries[0]?.body.querySelector("h2"), null);
+
+  const fallback = await buildFor("", "<p>Only text</p>");
+  assert.equal(fallback.title, "Document");
+});
+
+test("should_inline_embedded_generated_images_when_exporting_canvas_document", async () => {
+  installDom();
+  const renderedBody = document.createElement("div");
+  renderedBody.innerHTML = `<p>Banner</p><img src="thintalk-asset://generated/abc.png" alt="Hero">`;
+  const builder = new ExportContentBuilder(
+    makeExportEnvironment({
+      canvasDocument: () => ({ title: "Post", kindLabel: "Markdown", renderedBody }),
+      loadPicture: async (name) => (name === "abc.png" ? { base64: "iVBORw0=", mimeType: "image/png" } : null),
+    }),
+    false,
+  );
+  const content = await builder.build({
+    scope: { kind: "canvasDocument" },
+    format: ExportFormat.WEB_PAGE,
+    includesQuestions: false,
+    includesPictures: true,
+    typography: DEFAULT_EXPORT_TYPOGRAPHY,
+  });
+  const img = content.entries[0]?.body.querySelector("img");
+  assert.equal(img?.getAttribute("src"), "data:image/png;base64,iVBORw0=");
 });

@@ -47,7 +47,7 @@ export class GenerateImageTool implements ConversationTool {
   public readonly name = "generate_image";
   public readonly label = "Image generation";
   public readonly description =
-    "Creates an image from a text description and shows it to the user. Use it when the user asks you to draw, paint or create a picture.";
+    "Creates an image from a text description and shows it to the user. Use it when the user asks you to draw, paint or create a picture. Returns a Markdown embed URL (thintalk-asset://generated/...) for canvas documents and, when available, the saved file path.";
   public readonly parameters: ToolParametersSchema = {
     type: "object",
     properties: {
@@ -143,8 +143,13 @@ export class GenerateImageTool implements ConversationTool {
       n: 1,
     };
     const encodedImage = await this.client.generateImage(requestBody, signal);
-    const generatedImageName = await this.bridge.storeGeneratedImage(encodedImage);
-    const generationReport = `Generated a ${imageSize.width}×${imageSize.height} image with ${imageModel.id} and showed it to the user.`;
+    const { imageName: generatedImageName, filePath } = await this.bridge.storeGeneratedImage(encodedImage);
+    const locationLines = [
+      `Markdown embed (use inside canvas documents or chat): ![image](thintalk-asset://generated/${generatedImageName})`,
+      ...(filePath !== null ? [`File path: ${filePath}`] : []),
+      "Do not search the filesystem with find or ls to locate this image; use the embed URL or exact file path above.",
+    ];
+    const generationReport = `Generated a ${imageSize.width}×${imageSize.height} image with ${imageModel.id} and showed it to the user.\n${locationLines.join("\n")}`;
     const visionModelIDs = await this.visionModelIDsOrNone(signal);
     if (visionModelIDs.includes(context.modelID)) {
       return {

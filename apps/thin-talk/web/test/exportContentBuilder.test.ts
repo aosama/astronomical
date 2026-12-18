@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { assertNoElement } from "./support/dom";
 import { test } from "node:test";
-import { aiNoteText, EXPORT_PICTURE_CLASS, ExportContentBuilder, messagesInScope, suggestedExportName } from "../src/export/ExportContentBuilder";
+import { EXPORT_PICTURE_CLASS, ExportContentBuilder, messagesInScope, suggestedExportName } from "../src/export/ExportContentBuilder";
 import type { ExportableMessage, ExportPictureData } from "../src/export/ExportEnvironment";
 import { defaultExportOptions } from "../src/export/ExportOptions";
 import type { ExportOptions } from "../src/export/ExportOptions";
@@ -94,19 +94,17 @@ test("should_build_the_whole_chat_with_the_title_date_and_a_note_naming_astro", 
   assert.match(content.dateText, /2026/);
   assert.deepEqual(entryTexts(content.entries), ["What is mitosis?", "Cell division.", "Draw a cell", "Here it is."]);
   assert.deepEqual(content.entries.map((entry) => entry.isQuestion), [true, false, true, false]);
-  assert.equal(content.aiNote, "Written with help from Astro, an AI on this Mac.");
 });
 
-test("should_leave_out_questions_pictures_and_the_note_when_asked", async () => {
+test("should_leave_out_questions_and_pictures_when_asked", async () => {
   const { builder, pictureLoads } = builderFor("Astro", PICTURE_ANSWERS);
-  const options: ExportOptions = { ...defaultExportOptions({ kind: "wholeChat" }), includesQuestions: false, includesPictures: false, includesAiNote: false };
+  const options: ExportOptions = { ...defaultExportOptions({ kind: "wholeChat" }), includesQuestions: false, includesPictures: false };
 
   const content = await builder.build(options);
 
   assert.deepEqual(entryTexts(content.entries), ["Cell division.", "Here it is."]);
   assertNoElement(content.entries[1]?.body, "img");
   assert.deepEqual(pictureLoads, [], "no picture is fetched when none is wanted");
-  assert.equal(content.aiNote, null);
 });
 
 test("should_put_each_picture_above_its_answer_and_fetch_it_only_once", async () => {
@@ -139,8 +137,6 @@ test("should_start_a_single_answer_without_its_question_and_name_no_assistant_in
 
   assert.deepEqual(entryTexts(content.entries), ["Cell division."]);
   assert.equal(content.title, "Conversation");
-  assert.equal(content.aiNote, aiNoteText(null));
-  assert.equal(aiNoteText(null), "Written with help from an AI on this Mac.");
 });
 
 test("should_offer_a_file_name_any_computer_can_save", () => {

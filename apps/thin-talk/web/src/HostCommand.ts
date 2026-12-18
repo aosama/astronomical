@@ -17,6 +17,10 @@ export enum HostCommand {
   OPEN_SETTINGS = "openSettings",
   /** The Focus switch: hides or shows Astro. */
   TOGGLE_ASTRO = "toggleAstro",
+  /** Closes the right-hand web document pane when the native side browser opens. */
+  CLOSE_DOCUMENT_PANE = "closeDocumentPane",
+  /** Toggles the right-hand document/artifact canvas pane from the toolbar. */
+  TOGGLE_DOCUMENT_PANE = "toggleDocumentPane",
   /** Carries `text`: a draft to put in the message field, replacing what is
    * there. A development host sends it so a question can be typed without
    * taking the keyboard; the person, or a test, still presses Send. */

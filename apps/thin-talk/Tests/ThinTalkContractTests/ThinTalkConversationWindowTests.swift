@@ -29,7 +29,8 @@ final class ThinTalkConversationWindowTests: XCTestCase {
     let toolbar = try XCTUnwrap(window.toolbar)
     XCTAssertEqual(window.toolbarStyle, .unified)
     XCTAssertEqual(
-      toolbar.items.map(\.itemIdentifier), [.thinTalkToggleSidebar, .thinTalkNewChat, .flexibleSpace, .thinTalkExport])
+      toolbar.items.map(\.itemIdentifier),
+      [.thinTalkToggleSidebar, .thinTalkNewChat, .flexibleSpace, .thinTalkToggleCanvas, .thinTalkToggleBrowser, .thinTalkExport])
     XCTAssertFalse(toolbar.allowsUserCustomization)
     XCTAssertEqual(window.tabbingMode, .disallowed)
   }

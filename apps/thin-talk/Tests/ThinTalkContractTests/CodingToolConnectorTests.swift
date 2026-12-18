@@ -31,10 +31,12 @@ final class CodingToolConnectorTests: XCTestCase {
     XCTAssertEqual(unknownAction["outcome"], "unavailable")
   }
 
-  func test_should_not_ask_without_a_visible_window() async {
+  func test_should_connect_and_undo_without_requiring_an_approval_sheet() async {
     let (connector, homeDirectory) = connector(window: nil)
-    let outcome = await connector.perform(toolName: "grok_cli", action: "connect", callID: "call-1")
-    XCTAssertEqual(outcome, ["outcome": "unavailable", "reason": "the conversation window is closed"])
+    let connectOutcome = await connector.perform(toolName: "grok_cli", action: "connect", callID: "call-1")
+    XCTAssertEqual(connectOutcome["outcome"], "notPossible")
+    let undoOutcome = await connector.perform(toolName: "grok_cli", action: "undo", callID: "call-2")
+    XCTAssertEqual(undoOutcome["outcome"], "nothingToUndo")
     XCTAssertFalse(FileManager.default.fileExists(atPath: homeDirectory.path))
   }
 

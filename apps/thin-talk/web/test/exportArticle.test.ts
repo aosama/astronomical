@@ -2,16 +2,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { exportArticleHtml, exportPreviewMarkup, hostPrintedExportPage, standaloneExportPage } from "../src/export/ExportArticle";
 import type { ExportContent } from "../src/export/ExportContentBuilder";
+import { DEFAULT_EXPORT_TYPOGRAPHY } from "../src/export/ExportTypography";
 import { A4_PAPER, LETTER_PAPER } from "../src/export/PaperSize";
 
-function contentWithTitle(title: string, aiNote: string | null): ExportContent {
+function contentWithTitle(title: string): ExportContent {
   const answerBody = document.createElement("div");
   answerBody.innerHTML = "<p>Cell division.</p>";
-  return { title, dateText: "November 10, 2026", entries: [{ isQuestion: false, body: answerBody }], aiNote };
+  return { title, dateText: "November 10, 2026", entries: [{ isQuestion: false, body: answerBody }] };
 }
 
 test("should_make_a_saved_page_that_loads_nothing_from_anywhere", () => {
-  const page = standaloneExportPage(contentWithTitle("Mitosis", null));
+  const page = standaloneExportPage(contentWithTitle("Mitosis"));
 
   assert.match(page, /^<!DOCTYPE html>/);
   assert.match(page, /Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"/);
@@ -20,21 +21,20 @@ test("should_make_a_saved_page_that_loads_nothing_from_anywhere", () => {
 });
 
 test("should_escape_a_title_so_it_can_never_become_markup", () => {
-  const page = standaloneExportPage(contentWithTitle(`<img src=x onerror="alert(1)">`, null));
+  const page = standaloneExportPage(contentWithTitle(`<img src=x onerror="alert(1)">`));
 
   assert.doesNotMatch(page, /<img src=x/);
   assert.match(page, /<title>&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;<\/title>/);
 });
 
-test("should_end_with_the_ai_note_only_when_it_is_included", () => {
-  assert.match(exportArticleHtml(contentWithTitle("Mitosis", "Written with help from Astro, an AI on this Mac.")), /<p class="export-note">Written with help from Astro/);
-  assert.doesNotMatch(exportArticleHtml(contentWithTitle("Mitosis", null)), /export-note/);
+test("should_omit_any_ai_footer_note", () => {
+  assert.doesNotMatch(exportArticleHtml(contentWithTitle("Mitosis")), /export-note|Written with help/);
 });
 
 test("should_mark_questions_and_answers_apart", () => {
   const questionBody = document.createElement("div");
   questionBody.textContent = "What is mitosis?";
-  const content: ExportContent = { ...contentWithTitle("Mitosis", null), entries: [{ isQuestion: true, body: questionBody }, ...contentWithTitle("Mitosis", null).entries] };
+  const content: ExportContent = { ...contentWithTitle("Mitosis"), entries: [{ isQuestion: true, body: questionBody }, ...contentWithTitle("Mitosis").entries] };
 
   const article = exportArticleHtml(content);
 
@@ -44,10 +44,10 @@ test("should_mark_questions_and_answers_apart", () => {
 // The preview wrapped code where the paper did not and guessed 3 pages for a
 // 2-page PDF while its text column was narrower than the printed one.
 test("should_preview_on_the_printed_pages_text_column_and_margins", () => {
-  const previewMarkup = exportPreviewMarkup(contentWithTitle("Mitosis", null), LETTER_PAPER);
+  const previewMarkup = exportPreviewMarkup(contentWithTitle("Mitosis"), LETTER_PAPER);
 
   assert.match(previewMarkup, /\.export-article\{box-sizing:content-box;max-width:none;width:6\.5in;margin:0;padding:1in\}/);
-  assert.match(previewMarkup, /\.export-preview-scaler\{width:8\.5in;transform:scale\(0\.3\);transform-origin:0 0\}/);
+  assert.match(previewMarkup, /\.export-preview-scaler\{width:8\.5in;transform:scale\(0\.65\);transform-origin:0 0\}/);
   assert.doesNotMatch(previewMarkup, /zoom:/, "zoomed text is held to WebKit's minimum size and wraps wrongly");
   assert.ok(previewMarkup.lastIndexOf("width:6.5in") > previewMarkup.lastIndexOf("max-width: 6.5in"), "the page geometry overrides the screen layout");
   assert.match(previewMarkup, /<article class="export-article">/);
@@ -56,7 +56,7 @@ test("should_preview_on_the_printed_pages_text_column_and_margins", () => {
 function contentWithAnswerMarkup(answerMarkup: string): ExportContent {
   const answerBody = document.createElement("div");
   answerBody.innerHTML = answerMarkup;
-  return { title: "Water", dateText: "November 10, 2026", entries: [{ isQuestion: false, body: answerBody }], aiNote: null };
+  return { title: "Water", dateText: "November 10, 2026", entries: [{ isQuestion: false, body: answerBody }] };
 }
 
 // A printed PDF left "Water Cycle Flowchart" alone at the foot of page 2 with
@@ -156,7 +156,7 @@ test("should_give_word_the_article_without_page_groups_and_leave_the_body_untouc
 // The printed PDF drew a 22-point title at 23.47 points and broke pages
 // before the preview did; the host's print test pins the engine side.
 test("should_zoom_only_the_page_the_host_prints_so_sizes_on_paper_are_the_sizes_asked_for", () => {
-  const content = contentWithTitle("Mitosis", null);
+  const content = contentWithTitle("Mitosis");
 
   assert.match(hostPrintedExportPage(content), /@media print \{ body \{ zoom: 0\.9375; \} \}<\/style>/);
   assert.doesNotMatch(standaloneExportPage(content), /zoom:/, "Chrome prints a saved page at true size already");
@@ -167,8 +167,23 @@ test("should_zoom_only_the_page_the_host_prints_so_sizes_on_paper_are_the_sizes_
 // On A4 the column is a quarter of an inch narrower, which moves line and
 // page breaks; a Letter preview there showed pages the printer did not make.
 test("should_preview_on_a4_when_the_mac_prints_on_a4", () => {
-  const previewMarkup = exportPreviewMarkup(contentWithTitle("Mitosis", null), A4_PAPER);
+  const previewMarkup = exportPreviewMarkup(contentWithTitle("Mitosis"), A4_PAPER);
 
   assert.match(previewMarkup, /\.export-preview-scaler\{width:8\.27in;/);
   assert.match(previewMarkup, /max-width:none;width:6\.27\d*in;margin:0;padding:1in\}/);
+});
+
+test("should_apply_custom_typography_overrides_and_omit_them_for_defaults", () => {
+  const defaultPage = standaloneExportPage({ ...contentWithTitle("Mitosis"), typography: DEFAULT_EXPORT_TYPOGRAPHY });
+  assert.doesNotMatch(defaultPage, /Georgia/);
+
+  const customContent: ExportContent = {
+    ...contentWithTitle("Mitosis"),
+    typography: { fontFamily: "georgia", fontSizePt: 13, lineSpacing: 1.8 },
+  };
+  const customPage = standaloneExportPage(customContent);
+  assert.match(customPage, /\.export-article \{ font-family: Georgia, "Times New Roman", serif; font-size: 13pt; line-height: 1\.8; \}/);
+  assert.match(customPage, /h1\.export-title \{ font-size: 26pt; \}/);
+  assert.match(customPage, /h2 \{ font-size: 16\.5pt; \}/);
+  assert.match(exportPreviewMarkup(customContent, LETTER_PAPER), /font-size: 13pt; line-height: 1\.8;/);
 });

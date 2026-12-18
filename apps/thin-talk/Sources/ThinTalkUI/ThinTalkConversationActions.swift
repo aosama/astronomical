@@ -13,14 +13,20 @@ import ThinTalkCanvas
 public final class ThinTalkConversationActions: NSObject, NSMenuItemValidation {
   private let commandController: CanvasCommandController
   private let zoomController: CanvasZoomController
+  private let browserController: BrowserPaneController?
   /// The window these actions serve: confirmation sheets attach to it, and the
   /// menu items are enabled only while it is on screen. Weak because
   /// `ThinTalkConversationWindow` owns both the window and these actions.
   weak var hostWindow: NSWindow?
 
-  public init(commandController: CanvasCommandController, zoomController: CanvasZoomController) {
+  public init(
+    commandController: CanvasCommandController,
+    zoomController: CanvasZoomController,
+    browserController: BrowserPaneController? = nil
+  ) {
     self.commandController = commandController
     self.zoomController = zoomController
+    self.browserController = browserController
     super.init()
   }
 
@@ -48,6 +54,21 @@ public final class ThinTalkConversationActions: NSObject, NSMenuItemValidation {
   /// sheet on the whole chat, or does nothing on an empty one.
   @objc public func exportConversation(_ sender: Any?) {
     commandController.run(.exportConversation)
+  }
+
+  /// Toggles the right-hand document/artifact canvas pane, hiding the browser if open.
+  @objc public func toggleDocumentPane(_ sender: Any?) {
+    browserController?.hide()
+    commandController.run(.toggleDocumentPane)
+  }
+
+  /// Toggles the isolated side browser pane, closing the web document pane when opening.
+  @objc public func toggleBrowserPane(_ sender: Any?) {
+    guard let browserController else { return }
+    if !browserController.model.isVisible {
+      commandController.run(.closeDocumentPane)
+    }
+    browserController.toggle()
   }
 
   /// Opens the chat on `modelID`: "Chat with this model" on the Models page.

@@ -17,6 +17,8 @@ export interface HostCommandTargets {
   windowChrome: WindowChrome;
   astro: AstroCompanion;
   exportLauncher: ExportLauncher;
+  closeDocumentPane?: () => void;
+  toggleDocumentPane?: () => void;
 }
 
 /** The id of the newest assistant message, or null before the first answer. */
@@ -71,6 +73,8 @@ export function hostCommandHandlers(targets: HostCommandTargets): HostCommandHan
     selectChatModel: (modelID) => void targets.controller.chooseModelFromHost(modelID),
     openSettings: () => targets.astro.openSettings(),
     toggleAstro: () => targets.astro.toggleShown(),
+    closeDocumentPane: () => targets.closeDocumentPane?.(),
+    toggleDocumentPane: () => targets.toggleDocumentPane?.(),
     setTitlebarInset: (titlebarInsetPixels) => targets.windowChrome.applyTitlebarInset(titlebarInsetPixels),
   };
 }

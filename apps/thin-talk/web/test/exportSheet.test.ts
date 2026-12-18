@@ -88,7 +88,8 @@ test("should_open_on_the_whole_chat_as_a_pdf_with_every_message_in_the_preview",
   assert.equal(control(scene, "export-scope-oneAnswer").hidden, true, "there is no answer to export on its own");
   assert.equal(control(scene, "export-format-pdf").getAttribute("aria-checked"), "true");
   assert.equal(control(scene, "export-save").textContent, "Save as PDF…");
-  assert.match(previewText(scene), /Mitosis explained[\s\S]*What is mitosis\?[\s\S]*Written with help from Astro/);
+  assert.match(previewText(scene), /Mitosis explained[\s\S]*What is mitosis\?[\s\S]*You're welcome\./);
+  assert.doesNotMatch(previewText(scene), /Written with help/);
 });
 
 test("should_show_one_answer_without_its_question_and_bring_the_question_back_when_ticked", async () => {
@@ -255,22 +256,20 @@ function setCheckbox(scene: SheetScene, testID: string, isOn: boolean): void {
   checkbox.dispatchEvent(new window.Event("change"));
 }
 
-// Someone who hands in Word files without the AI line wants that next time.
+// Someone who hands in Word files without pictures wants that next time.
 test("should_open_on_the_choices_of_the_last_export_that_was_saved", async () => {
   const scene = sheetScene();
   scene.sheet.open({ kind: "wholeChat" });
   click(control(scene, "export-format-docx"));
-  setCheckbox(scene, "export-include-includesAiNote", false);
-  await waitFor(() => previewText(scene).includes("You're welcome.") && !previewText(scene).includes("Written with help"), "the preview without the note");
+  await waitFor(() => previewText(scene).includes("You're welcome."), "the preview to load");
   scene.setSaveAnswer({ outcome: "saved", fileName: "Mitosis explained.docx" });
   click(control(scene, "export-save"));
   await waitFor(() => scene.announcedFileNames.length === 1 || control(scene, "export-status").textContent !== "", "the save");
   assert.equal(control(scene, "export-status").textContent, "");
 
-  assert.deepEqual(scene.rememberedChoices(), { format: ExportFormat.WORD, includesPictures: true, includesAiNote: false });
+  assert.deepEqual(scene.rememberedChoices(), { format: ExportFormat.WORD, includesPictures: true });
   scene.sheet.open({ kind: "wholeChat" });
   assert.equal(control(scene, "export-format-docx").getAttribute("aria-checked"), "true");
-  assert.equal(control<HTMLInputElement>(scene, "export-include-includesAiNote").checked, false);
   assert.equal(control<HTMLInputElement>(scene, "export-include-includesQuestions").checked, true, "whose messages follows the scope, not the last export");
 });
 
@@ -286,18 +285,19 @@ test("should_not_keep_choices_that_were_tried_and_cancelled", async () => {
 });
 
 test("should_read_saved_choices_and_refuse_ones_this_version_does_not_offer", () => {
-  assert.deepEqual(parseExportChoices({ format: "docx", includesPictures: false, includesAiNote: true }), { format: ExportFormat.WORD, includesPictures: false, includesAiNote: true });
-  for (const unusable of [null, "pdf", {}, { format: "rtf", includesPictures: true, includesAiNote: true }, { format: "pdf", includesPictures: "yes", includesAiNote: true }, { format: "pdf", includesPictures: true }]) {
+  assert.deepEqual(parseExportChoices({ format: "docx", includesPictures: false, includesAiNote: true }), { format: ExportFormat.WORD, includesPictures: false });
+  assert.deepEqual(parseExportChoices({ format: "pdf", includesPictures: true }), { format: ExportFormat.PDF, includesPictures: true });
+  for (const unusable of [null, "pdf", {}, { format: "rtf", includesPictures: true }, { format: "pdf", includesPictures: "yes" }]) {
     assert.equal(parseExportChoices(unusable), null, JSON.stringify(unusable));
   }
 });
 
 test("should_keep_export_choices_through_a_save_and_reload_of_the_preferences", () => {
-  const savedPreferences = new SessionPreferences({ exportChoices: { format: ExportFormat.WEB_PAGE, includesPictures: false, includesAiNote: true } });
+  const savedPreferences = new SessionPreferences({ exportChoices: { format: ExportFormat.WEB_PAGE, includesPictures: false } });
 
   const reloadedPreferences = SessionPreferences.fromPlain(JSON.parse(JSON.stringify(savedPreferences.toPlain())));
 
-  assert.deepEqual(reloadedPreferences.exportChoices, { format: ExportFormat.WEB_PAGE, includesPictures: false, includesAiNote: true });
+  assert.deepEqual(reloadedPreferences.exportChoices, { format: ExportFormat.WEB_PAGE, includesPictures: false });
   assert.equal(SessionPreferences.fromPlain({ modelID: "m" }).exportChoices, null, "preferences saved before exports existed");
   assert.equal(SessionPreferences.fromPlain({ exportChoices: { format: "rtf" } }).exportChoices, null);
 });
@@ -313,14 +313,80 @@ test("should_count_pages_by_the_height_of_the_macs_paper", () => {
 });
 
 test("should_shape_the_preview_box_as_one_page_of_the_macs_paper", () => {
-  assert.equal(previewSidePixels(8.5), 245);
-  assert.equal(previewSidePixels(11), 317);
-  assert.equal(previewSidePixels(8.27), 238);
-  assert.equal(previewSidePixels(11.69), 337);
+  assert.equal(previewSidePixels(8.5), 530);
+  assert.equal(previewSidePixels(11), 686);
+  assert.equal(previewSidePixels(8.27), 516);
+  assert.equal(previewSidePixels(11.69), 729);
 
   const scene = sheetScene();
   scene.sheet.open({ kind: "wholeChat" });
   const previewPaper = scene.sheetElement.querySelector<HTMLElement>('[data-testid="export-preview"]');
-  assert.equal(previewPaper?.style.width, "245px");
-  assert.equal(previewPaper?.style.height, "317px");
+  assert.equal(previewPaper?.style.width, "530px");
+  assert.equal(previewPaper?.style.height, "686px");
+});
+
+test("should_apply_and_remember_custom_export_typography", async () => {
+  const scene = sheetScene();
+  scene.sheet.open({ kind: "wholeChat" });
+  click(control(scene, "export-font-georgia"));
+  click(control(scene, "export-font-size-12"));
+  click(control(scene, "export-font-size-up"));
+  click(control(scene, "export-line-spacing-1.8"));
+  assert.equal(control(scene, "export-font-georgia").getAttribute("aria-checked"), "true");
+  assert.equal(control(scene, "export-font-size-13").getAttribute("aria-checked"), "true");
+  assert.equal(control(scene, "export-font-size-value").textContent, "13 pt");
+  assert.equal(control(scene, "export-line-spacing-1.8").getAttribute("aria-checked"), "true");
+  await waitFor(
+    () => (scene.sheetElement.querySelector<HTMLElement>('[data-testid="export-preview"]')?.shadowRoot?.innerHTML ?? "").includes("Georgia"),
+    "preview updated with Georgia",
+  );
+  scene.setSaveAnswer({ outcome: "saved", fileName: "Mitosis.pdf" });
+  click(control(scene, "export-save"));
+  await waitFor(() => scene.announcedFileNames.length === 1, "save completed");
+  assert.deepEqual(scene.rememberedChoices(), {
+    format: ExportFormat.PDF,
+    includesPictures: true,
+    typography: { fontFamily: "georgia", fontSizePt: 13, lineSpacing: 1.8 },
+  });
+});
+
+test("should_clamp_size_stepper_and_preview_zoom_at_boundaries_and_reject_unknown_typography", () => {
+  const scene = sheetScene();
+  scene.sheet.open({ kind: "wholeChat" });
+
+  click(control(scene, "export-font-size-9"));
+  assert.equal(control<HTMLButtonElement>(scene, "export-font-size-down").disabled, true);
+  click(control(scene, "export-font-size-16"));
+  assert.equal(control<HTMLButtonElement>(scene, "export-font-size-up").disabled, true);
+
+  const previewPaper = control(scene, "export-preview");
+  assert.equal(control(scene, "export-zoom-reset").textContent, "100%");
+  click(control(scene, "export-zoom-in"));
+  assert.equal(control(scene, "export-zoom-reset").textContent, "115%");
+  assert.notEqual(previewPaper.style.width, "530px");
+  click(control(scene, "export-zoom-reset"));
+  assert.equal(control(scene, "export-zoom-reset").textContent, "100%");
+  assert.equal(previewPaper.style.width, "530px");
+
+  for (let stepCount = 0; stepCount < 6; stepCount += 1) {
+    click(control(scene, "export-zoom-out"));
+  }
+  assert.equal(control(scene, "export-zoom-reset").textContent, "75%");
+  assert.equal(control<HTMLButtonElement>(scene, "export-zoom-out").disabled, true);
+
+  click(control(scene, "export-close"));
+  assert.equal(scene.sheetElement.hidden, true);
+
+  assert.deepEqual(
+    parseExportChoices({
+      format: "pdf",
+      includesPictures: true,
+      typography: { fontFamily: "comic-sans", fontSizePt: 99, lineSpacing: 4.5 },
+    }),
+    {
+      format: ExportFormat.PDF,
+      includesPictures: true,
+      typography: { fontFamily: "system", fontSizePt: 11, lineSpacing: 1.5 },
+    },
+  );
 });

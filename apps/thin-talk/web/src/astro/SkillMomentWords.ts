@@ -75,6 +75,11 @@ const WORDS_BY_TOOL_NAME: Readonly<Record<string, Record<ToolStepState, string>>
     [ToolStepState.SUCCEEDED]: "Opened a web page",
     [ToolStepState.FAILED]: "Couldn't open the web page",
   },
+  get_youtube_transcript: {
+    [ToolStepState.RUNNING]: "Reading YouTube transcript…",
+    [ToolStepState.SUCCEEDED]: "Read YouTube transcript",
+    [ToolStepState.FAILED]: "Couldn't read YouTube transcript",
+  },
 };
 
 const FALLBACK_OUTCOME: Record<ToolStepState, string> = {

@@ -25,6 +25,8 @@ function recordingHandlers(calledCommands: string[]): HostCommandHandlers {
     selectChatModel: (modelID) => calledCommands.push(`selectChatModel:${modelID}`),
     openSettings: () => calledCommands.push("openSettings"),
     toggleAstro: () => calledCommands.push("toggleAstro"),
+    closeDocumentPane: () => calledCommands.push("closeDocumentPane"),
+    toggleDocumentPane: () => calledCommands.push("toggleDocumentPane"),
     setTitlebarInset: (titlebarInsetPixels) => calledCommands.push(`setTitlebarInset:${titlebarInsetPixels}`),
   };
 }

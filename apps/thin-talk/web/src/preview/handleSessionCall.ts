@@ -98,6 +98,14 @@ export function handleSessionCall(op: string, payload: unknown, adapter: Session
     case SessionBridgeOp.SAVE_ASTRO_PROFILE:
       adapter.saveAstroProfile(payload);
       return null;
+    case SessionBridgeOp.USE_BROWSER_TOOL:
+      return { outcome: "unavailable", reason: "the side browser is only available in the macOS app" };
+    case SessionBridgeOp.SET_BROWSER_PANE_OPEN:
+      return null;
+    case SessionBridgeOp.RENDER_ARTIFACT:
+      return { url: "" };
+    case SessionBridgeOp.GET_YOUTUBE_TRANSCRIPT:
+      return { outcome: "unavailable", reason: "YouTube transcripts are only available in the macOS app" };
     default:
       throw new SessionBridgeError(`host does not know op "${op}"`);
   }

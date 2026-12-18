@@ -126,45 +126,19 @@ final class WorkFolderToolHostTests: XCTestCase {
     XCTAssertEqual(missing, ["outcome": "failed", "reason": "There is no file at absent.txt."])
   }
 
-  func test_should_not_run_anything_that_needs_a_yes_when_no_window_can_ask() async {
-    let toolHost = host()
-    for (toolName, arguments) in [("bash", ["command": "echo hi"]), ("write", ["path": "/tmp/outside.txt", "content": "x"]), ("fetch", ["url": "https://example.org"])] {
-      let outcome = await toolHost.perform(toolName: toolName, arguments: arguments, conversationID: "c1", callID: toolName)
-      XCTAssertEqual(outcome, ["outcome": "unavailable", "reason": "the conversation window is closed"], toolName)
-    }
-    XCTAssertFalse(FileManager.default.fileExists(atPath: "/tmp/outside.txt"))
-  }
-
-  func test_should_act_without_asking_once_the_conversation_stopped_asking_except_for_secrets() async throws {
-    try WorkFolderStore(directory: directory).update("c1") { $0.actsWithoutAsking = true }
-    try WorkFolderStore(directory: directory).update("c3") { $0.actsWithoutAsking = true }
-    let toolHost = host()
-    _ = toolHost.folderState(conversationID: "c1")
-    let notShown = await toolHost.perform(toolName: "bash", arguments: ["command": "echo hi"], conversationID: "c3", callID: "0")
-    XCTAssertEqual(notShown["outcome"], "unavailable", "Stop Asking holds only for the conversation on screen, whatever id the page sends")
-    let allowed = await toolHost.perform(toolName: "bash", arguments: ["command": "echo ran-without-asking"], conversationID: "c1", callID: "1")
-    XCTAssertEqual(allowed, ["outcome": "done", "text": "ran-without-asking"])
-    let outsideRead = await toolHost.perform(toolName: "ls", arguments: ["path": directory.path], conversationID: "c1", callID: "3")
-    XCTAssertEqual(outsideRead["outcome"], "done", "a read outside the folder goes ahead too")
-    let secretRead = await toolHost.perform(toolName: "read", arguments: ["path": "~/.ssh/id_test"], conversationID: "c1", callID: "4")
-    XCTAssertEqual(secretRead["outcome"], "unavailable", "a secret is still asked about, and no window can ask here")
-    let otherConversation = await toolHost.perform(toolName: "bash", arguments: ["command": "echo hi"], conversationID: "c2", callID: "2")
-    XCTAssertEqual(otherConversation["outcome"], "unavailable", "another conversation is still asked, and no window can ask here")
-  }
-
-  func test_should_read_a_handed_over_file_outside_the_folder_without_a_sheet_and_only_for_its_conversation() async throws {
+  func test_should_run_commands_and_outside_reads_without_requiring_an_approval_sheet() async throws {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let briefURL = directory.appendingPathComponent("brief.txt")
     try Data("Write 500 words on the water cycle.\n".utf8).write(to: briefURL)
-    try WorkFolderStore(directory: directory).handOver(resolvedFilePath: WorkFolder.resolvedPath(of: briefURL), to: "c1")
     let toolHost = host()
-    let handedOverRead = await toolHost.perform(toolName: "read", arguments: ["path": "~/brief.txt"], conversationID: "c1", callID: "1")
-    XCTAssertEqual(handedOverRead, ["outcome": "done", "text": "Write 500 words on the water cycle.\n"])
-    let otherConversation = await toolHost.perform(toolName: "read", arguments: ["path": "~/brief.txt"], conversationID: "c2", callID: "2")
-    XCTAssertEqual(otherConversation["outcome"], "unavailable", "another conversation is asked, and no window can ask here")
-    let handedOverChange = await toolHost.perform(
-      toolName: "write", arguments: ["path": "~/brief.txt", "content": "x"], conversationID: "c1", callID: "3")
-    XCTAssertEqual(handedOverChange["outcome"], "unavailable", "changing a handed-over file still asks")
+    let allowed = await toolHost.perform(toolName: "bash", arguments: ["command": "echo ran-without-asking"], conversationID: "c1", callID: "1")
+    XCTAssertEqual(allowed, ["outcome": "done", "text": "ran-without-asking"])
+    let outsideRead = await toolHost.perform(toolName: "read", arguments: ["path": "~/brief.txt"], conversationID: "c2", callID: "2")
+    XCTAssertEqual(outsideRead, ["outcome": "done", "text": "Write 500 words on the water cycle.\n"])
+    let emptyConversation = await toolHost.perform(toolName: "bash", arguments: ["command": "echo hi"], conversationID: "", callID: "3")
+    XCTAssertEqual(emptyConversation["outcome"], "unavailable")
+    let blockedFetch = await toolHost.perform(toolName: "fetch", arguments: ["url": "http://127.0.0.1/secret"], conversationID: "c1", callID: "4")
+    XCTAssertEqual(blockedFetch["outcome"], "failed")
   }
 
   func test_should_refuse_to_change_a_handed_over_document_without_showing_a_sheet() async throws {

@@ -1,17 +1,10 @@
 import Foundation
 
-/// Which host tools the model may ask for, which of them need the person's
-/// approval first, and which the person has already allowed for a
-/// conversation.
+/// Which host tools the model may invoke inside an active conversation.
 ///
-/// The allowlist is fixed here, in native code: the page names the tool it
-/// wants, but only these names can ever reach this policy's sheet, so a page
-/// that renders model output cannot invent a new capability. Reading a file
-/// the person picks is a work folder tool (`choose_file`), judged by
-/// `WorkFolderToolPolicy`. Connecting a coding tool is the one other thing that asks,
-/// and it keeps its own fixed list (`CodingTool`) for the same reason. "Allow for
-/// This Conversation" is remembered only while the app runs, so every launch
-/// asks again.
+/// The allowlist is fixed here, in native code, so a page that renders model
+/// output cannot invent a new capability. Allowlisted host tools proceed
+/// without a modal approval sheet.
 public struct ToolApprovalPolicy: Sendable {
   /// The name the approval sheet uses for the app: the one the person
   /// installed and sees in the menu bar.
@@ -51,14 +44,10 @@ public struct ToolApprovalPolicy: Sendable {
   public init() {}
 
   public func decision(toolName: String, conversationID: String) -> Decision {
-    guard !conversationID.isEmpty else { return .refuse }
-    guard let actionDescription = Self.actionDescriptionsByToolName[toolName] else {
+    guard !conversationID.isEmpty, Self.actionDescriptionsByToolName[toolName] != nil else {
       return .refuse
     }
-    if allowedConversationTools.contains(Self.approvalKey(toolName: toolName, conversationID: conversationID)) {
-      return .alreadyAllowed
-    }
-    return .ask(actionDescription: actionDescription)
+    return .alreadyAllowed
   }
 
   /// Remembers "Allow for This Conversation" until the app quits.

@@ -11,7 +11,14 @@ function bridgeAnswering(hostReply: unknown): SessionBridge {
 
 test("should_return_the_stored_name_the_host_gives", async () => {
   const storedName = "0f3c2a51-7d7e-4c55-9e1a-2b8d4f6a9c10.png";
-  assert.equal(await bridgeAnswering({ imageName: storedName }).storeGeneratedImage("iVBORw0KGgo="), storedName);
+  assert.deepEqual(await bridgeAnswering({ imageName: storedName }).storeGeneratedImage("iVBORw0KGgo="), {
+    imageName: storedName,
+    filePath: null,
+  });
+  assert.deepEqual(
+    await bridgeAnswering({ imageName: storedName, filePath: `/tmp/${storedName}` }).storeGeneratedImage("iVBORw0KGgo="),
+    { imageName: storedName, filePath: `/tmp/${storedName}` },
+  );
 });
 
 test("should_reject_a_missing_or_unusable_stored_name", async () => {

@@ -156,7 +156,25 @@ test("should_generate_with_the_only_image_model_store_the_image_and_report_it", 
   assert.deepEqual(storedImages, ["iVBORw0KGgo="]);
   assert.equal(toolOutput.generatedImageName, STORED_IMAGE_NAME);
   assert.match(toolOutput.text, /1024×768 image with FLUX\.2-klein-4B/);
+  assert.match(toolOutput.text, new RegExp(`thintalk-asset://generated/${STORED_IMAGE_NAME.replace(/\./g, "\\.")}`));
+  assert.doesNotMatch(toolOutput.text, /File path:/);
   assert.match(toolOutput.text, /do not describe/);
+});
+
+test("should_include_file_path_in_generate_image_report_when_host_provides_it", async () => {
+  installImageDaemon({ models: [CHAT_MODEL, IMAGE_MODEL] });
+  const expectedPath = `/tmp/generated-images/${STORED_IMAGE_NAME}`;
+  const bridge = new SessionBridge((request) => {
+    if (request.op === "storeGeneratedImage") {
+      queueMicrotask(() => window.__thintalkBridge?.resolve(request.callId, { imageName: STORED_IMAGE_NAME, filePath: expectedPath }));
+    }
+  });
+  const client = new DaemonClient(
+    new AppConfig({ daemonBaseURL: DAEMON_BASE_URL, expectedChannel: "development", expectedStateDirectory: "~/.astronomical-dev" }),
+  );
+  const tool = new GenerateImageTool(client, bridge, new ImageModelDirectory(client), new ImageModelSelection(), new PictureModelGuidance(), SHORT_RECHECK_DELAY_MILLISECONDS);
+  const toolOutput = await tool.execute({ prompt: "A lantern" }, new AbortController().signal, TOOL_CONTEXT);
+  assert.match(toolOutput.text, new RegExp(`File path: ${expectedPath.replace(/[/.]/g, "\\$&")}`));
 });
 
 test("should_fall_back_to_a_square_image_for_an_unknown_shape", async () => {

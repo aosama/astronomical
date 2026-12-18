@@ -18,6 +18,8 @@ public enum CanvasPageCommand: String, CaseIterable, Sendable {
   case focusComposer
   case openSettings
   case toggleAstro
+  case closeDocumentPane
+  case toggleDocumentPane
 
   /// The script that delivers the command to the page's command router.
   ///

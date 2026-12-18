@@ -3,6 +3,8 @@ import AppKit
 extension NSToolbarItem.Identifier {
   static let thinTalkToggleSidebar = NSToolbarItem.Identifier("ThinTalkToggleSidebar")
   static let thinTalkNewChat = NSToolbarItem.Identifier("ThinTalkNewChat")
+  static let thinTalkToggleCanvas = NSToolbarItem.Identifier("ThinTalkToggleCanvas")
+  static let thinTalkToggleBrowser = NSToolbarItem.Identifier("ThinTalkToggleBrowser")
   static let thinTalkExport = NSToolbarItem.Identifier("ThinTalkExport")
 }
 
@@ -17,7 +19,7 @@ extension NSToolbarItem.Identifier {
 public final class ThinTalkToolbarController: NSObject, NSToolbarDelegate {
   public static let toolbarIdentifier = NSToolbar.Identifier("ThinTalkConversationToolbar")
   private static let itemIdentifiers: [NSToolbarItem.Identifier] = [
-    .thinTalkToggleSidebar, .thinTalkNewChat, .flexibleSpace, .thinTalkExport,
+    .thinTalkToggleSidebar, .thinTalkNewChat, .flexibleSpace, .thinTalkToggleCanvas, .thinTalkToggleBrowser, .thinTalkExport,
   ]
 
   private let conversationActions: ThinTalkConversationActions
@@ -57,6 +59,14 @@ public final class ThinTalkToolbarController: NSObject, NSToolbarDelegate {
       return toolbarButton(
         itemIdentifier, label: "New Chat", symbolName: "square.and.pencil",
         action: #selector(ThinTalkConversationActions.newChat(_:)))
+    case .thinTalkToggleCanvas:
+      return toolbarButton(
+        itemIdentifier, label: "Canvas", symbolName: "doc.text",
+        action: #selector(ThinTalkConversationActions.toggleDocumentPane(_:)))
+    case .thinTalkToggleBrowser:
+      return toolbarButton(
+        itemIdentifier, label: "Browser", symbolName: "globe",
+        action: #selector(ThinTalkConversationActions.toggleBrowserPane(_:)))
     case .thinTalkExport:
       return toolbarButton(
         itemIdentifier, label: "Export", symbolName: "square.and.arrow.up",

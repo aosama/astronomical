@@ -47,6 +47,8 @@ import { AstroLibrary } from "./astro/AstroLibrary";
 import { applyAstroPresentation } from "./astro/AstroPresentation";
 import { PictureModelGuidance } from "./PictureModelGuidance";
 import { ExportLauncher } from "./ExportLauncher";
+import { ExportFormat } from "./export/ExportFormat";
+import type { ExportableCanvasDocument } from "./export/ExportEnvironment";
 import { MessagePicker } from "./MessagePicker";
 import { BriefNotice } from "./BriefNotice";
 import { ModelLoadNotice, isWaitingForFirstWords } from "./ModelLoadNotice";
@@ -58,6 +60,8 @@ import type { CanvasDocument } from "./documents/CanvasDocument";
 import { documentTools } from "./documents/DocumentTools";
 import { DocumentPaneView } from "./documents/DocumentPaneView";
 import { DocumentPaneResizer } from "./documents/DocumentPaneResizer";
+import { browserTools } from "./browser/BrowserTools";
+import { YouTubeTranscriptTool } from "./browser/YouTubeTranscriptTool";
 
 function requireElement<T extends Element>(selector: string): T {
   const element = document.querySelector<T>(selector);
@@ -80,21 +84,46 @@ function wireDocumentCanvas(
   documentStore: DocumentStore,
   renderer: Renderer,
   host: HostChannel,
+  bridge: SessionBridge,
   exportLauncher: ExportLauncher,
   controller: ChatController,
-): DocumentPaneResizer {
+): { resizer: DocumentPaneResizer; activeExportableDocument: () => ExportableCanvasDocument | null } {
   const canvasPaneElement = requireElement<HTMLElement>("#canvas-pane");
   const documentPaneView = new DocumentPaneView({
     container: canvasPaneElement,
     renderer,
     callbacks: {
       onSelectDocument: (documentID) => documentStore.openDocument(documentID),
+      onCreateNew: (kind) => documentStore.createDocument("Untitled document", "", "user", kind, null, "edit"),
+      onChangeKind: (documentID, kind) => documentStore.updateDocument({ documentID, kind, editedBy: "user" }),
+      onDelete: (documentID) => documentStore.deleteDocument(documentID),
+      onRestoreRevision: (documentID, version) => documentStore.restoreRevision(documentID, version),
       onSetMode: (mode) => documentStore.setMode(mode),
       onEditContent: (documentID, content) => documentStore.editDocumentByUser(documentID, content),
       onFlushEdits: () => documentStore.flushEdits(),
       onRename: (documentID, title) => documentStore.renameDocument(documentID, title),
       onCopyMarkdown: (markdown) => host.postAction("copy", "", markdown),
-      onExport: (title, renderedBody) => void exportLauncher.openDocument(title, renderedBody),
+      onRenderArtifact: (content, kind) => bridge.renderArtifact(content, kind),
+      onExport: (title, renderedBody, activeDocument) => {
+        if (activeDocument != null && (activeDocument.kind === "html" || activeDocument.kind === "svg")) {
+          const safeTitle = title.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+          const html =
+            activeDocument.kind === "svg"
+              ? `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${safeTitle}</title></head><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;">${activeDocument.content}</body></html>`
+              : activeDocument.content;
+          void bridge
+            .saveExport({ format: ExportFormat.WEB_PAGE, suggestedName: title, html, base64: null })
+            .then((saveOutcome) => {
+              if (saveOutcome.outcome === "saved") {
+                exportLauncher.announceSaved(saveOutcome.fileName);
+              }
+            })
+            .catch(() => undefined);
+          return;
+        }
+        const kindLabel = activeDocument?.kind === "code" ? "Code" : "Markdown";
+        void exportLauncher.openDocument(title, renderedBody, kindLabel);
+      },
       onOpenExternal: (address) => host.postAction("openExternal", "", address),
       onClose: () => documentStore.closePane(),
     },
@@ -102,23 +131,49 @@ function wireDocumentCanvas(
   const documentsPillButton = requireElement<HTMLButtonElement>("#composer-documents");
   const documentsPillLabel = requireElement<HTMLElement>('[data-testid="composer-documents-label"]');
   documentsPillButton.addEventListener("click", () => documentStore.openLatestDocument());
+  let wasDocumentPaneOpen = false;
   documentStore.subscribe((paneSnapshot) => {
     documentPaneView.render(paneSnapshot);
+    if (paneSnapshot.isOpen && !wasDocumentPaneOpen) {
+      // Hide the native side browser when opening a document so the two share the right slot.
+      void bridge.setBrowserPaneOpen(false).catch(() => undefined);
+    }
+    wasDocumentPaneOpen = paneSnapshot.isOpen;
     const documentCount = paneSnapshot.documents.length;
     documentsPillButton.hidden = documentCount === 0 || paneSnapshot.isOpen;
     if (documentCount > 0) {
       documentsPillLabel.textContent = documentCount === 1 ? "Document" : `${documentCount} documents`;
     }
   });
-  return new DocumentPaneResizer({
+  const resizer = new DocumentPaneResizer({
     paneElement: canvasPaneElement,
     onResizeEnd: (widthPixels) => controller.setDocumentPaneWidth(widthPixels),
   });
+  const activeExportableDocument = (): ExportableCanvasDocument | null => {
+    const snapshot = documentStore.snapshot();
+    const activeDocument = snapshot.activeDocument;
+    if (!snapshot.isOpen || activeDocument === null || activeDocument.kind === "html" || activeDocument.kind === "svg") {
+      return null;
+    }
+    return {
+      title: activeDocument.title,
+      kindLabel: activeDocument.kind === "code" ? "Code" : "Markdown",
+      renderedBody: documentPaneView.exportableBody(activeDocument),
+    };
+  };
+  return { resizer, activeExportableDocument };
 }
 
 /** Wires exporting: the sheet the export script draws in, the message picker
  * and the brief notice that says a file was saved. */
-function wireExport(controller: ChatController, transcript: TranscriptView, bridge: SessionBridge, diagrams: DiagramPipeline, printedPaper: PaperSize): ExportLauncher {
+function wireExport(
+  controller: ChatController,
+  transcript: TranscriptView,
+  bridge: SessionBridge,
+  diagrams: DiagramPipeline,
+  printedPaper: PaperSize,
+  activeCanvasDocument: () => ExportableCanvasDocument | null,
+): ExportLauncher {
   const picker = new MessagePicker(
     {
       appRoot: requireElement<HTMLElement>("#app"),
@@ -139,6 +194,7 @@ function wireExport(controller: ChatController, transcript: TranscriptView, brid
     picker,
     notice: new BriefNotice(requireElement<HTMLElement>("#brief-notice")),
     drawDiagramForPaper: (diagramSource) => diagrams.drawForPaper(diagramSource),
+    activeCanvasDocument,
   });
 }
 
@@ -307,6 +363,8 @@ export function bootChatClient(): AppShell {
         new GenerateImageTool(client, bridge, imageModelDirectory, imageModelSelection, pictureModelGuidance),
         new SearchConversationsTool(bridge),
         ...documentTools(documentStore),
+        ...browserTools(bridge),
+        new YouTubeTranscriptTool(bridge),
         ...workFolderTools(bridge, new ImageDescriber(client)),
       ]))],
       (imageName) => bridge.loadGeneratedImage(imageName),
@@ -338,8 +396,10 @@ export function bootChatClient(): AppShell {
     });
     transcript.showSpeech(speech.state, latestIsGenerating);
   });
-  const exportLauncher = wireExport(controller, transcript, bridge, diagrams, config.printedPaper);
-  const documentPaneResizer = wireDocumentCanvas(documentStore, renderer, host, exportLauncher, controller);
+  let readActiveCanvasDocument: () => ExportableCanvasDocument | null = () => null;
+  const exportLauncher = wireExport(controller, transcript, bridge, diagrams, config.printedPaper, () => readActiveCanvasDocument());
+  const { resizer: documentPaneResizer, activeExportableDocument } = wireDocumentCanvas(documentStore, renderer, host, bridge, exportLauncher, controller);
+  readActiveCanvasDocument = activeExportableDocument;
   const shell = new AppShell({ controller, transcript, composer, sidebar, host, sidebarResizer, documentPaneResizer });
   shell.start();
   let shownConversationID: string | null = null;
@@ -384,7 +444,17 @@ export function bootChatClient(): AppShell {
   const askGroundControl = wireGroundControl(controller, astro, composerField);
   wireSidebarCorner(requireElement<HTMLElement>("#sidebar"), astro, host, openModelsPage, askGroundControl);
   new HostCommandRouter(
-    hostCommandHandlers({ controller, transcript, composerField, host, windowChrome, astro, exportLauncher }),
+    hostCommandHandlers({
+      controller,
+      transcript,
+      composerField,
+      host,
+      windowChrome,
+      astro,
+      exportLauncher,
+      closeDocumentPane: () => documentStore.closePane(),
+      toggleDocumentPane: () => documentStore.togglePane(),
+    }),
   ).install(window);
   refreshOnReturnToWindow(window, document, () => {
     void controller.refreshInstalledModels();

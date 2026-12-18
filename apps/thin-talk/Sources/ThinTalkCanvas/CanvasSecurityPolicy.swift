@@ -9,6 +9,10 @@ import Foundation
 public enum CanvasSecurityPolicy {
   /// Private scheme for every asset the canvas loads.
   public static let shellScheme = "thintalk-asset"
+  /// Private scheme for sandboxed HTML/SVG artifacts inside the canvas iframe.
+  public static let artifactScheme = "thintalk-artifact"
+  /// Host serving sandboxed artifacts, addressed by opaque UUID token.
+  public static let artifactHost = "render"
   /// Host serving the canvas shell: its own HTML, CSS, JavaScript, and fonts.
   public static let shellHost = "shell"
   /// Host serving files the application registered, addressed by opaque token.
@@ -70,6 +74,19 @@ public enum CanvasSecurityPolicy {
   public static func attachmentToken(from url: URL) -> String? {
     guard url.scheme?.lowercased() == shellScheme else { return nil }
     guard url.host?.lowercased() == attachmentHost else { return nil }
+    let token = url.path.hasPrefix("/") ? String(url.path.dropFirst()) : url.path
+    return token.isEmpty ? nil : token
+  }
+
+  /// Whether a URL points to a sandboxed HTML/SVG artifact served by `ArtifactSchemeHandler`.
+  public static func isArtifactURL(_ url: URL) -> Bool {
+    artifactToken(from: url) != nil
+  }
+
+  /// The opaque token of an artifact URL, or nil when the URL is not one.
+  public static func artifactToken(from url: URL) -> String? {
+    guard url.scheme?.lowercased() == artifactScheme else { return nil }
+    guard url.host?.lowercased() == artifactHost else { return nil }
     let token = url.path.hasPrefix("/") ? String(url.path.dropFirst()) : url.path
     return token.isEmpty ? nil : token
   }
