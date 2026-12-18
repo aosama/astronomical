@@ -1,3 +1,5 @@
+import { ConversationSearch } from "./ConversationSearch";
+import type { SidebarSearchMatch, SidebarSearchState } from "./SidebarSearch";
 import { SessionSummary } from "./SessionSummary";
 
 const UNTITLED_SESSION_LABEL = "New chat";
@@ -14,32 +16,40 @@ const UNTITLED_SESSION_LABEL = "New chat";
 export class SidebarView {
   private readonly newChatButton: HTMLButtonElement;
   private readonly sessionList: HTMLElement;
-  private readonly onSelect: (id: string) => void;
+  private readonly searchInput: HTMLInputElement | null;
+  private readonly onSelect: (id: string, messageID?: string | null) => void;
   private readonly onNewChat: () => void;
   private readonly onConversationMenu: (id: string) => void;
   private readonly onRename: (id: string, title: string) => void;
+  private readonly onSearchQuery: ((query: string) => void) | null;
   private renameField: HTMLInputElement | null = null;
   private renamingSessionID: string | null = null;
   /** Set while the list is rebuilt: moving the rename field to its new row
    * can blur it, and that blur is not the user leaving the field. */
   private isRendering = false;
   private latestState: { sessions: readonly SessionSummary[]; activeSessionID: string | null } = { sessions: [], activeSessionID: null };
+  private searchState: SidebarSearchState | null = null;
 
   public constructor(init: {
     newChatButton: HTMLButtonElement;
     sessionList: HTMLElement;
-    onSelect: (id: string) => void;
+    searchInput?: HTMLInputElement | null;
+    onSelect: (id: string, messageID?: string | null) => void;
     onNewChat: () => void;
     onConversationMenu: (id: string) => void;
     onRename: (id: string, title: string) => void;
+    onSearchQuery?: (query: string) => void;
   }) {
     this.newChatButton = init.newChatButton;
     this.sessionList = init.sessionList;
+    this.searchInput = init.searchInput ?? null;
     this.onSelect = init.onSelect;
     this.onNewChat = init.onNewChat;
     this.onConversationMenu = init.onConversationMenu;
     this.onRename = init.onRename;
+    this.onSearchQuery = init.onSearchQuery ?? null;
     this.newChatButton.addEventListener("click", () => this.onNewChat());
+    this.wireSearchInput();
     this.sessionList.addEventListener("click", (event) => {
       const id = SidebarView.sessionIDAt(event.target);
       if (id == null || id === this.renamingSessionID) {
@@ -51,7 +61,9 @@ export class SidebarView {
         this.onConversationMenu(id);
         return;
       }
-      this.onSelect(id);
+      const matchButton = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-message-id]") : null;
+      const targetMessageID = matchButton?.dataset.messageId ?? null;
+      this.onSelect(id, targetMessageID);
     });
     this.sessionList.addEventListener("contextmenu", (event) => {
       const id = SidebarView.sessionIDAt(event.target);
@@ -67,6 +79,10 @@ export class SidebarView {
 
   public render(state: { sessions: readonly SessionSummary[]; activeSessionID: string | null }): void {
     this.latestState = state;
+    if (this.searchState !== null) {
+      this.renderSearchMatches(this.searchState);
+      return;
+    }
     if (this.renamingSessionID != null && !state.sessions.some((session) => session.id === this.renamingSessionID)) {
       this.endRename();
     }
@@ -84,6 +100,72 @@ export class SidebarView {
       this.sessionList.appendChild(item);
     });
     this.renameField?.focus();
+    this.isRendering = false;
+  }
+
+  /** Shows filtered conversation matches, or restores the full list for null. */
+  public renderSearchResults(searchState: SidebarSearchState | null): void {
+    this.searchState = searchState;
+    if (searchState === null) {
+      this.render(this.latestState);
+      return;
+    }
+    this.renderSearchMatches(searchState);
+  }
+
+  /** Focuses and selects the sidebar search box for ⌘K. */
+  public focusSearch(): void {
+    this.searchInput?.focus();
+    this.searchInput?.select();
+  }
+
+  private wireSearchInput(): void {
+    if (this.searchInput === null || this.onSearchQuery === null) {
+      return;
+    }
+    const searchInput = this.searchInput;
+    const onSearchQuery = this.onSearchQuery;
+    const syncHasQuery = (): void => {
+      searchInput.parentElement?.classList.toggle("sidebar__search--has-query", searchInput.value.length > 0);
+    };
+    searchInput.addEventListener("input", () => {
+      syncHasQuery();
+      onSearchQuery(searchInput.value);
+    });
+    searchInput.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") {
+        return;
+      }
+      event.preventDefault();
+      if (searchInput.value.length > 0) {
+        searchInput.value = "";
+        syncHasQuery();
+        onSearchQuery("");
+      } else {
+        searchInput.blur();
+      }
+    });
+  }
+
+  private renderSearchMatches(searchState: SidebarSearchState): void {
+    this.isRendering = true;
+    this.sessionList.textContent = "";
+    if (searchState.matches.length === 0) {
+      const emptyItem = document.createElement("li");
+      emptyItem.className = "sidebar__search-empty";
+      emptyItem.dataset.testid = "sidebar-search-empty";
+      emptyItem.textContent = searchState.isSearching ? "Searching…" : `No conversations match “${searchState.query}”.`;
+      this.sessionList.appendChild(emptyItem);
+      this.isRendering = false;
+      return;
+    }
+    for (const match of searchState.matches) {
+      const item = document.createElement("li");
+      item.setAttribute("role", "none");
+      item.className = "sidebar__session-row";
+      item.appendChild(SidebarView.searchMatchButton(match, searchState.query, match.id === this.latestState.activeSessionID));
+      this.sessionList.appendChild(item);
+    }
     this.isRendering = false;
   }
 
@@ -199,5 +281,45 @@ export class SidebarView {
     title.textContent = displayedTitle;
     button.appendChild(title);
     return button;
+  }
+
+  private static searchMatchButton(match: SidebarSearchMatch, query: string, isActive: boolean): HTMLButtonElement {
+    const displayedTitle = match.title.length > 0 ? match.title : UNTITLED_SESSION_LABEL;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "sidebar__session-item sidebar__session-item--match";
+    button.dataset.testid = "session-search-match";
+    button.dataset.sessionId = match.id;
+    if (match.messageID != null) {
+      button.dataset.messageId = match.messageID;
+    }
+    button.title = displayedTitle;
+    if (isActive) {
+      button.classList.add("sidebar__session-item--active");
+      button.setAttribute("aria-current", "true");
+    }
+    const title = document.createElement("span");
+    title.className = "sidebar__session-title";
+    SidebarView.appendHighlightedText(title, displayedTitle, query);
+    button.appendChild(title);
+    if (match.snippet != null && match.snippet !== displayedTitle) {
+      const snippet = document.createElement("span");
+      snippet.className = "sidebar__session-snippet";
+      SidebarView.appendHighlightedText(snippet, match.snippet, query);
+      button.appendChild(snippet);
+    }
+    return button;
+  }
+
+  private static appendHighlightedText(container: HTMLElement, text: string, query: string): void {
+    const parts = ConversationSearch.highlightParts(text, query);
+    if (parts === null) {
+      container.textContent = text;
+      return;
+    }
+    const mark = document.createElement("mark");
+    mark.className = "sidebar__match-mark";
+    mark.textContent = parts.match;
+    container.append(parts.before, mark, parts.after);
   }
 }

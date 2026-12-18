@@ -18,11 +18,14 @@ import { Renderer } from "./Renderer";
 import { TranscriptView } from "./TranscriptView";
 import { ComposerView } from "./ComposerView";
 import { SidebarView } from "./SidebarView";
+import { SidebarSearch } from "./SidebarSearch";
 import { SidebarResizer } from "./SidebarResizer";
 import { runConversationMenu } from "./ConversationMenuFlow";
 import { ChatController } from "./ChatController";
 import { AppShell } from "./AppShell";
+import { ChatMessage } from "./ChatMessage";
 import { ChatRole } from "./ChatRole";
+import { SessionDocument } from "./SessionDocument";
 import { CommunityInviteCard, replyJustFinished } from "./CommunityInviteCard";
 import { DISCORD_INVITE_URL, HELP_URL } from "./ProjectLinks";
 import { SidebarCornerMenu } from "./SidebarCornerMenu";
@@ -339,13 +342,40 @@ export function bootChatClient(): AppShell {
     },
   });
 
+  let sidebarSearch: SidebarSearch | null = null;
   const sidebar = new SidebarView({
     newChatButton: requireElement<HTMLButtonElement>('[data-testid="sidebar-new-chat"]'),
     sessionList: requireElement<HTMLElement>("#session-list"),
-    onSelect: (id) => void controller.openSession(id),
+    searchInput: document.querySelector<HTMLInputElement>("#sidebar-search"),
+    onSelect: (id, messageID) => {
+      void controller.openSession(id).then(() => {
+        if (messageID != null) {
+          transcript.scrollToMessage(messageID);
+        }
+      });
+    },
     onNewChat: () => void controller.newChat(),
     onConversationMenu: (id) => void runConversationMenu(id, { bridge, sidebar, controller, exportLauncher }),
     onRename: (id, title) => void controller.renameSession(id, title),
+    onSearchQuery: (query) => sidebarSearch?.updateQuery(query),
+  });
+  sidebarSearch = new SidebarSearch({
+    listSessions: () => store.listSessions(),
+    loadSession: (id) => bridge.load(id),
+    currentSession: () => currentTranscriptSession(store, transcript),
+    onResults: (searchState) => sidebar.renderSearchResults(searchState),
+  });
+  window.addEventListener("keydown", (event) => {
+    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || event.shiftKey || event.altKey) {
+      return;
+    }
+    const settingsOpen = !requireElement<HTMLElement>("#settings").hidden;
+    const getStartedOpen = !requireElement<HTMLElement>("#get-started").hidden;
+    if (settingsOpen || getStartedOpen) {
+      return;
+    }
+    event.preventDefault();
+    sidebar.focusSearch();
   });
 
   const sidebarResizer = new SidebarResizer({
@@ -541,6 +571,23 @@ function wireGroundControl(controller: ChatController, astro: AstroCompanion, co
     composerField.focus();
   };
   return () => void openHelperConversation();
+}
+
+function currentTranscriptSession(store: SessionStore, transcript: TranscriptView): SessionDocument | null {
+  const activeID = store.activeSessionID();
+  if (activeID == null) {
+    return null;
+  }
+  const activeSummary = store.listSessions().find((session) => session.id === activeID);
+  return new SessionDocument({
+    id: activeID,
+    title: activeSummary?.title ?? "",
+    createdAt: "",
+    updatedAt: activeSummary?.updatedAt ?? "",
+    messages: transcript.latestMessages().map((message) => new ChatMessage({
+      id: message.id, role: message.role, content: message.markdown, reasoning: message.reasoning,
+    })),
+  });
 }
 
 function wireSidebarCorner(sidebar: HTMLElement, astro: AstroCompanion, host: HostChannel, openModelsPage: () => void, askGroundControl: () => void): void {

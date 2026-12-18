@@ -72,6 +72,92 @@
   opacity: 0.45;
 }
 
+.sidebar__search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin: 0 10px 6px;
+}
+
+.sidebar__search-icon {
+  position: absolute;
+  left: 9px;
+  width: 14px;
+  height: 14px;
+  color: var(--ink-2);
+  pointer-events: none;
+}
+
+.sidebar__search-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 32px;
+  padding: 0 38px 0 30px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--sunk);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  outline: none;
+}
+
+.sidebar__search-input::placeholder {
+  color: var(--ink-2);
+}
+
+.sidebar__search-input:focus {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.sidebar__search-shortcut {
+  position: absolute;
+  right: 8px;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--ink-2);
+  font: 500 11px/1.3 -apple-system, system-ui, sans-serif;
+  pointer-events: none;
+}
+
+.sidebar__search:focus-within .sidebar__search-shortcut,
+.sidebar__search--has-query .sidebar__search-shortcut {
+  display: none;
+}
+
+.sidebar__search-empty {
+  padding: 14px 12px;
+  color: var(--ink-2);
+  font-size: 14px;
+  text-align: center;
+}
+
+.sidebar__session-item--match {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  white-space: normal;
+}
+
+.sidebar__session-snippet {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--ink-2);
+}
+
+.sidebar__match-mark {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-radius: 3px;
+  padding: 0 1px;
+}
+
 #session-list {
   flex: 1 1 auto;
   min-height: 0;
