@@ -4,8 +4,10 @@ export enum SpeakPhase {
   RESTING = "resting",
   /** "Preparing…": the first piece is on its way; a click cancels. */
   PREPARING = "preparing",
-  /** "Stop": the reply is being read aloud; a click stops it. */
+  /** "Stop": the reply is being read aloud; a click pauses it. */
   PLAYING = "playing",
+  /** "Resume": reading is paused in memory; a click continues where it stopped. */
+  PAUSED = "paused",
   /** "Get a voice…": no voice model is installed; a click opens Models. */
   NO_VOICE = "noVoice",
   /** "Busy, try again": the engine is answering something else. */

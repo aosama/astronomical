@@ -57,7 +57,7 @@ test("should_speak_a_finished_answer_and_rest_again_when_it_ends", async () => {
   assert.equal(speakButton()?.textContent, "Speak");
 
   speakButton()?.dispatchEvent(new window.Event("click", { bubbles: true }));
-  await waitFor(() => speakButton()?.textContent === "Stop", "the reply to start sounding");
+  await waitFor(() => speakButton()?.textContent === "Pause", "the reply to start sounding");
   const spoken = JSON.parse(speechRequests(journey)[0]) as Record<string, unknown>;
   assert.match(String(spoken["input"]), /Hello from the fake daemon\./);
   assert.equal(spoken["model"], undefined, "the daemon picks the voice model");
@@ -68,15 +68,22 @@ test("should_speak_a_finished_answer_and_rest_again_when_it_ends", async () => {
   await waitFor(() => speakButton()?.textContent === "Speak", "the button to rest when the reply ends");
 }, { timeout: 30_000 });
 
-test("should_stop_the_sound_when_the_button_is_pressed_again", async () => {
+test("should_pause_resume_and_stop_the_sound_cleanly", async () => {
   bootJourney();
   installFakeAudio();
   await waitUntilReady();
   await askAndWaitForAnswer("Summarize the prologue.");
   speakButton()?.dispatchEvent(new window.Event("click", { bubbles: true }));
-  await waitFor(() => speakButton()?.textContent === "Stop", "the reply to start sounding");
+  await waitFor(() => speakButton()?.textContent === "Pause", "the reply to start sounding");
   speakButton()?.dispatchEvent(new window.Event("click", { bubbles: true }));
-  await waitFor(() => speakButton()?.textContent === "Speak", "Stop to end the reading");
+  await waitFor(() => speakButton()?.textContent === "Resume", "second press pauses");
+  assert.ok(FakeAudioContext.sources.every((source) => !source.stopped), "pause keeps buffered sources");
+  speakButton()?.dispatchEvent(new window.Event("click", { bubbles: true }));
+  await waitFor(() => speakButton()?.textContent === "Pause", "third press resumes");
+  const stopButton = document.querySelector<HTMLButtonElement>('#transcript button[data-action="stop-speak-answer"]');
+  assert.ok(stopButton !== null, "inline Stop button shows while playing");
+  stopButton!.dispatchEvent(new window.Event("click", { bubbles: true }));
+  await waitFor(() => speakButton()?.textContent === "Speak", "Stop ends the reading");
   assert.ok(FakeAudioContext.sources.every((source) => source.stopped), "every scheduled piece was stopped");
 }, { timeout: 30_000 });
 
@@ -86,7 +93,7 @@ test("should_end_the_reading_when_a_new_question_is_sent", async () => {
   await waitUntilReady();
   await askAndWaitForAnswer("Summarize the prologue.");
   speakButton()?.dispatchEvent(new window.Event("click", { bubbles: true }));
-  await waitFor(() => speakButton()?.textContent === "Stop", "the reply to start sounding");
+  await waitFor(() => speakButton()?.textContent === "Pause", "the reply to start sounding");
   sendUserMessage("And the epilogue?");
   await waitFor(() => FakeAudioContext.sources.every((source) => source.stopped), "the sound to stop at the send");
   await waitFor(() => document.querySelectorAll('#transcript button[data-action="speak-answer"]').length === 2, "the second answer to arrive");

@@ -381,6 +381,12 @@
   flex-shrink: 0;
 }
 
+.canvas-pane__icon-btn[data-speak-phase="playing"],
+.canvas-pane__icon-btn[data-speak-phase="paused"],
+.canvas-pane__icon-btn[data-speak-phase="preparing"] {
+  color: var(--accent-text, var(--accent));
+}
+
 .canvas-pane__menu-anchor {
   position: relative;
   display: inline-flex;

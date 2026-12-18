@@ -53,8 +53,10 @@ import { MessagePicker } from "./MessagePicker";
 import { BriefNotice } from "./BriefNotice";
 import { ModelLoadNotice, isWaitingForFirstWords } from "./ModelLoadNotice";
 import { SpeechClient } from "./speech/SpeechClient";
+import { SelectionSpeakMenu } from "./speech/SelectionSpeakMenu";
 import { SpeechAudioOutput, createWebAudioContext } from "./speech/SpeechAudioOutput";
 import { SpeechController } from "./speech/SpeechController";
+import type { SpeechState } from "./speech/SpeechState";
 import { DocumentStore } from "./documents/DocumentStore";
 import type { CanvasDocument } from "./documents/CanvasDocument";
 import { documentTools } from "./documents/DocumentTools";
@@ -88,10 +90,12 @@ function wireDocumentCanvas(
   bridge: SessionBridge,
   exportLauncher: ExportLauncher,
   controller: ChatController,
+  onSpeakDocument: (document: CanvasDocument) => void,
 ): {
   resizer: DocumentPaneResizer;
   activeExportableDocument: () => ExportableCanvasDocument | null;
   exportableBodyFor: (targetDocument: CanvasDocument) => HTMLElement;
+  showSpeechState: (speechState: SpeechState, isGenerating: boolean) => void;
 } {
   const canvasPaneElement = requireElement<HTMLElement>("#canvas-pane");
   const documentPaneView = new DocumentPaneView({
@@ -108,6 +112,7 @@ function wireDocumentCanvas(
       onFlushEdits: () => documentStore.flushEdits(),
       onRename: (documentID, title) => documentStore.renameDocument(documentID, title),
       onCopyMarkdown: (markdown) => host.postAction("copy", "", markdown),
+      onSpeak: onSpeakDocument,
       onRenderArtifact: (content, kind) => bridge.renderArtifact(content, kind),
       onExport: (title, renderedBody, activeDocument) => {
         if (activeDocument != null && (activeDocument.kind === "html" || activeDocument.kind === "svg")) {
@@ -170,6 +175,7 @@ function wireDocumentCanvas(
     resizer,
     activeExportableDocument,
     exportableBodyFor: (targetDocument) => documentPaneView.exportableBody(targetDocument),
+    showSpeechState: (speechState: SpeechState, isGenerating: boolean) => documentPaneView.showSpeechState(speechState, isGenerating),
   };
 }
 
@@ -268,6 +274,10 @@ export function bootChatClient(): AppShell {
         if (spokenReply !== undefined) {
           speech.press(spokenReply.id, spokenReply.markdown);
         }
+        return;
+      }
+      if (action.kind === "stopSpeakAnswer") {
+        speech.stop();
         return;
       }
       if (action.kind === "exportAnswer") {
@@ -419,7 +429,12 @@ export function bootChatClient(): AppShell {
   // since the engine is busy; the controller decides when the conversation
   // moving on ends a reading.
   let latestIsGenerating = false;
-  speech.subscribe((speechState) => transcript.showSpeech(speechState, latestIsGenerating));
+  let syncDocumentSpeech: (speechState: SpeechState, isGenerating: boolean) => void = () => undefined;
+  speech.subscribe((speechState) => {
+    transcript.showSpeech(speechState, latestIsGenerating);
+    syncDocumentSpeech(speechState, latestIsGenerating);
+  });
+  new SelectionSpeakMenu(requireElement<HTMLElement>("#transcript"), (selectedText) => speech.speakSelection(selectedText));
   controller.subscribe((publishedState) => {
     latestIsGenerating = publishedState.composer.isStreaming;
     speech.followConversation({
@@ -428,12 +443,15 @@ export function bootChatClient(): AppShell {
       shownMessageIDs: new Set(publishedState.transcript.messages.map((message) => message.id)),
     });
     transcript.showSpeech(speech.state, latestIsGenerating);
+    syncDocumentSpeech(speech.state, latestIsGenerating);
   });
   let readActiveCanvasDocument: () => ExportableCanvasDocument | null = () => null;
   const exportLauncher = wireExport(controller, transcript, bridge, diagrams, config.printedPaper, () => readActiveCanvasDocument(), briefNotice);
-  const { resizer: documentPaneResizer, activeExportableDocument, exportableBodyFor } = wireDocumentCanvas(
+  const { resizer: documentPaneResizer, activeExportableDocument, exportableBodyFor, showSpeechState } = wireDocumentCanvas(
     documentStore, renderer, host, bridge, exportLauncher, controller,
+    (activeDocument) => speech.speakDocument(activeDocument.id, activeDocument.content),
   );
+  syncDocumentSpeech = showSpeechState;
   readActiveCanvasDocument = activeExportableDocument;
   readSavedPaperPreset = () => controller.exportChoices?.paperSize;
   buildDocumentPrintRequest = (targetDocument, paperSize) => {

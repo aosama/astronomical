@@ -557,9 +557,42 @@
 }
 
 .message__action--speak[data-speak-phase="playing"],
+.message__action--speak[data-speak-phase="paused"],
 .message__action--speak[data-speak-phase="preparing"] {
+  position: relative;
+  overflow: hidden;
   color: var(--accent-text, var(--accent));
   border-color: var(--line);
+}
+
+.message__action--speak[data-speak-phase="playing"]::after,
+.message__action--speak[data-speak-phase="paused"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: var(--speak-progress, 0%);
+  background: var(--accent);
+  transition: width 180ms ease-out;
+}
+
+.selection-speak-menu {
+  position: fixed;
+  z-index: 50;
+  padding: 6px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--ink);
+  font: 500 13.5px/1.2 -apple-system, system-ui, sans-serif;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 24%);
+  cursor: pointer;
+}
+
+.selection-speak-menu:hover {
+  border-color: var(--accent);
+  color: var(--accent-text, var(--accent));
 }
 
 .message__action--speak[data-speak-phase="busy"],

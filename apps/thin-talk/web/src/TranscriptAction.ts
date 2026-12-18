@@ -6,6 +6,7 @@ export type TranscriptActionKind =
   | "copyImage"
   | "exportAnswer"
   | "speakAnswer"
+  | "stopSpeakAnswer"
   | "openDocument";
 
 /**

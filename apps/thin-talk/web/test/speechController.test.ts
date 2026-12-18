@@ -8,14 +8,17 @@ import { SpeechFetchFailure } from "../src/speech/SpeechFetchFailure";
 import { SpeechFetchFailureKind } from "../src/speech/SpeechFetchFailureKind";
 import type { SpeechPieceRequest } from "../src/speech/SpeechClient";
 import type { SpeechAudioCallbacks, SpeechAudioOutput } from "../src/speech/SpeechAudioOutput";
-import { VOICE_PREVIEW_MESSAGE_ID, VOICE_PREVIEW_TEXT } from "../src/speech/SpeechController";
+import { SELECTION_SPEAK_MESSAGE_ID, VOICE_PREVIEW_MESSAGE_ID, VOICE_PREVIEW_TEXT, documentSpeakMessageID } from "../src/speech/SpeechController";
 import { VoiceChoice } from "../src/speech/VoiceChoice";
 
 class FakeOutput {
   public readonly enqueued: ArrayBuffer[] = [];
   public completed = 0;
   public silenced = 0;
+  public paused = 0;
+  public resumed = 0;
   public onFirstSound: () => void = () => undefined;
+  public onPieceStarted: (pieceIndex: number) => void = () => undefined;
   public onFinished: () => void = () => undefined;
   public onFailed: () => void = () => undefined;
   public wakeThrows = false;
@@ -24,11 +27,14 @@ class FakeOutput {
       throw new Error("no Web Audio");
     }
     this.onFirstSound = callbacks.onFirstSound;
+    this.onPieceStarted = callbacks.onPieceStarted ?? (() => undefined);
     this.onFinished = callbacks.onFinished;
     this.onFailed = callbacks.onFailed;
   }
   public enqueue(bytes: ArrayBuffer): void { this.enqueued.push(bytes); }
   public markComplete(): void { this.completed += 1; }
+  public pause(): void { this.paused += 1; }
+  public resume(): void { this.resumed += 1; }
   public silence(): void { this.silenced += 1; }
 }
 
@@ -73,14 +79,20 @@ test("should_use_one_seed_for_every_piece_of_a_reply", async () => {
   assert.ok(seeds.every((seed) => seed === seeds[0]));
 });
 
-test("should_stop_when_the_playing_reply_is_pressed_again", async () => {
-  const { controller, output } = build(async () => new ArrayBuffer(4));
+test("should_pause_and_resume_when_the_playing_reply_is_pressed_again_without_refetching", async () => {
+  let fetches = 0;
+  const { controller, output } = build(async () => { fetches += 1; return new ArrayBuffer(4); });
   controller.press("m1", REPLY);
   await settle();
+  const fetchesBeforePause = fetches;
   output.onFirstSound();
   controller.press("m1", REPLY);
-  assert.equal(controller.state.phase, SpeakPhase.RESTING);
-  assert.ok(output.silenced >= 1);
+  assert.equal(controller.state.phase, SpeakPhase.PAUSED);
+  assert.equal(output.paused, 1);
+  controller.press("m1", REPLY);
+  assert.equal(controller.state.phase, SpeakPhase.PLAYING);
+  assert.equal(output.resumed, 1);
+  assert.equal(fetches, fetchesBeforePause, "resuming must not re-fetch audio");
 });
 
 test("should_move_the_reading_to_another_reply_when_its_button_is_pressed", async () => {
@@ -89,7 +101,7 @@ test("should_move_the_reading_to_another_reply_when_its_button_is_pressed", asyn
   await settle();
   output.onFirstSound();
   controller.press("m2", REPLY);
-  assert.deepEqual(controller.state, { messageID: "m2", phase: SpeakPhase.PREPARING });
+  assert.deepEqual(controller.state, { messageID: "m2", phase: SpeakPhase.PREPARING, currentPieceIndex: 0, pieceCount: 1 });
 });
 
 test("should_offer_a_voice_when_none_is_installed_and_open_models_on_the_next_press", async () => {
@@ -347,4 +359,37 @@ test("should_not_clear_the_saved_voice_when_a_preview_is_refused", async () => {
   await settle();
   assert.equal(unavailableCount, 0);
   assert.equal(output.enqueued.length, 1);
+});
+
+test("should_ignore_pause_while_preparing_and_resume_after_finish_and_track_progress", async () => {
+  const longReply = Array(30).fill("The quality of mercy is not strained, it droppeth as the gentle rain.").join(" ");
+  const { controller, output } = build(async () => new ArrayBuffer(2));
+  controller.press("m1", longReply);
+  controller.pause();
+  assert.equal(controller.state.phase, SpeakPhase.PREPARING, "pausing while preparing does nothing harmful");
+  await settle();
+  output.onFirstSound();
+  assert.ok((controller.state.pieceCount ?? 0) > 1);
+  output.onPieceStarted(1);
+  assert.equal(controller.state.currentPieceIndex, 1);
+  output.onFinished();
+  controller.resume();
+  assert.equal(controller.state.phase, SpeakPhase.RESTING, "resuming after completion is a safe no-op");
+});
+
+test("should_speak_a_selection_and_a_canvas_document_without_stopping_for_missing_reply_ids", async () => {
+  const { controller, output } = build(async () => new ArrayBuffer(2));
+  controller.followConversation(conversation({}));
+  controller.speakSelection("Highlighted quote.");
+  assert.equal(controller.state.messageID, SELECTION_SPEAK_MESSAGE_ID);
+  await settle();
+  output.onFirstSound();
+  controller.followConversation(conversation({ shownMessageIDs: new Set(["other"]) }));
+  assert.equal(controller.state.phase, SpeakPhase.PLAYING);
+  controller.speakDocument("doc-1", "Document body to read aloud.");
+  assert.equal(controller.state.messageID, documentSpeakMessageID("doc-1"));
+  await settle();
+  output.onFirstSound();
+  controller.followConversation(conversation({ shownMessageIDs: new Set(["other"]) }));
+  assert.equal(controller.state.phase, SpeakPhase.PLAYING);
 });
