@@ -6,47 +6,324 @@
 <meta name="robots" content="noindex">
 <title>Social card: the memory ladder</title>
 <!-- The source of site/assets/social-memory-ladder.png, the home page's and field note
-     R-002's share image. Render it at 1200 by 675 with a hidden browser after
-     copying in the release speed ledger's figures (the sparkle-release
-     skill, step 2a.7); never type a figure that is not in the ledger. -->
+     R-002's share image. Render it at 1200 by 675 over HTTP from the repository root
+     with a hidden browser after copying in the release speed ledger's figures (the
+     sparkle-release skill, step 2a.7); never type a figure that is not in the ledger.
+     Top-left (74px) and bottom (76px) safe margins keep X/Twitter's composer dismiss
+     button and bottom-left link title pill completely clear of all text and cards. -->
 <style>
-  body { margin: 0; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #fcfbf8; }
   .card {
-    width: 1200px; height: 675px; box-sizing: border-box;
-    display: flex; flex-direction: column; gap: 36px;
-    padding: 56px 64px 44px;
-    background: #181817; color: #f1efe9;
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+    width: 1200px;
+    height: 675px;
+    padding: 46px 48px 76px 86px;
+    display: grid;
+    grid-template-columns: 516px minmax(0, 1fr);
+    column-gap: 28px;
+    align-items: stretch;
+    overflow: hidden;
+    background:
+      radial-gradient(ellipse 62% 55% at 14% 10%, rgba(212, 196, 255, 0.72), transparent 68%),
+      radial-gradient(ellipse 56% 52% at 88% 14%, rgba(255, 221, 182, 0.78), transparent 70%),
+      radial-gradient(ellipse 60% 55% at 58% 88%, rgba(205, 232, 255, 0.72), transparent 72%),
+      linear-gradient(180deg, #ffffff 0%, #faf8f3 100%);
+    color: #17161b;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
   }
-  .headline { margin: 0; font-size: 54px; line-height: 1.08; font-weight: 700; letter-spacing: -0.025em; }
-  .accent { color: #a68cff; }
-  .rows { display: flex; flex-direction: column; gap: 14px; flex-grow: 1; }
-  .row { display: grid; grid-template-columns: 190px minmax(0, 1fr) 110px; column-gap: 24px; align-items: center; }
-  .limit { font-size: 28px; font-weight: 700; }
-  .track { height: 30px; border-radius: 8px; background: #2d2c29; overflow: hidden; }
-  .track i { display: block; height: 100%; border-radius: 8px; background: #6f6b63; }
-  .speed { font-size: 34px; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
-  .hero .limit, .hero .speed { color: #a68cff; }
-  .hero .track i { background: #a68cff; }
-  .foot { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; padding-top: 20px; border-top: 1px solid #3a3935; }
-  .foot p { margin: 0; max-width: 840px; color: #b9b5ac; font-size: 17px; line-height: 1.45; }
-  .brand { font-size: 24px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; }
+
+  .ladder-column {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .brand-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .brand-name {
+    font-size: 23px;
+    font-weight: 750;
+    letter-spacing: -0.02em;
+    color: #17161b;
+  }
+
+  .brand-pill {
+    margin-left: 4px;
+    padding: 4px 11px;
+    border-radius: 999px;
+    background: #e3f7ef;
+    border: 1px solid rgba(15, 123, 85, 0.22);
+    color: #0f7b55;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+  }
+
+  .headline-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .headline {
+    margin: 0;
+    font-size: 40px;
+    line-height: 1.06;
+    font-weight: 780;
+    letter-spacing: -0.035em;
+    color: #17161b;
+  }
+
+  .headline-accent {
+    background: linear-gradient(94deg, #6236c9 0%, #1d5fd6 58%, #0f7b55 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .subdeck {
+    margin: 6px 0 0;
+    font-size: 17px;
+    line-height: 1.38;
+    font-weight: 500;
+    color: #3c3a47;
+  }
+
+  .ladder-box {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    padding: 18px 22px 15px;
+    border-radius: 20px;
+    background: rgba(255, 255, 255, 0.94);
+    border: 1px solid rgba(98, 54, 201, 0.18);
+    box-shadow:
+      0 20px 44px -18px rgba(34, 24, 68, 0.16),
+      0 4px 12px -4px rgba(23, 22, 27, 0.06);
+  }
+
+  .ladder-kicker {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: #656176;
+  }
+
+  .rows {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .row {
+    display: grid;
+    grid-template-columns: 74px minmax(0, 1fr) 98px;
+    column-gap: 14px;
+    align-items: center;
+  }
+
+  .limit {
+    font-size: 22px;
+    font-weight: 760;
+    letter-spacing: -0.02em;
+    color: #17161b;
+  }
+
+  .track {
+    height: 24px;
+    border-radius: 8px;
+    background: #eef1f8;
+    border: 1px solid rgba(23, 22, 27, 0.08);
+    overflow: hidden;
+  }
+
+  .track i {
+    display: block;
+    height: 100%;
+    border-radius: 7px;
+    background: linear-gradient(90deg, #3b82f6 0%, #1d5fd6 100%);
+  }
+
+  .speed {
+    font-size: 24px;
+    font-weight: 780;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.025em;
+    color: #17161b;
+  }
+
+  .speed small {
+    margin-left: 3px;
+    font-size: 13px;
+    font-weight: 650;
+    color: #595666;
+  }
+
+  .hero .limit,
+  .hero .speed {
+    color: #6236c9;
+  }
+
+  .hero .speed small {
+    color: #6236c9;
+  }
+
+  .hero .track i {
+    background: linear-gradient(90deg, #8b5cf6 0%, #6236c9 100%);
+  }
+
+  .foot {
+    margin: 2px 0 0;
+    padding-top: 10px;
+    border-top: 1px solid rgba(23, 22, 27, 0.09);
+    color: #595666;
+    font-size: 12.5px;
+    line-height: 1.38;
+  }
+
+  .preview-column {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 14px;
+  }
+
+  .studio-frame {
+    padding: 14px;
+    border-radius: 22px;
+    border: 1px solid rgba(98, 54, 201, 0.18);
+    background: linear-gradient(135deg, rgba(239, 234, 255, 0.85) 0%, rgba(231, 242, 255, 0.85) 52%, rgba(255, 240, 223, 0.90) 100%);
+    box-shadow: 0 26px 60px -22px rgba(34, 24, 68, 0.22);
+  }
+
+  .mac-window {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    border-radius: 12px;
+    border: 1px solid rgba(23, 22, 27, 0.14);
+    background: #ffffff;
+    box-shadow: 0 18px 42px -15px rgba(23, 22, 27, 0.18);
+    overflow: hidden;
+  }
+
+  .mac-bar {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 9px 14px;
+    border-bottom: 1px solid rgba(23, 22, 27, 0.09);
+    background: linear-gradient(180deg, #fbfaf7 0%, #f2f0ea 100%);
+  }
+
+  .dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+  }
+
+  .dot-close { background: #ff5f57; }
+  .dot-minimize { background: #febc2e; }
+  .dot-zoom { background: #28c840; }
+
+  .mac-title {
+    margin-left: 8px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #595666;
+  }
+
+  .mac-shot {
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+
+  .right-pills {
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+  }
+
+  .right-pill {
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.92);
+    border: 1px solid rgba(98, 54, 201, 0.18);
+    color: #3c3a47;
+    font-size: 12.5px;
+    font-weight: 650;
+  }
 </style>
 </head>
 <body>
   <div class="card">
-    <div>
-      <p class="headline">22.9 GB model. <span class="accent">8 GB of memory.</span></p>
-      <p class="headline">29 tokens a second, writing code.</p>
+    <div class="ladder-column">
+      <div class="brand-row">
+        <img src="../../site/assets/mark.svg" alt="" width="34" height="34">
+        <span class="brand-name">astronomical</span>
+        <span class="brand-pill">FREE &amp; OPEN SOURCE</span>
+      </div>
+
+      <div class="headline-wrap">
+        <p class="headline">Private AI studio on Mac.</p>
+        <p class="headline"><span class="headline-accent">22.9 GB model in 8 GB.</span></p>
+        <p class="subdeck">Document Canvas, Print-Ready PDFs, FLUX.2 art &amp; local coding agents.</p>
+      </div>
+
+      <div class="ladder-box">
+        <div class="ladder-kicker">
+          <span>Memory limit</span>
+          <span>Writing code (Ornith 1.5 35B)</span>
+        </div>
+        <div class="rows">
+          <div class="row hero">
+            <span class="limit">8 GB</span>
+            <span class="track"><i style="width: 29%"></i></span>
+            <span class="speed">29<small>tok/s</small></span>
+          </div>
+          <div class="row">
+            <span class="limit">16 GB</span>
+            <span class="track"><i style="width: 62%"></i></span>
+            <span class="speed">63<small>tok/s</small></span>
+          </div>
+          <div class="row">
+            <span class="limit">24 GB</span>
+            <span class="track"><i style="width: 94%"></i></span>
+            <span class="speed">95<small>tok/s</small></span>
+          </div>
+        </div>
+        <p class="foot">Measured for Astronomical 0.2.159 on Apple M5 Pro: 500 tokens of Python at temp 0.7, cold SSD reads under 8 &amp; 16 GB. Only the memory changes.</p>
+      </div>
     </div>
-    <div class="rows">
-      <div class="row hero"><span class="limit">8 GB</span><span class="track"><i style="width: 29%"></i></span><span class="speed">29</span></div>
-      <div class="row"><span class="limit">16 GB</span><span class="track"><i style="width: 62%"></i></span><span class="speed">63</span></div>
-      <div class="row"><span class="limit">24 GB</span><span class="track"><i style="width: 94%"></i></span><span class="speed">95</span></div>
-    </div>
-    <div class="foot">
-      <p>Ornith 1.5 35B, 4-bit, Astronomical 0.2.159 on an Apple M5 Pro. Tokens a second writing 500 tokens of Python at temperature 0.7, the SSD really read under 8 and 16 GB. Only the memory changes.</p>
-      <span class="brand">Astronomical</span>
+
+    <div class="preview-column">
+      <div class="studio-frame">
+        <div class="mac-window">
+          <div class="mac-bar">
+            <span class="dot dot-close"></span>
+            <span class="dot dot-minimize"></span>
+            <span class="dot dot-zoom"></span>
+            <span class="mac-title">Astronomical — Document Canvas &amp; Local Studio</span>
+          </div>
+          <img class="mac-shot" src="../../site/assets/home/canvas-daylight.jpg" alt="">
+        </div>
+      </div>
+      <div class="right-pills">
+        <span class="right-pill">Multi-Tab Canvas</span>
+        <span class="right-pill">A5 / Letter PDF Studio</span>
+        <span class="right-pill">100% On-Device</span>
+      </div>
     </div>
   </div>
 </body>
