@@ -267,6 +267,60 @@ const previewImageModels = [
   { id: "FLUX.2-klein-4B", object: "model", input_modalities: ["text"], supported_endpoints: ["/v1/images/generations"] },
   { id: "flux2-klein-4b-4bit", object: "model", input_modalities: ["text"], supported_endpoints: ["/v1/images/generations"] },
 ];
+/** Two voice models so Settings -> Voice displays both the model picker and
+ * the disabled-speed reason when switching to the fixed-pace voice. */
+const previewVoiceModels = [
+  {
+    id: "Kokoro-82M-bf16",
+    object: "model",
+    input_modalities: ["text"],
+    supported_endpoints: ["/v1/audio/speech"],
+    voices: ["af_heart", "am_michael", "bf_emma"],
+    default_voice: "af_heart",
+    supports_speed: true,
+    response_formats: ["wav", "pcm"],
+    sample_rate_hertz: 24000,
+  },
+  {
+    id: "phonon-31m-en",
+    object: "model",
+    input_modalities: ["text"],
+    supported_endpoints: ["/v1/audio/speech"],
+    voices: ["default"],
+    default_voice: "default",
+    supports_speed: false,
+    response_formats: ["wav", "pcm"],
+    sample_rate_hertz: 24000,
+  },
+];
+
+/** Builds a short valid 24 kHz 16-bit mono WAV so Preview plays cleanly in the
+ * browser without a running speech model. */
+function makePreviewWavBytes(durationSeconds = 0.6) {
+  const sampleRate = 24000;
+  const sampleCount = Math.floor(sampleRate * durationSeconds);
+  const dataByteLength = sampleCount * 2;
+  const wavBuffer = Buffer.alloc(44 + dataByteLength);
+  wavBuffer.write("RIFF", 0);
+  wavBuffer.writeUInt32LE(36 + dataByteLength, 4);
+  wavBuffer.write("WAVE", 8);
+  wavBuffer.write("fmt ", 12);
+  wavBuffer.writeUInt32LE(16, 16);
+  wavBuffer.writeUInt16LE(1, 20);
+  wavBuffer.writeUInt16LE(1, 22);
+  wavBuffer.writeUInt32LE(sampleRate, 24);
+  wavBuffer.writeUInt32LE(sampleRate * 2, 28);
+  wavBuffer.writeUInt16LE(2, 32);
+  wavBuffer.writeUInt16LE(16, 34);
+  wavBuffer.write("data", 36);
+  wavBuffer.writeUInt32LE(dataByteLength, 40);
+  for (let sampleIndex = 0; sampleIndex < sampleCount; sampleIndex += 1) {
+    const fade = Math.min(1, sampleIndex / 1200, (sampleCount - sampleIndex) / 1200);
+    const sample = Math.sin((2 * Math.PI * 440 * sampleIndex) / sampleRate) * 0.08 * fade;
+    wavBuffer.writeInt16LE(Math.round(sample * 32767), 44 + sampleIndex * 2);
+  }
+  return wavBuffer;
+}
 /** The Library's plain names and details, so the preview's model control and
  * panel read the way the app does instead of showing folder names. */
 const previewLibraryEntries = [
@@ -323,7 +377,16 @@ const server = http.createServer((request, response) => {
   }
   if (url.pathname === "/v1/models") {
     response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ data: [chatModel, ...previewImageModels] }));
+    response.end(JSON.stringify({ data: [chatModel, ...previewImageModels, ...previewVoiceModels] }));
+    return;
+  }
+  if (url.pathname === "/v1/audio/speech" && request.method === "POST") {
+    request.resume();
+    request.on("end", () => {
+      const wavBytes = makePreviewWavBytes();
+      response.writeHead(200, { "content-type": "audio/wav", "content-length": String(wavBytes.byteLength), "cache-control": "no-store" });
+      response.end(wavBytes);
+    });
     return;
   }
   if (url.pathname === "/v1/skill") {

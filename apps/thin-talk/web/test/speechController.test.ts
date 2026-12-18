@@ -8,6 +8,8 @@ import { SpeechFetchFailure } from "../src/speech/SpeechFetchFailure";
 import { SpeechFetchFailureKind } from "../src/speech/SpeechFetchFailureKind";
 import type { SpeechPieceRequest } from "../src/speech/SpeechClient";
 import type { SpeechAudioCallbacks, SpeechAudioOutput } from "../src/speech/SpeechAudioOutput";
+import { VOICE_PREVIEW_MESSAGE_ID, VOICE_PREVIEW_TEXT } from "../src/speech/SpeechController";
+import { VoiceChoice } from "../src/speech/VoiceChoice";
 
 class FakeOutput {
   public readonly enqueued: ArrayBuffer[] = [];
@@ -251,4 +253,98 @@ test("should_fail_when_voices_are_ambiguous_and_none_can_be_listed", async () =>
   controller.press("m1", REPLY);
   await settle();
   assert.equal(controller.state.phase, SpeakPhase.FAILED);
+});
+
+test("should_send_the_chosen_voice_and_speed_on_every_piece_of_a_reply", async () => {
+  const sentRequests: SpeechPieceRequest[] = [];
+  const chosenVoice = new VoiceChoice({ voiceModelID: "Kokoro-82M-bf16", voiceName: "bf_emma", speed: 1.25 });
+  const longReply = Array(30).fill("The quality of mercy is not strained, it droppeth as the gentle rain.").join(" ");
+  const output = new FakeOutput();
+  const controller = new SpeechController({
+    output: output as unknown as SpeechAudioOutput,
+    fetchSpokenPiece: async (request) => { sentRequests.push(request); return new ArrayBuffer(2); },
+    listVoiceModels: async () => ["Kokoro-82M-bf16"],
+    openModelsPage: () => undefined,
+    currentVoiceChoice: () => chosenVoice,
+  });
+  controller.press("m1", longReply);
+  await settle();
+  assert.ok(sentRequests.length > 1);
+  assert.ok(sentRequests.every((request) => request.model === "Kokoro-82M-bf16" && request.voice === "bf_emma" && request.speed === 1.25));
+});
+
+test("should_fall_back_to_default_voice_once_when_the_chosen_voice_is_unavailable", async () => {
+  const sentRequests: SpeechPieceRequest[] = [];
+  let unavailableCount = 0;
+  const chosenVoice = new VoiceChoice({ voiceModelID: "removed-voice-model", voiceName: "af_heart", speed: 1.5 });
+  const longReply = Array(30).fill("The quality of mercy is not strained, it droppeth as the gentle rain.").join(" ");
+  const output = new FakeOutput();
+  const controller = new SpeechController({
+    output: output as unknown as SpeechAudioOutput,
+    fetchSpokenPiece: async (request) => {
+      sentRequests.push(request);
+      if (request.model === "removed-voice-model") {
+        throw new SpeechFetchFailure(SpeechFetchFailureKind.CHOSEN_VOICE_UNAVAILABLE, "model_not_found");
+      }
+      return new ArrayBuffer(2);
+    },
+    listVoiceModels: async () => ["Kokoro-82M-bf16"],
+    openModelsPage: () => undefined,
+    currentVoiceChoice: () => chosenVoice,
+    onChosenVoiceUnavailable: () => { unavailableCount += 1; },
+  });
+  controller.press("m1", longReply);
+  await settle();
+  assert.equal(unavailableCount, 1);
+  assert.equal(sentRequests[0]?.model, "removed-voice-model");
+  const fallbackRequests = sentRequests.slice(1);
+  assert.ok(fallbackRequests.length >= 2);
+  assert.ok(fallbackRequests.every((request) => request.model === null && request.voice === undefined && request.speed === undefined));
+  assert.ok(output.enqueued.length >= 2);
+});
+
+test("should_preview_and_stop_a_voice_without_stopping_for_missing_reply_ids", async () => {
+  const sentRequests: SpeechPieceRequest[] = [];
+  const output = new FakeOutput();
+  const controller = new SpeechController({
+    output: output as unknown as SpeechAudioOutput,
+    fetchSpokenPiece: async (request) => { sentRequests.push(request); return new ArrayBuffer(2); },
+    listVoiceModels: async () => ["Kokoro-82M-bf16"],
+    openModelsPage: () => undefined,
+  });
+  const previewChoice = new VoiceChoice({ voiceModelID: "Kokoro-82M-bf16", voiceName: "am_michael", speed: 0.75 });
+  controller.followConversation(conversation({}));
+  controller.previewVoice(previewChoice);
+  assert.equal(controller.state.messageID, VOICE_PREVIEW_MESSAGE_ID);
+  assert.equal(controller.state.phase, SpeakPhase.PREPARING);
+  await settle();
+  assert.equal(sentRequests[0]?.text, VOICE_PREVIEW_TEXT);
+  assert.equal(sentRequests[0]?.voice, "am_michael");
+  assert.equal(sentRequests[0]?.speed, 0.75);
+  output.onFirstSound();
+  controller.followConversation(conversation({ shownMessageIDs: new Set(["other-reply"]) }));
+  assert.equal(controller.state.phase, SpeakPhase.PLAYING, "preview does not belong to a reply row");
+  controller.previewVoice(previewChoice);
+  assert.equal(controller.state.phase, SpeakPhase.RESTING);
+});
+
+test("should_not_clear_the_saved_voice_when_a_preview_is_refused", async () => {
+  let unavailableCount = 0;
+  const output = new FakeOutput();
+  const controller = new SpeechController({
+    output: output as unknown as SpeechAudioOutput,
+    fetchSpokenPiece: async (request) => {
+      if (request.model === "other-voice") {
+        throw new SpeechFetchFailure(SpeechFetchFailureKind.CHOSEN_VOICE_UNAVAILABLE, "voice_not_found");
+      }
+      return new ArrayBuffer(2);
+    },
+    listVoiceModels: async () => ["Kokoro-82M-bf16"],
+    openModelsPage: () => undefined,
+    onChosenVoiceUnavailable: () => { unavailableCount += 1; },
+  });
+  controller.previewVoice(new VoiceChoice({ voiceModelID: "other-voice", voiceName: "missing" }));
+  await settle();
+  assert.equal(unavailableCount, 0);
+  assert.equal(output.enqueued.length, 1);
 });

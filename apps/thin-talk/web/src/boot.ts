@@ -182,6 +182,7 @@ function wireExport(
   diagrams: DiagramPipeline,
   printedPaper: PaperSize,
   activeCanvasDocument: () => ExportableCanvasDocument | null,
+  briefNotice: BriefNotice,
 ): ExportLauncher {
   const picker = new MessagePicker(
     {
@@ -201,7 +202,7 @@ function wireExport(
     transcript,
     bridge,
     picker,
-    notice: new BriefNotice(requireElement<HTMLElement>("#brief-notice")),
+    notice: briefNotice,
     drawDiagramForPaper: (diagramSource) => diagrams.drawForPaper(diagramSource),
     activeCanvasDocument,
   });
@@ -227,11 +228,21 @@ export function bootChatClient(): AppShell {
   const client = new DaemonClient(config);
 
   const speechClient = new SpeechClient(config.daemonBaseURL);
+  // One notice above the message field for every short message: a saved
+  // export, or a chosen voice that is no longer installed.
+  const briefNotice = new BriefNotice(requireElement<HTMLElement>("#brief-notice"));
   const speech = new SpeechController({
     output: new SpeechAudioOutput(createWebAudioContext),
     fetchSpokenPiece: (pieceRequest) => speechClient.fetchSpokenPiece(pieceRequest),
     listVoiceModels: () => speechClient.listVoiceModels(),
     openModelsPage,
+    // The controller owns the saved preferences; it is built further down,
+    // and Speak is only pressed once the page is running.
+    currentVoiceChoice: () => controller.voiceChoice,
+    onChosenVoiceUnavailable: () => {
+      controller.setVoiceChoice(null);
+      briefNotice.show("The voice you chose isn't available any more, so Speak used the default voice.");
+    },
   });
 
   const trust = new TrustBoundary();
@@ -419,7 +430,7 @@ export function bootChatClient(): AppShell {
     transcript.showSpeech(speech.state, latestIsGenerating);
   });
   let readActiveCanvasDocument: () => ExportableCanvasDocument | null = () => null;
-  const exportLauncher = wireExport(controller, transcript, bridge, diagrams, config.printedPaper, () => readActiveCanvasDocument());
+  const exportLauncher = wireExport(controller, transcript, bridge, diagrams, config.printedPaper, () => readActiveCanvasDocument(), briefNotice);
   const { resizer: documentPaneResizer, activeExportableDocument, exportableBodyFor } = wireDocumentCanvas(
     documentStore, renderer, host, bridge, exportLauncher, controller,
   );
@@ -437,6 +448,14 @@ export function bootChatClient(): AppShell {
     library: new AstroLibrary(client),
     problemReports: new ProblemReportClient({ daemonBaseURL: config.daemonBaseURL }),
     reportActions: reportActionsFor(host),
+    voiceSettings: {
+      listVoiceModels: () => speechClient.listVoiceModelDetails(),
+      currentVoiceChoice: () => controller.voiceChoice,
+      chooseVoice: (voiceChoice) => controller.setVoiceChoice(voiceChoice),
+      previewVoice: (voiceChoice) => speech.previewVoice(voiceChoice),
+      onSpeechStateChange: (listener) => speech.subscribe(listener),
+      openModelsPage,
+    },
     getStartedOverlay: requireElement<HTMLElement>("#get-started"),
     settingsOverlay: requireElement<HTMLElement>("#settings"),
     emptyState: requireElement<HTMLElement>("#empty-state"),

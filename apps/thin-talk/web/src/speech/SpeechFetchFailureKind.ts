@@ -9,4 +9,7 @@ export enum SpeechFetchFailureKind {
   BUSY = "busy",
   /** Anything else: the engine could not speak this text. */
   FAILED = "failed",
+  /** The voice the person chose (its model, voice or speed) is not available
+   * any more; the reading carries on in the default voice. */
+  CHOSEN_VOICE_UNAVAILABLE = "chosenVoiceUnavailable",
 }

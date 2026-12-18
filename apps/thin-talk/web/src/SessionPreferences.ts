@@ -1,5 +1,6 @@
 import { parseExportChoices } from "./export/ExportOptions";
 import type { ExportChoices } from "./export/ExportOptions";
+import { VoiceChoice } from "./speech/VoiceChoice";
 
 /** The sidebar's width range while dragging its edge, in CSS pixels: narrow
  * enough to give the conversation room, wide enough for long titles. */
@@ -37,6 +38,8 @@ export class SessionPreferences {
   /** The file type and Include switches of the last export that was saved,
    * or null before the first. */
   public exportChoices: ExportChoices | null;
+  /** The voice Speak reads with, or null for the engine's default voice. */
+  public voiceChoice: VoiceChoice | null;
 
   public constructor(init: {
     modelID?: string | null;
@@ -45,6 +48,7 @@ export class SessionPreferences {
     sidebarWidthPixels?: number | null;
     documentPaneWidthPixels?: number | null;
     exportChoices?: ExportChoices | null;
+    voiceChoice?: VoiceChoice | null;
   }) {
     const configuredModelID: string | null | undefined = init.modelID;
     this.modelID = configuredModelID != null ? configuredModelID : null;
@@ -57,6 +61,7 @@ export class SessionPreferences {
     this.documentPaneWidthPixels =
       configuredDocumentPaneWidth != null ? SessionPreferences.clampDocumentPaneWidth(configuredDocumentPaneWidth) : null;
     this.exportChoices = init.exportChoices ?? null;
+    this.voiceChoice = init.voiceChoice ?? null;
   }
 
   public static clampSidebarWidth(widthPixels: number): number {
@@ -78,6 +83,7 @@ export class SessionPreferences {
     sidebarWidthPixels: number | null;
     documentPaneWidthPixels: number | null;
     exportChoices: ExportChoices | null;
+    voiceChoice: { voiceModelID: string; voiceName: string; speed: number } | null;
   } {
     return {
       modelID: this.modelID,
@@ -86,6 +92,7 @@ export class SessionPreferences {
       sidebarWidthPixels: this.sidebarWidthPixels,
       documentPaneWidthPixels: this.documentPaneWidthPixels,
       exportChoices: this.exportChoices,
+      voiceChoice: this.voiceChoice !== null ? this.voiceChoice.toPlain() : null,
     };
   }
 
@@ -100,6 +107,7 @@ export class SessionPreferences {
       sidebarWidthPixels?: unknown;
       documentPaneWidthPixels?: unknown;
       exportChoices?: unknown;
+      voiceChoice?: unknown;
     };
     // A thinkingEffort saved by earlier versions is ignored: the model now
     // thinks as long as it needs.
@@ -114,6 +122,7 @@ export class SessionPreferences {
     const documentPaneWidthPixels =
       typeof storedDocumentPaneWidth === "number" && Number.isFinite(storedDocumentPaneWidth) ? storedDocumentPaneWidth : null;
     const exportChoices = parseExportChoices(record.exportChoices);
-    return new SessionPreferences({ modelID, imageModelID, toolsEnabled, sidebarWidthPixels, documentPaneWidthPixels, exportChoices });
+    const voiceChoice = VoiceChoice.fromPlain(record.voiceChoice);
+    return new SessionPreferences({ modelID, imageModelID, toolsEnabled, sidebarWidthPixels, documentPaneWidthPixels, exportChoices, voiceChoice });
   }
 }

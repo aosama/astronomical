@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MAX_SIDEBAR_WIDTH_PIXELS, MIN_SIDEBAR_WIDTH_PIXELS, SessionPreferences } from "../src/SessionPreferences";
+import { VoiceChoice } from "../src/speech/VoiceChoice";
 
 test("should_default_to_no_chosen_model", () => {
   const preferences = SessionPreferences.default();
@@ -63,4 +64,13 @@ test("should_round_trip_the_chosen_image_model_and_drop_one_that_is_not_text", (
   assert.equal(SessionPreferences.default().imageModelID, null);
   assert.equal(SessionPreferences.fromPlain({ imageModelID: 42 }).imageModelID, null);
   assert.equal(SessionPreferences.fromPlain({ modelID: "chat" }).imageModelID, null, "preferences saved before the picker load without one");
+});
+
+test("should_round_trip_the_chosen_voice_and_drop_a_malformed_one", () => {
+  const chosenVoice = new VoiceChoice({ voiceModelID: "Kokoro-82M-bf16", voiceName: "af_heart", speed: 1.25 });
+  const preferences = new SessionPreferences({ voiceChoice: chosenVoice });
+  assert.deepEqual(SessionPreferences.fromPlain(preferences.toPlain()).voiceChoice?.toPlain(), chosenVoice.toPlain());
+  assert.equal(SessionPreferences.default().voiceChoice, null);
+  assert.equal(SessionPreferences.fromPlain({ voiceChoice: "af_heart" }).voiceChoice, null);
+  assert.equal(SessionPreferences.fromPlain({ voiceChoice: { voiceModelID: "", voiceName: "af_heart" } }).voiceChoice, null);
 });

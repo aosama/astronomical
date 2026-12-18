@@ -7,6 +7,8 @@ import { buildPrivacyNotePanel } from "./PrivacyNote";
 import { SettingsJourney, SettingsStep } from "./SettingsJourney";
 import { SettingsModels } from "./SettingsModels";
 import { SettingsSharing } from "./SettingsSharing";
+import { SettingsVoice } from "./SettingsVoice";
+import type { VoiceSettingsHost } from "./SettingsVoice";
 import type { ProblemReportClient } from "../ProblemReportClient";
 import type { ReportActions } from "../ProblemReportCard";
 import { buildAboutYouSection, buildAppearanceSection, buildPrivacySection } from "./SettingsSections";
@@ -42,12 +44,20 @@ export class SettingsView {
   private readonly line: HTMLElement;
   private readonly models: SettingsModels;
   private readonly sharing: SettingsSharing;
+  private readonly voice: SettingsVoice;
   private readonly journey = new SettingsJourney();
   private answers: HTMLElement | null = null;
   private saveAlert: HTMLElement | null = null;
   private hasFailedSave = false;
 
-  public constructor(init: { overlay: HTMLElement; library: AstroLibrary; problemReports: ProblemReportClient; reportActions: ReportActions; callbacks: SettingsCallbacks }) {
+  public constructor(init: {
+    overlay: HTMLElement;
+    library: AstroLibrary;
+    problemReports: ProblemReportClient;
+    reportActions: ReportActions;
+    voiceSettings: VoiceSettingsHost;
+    callbacks: SettingsCallbacks;
+  }) {
     this.overlay = init.overlay;
     this.document = init.overlay.ownerDocument;
     this.callbacks = init.callbacks;
@@ -60,6 +70,7 @@ export class SettingsView {
       isShowing: () => this.journey.step === SettingsStep.PAGE,
     });
     this.sharing = new SettingsSharing(this.document, init.problemReports, init.reportActions);
+    this.voice = new SettingsVoice(this.document, init.voiceSettings);
     this.overlay.addEventListener("keydown", (keyEvent) => {
       if (keyEvent.key === "Escape") {
         this.escape();
@@ -94,10 +105,11 @@ export class SettingsView {
     }
   }
 
-  /** A model landed: the models group checks again. */
+  /** A model landed: the models and voice groups check again. */
   public refreshModels(): void {
     if (this.journey.step === SettingsStep.PAGE) {
       void this.models.refresh();
+      void this.voice.refresh();
     }
   }
 
@@ -144,6 +156,7 @@ export class SettingsView {
     this.overlay.replaceChildren(this.makeWaysOut(), page);
     this.redrawAnswers();
     void this.models.refresh();
+    void this.voice.refresh();
     void this.sharing.refresh();
   }
 
@@ -176,7 +189,14 @@ export class SettingsView {
     const focusedID = this.document.activeElement instanceof HTMLElement ? this.document.activeElement.id : "";
     const profile = this.profile();
     const rowActions = this.rowActions();
-    answers.replaceChildren(buildAboutYouSection(this.document, profile, rowActions), this.models.element, buildAppearanceSection(this.document, profile, rowActions), this.sharing.element, buildPrivacySection(this.document, rowActions));
+    answers.replaceChildren(
+      buildAboutYouSection(this.document, profile, rowActions),
+      this.models.element,
+      this.voice.element,
+      buildAppearanceSection(this.document, profile, rowActions),
+      this.sharing.element,
+      buildPrivacySection(this.document, rowActions),
+    );
     if (focusedID.length > 0) {
       this.document.getElementById(focusedID)?.focus();
     }

@@ -675,6 +675,102 @@
   font-size: 13px;
 }
 
+/* The Voice group: a menu for the voice model and the voice, and the speeds
+   as one track of choices, drawn like the export sheet's text-size track so
+   the window's choices look alike. The menus are full-size controls with a
+   drawn chevron, since the system's own small pop-up reads as a form field
+   from another app. */
+.settings__picker {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 360px;
+  height: 42px;
+  padding: 0 40px 0 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23888' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+      no-repeat right 15px center / 12px 8px,
+    var(--surface);
+  color: var(--astro-ink);
+  font: 500 15px/40px -apple-system, system-ui, sans-serif;
+  box-sizing: border-box;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+
+/* Customizable <select> builds still paint ::picker-icon even with
+   appearance: none, which would show a second arrow beside the custom chevron. */
+.settings__picker::picker-icon {
+  display: none;
+}
+
+.settings__picker:hover {
+  border-color: var(--accent);
+}
+
+.settings__picker:focus-visible,
+.settings__speed-option:focus-visible {
+  outline: 3px solid var(--astro-focus);
+  outline-offset: 2px;
+}
+
+.settings__speed-value {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.settings__speed {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(64px, 1fr);
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--sunk);
+}
+
+.settings__speed-option {
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  font: 600 14px/1 -apple-system, system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.settings__speed-option:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.settings__speed-option[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.settings__speed-option:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.settings__speed-note {
+  font-size: 13px;
+}
+
+/* Wide enough for "Preparing…" so the row does not jump while a sample loads,
+   and pushed to the right rail to align with the other rows' buttons. */
+.settings__voice-preview {
+  margin-left: auto;
+  min-width: 112px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .settings__switch-knob {
     transition: none;

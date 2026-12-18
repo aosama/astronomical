@@ -1,5 +1,8 @@
 import { SpeechFetchFailure } from "./SpeechFetchFailure";
 import { SpeechFetchFailureKind } from "./SpeechFetchFailureKind";
+import { NATURAL_SPEECH_SPEED } from "./VoiceChoice";
+import { voiceModelDetailsFrom } from "./VoiceModelDetails";
+import type { VoiceModelDetails } from "./VoiceModelDetails";
 
 /** A minute of 24 kHz 16-bit mono WAV is under 3 MB, and a piece is at most
  * about that long (measured: 1,130 characters made 68.7 s of Kokoro audio), so
@@ -9,12 +12,26 @@ import { SpeechFetchFailureKind } from "./SpeechFetchFailureKind";
  * cap is ever decoded. */
 const MAXIMUM_SPEECH_RESPONSE_BYTES = 16 * 1024 * 1024;
 
+/** The engine's refusals that mean the chosen voice cannot be used: its model
+ * was removed, the name now belongs to something that cannot speak, the voice
+ * is not one the model has, or the model only reads at its natural pace. */
+const CHOSEN_VOICE_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  "model_not_found",
+  "model_capability_mismatch",
+  "voice_not_found",
+  "speed_not_supported",
+]);
+
 /** What one piece asks for. Without a model the daemon picks: the resident
- * voice model, else its built-in default (Kokoro), else the only one. */
+ * voice model, else its built-in default (Kokoro), else the only one. Without
+ * a voice the model's default voice reads; at the natural speed `speed` is
+ * left out, so a model that cannot change its pace is never refused. */
 export interface SpeechPieceRequest {
   text: string;
   seed: number;
   model: string | null;
+  voice?: string | null;
+  speed?: number;
   signal: AbortSignal;
 }
 
@@ -39,6 +56,12 @@ export class SpeechClient {
     if (pieceRequest.model !== null) {
       requestBody["model"] = pieceRequest.model;
     }
+    if (pieceRequest.voice != null) {
+      requestBody["voice"] = pieceRequest.voice;
+    }
+    if (pieceRequest.speed !== undefined && pieceRequest.speed !== NATURAL_SPEECH_SPEED) {
+      requestBody["speed"] = pieceRequest.speed;
+    }
     const speechReply = await fetch(`${this.daemonBaseURL}/v1/audio/speech`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -61,24 +84,18 @@ export class SpeechClient {
 
   /** The installed voice models' ids, from the daemon's model list. */
   public async listVoiceModels(signal?: AbortSignal): Promise<string[]> {
+    return (await this.listVoiceModelDetails(signal)).map((voiceModel) => voiceModel.id);
+  }
+
+  /** The installed voice models with their voices, default voice and whether
+   * they can change pace, for the Voice settings. An engine that cannot be
+   * read answers with no models. */
+  public async listVoiceModelDetails(signal?: AbortSignal): Promise<VoiceModelDetails[]> {
     const modelListReply = await fetch(`${this.daemonBaseURL}/v1/models`, { signal });
     if (!modelListReply.ok) {
       return [];
     }
-    const modelList: unknown = await modelListReply.json();
-    const listedModels = typeof modelList === "object" && modelList !== null ? (modelList as Record<string, unknown>)["data"] : null;
-    if (!Array.isArray(listedModels)) {
-      return [];
-    }
-    const voiceModelIDs: string[] = [];
-    for (const listedModel of listedModels as unknown[]) {
-      const modelRecord = typeof listedModel === "object" && listedModel !== null ? (listedModel as Record<string, unknown>) : {};
-      const supportedEndpoints = modelRecord["supported_endpoints"];
-      if (Array.isArray(supportedEndpoints) && supportedEndpoints.includes("/v1/audio/speech") && typeof modelRecord["id"] === "string") {
-        voiceModelIDs.push(modelRecord["id"]);
-      }
-    }
-    return voiceModelIDs;
+    return voiceModelDetailsFrom(await modelListReply.json());
   }
 
   private static async classifiedFailure(failedReply: Response): Promise<SpeechFetchFailure> {
@@ -88,6 +105,9 @@ export class SpeechClient {
     }
     if (errorCode === "speech_model_ambiguous") {
       return new SpeechFetchFailure(SpeechFetchFailureKind.AMBIGUOUS_VOICE, "several voice models are installed");
+    }
+    if (CHOSEN_VOICE_REFUSAL_CODES.has(errorCode)) {
+      return new SpeechFetchFailure(SpeechFetchFailureKind.CHOSEN_VOICE_UNAVAILABLE, `the chosen voice was refused: ${errorCode}`);
     }
     // 429: the engine is answering another request; 503: it is loading or
     // restarting. Both clear up on their own.
