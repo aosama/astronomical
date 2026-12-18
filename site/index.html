@@ -20,14 +20,14 @@
     <meta property="og:title" content="Astronomical | Your private AI studio on Mac — even for the big models">
     <meta property="og:description" content="Write in a side-by-side document canvas, design print-ready PDFs, paint original artwork, and run 35B coding models locally on your Mac—even models larger than your memory.">
     <meta property="og:url" content="https://getastronomical.com/">
-    <meta property="og:image" content="https://getastronomical.com/assets/social-memory-ladder.png?v=20261218">
+    <meta property="og:image" content="https://getastronomical.com/assets/social-memory-ladder.png?v=20261218b">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="675">
-    <meta property="og:image:alt" content="Astronomical Daylight Studio on Mac: 22.9 GB model running in 8 GB of memory at 29 tokens a second alongside the multi-tab Document Canvas.">
+    <meta property="og:image:alt" content="Astronomical Daylight Studio on Mac: Qwen 4 35B-A3B running in 8 GB of memory at 31 to 47 tokens a second alongside the multi-tab Document Canvas.">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="Astronomical | Your private AI studio on Mac — even for the big models">
     <meta name="twitter:description" content="Write in a side-by-side document canvas, design print-ready PDFs, paint original artwork, and run 35B coding models locally on your Mac—even models larger than your memory.">
-    <meta name="twitter:image" content="https://getastronomical.com/assets/social-memory-ladder.png?v=20261218">
+    <meta name="twitter:image" content="https://getastronomical.com/assets/social-memory-ladder.png?v=20261218b">
     <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
     <link rel="stylesheet" href="./styles.css">
@@ -232,18 +232,18 @@
             <div class="hero-telemetry-strip" aria-label="Measured local performance highlights">
               <div class="telemetry-pill">
                 <span class="telemetry-pill__kicker">Big model, small Mac</span>
-                <span class="telemetry-pill__value telemetry-pill__value--accent">22.9 GB → 8 GB</span>
-                <span class="telemetry-pill__sub">Runs comfortably on a 16 GB Mac</span>
+                <span class="telemetry-pill__value telemetry-pill__value--accent">22.5 GB → 8 GB</span>
+                <span class="telemetry-pill__sub">Qwen 4 35B-A3B on a 16 GB Mac</span>
               </div>
               <div class="telemetry-pill">
                 <span class="telemetry-pill__kicker">8 GB limit speed</span>
-                <span class="telemetry-pill__value">29 tok/s</span>
-                <span class="telemetry-pill__sub">Streaming cold experts from SSD</span>
+                <span class="telemetry-pill__value">31–47 tok/s</span>
+                <span class="telemetry-pill__sub">Long / short prompt, cold SSD reads</span>
               </div>
               <div class="telemetry-pill">
                 <span class="telemetry-pill__kicker">24 GB resident speed</span>
-                <span class="telemetry-pill__value">95 tok/s</span>
-                <span class="telemetry-pill__sub">35B MoE + DFlash2 speculative draft</span>
+                <span class="telemetry-pill__value">91–115 tok/s</span>
+                <span class="telemetry-pill__sub">Qwen 4 35B-A3B + DFlash2 draft</span>
               </div>
               <div class="telemetry-pill">
                 <span class="telemetry-pill__kicker">Privacy guarantee</span>
@@ -284,7 +284,7 @@
               <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg>
             </span>
             <h3>Models Bigger Than Memory</h3>
-            <p>Give Astronomical the 8 GB a 16 GB Mac can spare and it still runs a 22.9 GB model smoothly—keeping hot experts in memory and reading cold ones from SSD.</p>
+            <p>Give Astronomical the 8 GB a 16 GB Mac can spare and it still runs Qwen 4 35B-A3B (22.5 GB active in RAM, 33.2 GB on disk) smoothly—keeping hot experts in memory and reading cold ones from SSD.</p>
           </article>
 
           <article class="bento-card">
@@ -369,7 +369,7 @@
         <div class="shell blueprint-stack">
           <div class="section-head">
             <p class="eyebrow-pill">Measured on an Apple M5 Pro · Cold SSD file cache</p>
-            <h2 id="ladder-title">A 22.9 GB coding model in <em>8 GB of memory.</em></h2>
+            <h2 id="ladder-title">Qwen 4 35B-A3B in <em>8 GB of memory.</em></h2>
             <p>A mixture-of-experts model activates only a few specialist experts per word. Astronomical pins the busiest experts in unified memory and streams cold ones from your SSD right as each token needs them—so the rest of your Mac stays fast and responsive.</p>
           </div>
 
@@ -382,34 +382,34 @@
             <div class="ladder-row ladder-row-hero">
               <p class="ladder-limit"><strong>8 GB</strong><span>what a 16 GB Mac can spare</span></p>
               <div class="ladder-bar">
-                <span class="ladder-track"><i style="width: 29%"></i></span>
-                <span class="ladder-note">Peak model memory 7.6 GB of the 8 GB ceiling · 72% of needed experts already in RAM</span>
+                <span class="ladder-track"><i style="width: 31%"></i></span>
+                <span class="ladder-note">Peak model memory 7.8 GB of 8 GB · 47 tok/s short prompt · cold SSD reads</span>
               </div>
-              <p class="ladder-speed"><strong>29</strong><small>tok/s</small></p>
+              <p class="ladder-speed"><strong>31</strong><small>tok/s</small></p>
             </div>
             <div class="ladder-row">
               <p class="ladder-limit"><strong>16 GB</strong><span>what a 32 GB Mac can spare</span></p>
               <div class="ladder-bar">
-                <span class="ladder-track"><i style="width: 62%"></i></span>
-                <span class="ladder-note">Two-thirds of all experts kept in RAM · only 26 of 320 read from SSD per token</span>
+                <span class="ladder-track"><i style="width: 63%"></i></span>
+                <span class="ladder-note">Peak model memory 15.7 GB of 16 GB · 74 tok/s short prompt · cold SSD reads</span>
               </div>
               <p class="ladder-speed"><strong>63</strong><small>tok/s</small></p>
             </div>
             <div class="ladder-row ladder-row--last">
               <p class="ladder-limit"><strong>24 GB</strong><span>what a 48 GB Mac can spare: the whole model fits</span></p>
               <div class="ladder-bar">
-                <span class="ladder-track"><i style="width: 94%"></i></span>
-                <span class="ladder-note">100% of weights resident in unified memory</span>
+                <span class="ladder-track"><i style="width: 91%"></i></span>
+                <span class="ladder-note">Peak model memory 21.3 GB of 24 GB · 115 tok/s short prompt · 100% resident in RAM</span>
               </div>
-              <p class="ladder-speed"><strong>95</strong><small>tok/s</small></p>
+              <p class="ladder-speed"><strong>91</strong><small>tok/s</small></p>
             </div>
             <p class="ladder-foot">
-              Ornith 1.5 35B, 4-bit, with its draft model, measured for Astronomical 0.2.159. The same request at every limit: 500 tokens of Python at temperature 0.7 after a 5,007-token prompt of code. Under 8 and 16 GB the model&rsquo;s files were kept out of macOS&rsquo;s file cache, so the SSD really was read. Only the memory changes.
+              Qwen4-35B-A3B-oQ4e-vision-DFLASH2 (22.5 GB active in RAM, 33.2 GB on disk with its DFlash2 draft model and SSD-backed n-gram table), measured for Astronomical 0.2.164. Primary figures are 500 tokens of Python at temperature 0.7 after a 5,019-token prompt of code; short-prompt notes are 39-token prompts. Under 8 and 16 GB the model&rsquo;s files were kept out of macOS&rsquo;s file cache, so the SSD really was read. Only the memory changes.
               <a href="./reports/memory-ceiling-throughput/">How it was measured →</a>
             </p>
           </div>
 
-          <div class="expert-diagram" role="img" aria-label="Diagram comparing 8 GB of unified memory holding busy experts in solid blue with 4 newly streamed experts, alongside the full 22.9 GB model on SSD with 5 experts being read on demand.">
+          <div class="expert-diagram" role="img" aria-label="Diagram comparing 8 GB of unified memory holding busy experts in solid blue with 4 newly streamed experts, alongside the full Qwen 4 35B model (22.5 GB active, 33.2 GB on disk) on SSD with 5 experts being read on demand.">
             <div class="expert-box">
               <p class="expert-box__head"><strong>Unified Memory</strong><span>8 GB, the limit you set</span></p>
               <div class="tile-grid tile-grid--ram">
@@ -426,7 +426,7 @@
             </div>
 
             <div class="expert-box">
-              <p class="expert-box__head"><strong>Your Mac&rsquo;s SSD</strong><span>the whole model, 22.9 GB</span></p>
+              <p class="expert-box__head"><strong>Your Mac&rsquo;s SSD</strong><span>33.2 GB on disk · 22.5 GB active</span></p>
               <div class="tile-grid tile-grid--ssd">
                 <i class="tile tile--ssd"></i><i class="tile tile--ssd"></i><i class="tile tile--ssd"></i><i class="tile tile--ssd"></i><i class="tile tile--ssd"></i><i class="tile tile--streaming"></i><i class="tile tile--ssd"></i><i class="tile tile--ssd"></i><i class="tile tile--ssd"></i><i class="tile tile--ssd"></i><i class="tile tile--ssd"></i><i class="tile tile--ssd"></i>
                 <i class="tile tile--ssd"></i><i class="tile tile--ssd"></i><i class="tile tile--ssd"></i><i class="tile tile--ssd"></i><i class="tile tile--ssd"></i><i class="tile tile--streaming"></i><i class="tile tile--ssd"></i><i class="tile tile--ssd"></i><i class="tile tile--ssd"></i><i class="tile tile--ssd"></i><i class="tile tile--ssd"></i><i class="tile tile--ssd"></i>
@@ -449,7 +449,7 @@
                 </div>
                 <img src="./assets/home/observatory-under-the-hood-8gb.jpg" width="2340" height="1760" loading="lazy" alt="Observatory's Under the hood page after a reply: 22.9 GB model, 8 GB limit, 28 tokens a second. A map of 40 layers shows a small part of each in memory and the rest on the SSD. Below it: 4.5 GB of experts kept in memory, 24% of all of them; 90 of 320 experts read from the SSD for a typical token, the other 72% already in memory; and an 8 GB memory limit.">
               </div>
-              <figcaption><strong>See where every expert lives.</strong> Each of the 40 layers keeps its busiest experts in memory, solid blue, and leaves the rest on your SSD. With 8 GB only a quarter of the experts fit, yet about three in four of the ones each token needs are already there.</figcaption>
+              <figcaption><strong>See where every expert lives.</strong> Each layer keeps its busiest experts in memory, solid blue, and leaves the rest on your SSD (illustrative Ornith 1.5 35B capture from release 0.2.143).</figcaption>
             </figure>
 
             <div class="observatory-pair">
@@ -585,7 +585,7 @@ base URL  <span class="tok-url">http://127.0.0.1:6732/</span></code></pre>
             <a class="note-card" href="./reports/memory-ceiling-throughput/">
               <div>
                 <span class="note-card__id">R-002</span>
-                <span class="note-card__title">A 22.9 GB model wrote code at 29 tokens a second under an 8 GB limit.</span>
+                <span class="note-card__title">Qwen 4 35B-A3B wrote code at 31 tokens a second under an 8 GB limit (47 on short prompts).</span>
               </div>
               <span class="note-card__meta">Memory limit · <strong>Measured</strong> →</span>
             </a>

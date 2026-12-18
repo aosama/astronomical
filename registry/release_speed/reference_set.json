@@ -44,9 +44,8 @@
         },
         {
             "model_id": "Qwen4-35B-A3B-oQ4e-vision-DFLASH2",
-            "smallest_memory_limit_gb": 24,
-            "why": "A Qwen 4 Flash-Next 35B mixture-of-experts model with a bundled DFlash2 drafter, held whole in 24 GB: exercises multi-lane hyper-connection branching draft-tree verification, Layer 1 n-gram lookup, and Qwen Sparse Attention.",
-            "why_not_under_less": "Under 24 GB the 22.5 GB model streams experts from the SSD; expert streaming for 35B models is already represented by Ornith-1.5-35B above."
+            "smallest_memory_limit_gb": 8,
+            "why": "A Qwen 4 Flash-Next 35B mixture-of-experts model with a bundled DFlash2 drafter and the home page's memory ladder: streams experts from the SSD under 8 and 16 GB and runs whole in memory under 24 GB, exercising multi-lane hyper-connection branching draft-tree verification, Layer 1 n-gram lookup, and Qwen Sparse Attention."
         }
     ]
 }
