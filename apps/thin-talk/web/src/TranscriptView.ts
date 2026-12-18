@@ -20,6 +20,8 @@ import morphdom from "morphdom";
 
 /** Long enough to read, short enough that a second copy is not held up. */
 const COPIED_CONFIRMATION_MILLISECONDS = 1500;
+/** Brief spotlight on a message jumped to from sidebar search. */
+const MESSAGE_HIGHLIGHT_MILLISECONDS = 2200;
 
 /** The transcript half of one surface refresh. */
 export interface TranscriptSnapshot {
@@ -83,6 +85,9 @@ export class TranscriptView {
   private latestAssistantMessageID: string | null = null;
   private latestSpeechState: SpeechState | null = null;
   private latestSpeechBlocked = false;
+  private pendingScrollMessageID: string | null = null;
+  private highlightedArticle: HTMLElement | null = null;
+  private highlightTimer: ReturnType<typeof setTimeout> | null = null;
 
   public constructor(init: {
     transcript: HTMLElement;
@@ -366,10 +371,50 @@ export class TranscriptView {
         this.applySpeechToButtons(redrawnArticle);
       }
     }
+    if (this.pendingScrollMessageID !== null && this.revealMessageIfPresent(this.pendingScrollMessageID)) {
+      this.pendingScrollMessageID = null;
+      return;
+    }
     const followNow = wasFollowing || batch.some((message) => message.role === ChatRole.USER);
     if (followNow) {
       this.scrollToBottom();
     }
+  }
+
+  /** Scrolls to one message bubble and briefly highlights it. If the bubble
+   * has not flushed yet (such as immediately after opening another session),
+   * remembers it until the next flush renders it. */
+  public scrollToMessage(messageID: string): void {
+    if (this.revealMessageIfPresent(messageID)) {
+      this.pendingScrollMessageID = null;
+      return;
+    }
+    this.pendingScrollMessageID = messageID;
+  }
+
+  private revealMessageIfPresent(messageID: string): boolean {
+    const targetArticle = this.articlesByMessageID.get(messageID);
+    if (targetArticle === undefined) {
+      return false;
+    }
+    this.followScroll = false;
+    if (typeof targetArticle.scrollIntoView === "function") {
+      targetArticle.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+    if (this.highlightTimer !== null) {
+      clearTimeout(this.highlightTimer);
+    }
+    this.highlightedArticle?.classList.remove("message--highlighted");
+    this.highlightedArticle = targetArticle;
+    targetArticle.classList.add("message--highlighted");
+    this.highlightTimer = setTimeout(() => {
+      targetArticle.classList.remove("message--highlighted");
+      if (this.highlightedArticle === targetArticle) {
+        this.highlightedArticle = null;
+      }
+      this.highlightTimer = null;
+    }, MESSAGE_HIGHLIGHT_MILLISECONDS);
+    return true;
   }
 
   /** Shows each reply's Speak button the way the speech controller says.

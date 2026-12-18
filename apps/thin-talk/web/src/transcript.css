@@ -571,3 +571,24 @@
 .message__action:disabled {
   opacity: 0.45;
 }
+
+/* Brief spotlight on the message a sidebar search result jumps to. User
+   messages hug their right-aligned bubble instead of shading the full row. */
+.message--assistant.message--highlighted {
+  border-radius: 14px;
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 6px var(--accent-soft);
+  transition: background-color 280ms ease-out, box-shadow 280ms ease-out;
+}
+
+.message--user.message--highlighted .message__answer {
+  box-shadow: 0 0 0 3px var(--accent);
+  transition: box-shadow 280ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message--assistant.message--highlighted,
+  .message--user.message--highlighted .message__answer {
+    transition: none;
+  }
+}

@@ -18,6 +18,7 @@ const SINGLETON_CONTROL_IDENTIFIERS = [
   "composer-model",
   "composer-model-menu",
   "sidebar-new-chat",
+  "sidebar-search",
   "skill-launchers",
   "composer-skill-pictures",
   "composer-skill-look",

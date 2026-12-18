@@ -32,6 +32,11 @@
             New chat
           </button>
         </div>
+        <div class="sidebar__search" role="search">
+          <svg class="sidebar__search-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M10.5 10.5L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <input type="search" id="sidebar-search" data-testid="sidebar-search" class="sidebar__search-input" placeholder="Search chats" aria-label="Search conversations" autocomplete="off" spellcheck="false" />
+          <kbd class="sidebar__search-shortcut" aria-hidden="true">⌘K</kbd>
+        </div>
         <ul id="session-list" role="listbox" aria-label="Conversations"></ul>
       </nav>
       <div id="main">

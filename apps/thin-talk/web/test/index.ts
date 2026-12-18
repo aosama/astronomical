@@ -79,6 +79,7 @@ import "./searchConversationsTool.test";
 import "./sessionBridgeHostTools.test";
 import "./sessionStore.test";
 import "./sidebarResizer.test";
+import "./sidebarSearch.test";
 import "./conversationMenuJourney.test";
 import "./agentContextTrimmer.test";
 import "./toolLimits.test";
