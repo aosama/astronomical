@@ -4,60 +4,48 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.164</title>
-            <pubDate>Thu, 17 Dec 2026 22:27:58 -0500</pubDate>
-            <sparkle:version>2954</sparkle:version>
-            <sparkle:shortVersionString>0.2.164</sparkle:shortVersionString>
+            <title>0.2.165</title>
+            <pubDate>Fri, 18 Dec 2026 12:16:07 -0500</pubDate>
+            <sparkle:version>2962</sparkle:version>
+            <sparkle:shortVersionString>0.2.165</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.164).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.165).
 
 ## What's New
 
-### Thin Talk Document Canvas, Side Browser & Export
+### Engine & Native Runtime
 
-- **Long-form document canvas** (#3201, #3205):
-  - Adds a resizable document canvas side pane with Markdown and HTML preview/editing, a pill tab strip with per-kind icons, keyboard tab navigation (`ArrowLeft`, `ArrowRight`, `Home`, `End`), segmented `Preview | Edit` controls, and isolated artifact serving.
-  - Adds `delete_document` (single document by ID or `all: true`) and optional `size` presets (`small`, `medium`, `large`) or explicit `width`/`height` (`64`–`1024` px, snapped to multiples of 16) on `generate_image`.
-  - Adds `inspect_canvas` and `inspect_print_preview` visual inspection tools so the chat assistant can inspect rendered canvas pages and paginated PDF print output directly.
-- **Integrated side browser & YouTube transcripts** (#3203):
-  - Adds a side browser pane with web navigation tools and a built-in YouTube transcript tool packaged directly in the app with no external CLI dependencies.
-- **Export & printing** (#3203, #3205):
-  - Makes the export dialog context-aware (canvas document vs. chat conversation), removes AI attribution footers and watermarks, and adds font family, font size, and line spacing controls.
-  - Adds PDF paper size options (`Letter`, `A5`, `Statement / Half Letter`, `Legal`), paginated `PDFKit` preview, and a native macOS Print sheet.
-- **Fail-closed sandbox without modal approval prompts** (#3203, #3205):
-  - Removes modal approval sheets and enforces a fail-closed work-folder policy alongside tightened Seatbelt rules that block reads of personal user folders unless inside the active work folder or explicitly handed over by the user, with updated assistant prompts documenting sandbox boundaries.
-
-### Reasoning Effort & Engine
-
-- **Qwen4 MoE formal reasoning effort levels & `preserve_thinking`** (#3192):
-  - Advertises `reasoning_efforts` (`off`, `low`, `high`, `xhigh`) and `default_reasoning_effort` (`high`) for `qwen4_moe` on `/v1/models`, and publishes native reasoning-effort variants and output limits in generated OpenCode configurations.
-  - Distinguishes effort-derived fallback thinking budgets from explicit numeric caps across OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages, and wires `preserve_thinking` through REST validation, IPC, and Qwen4 prompt rendering.
-- **Worker event routing & workspace layering** (#3194, #3196, #3199):
-  - Shares process-scoped health event routing with cancellation drain and unifies worker startup event allowlists with guarded cancellation events.
-  - Decouples `xtask` from engine and family crates, isolates `qwen-decision-backbone`, extracts `offline-model-tools` and `prism-hadamard`, relocates `expert-atlas` and speech frontend crates, and expands architecture enforcement checks.
+- **MLX `v0.33.0` and `mlx-bridge` `0.33.0-alpha.2`** (#3221):
+  - Upgrades the pinned MLX runtime from `v0.32.5` to `v0.33.0` (commit `e3bfb83227c593f289824ee011d1e13e1f44ceb7`; transitive MLX and CUDA source dependencies unchanged).
+  - Rebases all 9 MLX patches onto `v0.33.0` and adds two ABI-preserving `mlx-c v0.8.0` compatibility bridges (`gated-delta-update` `state_at`/`intermediate_states` and `quantized-matmul` `global_scale`).
+  - Upgrades `mlx-bridge` from `0.32.5-alpha.2` to `0.33.0-alpha.2` in bindings-only mode (`default-features = false`).
+- **MLX performance profiler `v0.10.0`** (#3220):
+  - Upgrades the pinned measurement tooling dependency from `v0.9.0` to `v0.10.0`.
 
 ### Bug Fixes
 
-- Fixes `ReasoningEffort::Off` IPC handling in `qwen35`, `chat_template_kwargs.reasoning_effort` deserialization and conflict detection, and disable-versus-level precedence in `rest-contract` (#3191).
-- Rejects conflicting Anthropic `thinking: { type: "enabled", budget_tokens }` paired with `output_config.effort: "off" | "none"` (#3192).
-- Gates Metal-only `qwen35` kernel tests and falls back cleanly when Metal is unavailable so Linux CPU MLX workspace builds stay green while pure-CPU validation tests continue running (#3202).
+- Fixes `xtask measure-speed` cold `macos_file_cache` model-directory discovery to scan `runtime.model_directories` from Development's configuration (#3214).
+
+### Website & Documentation
+
+- Refreshes the website landing page with a daylight-first theme, optional dark mode switch, daylight screenshots, updated social preview cards, and Qwen 4 35B-A3B Observatory screenshots and memory ladder figures (#3210, #3212, #3214, #3216).
 
 ## Compatibility & Preserved User State
 
 - Requires macOS 14.0 or newer on Apple Silicon (`arm64`).
-- No configuration schema changes since 0.2.163. Existing configuration, installed models, conversations, `astro_ssd_prompt_cache`, and Launch at Login state are preserved across upgrades.
+- No configuration schema changes since `v0.2.164`. Existing configuration, installed models, conversations, `astro_ssd_prompt_cache`, and Launch at Login state are preserved across upgrades.
 
 ## Distribution
 
-- Signed with Developer ID Application, Hardened Runtime, and secure timestamps, notarized and stapled via Apple Notary Service, and delivered over the Ed25519-signed Sparkle update feed and GitHub Releases (`Astronomical-0.2.164-macOS-arm64.dmg`).
+- Signed with Developer ID Application, Hardened Runtime, and secure timestamps, notarized and stapled via Apple Notary Service, and delivered over the Ed25519-signed Sparkle update feed and GitHub Releases (`Astronomical-0.2.165-macOS-arm64.dmg`).
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.164/Astronomical-0.2.164-macOS-arm64.dmg" length="31030665" type="application/octet-stream" sparkle:edSignature="ubV4Glrnf1eolOExg+qoN53AOo3gZvLgjmJtDCSCxOdf2yn0ukuFoa1Ff23fhs1A1pfJRoUYYd2HMVbfbuCXCg=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.165/Astronomical-0.2.165-macOS-arm64.dmg" length="31140356" type="application/octet-stream" sparkle:edSignature="wUG0MeEYk9hs+Wv+8Dvm3NgCXSZ+BX0A3ywZQsLM720bne//cdN4mjEAWb/s66kM0PkSmg/aieOp9Vv1XLYaDw=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: vFZktQ19u0jtrh78WnbqJ95O/EwLuVOJW96V34Xlp0zyF2s2oEq9rRph5AjC9aST1Va6htrwyZmWr6ZaMTTsCA==
-length: 5312
+edSignature: 8sfYsCOMSHcM3UzJsBSiNHCBHqzXR+LpYmh3hruf7gwBmNWvj29PHpvI3i8reek5dH9k75reXNyrBo+PkoO8Cw==
+length: 3154
 -->
