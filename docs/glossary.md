@@ -44,7 +44,7 @@ When a step finishes, MLX does not hand its buffers back to the system. It keeps
 On MLX's CUDA backend each evaluation's kernels are recorded as a CUDA graph and launched as one. Instantiating a graph into something launchable is slow, so each command encoder keeps the executables it built and updates one in place for the next graph of the same shape. That set is the `mlx_cuda_graph_executable_cache`; it exists only on a CUDA build.
 
 - MLX's name for it is `graph_cache_`, a member of `CommandEncoder` in `mlx/backend/cuda/device.h`, holding up to `MLX_CUDA_GRAPH_CACHE_SIZE` executables (400 by default). Every thread that evaluates on the GPU has its own encoder, so its own set.
-- It is not the `mlx_buffer_cache`, though the two meet: an executable kept across a clear of the `mlx_buffer_cache` crashed a later launch inside the driver. The patch `mlx-0.32.5-cuda-graph-cache-before-pool-trim` has every encoder drop its executables at its next commit after such a clear (issue #2699).
+- It is not the `mlx_buffer_cache`, though the two meet: an executable kept across a clear of the `mlx_buffer_cache` crashed a later launch inside the driver. The patch `mlx-0.33.0-cuda-graph-cache-before-pool-trim` has every encoder drop its executables at its next commit after such a clear (issue #2699).
 
 ## `metal_kernel_cache`
 

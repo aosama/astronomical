@@ -11,7 +11,7 @@ use metal_kernel_declarations::mlx_wrapper::{
 };
 use metal_kernel_declarations::signature_block::InputPassing;
 
-/// The Metal language versions MLX v0.32.5 compiles custom kernels with on
+/// The Metal language versions MLX v0.33.0 compiles custom kernels with on
 /// the macOS versions Astronomical supports: 4.0 on macOS 26 (the pinned
 /// deployment target is 26.2) and 4.1 on macOS 27 (`get_metal_version` in
 /// MLX's `mlx/backend/metal/device.cpp`).

@@ -1,10 +1,10 @@
-# Immutable pins for the sources MLX v0.32.5's CUDA backend declares in
+# Immutable pins for the sources MLX v0.33.0's CUDA backend declares in
 # mlx/backend/cuda/CMakeLists.txt. A Linux build with the CUDA backend
 # (issue #2699) provisions them like every other native archive, and the
 # native CMake build declares them first under MLX's own dependency names, so
 # MLX's FetchContent requests are satisfied from verified local archives and
 # configure never fetches from the network. The versions are exactly the
-# ones MLX v0.32.5 declares; bump them together with the MLX pin.
+# ones MLX v0.33.0 declares; bump them together with the MLX pin.
 
 # CCCL (libcu++, CUB, Thrust): MLX compiles against it and installs its
 # headers for its run-time CUDA compiler. MLX fetches the release asset, whose

@@ -25,9 +25,9 @@ cmake_minimum_required(VERSION 3.24)
 project(astronomical_runtime_integration LANGUAGES C CXX)
 
 include(FetchContent)
-include("${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/pins/mlx-v0.32.5.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/pins/mlx-v0.33.0.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/pins/mlx-c-v0.8.0.cmake")
-include("${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/pins/mlx-cuda-sources-v0.32.5.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/pins/mlx-cuda-sources-v0.33.0.cmake")
 find_program(PATCH_EXECUTABLE patch REQUIRED)
 
 # macOS builds the Metal backend on Apple silicon. Linux builds MLX's CPU
@@ -141,51 +141,53 @@ FetchContent_Declare(
     PATCH_COMMAND
         "${CMAKE_COMMAND}"
         "-DPATCH_EXECUTABLE=${PATCH_EXECUTABLE}"
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-0.32.5-stable-prefill-split-k.patch"
+        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-0.33.0-stable-prefill-split-k.patch"
         -P "${CMAKE_CURRENT_LIST_DIR}/apply_patch_if_needed.cmake"
         COMMAND "${CMAKE_COMMAND}"
         "-DPATCH_EXECUTABLE=${PATCH_EXECUTABLE}"
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-0.32.5-astronomical-active-memory-ceiling.patch"
+        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-0.33.0-astronomical-active-memory-ceiling.patch"
         -P "${CMAKE_CURRENT_LIST_DIR}/apply_patch_if_needed.cmake"
         COMMAND "${CMAKE_COMMAND}"
         "-DPATCH_EXECUTABLE=${PATCH_EXECUTABLE}"
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-0.32.5-streaming-safetensors-writer.patch"
+        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-0.33.0-streaming-safetensors-writer.patch"
         -P "${CMAKE_CURRENT_LIST_DIR}/apply_patch_if_needed.cmake"
         COMMAND "${CMAKE_COMMAND}"
         "-DPATCH_EXECUTABLE=${PATCH_EXECUTABLE}"
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-0.32.5-fast-synch-setting.patch"
+        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-0.33.0-fast-synch-setting.patch"
         -P "${CMAKE_CURRENT_LIST_DIR}/apply_patch_if_needed.cmake"
         COMMAND "${CMAKE_COMMAND}"
         "-DPATCH_EXECUTABLE=${PATCH_EXECUTABLE}"
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-0.32.5-evaluation-counts.patch"
+        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-0.33.0-evaluation-counts.patch"
         -P "${CMAKE_CURRENT_LIST_DIR}/apply_patch_if_needed.cmake"
         COMMAND "${CMAKE_COMMAND}"
         "-DPATCH_EXECUTABLE=${PATCH_EXECUTABLE}"
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-0.32.5-cuda-jit-header-directories.patch"
+        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-0.33.0-cuda-jit-header-directories.patch"
         -P "${CMAKE_CURRENT_LIST_DIR}/apply_patch_if_needed.cmake"
         COMMAND "${CMAKE_COMMAND}"
         "-DPATCH_EXECUTABLE=${PATCH_EXECUTABLE}"
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-0.32.5-cuda-graph-cache-before-pool-trim.patch"
+        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-0.33.0-cuda-graph-cache-before-pool-trim.patch"
         -P "${CMAKE_CURRENT_LIST_DIR}/apply_patch_if_needed.cmake"
         COMMAND "${CMAKE_COMMAND}"
         "-DPATCH_EXECUTABLE=${PATCH_EXECUTABLE}"
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-0.32.5-few-row-wide-nax.patch"
+        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-0.33.0-few-row-wide-nax.patch"
         -P "${CMAKE_CURRENT_LIST_DIR}/apply_patch_if_needed.cmake"
         COMMAND "${CMAKE_COMMAND}"
         "-DPATCH_EXECUTABLE=${PATCH_EXECUTABLE}"
-        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-0.32.5-cuda-gated-delta-update-vjp.patch"
+        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-0.33.0-cuda-gated-delta-update-vjp.patch"
         -P "${CMAKE_CURRENT_LIST_DIR}/apply_patch_if_needed.cmake"
 )
-# No mlx-c release pairs with MLX v0.32.5 yet, so the pinned mlx-c v0.8.0
-# carries two version-gap bridges, each deleted at the mlx-c release that makes
-# it unnecessary. One passes MLX's own default for the window_size MLX inserted
-# into scaled_dot_product_attention, so the C signature is unchanged. The
-# other adds the <format> include that mlx-c's io.h needs for std::format:
-# MLX v0.32.4's headers reached it through <chrono>, v0.32.5's do not, and
-# libstdc++ (GCC on Linux) then stops compiling mlx-c (issue #2682). The
-# remaining patches add what the C API does not offer: mlx_array_detach, and
-# the two CUDA run-time settings the Linux CUDA recipe needs (the folders of
-# MLX's run-time compiler headers, and TF32 for float32 matmuls).
+# No mlx-c release pairs with MLX v0.33.0 yet, so the pinned mlx-c v0.8.0
+# carries four version-gap bridges, each deleted at the mlx-c release that makes
+# it unnecessary: `window_size` in scaled_dot_product_attention (added in
+# v0.32.5), `state_at`/`intermediate_states` in fast::gated_delta_update (added
+# in v0.33.0), `global_scale` in quantized_matmul (added in v0.33.0), and the
+# <format> include that mlx-c's io.h needs for std::format (MLX v0.32.4's
+# headers reached it through <chrono>, later releases do not, and libstdc++ on
+# Linux stops compiling mlx-c; issue #2682). Each signature bridge passes MLX's
+# own defaults so the C ABI is unchanged. The remaining patches add what the C
+# API does not offer: mlx_array_detach, and the two CUDA run-time settings the
+# Linux CUDA recipe needs (the folders of MLX's run-time compiler headers, and
+# TF32 for float32 matmuls).
 FetchContent_Declare(
     mlx_c
     URL "${ASTRONOMICAL_MLX_C_SOURCE_ARCHIVE}"
@@ -198,6 +200,14 @@ FetchContent_Declare(
         COMMAND "${CMAKE_COMMAND}"
         "-DPATCH_EXECUTABLE=${PATCH_EXECUTABLE}"
         "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-c-0.8.0-attention-window-size-for-mlx-0.32.5.patch"
+        -P "${CMAKE_CURRENT_LIST_DIR}/apply_patch_if_needed.cmake"
+        COMMAND "${CMAKE_COMMAND}"
+        "-DPATCH_EXECUTABLE=${PATCH_EXECUTABLE}"
+        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-c-0.8.0-gated-delta-update-for-mlx-0.33.0.patch"
+        -P "${CMAKE_CURRENT_LIST_DIR}/apply_patch_if_needed.cmake"
+        COMMAND "${CMAKE_COMMAND}"
+        "-DPATCH_EXECUTABLE=${PATCH_EXECUTABLE}"
+        "-DPATCH_FILE=${CMAKE_CURRENT_LIST_DIR}/../../../../third-party/patches/mlx-c-0.8.0-quantized-matmul-global-scale-for-mlx-0.33.0.patch"
         -P "${CMAKE_CURRENT_LIST_DIR}/apply_patch_if_needed.cmake"
         COMMAND "${CMAKE_COMMAND}"
         "-DPATCH_EXECUTABLE=${PATCH_EXECUTABLE}"

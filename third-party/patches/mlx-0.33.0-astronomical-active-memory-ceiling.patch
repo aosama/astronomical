@@ -9,7 +9,7 @@ diff --git a/mlx/backend/metal/allocator.cpp b/mlx/backend/metal/allocator.cpp
  
  namespace mlx::core {
  
-@@ -43,6 +44,40 @@
+@@ -45,6 +46,40 @@
  
  namespace metal {
  
@@ -50,10 +50,10 @@ diff --git a/mlx/backend/metal/allocator.cpp b/mlx/backend/metal/allocator.cpp
  MetalAllocator::MetalAllocator(Device& d)
      : device_(d.mtl_device()),
        residency_sets_(d.residency_sets()),
-@@ -88,9 +123,20 @@
- size_t MetalAllocator::set_memory_limit(size_t limit) {
+@@ -91,9 +126,20 @@
    std::unique_lock lk(mutex_);
    std::swap(limit, block_limit_);
+   update_over_memory_limit();
 +  // Stock MLX starts releasing cached buffers at 95% of Metal's recommended
 +  // working set whatever limit the caller set. Astronomical sets the limit
 +  // a person chose, up to 97.5% of that working set, and enforces active
@@ -72,7 +72,7 @@ diff --git a/mlx/backend/metal/allocator.cpp b/mlx/backend/metal/allocator.cpp
    return limit;
  };
  
-@@ -130,6 +176,21 @@
+@@ -133,6 +179,21 @@
    // Try the cache
    std::unique_lock lk(mutex_);
    MTL::Buffer* buf = buffer_cache_.reuse_from_cache(size);
@@ -94,7 +94,7 @@ diff --git a/mlx/backend/metal/allocator.cpp b/mlx/backend/metal/allocator.cpp
    if (!buf) {
      auto cache_size = buffer_cache_.cache_size();
      assert(active_memory_ <= std::numeric_limits<size_t>::max() - cache_size);
-@@ -151,6 +212,12 @@
+@@ -154,6 +215,12 @@
            << ") exceeded.";
        throw std::runtime_error(msg.str());
      }
@@ -107,7 +107,7 @@ diff --git a/mlx/backend/metal/allocator.cpp b/mlx/backend/metal/allocator.cpp
      lk.unlock();
      if (size < small_size_ && heap_) {
        buf = heap_->newBuffer(size, resource_options);
-@@ -164,6 +231,22 @@
+@@ -167,6 +234,22 @@
        throw std::runtime_error(msg.str());
      }
      lk.lock();
@@ -130,7 +130,7 @@ diff --git a/mlx/backend/metal/allocator.cpp b/mlx/backend/metal/allocator.cpp
      num_resources_++;
      if (!buf->heap()) {
        residency_sets_.insert(buf);
-@@ -226,6 +309,17 @@
+@@ -231,6 +314,17 @@
  }
  
  Buffer MetalAllocator::make_buffer(void* ptr, size_t size) {
@@ -148,7 +148,7 @@ diff --git a/mlx/backend/metal/allocator.cpp b/mlx/backend/metal/allocator.cpp
    auto buf = device_->newBuffer(ptr, size, resource_options, nullptr);
    if (!buf) {
      return Buffer{nullptr};
-@@ -233,6 +327,20 @@
+@@ -238,6 +332,20 @@
    // The caller owns this memory, so it is not wired. Wiring a file-backed
    // mapping would read the whole file and keep it in memory.
    std::unique_lock lk(mutex_);
@@ -168,4 +168,4 @@ diff --git a/mlx/backend/metal/allocator.cpp b/mlx/backend/metal/allocator.cpp
 +  }
    assert(buf->length() <= std::numeric_limits<size_t>::max() - active_memory_);
    active_memory_ += buf->length();
-   peak_memory_ = std::max(peak_memory_, active_memory_);
+   update_over_memory_limit();

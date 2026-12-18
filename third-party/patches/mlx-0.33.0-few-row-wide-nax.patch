@@ -1,7 +1,7 @@
 diff --git a/mlx/backend/metal/quantized.cpp b/mlx/backend/metal/quantized.cpp
 --- a/mlx/backend/metal/quantized.cpp
 +++ b/mlx/backend/metal/quantized.cpp
-@@ -2229,12 +2229,35 @@
+@@ -2514,25 +2514,48 @@
      return;
    }
  
@@ -9,7 +9,20 @@ diff --git a/mlx/backend/metal/quantized.cpp b/mlx/backend/metal/quantized.cpp
 -  if (non_batched && (M >= 8) && (M < vector_limit) && (M * N >= 16384) &&
 -      use_qmm_nax_splitk(x, M, N, K, group_size)) {
 -    qmm_splitk_nax(
--        x, w, scales, biases, out, group_size, bits, M, N, K, d, s, mode);
+-        x,
+-        w,
+-        scales,
+-        biases,
+-        global_scale,
+-        out,
+-        group_size,
+-        bits,
+-        M,
+-        N,
+-        K,
+-        d,
+-        s,
+-        mode);
 -    return;
 +  // Wide N below the small-row batch limit misses split-K NAX when the
 +  // N-tile count exceeds the split-K cap, and then stays on qmv_wide. The
@@ -19,7 +32,20 @@ diff --git a/mlx/backend/metal/quantized.cpp b/mlx/backend/metal/quantized.cpp
 +  if (non_batched && (M >= 8) && (M < vector_limit) && (M * N >= 16384)) {
 +    if (use_qmm_nax_splitk(x, M, N, K, group_size)) {
 +      qmm_splitk_nax(
-+          x, w, scales, biases, out, group_size, bits, M, N, K, d, s, mode);
++          x,
++          w,
++          scales,
++          biases,
++          global_scale,
++          out,
++          group_size,
++          bits,
++          M,
++          N,
++          K,
++          d,
++          s,
++          mode);
 +      return;
 +    }
 +    if (metal::is_nax_available()) {
@@ -27,7 +53,7 @@ diff --git a/mlx/backend/metal/quantized.cpp b/mlx/backend/metal/quantized.cpp
 +          w,
 +          scales,
 +          biases,
-+          std::nullopt,
++          global_scale,
 +          out,
 +          true,
 +          group_size,

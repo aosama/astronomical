@@ -46,7 +46,7 @@ pub fn detach_array(array: &MlxArray) -> Result<(), MlxCError> {
 }
 
 // Added by the local patch `mlx-c-0.8.0-cuda-runtime-settings.patch`, over the
-// MLX patch `mlx-0.32.5-cuda-jit-header-directories.patch`: the two run-time
+// MLX patch `mlx-0.33.0-cuda-jit-header-directories.patch`: the two run-time
 // settings a statically linked MLX on CUDA needs (issue #2699).
 unsafe extern "C" {
     fn mlx_cuda_set_jit_header_directories(
