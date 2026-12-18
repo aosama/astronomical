@@ -11,12 +11,15 @@ import { CanvasDocument } from "./documents/CanvasDocument";
  * and loads unchanged. Version 3 adds `documents` (long-form canvas documents);
  * version 1 and 2 files have none and load unchanged. Version 4 adds
  * `segments` to assistant messages (the turn's output in the order it
- * happened); earlier files have none and draw in the old order. Version 4 still
- * writes `content`, `reasoning` and `toolSteps`, so an older build opens it.
- * The top-level `skill`
- * needs no bump: it is derived from the messages on every save and only read
- * back by the session list, so a file without it simply lists as a chat. */
-export const SESSION_SCHEMA_VERSION = 4;
+ * happened); earlier files have none and draw in the old order. Version 5 adds
+ * optional `alternates` and `activeAlternateIndex` on regenerated or edited
+ * messages; earlier files have none and load unchanged, and older builds still
+ * read the active top-level `messages`. */
+export const SESSION_SCHEMA_VERSION = 5;
+
+/** Bounds nested alternate-branch recursion when reading a saved file so a
+ * malformed or hostile document cannot exhaust the call stack. */
+const MAX_ALTERNATE_DEPTH = 16;
 
 /** The longest title derived from a first user message. */
 const MAX_TITLE_LENGTH = 48;
@@ -75,6 +78,8 @@ export class SessionDocument {
             state: ChatMessageState.STOPPED,
             toolSteps: message.toolSteps,
             segments: message.segments,
+            alternates: message.alternates,
+            activeAlternateIndex: message.activeAlternateIndex,
           }),
         );
         return;
@@ -114,9 +119,9 @@ export class SessionDocument {
     };
   }
 
-  /** `segments` is written only when the turn has some, so user messages and
-   * turns from older files keep exactly the shape they had. */
-  private static messageToPlain(message: ChatMessage): Record<string, unknown> {
+  /** `segments` and `alternates` are written only when present, so ordinary
+   * turns and older files keep the exact shape they had. */
+  private static messageToPlain(message: ChatMessage, depth = 0): Record<string, unknown> {
     const plainMessage: Record<string, unknown> = {
       id: message.id,
       role: message.role,
@@ -127,6 +132,12 @@ export class SessionDocument {
     };
     if (message.segments.length > 0) {
       plainMessage["segments"] = message.segments.map((segment) => segment.toPlain());
+    }
+    if (message.alternates.length >= 2 && depth < MAX_ALTERNATE_DEPTH) {
+      plainMessage["alternates"] = message.alternates.map((branch) =>
+        branch.map((branchMessage) => SessionDocument.messageToPlain(branchMessage, depth + 1)),
+      );
+      plainMessage["activeAlternateIndex"] = message.activeAlternateIndex;
     }
     return plainMessage;
   }
@@ -169,7 +180,7 @@ export class SessionDocument {
       .filter((canvasDocument): canvasDocument is CanvasDocument => canvasDocument !== null);
   }
 
-  private static messageFromPlain(rawMessage: unknown): ChatMessage {
+  private static messageFromPlain(rawMessage: unknown, depth = 0): ChatMessage {
     if (typeof rawMessage !== "object" || rawMessage === null) {
       throw new Error("session message is not an object");
     }
@@ -184,7 +195,54 @@ export class SessionDocument {
     const state = SessionDocument.stateFromPlain(record["state"]);
     const toolSteps = SessionDocument.toolStepsFromPlain(record["toolSteps"]);
     const segments = SessionDocument.segmentsFromPlain(record["segments"]);
-    return new ChatMessage({ id, role, content, reasoning, state, toolSteps, segments });
+    const { alternates, activeAlternateIndex } = SessionDocument.alternatesFromPlain(
+      record["alternates"],
+      record["activeAlternateIndex"],
+      depth,
+    );
+    return new ChatMessage({ id, role, content, reasoning, state, toolSteps, segments, alternates, activeAlternateIndex });
+  }
+
+  /** Saved sibling branches rooted at one message; absent before version 5.
+   * Damaged branches are dropped individually so the active chat still opens. */
+  private static alternatesFromPlain(
+    rawAlternates: unknown,
+    rawActiveIndex: unknown,
+    depth: number,
+  ): { alternates: ChatMessage[][]; activeAlternateIndex: number } {
+    if (!Array.isArray(rawAlternates) || rawAlternates.length < 2 || depth >= MAX_ALTERNATE_DEPTH) {
+      return { alternates: [], activeAlternateIndex: 0 };
+    }
+    const requestedActiveIndex =
+      typeof rawActiveIndex === "number" && Number.isInteger(rawActiveIndex) ? rawActiveIndex : -1;
+    const validBranches: ChatMessage[][] = [];
+    let resolvedActiveIndex = -1;
+    for (let rawIndex = 0; rawIndex < rawAlternates.length; rawIndex += 1) {
+      const rawBranch = rawAlternates[rawIndex];
+      if (!Array.isArray(rawBranch)) {
+        continue;
+      }
+      if (rawIndex === requestedActiveIndex) {
+        resolvedActiveIndex = validBranches.length;
+        validBranches.push([]);
+        continue;
+      }
+      const parsedBranch: ChatMessage[] = [];
+      for (const rawBranchMessage of rawBranch) {
+        try {
+          parsedBranch.push(SessionDocument.messageFromPlain(rawBranchMessage, depth + 1));
+        } catch {
+          // Drop malformed branch messages rather than failing the whole session.
+        }
+      }
+      if (parsedBranch.length > 0) {
+        validBranches.push(parsedBranch);
+      }
+    }
+    if (resolvedActiveIndex < 0 || validBranches.length < 2) {
+      return { alternates: [], activeAlternateIndex: 0 };
+    }
+    return { alternates: validBranches, activeAlternateIndex: resolvedActiveIndex };
   }
 
   /** A turn's segments; absent before version 4. A damaged entry is dropped

@@ -5,11 +5,29 @@
  * switch.
  */
 export class ComposerAction {
-  public readonly kind: "send" | "stop" | "retry" | "selectModel" | "selectImageModel" | "openModelPanel" | "setTools" | "openModelsPage";
+  public readonly kind:
+    | "send"
+    | "stop"
+    | "retry"
+    | "selectModel"
+    | "selectImageModel"
+    | "openModelPanel"
+    | "setTools"
+    | "openModelsPage"
+    | "editLastUserMessage";
   public readonly detail: string;
 
   public constructor(init: {
-    kind: "send" | "stop" | "retry" | "selectModel" | "selectImageModel" | "openModelPanel" | "setTools" | "openModelsPage";
+    kind:
+      | "send"
+      | "stop"
+      | "retry"
+      | "selectModel"
+      | "selectImageModel"
+      | "openModelPanel"
+      | "setTools"
+      | "openModelsPage"
+      | "editLastUserMessage";
     detail?: string;
   }) {
     const configuredDetail: string | undefined = init.detail;

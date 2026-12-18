@@ -4,6 +4,7 @@ import { ComposerState } from "./ComposerState";
 import { SessionSummary } from "./SessionSummary";
 import type { ChatMessage } from "./ChatMessage";
 import { ChatMessageState } from "./ChatMessageState";
+import { ChatRole } from "./ChatRole";
 import type { ChatModel } from "./ChatModel";
 import type { ChatFailure } from "./ChatFailure";
 import type { ImageModel } from "./ImageModel";
@@ -65,18 +66,39 @@ export interface ChatSurfaceSnapshotInputs {
 
 /** Projects the controller's live fields into one immutable surface snapshot. */
 export function buildChatSurfaceState(inputs: ChatSurfaceSnapshotInputs): ChatSurfaceState {
-  const transcriptMessages = inputs.messages.map(
-    (message) =>
-      new TranscriptMessage({
-        id: message.id,
-        role: message.role,
-        markdown: message.content,
-        reasoning: message.reasoning,
-        state: inputs.isStreaming && message.id === inputs.assistantMessageID ? ChatMessageState.STREAMING : message.state,
-        toolSteps: message.toolSteps,
-        segments: message.segments,
-      }),
-  );
+  const canRunTurn = !inputs.isStreaming && inputs.loadPhase === "ready" && inputs.selectedModelID !== null;
+  let latestAssistantIndex = -1;
+  for (let messageIndex = inputs.messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
+    if (inputs.messages[messageIndex]?.role === ChatRole.ASSISTANT) {
+      latestAssistantIndex = messageIndex;
+      break;
+    }
+  }
+  const hasUserBeforeLatestAssistant =
+    latestAssistantIndex > 0 &&
+    inputs.messages
+      .slice(0, latestAssistantIndex)
+      .some((message) => message.role === ChatRole.USER && message.state === ChatMessageState.COMPLETE);
+  const transcriptMessages = inputs.messages.map((message, messageIndex) => {
+    const state =
+      inputs.isStreaming && message.id === inputs.assistantMessageID ? ChatMessageState.STREAMING : message.state;
+    const alternateCount = message.alternates.length >= 2 ? message.alternates.length : 1;
+    const isFinished = state === ChatMessageState.COMPLETE || state === ChatMessageState.STOPPED;
+    return new TranscriptMessage({
+      id: message.id,
+      role: message.role,
+      markdown: message.content,
+      reasoning: message.reasoning,
+      state,
+      toolSteps: message.toolSteps,
+      segments: message.segments,
+      alternateCount,
+      activeAlternateIndex: alternateCount >= 2 ? message.activeAlternateIndex : 0,
+      canRegenerate: canRunTurn && isFinished && messageIndex === latestAssistantIndex && hasUserBeforeLatestAssistant,
+      canEdit: canRunTurn && message.role === ChatRole.USER && state !== ChatMessageState.QUEUED,
+      canSwitchAlternates: !inputs.isStreaming && alternateCount >= 2,
+    });
+  });
   const transcript: TranscriptSnapshot = {
     messages: transcriptMessages,
     notice: loadNoticeText(inputs.loadPhase, inputs.loadFailureMessage),

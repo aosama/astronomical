@@ -1,18 +1,15 @@
 import type { ExportChoices } from "./export/ExportOptions";
 import { ImageModelDirectory } from "./ImageModelDirectory";
 import { ImageModelSelection } from "./ImageModelSelection";
-import { sharedLibraryCatalogRead } from "./LibraryCatalogRead";
-import { ModelDescriptionDirectory } from "./ModelDescriptionDirectory";
 import { DaemonClient } from "./DaemonClient";
 import type { ChatStreamer } from "./ChatStreamer";
 import { SessionBridge } from "./SessionBridge";
 import { SessionStore } from "./SessionStore";
-import { SessionPreferences } from "./SessionPreferences";
+import { ChatModelCatalog } from "./ChatModelCatalog";
+import { ChatPreferencesStore } from "./ChatPreferencesStore";
 import { ConversationLog } from "./ConversationLog";
 import { buildChatSurfaceState, ChatSurfaceState } from "./ChatSurfaceState";
-import { ChatMessage } from "./ChatMessage";
 import { ChatMessageState } from "./ChatMessageState";
-import { ChatModel } from "./ChatModel";
 import { ChatFailure } from "./ChatFailure";
 import { ChatFailureKind } from "./ChatFailureKind";
 import { StallWatchdog } from "./StallWatchdog";
@@ -25,6 +22,7 @@ import type { StartUpOutcome } from "./StartUpAttempts";
 import type { CanvasDocument } from "./documents/CanvasDocument";
 import type { DocumentStore } from "./documents/DocumentStore";
 import type { VoiceChoice } from "./speech/VoiceChoice";
+import { collectGeneratedImageNames } from "./ConversationBranches";
 
 /** Extra time before a stall is reported once tools finish: the next model
  * request may first reload the chat model, which an image tool swaps out, and
@@ -51,7 +49,8 @@ export class ChatController {
   private readonly log = new ConversationLog();
   private readonly listeners = new Set<(state: ChatSurfaceState) => void>();
   private readonly watchdog: StallWatchdog;
-  private preferences: SessionPreferences = SessionPreferences.default();
+  private readonly preferencesStore: ChatPreferencesStore;
+  private readonly catalog: ChatModelCatalog;
   private activeStreamAbort: AbortController | null = null;
   private activeStreamPromise: Promise<void> | null = null;
   private stopRequested = false;
@@ -60,12 +59,6 @@ export class ChatController {
   private loadFailureMessage = "";
   private readonly startUpAttempts = new StartUpAttempts(() => this.runLoadAttempt());
   private failure: ChatFailure | null = null;
-  private models: ChatModel[] = [];
-  private selectedModelID: string | null = null;
-  private readonly imageModelDirectory: ImageModelDirectory;
-  private readonly imageModelSelection: ImageModelSelection;
-  /** Model details for the model panel, read after the model list. */
-  private readonly modelDescriptionDirectory: ModelDescriptionDirectory;
   private isStreaming = false;
   /** Tool calls of the current turn that have started and not yet finished. */
   private readonly runningToolCallIDs = new Set<string>();
@@ -83,12 +76,16 @@ export class ChatController {
     documentStore?: DocumentStore;
   }) {
     this.client = init.client;
-    this.modelDescriptionDirectory = new ModelDescriptionDirectory(init.client, () => this.publish());
-    this.imageModelDirectory = init.imageModelDirectory;
-    this.imageModelSelection = init.imageModelSelection;
-    this.imageModelSelection.onChange(() => this.publish());
     this.streamer = init.streamer;
     this.bridge = init.bridge;
+    this.preferencesStore = new ChatPreferencesStore(init.bridge);
+    this.catalog = new ChatModelCatalog({
+      client: init.client,
+      preferencesStore: this.preferencesStore,
+      imageModelDirectory: init.imageModelDirectory,
+      imageModelSelection: init.imageModelSelection,
+      onChange: () => this.publish(),
+    });
     this.store = init.store;
     this.documentStore = init.documentStore ?? null;
     this.watchdog = new StallWatchdog(this.streamer.stallTimeoutMilliseconds, () => this.handleStall());
@@ -112,17 +109,12 @@ export class ChatController {
   /** One start-up attempt, paced by `startUpAttempts`: it reports whether
    * asking the engine again later could help. */
   private async runLoadAttempt(): Promise<StartUpOutcome> {
-    try {
-      this.preferences = SessionPreferences.fromPlain(await this.bridge.loadPrefs());
-    } catch {
-      this.preferences = SessionPreferences.default();
-    }
-    this.imageModelSelection.prefer(this.preferences.imageModelID);
+    const loadedPreferences = await this.preferencesStore.load();
+    this.catalog.preferImageModel(loadedPreferences.imageModelID);
     try {
       await this.client.handshake();
-      this.models = await this.client.fetchModels();
-      this.selectedModelID = this.initialModelID();
-      this.loadPhase = this.models.length === 0 ? "empty" : "ready";
+      const loadedModels = await this.catalog.loadInitialChatModels();
+      this.loadPhase = loadedModels.length === 0 ? "empty" : "ready";
     } catch (error) {
       this.loadPhase = "failed";
       this.loadFailureMessage = describeLoadFailure(error);
@@ -176,7 +168,7 @@ export class ChatController {
    * did not take is sent as soon as the turn is over. */
   public send(draft: string): void {
     const trimmed = draft.trim();
-    if (trimmed.length === 0 || !this.selectedModelID || this.loadPhase !== "ready") {
+    if (trimmed.length === 0 || !this.catalog.selectedModelID || this.loadPhase !== "ready") {
       return;
     }
     if (this.isStreaming) {
@@ -193,11 +185,48 @@ export class ChatController {
 
   /** Retries after a failure, keeping the exact ask the user typed. */
   public retry(): void {
-    if (this.isStreaming || !this.selectedModelID || !this.log.lastUserTurn()) {
+    if (this.isStreaming || !this.catalog.selectedModelID || !this.log.lastUserTurn()) {
       return;
     }
     this.failure = null;
     this.beginStreaming();
+  }
+
+  /** Re-runs the latest assistant turn from the same question while keeping
+   * the previous answer as an alternate branch. */
+  public regenerate(): void {
+    if (this.isStreaming || !this.catalog.selectedModelID || this.loadPhase !== "ready") {
+      return;
+    }
+    if (!this.log.beginRegenerateLatestAnswer()) {
+      return;
+    }
+    this.failure = null;
+    this.startTurn();
+  }
+
+  /** Replaces a sent user message with edited text, archiving the previous
+   * branch as an alternate and streaming a new answer from that point. */
+  public editUserMessage(messageID: string, editedContent: string): void {
+    if (this.isStreaming || !this.catalog.selectedModelID || this.loadPhase !== "ready") {
+      return;
+    }
+    if (!this.log.beginEditUserTurn(messageID, editedContent)) {
+      return;
+    }
+    this.failure = null;
+    this.beginStreaming();
+  }
+
+  /** Switches a branched user or assistant message between saved alternates. */
+  public switchAlternate(messageID: string, direction: -1 | 1): void {
+    if (this.isStreaming || !this.log.switchAlternate(messageID, direction)) {
+      return;
+    }
+    this.failure = null;
+    this.autosave();
+    void this.store.saveNow().catch(() => undefined).then(() => this.publish());
+    this.publish();
   }
 
   public async stop(): Promise<void> {
@@ -209,24 +238,12 @@ export class ChatController {
     await this.activeStreamPromise?.catch(() => undefined);
   }
 
-  /**
-   * Re-reads the chat models and their Library facts, for a caller that needs
-   * only the chat list (the host naming a model the window does not list yet).
-   */
   public async refreshChatModels(): Promise<void> {
     if (await this.relistChatModels()) {
-      void this.modelDescriptionDirectory.refresh();
+      this.catalog.refreshDescriptions();
     }
   }
 
-  /**
-   * Re-reads the chat models, the image models and the Library facts after a
-   * model landed or the person came back to the window. The facts and the
-   * image list share one catalog read (issue #2075): calling
-   * `refreshChatModels` and `refreshImageModels` side by side read it twice.
-   * A window whose start-up failed runs only the start-up again, which lists
-   * the image models itself, so that path reads it once too.
-   */
   public async refreshInstalledModels(): Promise<void> {
     if (this.loadPhase === "failed") {
       await this.startUpAttempts.attempt();
@@ -235,123 +252,49 @@ export class ChatController {
     await Promise.all([this.relistChatModels(), this.refreshImageModels()]);
   }
 
-  /**
-   * Re-reads the chat models after one was installed while the window was
-   * open (a chat model Astro downloaded landing). Keeps the current choice when it is still
-   * installed; a window that had no model becomes ready to chat. A failed read
-   * keeps the previous list, as the picture list does. True when the list was
-   * read again here; a start-up run instead reads the Library facts itself.
-   */
   private async relistChatModels(): Promise<boolean> {
     if (this.loadPhase === "failed") {
-      // The window never reached the daemon; a model landing means it can
-      // now, so the whole start-up runs again rather than half of it.
       await this.startUpAttempts.attempt();
       return false;
     }
     if (this.loadPhase !== "ready" && this.loadPhase !== "empty") {
       return false;
     }
-    try {
-      this.models = await this.client.fetchModels();
-    } catch {
+    if (!(await this.catalog.relistChatModels())) {
       return false;
     }
-    const selectedModelID = this.selectedModelID;
-    if (selectedModelID === null || !this.models.some((model) => model.id === selectedModelID)) {
-      this.selectedModelID = this.initialModelID();
-    }
-    this.loadPhase = this.models.length === 0 ? "empty" : "ready";
+    this.loadPhase = this.catalog.models.length === 0 ? "empty" : "ready";
     this.publish();
     return true;
   }
 
-  /** Lists the installed image models again, for the model panel. A failed
-   * read keeps the last list: the image tool lists them again when it runs.
-   * The model descriptions and the image list share one catalog read. */
   public async refreshImageModels(): Promise<void> {
-    const catalogRead = sharedLibraryCatalogRead(this.client);
-    void this.modelDescriptionDirectory.refresh(catalogRead);
-    try {
-      this.imageModelSelection.updateInstalled(await this.imageModelDirectory.load(undefined, catalogRead));
-    } catch {
-      // Keep the previous list; the panel is a convenience, not a requirement.
-    }
+    await this.catalog.refreshImageModels();
   }
 
   // MARK: - Preferences
 
-  /** The model to start with: the user's saved choice when the catalog still
-   * carries it, otherwise the catalog's first model. */
-  private initialModelID(): string | null {
-    const preferredModelID: string | null = this.preferences.modelID;
-    if (preferredModelID != null && this.models.some((model) => model.id === preferredModelID)) {
-      return preferredModelID;
-    }
-    const firstModel: ChatModel | undefined = this.models[0];
-    return firstModel != null ? firstModel.id : null;
-  }
-
-  /** Switches the model future turns go to. An unknown or unchanged id is
-   * ignored so a stale menu can never desync the surface from the catalog. */
   public selectModel(modelID: string): void {
-    if (modelID === this.selectedModelID) {
-      return;
-    }
-    if (!this.models.some((model) => model.id === modelID)) {
-      return;
-    }
-    this.selectedModelID = modelID;
-    this.preferences.modelID = modelID;
-    void this.bridge.savePrefs(this.preferences).catch(() => undefined);
-    this.publish();
+    this.catalog.selectModel(modelID);
   }
 
-  /**
-   * The host asked for a conversation with this model ("Chat with this model"
-   * on the Observatory's Models page). It becomes the saved choice first, so a
-   * window still starting up picks it once its list arrives; the list is read
-   * again when it lacks the model, since the model may have just been
-   * downloaded; then it is selected. A model the engine does not serve leaves
-   * the current choice alone, as `selectModel` does.
-   */
   public async chooseModelFromHost(modelID: string): Promise<void> {
-    this.preferences.modelID = modelID;
-    void this.bridge.savePrefs(this.preferences).catch(() => undefined);
-    if (!this.models.some((model) => model.id === modelID)) {
+    this.preferencesStore.setModelID(modelID);
+    if (!this.catalog.models.some((model) => model.id === modelID)) {
       await this.refreshChatModels();
     }
-    this.selectModel(modelID);
+    this.catalog.selectModel(modelID);
   }
 
-  /** Switches the image model the next picture is drawn with. An unknown or
-   * unchanged id is ignored, as for the chat model. */
   public selectImageModel(imageModelID: string): void {
-    if (imageModelID === this.selectedImageModelID()) {
-      return;
-    }
-    if (!this.imageModelSelection.installed.some((imageModel) => imageModel.id === imageModelID)) {
-      return;
-    }
-    this.preferences.imageModelID = imageModelID;
-    void this.bridge.savePrefs(this.preferences).catch(() => undefined);
-    // Publishes through the selection's change listener.
-    this.imageModelSelection.prefer(imageModelID);
-  }
-
-  private selectedImageModelID(): string | null {
-    const selectedImageModel = this.imageModelSelection.current();
-    return selectedImageModel != null ? selectedImageModel.id : null;
+    this.catalog.selectImageModel(imageModelID);
   }
 
   /** Turns tool use on or off for future turns. */
   public setToolsEnabled(toolsEnabled: boolean): void {
-    if (toolsEnabled === this.preferences.toolsEnabled) {
-      return;
+    if (this.preferencesStore.setToolsEnabled(toolsEnabled)) {
+      this.publish();
     }
-    this.preferences.toolsEnabled = toolsEnabled;
-    void this.bridge.savePrefs(this.preferences).catch(() => undefined);
-    this.publish();
   }
 
   // MARK: - Sessions
@@ -388,24 +331,15 @@ export class ChatController {
   }
 
   public setSidebarWidth(widthPixels: number | null): void {
-    const nextWidth = widthPixels != null ? SessionPreferences.clampSidebarWidth(widthPixels) : null;
-    if (nextWidth !== this.preferences.sidebarWidthPixels) {
-      this.preferences.sidebarWidthPixels = nextWidth;
-      this.savePreferencesAndPublish();
+    if (this.preferencesStore.setSidebarWidth(widthPixels)) {
+      this.publish();
     }
   }
 
   public setDocumentPaneWidth(widthPixels: number | null): void {
-    const nextWidth = widthPixels != null ? SessionPreferences.clampDocumentPaneWidth(widthPixels) : null;
-    if (nextWidth !== this.preferences.documentPaneWidthPixels) {
-      this.preferences.documentPaneWidthPixels = nextWidth;
-      this.savePreferencesAndPublish();
+    if (this.preferencesStore.setDocumentPaneWidth(widthPixels)) {
+      this.publish();
     }
-  }
-
-  private savePreferencesAndPublish(): void {
-    void this.bridge.savePrefs(this.preferences).catch(() => undefined);
-    this.publish();
   }
 
   public saveDocuments(documents: readonly CanvasDocument[], immediate: boolean): void {
@@ -419,26 +353,24 @@ export class ChatController {
 
   /** The choices of the last export that was saved, or null before the first. */
   public get exportChoices(): ExportChoices | null {
-    return this.preferences.exportChoices;
+    return this.preferencesStore.current.exportChoices;
   }
 
   /** Keeps an export's choices so the sheet opens on them next time, in
    * this launch and the next. */
   public setExportChoices(exportChoices: ExportChoices): void {
-    this.preferences.exportChoices = exportChoices;
-    void this.bridge.savePrefs(this.preferences).catch(() => undefined);
+    this.preferencesStore.setExportChoices(exportChoices);
   }
 
   /** The voice Speak reads with, or null for the engine's default voice. */
   public get voiceChoice(): VoiceChoice | null {
-    return this.preferences.voiceChoice;
+    return this.preferencesStore.current.voiceChoice;
   }
 
   /** Keeps the voice Speak reads with, in this launch and the next; null goes
    * back to the engine's default voice. */
   public setVoiceChoice(voiceChoice: VoiceChoice | null): void {
-    this.preferences.voiceChoice = voiceChoice;
-    void this.bridge.savePrefs(this.preferences).catch(() => undefined);
+    this.preferencesStore.setVoiceChoice(voiceChoice);
   }
 
   /** Renames one conversation. A blank or unchanged title keeps the old one,
@@ -483,22 +415,19 @@ export class ChatController {
     this.publish();
   }
 
-  /** The images a conversation's tool steps generated, so they are deleted
-   * with it. The page reads them because it owns the conversation format; a
-   * conversation that is not open is loaded to find them. */
+  /** The images a conversation's tool steps generated across active and
+   * archived branches, so deleting the chat leaves no orphaned files. */
   private async generatedImageNamesOf(id: string, isActiveSession: boolean): Promise<string[]> {
     const messages = isActiveSession
       ? this.log.messages
       : await this.bridge.load(id).then((document) => (document != null ? document.messages : [])).catch(() => []);
-    return messages.flatMap((message) =>
-      message.toolSteps.flatMap((toolStep) => (toolStep.generatedImageName != null ? [toolStep.generatedImageName] : [])),
-    );
+    return collectGeneratedImageNames(messages);
   }
 
   // MARK: - Streaming
 
   private beginStreaming(): void {
-    if (!this.selectedModelID) {
+    if (!this.catalog.selectedModelID) {
       return;
     }
     // Open the assistant turn up-front: a visible placeholder prevents stacked
@@ -515,7 +444,7 @@ export class ChatController {
     if (queuedMessage == null) {
       return;
     }
-    if (!turnEndedNormally || !this.selectedModelID) {
+    if (!turnEndedNormally || !this.catalog.selectedModelID) {
       this.log.markQueuedTurnsNotSent();
       return;
     }
@@ -530,7 +459,8 @@ export class ChatController {
 
   /** Starts streaming into the assistant turn the log has already opened. */
   private startTurn(): void {
-    if (!this.selectedModelID) {
+    const modelID = this.catalog.selectedModelID;
+    if (!modelID) {
       return;
     }
     this.isStreaming = true;
@@ -542,7 +472,6 @@ export class ChatController {
     this.watchdog.start();
     const streamAbort = new AbortController();
     this.activeStreamAbort = streamAbort;
-    const modelID = this.selectedModelID;
     this.activeStreamPromise = this.runStream(streamAbort, modelID);
   }
 
@@ -551,14 +480,15 @@ export class ChatController {
     modelID: string,
   ): Promise<void> {
     try {
+      const activeModel = this.catalog.selectedModel();
       await this.streamer.streamChat({
         modelID,
         conversationID: this.store.activeSessionID(),
         messages: this.log.requestMessages(),
-        toolsEnabled: this.preferences.toolsEnabled,
-        modelSupportsToolCalls: this.selectedModel()?.supportsToolCalls === true,
-        modelAcceptsImages: this.selectedModel()?.supportsVision === true,
-        contextWindowTokens: this.selectedModel()?.contextWindowTokens ?? null,
+        toolsEnabled: this.preferencesStore.current.toolsEnabled,
+        modelSupportsToolCalls: activeModel?.supportsToolCalls === true,
+        modelAcceptsImages: activeModel?.supportsVision === true,
+        contextWindowTokens: activeModel?.contextWindowTokens ?? null,
         onText: (delta) => this.ingestDelta(delta, (text) => this.log.applyTextDelta(text)),
         onReasoning: (delta) => this.ingestDelta(delta, (text) => this.log.applyReasoningDelta(text)),
         onToolStep: (toolStep) => this.ingestToolStep(toolStep),
@@ -627,10 +557,6 @@ export class ChatController {
     this.publish();
   }
 
-  private selectedModel(): ChatModel | undefined {
-    return this.models.find((model) => model.id === this.selectedModelID);
-  }
-
   /** Keeps the stall watchdog alive while `/v1/status` reports an active load. */
   public noteModelLoadingActivity(): void {
     if (this.isStreaming) {
@@ -680,18 +606,18 @@ export class ChatController {
       assistantMessageID: this.log.assistantMessageID,
       loadPhase: this.loadPhase,
       loadFailureMessage: this.loadFailureMessage,
-      models: this.models,
-      selectedModel: this.selectedModel(),
-      selectedModelID: this.selectedModelID,
-      toolsEnabled: this.preferences.toolsEnabled,
-      imageModels: this.imageModelSelection.installed,
-      selectedImageModelID: this.selectedImageModelID(),
-      modelDescriptions: this.modelDescriptionDirectory.descriptions,
+      models: this.catalog.models,
+      selectedModel: this.catalog.selectedModel(),
+      selectedModelID: this.catalog.selectedModelID,
+      toolsEnabled: this.preferencesStore.current.toolsEnabled,
+      imageModels: this.catalog.imageModels,
+      selectedImageModelID: this.catalog.selectedImageModelID(),
+      modelDescriptions: this.catalog.descriptions,
       failure: this.failure,
       sessions: this.store.listSessions(),
       activeSessionID: this.store.activeSessionID(),
-      sidebarWidthPixels: this.preferences.sidebarWidthPixels,
-      documentPaneWidthPixels: this.preferences.documentPaneWidthPixels,
+      sidebarWidthPixels: this.preferencesStore.current.sidebarWidthPixels,
+      documentPaneWidthPixels: this.preferencesStore.current.documentPaneWidthPixels,
     });
     this.listeners.forEach((listener) => listener(state));
   }

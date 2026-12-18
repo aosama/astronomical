@@ -20,6 +20,16 @@ export class TranscriptMessage {
   /** The turn's output in the order it happened; empty for a user message and
    * for a turn saved before segments existed (see displayedSegments). */
   public readonly segments: readonly TurnSegment[];
+  /** Number of saved sibling branches rooted at this message (1 when unbranched). */
+  public readonly alternateCount: number;
+  /** Zero-based index of the currently shown branch. */
+  public readonly activeAlternateIndex: number;
+  /** True when the Regenerate hover action should be offered on this message. */
+  public readonly canRegenerate: boolean;
+  /** True when the inline Edit hover action should be offered on this message. */
+  public readonly canEdit: boolean;
+  /** True when alternate arrows are interactive (idle with 2+ branches). */
+  public readonly canSwitchAlternates: boolean;
 
   public constructor(init: {
     id: string;
@@ -30,6 +40,11 @@ export class TranscriptMessage {
     attachments?: readonly TranscriptAttachment[];
     toolSteps?: readonly ToolStep[];
     segments?: readonly TurnSegment[];
+    alternateCount?: number;
+    activeAlternateIndex?: number;
+    canRegenerate?: boolean;
+    canEdit?: boolean;
+    canSwitchAlternates?: boolean;
   }) {
     this.id = init.id;
     this.role = init.role;
@@ -41,5 +56,10 @@ export class TranscriptMessage {
     const configuredToolSteps: readonly ToolStep[] | undefined = init.toolSteps;
     this.toolSteps = configuredToolSteps != null ? configuredToolSteps : [];
     this.segments = init.segments != null ? init.segments : [];
+    this.alternateCount = Math.max(1, init.alternateCount ?? 1);
+    this.activeAlternateIndex = init.activeAlternateIndex ?? 0;
+    this.canRegenerate = init.canRegenerate === true;
+    this.canEdit = init.canEdit === true;
+    this.canSwitchAlternates = init.canSwitchAlternates === true;
   }
 }

@@ -4,6 +4,12 @@ import { ChatMessageState } from "./ChatMessageState";
 import { ToolStep } from "./ToolStep";
 import { TurnSegmentKind } from "./TurnSegment";
 import { appendTurnText, appendTurnToolCall } from "./TurnTimeline";
+import {
+  prepareEditUserBranch,
+  prepareRegenerateBranch,
+  restoreEmptyAlternateBranch,
+  switchMessageBranch,
+} from "./ConversationBranches";
 
 /**
  * Owns the message history and folds stream deltas into it. Keeping the fold
@@ -113,6 +119,57 @@ export class ConversationLog {
     return placeholderID;
   }
 
+  /** Replaces the latest assistant turn with a fresh placeholder while keeping
+   * the previous answer reachable as an alternate. Returns false if no latest
+   * answer can be regenerated. */
+  public beginRegenerateLatestAnswer(): boolean {
+    const prepared = prepareRegenerateBranch(this.messages);
+    if (prepared === null) {
+      return false;
+    }
+    const placeholderID = ConversationLog.newIdentifier();
+    this.assistantMessageID = placeholderID;
+    this.messages = [
+      ...prepared.prefix,
+      new ChatMessage({
+        id: placeholderID,
+        role: ChatRole.ASSISTANT,
+        content: "",
+        alternates: prepared.branchState.alternates,
+        activeAlternateIndex: prepared.branchState.activeAlternateIndex,
+      }),
+    ];
+    return true;
+  }
+
+  /** Replaces one user message and everything after it with an edited user
+   * message, archiving the old branch as an alternate. */
+  public beginEditUserTurn(messageID: string, editedContent: string): boolean {
+    const updatedMessages = prepareEditUserBranch(
+      this.messages,
+      messageID,
+      editedContent,
+      ConversationLog.newIdentifier(),
+    );
+    if (updatedMessages === null) {
+      return false;
+    }
+    this.messages = updatedMessages;
+    this.assistantMessageID = null;
+    return true;
+  }
+
+  /** Switches a branched message to its previous (`-1`) or next (`+1`) version. */
+  public switchAlternate(messageID: string, direction: -1 | 1): boolean {
+    const switchedMessages = switchMessageBranch(this.messages, messageID, direction);
+    if (switchedMessages === null) {
+      return false;
+    }
+    this.messages = switchedMessages;
+    this.assistantMessageID = null;
+    return true;
+  }
+
   public applyTextDelta(text: string): void {
     const turn = this.currentOrOpenedAssistantTurn();
     turn.content += text;
@@ -162,7 +219,12 @@ export class ConversationLog {
       return;
     }
     if (turn.content.length === 0 && turn.reasoning.length === 0 && turn.toolSteps.length === 0) {
-      this.messages.splice(index, 1);
+      const restoredMessages = restoreEmptyAlternateBranch(this.messages, index);
+      if (restoredMessages !== null) {
+        this.messages = restoredMessages;
+      } else {
+        this.messages.splice(index, 1);
+      }
     }
   }
 

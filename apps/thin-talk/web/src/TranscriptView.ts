@@ -1,26 +1,17 @@
-import {
-  CODE_BLOCK_TOOLS_CLASS,
-  COPY_CODE_ACTION,
-  COPY_IMAGE_ACTION,
-  EXPORT_ANSWER_ACTION,
-  OPEN_DOCUMENT_ACTION,
-  Renderer,
-  SAVE_IMAGE_ACTION,
-  SPEAK_ANSWER_ACTION,
-} from "./Renderer";
+import { CODE_BLOCK_TOOLS_CLASS, Renderer, SPEAK_ANSWER_ACTION } from "./Renderer";
 import { TranscriptMessage } from "./TranscriptMessage";
 import { TranscriptAction } from "./TranscriptAction";
 import { ChatRole } from "./ChatRole";
 import { ChatMessageState } from "./ChatMessageState";
+import { InlineMessageEditor } from "./InlineMessageEditor";
 import { ReasoningDisclosureTracker } from "./ReasoningDisclosureTracker";
 import type { TranscriptPersona } from "./TranscriptPersona";
-import { applySpeechToButtons, STOP_SPEAK_ACTION } from "./speech/SpeakButtonSync";
+import { applySpeechToButtons } from "./speech/SpeakButtonSync";
 import type { SpeechState } from "./speech/SpeechState";
 import { isWithinFollowThreshold, preferredScrollBehavior } from "./JumpToLatestButton";
+import { dispatchTranscriptClick } from "./TranscriptClickRouter";
 import morphdom from "morphdom";
 
-/** Long enough to read, short enough that a second copy is not held up. */
-const COPIED_CONFIRMATION_MILLISECONDS = 1500;
 /** Brief spotlight on a message jumped to from sidebar search. */
 const MESSAGE_HIGHLIGHT_MILLISECONDS = 2200;
 
@@ -57,6 +48,7 @@ export class TranscriptView {
   private readonly inner: HTMLElement;
   private readonly articlesByMessageID = new Map<string, HTMLElement>();
   private readonly disclosures = new ReasoningDisclosureTracker();
+  private readonly inlineEditor: InlineMessageEditor;
   // Last-rendered content signature per message: unchanged bubbles skip the
   // markdown parse and DOM diff entirely.
   private readonly renderedSignatures = new Map<string, string>();
@@ -91,6 +83,18 @@ export class TranscriptView {
     this.renderer = init.renderer;
     this.onAction = init.onAction;
     this.onError = init.onError;
+    this.inlineEditor = new InlineMessageEditor({
+      onCommit: (messageID, editedText) =>
+        this.onAction(new TranscriptAction({ kind: "editMessage", messageID, detail: editedText })),
+      onCancel: (messageID) => {
+        const latestMessage = this.latestMessages().find((message) => message.id === messageID);
+        if (latestMessage !== undefined) {
+          this.renderedSignatures.delete(messageID);
+          this.pendingMessages.push(latestMessage);
+          this.scheduleFlush();
+        }
+      },
+    });
     this.inner = document.createElement("div");
     this.inner.className = "transcript__inner";
     this.transcript.appendChild(this.inner);
@@ -120,6 +124,13 @@ export class TranscriptView {
     this.latestSnapshot = snapshot;
     this.markLatestAssistantMessage(snapshot);
     const incomingIDs = new Set(snapshot.messages.map((message) => message.id));
+    const editingID = this.inlineEditor.editingMessageID;
+    if (editingID !== null) {
+      const editedMessage = snapshot.messages.find((message) => message.id === editingID);
+      if (editedMessage === undefined || !editedMessage.canEdit) {
+        this.inlineEditor.teardown();
+      }
+    }
     for (const [messageID, article] of this.articlesByMessageID) {
       if (!incomingIDs.has(messageID)) {
         this.inner.removeChild(article);
@@ -127,6 +138,9 @@ export class TranscriptView {
         this.renderedSignatures.delete(messageID);
         this.disclosures.pruneMessage(messageID);
       }
+    }
+    if (this.pendingMessages.length > 0) {
+      this.pendingMessages = this.pendingMessages.filter((message) => incomingIDs.has(message.id));
     }
     if (snapshot.messages.length === 0) {
       this.isJumpingToLatest = false;
@@ -222,6 +236,11 @@ export class TranscriptView {
         toolStep.documentTitle,
       ]),
       message.segments.map((segment) => [segment.kind, segment.text, segment.toolCallID]),
+      message.alternateCount,
+      message.activeAlternateIndex,
+      message.canRegenerate,
+      message.canEdit,
+      message.canSwitchAlternates,
     ]);
   }
 
@@ -442,6 +461,33 @@ export class TranscriptView {
     listener(!this.shouldFollowScroll());
   }
 
+  /** Opens the inline editor on the newest editable user message (for ⌘↑). */
+  public beginEditingLastUserMessage(): boolean {
+    const messages = this.latestMessages();
+    for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
+      const candidate = messages[messageIndex];
+      if (candidate !== undefined && candidate.role === ChatRole.USER && candidate.canEdit) {
+        this.flushPendingRender();
+        const article = this.articlesByMessageID.get(candidate.id);
+        if (article !== undefined && typeof article.scrollIntoView === "function") {
+          article.scrollIntoView({ block: "nearest", behavior: preferredScrollBehavior() });
+        }
+        return this.openInlineEditor(candidate.id);
+      }
+    }
+    return false;
+  }
+
+  private openInlineEditor(messageID: string): boolean {
+    const targetMessage = this.latestMessages().find((message) => message.id === messageID);
+    const article = this.articlesByMessageID.get(messageID);
+    if (targetMessage === undefined || !targetMessage.canEdit || article === undefined) {
+      return false;
+    }
+    this.inlineEditor.open(messageID, article, targetMessage.markdown);
+    return true;
+  }
+
   public jumpToLatest(): void {
     this.followScroll = true;
     const behavior = preferredScrollBehavior();
@@ -483,7 +529,7 @@ export class TranscriptView {
   }
 
   private applyMessage(message: TranscriptMessage): void {
-    if (!message.id) {
+    if (!message.id || this.inlineEditor.isEditing(message.id)) {
       return;
     }
     // A turn the local user just sent always pulls the transcript back to the
@@ -557,79 +603,12 @@ export class TranscriptView {
 
   // MARK: - Interaction
 
-  /** Says "Copied" on the button for a moment. The pasteboard is the host's,
-   * so nothing else on the page shows that the click did anything. */
-  private static confirmCopied(copyButton: Element): void {
-    const restingLabel = copyButton.getAttribute("data-resting-label") ?? copyButton.textContent ?? "Copy";
-    copyButton.setAttribute("data-resting-label", restingLabel);
-    copyButton.textContent = "Copied";
-    setTimeout(() => {
-      copyButton.textContent = restingLabel;
-    }, COPIED_CONFIRMATION_MILLISECONDS);
-  }
-
   private handleClick(event: MouseEvent): void {
-    const target = event.target;
-    if (!(target instanceof Element)) {
-      return;
-    }
-    const actionButton = target.closest("button[data-action]");
-    if (actionButton) {
-      const article = actionButton.closest("[data-message-id]");
-      const kind = actionButton.getAttribute("data-action");
-      if (kind === "copy") {
-        let messageID = "";
-        if (article instanceof HTMLElement) {
-          const storedMessageID: string | undefined = article.dataset.messageId;
-          messageID = storedMessageID != null ? storedMessageID : "";
-        }
-        this.onAction(new TranscriptAction({ kind: "copy", messageID, detail: "" }));
-        TranscriptView.confirmCopied(actionButton);
-      }
-      if (kind === SAVE_IMAGE_ACTION || kind === COPY_IMAGE_ACTION) {
-        const storedImageName = actionButton.getAttribute("data-image-name") ?? "";
-        this.onAction(
-          new TranscriptAction({ kind: kind === SAVE_IMAGE_ACTION ? "saveImage" : "copyImage", messageID: "", detail: storedImageName }),
-        );
-        if (kind === COPY_IMAGE_ACTION) {
-          TranscriptView.confirmCopied(actionButton);
-        }
-      }
-      if (kind === EXPORT_ANSWER_ACTION) {
-        let answerMessageID = "";
-        if (article instanceof HTMLElement && article.dataset.messageId != null) {
-          answerMessageID = article.dataset.messageId;
-        }
-        this.onAction(new TranscriptAction({ kind: "exportAnswer", messageID: answerMessageID, detail: "" }));
-      }
-      if (kind === SPEAK_ANSWER_ACTION) {
-        const speakingMessageID = article instanceof HTMLElement ? article.dataset.messageId : undefined;
-        this.onAction(new TranscriptAction({ kind: "speakAnswer", messageID: speakingMessageID ?? "", detail: "" }));
-      }
-      if (kind === STOP_SPEAK_ACTION) {
-        this.onAction(new TranscriptAction({ kind: "stopSpeakAnswer", messageID: "", detail: "" }));
-      }
-      if (kind === OPEN_DOCUMENT_ACTION) {
-        const documentID = actionButton.getAttribute("data-document-id") ?? "";
-        if (documentID.length > 0) {
-          this.onAction(new TranscriptAction({ kind: "openDocument", messageID: "", detail: documentID }));
-        }
-      }
-      if (kind === COPY_CODE_ACTION) {
-        const copiedCode = actionButton.closest(".code-block")?.querySelector("pre > code")?.textContent ?? "";
-        this.onAction(new TranscriptAction({ kind: "copy", messageID: "", detail: copiedCode }));
-        TranscriptView.confirmCopied(actionButton);
-      }
-      return;
-    }
-    const anchor = target.closest("a[href]");
-    if (anchor) {
-      event.preventDefault();
-      const storedHref: string | null = anchor.getAttribute("href");
-      const hrefDetail: string = storedHref != null ? storedHref : "";
-      this.onAction(
-        new TranscriptAction({ kind: "openExternal", messageID: "", detail: hrefDetail }),
-      );
-    }
+    dispatchTranscriptClick(event, {
+      onAction: (action) => this.onAction(action),
+      onEditMessage: (messageID) => {
+        this.openInlineEditor(messageID);
+      },
+    });
   }
 }
