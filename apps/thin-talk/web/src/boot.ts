@@ -299,6 +299,21 @@ export function bootChatClient(): AppShell {
         speech.stop();
         return;
       }
+      if (action.kind === "regenerateAnswer") {
+        speech.stop();
+        controller.regenerate();
+        return;
+      }
+      if (action.kind === "editMessage") {
+        speech.stop();
+        controller.editUserMessage(action.messageID, action.detail);
+        return;
+      }
+      if (action.kind === "switchAlternate") {
+        speech.stop();
+        controller.switchAlternate(action.messageID, action.detail === "-1" ? -1 : 1);
+        return;
+      }
       if (action.kind === "exportAnswer") {
         void exportLauncher.open({ kind: "oneAnswer", messageID: action.messageID });
         return;
@@ -363,6 +378,9 @@ export function bootChatClient(): AppShell {
           return;
         case "openModelsPage":
           openModelsPage();
+          return;
+        case "editLastUserMessage":
+          transcript.beginEditingLastUserMessage();
           return;
       }
     },

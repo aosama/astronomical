@@ -33,6 +33,11 @@ export const EXPORT_ANSWER_ACTION = "export-answer";
 export const SPEAK_ANSWER_ACTION = "speak-answer";
 /** The `data-action` of a clickable canvas-document card inside an answer. */
 export const OPEN_DOCUMENT_ACTION = "open-document";
+/** The `data-action`s for regenerating an answer, editing a user message, and switching saved branches. */
+export const REGENERATE_ANSWER_ACTION = "regenerate-answer";
+export const EDIT_MESSAGE_ACTION = "edit-message";
+export const BRANCH_PREV_ACTION = "branch-prev";
+export const BRANCH_NEXT_ACTION = "branch-next";
 
 /** The classes of a checklist item's box, drawn by the stylesheet. */
 export const TASK_BOX_CLASS = "task-box";
@@ -354,23 +359,49 @@ export class Renderer {
   }
 
   private actionsHtml(message: TranscriptMessage): string {
-    if (message.state !== ChatMessageState.COMPLETE && message.state !== ChatMessageState.STOPPED) {
+    const isFinished = message.state === ChatMessageState.COMPLETE || message.state === ChatMessageState.STOPPED;
+    if (!isFinished && !(message.role === ChatRole.USER && message.canEdit)) {
       return "";
     }
+    const editButton =
+      message.role === ChatRole.USER && message.canEdit
+        ? `<button type="button" class="message__action" data-testid="action-edit" data-action="${EDIT_MESSAGE_ACTION}">Edit</button>`
+        : "";
     // An answer can leave the app as a file; a question on its own is not
     // worth a file, and it is exported with its answer or the whole chat.
     const exportButton =
       message.role === ChatRole.ASSISTANT
-        ? `<button class="message__action" data-testid="action-export" data-action="${EXPORT_ANSWER_ACTION}">Export…</button>`
+        ? `<button type="button" class="message__action" data-testid="action-export" data-action="${EXPORT_ANSWER_ACTION}">Export…</button>`
+        : "";
+    const regenerateButton =
+      message.role === ChatRole.ASSISTANT && message.canRegenerate
+        ? `<button type="button" class="message__action" data-testid="action-regenerate" data-action="${REGENERATE_ANSWER_ACTION}">Regenerate</button>`
         : "";
     // A reply with nothing to hear (only code, a table or a picture) gets no
     // Speak button. Its label and state are applied by the transcript, by
     // attribute, so a redraw of the markup never has to know about playback.
     const canSpeak = message.role === ChatRole.ASSISTANT && hasSpeakableText(message.markdown);
     const speakButton = canSpeak
-      ? `<button class="message__action message__action--speak" data-testid="action-speak" data-action="${SPEAK_ANSWER_ACTION}" data-speak-phase="resting">Speak</button>`
+      ? `<button type="button" class="message__action message__action--speak" data-testid="action-speak" data-action="${SPEAK_ANSWER_ACTION}" data-speak-phase="resting">Speak</button>`
       : "";
-    return `<div class="message__actions"><button class="message__action" data-testid="action-copy" data-action="copy">Copy</button>${speakButton}${exportButton}</div>`;
+    const branchSwitcher = this.branchSwitcherHtml(message);
+    return `<div class="message__actions"><button type="button" class="message__action" data-testid="action-copy" data-action="copy">Copy</button>${editButton}${speakButton}${regenerateButton}${exportButton}${branchSwitcher}</div>`;
+  }
+
+  private branchSwitcherHtml(message: TranscriptMessage): string {
+    if (message.alternateCount < 2) {
+      return "";
+    }
+    const prevDisabled = !message.canSwitchAlternates || message.activeAlternateIndex <= 0 ? " disabled" : "";
+    const nextDisabled =
+      !message.canSwitchAlternates || message.activeAlternateIndex >= message.alternateCount - 1 ? " disabled" : "";
+    return (
+      `<span class="message__branches" data-testid="branch-switcher">` +
+      `<button type="button" class="message__branch-btn" data-testid="branch-prev" data-action="${BRANCH_PREV_ACTION}" aria-label="Previous version"${prevDisabled}>‹</button>` +
+      `<span class="message__branch-count" data-testid="branch-count">${message.activeAlternateIndex + 1} / ${message.alternateCount}</span>` +
+      `<button type="button" class="message__branch-btn" data-testid="branch-next" data-action="${BRANCH_NEXT_ACTION}" aria-label="Next version"${nextDisabled}>›</button>` +
+      `</span>`
+    );
   }
 
   /**

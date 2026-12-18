@@ -102,21 +102,24 @@ export class SessionStore {
     if (!this.activeDocument) {
       return;
     }
-    this.activeDocument.messages = messages.map(
-      (message) =>
-        new ChatMessage({
-          id: message.id,
-          role: message.role,
-          content: message.content,
-          reasoning: message.reasoning,
-          state: message.state,
-          // Steps and segments are immutable values, so a copy of each list is
-          // enough to keep the save path from mutating the log.
-          toolSteps: [...message.toolSteps],
-          segments: [...message.segments],
-        }),
-    );
+    this.activeDocument.messages = messages.map((message) => SessionStore.cloneMessageForStaging(message));
     this.hasUnsavedChanges = true;
+  }
+
+  private static cloneMessageForStaging(message: ChatMessage): ChatMessage {
+    return new ChatMessage({
+      id: message.id,
+      role: message.role,
+      content: message.content,
+      reasoning: message.reasoning,
+      state: message.state,
+      // Steps and segments are immutable values, so a copy of each list is
+      // enough to keep the save path from mutating the log.
+      toolSteps: [...message.toolSteps],
+      segments: [...message.segments],
+      alternates: message.alternates.map((branch) => branch.map((branchMessage) => SessionStore.cloneMessageForStaging(branchMessage))),
+      activeAlternateIndex: message.activeAlternateIndex,
+    });
   }
 
   /** Copies the active conversation's canvas documents ahead of a save. */

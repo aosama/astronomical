@@ -181,3 +181,43 @@ test("should_keep_segments_when_a_streaming_turn_is_saved_as_stopped", () => {
   assert.equal(persistedTurn?.state, ChatMessageState.STOPPED);
   assert.deepEqual(persistedTurn?.segments.map((segment) => segment.text), ["Thinking"]);
 });
+
+test("should_round_trip_message_alternates_and_drop_damaged_alternate_branches", () => {
+  const archivedReply = new ChatMessage({ id: "a1", role: ChatRole.ASSISTANT, content: "First answer" });
+  const activeReply = new ChatMessage({
+    id: "a2",
+    role: ChatRole.ASSISTANT,
+    content: "Second answer",
+    alternates: [[archivedReply], []],
+    activeAlternateIndex: 1,
+  });
+  const doc = new SessionDocument({
+    id: "branch-1",
+    title: "Branch test",
+    createdAt: "2026-12-18T00:00:00Z",
+    updatedAt: "2026-12-18T00:00:00Z",
+    messages: [new ChatMessage({ id: "u1", role: ChatRole.USER, content: "Hi" }), activeReply],
+  });
+  const plain = doc.toPlain() as { schemaVersion: number; messages: Array<Record<string, unknown>> };
+  assert.equal(plain.schemaVersion, 5);
+  assert.equal("alternates" in (plain.messages[0] ?? {}), false, "unbranched message omits alternates");
+  const reloaded = SessionDocument.fromPlain(plain);
+  assert.equal(reloaded.messages[1]?.alternates.length, 2);
+  assert.equal(reloaded.messages[1]?.activeAlternateIndex, 1);
+  assert.equal(reloaded.messages[1]?.alternates[0]?.[0]?.content, "First answer");
+
+  // Negative: corrupt alternate branches or bad activeAlternateIndex are pruned without failing load.
+  const damaged = SessionDocument.fromPlain({
+    id: "branch-damaged",
+    messages: [{
+      id: "a2",
+      role: "assistant",
+      content: "Kept",
+      state: "complete",
+      alternates: [["not-a-message"], []],
+      activeAlternateIndex: 1,
+    }],
+  });
+  assert.equal(damaged.messages[0]?.content, "Kept");
+  assert.equal(damaged.messages[0]?.alternates.length, 0);
+});

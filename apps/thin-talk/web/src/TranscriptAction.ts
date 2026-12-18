@@ -7,7 +7,10 @@ export type TranscriptActionKind =
   | "exportAnswer"
   | "speakAnswer"
   | "stopSpeakAnswer"
-  | "openDocument";
+  | "openDocument"
+  | "regenerateAnswer"
+  | "editMessage"
+  | "switchAlternate";
 
 /**
  * One interaction the transcript reported: copying text, opening a link

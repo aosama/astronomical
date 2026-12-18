@@ -89,9 +89,10 @@ async function bundleScript() {
 // would pull in a vendor SDK (the OpenAI one is 275 KB minified) and trip this
 // budget. The headroom over the app's own code is kept well under the size
 // of such an SDK, so the app can grow without hiding one.
-// First-party canvas tabs, visual inspection tools, and sandbox guidance live
+// First-party canvas tabs, visual inspection tools, sandbox guidance, and
+// usability controls (ordered timeline, voice settings, search, branching) live
 // here; the export/Word pipeline stays in lazy-loaded export.js.
-const MAXIMUM_MINIFIED_BUNDLE_BYTES = 720 * 1024;
+const MAXIMUM_MINIFIED_BUNDLE_BYTES = 760 * 1024;
 
 async function checkBundleBudget() {
   reportProgress("bundle-budget", "start");

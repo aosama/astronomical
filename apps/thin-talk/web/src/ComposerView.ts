@@ -76,6 +76,19 @@ export class ComposerView {
     this.onAction = init.onAction;
 
     this.field.addEventListener("keydown", (event) => {
+      if (
+        event.key === "ArrowUp" &&
+        event.metaKey &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        this.field.value.length === 0 &&
+        !this.state.isStreaming
+      ) {
+        event.preventDefault();
+        this.onAction(new ComposerAction({ kind: "editLastUserMessage" }));
+        return;
+      }
       if (event.key !== "Enter" || event.shiftKey) {
         return;
       }

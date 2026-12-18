@@ -26,6 +26,13 @@ export class ChatMessage {
    * replay, search and files read by older builds. Empty for a user message
    * and for a turn saved before segments existed. */
   public segments: TurnSegment[];
+  /** Sibling conversation branches rooted at this message's position: inactive
+   * branches hold `[headMessage, ...tailMessages]` while the active slot holds
+   * `[]` because the live conversation list IS the active branch. Empty when
+   * this message has never been regenerated or edited. */
+  public alternates: ChatMessage[][];
+  /** Zero-based index into `alternates` of the currently active branch. */
+  public activeAlternateIndex: number;
 
   public constructor(init: {
     id: string;
@@ -35,6 +42,8 @@ export class ChatMessage {
     state?: ChatMessageState;
     toolSteps?: ToolStep[];
     segments?: TurnSegment[];
+    alternates?: ChatMessage[][];
+    activeAlternateIndex?: number;
   }) {
     this.id = init.id;
     this.role = init.role;
@@ -46,5 +55,7 @@ export class ChatMessage {
     const configuredToolSteps: ToolStep[] | undefined = init.toolSteps;
     this.toolSteps = configuredToolSteps != null ? configuredToolSteps : [];
     this.segments = init.segments != null ? init.segments : [];
+    this.alternates = init.alternates != null ? init.alternates : [];
+    this.activeAlternateIndex = init.activeAlternateIndex ?? 0;
   }
 }
