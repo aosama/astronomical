@@ -35,6 +35,7 @@ function makeHarness(
 ) {
   let savedChoice: VoiceChoice | null = initialChoice;
   const previewed: VoiceChoice[] = [];
+  let previewStops = 0;
   let modelsPageOpened = 0;
   let stateListener: (state: SpeechState) => void = () => undefined;
   const host: VoiceSettingsHost = {
@@ -42,6 +43,7 @@ function makeHarness(
     currentVoiceChoice: () => savedChoice,
     chooseVoice: (voiceChoice) => { savedChoice = voiceChoice; },
     previewVoice: (voiceChoice) => { previewed.push(voiceChoice); },
+    stopPreview: () => { previewStops += 1; },
     onSpeechStateChange: (listener) => { stateListener = listener; },
     openModelsPage: () => { modelsPageOpened += 1; },
   };
@@ -51,6 +53,7 @@ function makeHarness(
     section,
     savedChoice: () => savedChoice,
     previewed,
+    previewStops: () => previewStops,
     modelsPageOpened: () => modelsPageOpened,
     emitSpeechState: (state: SpeechState) => stateListener(state),
   };
@@ -143,4 +146,17 @@ test("should_update_preview_button_only_for_preview_state_and_keep_focus_on_chan
   speedButton.focus();
   speedButton.click();
   assert.equal(document.activeElement?.id, "settings-voice-speed-1.5");
+});
+
+test("should_fall_back_to_default_voice_when_saved_voice_is_removed_and_stop_active_preview_on_change", async () => {
+  const staleChoice = new VoiceChoice({ voiceModelID: "Kokoro-82M-bf16", voiceName: "removed_voice", speed: 1 });
+  const { section, previewStops, emitSpeechState } = makeHarness(async () => [KOKORO_MODEL], staleChoice);
+  await section.refresh();
+  const voicePicker = section.element.querySelector("#settings-voice-name") as HTMLSelectElement;
+  assert.equal(voicePicker.value, "af_heart", "removed saved voice falls back to the model default");
+
+  emitSpeechState({ messageID: VOICE_PREVIEW_MESSAGE_ID, phase: SpeakPhase.PLAYING });
+  voicePicker.value = "am_michael";
+  voicePicker.dispatchEvent(new Event("change"));
+  assert.equal(previewStops(), 1, "changing voice stops an active preview");
 });

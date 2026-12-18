@@ -4,6 +4,9 @@ import type { SessionSummary } from "./SessionSummary";
 
 /** Newest conversations scanned when searching message bodies from the sidebar. */
 const MAXIMUM_SEARCHED_CONVERSATIONS = 100;
+/** Uncached sessions loaded in parallel per batch so first-time body search
+ * stays responsive without saturating the native session bridge. */
+const BODY_LOAD_BATCH_SIZE = 8;
 
 /** One sidebar search result row, with optional excerpt and jump target. */
 export interface SidebarSearchMatch {
@@ -23,15 +26,15 @@ export interface SidebarSearchState {
 
 export interface SidebarSearchDependencies {
   listSessions(): readonly SessionSummary[];
-  loadSession(id: string): Promise<SessionDocument | null>;
+  loadSession(sessionID: string): Promise<SessionDocument | null>;
   currentSession(): SessionDocument | null;
   onResults(state: SidebarSearchState | null): void;
 }
 
 /**
  * Coordinates sidebar search: filters titles synchronously for instant feedback,
- * then scans message bodies using `ConversationSearch`, caching each loaded
- * document by `updatedAt` so repeated keystrokes stay within a frame.
+ * then scans message bodies in bounded batches using `ConversationSearch`,
+ * caching each loaded document by `updatedAt` and pruning deleted sessions.
  */
 export class SidebarSearch {
   private readonly dependencies: SidebarSearchDependencies;
@@ -52,13 +55,14 @@ export class SidebarSearch {
     this.latestQuery = query;
     this.searchGeneration += 1;
     const activeGeneration = this.searchGeneration;
+    const allSummaries = this.dependencies.listSessions();
+    this.pruneDeletedCacheEntries(allSummaries);
     if (query.length === 0) {
       this.dependencies.onResults(null);
       return;
     }
-    const summaries = this.dependencies.listSessions().slice(0, MAXIMUM_SEARCHED_CONVERSATIONS);
+    const summaries = allSummaries.slice(0, MAXIMUM_SEARCHED_CONVERSATIONS);
     const matchesByID = new Map<string, SidebarSearchMatch>();
-    const bodyCandidates: SessionSummary[] = [];
     for (const summary of summaries) {
       const titleSnippet = ConversationSearch.snippetAround(summary.title, query);
       if (titleSnippet != null) {
@@ -70,14 +74,33 @@ export class SidebarSearch {
           messageID: null,
         });
       }
-      bodyCandidates.push(summary);
     }
-    this.dependencies.onResults({ query, matches: [...matchesByID.values()], isSearching: bodyCandidates.length > 0 });
-    void this.searchBodies(activeGeneration, query, bodyCandidates, matchesByID);
+    this.dependencies.onResults({ query, matches: [...matchesByID.values()], isSearching: summaries.length > 0 });
+    void this.searchBodies(activeGeneration, query, summaries, matchesByID);
+  }
+
+  /** Re-runs the current query after the session list changes (rename, delete,
+   * or new reply) so search results never display stale or deleted entries. */
+  public refresh(): void {
+    if (this.latestQuery.length > 0) {
+      this.updateQuery(this.latestQuery);
+    }
   }
 
   public clear(): void {
     this.updateQuery("");
+  }
+
+  private pruneDeletedCacheEntries(liveSummaries: readonly SessionSummary[]): void {
+    if (this.cachedSessions.size === 0) {
+      return;
+    }
+    const liveIDs = new Set(liveSummaries.map((summary) => summary.id));
+    for (const cachedSessionID of this.cachedSessions.keys()) {
+      if (!liveIDs.has(cachedSessionID)) {
+        this.cachedSessions.delete(cachedSessionID);
+      }
+    }
   }
 
   private async searchBodies(
@@ -86,26 +109,31 @@ export class SidebarSearch {
     candidates: readonly SessionSummary[],
     matchesByID: Map<string, SidebarSearchMatch>,
   ): Promise<void> {
-    for (const candidate of candidates) {
+    for (let batchStart = 0; batchStart < candidates.length; batchStart += BODY_LOAD_BATCH_SIZE) {
       if (activeGeneration !== this.searchGeneration) {
         return;
       }
-      const conversation = await this.documentFor(candidate);
+      const batch = candidates.slice(batchStart, batchStart + BODY_LOAD_BATCH_SIZE);
+      const loadedBatch = await Promise.all(batch.map((candidate) => this.documentFor(candidate)));
       if (activeGeneration !== this.searchGeneration) {
         return;
       }
-      if (conversation == null) {
-        continue;
-      }
-      const bodyMatch = ConversationSearch.firstMessageMatchWithID(conversation, query);
-      if (bodyMatch != null) {
-        matchesByID.set(candidate.id, {
-          id: candidate.id,
-          title: candidate.title,
-          updatedAt: candidate.updatedAt,
-          snippet: bodyMatch.snippet,
-          messageID: bodyMatch.messageID,
-        });
+      for (let offset = 0; offset < batch.length; offset += 1) {
+        const candidate = batch[offset];
+        const conversation = loadedBatch[offset];
+        if (candidate === undefined || conversation == null) {
+          continue;
+        }
+        const bodyMatch = ConversationSearch.firstMessageMatchWithID(conversation, query);
+        if (bodyMatch != null) {
+          matchesByID.set(candidate.id, {
+            id: candidate.id,
+            title: candidate.title,
+            updatedAt: candidate.updatedAt,
+            snippet: bodyMatch.snippet,
+            messageID: bodyMatch.messageID,
+          });
+        }
       }
     }
     if (activeGeneration !== this.searchGeneration) {
@@ -124,14 +152,14 @@ export class SidebarSearch {
     if (activeDocument != null && activeDocument.id === summary.id) {
       return activeDocument;
     }
-    const cached = this.cachedSessions.get(summary.id);
-    if (cached != null && cached.updatedAt === summary.updatedAt) {
-      return cached.document;
+    const cachedEntry = this.cachedSessions.get(summary.id);
+    if (cachedEntry != null && cachedEntry.updatedAt === summary.updatedAt) {
+      return cachedEntry.document;
     }
-    const loaded = await this.dependencies.loadSession(summary.id).catch(() => null);
-    if (loaded != null) {
-      this.cachedSessions.set(summary.id, { updatedAt: summary.updatedAt, document: loaded });
+    const loadedSession = await this.dependencies.loadSession(summary.id).catch(() => null);
+    if (loadedSession != null) {
+      this.cachedSessions.set(summary.id, { updatedAt: summary.updatedAt, document: loadedSession });
     }
-    return loaded;
+    return loadedSession;
   }
 }

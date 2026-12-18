@@ -200,3 +200,18 @@ test("should_ignore_pause_or_resume_when_no_active_reading_or_wrong_state", () =
   output.resume();
   assert.equal(context.suspendCalls, 0);
 });
+
+test("should_report_failure_when_resuming_after_pause_is_rejected", async () => {
+  const context = new FakeContext();
+  const output = new SpeechAudioOutput(() => context);
+  let failures = 0;
+  output.wake(callbacks({ onFailed: () => { failures += 1; } }));
+  output.enqueue(new ArrayBuffer(3));
+  await settle();
+  output.pause();
+  context.resumeFails = true;
+  output.resume();
+  await settle();
+  assert.equal(failures, 1);
+  assert.ok(context.sources.every((source) => source.stopped));
+});

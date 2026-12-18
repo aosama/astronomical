@@ -88,14 +88,25 @@ export class SpeechClient {
   }
 
   /** The installed voice models with their voices, default voice and whether
-   * they can change pace, for the Voice settings. An engine that cannot be
-   * read answers with no models. */
-  public async listVoiceModelDetails(signal?: AbortSignal): Promise<VoiceModelDetails[]> {
+   * they can change pace. Throws when the engine cannot be reached or returns
+   * an error status, so Settings -> Voice shows the retry state instead of
+   * falsely claiming no voice model is installed. */
+  public async fetchVoiceModelDetails(signal?: AbortSignal): Promise<VoiceModelDetails[]> {
     const modelListReply = await fetch(`${this.daemonBaseURL}/v1/models`, { signal });
     if (!modelListReply.ok) {
-      return [];
+      throw new Error(`the engine answered ${modelListReply.status}`);
     }
     return voiceModelDetailsFrom(await modelListReply.json());
+  }
+
+  /** Fault-tolerant variant used by playback fallback: returns no models when
+   * the engine cannot be read. */
+  public async listVoiceModelDetails(signal?: AbortSignal): Promise<VoiceModelDetails[]> {
+    try {
+      return await this.fetchVoiceModelDetails(signal);
+    } catch {
+      return [];
+    }
   }
 
   private static async classifiedFailure(failedReply: Response): Promise<SpeechFetchFailure> {

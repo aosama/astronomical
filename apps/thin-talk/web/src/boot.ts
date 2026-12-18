@@ -19,14 +19,12 @@ import { TranscriptView } from "./TranscriptView";
 import { JumpToLatestButton } from "./JumpToLatestButton";
 import { ComposerView } from "./ComposerView";
 import { SidebarView } from "./SidebarView";
-import { SidebarSearch } from "./SidebarSearch";
+import { wireSidebarSearch } from "./SidebarSearchWiring";
 import { SidebarResizer } from "./SidebarResizer";
 import { runConversationMenu } from "./ConversationMenuFlow";
 import { ChatController } from "./ChatController";
 import { AppShell } from "./AppShell";
-import { ChatMessage } from "./ChatMessage";
 import { ChatRole } from "./ChatRole";
-import { SessionDocument } from "./SessionDocument";
 import { CommunityInviteCard, replyJustFinished } from "./CommunityInviteCard";
 import { DISCORD_INVITE_URL, HELP_URL } from "./ProjectLinks";
 import { SidebarCornerMenu } from "./SidebarCornerMenu";
@@ -59,10 +57,11 @@ import { ModelLoadNotice, isWaitingForFirstWords } from "./ModelLoadNotice";
 import { SpeechClient } from "./speech/SpeechClient";
 import { SelectionSpeakMenu } from "./speech/SelectionSpeakMenu";
 import { SpeechAudioOutput, createWebAudioContext } from "./speech/SpeechAudioOutput";
-import { SpeechController } from "./speech/SpeechController";
+import { SpeechController, documentSpeakMessageID } from "./speech/SpeechController";
 import type { SpeechState } from "./speech/SpeechState";
 import { DocumentStore } from "./documents/DocumentStore";
 import type { CanvasDocument } from "./documents/CanvasDocument";
+import { speakableDocumentText } from "./documents/DocumentSpeakButton";
 import { documentTools } from "./documents/DocumentTools";
 import { documentInspectionTools } from "./documents/DocumentInspectionTools";
 import { DocumentPaneView } from "./documents/DocumentPaneView";
@@ -94,7 +93,7 @@ function wireDocumentCanvas(
   bridge: SessionBridge,
   exportLauncher: ExportLauncher,
   controller: ChatController,
-  onSpeakDocument: (document: CanvasDocument) => void,
+  speech: SpeechController,
 ): {
   resizer: DocumentPaneResizer;
   activeExportableDocument: () => ExportableCanvasDocument | null;
@@ -109,14 +108,25 @@ function wireDocumentCanvas(
       onSelectDocument: (documentID) => documentStore.openDocument(documentID),
       onCreateNew: (kind) => documentStore.createDocument("Untitled document", "", "user", kind, null, "edit"),
       onChangeKind: (documentID, kind) => documentStore.updateDocument({ documentID, kind, editedBy: "user" }),
-      onDelete: (documentID) => documentStore.deleteDocument(documentID),
+      onDelete: (documentID) => {
+        if (speech.state.messageID === documentSpeakMessageID(documentID)) {
+          speech.stop();
+        }
+        documentStore.deleteDocument(documentID);
+      },
       onRestoreRevision: (documentID, version) => documentStore.restoreRevision(documentID, version),
       onSetMode: (mode) => documentStore.setMode(mode),
       onEditContent: (documentID, content) => documentStore.editDocumentByUser(documentID, content),
       onFlushEdits: () => documentStore.flushEdits(),
       onRename: (documentID, title) => documentStore.renameDocument(documentID, title),
       onCopyMarkdown: (markdown) => host.postAction("copy", "", markdown),
-      onSpeak: onSpeakDocument,
+      onSpeak: (activeDocument) => {
+        const readableText = speakableDocumentText(activeDocument);
+        if (readableText.length > 0) {
+          speech.speakDocument(activeDocument.id, readableText);
+        }
+      },
+      onStopSpeak: () => speech.stop(),
       onRenderArtifact: (content, kind) => bridge.renderArtifact(content, kind),
       onExport: (title, renderedBody, activeDocument) => {
         if (activeDocument != null && (activeDocument.kind === "html" || activeDocument.kind === "svg")) {
@@ -139,7 +149,12 @@ function wireDocumentCanvas(
         void exportLauncher.openDocument(title, renderedBody, kindLabel);
       },
       onOpenExternal: (address) => host.postAction("openExternal", "", address),
-      onClose: () => documentStore.closePane(),
+      onClose: () => {
+        if (speech.state.messageID?.startsWith("document:")) {
+          speech.stop();
+        }
+        documentStore.closePane();
+      },
     },
   });
   const documentsPillButton = requireElement<HTMLButtonElement>("#composer-documents");
@@ -353,41 +368,25 @@ export function bootChatClient(): AppShell {
     },
   });
 
-  let sidebarSearch: SidebarSearch | null = null;
+  let notifySearchQuery: (query: string) => void = () => undefined;
   const sidebar = new SidebarView({
     newChatButton: requireElement<HTMLButtonElement>('[data-testid="sidebar-new-chat"]'),
     sessionList: requireElement<HTMLElement>("#session-list"),
     searchInput: document.querySelector<HTMLInputElement>("#sidebar-search"),
-    onSelect: (id, messageID) => {
-      void controller.openSession(id).then(() => {
+    onSelect: (sessionID, messageID) => {
+      void controller.openSession(sessionID).then(() => {
         if (messageID != null) {
           transcript.scrollToMessage(messageID);
         }
       });
     },
     onNewChat: () => void controller.newChat(),
-    onConversationMenu: (id) => void runConversationMenu(id, { bridge, sidebar, controller, exportLauncher }),
-    onRename: (id, title) => void controller.renameSession(id, title),
-    onSearchQuery: (query) => sidebarSearch?.updateQuery(query),
+    onConversationMenu: (sessionID) => void runConversationMenu(sessionID, { bridge, sidebar, controller, exportLauncher }),
+    onRename: (sessionID, title) => void controller.renameSession(sessionID, title),
+    onSearchQuery: (query) => notifySearchQuery(query),
   });
-  sidebarSearch = new SidebarSearch({
-    listSessions: () => store.listSessions(),
-    loadSession: (id) => bridge.load(id),
-    currentSession: () => currentTranscriptSession(store, transcript),
-    onResults: (searchState) => sidebar.renderSearchResults(searchState),
-  });
-  window.addEventListener("keydown", (event) => {
-    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || event.shiftKey || event.altKey) {
-      return;
-    }
-    const settingsOpen = !requireElement<HTMLElement>("#settings").hidden;
-    const getStartedOpen = !requireElement<HTMLElement>("#get-started").hidden;
-    if (settingsOpen || getStartedOpen) {
-      return;
-    }
-    event.preventDefault();
-    sidebar.focusSearch();
-  });
+  const sidebarSearch = wireSidebarSearch({ sidebar, store, bridge, transcript });
+  notifySearchQuery = (query) => sidebarSearch.search.updateQuery(query);
 
   const sidebarResizer = new SidebarResizer({
     sidebarElement: requireElement<HTMLElement>("#sidebar"),
@@ -461,11 +460,17 @@ export function bootChatClient(): AppShell {
   // moving on ends a reading.
   let latestIsGenerating = false;
   let syncDocumentSpeech: (speechState: SpeechState, isGenerating: boolean) => void = () => undefined;
+  const selectionSpeakMenu = new SelectionSpeakMenu({
+    transcript: requireElement<HTMLElement>("#transcript"),
+    onSpeakSelection: (selectedText) => speech.speakSelection(selectedText),
+    onToggleActiveSelection: () => speech.toggleActiveSelection(),
+    onStopSelection: () => speech.stop(),
+  });
   speech.subscribe((speechState) => {
     transcript.showSpeech(speechState, latestIsGenerating);
     syncDocumentSpeech(speechState, latestIsGenerating);
+    selectionSpeakMenu.showSpeechState(speechState, latestIsGenerating);
   });
-  new SelectionSpeakMenu(requireElement<HTMLElement>("#transcript"), (selectedText) => speech.speakSelection(selectedText));
   const jumpToLatestButton = new JumpToLatestButton(
     requireElement<HTMLElement>("#surface"),
     () => transcript.jumpToLatest(),
@@ -477,6 +482,7 @@ export function bootChatClient(): AppShell {
   });
   controller.subscribe((publishedState) => {
     latestIsGenerating = publishedState.composer.isStreaming;
+    sidebarSearch.onSessionsPublished(publishedState.sessions);
     jumpToLatestButton.update(latestIsAwayFromBottom, latestIsGenerating);
     speech.followConversation({
       isGenerating: latestIsGenerating,
@@ -485,12 +491,12 @@ export function bootChatClient(): AppShell {
     });
     transcript.showSpeech(speech.state, latestIsGenerating);
     syncDocumentSpeech(speech.state, latestIsGenerating);
+    selectionSpeakMenu.showSpeechState(speech.state, latestIsGenerating);
   });
   let readActiveCanvasDocument: () => ExportableCanvasDocument | null = () => null;
   const exportLauncher = wireExport(controller, transcript, bridge, diagrams, config.printedPaper, () => readActiveCanvasDocument(), briefNotice);
   const { resizer: documentPaneResizer, activeExportableDocument, exportableBodyFor, showSpeechState } = wireDocumentCanvas(
-    documentStore, renderer, host, bridge, exportLauncher, controller,
-    (activeDocument) => speech.speakDocument(activeDocument.id, activeDocument.content),
+    documentStore, renderer, host, bridge, exportLauncher, controller, speech,
   );
   syncDocumentSpeech = showSpeechState;
   readActiveCanvasDocument = activeExportableDocument;
@@ -508,10 +514,11 @@ export function bootChatClient(): AppShell {
     problemReports: new ProblemReportClient({ daemonBaseURL: config.daemonBaseURL }),
     reportActions: reportActionsFor(host),
     voiceSettings: {
-      listVoiceModels: () => speechClient.listVoiceModelDetails(),
+      listVoiceModels: () => speechClient.fetchVoiceModelDetails(),
       currentVoiceChoice: () => controller.voiceChoice,
       chooseVoice: (voiceChoice) => controller.setVoiceChoice(voiceChoice),
       previewVoice: (voiceChoice) => speech.previewVoice(voiceChoice),
+      stopPreview: () => speech.stop(),
       onSpeechStateChange: (listener) => speech.subscribe(listener),
       openModelsPage,
     },
@@ -572,8 +579,6 @@ export function bootChatClient(): AppShell {
   return shell;
 }
 
-/** The sidebar's bottom-left corner: the person's name and the menu of
- * Settings, models, the community, reporting a problem and help. */
 /** Ground Control's conversation: follows the window in and out of it, and
  * returns what "Chat for setup help" does. The helper keeps one conversation,
  * so asking again comes back to what was already said; a first ask, or one
@@ -602,23 +607,8 @@ function wireGroundControl(controller: ChatController, astro: AstroCompanion, co
   return () => void openHelperConversation();
 }
 
-function currentTranscriptSession(store: SessionStore, transcript: TranscriptView): SessionDocument | null {
-  const activeID = store.activeSessionID();
-  if (activeID == null) {
-    return null;
-  }
-  const activeSummary = store.listSessions().find((session) => session.id === activeID);
-  return new SessionDocument({
-    id: activeID,
-    title: activeSummary?.title ?? "",
-    createdAt: "",
-    updatedAt: activeSummary?.updatedAt ?? "",
-    messages: transcript.latestMessages().map((message) => new ChatMessage({
-      id: message.id, role: message.role, content: message.markdown, reasoning: message.reasoning,
-    })),
-  });
-}
-
+/** The sidebar's bottom-left corner: the person's name and the menu of
+ * Settings, models, the community, reporting a problem and help. */
 function wireSidebarCorner(sidebar: HTMLElement, astro: AstroCompanion, host: HostChannel, openModelsPage: () => void, askGroundControl: () => void): void {
   const openExternal = (address: string): void => host.postAction("openExternal", "", address);
   const corner = new SidebarCornerMenu({

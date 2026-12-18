@@ -214,10 +214,15 @@
   transition: background 0.12s ease, color 0.12s ease;
 }
 
-.canvas-pane__tab-action:hover,
-.canvas-pane__icon-btn:hover {
+.canvas-pane__tab-action:hover:not(:disabled),
+.canvas-pane__icon-btn:hover:not(:disabled) {
   background: var(--hover);
   color: var(--ink);
+}
+
+.canvas-pane__icon-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
 }
 
 .canvas-pane__tab-action:focus-visible,
@@ -381,10 +386,33 @@
   flex-shrink: 0;
 }
 
+.canvas-pane__speak-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.canvas-pane__speak-btn {
+  position: relative;
+  overflow: hidden;
+}
+
 .canvas-pane__icon-btn[data-speak-phase="playing"],
 .canvas-pane__icon-btn[data-speak-phase="paused"],
 .canvas-pane__icon-btn[data-speak-phase="preparing"] {
   color: var(--accent-text, var(--accent));
+}
+
+.canvas-pane__speak-btn[data-speak-phase="playing"]::after,
+.canvas-pane__speak-btn[data-speak-phase="paused"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: var(--speak-progress, 0%);
+  background: var(--accent);
+  transition: width 180ms ease-out;
 }
 
 .canvas-pane__menu-anchor {

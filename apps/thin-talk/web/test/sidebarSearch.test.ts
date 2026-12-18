@@ -172,4 +172,62 @@ test("should_focus_sidebar_search_on_command_k_and_jump_to_matching_message", as
   document.querySelector<HTMLButtonElement>('[data-testid="session-search-match"]')?.click();
   await waitFor(() => document.getElementById(`message:user:${firstUserMessageID}`) !== null, "matching message to open");
   await waitFor(() => document.getElementById(`message:user:${firstUserMessageID}`)?.classList.contains("message--highlighted") === true, "message highlight to appear");
+
+  // Command+K must not steal focus while an overlay such as the export sheet is open.
+  const exportSheet = document.getElementById("export-sheet") as HTMLElement;
+  exportSheet.hidden = false;
+  (document.activeElement as HTMLElement | null)?.blur();
+  window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "k", metaKey: true, cancelable: true }));
+  assert.notEqual(document.activeElement?.id, "sidebar-search");
+  exportSheet.hidden = true;
+});
+
+test("should_clear_search_on_rename_prune_deleted_sessions_on_refresh_and_ignore_stale_loads", async () => {
+  const { sidebar, searchInput, sessionList, queries } = makeSidebarHarness();
+  sidebar.render({
+    sessions: [{ id: VERONA_CHAT.id, title: VERONA_CHAT.title, updatedAt: VERONA_CHAT.updatedAt }],
+    activeSessionID: VERONA_CHAT.id,
+  });
+  searchInput.value = "verona";
+  sidebar.renderSearchResults({
+    query: "verona",
+    isSearching: false,
+    matches: [{ id: VERONA_CHAT.id, title: VERONA_CHAT.title, updatedAt: VERONA_CHAT.updatedAt, snippet: null, messageID: null }],
+  });
+  sidebar.beginRename(VERONA_CHAT.id);
+  assert.equal(searchInput.value, "");
+  assert.equal(queries.at(-1), "");
+  assert.ok(sessionList.querySelector('[data-testid="session-rename"]'), "rename field mounts cleanly after exiting search mode");
+
+  // Deleted sessions vanish on refresh(), and stale slow loads cannot overwrite a newer query.
+  let summaries = [
+    { id: HAMLET_CHAT.id, title: HAMLET_CHAT.title, updatedAt: HAMLET_CHAT.updatedAt },
+    { id: VERONA_CHAT.id, title: VERONA_CHAT.title, updatedAt: VERONA_CHAT.updatedAt },
+  ];
+  let resolveSlowLoad: ((session: SessionDocument | null) => void) | null = null;
+  let lastState: SidebarSearchState | null = null;
+  const search = new SidebarSearch({
+    listSessions: () => summaries,
+    loadSession: (sessionID) => {
+      if (sessionID === VERONA_CHAT.id && resolveSlowLoad === null) {
+        return new Promise((resolve) => { resolveSlowLoad = resolve; });
+      }
+      return Promise.resolve(sessionID === HAMLET_CHAT.id ? HAMLET_CHAT : VERONA_CHAT);
+    },
+    currentSession: () => null,
+    onResults: (state) => { lastState = state; },
+  });
+
+  search.updateQuery("balcony");
+  search.updateQuery("hamlet");
+  assert.ok(resolveSlowLoad);
+  (resolveSlowLoad as (session: SessionDocument | null) => void)(VERONA_CHAT);
+  await waitFor(() => lastState !== null && !lastState.isSearching, "newer hamlet query to finish");
+  assert.equal((lastState as SidebarSearchState).query, "hamlet");
+  assert.deepEqual((lastState as SidebarSearchState).matches.map((match) => match.id), ["hamlet"]);
+
+  // Deleting Hamlet and refreshing updates the active search results immediately.
+  summaries = [{ id: VERONA_CHAT.id, title: VERONA_CHAT.title, updatedAt: VERONA_CHAT.updatedAt }];
+  search.refresh();
+  await waitFor(() => lastState !== null && !lastState.isSearching && lastState.matches.length === 0, "deleted session to disappear after refresh");
 });

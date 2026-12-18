@@ -49,6 +49,8 @@ import "./speechClient.test";
 import "./speakJourney.test";
 import "./speechAudioOutput.test";
 import "./speechController.test";
+import "./selectionSpeakMenu.test";
+import "./speakButtonSync.test";
 import "./voiceChoice.test";
 import "./voiceModelDetails.test";
 import "./voiceLabel.test";

@@ -103,6 +103,8 @@ test("should_list_voice_model_details_for_speech_models", withScopedFetch(async 
   ]);
   answerWith(500, "boom");
   assert.deepEqual(await client.listVoiceModelDetails(), []);
+  answerWith(503, "unavailable");
+  await assert.rejects(client.fetchVoiceModelDetails(), /503/);
 }));
 
 test("should_list_only_models_that_speak", withScopedFetch(async () => {

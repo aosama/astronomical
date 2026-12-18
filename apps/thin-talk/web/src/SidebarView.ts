@@ -48,22 +48,25 @@ export class SidebarView {
     this.onConversationMenu = init.onConversationMenu;
     this.onRename = init.onRename;
     this.onSearchQuery = init.onSearchQuery ?? null;
-    this.newChatButton.addEventListener("click", () => this.onNewChat());
+    this.newChatButton.addEventListener("click", () => {
+      this.clearSearch();
+      this.onNewChat();
+    });
     this.wireSearchInput();
     this.sessionList.addEventListener("click", (event) => {
-      const id = SidebarView.sessionIDAt(event.target);
-      if (id == null || id === this.renamingSessionID) {
+      const sessionID = SidebarView.sessionIDAt(event.target);
+      if (sessionID == null || sessionID === this.renamingSessionID) {
         return;
       }
       // The row's "more" button opens the same menu a right-click does, for
       // everyone who would never think to right-click a conversation.
       if (event.target instanceof Element && event.target.closest(".sidebar__session-more") !== null) {
-        this.onConversationMenu(id);
+        this.onConversationMenu(sessionID);
         return;
       }
       const matchButton = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-message-id]") : null;
       const targetMessageID = matchButton?.dataset.messageId ?? null;
-      this.onSelect(id, targetMessageID);
+      this.onSelect(sessionID, targetMessageID);
     });
     this.sessionList.addEventListener("contextmenu", (event) => {
       const id = SidebarView.sessionIDAt(event.target);
@@ -119,6 +122,19 @@ export class SidebarView {
     this.searchInput?.select();
   }
 
+  /** Clears an active search filter and restores the full conversation list. */
+  public clearSearch(): void {
+    if (this.searchInput !== null && this.searchInput.value.length > 0) {
+      this.searchInput.value = "";
+      this.searchInput.parentElement?.classList.remove("sidebar__search--has-query");
+    }
+    if (this.searchState !== null) {
+      this.searchState = null;
+      this.onSearchQuery?.("");
+      this.render(this.latestState);
+    }
+  }
+
   private wireSearchInput(): void {
     if (this.searchInput === null || this.onSearchQuery === null) {
       return;
@@ -160,18 +176,22 @@ export class SidebarView {
       return;
     }
     for (const match of searchState.matches) {
-      const item = document.createElement("li");
-      item.setAttribute("role", "none");
-      item.className = "sidebar__session-row";
-      item.appendChild(SidebarView.searchMatchButton(match, searchState.query, match.id === this.latestState.activeSessionID));
-      this.sessionList.appendChild(item);
+      const sessionRow = document.createElement("li");
+      sessionRow.setAttribute("role", "none");
+      sessionRow.className = "sidebar__session-row";
+      sessionRow.appendChild(SidebarView.searchMatchButton(match, searchState.query, match.id === this.latestState.activeSessionID));
+      this.sessionList.appendChild(sessionRow);
     }
     this.isRendering = false;
   }
 
-  /** Turns one row into a title field, its text selected for replacing. */
-  public beginRename(id: string): void {
-    const renamedSession = this.latestState.sessions.find((session) => session.id === id);
+  /** Turns one row into a title field, its text selected for replacing.
+   * Clears an active search first so the rename field mounts cleanly. */
+  public beginRename(sessionID: string): void {
+    if (this.searchState !== null) {
+      this.clearSearch();
+    }
+    const renamedSession = this.latestState.sessions.find((session) => session.id === sessionID);
     if (renamedSession == null) {
       return;
     }
@@ -179,7 +199,7 @@ export class SidebarView {
     renameField.type = "text";
     renameField.className = "sidebar__session-rename";
     renameField.dataset.testid = "session-rename";
-    renameField.dataset.sessionId = id;
+    renameField.dataset.sessionId = sessionID;
     renameField.setAttribute("aria-label", "Conversation name");
     renameField.value = renamedSession.title;
     renameField.addEventListener("keydown", (event) => this.handleRenameKey(event));
@@ -189,7 +209,7 @@ export class SidebarView {
       }
     });
     this.renameField = renameField;
-    this.renamingSessionID = id;
+    this.renamingSessionID = sessionID;
     this.render(this.latestState);
     renameField.select();
   }

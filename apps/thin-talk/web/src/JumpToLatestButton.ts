@@ -12,6 +12,13 @@ export function isWithinFollowThreshold(scrollElement: HTMLElement): boolean {
   return distanceFromBottom(scrollElement) < FOLLOW_SCROLL_THRESHOLD_PIXELS;
 }
 
+/** Smooth scrolling unless the user prefers reduced motion. */
+export function preferredScrollBehavior(): ScrollBehavior {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ? "auto"
+    : "smooth";
+}
+
 /**
  * Floating "Jump to latest" pill anchored over the bottom of `#surface`.
  * Appears whenever the reader scrolls away from the bottom of the transcript

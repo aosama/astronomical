@@ -59,8 +59,8 @@ export interface ConversationSnapshot {
  * the engine holds one model at a time, and once the last piece is fetched it
  * is free to load the chat model again (it does so when the next question
  * arrives), even while the listener is still hearing the reply. Sending a new
- * question still ends the reading: the reply scrolls away with its Stop
- * button, and an answer cannot be heard over a voice.
+ * question still ends the reading: the reply scrolls away with its Speak
+ * controls, and an answer cannot be heard over a voice.
  */
 export class SpeechController {
   private readonly dependencies: SpeechControllerDependencies;
@@ -152,6 +152,23 @@ export class SpeechController {
       return;
     }
     this.start(SELECTION_SPEAK_MESSAGE_ID, text, this.dependencies.currentVoiceChoice?.() ?? null);
+  }
+
+  /** Toggles pause, resume, cancel, or get-a-voice on an active selection reading. */
+  public toggleActiveSelection(): void {
+    if (this.currentState.messageID !== SELECTION_SPEAK_MESSAGE_ID) {
+      return;
+    }
+    if (this.currentState.phase === SpeakPhase.PLAYING) {
+      this.pause();
+    } else if (this.currentState.phase === SpeakPhase.PAUSED) {
+      this.resume();
+    } else if (this.currentState.phase === SpeakPhase.PREPARING) {
+      this.stop();
+    } else if (this.currentState.phase === SpeakPhase.NO_VOICE) {
+      this.publish(RESTING_SPEECH_STATE);
+      this.dependencies.openModelsPage();
+    }
   }
 
   /** Reads or toggles pause/resume on an open canvas document. */
