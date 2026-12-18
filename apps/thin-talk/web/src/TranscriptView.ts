@@ -437,17 +437,48 @@ export class TranscriptView {
     const speechState = this.latestSpeechState;
     for (const speakButton of scope.querySelectorAll<HTMLButtonElement>(`button[data-action="${SPEAK_ANSWER_ACTION}"]`)) {
       const buttonMessageID = speakButton.closest<HTMLElement>("[data-message-id]")?.dataset.messageId;
-      const phase = speechState !== null && speechState.messageID === buttonMessageID ? speechState.phase : SpeakPhase.RESTING;
+      const isActiveReply = speechState !== null && speechState.messageID === buttonMessageID;
+      const phase = isActiveReply ? speechState.phase : SpeakPhase.RESTING;
       speakButton.dataset.speakPhase = phase;
       speakButton.textContent = TranscriptView.speakLabels[phase];
       speakButton.disabled = this.latestSpeechBlocked && phase === SpeakPhase.RESTING;
+      const pieceCount = isActiveReply ? (speechState.pieceCount ?? 0) : 0;
+      const pieceIndex = isActiveReply ? (speechState.currentPieceIndex ?? 0) : 0;
+      const showProgress = (phase === SpeakPhase.PLAYING || phase === SpeakPhase.PAUSED) && pieceCount > 0;
+      if (showProgress) {
+        const progressPercent = Math.min(100, Math.round(((pieceIndex + 1) / pieceCount) * 100));
+        speakButton.style.setProperty("--speak-progress", `${progressPercent}%`);
+      } else {
+        speakButton.style.removeProperty("--speak-progress");
+      }
+      this.syncInlineStopButton(speakButton, phase === SpeakPhase.PLAYING || phase === SpeakPhase.PAUSED);
     }
+  }
+
+  private syncInlineStopButton(speakButton: HTMLButtonElement, isVisible: boolean): void {
+    const nextSibling = speakButton.nextElementSibling;
+    const existingStop = nextSibling?.getAttribute("data-action") === "stop-speak-answer" ? nextSibling : null;
+    if (!isVisible) {
+      existingStop?.remove();
+      return;
+    }
+    if (existingStop !== null) {
+      return;
+    }
+    const stopButton = document.createElement("button");
+    stopButton.type = "button";
+    stopButton.className = "message__action message__action--stop-speak";
+    stopButton.dataset.action = "stop-speak-answer";
+    stopButton.textContent = "Stop";
+    stopButton.setAttribute("aria-label", "Stop speaking");
+    speakButton.insertAdjacentElement("afterend", stopButton);
   }
 
   private static readonly speakLabels: Record<SpeakPhase, string> = {
     [SpeakPhase.RESTING]: "Speak",
     [SpeakPhase.PREPARING]: "Preparing…",
-    [SpeakPhase.PLAYING]: "Stop",
+    [SpeakPhase.PLAYING]: "Pause",
+    [SpeakPhase.PAUSED]: "Resume",
     [SpeakPhase.NO_VOICE]: "Get a voice…",
     [SpeakPhase.BUSY]: "Busy, try again",
     [SpeakPhase.FAILED]: "Couldn't speak",
@@ -653,6 +684,9 @@ export class TranscriptView {
       if (kind === SPEAK_ANSWER_ACTION) {
         const speakingMessageID = article instanceof HTMLElement ? article.dataset.messageId : undefined;
         this.onAction(new TranscriptAction({ kind: "speakAnswer", messageID: speakingMessageID ?? "", detail: "" }));
+      }
+      if (kind === "stop-speak-answer") {
+        this.onAction(new TranscriptAction({ kind: "stopSpeakAnswer", messageID: "", detail: "" }));
       }
       if (kind === OPEN_DOCUMENT_ACTION) {
         const documentID = actionButton.getAttribute("data-document-id") ?? "";

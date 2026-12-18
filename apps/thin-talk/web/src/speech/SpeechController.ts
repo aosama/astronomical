@@ -19,6 +19,14 @@ export const VOICE_PREVIEW_MESSAGE_ID = "voice-preview";
 /** What a voice preview says: short, and with the sounds that tell voices apart. */
 export const VOICE_PREVIEW_TEXT = "Hello! This is how I'll sound when I read your answers aloud.";
 
+/** Synthetic id for reading highlighted transcript text aloud. */
+export const SELECTION_SPEAK_MESSAGE_ID = "selection-speak";
+
+/** Synthetic id prefix for reading an open canvas document aloud. */
+export function documentSpeakMessageID(documentID: string): string {
+  return `document:${documentID}`;
+}
+
 export interface SpeechControllerDependencies {
   output: SpeechAudioOutput;
   fetchSpokenPiece: (pieceRequest: SpeechPieceRequest) => Promise<ArrayBuffer>;
@@ -68,6 +76,8 @@ export class SpeechController {
   /** False for a voice preview in Settings, so a failed preview never clears a
    * different voice the person saved for Speak. */
   private readingUsesSavedChoice = false;
+  private readingPieceCount = 0;
+  private readingPieceIndex = 0;
 
   public constructor(dependencies: SpeechControllerDependencies) {
     this.dependencies = dependencies;
@@ -82,11 +92,20 @@ export class SpeechController {
   }
 
   /** A press of one reply's Speak button. Must run inside the click, so the
-   * audio output may start. */
+   * audio output may start. Playing pauses in place; paused resumes without
+   * re-fetching; preparing cancels. */
   public press(messageID: string, markdown: string): void {
     const isThisReply = this.currentState.messageID === messageID;
-    if (isThisReply && (this.currentState.phase === SpeakPhase.PREPARING || this.currentState.phase === SpeakPhase.PLAYING)) {
+    if (isThisReply && this.currentState.phase === SpeakPhase.PREPARING) {
       this.stop();
+      return;
+    }
+    if (isThisReply && this.currentState.phase === SpeakPhase.PLAYING) {
+      this.pause();
+      return;
+    }
+    if (isThisReply && this.currentState.phase === SpeakPhase.PAUSED) {
+      this.resume();
       return;
     }
     if (isThisReply && this.currentState.phase === SpeakPhase.NO_VOICE) {
@@ -97,11 +116,57 @@ export class SpeechController {
     this.start(messageID, markdown, this.dependencies.currentVoiceChoice?.() ?? null);
   }
 
+  /** Pauses the active reading by suspending audio output without discarding pieces. */
+  public pause(): void {
+    const messageID = this.currentState.messageID;
+    if (messageID === null || this.currentState.phase !== SpeakPhase.PLAYING) {
+      return;
+    }
+    this.dependencies.output.pause();
+    this.publish({
+      messageID,
+      phase: SpeakPhase.PAUSED,
+      currentPieceIndex: this.readingPieceIndex,
+      pieceCount: this.readingPieceCount,
+    });
+  }
+
+  /** Resumes a paused reading from the exact sample where it paused. */
+  public resume(): void {
+    const messageID = this.currentState.messageID;
+    if (messageID === null || this.currentState.phase !== SpeakPhase.PAUSED) {
+      return;
+    }
+    this.dependencies.output.resume();
+    this.publish({
+      messageID,
+      phase: SpeakPhase.PLAYING,
+      currentPieceIndex: this.readingPieceIndex,
+      pieceCount: this.readingPieceCount,
+    });
+  }
+
+  /** Reads a highlighted passage aloud with the current voice settings. */
+  public speakSelection(text: string): void {
+    if (text.trim().length === 0) {
+      return;
+    }
+    this.start(SELECTION_SPEAK_MESSAGE_ID, text, this.dependencies.currentVoiceChoice?.() ?? null);
+  }
+
+  /** Reads or toggles pause/resume on an open canvas document. */
+  public speakDocument(documentID: string, markdown: string): void {
+    this.press(documentSpeakMessageID(documentID), markdown);
+  }
+
   /** Plays a short sample in `voiceChoice`, for the Voice settings. A press
    * while the sample plays stops it; it never changes the saved choice. */
   public previewVoice(voiceChoice: VoiceChoice): void {
     const isPreviewing = this.currentState.messageID === VOICE_PREVIEW_MESSAGE_ID;
-    if (isPreviewing && (this.currentState.phase === SpeakPhase.PREPARING || this.currentState.phase === SpeakPhase.PLAYING)) {
+    if (
+      isPreviewing &&
+      (this.currentState.phase === SpeakPhase.PREPARING || this.currentState.phase === SpeakPhase.PLAYING || this.currentState.phase === SpeakPhase.PAUSED)
+    ) {
       this.stop();
       return;
     }
@@ -131,9 +196,13 @@ export class SpeechController {
     if (speakingMessageID === null) {
       return;
     }
-    // A voice preview belongs to Settings, not to a reply: it ends when an
-    // answer starts or another chat opens, never because no reply shows it.
-    const isShown = speakingMessageID === VOICE_PREVIEW_MESSAGE_ID || conversation.shownMessageIDs.has(speakingMessageID);
+    // A voice preview, selection, or canvas document does not belong to a
+    // transcript bubble: it ends when an answer starts or another chat opens.
+    const isDetachedReading =
+      speakingMessageID === VOICE_PREVIEW_MESSAGE_ID ||
+      speakingMessageID === SELECTION_SPEAK_MESSAGE_ID ||
+      speakingMessageID.startsWith("document:");
+    const isShown = isDetachedReading || conversation.shownMessageIDs.has(speakingMessageID);
     if (conversation.isGenerating || hasSessionChanged || !isShown) {
       this.stop();
     }
@@ -149,9 +218,28 @@ export class SpeechController {
     this.fetchAbortController = fetchAbortController;
     this.readingVoiceChoice = voiceChoice;
     this.readingUsesSavedChoice = messageID !== VOICE_PREVIEW_MESSAGE_ID;
+    this.readingPieceCount = pieces.length;
+    this.readingPieceIndex = 0;
     try {
       this.dependencies.output.wake({
-        onFirstSound: () => this.publishIfCurrent(fetchAbortController, { messageID, phase: SpeakPhase.PLAYING }),
+        onFirstSound: () =>
+          this.publishIfCurrent(fetchAbortController, {
+            messageID,
+            phase: SpeakPhase.PLAYING,
+            currentPieceIndex: this.readingPieceIndex,
+            pieceCount: this.readingPieceCount,
+          }),
+        onPieceStarted: (pieceIndex) => {
+          this.readingPieceIndex = pieceIndex;
+          if (this.currentState.messageID === messageID && this.currentState.phase === SpeakPhase.PLAYING) {
+            this.publishIfCurrent(fetchAbortController, {
+              messageID,
+              phase: SpeakPhase.PLAYING,
+              currentPieceIndex: pieceIndex,
+              pieceCount: this.readingPieceCount,
+            });
+          }
+        },
         onFinished: () => this.publishIfCurrent(fetchAbortController, RESTING_SPEECH_STATE),
         onFailed: () => this.endWithNote(messageID, fetchAbortController, SpeakPhase.FAILED),
       });
@@ -160,7 +248,7 @@ export class SpeechController {
       this.endWithNote(messageID, fetchAbortController, SpeakPhase.FAILED);
       return;
     }
-    this.publish({ messageID, phase: SpeakPhase.PREPARING });
+    this.publish({ messageID, phase: SpeakPhase.PREPARING, currentPieceIndex: 0, pieceCount: pieces.length });
     // One seed for the whole reply keeps one voice from piece to piece.
     const seed = Math.floor(Math.random() * 2 ** 31);
     void this.fetchEveryPiece(messageID, pieces, seed, fetchAbortController);

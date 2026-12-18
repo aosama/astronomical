@@ -25,6 +25,7 @@ const PREVIEW_LABELS: Record<SpeakPhase, string> = {
   [SpeakPhase.RESTING]: "Preview",
   [SpeakPhase.PREPARING]: "Preparing…",
   [SpeakPhase.PLAYING]: "Stop",
+  [SpeakPhase.PAUSED]: "Resume",
   [SpeakPhase.NO_VOICE]: "Preview",
   [SpeakPhase.BUSY]: "Busy, try again",
   [SpeakPhase.FAILED]: "Couldn't play",

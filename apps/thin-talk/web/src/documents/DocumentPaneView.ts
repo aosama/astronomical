@@ -3,6 +3,8 @@ import type { Renderer } from "../Renderer";
 import { CANVAS_DOCUMENT_KINDS, countDocumentWords, parseDocumentKind } from "./CanvasDocument";
 import type { CanvasDocument, CanvasDocumentKind } from "./CanvasDocument";
 import type { DocumentPaneMode, DocumentPaneSnapshot } from "./DocumentStore";
+import { DocumentSpeakButton } from "./DocumentSpeakButton";
+import type { SpeechState } from "../speech/SpeechState";
 
 export interface DocumentPaneCallbacks {
   readonly onSelectDocument: (documentID: string) => void;
@@ -15,6 +17,7 @@ export interface DocumentPaneCallbacks {
   readonly onFlushEdits: () => void;
   readonly onRename: (documentID: string, title: string) => void;
   readonly onCopyMarkdown: (markdown: string) => void;
+  readonly onSpeak?: (activeDocument: CanvasDocument) => void;
   readonly onExport: (title: string, renderedBody: HTMLElement, activeDocument?: CanvasDocument) => void;
   readonly onRenderArtifact?: (content: string, kind: "html" | "svg") => Promise<string>;
   readonly onOpenExternal: (address: string) => void;
@@ -125,6 +128,7 @@ export class DocumentPaneView {
   private readonly editButton: HTMLButtonElement;
   private readonly reloadButton: HTMLButtonElement;
   private readonly copyButton: HTMLButtonElement;
+  private readonly speakButton: DocumentSpeakButton;
   private readonly exportButton: HTMLButtonElement;
   private readonly moreButton: HTMLButtonElement;
   private readonly moreMenu: HTMLElement;
@@ -157,6 +161,13 @@ export class DocumentPaneView {
     this.editButton = headerParts.editButton;
     this.reloadButton = headerParts.reloadButton;
     this.copyButton = headerParts.copyButton;
+    this.speakButton = new DocumentSpeakButton(() => {
+      const activeDocument = this.latestSnapshot?.activeDocument;
+      if (activeDocument != null) {
+        this.callbacks.onSpeak?.(activeDocument);
+      }
+    });
+    this.copyButton.insertAdjacentElement("afterend", this.speakButton.element);
     this.exportButton = headerParts.exportButton;
     this.moreButton = headerParts.moreButton;
     this.moreMenu = headerParts.moreMenu;
@@ -680,5 +691,9 @@ export class DocumentPaneView {
         this.callbacks.onOpenExternal(targetAddress);
       }
     }
+  }
+
+  public showSpeechState(speechState: SpeechState, isGenerating: boolean): void {
+    this.speakButton.sync(this.latestSnapshot?.activeDocument?.id ?? null, speechState, isGenerating);
   }
 }

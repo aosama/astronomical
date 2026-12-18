@@ -56,6 +56,8 @@ const START_RUNNING_TIMEOUT_MILLISECONDS = 10_000;
 export interface SpeechAudioCallbacks {
   /** The first piece was scheduled on a running context: sound is starting. */
   onFirstSound: () => void;
+  /** One piece began playing, zero-based across enqueued pieces. */
+  onPieceStarted?: (pieceIndex: number) => void;
   /** Every piece has played to its end. */
   onFinished: () => void;
   /** The output could not make sound at all. */
@@ -80,10 +82,13 @@ export interface SpeechAudioCallbacks {
 export class SpeechAudioOutput {
   private readonly createContext: () => SpeechAudioContext;
   private audioContext: SpeechAudioContext | null = null;
-  private waitingPieces: ArrayBuffer[] = [];
+  private waitingPieces: Array<{ bytes: ArrayBuffer; pieceIndex: number }> = [];
   private scheduledSources = new Set<SpeechAudioSource>();
+  private scheduledPieceIndexes: number[] = [];
+  private nextEnqueuedPieceIndex = 0;
   private scheduledEndTime = 0;
   private isDecoding = false;
+  private isPaused = false;
   private hasAllPieces = false;
   // Counts silences: a decode that began before one must not schedule after it.
   private playbackGeneration = 0;
@@ -107,8 +112,28 @@ export class SpeechAudioOutput {
 
   /** Queues one piece's WAV bytes behind the ones before it. */
   public enqueue(audioBytes: ArrayBuffer): void {
-    this.waitingPieces.push(audioBytes);
+    const pieceIndex = this.nextEnqueuedPieceIndex;
+    this.nextEnqueuedPieceIndex += 1;
+    this.waitingPieces.push({ bytes: audioBytes, pieceIndex });
     void this.scheduleWaitingPieces();
+  }
+
+  /** Suspends playback in place without discarding buffered audio. */
+  public pause(): void {
+    if (this.audioContext === null || this.isPaused) {
+      return;
+    }
+    this.isPaused = true;
+    this.audioContext.suspend().catch(noop);
+  }
+
+  /** Continues playback from the exact sample where `pause()` suspended it. */
+  public resume(): void {
+    if (this.audioContext === null || !this.isPaused) {
+      return;
+    }
+    this.isPaused = false;
+    this.audioContext.resume().catch(noop);
   }
 
   /** Says no more pieces are coming, so the reply ends when the queue drains. */
@@ -121,8 +146,11 @@ export class SpeechAudioOutput {
   public silence(): void {
     this.playbackGeneration += 1;
     this.waitingPieces = [];
+    this.scheduledPieceIndexes = [];
+    this.nextEnqueuedPieceIndex = 0;
     this.hasAllPieces = false;
     this.isDecoding = false;
+    this.isPaused = false;
     for (const scheduledSource of this.scheduledSources) {
       scheduledSource.onended = null;
       scheduledSource.stop();
@@ -174,13 +202,13 @@ export class SpeechAudioOutput {
       return;
     }
     while (this.waitingPieces.length > 0 && this.scheduledSources.size < DECODED_PIECES_HELD) {
-      const pieceBytes = this.waitingPieces.shift() as ArrayBuffer;
-      const decodedPiece = await SpeechAudioOutput.decodedOrNull(audioContext, pieceBytes);
+      const queuedPiece = this.waitingPieces.shift() as { bytes: ArrayBuffer; pieceIndex: number };
+      const decodedPiece = await SpeechAudioOutput.decodedOrNull(audioContext, queuedPiece.bytes);
       if (scheduledGeneration !== this.playbackGeneration) {
         return;
       }
       if (decodedPiece !== null) {
-        this.startAtQueueEnd(audioContext, decodedPiece);
+        this.startAtQueueEnd(audioContext, decodedPiece, queuedPiece.pieceIndex);
       }
     }
     this.isDecoding = false;
@@ -197,7 +225,7 @@ export class SpeechAudioOutput {
     }
   }
 
-  private startAtQueueEnd(audioContext: SpeechAudioContext, decodedPiece: SpeechAudioBuffer): void {
+  private startAtQueueEnd(audioContext: SpeechAudioContext, decodedPiece: SpeechAudioBuffer, pieceIndex: number): void {
     const isFirstPiece = this.scheduledSources.size === 0 && this.scheduledEndTime === 0;
     const startTime = Math.max(audioContext.currentTime + START_DELAY_SECONDS, this.scheduledEndTime);
     const pieceSource = audioContext.createBufferSource();
@@ -206,14 +234,21 @@ export class SpeechAudioOutput {
     pieceSource.onended = () => this.pieceEnded(pieceSource);
     pieceSource.start(startTime);
     this.scheduledSources.add(pieceSource);
+    this.scheduledPieceIndexes.push(pieceIndex);
     this.scheduledEndTime = startTime + decodedPiece.duration;
     if (isFirstPiece) {
       this.callbacks.onFirstSound();
+      this.callbacks.onPieceStarted?.(pieceIndex);
     }
   }
 
   private pieceEnded(pieceSource: SpeechAudioSource): void {
     this.scheduledSources.delete(pieceSource);
+    this.scheduledPieceIndexes.shift();
+    const nextPieceIndex = this.scheduledPieceIndexes[0];
+    if (nextPieceIndex !== undefined) {
+      this.callbacks.onPieceStarted?.(nextPieceIndex);
+    }
     void this.scheduleWaitingPieces();
     this.finishIfDrained();
   }

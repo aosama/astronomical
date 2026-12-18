@@ -8,6 +8,8 @@ import { Renderer } from "../src/Renderer";
 import { DocumentStore } from "../src/documents/DocumentStore";
 import { DocumentPaneView } from "../src/documents/DocumentPaneView";
 import { DocumentPaneResizer } from "../src/documents/DocumentPaneResizer";
+import { SpeakPhase } from "../src/speech/SpeakPhase";
+import { documentSpeakMessageID } from "../src/speech/SpeechController";
 import { TranscriptMessage } from "../src/TranscriptMessage";
 import { ChatRole } from "../src/ChatRole";
 import { ChatMessageState } from "../src/ChatMessageState";
@@ -90,6 +92,41 @@ test("should_render_sanitized_markdown_toggle_edit_mode_and_fire_actions", () =>
 
   (document.getElementById("canvas-doc-close") as HTMLButtonElement).click();
   assert.equal(container.hidden, true);
+});
+
+test("should_fire_onSpeak_and_reflect_speech_phase_in_the_document_toolbar", () => {
+  installDom();
+  const container = document.getElementById("canvas-pane") as HTMLElement;
+  const spokenTitles: string[] = [];
+  const docID = "55555555-5555-4555-8555-555555555555";
+  const store = new DocumentStore({ createIdentifier: () => docID });
+  const view = new DocumentPaneView({
+    container,
+    renderer: makeRenderer(),
+    callbacks: {
+      onSelectDocument: (id) => store.openDocument(id),
+      onSetMode: (mode) => store.setMode(mode),
+      onEditContent: (id, content) => store.editDocumentByUser(id, content),
+      onFlushEdits: () => store.flushEdits(),
+      onRename: (id, title) => store.renameDocument(id, title),
+      onCopyMarkdown: () => undefined,
+      onSpeak: (activeDocument) => spokenTitles.push(activeDocument.title),
+      onExport: () => undefined,
+      onOpenExternal: () => undefined,
+      onClose: () => store.closePane(),
+    },
+  });
+  store.subscribe((snapshot) => view.render(snapshot));
+  store.createDocument("Release notes", "Some spoken text.");
+  const speakButton = document.getElementById("canvas-doc-speak") as HTMLButtonElement;
+  speakButton.click();
+  assert.deepEqual(spokenTitles, ["Release notes"]);
+  view.showSpeechState({ messageID: documentSpeakMessageID(docID), phase: SpeakPhase.PLAYING }, false);
+  assert.equal(speakButton.dataset.speakPhase, SpeakPhase.PLAYING);
+  assert.equal(speakButton.getAttribute("aria-label"), "Pause reading");
+  view.showSpeechState({ messageID: documentSpeakMessageID(docID), phase: SpeakPhase.PAUSED }, false);
+  assert.equal(speakButton.dataset.speakPhase, SpeakPhase.PAUSED);
+  assert.equal(speakButton.getAttribute("aria-label"), "Resume reading");
 });
 
 test("should_show_switcher_for_multiple_documents_and_allow_renaming", () => {

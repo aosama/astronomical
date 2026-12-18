@@ -174,3 +174,29 @@ test("should_throw_from_wake_when_no_audio_context_can_be_made", () => {
   const output = new SpeechAudioOutput(() => { throw new Error("no Web Audio"); });
   assert.throws(() => output.wake(callbacks({})), /no Web Audio/);
 });
+
+test("should_pause_and_resume_in_place_and_report_piece_progress", async () => {
+  const context = new FakeContext();
+  const output = new SpeechAudioOutput(() => context);
+  const startedPieces: number[] = [];
+  output.wake(callbacks({ onPieceStarted: (pieceIndex) => startedPieces.push(pieceIndex) }));
+  output.enqueue(new ArrayBuffer(3));
+  output.enqueue(new ArrayBuffer(4));
+  await settle();
+  assert.deepEqual(startedPieces, [0]);
+  output.pause();
+  assert.equal(context.state, "suspended");
+  assert.ok(context.sources.every((source) => !source.stopped), "pause keeps buffered sources intact");
+  output.resume();
+  assert.equal(context.state, "running");
+  context.sources[0].onended?.();
+  assert.deepEqual(startedPieces, [0, 1]);
+});
+
+test("should_ignore_pause_or_resume_when_no_active_reading_or_wrong_state", () => {
+  const context = new FakeContext();
+  const output = new SpeechAudioOutput(() => context);
+  output.pause();
+  output.resume();
+  assert.equal(context.suspendCalls, 0);
+});
