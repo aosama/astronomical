@@ -20,7 +20,7 @@ never resolves an upstream repository live.
 | metal-cpp | 26 | Apple release download `metal-cpp_26.zip` | declared inside `pins/mlx-v0.32.5.cmake` | MLX transitive |
 | nlohmann/json | 3.11.3 | release artifact `v3.11.3/json.tar.xz` | declared inside `pins/mlx-v0.32.5.cmake` | MLX transitive |
 | fmt | 12.1.0 | release tag archive `12.1.0.tar.gz` | declared inside `pins/mlx-v0.32.5.cmake` | MLX transitive |
-| MLX performance profiler | 0.9.0 | release tag `v0.9.0` (commit `fd923760a`) | `pins/mlx-performance-profiler-v0.9.0.cmake` | measurement tooling, not shipped |
+| MLX performance profiler | 0.10.0 | release tag `v0.10.0` (commit `e1477d5ba`) | `pins/mlx-performance-profiler-v0.10.0.cmake` | measurement tooling, not shipped |
 | CCCL | 3.1.3 | release asset `v3.1.3/cccl-v3.1.3.zip` | `pins/mlx-cuda-sources-v0.32.5.cmake` | MLX CUDA transitive |
 | NVTX | 3.1.1 | tag `v3.1.1` (commit `6230bdf71`) | `pins/mlx-cuda-sources-v0.32.5.cmake` | MLX CUDA transitive |
 | cuDNN frontend | 1.16.0 | tag `v1.16.0` (commit `be6c079be`) | `pins/mlx-cuda-sources-v0.32.5.cmake` | MLX CUDA transitive |
@@ -43,7 +43,7 @@ recorded here for review:
 - metal-cpp `26`: `https://developer.apple.com/metal/cpp/files/metal-cpp_26.zip` — SHA-256 `4df3c078b9aadcb516212e9cb03004cbc5ce9a3e9c068fa3144d021db585a3a4`
 - nlohmann/json `3.11.3`: `https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz` — SHA-256 `d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d`
 - fmt `12.1.0`: `https://github.com/fmtlib/fmt/archive/refs/tags/12.1.0.tar.gz` — SHA-256 `ea7de4299689e12b6dddd392f9896f08fb0777ac7168897a244a6d6085043fea`
-- MLX performance profiler `0.9.0`: `https://github.com/aosama/mlx-performance-profiler/releases/download/v0.9.0/mlx-performance-profiler-0.9.0.tar.gz` — SHA-256 `7523f796f0d42feff3135ef2d1f23ccf3e877e19994ffa612a743bdf71dc1c11`
+- MLX performance profiler `0.10.0`: `https://github.com/aosama/mlx-performance-profiler/releases/download/v0.10.0/mlx-performance-profiler-0.10.0.tar.gz` — SHA-256 `a0fa171f9544d67af28fd622c5612d5cc41e23a3a5aed41025cff8c1e4f8445d`
 - CCCL `3.1.3`: `https://github.com/NVIDIA/cccl/releases/download/v3.1.3/cccl-v3.1.3.zip` — SHA-256 `30f388ef784eb691d7de9d2cf918d53ab33464672500a17945b99d16af136cd6`
 - NVTX `3.1.1`: `https://github.com/NVIDIA/NVTX/archive/6230bdf710bc94f44d433acceba735aaa9090ba5.tar.gz` — SHA-256 `1c515cf0e6c05597b62f3b3a190f7a759446597aa88a27afdc08d1730a905e29`
 - cuDNN frontend `1.16.0`: `https://github.com/NVIDIA/cudnn-frontend/archive/be6c079be8aaffa0fc079fcf039887e637c289c7.tar.gz` — SHA-256 `bf3eef8b07394a40f73a510f6ce1d1deb11de253c5cff46a71adc9ab6fee3b00`
