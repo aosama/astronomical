@@ -1,58 +1,137 @@
-/* Paper identity: a warm off-white ground, near-black ink and nebula violet
-   for the brand. The ground is light by default because the first visitor
-   is someone deciding whether an app is friendly enough to install, and a
-   page of dark instrumentation read as a tool for engineers only. A visitor
-   whose Mac is set to dark gets the same page relit, as the app itself
-   follows the Mac. The `.night` band is dark in either appearance: there the
-   page shows Observatory, which is dark in the app. Violet stays on the
-   mark, links and the one primary button, so it keeps meaning
-   "Astronomical" and never "a status".
+/* Daylight Studio identity: warm alabaster paper, crisp dark ink, and nebula
+   violet for the brand. Unlike the app itself—which mirrors macOS appearance—
+   the public website defaults to Daylight even on Dark Mode Macs so a first-time
+   visitor is welcomed into a bright, inviting studio rather than a dark
+   instrumentation screen.
 
-   Each colour is written once as light-dark(light, dark), resolved by the
-   element's color-scheme, so the dark page and the `.night` band share one
-   set of dark values and the band only has to say it is dark. */
+   Visitors who prefer dark reading can switch to Dark Mode via the page's
+   appearance control, which updates `<meta name="color-scheme" content="dark">`
+   and `data-theme="dark"` on `<html>`. That flips `color-scheme` on `:root` to
+   `dark` and resolves every `light-dark()` token across the site at once. */
 
 :root {
-  color-scheme: light dark;
-  --ground: light-dark(#f5f4f1, #181817);
-  --ground-raised: light-dark(#ece9e3, #201f1d);
-  /* The one card the page most wants read is lifted off the ground. */
-  --ground-lifted: light-dark(#ffffff, #232321);
-  /* A pale violet field for large areas; the full accent there would shout. */
-  --accent-wash: light-dark(#ebe6f6, #2a2340);
-  --accent-rim: #7d57d6;
-  /* The mark's own violet: 6.2:1 on the light ground, so it is safe for link
-     text; the dark ground's lighter violet is 8:1. */
-  --accent: light-dark(#6a3fc4, #a68cff);
-  /* The download's label on the accent: white on #6a3fc4 is 6.6:1, and the
-     dark ground's light violet takes a dark label. */
-  --accent-ink: light-dark(#ffffff, #181817);
-  /* Data marks (experts in memory, hatching) stay achromatic so the brand
-     colour is never mistaken for a status in telemetry. */
-  --data-mark: light-dark(#8f8a80, #cfcabe);
-  --ink: light-dark(#1d1c1a, #f1efe9);
-  --ink-soft: light-dark(#4a4741, #d8d4cb);
-  /* 6.3:1 on the light ground: the quietest text still passes for body copy. */
-  --muted: light-dark(#5f5b54, #b9b5ac);
-  --line: light-dark(rgba(29, 28, 26, 0.12), #2d2c29);
-  --line-strong: light-dark(rgba(29, 28, 26, 0.28), #3a3935);
-  /* One family for headlines and reading: every visitor who can run the
-     product is on a Mac, so the system face is both the fastest to load and
-     the one the app itself uses. No font is downloaded at all. */
+  color-scheme: light;
+
+  /* Raw palette pairs (also serve pre-2024 browsers without light-dark()) */
+  --ground: #fcfbf8;
+  --ground-raised: #f4f2ec;
+  --ground-lifted: #ffffff;
+  --paper-blueprint: #f3f5fb;
+
+  --ink: #17161b;
+  --ink-soft: #3c3a47;
+  --muted: #595666;
+  --data-mark: #7f7b8c;
+
+  --accent: #6236c9;
+  --accent-rim: #5128b3;
+  --accent-ink: #ffffff;
+  --accent-wash: #efeaff;
+  --violet-border: #cbbaff;
+
+  --cobalt: #1d5fd6;
+  --cobalt-soft: #e7f0ff;
+  --emerald: #0f7b55;
+  --emerald-soft: #e3f7ef;
+  --amber: #b45309;
+  --amber-soft: #fef3c7;
+
+  --line: rgba(23, 22, 27, 0.11);
+  --line-strong: rgba(23, 22, 27, 0.22);
+  --ui-border: #9490a3;
+
+  --shadow-window:
+    0 36px 90px -20px rgba(34, 24, 68, 0.20),
+    0 14px 34px -10px rgba(23, 22, 27, 0.10),
+    0 0 0 1px rgba(23, 22, 27, 0.08);
+  --shadow-card:
+    0 18px 44px -16px rgba(34, 24, 68, 0.11),
+    0 4px 14px -4px rgba(23, 22, 27, 0.06);
+
   --display: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
   --body: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
-  --shell: min(1200px, calc(100vw - 64px));
+  --shell: min(1240px, calc(100vw - 64px));
+
+  accent-color: var(--accent);
 }
 
-/* The dark band: every colour above resolves to its dark value inside it. */
+:root:has(> head > meta[name="color-scheme"][content="dark"]),
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ground: #121218;
+  --ground-raised: #191922;
+  --ground-lifted: #1d1d28;
+  --paper-blueprint: #161824;
+
+  --ink: #f3f2f7;
+  --ink-soft: #d5d3e0;
+  --muted: #a7a4b8;
+  --data-mark: #c8c4d6;
+
+  --accent: #ae94ff;
+  --accent-rim: #c3afff;
+  --accent-ink: #151126;
+  --accent-wash: #282142;
+  --violet-border: #4d3d82;
+
+  --cobalt: #68a4ff;
+  --cobalt-soft: #1a2845;
+  --emerald: #4ade9b;
+  --emerald-soft: #143328;
+  --amber: #fbbf24;
+  --amber-soft: #362812;
+
+  --line: rgba(243, 242, 247, 0.12);
+  --line-strong: rgba(243, 242, 247, 0.24);
+  --ui-border: #6f6b82;
+
+  --shadow-window:
+    0 40px 96px -20px rgba(0, 0, 0, 0.65),
+    0 14px 34px -10px rgba(0, 0, 0, 0.45),
+    0 0 0 1px rgba(243, 242, 247, 0.12);
+  --shadow-card:
+    0 20px 48px -18px rgba(0, 0, 0, 0.50),
+    0 4px 14px -4px rgba(0, 0, 0, 0.32);
+}
+
+@supports (color: light-dark(white, black)) {
+  :root {
+    --ground: light-dark(#fcfbf8, #121218);
+    --ground-raised: light-dark(#f4f2ec, #191922);
+    --ground-lifted: light-dark(#ffffff, #1d1d28);
+    --paper-blueprint: light-dark(#f3f5fb, #161824);
+    --ink: light-dark(#17161b, #f3f2f7);
+    --ink-soft: light-dark(#3c3a47, #d5d3e0);
+    --muted: light-dark(#595666, #a7a4b8);
+    --data-mark: light-dark(#7f7b8c, #c8c4d6);
+    --accent: light-dark(#6236c9, #ae94ff);
+    --accent-rim: light-dark(#5128b3, #c3afff);
+    --accent-ink: light-dark(#ffffff, #151126);
+    --accent-wash: light-dark(#efeaff, #282142);
+    --violet-border: light-dark(#cbbaff, #4d3d82);
+    --cobalt: light-dark(#1d5fd6, #68a4ff);
+    --cobalt-soft: light-dark(#e7f0ff, #1a2845);
+    --emerald: light-dark(#0f7b55, #4ade9b);
+    --emerald-soft: light-dark(#e3f7ef, #143328);
+    --amber: light-dark(#b45309, #fbbf24);
+    --amber-soft: light-dark(#fef3c7, #362812);
+    --line: light-dark(rgba(23, 22, 27, 0.11), rgba(243, 242, 247, 0.12));
+    --line-strong: light-dark(rgba(23, 22, 27, 0.22), rgba(243, 242, 247, 0.24));
+    --ui-border: light-dark(#9490a3, #6f6b82);
+  }
+}
+
+/* Kept for sub-pages (such as field notes) that explicitly mark a dark figure. */
 .night {
   color-scheme: dark;
   background: var(--ground);
   color: var(--ink);
 }
 
-* {
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
@@ -79,6 +158,7 @@ a {
 img {
   display: block;
   max-width: 100%;
+  height: auto;
 }
 
 code {
@@ -93,23 +173,44 @@ code {
 
 .skip-link {
   position: fixed;
-  z-index: 100;
+  z-index: 200;
   top: 12px;
   left: 12px;
   padding: 10px 14px;
   border-radius: 8px;
   background: var(--ink);
   color: var(--ground);
-  transform: translateY(-160%);
+  font-weight: 600;
 }
 
-.skip-link:focus {
-  transform: translateY(0);
+.skip-link:not(:focus) {
+  opacity: 0;
+  pointer-events: none;
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2.5px solid var(--accent);
   outline-offset: 3px;
+}
+
+/* ---- Shared Header & Frosted Bar ---- */
+
+.site-header-wrap {
+  position: sticky;
+  top: 0;
+  z-index: 90;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in oklab, var(--ground) 84%, transparent);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+}
+
+.site-header-bar {
+  display: flex;
+  width: var(--shell);
+  margin-inline: auto;
+  align-items: center;
+  gap: 14px;
 }
 
 .site-header {
@@ -117,74 +218,70 @@ code {
   z-index: 20;
   display: flex;
   width: var(--shell);
-  min-height: 72px;
+  min-height: 70px;
   margin-inline: auto;
   align-items: center;
-  gap: 16px 32px;
+  gap: 16px 28px;
 }
 
-/* The menu takes the room between the brand and the download button. */
-.site-nav {
-  flex-grow: 1;
+.site-header-bar .site-header {
+  flex: 1 1 auto;
+  width: auto;
+  margin-inline: 0;
 }
 
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: 11px;
   font-family: var(--display);
   font-size: 1.1875rem;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-weight: 650;
+  letter-spacing: -0.015em;
 }
 
 .site-nav {
   display: flex;
+  flex-grow: 1;
   align-items: center;
-  gap: 28px;
+  gap: 24px;
   color: var(--ink-soft);
   font-size: 0.9375rem;
+  font-weight: 500;
+}
+
+.site-nav a {
+  white-space: nowrap;
 }
 
 .site-nav a,
 .site-footer a,
 .text-link {
-  transition: color 160ms ease;
-}
-
-/* Every page carries all seven menu links, so in a narrow window a two-word
-   label like "Field notes" would otherwise break inside itself; the menu
-   moves under the brand instead (see the 960px rule below). */
-.site-nav a {
-  white-space: nowrap;
+  transition: color 150ms ease;
 }
 
 .site-nav a:hover,
 .site-footer a:hover,
 .text-link:hover {
-  color: var(--ink);
+  color: var(--accent);
 }
 
-/* The shared header marks the page you are on (aria-current="page") and,
-   on a field note, its section (aria-current="true"); one rule serves both
-   so the menu reads the same on every page. */
 .site-nav a[aria-current] {
   color: var(--ink);
+  font-weight: 600;
 }
 
 .text-link {
   color: var(--accent);
-  font-weight: 500;
+  font-weight: 600;
 }
 
-/* A section's label is the one small place the accent touches type, so a
-   visitor skimming the page can find where each part begins. */
 .eyebrow,
 .section-index {
   margin: 0 0 12px;
   color: var(--accent);
   font-size: 0.9375rem;
-  font-weight: 600;
+  font-weight: 650;
 }
 
 .signal-dot {
@@ -197,41 +294,48 @@ code {
   vertical-align: 1px;
 }
 
-/* A release line is a fact, not activity, so its dot stays achromatic and
-   the violet keeps meaning "the brand", not "something is happening". */
 .signal-dot-release {
   background: var(--data-mark);
 }
 
+/* ---- Buttons ---- */
+
 .button {
   display: inline-flex;
-  min-height: 48px;
+  min-height: 46px;
   align-items: center;
   justify-content: center;
   gap: 10px;
   padding: 0 22px;
-  border: 1px solid var(--line-strong);
-  /* A full pill, as macOS draws its own prominent buttons. */
+  border: 1.5px solid var(--ui-border);
   border-radius: 980px;
-  font-size: 1rem;
+  background: var(--ground-lifted);
+  color: var(--ink);
+  font-size: 0.98rem;
   font-weight: 600;
-  transition: background 160ms ease, color 160ms ease, border-color 160ms ease;
+  white-space: nowrap;
+  transition: background 150ms ease, color 150ms ease, border-color 150ms ease, transform 150ms ease;
 }
 
-/* The one filled violet thing on a page is the download. */
+.button:hover {
+  border-color: var(--ink);
+  background: var(--ground-raised);
+}
+
 .button-primary {
   border-color: var(--accent);
   background: var(--accent);
   color: var(--accent-ink);
+  box-shadow: 0 10px 24px -8px rgba(98, 54, 201, 0.48);
 }
 
 .button-primary:hover {
   border-color: var(--accent-rim);
   background: var(--accent-rim);
+  color: var(--accent-ink);
+  transform: translateY(-1px);
 }
 
-/* The header's download stays ink, not violet, so a page never shows two
-   violet buttons at once and the hero's keeps the eye. */
 .site-download {
   min-height: 40px;
   padding: 0 18px;
@@ -239,13 +343,13 @@ code {
   background: var(--ink);
   color: var(--ground);
   font-size: 0.9375rem;
-  font-weight: 500;
-  white-space: nowrap;
+  font-weight: 600;
 }
 
 .site-download:hover {
   border-color: var(--ink-soft);
   background: var(--ink-soft);
+  color: var(--ground);
 }
 
 .button-secondary:hover {
@@ -270,11 +374,68 @@ code {
   margin-top: 32px;
 }
 
+/* ---- Optional Daylight / Dark Appearance Switch ---- */
+
+.theme-switch {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line-strong);
+  border-radius: 980px;
+  background: var(--ground-raised);
+}
+
+.theme-switch__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 980px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--body);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 150ms ease, color 150ms ease;
+}
+
+.theme-switch__btn:hover {
+  color: var(--ink);
+}
+
+.theme-switch__btn[aria-pressed="true"] {
+  border-color: var(--line-strong);
+  background: var(--ground-lifted);
+  color: var(--ink);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+/* ---- Shared Footer ---- */
+
+.footer-theme-row {
+  display: flex;
+  flex-wrap: wrap;
+  width: var(--shell);
+  margin-inline: auto;
+  padding-block: 18px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
 .site-footer {
   display: flex;
   flex-wrap: wrap;
   width: var(--shell);
-  min-height: 110px;
+  min-height: 104px;
   margin-inline: auto;
   align-items: center;
   justify-content: space-between;
@@ -285,7 +446,7 @@ code {
 }
 
 .site-footer .brand {
-  font-size: 1.25rem;
+  font-size: 1.2rem;
   color: var(--ink);
 }
 
@@ -299,8 +460,9 @@ code {
   gap: 10px 24px;
 }
 
-@media (max-width: 960px) {
-  .site-header { flex-wrap: wrap; padding-block: 14px; }
+@media (max-width: 1040px) {
+  .site-header-bar { flex-wrap: wrap; padding-block: 10px; }
+  .site-header { flex-wrap: wrap; min-height: 54px; }
   .site-nav { flex-wrap: wrap; gap: 10px 18px; }
 }
 

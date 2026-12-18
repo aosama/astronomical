@@ -11,8 +11,17 @@
     <meta property="og:url" content="https://getastronomical.com/support.html">
     <meta property="og:image" content="https://getastronomical.com/assets/astronomical-social-preview.png">
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="theme-color" content="#f5f4f1" media="(prefers-color-scheme: light)">
-    <meta name="theme-color" content="#181817" media="(prefers-color-scheme: dark)">
+    <meta name="color-scheme" content="light">
+    <meta name="theme-color" content="#fcfbf8">
+    <script>
+      try {
+        if (localStorage.getItem('astronomical-site-theme') === 'dark') {
+          document.querySelector('meta[name="color-scheme"]').content = 'dark';
+          document.querySelector('meta[name="theme-color"]').content = '#121218';
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      } catch (_storageAccessError) {}
+    </script>
     <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
     <link rel="stylesheet" href="./styles.css">
