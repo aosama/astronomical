@@ -1,878 +1,541 @@
-/* Home page layout. The page is read top to bottom by someone deciding
-   whether to install: what it is, what it looks like, why it is different,
-   then how to start. Real screenshots carry the page, so each section is
-   one short claim beside one picture rather than a list of features. */
+/* Home page upper studio sections: Sunlit Aurora Hero, Interactive 4-Tab
+   Workspace Stage, Telemetry Strip, Six Daylight Pillars, and Feature
+   Spotlights. Lower sections live in `home-blueprint.css` so each stylesheet
+   keeps one clear responsibility well below the repository's file-size limit. */
 
 h1,
 h2,
 h3 {
   margin: 0;
   font-family: var(--display);
-  font-weight: 700;
+  font-weight: 750;
   letter-spacing: -0.03em;
 }
 
-/* ---- Hero ---- */
-
-.hero {
-  overflow: hidden;
-  padding-block: 72px 112px;
+.eyebrow-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 14px;
+  padding: 5px 13px;
+  border: 1px solid var(--violet-border);
+  border-radius: 980px;
+  background: var(--accent-wash);
+  color: var(--accent);
+  font-size: 0.84rem;
+  font-weight: 650;
+  letter-spacing: 0.01em;
 }
 
-.hero-stack {
+/* ---- Sunlit Aurora Hero ---- */
+
+.hero {
+  position: relative;
+  overflow: clip;
+  padding-block: 60px 96px;
+  background:
+    radial-gradient(ellipse 58% 42% at 20% 8%, light-dark(rgba(219, 205, 255, 0.58), rgba(112, 72, 232, 0.24)), transparent 70%),
+    radial-gradient(ellipse 50% 38% at 82% 10%, light-dark(rgba(255, 227, 194, 0.62), rgba(180, 83, 9, 0.16)), transparent 72%),
+    radial-gradient(ellipse 55% 45% at 52% 28%, light-dark(rgba(214, 236, 255, 0.52), rgba(29, 95, 214, 0.20)), transparent 75%),
+    linear-gradient(180deg, var(--ground-lifted) 0%, var(--ground) 100%);
+}
+
+.hero-top {
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
 }
 
-.hero-release {
-  margin: 0 0 28px;
-  padding: 7px 16px;
+.release-pill {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 0 0 24px;
+  padding: 6px 16px 6px 10px;
   border: 1px solid var(--line-strong);
   border-radius: 980px;
-  color: var(--muted);
+  background: color-mix(in oklab, var(--ground-lifted) 88%, transparent);
+  box-shadow: 0 4px 14px rgba(23, 22, 27, 0.05);
+  color: var(--ink-soft);
   font-size: 0.875rem;
 }
 
+.release-pill__tag {
+  padding: 3px 10px;
+  border-radius: 980px;
+  background: var(--emerald-soft);
+  color: var(--emerald);
+  font-weight: 700;
+  font-size: 0.78rem;
+  letter-spacing: 0.02em;
+}
+
 .home-version {
-  color: var(--ink);
-  font-weight: 600;
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.home-version:hover {
+  text-decoration: underline;
 }
 
 .hero h1 {
-  max-width: 960px;
-  font-size: clamp(3rem, 6.6vw, 5.25rem);
-  line-height: 1.02;
-  letter-spacing: -0.035em;
+  max-width: 1100px;
+  font-size: clamp(2.85rem, 5.6vw, 4.75rem);
+  font-weight: 760;
+  line-height: 1.04;
+  letter-spacing: -0.038em;
+  text-wrap: balance;
 }
 
-/* The second half of the headline is the claim no other part of the page
-   repeats in colour, so it is the one piece of violet type this large. */
 .hero h1 em {
   display: block;
-  color: var(--accent);
   font-style: normal;
+  background: linear-gradient(
+    96deg,
+    light-dark(#6236c9, #b9a2ff) 0%,
+    light-dark(#1d5fd6, #6fb0ff) 56%,
+    light-dark(#0f7b55, #52e5a5) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+@media (forced-colors: active) {
+  .hero h1 em {
+    background: none;
+    color: CanvasText;
+  }
 }
 
 .hero-deck {
-  max-width: 720px;
-  margin: 28px 0 0;
-  color: var(--muted);
-  font-size: clamp(1.1875rem, 1.7vw, 1.4375rem);
-  line-height: 1.45;
+  max-width: 760px;
+  margin: 24px 0 0;
+  color: var(--ink-soft);
+  font-size: clamp(1.16rem, 1.55vw, 1.35rem);
+  line-height: 1.52;
 }
 
 .hero .hero-actions {
   justify-content: center;
-  margin-top: 40px;
+  gap: 14px;
+  margin-top: 34px;
 }
 
 .button-large {
-  min-height: 56px;
-  padding: 0 30px;
-  font-size: 1.125rem;
+  min-height: 54px;
+  padding: 0 28px;
+  font-size: 1.08rem;
 }
 
 .hero-requirements {
-  margin: 18px 0 0;
-  color: var(--muted);
-  font-size: 0.875rem;
-}
-
-.hero-shot {
-  position: relative;
-  width: min(1080px, 100%);
-  margin-top: 72px;
-}
-
-.hero-shot > img,
-.feature-shot {
-  width: 100%;
-  height: auto;
-  border-radius: 14px;
-  box-shadow: 0 40px 90px rgba(29, 28, 26, 0.26), 0 8px 24px rgba(29, 28, 26, 0.12);
-}
-
-/* The proof card overlaps the screenshot's corner so the first screen
-   already says what is unusual, and it is a link to where that is shown. */
-.hero-proof {
-  position: absolute;
-  top: -44px;
-  right: -40px;
   display: flex;
-  width: 300px;
-  flex-direction: column;
-  gap: 10px;
-  padding: 20px 22px;
-  border: 1px solid var(--line-strong);
-  border-radius: 16px;
-  background: #232220;
-  box-shadow: 0 24px 60px rgba(29, 28, 26, 0.35);
-  text-align: left;
-}
-
-.hero-proof-label,
-.hero-proof-note {
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
-
-.hero-proof strong {
-  font-size: 1.875rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  line-height: 1.1;
-}
-
-.hero-proof-claim {
-  color: var(--ink-soft);
-  font-size: 1rem;
-  line-height: 1.4;
-}
-
-/* Blue for experts in memory, hatching for those on the SSD: the same two
-   marks Observatory uses, so the card reads as a piece of the app. */
-.hero-proof-bar {
-  display: flex;
-  height: 8px;
-  overflow: hidden;
-  border-radius: 4px;
-  background: repeating-linear-gradient(135deg, #3d5a73 0 3px, #33322f 3px 6px);
-}
-
-.hero-proof-bar i {
-  background: #64b5f6;
-}
-
-/* ---- Memory ladder ---- */
-
-/* The page's one speed claim, front and centre: the same model, the same
-   coding request, and only the memory changing. Every figure is the release
-   speed ledger's (registry/release_speed/), measured with the model's files
-   kept out of the macOS file cache, so a row is what a Mac with that much to
-   spare does rather than a large Mac pretending. The tightest limit is the
-   headline, so it alone carries the accent. */
-.ladder {
-  padding-block: 0 112px;
-}
-
-.ladder-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 40px;
-}
-
-.ladder-head {
-  display: flex;
-  max-width: 860px;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.ladder-head h2 {
-  font-size: clamp(2.5rem, 5vw, 4.25rem);
-  line-height: 1.04;
-}
-
-.ladder-head h2 em {
-  color: var(--accent);
-  font-style: normal;
-  white-space: nowrap;
-}
-
-.ladder-head > p:last-child {
-  max-width: 720px;
-  margin: 0;
-  color: var(--ink-soft);
-  font-size: 1.375rem;
-  line-height: 1.45;
-}
-
-.ladder-card {
-  padding: 36px 40px 28px;
-  border: 1px solid var(--line);
-  border-radius: 20px;
-  background: var(--ground-lifted);
-}
-
-.ladder-row {
-  display: grid;
-  grid-template-columns: 240px minmax(0, 1fr) 150px;
-  column-gap: 32px;
-  align-items: center;
-  padding-block: 18px;
-  border-bottom: 1px solid var(--line);
-}
-
-.ladder-row-head {
-  padding-block: 0 14px;
-  color: var(--muted);
-  font-size: 0.8125rem;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-}
-
-.ladder-row-head span:last-child,
-.ladder-speed {
-  text-align: right;
-}
-
-.ladder-limit {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.ladder-limit strong {
-  font-family: var(--display);
-  font-size: 2.125rem;
-  letter-spacing: -0.02em;
-}
-
-.ladder-limit span,
-.ladder-note,
-.ladder-speed small {
-  color: var(--muted);
-  font-size: 0.875rem;
-}
-
-.ladder-bar {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.ladder-track {
-  display: block;
-  height: 28px;
-  overflow: hidden;
-  border-radius: 8px;
-  background: var(--ground-raised);
-}
-
-.ladder-track i {
-  display: block;
-  height: 100%;
-  border-radius: 8px;
-  background: var(--data-mark);
-}
-
-.ladder-speed strong {
-  font-family: var(--display);
-  font-size: 2.75rem;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.03em;
-}
-
-.ladder-speed small {
-  margin-left: 8px;
-}
-
-.ladder-row-hero .ladder-limit strong,
-.ladder-row-hero .ladder-speed strong {
-  color: var(--accent);
-}
-
-.ladder-row-hero .ladder-track i {
-  background: var(--accent);
-}
-
-.ladder-foot {
-  margin: 14px 0 0;
-  color: var(--muted);
-  font-size: 0.875rem;
-  line-height: 1.5;
-}
-
-/* ---- Three promises ---- */
-
-.promises {
-  padding-block: 88px;
-  border-bottom: 1px solid var(--line);
-}
-
-.promise-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 48px;
-}
-
-.promise svg {
-  color: var(--accent);
-}
-
-.promise h2 {
-  margin-top: 12px;
-  font-size: 1.5rem;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-}
-
-.promise p {
-  margin: 12px 0 0;
-  color: var(--muted);
-  font-size: 1.125rem;
-  line-height: 1.5;
-}
-
-/* ---- A claim beside a picture ---- */
-
-.feature {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.75fr);
-  align-items: center;
-  gap: 64px;
-  padding-block: 120px 0;
-}
-
-.feature-reversed {
-  grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr);
-}
-
-.feature-reversed .feature-copy {
-  order: 2;
-}
-
-.feature:last-of-type,
-#developers {
-  padding-block: 120px;
-}
-
-.feature-copy h2,
-.start-head h2,
-.notes h2 {
-  font-size: clamp(2.25rem, 4.2vw, 3.375rem);
-  line-height: 1.06;
-}
-
-.feature-copy > p:not(.section-index) {
-  margin: 18px 0 0;
-  color: var(--muted);
-  font-size: 1.25rem;
-  line-height: 1.55;
-}
-
-.feature-copy > .feature-aside {
-  font-size: 1.0625rem;
-}
-
-.feature-copy > .text-link {
-  display: inline-block;
-  margin-top: 18px;
-  font-size: 1.125rem;
-}
-
-.feature-shot {
-  box-shadow: 0 30px 70px rgba(29, 28, 26, 0.22);
-}
-
-/* ---- Bigger than your memory: the dark band ---- */
-
-.how {
-  margin-top: 120px;
-  padding-block: 128px 136px;
-}
-
-.how-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 64px;
-}
-
-.how-head {
-  max-width: 780px;
-}
-
-.how-head h2 {
-  font-size: clamp(2.5rem, 5vw, 4rem);
-  line-height: 1.03;
-  letter-spacing: -0.035em;
-}
-
-.how-head > p:last-child {
-  margin: 18px 0 0;
-  color: var(--muted);
-  font-size: 1.3125rem;
-  line-height: 1.55;
-}
-
-.idea {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 2fr);
-  align-items: stretch;
-  gap: 28px;
-}
-
-.idea-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  padding: 28px;
-  border: 1px solid var(--line-strong);
-  border-radius: 18px;
-}
-
-.idea-memory {
-  background: var(--ground-raised);
-}
-
-.idea-title {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  margin: 0;
-  color: var(--muted);
-  font-size: 1rem;
-}
-
-.idea-title strong {
-  color: var(--ink);
-  font-size: 1.125rem;
-  font-weight: 600;
-}
-
-.tile-grid {
-  display: grid;
-  gap: 8px;
-}
-
-.tile-grid-memory {
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-}
-
-.tile-grid-storage {
-  grid-template-columns: repeat(12, minmax(0, 1fr));
-}
-
-/* One tile is one expert. In memory they are solid; on the SSD they are
-   outlines, because they take no memory until they are read. */
-.tile {
-  display: block;
-  height: 34px;
-  border: 1px solid var(--data-mark);
-  border-radius: 7px;
-  background: var(--data-mark);
-}
-
-.tile-grid-storage .tile {
-  border-color: var(--line-strong);
-  background: #262523;
-}
-
-.tile.tile-arrived {
-  border-color: var(--accent);
-  background: var(--accent);
-}
-
-.tile.tile-reading {
-  border-color: var(--accent);
-  background: rgba(166, 140, 255, 0.16);
-}
-
-.idea-key {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.9375rem;
-}
-
-.idea-key .tile {
-  width: 12px;
-  height: 12px;
-  border-radius: 3px;
-}
-
-.idea-flow {
-  display: flex;
-  max-width: 90px;
-  flex-direction: column;
-  align-items: center;
+  flex-wrap: wrap;
   justify-content: center;
-  gap: 10px;
-  color: var(--accent);
-  text-align: center;
-}
-
-.idea-flow span {
+  gap: 8px 20px;
+  margin: 18px 0 0;
   color: var(--muted);
-  font-size: 0.8125rem;
+  font-size: 0.9rem;
 }
 
-.proof,
-.how-foot {
-  padding-top: 56px;
-  border-top: 1px solid var(--line);
+/* ---- Interactive 4-Tab Daylight Studio Stage ---- */
+
+.studio-showcase {
+  margin-top: 52px;
 }
 
-.proof-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 24px;
-  margin: 16px 0 0;
+.studio-tablist-wrap {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 22px;
 }
 
-.proof-grid dt,
-.compare-card dt {
-  font-family: var(--display);
-  font-weight: 700;
-  letter-spacing: -0.035em;
-  line-height: 1;
-}
-
-.proof-grid dt {
-  font-size: clamp(2.25rem, 4.4vw, 3.5rem);
-}
-
-.proof-grid dd,
-.compare-card dd {
-  margin: 6px 0 0;
-  color: var(--muted);
-  font-size: 1rem;
-  line-height: 1.4;
-}
-
-.proof-accent {
-  color: var(--accent);
-}
-
-.window-shot {
-  margin: 0;
-}
-
-.window-frame {
-  overflow: hidden;
+.studio-tablist {
+  display: flex;
+  overflow-x: auto;
+  max-width: 100%;
+  gap: 6px;
+  padding: 6px;
   border: 1px solid var(--line-strong);
+  border-radius: 980px;
+  background: color-mix(in oklab, var(--ground-lifted) 92%, transparent);
+  box-shadow: 0 8px 24px -10px rgba(34, 24, 68, 0.14);
+  scroll-snap-type: inline proximity;
+  scrollbar-width: none;
+}
+
+.studio-tablist::-webkit-scrollbar {
+  display: none;
+}
+
+.studio-tab {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 11px 20px;
+  border: 1px solid transparent;
+  border-radius: 980px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-family: var(--body);
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+  scroll-snap-align: start;
+  transition: color 150ms ease, background 150ms ease;
+}
+
+.studio-tab:hover {
+  color: var(--ink);
+  background: var(--ground-raised);
+}
+
+/* Visual selection derives strictly from aria-selected, with a physical
+   border-block-end bar so selection never relies on color alone (WCAG 1.4.1). */
+.studio-tab[aria-selected="true"] {
+  background: var(--accent-wash);
+  border-color: var(--violet-border);
+  color: var(--accent);
+}
+
+.studio-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 18px 4px;
+  border-block-end: 2.5px solid var(--accent);
+  border-radius: 2px;
+}
+
+/* Panels share one grid cell so hidden="until-found" panels occupy zero space,
+   with padding and borders placed on the inner .studio-stage child. */
+.studio-panels {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.studio-panel {
+  grid-area: 1 / 1;
+}
+
+.studio-stage {
+  position: relative;
+  padding: clamp(18px, 3vw, 38px);
+  border: 1px solid var(--violet-border);
+  border-radius: 28px;
+  background:
+    radial-gradient(circle at 12% 16%, light-dark(rgba(255, 255, 255, 0.75), rgba(174, 148, 255, 0.10)), transparent 45%),
+    linear-gradient(
+      135deg,
+      light-dark(#efeaff, #201a36) 0%,
+      light-dark(#e7f2ff, #18233a) 50%,
+      light-dark(#fff0df, #29201a) 100%
+    );
+  box-shadow: 0 32px 80px -28px rgba(54, 36, 110, 0.24);
+}
+
+.mac-window {
+  overflow: hidden;
   border-radius: 16px;
-  background: #1b1b1a;
-  box-shadow: 0 40px 100px rgba(0, 0, 0, 0.5);
+  border: 1px solid var(--line-strong);
+  background: #ffffff;
+  box-shadow: var(--shadow-window);
 }
 
-.window-frame img {
-  width: 100%;
-  height: auto;
-}
-
-/* A plain title bar instead of a browser's: Observatory opens from the menu
-   bar, and the page it shows matters more than the window around it. */
-.window-bar {
+.mac-window__titlebar {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--line);
-  background: #262523;
+  padding: 11px 16px;
+  border-bottom: 1px solid rgba(23, 22, 27, 0.10);
+  background: linear-gradient(180deg, #fbfaf7 0%, #f2f0ea 100%);
 }
 
-.window-bar i {
+.mac-dot {
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  background: #45443f;
+  border: 0.5px solid rgba(0, 0, 0, 0.14);
 }
 
-.window-bar span {
-  flex-grow: 1;
-  /* The three dots are 52px wide; pulling the title back by that centres
-     it on the window rather than on the room beside the dots. */
+.mac-dot--close { background: #ff5f57; }
+.mac-dot--min { background: #febc2e; }
+.mac-dot--zoom { background: #28c840; }
+
+.mac-window__label {
+  flex: 1;
   margin-left: -52px;
-  color: var(--muted);
-  font-size: 0.8125rem;
   text-align: center;
+  color: #595666;
+  font-size: 0.8125rem;
+  font-weight: 550;
 }
 
-.window-shot figcaption {
-  max-width: 860px;
-  margin-top: 18px;
-  color: var(--muted);
-  font-size: 1.0625rem;
-  line-height: 1.5;
-}
-
-.window-shot figcaption strong {
-  color: var(--ink);
-  font-weight: 600;
-}
-
-.shot-pair,
-.compare-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 32px;
-}
-
-.compare-grid {
-  gap: 24px;
-  margin-top: 8px;
-}
-
-.compare-card {
-  padding: 28px 30px;
-  border: 1px solid var(--line-strong);
-  border-radius: 18px;
-}
-
-.compare-card-raised {
-  background: var(--ground-raised);
-}
-
-.compare-card h3 {
-  font-size: 1.125rem;
-  font-weight: 600;
-  letter-spacing: 0;
-}
-
-.compare-card dl {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px 40px;
-  margin: 14px 0 0;
-}
-
-.compare-card dt {
-  font-size: 2.75rem;
-}
-
-.how-foot {
+.studio-caption-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 24px 32px;
-  padding-top: 32px;
-}
-
-.how-foot p {
-  max-width: 760px;
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.9375rem;
-  line-height: 1.55;
-}
-
-.how-foot .text-link {
-  font-size: 1.125rem;
-}
-
-/* ---- Developers ---- */
-
-#developers {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
-}
-
-.terminal {
-  overflow: hidden;
-  border-radius: 14px;
-  box-shadow: 0 30px 70px rgba(29, 28, 26, 0.22);
-}
-
-.terminal .window-bar {
-  background: transparent;
-}
-
-.terminal pre {
-  margin: 0;
-  padding: 24px 26px 28px;
-  overflow-x: auto;
-  font-size: 1rem;
-  line-height: 1.9;
-}
-
-.terminal-dim {
-  color: #8a867d;
-}
-
-.terminal-accent {
-  color: var(--accent);
-}
-
-/* ---- Getting started ---- */
-
-.start {
-  padding-block: 120px;
-  background: var(--ground-raised);
-}
-
-.start-stack {
-  display: flex;
-  width: min(1120px, var(--shell));
-  flex-direction: column;
-  gap: 64px;
-}
-
-.start-head,
-.start-action {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 16px;
-  text-align: center;
-}
-
-.start-head p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 1.25rem;
-}
-
-.start-action p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.875rem;
-}
-
-.step-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 24px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  counter-reset: step;
-}
-
-.step-grid li {
-  padding: 32px;
+  gap: 16px 24px;
+  margin-top: 20px;
+  padding: 16px 22px;
+  border: 1px solid var(--line);
   border-radius: 18px;
-  background: var(--ground);
-  counter-increment: step;
+  background: color-mix(in oklab, var(--ground-lifted) 90%, transparent);
+  backdrop-filter: blur(12px);
 }
 
-.step-grid li::before {
-  display: block;
-  margin-bottom: 12px;
-  color: var(--accent);
-  content: counter(step);
-  font-size: 0.9375rem;
-  font-weight: 600;
-}
-
-.step-grid h3 {
-  font-size: 1.375rem;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-}
-
-.step-grid p,
-.question-grid dd {
-  margin: 12px 0 0;
-  color: var(--muted);
-  font-size: 1.0625rem;
-  line-height: 1.5;
-}
-
-.question-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 40px;
+.studio-caption-bar p {
   margin: 0;
-  padding-top: 48px;
-  border-top: 1px solid var(--line-strong);
+  color: var(--ink-soft);
+  font-size: 0.98rem;
 }
 
-.question-grid dt {
-  font-size: 1.1875rem;
-  font-weight: 650;
+.studio-caption-bar strong {
+  color: var(--ink);
 }
 
-/* ---- Field notes ---- */
-
-.notes {
-  padding-block: 120px;
-}
-
-.notes-head {
-  max-width: 720px;
-  margin-bottom: 36px;
-}
-
-.notes-head > p:last-child {
-  margin: 16px 0 0;
-  color: var(--muted);
-  font-size: 1.125rem;
-}
-
-.note-list {
-  margin: 0;
-  padding: 0;
-  border-bottom: 1px solid var(--line);
-  list-style: none;
-}
-
-.note-list a {
-  display: grid;
-  grid-template-columns: 96px minmax(0, 1fr) auto;
-  align-items: baseline;
-  gap: 12px 32px;
-  padding: 24px 0;
-  border-top: 1px solid var(--line);
-}
-
-.note-list a:hover .note-title {
+.studio-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 13px;
+  border-radius: 980px;
+  background: var(--accent-wash);
   color: var(--accent);
-}
-
-.note-id {
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 0.875rem;
-}
-
-.note-title {
-  font-size: 1.375rem;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  line-height: 1.3;
-  transition: color 160ms ease;
-}
-
-.note-meta {
-  color: var(--muted);
-  font-size: 0.9375rem;
+  font-size: 0.82rem;
+  font-weight: 650;
   white-space: nowrap;
 }
 
-.note-meta strong {
-  color: var(--ink);
+/* ---- Telemetry Strip ---- */
+
+.hero-telemetry-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 28px;
+}
+
+.telemetry-pill {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 18px 22px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--ground-lifted);
+  box-shadow: var(--shadow-card);
+}
+
+.telemetry-pill__kicker {
+  color: var(--muted);
+  font-size: 0.8rem;
   font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
-/* ---- Narrow windows ---- */
-
-@media (max-width: 1180px) {
-  /* The card would hang past the window's edge, so it sits on the
-     screenshot's corner instead. */
-  .hero-proof { right: 12px; }
+.telemetry-pill__value {
+  font-family: var(--display);
+  font-size: 1.7rem;
+  font-weight: 760;
+  letter-spacing: -0.03em;
+  color: var(--ink);
 }
 
-@media (max-width: 960px) {
-  .hero-proof {
-    position: static;
-    width: 100%;
-    margin-top: 20px;
-  }
+.telemetry-pill__value--accent {
+  color: var(--accent);
+}
 
-  .ladder-row { grid-template-columns: minmax(0, 1fr) 110px; row-gap: 10px; }
-  .ladder-bar { grid-column: 1 / -1; grid-row: 2; }
-  .ladder-card { padding: 24px 20px 20px; }
+.telemetry-pill__sub {
+  color: var(--ink-soft);
+  font-size: 0.88rem;
+}
 
-  .feature,
-  .feature-reversed,
-  #developers,
-  .idea,
-  .shot-pair,
-  .compare-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
+/* ---- Six Daylight Pillars ---- */
 
-  .feature-reversed .feature-copy { order: 0; }
-  .idea-flow { max-width: none; flex-direction: row; }
-  .promise-grid,
-  .step-grid,
-  .question-grid { grid-template-columns: minmax(0, 1fr); gap: 28px; }
-  .proof-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .note-list a { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.pillars {
+  padding-block: 88px;
+}
+
+.section-head {
+  max-width: 780px;
+  margin-bottom: 48px;
+}
+
+.section-head h2 {
+  font-size: clamp(2.25rem, 4.2vw, 3.45rem);
+  line-height: 1.07;
+  letter-spacing: -0.032em;
+  text-wrap: balance;
+}
+
+.section-head h2 em {
+  font-style: normal;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.section-head p:last-child {
+  margin: 16px 0 0;
+  color: var(--ink-soft);
+  font-size: 1.22rem;
+  line-height: 1.52;
+}
+
+.bento-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 22px;
+}
+
+.bento-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 30px;
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  background: var(--ground-lifted);
+  box-shadow: var(--shadow-card);
+}
+
+.bento-card--tint-violet {
+  background: linear-gradient(180deg, light-dark(#faf8ff, #211c33) 0%, var(--ground-lifted) 100%);
+  border-color: var(--violet-border);
+}
+
+.bento-card--tint-sky {
+  background: linear-gradient(180deg, light-dark(#f5f9ff, #192438) 0%, var(--ground-lifted) 100%);
+  border-color: light-dark(rgba(29, 95, 214, 0.20), rgba(104, 164, 255, 0.28));
+}
+
+.bento-card--tint-warm {
+  background: linear-gradient(180deg, light-dark(#fffaf2, #2b2116) 0%, var(--ground-lifted) 100%);
+  border-color: light-dark(rgba(180, 83, 9, 0.20), rgba(251, 191, 36, 0.25));
+}
+
+.bento-icon {
+  display: inline-flex;
+  width: 46px;
+  height: 46px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 13px;
+  background: var(--accent-wash);
+  color: var(--accent);
+}
+
+.bento-icon--sky {
+  background: var(--cobalt-soft);
+  color: var(--cobalt);
+}
+
+.bento-icon--emerald {
+  background: var(--emerald-soft);
+  color: var(--emerald);
+}
+
+.bento-icon--amber {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+
+.bento-card h3 {
+  font-size: 1.38rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.bento-card p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 1.02rem;
+  line-height: 1.55;
+}
+
+/* ---- Feature Spotlights ---- */
+
+.spotlight {
+  padding-block: 64px;
+}
+
+.spotlight-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr);
+  align-items: center;
+  gap: 56px;
+}
+
+.spotlight-grid--reversed {
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+}
+
+.spotlight-copy h2 {
+  font-size: clamp(2rem, 3.6vw, 2.95rem);
+  font-weight: 740;
+  line-height: 1.08;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+
+.spotlight-copy > p:not(.eyebrow-pill) {
+  margin: 18px 0 0;
+  color: var(--ink-soft);
+  font-size: 1.15rem;
+  line-height: 1.58;
+}
+
+.check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  margin: 22px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.check-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  color: var(--ink-soft);
+  font-size: 1rem;
+}
+
+.check-mark {
+  flex: none;
+  color: var(--emerald);
+  font-weight: 700;
+}
+
+.pastel-frame {
+  padding: 24px;
+  border-radius: 24px;
+  border: 1px solid var(--line);
+}
+
+.pastel-frame--peach {
+  background: linear-gradient(135deg, light-dark(#fff3e3, #2b2019) 0%, light-dark(#f5ecff, #231c36) 100%);
+}
+
+.pastel-frame--mint {
+  background: linear-gradient(135deg, light-dark(#e7f6ff, #182636) 0%, light-dark(#fff6e5, #2a2217) 100%);
+}
+
+@media (max-width: 1024px) {
+  .hero-telemetry-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bento-grid { grid-template-columns: 1fr; }
+  .spotlight-grid,
+  .spotlight-grid--reversed { grid-template-columns: 1fr; gap: 32px; }
+}
+
+@media (max-width: 640px) {
+  .hero-telemetry-strip { grid-template-columns: 1fr; }
 }
