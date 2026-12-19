@@ -955,6 +955,7 @@ jobs:
             --test workflow_xcode_pin_contract \
             --test workflow_macos_packaging_contract \
             --test workflow_opencode_plugin_publish_contract \
+            --test workflow_discord_release_contract \
             --test workflow_verified_work_contract \
             --test workflow_xtask_binary_contract \
             --test workflow_unit_slices_contract \
