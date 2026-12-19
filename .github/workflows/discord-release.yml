@@ -1,19 +1,20 @@
 name: Announce release on Discord
 
-# Posts each published release to the project's Discord server through a
-# channel webhook, so the post carries the project's name and logo and the
-# release notes as written. A link pasted by hand shows the preview card of
-# the release page instead, which is not the project's own image.
+# Posts a verified release to the project's Discord server through a channel
+# webhook, so the post carries the project's name and logo and the release
+# notes as written. A link pasted by hand shows the preview card of the
+# release page instead, which is not the project's own image.
+#
+# Dispatched explicitly at the end of the release procedure—after the signed
+# appcast is active on GitHub Pages and the website download buttons are
+# verified—rather than on `release: [published]`, so nobody clicking
+# "Download for Mac" or "Check for Updates…" from the Discord announcement
+# lands on the previous release.
 on:
-  release:
-    types:
-      - published
-  # A manual run announces an existing release again, for the first setup or
-  # after a failed post.
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to announce, such as v0.2.105
+        description: Release tag to announce, such as v0.2.166
         required: true
         type: string
 
@@ -21,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: discord-release-${{ github.event.release.tag_name || inputs.tag }}
+  group: discord-release-${{ inputs.tag }}
   cancel-in-progress: false
 
 jobs:
@@ -30,36 +31,58 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      # The release is read by its tag on every run, from the event or the
-      # manual input, so both post the same message. Discord shows Markdown
-      # headings in an embed far larger than the text around them, so they
-      # become bold lines, and the notes are cut to stay inside Discord's
-      # 4,096-character embed limit with room for the closing line.
-      # Discord renders no Markdown tables: the speed table arrived as raw
-      # pipes and, at about 4,000 characters, pushed every other section past
-      # the cut (0.2.135). The Speed section is replaced by one line that
+      # Fail closed if the public Sparkle feed has not yet rolled over to this
+      # release's disk image; getastronomical.com's download buttons read from
+      # this exact feed.
+      - name: Verify live appcast serves the release
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid release tag format: $RELEASE_TAG (expected vX.Y.Z)" >&2
+            exit 1
+          fi
+          RELEASE_VERSION="${RELEASE_TAG#v}"
+          EXPECTED_DMG_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/Astronomical-${RELEASE_VERSION}-macOS-arm64.dmg"
+          LIVE_APPCAST="$(curl -fsSL https://getastronomical.com/appcast.xml)"
+          if ! grep -Fq "url=\"${EXPECTED_DMG_URL}\"" <<< "$LIVE_APPCAST"; then
+            echo "Live appcast at https://getastronomical.com/appcast.xml does not yet advertise ${EXPECTED_DMG_URL}" >&2
+            exit 1
+          fi
+      # Discord shows Markdown headings in an embed far larger than the text
+      # around them, so they become bold lines, and the notes are cut to stay
+      # inside Discord's 4,096-character embed limit with room for the closing
+      # line. Discord renders no Markdown tables: the speed table arrived as
+      # raw pipes and, at about 4,000 characters, pushed every other section
+      # past the cut (0.2.135). The Speed section is replaced by one line that
       # points to the table on the release page.
       - name: Read the release
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json name,body,url > release.json
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json name,body,url,isDraft > release.json
+          if [[ "$(jq -r .isDraft release.json)" == "true" ]]; then
+            echo "Refusing to announce draft release ${RELEASE_TAG}" >&2
+            exit 1
+          fi
           jq -r .body release.json \
             | awk '/^## Speed[[:space:]]*$/ { print "## Speed"; print ""; print "How fast each measured model runs, against the previous release, is in the table on the release page."; print ""; in_speed = 1; next } in_speed && /^## / { in_speed = 0 } !in_speed { print }' \
             | sed -E 's/^#{1,6}[[:space:]]+(.*)$/**\1**/' > release-notes-full.md
           head -c 3800 release-notes-full.md > release-notes.md
+          DELIMITER="RELEASE_NOTES_END_$(openssl rand -hex 16)"
           {
             echo "name=$(jq -r .name release.json)"
             echo "url=$(jq -r .url release.json)"
-            echo "body<<RELEASE_NOTES_END"
+            echo "body<<${DELIMITER}"
             cat release-notes.md
             echo
             echo
             echo "Download for Mac at getastronomical.com"
-            echo "RELEASE_NOTES_END"
+            echo "${DELIMITER}"
           } >> "$GITHUB_OUTPUT"
       # Runs on Node.js 24; the previous action targeted Node.js 20, which
       # GitHub has deprecated and now forces onto Node.js 24 with a warning.

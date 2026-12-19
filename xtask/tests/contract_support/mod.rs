@@ -63,6 +63,12 @@ pub(crate) fn opencode_plugin_publish_workflow_contract() -> Value {
     parse_yaml_file(&repository_root().join(".github/workflows/publish-opencode-plugin.yml"))
 }
 
+/// The Discord release announcement workflow, dispatched at the end of a
+/// release once the live appcast and download links are verified.
+pub(crate) fn discord_release_workflow_contract() -> Value {
+    parse_yaml_file(&repository_root().join(".github/workflows/discord-release.yml"))
+}
+
 /// The nightly Linux workspace workflow, which pull requests do not run.
 pub(crate) fn linux_workspace_workflow_contract() -> Value {
     parse_yaml_file(&repository_root().join(".github/workflows/linux-mlx.yml"))
