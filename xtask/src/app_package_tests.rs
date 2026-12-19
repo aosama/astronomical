@@ -645,4 +645,8 @@ fn should_let_the_store_applications_use_files_the_person_selects_and_not_the_he
     assert!(application_entitlements_text.contains(file_entitlement_key));
     assert!(!inherited_entitlements_text.contains(file_entitlement_key));
     assert!(!application_entitlements_text.contains("user-selected.read-only"));
+
+    let audio_input_entitlement_key = "<key>com.apple.security.device.audio-input</key>";
+    assert!(application_entitlements_text.contains(audio_input_entitlement_key));
+    assert!(!inherited_entitlements_text.contains(audio_input_entitlement_key));
 }

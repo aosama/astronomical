@@ -10,6 +10,47 @@
 
   // src/preview/handleSessionCall.ts
   var previewStoredImages = /* @__PURE__ */ new Map();
+  function makePreviewDictationWavBase64() {
+    const sampleCount = 8e3;
+    const dataLength = sampleCount * 2;
+    const buffer = new ArrayBuffer(44 + dataLength);
+    const view = new DataView(buffer);
+    const writeAscii = (offset, text) => {
+      for (let index = 0; index < text.length; index += 1) {
+        view.setUint8(offset + index, text.charCodeAt(index));
+      }
+    };
+    writeAscii(0, "RIFF");
+    view.setUint32(4, 36 + dataLength, true);
+    writeAscii(8, "WAVE");
+    writeAscii(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, 16e3, true);
+    view.setUint32(28, 32e3, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeAscii(36, "data");
+    view.setUint32(40, dataLength, true);
+    for (let sampleIndex = 0; sampleIndex < sampleCount; sampleIndex += 1) {
+      const sample = Math.round(Math.sin(2 * Math.PI * 440 * sampleIndex / 16e3) * 6e3);
+      view.setInt16(44 + sampleIndex * 2, sample, true);
+    }
+    const bytes = new Uint8Array(buffer);
+    let binary = "";
+    for (let index = 0; index < bytes.length; index += 1) {
+      binary += String.fromCharCode(bytes[index] ?? 0);
+    }
+    return btoa(binary);
+  }
+  function previewDictationQueryMode() {
+    try {
+      return typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("dictation") ?? "" : "";
+    } catch {
+      return "";
+    }
+  }
   function stringField(payload, key) {
     if (typeof payload !== "object" || payload === null) {
       throw new SessionBridgeError(`payload for "${key}" must be an object`);
@@ -97,6 +138,29 @@
         return null;
       case "useWorkFolderTool" /* USE_WORK_FOLDER_TOOL */:
         return { outcome: "ok", text: "Written to preview work folder." };
+      case "startDictation" /* START_DICTATION */: {
+        const mode = previewDictationQueryMode();
+        if (mode === "denied") {
+          return { outcome: "permissionDenied" };
+        }
+        if (mode === "unavailable") {
+          return { outcome: "unavailable", reason: "No microphone or audio input device is connected." };
+        }
+        return { outcome: "started" };
+      }
+      case "stopDictation" /* STOP_DICTATION */: {
+        if (previewDictationQueryMode() === "empty") {
+          return { outcome: "empty" };
+        }
+        return {
+          outcome: "recorded",
+          audioBase64: makePreviewDictationWavBase64(),
+          mimeType: "audio/wav",
+          durationMs: 500
+        };
+      }
+      case "cancelDictation" /* CANCEL_DICTATION */:
+        return null;
       default:
         throw new SessionBridgeError(`host does not know op "${op}"`);
     }

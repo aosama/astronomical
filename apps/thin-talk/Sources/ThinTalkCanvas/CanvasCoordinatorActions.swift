@@ -5,6 +5,52 @@ import Foundation
 /// `restartEngine`) from the chat shell. Separated from `ConversationCanvasView`
 /// to keep the coordinator file compact.
 extension CanvasCoordinator {
+  static let exportAndSnapshotOps: Set<String> = [
+    "saveExport", "printExport", "renderExportPreview", "captureCanvasRect",
+  ]
+
+  func handleExportOrSnapshotCall(callID: String, op: String, payloadObject: [String: Any]?) {
+    switch op {
+    case "saveExport":
+      handleSaveExportCall(callID: callID, payloadObject: payloadObject)
+    case "printExport":
+      handlePrintExportCall(callID: callID, payloadObject: payloadObject)
+    case "renderExportPreview":
+      handleRenderExportPreviewCall(callID: callID, payloadObject: payloadObject)
+    case "captureCanvasRect":
+      handleCaptureCanvasRectCall(callID: callID, payloadObject: payloadObject)
+    default:
+      break
+    }
+  }
+
+  /// Saving an export shows a save panel and, for a PDF, prints the page, so
+  /// it runs on the main thread like the menu and settles when it is done.
+  func handleSaveExportCall(callID: String, payloadObject: [String: Any]?) {
+    guard let payloadObject, let exportRequest = ExportedFileRequest(payload: payloadObject) else {
+      settleSessionCall(callID: callID, outcome: .failure(.init(message: "saveExport requires a format and its content")))
+      return
+    }
+    let unaskedFolder = takeFolderForNextExport()
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      let encodedOutcome: Result<String?, SessionBridgeFailure>
+      do {
+        let saveOutcome: ExportedFileSaveOutcome
+        if let unaskedFolder {
+          saveOutcome = try await ExportedFileSaver.save(exportRequest, into: unaskedFolder)
+        } else {
+          saveOutcome = try await ExportedFileSaver.save(exportRequest, from: self.webViewProvider()?.window)
+        }
+        encodedOutcome = .success(try self.encodedJSONString(saveOutcome.bridgePayload))
+      } catch {
+        NSLog("ThinTalk canvas: the export could not be saved: \(error)")
+        encodedOutcome = .failure(.init(message: "saveExport failed: \(error)"))
+      }
+      self.settleSessionCall(callID: callID, outcome: encodedOutcome)
+    }
+  }
+
   func handleAction(_ envelope: [String: Any]) {
     guard let action = envelope["action"] as? String else { return }
     switch action {

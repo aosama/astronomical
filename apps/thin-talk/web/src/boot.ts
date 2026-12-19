@@ -40,10 +40,8 @@ import { WindowChrome } from "./WindowChrome";
 import { refreshOnReturnToWindow } from "./WindowReturnRefresh";
 import { HostCommandRouter } from "./HostCommandRouter";
 import { hostCommandHandlers } from "./HostCommandWiring";
-import { computeCommandAvailability, installConversationShortcuts } from "./ConversationShortcuts";
-import { hasSpeakableText } from "./speech/SpeakableText";
-import { ChatMessageState } from "./ChatMessageState";
-import { ChatRole } from "./ChatRole";
+import { wireShortcutsAndDictation } from "./BootShortcutsAndDictation";
+import { computeCommandAvailability } from "./ConversationShortcuts";
 import type { ChatSurfaceState } from "./ChatSurfaceState";
 import { AstroCompanion } from "./astro/AstroCompanion";
 import { AstroLibrary } from "./astro/AstroLibrary";
@@ -559,9 +557,10 @@ export function bootChatClient(): AppShell {
   const shell = new AppShell({ controller, transcript, composer, sidebar, host, sidebarResizer, documentPaneResizer });
   shell.start();
   let shownConversationID: string | null = null;
+  const astroLibrary = new AstroLibrary(client);
   const astro = new AstroCompanion({
     bridge,
-    library: new AstroLibrary(client),
+    library: astroLibrary,
     problemReports: new ProblemReportClient({ daemonBaseURL: config.daemonBaseURL }),
     reportActions: reportActionsFor(host),
     voiceSettings: {
@@ -612,45 +611,19 @@ export function bootChatClient(): AppShell {
   groundControlLink.conversationID = () => astro.groundControlConversationID;
   const askGroundControl = wireGroundControl(controller, astro, composerField);
   wireSidebarCorner(requireElement<HTMLElement>("#sidebar"), astro, host, openModelsPage, askGroundControl);
-  const speakLatestAnswer = (): void => {
-    if (latestIsGenerating) {
-      return;
-    }
-    const messages = transcript.latestMessages();
-    for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
-      const candidate = messages[messageIndex];
-      if (candidate !== undefined && candidate.role === ChatRole.ASSISTANT) {
-        const isFinished =
-          candidate.state === ChatMessageState.COMPLETE || candidate.state === ChatMessageState.STOPPED;
-        if (isFinished && hasSpeakableText(candidate.markdown)) {
-          speech.press(candidate.id, candidate.markdown);
-        }
-        return;
-      }
-    }
-  };
-  const editLastUserMessage = (): void => {
-    if (!latestIsGenerating) {
-      transcript.beginEditingLastUserMessage();
-    }
-  };
-  const regenerateLatestAnswer = (): void => {
-    if (latestIsGenerating) {
-      return;
-    }
-    speech.stop();
-    controller.regenerate();
-  };
-  installConversationShortcuts(document, {
+  const { speakLatestAnswer, editLastUserMessage, regenerateLatestAnswer } = wireShortcutsAndDictation({
     appRoot: requireElement<HTMLElement>("#app"),
+    composerElement: requireElement<HTMLElement>("#composer"),
+    composerField,
+    daemonBaseURL: config.daemonBaseURL,
+    bridge,
+    astroLibrary,
+    controller,
+    transcript,
+    transcriptFindBar,
+    speech,
+    openModelsPage,
     isStreaming: () => latestIsGenerating,
-    hasOpenOverlayOrPopover: () =>
-      transcriptFindBar.openState ||
-      document.querySelector("#composer-tuning-panel:not([hidden]), #composer-reasoning-menu:not([hidden]), #context-usage-popover:not([hidden]), [data-testid='message-editor']") !== null,
-    stopGenerating: () => void controller.stop(),
-    speakLastAnswer: speakLatestAnswer,
-    regenerateLastAnswer: regenerateLatestAnswer,
-    editLastMessage: editLastUserMessage,
   });
   new HostCommandRouter(
     hostCommandHandlers({

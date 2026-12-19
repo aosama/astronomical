@@ -315,7 +315,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
   private let onWillOpenBrowserPane: () -> Void
   let onCommandAvailabilityChanged: (ConversationCommandAvailability) -> Void
   /// Hands over, once, the folder a Development export-folder link named.
-  private let takeFolderForNextExport: () -> URL?
+  let takeFolderForNextExport: () -> URL?
   private let onPageLoaded: () -> Void
   private let storeQueue = DispatchQueue(label: "astronomical.thintalk.canvas.store", qos: .userInitiated)
   /// Session ops that show the user a sheet or a panel. They run on the main
@@ -331,6 +331,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     windowProvider: { [weak self] in self?.webViewProvider()?.window })
   private lazy var toolHost = ThinTalkToolHost(approvalSheets: approvalSheets, windowProvider: { [weak self] in self?.webViewProvider()?.window })
   private let conversationContextMenu = ConversationContextMenu()
+  let microphoneRecorder = MicrophoneRecorder()
 
   init(
     sessionFileStore: SessionFileStore,
@@ -408,24 +409,16 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
       handleBrowserCall(callID: callID, op: op, payloadObject: envelope["payload"] as? [String: Any])
       return
     }
+    if Self.dictationCallOps.contains(op) {
+      handleDictationCall(callID: callID, op: op)
+      return
+    }
+    if Self.exportAndSnapshotOps.contains(op) {
+      handleExportOrSnapshotCall(callID: callID, op: op, payloadObject: envelope["payload"] as? [String: Any])
+      return
+    }
     if op == "showConversationMenu" {
       handleConversationMenuCall(callID: callID, payloadObject: envelope["payload"] as? [String: Any])
-      return
-    }
-    if op == "saveExport" {
-      handleSaveExportCall(callID: callID, payloadObject: envelope["payload"] as? [String: Any])
-      return
-    }
-    if op == "printExport" {
-      handlePrintExportCall(callID: callID, payloadObject: envelope["payload"] as? [String: Any])
-      return
-    }
-    if op == "renderExportPreview" {
-      handleRenderExportPreviewCall(callID: callID, payloadObject: envelope["payload"] as? [String: Any])
-      return
-    }
-    if op == "captureCanvasRect" {
-      handleCaptureCanvasRectCall(callID: callID, payloadObject: envelope["payload"] as? [String: Any])
       return
     }
     // The payload is serialized to JSON on the main thread so only Sendable
@@ -609,33 +602,6 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
       let encodedChoice = Result { try self.encodedJSONString(["choice": menuChoice.rawValue]) }
         .mapError { SessionBridgeFailure(message: "showConversationMenu could not encode its choice: \($0)") }
       self.settleSessionCall(callID: callID, outcome: encodedChoice.map { Optional($0) })
-    }
-  }
-
-  /// Saving an export shows a save panel and, for a PDF, prints the page, so
-  /// it runs on the main thread like the menu and settles when it is done.
-  private func handleSaveExportCall(callID: String, payloadObject: [String: Any]?) {
-    guard let payloadObject, let exportRequest = ExportedFileRequest(payload: payloadObject) else {
-      settleSessionCall(callID: callID, outcome: .failure(.init(message: "saveExport requires a format and its content")))
-      return
-    }
-    let unaskedFolder = takeFolderForNextExport()
-    Task { @MainActor [weak self] in
-      guard let self else { return }
-      let encodedOutcome: Result<String?, SessionBridgeFailure>
-      do {
-        let saveOutcome: ExportedFileSaveOutcome
-        if let unaskedFolder {
-          saveOutcome = try await ExportedFileSaver.save(exportRequest, into: unaskedFolder)
-        } else {
-          saveOutcome = try await ExportedFileSaver.save(exportRequest, from: self.webViewProvider()?.window)
-        }
-        encodedOutcome = .success(try self.encodedJSONString(saveOutcome.bridgePayload))
-      } catch {
-        NSLog("ThinTalk canvas: the export could not be saved: \(error)")
-        encodedOutcome = .failure(.init(message: "saveExport failed: \(error)"))
-      }
-      self.settleSessionCall(callID: callID, outcome: encodedOutcome)
     }
   }
 

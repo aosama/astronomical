@@ -23,6 +23,11 @@ pub(crate) const APPLICATION_CATEGORY: &str = "public.app-category.productivity"
 /// Sparkle's EdDSA public key: updates must be signed by its private half.
 pub(crate) const SPARKLE_PUBLIC_ED25519_KEY: &str = "g0URwy+j86uDYcmOu0k/IUVWwCOSrGOPSoFnVoYQ9AQ=";
 
+/// Privacy purpose string shown by macOS the first time the person presses the
+/// composer microphone button in Thin Talk (issue #3239).
+pub(crate) const MICROPHONE_USAGE_DESCRIPTION_KEY: &str = "NSMicrophoneUsageDescription";
+pub(crate) const MICROPHONE_USAGE_DESCRIPTION: &str = "Astronomical uses your microphone only when you press the dictation button in Thin Talk. Your voice is transcribed privately on this Mac and never leaves your computer.";
+
 pub(crate) fn render_info_plist(
     channel_profile: &ChannelProfile,
     build_identity: &BuildIdentity,
@@ -62,6 +67,11 @@ pub(crate) fn render_info_plist(
         &mut plist_text,
         "LSApplicationCategoryType",
         APPLICATION_CATEGORY,
+    );
+    push_string(
+        &mut plist_text,
+        MICROPHONE_USAGE_DESCRIPTION_KEY,
+        MICROPHONE_USAGE_DESCRIPTION,
     );
     plist_text.push_str("</dict>\n</plist>\n");
     plist_text

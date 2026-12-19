@@ -332,6 +332,18 @@ const previewVoiceModels = [
   },
 ];
 
+const previewTranscriptionModels = [
+  {
+    id: "whisper-base",
+    object: "model",
+    input_modalities: ["audio"],
+    supported_endpoints: ["/v1/audio/transcriptions"],
+    multilingual: true,
+    response_formats: ["json", "text"],
+  },
+];
+let previewTranscriptionInstalled = true;
+let previewActiveDownload = null;
 /** Builds a short valid 24 kHz 16-bit mono WAV so Preview plays cleanly in the
  * browser without a running speech model. */
 function makePreviewWavBytes(durationSeconds = 0.6) {
@@ -365,6 +377,7 @@ const previewLibraryEntries = [
   { approximate_size_bytes: 8208531833, capabilities: { supports_vision: true }, role: "chat", requestable_model_id: "preview-chat-model" },
   { approximate_size_bytes: 16000000000, role: "image_generation", get_started: false, requestable_model_id: "FLUX.2-klein-4B" },
   { approximate_size_bytes: 4500000000, role: "image_generation", get_started: true, requestable_model_id: "flux2-klein-4b-4bit" },
+  { huggingface_id: "openai/whisper-base", display_name: "Whisper Base", approximate_size_bytes: 292890192, capabilities: { supports_transcription: true }, role: "transcription", requestable_model_id: "whisper-base" },
 ];
 
 /* Problem reports, as the engine serves them. Started with
@@ -414,8 +427,94 @@ const server = http.createServer((request, response) => {
     return;
   }
   if (url.pathname === "/v1/models") {
+    const models = [
+      chatModel,
+      visionChatModel,
+      ...previewImageModels,
+      ...previewVoiceModels,
+      ...(previewTranscriptionInstalled ? previewTranscriptionModels : []),
+    ];
     response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ data: [chatModel, visionChatModel, ...previewImageModels, ...previewVoiceModels] }));
+    response.end(JSON.stringify({ data: models }));
+    return;
+  }
+  if (url.pathname === "/v1/preview/transcription-installed" && request.method === "POST") {
+    let rawBody = "";
+    request.on("data", (segment) => { rawBody += segment; });
+    request.on("end", () => {
+      try {
+        const parsed = JSON.parse(rawBody || "{}");
+        previewTranscriptionInstalled = parsed.installed !== false;
+      } catch {
+        previewTranscriptionInstalled = true;
+      }
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ installed: previewTranscriptionInstalled }));
+    });
+    return;
+  }
+  if (url.pathname === "/v1/audio/transcriptions" && request.method === "POST") {
+    request.resume();
+    request.on("end", () => {
+      if (!previewTranscriptionInstalled) {
+        response.writeHead(404, { "content-type": "application/json" });
+        response.end(JSON.stringify({
+          error: {
+            message: "no speech recognition model is installed; install a dictation model from Models",
+            type: "invalid_request_error",
+            param: "model",
+            code: "transcription_model_not_installed",
+          },
+        }));
+        return;
+      }
+      response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      response.end(JSON.stringify({ text: "Summarize the key architecture trade-offs before we ship." }));
+    });
+    return;
+  }
+  if (url.pathname === "/v1/library/download" && request.method === "GET") {
+    if (previewActiveDownload !== null && Date.now() >= previewActiveDownload.readyAtMs) {
+      if (previewActiveDownload.huggingface_id === "openai/whisper-base") {
+        previewTranscriptionInstalled = true;
+      }
+      previewActiveDownload = null;
+    }
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify(
+      previewActiveDownload !== null
+        ? {
+            state: "downloading",
+            huggingface_id: previewActiveDownload.huggingface_id,
+            bytes_completed: 150000000,
+            bytes_total: 292890192,
+          }
+        : { state: "idle", huggingface_id: null, bytes_completed: 0, bytes_total: 0 },
+    ));
+    return;
+  }
+  if (url.pathname === "/v1/library/download" && request.method === "POST") {
+    let rawBody = "";
+    request.on("data", (segment) => { rawBody += segment; });
+    request.on("end", () => {
+      let huggingfaceId = "openai/whisper-base";
+      try {
+        const parsed = JSON.parse(rawBody || "{}");
+        if (typeof parsed.huggingface_id === "string") {
+          huggingfaceId = parsed.huggingface_id;
+        }
+      } catch {
+        // Keep default model id.
+      }
+      previewActiveDownload = { huggingface_id: huggingfaceId, readyAtMs: Date.now() + 300 };
+      response.writeHead(202, { "content-type": "application/json" });
+      response.end(JSON.stringify({
+        state: "downloading",
+        huggingface_id: huggingfaceId,
+        bytes_completed: 60000000,
+        bytes_total: 292890192,
+      }));
+    });
     return;
   }
   if (url.pathname === "/v1/audio/speech" && request.method === "POST") {
@@ -433,8 +532,13 @@ const server = http.createServer((request, response) => {
     return;
   }
   if (url.pathname === "/v1/library/catalog") {
+    const entries = previewLibraryEntries.map((entry) =>
+      entry.huggingface_id === "openai/whisper-base"
+        ? { ...entry, ready_on_this_mac: previewTranscriptionInstalled }
+        : entry,
+    );
     response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ entries: previewLibraryEntries }));
+    response.end(JSON.stringify({ entries }));
     return;
   }
   if (url.pathname === "/v1/problem-reports" && request.method === "GET") {
@@ -495,6 +599,7 @@ const server = http.createServer((request, response) => {
     return;
   }
   if (url.pathname === "/" || url.pathname === "/index.html") {
+    previewTranscriptionInstalled = url.searchParams.get("dictation") !== "no-model";
     response.writeHead(200, { "content-type": contentTypes[".html"], "cache-control": "no-store" });
     response.end(readIndexHTML());
     return;

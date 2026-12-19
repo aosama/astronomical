@@ -64,6 +64,7 @@ import "./pinAndArchive.test";
 import "./timestampsAndDateGroups.test";
 import "./replyMetricsAndContextRing.test";
 import "./conversationShortcuts.test";
+import "./dictation.test";
 import "./jumpToLatestButton.test";
 import "./attachmentTrust.test";
 import "./hostCommand.test";

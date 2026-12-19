@@ -45,6 +45,20 @@ export type HostToolUse =
   | { readonly outcome: "refused" | "cancelled" }
   | { readonly outcome: "unavailable"; readonly reason: string };
 
+export type DictationStartResult =
+  | { readonly outcome: "started" }
+  | { readonly outcome: "permissionDenied" }
+  | { readonly outcome: "unavailable"; readonly reason: string };
+
+export type DictationStopResult =
+  | {
+      readonly outcome: "recorded";
+      readonly audioBase64: string;
+      readonly mimeType: string;
+      readonly durationMs: number;
+    }
+  | { readonly outcome: "empty" };
+
 /**
  * The typed client side of the session file bridge. Every durable read and write
  * goes through here as a promise: the page posts a `sessionCall` to the host and
@@ -380,6 +394,46 @@ export class SessionBridge {
    * conversation that showed them is deleted. */
   public deleteGeneratedImages(imageNames: readonly string[]): Promise<void> {
     return this.call(SessionBridgeOp.DELETE_GENERATED_IMAGES, { imageNames: [...imageNames] }).then(() => undefined);
+  }
+
+  /** Starts recording from the Mac's microphone. Uses the user-choice timeout
+   * because the first press shows macOS's microphone permission dialog. */
+  public async startDictation(): Promise<DictationStartResult> {
+    const hostAnswer = await this.call(SessionBridgeOp.START_DICTATION, null, USER_CHOICE_TIMEOUT_MILLISECONDS);
+    const startReplyFields = typeof hostAnswer === "object" && hostAnswer !== null ? (hostAnswer as Record<string, unknown>) : {};
+    if (startReplyFields["outcome"] === "started") {
+      return { outcome: "started" };
+    }
+    if (startReplyFields["outcome"] === "permissionDenied") {
+      return { outcome: "permissionDenied" };
+    }
+    return {
+      outcome: "unavailable",
+      reason: typeof startReplyFields["reason"] === "string" && startReplyFields["reason"].length > 0
+        ? startReplyFields["reason"]
+        : "Microphone dictation is not available right now.",
+    };
+  }
+
+  /** Stops the active dictation recording and returns the encoded WAV clip, or
+   * `{ outcome: "empty" }` when the clip was silent or too brief. */
+  public async stopDictation(): Promise<DictationStopResult> {
+    const hostAnswer = await this.call(SessionBridgeOp.STOP_DICTATION, null, STORE_IMAGE_TIMEOUT_MILLISECONDS);
+    const stopReplyFields = typeof hostAnswer === "object" && hostAnswer !== null ? (hostAnswer as Record<string, unknown>) : {};
+    if (stopReplyFields["outcome"] === "recorded" && typeof stopReplyFields["audioBase64"] === "string" && stopReplyFields["audioBase64"].length > 0) {
+      return {
+        outcome: "recorded",
+        audioBase64: stopReplyFields["audioBase64"],
+        mimeType: typeof stopReplyFields["mimeType"] === "string" ? stopReplyFields["mimeType"] : "audio/wav",
+        durationMs: typeof stopReplyFields["durationMs"] === "number" ? stopReplyFields["durationMs"] : 0,
+      };
+    }
+    return { outcome: "empty" };
+  }
+
+  /** Cancels an active dictation recording without returning audio. */
+  public cancelDictation(): Promise<void> {
+    return this.call(SessionBridgeOp.CANCEL_DICTATION, null).then(() => undefined);
   }
 
   /** A call that the turn's stop signal can end: it rejects at once on the
