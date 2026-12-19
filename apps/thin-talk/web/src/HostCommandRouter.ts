@@ -15,6 +15,9 @@ export interface HostCommandHandlers {
   toggleAstro(): void;
   closeDocumentPane?(): void;
   toggleDocumentPane?(): void;
+  findInConversation?(): void;
+  findNext?(): void;
+  findPrevious?(): void;
   fillDraft(draftText: string): void;
   selectChatModel(modelID: string): void;
   setTitlebarInset(titlebarInsetPixels: number): void;
@@ -105,6 +108,15 @@ export class HostCommandRouter {
         return;
       case HostCommand.TOGGLE_DOCUMENT_PANE:
         this.handlers.toggleDocumentPane?.();
+        return;
+      case HostCommand.FIND_IN_CONVERSATION:
+        this.handlers.findInConversation?.();
+        return;
+      case HostCommand.FIND_NEXT:
+        this.handlers.findNext?.();
+        return;
+      case HostCommand.FIND_PREVIOUS:
+        this.handlers.findPrevious?.();
         return;
     }
   }

@@ -21,6 +21,12 @@ export enum HostCommand {
   CLOSE_DOCUMENT_PANE = "closeDocumentPane",
   /** Toggles the right-hand document/artifact canvas pane from the toolbar. */
   TOGGLE_DOCUMENT_PANE = "toggleDocumentPane",
+  /** Edit ▸ Find… (⌘F): opens the in-conversation Find bar. */
+  FIND_IN_CONVERSATION = "findInConversation",
+  /** Edit ▸ Find Next (⌘G): advances to the next match in the transcript. */
+  FIND_NEXT = "findNext",
+  /** Edit ▸ Find Previous (⇧⌘G): moves to the previous match in the transcript. */
+  FIND_PREVIOUS = "findPrevious",
   /** Carries `text`: a draft to put in the message field, replacing what is
    * there. A development host sends it so a question can be typed without
    * taking the keyboard; the person, or a test, still presses Send. */

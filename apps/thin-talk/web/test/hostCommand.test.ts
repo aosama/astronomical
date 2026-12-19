@@ -27,6 +27,9 @@ function recordingHandlers(calledCommands: string[]): HostCommandHandlers {
     toggleAstro: () => calledCommands.push("toggleAstro"),
     closeDocumentPane: () => calledCommands.push("closeDocumentPane"),
     toggleDocumentPane: () => calledCommands.push("toggleDocumentPane"),
+    findInConversation: () => calledCommands.push("findInConversation"),
+    findNext: () => calledCommands.push("findNext"),
+    findPrevious: () => calledCommands.push("findPrevious"),
     setTitlebarInset: (titlebarInsetPixels) => calledCommands.push(`setTitlebarInset:${titlebarInsetPixels}`),
   };
 }

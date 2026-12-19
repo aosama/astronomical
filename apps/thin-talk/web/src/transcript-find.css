@@ -1,0 +1,121 @@
+/* In-conversation Find bar (⌘F) and transcript match highlights. */
+
+#surface.surface--find-open #transcript {
+  padding-top: calc(var(--titlebar-inset, 0px) + 64px);
+}
+
+.transcript-find-bar {
+  position: absolute;
+  top: calc(var(--titlebar-inset, 0px) + 12px);
+  right: 20px;
+  z-index: 35;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 6px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
+}
+
+.transcript-find-bar[hidden] {
+  display: none;
+}
+
+.transcript-find-bar__icon {
+  display: inline-flex;
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.transcript-find-bar__icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.transcript-find-bar__input {
+  width: 210px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 14.5px;
+  outline: none;
+}
+
+.transcript-find-bar__input::placeholder {
+  color: var(--ink-3, var(--ink-2));
+}
+
+.transcript-find-bar__input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+
+.transcript-find-bar__count {
+  min-width: 64px;
+  text-align: right;
+  font-size: 13px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding-right: 4px;
+}
+
+.transcript-find-bar__count--empty {
+  color: var(--danger, #e56b6f);
+}
+
+.transcript-find-bar__button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.transcript-find-bar__button:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.transcript-find-bar__button:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+
+.transcript-find-bar__button svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* CSS Custom Highlight API highlights (Safari 17.2+ / WKWebView / Chromium). */
+::highlight(thintalk-find) {
+  background-color: rgba(250, 204, 21, 0.34);
+  color: inherit;
+}
+
+::highlight(thintalk-find-active) {
+  background-color: rgba(167, 139, 250, 0.62);
+  color: inherit;
+}
+
+/* Fallback <mark> highlights when CSS Custom Highlight API is unavailable. */
+mark.transcript-find-mark {
+  background-color: rgba(250, 204, 21, 0.34);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0;
+}
+
+mark.transcript-find-mark--active {
+  background-color: rgba(167, 139, 250, 0.62);
+  color: inherit;
+  outline: 1px solid var(--accent);
+}

@@ -16,6 +16,7 @@ import { MathPipeline } from "./MathPipeline";
 import { DiagramPipeline } from "./DiagramPipeline";
 import { Renderer } from "./Renderer";
 import { TranscriptView } from "./TranscriptView";
+import { TranscriptFindBar } from "./TranscriptFindBar";
 import { JumpToLatestButton } from "./JumpToLatestButton";
 import { ComposerView } from "./ComposerView";
 import { SidebarView } from "./SidebarView";
@@ -493,8 +494,14 @@ export function bootChatClient(): AppShell {
     syncDocumentSpeech(speechState, latestIsGenerating);
     selectionSpeakMenu.showSpeechState(speechState, latestIsGenerating);
   });
+  const surfaceElement = requireElement<HTMLElement>("#surface");
+  const transcriptFindBar = new TranscriptFindBar({
+    surfaceElement,
+    transcriptElement: requireElement<HTMLElement>("#transcript"),
+    returnFocusTo: composerField,
+  });
   const jumpToLatestButton = new JumpToLatestButton(
-    requireElement<HTMLElement>("#surface"),
+    surfaceElement,
     () => transcript.jumpToLatest(),
   );
   let latestIsAwayFromBottom = false;
@@ -506,6 +513,7 @@ export function bootChatClient(): AppShell {
     latestIsGenerating = publishedState.composer.isStreaming;
     sidebarSearch.onSessionsPublished(publishedState.sessions);
     jumpToLatestButton.update(latestIsAwayFromBottom, latestIsGenerating);
+    transcriptFindBar.onTranscriptUpdated(publishedState.activeSessionID);
     speech.followConversation({
       isGenerating: latestIsGenerating,
       activeSessionID: publishedState.activeSessionID,
@@ -594,6 +602,9 @@ export function bootChatClient(): AppShell {
       exportLauncher,
       closeDocumentPane: () => documentStore.closePane(),
       toggleDocumentPane: () => documentStore.togglePane(),
+      findInConversation: () => transcriptFindBar.open(),
+      findNext: () => transcriptFindBar.stepNext(),
+      findPrevious: () => transcriptFindBar.stepPrevious(),
     }),
   ).install(window);
   refreshOnReturnToWindow(window, document, () => {

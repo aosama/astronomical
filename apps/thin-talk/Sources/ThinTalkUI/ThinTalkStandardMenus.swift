@@ -54,7 +54,7 @@ enum ThinTalkStandardMenus {
     return applicationMenu
   }
 
-  static func editMenu() -> NSMenu {
+  static func editMenu(conversationActions: ThinTalkConversationActions) -> NSMenu {
     let editMenu = NSMenu(title: "Edit")
     editMenu.addItem(ThinTalkMainMenu.menuItem("Undo", Selector(("undo:")), "z", nil))
     let redoItem = ThinTalkMainMenu.menuItem("Redo", Selector(("redo:")), "z", nil)
@@ -69,6 +69,15 @@ enum ThinTalkStandardMenus {
     plainPasteItem.keyEquivalentModifierMask = [.command, .option, .shift]
     editMenu.addItem(plainPasteItem)
     editMenu.addItem(ThinTalkMainMenu.menuItem("Select All", #selector(NSText.selectAll(_:)), "a", nil))
+    editMenu.addItem(.separator())
+    editMenu.addItem(
+      ThinTalkMainMenu.menuItem("Find…", #selector(ThinTalkConversationActions.findInConversation(_:)), "f", conversationActions))
+    editMenu.addItem(
+      ThinTalkMainMenu.menuItem("Find Next", #selector(ThinTalkConversationActions.findNext(_:)), "g", conversationActions))
+    let findPreviousItem = ThinTalkMainMenu.menuItem(
+      "Find Previous", #selector(ThinTalkConversationActions.findPrevious(_:)), "g", conversationActions)
+    findPreviousItem.keyEquivalentModifierMask = [.command, .shift]
+    editMenu.addItem(findPreviousItem)
     // No Delete item: the web view does not answer `delete:`, so AppKit would
     // show it permanently disabled. AppKit appends AutoFill, Start Dictation
     // and Emoji & Symbols to the menu titled Edit by itself; adding them here

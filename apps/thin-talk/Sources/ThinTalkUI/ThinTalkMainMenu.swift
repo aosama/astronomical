@@ -62,7 +62,7 @@ public enum ThinTalkMainMenu {
     for submenu in [
       ThinTalkStandardMenus.applicationMenu(hostActions: hostActions, conversationActions: conversationActions),
       fileMenu(conversationActions: conversationActions),
-      ThinTalkStandardMenus.editMenu(),
+      ThinTalkStandardMenus.editMenu(conversationActions: conversationActions),
       viewMenu(conversationActions: conversationActions),
       conversationMenu(conversationActions: conversationActions),
       windowMenu,
