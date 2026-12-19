@@ -1,5 +1,5 @@
 import { marked } from "marked";
-import hljs from "highlight.js/lib/common";
+import { syntaxHighlighter } from "./SyntaxHighlighter";
 import { TrustBoundary } from "./TrustBoundary";
 import { MathPipeline } from "./MathPipeline";
 import type { MathSpan } from "./MathPipeline";
@@ -466,13 +466,14 @@ export class Renderer {
       }
       const languageMatch: RegExpMatchArray | null = codeElement.className.match(/language-([\w+#-]+)/);
       const language = languageMatch != null ? languageMatch[1] : undefined;
-      if (!language || !hljs.getLanguage(language)) {
+      const highlighter = syntaxHighlighter();
+      if (!language || !highlighter.getLanguage(language)) {
         codeElement.dataset.highlighted = "skipped";
         return;
       }
       const codeText: string | null = codeElement.textContent;
       const highlightSource: string = codeText != null ? codeText : "";
-      codeElement.innerHTML = hljs.highlight(highlightSource, { language }).value;
+      codeElement.innerHTML = highlighter.highlight(highlightSource, { language }).value;
       codeElement.dataset.highlighted = "true";
       codeElement.classList.add("hljs");
     });

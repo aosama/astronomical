@@ -20,14 +20,23 @@ export interface TranscriptClickHandlers {
   readonly onEditMessage: (messageID: string) => void;
 }
 
-/** Shows a brief "Copied" confirmation on a copy button. */
+const copiedResetTimers = new WeakMap<Element, ReturnType<typeof setTimeout>>();
+
+/** Shows a brief "Copied" confirmation on a copy button. Rapid repeat clicks
+ * clear and restart the timer instead of letting the first timer revert early. */
 function confirmCopied(copyButton: Element): void {
+  const existingTimer = copiedResetTimers.get(copyButton);
+  if (existingTimer !== undefined) {
+    clearTimeout(existingTimer);
+  }
   const restingLabel = copyButton.getAttribute("data-resting-label") ?? copyButton.textContent ?? "Copy";
   copyButton.setAttribute("data-resting-label", restingLabel);
   copyButton.textContent = "Copied";
-  setTimeout(() => {
+  const resetTimer = setTimeout(() => {
+    copiedResetTimers.delete(copyButton);
     copyButton.textContent = restingLabel;
   }, COPIED_CONFIRMATION_MILLISECONDS);
+  copiedResetTimers.set(copyButton, resetTimer);
 }
 
 /** Routes delegated clicks inside the transcript inner container to actions,

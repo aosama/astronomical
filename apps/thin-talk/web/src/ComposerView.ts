@@ -1,6 +1,7 @@
 import { ComposerState } from "./ComposerState";
 import { ComposerAction } from "./ComposerAction";
 import { ComposerAttachments } from "./ComposerAttachments";
+import { ComposerPopoverCoordinator } from "./ComposerPopoverCoordinator";
 import { ComposerTuningControls } from "./ComposerTuningControls";
 import { ContextUsageRing } from "./ContextUsageRing";
 import type { PendingComposerAttachment } from "./MessageAttachment";
@@ -27,6 +28,7 @@ export class ComposerView {
   private readonly stopButton: HTMLButtonElement;
   private readonly retryButton: HTMLButtonElement;
   private readonly modelPanel: ModelPanelView;
+  private readonly popoverCoordinator: ComposerPopoverCoordinator;
   private readonly attachments: ComposerAttachments | null;
   private readonly tuningControls: ComposerTuningControls | null;
   private readonly contextRing: ContextUsageRing | null;
@@ -73,17 +75,19 @@ export class ComposerView {
     this.sendButton = init.sendButton;
     this.stopButton = init.stopButton;
     this.retryButton = init.retryButton;
+    const composerElement = init.field.closest<HTMLElement>("#composer");
+    this.popoverCoordinator = new ComposerPopoverCoordinator(composerElement ?? init.field);
     this.modelPanel = new ModelPanelView({
       trigger: init.modelControl,
       label: init.modelLabel,
       panel: init.modelPanel,
+      popoverCoordinator: this.popoverCoordinator,
       onAction: (action) => this.onAction(action),
     });
     this.banner = init.banner;
     this.bannerMessage = init.bannerMessage;
     this.bannerNextAction = init.bannerNextAction;
     this.onAction = init.onAction;
-    const composerElement = init.field.closest<HTMLElement>("#composer");
     this.attachments =
       composerElement !== null
         ? new ComposerAttachments({
@@ -100,6 +104,7 @@ export class ComposerView {
       composerElement !== null
         ? new ComposerTuningControls({
             composerElement,
+            popoverCoordinator: this.popoverCoordinator,
             onSetReasoningEffort: (effort) =>
               this.onAction(new ComposerAction({ kind: "setReasoningEffort", detail: effort })),
             onSetTemperature: (temperature) =>
@@ -108,22 +113,9 @@ export class ComposerView {
               this.onAction(new ComposerAction({ kind: "setConversationInstructions", detail: instructions })),
           })
         : null;
-    this.contextRing = composerElement !== null ? new ContextUsageRing(composerElement) : null;
+    this.contextRing = composerElement !== null ? new ContextUsageRing(composerElement, this.popoverCoordinator) : null;
 
     this.field.addEventListener("keydown", (event) => {
-      if (
-        event.key === "ArrowUp" &&
-        event.metaKey &&
-        !event.altKey &&
-        !event.ctrlKey &&
-        !event.shiftKey &&
-        this.field.value.length === 0 &&
-        !this.state.isStreaming
-      ) {
-        event.preventDefault();
-        this.onAction(new ComposerAction({ kind: "editLastUserMessage" }));
-        return;
-      }
       if (event.key !== "Enter" || event.shiftKey) {
         return;
       }
@@ -134,17 +126,13 @@ export class ComposerView {
     this.sendButton.addEventListener("click", () => this.reportSend());
     this.stopButton.addEventListener("click", () => this.onAction(new ComposerAction({ kind: "stop" })));
     this.retryButton.addEventListener("click", () => this.onAction(new ComposerAction({ kind: "retry" })));
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") {
-        this.modelPanel.close();
-      }
-    });
-    document.addEventListener("click", (event) => {
-      const target = event.target;
-      if (this.modelPanel.isOpen && target instanceof Element && !target.closest(".composer__menu-anchor")) {
-        this.modelPanel.close();
-      }
-    });
+  }
+
+  public dispose(): void {
+    this.modelPanel.dispose();
+    this.tuningControls?.dispose();
+    this.contextRing?.dispose();
+    this.popoverCoordinator.dispose();
   }
 
   public render(state: ComposerState): void {
@@ -260,6 +248,7 @@ export class ComposerView {
     if (!this.canSend()) {
       return;
     }
+    this.tuningControls?.flushPendingInstructions();
     const ask = this.draft();
     const attachments = [...(this.attachments?.items ?? [])];
     this.onAction(new ComposerAction({ kind: "send", detail: ask, attachments }));

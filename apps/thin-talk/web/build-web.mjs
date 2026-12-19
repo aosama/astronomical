@@ -94,6 +94,20 @@ async function bundleScript() {
 // attachments, tuning, in-conversation find, shortcuts, and dictation) live
 // here; the export/Word pipeline stays in lazy-loaded export.js.
 const MAXIMUM_MINIFIED_BUNDLE_BYTES = 840 * 1024;
+const MAXIMUM_MINIFIED_STYLESHEET_BYTES = 160 * 1024;
+
+function formatTopBundleContributors(metafile, limit = 10) {
+  const inputs = metafile?.inputs ?? {};
+  return Object.entries(inputs)
+    .map(([inputPath, metadata]) => ({
+      inputPath,
+      bytes: typeof metadata?.bytes === "number" ? metadata.bytes : 0,
+    }))
+    .sort((first, second) => second.bytes - first.bytes)
+    .slice(0, limit)
+    .map((entry) => `  ${entry.bytes.toLocaleString().padStart(9)} B  ${entry.inputPath}`)
+    .join("\n");
+}
 
 async function checkBundleBudget() {
   reportProgress("bundle-budget", "start");
@@ -104,6 +118,7 @@ async function checkBundleBudget() {
     format: "iife",
     target: ["safari17"],
     write: false,
+    metafile: true,
     logLevel: "silent",
     minify: true,
   });
@@ -115,8 +130,9 @@ async function checkBundleBudget() {
   const budgetReport = `elapsed_ms=${elapsedMs} minified_bytes=${minifiedByteCount} budget_bytes=${MAXIMUM_MINIFIED_BUNDLE_BYTES}`;
   if (minifiedByteCount > MAXIMUM_MINIFIED_BUNDLE_BYTES) {
     reportProgress("bundle-budget", `exceeded ${budgetReport}`);
+    const breakdown = formatTopBundleContributors(minifiedBuild.metafile);
     throw new Error(
-      `bundle.js is ${minifiedByteCount} bytes minified, over the ${MAXIMUM_MINIFIED_BUNDLE_BYTES}-byte budget; look for a newly bundled dependency`,
+      `bundle.js is ${minifiedByteCount} bytes minified, over the ${MAXIMUM_MINIFIED_BUNDLE_BYTES}-byte budget; top input contributors:\n${breakdown}`,
     );
   }
   reportProgress("bundle-budget", `within ${budgetReport}`);
@@ -164,21 +180,42 @@ async function bundleExportScript() {
 async function bundleStylesheet() {
   reportProgress("bundle-stylesheet", "start");
   const startedAtMs = Date.now();
+  const entryPath = path.join(webRoot, "src", "main.css");
   const result = await build({
-    entryPoints: [path.join(webRoot, "src", "main.css")],
+    entryPoints: [entryPath],
     bundle: true,
     outfile: bundleStylesheetPath,
     logLevel: "silent",
     sourcemap: false,
     minify: false,
   });
-  const elapsedMs = Date.now() - startedAtMs;
   if (result.errors.length > 0) {
     throw new Error(`esbuild reported ${result.errors.length} error(s)`);
   }
+  const minifiedBuild = await build({
+    entryPoints: [entryPath],
+    bundle: true,
+    write: false,
+    metafile: true,
+    logLevel: "silent",
+    minify: true,
+  });
+  const minifiedByteCount = minifiedBuild.outputFiles.reduce(
+    (byteCount, outputFile) => byteCount + outputFile.contents.byteLength,
+    0,
+  );
+  const elapsedMs = Date.now() - startedAtMs;
+  const budgetReport = `elapsed_ms=${elapsedMs} minified_bytes=${minifiedByteCount} budget_bytes=${MAXIMUM_MINIFIED_STYLESHEET_BYTES}`;
+  if (minifiedByteCount > MAXIMUM_MINIFIED_STYLESHEET_BYTES) {
+    reportProgress("bundle-stylesheet", `exceeded ${budgetReport}`);
+    const breakdown = formatTopBundleContributors(minifiedBuild.metafile);
+    throw new Error(
+      `bundle.css is ${minifiedByteCount} bytes minified, over the ${MAXIMUM_MINIFIED_STYLESHEET_BYTES}-byte budget; top input contributors:\n${breakdown}`,
+    );
+  }
   reportProgress(
     "bundle-stylesheet",
-    `complete elapsed_ms=${elapsedMs} output=bundle.css`,
+    `complete output=bundle.css ${budgetReport}`,
   );
 }
 

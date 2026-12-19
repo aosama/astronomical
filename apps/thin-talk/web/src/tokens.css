@@ -37,6 +37,9 @@
   --fill: rgb(28 27 25 / 5%);
   --bubble-user: #e8e6e1;
   --popover-shadow: 0 10px 30px rgb(0 0 0 / 14%);
+  --warning: #b45309;
+  --find-match-bg: rgb(234 179 8 / 36%);
+  --find-match-active-bg: rgb(106 63 196 / 38%);
   --syntax-keyword: #b31d28;
   --syntax-title: #5a32a3;
   --syntax-attribute: #0550ae;
@@ -80,6 +83,9 @@
     --fill: rgb(236 234 228 / 7%);
     --bubble-user: #2b2b28;
     --popover-shadow: 0 10px 30px rgb(0 0 0 / 45%);
+    --warning: #fbbf24;
+    --find-match-bg: rgb(250 204 21 / 34%);
+    --find-match-active-bg: rgb(166 140 255 / 55%);
     --syntax-keyword: #ff7b72;
     --syntax-title: #d2a8ff;
     --syntax-attribute: #79c0ff;
@@ -129,4 +135,16 @@ body {
 
 ::-webkit-scrollbar-track {
   background: transparent;
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
 }

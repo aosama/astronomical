@@ -5,6 +5,8 @@
  * the whole window shares one type scale and one set of tokens.
  */
 .composer {
+  position: relative;
+  z-index: 10;
   flex: 0 0 auto;
   margin: 4px 24px 14px;
   padding: 0 4px 8px;
@@ -87,6 +89,14 @@
   opacity: 0.45;
 }
 
+.composer__icon:focus-visible,
+.composer__send:focus-visible,
+.composer__model:focus-visible,
+.composer__menu button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .composer__icon svg,
 .composer__send svg {
   width: 14px;
@@ -165,8 +175,17 @@
 }
 
 @container (max-width: 520px) {
+  .composer__actions {
+    gap: 4px;
+  }
+
+  .composer__group {
+    gap: 4px;
+  }
+
   .composer__model-label,
-  .composer__model .composer__chevron {
+  .composer__model .composer__chevron,
+  .composer__tuning-chip > span {
     display: none;
   }
 
@@ -178,6 +197,13 @@
     padding: 0;
     justify-content: center;
     background: var(--fill);
+  }
+
+  .composer__tuning-chip {
+    flex: none;
+    width: 32px;
+    padding: 0;
+    justify-content: center;
   }
 }
 

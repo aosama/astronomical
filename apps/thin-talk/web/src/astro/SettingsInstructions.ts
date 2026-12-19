@@ -21,24 +21,31 @@ export class SettingsInstructions {
     this.element = makeSection(doc, "Custom instructions", "settings-instructions-group");
 
     const body = makeElement(doc, "div", "settings__instructions-body");
+    const label = doc.createElement("label");
+    label.htmlFor = "settings-custom-instructions";
+    label.className = "visually-hidden";
+    label.textContent = "Custom instructions for all conversations";
+
     const description = makeElement(
       doc,
       "p",
       "settings__instructions-note",
       "Added to the system prompt for every conversation. You can override this per conversation from the composer's sliders button.",
     );
+    description.id = "settings-custom-instructions-note";
 
     this.textarea = doc.createElement("textarea");
     this.textarea.id = "settings-custom-instructions";
     this.textarea.dataset.testid = "settings-custom-instructions";
     this.textarea.className = "settings__instructions-input";
+    this.textarea.setAttribute("aria-describedby", description.id);
     this.textarea.rows = 3;
     this.textarea.placeholder = "e.g. Keep answers concise, use TypeScript for code examples…";
     this.textarea.addEventListener("input", () => this.scheduleSave());
     this.textarea.addEventListener("change", () => this.flush());
     this.textarea.addEventListener("blur", () => this.flush());
 
-    body.append(description, this.textarea);
+    body.append(label, description, this.textarea);
     this.element.append(body);
     this.refresh();
   }
@@ -57,7 +64,9 @@ export class SettingsInstructions {
       window.clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
-    this.host.setGlobalInstructions(this.textarea.value);
+    if (this.textarea.value !== this.host.currentGlobalInstructions()) {
+      this.host.setGlobalInstructions(this.textarea.value);
+    }
   }
 
   private scheduleSave(): void {

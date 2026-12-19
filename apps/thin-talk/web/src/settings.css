@@ -1,0 +1,354 @@
+/* Settings overlay: layout, voice controls, switches, and global instructions. */
+
+/* The page scrolls inside the overlay rather than being cut off, so a short
+   window or a large zoom still reaches every row. */
+.settings {
+  overflow-y: auto;
+}
+
+.settings__page {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 24px 48px;
+  width: min(1100px, 100%);
+  margin: 0 auto;
+}
+
+.settings__intro {
+  flex: 0 1 280px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.settings__title {
+  margin: 0;
+  font: 700 32px/1.1 var(--astro-display);
+}
+
+.settings__intro .astro-screen__line {
+  font-size: 17px;
+}
+
+.settings__list {
+  flex: 999 1 520px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* The page's ways back to the chat: a back link at the left and a close
+   button at the right, in a row of their own above the page. The page
+   scrolls beneath it, so the way out never scrolls away: a report started
+   from the sidebar opens far down the page. */
+.settings[data-step="page"] {
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  padding-bottom: 0;
+}
+
+.settings[data-step="page"] .settings__page {
+  align-content: flex-start;
+  overflow-y: auto;
+  padding-bottom: 8vh;
+}
+
+.settings__ways-out {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: min(1100px, 100%);
+  margin: 0 auto;
+  padding: 4px 0 14px;
+}
+
+.settings__close {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.settings__answers {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings__alert {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 18px;
+  border-radius: 16px;
+  border: 2px solid var(--danger);
+  background: var(--danger-soft);
+  color: var(--astro-ink);
+  font-size: 15px;
+}
+
+.settings__alert[hidden] {
+  display: none;
+}
+
+.settings__alert span {
+  flex-grow: 1;
+}
+
+.settings__section {
+  padding: 6px 22px;
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.settings__section-title {
+  margin: 12px 0 4px;
+  font: 600 13px/1 -apple-system, system-ui, sans-serif;
+  letter-spacing: 0.04em;
+  color: var(--astro-muted);
+}
+
+.settings__row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 52px;
+  padding: 6px 0;
+}
+
+/* Dividers go between rows only, so the models group's download area after
+   its last row never leaves a stray line. */
+.settings__row + .settings__row {
+  border-top: 1px solid var(--line);
+}
+
+/* Wide enough for "Chats, files and images" on one line. */
+.settings__row-label {
+  flex: 0 0 190px;
+  font-weight: 600;
+  font-size: 15px;
+}
+
+.settings__row-value {
+  flex-grow: 1;
+  min-width: 0;
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.settings__row-value--muted,
+.settings__row-value--empty {
+  color: var(--astro-muted);
+}
+
+/* Installed is the ordinary state and reads in plain ink; only a missing
+   chat model, which stops every answer, takes the accent. */
+.settings__row-value--ready {
+  color: var(--astro-ink);
+}
+
+.settings__row-value--wanted {
+  color: var(--accent-text);
+}
+
+.settings__row-button {
+  flex: none;
+  font-size: 14px;
+  padding: 11px 16px;
+}
+
+.settings__follow-up:not(:empty) {
+  padding: 4px 0 16px;
+}
+
+.settings__switch {
+  position: relative;
+  flex: none;
+  width: 52px;
+  height: 30px;
+  border: 0;
+  border-radius: 999px;
+  cursor: default;
+  background: var(--line-strong);
+}
+
+.settings__switch[aria-checked="true"] {
+  background: var(--astro-action);
+}
+
+.settings__switch-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--accent-ink);
+  transition: left 0.15s ease;
+}
+
+.settings__switch[aria-checked="true"] .settings__switch-knob {
+  left: 25px;
+}
+
+/* A setting's own screen: the same stage and controls as the get-started
+   journey, with the way back to the page in the top corner. */
+.settings__step {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-height: 100%;
+}
+
+.settings__back {
+  position: absolute;
+  top: calc(var(--titlebar-inset, 0px) + 14px);
+  left: 20px;
+  font-size: 13px;
+}
+
+/* The Voice group: a menu for the voice model and the voice, and the speeds
+   as one track of choices, drawn like the export sheet's text-size track so
+   the window's choices look alike. The menus are full-size controls with a
+   drawn chevron, since the system's own small pop-up reads as a form field
+   from another app. */
+.settings__picker {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 360px;
+  height: 42px;
+  padding: 0 40px 0 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23888' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+      no-repeat right 15px center / 12px 8px,
+    var(--surface);
+  color: var(--astro-ink);
+  font: 500 15px/40px -apple-system, system-ui, sans-serif;
+  box-sizing: border-box;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: default;
+}
+
+/* Customizable <select> builds still paint ::picker-icon even with
+   appearance: none, which would show a second arrow beside the custom chevron. */
+.settings__picker::picker-icon {
+  display: none;
+}
+
+.settings__picker:hover {
+  border-color: var(--accent);
+}
+
+.settings__picker:focus-visible,
+.settings__speed-option:focus-visible,
+.settings__switch:focus-visible,
+.settings__instructions-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.settings__speed-value {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.settings__speed {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(64px, 1fr);
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--sunk);
+}
+
+.settings__speed-option {
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-2);
+  font: 600 14px/1 -apple-system, system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+
+.settings__speed-option:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.settings__speed-option[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.settings__speed-option:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.settings__speed-note {
+  font-size: 13px;
+}
+
+/* Wide enough for "Preparing…" so the row does not jump while a sample loads,
+   and pushed to the right rail to align with the other rows' buttons. */
+.settings__voice-preview {
+  margin-left: auto;
+  min-width: 112px;
+}
+
+.settings__instructions-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 18px 16px;
+}
+
+.settings__instructions-note {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink-2);
+  line-height: 1.45;
+}
+
+.settings__instructions-input {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--ground);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14.5px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.settings__instructions-input:focus {
+  border-color: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings__switch-knob {
+    transition: none;
+  }
+}
+
+/* "Private on your Mac": the report the person asked for with Report a
+   problem. Its contents are the problem report card's, drawn in place. */
+.settings__person-report {
+  padding: 8px 0;
+}

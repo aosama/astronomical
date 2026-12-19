@@ -313,3 +313,53 @@ test("should_detect_installed_transcription_model_and_post_multipart_wav_to_tran
     globalThis.fetch = originalFetch;
   }
 });
+
+test("should_keep_pulse_dot_dom_node_intact_on_timer_ticks_and_cancel_late_mic_start", async () => {
+  installDom();
+  const composerElement = document.getElementById("composer")!;
+  const field = document.getElementById("composer-input") as HTMLTextAreaElement;
+  let resolveStart: ((result: { outcome: "started" }) => void) | null = null;
+  let cancelCount = 0;
+  let currentTimeMs = 1_000;
+
+  const control = new ComposerDictationControl({
+    composerElement,
+    field,
+    startDictation: () =>
+      new Promise((resolve) => {
+        resolveStart = resolve;
+      }),
+    stopDictation: async () => ({ outcome: "empty" }),
+    cancelDictation: async () => {
+      cancelCount += 1;
+    },
+    transcribeWavBase64: async () => "",
+    openModelsPage: () => undefined,
+    now: () => currentTimeMs,
+  });
+
+  const dictateButton = document.getElementById("composer-dictate") as HTMLButtonElement;
+  // Cancel while starting: late `started` resolution must immediately cancel host mic capture.
+  dictateButton.click();
+  assert.equal(control.currentPhase, "starting");
+  await control.cancelRecording();
+  assert.equal(control.currentPhase, "idle");
+  assert.equal(cancelCount, 1);
+  resolveStart?.({ outcome: "started" });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(cancelCount, 2, "late startDictation resolution after cancel triggers host cancelDictation");
+
+  // Recording timer ticks must update textContent without replacing the pulse dot DOM node.
+  resolveStart = null;
+  dictateButton.click();
+  resolveStart?.({ outcome: "started" });
+  await waitFor(() => control.currentPhase === "recording", "entered recording phase");
+  const initialPulseDot = dictateButton.querySelector(".composer__dictate-dot");
+  assert.ok(initialPulseDot, "pulse dot mounted");
+  currentTimeMs = 3_200;
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(dictateButton.querySelector(".composer__dictate-dot"), initialPulseDot, "pulse dot node stays stable across timer ticks");
+  assert.equal(dictateButton.querySelector('[data-testid="composer-dictate-timer"]')?.textContent, "0:02");
+
+  control.dispose();
+});

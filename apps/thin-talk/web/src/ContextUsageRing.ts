@@ -1,3 +1,4 @@
+import { ComposerPopoverCoordinator } from "./ComposerPopoverCoordinator";
 import { contextUsageLevel } from "./ReplyMetrics";
 import type { ContextUsageSnapshot } from "./ReplyMetrics";
 
@@ -18,9 +19,11 @@ export class ContextUsageRing {
   private readonly popover: HTMLElement;
   private readonly statsText: HTMLElement;
   private readonly statusNote: HTMLElement;
+  private readonly popoverCoordinator: ComposerPopoverCoordinator;
+  private readonly ownsPopoverCoordinator: boolean;
   private isOpen = false;
 
-  public constructor(composerElement: HTMLElement) {
+  public constructor(composerElement: HTMLElement, popoverCoordinator?: ComposerPopoverCoordinator) {
     this.anchor = document.createElement("div");
     this.anchor.className = "composer__menu-anchor composer__menu-anchor--context";
     this.anchor.hidden = true;
@@ -71,8 +74,23 @@ export class ContextUsageRing {
     if (rightGroup !== null) {
       rightGroup.insertBefore(this.anchor, firstChild);
     }
+    this.ownsPopoverCoordinator = popoverCoordinator === undefined;
+    this.popoverCoordinator = popoverCoordinator ?? new ComposerPopoverCoordinator(composerElement);
+    this.popoverCoordinator.register({
+      id: "context-usage",
+      anchorElement: this.anchor,
+      triggerElement: this.button,
+      isOpen: () => this.isOpen,
+      close: () => this.close(),
+    });
 
     this.wireEvents();
+  }
+
+  public dispose(): void {
+    if (this.ownsPopoverCoordinator) {
+      this.popoverCoordinator.dispose();
+    }
   }
 
   public sync(usage: ContextUsageSnapshot | null): void {
@@ -105,20 +123,14 @@ export class ContextUsageRing {
   }
 
   private wireEvents(): void {
-    this.button.addEventListener("click", (event) => {
-      event.stopPropagation();
-      this.isOpen = !this.isOpen;
-      this.popover.hidden = !this.isOpen;
-      this.button.setAttribute("aria-expanded", String(this.isOpen));
-    });
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && this.isOpen) {
+    this.button.addEventListener("click", () => {
+      if (this.isOpen) {
         this.close();
-      }
-    });
-    document.addEventListener("click", (event) => {
-      if (this.isOpen && event.target instanceof Element && !event.target.closest(".composer__menu-anchor--context")) {
-        this.close();
+      } else {
+        this.popoverCoordinator.notifyOpening("context-usage");
+        this.isOpen = true;
+        this.popover.hidden = false;
+        this.button.setAttribute("aria-expanded", "true");
       }
     });
   }

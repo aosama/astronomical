@@ -1,3 +1,4 @@
+import { ComposerPopoverCoordinator, wireMenuKeyboardNavigation } from "./ComposerPopoverCoordinator";
 import type { ComposerState } from "./ComposerState";
 import {
   hasCustomConversationTuning,
@@ -12,6 +13,7 @@ const ICON_SLIDERS = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h
 
 export interface ComposerTuningHost {
   readonly composerElement: HTMLElement;
+  readonly popoverCoordinator?: ComposerPopoverCoordinator;
   readonly onSetReasoningEffort: (effort: string) => void;
   readonly onSetTemperature: (temperature: number | null) => void;
   readonly onSetConversationInstructions: (instructions: string) => void;
@@ -24,6 +26,9 @@ export interface ComposerTuningHost {
  */
 export class ComposerTuningControls {
   private readonly host: ComposerTuningHost;
+  private readonly popoverCoordinator: ComposerPopoverCoordinator;
+  private readonly ownsPopoverCoordinator: boolean;
+  private readonly disposeReasoningKeyboard: () => void;
   private readonly reasoningAnchor: HTMLElement;
   private readonly reasoningButton: HTMLButtonElement;
   private readonly reasoningLabel: HTMLElement;
@@ -37,6 +42,7 @@ export class ComposerTuningControls {
   private readonly instructionsInput: HTMLTextAreaElement;
   private readonly globalNote: HTMLElement;
   private latestState: ComposerState | null = null;
+  private renderedReasoningSignature = "";
   private isReasoningOpen = false;
   private isTuningOpen = false;
 
@@ -94,7 +100,35 @@ export class ComposerTuningControls {
       rightGroup.insertBefore(this.reasoningAnchor, modelAnchor);
       rightGroup.insertBefore(this.tuningAnchor, modelAnchor);
     }
+    this.ownsPopoverCoordinator = host.popoverCoordinator === undefined;
+    this.popoverCoordinator = host.popoverCoordinator ?? new ComposerPopoverCoordinator(host.composerElement);
+    this.popoverCoordinator.register({
+      id: "reasoning-menu",
+      anchorElement: this.reasoningAnchor,
+      triggerElement: this.reasoningButton,
+      isOpen: () => this.isReasoningOpen,
+      close: () => this.closeReasoningMenu(),
+    });
+    this.popoverCoordinator.register({
+      id: "tuning-panel",
+      anchorElement: this.tuningAnchor,
+      triggerElement: this.tuningButton,
+      isOpen: () => this.isTuningOpen,
+      close: () => this.closeTuningPanel(),
+    });
+    this.disposeReasoningKeyboard = wireMenuKeyboardNavigation(this.reasoningButton, this.reasoningMenu, {
+      isOpen: () => this.isReasoningOpen,
+      open: () => this.openReasoningMenu(),
+      close: () => this.closeReasoningMenu(),
+    });
     this.wireEvents();
+  }
+
+  public dispose(): void {
+    this.disposeReasoningKeyboard();
+    if (this.ownsPopoverCoordinator) {
+      this.popoverCoordinator.dispose();
+    }
   }
 
   public syncState(state: ComposerState): void {
@@ -104,8 +138,8 @@ export class ComposerTuningControls {
     const activeEffort = resolveReasoningEffort(selectedModel, state.conversationTuning.reasoningEffort);
     this.reasoningAnchor.hidden = efforts.length === 0;
     this.reasoningButton.disabled = state.isStreaming;
-    if (efforts.length === 0 && this.isReasoningOpen) {
-      this.closePopovers();
+    if ((efforts.length === 0 || state.isStreaming) && this.isReasoningOpen) {
+      this.closeReasoningMenu();
     }
     if (activeEffort !== null) {
       this.reasoningLabel.textContent = reasoningEffortLabel(activeEffort);
@@ -118,28 +152,65 @@ export class ComposerTuningControls {
     const isCustomized = hasCustomConversationTuning(tuning);
     this.tuningButton.classList.toggle("composer__tuning-trigger--active", isCustomized);
     this.tuningButton.disabled = !state.acceptsInput;
+    if (!state.acceptsInput && this.isTuningOpen) {
+      this.closeTuningPanel();
+    }
     this.syncTuningPanelFields(tuning.temperature, tuning.customInstructions, state.hasGlobalInstructions);
   }
 
   public closePopovers(): void {
+    this.closeReasoningMenu();
+    this.closeTuningPanel();
+  }
+
+  private openReasoningMenu(): void {
+    this.popoverCoordinator.notifyOpening("reasoning-menu");
+    this.isReasoningOpen = true;
+    this.reasoningMenu.hidden = false;
+    this.reasoningButton.setAttribute("aria-expanded", "true");
+  }
+
+  private closeReasoningMenu(): void {
+    if (!this.isReasoningOpen && this.reasoningMenu.hidden) {
+      return;
+    }
+    this.isReasoningOpen = false;
+    this.reasoningMenu.hidden = true;
+    this.reasoningButton.setAttribute("aria-expanded", "false");
+  }
+
+  private openTuningPanel(): void {
+    this.popoverCoordinator.notifyOpening("tuning-panel");
+    this.isTuningOpen = true;
+    this.tuningPanel.hidden = false;
+    this.tuningButton.setAttribute("aria-expanded", "true");
+  }
+
+  private closeTuningPanel(): void {
     if (this.isTuningOpen) {
       this.flushPendingInstructions();
     }
-    this.isReasoningOpen = false;
     this.isTuningOpen = false;
-    this.reasoningMenu.hidden = true;
     this.tuningPanel.hidden = true;
-    this.reasoningButton.setAttribute("aria-expanded", "false");
     this.tuningButton.setAttribute("aria-expanded", "false");
   }
 
-  private flushPendingInstructions(): void {
+  /** Commits any typed conversation instructions before a send or panel close
+   * so pressing Send without blurring never sends stale tuning. */
+  public flushPendingInstructions(): void {
     if (this.latestState !== null && this.instructionsInput.value.trim() !== this.latestState.conversationTuning.customInstructions) {
       this.host.onSetConversationInstructions(this.instructionsInput.value);
     }
   }
 
   private renderReasoningOptions(efforts: readonly string[], activeEffort: string): void {
+    // Memoized so per-token streaming renders do not tear down menu buttons
+    // between pointerdown and pointerup.
+    const nextSignature = JSON.stringify([efforts, activeEffort]);
+    if (nextSignature === this.renderedReasoningSignature) {
+      return;
+    }
+    this.renderedReasoningSignature = nextSignature;
     this.reasoningMenu.textContent = "";
     for (const effort of efforts) {
       const row = document.createElement("li");
@@ -152,7 +223,11 @@ export class ComposerTuningControls {
       option.dataset.testid = `reasoning-option-${effort}`;
       option.textContent = reasoningEffortLabel(effort);
       option.addEventListener("click", () => {
-        this.closePopovers();
+        const hadFocusInsideMenu = this.reasoningMenu.contains(this.reasoningMenu.ownerDocument.activeElement);
+        this.closeReasoningMenu();
+        if (hadFocusInsideMenu) {
+          this.reasoningButton.focus();
+        }
         this.host.onSetReasoningEffort(effort);
       });
       row.appendChild(option);
@@ -239,21 +314,19 @@ export class ComposerTuningControls {
   }
 
   private wireEvents(): void {
-    this.reasoningButton.addEventListener("click", (event) => {
-      event.stopPropagation();
-      const willOpen = !this.isReasoningOpen;
-      this.closePopovers();
-      this.isReasoningOpen = willOpen;
-      this.reasoningMenu.hidden = !willOpen;
-      this.reasoningButton.setAttribute("aria-expanded", String(willOpen));
+    this.reasoningButton.addEventListener("click", () => {
+      if (this.isReasoningOpen) {
+        this.closeReasoningMenu();
+      } else {
+        this.openReasoningMenu();
+      }
     });
-    this.tuningButton.addEventListener("click", (event) => {
-      event.stopPropagation();
-      const willOpen = !this.isTuningOpen;
-      this.closePopovers();
-      this.isTuningOpen = willOpen;
-      this.tuningPanel.hidden = !willOpen;
-      this.tuningButton.setAttribute("aria-expanded", String(willOpen));
+    this.tuningButton.addEventListener("click", () => {
+      if (this.isTuningOpen) {
+        this.closeTuningPanel();
+      } else {
+        this.openTuningPanel();
+      }
     });
     this.temperatureSlider.addEventListener("input", () => {
       const chosen = Number(this.temperatureSlider.value);
@@ -269,22 +342,6 @@ export class ComposerTuningControls {
     });
     this.instructionsInput.addEventListener("blur", () => {
       this.flushPendingInstructions();
-    });
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && (this.isReasoningOpen || this.isTuningOpen)) {
-        this.closePopovers();
-      }
-    });
-    document.addEventListener("click", (event) => {
-      const target = event.target;
-      if (
-        (this.isReasoningOpen || this.isTuningOpen) &&
-        target instanceof Element &&
-        !target.closest(".composer__menu-anchor--reasoning") &&
-        !target.closest(".composer__menu-anchor--tuning")
-      ) {
-        this.closePopovers();
-      }
     });
   }
 }

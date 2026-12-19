@@ -8,7 +8,7 @@ import {
   findTranscriptMatches,
 } from "../src/TranscriptFindEngine";
 import { TranscriptFindBar } from "../src/TranscriptFindBar";
-import { waitFor } from "./support/dom";
+import { installDom, waitFor } from "./support/dom";
 import { bootJourney, sendUserMessage, waitUntilReady } from "./support/journey";
 
 function makeTranscriptDom(html: string): { surface: HTMLElement; transcript: HTMLElement } {
@@ -196,4 +196,41 @@ test("should_open_find_bar_via_command_f_and_host_commands_in_live_journey", asy
   findInput.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
   assert.equal(findBar.hidden, true);
   assert.equal(document.querySelectorAll("mark.transcript-find-mark").length, 0);
+});
+
+test("should_exclude_code_block_labels_and_branch_controls_and_flush_on_session_change", () => {
+  installDom();
+  const surfaceElement = document.getElementById("surface")!;
+  const transcript = document.getElementById("transcript")!;
+  transcript.innerHTML =
+    `<article class="message message--assistant">` +
+    `<div class="markdown-body">` +
+    `<div class="code-block"><pre><code>print(1)</code></pre><div class="code-block__tools"><span class="code-block__label">python</span><button type="button" class="code-block__copy">Copy</button></div></div>` +
+    `<p>Real python prose</p>` +
+    `</div>` +
+    `<div class="message__actions"><span class="message__branches">python 1 / 2</span></div>` +
+    `</article>`;
+
+  const matches = findTranscriptMatches(transcript, "python");
+  assert.equal(matches.length, 1, "code-block language labels and branch controls are excluded from Find matches");
+
+  let flushCount = 0;
+  const findBar = new TranscriptFindBar({
+    surfaceElement,
+    transcriptElement: transcript,
+    highlightStrategy: "marks",
+    flushTranscriptBeforeSearch: () => {
+      flushCount += 1;
+      transcript.innerHTML = `<article class="message message--assistant"><div class="markdown-body"><p>Flushed session python match</p></div></article>`;
+    },
+  });
+  findBar.open();
+  const findInput = document.getElementById("transcript-find-input") as HTMLInputElement;
+  findInput.value = "python";
+  findInput.dispatchEvent(new window.Event("input", { bubbles: true }));
+  findBar.onTranscriptUpdated("session-a");
+  assert.equal(flushCount, 1, "switching sessions flushes pending transcript renders before rescanning");
+  assert.equal(findBar.matchCount, 1);
+
+  findBar.dispose();
 });

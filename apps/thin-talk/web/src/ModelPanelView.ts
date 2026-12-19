@@ -1,4 +1,5 @@
 import { ComposerAction } from "./ComposerAction";
+import { ComposerPopoverCoordinator, wireMenuKeyboardNavigation } from "./ComposerPopoverCoordinator";
 import type { ComposerState } from "./ComposerState";
 
 /** A picture choice only helps when there is something to pick: with one
@@ -31,22 +32,64 @@ export class ModelPanelView {
   private readonly label: HTMLElement;
   private readonly panel: HTMLElement;
   private readonly onAction: (action: ComposerAction) => void;
+  private readonly popoverCoordinator: ComposerPopoverCoordinator;
+  private readonly ownsPopoverCoordinator: boolean;
+  private readonly disposeMenuKeyboard: () => void;
   /** What the panel last drew, so an unchanged panel is not rebuilt. The
    * composer renders on every streamed delta, and swapping a row out between
    * mouse-down and mouse-up would drop the click. */
   private renderedPanelSignature = "";
 
-  public constructor(init: { trigger: HTMLButtonElement; label: HTMLElement; panel: HTMLElement; onAction: (action: ComposerAction) => void }) {
+  public constructor(init: {
+    trigger: HTMLButtonElement;
+    label: HTMLElement;
+    panel: HTMLElement;
+    onAction: (action: ComposerAction) => void;
+    popoverCoordinator?: ComposerPopoverCoordinator;
+  }) {
     this.trigger = init.trigger;
     this.label = init.label;
     this.panel = init.panel;
     this.onAction = init.onAction;
+    const anchorElement = init.trigger.closest<HTMLElement>(".composer__menu-anchor") ?? init.trigger.parentElement ?? init.panel;
+    this.ownsPopoverCoordinator = init.popoverCoordinator === undefined;
+    this.popoverCoordinator = init.popoverCoordinator ?? new ComposerPopoverCoordinator(anchorElement);
+    this.popoverCoordinator.register({
+      id: "model-panel",
+      anchorElement,
+      triggerElement: this.trigger,
+      isOpen: () => this.isOpen,
+      close: () => this.close(),
+    });
     this.trigger.addEventListener("click", () => this.toggle());
     this.panel.addEventListener("click", (clickEvent) => this.reportChoice(clickEvent));
+    this.disposeMenuKeyboard = wireMenuKeyboardNavigation(this.trigger, this.panel, {
+      isOpen: () => this.isOpen,
+      open: () => this.open(),
+      close: () => this.close(),
+    });
+  }
+
+  public dispose(): void {
+    this.disposeMenuKeyboard();
+    if (this.ownsPopoverCoordinator) {
+      this.popoverCoordinator.dispose();
+    }
   }
 
   public get isOpen(): boolean {
     return !this.panel.hidden;
+  }
+
+  public open(): void {
+    if (!this.panel.hidden) {
+      return;
+    }
+    this.popoverCoordinator.notifyOpening("model-panel");
+    // A model installed since the list was read appears once it is re-read.
+    this.onAction(new ComposerAction({ kind: "openModelPanel" }));
+    this.panel.hidden = false;
+    this.trigger.setAttribute("aria-expanded", "true");
   }
 
   public close(): void {
@@ -69,13 +112,11 @@ export class ModelPanelView {
   }
 
   private toggle(): void {
-    const opening = this.panel.hidden;
-    if (opening) {
-      // A model installed since the list was read appears once it is re-read.
-      this.onAction(new ComposerAction({ kind: "openModelPanel" }));
+    if (this.panel.hidden) {
+      this.open();
+    } else {
+      this.close();
     }
-    this.panel.hidden = !opening;
-    this.trigger.setAttribute("aria-expanded", opening ? "true" : "false");
   }
 
   private rebuildPanelIfChanged(state: ComposerState): void {
@@ -217,7 +258,11 @@ export class ModelPanelView {
     if (chosenAction === null) {
       return;
     }
+    const hadFocusInsidePanel = this.panel.contains(this.panel.ownerDocument.activeElement);
     this.close();
+    if (hadFocusInsidePanel) {
+      this.trigger.focus();
+    }
     this.onAction(chosenAction);
   }
 

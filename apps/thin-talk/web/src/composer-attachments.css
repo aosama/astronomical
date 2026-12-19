@@ -70,13 +70,20 @@
   color: var(--ink-2);
   font-size: 16px;
   line-height: 1;
-  cursor: pointer;
+  cursor: default;
   flex-shrink: 0;
 }
 
 .composer__attachment-remove:hover {
   background: var(--hover);
   color: var(--ink);
+}
+
+.composer__attachment-remove:focus-visible,
+.composer__attachment-notice-action:focus-visible,
+.composer__attachment-notice-dismiss:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .composer__attachment-notice {
@@ -110,7 +117,7 @@
   font: inherit;
   font-size: 13.5px;
   font-weight: 500;
-  cursor: pointer;
+  cursor: default;
   white-space: nowrap;
 }
 
@@ -124,16 +131,12 @@
   color: var(--ink-2);
   font-size: 17px;
   line-height: 1;
-  cursor: pointer;
+  cursor: default;
   padding: 2px 4px;
 }
 
 .composer__attachment-notice-dismiss:hover {
   color: var(--ink);
-}
-
-#main {
-  position: relative;
 }
 
 .composer__drop-overlay {
@@ -154,33 +157,4 @@
 
 .composer__drop-overlay[hidden] {
   display: none;
-}
-
-.attachment-strip:has(.attachment-strip__item--file) {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  padding-bottom: 12px;
-}
-
-.attachment-strip:has(.attachment-strip__item--file) .attachment-strip__item img {
-  width: 112px;
-  height: 112px;
-}
-
-.attachment-strip__item--file {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 12px;
-  color: var(--ink);
-  font-size: 15px;
-  border: 1px solid var(--line);
-}
-
-.attachment-strip__item--file svg {
-  width: 16px;
-  height: 16px;
-  color: var(--ink-2);
-  flex-shrink: 0;
 }

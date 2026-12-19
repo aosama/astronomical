@@ -141,7 +141,7 @@ test("should_tell_the_person_why_when_a_handed_over_file_cannot_be_read", async 
   host.handedOverFile = { path: "~/Documents/scan.pdf", text: "   " };
   await waitUntilReady();
   document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-read]")!.click();
-  await waitFor(() => /Could not read “scan.pdf”: it has no readable text/.test(text('[data-testid="attachment-notice"]')), "the reason shown");
+  await waitFor(() => /Could not read “scan.pdf”: it has no readable text/.test(text('[data-testid="composer-attachment-notice"]')), "the reason shown");
   assert.deepEqual(attachmentChipLabels(), []);
   assert.equal(document.querySelector<HTMLTextAreaElement>("#composer-input")!.value, "", "no starter words for a file that was not attached");
 });

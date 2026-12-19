@@ -93,3 +93,37 @@ test("should_key_every_transcript_bubble_on_each_message_own_stable_identifier",
     "app-owned identifiers are unique document-wide");
   assert.ok(journey.host.fileCount() >= 1, "the journey persisted its session");
 }, { timeout: 30_000 });
+
+const BOOTED_SINGLETON_CONTROL_IDENTIFIERS = [
+  "composer-attach",
+  "composer-attachments",
+  "composer-attachment-notice",
+  "composer-reasoning",
+  "composer-reasoning-menu",
+  "composer-tuning",
+  "composer-tuning-panel",
+  "composer-context-ring",
+  "context-usage-popover",
+  "composer-dictate",
+  "composer-dictate-cancel",
+  "composer-dictation-notice",
+  "transcript-find-bar",
+  "transcript-find-input",
+  "transcript-find-prev",
+  "transcript-find-next",
+  "transcript-find-close",
+  "selection-speak-menu",
+  "selection-speak-button",
+  "selection-speak-stop",
+] as const;
+
+test("should_mirror_id_and_data_testid_for_every_mounted_singleton_control", async () => {
+  bootJourney();
+  await waitUntilReady();
+  for (const controlIdentifier of BOOTED_SINGLETON_CONTROL_IDENTIFIERS) {
+    const byTestid = document.querySelectorAll(`[data-testid="${controlIdentifier}"]`);
+    assert.equal(byTestid.length, 1, `mounted data-testid "${controlIdentifier}" must resolve to one element`);
+    const element = byTestid[0] as HTMLElement;
+    assert.equal(element.id, controlIdentifier, `mounted id and data-testid must mirror on ${controlIdentifier}`);
+  }
+});

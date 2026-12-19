@@ -1,4 +1,4 @@
-/* Reasoning effort chip, conversation settings popover, and Settings instructions field. */
+/* Reasoning effort chip and conversation settings popover. */
 
 .composer__menu-anchor--reasoning,
 .composer__menu-anchor--tuning {
@@ -21,8 +21,18 @@
   color: var(--ink-2);
   font: inherit;
   font-size: 14.5px;
-  cursor: pointer;
+  cursor: default;
   white-space: nowrap;
+}
+
+.composer__tuning-chip:focus-visible,
+.composer__tuning-trigger:focus-visible,
+.composer__tuning-reset:focus-visible,
+.composer__tuning-slider:focus-visible,
+.composer__tuning-textarea:focus-visible,
+.composer__menu--reasoning .composer__reasoning-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .composer__tuning-chip:hover:not(:disabled),
@@ -47,7 +57,10 @@
 }
 
 .composer__menu--reasoning {
+  left: auto;
+  right: 0;
   min-width: 152px;
+  max-width: calc(100vw - 32px);
   padding: 6px;
 }
 
@@ -65,7 +78,7 @@
   font: inherit;
   font-size: 15px;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
 }
 
 .composer__menu--reasoning .composer__reasoning-option:hover {
@@ -81,7 +94,7 @@
 
 .composer__tuning-trigger {
   position: relative;
-  cursor: pointer;
+  cursor: default;
 }
 
 .composer__tuning-trigger--active {
@@ -105,11 +118,12 @@
   bottom: calc(100% + 10px);
   z-index: 40;
   width: 320px;
+  max-width: calc(100vw - 32px);
   padding: 14px;
   border-radius: 16px;
   border: 1px solid var(--line-strong);
   background: var(--surface);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  box-shadow: var(--popover-shadow);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -145,7 +159,7 @@
   color: var(--accent-text, var(--accent));
   font: inherit;
   font-size: 13px;
-  cursor: pointer;
+  cursor: default;
   padding: 0 2px;
 }
 
@@ -163,8 +177,7 @@
   color: var(--ink-2);
 }
 
-.composer__tuning-textarea,
-.settings__instructions-input {
+.composer__tuning-textarea {
   width: 100%;
   padding: 9px 11px;
   border-radius: 10px;
@@ -175,11 +188,9 @@
   font-size: 14.5px;
   line-height: 1.5;
   resize: vertical;
-  outline: none;
 }
 
-.composer__tuning-textarea:focus,
-.settings__instructions-input:focus {
+.composer__tuning-textarea:focus {
   border-color: var(--accent);
 }
 
@@ -188,18 +199,4 @@
   font-size: 13px;
   color: var(--ink-2);
   line-height: 1.4;
-}
-
-.settings__instructions-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 18px 16px;
-}
-
-.settings__instructions-note {
-  margin: 0;
-  font-size: 14px;
-  color: var(--ink-2);
-  line-height: 1.45;
 }

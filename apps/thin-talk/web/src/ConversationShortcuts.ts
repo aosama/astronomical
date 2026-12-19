@@ -50,11 +50,16 @@ export interface ConversationShortcutHandlers {
   readonly editLastMessage?: () => void;
 }
 
-function isInsideNonEmptyEditableTarget(target: EventTarget | null): boolean {
+function isBlockedEditableTargetForEditLast(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false;
   }
   if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+    // Only the empty main composer field allows ⌘↑ to jump into editing the
+    // previous message; search, rename, find, and settings fields keep ⌘↑.
+    if (target.id !== "composer-input") {
+      return true;
+    }
     return target.value.length > 0;
   }
   return target.isContentEditable;
@@ -101,7 +106,7 @@ function handleConversationShortcutKeyDown(event: KeyboardEvent, handlers: Conve
     handlers.editLastMessage !== undefined &&
     !handlers.isStreaming() &&
     !handlers.hasOpenOverlayOrPopover() &&
-    !isInsideNonEmptyEditableTarget(event.target)
+    !isBlockedEditableTargetForEditLast(event.target)
   ) {
     event.preventDefault();
     handlers.editLastMessage();

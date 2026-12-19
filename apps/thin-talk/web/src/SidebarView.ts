@@ -32,6 +32,9 @@ export class SidebarView {
   private latestState: { sessions: readonly SessionSummary[]; activeSessionID: string | null } = { sessions: [], activeSessionID: null };
   private searchState: SidebarSearchState | null = null;
   private isArchivedExpanded = false;
+  /** Memoized snapshot of the rendered session list so per-token streaming
+   * publishes do not wipe and rebuild rows between mousedown and mouseup. */
+  private renderedListSignature = "";
 
   public constructor(init: {
     newChatButton: HTMLButtonElement;
@@ -91,12 +94,18 @@ export class SidebarView {
   public render(state: { sessions: readonly SessionSummary[]; activeSessionID: string | null }): void {
     this.latestState = state;
     if (this.searchState !== null) {
+      this.renderedListSignature = "";
       this.renderSearchMatches(this.searchState);
       return;
     }
     if (this.renamingSessionID != null && !state.sessions.some((session) => session.id === this.renamingSessionID)) {
       this.endRename();
     }
+    const nextSignature = this.listRenderSignature(state);
+    if (nextSignature === this.renderedListSignature && this.sessionList.childElementCount > 0) {
+      return;
+    }
+    this.renderedListSignature = nextSignature;
     this.isRendering = true;
     this.sessionList.textContent = "";
     const { pinned, regular, archived } = partitionSessionsForSidebar(state.sessions);
@@ -121,6 +130,16 @@ export class SidebarView {
     }
     this.renameField?.focus();
     this.isRendering = false;
+  }
+
+  private listRenderSignature(state: { sessions: readonly SessionSummary[]; activeSessionID: string | null }): string {
+    return JSON.stringify([
+      new Date().toDateString(),
+      state.activeSessionID,
+      this.renamingSessionID,
+      this.isArchivedExpanded,
+      state.sessions.map((session) => [session.id, session.title, session.updatedAt, session.pinned, session.archived]),
+    ]);
   }
 
   private appendGroupHeader(label: string, testID: string, groupKey?: string): void {
@@ -160,7 +179,6 @@ export class SidebarView {
 
   private appendSessionRow(session: SessionSummary, activeSessionID: string | null): void {
     const item = document.createElement("li");
-    item.setAttribute("role", "none");
     item.className = session.archived ? "sidebar__session-row sidebar__session-row--archived" : "sidebar__session-row";
     if (session.id === this.renamingSessionID && this.renameField != null) {
       item.appendChild(this.renameField);
@@ -173,6 +191,7 @@ export class SidebarView {
   /** Shows filtered conversation matches, or restores the full list for null. */
   public renderSearchResults(searchState: SidebarSearchState | null): void {
     this.searchState = searchState;
+    this.renderedListSignature = "";
     if (searchState === null) {
       this.render(this.latestState);
       return;
@@ -241,7 +260,6 @@ export class SidebarView {
     }
     for (const match of searchState.matches) {
       const sessionRow = document.createElement("li");
-      sessionRow.setAttribute("role", "none");
       sessionRow.className = "sidebar__session-row";
       sessionRow.appendChild(SidebarView.searchMatchButton(match, searchState.query, match.id === this.latestState.activeSessionID));
       this.sessionList.appendChild(sessionRow);
@@ -274,6 +292,7 @@ export class SidebarView {
     });
     this.renameField = renameField;
     this.renamingSessionID = sessionID;
+    this.renderedListSignature = "";
     this.render(this.latestState);
     renameField.select();
   }
@@ -308,6 +327,7 @@ export class SidebarView {
     const renameField = this.renameField;
     const renamedSessionID = this.renamingSessionID;
     this.endRename();
+    this.renderedListSignature = "";
     const renamedSession = this.latestState.sessions.find((session) => session.id === renamedSessionID);
     if (renameField == null || renamedSession == null || renameField.parentElement == null) {
       this.render(this.latestState);
