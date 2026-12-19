@@ -10,6 +10,7 @@ import type {
 import { ChatFailure } from "./ChatFailure";
 import { ChatFailureKind } from "./ChatFailureKind";
 import { DaemonClient } from "./DaemonClient";
+import type { TurnMetricsTracker } from "./ReplyMetrics";
 
 /**
  * Pi's stream function for one turn, written over DaemonClient instead of
@@ -28,6 +29,7 @@ export class DaemonStreamFunction {
   private readonly temperature: number | null;
   private readonly reasoningEffort: string | null;
   private readonly onActivity: (() => void) | undefined;
+  private readonly metricsTracker: TurnMetricsTracker | null;
   private failure: ChatFailure | null = null;
 
   /** `turnLifetimeSignal` fires when the turn that owns this function ends,
@@ -39,12 +41,14 @@ export class DaemonStreamFunction {
     temperature: number | null = null,
     onActivity?: () => void,
     reasoningEffort: string | null = null,
+    metricsTracker: TurnMetricsTracker | null = null,
   ) {
     this.client = client;
     this.turnLifetimeSignal = turnLifetimeSignal;
     this.temperature = temperature;
     this.reasoningEffort = reasoningEffort;
     this.onActivity = onActivity;
+    this.metricsTracker = metricsTracker;
   }
 
   /** The classified failure behind the most recent `error` event, if any. */
@@ -70,11 +74,13 @@ export class DaemonStreamFunction {
   ): Promise<void> {
     const assembler = new AssistantEventAssembler(eventStream, model);
     assembler.start();
+    this.metricsTracker?.startRound();
     try {
       const requestBody: ChatCompletionRequestBody = {
         model: model.id,
         stream: true,
         messages: DaemonStreamFunction.requestMessages(context.messages),
+        stream_options: { include_usage: true },
       };
       const requestTools = DaemonStreamFunction.requestTools(context.messages);
       if (requestTools.length > 0) {
@@ -86,13 +92,31 @@ export class DaemonStreamFunction {
       if (this.reasoningEffort !== null) {
         requestBody.reasoning_effort = this.reasoningEffort;
       }
-      await this.client.streamChatCompletion(requestBody, requestSignal, (chunk) => assembler.apply(chunk), this.onActivity);
+      await this.client.streamChatCompletion(
+        requestBody,
+        requestSignal,
+        (chunk) => {
+          if (chunk.reasoningDelta.length > 0) {
+            this.metricsTracker?.noteReasoningDelta();
+          }
+          if (chunk.textDelta.length > 0) {
+            this.metricsTracker?.noteTextDelta();
+          }
+          if (chunk.usage !== null) {
+            this.metricsTracker?.noteUsage(chunk.usage);
+          }
+          assembler.apply(chunk);
+        },
+        this.onActivity,
+      );
+      this.metricsTracker?.endRound();
       if (requestSignal.aborted) {
         assembler.fail("aborted", "Stopped by the user.");
         return;
       }
       assembler.finish();
     } catch (error) {
+      this.metricsTracker?.endRound();
       const failure =
         error instanceof ChatFailure
           ? error

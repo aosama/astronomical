@@ -102,8 +102,22 @@ export function buildChatSurfaceState(inputs: ChatSurfaceSnapshotInputs): ChatSu
       canEdit: canRunTurn && message.role === ChatRole.USER && state !== ChatMessageState.QUEUED,
       canSwitchAlternates: !inputs.isStreaming && alternateCount >= 2,
       createdAt: message.createdAt,
+      metrics: message.metrics,
     });
   });
+  let latestUsedTokens: number | null = null;
+  for (let messageIndex = inputs.messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
+    const candidateTotal = inputs.messages[messageIndex]?.metrics?.totalTokens;
+    if (typeof candidateTotal === "number" && candidateTotal > 0) {
+      latestUsedTokens = candidateTotal;
+      break;
+    }
+  }
+  const windowTokens = inputs.selectedModel?.contextWindowTokens ?? null;
+  const contextUsage =
+    latestUsedTokens !== null && windowTokens !== null && windowTokens > 0
+      ? { usedTokens: latestUsedTokens, windowTokens }
+      : null;
   const transcript: TranscriptSnapshot = {
     messages: transcriptMessages,
     notice: loadNoticeText(inputs.loadPhase, inputs.loadFailureMessage),
@@ -122,6 +136,7 @@ export function buildChatSurfaceState(inputs: ChatSurfaceSnapshotInputs): ChatSu
     modelDescriptions: inputs.modelDescriptions,
     conversationTuning: inputs.conversationTuning,
     hasGlobalInstructions: inputs.hasGlobalInstructions,
+    contextUsage,
     failure: inputs.failure
       ? {
           message: inputs.failure.headline,

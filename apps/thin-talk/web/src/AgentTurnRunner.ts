@@ -17,6 +17,7 @@ import { ChatRole } from "./ChatRole";
 import type { ChatStreamer, ChatStreamRequest } from "./ChatStreamer";
 import { DaemonClient } from "./DaemonClient";
 import { assembleSystemInstructions } from "./ConversationTuning";
+import { TurnMetricsTracker } from "./ReplyMetrics";
 import { daemonModel } from "./DaemonModelDescription";
 import { DaemonStreamFunction } from "./DaemonStreamFunction";
 import { type ConversationRole, type TurnSetup, roleFor } from "./roles/ConversationRole";
@@ -104,12 +105,14 @@ export class AgentTurnRunner implements ChatStreamer {
     const turnLifetime = new AbortController();
     const effectiveTemperature = turnSetup.temperature ?? request.temperature ?? null;
     const effectiveReasoningEffort = turnSetup.toolsSwitchApplies ? (request.reasoningEffort ?? null) : null;
+    const metricsTracker = new TurnMetricsTracker();
     const streamFunction = new DaemonStreamFunction(
       this.client,
       turnLifetime.signal,
       effectiveTemperature,
       request.onActivity,
       effectiveReasoningEffort,
+      metricsTracker,
     );
     const turnProgress: TurnProgress = {
       toolSteps: new ToolStepTracker((toolName) => turnSetup.toolCatalog.labelFor(toolName)),
@@ -147,6 +150,10 @@ export class AgentTurnRunner implements ChatStreamer {
       request.signal.removeEventListener("abort", stopTurn);
       stopListening();
       turnLifetime.abort();
+      const recordedMetrics = metricsTracker.snapshot();
+      if (recordedMetrics !== null) {
+        request.onMetrics?.(recordedMetrics);
+      }
     }
     AgentTurnRunner.throwIfTurnFailed(agent.state.messages, streamFunction, request.signal);
   }

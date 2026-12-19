@@ -1,5 +1,6 @@
 import { ChatFailure } from "./ChatFailure";
 import { ChatFailureClassifier } from "./ChatFailureClassifier";
+import type { StreamTokenUsage } from "./ReplyMetrics";
 
 /**
  * One piece of a tool call as it streams. The first piece for a call index
@@ -27,18 +28,22 @@ export class ChatCompletionChunk {
   /** The daemon's `finish_reason` ("stop", "length", "tool_calls"), or null
    * while the choice is still streaming. */
   public readonly finishReason: string | null;
+  /** Token usage reported on the final chunk when `stream_options.include_usage` is true. */
+  public readonly usage: StreamTokenUsage | null;
 
   public constructor(init: {
     textDelta: string;
     reasoningDelta: string;
     finishReason: string | null;
     toolCallFragments?: readonly ToolCallFragment[];
+    usage?: StreamTokenUsage | null;
   }) {
     this.textDelta = init.textDelta;
     this.reasoningDelta = init.reasoningDelta;
     this.finishReason = init.finishReason;
     const configuredFragments: readonly ToolCallFragment[] | undefined = init.toolCallFragments;
     this.toolCallFragments = configuredFragments != null ? configuredFragments : [];
+    this.usage = init.usage ?? null;
   }
 
   /** Decodes one server-sent-events line. Returns null for lines that carry
@@ -64,7 +69,37 @@ export class ChatCompletionChunk {
     }
     const chunkRecord = decodedPayload as Record<string, unknown>;
     ChatCompletionChunk.throwIfErrorChunk(chunkRecord);
-    return ChatCompletionChunk.fromChoices(chunkRecord["choices"]);
+    const usage = ChatCompletionChunk.usageFrom(chunkRecord["usage"]);
+    return ChatCompletionChunk.fromChoices(chunkRecord["choices"], usage);
+  }
+
+  private static usageFrom(rawUsage: unknown): StreamTokenUsage | null {
+    if (typeof rawUsage !== "object" || rawUsage === null) {
+      return null;
+    }
+    const record = rawUsage as Record<string, unknown>;
+    const promptTokens = record["prompt_tokens"];
+    const completionTokens = record["completion_tokens"];
+    if (
+      typeof promptTokens !== "number" ||
+      !Number.isFinite(promptTokens) ||
+      promptTokens < 0 ||
+      typeof completionTokens !== "number" ||
+      !Number.isFinite(completionTokens) ||
+      completionTokens < 0
+    ) {
+      return null;
+    }
+    const rawTotal = record["total_tokens"];
+    const totalTokens =
+      typeof rawTotal === "number" && Number.isFinite(rawTotal) && rawTotal >= 0
+        ? Math.round(rawTotal)
+        : Math.round(promptTokens + completionTokens);
+    return {
+      promptTokens: Math.round(promptTokens),
+      completionTokens: Math.round(completionTokens),
+      totalTokens,
+    };
   }
 
   private static throwIfErrorChunk(chunkRecord: Record<string, unknown>): void {
@@ -82,7 +117,7 @@ export class ChatCompletionChunk {
 
   /** Thin Talk always asks for one choice; every choice in a chunk is folded in
    * order so a server that splits one chunk across choices loses nothing. */
-  private static fromChoices(rawChoices: unknown): ChatCompletionChunk {
+  private static fromChoices(rawChoices: unknown, usage: StreamTokenUsage | null): ChatCompletionChunk {
     let textDelta = "";
     let reasoningDelta = "";
     let finishReason: string | null = null;
@@ -112,7 +147,7 @@ export class ChatCompletionChunk {
       }
       toolCallFragments.push(...ChatCompletionChunk.toolCallFragmentsFrom(deltaRecord["tool_calls"]));
     }
-    return new ChatCompletionChunk({ textDelta, reasoningDelta, finishReason, toolCallFragments });
+    return new ChatCompletionChunk({ textDelta, reasoningDelta, finishReason, toolCallFragments, usage });
   }
 
   /** Reads the `tool_calls` array of one delta. A piece without a numeric

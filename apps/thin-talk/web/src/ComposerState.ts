@@ -3,6 +3,7 @@ import { DEFAULT_CONVERSATION_TUNING } from "./ConversationTuning";
 import type { ConversationTuning } from "./ConversationTuning";
 import { ImageModel } from "./ImageModel";
 import type { ModelDescription } from "./ModelDescription";
+import type { ContextUsageSnapshot } from "./ReplyMetrics";
 
 /** The failure banner's content, or null when no failure is showing. */
 export interface ComposerFailure {
@@ -41,6 +42,8 @@ export class ComposerState {
   public readonly conversationTuning: ConversationTuning;
   /** True when Settings has non-empty global custom instructions. */
   public readonly hasGlobalInstructions: boolean;
+  /** Latest real context-window usage from daemon token counts, or null. */
+  public readonly contextUsage: ContextUsageSnapshot | null;
 
   public constructor(init: {
     isStreaming: boolean;
@@ -56,6 +59,7 @@ export class ComposerState {
     modelDescriptions?: ReadonlyMap<string, ModelDescription>;
     conversationTuning?: ConversationTuning;
     hasGlobalInstructions?: boolean;
+    contextUsage?: ContextUsageSnapshot | null;
   }) {
     this.isStreaming = init.isStreaming;
     this.acceptsInput = init.acceptsInput;
@@ -71,5 +75,6 @@ export class ComposerState {
     this.modelDescriptions = init.modelDescriptions != null ? init.modelDescriptions : new Map();
     this.conversationTuning = init.conversationTuning != null ? init.conversationTuning : DEFAULT_CONVERSATION_TUNING;
     this.hasGlobalInstructions = init.hasGlobalInstructions === true;
+    this.contextUsage = init.contextUsage ?? null;
   }
 }

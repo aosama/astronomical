@@ -2,6 +2,7 @@ import { ComposerState } from "./ComposerState";
 import { ComposerAction } from "./ComposerAction";
 import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerTuningControls } from "./ComposerTuningControls";
+import { ContextUsageRing } from "./ContextUsageRing";
 import { ModelPanelView } from "./ModelPanelView";
 
 /** Who the field's hint names while an answer streams, when Astro is hidden.
@@ -27,6 +28,7 @@ export class ComposerView {
   private readonly modelPanel: ModelPanelView;
   private readonly attachments: ComposerAttachments | null;
   private readonly tuningControls: ComposerTuningControls | null;
+  private readonly contextRing: ContextUsageRing | null;
   /** The hint shown in the empty field while no answer is streaming: the
    * markup's wording, or what setIdlePlaceholder asked for (Astro's). */
   private idlePlaceholder: string;
@@ -102,6 +104,7 @@ export class ComposerView {
               this.onAction(new ComposerAction({ kind: "setConversationInstructions", detail: instructions })),
           })
         : null;
+    this.contextRing = composerElement !== null ? new ContextUsageRing(composerElement) : null;
 
     this.field.addEventListener("keydown", (event) => {
       if (
@@ -153,6 +156,7 @@ export class ComposerView {
     this.modelPanel.render(state);
     this.attachments?.syncState(state);
     this.tuningControls?.syncState(state);
+    this.contextRing?.sync(state.contextUsage);
     this.refreshControls();
   }
 

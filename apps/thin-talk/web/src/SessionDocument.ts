@@ -5,6 +5,7 @@ import { ToolStep } from "./ToolStep";
 import { TurnSegment } from "./TurnSegment";
 import { MessageAttachment } from "./MessageAttachment";
 import { parseValidTimestamp } from "./MessageTimestamp";
+import { replyMetricsFromPlain, replyMetricsToPlain } from "./ReplyMetrics";
 import { DEFAULT_CONVERSATION_TUNING, tuningFromPlain } from "./ConversationTuning";
 import type { ConversationTuning } from "./ConversationTuning";
 import { dominantSkill } from "./ConversationSkill";
@@ -102,6 +103,7 @@ export class SessionDocument {
             activeAlternateIndex: message.activeAlternateIndex,
             attachments: message.attachments,
             createdAt: message.createdAt,
+            metrics: message.metrics,
           }),
         );
         return;
@@ -172,6 +174,12 @@ export class SessionDocument {
     if (message.createdAt !== null) {
       plainMessage["createdAt"] = message.createdAt;
     }
+    if (message.metrics !== null) {
+      const plainMetrics = replyMetricsToPlain(message.metrics);
+      if (Object.keys(plainMetrics).length > 0) {
+        plainMessage["metrics"] = plainMetrics;
+      }
+    }
     return plainMessage;
   }
 
@@ -238,6 +246,7 @@ export class SessionDocument {
     );
     const attachments = SessionDocument.attachmentsFromPlain(record["attachments"]);
     const createdAt = parseValidTimestamp(record["createdAt"]);
+    const metrics = replyMetricsFromPlain(record["metrics"]);
     return new ChatMessage({
       id,
       role,
@@ -250,6 +259,7 @@ export class SessionDocument {
       activeAlternateIndex,
       attachments,
       createdAt,
+      metrics,
     });
   }
 

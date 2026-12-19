@@ -82,6 +82,7 @@ const chatModel = {
   supported_endpoints: ["/v1/chat/completions"],
   // Tools on, so the model panel shows its Pictures section as in the app.
   supports_tool_calls: true,
+  context_window: 32768,
 };
 
 const visionChatModel = {
@@ -89,6 +90,7 @@ const visionChatModel = {
   input_modalities: ["text", "image"],
   supported_endpoints: ["/v1/chat/completions"],
   supports_tool_calls: true,
+  context_window: 32768,
   reasoning_efforts: ["off", "low", "high", "xhigh"],
   default_reasoning_effort: "high",
 };
@@ -121,7 +123,7 @@ const PREVIEW_SAMPLE_DOCUMENT = {
   ].join("\n"),
 };
 
-function streamWords(words, response, delayMs = 70) {
+function streamWords(words, response, delayMs = 70, usage = null) {
   let wordIndex = 0;
   const streamTimer = setInterval(() => {
     if (wordIndex < words.length) {
@@ -133,7 +135,9 @@ function streamWords(words, response, delayMs = 70) {
     // The daemon closes every streamed choice with a finish reason before
     // [DONE], and AssistantEventAssembler treats a stream without one as cut
     // off, so the preview must send it too or every answer shows as failed.
-    response.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+    const completionTokens = Math.max(1, words.length * 2);
+    const finalUsage = usage ?? { prompt_tokens: 420, completion_tokens: completionTokens, total_tokens: 420 + completionTokens };
+    response.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: finalUsage })}\n\n`);
     response.write("data: [DONE]\n\n");
     response.end();
   }, delayMs);
@@ -155,7 +159,9 @@ function streamScriptedDeltas(deltas, response, delayMs, finishReason, toolCalls
     }
     clearInterval(streamTimer);
     const finalDelta = toolCalls !== null ? { tool_calls: toolCalls } : {};
-    response.write(`data: ${JSON.stringify({ choices: [{ delta: finalDelta, finish_reason: finishReason }] })}\n\n`);
+    const completionTokens = Math.max(1, deltas.length * 2);
+    const usage = { prompt_tokens: 680, completion_tokens: completionTokens, total_tokens: 680 + completionTokens };
+    response.write(`data: ${JSON.stringify({ choices: [{ delta: finalDelta, finish_reason: finishReason }], usage })}\n\n`);
     response.write("data: [DONE]\n\n");
     response.end();
   }, delayMs);
@@ -267,7 +273,10 @@ function streamChatCompletion(requestBody, response) {
     "Two households, both alike in dignity, in fair Verona, where we lay our scene. " +
     "The stream you are watching arrived over server-sent events, one token at a time."
   ).split(/(?<=\s)/);
-  streamWords(replyWords, response, 70);
+  const highContextUsage = /\bfill context\b/i.test(userText)
+    ? { prompt_tokens: 27400, completion_tokens: 180, total_tokens: 27580 }
+    : null;
+  streamWords(replyWords, response, 40, highContextUsage);
 }
 
 const contentTypes = {

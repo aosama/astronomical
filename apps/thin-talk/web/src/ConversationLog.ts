@@ -2,6 +2,7 @@ import { ChatMessage } from "./ChatMessage";
 import { ChatRole } from "./ChatRole";
 import { ChatMessageState } from "./ChatMessageState";
 import type { MessageAttachment } from "./MessageAttachment";
+import type { ReplyMetrics } from "./ReplyMetrics";
 import { ToolStep } from "./ToolStep";
 import { TurnSegmentKind } from "./TurnSegment";
 import { appendTurnText, appendTurnToolCall } from "./TurnTimeline";
@@ -247,6 +248,17 @@ export class ConversationLog {
     const turn = this.messages.find((message) => message.id === id);
     if (turn) {
       turn.state = state;
+    }
+  }
+
+  public setAssistantMetrics(metrics: ReplyMetrics): void {
+    const id = this.assistantMessageID;
+    if (!id) {
+      return;
+    }
+    const turn = this.messages.find((message) => message.id === id);
+    if (turn) {
+      turn.metrics = metrics;
     }
   }
 

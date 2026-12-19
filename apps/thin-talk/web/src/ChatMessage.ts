@@ -3,6 +3,7 @@ import { ChatMessageState } from "./ChatMessageState";
 import { ToolStep } from "./ToolStep";
 import type { TurnSegment } from "./TurnSegment";
 import type { MessageAttachment } from "./MessageAttachment";
+import type { ReplyMetrics } from "./ReplyMetrics";
 
 /**
  * One message the user typed or the assistant produced. Storage stays simple
@@ -40,6 +41,8 @@ export class ChatMessage {
   /** ISO 8601 creation timestamp recorded when the message was created, or
    * null for older saved messages that predated timestamps. */
   public createdAt: string | null;
+  /** Real stream speed, timing, and token usage for assistant replies, or null. */
+  public metrics: ReplyMetrics | null;
 
   public constructor(init: {
     id: string;
@@ -53,6 +56,7 @@ export class ChatMessage {
     activeAlternateIndex?: number;
     attachments?: MessageAttachment[];
     createdAt?: string | null;
+    metrics?: ReplyMetrics | null;
   }) {
     this.id = init.id;
     this.role = init.role;
@@ -68,5 +72,6 @@ export class ChatMessage {
     this.activeAlternateIndex = init.activeAlternateIndex ?? 0;
     this.attachments = init.attachments != null ? init.attachments : [];
     this.createdAt = init.createdAt ?? null;
+    this.metrics = init.metrics ?? null;
   }
 }

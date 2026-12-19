@@ -554,6 +554,7 @@ export class ChatController {
         onToolStep: (toolStep) => this.ingestToolStep(toolStep),
         onQueuedMessageAnswered: (queuedMessageID) => this.ingestQueuedMessageAnswer(queuedMessageID),
         onActivity: () => this.watchdog.activity(),
+        onMetrics: (metrics) => this.log.setAssistantMetrics(metrics),
         signal: streamAbort.signal,
       });
       this.watchdog.stop();

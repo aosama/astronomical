@@ -1,4 +1,5 @@
 import { ChatMessage } from "./ChatMessage";
+import type { ReplyMetrics } from "./ReplyMetrics";
 import { ToolStep } from "./ToolStep";
 
 /** One streamed assistant turn the conversation asks for. */
@@ -39,6 +40,9 @@ export interface ChatStreamRequest {
    * arriving, so long prompt prefill or Neural Engine compilation does not trip
    * the client stall watchdog. */
   onActivity?: () => void;
+  /** Called once a turn finishes (or stops after producing tokens) with real
+   * stream timing and token usage metrics. */
+  onMetrics?: (metrics: ReplyMetrics) => void;
   signal: AbortSignal;
 }
 
