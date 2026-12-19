@@ -7,10 +7,11 @@ is simpler.
   `http://127.0.0.1:6733` for a build from source; Observatory's connect page
   confirms it. It answers only on this Mac and checks no key.
 - **It speaks the OpenAI and Anthropic APIs:** chat (with streaming, tools,
-  pictures and structured output), embeddings, image generation, speech, and
-  model listing. Decision models have their own endpoint, listed under
-  each decision model's supported endpoints in `/v1/models`;
-  `references/decision-models.md` explains the questions and answers.
+  pictures and structured output), embeddings, image generation, speech,
+  audio transcription (`/v1/audio/transcriptions`), and model listing. Decision
+  models have their own endpoint, listed under each decision model's supported
+  endpoints in `/v1/models`; `references/decision-models.md` explains the
+  questions and answers.
 - **`/v1/models` is the map.** It lists every model served, with its exact
   name, context window, the endpoints it serves and what input it accepts.
   Read it rather than hard-coding names.
