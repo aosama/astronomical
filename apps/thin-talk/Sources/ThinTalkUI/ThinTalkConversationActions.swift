@@ -90,6 +90,21 @@ public final class ThinTalkConversationActions: NSObject, NSMenuItemValidation {
     commandController.run(.focusComposer)
   }
 
+  /// Edit ▸ Find… (⌘F): opens the in-conversation Find bar.
+  @objc public func findInConversation(_ sender: Any?) {
+    commandController.run(.findInConversation)
+  }
+
+  /// Edit ▸ Find Next (⌘G): steps to the next match in the transcript.
+  @objc public func findNext(_ sender: Any?) {
+    commandController.run(.findNext)
+  }
+
+  /// Edit ▸ Find Previous (⇧⌘G): steps to the previous match in the transcript.
+  @objc public func findPrevious(_ sender: Any?) {
+    commandController.run(.findPrevious)
+  }
+
   /// Settings (⌘,): opens the chat window's Settings page, where the name,
   /// the installed models and whether Astro is shown each change on their own.
   @objc public func openSettings(_ sender: Any?) {

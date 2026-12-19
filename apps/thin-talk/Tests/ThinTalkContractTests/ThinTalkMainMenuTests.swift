@@ -71,6 +71,23 @@ final class ThinTalkMainMenuTests: XCTestCase {
     XCTAssertNil(editMenu.item(withTitle: "Delete"), "the web view never enables Delete")
   }
 
+  func test_should_bind_find_items_in_the_edit_menu_to_conversation_actions() throws {
+    let (mainMenu, actions) = menuBar(ThinTalkHostMenuActions(applicationName: "Astronomical"))
+    let editMenu = try submenu(mainMenu, "Edit")
+    let expectedFindItems: [(String, Selector, String, NSEvent.ModifierFlags)] = [
+      ("Find…", #selector(ThinTalkConversationActions.findInConversation(_:)), "f", [.command]),
+      ("Find Next", #selector(ThinTalkConversationActions.findNext(_:)), "g", [.command]),
+      ("Find Previous", #selector(ThinTalkConversationActions.findPrevious(_:)), "g", [.command, .shift]),
+    ]
+    for (title, selector, keyEquivalent, modifierMask) in expectedFindItems {
+      let findItem = try XCTUnwrap(editMenu.item(withTitle: title), title)
+      XCTAssertEqual(findItem.action, selector, title)
+      XCTAssertEqual(findItem.keyEquivalent, keyEquivalent, title)
+      XCTAssertEqual(findItem.keyEquivalentModifierMask, modifierMask, title)
+      XCTAssertTrue(findItem.target === actions, title)
+    }
+  }
+
   func test_should_bind_the_view_menu_to_the_sidebar_zoom_and_full_screen_keys() throws {
     let (mainMenu, actions) = menuBar(ThinTalkHostMenuActions(applicationName: "Astronomical"))
     let viewMenu = try submenu(mainMenu, "View")

@@ -90,9 +90,10 @@ async function bundleScript() {
 // budget. The headroom over the app's own code is kept well under the size
 // of such an SDK, so the app can grow without hiding one.
 // First-party canvas tabs, visual inspection tools, sandbox guidance, and
-// usability controls (ordered timeline, voice settings, search, branching) live
-// here; the export/Word pipeline stays in lazy-loaded export.js.
-const MAXIMUM_MINIFIED_BUNDLE_BYTES = 760 * 1024;
+// usability controls (ordered timeline, voice settings, search, branching,
+// attachments, tuning, and in-conversation find) live here; the export/Word
+// pipeline stays in lazy-loaded export.js.
+const MAXIMUM_MINIFIED_BUNDLE_BYTES = 800 * 1024;
 
 async function checkBundleBudget() {
   reportProgress("bundle-budget", "start");

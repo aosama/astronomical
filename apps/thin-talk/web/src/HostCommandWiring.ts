@@ -19,6 +19,9 @@ export interface HostCommandTargets {
   exportLauncher: ExportLauncher;
   closeDocumentPane?: () => void;
   toggleDocumentPane?: () => void;
+  findInConversation?: () => void;
+  findNext?: () => void;
+  findPrevious?: () => void;
 }
 
 /** The id of the newest assistant message, or null before the first answer. */
@@ -75,6 +78,9 @@ export function hostCommandHandlers(targets: HostCommandTargets): HostCommandHan
     toggleAstro: () => targets.astro.toggleShown(),
     closeDocumentPane: () => targets.closeDocumentPane?.(),
     toggleDocumentPane: () => targets.toggleDocumentPane?.(),
+    findInConversation: () => targets.findInConversation?.(),
+    findNext: () => targets.findNext?.(),
+    findPrevious: () => targets.findPrevious?.(),
     setTitlebarInset: (titlebarInsetPixels) => targets.windowChrome.applyTitlebarInset(titlebarInsetPixels),
   };
 }
