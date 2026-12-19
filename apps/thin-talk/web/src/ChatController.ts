@@ -22,7 +22,13 @@ import type { StartUpOutcome } from "./StartUpAttempts";
 import type { CanvasDocument } from "./documents/CanvasDocument";
 import type { DocumentStore } from "./documents/DocumentStore";
 import type { VoiceChoice } from "./speech/VoiceChoice";
-import { collectGeneratedImageNames } from "./ConversationBranches";
+import {
+  DEFAULT_CONVERSATION_TUNING,
+  resolveReasoningEffort,
+  sanitizeCustomInstructions,
+  sanitizeTemperature,
+} from "./ConversationTuning";
+import type { ConversationTuning } from "./ConversationTuning";
 import { persistPendingAttachments } from "./MessageAttachment";
 import type { MessageAttachment, PendingComposerAttachment } from "./MessageAttachment";
 
@@ -62,6 +68,7 @@ export class ChatController {
   private readonly startUpAttempts = new StartUpAttempts(() => this.runLoadAttempt());
   private failure: ChatFailure | null = null;
   private isStreaming = false;
+  private conversationTuning: ConversationTuning = { ...DEFAULT_CONVERSATION_TUNING };
   /** Tool calls of the current turn that have started and not yet finished. */
   private readonly runningToolCallIDs = new Set<string>();
 
@@ -132,8 +139,7 @@ export class ChatController {
     try {
       await this.restoreMostRecentSession();
     } catch {
-      this.store.startNew();
-      this.documentStore?.loadForSession([]);
+      this.resetToFreshConversation();
     }
     this.publish();
     // Image models and plain model names only decorate the composer, so they
@@ -147,20 +153,28 @@ export class ChatController {
     const sessions = this.store.listSessions().slice();
     sessions.sort((first, second) => second.updatedAt.localeCompare(first.updatedAt));
     const mostRecent = sessions[0];
-    if (!mostRecent) {
-      this.store.startNew();
-      this.documentStore?.loadForSession([]);
-      return;
-    }
-    const document = await this.store.open(mostRecent.id);
+    const document = mostRecent ? await this.store.open(mostRecent.id) : null;
     if (document) {
-      this.log.reset();
-      this.log.messages = document.messages;
-      this.documentStore?.loadForSession(document.documents);
+      this.applyOpenedSession(document);
     } else {
-      this.store.startNew();
-      this.documentStore?.loadForSession([]);
+      this.resetToFreshConversation();
     }
+  }
+
+  private resetToFreshConversation(): void {
+    this.store.startNew();
+    this.log.reset();
+    this.conversationTuning = { ...DEFAULT_CONVERSATION_TUNING };
+    this.documentStore?.loadForSession([]);
+    this.failure = null;
+  }
+
+  private applyOpenedSession(document: { messages: ChatController["log"]["messages"]; tuning: ConversationTuning; documents: readonly CanvasDocument[] }): void {
+    this.log.reset();
+    this.log.messages = document.messages;
+    this.conversationTuning = { ...document.tuning };
+    this.documentStore?.loadForSession(document.documents);
+    this.failure = null;
   }
 
   // MARK: - Sending
@@ -338,10 +352,7 @@ export class ChatController {
   public async newChat(): Promise<void> {
     await this.settleActiveStream();
     await this.store.saveNow().catch(() => undefined);
-    this.store.startNew();
-    this.log.reset();
-    this.documentStore?.loadForSession([]);
-    this.failure = null;
+    this.resetToFreshConversation();
     this.publish();
   }
 
@@ -353,16 +364,11 @@ export class ChatController {
     await this.store.saveNow().catch(() => undefined);
     const document = await this.store.open(id);
     if (!document) {
-      // The session file is gone or unreadable; keep the current conversation
-      // and let the refreshed list reflect reality.
       await this.store.refreshList().catch(() => undefined);
       this.publish();
       return;
     }
-    this.log.reset();
-    this.log.messages = document.messages;
-    this.documentStore?.loadForSession(document.documents);
-    this.failure = null;
+    this.applyOpenedSession(document);
     this.publish();
   }
 
@@ -409,6 +415,47 @@ export class ChatController {
     this.preferencesStore.setVoiceChoice(voiceChoice);
   }
 
+  /** Global custom instructions saved in Settings. */
+  public get globalInstructions(): string {
+    return this.preferencesStore.current.customInstructions;
+  }
+
+  public setGlobalInstructions(instructions: string): void {
+    if (this.preferencesStore.setCustomInstructions(instructions)) {
+      this.publish();
+    }
+  }
+
+  /** Sets the reasoning effort for this conversation (validated against the active model on send). */
+  public setReasoningEffort(effort: string): void {
+    const selectedModel = this.catalog.selectedModel();
+    if (selectedModel === undefined || !selectedModel.reasoningEfforts.includes(effort)) {
+      return;
+    }
+    this.updateConversationTuning({ ...this.conversationTuning, reasoningEffort: effort });
+  }
+
+  /** Sets a per-conversation temperature override, or null to restore the model default. */
+  public setConversationTemperature(temperature: number | null): void {
+    const cleaned = temperature === null ? null : sanitizeTemperature(temperature);
+    this.updateConversationTuning({ ...this.conversationTuning, temperature: cleaned });
+  }
+
+  /** Sets per-conversation custom instructions (takes precedence over global instructions). */
+  public setConversationInstructions(instructions: string): void {
+    const cleaned = sanitizeCustomInstructions(instructions);
+    this.updateConversationTuning({ ...this.conversationTuning, customInstructions: cleaned });
+  }
+
+  private updateConversationTuning(nextTuning: ConversationTuning): void {
+    this.conversationTuning = nextTuning;
+    if (this.log.messages.length > 0) {
+      this.store.stageTuning(nextTuning);
+      this.store.scheduleSave();
+    }
+    this.publish();
+  }
+
   /** Renames one conversation. A blank or unchanged title keeps the old one,
    * so an accidental Enter on an emptied field never leaves a nameless chat. */
   public async renameSession(id: string, requestedTitle: string): Promise<void> {
@@ -425,39 +472,16 @@ export class ChatController {
   /** Deletes one conversation; deleting the open one also clears the screen
    * and starts a fresh conversation, so later turns save to a new file. */
   public async deleteSession(id: string): Promise<void> {
-    // Decided before the delete: the store forgets the active document as part
-    // of deleting it, so asking afterwards always answered "not active" and the
-    // deleted messages stayed on screen with nothing to save new turns into.
     const isDeletingActiveSession = id === this.store.activeSessionID();
     if (isDeletingActiveSession) {
-      // As in newChat: a reply still streaming or a debounced save in flight
-      // would otherwise write the conversation back after it was deleted.
       await this.settleActiveStream();
       await this.store.flushPendingSave().catch(() => undefined);
     }
-    const generatedImageNames = await this.generatedImageNamesOf(id, isDeletingActiveSession);
-    await this.store.delete(id);
-    if (generatedImageNames.length > 0) {
-      // The conversation is already gone; an image left behind by a failed
-      // delete costs disk space but must not undo or block the delete.
-      await this.bridge.deleteGeneratedImages(generatedImageNames).catch(() => undefined);
-    }
+    await this.store.deleteWithImages(id, isDeletingActiveSession ? this.log.messages : null);
     if (isDeletingActiveSession) {
-      this.store.startNew();
-      this.log.reset();
-      this.documentStore?.loadForSession([]);
-      this.failure = null;
+      this.resetToFreshConversation();
     }
     this.publish();
-  }
-
-  /** The images a conversation's tool steps generated across active and
-   * archived branches, so deleting the chat leaves no orphaned files. */
-  private async generatedImageNamesOf(id: string, isActiveSession: boolean): Promise<string[]> {
-    const messages = isActiveSession
-      ? this.log.messages
-      : await this.bridge.load(id).then((document) => (document != null ? document.messages : [])).catch(() => []);
-    return collectGeneratedImageNames(messages);
   }
 
   // MARK: - Streaming
@@ -525,6 +549,10 @@ export class ChatController {
         modelSupportsToolCalls: activeModel?.supportsToolCalls === true,
         modelAcceptsImages: activeModel?.supportsVision === true,
         contextWindowTokens: activeModel?.contextWindowTokens ?? null,
+        reasoningEffort: resolveReasoningEffort(activeModel, this.conversationTuning.reasoningEffort),
+        temperature: this.conversationTuning.temperature,
+        globalInstructions: this.preferencesStore.current.customInstructions,
+        conversationInstructions: this.conversationTuning.customInstructions,
         onText: (delta) => this.ingestDelta(delta, (text) => this.log.applyTextDelta(text)),
         onReasoning: (delta) => this.ingestDelta(delta, (text) => this.log.applyReasoningDelta(text)),
         onToolStep: (toolStep) => this.ingestToolStep(toolStep),
@@ -630,6 +658,7 @@ export class ChatController {
 
   private autosave(): void {
     this.store.stageMessages(this.log.messages);
+    this.store.stageTuning(this.conversationTuning);
     this.store.scheduleSave();
   }
 
@@ -654,6 +683,8 @@ export class ChatController {
       activeSessionID: this.store.activeSessionID(),
       sidebarWidthPixels: this.preferencesStore.current.sidebarWidthPixels,
       documentPaneWidthPixels: this.preferencesStore.current.documentPaneWidthPixels,
+      conversationTuning: this.conversationTuning,
+      hasGlobalInstructions: this.preferencesStore.current.customInstructions.length > 0,
     });
     this.listeners.forEach((listener) => listener(state));
   }

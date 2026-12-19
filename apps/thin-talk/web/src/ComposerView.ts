@@ -1,6 +1,7 @@
 import { ComposerState } from "./ComposerState";
 import { ComposerAction } from "./ComposerAction";
 import { ComposerAttachments } from "./ComposerAttachments";
+import { ComposerTuningControls } from "./ComposerTuningControls";
 import { ModelPanelView } from "./ModelPanelView";
 
 /** Who the field's hint names while an answer streams, when Astro is hidden.
@@ -25,6 +26,7 @@ export class ComposerView {
   private readonly retryButton: HTMLButtonElement;
   private readonly modelPanel: ModelPanelView;
   private readonly attachments: ComposerAttachments | null;
+  private readonly tuningControls: ComposerTuningControls | null;
   /** The hint shown in the empty field while no answer is streaming: the
    * markup's wording, or what setIdlePlaceholder asked for (Astro's). */
   private idlePlaceholder: string;
@@ -88,6 +90,18 @@ export class ComposerView {
             onOpenModelsPage: () => this.onAction(new ComposerAction({ kind: "openModelsPage" })),
           })
         : null;
+    this.tuningControls =
+      composerElement !== null
+        ? new ComposerTuningControls({
+            composerElement,
+            onSetReasoningEffort: (effort) =>
+              this.onAction(new ComposerAction({ kind: "setReasoningEffort", detail: effort })),
+            onSetTemperature: (temperature) =>
+              this.onAction(new ComposerAction({ kind: "setTemperature", detail: temperature === null ? "" : String(temperature) })),
+            onSetConversationInstructions: (instructions) =>
+              this.onAction(new ComposerAction({ kind: "setConversationInstructions", detail: instructions })),
+          })
+        : null;
 
     this.field.addEventListener("keydown", (event) => {
       if (
@@ -138,6 +152,7 @@ export class ComposerView {
     }
     this.modelPanel.render(state);
     this.attachments?.syncState(state);
+    this.tuningControls?.syncState(state);
     this.refreshControls();
   }
 

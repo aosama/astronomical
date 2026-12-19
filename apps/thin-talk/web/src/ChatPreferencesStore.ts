@@ -2,6 +2,7 @@ import type { ExportChoices } from "./export/ExportOptions";
 import type { SessionBridge } from "./SessionBridge";
 import { SessionPreferences } from "./SessionPreferences";
 import type { VoiceChoice } from "./speech/VoiceChoice";
+import { sanitizeCustomInstructions } from "./ConversationTuning";
 
 /**
  * Owns the persisted window preferences and writes changes through the session
@@ -76,6 +77,16 @@ export class ChatPreferencesStore {
   public setVoiceChoice(voiceChoice: VoiceChoice | null): void {
     this.preferences.voiceChoice = voiceChoice;
     this.save();
+  }
+
+  public setCustomInstructions(instructions: string): boolean {
+    const cleaned = sanitizeCustomInstructions(instructions);
+    if (cleaned === this.preferences.customInstructions) {
+      return false;
+    }
+    this.preferences.customInstructions = cleaned;
+    this.save();
+    return true;
   }
 
   private save(): void {

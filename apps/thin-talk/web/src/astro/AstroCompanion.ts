@@ -8,6 +8,7 @@ import { AstroProfile } from "./AstroProfile";
 import { GetStartedView } from "./GetStartedView";
 import { EngineWatch } from "./EngineWatch";
 import { SettingsView } from "./SettingsView";
+import type { GlobalInstructionsHost } from "./SettingsInstructions";
 import type { VoiceSettingsHost } from "./SettingsVoice";
 import { SkillCardKind } from "./SkillCard";
 import { AstroComposerChrome } from "./AstroComposerChrome";
@@ -53,6 +54,8 @@ export class AstroCompanion {
     reportActions: ReportActions;
     /** The voices Settings lists, the saved choice and the preview player. */
     voiceSettings: VoiceSettingsHost;
+    /** Optional global custom instructions saved in preferences. */
+    globalInstructions?: GlobalInstructionsHost;
     getStartedOverlay: HTMLElement;
     settingsOverlay: HTMLElement;
     emptyState: HTMLElement;
@@ -101,7 +104,14 @@ export class AstroCompanion {
       library: init.library,
       onStarterPrompt: (prompt) => this.prepareMessage(prompt),
     });
-    this.settings = this.makeSettings(init.settingsOverlay, init.library, init.problemReports, init.reportActions, init.voiceSettings);
+    this.settings = this.makeSettings(
+      init.settingsOverlay,
+      init.library,
+      init.problemReports,
+      init.reportActions,
+      init.voiceSettings,
+      init.globalInstructions,
+    );
     init.library.onModelInstalled(() => this.welcomeNewModel(init.onModelInstalled));
   }
 
@@ -203,6 +213,7 @@ export class AstroCompanion {
     problemReports: ProblemReportClient,
     reportActions: ReportActions,
     voiceSettings: VoiceSettingsHost,
+    globalInstructions?: GlobalInstructionsHost,
   ): SettingsView {
     return new SettingsView({
       overlay,
@@ -210,6 +221,7 @@ export class AstroCompanion {
       problemReports,
       reportActions,
       voiceSettings,
+      globalInstructions,
       callbacks: {
         currentProfile: () => this.profile,
         saveNickname: (typedNickname) => this.remember(this.profile.withNickname(typedNickname)),

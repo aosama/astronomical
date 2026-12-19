@@ -9,6 +9,8 @@ import { SettingsModels } from "./SettingsModels";
 import { SettingsSharing } from "./SettingsSharing";
 import { SettingsVoice } from "./SettingsVoice";
 import type { VoiceSettingsHost } from "./SettingsVoice";
+import { SettingsInstructions } from "./SettingsInstructions";
+import type { GlobalInstructionsHost } from "./SettingsInstructions";
 import type { ProblemReportClient } from "../ProblemReportClient";
 import type { ReportActions } from "../ProblemReportCard";
 import { buildAboutYouSection, buildAppearanceSection, buildPrivacySection } from "./SettingsSections";
@@ -45,6 +47,7 @@ export class SettingsView {
   private readonly models: SettingsModels;
   private readonly sharing: SettingsSharing;
   private readonly voice: SettingsVoice;
+  private readonly instructions: SettingsInstructions | null;
   private readonly journey = new SettingsJourney();
   private answers: HTMLElement | null = null;
   private saveAlert: HTMLElement | null = null;
@@ -56,6 +59,7 @@ export class SettingsView {
     problemReports: ProblemReportClient;
     reportActions: ReportActions;
     voiceSettings: VoiceSettingsHost;
+    globalInstructions?: GlobalInstructionsHost;
     callbacks: SettingsCallbacks;
   }) {
     this.overlay = init.overlay;
@@ -71,6 +75,7 @@ export class SettingsView {
     });
     this.sharing = new SettingsSharing(this.document, init.problemReports, init.reportActions);
     this.voice = new SettingsVoice(this.document, init.voiceSettings);
+    this.instructions = init.globalInstructions ? new SettingsInstructions(this.document, init.globalInstructions) : null;
     this.overlay.addEventListener("keydown", (keyEvent) => {
       if (keyEvent.key === "Escape") {
         this.escape();
@@ -157,6 +162,7 @@ export class SettingsView {
     this.redrawAnswers();
     void this.models.refresh();
     void this.voice.refresh();
+    this.instructions?.refresh();
     void this.sharing.refresh();
   }
 
@@ -193,6 +199,7 @@ export class SettingsView {
       buildAboutYouSection(this.document, profile, rowActions),
       this.models.element,
       this.voice.element,
+      ...(this.instructions !== null ? [this.instructions.element] : []),
       buildAppearanceSection(this.document, profile, rowActions),
       this.sharing.element,
       buildPrivacySection(this.document, rowActions),
@@ -303,6 +310,7 @@ export class SettingsView {
   }
 
   private hideOverlay(): void {
+    this.instructions?.flush();
     this.models.dispose();
     void this.sharing.discardReport();
     this.overlay.hidden = true;

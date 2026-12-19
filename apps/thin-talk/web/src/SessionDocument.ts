@@ -4,6 +4,8 @@ import { ChatMessageState } from "./ChatMessageState";
 import { ToolStep } from "./ToolStep";
 import { TurnSegment } from "./TurnSegment";
 import { MessageAttachment } from "./MessageAttachment";
+import { DEFAULT_CONVERSATION_TUNING, tuningFromPlain } from "./ConversationTuning";
+import type { ConversationTuning } from "./ConversationTuning";
 import { dominantSkill } from "./ConversationSkill";
 import { CanvasDocument } from "./documents/CanvasDocument";
 
@@ -16,7 +18,8 @@ import { CanvasDocument } from "./documents/CanvasDocument";
  * optional `alternates` and `activeAlternateIndex` on regenerated or edited
  * messages; earlier files have none and load unchanged, and older builds still
  * read the active top-level `messages`. Version 6 adds optional `attachments`
- * (images and work-folder files) on user messages. */
+ * (images and work-folder files) on user messages and optional per-conversation
+ * tuning fields (`customInstructions`, `temperature`, `reasoningEffort`). */
 export const SESSION_SCHEMA_VERSION = 6;
 
 /** Bounds nested alternate-branch recursion when reading a saved file so a
@@ -39,6 +42,8 @@ export class SessionDocument {
   public updatedAt: string;
   public messages: ChatMessage[];
   public documents: CanvasDocument[];
+  /** Per-conversation overrides (custom instructions, temperature, reasoning effort). */
+  public tuning: ConversationTuning;
 
   public constructor(init: {
     id: string;
@@ -47,6 +52,7 @@ export class SessionDocument {
     updatedAt: string;
     messages: ChatMessage[];
     documents?: CanvasDocument[];
+    tuning?: ConversationTuning;
     schemaVersion?: number;
   }) {
     const configuredSchemaVersion: number | undefined = init.schemaVersion;
@@ -58,6 +64,7 @@ export class SessionDocument {
     this.updatedAt = init.updatedAt;
     this.messages = init.messages;
     this.documents = init.documents != null ? [...init.documents] : [];
+    this.tuning = init.tuning != null ? { ...init.tuning } : { ...DEFAULT_CONVERSATION_TUNING };
   }
 
   /** Prepares messages for writing: an empty streaming placeholder is dropped
@@ -123,6 +130,9 @@ export class SessionDocument {
       skill: this.mainSkill(),
       messages: this.messages.map((message) => SessionDocument.messageToPlain(message)),
       documents: this.documents.map((canvasDocument) => canvasDocument.toPlain()),
+      ...(this.tuning.customInstructions.length > 0 ? { customInstructions: this.tuning.customInstructions } : {}),
+      ...(this.tuning.temperature !== null ? { temperature: this.tuning.temperature } : {}),
+      ...(this.tuning.reasoningEffort !== null ? { reasoningEffort: this.tuning.reasoningEffort } : {}),
     };
   }
 
@@ -176,7 +186,8 @@ export class SessionDocument {
     const rawMessages = Array.isArray(record["messages"]) ? record["messages"] : [];
     const messages = rawMessages.map((rawMessage) => SessionDocument.messageFromPlain(rawMessage));
     const documents = SessionDocument.documentsFromPlain(record["documents"]);
-    return new SessionDocument({ id, title, createdAt, updatedAt, messages, documents });
+    const tuning = tuningFromPlain(record);
+    return new SessionDocument({ id, title, createdAt, updatedAt, messages, documents, tuning });
   }
 
   /** Canvas documents saved with the conversation; absent in v1/v2 files. A

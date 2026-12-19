@@ -6,31 +6,27 @@ import type { PendingComposerAttachment } from "./MessageAttachment";
  * chat or image model, flipping the Tools switch, asking for the Models page,
  * or editing the last user message via ⌘↑.
  */
+export type ComposerActionKind =
+  | "send"
+  | "stop"
+  | "retry"
+  | "selectModel"
+  | "selectImageModel"
+  | "openModelPanel"
+  | "setTools"
+  | "openModelsPage"
+  | "editLastUserMessage"
+  | "setReasoningEffort"
+  | "setTemperature"
+  | "setConversationInstructions";
+
 export class ComposerAction {
-  public readonly kind:
-    | "send"
-    | "stop"
-    | "retry"
-    | "selectModel"
-    | "selectImageModel"
-    | "openModelPanel"
-    | "setTools"
-    | "openModelsPage"
-    | "editLastUserMessage";
+  public readonly kind: ComposerActionKind;
   public readonly detail: string;
   public readonly attachments: readonly PendingComposerAttachment[];
 
   public constructor(init: {
-    kind:
-      | "send"
-      | "stop"
-      | "retry"
-      | "selectModel"
-      | "selectImageModel"
-      | "openModelPanel"
-      | "setTools"
-      | "openModelsPage"
-      | "editLastUserMessage";
+    kind: ComposerActionKind;
     detail?: string;
     attachments?: readonly PendingComposerAttachment[];
   }) {

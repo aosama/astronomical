@@ -16,6 +16,7 @@ import { ChatFailureKind } from "./ChatFailureKind";
 import { ChatRole } from "./ChatRole";
 import type { ChatStreamer, ChatStreamRequest } from "./ChatStreamer";
 import { DaemonClient } from "./DaemonClient";
+import { assembleSystemInstructions } from "./ConversationTuning";
 import { daemonModel } from "./DaemonModelDescription";
 import { DaemonStreamFunction } from "./DaemonStreamFunction";
 import { type ConversationRole, type TurnSetup, roleFor } from "./roles/ConversationRole";
@@ -101,7 +102,15 @@ export class AgentTurnRunner implements ChatStreamer {
     // busy. This turn-scoped signal is aborted once the run ends, whatever
     // ended it, so no daemon request outlives its turn.
     const turnLifetime = new AbortController();
-    const streamFunction = new DaemonStreamFunction(this.client, turnLifetime.signal, turnSetup.temperature, request.onActivity);
+    const effectiveTemperature = turnSetup.temperature ?? request.temperature ?? null;
+    const effectiveReasoningEffort = turnSetup.toolsSwitchApplies ? (request.reasoningEffort ?? null) : null;
+    const streamFunction = new DaemonStreamFunction(
+      this.client,
+      turnLifetime.signal,
+      effectiveTemperature,
+      request.onActivity,
+      effectiveReasoningEffort,
+    );
     const turnProgress: TurnProgress = {
       toolSteps: new ToolStepTracker((toolName) => turnSetup.toolCatalog.labelFor(toolName)),
       paragraphBreakPending: false,
@@ -194,9 +203,13 @@ export class AgentTurnRunner implements ChatStreamer {
       turnProgress.paragraphBreakPending = true;
       return turnProgress.toolSteps.completedRounds > MAXIMUM_TOOL_ROUNDS_PER_TURN + 1 ? { action: "end" } : undefined;
     };
+    const baseSystemPrompt = turnSetup.instructions(offeredTools.map((offeredTool) => offeredTool.name));
+    const systemPrompt = turnSetup.toolsSwitchApplies
+      ? assembleSystemInstructions(baseSystemPrompt, request.globalInstructions ?? "", request.conversationInstructions ?? "")
+      : baseSystemPrompt;
     return new Agent({
       initialState: {
-        systemPrompt: turnSetup.instructions(offeredTools.map((offeredTool) => offeredTool.name)),
+        systemPrompt,
         model,
         tools: offeredTools.map((offeredTool) => agentTool(offeredTool, { conversationID: request.conversationID, modelID: request.modelID })),
         messages: agentHistory(request.messages.slice(0, -1), model, offeredTools.length > 0, recalledImagesByName),

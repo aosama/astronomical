@@ -2,6 +2,8 @@ import { SessionBridge } from "./SessionBridge";
 import { SessionDocument } from "./SessionDocument";
 import { SessionSummary } from "./SessionSummary";
 import { ChatMessage } from "./ChatMessage";
+import { collectGeneratedImageNames } from "./ConversationBranches";
+import type { ConversationTuning } from "./ConversationTuning";
 import type { CanvasDocument } from "./documents/CanvasDocument";
 
 const AUTOSAVE_DEBOUNCE_MILLISECONDS = 500;
@@ -132,6 +134,15 @@ export class SessionStore {
     this.hasUnsavedChanges = true;
   }
 
+  /** Stages per-conversation tuning (instructions, temperature, reasoning effort). */
+  public stageTuning(tuning: ConversationTuning): void {
+    if (!this.activeDocument) {
+      return;
+    }
+    this.activeDocument.tuning = { ...tuning };
+    this.hasUnsavedChanges = true;
+  }
+
   /** Saves the active document immediately when it has changes: stamps the
    * update time, derives the title from the first user message when the
    * session is still untitled, and refreshes the sidebar list. A conversation
@@ -208,6 +219,19 @@ export class SessionStore {
       this.activeDocument = null;
     }
     await this.refreshList();
+  }
+
+  /** Deletes a conversation and cleans up any generated images referenced
+   * across its active and archived branches. */
+  public async deleteWithImages(id: string, activeMessages: readonly ChatMessage[] | null): Promise<void> {
+    const messages =
+      activeMessages ??
+      (await this.bridge.load(id).then((document) => (document != null ? document.messages : [])).catch(() => []));
+    const generatedImageNames = collectGeneratedImageNames(messages);
+    await this.delete(id);
+    if (generatedImageNames.length > 0) {
+      await this.bridge.deleteGeneratedImages(generatedImageNames).catch(() => undefined);
+    }
   }
 
   private static newIdentifier(): string {

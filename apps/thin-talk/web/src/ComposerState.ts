@@ -1,4 +1,6 @@
 import { ChatModel } from "./ChatModel";
+import { DEFAULT_CONVERSATION_TUNING } from "./ConversationTuning";
+import type { ConversationTuning } from "./ConversationTuning";
 import { ImageModel } from "./ImageModel";
 import type { ModelDescription } from "./ModelDescription";
 
@@ -35,6 +37,10 @@ export class ComposerState {
   public readonly selectedImageModelID: string | null;
   /** The Library's details for each installed model, by model id; empty until read. */
   public readonly modelDescriptions: ReadonlyMap<string, ModelDescription>;
+  /** Per-conversation overrides (reasoning effort, temperature, instructions). */
+  public readonly conversationTuning: ConversationTuning;
+  /** True when Settings has non-empty global custom instructions. */
+  public readonly hasGlobalInstructions: boolean;
 
   public constructor(init: {
     isStreaming: boolean;
@@ -48,6 +54,8 @@ export class ComposerState {
     imageModels?: readonly ImageModel[];
     selectedImageModelID?: string | null;
     modelDescriptions?: ReadonlyMap<string, ModelDescription>;
+    conversationTuning?: ConversationTuning;
+    hasGlobalInstructions?: boolean;
   }) {
     this.isStreaming = init.isStreaming;
     this.acceptsInput = init.acceptsInput;
@@ -61,5 +69,7 @@ export class ComposerState {
     const configuredImageModelID: string | null | undefined = init.selectedImageModelID;
     this.selectedImageModelID = configuredImageModelID != null ? configuredImageModelID : null;
     this.modelDescriptions = init.modelDescriptions != null ? init.modelDescriptions : new Map();
+    this.conversationTuning = init.conversationTuning != null ? init.conversationTuning : DEFAULT_CONVERSATION_TUNING;
+    this.hasGlobalInstructions = init.hasGlobalInstructions === true;
   }
 }

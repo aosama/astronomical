@@ -24,10 +24,7 @@ import { SidebarResizer } from "./SidebarResizer";
 import { runConversationMenu } from "./ConversationMenuFlow";
 import { ChatController } from "./ChatController";
 import { AppShell } from "./AppShell";
-import { ChatRole } from "./ChatRole";
-import { CommunityInviteCard, replyJustFinished } from "./CommunityInviteCard";
-import { DISCORD_INVITE_URL, HELP_URL } from "./ProjectLinks";
-import { SidebarCornerMenu } from "./SidebarCornerMenu";
+import { reportActionsFor, wireGroundControl, wireProblemReports, wireSidebarCorner } from "./BootChromeWiring";
 import { WorkFolderControl } from "./workfolder/WorkFolderControl";
 import { ImageDescriber } from "./workfolder/ImageDescriber";
 import { workFolderTools } from "./workfolder/WorkFolderTools";
@@ -37,8 +34,6 @@ import { CodingToolConnectionTool } from "./groundcontrol/CodingToolConnectionTo
 import { GroundControl } from "./groundcontrol/GroundControl";
 import { AstroRole } from "./astro/AstroRole";
 import { ReadGuideTool } from "./groundcontrol/ReadGuideTool";
-import { ProblemReportCard } from "./ProblemReportCard";
-import type { ReportActions } from "./ProblemReportCard";
 import { ProblemReportClient } from "./ProblemReportClient";
 import { WindowChrome } from "./WindowChrome";
 import { refreshOnReturnToWindow } from "./WindowReturnRefresh";
@@ -382,6 +377,15 @@ export function bootChatClient(): AppShell {
         case "editLastUserMessage":
           transcript.beginEditingLastUserMessage();
           return;
+        case "setReasoningEffort":
+          controller.setReasoningEffort(action.detail);
+          return;
+        case "setTemperature":
+          controller.setConversationTemperature(action.detail === "" ? null : Number(action.detail));
+          return;
+        case "setConversationInstructions":
+          controller.setConversationInstructions(action.detail);
+          return;
       }
     },
   });
@@ -540,6 +544,10 @@ export function bootChatClient(): AppShell {
       onSpeechStateChange: (listener) => speech.subscribe(listener),
       openModelsPage,
     },
+    globalInstructions: {
+      currentGlobalInstructions: () => controller.globalInstructions,
+      setGlobalInstructions: (instructions) => controller.setGlobalInstructions(instructions),
+    },
     getStartedOverlay: requireElement<HTMLElement>("#get-started"),
     settingsOverlay: requireElement<HTMLElement>("#settings"),
     emptyState: requireElement<HTMLElement>("#empty-state"),
@@ -555,7 +563,7 @@ export function bootChatClient(): AppShell {
     openModelsPage,
     shownConversationID: () => shownConversationID,
   });
-  wireProblemReports(controller, config, host, astro);
+  wireProblemReports(controller, config, host, astro, requireElement<HTMLElement>("#failure-banner"));
   const workFolderControl = new WorkFolderControl(
     requireElement<HTMLButtonElement>('[data-testid="composer-work-folder"]'),
     requireElement<HTMLElement>('[data-testid="composer-work-folder-name"]'),
@@ -595,101 +603,4 @@ export function bootChatClient(): AppShell {
   void controller.load();
   void astro.start();
   return shell;
-}
-
-/** Ground Control's conversation: follows the window in and out of it, and
- * returns what "Chat for setup help" does. The helper keeps one conversation,
- * so asking again comes back to what was already said; a first ask, or one
- * after that conversation was deleted, starts it. */
-function wireGroundControl(controller: ChatController, astro: AstroCompanion, composerField: HTMLTextAreaElement): () => void {
-  let savedConversationIDs: readonly string[] = [];
-  let activeConversationID: string | null = null;
-  controller.subscribe((publishedState) => {
-    savedConversationIDs = publishedState.sessions.map((session) => session.id);
-    activeConversationID = publishedState.activeSessionID;
-    astro.showHelperConversation(activeConversationID !== null && activeConversationID === astro.groundControlConversationID);
-  });
-  const openHelperConversation = async (): Promise<void> => {
-    const helperConversationID = astro.groundControlConversationID;
-    if (helperConversationID !== "" && (helperConversationID === activeConversationID || savedConversationIDs.includes(helperConversationID))) {
-      await controller.openSession(helperConversationID);
-    } else {
-      await controller.newChat();
-      if (activeConversationID !== null) {
-        astro.rememberGroundControlConversation(activeConversationID);
-        astro.showHelperConversation(true);
-      }
-    }
-    composerField.focus();
-  };
-  return () => void openHelperConversation();
-}
-
-/** The sidebar's bottom-left corner: the person's name and the menu of
- * Settings, models, the community, reporting a problem and help. */
-function wireSidebarCorner(sidebar: HTMLElement, astro: AstroCompanion, host: HostChannel, openModelsPage: () => void, askGroundControl: () => void): void {
-  const openExternal = (address: string): void => host.postAction("openExternal", "", address);
-  const corner = new SidebarCornerMenu({
-    document,
-    actions: {
-      openSettings: () => astro.openSettings(),
-      openModelsPage,
-      askGroundControl,
-      openCommunity: () => openExternal(DISCORD_INVITE_URL),
-      reportProblem: () => astro.openProblemReport(),
-      openHelp: () => openExternal(HELP_URL),
-    },
-  });
-  sidebar.append(corner.element);
-  astro.onNameChange((nickname) => corner.showName(nickname));
-}
-
-/** Copying and opening a page are done by the Mac app, on this Mac. */
-function reportActionsFor(host: HostChannel): ReportActions {
-  return {
-    copyText: (copiedText) => host.postAction("copy", "", copiedText),
-    openExternal: (address) => host.postAction("openExternal", "", address),
-  };
-}
-
-/** Offers a problem report when a failure is shown, and when the window comes
- * back to the front, since a download can fail while it is elsewhere. Under
- * it sits the one-time invitation to the community, offered after the first
- * reply that finishes. */
-function wireProblemReports(controller: ChatController, config: AppConfig, host: HostChannel, astro: AstroCompanion): void {
-  const reportActions = reportActionsFor(host);
-  const problemReportCard = new ProblemReportCard({
-    client: new ProblemReportClient({ daemonBaseURL: config.daemonBaseURL }),
-    actions: reportActions,
-    document,
-    placeAfter: requireElement<HTMLElement>("#failure-banner"),
-  });
-  const communityInviteCard = new CommunityInviteCard({
-    document,
-    placeAfter: problemReportCard.element,
-    openExternal: reportActions.openExternal,
-    hasAnswered: () => astro.hasAnsweredCommunityInvite,
-    recordAnswered: () => astro.recordCommunityInviteAnswered(),
-    // Two cards above the message field crowd it, and a failure is no
-    // moment to invite anyone.
-    isCrowded: () => !problemReportCard.element.hidden,
-  });
-  let isFailureShown = false;
-  let wasStreaming = false;
-  controller.subscribe((publishedState) => {
-    const isFailureShownNow = publishedState.composer.failure !== null;
-    if (isFailureShownNow && !isFailureShown) {
-      void problemReportCard.refresh();
-    }
-    isFailureShown = isFailureShownNow;
-    const isStreamingNow = publishedState.composer.isStreaming;
-    const newestMessage = publishedState.transcript.messages[publishedState.transcript.messages.length - 1];
-    const newestIsWrittenReply = newestMessage?.role === ChatRole.ASSISTANT && newestMessage.markdown.trim() !== "";
-    if (replyJustFinished(wasStreaming, { isStreaming: isStreamingNow, isFailureShown: isFailureShownNow, newestIsWrittenReply })) {
-      communityInviteCard.replyFinished();
-    }
-    wasStreaming = isStreamingNow;
-  });
-  window.addEventListener("focus", () => void problemReportCard.refresh());
-  void problemReportCard.refresh();
 }

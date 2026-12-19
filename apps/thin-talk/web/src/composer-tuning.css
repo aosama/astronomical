@@ -1,0 +1,205 @@
+/* Reasoning effort chip, conversation settings popover, and Settings instructions field. */
+
+.composer__menu-anchor--reasoning,
+.composer__menu-anchor--tuning {
+  position: relative;
+}
+
+.composer__menu-anchor--reasoning[hidden] {
+  display: none;
+}
+
+.composer__tuning-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 14.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.composer__tuning-chip:hover:not(:disabled),
+.composer__tuning-chip[aria-expanded="true"] {
+  background: var(--active);
+  color: var(--ink);
+}
+
+.composer__tuning-chip[data-effort="off"] {
+  opacity: 0.72;
+}
+
+.composer__tuning-chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.composer__tuning-chip svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.composer__menu--reasoning {
+  min-width: 152px;
+  padding: 6px;
+}
+
+.composer__menu--reasoning .composer__reasoning-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.composer__menu--reasoning .composer__reasoning-option:hover {
+  background: var(--hover);
+}
+
+.composer__menu--reasoning .composer__reasoning-option[aria-checked="true"]::after {
+  content: "✓";
+  margin-left: auto;
+  color: var(--accent-text, var(--accent));
+  font-weight: 600;
+}
+
+.composer__tuning-trigger {
+  position: relative;
+  cursor: pointer;
+}
+
+.composer__tuning-trigger--active {
+  color: var(--accent-text, var(--accent));
+}
+
+.composer__tuning-trigger--active::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.composer__tuning-panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  z-index: 40;
+  width: 320px;
+  padding: 14px;
+  border-radius: 16px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.composer__tuning-panel[hidden] {
+  display: none;
+}
+
+.composer__tuning-heading {
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.composer__tuning-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--ink-2);
+}
+
+.composer__tuning-value {
+  margin-left: auto;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.composer__tuning-reset {
+  border: 0;
+  background: transparent;
+  color: var(--accent-text, var(--accent));
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.composer__tuning-reset[hidden] {
+  display: none;
+}
+
+.composer__tuning-slider {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.composer__tuning-label {
+  font-size: 14px;
+  color: var(--ink-2);
+}
+
+.composer__tuning-textarea,
+.settings__instructions-input {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--ground);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14.5px;
+  line-height: 1.5;
+  resize: vertical;
+  outline: none;
+}
+
+.composer__tuning-textarea:focus,
+.settings__instructions-input:focus {
+  border-color: var(--accent);
+}
+
+.composer__tuning-note {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-2);
+  line-height: 1.4;
+}
+
+.settings__instructions-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 18px 16px;
+}
+
+.settings__instructions-note {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink-2);
+  line-height: 1.45;
+}

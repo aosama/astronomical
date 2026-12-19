@@ -14,6 +14,11 @@ export class ModelCatalogEntry {
   /** The model's context window in tokens, or null when the daemon does not
    * say; conversations are trimmed to fit only when it is known. */
   public readonly contextWindowTokens: number | null;
+  /** Advertised reasoning_effort levels (e.g. off, low, high, xhigh); empty
+   * when the model does not support selectable reasoning effort. */
+  public readonly reasoningEfforts: readonly string[];
+  /** Advertised default reasoning effort when `reasoningEfforts` is non-empty. */
+  public readonly defaultReasoningEffort: string | null;
 
   public constructor(init: {
     id: string;
@@ -22,6 +27,8 @@ export class ModelCatalogEntry {
     supportsToolCalls?: boolean;
     generatesImages?: boolean;
     contextWindowTokens?: number | null;
+    reasoningEfforts?: readonly string[];
+    defaultReasoningEffort?: string | null;
   }) {
     this.id = init.id;
     this.inputModalities = init.inputModalities;
@@ -30,6 +37,14 @@ export class ModelCatalogEntry {
     this.generatesImages = init.generatesImages === true;
     const configuredContextWindow: number | null | undefined = init.contextWindowTokens;
     this.contextWindowTokens = configuredContextWindow != null ? configuredContextWindow : null;
+    this.reasoningEfforts = init.reasoningEfforts != null ? [...init.reasoningEfforts] : [];
+    const configuredDefaultEffort = init.defaultReasoningEffort ?? null;
+    this.defaultReasoningEffort =
+      this.reasoningEfforts.length > 0
+        ? configuredDefaultEffort !== null && this.reasoningEfforts.includes(configuredDefaultEffort)
+          ? configuredDefaultEffort
+          : this.reasoningEfforts[0] ?? null
+        : null;
   }
 
   /** Whether the model can be sent an image in a chat request. */
@@ -64,6 +79,25 @@ export class ModelCatalogEntry {
     const rawContextWindow = record["context_window"];
     const contextWindowTokens =
       typeof rawContextWindow === "number" && Number.isInteger(rawContextWindow) && rawContextWindow > 0 ? rawContextWindow : null;
-    return new ModelCatalogEntry({ id: record["id"], inputModalities, supportedEndpoints, supportsToolCalls, generatesImages, contextWindowTokens });
+    const reasoningEfforts = Array.isArray(record["reasoning_efforts"])
+      ? record["reasoning_efforts"]
+          .filter((effort): effort is string => typeof effort === "string" && effort.trim().length > 0)
+          .map((effort) => effort.trim())
+      : [];
+    const rawDefaultEffort = record["default_reasoning_effort"];
+    const defaultReasoningEffort =
+      typeof rawDefaultEffort === "string" && reasoningEfforts.includes(rawDefaultEffort.trim())
+        ? rawDefaultEffort.trim()
+        : reasoningEfforts[0] ?? null;
+    return new ModelCatalogEntry({
+      id: record["id"],
+      inputModalities,
+      supportedEndpoints,
+      supportsToolCalls,
+      generatesImages,
+      contextWindowTokens,
+      reasoningEfforts,
+      defaultReasoningEffort,
+    });
   }
 }

@@ -39,4 +39,7 @@ export interface ChatCompletionRequestBody {
   /** Left out for ordinary conversations, so the temperature the person set
    * for the model applies; sent only by a turn that needs its own. */
   temperature?: number;
+  /** Sent only for models that advertise `reasoning_efforts` (e.g. off, low,
+   * high, xhigh); omitted for models without effort levels. */
+  reasoning_effort?: string;
 }

@@ -89,6 +89,8 @@ const visionChatModel = {
   input_modalities: ["text", "image"],
   supported_endpoints: ["/v1/chat/completions"],
   supports_tool_calls: true,
+  reasoning_efforts: ["off", "low", "high", "xhigh"],
+  default_reasoning_effort: "high",
 };
 
 const PREVIEW_SAMPLE_DOCUMENT = {
@@ -252,8 +254,16 @@ function streamChatCompletion(requestBody, response) {
     return;
   }
   const attachmentSummary = imageCount > 0 ? ` (with ${imageCount} attached image${imageCount === 1 ? "" : "s"})` : "";
+  const tuningParts = [];
+  if (typeof requestBody?.reasoning_effort === "string") {
+    tuningParts.push(`reasoning=${requestBody.reasoning_effort}`);
+  }
+  if (typeof requestBody?.temperature === "number") {
+    tuningParts.push(`temp=${requestBody.temperature.toFixed(2)}`);
+  }
+  const tuningSummary = tuningParts.length > 0 ? ` [${tuningParts.join(", ")}]` : "";
   const replyWords = (
-    `You asked${attachmentSummary}: "${userText}". Here is the prologue's answer, streamed word by word: ` +
+    `You asked${attachmentSummary}${tuningSummary}: "${userText}". Here is the prologue's answer, streamed word by word: ` +
     "Two households, both alike in dignity, in fair Verona, where we lay our scene. " +
     "The stream you are watching arrived over server-sent events, one token at a time."
   ).split(/(?<=\s)/);
