@@ -65,6 +65,35 @@ test("should_classify_supported_and_unsupported_files_and_downscale_large_images
     assert.equal(prepared.mimeType, "image/jpeg");
     assert.equal(prepared.base64, "AA==");
   }
+
+  // Edge: images picked from macOS WKWebView with an empty File.type infer MIME from filename.
+  let observedDataURLPrefix = "";
+  const preparedEmptyMimePng = await prepareImageAttachment(makeTestFile("capture.png", "", TINY_PNG_BYTES), async (dataURL) => {
+    observedDataURLPrefix = dataURL.slice(0, 22);
+    return {
+      width: 64,
+      height: 64,
+      drawToDataURL: () => "data:image/png;base64,AA==",
+    };
+  });
+  assert.equal(observedDataURLPrefix, "data:image/png;base64,");
+  assert.equal(preparedEmptyMimePng.kind, "image");
+  if (preparedEmptyMimePng.kind === "image") {
+    assert.equal(preparedEmptyMimePng.mimeType, "image/png");
+  }
+
+  // Positive: macOS/iOS HEIC photos are accepted and transcoded to JPEG.
+  assert.deepEqual(classifyAttachmentFile({ name: "IMG_1024.HEIC", type: "", size: 4096 }), { ok: true, kind: "image" });
+  const preparedHeic = await prepareImageAttachment(makeTestFile("IMG_1024.HEIC", "", TINY_PNG_BYTES), async () => ({
+    width: 800,
+    height: 600,
+    drawToDataURL: (_width, _height, mimeType) => `data:${mimeType};base64,BB==`,
+  }));
+  assert.equal(preparedHeic.kind, "image");
+  if (preparedHeic.kind === "image") {
+    assert.equal(preparedHeic.mimeType, "image/jpeg");
+    assert.equal(preparedHeic.base64, "BB==");
+  }
 });
 
 test("should_refuse_image_on_text_only_model_switch_to_vision_send_image_url_and_reload", async () => {
