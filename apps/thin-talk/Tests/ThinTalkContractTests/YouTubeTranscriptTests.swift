@@ -82,11 +82,15 @@ final class YouTubeTranscriptTests: XCTestCase {
     let full = YouTubeTranscript.formatTranscript(videoID: "RsK_2eLVZH8", metadata: metadata, track: track, cues: jsonCues, includeTimestamps: true, offsetCharacters: 0, maxCharacters: 1_000)
     XCTAssertTrue(full.contains("Title: Demo"))
     XCTAssertTrue(full.contains("Duration: 13:03"))
+    XCTAssertTrue(full.contains("Status: COMPLETE (all"))
     XCTAssertTrue(full.contains("[0:01] Hello world\n[1:05] Second & final"))
 
     let page1 = YouTubeTranscript.formatTranscript(videoID: "RsK_2eLVZH8", metadata: metadata, track: track, cues: jsonCues, includeTimestamps: false, offsetCharacters: 0, maxCharacters: 12)
+    XCTAssertTrue(page1.contains("Status: INCOMPLETE (characters 0-12 of"))
     XCTAssertTrue(page1.contains("offset_characters=12"))
+    XCTAssertTrue(page1.contains("Do NOT summarize only this portion."))
     let page2 = YouTubeTranscript.formatTranscript(videoID: "RsK_2eLVZH8", metadata: metadata, track: track, cues: jsonCues, includeTimestamps: false, offsetCharacters: 12, maxCharacters: 100)
+    XCTAssertTrue(page2.contains("Status: COMPLETE (final part"))
     XCTAssertTrue(page2.contains("Second & final"))
     XCTAssertFalse(page2.contains("offset_characters="))
   }
@@ -125,6 +129,10 @@ final class YouTubeTranscriptTests: XCTestCase {
     XCTAssertTrue(request.includeTimestamps)
     XCTAssertEqual(request.offsetCharacters, 0)
     XCTAssertEqual(request.maxCharacters, YouTubeTranscriptRequest.maxMaxCharacters)
+    XCTAssertEqual(YouTubeTranscriptRequest.defaultMaxCharacters, 100_000)
+    XCTAssertEqual(YouTubeTranscriptRequest.maxMaxCharacters, 120_000)
+    let defaultRequest = try YouTubeTranscriptRequest(arguments: ["url_or_id": "RsK_2eLVZH8"])
+    XCTAssertEqual(defaultRequest.maxCharacters, 100_000)
     XCTAssertThrowsError(try YouTubeTranscriptRequest(arguments: ["url_or_id": "not a video!"]))
     XCTAssertThrowsError(try YouTubeTranscriptRequest(arguments: ["url_or_id": "https://example.com/watch?v=RsK_2eLVZH8"]))
   }

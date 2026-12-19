@@ -34,9 +34,9 @@ test("should_classify_supported_and_unsupported_files_and_downscale_large_images
   assert.equal(hugeImage.ok, false);
   assert.match(hugeImage.ok ? "" : hugeImage.reason, /larger than 10 MB/);
 
-  const hugeText = classifyAttachmentFile({ name: "dump.log", type: "text/plain", size: 800 * 1024 });
+  const hugeText = classifyAttachmentFile({ name: "dump.log", type: "text/plain", size: 12 * 1024 * 1024 });
   assert.equal(hugeText.ok, false);
-  assert.match(hugeText.ok ? "" : hugeText.reason, /larger than 512 KB/);
+  assert.match(hugeText.ok ? "" : hugeText.reason, /larger than 10 MB/);
 
   // Edge: path traversal is stripped from work-folder attachment names.
   assert.equal(sanitizeAttachmentWorkFolderPath("../../etc/passwd.txt"), "attachments/passwd.txt");
@@ -227,5 +227,58 @@ test("should_attach_a_pdf_with_the_paperclip_by_extracting_its_words_and_explain
   assert.match(chatRequest?.body ?? "", /<attached_file name=\\"paper.pdf\\">/);
   assert.match(chatRequest?.body ?? "", /stream cold experts from SSD/);
   const writes = journey.host.receivedRequests.filter((request) => request.op === "useWorkFolderTool");
-  assert.equal(writes.length, 0, "an extracted document is never written over as plain text");
+  assert.equal(writes.length, 0, "a short extracted document travels inline without cluttering the work folder");
+});
+
+test("should_save_full_extracted_text_for_a_long_pdf_and_instruct_the_model_to_read_the_rest", async () => {
+  const journey = bootJourney(undefined, {
+    models: [{ id: "tool-model", supports_tool_calls: true, supported_endpoints: ["/v1/chat/completions"] }],
+  });
+  journey.host.workFolderWriteOutcome = "done";
+  await waitUntilReady();
+
+  const fullBookText = Array.from({ length: 2_000 }, (_unused, lineIndex) => `Chapter line ${lineIndex + 1} with detailed narrative content.`).join("\n");
+  journey.host.extractedDocumentAnswer = { outcome: "done", text: fullBookText };
+  const fileInput = document.querySelector<HTMLInputElement>('[data-testid="composer-file-input"]')!;
+  Object.defineProperty(fileInput, "files", { value: [makeTestFile("roswell.pdf", "application/pdf", "%PDF-1.7")], configurable: true });
+  fileInput.dispatchEvent(new window.Event("change", { bubbles: true }));
+  await waitFor(() => document.querySelectorAll('[data-testid="composer-attachment-chip"]').length === 1, "long pdf chip attached");
+
+  const composerField = document.querySelector<HTMLTextAreaElement>("#composer-input")!;
+  composerField.value = "Summarise this book";
+  composerField.dispatchEvent(new window.Event("input", { bubbles: true }));
+  document.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')?.click();
+  await waitFor(() => document.querySelectorAll("#transcript article.message").length === 2, "turn with long pdf finished");
+
+  const writeRequests = journey.host.receivedRequests.filter(
+    (request) => request.op === "useWorkFolderTool" && (request.payload as Record<string, unknown>)["toolName"] === "write",
+  );
+  assert.equal(writeRequests.length, 1, "a long PDF persists its complete extracted text to the work folder");
+  const writeArguments = (writeRequests[0]?.payload as Record<string, unknown>)["arguments"] as Record<string, unknown>;
+  assert.equal(writeArguments["path"], "attachments/roswell.pdf.txt");
+  assert.equal(writeArguments["content"], fullBookText, "100% of extracted text is preserved on disk");
+
+  const chatRequest = journey.daemon.requests.find((request) => request.url.endsWith("/v1/chat/completions"));
+  assert.match(chatRequest?.body ?? "", /INCOMPLETE FILE: Only lines 1-\d+ of 2000/);
+  assert.match(chatRequest?.body ?? "", /read\(path=\\"attachments\/roswell\.pdf\.txt\\", offset=\d+\)/);
+  assert.match(chatRequest?.body ?? "", /until you reach line 2000 BEFORE summarizing/);
+});
+
+test("should_warn_in_the_composer_when_a_long_file_is_attached_without_tools", async () => {
+  const journey = bootJourney(undefined, {
+    models: [{ id: "plain-model", supports_tool_calls: false, supported_endpoints: ["/v1/chat/completions"] }],
+  });
+  await waitUntilReady();
+
+  const fullBookText = "Line of text for a long book.\n".repeat(3_000);
+  journey.host.extractedDocumentAnswer = { outcome: "done", text: fullBookText };
+  const fileInput = document.querySelector<HTMLInputElement>('[data-testid="composer-file-input"]')!;
+  Object.defineProperty(fileInput, "files", { value: [makeTestFile("book.pdf", "application/pdf", "%PDF-1.7")], configurable: true });
+  fileInput.dispatchEvent(new window.Event("change", { bubbles: true }));
+
+  await waitFor(() => document.querySelectorAll('[data-testid="composer-attachment-chip"]').length === 1, "chip attached");
+  assert.match(
+    document.querySelector('[data-testid="attachment-notice"]')?.textContent ?? "",
+    /too long for one message — choose a model with Tools so Astro can read all of it/,
+  );
 });

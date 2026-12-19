@@ -46,19 +46,20 @@ export async function executeWithinLimits(
       rejectWhenAborted(toolSignal, tool.label, timeoutSignal, watcherCleanup.signal),
     ]);
     const toolOutput: ToolOutput = typeof toolResult === "string" ? { text: toolResult } : toolResult;
-    return { ...toolOutput, text: capToolResult(toolOutput.text) };
+    const maxResultCharacters = tool.maxResultCharacters ?? MAXIMUM_TOOL_RESULT_CHARACTERS;
+    return { ...toolOutput, text: capToolResult(toolOutput.text, maxResultCharacters) };
   } finally {
     watcherCleanup.abort();
   }
 }
 
 /** Cuts a result to the cap and says so, so the model knows it saw a part. */
-export function capToolResult(resultText: string): string {
-  if (resultText.length <= MAXIMUM_TOOL_RESULT_CHARACTERS) {
+export function capToolResult(resultText: string, maxCharacters: number = MAXIMUM_TOOL_RESULT_CHARACTERS): string {
+  if (resultText.length <= maxCharacters) {
     return resultText;
   }
-  const omittedCharacterCount = resultText.length - MAXIMUM_TOOL_RESULT_CHARACTERS;
-  return `${resultText.slice(0, MAXIMUM_TOOL_RESULT_CHARACTERS)}\n[result cut: ${omittedCharacterCount} more characters not shown]`;
+  const omittedCharacterCount = resultText.length - maxCharacters;
+  return `${resultText.slice(0, maxCharacters)}\n[result cut: ${omittedCharacterCount} more characters not shown]`;
 }
 
 /** A tool that ignores its signal must still not hold the turn open, so the

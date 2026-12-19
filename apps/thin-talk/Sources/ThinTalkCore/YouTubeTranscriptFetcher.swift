@@ -1,5 +1,55 @@
 import Foundation
 
+/// Cached caption cues for one video and language so paginated follow-up calls
+/// (`offset_characters > 0`) return immediately without re-hitting YouTube or
+/// risking HTTP 429 rate limits mid-read.
+private final class YouTubeTranscriptCache: @unchecked Sendable {
+  struct Entry {
+    let metadata: YouTubePlayerMetadata
+    let track: YouTubeCaptionTrack
+    let cues: [YouTubeCaptionCue]
+    let storedAt: Date
+  }
+
+  static let shared = YouTubeTranscriptCache()
+  private static let timeToLiveSeconds: TimeInterval = 10 * 60
+  private static let maximumEntries = 16
+
+  private let lock = NSLock()
+  private var entriesByKey: [String: Entry] = [:]
+  private var keyOrder: [String] = []
+
+  func lookup(videoID: String, preferredLanguage: String?) -> Entry? {
+    let key = cacheKey(videoID: videoID, preferredLanguage: preferredLanguage)
+    lock.lock()
+    defer { lock.unlock() }
+    guard let entry = entriesByKey[key] else { return nil }
+    if Date().timeIntervalSince(entry.storedAt) > Self.timeToLiveSeconds {
+      entriesByKey.removeValue(forKey: key)
+      keyOrder.removeAll { $0 == key }
+      return nil
+    }
+    return entry
+  }
+
+  func store(_ entry: Entry, videoID: String, preferredLanguage: String?) {
+    let key = cacheKey(videoID: videoID, preferredLanguage: preferredLanguage)
+    lock.lock()
+    defer { lock.unlock() }
+    entriesByKey[key] = entry
+    keyOrder.removeAll { $0 == key }
+    keyOrder.append(key)
+    while keyOrder.count > Self.maximumEntries {
+      let oldestKey = keyOrder.removeFirst()
+      entriesByKey.removeValue(forKey: oldestKey)
+    }
+  }
+
+  private func cacheKey(videoID: String, preferredLanguage: String?) -> String {
+    "\(videoID)|\(preferredLanguage?.lowercased() ?? "")"
+  }
+}
+
 /// Downloads a YouTube video's public caption track using only Foundation's
 /// `URLSession` (no external CLIs, Python, or third-party packages).
 ///
@@ -42,6 +92,16 @@ public struct YouTubeTranscriptFetcher: Sendable {
 
   /// Fetches and formats the transcript described by `request`.
   public func fetchTranscript(for request: YouTubeTranscriptRequest) async throws -> String {
+    if let cached = YouTubeTranscriptCache.shared.lookup(videoID: request.videoID, preferredLanguage: request.preferredLanguage) {
+      return YouTubeTranscript.formatTranscript(
+        videoID: request.videoID,
+        metadata: cached.metadata,
+        track: cached.track,
+        cues: cached.cues,
+        includeTimestamps: request.includeTimestamps,
+        offsetCharacters: request.offsetCharacters,
+        maxCharacters: request.maxCharacters)
+    }
     var lastError: Error = YouTubeTranscriptError("Could not load captions for this video.")
     for profile in Self.clientProfiles {
       do {
@@ -73,6 +133,10 @@ public struct YouTubeTranscriptFetcher: Sendable {
     guard !cues.isEmpty else {
       return nil
     }
+    YouTubeTranscriptCache.shared.store(
+      YouTubeTranscriptCache.Entry(metadata: metadata, track: track, cues: cues, storedAt: Date()),
+      videoID: request.videoID,
+      preferredLanguage: request.preferredLanguage)
     return YouTubeTranscript.formatTranscript(
       videoID: request.videoID,
       metadata: metadata,

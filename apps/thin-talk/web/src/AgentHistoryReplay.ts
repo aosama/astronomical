@@ -12,8 +12,9 @@ import { ToolStep, ToolStepState, UNFINISHED_TOOL_CALL_RESULT } from "./ToolStep
 export function userMessageContentForModel(
   userMessage: ChatMessage,
   recalledImagesByName: ReadonlyMap<string, ImageForModel>,
+  offersFileTools: boolean = true,
 ): string | (TextContent | ImageContent)[] {
-  const fileContext = formatFileAttachmentPromptContext(userMessage.attachments);
+  const fileContext = formatFileAttachmentPromptContext(userMessage.attachments, { offersFileTools });
   const fullText = [userMessage.content, fileContext].filter((part) => part.length > 0).join("\n\n");
   const attachedImages: ImageContent[] = [];
   for (const attachment of userMessage.attachments) {
@@ -47,13 +48,14 @@ export function agentHistory(
   model: Model<Api>,
   replaysToolSteps: boolean,
   recalledImagesByName: ReadonlyMap<string, ImageForModel> = new Map(),
+  offersFileTools: boolean = replaysToolSteps,
 ): AgentMessage[] {
   const history: AgentMessage[] = [];
   for (const earlierMessage of earlierMessages) {
     if (earlierMessage.role === ChatRole.USER) {
       history.push({
         role: "user",
-        content: userMessageContentForModel(earlierMessage, recalledImagesByName),
+        content: userMessageContentForModel(earlierMessage, recalledImagesByName, offersFileTools),
         timestamp: Date.now(),
       });
       continue;

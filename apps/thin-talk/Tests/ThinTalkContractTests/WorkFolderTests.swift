@@ -127,17 +127,21 @@ final class WorkFolderFileToolsTests: XCTestCase {
     _ = try fileTools.write((1...10).map { "line \($0)" }.joined(separator: "\n"), to: place("long.txt"))
     XCTAssertEqual(
       try fileTools.read(place("long.txt"), startingAtLine: 3, lineLimit: 2),
-      .text("line 3\nline 4\n\n[Showing lines 3-4 of 10. Use offset=5 to continue.]"))
+      .text("line 3\nline 4\n\n[Showing lines 3-4 of 10 (40%). 6 lines remain — call read with offset=5 to continue until line 10.]"))
     XCTAssertEqual(try fileTools.read(place("long.txt"), startingAtLine: 9, lineLimit: 5), .text("line 9\nline 10"))
     XCTAssertEqual(try fileTools.read(place("long.txt"), startingAtLine: 40, lineLimit: nil), .text("The file has 10 lines; line 40 is past its end."))
   }
 
   func test_should_cut_a_read_at_the_byte_limit_between_lines() throws {
     let hundredByteLine = String(repeating: "x", count: 99)
-    _ = try fileTools.write(Array(repeating: hundredByteLine, count: 400).joined(separator: "\n"), to: place("wide.txt"))
+    _ = try fileTools.write(Array(repeating: hundredByteLine, count: 800).joined(separator: "\n"), to: place("wide.txt"))
     guard case .text(let returnedText) = try fileTools.read(place("wide.txt"), startingAtLine: nil, lineLimit: nil) else { return XCTFail("not text") }
-    XCTAssertTrue(returnedText.contains("[Showing lines 1-153 of 400. Use offset=154 to continue.]"))
-    XCTAssertLessThanOrEqual(returnedText.utf8.count, WorkFolderFileTools.maximumReturnedBytes + 100)
+    let expectedLineCount = WorkFolderFileTools.maximumReturnedBytes / 100
+    XCTAssertTrue(
+      returnedText.contains("[Showing lines 1-\(expectedLineCount) of 800"),
+      String(returnedText.suffix(180)))
+    XCTAssertTrue(returnedText.contains("offset=\(expectedLineCount + 1) to continue until line 800.]"))
+    XCTAssertLessThanOrEqual(returnedText.utf8.count, WorkFolderFileTools.maximumReturnedBytes + 200)
   }
 
   func test_should_hand_back_a_picture_as_a_picture_and_a_document_as_its_text() throws {
@@ -163,16 +167,16 @@ final class WorkFolderFileToolsTests: XCTestCase {
     for strangeLimit in [0, -3] {
       XCTAssertEqual(
         try fileTools.read(place("two.txt"), startingAtLine: 1, lineLimit: strangeLimit),
-        .text("first\n\n[Showing lines 1-1 of 3. Use offset=2 to continue.]"))
+        .text("first\n\n[Showing lines 1-1 of 3 (33%). 2 lines remain — call read with offset=2 to continue until line 3.]"))
     }
   }
 
   func test_should_show_the_start_of_one_very_long_line_without_breaking_a_character() throws {
-    _ = try fileTools.write(String(repeating: "é", count: 20_000) + "\nnext", to: place("minified.js"))
+    _ = try fileTools.write(String(repeating: "é", count: 40_000) + "\nnext", to: place("minified.js"))
     guard case .text(let returnedText) = try fileTools.read(place("minified.js"), startingAtLine: nil, lineLimit: nil) else {
       return XCTFail("not text")
     }
-    XCTAssertTrue(returnedText.contains("Line 1 is longer than 15 KB"), String(returnedText.suffix(160)))
+    XCTAssertTrue(returnedText.contains("Line 1 is longer than 60 KB"), String(returnedText.suffix(160)))
     XCTAssertTrue(returnedText.contains("The next line is 2."))
     XCTAssertFalse(returnedText.contains("\u{FFFD}"), "no character was cut in two")
   }

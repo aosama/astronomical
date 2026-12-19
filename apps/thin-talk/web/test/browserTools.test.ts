@@ -30,6 +30,7 @@ test("should_expose_six_sequential_browser_tools_and_forward_arguments", async (
     ["browser_open", "browser_read", "browser_click", "browser_type", "browser_scroll", "browser_back"],
   );
   assert.equal(tools.every((tool) => tool.needsUserAttention === true), true);
+  assert.equal(tools.find((tool) => tool.name === "browser_read")?.maxResultCharacters, 28 * 1024);
 
   const openTool = tools[0]!;
   const output = await openTool.execute({ url: "https://example.com" }, new AbortController().signal, CONTEXT);
@@ -99,13 +100,22 @@ test("should_forward_youtube_transcript_tool_arguments_and_handle_errors", async
 
   const tool = new YouTubeTranscriptTool(bridge);
   assert.equal(tool.name, YOUTUBE_TRANSCRIPT_TOOL_NAME);
+  assert.equal(tool.maxResultCharacters, 140_000);
   const ok = await tool.execute({ url_or_id: "https://youtu.be/RsK_2eLVZH8", language: "en" }, new AbortController().signal, CONTEXT);
   assert.equal(ok, "Title: Demo\n\nHello world");
   assert.deepEqual(calls[0], { url_or_id: "https://youtu.be/RsK_2eLVZH8", language: "en" });
+
+  // Scales default chunk budget to smaller model context windows, caps at 100k, and preserves explicit max_characters.
+  await tool.execute({ url_or_id: "RsK_2eLVZH8" }, new AbortController().signal, { ...CONTEXT, contextWindowTokens: 16_384 });
+  assert.equal(calls[1]?.["max_characters"], 26_214);
+  await tool.execute({ url_or_id: "RsK_2eLVZH8" }, new AbortController().signal, { ...CONTEXT, contextWindowTokens: 262_144 });
+  assert.equal(calls[2]?.["max_characters"], 100_000);
+  await tool.execute({ url_or_id: "RsK_2eLVZH8", max_characters: 50_000 }, new AbortController().signal, { ...CONTEXT, contextWindowTokens: 16_384 });
+  assert.equal(calls[3]?.["max_characters"], 50_000);
 
   const bad = await tool.execute({ url_or_id: "bad" }, new AbortController().signal, CONTEXT);
   assert.deepEqual(bad, { text: "Invalid video ID", ranUnsuccessfully: true });
 
   assert.doesNotMatch(astroInstructions(["get_current_time"]), new RegExp(YOUTUBE_TRANSCRIPT_TOOL_NAME));
-  assert.match(astroInstructions([YOUTUBE_TRANSCRIPT_TOOL_NAME]), new RegExp(YOUTUBE_TRANSCRIPT_TOOL_NAME));
+  assert.match(astroInstructions([YOUTUBE_TRANSCRIPT_TOOL_NAME]), /Status is INCOMPLETE.*until Status is COMPLETE/s);
 });

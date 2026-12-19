@@ -47,7 +47,7 @@ public enum DocumentTextExtraction {
       try FileManager.default.createDirectory(at: scratchFolder, withIntermediateDirectories: true)
       let documentURL = scratchFolder.appendingPathComponent(fileName)
       try documentBytes.write(to: documentURL)
-      guard let documentText = DocumentTextReader.text(of: documentURL) else {
+      guard let documentText = DocumentTextReader.text(of: documentURL, useCache: false) else {
         return .failed(reason: "“\(fileName)” has no readable text. A scanned document with no text layer cannot be read.")
       }
       return .text(documentText)

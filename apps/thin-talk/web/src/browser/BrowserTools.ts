@@ -5,6 +5,9 @@ import { errorForUnfinishedToolUse } from "../roles/HostAnswer";
 export const BROWSER_OPEN_TOOL_NAME = "browser_open";
 
 const BROWSER_TOOL_TIMEOUT_MILLISECONDS = 10 * 60_000;
+/** Must exceed BrowserToolRequest.maxReadMaxCharacters (24,000) plus page
+ * metadata so ToolLimits never silently chops browser_read output at 16 KB. */
+const BROWSER_READ_MAX_RESULT_CHARACTERS = 28 * 1024;
 
 interface BrowserToolDefinition {
   readonly name: string;
@@ -88,6 +91,7 @@ class EmbeddedBrowserTool implements ConversationTool {
   public readonly description: string;
   public readonly parameters: ToolParametersSchema;
   public readonly timeoutMilliseconds = BROWSER_TOOL_TIMEOUT_MILLISECONDS;
+  public readonly maxResultCharacters: number | undefined;
   /** Browser calls run sequentially so actions do not race on one page. */
   public readonly needsUserAttention = true;
   private readonly bridge: SessionBridge;
@@ -97,6 +101,7 @@ class EmbeddedBrowserTool implements ConversationTool {
     this.label = definition.label;
     this.description = definition.description;
     this.parameters = definition.parameters;
+    this.maxResultCharacters = definition.name === "browser_read" ? BROWSER_READ_MAX_RESULT_CHARACTERS : undefined;
     this.bridge = bridge;
   }
 

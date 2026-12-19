@@ -22,10 +22,11 @@ public enum WorkFolderReadResult: Equatable, Sendable {
 /// already settled by `WorkFolder` and approved by the policy, and do only
 /// the work, so each can be tested on a temporary folder.
 public struct WorkFolderFileTools: @unchecked Sendable {
-  /// The most text one call returns. A model's context is small and shared
-  /// with the conversation, so a long file is read in parts.
-  public static let maximumReturnedLines = 2000
-  public static let maximumReturnedBytes = 15 * 1024
+  /// The most text one call returns. Large enough (60 KB) that a full book or
+  /// long report finishes in a handful of read calls instead of exhausting the
+  /// turn's tool-round limit, while still fitting comfortably in context.
+  public static let maximumReturnedLines = 4000
+  public static let maximumReturnedBytes = 60 * 1024
   public static let maximumListedEntries = 500
   public static let maximumMatches = 100
   /// A match line longer than this is cut; minified files otherwise fill
@@ -116,12 +117,15 @@ public struct WorkFolderFileTools: @unchecked Sendable {
       // Only one line is returned when it alone is too long (minified code,
       // one-line data). Its start is shown, and the note says so, since the
       // rest of that line cannot be reached by line number.
+      let limitKilobytes = maximumReturnedBytes / 1024
       return prefix(of: returnedText, fittingIn: maximumReturnedBytes)
-        + "\n\n[Line \(firstLineIndex + 1) is longer than 15 KB; this is its beginning. Use bash, for example cut or grep, to see the rest of it."
+        + "\n\n[Line \(firstLineIndex + 1) is longer than \(limitKilobytes) KB; this is its beginning. Use bash, for example cut or grep, to see the rest of it."
         + (lastLineNumber < allLines.count ? " The next line is \(lastLineNumber + 1).]" : "]")
     }
     if lastLineNumber < allLines.count {
-      returnedText += "\n\n[Showing lines \(firstLineIndex + 1)-\(lastLineNumber) of \(allLines.count). Use offset=\(lastLineNumber + 1) to continue.]"
+      let remainingLines = allLines.count - lastLineNumber
+      let percentRead = max(1, min(99, (lastLineNumber * 100) / allLines.count))
+      returnedText += "\n\n[Showing lines \(firstLineIndex + 1)-\(lastLineNumber) of \(allLines.count) (\(percentRead)%). \(remainingLines) lines remain — call read with offset=\(lastLineNumber + 1) to continue until line \(allLines.count).]"
     }
     return returnedText
   }

@@ -52,9 +52,12 @@ export class HandedOverFileAttacher {
       kind: "file",
       label: content.fileName,
       workFolderPath: null,
+      handedOverPath: chosenPath,
       textContent: content.text,
       byteCount: content.text.length,
       isTextTruncated: content.isTruncated,
+      inlineLineCount: content.inlineLineCount,
+      totalLineCount: content.totalLineCount,
     });
   }
 
