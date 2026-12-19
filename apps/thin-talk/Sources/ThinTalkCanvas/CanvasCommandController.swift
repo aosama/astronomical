@@ -6,7 +6,6 @@ public struct ConversationCommandAvailability: Decodable, Equatable, Sendable {
   public let isStreaming: Bool
   public let hasLastAnswer: Bool
   public let canSpeakLastAnswer: Bool
-  public let canRegenerateLastAnswer: Bool
   public let canEditLastMessage: Bool
   public let hasActiveConversation: Bool
 
@@ -14,14 +13,12 @@ public struct ConversationCommandAvailability: Decodable, Equatable, Sendable {
     isStreaming: Bool = false,
     hasLastAnswer: Bool = false,
     canSpeakLastAnswer: Bool = false,
-    canRegenerateLastAnswer: Bool = false,
     canEditLastMessage: Bool = false,
     hasActiveConversation: Bool = false
   ) {
     self.isStreaming = isStreaming
     self.hasLastAnswer = hasLastAnswer
     self.canSpeakLastAnswer = canSpeakLastAnswer
-    self.canRegenerateLastAnswer = canRegenerateLastAnswer
     self.canEditLastMessage = canEditLastMessage
     self.hasActiveConversation = hasActiveConversation
   }

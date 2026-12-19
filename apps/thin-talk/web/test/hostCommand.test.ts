@@ -33,7 +33,6 @@ function recordingHandlers(calledCommands: string[]): HostCommandHandlers {
     speakLastAnswer: () => calledCommands.push("speakLastAnswer"),
     searchConversations: () => calledCommands.push("searchConversations"),
     editLastMessage: () => calledCommands.push("editLastMessage"),
-    regenerateLastAnswer: () => calledCommands.push("regenerateLastAnswer"),
     setTitlebarInset: (titlebarInsetPixels) => calledCommands.push(`setTitlebarInset:${titlebarInsetPixels}`),
   };
 }

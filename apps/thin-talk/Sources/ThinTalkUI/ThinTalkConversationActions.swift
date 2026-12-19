@@ -40,8 +40,6 @@ public final class ThinTalkConversationActions: NSObject, NSMenuItemValidation {
       return availability.hasLastAnswer
     case #selector(speakLastAnswer(_:)):
       return availability.canSpeakLastAnswer
-    case #selector(regenerateLastAnswer(_:)):
-      return availability.canRegenerateLastAnswer
     case #selector(editLastMessage(_:)):
       return availability.canEditLastMessage
     case #selector(exportConversation(_:)), #selector(deleteConversation(_:)):
@@ -70,11 +68,6 @@ public final class ThinTalkConversationActions: NSObject, NSMenuItemValidation {
   /// Conversation ▸ Speak Last Answer (⌥⌘S): speaks or toggles the latest answer.
   @objc public func speakLastAnswer(_ sender: Any?) {
     commandController.run(.speakLastAnswer)
-  }
-
-  /// Conversation ▸ Regenerate Last Answer (⌘R): regenerates the latest answer.
-  @objc public func regenerateLastAnswer(_ sender: Any?) {
-    commandController.run(.regenerateLastAnswer)
   }
 
   /// Conversation ▸ Edit Last Message (⌘↑): opens inline editing on the latest user message.

@@ -17,8 +17,8 @@ import { CanvasDocument } from "./documents/CanvasDocument";
  * version 1 and 2 files have none and load unchanged. Version 4 adds
  * `segments` to assistant messages (the turn's output in the order it
  * happened); earlier files have none and draw in the old order. Version 5 adds
- * optional `alternates` and `activeAlternateIndex` on regenerated or edited
- * messages; earlier files have none and load unchanged, and older builds still
+ * optional `alternates` and `activeAlternateIndex` on edited (or previously
+ * branched) messages; earlier files have none and load unchanged, and older builds still
  * read the active top-level `messages`. Version 6 adds optional `attachments`
  * (images and work-folder files) on user messages and optional per-conversation
  * tuning fields (`customInstructions`, `temperature`, `reasoningEffort`). */

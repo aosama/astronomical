@@ -58,32 +58,6 @@ function snapshotAndOpenNewBranch(messages: readonly ChatMessage[], headIndex: n
   return { alternates: [savedSlice, []], activeAlternateIndex: 1 };
 }
 
-/** Prepares the message list for regenerating the latest assistant answer:
- * archives that answer (and anything trailing it) into an alternate slot and
- * returns the truncated prefix plus the branch state for the new answer. */
-export function prepareRegenerateBranch(
-  messages: readonly ChatMessage[],
-): { prefix: ChatMessage[]; branchState: BranchSlotState } | null {
-  let latestAssistantIndex = -1;
-  for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
-    if (messages[messageIndex]?.role === ChatRole.ASSISTANT) {
-      latestAssistantIndex = messageIndex;
-      break;
-    }
-  }
-  if (latestAssistantIndex <= 0) {
-    return null;
-  }
-  const hasPrecedingUserMessage = messages
-    .slice(0, latestAssistantIndex)
-    .some((message) => message.role === ChatRole.USER && message.state === ChatMessageState.COMPLETE);
-  if (!hasPrecedingUserMessage) {
-    return null;
-  }
-  const branchState = snapshotAndOpenNewBranch(messages, latestAssistantIndex);
-  return { prefix: messages.slice(0, latestAssistantIndex), branchState };
-}
-
 /** Prepares the message list for editing a user message: archives the old user
  * message and its full trailing conversation into an alternate slot, and puts
  * the edited user message in its place ready to stream a fresh branch. */
@@ -156,9 +130,9 @@ export function switchMessageBranch(
   return [...messages.slice(0, targetIndex), restoredHead, ...nextSlice.slice(1)];
 }
 
-/** Restores the previous alternate when a regenerated assistant turn fails or
- * stops before producing any output, so a failed attempt never leaves an empty
- * ghost branch or discards the previous answer. */
+/** Restores the previous alternate when an empty branched assistant turn fails
+ * or stops before producing any output, so a failed attempt never leaves an
+ * empty ghost branch or discards an archived branch saved by earlier builds. */
 export function restoreEmptyAlternateBranch(
   messages: readonly ChatMessage[],
   emptyMessageIndex: number,

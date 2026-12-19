@@ -35,8 +35,7 @@ export const EXPORT_ANSWER_ACTION = "export-answer";
 export const SPEAK_ANSWER_ACTION = "speak-answer";
 /** The `data-action` of a clickable canvas-document card inside an answer. */
 export const OPEN_DOCUMENT_ACTION = "open-document";
-/** The `data-action`s for regenerating an answer, editing a user message, and switching saved branches. */
-export const REGENERATE_ANSWER_ACTION = "regenerate-answer";
+/** The `data-action`s for editing a user message and switching saved branches. */
 export const EDIT_MESSAGE_ACTION = "edit-message";
 export const BRANCH_PREV_ACTION = "branch-prev";
 export const BRANCH_NEXT_ACTION = "branch-next";
@@ -382,10 +381,6 @@ export class Renderer {
       message.role === ChatRole.ASSISTANT
         ? `<button type="button" class="message__action" data-testid="action-export" data-action="${EXPORT_ANSWER_ACTION}">Export…</button>`
         : "";
-    const regenerateButton =
-      message.role === ChatRole.ASSISTANT && message.canRegenerate
-        ? `<button type="button" class="message__action" data-testid="action-regenerate" data-action="${REGENERATE_ANSWER_ACTION}">Regenerate</button>`
-        : "";
     // A reply with nothing to hear (only code, a table or a picture) gets no
     // Speak button. Its label and state are applied by the transcript, by
     // attribute, so a redraw of the markup never has to know about playback.
@@ -401,7 +396,7 @@ export class Renderer {
       metricsHtml.length > 0 || timestampHtml.length > 0
         ? `<span class="message__footer-meta">${metricsHtml}${timestampHtml}</span>`
         : "";
-    return `<div class="message__actions"><button type="button" class="message__action" data-testid="action-copy" data-action="copy">Copy</button>${editButton}${speakButton}${regenerateButton}${exportButton}${branchSwitcher}${footerMeta}</div>`;
+    return `<div class="message__actions"><button type="button" class="message__action" data-testid="action-copy" data-action="copy">Copy</button>${editButton}${speakButton}${exportButton}${branchSwitcher}${footerMeta}</div>`;
   }
 
   private metricsHtml(message: TranscriptMessage): string {

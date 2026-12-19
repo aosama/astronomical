@@ -7,7 +7,6 @@ export interface ConversationCommandAvailability {
   readonly isStreaming: boolean;
   readonly hasLastAnswer: boolean;
   readonly canSpeakLastAnswer: boolean;
-  readonly canRegenerateLastAnswer: boolean;
   readonly canEditLastMessage: boolean;
   readonly hasActiveConversation: boolean;
 }
@@ -34,7 +33,6 @@ export function computeCommandAvailability(
     hasLastAnswer: lastAnswer !== null,
     canSpeakLastAnswer:
       !state.composer.isStreaming && lastAnswer !== null && isLastAnswerFinished && hasSpeakableText(lastAnswer.markdown),
-    canRegenerateLastAnswer: lastAnswer !== null && lastAnswer.canRegenerate,
     canEditLastMessage:
       isComposerEmpty &&
       !state.composer.isStreaming &&
@@ -49,7 +47,6 @@ export interface ConversationShortcutHandlers {
   readonly hasOpenOverlayOrPopover: () => boolean;
   readonly stopGenerating: () => void;
   readonly speakLastAnswer: () => void;
-  readonly regenerateLastAnswer: () => void;
   readonly editLastMessage?: () => void;
 }
 
@@ -98,13 +95,6 @@ function handleConversationShortcutKeyDown(event: KeyboardEvent, handlers: Conve
     }
     return;
   }
-  if (hasOnlyMeta && loweredKey === "r") {
-    if (!handlers.isStreaming() && !handlers.hasOpenOverlayOrPopover()) {
-      event.preventDefault();
-      handlers.regenerateLastAnswer();
-    }
-    return;
-  }
   if (
     hasOnlyMeta &&
     event.key === "ArrowUp" &&
@@ -122,7 +112,6 @@ function handleConversationShortcutKeyDown(event: KeyboardEvent, handlers: Conve
  * Installs global in-page keyboard shortcuts for common chat actions (#3240):
  * - Escape while streaming / ⌘. -> Stop generating
  * - ⌥⌘S -> Speak latest answer
- * - ⌘R -> Regenerate latest answer
  * - ⌘↑ (when not editing a non-empty draft) -> Edit latest user message
  * (⌘K search and ⌘F/⌘G/⇧⌘G find live in their dedicated controllers and are
  * also exposed in the native macOS menu bar.)

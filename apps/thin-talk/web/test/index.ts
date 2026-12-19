@@ -56,7 +56,7 @@ import "./voiceModelDetails.test";
 import "./voiceLabel.test";
 import "./settingsVoice.test";
 import "./transcriptRenderSkip.test";
-import "./regenerateAndEdit.test";
+import "./editAndBranches.test";
 import "./composerAttachments.test";
 import "./conversationTuning.test";
 import "./transcriptFind.test";

@@ -4,7 +4,7 @@ import { installConversationShortcuts } from "../src/ConversationShortcuts";
 import { installDom, waitFor } from "./support/dom";
 import { bootJourney, sendUserMessage, waitUntilReady } from "./support/journey";
 
-test("should_handle_escape_while_streaming_cmd_dot_option_cmd_s_and_cmd_r_shortcuts", () => {
+test("should_handle_escape_while_streaming_cmd_dot_option_cmd_s_and_cmd_up_shortcuts", () => {
   installDom();
   const appRoot = document.createElement("div");
   appRoot.id = "app";
@@ -19,7 +19,6 @@ test("should_handle_escape_while_streaming_cmd_dot_option_cmd_s_and_cmd_r_shortc
     hasOpenOverlayOrPopover: () => hasOverlay,
     stopGenerating: () => fired.push("stop"),
     speakLastAnswer: () => fired.push("speak"),
-    regenerateLastAnswer: () => fired.push("regenerate"),
     editLastMessage: () => fired.push("edit"),
   });
 
@@ -41,40 +40,36 @@ test("should_handle_escape_while_streaming_cmd_dot_option_cmd_s_and_cmd_r_shortc
     document.dispatchEvent(new window.KeyboardEvent("keydown", { key: ".", metaKey: true, cancelable: true }));
     assert.deepEqual(fired, ["stop", "stop"]);
 
-    // Edge: macOS Option+Command+S emits `ß` as key with `code: "KeyS"`.
+    // Edge: macOS Option+Command+S emits `ß` as key with `code: "KeyS"`; ⌘R is unbound.
     streaming = false;
     document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ß", code: "KeyS", metaKey: true, altKey: true, cancelable: true }));
     document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "r", metaKey: true, cancelable: true }));
     document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true, cancelable: true }));
-    assert.deepEqual(fired, ["stop", "stop", "speak", "regenerate", "edit"]);
+    assert.deepEqual(fired, ["stop", "stop", "speak", "edit"]);
 
     // Negative: Command+Up inside a non-empty textarea yields to native caret navigation.
     const draftBox = document.createElement("textarea");
     draftBox.value = "unsent draft";
     appRoot.appendChild(draftBox);
     draftBox.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true, bubbles: true, cancelable: true }));
-    assert.deepEqual(fired, ["stop", "stop", "speak", "regenerate", "edit"]);
+    assert.deepEqual(fired, ["stop", "stop", "speak", "edit"]);
 
     // Negative: inert overlay suppresses all global chat shortcuts.
     const inertNode = document.createElement("div");
     inertNode.setAttribute("inert", "");
     appRoot.appendChild(inertNode);
-    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "r", metaKey: true, cancelable: true }));
-    assert.deepEqual(fired, ["stop", "stop", "speak", "regenerate", "edit"]);
+    document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true, cancelable: true }));
+    assert.deepEqual(fired, ["stop", "stop", "speak", "edit"]);
   } finally {
     dispose();
   }
 });
 
-test("should_route_host_commands_for_search_edit_regenerate_and_report_command_availability", async () => {
+test("should_route_host_commands_for_search_and_edit_and_report_command_availability", async () => {
   const journey = bootJourney(undefined, {
     chatReplySequence: [
       [
         `data: ${JSON.stringify({ choices: [{ delta: { content: "Answer one." }, finish_reason: "stop" }] })}\n\n`,
-        "data: [DONE]\n\n",
-      ],
-      [
-        `data: ${JSON.stringify({ choices: [{ delta: { content: "Answer two." }, finish_reason: "stop" }] })}\n\n`,
         "data: [DONE]\n\n",
       ],
     ],
@@ -84,15 +79,14 @@ test("should_route_host_commands_for_search_edit_regenerate_and_report_command_a
   // Command availability starts disabled on an empty chat.
   const latestAvailability = (): Record<string, boolean> =>
     journey.host.receivedCommandAvailabilities.at(-1) ?? {};
-  await waitFor(() => "canRegenerateLastAnswer" in latestAvailability(), "initial availability posted");
-  assert.equal(latestAvailability()["canRegenerateLastAnswer"], false);
+  await waitFor(() => "canSpeakLastAnswer" in latestAvailability(), "initial availability posted");
   assert.equal(latestAvailability()["canSpeakLastAnswer"], false);
+  assert.equal(latestAvailability()["canEditLastMessage"], false);
 
-  // Send a turn and verify availability enables Speak, Regenerate, Edit, and active conversation.
+  // Send a turn and verify availability enables Speak, Edit, and active conversation.
   sendUserMessage("Hello shortcuts");
   await waitFor(() => document.querySelectorAll("#transcript article.message").length === 2, "turn 1 finished");
-  await waitFor(() => latestAvailability()["canRegenerateLastAnswer"] === true, "availability enabled after turn");
-  assert.equal(latestAvailability()["canSpeakLastAnswer"], true);
+  await waitFor(() => latestAvailability()["canSpeakLastAnswer"] === true, "availability enabled after turn");
   assert.equal(latestAvailability()["canEditLastMessage"], true);
 
   // Typing a draft disables Edit Last Message so ⌘↑ stays native caret navigation.
@@ -114,8 +108,4 @@ test("should_route_host_commands_for_search_edit_regenerate_and_report_command_a
   document.querySelector<HTMLTextAreaElement>('[data-testid="message-edit-input"]')?.dispatchEvent(
     new window.KeyboardEvent("keydown", { key: "Escape", cancelable: true }),
   );
-
-  // Host command: regenerateLastAnswer streams alternate 2/2.
-  assert.equal(window.__thintalkCommands?.run({ name: "regenerateLastAnswer" }), true);
-  await waitFor(() => document.querySelector('[data-testid="branch-count"]')?.textContent === "2 / 2", "regenerated via host command");
 });

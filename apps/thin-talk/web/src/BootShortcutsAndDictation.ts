@@ -30,7 +30,6 @@ export interface WiredShortcutsAndDictation {
   readonly dictation: ComposerDictationControl;
   readonly speakLatestAnswer: () => void;
   readonly editLastUserMessage: () => void;
-  readonly regenerateLatestAnswer: () => void;
 }
 
 /** Wires the composer microphone dictation control and global conversation shortcuts. */
@@ -80,14 +79,6 @@ export function wireShortcutsAndDictation(
     }
   };
 
-  const regenerateLatestAnswer = (): void => {
-    if (wiring.isStreaming()) {
-      return;
-    }
-    wiring.speech.stop();
-    wiring.controller.regenerate();
-  };
-
   installConversationShortcuts(document, {
     appRoot: wiring.appRoot,
     isStreaming: wiring.isStreaming,
@@ -99,7 +90,6 @@ export function wireShortcutsAndDictation(
       ) !== null,
     stopGenerating: () => void wiring.controller.stop(),
     speakLastAnswer: speakLatestAnswer,
-    regenerateLastAnswer: regenerateLatestAnswer,
     editLastMessage: editLastUserMessage,
   });
 
@@ -107,6 +97,5 @@ export function wireShortcutsAndDictation(
     dictation,
     speakLatestAnswer,
     editLastUserMessage,
-    regenerateLatestAnswer,
   };
 }
