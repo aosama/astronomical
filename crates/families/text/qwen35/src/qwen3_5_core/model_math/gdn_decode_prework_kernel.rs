@@ -30,7 +30,7 @@ use model_primitives::metal_kernel_declaration::{declare_metal_kernel, float_def
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 /// Rolling convolution rows retained across steps: conv kernel size minus one.
-const KEPT_STATE_ROW_COUNT: i32 = 3;
+pub(crate) const KEPT_STATE_ROW_COUNT: i32 = 3;
 /// Thirty-two lanes each own four contiguous head channels.
 pub const LANE_COUNT: i32 = 32;
 const CHANNELS_PER_LANE: i32 = 4;
@@ -337,6 +337,35 @@ fn validate_prework_ranks_and_dtypes(
     Ok(())
 }
 
+pub(crate) fn is_valid_input_column_count(
+    input_column_count: i32,
+    expected_convolution_dimension: i32,
+    allow_trailing_columns: bool,
+) -> bool {
+    if allow_trailing_columns {
+        input_column_count >= expected_convolution_dimension
+            && input_column_count % CHANNELS_PER_LANE == 0
+    } else {
+        input_column_count == expected_convolution_dimension
+    }
+}
+
+/// Returns `fused_combined_qkv_source` when it is rank-3 with 4-channel-aligned
+/// trailing columns over `mixed_queries_keys_values`, falling back to
+/// `mixed_queries_keys_values` for unaligned unquantized models.
+pub(crate) fn select_prework_qkv_source<'array>(
+    mixed_queries_keys_values: &'array MlxArray,
+    fused_combined_qkv_source: Option<&'array MlxArray>,
+) -> &'array MlxArray {
+    let channel_count = mixed_queries_keys_values.shape()[2];
+    fused_combined_qkv_source
+        .filter(|combined| {
+            let shape = combined.shape();
+            shape.len() == 3 && is_valid_input_column_count(shape[2], channel_count, true)
+        })
+        .unwrap_or(mixed_queries_keys_values)
+}
+
 /// Validates operands shared by both decode and draft-tree prework kernels:
 /// head geometry, rank-3 qkv/state/weight, scalar scales, batch == 1, row count
 /// bounds, channel layout, rolling state shape, 4-tap weight shape, and bf16
@@ -353,6 +382,7 @@ pub(crate) fn validate_common_prework_operands(
     convolution_weight: &MlxArray,
     query_scale: &MlxArray,
     key_scale: &MlxArray,
+    allow_trailing_columns: bool,
 ) -> Result<PreworkShape, MlxRuntimeError> {
     let expected_convolution_dimension = validate_prework_head_geometry(
         operation,
@@ -371,7 +401,7 @@ pub(crate) fn validate_common_prework_operands(
     let mixed_shape = mixed_queries_keys_values.shape();
     let batch_size = mixed_shape[0];
     let token_count = mixed_shape[1];
-    let convolution_dimension = mixed_shape[2];
+    let input_column_count = mixed_shape[2];
     if batch_size != 1 {
         return Err(prework_operand_error(
             operation,
@@ -384,12 +414,19 @@ pub(crate) fn validate_common_prework_operands(
             "the fused prework kernel row count exceeds its supported bound",
         ));
     }
-    if convolution_dimension != expected_convolution_dimension {
-        return Err(prework_operand_error(
-            operation,
-            "the qkv channel count must equal two key head blocks plus the value head block",
-        ));
+    if !is_valid_input_column_count(
+        input_column_count,
+        expected_convolution_dimension,
+        allow_trailing_columns,
+    ) {
+        let description = if allow_trailing_columns {
+            "the fused qkv input width must be at least two key head blocks plus the value head block and aligned to four channels"
+        } else {
+            "the qkv channel count must equal two key head blocks plus the value head block"
+        };
+        return Err(prework_operand_error(operation, description));
     }
+    let convolution_dimension = expected_convolution_dimension;
     if convolution_state.shape() != [batch_size, KEPT_STATE_ROW_COUNT, convolution_dimension] {
         return Err(prework_operand_error(
             operation,
@@ -431,6 +468,7 @@ fn validate_prework_shapes(
         convolution_weight,
         query_scale,
         key_scale,
+        true,
     )
 }
 

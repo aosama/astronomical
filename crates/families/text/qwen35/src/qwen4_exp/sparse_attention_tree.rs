@@ -176,10 +176,16 @@ impl Qwen3_5ModelBase {
     }
 
     /// Commits only `kept_row_indices` into both `key_value_state` and `indexer_state`.
+    ///
+    /// When `kept_rows` is a contiguous prefix `0..k` (every linear causal chain
+    /// commit), rows `0..k` are already in place in `key_value_state` at
+    /// `context_offset..context_offset + k`, so truncating the logical offset
+    /// skips both `take_axis` gathers and both full-slab `SliceUpdate` launches.
     #[allow(clippy::too_many_arguments)]
     pub fn commit_tree_sparse_attention_rows(
         &self,
         rows: TreeSparseAttentionRows,
+        kept_rows: &[usize],
         kept_row_indices: &MlxArray,
         context_offset: i32,
         key_value_state: &mut FullAttentionKeyValueState,
@@ -188,14 +194,31 @@ impl Qwen3_5ModelBase {
         architecture: &Qwen4ExpArchitecture,
     ) -> Result<(), TextExecutionError> {
         let runtime = &self.runtime;
-        key_value_state.truncate_to_offset(context_offset)?;
-        key_value_state.update_and_fetch(
-            runtime,
-            &runtime.take_axis(&rows.rotated_keys, kept_row_indices, 2)?,
-            &runtime.take_axis(&rows.transposed_values, kept_row_indices, 2)?,
-            context_offset,
-        )?;
-        let kept_indexer_keys = runtime.take_axis(&rows.raw_indexer_keys, kept_row_indices, 1)?;
+        let kept_count =
+            i32::try_from(kept_rows.len()).map_err(|_| TextExecutionError::InvalidInput {
+                description: "kept row count exceeds the MLX int32 range",
+            })?;
+        let is_contiguous_prefix =
+            crate::qwen3_5_core::model::tree_layer_attention::commit_tree_key_value_rows(
+                runtime,
+                key_value_state,
+                &rows.rotated_keys,
+                &rows.transposed_values,
+                kept_rows,
+                kept_row_indices,
+                context_offset,
+            )?;
+        let kept_indexer_keys = if is_contiguous_prefix {
+            let head_dim = rows.raw_indexer_keys.shape()[2];
+            runtime.slice(
+                &rows.raw_indexer_keys,
+                &[0, 0, 0],
+                &[1, kept_count, head_dim],
+                &[1, 1, 1],
+            )?
+        } else {
+            runtime.take_axis(&rows.raw_indexer_keys, kept_row_indices, 1)?
+        };
         let layer_state = self.ensure_indexer_layer_state(
             indexer_state,
             kept_indexer_keys.dtype(),

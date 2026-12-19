@@ -4,8 +4,8 @@
 //! by the direct-MLX numerics contract.
 
 use super::{
-    KEPT_STATE_ROW_COUNT, LANE_COUNT, PreworkShape, prework_launch_grid, prework_output_shapes,
-    unpack_prework_outputs,
+    KEPT_STATE_ROW_COUNT, LANE_COUNT, PreworkShape, is_valid_input_column_count,
+    prework_launch_grid, prework_output_shapes, unpack_prework_outputs,
 };
 use runtime_integration::MlxRuntimeError;
 
@@ -111,4 +111,48 @@ fn should_name_the_queries_as_the_missing_output_when_the_kernel_returned_nothin
         }
         other_error => panic!("expected a runtime operation error, got {other_error:?}"),
     }
+}
+
+#[test]
+fn should_accept_aligned_trailing_columns_and_reject_narrow_or_unaligned_inputs() {
+    // Positive: exact match and aligned fused [qkv; z; b; a] stride (12,352 cols).
+    assert!(is_valid_input_column_count(
+        CONVOLUTION_DIMENSION,
+        CONVOLUTION_DIMENSION,
+        false
+    ));
+    assert!(is_valid_input_column_count(
+        CONVOLUTION_DIMENSION,
+        CONVOLUTION_DIMENSION,
+        true
+    ));
+    assert!(is_valid_input_column_count(
+        CONVOLUTION_DIMENSION + 4_160,
+        CONVOLUTION_DIMENSION,
+        true
+    ));
+
+    // Boundary: smallest aligned trailing stride (+4 channels).
+    assert!(is_valid_input_column_count(
+        CONVOLUTION_DIMENSION + 4,
+        CONVOLUTION_DIMENSION,
+        true
+    ));
+
+    // Negative: trailing columns disallowed, unaligned stride, or narrower than C.
+    assert!(!is_valid_input_column_count(
+        CONVOLUTION_DIMENSION + 4,
+        CONVOLUTION_DIMENSION,
+        false
+    ));
+    assert!(!is_valid_input_column_count(
+        CONVOLUTION_DIMENSION + 2,
+        CONVOLUTION_DIMENSION,
+        true
+    ));
+    assert!(!is_valid_input_column_count(
+        CONVOLUTION_DIMENSION - 4,
+        CONVOLUTION_DIMENSION,
+        true
+    ));
 }

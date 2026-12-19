@@ -70,6 +70,11 @@
         tap_source_rows[tap] = uint(convolution_windows[row * 4u + tap]);
     }
 
+    // Allow callers with fused `[qkv; z; b; a]` projections to pass the
+    // contiguous `[1, S, TOTAL_COLS]` tensor directly without slicing a
+    // strided `mixed_qkv` view on every draft-tree verify round.
+    const size_t input_row_cols = size_t(mixed_queries_keys_values_shape[2]);
+
     // Read four contiguous channels per tap with coalesced 8-byte vector loads
     // (128 contiguous channels = 256 bytes across the 32-lane simdgroup).
     vec<T, 4> tap_inputs[4];
@@ -77,11 +82,12 @@
         const uint source_row = tap_source_rows[tap];
         if (source_row < uint(NKEEP)) {
             tap_inputs[tap] = *reinterpret_cast<const device vec<T, 4>*>(
-                convolution_state + source_row * uint(C) + lane_channel_start);
+                convolution_state + size_t(source_row) * size_t(C) + size_t(lane_channel_start));
         } else {
             tap_inputs[tap] = *reinterpret_cast<const device vec<T, 4>*>(
-                mixed_queries_keys_values + (source_row - uint(NKEEP)) * uint(C)
-                + lane_channel_start);
+                mixed_queries_keys_values
+                + size_t(source_row - uint(NKEEP)) * input_row_cols
+                + size_t(lane_channel_start));
         }
     }
 
@@ -114,14 +120,14 @@
             const T normalized = T(1) * T(float(activated[element_index]) * inverse_mean);
             scaled_output[element_index] = scale * normalized;
         }
-        const uint out_base = (row * uint(HK) + head) * uint(DK) + lane * 4u;
+        const size_t out_base = (size_t(row) * size_t(HK) + size_t(head)) * size_t(DK) + size_t(lane) * 4u;
         if (is_query_head) {
             *reinterpret_cast<device vec<T, 4>*>(queries + out_base) = scaled_output;
         } else {
             *reinterpret_cast<device vec<T, 4>*>(keys + out_base) = scaled_output;
         }
     } else {
-        const uint out_base = (row * uint(HV) + head) * uint(DV) + lane * 4u;
+        const size_t out_base = (size_t(row) * size_t(HV) + size_t(head)) * size_t(DV) + size_t(lane) * 4u;
         const vec<T, 4> value_output(activated[0], activated[1], activated[2], activated[3]);
         *reinterpret_cast<device vec<T, 4>*>(values + out_base) = value_output;
     }

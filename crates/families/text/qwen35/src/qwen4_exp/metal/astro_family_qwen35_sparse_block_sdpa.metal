@@ -4,9 +4,9 @@
 // Reads `key_slab` and `value_slab` directly via `kept_blocks` without sorting
 // block indices or gathering per-query K/V copies to DRAM. All `GQA_RATIO`
 // query heads sharing a KV head execute in one threadgroup and cooperatively
-// load each `COMPRESS`-token block once into 4 KB threadgroup memory via
-// coalesced `vec<T, VEC_W>` loads with per-block `fast::exp2` online softmax
-// (issue #3101).
+// load each `COMPRESS`-token block once into threadgroup memory (`4 KB` at
+// `D=256, COMPRESS=4, bf16`) via coalesced `vec<T, VEC_W>` loads with
+// per-block `fast::exp2` online softmax (issue #3101).
 //
 // @header astro_family_qwen35_sparse_block_sdpa.h
 // @input queries T
@@ -26,6 +26,7 @@
 // @template SPLIT_K int
 // @compile-with T=bfloat16_t GQA_RATIO=8 D=256 COMPRESS=4 SPLIT_K=32
 // @compile-with T=bfloat16_t GQA_RATIO=8 D=256 COMPRESS=4 SPLIT_K=16
+// @compile-with T=bfloat16_t GQA_RATIO=2 D=64 COMPRESS=4 SPLIT_K=16
 // @compile-with T=bfloat16_t GQA_RATIO=2 D=64 COMPRESS=4 SPLIT_K=4
 // @compile-with T=bfloat16_t GQA_RATIO=2 D=64 COMPRESS=1 SPLIT_K=4
 // @contract qwen4_exp::sparse_attention_kernels::sparse_attention_kernels_tests
@@ -42,9 +43,12 @@
     const uint lane = thread_position_in_threadgroup.x;
     const uint gqa_index = thread_position_in_threadgroup.y;
     const uint thread_linear = gqa_index * 32u + lane;
-    const uint split_index = threadgroup_position_in_grid.x;
+    // Dispatch `query_index` along the fastest-varying grid.x axis so multi-row
+    // verify queries (Q = 2..16) sharing ~90% of `kept_blocks` execute together
+    // on neighboring cores for the same `(kv_head, split_index)` and reuse L2/SLC.
+    const uint query_index = threadgroup_position_in_grid.x;
     const uint kv_head = threadgroup_position_in_grid.y;
-    const uint query_index = threadgroup_position_in_grid.z;
+    const uint split_index = threadgroup_position_in_grid.z;
 
     const uint query_heads = uint(queries_shape[1]);
     const uint query_count = uint(queries_shape[2]);
@@ -83,8 +87,8 @@
     const uint block_end = metal::min(block_start + blocks_per_split, kept_block_count);
     const uint owned_blocks = block_end - block_start;
     const int complete_count = metal::max(0, complete_counts[query_index]);
-    const uint kv_head_vecs = kv_head * capacity * D_VECS;
-    const uint kept_row_base = query_index * kept_block_count;
+    const size_t kv_head_vecs = size_t(kv_head) * size_t(capacity) * size_t(D_VECS);
+    const size_t kept_row_base = size_t(query_index) * size_t(kept_block_count);
 
     const int tail_start = complete_count * COMPRESS;
     const int tail_count = (split_index == uint(SPLIT_K - 1))
@@ -95,21 +99,26 @@
     for (uint step = 0u; step < total_steps; ++step) {
         const bool is_tail_step = (step == owned_blocks);
         uint step_tokens = uint(COMPRESS);
-        uint kv_vec_base = 0u;
+        size_t kv_vec_base = 0u;
         if (is_tail_step) {
             step_tokens = uint(tail_count);
-            kv_vec_base = kv_head_vecs + uint(tail_start) * D_VECS;
+            kv_vec_base = kv_head_vecs + size_t(tail_start) * size_t(D_VECS);
         } else {
-            const uint block_id = kept_blocks[kept_row_base + block_start + step];
+            const uint block_id = kept_blocks[kept_row_base + size_t(block_start + step)];
             if (block_id >= uint(complete_count)) {
                 continue;
             }
-            kv_vec_base = kv_head_vecs + block_id * TILE_VECS;
+            kv_vec_base = kv_head_vecs + size_t(block_id) * size_t(TILE_VECS);
         }
-        const uint step_vecs = step_tokens * D_VECS;
-        for (uint vec_idx = thread_linear; vec_idx < step_vecs; vec_idx += TG_THREADS) {
-            k_tile[vec_idx] = key_vec[kv_vec_base + vec_idx];
-            v_tile[vec_idx] = val_vec[kv_vec_base + vec_idx];
+        if (!is_tail_step && TILE_VECS == TG_THREADS) {
+            k_tile[thread_linear] = key_vec[kv_vec_base + size_t(thread_linear)];
+            v_tile[thread_linear] = val_vec[kv_vec_base + size_t(thread_linear)];
+        } else {
+            const uint step_vecs = step_tokens * D_VECS;
+            for (uint vec_idx = thread_linear; vec_idx < step_vecs; vec_idx += TG_THREADS) {
+                k_tile[vec_idx] = key_vec[kv_vec_base + size_t(vec_idx)];
+                v_tile[vec_idx] = val_vec[kv_vec_base + size_t(vec_idx)];
+            }
         }
         threadgroup_barrier(metal::mem_flags::mem_threadgroup);
 
@@ -123,7 +132,9 @@
             m_val,
             l_val
         );
-        threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+        if (step + 1u < total_steps) {
+            threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+        }
     }
 
     const uint partial_index = (query_index * query_heads + q_head) * uint(SPLIT_K) + split_index;
@@ -133,7 +144,7 @@
     }
     device vec<float, VEC_W>* out_vec =
         reinterpret_cast<device vec<float, VEC_W>*>(partial_out);
-    const uint out_vec_base = partial_index * D_VECS;
+    const size_t out_vec_base = size_t(partial_index) * size_t(D_VECS);
     #pragma unroll
     for (uint c = 0u; c < CHUNKS; ++c) {
         vec<float, VEC_W> packed;
@@ -141,5 +152,5 @@
         for (uint w = 0u; w < VEC_W; ++w) {
             packed[w] = acc[c * VEC_W + w];
         }
-        out_vec[out_vec_base + c * 32u + lane] = packed;
+        out_vec[out_vec_base + size_t(c * 32u + lane)] = packed;
     }

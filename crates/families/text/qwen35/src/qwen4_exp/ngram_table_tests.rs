@@ -12,7 +12,7 @@ use text_generation::execution_error::TextExecutionError;
 
 use super::{
     NgramShard, NgramTensorDescriptor, TouchedShardPlan, build_ngram_storage_batch_plan,
-    safetensors_dtype_to_mlx, upload_coalesced_table,
+    extract_staging_spans, safetensors_dtype_to_mlx, upload_coalesced_table,
 };
 use crate::qwen3_5_core::model::embedding_row_reads::{
     EmbeddingTableLayout, select_embedding_rows,
@@ -174,8 +174,13 @@ fn should_deduplicate_repeated_rows_and_upload_coalesced_u32_and_bf16_tables() {
         .expect("read batch");
     let raw = completed.as_slice();
     let packed_slice = &raw[..planned.packed_byte_count];
-    let scale_slice =
-        &raw[planned.packed_byte_count..planned.packed_byte_count + planned.scale_byte_count];
+    let extracted_scales = planned
+        .scale_extract_spans
+        .as_deref()
+        .map(|spans| extract_staging_spans(raw, spans, planned.scale_byte_count));
+    let scale_slice = extracted_scales.as_deref().unwrap_or(
+        &raw[planned.packed_byte_count..planned.packed_byte_count + planned.scale_byte_count],
+    );
 
     assert_eq!(planned.total_distinct_rows, 2);
     assert_eq!(planned.gathered_index_by_row, vec![1, 0, 1]);
@@ -304,8 +309,8 @@ fn should_round_trip_ngram_rows_through_memo_across_cold_mixed_and_warm_lookups(
     assert_eq!(warm.gathered_index_by_row, vec![0, 1, 0]);
 }
 
-#[test]
-fn should_serve_identical_rows_across_cold_mixed_duplicate_and_warm_ngram_table_reads() {
+fn build_synthetic_two_shard_ngram_table()
+-> (tempfile::TempDir, crate::qwen4_exp::ngram_table::NgramTable) {
     use std::sync::{Mutex, OnceLock};
 
     use crate::qwen4_exp::ngram_hashing::NgramHashTables;
@@ -322,7 +327,6 @@ fn should_serve_identical_rows_across_cold_mixed_duplicate_and_warm_ngram_table_
     ];
     let row_layout = validated_uniform_row_layout(&shards).expect("uniform layout");
 
-    // Verify mismatched shard row layouts are rejected.
     let mut mismatched = shards.clone();
     mismatched[1].packed_rows.layout.row_byte_count += 4;
     assert!(validated_uniform_row_layout(&mismatched).is_err());
@@ -348,9 +352,22 @@ fn should_serve_identical_rows_across_cold_mixed_duplicate_and_warm_ngram_table_
         1,
         0,
     );
+    let direct_files = Arc::new(
+        files
+            .iter()
+            .map(|file| file.try_clone().expect("clone direct test descriptor"))
+            .collect::<Vec<_>>(),
+    );
+    let macos_file_cache_files = Arc::new(files);
+    assert!(
+        !Arc::ptr_eq(&direct_files, &macos_file_cache_files),
+        "descriptor sets must be distinct Arc allocations so toggle assertions are non-vacuous"
+    );
     let table = NgramTable {
         shards: NgramTableShards {
-            registered_files: Arc::new(files),
+            direct_files,
+            macos_file_cache_files,
+            bypass_macos_file_cache: std::sync::atomic::AtomicBool::new(true),
             shards,
             quantization_group_size: 64,
             quantization_bits: 4,
@@ -361,19 +378,23 @@ fn should_serve_identical_rows_across_cold_mixed_duplicate_and_warm_ngram_table_
         read_pool: OnceLock::new(),
         row_memo: Mutex::new(NgramRowMemo::with_set_count(row_layout, 4)),
     };
+    (temp_directory, table)
+}
 
-    let expected_row_words = |row_id: u64| -> [u32; 2] {
-        let shard_index = (row_id / 8) as u32;
-        let local_row = (row_id % 8) as u32;
-        let base_word = (shard_index << 16) | local_row;
-        [base_word, base_word ^ 0xA5A5_5A5A]
-    };
+fn expected_synthetic_row_words(row_id: u64) -> [u32; 2] {
+    let shard_index = (row_id / 8) as u32;
+    let local_row = (row_id % 8) as u32;
+    let base_word = (shard_index << 16) | local_row;
+    [base_word, base_word ^ 0xA5A5_5A5A]
+}
 
-    // Cold batch warms rows 2 and 10 (one per shard).
+#[test]
+fn should_serve_identical_rows_across_cold_mixed_duplicate_and_warm_ngram_table_reads() {
+    let (_temp_directory, table) = build_synthetic_two_shard_ngram_table();
+
     let cold = table.prepare_rows_on_host(&[2, 10], 1).expect("cold read");
     assert_eq!(cold.total_distinct_rows, 2);
 
-    // Mixed batch with BOTH duplicate hits (2, 10) AND duplicate misses (13, 13, 5).
     let mixed_rows = [13_u64, 2, 13, 10, 5, 2, 5];
     let mixed = table
         .prepare_rows_on_host(&mixed_rows, 1)
@@ -383,11 +404,10 @@ fn should_serve_identical_rows_across_cold_mixed_duplicate_and_warm_ngram_table_
         let gathered = mixed.gathered_index_by_row[position] as usize;
         assert_eq!(
             &mixed.packed_words[gathered * 2..gathered * 2 + 2],
-            &expected_row_words(row_id)
+            &expected_synthetic_row_words(row_id)
         );
     }
 
-    // Fully warm batch hits memo for every row (zero storage reads).
     let warm = table
         .prepare_rows_on_host(&mixed_rows, 1)
         .expect("warm read");
@@ -396,7 +416,49 @@ fn should_serve_identical_rows_across_cold_mixed_duplicate_and_warm_ngram_table_
         let gathered = warm.gathered_index_by_row[position] as usize;
         assert_eq!(
             &warm.packed_words[gathered * 2..gathered * 2 + 2],
-            &expected_row_words(row_id)
+            &expected_synthetic_row_words(row_id)
         );
     }
+}
+
+#[test]
+fn should_toggle_macos_file_cache_descriptors_and_reject_out_of_range_rows() {
+    let (_temp_directory, table) = build_synthetic_two_shard_ngram_table();
+    assert!(Arc::ptr_eq(
+        table.active_registered_files(),
+        &table.shards.direct_files
+    ));
+    assert!(!Arc::ptr_eq(
+        table.active_registered_files(),
+        &table.shards.macos_file_cache_files
+    ));
+
+    table.set_bypass_macos_file_cache(false);
+    assert!(Arc::ptr_eq(
+        table.active_registered_files(),
+        &table.shards.macos_file_cache_files
+    ));
+    assert!(!Arc::ptr_eq(
+        table.active_registered_files(),
+        &table.shards.direct_files
+    ));
+    let macos_file_cache_mode_rows = [1_u64, 7, 9, 15];
+    let macos_file_cache_mode_read = table
+        .prepare_rows_on_host(&macos_file_cache_mode_rows, 1)
+        .expect("macos_file_cache descriptor read");
+    assert_eq!(macos_file_cache_mode_read.total_distinct_rows, 4);
+    for (position, &row_id) in macos_file_cache_mode_rows.iter().enumerate() {
+        let gathered = macos_file_cache_mode_read.gathered_index_by_row[position] as usize;
+        assert_eq!(
+            &macos_file_cache_mode_read.packed_words[gathered * 2..gathered * 2 + 2],
+            &expected_synthetic_row_words(row_id)
+        );
+    }
+
+    table.set_bypass_macos_file_cache(true);
+    assert!(Arc::ptr_eq(
+        table.active_registered_files(),
+        &table.shards.direct_files
+    ));
+    assert!(table.issue_rows_on_host(&[999_999], 1).is_err());
 }

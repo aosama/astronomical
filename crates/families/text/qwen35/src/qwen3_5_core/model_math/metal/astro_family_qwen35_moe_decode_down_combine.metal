@@ -92,6 +92,7 @@
         );
     }
     if (simd_lid == 0u) {
+        #pragma unroll
         for (int row = 0; row < RPS; row++) {
             part[slot * RPS + row] = static_cast<T>(result[row]);
         }
@@ -100,14 +101,17 @@
     if (simd_gid == 0u && int(simd_lid) < RPS) {
         const int h = out_row + int(simd_lid);
         T lane[8];
+        #pragma unroll
         for (int l = 0; l < 8; ++l) {
             lane[l] = T(0.0f);
         }
+        #pragma unroll
         for (int j = 0; j < TOPK; ++j) {
             const T p = T(float(part[j * RPS + int(simd_lid)]) * float(scores_row[j]));
             lane[j % 8] = T(float(p) + float(lane[j % 8]));
         }
         T acc = lane[0];
+        #pragma unroll
         for (int l = 1; l < 8; ++l) {
             acc = T(float(lane[l]) + float(acc));
         }

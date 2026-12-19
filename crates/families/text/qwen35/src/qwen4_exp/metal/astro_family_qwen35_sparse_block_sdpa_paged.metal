@@ -6,9 +6,10 @@
 // physical pool slabs via `kept_physical_slots` (using `0xFFFFFFFF` as an
 // inactive-entry sentinel) and reads each query's unfinished tail block from
 // `tail_key_slab` / `tail_value_slab` at `(tail_offsets[q], tail_counts[q])`.
-// Shares the vectorized 4 KB tile layout and per-block `fast::exp2`
-// online-softmax helper with `astro_family_qwen35_sparse_block_sdpa` for
-// `0.00e0` parity and feeds the same Launch 2 reduction.
+// Shares the vectorized tile layout (`4 KB` at `D=256, COMPRESS=4, bf16`) and
+// per-block `fast::exp2` online-softmax helper with
+// `astro_family_qwen35_sparse_block_sdpa` for `0.00e0` parity and feeds the
+// same Launch 2 reduction.
 //
 // @header astro_family_qwen35_sparse_block_sdpa.h
 // @input queries T
@@ -47,9 +48,11 @@
     const uint lane = thread_position_in_threadgroup.x;
     const uint gqa_index = thread_position_in_threadgroup.y;
     const uint thread_linear = gqa_index * 32u + lane;
-    const uint split_index = threadgroup_position_in_grid.x;
+    // Grid axes `(query_index, kv_head, split_index)` match `split_k_grid` so
+    // multi-row verify queries share L2/SLC on overlapping kept blocks.
+    const uint query_index = threadgroup_position_in_grid.x;
     const uint kv_head = threadgroup_position_in_grid.y;
-    const uint query_index = threadgroup_position_in_grid.z;
+    const uint split_index = threadgroup_position_in_grid.z;
 
     const uint query_heads = uint(queries_shape[1]);
     const uint query_count = uint(queries_shape[2]);
@@ -92,8 +95,8 @@
     const uint block_start = metal::min(split_index * blocks_per_split, kept_block_count);
     const uint block_end = metal::min(block_start + blocks_per_split, kept_block_count);
     const uint owned_blocks = block_end - block_start;
-    const uint kept_row_base = query_index * kept_block_count;
-    const uint tail_kv_head_vecs = kv_head * tail_capacity * D_VECS;
+    const size_t kept_row_base = size_t(query_index) * size_t(kept_block_count);
+    const size_t tail_kv_head_vecs = size_t(kv_head) * size_t(tail_capacity) * size_t(D_VECS);
 
     const int raw_tail_count = tail_counts[query_index];
     const int tail_count = (split_index == uint(SPLIT_K - 1))
@@ -107,21 +110,28 @@
         if (is_tail_step) {
             step_tokens = uint(tail_count);
             const uint tail_start = uint(metal::max(0, tail_offsets[query_index]));
-            const uint tail_vec_base = tail_kv_head_vecs + tail_start * D_VECS;
+            const size_t tail_vec_base = tail_kv_head_vecs + size_t(tail_start) * size_t(D_VECS);
             const uint step_vecs = step_tokens * D_VECS;
             for (uint vec_idx = thread_linear; vec_idx < step_vecs; vec_idx += TG_THREADS) {
-                k_tile[vec_idx] = tail_key_vec[tail_vec_base + vec_idx];
-                v_tile[vec_idx] = tail_val_vec[tail_vec_base + vec_idx];
+                k_tile[vec_idx] = tail_key_vec[tail_vec_base + size_t(vec_idx)];
+                v_tile[vec_idx] = tail_val_vec[tail_vec_base + size_t(vec_idx)];
             }
         } else {
-            const uint physical_slot = kept_physical_slots[kept_row_base + block_start + step];
+            const uint physical_slot =
+                kept_physical_slots[kept_row_base + size_t(block_start + step)];
             if (physical_slot == SKIP_PHYSICAL_SLOT) {
                 continue;
             }
-            const uint pool_vec_base = (physical_slot * kv_heads + kv_head) * TILE_VECS;
-            for (uint vec_idx = thread_linear; vec_idx < TILE_VECS; vec_idx += TG_THREADS) {
-                k_tile[vec_idx] = key_pool_vec[pool_vec_base + vec_idx];
-                v_tile[vec_idx] = val_pool_vec[pool_vec_base + vec_idx];
+            const size_t pool_vec_base =
+                (size_t(physical_slot) * size_t(kv_heads) + size_t(kv_head)) * size_t(TILE_VECS);
+            if (TILE_VECS == TG_THREADS) {
+                k_tile[thread_linear] = key_pool_vec[pool_vec_base + size_t(thread_linear)];
+                v_tile[thread_linear] = val_pool_vec[pool_vec_base + size_t(thread_linear)];
+            } else {
+                for (uint vec_idx = thread_linear; vec_idx < TILE_VECS; vec_idx += TG_THREADS) {
+                    k_tile[vec_idx] = key_pool_vec[pool_vec_base + size_t(vec_idx)];
+                    v_tile[vec_idx] = val_pool_vec[pool_vec_base + size_t(vec_idx)];
+                }
             }
         }
         threadgroup_barrier(metal::mem_flags::mem_threadgroup);
@@ -136,7 +146,9 @@
             m_val,
             l_val
         );
-        threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+        if (step + 1u < total_steps) {
+            threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+        }
     }
 
     const uint partial_index = (query_index * query_heads + q_head) * uint(SPLIT_K) + split_index;
@@ -146,7 +158,7 @@
     }
     device vec<float, VEC_W>* out_vec =
         reinterpret_cast<device vec<float, VEC_W>*>(partial_out);
-    const uint out_vec_base = partial_index * D_VECS;
+    const size_t out_vec_base = size_t(partial_index) * size_t(D_VECS);
     #pragma unroll
     for (uint c = 0u; c < CHUNKS; ++c) {
         vec<float, VEC_W> packed;
@@ -154,5 +166,5 @@
         for (uint w = 0u; w < VEC_W; ++w) {
             packed[w] = acc[c * VEC_W + w];
         }
-        out_vec[out_vec_base + c * 32u + lane] = packed;
+        out_vec[out_vec_base + size_t(c * 32u + lane)] = packed;
     }

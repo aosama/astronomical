@@ -28,6 +28,7 @@ impl Qwen3_5Model {
         self.dense_layer_streamer = None;
         self.materialize_target_weights()?;
         let Some(expert_pager) = self.expert_pager.as_ref() else {
+            self.sync_ngram_macos_file_cache_policy();
             return Ok(true);
         };
         let expert_layer_indexes: Vec<usize> = (0..expert_pager.layer_plans().len()).collect();
@@ -47,16 +48,7 @@ impl Qwen3_5Model {
             &expert_layer_indexes,
             &mut disabled_performance_attribution,
         )?;
-        let mut every_layer_seated = true;
-        for &layer_index in &expert_layer_indexes {
-            every_layer_seated &= match self.routed_expert_capacity(layer_index) {
-                Some(expert_capacity) => {
-                    self.has_seated_complete_layer(layer_index, expert_capacity)
-                }
-                None => false,
-            };
-        }
-        Ok(every_layer_seated)
+        Ok(self.sync_ngram_macos_file_cache_policy())
     }
 
     /// One routed-expert projection of a layer held complete, across every

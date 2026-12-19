@@ -36,6 +36,8 @@ use crate::qwen3_5_core::model_math::gdn_tree_prework_kernel::{
 use crate::qwen3_5_core::model_math::row_exact_tree_attention;
 use text_generation::execution_error::{TextExecutionError, invalid_request_decoder_state};
 
+use crate::{AstroDecoderStateCacheState, PerformanceAttribution};
+
 /// Context tokens from which a tree's attention goes through the row-exact
 /// kernel. Measured on the 35B-A3B target's 4-row rounds, every stage
 /// synced (`cargo measure dflash2-tree-rounds`): the kernel's round cost
@@ -43,7 +45,6 @@ use text_generation::execution_error::{TextExecutionError, invalid_request_decod
 /// 1.3 and 2.1 ms less after 3,400, 6,117 and 11,292; its attention alone
 /// saves about 13 ms a round at 65,536 keys.
 pub const ROW_EXACT_TREE_ATTENTION_MINIMUM_CONTEXT_TOKENS: i32 = 2_048;
-use crate::{AstroDecoderStateCacheState, PerformanceAttribution};
 
 /// The rows of one draft tree on the GPU, shared by every layer of a pass.
 pub struct TreeRowInputs {
@@ -192,27 +193,25 @@ impl Qwen3_5ModelBase {
         ),
     ) -> Result<(MlxArray, TreeLayerRows), TextExecutionError> {
         let mut attribution = PerformanceAttribution::disabled();
-        let (mixed_queries_keys_values, output_gate, update_logits, decay_inputs) = self
-            .project_linear_attention_inputs(
-                normalized_input,
-                weights,
-                tree.row_count,
-                layer_index,
-                &mut attribution,
-            )?;
+        let projected = self.project_linear_attention_inputs_with_fused_source(
+            normalized_input,
+            weights,
+            tree.row_count,
+            layer_index,
+            &mut attribution,
+        )?;
         let (queries, keys, values) = self.tree_linear_attention_prework(
-            &mixed_queries_keys_values,
+            &projected.mixed_queries_keys_values,
+            projected.fused_combined_array(),
             tree,
             weights,
             convolution_state,
             &mut attribution,
         )?;
-        let update_rates = self.runtime.sigmoid(&update_logits)?;
-        let decays = self.runtime.apply_compiled_gated_delta_decay(
-            &self.compiled_elementwise_graphs,
-            &weights.decay_rate_logarithm,
-            &decay_inputs,
-            &weights.decay_interval_bias,
+        let (update_rates, decays) = self.compute_linear_attention_rates_and_decays(
+            &projected.update_logits,
+            &projected.decay_inputs,
+            weights,
         )?;
         let recurrent_output = qwen3_5_gated_delta_tree(
             &self.runtime,
@@ -227,16 +226,17 @@ impl Qwen3_5ModelBase {
             },
             &tree.row_chains,
         )?;
-        let projected_output = self.gated_linear_attention_output(
+        let projected_output = self.gated_linear_attention_output_with_fused_source(
             &recurrent_output,
-            &output_gate,
+            &projected.output_gate,
+            projected.fused_gate_source(),
             tree.row_count,
             weights,
         )?;
         Ok((
             projected_output,
             TreeLayerRows::LinearAttention {
-                mixed_queries_keys_values,
+                mixed_queries_keys_values: projected.mixed_queries_keys_values,
                 queries,
                 keys,
                 values,
@@ -250,9 +250,11 @@ impl Qwen3_5ModelBase {
     /// normalizations over the tree rows: one fused Metal launch when the
     /// capability probe kept `gdn_tree_prework` and the shape matches, or the
     /// composed gather + conv1d + SiLU + RMS-norm fallback otherwise.
+    #[allow(clippy::too_many_arguments)]
     fn tree_linear_attention_prework(
         &self,
         mixed_queries_keys_values: &MlxArray,
+        fused_combined_qkv_source: Option<&MlxArray>,
         tree: &TreeRowInputs,
         weights: &Qwen3_5LinearAttentionWeights,
         convolution_state: &ConvolutionState,
@@ -276,6 +278,11 @@ impl Qwen3_5ModelBase {
             )?;
             let state_rows = convolution_state
                 .current_or_zero(&self.runtime, mixed_queries_keys_values.dtype())?;
+            let prework_qkv_source =
+                crate::qwen3_5_core::model_math::gdn_decode_prework_kernel::select_prework_qkv_source(
+                    mixed_queries_keys_values,
+                    fused_combined_qkv_source,
+                );
             let fused = qwen3_5_gdn_tree_prework(
                 &self.runtime,
                 self.gdn_tree_prework_kernel
@@ -285,7 +292,7 @@ impl Qwen3_5ModelBase {
                     key_head_count: self.config.linear_key_head_count() as i32,
                     value_head_count: self.config.linear_value_head_count() as i32,
                     head_dimension,
-                    mixed_queries_keys_values,
+                    mixed_queries_keys_values: prework_qkv_source,
                     convolution_state: &state_rows,
                     convolution_weight: &convolution_weight,
                     convolution_windows: &tree.convolution_windows,
@@ -526,6 +533,7 @@ impl Qwen3_5ModelBase {
         layer_index: usize,
         layer_model_state: &mut AstroDecoderStateCacheState,
         layer_rows: TreeLayerRows,
+        kept_row_positions: &[usize],
         kept_rows: &MlxArray,
         context_offset: i32,
     ) -> Result<(), TextExecutionError> {
@@ -555,11 +563,13 @@ impl Qwen3_5ModelBase {
                 },
                 AstroDecoderStateCacheState::AppendOnlyAttention { attention },
             ) => {
-                attention.truncate_to_offset(context_offset)?;
-                attention.update_and_fetch(
+                commit_tree_key_value_rows(
                     &self.runtime,
-                    &self.runtime.take_axis(&rotated_keys, kept_rows, 2)?,
-                    &self.runtime.take_axis(&transposed_values, kept_rows, 2)?,
+                    attention,
+                    &rotated_keys,
+                    &transposed_values,
+                    kept_row_positions,
+                    kept_rows,
                     context_offset,
                 )?;
                 Ok(())
@@ -570,6 +580,49 @@ impl Qwen3_5ModelBase {
             )),
         }
     }
+}
+
+/// Returns whether `kept_row_positions` is a non-empty contiguous prefix
+/// `0..k`, meaning linear-chain tree rows already sit in place in KV storage.
+pub(crate) fn is_contiguous_row_prefix(kept_row_positions: &[usize]) -> bool {
+    !kept_row_positions.is_empty()
+        && kept_row_positions
+            .iter()
+            .enumerate()
+            .all(|(position, &row_index)| row_index == position)
+}
+
+/// Commits `kept_row_positions` into `attention`: for a contiguous prefix `0..k`
+/// already written at `context_offset..context_offset + k`, truncating the
+/// logical offset avoids two `take_axis` gathers and two full-slab `SliceUpdate`
+/// launches; branching commits gather and rewrite in order.
+pub(crate) fn commit_tree_key_value_rows(
+    runtime: &MlxRuntime,
+    attention: &mut FullAttentionKeyValueState,
+    rotated_keys: &MlxArray,
+    transposed_values: &MlxArray,
+    kept_row_positions: &[usize],
+    kept_row_indices: &MlxArray,
+    context_offset: i32,
+) -> Result<bool, TextExecutionError> {
+    let is_prefix = is_contiguous_row_prefix(kept_row_positions);
+    if let Some(target_offset) = i32::try_from(kept_row_positions.len())
+        .ok()
+        .filter(|_| is_prefix)
+        .and_then(|count| context_offset.checked_add(count))
+        .filter(|&end_offset| attention.offset_tokens() >= end_offset)
+    {
+        attention.truncate_to_offset(target_offset)?;
+    } else {
+        attention.truncate_to_offset(context_offset)?;
+        attention.update_and_fetch(
+            runtime,
+            &runtime.take_axis(rotated_keys, kept_row_indices, 2)?,
+            &runtime.take_axis(transposed_values, kept_row_indices, 2)?,
+            context_offset,
+        )?;
+    }
+    Ok(is_prefix)
 }
 
 /// The DeltaNet layer after the kept rows: the convolution window slides
@@ -616,4 +669,19 @@ fn commit_linear_attention(
         kept_rows,
     )?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tree_layer_attention_tests {
+    use super::is_contiguous_row_prefix;
+
+    #[test]
+    fn should_identify_contiguous_row_prefixes_and_reject_empty_or_branching_selections() {
+        assert!(is_contiguous_row_prefix(&[0]));
+        assert!(is_contiguous_row_prefix(&[0, 1, 2, 3]));
+        assert!(!is_contiguous_row_prefix(&[]));
+        assert!(!is_contiguous_row_prefix(&[1, 2]));
+        assert!(!is_contiguous_row_prefix(&[0, 2]));
+        assert!(!is_contiguous_row_prefix(&[0, 2, 1]));
+    }
 }

@@ -113,10 +113,19 @@ pub(super) fn rewind_to_failed_span(
     }
 }
 
+/// Minimum prompt token count before spawning a dedicated background thread
+/// for layer-major n-gram prefetch so thread-spawn overhead is amortized.
+const MIN_LAYER_MAJOR_NGRAM_PREFETCH_TOKENS: usize = 16;
+
+/// Bounded lookahead channel depth so background n-gram reads stay ahead of
+/// Layer 1 without buffering unbounded spans in unified memory on long prompts.
+const LAYER_MAJOR_NGRAM_PREFETCH_CHANNEL_BOUND: usize = 2;
+
 impl super::Qwen3_5Model {
-    /// Starts background host reads for Qwen4 / Flash-Next's n-gram layer
-    /// before Layer 0 runs on the GPU so shard `pread` and `u32` packing
-    /// overlap with Layer 0 execution.
+    /// Synchronizes `NgramTable`'s `macos_file_cache` policy and starts
+    /// background host reads for Qwen4 / Flash-Next's n-gram layer before
+    /// Layer 0 runs on the GPU so shard `pread` and `u32` packing overlap with
+    /// Layer 0 execution.
     pub(super) fn start_layer_major_ngram_prefetch(
         &self,
         layer_major_prefill_run: &mut LayerMajorPrefillRun,
@@ -125,18 +134,19 @@ impl super::Qwen3_5Model {
         let Some(architecture) = self.config.qwen4_exp_architecture() else {
             return;
         };
-        if architecture.ngram_layer_index == 0 {
-            return;
-        }
         let Some(ngram_table) = self.ngram_table.as_ref() else {
             return;
         };
+        self.sync_ngram_macos_file_cache_policy();
+        if architecture.ngram_layer_index == 0 {
+            return;
+        }
         let total_tokens: usize = layer_major_prefill_run
             .spans
             .iter()
             .map(LayerMajorSpan::token_count)
             .sum();
-        if total_tokens <= 16 {
+        if total_tokens <= MIN_LAYER_MAJOR_NGRAM_PREFETCH_TOKENS {
             return;
         }
         let initial_context = request_decoder_state
@@ -149,7 +159,8 @@ impl super::Qwen3_5Model {
             .map(|span_state| span_state.token_ids.clone())
             .collect();
         let table = std::sync::Arc::clone(ngram_table);
-        let (sender, receiver) = std::sync::mpsc::channel();
+        let (sender, receiver) =
+            std::sync::mpsc::sync_channel(LAYER_MAJOR_NGRAM_PREFETCH_CHANNEL_BOUND);
         std::thread::spawn(move || {
             let hash_tables = table.hash_tables();
             let mut running_context = initial_context;
@@ -181,6 +192,8 @@ impl super::Qwen3_5Model {
             return Ok(());
         }
         let Some(receiver) = layer_major_prefill_run.ngram_prefetch.as_ref() else {
+            // Re-sync policy on synchronous fallback / OOM rewind retries.
+            self.sync_ngram_macos_file_cache_policy();
             return Ok(());
         };
         match receiver.recv() {
@@ -190,8 +203,17 @@ impl super::Qwen3_5Model {
                     .prefetched_ngram_buffers
                     .push_back(prepared_span);
             }
-            _ => {
+            Ok(Err(prefetch_error)) => {
+                tracing::warn!(
+                    error = %prefetch_error,
+                    "background layer-major n-gram prefetch failed; falling back to synchronous read"
+                );
                 layer_major_prefill_run.ngram_prefetch = None;
+                self.sync_ngram_macos_file_cache_policy();
+            }
+            Err(_) => {
+                layer_major_prefill_run.ngram_prefetch = None;
+                self.sync_ngram_macos_file_cache_policy();
             }
         }
         Ok(())

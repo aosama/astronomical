@@ -1,18 +1,28 @@
 //! Bounded lazy 8-way set-associative LRU memo for Qwen 4 / Flash-Next
 //! storage-resident Layer-1 n-gram rows (#3175).
 //!
-//! Because `NgramTableShards` opens independent file descriptors on the
-//! ~10.7–29.8 GB n-gram shards with `F_NOCACHE` to avoid `macos_file_cache`
-//! pressure on unified memory, hot recurring n-grams (common keywords,
-//! punctuation, indentation, and speculative verify re-reads) are absorbed here
-//! in a bounded in-process memo (`8,192` sets × `8` ways = `65,536` slots:
-//! `1 MiB` tag table plus lazy 4,096-row payload slabs, ~`7.25 MiB` full at
-//! 4-bit `100 B/row` and scaling linearly with row byte width).
+//! Because `NgramTableShards` opens independent `F_NOCACHE` file descriptors on
+//! the ~10.7–29.8 GB n-gram shards when streaming under memory pressure (while
+//! allowing `macos_file_cache` reuse when every expert layer is resident), hot
+//! recurring n-grams (common keywords, punctuation, indentation, and
+//! speculative verify re-reads) are absorbed here in a bounded in-process memo
+//! (`32,768` sets × `8` ways = `262,144` slots: `4 MiB` tag table plus lazy
+//! 4,096-row payload slabs, up to ~`24–25 MiB` payload / ~`28–29 MiB` total at
+//! 4-bit `96–100 B/row`, scaling linearly with row byte width).
 
 const NGRAM_ROW_MEMO_WAYS: usize = 8;
-const NGRAM_ROW_MEMO_SETS: usize = 8_192;
+/// `32,768` sets × `8` ways = `262,144` slots (`4 MiB` tags + lazy 4,096-row
+/// payload slabs: ~`5–6 MiB` active on a 5K prompt, ~`28–29 MiB` total at full
+/// occupancy). Sized so a 5K–16K prompt does not suffer set-conflict
+/// self-evictions between spans.
+const NGRAM_ROW_MEMO_SETS: usize = 32_768;
 const NGRAM_ROW_MEMO_SLAB_ROWS: usize = 4_096;
 const EMPTY_SLOT_ID: u32 = u32::MAX;
+/// Largest power-of-two set count whose `set_count * NGRAM_ROW_MEMO_WAYS`
+/// strictly stays below `EMPTY_SLOT_ID` so slot indices can never collide with
+/// the empty-slot sentinel.
+const MAX_NGRAM_ROW_MEMO_SETS: usize =
+    (u32::MAX as usize / NGRAM_ROW_MEMO_WAYS).next_power_of_two() >> 1;
 
 /// Fixed byte widths of one n-gram row's `(packed, scales, biases)` slices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,17 +68,20 @@ pub struct NgramRowMemo {
 }
 
 impl NgramRowMemo {
-    /// Creates a memo with default serving capacity (`8,192` sets × `8` ways =
-    /// `65,536` slots, allocating payload slabs lazily on misses).
+    /// Creates a memo with default serving capacity (`32,768` sets × `8` ways =
+    /// `262,144` slots, allocating payload slabs lazily on misses).
     #[must_use]
     pub fn with_default_capacity(layout: NgramRowByteLayout) -> Self {
         Self::with_set_count(layout, NGRAM_ROW_MEMO_SETS)
     }
 
-    /// Creates a memo with `set_count` sets (rounded up to a power of two, minimum 1).
+    /// Creates a memo with `set_count` sets (rounded up to a power of two,
+    /// clamped to `[1, MAX_NGRAM_ROW_MEMO_SETS]`).
     #[must_use]
     pub fn with_set_count(layout: NgramRowByteLayout, set_count: usize) -> Self {
-        let valid_sets = set_count.max(1).next_power_of_two();
+        let valid_sets = set_count
+            .clamp(1, MAX_NGRAM_ROW_MEMO_SETS)
+            .next_power_of_two();
         Self {
             layout,
             set_count: valid_sets,

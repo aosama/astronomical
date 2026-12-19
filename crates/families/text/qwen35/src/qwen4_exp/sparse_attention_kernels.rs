@@ -498,9 +498,9 @@ pub(super) fn split_k_partial_output_specs(
 
 pub(super) fn split_k_grid(common: &CommonSdpaGeometry, split_k: i32) -> [i32; 3] {
     [
-        SIMD_WIDTH * split_k,
+        SIMD_WIDTH * common.query_count,
         common.gqa_ratio * common.kv_heads,
-        common.query_count,
+        split_k,
     ]
 }
 

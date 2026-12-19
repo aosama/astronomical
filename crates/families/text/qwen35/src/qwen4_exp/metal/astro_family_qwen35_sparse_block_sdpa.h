@@ -13,8 +13,11 @@
 // rescale per block instead of rescaling on every token, and reads
 // threadgroup K/V tiles through coalesced `vec<T, VEC_W>` loads.
 
-template <typename T, int D, int COMPRESS, uint ELEMS, uint VEC_W>
-inline void astro_qwen35_sparse_sdpa_accumulate_tile(
+// Compile-time unrolled tile accumulation parameterized on `IS_FULL_BLOCK` so
+// `float scores[COMPRESS]` stays 100% scalar-replaced in registers without
+// duplicating the scoring, rescaling, and value-accumulation loops.
+template <bool IS_FULL_BLOCK, typename T, int D, int COMPRESS, uint ELEMS, uint VEC_W>
+inline void astro_qwen35_sparse_sdpa_accumulate_tile_impl(
     uint step_tokens,
     uint lane,
     const thread float (&q_reg)[ELEMS],
@@ -29,20 +32,25 @@ inline void astro_qwen35_sparse_sdpa_accumulate_tile(
 
     float scores[COMPRESS];
     float block_m = -INFINITY;
-    for (uint sub = 0u; sub < step_tokens; ++sub) {
-        const uint tile_vec_base = sub * D_VECS;
-        float dot = 0.0f;
-        #pragma unroll
-        for (uint c = 0u; c < CHUNKS; ++c) {
-            const vec<T, VEC_W> kv = k_tile[tile_vec_base + c * 32u + lane];
+    #pragma unroll
+    for (uint sub = 0u; sub < uint(COMPRESS); ++sub) {
+        if (IS_FULL_BLOCK || sub < step_tokens) {
+            const uint tile_vec_base = sub * D_VECS;
+            float dot = 0.0f;
             #pragma unroll
-            for (uint w = 0u; w < VEC_W; ++w) {
-                dot = metal::fma(q_reg[c * VEC_W + w], float(kv[w]), dot);
+            for (uint c = 0u; c < CHUNKS; ++c) {
+                const vec<T, VEC_W> kv = k_tile[tile_vec_base + c * 32u + lane];
+                #pragma unroll
+                for (uint w = 0u; w < VEC_W; ++w) {
+                    dot = metal::fma(q_reg[c * VEC_W + w], float(kv[w]), dot);
+                }
             }
+            const float score = metal::simd_sum(dot);
+            scores[sub] = score;
+            block_m = metal::max(block_m, score);
+        } else {
+            scores[sub] = -INFINITY;
         }
-        const float score = metal::simd_sum(dot);
-        scores[sub] = score;
-        block_m = metal::max(block_m, score);
     }
 
     const float new_m = metal::max(m_val, block_m);
@@ -54,17 +62,42 @@ inline void astro_qwen35_sparse_sdpa_accumulate_tile(
     }
     m_val = new_m;
 
-    for (uint sub = 0u; sub < step_tokens; ++sub) {
-        const float weight = metal::fast::exp2(scores[sub] - m_val);
-        l_val += weight;
-        const uint tile_vec_base = sub * D_VECS;
-        #pragma unroll
-        for (uint c = 0u; c < CHUNKS; ++c) {
-            const vec<T, VEC_W> vv = v_tile[tile_vec_base + c * 32u + lane];
+    #pragma unroll
+    for (uint sub = 0u; sub < uint(COMPRESS); ++sub) {
+        if (IS_FULL_BLOCK || sub < step_tokens) {
+            const float weight = metal::fast::exp2(scores[sub] - m_val);
+            l_val += weight;
+            const uint tile_vec_base = sub * D_VECS;
             #pragma unroll
-            for (uint w = 0u; w < VEC_W; ++w) {
-                acc[c * VEC_W + w] = metal::fma(weight, float(vv[w]), acc[c * VEC_W + w]);
+            for (uint c = 0u; c < CHUNKS; ++c) {
+                const vec<T, VEC_W> vv = v_tile[tile_vec_base + c * 32u + lane];
+                #pragma unroll
+                for (uint w = 0u; w < VEC_W; ++w) {
+                    acc[c * VEC_W + w] = metal::fma(weight, float(vv[w]), acc[c * VEC_W + w]);
+                }
             }
         }
+    }
+}
+
+template <typename T, int D, int COMPRESS, uint ELEMS, uint VEC_W>
+inline void astro_qwen35_sparse_sdpa_accumulate_tile(
+    uint step_tokens,
+    uint lane,
+    const thread float (&q_reg)[ELEMS],
+    const threadgroup vec<T, VEC_W>* k_tile,
+    const threadgroup vec<T, VEC_W>* v_tile,
+    thread float (&acc)[ELEMS],
+    thread float& m_val,
+    thread float& l_val
+) {
+    if (step_tokens == uint(COMPRESS)) {
+        astro_qwen35_sparse_sdpa_accumulate_tile_impl<true, T, D, COMPRESS, ELEMS, VEC_W>(
+            step_tokens, lane, q_reg, k_tile, v_tile, acc, m_val, l_val
+        );
+    } else {
+        astro_qwen35_sparse_sdpa_accumulate_tile_impl<false, T, D, COMPRESS, ELEMS, VEC_W>(
+            step_tokens, lane, q_reg, k_tile, v_tile, acc, m_val, l_val
+        );
     }
 }

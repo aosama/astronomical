@@ -1,6 +1,6 @@
 //! Enacts `memory/`'s pager-backed decode-handoff seating decision.
 //!
-//! Selected complete layers are retained in the expert macOS file cache before the
+//! Selected complete layers are retained in `astro_expert_cache` before the
 //! first decode token; remaining routes continue to use the pager.
 
 use crate::memory::decode_seating::{DecodeExpertSeating, seat_and_materialize_complete_layers};
@@ -45,13 +45,15 @@ impl Qwen3_5Model {
         if self.expert_pager.is_none() {
             return Ok(0);
         }
-        seat_and_materialize_complete_layers(
+        let seated_bytes = seat_and_materialize_complete_layers(
             &mut ModelDecodeExpertSeating {
                 model: self,
                 performance_attribution,
             },
             layer_indexes,
-        )
+        )?;
+        self.sync_ngram_macos_file_cache_policy();
+        Ok(seated_bytes)
     }
 }
 

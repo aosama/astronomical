@@ -10,7 +10,6 @@ use engine_core::speculative_decoding::tree_rows::TreeRows;
 use mlx_bridge::MlxArray;
 use text_generation::execution_error::{TextExecutionError, invalid_request_decoder_state};
 
-use super::expert_reuse::ExpertPageDisposition;
 use crate::qwen3_5_core::configuration::Qwen4ExpArchitecture;
 use crate::qwen3_5_core::draft_tree_decode::draft_round_target::{RoundTree, VerifiedRoundTree};
 use crate::qwen3_5_core::model::tree_layer_attention::{TreeLayerRows, TreeRowInputs};
@@ -96,6 +95,39 @@ impl Qwen3_5TextModel {
         )
     }
 
+    fn validated_kept_row_indices(
+        &self,
+        kept_rows: &[usize],
+        ngram_rows: Option<&TreeNgramRows>,
+    ) -> Result<MlxArray, TextExecutionError> {
+        if kept_rows.is_empty() {
+            return Err(TextExecutionError::InvalidInput {
+                description: "Flash-Next tree commit requires at least one kept row",
+            });
+        }
+        let kept_tree_row_offsets: Vec<i32> = kept_rows
+            .iter()
+            .map(|&kept_row_index| {
+                i32::try_from(kept_row_index).map_err(|_| TextExecutionError::InvalidInput {
+                    description: "Flash-Next tree kept row index exceeds the MLX int32 range",
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        if let Some(ngram_rows) = ngram_rows
+            && kept_rows
+                .iter()
+                .any(|&kept_row_index| kept_row_index >= ngram_rows.token_ids.len())
+        {
+            return Err(TextExecutionError::InvalidInput {
+                description: "Flash-Next tree kept row index exceeds the tree row count",
+            });
+        }
+        Ok(self.runtime.array_from_i32(
+            &kept_tree_row_offsets,
+            &[kept_tree_row_offsets.len() as i32],
+        )?)
+    }
+
     /// Commits only `kept_rows` (anchor first) lazily across PLE n-gram,
     /// DeltaNet replay, sparse `astro_decoder_state_cache`, and sparse indexer
     /// folding (zero extra syncs).
@@ -111,11 +143,8 @@ impl Qwen3_5TextModel {
                 .ok_or(TextExecutionError::InvalidInput {
                     description: "Flash-Next tree commit requires a Flash-Next model",
                 })?;
-        let kept_tree_row_offsets: Vec<i32> = kept_rows.iter().map(|&row| row as i32).collect();
-        let kept_row_indices = self.runtime.array_from_i32(
-            &kept_tree_row_offsets,
-            &[kept_tree_row_offsets.len() as i32],
-        )?;
+        let kept_row_indices =
+            self.validated_kept_row_indices(kept_rows, commit.ngram_rows.as_ref())?;
         if let Some(ngram_rows) = commit.ngram_rows {
             let qwen4_state = request_decoder_state
                 .family_state_mut::<Qwen4ExpRequestState>()
@@ -139,6 +168,7 @@ impl Qwen3_5TextModel {
                         layer_index,
                         layer_model_state,
                         linear_rows,
+                        kept_rows,
                         &kept_row_indices,
                         commit.context_offset,
                     )?;
@@ -149,6 +179,7 @@ impl Qwen3_5TextModel {
                         layer_model_state,
                         qwen4_state,
                         sparse_rows,
+                        kept_rows,
                         &kept_row_indices,
                         commit.context_offset,
                         &architecture,
@@ -166,6 +197,7 @@ impl Qwen3_5TextModel {
         layer_model_state: &mut AstroDecoderStateCacheState,
         qwen4_state: Option<&mut Qwen4ExpRequestState>,
         sparse_rows: TreeSparseAttentionRows,
+        kept_rows: &[usize],
         kept_row_indices: &MlxArray,
         context_offset: i32,
         architecture: &Qwen4ExpArchitecture,
@@ -198,6 +230,7 @@ impl Qwen3_5TextModel {
             ))?;
         self.commit_tree_sparse_attention_rows(
             sparse_rows,
+            kept_rows,
             kept_row_indices,
             context_offset,
             attention,
@@ -207,28 +240,23 @@ impl Qwen3_5TextModel {
         )
     }
 
-    fn should_start_flash_next_tree_layers_asynchronously(&self) -> bool {
+    /// Mid-pass `async_eval` is only sound when every expert layer is resident
+    /// and no `InGraphRouteLookup` CPU-stream window is open (borrowing
+    /// `astro_expert_cache` through a non-`Sync` `RefCell` across threads would
+    /// be undefined behavior; see `in_graph_route_lookup.rs`).
+    fn should_start_flash_next_tree_layers_asynchronously(
+        &self,
+        every_expert_layer_resident: bool,
+    ) -> bool {
         if self
             .optional_accelerators
             .tree_pass_built_whole_for_measurement
+            || self.expert_pager.is_none()
+            || self.in_graph_table_serving().is_serving_forward()
         {
             return false;
         }
-        let Some(expert_pager) = self.expert_pager.as_ref() else {
-            return false;
-        };
-        let layer_count = self.config.layer_count() as usize;
-        (0..layer_count).all(|layer_index| {
-            expert_pager
-                .layer_plan(layer_index)
-                .ok()
-                .is_some_and(|plan| {
-                    matches!(
-                        self.expert_page_disposition(layer_index, plan.expert_capacity),
-                        ExpertPageDisposition::FullHit
-                    )
-                })
-        })
+        every_expert_layer_resident
     }
 
     fn build_flash_next_tree_pass(
@@ -248,8 +276,10 @@ impl Qwen3_5TextModel {
             i32::try_from(anchor_position).map_err(|_| TextExecutionError::InvalidInput {
                 description: "the anchor position exceeds the MLX int32 range",
             })?;
-        // Kick off Layer 1's NVMe n-gram shard reads before building Layer 0 so
-        // SSD I/O overlaps with embedding and Layer 0.
+        // Synchronize `macos_file_cache` policy once and kick off Layer 1's NVMe
+        // n-gram shard reads before building Layer 0 so SSD I/O overlaps with
+        // embedding and Layer 0.
+        let every_expert_layer_resident = self.sync_ngram_macos_file_cache_policy();
         let mut pending_ngram_read = request_decoder_state
             .family_state::<Qwen4ExpRequestState>()
             .and_then(|state| {
@@ -266,6 +296,7 @@ impl Qwen3_5TextModel {
             &mut pending_ngram_read,
             request_decoder_state,
             &architecture,
+            every_expert_layer_resident,
         )?;
         let per_row_logits =
             self.lane_mixed_vocabulary_logits_for_every_row(&layers_output.lanes)?;
@@ -291,12 +322,13 @@ impl Qwen3_5TextModel {
         pending_ngram_read: &mut Option<PendingNgramHostRead>,
         request_decoder_state: &mut RequestDecoderStateStack,
         architecture: &Qwen4ExpArchitecture,
+        every_expert_layer_resident: bool,
     ) -> Result<FlashNextTreeLayersOutput, TextExecutionError> {
         use super::lane_mixing_decoder_layer::FlashNextLaneState;
 
         let layer_count = self.config.layer_count() as usize;
         let should_start_layers_asynchronously =
-            self.should_start_flash_next_tree_layers_asynchronously();
+            self.should_start_flash_next_tree_layers_asynchronously(every_expert_layer_resident);
         let mut layer_rows = Vec::with_capacity(layer_count);
         let mut ngram_rows = None;
         let mut tap_slots: Vec<Option<MlxArray>> = Vec::new();
