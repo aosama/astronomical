@@ -1,6 +1,6 @@
 {
   "files": {
-    "SKILL.md": "f1bb7788bb0b9aa9be3be71bf9c4a7370d9c8d729c15585dda3ceaf0f0f38080",
+    "SKILL.md": "8abbb76d8a83124877ff18962cba5d8ac2cbdf51c0935c7aab05192fa4a510db",
     "references/chat-and-pictures.md": "53d969238fdb08d354cfd850eefefc890d45f692c76567187d052fd69e07b846",
     "references/coding-tools.md": "576ff1b743e390197bbe5740a2d4589511daae46c5e6fa1286903d4b5046a098",
     "references/copilot-cli.md": "129f821888ec5bdbb0d409414475db9c559dffee8bd6dd93239c097fd23dd71f",
@@ -8,12 +8,12 @@
     "references/getting-started.md": "8202bb225ab88b4300a0d8a3ee8d56ebd00fc2def6f6e7bb3501d9e3d25ec2fe",
     "references/grok-cli.md": "65910991b50b33930b35b205cabecb4acf5729bf5a298b1adea5237f3943b31d",
     "references/images.md": "9e58d2d8197829fe955629930e1e8548641a38d756d8e2698f04708fead0bc2f",
-    "references/local-api.md": "7d1a513c37a05a7d6ff22b3ad2529a9d8121ea7bbd396a013d18bbfbe89c7d50",
+    "references/local-api.md": "8327e5b20a9f8f875bbe42f8c75bc4d89131ac083b42b4646372bd1fc5ba1b6d",
     "references/models-and-memory.md": "230f42027bb2f1e09839289b5438dee37d5ff7a103f01959b492713edb717972",
     "references/settings.md": "36c5bd46bf3c0fea0bc375f88c907f24acb996e4d1cedd0e0e0a032a8db063b7",
     "references/speech.md": "892a232176de1435776df11f45ab2cc98f5db17debc54bb033bac86157aacacd",
     "references/troubleshooting.md": "c78350daceb34f4aa7c596f152a26404598269ef8d022d55837460b4df721e2a"
   },
-  "minimum_app_version": "0.2.146",
-  "skill_version": 11
+  "minimum_app_version": "0.2.166",
+  "skill_version": 12
 }
