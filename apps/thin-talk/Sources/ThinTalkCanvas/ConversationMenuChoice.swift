@@ -3,6 +3,10 @@ import Foundation
 /// What the user picked from a sidebar conversation's right-click menu, as the
 /// page receives it.
 public enum ConversationMenuChoice: String, Sendable {
+  case pin
+  case unpin
+  case archive
+  case unarchive
   case rename
   /// Opens the conversation and its export sheet.
   case export

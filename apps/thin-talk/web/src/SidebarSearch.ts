@@ -15,6 +15,7 @@ export interface SidebarSearchMatch {
   readonly updatedAt: string;
   readonly snippet: string | null;
   readonly messageID: string | null;
+  readonly archived?: boolean;
 }
 
 /** What the sidebar search publishes on every query or list update. */
@@ -72,6 +73,7 @@ export class SidebarSearch {
           updatedAt: summary.updatedAt,
           snippet: null,
           messageID: null,
+          archived: summary.archived,
         });
       }
     }
@@ -132,6 +134,7 @@ export class SidebarSearch {
             updatedAt: candidate.updatedAt,
             snippet: bodyMatch.snippet,
             messageID: bodyMatch.messageID,
+            archived: candidate.archived,
           });
         }
       }

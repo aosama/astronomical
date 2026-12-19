@@ -13,10 +13,19 @@ export async function runConversationMenu(
   conversationID: string,
   targets: { bridge: SessionBridge; sidebar: SidebarView; controller: ChatController; exportLauncher: ExportLauncher },
 ): Promise<void> {
+  const flags = targets.controller.sessionSummary(conversationID) ?? undefined;
   // A host without the menu (the browser preview) or a timed-out wait simply
   // shows nothing; the conversation is left as it was.
-  const menuChoice = await targets.bridge.showConversationMenu(conversationID).catch(() => "dismissed" as const);
-  if (menuChoice === "rename") {
+  const menuChoice = await targets.bridge.showConversationMenu(conversationID, flags).catch(() => "dismissed" as const);
+  if (menuChoice === "pin") {
+    await targets.controller.setSessionPinned(conversationID, true);
+  } else if (menuChoice === "unpin") {
+    await targets.controller.setSessionPinned(conversationID, false);
+  } else if (menuChoice === "archive") {
+    await targets.controller.setSessionArchived(conversationID, true);
+  } else if (menuChoice === "unarchive") {
+    await targets.controller.setSessionArchived(conversationID, false);
+  } else if (menuChoice === "rename") {
     targets.sidebar.beginRename(conversationID);
   } else if (menuChoice === "export") {
     // The sheet exports the chat on screen, so the chosen one is opened first.

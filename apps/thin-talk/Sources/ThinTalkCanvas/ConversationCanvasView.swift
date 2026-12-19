@@ -403,7 +403,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
       return
     }
     if op == "showConversationMenu" {
-      handleConversationMenuCall(callID: callID)
+      handleConversationMenuCall(callID: callID, payloadObject: envelope["payload"] as? [String: Any])
       return
     }
     if op == "saveExport" {
@@ -460,12 +460,22 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
       switch op {
       case "list":
         let summaries = try sessionFileStore.list()
-        let payloadJSON: [[String: String]] = summaries.map { summary in
-          var summaryJSON = ["id": summary.id, "title": summary.title, "updatedAt": summary.updatedAt]
-          if let skill = summary.skill {
-            summaryJSON["skill"] = skill
-          }
-          return summaryJSON
+        struct SessionListEntry: Encodable {
+          let id: String
+          let title: String
+          let updatedAt: String
+          let skill: String?
+          let pinned: Bool?
+          let archived: Bool?
+        }
+        let payloadJSON = summaries.map { summary in
+          SessionListEntry(
+            id: summary.id,
+            title: summary.title,
+            updatedAt: summary.updatedAt,
+            skill: summary.skill,
+            pinned: summary.pinned ? true : nil,
+            archived: summary.archived ? true : nil)
         }
         return .success(try encodedJSONString(payloadJSON))
       case "load":
@@ -580,14 +590,16 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
   /// The sidebar's right-click menu runs on the main thread like the host
   /// tools, and settles when the user picks, dismisses, or answers the delete
   /// sheet.
-  private func handleConversationMenuCall(callID: String) {
+  private func handleConversationMenuCall(callID: String, payloadObject: [String: Any]?) {
     guard let webView = webViewProvider() else {
       settleSessionCall(callID: callID, outcome: .success(#"{"choice":"dismissed"}"#))
       return
     }
+    let pinned = (payloadObject?["pinned"] as? Bool) ?? false
+    let archived = (payloadObject?["archived"] as? Bool) ?? false
     Task { @MainActor [weak self] in
       guard let self else { return }
-      let menuChoice = await self.conversationContextMenu.choose(in: webView)
+      let menuChoice = await self.conversationContextMenu.choose(in: webView, pinned: pinned, archived: archived)
       let encodedChoice = Result { try self.encodedJSONString(["choice": menuChoice.rawValue]) }
         .mapError { SessionBridgeFailure(message: "showConversationMenu could not encode its choice: \($0)") }
       self.settleSessionCall(callID: callID, outcome: encodedChoice.map { Optional($0) })

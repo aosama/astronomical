@@ -213,6 +213,38 @@ export class SessionStore {
     await this.refreshList();
   }
 
+  /** Updates pin/archive flags directly in the stored conversation file
+   * without bumping `updatedAt`, so organizing conversations preserves their
+   * chronological order. Archiving clears pinned; pinning clears archived. */
+  public async setConversationFlags(
+    id: string,
+    update: { pinned?: boolean; archived?: boolean },
+  ): Promise<void> {
+    const activeMatch = this.activeDocument?.id === id ? this.activeDocument : null;
+    if (activeMatch !== null) {
+      await this.flushPendingSave().catch(() => undefined);
+    }
+    const targetDocument = activeMatch ?? (await this.bridge.load(id));
+    if (targetDocument === null) {
+      await this.refreshList();
+      return;
+    }
+    if (update.archived !== undefined) {
+      targetDocument.archived = update.archived;
+      if (update.archived) {
+        targetDocument.pinned = false;
+      }
+    }
+    if (update.pinned !== undefined) {
+      targetDocument.pinned = update.pinned;
+      if (update.pinned) {
+        targetDocument.archived = false;
+      }
+    }
+    await this.bridge.save(targetDocument);
+    await this.refreshList();
+  }
+
   public async delete(id: string): Promise<void> {
     await this.bridge.delete(id);
     if (this.activeDocument?.id === id) {

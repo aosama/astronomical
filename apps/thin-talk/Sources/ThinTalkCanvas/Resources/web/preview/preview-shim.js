@@ -34,7 +34,9 @@
       ...typeof record["skill"] === "string" ? { skill: record["skill"] } : {},
       ...typeof record["customInstructions"] === "string" ? { customInstructions: record["customInstructions"] } : {},
       ...typeof record["temperature"] === "number" ? { temperature: record["temperature"] } : {},
-      ...typeof record["reasoningEffort"] === "string" ? { reasoningEffort: record["reasoningEffort"] } : {}
+      ...typeof record["reasoningEffort"] === "string" ? { reasoningEffort: record["reasoningEffort"] } : {},
+      ...record["pinned"] === true && record["archived"] !== true ? { pinned: true } : {},
+      ...record["archived"] === true ? { archived: true } : {}
     };
   }
   function handleSessionCall(op, payload, adapter) {
@@ -161,6 +163,12 @@
       }
       try {
         const requestPayload = envelope.payload != null ? envelope.payload : null;
+        if (envelope.op === "showConversationMenu" && typeof document !== "undefined" && document.body != null) {
+          showPreviewConversationMenu(requestPayload, (choice) => {
+            win.__thintalkBridge?.resolve?.(envelope.callId, { choice });
+          });
+          return;
+        }
         const reply = handleSessionCall(envelope.op, requestPayload, adapter);
         win.__thintalkBridge?.resolve?.(envelope.callId, reply);
       } catch (error) {
@@ -170,6 +178,63 @@
     win.webkit = win.webkit || {};
     win.webkit.messageHandlers = win.webkit.messageHandlers || {};
     win.webkit.messageHandlers.thintalk = { postMessage };
+  }
+  function showPreviewConversationMenu(payload, onPick) {
+    document.getElementById("preview-conversation-menu")?.remove();
+    const record = typeof payload === "object" && payload !== null ? payload : {};
+    const conversationID = typeof record["conversationID"] === "string" ? record["conversationID"] : "";
+    const isPinned = record["pinned"] === true;
+    const isArchived = record["archived"] === true;
+    const anchor = document.querySelector(`[data-more-for-session-id="${conversationID}"]`) ?? document.querySelector(`[data-session-id="${conversationID}"]`);
+    const anchorRect = anchor?.getBoundingClientRect();
+    const menu = document.createElement("div");
+    menu.id = "preview-conversation-menu";
+    menu.dataset.testid = "preview-conversation-menu";
+    menu.setAttribute("role", "menu");
+    menu.style.cssText = `position:fixed;z-index:9999;min-width:156px;padding:6px;border-radius:12px;border:1px solid var(--line-strong);background:var(--surface);box-shadow:0 10px 28px rgba(0,0,0,0.32);display:flex;flex-direction:column;gap:2px;left:${Math.round((anchorRect?.right ?? 180) + 6)}px;top:${Math.round(anchorRect?.top ?? 120)}px;`;
+    let settled = false;
+    const finish = (choice) => {
+      if (settled) return;
+      settled = true;
+      document.removeEventListener("mousedown", onOutsideClick, true);
+      document.removeEventListener("keydown", onEscape, true);
+      menu.remove();
+      onPick(choice);
+    };
+    const onOutsideClick = (event) => {
+      if (event.target instanceof Node && !menu.contains(event.target)) finish("dismissed");
+    };
+    const onEscape = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        finish("dismissed");
+      }
+    };
+    const items = [
+      ...!isArchived ? [{ label: isPinned ? "Unpin" : "Pin", choice: isPinned ? "unpin" : "pin" }] : [],
+      { label: "Rename\u2026", choice: "rename" },
+      { label: "Export\u2026", choice: "export" },
+      { label: isArchived ? "Unarchive" : "Archive", choice: isArchived ? "unarchive" : "archive" },
+      { label: "Delete\u2026", choice: "delete", danger: true }
+    ];
+    for (const entry of items) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("role", "menuitem");
+      button.dataset.testid = `preview-menu-${entry.choice}`;
+      button.textContent = entry.label;
+      button.style.cssText = `border:0;background:transparent;text-align:left;padding:7px 10px;border-radius:7px;font:inherit;font-size:14px;cursor:pointer;color:${entry.danger ? "var(--danger,#e56b6f)" : "var(--ink)"};`;
+      button.addEventListener("click", () => finish(entry.choice));
+      menu.appendChild(button);
+    }
+    document.body.appendChild(menu);
+    const menuRect = menu.getBoundingClientRect();
+    const clampedTop = Math.max(8, Math.min(anchorRect?.top ?? 120, window.innerHeight - menuRect.height - 8));
+    menu.style.top = `${Math.round(clampedTop)}px`;
+    setTimeout(() => {
+      document.addEventListener("mousedown", onOutsideClick, true);
+      document.addEventListener("keydown", onEscape, true);
+    }, 0);
   }
 
   // src/preview/previewShimEntry.ts

@@ -14,6 +14,8 @@ export interface SessionStoreRecord {
   customInstructions?: string;
   temperature?: number;
   reasoningEffort?: string;
+  pinned?: boolean;
+  archived?: boolean;
 }
 
 /**
@@ -64,6 +66,8 @@ function normalizeSave(payload: unknown): SessionStoreRecord {
     ...(typeof record["customInstructions"] === "string" ? { customInstructions: record["customInstructions"] } : {}),
     ...(typeof record["temperature"] === "number" ? { temperature: record["temperature"] } : {}),
     ...(typeof record["reasoningEffort"] === "string" ? { reasoningEffort: record["reasoningEffort"] } : {}),
+    ...(record["pinned"] === true && record["archived"] !== true ? { pinned: true } : {}),
+    ...(record["archived"] === true ? { archived: true } : {}),
   };
 }
 

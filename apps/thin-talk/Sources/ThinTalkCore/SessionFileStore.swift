@@ -9,12 +9,23 @@ public struct SessionFileSummary: Equatable, Sendable {
   /// "look", …), or nil for files saved before skills were recorded. The page
   /// owns the vocabulary; the store only passes it through.
   public let skill: String?
+  public let pinned: Bool
+  public let archived: Bool
 
-  public init(id: String, title: String, updatedAt: String, skill: String? = nil) {
+  public init(
+    id: String,
+    title: String,
+    updatedAt: String,
+    skill: String? = nil,
+    pinned: Bool = false,
+    archived: Bool = false
+  ) {
     self.id = id
     self.title = title
     self.updatedAt = updatedAt
     self.skill = skill
+    self.pinned = pinned
+    self.archived = archived
   }
 }
 
@@ -192,7 +203,16 @@ public final class SessionFileStore: @unchecked Sendable {
     } else {
       updatedAt = ""
     }
-    return SessionFileSummary(id: id, title: title, updatedAt: updatedAt, skill: document["skill"] as? String)
+    let archived = (document["archived"] as? Bool) ?? false
+    // Archiving takes precedence over pinning so one chat never lands in both groups.
+    let pinned = archived ? false : ((document["pinned"] as? Bool) ?? false)
+    return SessionFileSummary(
+      id: id,
+      title: title,
+      updatedAt: updatedAt,
+      skill: document["skill"] as? String,
+      pinned: pinned,
+      archived: archived)
   }
 
   private func sessionFileURL(id: String) -> URL {
