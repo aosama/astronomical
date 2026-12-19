@@ -9,12 +9,12 @@ use speech::speech_models::checkpoint_tensors::CheckpointTensors;
 use speech::speech_models::mlx_layers::layer_norm::LayerNorm;
 use speech::speech_models::speech_model_error::SpeechModelError;
 
-use crate::audio_encoder::{
-    AttentionShape, WhisperAttentionSublayer, WhisperFeedForward, project_heads,
-};
 use crate::configuration::WhisperConfiguration;
+use crate::transformer_layers::{
+    AttentionShape, WHISPER_LAYER_NORM_EPSILON, WhisperAttentionSublayer, WhisperFeedForward,
+    project_heads,
+};
 
-const WHISPER_LAYER_NORM_EPSILON: f32 = 1e-5;
 /// Stops runaway greedy loops on silent or noisy audio (same token repeating).
 const MAXIMUM_CONSECUTIVE_IDENTICAL_TOKENS: usize = 12;
 

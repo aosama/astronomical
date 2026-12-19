@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, RwLock};
 
-use ipc_protocol::{MlxMemorySnapshotSource, WorkerEvent, WorkerMlxMemorySnapshot};
+use ipc_protocol::{WorkerEvent, WorkerMlxMemorySnapshot};
 
 use crate::{
     ActiveRequestProgress, GenerationPerformanceLog, ImageGenerationExecutionError,
@@ -14,6 +14,7 @@ use crate::{
         publish_active_request_progress, publish_activity, publish_latest_mlx_memory_snapshot,
     },
     worker::loop_types::{ActiveImageGeneration, ActiveWorkerRequest},
+    worker::single_shot_event::publish_non_expert_finalized_memory_snapshot,
 };
 
 pub(super) fn handle_worker_image_event(
@@ -350,30 +351,11 @@ pub(super) fn publish_image_finalized_memory_snapshot(
         clear_latest_mlx_memory_snapshot(health_snapshot);
         return Ok(());
     };
-    let attributed_memory_bytes = mlx_memory_snapshot
-        .expert_payload_bytes
-        .saturating_add(mlx_memory_snapshot.model_core_payload_bytes)
-        .saturating_add(mlx_memory_snapshot.context_state_payload_bytes);
-    let effective_ceiling_bytes = health_snapshot
-        .read()
-        .ok()
-        .map(|snapshot| snapshot.mlx_memory_ceiling_bytes)
-        .unwrap_or(0);
-    if mlx_memory_snapshot.source != MlxMemorySnapshotSource::Finalized
-        || mlx_memory_snapshot.mlx_buffer_cache_bytes != 0
-        || mlx_memory_snapshot.active_memory_bytes > mlx_memory_snapshot.peak_memory_bytes
-        || attributed_memory_bytes > mlx_memory_snapshot.active_memory_bytes
-        || mlx_memory_snapshot.expert_payload_bytes != 0
-        || mlx_memory_snapshot.context_state_payload_bytes != 0
-        || (effective_ceiling_bytes > 0
-            && mlx_memory_snapshot.active_memory_bytes > effective_ceiling_bytes)
-    {
-        return Err(protocol_violation(
-            "invalid image finalization MLX memory snapshot",
-        ));
-    }
-    publish_latest_mlx_memory_snapshot(health_snapshot, mlx_memory_snapshot);
-    Ok(())
+    publish_non_expert_finalized_memory_snapshot(
+        health_snapshot,
+        mlx_memory_snapshot,
+        "invalid image finalization MLX memory snapshot",
+    )
 }
 
 fn matching_active_image(

@@ -8,12 +8,12 @@ use ipc_protocol::{
     RequestId, SpeechResultMetadata, SpokenAudioSegment, WorkerEvent, WorkerMlxMemorySnapshot,
 };
 
-use crate::worker::embeddings_event::publish_single_shot_finalized_memory_snapshot;
 use crate::worker::event_handler::protocol_violation;
 use crate::worker::health::{
     clear_active_request_progress, publish_activity, publish_latest_mlx_memory_snapshot,
 };
 use crate::worker::loop_types::{ActiveSpeechGeneration, ActiveWorkerRequest};
+use crate::worker::single_shot_event::publish_single_shot_finalized_memory_snapshot;
 use speech_contract::SpeechFailure;
 
 use crate::{SpeechExecutionError, SpeechOutput, WorkerControlError, WorkerHealthSnapshot};

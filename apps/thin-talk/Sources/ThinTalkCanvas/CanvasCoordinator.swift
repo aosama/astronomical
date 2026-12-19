@@ -339,9 +339,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     Task { @MainActor [weak self] in
       guard let self else { return }
       let toolOutcome = await self.toolHost.use(toolName: toolName, conversationID: conversationID, callID: callID)
-      let encodedOutcome = Result { try self.encodedJSONString(toolOutcome.bridgePayload) }
-        .mapError { SessionBridgeFailure(message: "useHostTool could not encode its outcome: \($0)") }
-      self.settleSessionCall(callID: callID, outcome: encodedOutcome.map { Optional($0) })
+      self.settleEncodableCall(toolOutcome.bridgePayload, callID: callID, failurePrefix: "useHostTool could not encode its outcome")
     }
   }
 
@@ -358,10 +356,16 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     Task { @MainActor [weak self] in
       guard let self else { return }
       let menuChoice = await self.conversationContextMenu.choose(in: webView, pinned: pinned, archived: archived)
-      let encodedChoice = Result { try self.encodedJSONString(["choice": menuChoice.rawValue]) }
-        .mapError { SessionBridgeFailure(message: "showConversationMenu could not encode its choice: \($0)") }
-      self.settleSessionCall(callID: callID, outcome: encodedChoice.map { Optional($0) })
+      self.settleEncodableCall(["choice": menuChoice.rawValue], callID: callID, failurePrefix: "showConversationMenu could not encode its choice")
     }
+  }
+
+  /// Encodes an `Encodable` bridge payload to JSON and settles the pending JS
+  /// promise, mapping encoding errors to a structured bridge failure.
+  func settleEncodableCall(_ payload: some Encodable, callID: String, failurePrefix: String) {
+    let encodedPayload = Result { try encodedJSONString(payload) }
+      .mapError { SessionBridgeFailure(message: "\(failurePrefix): \($0)") }
+    settleSessionCall(callID: callID, outcome: encodedPayload.map { Optional($0) })
   }
 
   func settleSessionCall(callID: String, outcome: Result<String?, SessionBridgeFailure>) {

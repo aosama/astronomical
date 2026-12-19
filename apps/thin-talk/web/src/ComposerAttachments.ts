@@ -1,18 +1,16 @@
-import type { ChatModel } from "./ChatModel";
-import type { ComposerState } from "./ComposerState";
 import {
   classifyAttachmentFile,
   MAX_ATTACHMENTS_PER_MESSAGE,
-  prepareImageAttachment,
   prepareTextFileAttachment,
   readFileAsBase64,
   sanitizeAttachmentWorkFolderPath,
-} from "./ImageAttachmentScaler";
+} from "./AttachmentFileClassifier";
+import type { ChatModel } from "./ChatModel";
+import type { ComposerState } from "./ComposerState";
+import { prepareImageAttachment } from "./ImageAttachmentScaler";
 import { MAX_INLINE_ATTACHMENT_CHARACTERS } from "./MessageAttachment";
 import type { PendingComposerAttachment } from "./MessageAttachment";
-
-const ICON_PAPERCLIP = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.4 11.1l-9.2 9.2a5.5 5.5 0 0 1-7.8-7.8l9.2-9.2a3.7 3.7 0 0 1 5.2 5.2l-9.2 9.2a1.8 1.8 0 0 1-2.6-2.6l8.5-8.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-const ICON_FILE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6zM14 3v5h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+import { createFileIcon, createPaperclipIcon } from "./ui/Icons";
 
 export interface ComposerAttachmentsHost {
   readonly composerElement: HTMLElement;
@@ -278,7 +276,7 @@ export class ComposerAttachments {
     button.className = "composer__icon composer__attach";
     button.title = "Attach image or file";
     button.setAttribute("aria-label", "Attach image or file");
-    button.innerHTML = ICON_PAPERCLIP;
+    button.appendChild(createPaperclipIcon());
     const leftGroup = this.host.composerElement.querySelector(".composer__actions > .composer__group");
     leftGroup?.prepend(button);
     return button;
@@ -415,7 +413,7 @@ export class ComposerAttachments {
       } else {
         const icon = document.createElement("span");
         icon.className = "composer__attachment-file-icon";
-        icon.innerHTML = ICON_FILE;
+        icon.appendChild(createFileIcon());
         chip.appendChild(icon);
       }
       const label = document.createElement("span");

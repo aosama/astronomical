@@ -21,7 +21,7 @@ workspace = true
 default = []
 # The test helpers the speech family crates' tests share.
 test-support = ["direct-mlx", "dep:tempfile"]
-direct-mlx = ["dep:runtime-integration", "dep:mlx-bridge", "dep:model-primitives", "model-primitives/direct-mlx", "dep:english-phonemes", "dep:config", "dep:tokenizers", "dep:serde_json", "dep:thiserror"]
+direct-mlx = ["dep:runtime-integration", "dep:mlx-bridge", "dep:model-primitives", "model-primitives/direct-mlx", "dep:config", "dep:tokenizers", "dep:serde_json", "dep:thiserror"]
 
 # The speech shell: the worker-facing seam every text-to-speech family
 # implements, and the layers, checkpoint and voice reading they share. Each
@@ -36,7 +36,6 @@ transcription-contract = { path = "../../../contracts/transcription-contract" }
 memory-policy = { path = "../../../foundation/memory-policy" }
 # The rest serve only the direct-MLX engines.
 config = { path = "../../../foundation/config", optional = true }
-english-phonemes = { path = "../english-phonemes", optional = true }
 model-primitives = { path = "../../../engine/model-primitives", optional = true }
 runtime-integration = { path = "../../../foundation/runtime-integration", features = ["mlx"], optional = true }
 mlx-bridge = { workspace = true, optional = true }

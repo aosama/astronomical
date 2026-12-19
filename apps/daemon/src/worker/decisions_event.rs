@@ -9,9 +9,9 @@ use crate::worker::request_admission::SINGLE_SHOT_EXECUTION_TIMEOUT;
 use crate::worker::undelivered_training_result::discard_undelivered_handover_file;
 use crate::{
     DecisionsExecutionError, DecisionsOutput, WorkerControlError, WorkerHealthSnapshot,
-    worker::embeddings_event::complete_single_shot_request_health,
     worker::event_handler::protocol_violation,
     worker::loop_types::{ActiveDecisionsGeneration, ActiveWorkerRequest},
+    worker::single_shot_event::complete_single_shot_request_health,
 };
 
 pub(super) fn handle_worker_decisions_event(

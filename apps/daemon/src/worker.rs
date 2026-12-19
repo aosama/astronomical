@@ -32,6 +32,7 @@ mod request_event_dispatch;
 mod request_kind_admission;
 mod request_kind_command_arms;
 mod request_start;
+mod single_shot_event;
 pub(crate) mod speech_event;
 pub(crate) mod speech_request;
 pub(crate) mod transcription_event;

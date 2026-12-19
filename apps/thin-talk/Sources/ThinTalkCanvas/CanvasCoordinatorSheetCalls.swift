@@ -36,9 +36,7 @@ extension CanvasCoordinator {
       default:
         answer = self.workFolderToolHost.folderState(conversationID: conversationID)
       }
-      let encodedAnswer = Result { try self.encodedJSONString(answer) }
-        .mapError { SessionBridgeFailure(message: "\(op) could not encode its answer: \($0)") }
-      self.settleSessionCall(callID: callID, outcome: encodedAnswer.map { Optional($0) })
+      self.settleEncodableCall(answer, callID: callID, failurePrefix: "\(op) could not encode its answer")
     }
   }
 }

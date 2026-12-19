@@ -99,28 +99,3 @@ public enum WebPageAddressGuard {
     }
   }
 }
-
-/// Checks each redirect a page asks for against the same rule as the first
-/// address, so a public page cannot send `fetch` to one inside the network.
-final class WebPageRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-  private let lock = NSLock()
-  private var storedRefusal: String?
-
-  /// Why a redirect was refused, once one was.
-  var refusal: String? {
-    lock.lock()
-    defer { lock.unlock() }
-    return storedRefusal
-  }
-
-  func urlSession(
-    _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest
-  ) async -> URLRequest? {
-    guard let redirectURL = request.url else { return nil }
-    guard let reasonNotToFollow = WebPageAddressGuard.reasonNotToOpen(redirectURL) else { return request }
-    lock.withLock {
-      storedRefusal = "The page sent fetch on to \(redirectURL.absoluteString), which was not opened: \(reasonNotToFollow)"
-    }
-    return nil
-  }
-}

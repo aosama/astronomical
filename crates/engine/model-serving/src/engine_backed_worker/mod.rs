@@ -75,6 +75,7 @@ mod model_swap;
 mod neural_engine_preparation_relay;
 mod output;
 mod protocol;
+mod single_shot_request;
 mod speech;
 mod speech_model_swap;
 mod stepped_request;

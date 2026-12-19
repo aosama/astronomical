@@ -14,6 +14,8 @@ mod engine;
 mod mel_spectrogram;
 #[cfg(feature = "direct-mlx")]
 mod text_decoder;
+#[cfg(feature = "direct-mlx")]
+mod transformer_layers;
 
 #[cfg(feature = "direct-mlx")]
 pub use engine::{WhisperTranscriptionEngine, WhisperTranscriptionFamily};

@@ -7,9 +7,7 @@ import {
   reasoningEffortLabel,
   resolveReasoningEffort,
 } from "./ConversationTuning";
-
-const ICON_REASONING = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a7 7 0 0 0-4.2 12.6c.7.6 1.2 1.4 1.2 2.4h6c0-1 .5-1.8 1.2-2.4A7 7 0 0 0 12 3zM9.5 21h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-const ICON_SLIDERS = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="9" cy="7" r="2.2" fill="var(--surface)" stroke="currentColor" stroke-width="1.7"/><circle cx="15" cy="17" r="2.2" fill="var(--surface)" stroke="currentColor" stroke-width="1.7"/></svg>`;
+import { createReasoningIcon, createSlidersIcon } from "./ui/Icons";
 
 export interface ComposerTuningHost {
   readonly composerElement: HTMLElement;
@@ -61,7 +59,7 @@ export class ComposerTuningControls {
     this.reasoningButton.setAttribute("aria-haspopup", "menu");
     this.reasoningButton.setAttribute("aria-expanded", "false");
     this.reasoningButton.title = "Reasoning effort";
-    this.reasoningButton.innerHTML = ICON_REASONING;
+    this.reasoningButton.appendChild(createReasoningIcon());
     this.reasoningLabel = document.createElement("span");
     this.reasoningLabel.dataset.testid = "composer-reasoning-label";
     this.reasoningButton.appendChild(this.reasoningLabel);
@@ -85,7 +83,7 @@ export class ComposerTuningControls {
     this.tuningButton.title = "Conversation settings (temperature & instructions)";
     this.tuningButton.setAttribute("aria-haspopup", "dialog");
     this.tuningButton.setAttribute("aria-expanded", "false");
-    this.tuningButton.innerHTML = ICON_SLIDERS;
+    this.tuningButton.appendChild(createSlidersIcon());
 
     const panelParts = this.buildTuningPanel();
     this.tuningPanel = panelParts.panel;

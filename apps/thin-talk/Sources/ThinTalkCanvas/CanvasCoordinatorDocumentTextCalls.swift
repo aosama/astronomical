@@ -121,9 +121,7 @@ extension CanvasCoordinator {
       let outcome = await Task.detached(priority: .userInitiated) {
         DocumentTextExtraction.extract(fileName: fileName, base64EncodedDocument: encodedDocument)
       }.value
-      let encodedAnswer = Result { try self.encodedJSONString(outcome.bridgeAnswer) }
-        .mapError { SessionBridgeFailure(message: "extractDocumentText could not encode its answer: \($0)") }
-      self.settleSessionCall(callID: callID, outcome: encodedAnswer.map { Optional($0) })
+      self.settleEncodableCall(outcome.bridgeAnswer, callID: callID, failurePrefix: "extractDocumentText could not encode its answer")
     }
   }
 }

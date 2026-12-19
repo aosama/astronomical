@@ -51,8 +51,9 @@ pub use config_error::AstronomicalConfigError;
 pub use config_schema_for_this_build::config_schema_for_this_build;
 pub use default_model::{
     BUILTIN_DEFAULT_DECISION_MODEL_ID, BUILTIN_DEFAULT_IMAGE_MODEL_ID, BUILTIN_DEFAULT_MODEL_ID,
-    BUILTIN_DEFAULT_SPEECH_MODEL_ID, DefaultModelConfigUpdate, commit_default_model_update,
-    prepare_default_model_update, write_default_model,
+    BUILTIN_DEFAULT_SPEECH_MODEL_ID, BUILTIN_DEFAULT_TRANSCRIPTION_MODEL_ID,
+    DefaultModelConfigUpdate, commit_default_model_update, prepare_default_model_update,
+    write_default_model,
 };
 pub use logging_config::{LogLevel, LoggingConfig};
 pub use maximum_mlx_memory::{

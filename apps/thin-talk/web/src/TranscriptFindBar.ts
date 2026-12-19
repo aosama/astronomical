@@ -5,11 +5,12 @@ import {
   revealFindMatch,
 } from "./TranscriptFindEngine";
 import type { FindHighlightStrategy, FindMatch } from "./TranscriptFindEngine";
-
-const ICON_SEARCH = `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M10.5 10.5L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`;
-const ICON_UP = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-const ICON_DOWN = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-const ICON_CLOSE = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
+import {
+  createChevronDownIcon,
+  createChevronUpIcon,
+  createCloseIcon,
+  createSearchIcon,
+} from "./ui/Icons";
 
 const STREAM_RESCAN_DEBOUNCE_MS = 120;
 
@@ -66,7 +67,7 @@ export class TranscriptFindBar {
 
     const searchIcon = document.createElement("span");
     searchIcon.className = "transcript-find-bar__icon";
-    searchIcon.innerHTML = ICON_SEARCH;
+    searchIcon.appendChild(createSearchIcon());
 
     this.input = document.createElement("input");
     this.input.type = "search";
@@ -83,9 +84,9 @@ export class TranscriptFindBar {
     this.countLabel.className = "transcript-find-bar__count";
     this.countLabel.setAttribute("aria-live", "polite");
 
-    this.prevButton = this.makeIconButton("transcript-find-prev", "Previous match (⇧⌘G)", ICON_UP);
-    this.nextButton = this.makeIconButton("transcript-find-next", "Next match (⌘G)", ICON_DOWN);
-    this.closeButton = this.makeIconButton("transcript-find-close", "Close find (Esc)", ICON_CLOSE);
+    this.prevButton = this.makeIconButton("transcript-find-prev", "Previous match (⇧⌘G)", createChevronUpIcon());
+    this.nextButton = this.makeIconButton("transcript-find-next", "Next match (⌘G)", createChevronDownIcon());
+    this.closeButton = this.makeIconButton("transcript-find-close", "Close find (Esc)", createCloseIcon());
 
     this.element.append(searchIcon, this.input, this.countLabel, this.prevButton, this.nextButton, this.closeButton);
     options.surfaceElement.appendChild(this.element);
@@ -261,7 +262,7 @@ export class TranscriptFindBar {
     }
   }
 
-  private makeIconButton(testID: string, label: string, iconMarkup: string): HTMLButtonElement {
+  private makeIconButton(testID: string, label: string, iconElement: SVGSVGElement): HTMLButtonElement {
     const button = document.createElement("button");
     button.type = "button";
     button.id = testID;
@@ -269,7 +270,7 @@ export class TranscriptFindBar {
     button.className = "transcript-find-bar__button";
     button.setAttribute("aria-label", label);
     button.title = label;
-    button.innerHTML = iconMarkup;
+    button.appendChild(iconElement);
     return button;
   }
 
