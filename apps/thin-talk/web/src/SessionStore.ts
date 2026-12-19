@@ -123,6 +123,7 @@ export class SessionStore {
       activeAlternateIndex: message.activeAlternateIndex,
       attachments: [...message.attachments],
       createdAt: message.createdAt,
+      metrics: message.metrics,
     });
   }
 

@@ -1,0 +1,114 @@
+/* Reply speed hover footer and composer context-usage ring (#3236). */
+
+.message__footer-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  align-self: center;
+}
+
+.message__metrics {
+  font-size: 12.5px;
+  color: var(--ink-3, var(--ink-2));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.message:hover .message__metrics,
+.message:focus-within .message__metrics {
+  opacity: 1;
+}
+
+.composer__menu-anchor--context {
+  position: relative;
+}
+
+.composer__menu-anchor--context[hidden] {
+  display: none;
+}
+
+.composer__context-ring {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.composer__context-ring:hover,
+.composer__context-ring[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.composer__context-ring svg {
+  width: 20px;
+  height: 20px;
+}
+
+.composer__context-track {
+  stroke: var(--line-strong);
+}
+
+.composer__context-progress {
+  stroke: var(--accent);
+  transition: stroke-dashoffset 0.25s ease, stroke 0.2s ease;
+}
+
+.composer__context-ring--warning .composer__context-progress {
+  stroke: #f59e0b;
+}
+
+.composer__context-ring--critical .composer__context-progress {
+  stroke: #ef4444;
+}
+
+.composer__context-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  z-index: 40;
+  width: 288px;
+  padding: 13px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.composer__context-popover[hidden] {
+  display: none;
+}
+
+.composer__context-heading {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.composer__context-stats {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.composer__context-note {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}

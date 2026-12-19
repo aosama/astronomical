@@ -40,6 +40,7 @@ test("should_send_only_the_fields_and_header_the_daemon_reads", async () => {
     model: "fake-chat-model",
     stream: true,
     messages: [{ role: "user", content: "Hello" }],
+    stream_options: { include_usage: true },
   });
   assert.equal("thinking_budget" in sentRequest.body, false, "the model thinks as long as it needs");
   assert.deepEqual(sentRequest.headerNames, ["content-type"]);

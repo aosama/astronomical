@@ -42,4 +42,6 @@ export interface ChatCompletionRequestBody {
   /** Sent only for models that advertise `reasoning_efforts` (e.g. off, low,
    * high, xhigh); omitted for models without effort levels. */
   reasoning_effort?: string;
+  /** Asks the daemon to include token usage in the closing stream chunk. */
+  stream_options?: { include_usage: boolean };
 }

@@ -22,6 +22,7 @@ export function cloneWithoutTopAlternates(message: ChatMessage): ChatMessage {
     segments: message.segments,
     attachments: message.attachments,
     createdAt: message.createdAt,
+    metrics: message.metrics,
   });
 }
 
@@ -39,6 +40,7 @@ function withBranchState(message: ChatMessage, branchState: BranchSlotState): Ch
     activeAlternateIndex: branchState.activeAlternateIndex,
     attachments: message.attachments,
     createdAt: message.createdAt,
+    metrics: message.metrics,
   });
 }
 

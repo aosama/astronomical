@@ -3,6 +3,7 @@ import { ChatMessageState } from "./ChatMessageState";
 import { TranscriptAttachment } from "./TranscriptAttachment";
 import { ToolStep } from "./ToolStep";
 import type { TurnSegment } from "./TurnSegment";
+import type { ReplyMetrics } from "./ReplyMetrics";
 
 /**
  * The view-model of one transcript message: exactly what the renderer needs to
@@ -32,6 +33,8 @@ export class TranscriptMessage {
   public readonly canSwitchAlternates: boolean;
   /** ISO 8601 creation timestamp, or null for messages saved before timestamps existed. */
   public readonly createdAt: string | null;
+  /** Real speed and timing metrics for a finished assistant answer, or null. */
+  public readonly metrics: ReplyMetrics | null;
 
   public constructor(init: {
     id: string;
@@ -48,6 +51,7 @@ export class TranscriptMessage {
     canEdit?: boolean;
     canSwitchAlternates?: boolean;
     createdAt?: string | null;
+    metrics?: ReplyMetrics | null;
   }) {
     this.id = init.id;
     this.role = init.role;
@@ -65,5 +69,6 @@ export class TranscriptMessage {
     this.canEdit = init.canEdit === true;
     this.canSwitchAlternates = init.canSwitchAlternates === true;
     this.createdAt = init.createdAt ?? null;
+    this.metrics = init.metrics ?? null;
   }
 }

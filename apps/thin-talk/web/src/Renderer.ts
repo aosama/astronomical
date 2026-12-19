@@ -19,6 +19,7 @@ import type { MessageChrome } from "./MessageChrome";
 import { AstroMessageChrome } from "./astro/AstroMessageChrome";
 import { hasSpeakableText } from "./speech/SpeakableText";
 import { formatMessageFullTimestamp, formatMessageTimestamp } from "./MessageTimestamp";
+import { formatReplyMetrics } from "./ReplyMetrics";
 
 /** The `data-action` of a code block's Copy button, read by the transcript. */
 export const COPY_CODE_ACTION = "copy-code";
@@ -393,8 +394,22 @@ export class Renderer {
       ? `<button type="button" class="message__action message__action--speak" data-testid="action-speak" data-action="${SPEAK_ANSWER_ACTION}" data-speak-phase="resting">Speak</button>`
       : "";
     const branchSwitcher = this.branchSwitcherHtml(message);
+    const metricsHtml =
+      message.role === ChatRole.ASSISTANT && isFinished ? this.metricsHtml(message) : "";
     const timestampHtml = this.timestampHtml(message.createdAt);
-    return `<div class="message__actions"><button type="button" class="message__action" data-testid="action-copy" data-action="copy">Copy</button>${editButton}${speakButton}${regenerateButton}${exportButton}${branchSwitcher}${timestampHtml}</div>`;
+    const footerMeta =
+      metricsHtml.length > 0 || timestampHtml.length > 0
+        ? `<span class="message__footer-meta">${metricsHtml}${timestampHtml}</span>`
+        : "";
+    return `<div class="message__actions"><button type="button" class="message__action" data-testid="action-copy" data-action="copy">Copy</button>${editButton}${speakButton}${regenerateButton}${exportButton}${branchSwitcher}${footerMeta}</div>`;
+  }
+
+  private metricsHtml(message: TranscriptMessage): string {
+    const formatted = formatReplyMetrics(message.metrics);
+    if (formatted === null) {
+      return "";
+    }
+    return `<span class="message__metrics" data-testid="reply-metrics">${this.trust.escapeHtml(formatted)}</span>`;
   }
 
   private timestampHtml(createdAt: string | null): string {
