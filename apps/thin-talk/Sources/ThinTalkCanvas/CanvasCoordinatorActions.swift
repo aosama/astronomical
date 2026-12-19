@@ -39,6 +39,17 @@ extension CanvasCoordinator {
     }
   }
 
+  func handleCommandAvailability(_ envelope: [String: Any]) {
+    guard let availabilityPayload = envelope["availability"] as? [String: Any],
+          JSONSerialization.isValidJSONObject(availabilityPayload),
+          let encodedPayload = try? JSONSerialization.data(withJSONObject: availabilityPayload),
+          let availability = try? JSONDecoder().decode(ConversationCommandAvailability.self, from: encodedPayload)
+    else {
+      return
+    }
+    onCommandAvailabilityChanged(availability)
+  }
+
   func handlePrintExportCall(callID: String, payloadObject: [String: Any]?) {
     guard let payloadObject, let exportRequest = ExportedFileRequest(payload: payloadObject), exportRequest.format == .pdf else {
       settleSessionCall(callID: callID, outcome: .failure(.init(message: "printExport requires a PDF payload")))

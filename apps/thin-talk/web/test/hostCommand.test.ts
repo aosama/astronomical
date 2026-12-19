@@ -30,6 +30,10 @@ function recordingHandlers(calledCommands: string[]): HostCommandHandlers {
     findInConversation: () => calledCommands.push("findInConversation"),
     findNext: () => calledCommands.push("findNext"),
     findPrevious: () => calledCommands.push("findPrevious"),
+    speakLastAnswer: () => calledCommands.push("speakLastAnswer"),
+    searchConversations: () => calledCommands.push("searchConversations"),
+    editLastMessage: () => calledCommands.push("editLastMessage"),
+    regenerateLastAnswer: () => calledCommands.push("regenerateLastAnswer"),
     setTitlebarInset: (titlebarInsetPixels) => calledCommands.push(`setTitlebarInset:${titlebarInsetPixels}`),
   };
 }

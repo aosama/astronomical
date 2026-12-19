@@ -22,6 +22,10 @@ export interface HostCommandTargets {
   findInConversation?: () => void;
   findNext?: () => void;
   findPrevious?: () => void;
+  speakLastAnswer?: () => void;
+  searchConversations?: () => void;
+  editLastMessage?: () => void;
+  regenerateLastAnswer?: () => void;
 }
 
 /** The id of the newest assistant message, or null before the first answer. */
@@ -81,6 +85,10 @@ export function hostCommandHandlers(targets: HostCommandTargets): HostCommandHan
     findInConversation: () => targets.findInConversation?.(),
     findNext: () => targets.findNext?.(),
     findPrevious: () => targets.findPrevious?.(),
+    speakLastAnswer: () => targets.speakLastAnswer?.(),
+    searchConversations: () => targets.searchConversations?.(),
+    editLastMessage: () => targets.editLastMessage?.(),
+    regenerateLastAnswer: () => targets.regenerateLastAnswer?.(),
     setTitlebarInset: (titlebarInsetPixels) => targets.windowChrome.applyTitlebarInset(titlebarInsetPixels),
   };
 }

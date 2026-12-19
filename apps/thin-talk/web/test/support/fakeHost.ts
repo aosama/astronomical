@@ -21,6 +21,8 @@ export class FakeSessionHost {
   public readonly receivedRequests: SessionBridgeRequest[] = [];
   /** Every `action` envelope the page posted (copy, openExternal), in order. */
   public readonly receivedActions: Record<string, unknown>[] = [];
+  /** Every `commandAvailability` snapshot the page reported, in order. */
+  public readonly receivedCommandAvailabilities: Record<string, boolean>[] = [];
   /** Generated images the page asked the host to delete, by stored name. */
   public readonly deletedGeneratedImageNames: string[] = [];
   /** How the fake approval sheet answers. */
@@ -71,6 +73,13 @@ export class FakeSessionHost {
     const record = payload as Record<string, unknown>;
     if (record["kind"] === "action") {
       this.receivedActions.push(record);
+      return;
+    }
+    if (record["kind"] === "commandAvailability") {
+      const availability = record["availability"];
+      if (typeof availability === "object" && availability !== null) {
+        this.receivedCommandAvailabilities.push(availability as Record<string, boolean>);
+      }
       return;
     }
     if (record["kind"] !== "sessionCall") {

@@ -136,6 +136,26 @@ public enum ThinTalkMainMenu {
       "Copy Last Answer", #selector(ThinTalkConversationActions.copyLastAnswer(_:)), "c", conversationActions)
     copyItem.keyEquivalentModifierMask = [.command, .shift]
     conversationMenu.addItem(copyItem)
+    let speakItem = menuItem(
+      "Speak Last Answer", #selector(ThinTalkConversationActions.speakLastAnswer(_:)), "s", conversationActions)
+    speakItem.keyEquivalentModifierMask = [.command, .option]
+    conversationMenu.addItem(speakItem)
+    conversationMenu.addItem(
+      menuItem(
+        "Regenerate Last Answer", #selector(ThinTalkConversationActions.regenerateLastAnswer(_:)), "r",
+        conversationActions))
+    // NSUpArrowFunctionKey binds ⌘↑; validateMenuItem disables this item while
+    // the composer holds an unsent draft so ⌘↑ preserves macOS caret navigation.
+    let upArrowKey = String(UnicodeScalar(NSUpArrowFunctionKey)!)
+    conversationMenu.addItem(
+      menuItem(
+        "Edit Last Message", #selector(ThinTalkConversationActions.editLastMessage(_:)), upArrowKey,
+        conversationActions))
+    conversationMenu.addItem(.separator())
+    conversationMenu.addItem(
+      menuItem(
+        "Search Conversations", #selector(ThinTalkConversationActions.searchConversations(_:)), "k",
+        conversationActions))
     conversationMenu.addItem(
       menuItem(
         "Focus Message Field", #selector(ThinTalkConversationActions.focusMessageField(_:)), "l",

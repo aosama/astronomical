@@ -18,6 +18,10 @@ export interface HostCommandHandlers {
   findInConversation?(): void;
   findNext?(): void;
   findPrevious?(): void;
+  speakLastAnswer?(): void;
+  searchConversations?(): void;
+  editLastMessage?(): void;
+  regenerateLastAnswer?(): void;
   fillDraft(draftText: string): void;
   selectChatModel(modelID: string): void;
   setTitlebarInset(titlebarInsetPixels: number): void;
@@ -117,6 +121,18 @@ export class HostCommandRouter {
         return;
       case HostCommand.FIND_PREVIOUS:
         this.handlers.findPrevious?.();
+        return;
+      case HostCommand.SPEAK_LAST_ANSWER:
+        this.handlers.speakLastAnswer?.();
+        return;
+      case HostCommand.SEARCH_CONVERSATIONS:
+        this.handlers.searchConversations?.();
+        return;
+      case HostCommand.EDIT_LAST_MESSAGE:
+        this.handlers.editLastMessage?.();
+        return;
+      case HostCommand.REGENERATE_LAST_ANSWER:
+        this.handlers.regenerateLastAnswer?.();
         return;
     }
   }

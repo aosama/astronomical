@@ -31,7 +31,24 @@ public final class ThinTalkConversationActions: NSObject, NSMenuItemValidation {
   }
 
   public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-    hostWindow?.isVisible == true
+    guard hostWindow?.isVisible == true else { return false }
+    guard let availability = commandController.commandAvailability else { return true }
+    switch menuItem.action {
+    case #selector(stopGenerating(_:)):
+      return availability.isStreaming
+    case #selector(copyLastAnswer(_:)):
+      return availability.hasLastAnswer
+    case #selector(speakLastAnswer(_:)):
+      return availability.canSpeakLastAnswer
+    case #selector(regenerateLastAnswer(_:)):
+      return availability.canRegenerateLastAnswer
+    case #selector(editLastMessage(_:)):
+      return availability.canEditLastMessage
+    case #selector(exportConversation(_:)), #selector(deleteConversation(_:)):
+      return availability.hasActiveConversation
+    default:
+      return true
+    }
   }
 
   @objc public func newChat(_ sender: Any?) {
@@ -48,6 +65,26 @@ public final class ThinTalkConversationActions: NSObject, NSMenuItemValidation {
 
   @objc public func copyLastAnswer(_ sender: Any?) {
     commandController.run(.copyLastAnswer)
+  }
+
+  /// Conversation ▸ Speak Last Answer (⌥⌘S): speaks or toggles the latest answer.
+  @objc public func speakLastAnswer(_ sender: Any?) {
+    commandController.run(.speakLastAnswer)
+  }
+
+  /// Conversation ▸ Regenerate Last Answer (⌘R): regenerates the latest answer.
+  @objc public func regenerateLastAnswer(_ sender: Any?) {
+    commandController.run(.regenerateLastAnswer)
+  }
+
+  /// Conversation ▸ Edit Last Message (⌘↑): opens inline editing on the latest user message.
+  @objc public func editLastMessage(_ sender: Any?) {
+    commandController.run(.editLastMessage)
+  }
+
+  /// Conversation ▸ Search Conversations (⌘K): focuses the sidebar search box.
+  @objc public func searchConversations(_ sender: Any?) {
+    commandController.run(.searchConversations)
   }
 
   /// File ▸ Export… and the toolbar's Export button: the page opens its export
