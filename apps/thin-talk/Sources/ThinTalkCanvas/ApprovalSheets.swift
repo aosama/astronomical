@@ -76,6 +76,13 @@ final class ApprovalSheets {
     closeActionsByCallID[callID]?()
   }
 
+  /// Stops every active call and dismisses any open sheet or panel.
+  func stopAll() {
+    for activeCallID in Array(activeCallIDs) {
+      stop(callID: activeCallID)
+    }
+  }
+
   func wasStopped(callID: String) -> Bool {
     stoppedCallIDs.contains(callID)
   }

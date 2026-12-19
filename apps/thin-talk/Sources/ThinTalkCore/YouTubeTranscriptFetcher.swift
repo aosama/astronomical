@@ -3,63 +3,40 @@ import Foundation
 /// Cached caption cues for one video and language so paginated follow-up calls
 /// (`offset_characters > 0`) return immediately without re-hitting YouTube or
 /// risking HTTP 429 rate limits mid-read.
-private final class YouTubeTranscriptCache: @unchecked Sendable {
-  struct Entry {
-    let metadata: YouTubePlayerMetadata
-    let track: YouTubeCaptionTrack
-    let cues: [YouTubeCaptionCue]
-    let storedAt: Date
+public struct CachedYouTubeTranscriptEntry: Sendable {
+  public let metadata: YouTubePlayerMetadata
+  public let track: YouTubeCaptionTrack
+  public let cues: [YouTubeCaptionCue]
+
+  public init(metadata: YouTubePlayerMetadata, track: YouTubeCaptionTrack, cues: [YouTubeCaptionCue]) {
+    self.metadata = metadata
+    self.track = track
+    self.cues = cues
   }
 
-  static let shared = YouTubeTranscriptCache()
-  private static let timeToLiveSeconds: TimeInterval = 10 * 60
-  private static let maximumEntries = 16
-
-  private let lock = NSLock()
-  private var entriesByKey: [String: Entry] = [:]
-  private var keyOrder: [String] = []
-
-  func lookup(videoID: String, preferredLanguage: String?) -> Entry? {
-    let key = cacheKey(videoID: videoID, preferredLanguage: preferredLanguage)
-    lock.lock()
-    defer { lock.unlock() }
-    guard let entry = entriesByKey[key] else { return nil }
-    if Date().timeIntervalSince(entry.storedAt) > Self.timeToLiveSeconds {
-      entriesByKey.removeValue(forKey: key)
-      keyOrder.removeAll { $0 == key }
-      return nil
+  var estimatedCostBytes: Int {
+    cues.reduce(metadata.title.utf8.count + metadata.author.utf8.count + 256) { partialCost, cue in
+      partialCost + cue.text.utf8.count + 16
     }
-    return entry
-  }
-
-  func store(_ entry: Entry, videoID: String, preferredLanguage: String?) {
-    let key = cacheKey(videoID: videoID, preferredLanguage: preferredLanguage)
-    lock.lock()
-    defer { lock.unlock() }
-    entriesByKey[key] = entry
-    keyOrder.removeAll { $0 == key }
-    keyOrder.append(key)
-    while keyOrder.count > Self.maximumEntries {
-      let oldestKey = keyOrder.removeFirst()
-      entriesByKey.removeValue(forKey: oldestKey)
-    }
-  }
-
-  private func cacheKey(videoID: String, preferredLanguage: String?) -> String {
-    "\(videoID)|\(preferredLanguage?.lowercased() ?? "")"
   }
 }
 
 /// Downloads a YouTube video's public caption track using only Foundation's
 /// `URLSession` (no external CLIs, Python, or third-party packages).
 ///
-/// Reuses `WebPageAddressGuard` and `WebPageRedirectGuard`, caps every HTTP
-/// response body, and runs against an ephemeral session so no cookies are
-/// persisted.
+/// Reuses `BoundedHTTPDataLoader`, enforces `YouTubeTranscript.isAllowedTrackURL`
+/// on both initial URLs and redirects, caps every HTTP response body, and caches
+/// parsed cues in an injected byte-capped true-LRU `BoundedMemoryCache`.
 public struct YouTubeTranscriptFetcher: Sendable {
   public static let maximumPayloadBytes = 4 * 1024 * 1024
   private static let timeoutSeconds: TimeInterval = 20
   private static let playerEndpoint = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")!
+
+  public static let defaultCache = BoundedMemoryCache<String, CachedYouTubeTranscriptEntry>(
+    maximumEntries: 16,
+    maximumBytes: 8 * 1024 * 1024,
+    timeToLiveSeconds: 10 * 60,
+    evictsOnMemoryPressure: true)
 
   private struct ClientProfile: Sendable {
     let clientName: String
@@ -85,14 +62,26 @@ public struct YouTubeTranscriptFetcher: Sendable {
   ]
 
   private let session: URLSession
+  private let cache: BoundedMemoryCache<String, CachedYouTubeTranscriptEntry>
+  private let addressValidator: @Sendable (URL) -> String?
+  private let maximumResponseBytes: Int
 
-  public init(session: URLSession = URLSession(configuration: .ephemeral)) {
+  public init(
+    session: URLSession = BoundedHTTPDataLoader.sharedEphemeralSession,
+    cache: BoundedMemoryCache<String, CachedYouTubeTranscriptEntry> = YouTubeTranscriptFetcher.defaultCache,
+    addressValidator: @escaping @Sendable (URL) -> String? = WebPageAddressGuard.reasonNotToOpen,
+    maximumResponseBytes: Int = YouTubeTranscriptFetcher.maximumPayloadBytes
+  ) {
     self.session = session
+    self.cache = cache
+    self.addressValidator = addressValidator
+    self.maximumResponseBytes = maximumResponseBytes
   }
 
   /// Fetches and formats the transcript described by `request`.
   public func fetchTranscript(for request: YouTubeTranscriptRequest) async throws -> String {
-    if let cached = YouTubeTranscriptCache.shared.lookup(videoID: request.videoID, preferredLanguage: request.preferredLanguage) {
+    let cacheKey = Self.cacheKey(videoID: request.videoID, preferredLanguage: request.preferredLanguage)
+    if let cached = cache.lookup(cacheKey) {
       return YouTubeTranscript.formatTranscript(
         videoID: request.videoID,
         metadata: cached.metadata,
@@ -104,20 +93,30 @@ public struct YouTubeTranscriptFetcher: Sendable {
     }
     var lastError: Error = YouTubeTranscriptError("Could not load captions for this video.")
     for profile in Self.clientProfiles {
+      try Task.checkCancellation()
       do {
-        if let formatted = try await fetchUsingProfile(profile, request: request) {
+        if let formatted = try await fetchUsingProfile(profile, request: request, cacheKey: cacheKey) {
           return formatted
         }
+      } catch is CancellationError {
+        throw CancellationError()
       } catch let error as YouTubeTranscriptError {
         lastError = error
       } catch {
+        if Task.isCancelled {
+          throw CancellationError()
+        }
         lastError = YouTubeTranscriptError("Network error while fetching transcript: \(error.localizedDescription)")
       }
     }
     throw lastError
   }
 
-  private func fetchUsingProfile(_ profile: ClientProfile, request: YouTubeTranscriptRequest) async throws -> String? {
+  private func fetchUsingProfile(
+    _ profile: ClientProfile,
+    request: YouTubeTranscriptRequest,
+    cacheKey: String
+  ) async throws -> String? {
     let metadata = try await fetchPlayerMetadata(videoID: request.videoID, profile: profile)
     guard !metadata.tracks.isEmpty else {
       throw YouTubeTranscriptError("This video has no caption tracks available.")
@@ -133,10 +132,8 @@ public struct YouTubeTranscriptFetcher: Sendable {
     guard !cues.isEmpty else {
       return nil
     }
-    YouTubeTranscriptCache.shared.store(
-      YouTubeTranscriptCache.Entry(metadata: metadata, track: track, cues: cues, storedAt: Date()),
-      videoID: request.videoID,
-      preferredLanguage: request.preferredLanguage)
+    let cacheEntry = CachedYouTubeTranscriptEntry(metadata: metadata, track: track, cues: cues)
+    cache.store(cacheEntry, for: cacheKey, costBytes: cacheEntry.estimatedCostBytes)
     return YouTubeTranscript.formatTranscript(
       videoID: request.videoID,
       metadata: metadata,
@@ -168,8 +165,8 @@ public struct YouTubeTranscriptFetcher: Sendable {
     for (header, value) in profile.extraHeaders {
       urlRequest.setValue(value, forHTTPHeaderField: header)
     }
-    let data = try await sendGuardedRequest(urlRequest)
-    return try YouTubeTranscript.parsePlayerResponse(data)
+    let responseData = try await sendGuardedRequest(urlRequest)
+    return try YouTubeTranscript.parsePlayerResponse(responseData)
   }
 
   private func fetchCues(from baseURL: URL, userAgent: String) async throws -> [YouTubeCaptionCue] {
@@ -177,9 +174,9 @@ public struct YouTubeTranscriptFetcher: Sendable {
       var trackRequest = URLRequest(url: candidateURL)
       trackRequest.timeoutInterval = Self.timeoutSeconds
       trackRequest.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-      let data = try await sendGuardedRequest(trackRequest)
-      if data.isEmpty { continue }
-      let cues = try YouTubeTranscript.parseCaptionPayload(data)
+      let responseData = try await sendGuardedRequest(trackRequest)
+      if responseData.isEmpty { continue }
+      let cues = try YouTubeTranscript.parseCaptionPayload(responseData)
       if !cues.isEmpty { return cues }
     }
     return []
@@ -189,9 +186,9 @@ public struct YouTubeTranscriptFetcher: Sendable {
     guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
       return [baseURL]
     }
-    var items = (components.queryItems ?? []).filter { $0.name != "fmt" }
-    items.append(URLQueryItem(name: "fmt", value: "json3"))
-    components.queryItems = items
+    var queryItems = (components.queryItems ?? []).filter { $0.name != "fmt" }
+    queryItems.append(URLQueryItem(name: "fmt", value: "json3"))
+    components.queryItems = queryItems
     if let json3URL = components.url, json3URL != baseURL {
       return [json3URL, baseURL]
     }
@@ -199,29 +196,33 @@ public struct YouTubeTranscriptFetcher: Sendable {
   }
 
   private func sendGuardedRequest(_ request: URLRequest) async throws -> Data {
-    guard let url = request.url else {
-      throw YouTubeTranscriptError("Missing request URL.")
+    let loadedResponse: BoundedHTTPDataLoader.Response
+    do {
+      loadedResponse = try await BoundedHTTPDataLoader.load(
+        request: request,
+        using: session,
+        maximumBytes: maximumResponseBytes,
+        truncatesAtLimit: false,
+        addressValidator: addressValidator,
+        redirectURLValidator: Self.validateYouTubeHost)
+    } catch let loaderFailure as BoundedHTTPDataLoader.Failure {
+      throw YouTubeTranscriptError(loaderFailure.message)
     }
-    if let refusal = WebPageAddressGuard.reasonNotToOpen(url) {
-      throw YouTubeTranscriptError(refusal)
-    }
-    let redirectGuard = WebPageRedirectGuard()
-    let (byteStream, response) = try await session.bytes(for: request, delegate: redirectGuard)
-    if let redirectRefusal = redirectGuard.refusal {
-      throw YouTubeTranscriptError(redirectRefusal)
-    }
-    let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+    let statusCode = loadedResponse.httpResponse.statusCode
     if statusCode == 429 {
       throw YouTubeTranscriptError("YouTube rate-limited this request (HTTP 429). Wait a moment and try again.")
     }
     guard (200..<300).contains(statusCode) else {
       throw YouTubeTranscriptError("YouTube returned HTTP \(statusCode) while loading the transcript.")
     }
-    var collected = Data()
-    for try await byte in byteStream {
-      collected.append(byte)
-      if collected.count >= Self.maximumPayloadBytes { break }
-    }
-    return collected
+    return loadedResponse.data
+  }
+
+  private static func validateYouTubeHost(_ url: URL) -> String? {
+    YouTubeTranscript.isAllowedTrackURL(url) ? nil : "Refused to load YouTube transcript data from an unexpected host."
+  }
+
+  private static func cacheKey(videoID: String, preferredLanguage: String?) -> String {
+    "\(videoID)|\(preferredLanguage?.lowercased() ?? "")"
   }
 }

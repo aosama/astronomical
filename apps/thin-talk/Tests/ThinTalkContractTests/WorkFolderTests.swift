@@ -284,4 +284,45 @@ final class WorkFolderFileToolsTests: XCTestCase {
     search.matchLimit = 2
     XCTAssertEqual(try fileTools.search(place("hay.txt"), for: search), "hay.txt:1: needle\nhay.txt:2: needle\n\n[Stopped at 2 matches. Narrow the pattern or the path to see others.]")
   }
+
+  func test_should_clamp_non_positive_list_entry_limits_instead_of_crashing() throws {
+    _ = try fileTools.write("x", to: place("a.txt"))
+    _ = try fileTools.write("x", to: place("b.txt"))
+    for nonPositiveLimit in [0, -1, -25] {
+      XCTAssertEqual(
+        try fileTools.list(place("."), entryLimit: nonPositiveLimit),
+        "a.txt\n\n[1 more entries not shown.]")
+    }
+  }
+
+  func test_should_skip_symlinks_escaping_root_and_protected_places_during_search() throws {
+    let outsideSecret = homeDirectory.appendingPathComponent("secret.txt")
+    try "TOP_SECRET_OUTSIDE_TOKEN\n".write(to: outsideSecret, atomically: true, encoding: .utf8)
+    let sshFolder = homeDirectory.appendingPathComponent(".ssh", isDirectory: true)
+    try FileManager.default.createDirectory(at: sshFolder, withIntermediateDirectories: true)
+    try "TOP_SECRET_SSH_KEY\n".write(to: sshFolder.appendingPathComponent("id_test"), atomically: true, encoding: .utf8)
+
+    try FileManager.default.createSymbolicLink(
+      at: workFolder.rootURL.appendingPathComponent("escape-link.txt"),
+      withDestinationURL: outsideSecret)
+    try FileManager.default.createSymbolicLink(
+      at: workFolder.rootURL.appendingPathComponent("ssh-link"),
+      withDestinationURL: sshFolder)
+    _ = try fileTools.write("SAFE_LOCAL_MATCH\n", to: place("inside.txt"))
+
+    let toolsWithHome = WorkFolderFileTools(homeDirectory: homeDirectory)
+    XCTAssertEqual(
+      try toolsWithHome.search(place("."), for: WorkFolderFileTools.Search(pattern: "TOP_SECRET")),
+      "No matches found.")
+    XCTAssertEqual(
+      try toolsWithHome.search(place("."), for: WorkFolderFileTools.Search(pattern: "SAFE_LOCAL_MATCH")),
+      "inside.txt:1: SAFE_LOCAL_MATCH")
+
+    // Single-file search must also enforce maximumSearchedFileBytes (1 MB).
+    let oversizedFile = place("huge.txt").fileURL
+    try Data(repeating: 0x61, count: WorkFolderFileTools.maximumSearchedFileBytes + 16).write(to: oversizedFile)
+    XCTAssertEqual(
+      try toolsWithHome.search(place("huge.txt"), for: WorkFolderFileTools.Search(pattern: "a")),
+      "No matches found.")
+  }
 }

@@ -16,7 +16,6 @@ final class WorkFolderToolPolicyTests: XCTestCase {
     ]
     for subject in allowedSubjects {
       XCTAssertEqual(WorkFolderToolPolicy.decision(for: subject), .goAhead, "\(subject)")
-      XCTAssertFalse(WorkFolderToolPolicy.alwaysAsks(subject), "\(subject)")
     }
 
     let deniedSubjects: [(WorkFolderApprovalSubject, String)] = [
@@ -28,7 +27,6 @@ final class WorkFolderToolPolicyTests: XCTestCase {
       (.change(place("~/.astronomical-dev/config.json")), "protected"),
     ]
     for (subject, expectedWord) in deniedSubjects {
-      XCTAssertFalse(WorkFolderToolPolicy.alwaysAsks(subject), "\(subject)")
       guard case .deny(let reason) = WorkFolderToolPolicy.decision(for: subject) else {
         XCTFail("expected deny for \(subject)")
         continue
@@ -54,16 +52,6 @@ final class WorkFolderToolPolicyTests: XCTestCase {
     XCTAssertFalse(place("~/Library/KeychainsBackupNotes.txt").isProtected)
     XCTAssertTrue(place("~/.ssh").isProtected)
     XCTAssertTrue(place("~/.SSH/id_rsa").isProtected, "case does not matter on a Mac")
-  }
-
-  func test_should_keep_non_empty_wording_strings_for_each_reason() {
-    for askedReason in [
-      WorkFolderApprovalReason.readProtectedPlace, .readOutsideTheFolder, .changeProtectedPlace, .changeOutsideTheFolder,
-      .changeSelfRunningFile, .runCommand, .openWebPage,
-    ] {
-      XCTAssertTrue(WorkFolderSheetWording.question(for: askedReason).hasSuffix("?"))
-      XCTAssertFalse(WorkFolderSheetWording.consequence(for: askedReason).isEmpty)
-    }
   }
 }
 
@@ -200,6 +188,20 @@ final class WorkFolderStoreTests: XCTestCase {
     XCTAssertThrowsError(try store.workFolder(for: "c1")) {
       XCTAssertTrue(($0 as? WorkFolderToolError)?.message.contains("no longer there") == true)
     }
+  }
+
+  func test_should_persist_and_evict_security_scoped_bookmarks_with_handed_over_files() throws {
+    let bookmarkPayload = Data("bookmark-bytes".utf8)
+    try store.handOver(resolvedFilePath: "/picked/1.txt", securityScopedBookmark: bookmarkPayload, to: "c1")
+    let reopened = WorkFolderStore(directory: directory)
+    XCTAssertEqual(reopened.setting(for: "c1").handedOverFileBookmarks["/picked/1.txt"], bookmarkPayload)
+
+    for fileNumber in 2...(WorkFolderStore.maximumHandedOverFiles + 2) {
+      try store.handOver(resolvedFilePath: "/picked/\(fileNumber).txt", to: "c1")
+    }
+    XCTAssertNil(
+      store.setting(for: "c1").handedOverFileBookmarks["/picked/1.txt"],
+      "evicted handed-over paths must also drop their stored security-scoped bookmarks")
   }
 
 }

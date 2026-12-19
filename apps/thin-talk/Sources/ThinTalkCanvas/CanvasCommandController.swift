@@ -65,6 +65,12 @@ public final class CanvasCommandController {
     canvas?.saveNextExportWithoutAsking(into: exportFolder)
   }
 
+  /// Stops transient host work (live microphone capture, running commands,
+  /// open sheets) when the hosting window closes without releasing its view.
+  public func cancelTransientActivity() {
+    canvas?.cancelTransientActivity()
+  }
+
   func attach(_ canvas: ConversationCanvasView) {
     self.canvas = canvas
   }

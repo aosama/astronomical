@@ -46,8 +46,7 @@ final class CodingToolConnector {
       modelListURL: (daemonURL ?? URL(fileURLWithPath: "/")).appendingPathComponent("v1/models"),
       store: CodingToolConnectionStore(
         homeDirectory: FileManager.default.homeDirectoryForCurrentUser, backupsDirectory: backupsDirectory),
-      // macOS sets this for every sandboxed process and for no other.
-      canReachOtherAppsSettings: ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] == nil,
+      canReachOtherAppsSettings: !runtimeConfig.isSandboxed,
       approvalSheets: approvalSheets,
       windowProvider: windowProvider)
   }
@@ -75,14 +74,17 @@ final class CodingToolConnector {
     guard !approvalSheets.wasStopped(callID: callID) else {
       return ["outcome": "cancelled"]
     }
-    let outcome = action == "undo" ? undo(tool) : await connect(tool)
+    let outcome = action == "undo" ? undo(tool) : await connect(tool, callID: callID)
     return toolFacts.merging(outcome) { _, outcomeValue in outcomeValue }
   }
 
-  private func connect(_ tool: CodingTool) async -> [String: String] {
+  private func connect(_ tool: CodingTool, callID: String) async -> [String: String] {
     let connectionPlan: CodingToolConnectionPlan
     do {
       let chatModels = try await servedChatModels()
+      guard !approvalSheets.wasStopped(callID: callID) else {
+        return ["outcome": "cancelled"]
+      }
       connectionPlan = try CodingToolConnectionPlanner.plan(
         for: tool, currentSettingsText: try store.currentSettingsText(for: tool), chatModels: chatModels, source: source)
     } catch let connectionError as CodingToolConnectionError {

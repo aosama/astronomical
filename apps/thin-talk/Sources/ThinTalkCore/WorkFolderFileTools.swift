@@ -34,7 +34,7 @@ public struct WorkFolderFileTools: @unchecked Sendable {
   private static let maximumMatchLineCharacters = 300
   /// Larger files are skipped by search: they are data, not something a
   /// person wrote.
-  private static let maximumSearchedFileBytes = 1024 * 1024
+  public static let maximumSearchedFileBytes = 1024 * 1024
   private static let foldersNeverSearched: Set<String> = [".git", "node_modules", ".venv", "__pycache__", ".build", "target"]
   private static let imageMimeTypesByExtension = ["png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg"]
   /// The largest picture sent to a model. It goes through the web view as
@@ -50,12 +50,18 @@ public struct WorkFolderFileTools: @unchecked Sendable {
   private static let searchTimeBudgetSeconds: TimeInterval = 15
 
   private let fileManager: FileManager
+  private let protectedPlaces: ProtectedPlaces
   /// Turns a document that is not plain text (PDF, Word) into its text, or
   /// nil when it cannot. Supplied by the window layer, which may use AppKit.
   private let documentText: @Sendable (URL) -> String?
 
-  public init(fileManager: FileManager = .default, documentText: @escaping @Sendable (URL) -> String? = { _ in nil }) {
+  public init(
+    fileManager: FileManager = .default,
+    homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+    documentText: @escaping @Sendable (URL) -> String? = { _ in nil }
+  ) {
     self.fileManager = fileManager
+    self.protectedPlaces = ProtectedPlaces(homeDirectory: homeDirectory)
     self.documentText = documentText
   }
 
@@ -69,7 +75,9 @@ public struct WorkFolderFileTools: @unchecked Sendable {
     guard !isDirectory.boolValue else {
       throw WorkFolderToolError("\(location.displayedPath) is a folder. Use ls to list it.")
     }
-    let fileByteCount = (try? fileManager.attributesOfItem(atPath: location.fileURL.path)[.size] as? NSNumber)?.intValue ?? 0
+    guard let fileByteCount = fileByteSize(at: location.fileURL) else {
+      throw WorkFolderToolError("Could not inspect the size of \(location.displayedPath).")
+    }
     if let imageMimeType = Self.imageMimeTypesByExtension[location.fileURL.pathExtension.lowercased()] {
       guard fileByteCount <= Self.maximumImageBytes else {
         throw WorkFolderToolError("\(location.displayedPath) is too large a picture to look at (over 8 MB). A smaller copy would work.")
@@ -193,6 +201,12 @@ public struct WorkFolderFileTools: @unchecked Sendable {
     guard fileManager.fileExists(atPath: location.fileURL.path) else {
       throw WorkFolderToolError("\(location.displayedPath) does not exist. Use write to create it.")
     }
+    guard let fileByteCount = fileByteSize(at: location.fileURL) else {
+      throw WorkFolderToolError("Could not determine the size of \(location.displayedPath). Nothing was changed.")
+    }
+    guard fileByteCount <= Self.maximumTextFileBytes else {
+      throw WorkFolderToolError("\(location.displayedPath) is larger than 20 MB, so it cannot be edited here. Nothing was changed.")
+    }
     // Pointing at write here once led a model to replace a whole binary file
     // with text, so a file that is not text is refused with no way round.
     guard let originalText = try? String(contentsOf: location.fileURL, encoding: .utf8) else {
@@ -227,7 +241,8 @@ public struct WorkFolderFileTools: @unchecked Sendable {
     guard let entryNames = try? fileManager.contentsOfDirectory(atPath: location.fileURL.path) else {
       throw WorkFolderToolError("\(location.displayedPath) is not a folder that can be listed.")
     }
-    let entryCeiling = min(requestedLimit ?? Self.maximumListedEntries, Self.maximumListedEntries)
+    // Clamp to >= 1 so a negative or zero requested limit never traps in `prefix(_:)`.
+    let entryCeiling = min(max(requestedLimit ?? Self.maximumListedEntries, 1), Self.maximumListedEntries)
     var listedEntries: [String] = []
     for entryName in entryNames.sorted().prefix(entryCeiling) {
       var isDirectory: ObjCBool = false
@@ -289,17 +304,34 @@ public struct WorkFolderFileTools: @unchecked Sendable {
     var wasCutShort = false
   }
 
+  private func fileByteSize(at fileURL: URL) -> Int? {
+    guard let fileAttributes = try? fileManager.attributesOfItem(atPath: fileURL.path),
+      let fileByteCount = (fileAttributes[.size] as? NSNumber)?.intValue
+    else {
+      return nil
+    }
+    return fileByteCount
+  }
+
   /// The text-sized files under a folder, or the one file when the place is
   /// a file, in a stable order, stopping at a file count or a time budget.
   private func searchedFiles(under searchRootURL: URL, fileNameGlob: String?) -> FileSearch {
     var isDirectory: ObjCBool = false
     guard fileManager.fileExists(atPath: searchRootURL.path, isDirectory: &isDirectory) else { return FileSearch() }
     guard isDirectory.boolValue else {
+      guard let attributes = try? fileManager.attributesOfItem(atPath: searchRootURL.path),
+        attributes[.type] as? FileAttributeType == .typeRegular,
+        let fileByteCount = (attributes[.size] as? NSNumber)?.intValue,
+        fileByteCount <= Self.maximumSearchedFileBytes
+      else {
+        return FileSearch()
+      }
       return FileSearch(files: [SearchedFile(fileURL: searchRootURL, relativePath: searchRootURL.lastPathComponent)])
     }
     // Walked by relative path: the system reports the same folder under
     // more than one absolute spelling (/var and /private/var), so cutting a
     // prefix off an absolute path cannot be trusted to give the relative one.
+    let resolvedRootPath = searchRootURL.resolvingSymlinksInPath().standardizedFileURL.path
     guard let enumerator = fileManager.enumerator(atPath: searchRootURL.path) else { return FileSearch() }
     let startedAt = Date()
     var fileSearch = FileSearch()
@@ -314,12 +346,24 @@ public struct WorkFolderFileTools: @unchecked Sendable {
         enumerator.skipDescendants()
         continue
       }
+      let candidateURL = searchRootURL.appendingPathComponent(relativePath)
+      let resolvedCandidatePath = candidateURL.resolvingSymlinksInPath().standardizedFileURL.path
+      if protectedPlaces.isProtected(resolvedCandidatePath)
+        || !ProtectedPlaces.path(resolvedCandidatePath, isAtOrInside: resolvedRootPath)
+      {
+        enumerator.skipDescendants()
+        continue
+      }
       let fileAttributes = enumerator.fileAttributes
       let isRegularFile = fileAttributes?[.type] as? FileAttributeType == .typeRegular
-      let fileByteCount = (fileAttributes?[.size] as? NSNumber)?.intValue ?? 0
-      guard isRegularFile, fileByteCount <= Self.maximumSearchedFileBytes else { continue }
+      guard isRegularFile,
+        let fileByteCount = (fileAttributes?[.size] as? NSNumber)?.intValue,
+        fileByteCount <= Self.maximumSearchedFileBytes
+      else {
+        continue
+      }
       if let fileNameGlob, !Self.matches(glob: fileNameGlob, relativePath: relativePath) { continue }
-      fileSearch.files.append(SearchedFile(fileURL: searchRootURL.appendingPathComponent(relativePath), relativePath: relativePath))
+      fileSearch.files.append(SearchedFile(fileURL: candidateURL, relativePath: relativePath))
     }
     fileSearch.files.sort { $0.relativePath < $1.relativePath }
     return fileSearch

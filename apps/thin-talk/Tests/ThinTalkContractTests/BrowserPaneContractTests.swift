@@ -1,5 +1,5 @@
 import Foundation
-import ThinTalkCanvas
+@testable import ThinTalkCanvas
 import ThinTalkCore
 import XCTest
 
@@ -115,6 +115,52 @@ final class BrowserPaneControllerTests: XCTestCase {
     XCTAssertFalse(controller.model.hasVisitedPage)
     XCTAssertEqual(controller.model.currentURLString, "")
     XCTAssertNil(controller.model.errorBanner)
+  }
+
+  func test_should_guard_subframe_navigations_without_clobbering_main_frame_banner() async {
+    let controller = BrowserPaneController(addressGuard: { url in
+      url.host == "127.0.0.1" ? "Local network addresses are blocked." : nil
+    })
+    let blockedSubframe = await controller.navigationPolicy(
+      for: URL(string: "http://127.0.0.1:8080/internal"),
+      isMainFrame: false)
+    XCTAssertEqual(blockedSubframe, .cancel)
+    XCTAssertNil(controller.model.errorBanner, "subframe refusal must not overwrite the main frame error banner")
+
+    let allowedBlankSubframe = await controller.navigationPolicy(for: URL(string: "about:blank"), isMainFrame: false)
+    XCTAssertEqual(allowedBlankSubframe, .allow)
+    let allowedSrcdocSubframe = await controller.navigationPolicy(for: URL(string: "about:srcdoc"), isMainFrame: false)
+    XCTAssertEqual(allowedSrcdocSubframe, .allow)
+    let allowedPublicSubframe = await controller.navigationPolicy(for: URL(string: "https://example.com/embed"), isMainFrame: false)
+    XCTAssertEqual(allowedPublicSubframe, .allow)
+
+    // Main-frame about:blank outside closeAndClear is rejected and navigateBack fails cleanly.
+    let blockedMainBlank = await controller.navigationPolicy(for: URL(string: "about:blank"), isMainFrame: true)
+    XCTAssertEqual(blockedMainBlank, .cancel)
+    controller.closeAndClear()
+    do {
+      try await controller.navigateBack()
+      XCTFail("Expected navigateBack after closeAndClear to fail")
+    } catch let error as BrowserPaneError {
+      XCTAssertEqual(error, .navigationFailed("There is no previous page to go back to."))
+    } catch {
+      XCTFail("Unexpected error: \(error)")
+    }
+  }
+
+  func test_should_cancel_stopped_browser_tool_calls_and_bound_unknown_stop_ids() async {
+    let controller = BrowserPaneController(addressGuard: { _ in nil })
+    let host = BrowserToolHost(browserController: controller, onWillOpenBrowserPane: {})
+    for callIndex in 0..<300 {
+      host.stopWork(callID: "stale-call-\(callIndex)")
+    }
+    host.stopWork(callID: "active-call")
+    let cancelledResult = await host.perform(
+      toolName: "browser_open",
+      arguments: ["url": "https://example.com"],
+      conversationID: "conv-1",
+      callID: "active-call")
+    XCTAssertEqual(cancelledResult["outcome"], "cancelled")
   }
 }
 

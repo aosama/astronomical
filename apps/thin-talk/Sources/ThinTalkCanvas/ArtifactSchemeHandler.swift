@@ -1,4 +1,5 @@
 import Foundation
+import ThinTalkCore
 import WebKit
 
 /// Serves HTML and SVG artifacts to sandboxed `<iframe>` elements inside the
@@ -13,22 +14,30 @@ import WebKit
 /// bridge messages.
 @MainActor
 public final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
-  private struct StoredArtifact {
+  private struct StoredArtifact: Sendable {
     let htmlData: Data
     let contentSecurityPolicy: String
   }
 
   private static let maxStoredArtifacts = 16
+  private static let maxStoredArtifactBytes = 8 * 1024 * 1024
   private static let htmlCSP =
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"
   private static let svgCSP =
     "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"
 
-  private var artifactsByToken: [String: StoredArtifact] = [:]
-  private var tokenOrder: [String] = []
+  private let artifactCache = BoundedMemoryCache<String, StoredArtifact>(
+    maximumEntries: maxStoredArtifacts,
+    maximumBytes: maxStoredArtifactBytes,
+    evictsOnMemoryPressure: true)
 
   public override init() {
     super.init()
+  }
+
+  /// Releases every cached artifact snapshot when the hosting window tears down.
+  public func clear() {
+    artifactCache.clear()
   }
 
   /// Stores one artifact snapshot and returns its `thintalk-artifact://render/<token>` URL.
@@ -36,13 +45,12 @@ public final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
     let isSVG = kind == "svg"
     let csp = isSVG ? Self.svgCSP : Self.htmlCSP
     let documentHTML = Self.wrappedHTML(content: content, isSVG: isSVG, csp: csp)
+    let htmlData = Data(documentHTML.utf8)
     let token = UUID().uuidString.lowercased()
-    artifactsByToken[token] = StoredArtifact(htmlData: Data(documentHTML.utf8), contentSecurityPolicy: csp)
-    tokenOrder.append(token)
-    while tokenOrder.count > Self.maxStoredArtifacts {
-      let evictedToken = tokenOrder.removeFirst()
-      artifactsByToken.removeValue(forKey: evictedToken)
-    }
+    artifactCache.store(
+      StoredArtifact(htmlData: htmlData, contentSecurityPolicy: csp),
+      for: token,
+      costBytes: htmlData.count)
     return "\(CanvasSecurityPolicy.artifactScheme)://\(CanvasSecurityPolicy.artifactHost)/\(token)"
   }
 
@@ -74,7 +82,7 @@ public final class ArtifactSchemeHandler: NSObject, WKURLSchemeHandler {
   public func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
     guard let url = urlSchemeTask.request.url,
           let token = CanvasSecurityPolicy.artifactToken(from: url),
-          let artifact = artifactsByToken[token]
+          let artifact = artifactCache.lookup(token)
     else {
       if let url = urlSchemeTask.request.url,
          let notFound = HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)

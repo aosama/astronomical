@@ -1,40 +1,11 @@
 import AppKit
 import PDFKit
+import ThinTalkCore
 
-/// Caches extracted plain text for PDF/Word documents keyed by path, size, and
-/// modification timestamp so multi-page `read(offset=...)` loops parse PDFKit or
-/// NSAttributedString only once per document instead of on every page call.
-private final class ExtractedDocumentTextCache: @unchecked Sendable {
-  struct Key: Hashable {
-    let standardizedPath: String
-    let fileSize: Int64
-    let modificationTimeInterval: TimeInterval
-  }
-
-  static let shared = ExtractedDocumentTextCache()
-  private static let maximumEntries = 8
-
-  private let lock = NSLock()
-  private var textByKey: [Key: String] = [:]
-  private var keyOrder: [Key] = []
-
-  func lookup(_ key: Key) -> String? {
-    lock.lock()
-    defer { lock.unlock() }
-    return textByKey[key]
-  }
-
-  func store(_ text: String, for key: Key) {
-    lock.lock()
-    defer { lock.unlock() }
-    textByKey[key] = text
-    keyOrder.removeAll { $0 == key }
-    keyOrder.append(key)
-    while keyOrder.count > Self.maximumEntries {
-      let oldestKey = keyOrder.removeFirst()
-      textByKey.removeValue(forKey: oldestKey)
-    }
-  }
+struct DocumentTextCacheKey: Hashable, Sendable {
+  let standardizedPath: String
+  let fileSize: Int64
+  let modificationTimeInterval: TimeInterval
 }
 
 /// Reads the text out of documents that are not plain text, using what
@@ -45,43 +16,78 @@ private final class ExtractedDocumentTextCache: @unchecked Sendable {
 /// refusal. Scanned pages with no text layer yield nothing; that is
 /// reported as "cannot be read", not as an empty document.
 enum DocumentTextReader {
-  private static let attributedTextExtensions: Set<String> = ["docx", "doc", "rtf", "rtfd", "odt"]
+  private static let documentTypeByExtension: [String: NSAttributedString.DocumentType] = [
+    "docx": .officeOpenXML,
+    "doc": .docFormat,
+    "rtf": .rtf,
+    "rtfd": .rtfd,
+    "odt": .openDocument,
+  ]
+  /// Bounded LRU cache keyed by path, size, and mtime so multi-page `read`
+  /// loops parse each document once while capping resident memory at 16 MB.
+  static let sharedCache = BoundedMemoryCache<DocumentTextCacheKey, String>(
+    maximumEntries: 8,
+    maximumBytes: 16 * 1024 * 1024,
+    timeToLiveSeconds: 10 * 60,
+    evictsOnMemoryPressure: true)
 
   /// Every extension read here, which `DocumentFormat` must refuse to change:
   /// a document read as its words alone would be spoiled by writing them back.
-  static var readExtensions: Set<String> { attributedTextExtensions.union(["pdf"]) }
+  static var readExtensions: Set<String> { Set(documentTypeByExtension.keys).union(["pdf"]) }
 
-  static func text(of documentURL: URL, useCache: Bool = true) -> String? {
-    let cacheKey = useCache ? cacheKey(for: documentURL) : nil
-    if let cacheKey, let cachedText = ExtractedDocumentTextCache.shared.lookup(cacheKey) {
+  static func text(
+    of documentURL: URL,
+    useCache: Bool = true,
+    cache: BoundedMemoryCache<DocumentTextCacheKey, String> = sharedCache
+  ) -> String? {
+    let fileExtension = documentURL.pathExtension.lowercased()
+    // Directory bundles (`.rtfd`) can change interior files without updating the
+    // bundle directory's own size/mtime, so skip caching them.
+    let cacheKey = (useCache && fileExtension != "rtfd") ? cacheKey(for: documentURL) : nil
+    if let cacheKey, let cachedText = cache.lookup(cacheKey) {
       return cachedText
     }
-    let fileExtension = documentURL.pathExtension.lowercased()
     let documentText: String?
     if fileExtension == "pdf" {
       documentText = PDFDocument(url: documentURL)?.string
-    } else if attributedTextExtensions.contains(fileExtension) {
-      documentText = (try? NSAttributedString(url: documentURL, options: [:], documentAttributes: nil))?.string
+    } else if let pinnedDocumentType = documentTypeByExtension[fileExtension] {
+      documentText = readAttributedTextOnMainThread(at: documentURL, documentType: pinnedDocumentType)
     } else {
       documentText = nil
     }
     guard let documentText, !documentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
     if let cacheKey {
-      ExtractedDocumentTextCache.shared.store(documentText, for: cacheKey)
+      cache.store(documentText, for: cacheKey, costBytes: documentText.utf8.count)
     }
     return documentText
   }
 
-  private static func cacheKey(for documentURL: URL) -> ExtractedDocumentTextCache.Key? {
-    let standardizedPath = documentURL.standardizedFileURL.path
-    guard let attributes = try? FileManager.default.attributesOfItem(atPath: standardizedPath),
+  /// AppKit's `NSAttributedString` document importers require main-thread
+  /// execution; pinning `.documentType` prevents AppKit from sniffing disguised
+  /// HTML and invoking WebKit's HTML importer.
+  private static func readAttributedTextOnMainThread(
+    at documentURL: URL,
+    documentType: NSAttributedString.DocumentType
+  ) -> String? {
+    let options: [NSAttributedString.DocumentReadingOptionKey: Any] = [.documentType: documentType]
+    if Thread.isMainThread {
+      return (try? NSAttributedString(url: documentURL, options: options, documentAttributes: nil))?.string
+    }
+    return DispatchQueue.main.sync {
+      (try? NSAttributedString(url: documentURL, options: options, documentAttributes: nil))?.string
+    }
+  }
+
+  private static func cacheKey(for documentURL: URL) -> DocumentTextCacheKey? {
+    let resolvedPath = documentURL.resolvingSymlinksInPath().standardizedFileURL.path
+    guard let attributes = try? FileManager.default.attributesOfItem(atPath: resolvedPath),
       let fileSize = (attributes[.size] as? NSNumber)?.int64Value,
       let modifiedAt = attributes[.modificationDate] as? Date
     else {
       return nil
     }
-    return ExtractedDocumentTextCache.Key(
-      standardizedPath: standardizedPath,
+    return DocumentTextCacheKey(
+      standardizedPath: resolvedPath,
       fileSize: fileSize,
       modificationTimeInterval: modifiedAt.timeIntervalSinceReferenceDate)
   }

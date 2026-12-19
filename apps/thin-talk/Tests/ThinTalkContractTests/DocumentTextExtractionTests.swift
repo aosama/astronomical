@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
-import ThinTalkCanvas
+@testable import ThinTalkCanvas
+import ThinTalkCore
 import XCTest
 
 final class DocumentTextExtractionTests: XCTestCase {
@@ -46,6 +47,54 @@ final class DocumentTextExtractionTests: XCTestCase {
       DocumentTextExtraction.Outcome.failed(reason: "no").bridgeAnswer,
       ["outcome": "failed", "reason": "no"])
     XCTAssertEqual(DocumentTextExtraction.Outcome.text("hi").bridgeAnswer, ["outcome": "done", "text": "hi"])
+  }
+
+  func test_should_preserve_extension_when_truncating_overlong_file_names() {
+    let longPDFName = String(repeating: "a", count: 150) + ".pdf"
+    let sanitizedPDF = DocumentTextExtraction.safeFileName(longPDFName)
+    XCTAssertLessThanOrEqual(sanitizedPDF.count, 120)
+    XCTAssertTrue(sanitizedPDF.hasSuffix(".pdf"), sanitizedPDF)
+
+    let longDocxName = String(repeating: "b", count: 140) + ".docx"
+    let sanitizedDocx = DocumentTextExtraction.safeFileName(longDocxName)
+    XCTAssertLessThanOrEqual(sanitizedDocx.utf8.count, 120)
+    XCTAssertTrue(sanitizedDocx.hasSuffix(".docx"), sanitizedDocx)
+
+    let multibytePDFName = String(repeating: "🌟", count: 60) + ".pdf"
+    let sanitizedMultibyte = DocumentTextExtraction.safeFileName(multibytePDFName)
+    XCTAssertLessThanOrEqual(sanitizedMultibyte.utf8.count, 120)
+    XCTAssertTrue(sanitizedMultibyte.hasSuffix(".pdf"), sanitizedMultibyte)
+  }
+
+  func test_should_reject_oversized_or_malformed_base64_before_decoding() {
+    let oversizedBase64 = String(repeating: "A", count: DocumentTextExtraction.maximumEncodedBase64Characters + 1)
+    XCTAssertEqual(
+      DocumentTextExtraction.extract(fileName: "huge.pdf", base64EncodedDocument: oversizedBase64),
+      .failed(reason: "“huge.pdf” is larger than 20 MB."))
+    XCTAssertEqual(
+      DocumentTextExtraction.extract(fileName: "broken.pdf", base64EncodedDocument: "!!!not-base64!!!"),
+      .failed(reason: "The attached document could not be decoded."))
+  }
+
+  func test_should_extract_rtf_off_main_thread_and_cache_result() async throws {
+    let scratchDir = FileManager.default.temporaryDirectory.appendingPathComponent("doc-reader-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: scratchDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: scratchDir) }
+
+    let rtfURL = scratchDir.appendingPathComponent("brief.rtf")
+    let rtfBytes = try NSAttributedString(string: "Off-main-thread RTF extraction test.")
+      .data(from: NSRange(location: 0, length: 36), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+    try rtfBytes.write(to: rtfURL)
+
+    let isolatedCache = BoundedMemoryCache<DocumentTextCacheKey, String>(maximumEntries: 4, maximumBytes: 1_024 * 1_024)
+    let firstRead = await Task.detached {
+      DocumentTextReader.text(of: rtfURL, useCache: true, cache: isolatedCache)
+    }.value
+    XCTAssertEqual(firstRead, "Off-main-thread RTF extraction test.")
+    XCTAssertEqual(isolatedCache.count, 1)
+
+    let cachedRead = DocumentTextReader.text(of: rtfURL, useCache: true, cache: isolatedCache)
+    XCTAssertEqual(cachedRead, "Off-main-thread RTF extraction test.")
   }
 
   /// Draws one line of text into a PDF page in memory, the way Preview's

@@ -14,6 +14,22 @@ import ThinTalkCore
 /// for the Window menu, Mission Control and VoiceOver), and a unified toolbar
 /// holds the sidebar toggle and New Chat. Window tabs are disabled because a
 /// conversation window has nothing to tab.
+/// Holds `NotificationCenter` tokens and removes them automatically on `deinit`
+/// without requiring `@MainActor` isolation during deallocation.
+private final class WindowNotificationObserverBag: @unchecked Sendable {
+  private var tokens: [NSObjectProtocol] = []
+
+  func append(_ token: NSObjectProtocol) {
+    tokens.append(token)
+  }
+
+  deinit {
+    for token in tokens {
+      NotificationCenter.default.removeObserver(token)
+    }
+  }
+}
+
 @MainActor
 public final class ThinTalkConversationWindow {
   public static let defaultContentSize = NSSize(width: 1080, height: 720)
@@ -26,7 +42,7 @@ public final class ThinTalkConversationWindow {
   private let toolbarController: ThinTalkToolbarController
   private let commandController: CanvasCommandController
   private let browserController: BrowserPaneController
-  private var fullScreenObservers: [NSObjectProtocol] = []
+  private let windowObservers = WindowNotificationObserverBag()
 
   /// `restartEngine` is the host's way to restart the local engine, offered
   /// by Astro's welcome when the engine never answers; nil where the host
@@ -52,20 +68,29 @@ public final class ThinTalkConversationWindow {
         restartEngine: restartEngine,
         browserController: browserController))
     window.center()
-    observeTitlebarHeightChanges()
+    observeWindowLifecycle()
   }
 
-  /// Full screen changes how far the title bar and toolbar reach into the
-  /// content, so the page is told the new height on the way in and out.
-  private func observeTitlebarHeightChanges() {
+  /// Tracks full-screen titlebar inset changes and clears ephemeral browser
+  /// pane state whenever the conversation window closes.
+  private func observeWindowLifecycle() {
     for titlebarChange in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
       let observer = NotificationCenter.default.addObserver(
         forName: titlebarChange, object: window, queue: .main
       ) { [weak self] _ in
         MainActor.assumeIsolated { self?.remeasureTitlebarInset() }
       }
-      fullScreenObservers.append(observer)
+      windowObservers.append(observer)
     }
+    let closeObserver = NotificationCenter.default.addObserver(
+      forName: NSWindow.willCloseNotification, object: window, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        self?.browserController.closeAndClear()
+        self?.commandController.cancelTransientActivity()
+      }
+    }
+    windowObservers.append(closeObserver)
   }
 
   private func remeasureTitlebarInset() {

@@ -90,14 +90,25 @@ public struct YouTubeTranscriptRequest: Equatable, Sendable {
     }
     let rawLanguage = (arguments["language"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     let includeTimestamps = arguments["include_timestamps"] as? Bool ?? false
-    let offset = (arguments["offset_characters"] as? NSNumber)?.intValue ?? 0
-    let requestedMax = (arguments["max_characters"] as? NSNumber)?.intValue ?? Self.defaultMaxCharacters
+    let offset = Self.integerArgument(in: arguments, key: "offset_characters") ?? 0
+    let requestedMax = Self.integerArgument(in: arguments, key: "max_characters") ?? Self.defaultMaxCharacters
     self.init(
       videoID: videoID,
       preferredLanguage: rawLanguage.isEmpty ? nil : rawLanguage,
       includeTimestamps: includeTimestamps,
       offsetCharacters: offset,
       maxCharacters: requestedMax)
+  }
+
+  /// Extracts an integer JSON argument while rejecting `CFBoolean` values that
+  /// Foundation's `JSONSerialization` otherwise bridges to `NSNumber` (so `true`
+  /// is never coerced to `1`).
+  private static func integerArgument(in arguments: [String: Any], key: String) -> Int? {
+    guard let rawValue = arguments[key] else { return nil }
+    if let number = rawValue as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+      return number.intValue
+    }
+    return nil
   }
 }
 
@@ -350,13 +361,15 @@ public enum YouTubeTranscript {
   }
 
   fileprivate static func normalizeCueText(_ raw: String) -> String {
+    // Decode `&amp;` last so double-encoded entities like `&amp;lt;` become
+    // literal `&lt;` instead of unescaping twice into `<`.
     let unescaped = raw
-      .replacingOccurrences(of: "&amp;", with: "&")
       .replacingOccurrences(of: "&#39;", with: "'")
       .replacingOccurrences(of: "&apos;", with: "'")
       .replacingOccurrences(of: "&quot;", with: "\"")
       .replacingOccurrences(of: "&lt;", with: "<")
       .replacingOccurrences(of: "&gt;", with: ">")
+      .replacingOccurrences(of: "&amp;", with: "&")
       .replacingOccurrences(of: "\u{00A0}", with: " ")
     let parts = unescaped.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
     return parts.joined(separator: " ")
@@ -382,8 +395,13 @@ private final class TimedTextXMLDelegate: NSObject, XMLParserDelegate {
       currentBuffer = ""
     } else if elementName == "text" {
       isInsideCue = true
-      let seconds = Double(attributeDict["start"] ?? "") ?? 0
-      currentStartMilliseconds = Int((seconds * 1_000).rounded())
+      let rawSeconds = Double(attributeDict["start"] ?? "") ?? 0
+      if rawSeconds.isFinite {
+        let clampedMilliseconds = min(max(rawSeconds * 1_000, 0), 86_400_000)
+        currentStartMilliseconds = Int(clampedMilliseconds.rounded())
+      } else {
+        currentStartMilliseconds = 0
+      }
       currentBuffer = ""
     }
   }

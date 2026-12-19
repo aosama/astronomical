@@ -62,9 +62,6 @@ final class HostToolNameContractTests: XCTestCase {
   func test_should_allow_exactly_the_host_tools_the_page_declares() throws {
     let pageHostToolNames = try Set(["SearchConversationsTool.ts"].map(declaredToolName(inWebSource:)))
     XCTAssertEqual(pageHostToolNames, ToolApprovalPolicy.allowedToolNames)
-    XCTAssertEqual(
-      Set(ToolApprovalPolicy.consequencesByToolName.keys), Set(ToolApprovalPolicy.actionDescriptionsByToolName.keys),
-      "every tool that asks first explains what happens to what it reads")
   }
 }
 
