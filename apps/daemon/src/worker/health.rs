@@ -116,6 +116,8 @@ pub enum WorkerActivity {
     ImageGeneration,
     /// A speech model is reading text aloud.
     Speaking,
+    /// A speech recognition model is transcribing audio to text.
+    Transcribing,
 }
 
 impl WorkerActivity {
@@ -129,6 +131,7 @@ impl WorkerActivity {
             Self::Generating => "generating",
             Self::ImageGeneration => "image_generation",
             Self::Speaking => "speaking",
+            Self::Transcribing => "transcribing",
         })
     }
 }

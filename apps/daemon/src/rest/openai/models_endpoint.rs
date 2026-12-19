@@ -142,19 +142,22 @@ fn openai_model_from_ready_worker_capabilities(
     })
 }
 
-/// Advertises a loaded model that does not chat: a decision or speech model
-/// when it says so, else an embedding or image model.
+/// Advertises a loaded model that does not chat: a decision, speech,
+/// transcription, embedding, or image model.
 fn openai_model_from_ready_helper_capabilities(
     ready_model_id: String,
     model_advertisement_created_at_unix_seconds: u64,
     ready_model_capabilities: WorkerModelCapabilities,
 ) -> Result<OpenAiModel, OpenAiModelValidationError> {
+    // Destructure exhaustively (no `..`) so adding a new capability field
+    // forces this ready-worker advertisement fallback to handle it.
     let WorkerModelCapabilities {
+        chat: _,
         image_generation,
         embeddings,
         decisions,
         speech,
-        ..
+        transcription,
     } = ready_model_capabilities;
     if let Some(decision_capabilities) = decisions {
         return openai_decision_model(
@@ -173,6 +176,12 @@ fn openai_model_from_ready_helper_capabilities(
             sample_rate_hertz: speech_capabilities.sample_rate_hertz,
             supports_speed: speech_capabilities.supports_speed,
         });
+    }
+    if transcription.is_some() {
+        return Ok(openai_transcription_model(
+            ready_model_id,
+            model_advertisement_created_at_unix_seconds,
+        ));
     }
     openai_model_from_ready_embedding_or_image_capabilities(
         ready_model_id,
@@ -252,7 +261,7 @@ fn openai_model_from_discovered_helper_model(
     discovered_model: &DiscoveredModel,
     model_advertisement_created_at_unix_seconds: u64,
 ) -> Result<OpenAiModel, OpenAiModelValidationError> {
-    if let Some(advertisement) = discovered_decision_or_speech_model(
+    if let Some(advertisement) = discovered_non_embedding_helper_model(
         discovered_model,
         model_advertisement_created_at_unix_seconds,
     ) {
@@ -275,9 +284,9 @@ fn openai_model_from_discovered_helper_model(
     })
 }
 
-/// The advertisement of a discovered decision or speech model, or `None`
-/// for an embedding model.
-fn discovered_decision_or_speech_model(
+/// The advertisement of a discovered decision, speech, or transcription model,
+/// or `None` for an embedding model.
+fn discovered_non_embedding_helper_model(
     discovered_model: &DiscoveredModel,
     model_advertisement_created_at_unix_seconds: u64,
 ) -> Option<Result<OpenAiModel, OpenAiModelValidationError>> {
@@ -298,15 +307,25 @@ fn discovered_decision_or_speech_model(
                 supports_speed: capabilities.supports_speed,
             }))
         }
-        ModelCapabilities::Transcription(_) => Some(Ok(OpenAiModel::from_transcription_parts(
-            rest_contract::OpenAiTranscriptionModelParts {
-                model_id: discovered_model.model_id.clone(),
-                created: model_advertisement_created_at_unix_seconds,
-                owned_by: ASTRONOMICAL_MODEL_OWNER.to_owned(),
-            },
+        ModelCapabilities::Transcription(_) => Some(Ok(openai_transcription_model(
+            discovered_model.model_id.clone(),
+            model_advertisement_created_at_unix_seconds,
         ))),
         _ => None,
     }
+}
+
+/// The advertisement of a transcription model, whether it is described by
+/// discovery or by the worker that has it loaded.
+fn openai_transcription_model(
+    model_id: String,
+    model_advertisement_created_at_unix_seconds: u64,
+) -> OpenAiModel {
+    OpenAiModel::from_transcription_parts(rest_contract::OpenAiTranscriptionModelParts {
+        model_id,
+        created: model_advertisement_created_at_unix_seconds,
+        owned_by: ASTRONOMICAL_MODEL_OWNER.to_owned(),
+    })
 }
 
 /// The advertisement of a decision model, whether it is described by

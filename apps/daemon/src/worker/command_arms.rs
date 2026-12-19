@@ -21,7 +21,7 @@ use crate::serving::decisions_executor::DecisionsResultSender;
 use crate::worker::astro_ssd_prompt_cache_clear::handle_astro_ssd_prompt_cache_clear_command;
 use crate::worker::event_reaction::{
     cancel_active_request, fail_model_load_deadline, react_to_worker_event_outcome,
-    send_stepped_deadline_exceeded,
+    send_single_shot_deadline_exceeded, send_stepped_deadline_exceeded,
 };
 use crate::worker::generation::generate::handle_generate_command;
 use crate::worker::idle_drain::{
@@ -209,6 +209,7 @@ pub(in crate::worker) async fn run_worker_iteration(
                         | ActiveWorkerRequest::Transcription(_)
                 )
             ) => {
+            send_single_shot_deadline_exceeded(&runtime.active_generation);
             cancel_active_request(runtime).await;
         }
         () = wait_for_stepped_request_deadline(&runtime.active_generation),

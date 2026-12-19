@@ -101,3 +101,91 @@ fn should_reject_missing_boundary_missing_file_empty_audio_and_invalid_temperatu
         Err(OpenAiTranscriptionRequestError::MalformedMultipartBody)
     );
 }
+
+#[test]
+fn should_handle_lf_headers_with_crlf_binary_payload_and_quoted_semicolons() {
+    // Binary payload contains both `\r\n\r\n` and bare `--astro-bin` mid-stream.
+    let binary_wav = b"RIFF\x00\x01\r\n\r\n--astro-bin-mid-stream\xFF\x80";
+    let mut body = Vec::new();
+    body.extend_from_slice(b"--astro-bin\n");
+    body.extend_from_slice(
+        b"Content-Disposition: form-data; filename=\"note;1.wav\"; name=\"file\"\n\n",
+    );
+    body.extend_from_slice(binary_wav);
+    body.extend_from_slice(b"\n--astro-bin--\n");
+
+    let parsed = parse_openai_transcription_multipart(
+        "multipart/form-data; boundary=astro-bin",
+        &body,
+    )
+    .expect("LF headers with binary CRLF+boundary bytes and quoted semicolon filename should parse");
+    assert_eq!(parsed.request.audio_bytes, binary_wav);
+}
+
+#[test]
+fn should_reject_duplicate_fields_nonzero_temperature_and_streaming() {
+    let boundary = "b2";
+    let duplicate_model = build_multipart_body(
+        boundary,
+        &[
+            ("model", None, b"whisper-base"),
+            ("model", None, b"whisper-large-v3-turbo"),
+            ("file", Some("clip.wav"), b"RIFF1234"),
+        ],
+    );
+    assert_eq!(
+        parse_openai_transcription_multipart("multipart/form-data; boundary=b2", &duplicate_model),
+        Err(OpenAiTranscriptionRequestError::DuplicateField {
+            field_name: "model".to_owned(),
+        })
+    );
+
+    let nonzero_temp = build_multipart_body(
+        boundary,
+        &[
+            ("file", Some("clip.wav"), b"RIFF1234"),
+            ("temperature", None, b"0.4"),
+        ],
+    );
+    assert_eq!(
+        parse_openai_transcription_multipart("multipart/form-data; boundary=b2", &nonzero_temp),
+        Err(OpenAiTranscriptionRequestError::UnsupportedTemperature)
+    );
+
+    let streaming = build_multipart_body(
+        boundary,
+        &[
+            ("file", Some("clip.wav"), b"RIFF1234"),
+            ("stream", None, b"true"),
+        ],
+    );
+    assert_eq!(
+        parse_openai_transcription_multipart("multipart/form-data; boundary=b2", &streaming),
+        Err(OpenAiTranscriptionRequestError::UnsupportedStreaming)
+    );
+
+    let invalid_stream = build_multipart_body(
+        boundary,
+        &[
+            ("file", Some("clip.wav"), b"RIFF1234"),
+            ("stream", None, b"maybe"),
+        ],
+    );
+    assert_eq!(
+        parse_openai_transcription_multipart("multipart/form-data; boundary=b2", &invalid_stream),
+        Err(OpenAiTranscriptionRequestError::InvalidStream)
+    );
+
+    let stream_false = build_multipart_body(
+        boundary,
+        &[
+            ("file", Some("clip.wav"), b"RIFF1234"),
+            ("stream", None, b"false"),
+        ],
+    );
+    assert!(parse_openai_transcription_multipart(
+        "multipart/form-data; boundary=b2",
+        &stream_false
+    )
+    .is_ok());
+}

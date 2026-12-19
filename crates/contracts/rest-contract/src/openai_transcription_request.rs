@@ -10,6 +10,8 @@ use transcription_contract::{
     TranscriptionRequest, TranscriptionResponseFormat, TranscriptionValidationError,
 };
 
+use crate::multipart_form_data::{extract_multipart_boundary, split_multipart_parts};
+
 /// Validated parts extracted from a `multipart/form-data` transcription request.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OpenAiTranscriptionRequestParts {
@@ -32,12 +34,20 @@ pub enum OpenAiTranscriptionRequestError {
     MissingMultipartBoundary,
     #[error("multipart body is malformed or missing its closing boundary")]
     MalformedMultipartBody,
+    #[error("multipart form field `{field_name}` must not appear more than once")]
+    DuplicateField { field_name: String },
     #[error("multipart form field `{field_name}` must be valid UTF-8 text")]
     InvalidUtf8Field { field_name: String },
     #[error("multipart request must include a non-empty `file` audio part")]
     MissingAudioFile,
     #[error("`temperature` must be a finite number between 0.0 and 1.0")]
     InvalidTemperature,
+    #[error("non-zero `temperature` is not supported; greedy decoding requires `temperature=0`")]
+    UnsupportedTemperature,
+    #[error("streaming transcription (`stream=true`) is not supported")]
+    UnsupportedStreaming,
+    #[error("`stream` must be a boolean (`false` or `true`)")]
+    InvalidStream,
     #[error(transparent)]
     Validation(#[from] TranscriptionValidationError),
 }
@@ -45,10 +55,12 @@ pub enum OpenAiTranscriptionRequestError {
 #[derive(Default)]
 struct ParsedMultipartFields {
     file_bytes: Option<Vec<u8>>,
-    model: Option<String>,
+    model: Option<Option<String>>,
     language: Option<String>,
     prompt: Option<String>,
     response_format: Option<TranscriptionResponseFormat>,
+    has_temperature: bool,
+    has_stream: bool,
 }
 
 /// Parses an OpenAI `POST /v1/audio/transcriptions` `multipart/form-data` body.
@@ -58,7 +70,8 @@ pub fn parse_openai_transcription_multipart(
 ) -> Result<OpenAiTranscriptionRequestParts, OpenAiTranscriptionRequestError> {
     let boundary = extract_multipart_boundary(content_type_header)
         .ok_or(OpenAiTranscriptionRequestError::MissingMultipartBoundary)?;
-    let parts = split_multipart_parts(body_bytes, &boundary)?;
+    let parts = split_multipart_parts(body_bytes, &boundary)
+        .ok_or(OpenAiTranscriptionRequestError::MalformedMultipartBody)?;
     let mut parsed_fields = ParsedMultipartFields::default();
     for (field_name, payload) in parts {
         apply_multipart_field(&mut parsed_fields, &field_name, payload)?;
@@ -69,7 +82,7 @@ pub fn parse_openai_transcription_multipart(
     let request =
         TranscriptionRequest::new(audio_bytes, parsed_fields.language, parsed_fields.prompt)?;
     Ok(OpenAiTranscriptionRequestParts {
-        model: parsed_fields.model,
+        model: parsed_fields.model.flatten(),
         request,
         response_format: parsed_fields
             .response_format
@@ -83,27 +96,95 @@ fn apply_multipart_field(
     payload: &[u8],
 ) -> Result<(), OpenAiTranscriptionRequestError> {
     match field_name {
-        "file" => parsed_fields.file_bytes = Some(payload.to_vec()),
-        "model" => parsed_fields.model = parse_optional_model_field(payload)?,
-        "language" => parsed_fields.language = Some(decode_utf8_field("language", payload)?),
-        "prompt" => parsed_fields.prompt = Some(decode_utf8_field("prompt", payload)?),
-        "response_format" => {
-            let format_text = decode_utf8_field("response_format", payload)?;
-            parsed_fields.response_format = Some(TranscriptionResponseFormat::parse(&format_text)?);
+        "file" => apply_audio_file_field(parsed_fields, payload),
+        "model" | "language" | "prompt" | "response_format" => {
+            apply_text_metadata_field(parsed_fields, field_name, payload)
         }
-        "temperature" => validate_temperature_field(payload)?,
-        // Ignore unknown OpenAI extension fields (e.g. timestamp_granularities) cleanly.
-        _ => {}
+        "temperature" | "stream" => {
+            apply_decoding_option_field(parsed_fields, field_name, payload)
+        }
+        // Ignore non-conflicting OpenAI extension fields (e.g. timestamp_granularities).
+        _ => Ok(()),
     }
+}
+
+fn apply_audio_file_field(
+    parsed_fields: &mut ParsedMultipartFields,
+    payload: &[u8],
+) -> Result<(), OpenAiTranscriptionRequestError> {
+    if parsed_fields.file_bytes.is_some() {
+        return Err(duplicate_field_error("file"));
+    }
+    parsed_fields.file_bytes = Some(payload.to_vec());
     Ok(())
 }
 
-fn parse_optional_model_field(
+fn apply_text_metadata_field(
+    parsed_fields: &mut ParsedMultipartFields,
+    field_name: &str,
     payload: &[u8],
-) -> Result<Option<String>, OpenAiTranscriptionRequestError> {
-    let text = decode_utf8_field("model", payload)?;
-    let trimmed = text.trim();
-    Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+) -> Result<(), OpenAiTranscriptionRequestError> {
+    let field_text = decode_utf8_field(field_name, payload)?;
+    match field_name {
+        "model" => {
+            let trimmed = field_text.trim();
+            set_unique_field(
+                &mut parsed_fields.model,
+                "model",
+                (!trimmed.is_empty()).then(|| trimmed.to_owned()),
+            )
+        }
+        "language" => set_unique_field(&mut parsed_fields.language, "language", field_text),
+        "prompt" => set_unique_field(&mut parsed_fields.prompt, "prompt", field_text),
+        "response_format" => {
+            let parsed_format = TranscriptionResponseFormat::parse(&field_text)?;
+            set_unique_field(
+                &mut parsed_fields.response_format,
+                "response_format",
+                parsed_format,
+            )
+        }
+        _ => Ok(()),
+    }
+}
+
+fn apply_decoding_option_field(
+    parsed_fields: &mut ParsedMultipartFields,
+    field_name: &str,
+    payload: &[u8],
+) -> Result<(), OpenAiTranscriptionRequestError> {
+    let flag_slot = if field_name == "temperature" {
+        &mut parsed_fields.has_temperature
+    } else {
+        &mut parsed_fields.has_stream
+    };
+    if *flag_slot {
+        return Err(duplicate_field_error(field_name));
+    }
+    *flag_slot = true;
+    if field_name == "temperature" {
+        validate_temperature_field(payload)
+    } else {
+        validate_stream_field(payload)
+    }
+}
+
+fn set_unique_field<T>(
+    slot: &mut Option<T>,
+    field_name: &str,
+    field_value: T,
+) -> Result<(), OpenAiTranscriptionRequestError> {
+    if slot.is_some() {
+        return Err(duplicate_field_error(field_name));
+    }
+    *slot = Some(field_value);
+    Ok(())
+}
+
+fn duplicate_field_error(field_name: &str) -> OpenAiTranscriptionRequestError {
+    OpenAiTranscriptionRequestError::DuplicateField {
+        field_name: field_name.to_owned(),
+    }
 }
 
 fn validate_temperature_field(payload: &[u8]) -> Result<(), OpenAiTranscriptionRequestError> {
@@ -115,7 +196,22 @@ fn validate_temperature_field(payload: &[u8]) -> Result<(), OpenAiTranscriptionR
     if !parsed.is_finite() || !(0.0..=1.0).contains(&parsed) {
         return Err(OpenAiTranscriptionRequestError::InvalidTemperature);
     }
+    if parsed != 0.0 {
+        return Err(OpenAiTranscriptionRequestError::UnsupportedTemperature);
+    }
     Ok(())
+}
+
+fn validate_stream_field(payload: &[u8]) -> Result<(), OpenAiTranscriptionRequestError> {
+    let raw_stream = decode_utf8_field("stream", payload)?;
+    let normalized = raw_stream.trim();
+    if normalized.eq_ignore_ascii_case("true") || normalized == "1" {
+        return Err(OpenAiTranscriptionRequestError::UnsupportedStreaming);
+    }
+    if normalized.is_empty() || normalized.eq_ignore_ascii_case("false") || normalized == "0" {
+        return Ok(());
+    }
+    Err(OpenAiTranscriptionRequestError::InvalidStream)
 }
 
 fn decode_utf8_field(
@@ -127,131 +223,6 @@ fn decode_utf8_field(
         .map_err(|_| OpenAiTranscriptionRequestError::InvalidUtf8Field {
             field_name: field_name.to_owned(),
         })
-}
-
-fn extract_multipart_boundary(content_type_header: &str) -> Option<String> {
-    let mut segments = content_type_header.split(';');
-    let media_type = segments.next()?.trim();
-    if !media_type.eq_ignore_ascii_case("multipart/form-data") {
-        return None;
-    }
-    for parameter in segments {
-        let Some((key, raw_value)) = parameter.split_once('=') else {
-            continue;
-        };
-        if key.trim().eq_ignore_ascii_case("boundary") {
-            let trimmed = raw_value.trim().trim_matches('"');
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_owned());
-            }
-        }
-    }
-    None
-}
-
-fn split_multipart_parts<'body>(
-    body_bytes: &'body [u8],
-    boundary: &str,
-) -> Result<Vec<(String, &'body [u8])>, OpenAiTranscriptionRequestError> {
-    let delimiter = format!("--{boundary}").into_bytes();
-    let mut cursor = find_subslice(body_bytes, &delimiter)
-        .ok_or(OpenAiTranscriptionRequestError::MalformedMultipartBody)?
-        + delimiter.len();
-    let mut extracted_parts = Vec::new();
-    let mut saw_closing_boundary = false;
-
-    while cursor < body_bytes.len() {
-        if body_bytes[cursor..].starts_with(b"--") {
-            saw_closing_boundary = true;
-            break;
-        }
-        cursor = skip_line_ending(body_bytes, cursor)
-            .ok_or(OpenAiTranscriptionRequestError::MalformedMultipartBody)?;
-        let next_delimiter_offset = find_subslice(&body_bytes[cursor..], &delimiter)
-            .ok_or(OpenAiTranscriptionRequestError::MalformedMultipartBody)?;
-        let part_slice =
-            strip_trailing_line_ending(&body_bytes[cursor..cursor + next_delimiter_offset]);
-        if let Some((field_name, payload)) = parse_single_part(part_slice)? {
-            extracted_parts.push((field_name, payload));
-        }
-        cursor += next_delimiter_offset + delimiter.len();
-    }
-
-    if !saw_closing_boundary {
-        return Err(OpenAiTranscriptionRequestError::MalformedMultipartBody);
-    }
-    Ok(extracted_parts)
-}
-
-fn parse_single_part(
-    part_bytes: &[u8],
-) -> Result<Option<(String, &[u8])>, OpenAiTranscriptionRequestError> {
-    let (header_bytes, payload) = if let Some(offset) = find_subslice(part_bytes, b"\r\n\r\n") {
-        (&part_bytes[..offset], &part_bytes[offset + 4..])
-    } else if let Some(offset) = find_subslice(part_bytes, b"\n\n") {
-        (&part_bytes[..offset], &part_bytes[offset + 2..])
-    } else {
-        return Err(OpenAiTranscriptionRequestError::MalformedMultipartBody);
-    };
-    let header_text = std::str::from_utf8(header_bytes)
-        .map_err(|_| OpenAiTranscriptionRequestError::MalformedMultipartBody)?;
-    for line in header_text.lines() {
-        let Some((header_name, header_value)) = line.split_once(':') else {
-            continue;
-        };
-        if header_name
-            .trim()
-            .eq_ignore_ascii_case("content-disposition")
-            && let Some(field_name) = extract_disposition_name(header_value)
-        {
-            return Ok(Some((field_name, payload)));
-        }
-    }
-    Ok(None)
-}
-
-fn extract_disposition_name(header_value: &str) -> Option<String> {
-    for parameter in header_value.split(';') {
-        let Some((key, raw_value)) = parameter.split_once('=') else {
-            continue;
-        };
-        if key.trim().eq_ignore_ascii_case("name") {
-            let trimmed = raw_value.trim().trim_matches('"');
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_owned());
-            }
-        }
-    }
-    None
-}
-
-fn skip_line_ending(bytes: &[u8], offset: usize) -> Option<usize> {
-    if bytes[offset..].starts_with(b"\r\n") {
-        Some(offset + 2)
-    } else if bytes[offset..].starts_with(b"\n") {
-        Some(offset + 1)
-    } else {
-        None
-    }
-}
-
-fn strip_trailing_line_ending(bytes: &[u8]) -> &[u8] {
-    if let Some(stripped) = bytes.strip_suffix(b"\r\n") {
-        stripped
-    } else if let Some(stripped) = bytes.strip_suffix(b"\n") {
-        stripped
-    } else {
-        bytes
-    }
-}
-
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(0);
-    }
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
 }
 
 #[cfg(test)]

@@ -75,11 +75,11 @@ pub(super) fn complete_single_shot_request_health(
     publish_single_shot_finalized_memory_snapshot(health_snapshot, mlx_memory_snapshot)
 }
 
-/// Publishes the cleanup observation an embedding or decision engine
-/// captured, so the status the menu paints carries the same unused-headroom
-/// split the journeys assert (issue #510). Neither kind of engine owns
-/// experts or context state, so any nonzero owner there is a protocol
-/// violation.
+/// Publishes the cleanup observation an embedding, decision, or transcription
+/// engine captured, so the status the menu paints carries the same
+/// unused-headroom split the journeys assert (issue #510). None of these
+/// helper engines owns experts or context state, so any nonzero owner there is
+/// a protocol violation.
 pub(super) fn publish_single_shot_finalized_memory_snapshot(
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
     mlx_memory_snapshot: Option<ipc_protocol::WorkerMlxMemorySnapshot>,
@@ -106,7 +106,7 @@ pub(super) fn publish_single_shot_finalized_memory_snapshot(
             && mlx_memory_snapshot.active_memory_bytes > effective_ceiling_bytes)
     {
         return Err(protocol_violation(
-            "invalid embeddings finalization MLX memory snapshot",
+            "invalid single-shot finalization MLX memory snapshot",
         ));
     }
     publish_latest_mlx_memory_snapshot(health_snapshot, mlx_memory_snapshot);

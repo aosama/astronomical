@@ -111,8 +111,8 @@ test-kokoro-reference-speech = "run -p xtask -- test-run --without-workspace-bin
 test-phonon-speech = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter phonon_speech"
 test-speech-serving = "test -p astronomical-daemon --lib --test rest_api_tests --test integration_tests speech"
 test-speak-cli = "test -p astronomical-cli speak"
-test-transcription = "test -p transcription-contract -p whisper-discovery -p whisper --features whisper/direct-mlx --lib"
-test-transcription-serving = "test -p astronomical-daemon --test rest_api_tests transcription_endpoint"
+test-transcription = "test -p transcription-contract -p rest-contract -p ipc-protocol -p whisper-discovery -p whisper -p model-serving -p astronomical-inference-worker --features whisper/direct-mlx,model-serving/direct-mlx --lib -- transcription whisper wav_decoder"
+test-transcription-serving = "test -p astronomical-daemon --lib --test rest_api_tests --test integration_tests transcription"
 
 # Qwen3.5-based decision models (Kev, Clef): backbone reads, engine, reference parity.
 test-qwen-decision-readout = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter qwen_decision_readout"

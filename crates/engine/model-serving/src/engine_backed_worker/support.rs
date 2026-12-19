@@ -174,7 +174,28 @@ pub(crate) enum ActiveWorkerRequest<RequestOutput> {
     Autoregressive(Box<ActiveEngineGeneration<RequestOutput>>),
     Image(ActiveImageGeneration),
     Speech(super::speech::ActiveSpeechGeneration),
-    DecisionTraining(super::decision_training::ActiveDecisionTraining),
+    Transcription(ActiveTimedRequest),
+    DecisionTraining(ActiveTimedRequest),
+}
+
+/// Request identifier and start instant tracked by a stepped helper request
+/// (decision training or transcription) across worker-loop turns.
+pub(crate) struct ActiveTimedRequest {
+    pub(crate) request_id: RequestId,
+    started_at: Instant,
+}
+
+impl ActiveTimedRequest {
+    pub(crate) fn starting_at(request_id: RequestId, started_at: Instant) -> Self {
+        Self {
+            request_id,
+            started_at,
+        }
+    }
+
+    pub(crate) fn elapsed_millis(&self) -> u64 {
+        elapsed_millis_since(self.started_at)
+    }
 }
 
 pub(crate) struct ActiveImageGeneration {

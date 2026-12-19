@@ -14,24 +14,12 @@ use ipc_protocol::{
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use super::stepped_request::CommandDuringRequest;
-use super::support::{ActiveWorkerRequest, WorkerRuntimeError};
+use super::stepped_request::SteppedTurnOutcome;
+use super::support::{ActiveTimedRequest, ActiveWorkerRequest, WorkerRuntimeError};
 use super::trained_tensors_handover_writing::{discard_handover_file, hand_over_trained_tensors};
 use super::{EngineBackedWorker, LoadedRuntime};
 use crate::decision_engine::DecisionTrainingStep;
 use crate::model_generation_processor::ModelGenerationProcessor;
-
-/// A training the worker is running.
-pub(crate) struct ActiveDecisionTraining {
-    pub(crate) request_id: RequestId,
-    started_at: Instant,
-}
-
-impl ActiveDecisionTraining {
-    fn elapsed_millis(&self) -> u64 {
-        super::support::elapsed_millis_since(self.started_at)
-    }
-}
 
 type ProcessorActiveRequest<Processor> =
     ActiveWorkerRequest<<Processor as ModelGenerationProcessor>::RequestOutput>;
@@ -42,7 +30,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         &mut self,
         training_command: DecisionTrainingCommand,
         event_writer: &mut ProtocolWriter<WriteTransport>,
-    ) -> Result<Option<ActiveDecisionTraining>, WorkerRuntimeError>
+    ) -> Result<Option<ActiveTimedRequest>, WorkerRuntimeError>
     where
         WriteTransport: AsyncWrite + Unpin,
     {
@@ -56,10 +44,10 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             )),
         };
         match start_outcome {
-            Ok(()) => Ok(Some(ActiveDecisionTraining {
+            Ok(()) => Ok(Some(ActiveTimedRequest::starting_at(
                 request_id,
-                started_at: Instant::now(),
-            })),
+                Instant::now(),
+            ))),
             Err(failure_reason) => {
                 self.fail_decision_training(request_id, failure_reason, 0, event_writer)
                     .await?;
@@ -71,9 +59,9 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     /// Takes one step; the training stays active until it completes or fails.
     pub(crate) async fn advance_decision_training<WriteTransport>(
         &mut self,
-        active_training: ActiveDecisionTraining,
+        active_training: ActiveTimedRequest,
         event_writer: &mut ProtocolWriter<WriteTransport>,
-    ) -> Result<Option<ActiveDecisionTraining>, WorkerRuntimeError>
+    ) -> Result<Option<ActiveTimedRequest>, WorkerRuntimeError>
     where
         WriteTransport: AsyncWrite + Unpin,
     {
@@ -134,7 +122,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     /// failed hand-over ends the training as a failure instead.
     async fn complete_decision_training<WriteTransport>(
         &mut self,
-        active_training: &ActiveDecisionTraining,
+        active_training: &ActiveTimedRequest,
         trained_outcome: Box<DecisionTrainingOutcome>,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<(), WorkerRuntimeError>
@@ -187,7 +175,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     /// first is answered without disturbing the training, unless it cancels it.
     pub(crate) async fn serve_active_decision_training<ReadTransport, WriteTransport>(
         &mut self,
-        active_training: ActiveDecisionTraining,
+        active_training: ActiveTimedRequest,
         command_reader: &mut ProtocolReader<ReadTransport>,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<Option<ProcessorActiveRequest<Engines::Processor>>, WorkerRuntimeError>
@@ -195,38 +183,29 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         ReadTransport: AsyncRead + Unpin,
         WriteTransport: AsyncWrite + Unpin,
     {
-        tokio::select! {
-            biased;
-            next_command = command_reader.next_command() => {
-                let command_during_request = match next_command? {
-                    Some(worker_command) => {
-                        self.answer_command_during_request(worker_command, active_training.request_id, event_writer).await?
-                    }
-                    // The daemon closed the channel; nobody is left to receive the result.
-                    None => CommandDuringRequest::Cancel,
-                };
-                match command_during_request {
-                    CommandDuringRequest::Continue => Ok(Some(ActiveWorkerRequest::DecisionTraining(active_training))),
-                    CommandDuringRequest::Cancel => {
-                        let request_id = active_training.request_id;
-                        let elapsed_millis = active_training.elapsed_millis();
-                        self.fail_decision_training(
-                            request_id,
-                            DecisionFailure::invalid_request("the training was cancelled"),
-                            elapsed_millis,
-                            event_writer,
-                        )
-                        .await?;
-                        Ok(None)
-                    }
-                }
+        match self
+            .poll_stepped_turn(active_training.request_id, command_reader, event_writer)
+            .await?
+        {
+            SteppedTurnOutcome::Continue => {
+                Ok(Some(ActiveWorkerRequest::DecisionTraining(active_training)))
             }
-            () = tokio::task::yield_now() => {
-                Ok(self
-                    .advance_decision_training(active_training, event_writer)
-                    .await?
-                    .map(ActiveWorkerRequest::DecisionTraining))
+            SteppedTurnOutcome::Cancel => {
+                let request_id = active_training.request_id;
+                let elapsed_millis = active_training.elapsed_millis();
+                self.fail_decision_training(
+                    request_id,
+                    DecisionFailure::invalid_request("the training was cancelled"),
+                    elapsed_millis,
+                    event_writer,
+                )
+                .await?;
+                Ok(None)
             }
+            SteppedTurnOutcome::Advance => Ok(self
+                .advance_decision_training(active_training, event_writer)
+                .await?
+                .map(ActiveWorkerRequest::DecisionTraining)),
         }
     }
 

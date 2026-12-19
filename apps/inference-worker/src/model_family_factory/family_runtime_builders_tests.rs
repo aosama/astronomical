@@ -173,3 +173,23 @@ async fn should_refuse_an_empty_folder_for_each_embedding_family() {
         );
     }
 }
+
+#[tokio::test]
+async fn should_build_an_unloaded_transcription_engine_via_registered_family_trait() {
+    let transcription_policy = WorkerModelConfiguration::Transcription(
+        ipc_protocol::WorkerTranscriptionModelConfiguration {
+            model_id: "whisper-base".to_owned(),
+            model_family: "whisper".to_owned(),
+            artifact_revision: "whisper-revision".to_owned(),
+        },
+    );
+    let runtime = family_runtime_builder(config::WHISPER_MODEL_FAMILY)
+        .expect("whisper family is registered")
+        .build(
+            &model_family_factory(),
+            PathBuf::from("whisper-model"),
+            transcription_policy,
+        )
+        .await;
+    assert!(matches!(runtime, Ok(ModelFactoryRuntime::Transcription(_))));
+}

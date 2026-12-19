@@ -216,10 +216,15 @@ impl WhisperTextDecoder {
         config: &WhisperConfiguration,
         encoder_states: &MlxArray,
         requested_language: Option<&str>,
+        prompt_prefix_tokens: &[u32],
     ) -> Result<(Vec<u32>, Option<String>), SpeechModelError> {
         let mut layer_states = self.prepare_layer_states(runtime, encoder_states)?;
-        let (prefix_tokens, detected_language) =
+        let (core_prefix_tokens, detected_language) =
             self.resolve_prefix_tokens(runtime, config, &mut layer_states, requested_language)?;
+        let mut prefix_tokens =
+            Vec::with_capacity(prompt_prefix_tokens.len() + core_prefix_tokens.len());
+        prefix_tokens.extend_from_slice(prompt_prefix_tokens);
+        prefix_tokens.extend_from_slice(&core_prefix_tokens);
         let initial_logits = self.forward_tokens(runtime, &prefix_tokens, 0, &mut layer_states)?;
         let mut generated_tokens = Vec::new();
         let mut current_logits = initial_logits;
@@ -242,8 +247,11 @@ impl WhisperTextDecoder {
                 repeat_streak = 1;
             }
             generated_tokens.push(next_token);
-            current_logits =
-                self.forward_tokens(runtime, &[next_token], position, &mut layer_states)?;
+            // Skip the redundant decoder forward pass on the final allowed position.
+            if position + 1 < config.max_target_positions {
+                current_logits =
+                    self.forward_tokens(runtime, &[next_token], position, &mut layer_states)?;
+            }
         }
         Ok((generated_tokens, detected_language))
     }
@@ -283,26 +291,22 @@ impl WhisperTextDecoder {
         layer_states: &mut [DecoderLayerState],
         requested_language: Option<&str>,
     ) -> Result<(Vec<u32>, Option<String>), SpeechModelError> {
+        let validated_language = config.resolve_requested_language(requested_language)?;
         if !config.is_multilingual {
             return Ok((
                 vec![config.decoder_start_token_id, config.no_timestamps_token_id],
-                Some("en".to_owned()),
+                validated_language,
             ));
         }
-        let (language_token_id, detected_language) = match requested_language {
-            Some(code) => {
-                let normalized = code
-                    .split(['-', '_'])
-                    .next()
-                    .unwrap_or(code)
-                    .to_ascii_lowercase();
+        let (language_token_id, detected_language) = match validated_language {
+            Some(normalized) => {
                 let token_id = config
                     .language_to_token_id
                     .get(&normalized)
                     .copied()
                     .ok_or_else(|| {
                         SpeechModelError::Input(format!(
-                            "unsupported transcription language `{code}` for this model"
+                            "unsupported transcription language `{normalized}` for this model"
                         ))
                     })?;
                 (token_id, Some(normalized))

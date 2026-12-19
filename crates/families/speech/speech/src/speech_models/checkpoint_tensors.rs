@@ -8,12 +8,16 @@
 //! means a forward pass never re-reads or re-casts a weight.
 
 use std::fs::File;
+use std::io::Read as _;
 use std::path::Path;
 
 use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::{MlxRuntime, MlxSafetensors};
 
 use super::speech_model_error::SpeechModelError;
+
+const FLOAT32_BYTES_PER_ELEMENT: u64 = 4;
+const MAXIMUM_SAFETENSORS_HEADER_BYTES: usize = 64 * 1024 * 1024;
 
 /// One loaded safetensors file and the runtime that reads it.
 pub struct CheckpointTensors<'checkpoint> {
@@ -57,6 +61,41 @@ pub fn load_safetensors_file(
 /// zero when it cannot be read, since loading would already have failed.
 pub fn weights_file_bytes(weights_path: &Path) -> u64 {
     std::fs::metadata(weights_path).map_or(0, |weights_metadata| weights_metadata.len())
+}
+
+/// Computes the actual Float32 resident weight footprint from a safetensors
+/// header because [`CheckpointTensors`] promotes FP16/BF16 tensors to Float32
+/// at load time. Falls back to file size if the header cannot be parsed.
+pub fn float32_resident_weight_bytes(weights_path: &Path) -> u64 {
+    parse_safetensors_float32_bytes(weights_path).unwrap_or_else(|| weights_file_bytes(weights_path))
+}
+
+fn parse_safetensors_float32_bytes(weights_path: &Path) -> Option<u64> {
+    let mut weights_file = File::open(weights_path).ok()?;
+    let mut header_length_bytes = [0u8; 8];
+    weights_file.read_exact(&mut header_length_bytes).ok()?;
+    let header_length = usize::try_from(u64::from_le_bytes(header_length_bytes)).ok()?;
+    if header_length == 0 || header_length > MAXIMUM_SAFETENSORS_HEADER_BYTES {
+        return None;
+    }
+    let mut header_bytes = vec![0u8; header_length];
+    weights_file.read_exact(&mut header_bytes).ok()?;
+    let header_document: serde_json::Value = serde_json::from_slice(&header_bytes).ok()?;
+    let tensor_entries = header_document.as_object()?;
+    let mut total_bytes = 0u64;
+    for (tensor_name, descriptor) in tensor_entries {
+        if tensor_name == "__metadata__" {
+            continue;
+        }
+        let shape = descriptor.get("shape")?.as_array()?;
+        let mut element_count = 1u64;
+        for dimension in shape {
+            element_count = element_count.saturating_mul(dimension.as_u64()?);
+        }
+        total_bytes =
+            total_bytes.saturating_add(element_count.saturating_mul(FLOAT32_BYTES_PER_ELEMENT));
+    }
+    Some(total_bytes)
 }
 
 /// Reads a text artifact such as `config.json`.

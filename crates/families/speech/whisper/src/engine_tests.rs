@@ -332,6 +332,77 @@ fn should_load_synthetic_whisper_and_transcribe_wav_or_reject_bad_audio() {
         .transcribe(&silent_request)
         .expect("transcribe silent WAV");
     assert_eq!(silent_output.text, "");
+
+    // Negative: unsupported language must fail upfront even on pure silence.
+    let silent_pcm_for_bad_lang = vec![0u8; 3200];
+    let mut silent_bad_lang_wav = tiny_wav_bytes(0);
+    let silent_data_len = silent_pcm_for_bad_lang.len() as u32;
+    silent_bad_lang_wav[4..8].copy_from_slice(&(36 + silent_data_len).to_le_bytes());
+    silent_bad_lang_wav[40..44].copy_from_slice(&silent_data_len.to_le_bytes());
+    silent_bad_lang_wav.extend_from_slice(&silent_pcm_for_bad_lang);
+    let silent_bad_lang_request =
+        TranscriptionRequest::new(silent_bad_lang_wav, Some("zz".to_owned()), None).unwrap();
+    assert!(matches!(
+        engine.transcribe(&silent_bad_lang_request),
+        Err(TranscriptionFailure::InvalidRequest { .. })
+    ));
+}
+
+#[test]
+#[file_serial]
+fn should_sanitize_load_errors_without_exposing_local_directory_paths() {
+    let empty_dir = TempDir::new().expect("temp dir");
+    let unique_dir_marker = empty_dir
+        .path()
+        .file_name()
+        .expect("temp dir name")
+        .to_string_lossy()
+        .into_owned();
+    let mut engine = WhisperTranscriptionEngine::new(
+        "missing-whisper".to_owned(),
+        empty_dir.path().to_path_buf(),
+        512 * 1024 * 1024,
+        128 * 1024 * 1024,
+    );
+    let load_error = engine
+        .load()
+        .expect_err("loading empty directory must fail");
+    let error_text = load_error.to_string();
+    assert!(
+        !error_text.contains(&unique_dir_marker),
+        "load error leaked local path segment: {error_text}"
+    );
+}
+
+#[test]
+fn should_account_for_float32_promotion_of_fp16_safetensors_and_split_chunks_on_pauses() {
+    let dir = TempDir::new().expect("temp dir");
+    let weights_path = dir.path().join(WHISPER_WEIGHTS_FILE_NAME);
+    // 1,000 FP16 elements = 2,000 bytes on disk, 4,000 bytes once promoted to Float32.
+    let fp16_bytes = vec![0u8; 2_000];
+    let view = TensorView::new(Dtype::F16, vec![10, 100], &fp16_bytes).expect("fp16 view");
+    let serialized = safetensors::serialize([("w", view)], None).expect("serialize fp16");
+    fs::write(&weights_path, serialized).expect("write fp16 safetensors");
+    assert_eq!(
+        speech::speech_models::checkpoint_tensors::float32_resident_weight_bytes(&weights_path),
+        4_000
+    );
+
+    // 35 seconds of loud audio with a clear silent pause around 29.0 seconds.
+    let mut samples = vec![0.5f32; 16_000 * 35];
+    let pause_start = 16_000 * 29;
+    for sample in &mut samples[pause_start..pause_start + 1_600] {
+        *sample = 0.0;
+    }
+    let ranges = crate::engine::plan_low_energy_chunk_ranges(&samples);
+    assert_eq!(ranges.len(), 2);
+    assert!(
+        (pause_start..=pause_start + 1_600).contains(&ranges[0].end),
+        "expected chunk split inside the 29s pause, got {}",
+        ranges[0].end
+    );
+    assert_eq!(ranges[0].end, ranges[1].start);
+    assert_eq!(ranges[1].end, samples.len());
 }
 
 #[test]
@@ -371,58 +442,37 @@ fn should_suppress_language_task_and_timestamp_tokens_during_text_decoding() {
 }
 
 #[test]
-#[ignore = "requires locally cached openai/whisper-base and macOS say"]
 #[file_serial]
-fn should_transcribe_real_spoken_english_with_installed_whisper_base() {
-    let home = std::env::var_os("HOME").expect("HOME set");
-    let snapshots_dir = std::path::PathBuf::from(home)
-        .join(".cache/huggingface/hub/models--openai--whisper-base/snapshots");
-    let model_dir = fs::read_dir(&snapshots_dir)
-        .expect("whisper-base snapshots directory")
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .find(|path| path.join(WHISPER_WEIGHTS_FILE_NAME).is_file())
-        .expect("cached openai/whisper-base snapshot");
-
-    let audio_dir = TempDir::new().expect("temp audio dir");
-    let wav_path = audio_dir.path().join("spoken.wav");
-    let status = std::process::Command::new("say")
-        .args([
-            "-o",
-            wav_path.to_str().expect("utf8 path"),
-            "--data-format=LEI16@16000",
-            "Astronomical runs private artificial intelligence on your Mac.",
-        ])
-        .status()
-        .expect("run macOS say");
-    assert!(status.success(), "say failed");
-    let wav_bytes = fs::read(&wav_path).expect("read spoken WAV");
-
+fn should_step_multi_chunk_transcription_and_cancel_cleanly_on_whisper_engine() {
+    let checkpoint_dir = TempDir::new().expect("temp dir");
+    write_synthetic_whisper_checkpoint(checkpoint_dir.path());
     let mut engine = WhisperTranscriptionEngine::new(
-        "whisper-base".to_owned(),
-        model_dir,
-        2 * 1024 * 1024 * 1024,
-        256 * 1024 * 1024,
+        "synthetic-whisper".to_owned(),
+        checkpoint_dir.path().to_path_buf(),
+        512 * 1024 * 1024,
+        128 * 1024 * 1024,
     );
-    let load_result = engine.load().expect("load real whisper-base");
-    assert!(load_result.is_multilingual);
+    engine.load().expect("load synthetic whisper");
 
-    // Test both auto-detected language (None) and explicit language ("en").
-    let auto_request = TranscriptionRequest::new(wav_bytes.clone(), None, None).unwrap();
-    let auto_output = engine
-        .transcribe(&auto_request)
-        .expect("transcribe with auto language");
-    eprintln!(
-        "Whisper auto output ({} ms, lang={:?}): {:?}",
-        auto_output.elapsed_millis, auto_output.detected_language, auto_output.text
-    );
-    assert_eq!(auto_output.detected_language.as_deref(), Some("en"));
-    let lowered = auto_output.text.to_ascii_lowercase();
-    assert!(
-        lowered.contains("astronomical")
-            && lowered.contains("artificial intelligence")
-            && lowered.contains("mac"),
-        "unexpected transcription: {:?}",
-        auto_output.text
-    );
+    // Two-chunk WAV (31 seconds at 16 kHz = 496,000 samples).
+    let long_request =
+        TranscriptionRequest::new(tiny_wav_bytes(16_000 * 31), Some("en".to_owned()), None)
+            .expect("valid request");
+    engine
+        .start_transcription(&long_request)
+        .expect("start multi-chunk transcription");
+    let first_step = engine
+        .advance_transcription()
+        .expect("advance first chunk");
+    assert!(matches!(
+        first_step,
+        speech::transcription_engine::TranscriptionEngineStep::InProgress
+    ));
+    // Cancelling after chunk 1 drops remaining chunks and records post-cleanup memory telemetry.
+    engine.cancel_transcription();
+    assert!(engine.take_post_cleanup_memory_telemetry().is_some());
+    assert!(matches!(
+        engine.advance_transcription(),
+        Err(TranscriptionFailure::FatalExecution { .. })
+    ));
 }

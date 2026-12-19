@@ -12,5 +12,5 @@ pub use transcription_request::{
 };
 pub use wav_decoder::{
     DecodedMonoAudio, WHISPER_TARGET_SAMPLE_RATE_HERTZ, WavDecodingError, decode_wav_to_mono_f32,
-    resample_mono_to_16khz,
+    resample_mono_audio, resample_mono_to_16khz,
 };

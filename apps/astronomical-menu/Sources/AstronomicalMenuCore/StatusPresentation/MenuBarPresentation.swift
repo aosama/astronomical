@@ -68,6 +68,7 @@ extension DaemonStatusDocument {
     }
     if activity == "generation_preparation" { return "Preparing…" }
     if activity == "speaking" { return "Speaking…" }
+    if activity == "transcribing" { return "Transcribing…" }
     if isRestoringAstroSsdPromptCache { return "Restoring…" }
     if isPreparingPrompt { return "Preparing…" }
     guard activity == "prompt_processing", let progress else {

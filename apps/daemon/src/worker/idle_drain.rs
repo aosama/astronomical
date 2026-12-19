@@ -94,8 +94,9 @@ async fn wait_for_speech_execution_deadline(active_request: &Option<ActiveWorker
     tokio::time::sleep_until(next_deadline).await;
 }
 
-/// Waits until the execution deadline of a request that runs as one forward
-/// pass (embeddings or decisions); never resolves for any other request.
+/// Waits until the execution deadline of a request governed by a whole-request
+/// deadline (embeddings, decisions, or transcription); never resolves for any
+/// other request.
 pub(super) async fn wait_for_single_shot_execution_deadline(
     active_request: &Option<ActiveWorkerRequest>,
 ) {

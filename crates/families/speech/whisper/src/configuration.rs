@@ -5,13 +5,25 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use serde_json::Value;
-use speech::speech_models::checkpoint_tensors::read_text_artifact;
 use speech::speech_models::speech_model_error::SpeechModelError;
 
 pub const WHISPER_CONFIG_FILE_NAME: &str = "config.json";
 pub const WHISPER_GENERATION_CONFIG_FILE_NAME: &str = "generation_config.json";
 pub const WHISPER_WEIGHTS_FILE_NAME: &str = "model.safetensors";
 pub const WHISPER_TOKENIZER_FILE_NAME: &str = "tokenizer.json";
+
+/// Standard OpenAI Whisper multilingual language codes in exact vocabulary
+/// order starting at `decoder_start_token_id + 1` (50259). Checkpoints with
+/// `vocab_size >= 51_866` (Whisper v3 / large-v3-turbo) append `"yue"` at 50358.
+const STANDARD_WHISPER_LANGUAGES: &[&str] = &[
+    "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar", "sv", "it",
+    "id", "hi", "fi", "vi", "he", "uk", "el", "ms", "cs", "ro", "da", "hu", "ta", "no", "th", "ur",
+    "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk", "te", "fa", "lv", "bn", "sr", "az", "sl", "kn",
+    "et", "mk", "br", "eu", "is", "hy", "ne", "mn", "bs", "kk", "sq", "sw", "gl", "mr", "pa", "si",
+    "km", "sn", "yo", "so", "af", "oc", "ka", "be", "tg", "sd", "gu", "am", "yi", "lo", "uz", "fo",
+    "ht", "ps", "tk", "nn", "mt", "sa", "lb", "my", "bo", "tl", "mg", "as", "tt", "haw", "ln",
+    "ha", "ba", "jw", "su",
+];
 
 /// Dimensions and special token identifiers needed to run Whisper inference.
 #[derive(Clone, Debug)]
@@ -37,14 +49,44 @@ pub struct WhisperConfiguration {
 
 impl WhisperConfiguration {
     pub fn load_from_directory(model_directory: &Path) -> Result<Self, SpeechModelError> {
-        let config_text = read_text_artifact(&model_directory.join(WHISPER_CONFIG_FILE_NAME))?;
+        let config_text =
+            read_portable_text_artifact(model_directory, WHISPER_CONFIG_FILE_NAME)?;
         let generation_path = model_directory.join(WHISPER_GENERATION_CONFIG_FILE_NAME);
         let generation_text = if generation_path.is_file() {
-            Some(read_text_artifact(&generation_path)?)
+            Some(read_portable_text_artifact(
+                model_directory,
+                WHISPER_GENERATION_CONFIG_FILE_NAME,
+            )?)
         } else {
             None
         };
         Self::parse(&config_text, generation_text.as_deref())
+    }
+
+    /// Validates and normalizes an optional BCP-47/ISO-639 language hint
+    /// against this checkpoint's capabilities before running audio inference.
+    pub fn resolve_requested_language(
+        &self,
+        requested_language: Option<&str>,
+    ) -> Result<Option<String>, SpeechModelError> {
+        let Some(raw_code) = requested_language else {
+            return Ok((!self.is_multilingual).then(|| "en".to_owned()));
+        };
+        let normalized = normalize_language_code(raw_code);
+        if !self.is_multilingual {
+            if normalized == "en" {
+                return Ok(Some("en".to_owned()));
+            }
+            return Err(SpeechModelError::Input(format!(
+                "unsupported transcription language `{raw_code}` for this English-only model"
+            )));
+        }
+        if !self.language_to_token_id.contains_key(&normalized) {
+            return Err(SpeechModelError::Input(format!(
+                "unsupported transcription language `{raw_code}` for this model"
+            )));
+        }
+        Ok(Some(normalized))
     }
 
     pub fn parse(
@@ -152,18 +194,36 @@ fn parse_special_tokens(
         .and_then(|doc| doc.get("is_multilingual"))
         .and_then(Value::as_bool)
         .unwrap_or(vocab_size >= 51_865);
+    // English-only Whisper checkpoints (`vocab_size == 51_864`) shift every
+    // control token down by one (`eos = 50_256`, `sot = 50_257`, `notimestamps = 50_362`).
+    let default_decoder_start = if is_multilingual { 50_258 } else { 50_257 };
+    let default_eos = if is_multilingual { 50_257 } else { 50_256 };
+    let default_no_timestamps = if !is_multilingual {
+        50_362
+    } else if vocab_size >= 51_866 {
+        50_364
+    } else {
+        50_363
+    };
     let decoder_start_token_id =
-        optional_u32(generation, config, "decoder_start_token_id").unwrap_or(50_258);
-    let eos_token_id = optional_u32(generation, config, "eos_token_id").unwrap_or(50_257);
-    let no_timestamps_token_id = optional_u32(generation, config, "no_timestamps_token_id")
-        .unwrap_or(if vocab_size >= 51_866 { 50_364 } else { 50_363 });
+        optional_u32(generation, config, "decoder_start_token_id").unwrap_or(default_decoder_start);
+    let eos_token_id = optional_u32(generation, config, "eos_token_id").unwrap_or(default_eos);
+    let no_timestamps_token_id =
+        optional_u32(generation, config, "no_timestamps_token_id").unwrap_or(default_no_timestamps);
     let transcribe_token_id = generation
         .and_then(|doc| doc.get("task_to_id"))
         .and_then(|tasks| tasks.get("transcribe"))
         .and_then(Value::as_u64)
         .and_then(|id| u32::try_from(id).ok())
-        .or_else(|| is_multilingual.then_some(if vocab_size >= 51_866 { 50_360 } else { 50_359 }));
-    let (language_to_token_id, token_id_to_language) = parse_language_table(generation);
+        .or_else(|| {
+            is_multilingual.then_some(if vocab_size >= 51_866 {
+                50_360
+            } else {
+                50_359
+            })
+        });
+    let (language_to_token_id, token_id_to_language) =
+        parse_language_table(generation, is_multilingual, vocab_size, decoder_start_token_id);
     ParsedSpecialTokens {
         decoder_start_token_id,
         eos_token_id,
@@ -195,6 +255,7 @@ fn required_positive_usize(document: &Value, field: &str) -> Result<usize, Speec
 fn optional_u32(generation: Option<&Value>, config: &Value, field: &str) -> Option<u32> {
     generation
         .and_then(|doc| doc.get(field))
+        .filter(|value| !value.is_null())
         .or_else(|| config.get(field))
         .and_then(Value::as_u64)
         .and_then(|value| u32::try_from(value).ok())
@@ -202,34 +263,83 @@ fn optional_u32(generation: Option<&Value>, config: &Value, field: &str) -> Opti
 
 fn parse_language_table(
     generation: Option<&Value>,
+    is_multilingual: bool,
+    vocab_size: usize,
+    decoder_start_token_id: u32,
 ) -> (BTreeMap<String, u32>, BTreeMap<u32, String>) {
     let mut language_to_token_id = BTreeMap::new();
     let mut token_id_to_language = BTreeMap::new();
-    let Some(lang_map) = generation
+    if let Some(lang_map) = generation
         .and_then(|doc| doc.get("lang_to_id"))
         .and_then(Value::as_object)
-    else {
-        return (language_to_token_id, token_id_to_language);
-    };
-    for (raw_token_label, raw_token_id) in lang_map {
-        let Some(token_id) = raw_token_id.as_u64().and_then(|v| u32::try_from(v).ok()) else {
-            continue;
-        };
-        let normalized_code = raw_token_label
-            .trim_start_matches("<|")
-            .trim_end_matches("|>")
-            .to_ascii_lowercase();
-        if !normalized_code.is_empty() {
-            language_to_token_id.insert(normalized_code.clone(), token_id);
-            token_id_to_language.insert(token_id, normalized_code);
+    {
+        for (raw_token_label, raw_token_id) in lang_map {
+            let Some(token_id) = raw_token_id.as_u64().and_then(|v| u32::try_from(v).ok()) else {
+                continue;
+            };
+            let normalized_code = raw_token_label
+                .trim_start_matches("<|")
+                .trim_end_matches("|>")
+                .to_ascii_lowercase();
+            if !normalized_code.is_empty() {
+                language_to_token_id.insert(normalized_code.clone(), token_id);
+                token_id_to_language.insert(token_id, normalized_code);
+            }
         }
     }
+    if is_multilingual && language_to_token_id.is_empty() && vocab_size >= 51_865 {
+        populate_default_multilingual_languages(
+            &mut language_to_token_id,
+            &mut token_id_to_language,
+            decoder_start_token_id,
+            vocab_size >= 51_866,
+        );
+    }
     (language_to_token_id, token_id_to_language)
+}
+
+fn populate_default_multilingual_languages(
+    language_to_token_id: &mut BTreeMap<String, u32>,
+    token_id_to_language: &mut BTreeMap<u32, String>,
+    decoder_start_token_id: u32,
+    includes_cantonese_v3: bool,
+) {
+    for (language_offset, &language_code) in STANDARD_WHISPER_LANGUAGES.iter().enumerate() {
+        let token_id = decoder_start_token_id + 1 + (language_offset as u32);
+        language_to_token_id.insert(language_code.to_owned(), token_id);
+        token_id_to_language.insert(token_id, language_code.to_owned());
+    }
+    if includes_cantonese_v3 {
+        let cantonese_token_id =
+            decoder_start_token_id + 1 + (STANDARD_WHISPER_LANGUAGES.len() as u32);
+        language_to_token_id.insert("yue".to_owned(), cantonese_token_id);
+        token_id_to_language.insert(cantonese_token_id, "yue".to_owned());
+    }
+}
+
+fn normalize_language_code(raw_code: &str) -> String {
+    raw_code
+        .trim()
+        .split(['-', '_'])
+        .next()
+        .unwrap_or(raw_code)
+        .to_ascii_lowercase()
+}
+
+fn read_portable_text_artifact(
+    model_directory: &Path,
+    artifact_file_name: &str,
+) -> Result<String, SpeechModelError> {
+    std::fs::read_to_string(model_directory.join(artifact_file_name)).map_err(|read_error| {
+        // Name only the artifact file so local directory paths stay out of errors.
+        SpeechModelError::Artifact(format!("could not read {artifact_file_name}: {read_error}"))
+    })
 }
 
 fn parse_token_set(generation: Option<&Value>, config: &Value, field: &str) -> HashSet<u32> {
     generation
         .and_then(|doc| doc.get(field))
+        .filter(|value| !value.is_null())
         .or_else(|| config.get(field))
         .and_then(Value::as_array)
         .map(|items| {

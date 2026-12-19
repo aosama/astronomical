@@ -17,6 +17,7 @@ mod anthropic_messages_response;
 mod anthropic_model_listing;
 mod image_input;
 mod json_nesting_depth;
+mod multipart_form_data;
 mod openai_chat_completion_request;
 mod openai_chat_completion_response;
 mod openai_chat_types;
