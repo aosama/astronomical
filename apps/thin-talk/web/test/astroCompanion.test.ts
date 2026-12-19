@@ -227,7 +227,7 @@ test("should_offer_the_image_model_before_drawing_and_take_no_for_an_answer", as
   const { daemon } = bootJourney(undefined, { astroProfile: MET_ASTRO_PROFILE, libraryCatalog: STARTER_CATALOG });
   await waitFor(() => isPresent("astro-home"), "Astro's home");
   await waitUntilReady();
-  element<HTMLButtonElement>("composer-skill-pictures").click();
+  element<HTMLButtonElement>("astro-home-idea-pictures").click();
   await waitFor(() => isPresent("astro-home-get-image-model"), "the image model offer");
   assert.match(document.querySelector(".astro-home__reply")?.textContent ?? "", /image model/);
   assert.equal(element("astro-home-download-size").textContent, "4.3 GB, one time");

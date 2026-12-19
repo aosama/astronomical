@@ -10,7 +10,6 @@ import { EngineWatch } from "./EngineWatch";
 import { SettingsView } from "./SettingsView";
 import type { GlobalInstructionsHost } from "./SettingsInstructions";
 import type { VoiceSettingsHost } from "./SettingsVoice";
-import { SkillCardKind } from "./SkillCard";
 import { AstroComposerChrome } from "./AstroComposerChrome";
 import { TranscriptPersona } from "../TranscriptPersona";
 
@@ -66,8 +65,6 @@ export class AstroCompanion {
     skillLaunchers: HTMLElement;
     /** Shows the window classic or with Astro; see applyAstroPresentation. */
     applyPresentation: (persona: TranscriptPersona) => void;
-    /** Opens an empty conversation, where Astro's home is shown. */
-    startNewChat: () => Promise<void>;
     /** A model Astro downloaded has landed: the chat window re-reads its models. */
     onModelInstalled: () => void;
     /** Asks the host to restart the engine; null where the host cannot. */
@@ -89,9 +86,6 @@ export class AstroCompanion {
     this.engineWatch = new EngineWatch(init.library);
     this.composerChrome = new AstroComposerChrome({
       launchers: init.skillLaunchers,
-      onStarterPrompt: (prompt) => this.prepareMessage(prompt),
-      hasImageModel: () => init.library.hasImageModel(),
-      onNeedsImageModel: () => void this.offerImageModelInNewChat(init.startNewChat),
       chooseFileToHandOver: (kind) => init.bridge.chooseFileToHandOver(init.shownConversationID() ?? "", kind),
       onHandedOverFile: (starterWords, chosenPath) => void this.prepareHandedOverFile(starterWords, chosenPath),
     });
@@ -252,12 +246,6 @@ export class AstroCompanion {
 
   private rememberShown(isAstroShown: boolean): Promise<boolean> {
     return this.remember(this.profile.withAstroShown(isAstroShown));
-  }
-
-  /** The image model's offer lives on Astro's home, which an empty chat shows. */
-  private async offerImageModelInNewChat(startNewChat: () => Promise<void>): Promise<void> {
-    await startNewChat();
-    await this.home.chooseSkill(SkillCardKind.PICTURES);
   }
 
   private async openGetStarted(): Promise<void> {

@@ -5,7 +5,7 @@ import type { HomeIdea } from "./AstroLines";
 import type { AstroProfile } from "./AstroProfile";
 import { ChatModelDownloadPanel } from "./ChatModelDownloadPanel";
 import { ImageModelOffer } from "./ImageModelOffer";
-import { SkillCardKind, skillCard } from "./SkillCard";
+import { SkillCardKind } from "./SkillCard";
 import { SKILL_GLYPH_PATHS, WORK_FOLDER_GLYPH_PATH } from "./SkillGlyphs";
 
 /** Prefix for home's control ids, distinct from the get-started journey's "astro". */
@@ -15,8 +15,8 @@ const ID_PREFIX = "astro-home";
  * so it sits where they type rather than in Settings alone. */
 const PRIVACY_LINE = "Runs on this Mac. Nothing you type leaves it.";
 
-/** Each idea is drawn with the glyph of the message-field button that does
- * the same thing, so trying an idea also teaches where that button is. */
+/** Each idea is drawn with its skill glyph, matching the composer button
+ * wherever one exists (Look, Read, and the work folder). */
 const GLYPH_PATH_BY_IDEA_KIND: Readonly<Record<HomeIdeaKind, string>> = {
   [HomeIdeaKind.WRITE]: SKILL_GLYPH_PATHS[SkillCardKind.CHAT],
   [HomeIdeaKind.PICTURES]: SKILL_GLYPH_PATHS[SkillCardKind.PICTURES],
@@ -159,24 +159,6 @@ export class AstroHomeView {
     this.onStarterPrompt(idea.prompt);
   }
 
-  /** Chooses a skill as the message field's buttons would: the Draw button
-   * uses it to offer the image model in a fresh chat when none is installed. */
-  public async chooseSkill(kind: SkillCardKind): Promise<void> {
-    const profile = this.profile;
-    if (profile === null) {
-      return;
-    }
-    const card = skillCard(kind);
-    if (kind === SkillCardKind.PICTURES && !(await this.library.hasImageModel())) {
-      this.offerImageModel(profile, card.starterPrompt);
-      return;
-    }
-    this.replaceFollowUp(null, makeElement(this.document, "p", "astro-home__reply", astroLine(card.reply, profile.nickname)));
-    if (card.isAvailable && card.starterPrompt !== null) {
-      this.onStarterPrompt(card.starterPrompt);
-    }
-  }
-
   /** A person who skipped the get-started journey on a Mac with no chat
    * model still needs a way to get one, so home offers the download itself. */
   private async offerChatModelIfMissing(profile: AstroProfile): Promise<void> {
@@ -204,11 +186,9 @@ export class AstroHomeView {
    * interrupted them. It goes into the message field when the image model
    * lands, so the download ends where they left off; without it they came
    * back to an empty field and had to pick the idea a second time. */
-  private offerImageModel(profile: AstroProfile, promptOnceReady: string | null): void {
+  private offerImageModel(profile: AstroProfile, promptOnceReady: string): void {
     const fillPromptOnceReady = (): void => {
-      if (promptOnceReady !== null) {
-        this.onStarterPrompt(promptOnceReady);
-      }
+      this.onStarterPrompt(promptOnceReady);
     };
     const imageModelOffer = new ImageModelOffer(this.document, ID_PREFIX, this.library, () => this.replaceFollowUp(null), fillPromptOnceReady);
     const reply = makeElement(this.document, "p", "astro-home__reply", astroLine(AstroMoment.NEEDS_IMAGE_MODEL, profile.nickname));

@@ -20,7 +20,6 @@ const SINGLETON_CONTROL_IDENTIFIERS = [
   "sidebar-new-chat",
   "sidebar-search",
   "skill-launchers",
-  "composer-skill-pictures",
   "composer-skill-look",
   "composer-skill-read",
   "get-started",
