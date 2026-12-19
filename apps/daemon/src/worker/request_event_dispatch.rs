@@ -61,6 +61,18 @@ pub(super) fn dispatch_single_shot_worker_event(
             active_request,
         );
     }
+    if matches!(
+        worker_event,
+        WorkerEvent::TranscriptionCompleted { .. }
+            | WorkerEvent::TranscriptionFailed { .. }
+            | WorkerEvent::TranscriptionFinalized { .. }
+    ) {
+        return crate::worker::transcription_event::handle_worker_transcription_event(
+            worker_event,
+            health_snapshot,
+            active_request,
+        );
+    }
     crate::worker::embeddings_event::handle_worker_embeddings_event(
         worker_event,
         health_snapshot,

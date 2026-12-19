@@ -457,7 +457,9 @@ fn should_ship_kokoro_and_phonon_as_speech_models() {
     let speech_entries: Vec<_> = download_catalog
         .entries()
         .iter()
-        .filter(|catalog_entry| catalog_entry.role() == DownloadCatalogRole::Speech)
+        .filter(|entry| {
+            entry.role() == DownloadCatalogRole::Speech && entry.capabilities().supports_speech
+        })
         .collect();
     assert_eq!(speech_entries.len(), 2);
     for speech_entry in &speech_entries {

@@ -87,7 +87,8 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             Some(
                 forward_pass_runtime @ (LoadedRuntime::Embeddings(_)
                 | LoadedRuntime::Decisions(_)
-                | LoadedRuntime::Speech(_)),
+                | LoadedRuntime::Speech(_)
+                | LoadedRuntime::Transcription(_)),
             ) => {
                 self.announce_forward_pass_readiness(forward_pass_runtime, &mut event_writer)
                     .await?;
@@ -218,6 +219,10 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             }
             LoadedRuntime::Decisions(decision_engine) => {
                 self.announce_decisions_readiness(decision_engine, event_writer)
+                    .await
+            }
+            LoadedRuntime::Transcription(_) => {
+                self.announce_transcription_readiness(forward_pass_runtime, event_writer)
                     .await
             }
             other_runtime => {
@@ -392,7 +397,8 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                     | WorkerCommand::GenerateEmbeddings(_)
                     | WorkerCommand::GenerateDecisions(_)
                     | WorkerCommand::TrainDecisionModel(_)
-                    | WorkerCommand::GenerateSpeech(_)) => {
+                    | WorkerCommand::GenerateSpeech(_)
+                    | WorkerCommand::TranscribeAudio(_)) => {
                         self.refuse_request_while_busy(busy_command, event_writer).await?;
                         Ok(Some(ActiveWorkerRequest::Autoregressive(current_generation)))
                     }

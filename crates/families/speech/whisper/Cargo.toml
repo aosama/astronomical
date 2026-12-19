@@ -1,0 +1,51 @@
+[package]
+name = "whisper"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+# The test lanes this package runs in. `cargo xtask lane-cargo` builds each
+# lane's command from these declarations (issue #2473, Step 6), so no alias
+# lists packages by hand; an empty list says the package is in no lane.
+[package.metadata.astronomical]
+test-lanes = ["integration", "integration-and-rest", "nextest", "direct-mlx"]
+direct-mlx-lane-feature = "direct-mlx"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+direct-mlx = [
+    "speech/direct-mlx",
+    "dep:runtime-integration",
+    "dep:mlx-bridge",
+    "dep:model-primitives",
+    "model-primitives/direct-mlx",
+    "dep:tokenizers",
+    "dep:serde_json",
+    "dep:thiserror",
+]
+
+# The Whisper speech-recognition family: log-mel frontend, Transformer audio
+# encoder, and KV-cached Transformer text decoder on MLX (issue #3239).
+# One-way edge: nothing here may depend on model-serving.
+[dependencies]
+speech = { path = "../speech" }
+transcription-contract = { path = "../../../contracts/transcription-contract" }
+memory-policy = { path = "../../../foundation/memory-policy" }
+model-primitives = { path = "../../../engine/model-primitives", optional = true }
+runtime-integration = { path = "../../../foundation/runtime-integration", features = ["mlx"], optional = true }
+mlx-bridge = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+tokenizers = { workspace = true, optional = true }
+
+[dev-dependencies]
+# GPU tests sample the process-global MLX allocator, so they serialize.
+serial_test.workspace = true
+safetensors.workspace = true
+tempfile = "=3.27.0"

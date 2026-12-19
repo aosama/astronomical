@@ -9,7 +9,7 @@ use crate::worker::idle_drain::drain_pending_idle_work;
 use crate::worker::idle_model_unload::{
     ModelUnloadCause, should_unload_idle_model, unload_loaded_model,
 };
-use crate::worker::loop_types::{WorkerLoopRuntime, WorkerLoopState};
+use crate::worker::loop_types::{WorkerLoopRuntime, worker_loop_state};
 
 /// What decides whether the idle control tick has anything to do.
 pub(super) struct IdleControlTickConditions {
@@ -52,16 +52,7 @@ pub(super) fn idle_control_tick_conditions(
 /// Applies a pending `astro_ssd_prompt_cache` clear, when no generation is
 /// active, before the loop waits for its next event.
 pub(super) async fn drain_idle_work_before_waiting(runtime: &mut WorkerLoopRuntime) {
-    let mut worker_loop_state = WorkerLoopState {
-        worker_process: &mut runtime.worker_process,
-        health_snapshot: &runtime.health_snapshot,
-        is_ready: &mut runtime.is_ready,
-        model_load_deadline: &mut runtime.model_load_deadline,
-        active_request: &mut runtime.active_generation,
-        performance_log: &mut runtime.performance_log,
-        completion_log: &mut runtime.completion_log,
-        model_load_timeout: runtime.model_load_timeout,
-    };
+    let mut worker_loop_state = worker_loop_state!(runtime);
     drain_pending_idle_work(
         &mut worker_loop_state,
         &mut runtime.pending_astro_ssd_prompt_cache_clear,

@@ -18,6 +18,7 @@ use tokio::sync::mpsc;
 use crate::{
     ChatGenerationExecutor, DecisionsExecutionError, DecisionsOutput, EmbeddingsExecutionError,
     EmbeddingsOutput, GenerationStartError, SpeechExecutionError, SpeechOutput,
+    TranscriptionExecutionError, TranscriptionOutput,
 };
 
 /// One completed worker image and its reproducibility metadata.
@@ -170,6 +171,24 @@ pub trait WorkerRequestExecutor: ChatGenerationExecutor {
     ) -> GenerationOutcomeStartFuture<'_, SpeechOutput, SpeechExecutionError> {
         let _admission_signal_result = admission_sender.send(());
         self.start_speech_generation(speech_command)
+    }
+
+    /// Starts one speech-to-text transcription request on this executor.
+    fn start_transcription_generation(
+        &self,
+        _transcription_command: ipc_protocol::TranscriptionCommand,
+    ) -> GenerationOutcomeStartFuture<'_, TranscriptionOutput, TranscriptionExecutionError> {
+        Box::pin(async { Err(GenerationStartError::WorkerUnavailable) })
+    }
+
+    /// Signals once a transcription request owns a place in the immutable FIFO queue.
+    fn start_transcription_generation_with_admission_signal(
+        &self,
+        transcription_command: ipc_protocol::TranscriptionCommand,
+        admission_sender: tokio::sync::oneshot::Sender<()>,
+    ) -> GenerationOutcomeStartFuture<'_, TranscriptionOutput, TranscriptionExecutionError> {
+        let _admission_signal_result = admission_sender.send(());
+        self.start_transcription_generation(transcription_command)
     }
 }
 

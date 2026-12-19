@@ -173,8 +173,14 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             discard_handover_file(handover_file_name.as_deref(), &handover_directory);
             return Err(send_error.into());
         }
-        self.emit_decisions_finalization(request_id, active_training.elapsed_millis(), event_writer)
+        event_writer
+            .send_event(&WorkerEvent::DecisionsFinalized {
+                request_id,
+                elapsed_millis: active_training.elapsed_millis(),
+                mlx_memory_snapshot: self.take_helper_post_cleanup_snapshot(),
+            })
             .await
+            .map_err(Into::into)
     }
 
     /// Trains one step per otherwise idle loop turn; a command that arrives
@@ -244,7 +250,13 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 reason: failure_reason,
             })
             .await?;
-        self.emit_decisions_finalization(request_id, elapsed_millis, event_writer)
+        event_writer
+            .send_event(&WorkerEvent::DecisionsFinalized {
+                request_id,
+                elapsed_millis,
+                mlx_memory_snapshot: self.take_helper_post_cleanup_snapshot(),
+            })
             .await
+            .map_err(Into::into)
     }
 }

@@ -177,6 +177,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "transcription-contract",
 ]
 
 [[package]]
@@ -1392,6 +1393,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+ "transcription-contract",
 ]
 
 [[package]]
@@ -1780,6 +1782,7 @@ dependencies = [
  "qwen-image-21-discovery",
  "qwen35-discovery",
  "serde_json",
+ "whisper-discovery",
 ]
 
 [[package]]
@@ -1837,6 +1840,8 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "transcription-contract",
+ "whisper",
 ]
 
 [[package]]
@@ -2438,6 +2443,7 @@ dependencies = [
  "serde_json",
  "speech-contract",
  "thiserror",
+ "transcription-contract",
 ]
 
 [[package]]
@@ -2861,6 +2867,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokenizers",
+ "transcription-contract",
 ]
 
 [[package]]
@@ -3260,6 +3267,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "transcription-contract"
+version = "0.2.165"
+dependencies = [
+ "serde",
+ "serde_json",
+ "speech-contract",
+ "thiserror",
+]
+
+[[package]]
 name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3496,6 +3513,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b96554aa2acc8ccdb7e1c9a58a7a68dd5d13bccc69cd124cb09406db612a1c9b"
 dependencies = [
  "rustls-pki-types",
+]
+
+[[package]]
+name = "whisper"
+version = "0.2.165"
+dependencies = [
+ "memory-policy",
+ "mlx-bridge",
+ "model-primitives",
+ "runtime-integration",
+ "safetensors",
+ "serde_json",
+ "serial_test",
+ "speech",
+ "tempfile",
+ "thiserror",
+ "tokenizers",
+ "transcription-contract",
+]
+
+[[package]]
+name = "whisper-discovery"
+version = "0.2.165"
+dependencies = [
+ "model-discovery",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

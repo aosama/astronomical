@@ -30,6 +30,7 @@ const fn builder_kind(runtime_builder: &FamilyRuntimeBuilder) -> ModelKind {
         FamilyRuntimeBuilder::Embedding(_) => ModelKind::Embedding,
         FamilyRuntimeBuilder::Decision(_) => ModelKind::Decision,
         FamilyRuntimeBuilder::Speech(_) => ModelKind::Speech,
+        FamilyRuntimeBuilder::Transcription(_) => ModelKind::Transcription,
     }
 }
 

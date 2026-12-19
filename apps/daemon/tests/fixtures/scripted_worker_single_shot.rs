@@ -59,8 +59,38 @@ where
                 })
                 .await
         }
+        WorkerCommand::TranscribeAudio(transcription_command) => {
+            answer_transcription_command(event_writer, transcription_command).await
+        }
         other_command => {
             super::scripted_worker_speech::answer_speech_command(event_writer, other_command).await
         }
     }
+}
+
+async fn answer_transcription_command<WriteTransport>(
+    event_writer: &mut ProtocolWriter<WriteTransport>,
+    transcription_command: ipc_protocol::TranscriptionCommand,
+) -> Result<(), ProtocolError>
+where
+    WriteTransport: AsyncWrite + Unpin,
+{
+    event_writer
+        .send_event(&WorkerEvent::TranscriptionCompleted {
+            request_id: transcription_command.request_id,
+            text: "scripted transcription".to_owned(),
+            detected_language: transcription_command
+                .language
+                .or_else(|| Some("en".to_owned())),
+            duration_seconds: 1.0,
+            elapsed_millis: 1,
+        })
+        .await?;
+    event_writer
+        .send_event(&WorkerEvent::TranscriptionFinalized {
+            request_id: transcription_command.request_id,
+            elapsed_millis: 2,
+            mlx_memory_snapshot: None,
+        })
+        .await
 }

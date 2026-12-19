@@ -9,9 +9,8 @@ use crate::worker::request_admission::SINGLE_SHOT_EXECUTION_TIMEOUT;
 use crate::worker::undelivered_training_result::discard_undelivered_handover_file;
 use crate::{
     DecisionsExecutionError, DecisionsOutput, WorkerControlError, WorkerHealthSnapshot,
-    worker::embeddings_event::publish_single_shot_finalized_memory_snapshot,
+    worker::embeddings_event::complete_single_shot_request_health,
     worker::event_handler::protocol_violation,
-    worker::health::{clear_active_request_progress, publish_activity},
     worker::loop_types::{ActiveDecisionsGeneration, ActiveWorkerRequest},
 };
 
@@ -91,12 +90,8 @@ fn record_terminal_outcome(
     active_decisions: &mut ActiveDecisionsGeneration,
     terminal_outcome: Result<DecisionsOutput, DecisionFailure>,
 ) -> Result<(), WorkerControlError> {
-    if active_decisions.terminal_outcome.is_some() {
-        return Err(protocol_violation("duplicate decisions terminal outcome"));
-    }
-    active_decisions.terminal_outcome = Some(terminal_outcome);
-    active_decisions.terminal_received_at = Some(tokio::time::Instant::now());
-    Ok(())
+    active_decisions
+        .record_terminal_outcome(terminal_outcome, "duplicate decisions terminal outcome")
 }
 
 /// Passes a training step on to the caller. A training reports every step,
@@ -108,7 +103,7 @@ fn forward_training_progress(
 ) {
     active_decisions.execution_deadline =
         tokio::time::Instant::now() + SINGLE_SHOT_EXECUTION_TIMEOUT;
-    let result_sender = &active_decisions.decisions_result_sender;
+    let result_sender = &active_decisions.result_sender;
     // Progress may be dropped when the caller reads slowly; one slot always
     // stays free for the result.
     if result_sender.capacity() > 1 {
@@ -130,7 +125,7 @@ fn finalize_decisions(
             "decisions finalized before any terminal outcome",
         ));
     };
-    let result_sender = active_decisions.decisions_result_sender.clone();
+    let result_sender = active_decisions.result_sender.clone();
     *active_worker_request = None;
     let client_outcome = match terminal_outcome {
         Ok(decisions_output) => Ok(decisions_output),
@@ -143,11 +138,9 @@ fn finalize_decisions(
         // tensors the worker wrote for it.
         discard_undelivered_handover_file(&undelivered_output, &std::env::temp_dir());
     }
-    publish_activity(health_snapshot, crate::WorkerActivity::Idle);
-    clear_active_request_progress(health_snapshot);
     // A decision engine owns no experts or context state either, so its
     // cleanup observation obeys the embeddings rules exactly.
-    publish_single_shot_finalized_memory_snapshot(health_snapshot, mlx_memory_snapshot)
+    complete_single_shot_request_health(health_snapshot, mlx_memory_snapshot)
 }
 
 fn matching_active_decisions(

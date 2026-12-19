@@ -132,15 +132,16 @@ function isDownloadModelsRowOnThisMac(catalogRow) {
 
 // Thin Talk can only hold a conversation with a chat model: an image model
 // draws through a chat model's tool, an embedding model only turns text into
-// numbers, a decision model only picks among set answers and a speech model
-// only reads text aloud, so offering any of them for a chat would promise
-// something that cannot happen.
+// numbers, a decision model only picks among set answers, a speech model only
+// reads text aloud and a transcription model only turns speech into text, so
+// offering any of them for a chat would promise something that cannot happen.
 function canChatWithCatalogModel(catalogRow) {
     return isDownloadModelsRowOnThisMac(catalogRow)
         && !catalogRow.supportsImageGeneration
         && !catalogRow.supportsEmbeddings
         && !catalogRow.supportsDecisions
-        && !catalogRow.supportsSpeech;
+        && !catalogRow.supportsSpeech
+        && !catalogRow.supportsTranscription;
 }
 
 function createDownloadModelsOpenInChatButton(installedRow) {

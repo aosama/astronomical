@@ -320,6 +320,14 @@ impl WorkerProcess {
             .await
     }
 
+    pub async fn start_transcription_generation(
+        &mut self,
+        transcription_command: ipc_protocol::TranscriptionCommand,
+    ) -> Result<(), WorkerControlError> {
+        self.send_command_with_timeout(&WorkerCommand::TranscribeAudio(transcription_command))
+            .await
+    }
+
     pub async fn start_embeddings_generation(
         &mut self,
         embeddings_command: EmbeddingsCommand,

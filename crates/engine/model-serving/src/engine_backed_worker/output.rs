@@ -420,6 +420,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         }
         Ok(())
     }
+
     pub(crate) async fn emit_mlx_memory_sample<WriteTransport>(
         &self,
         mlx_memory_snapshot_source: MlxMemorySnapshotSource,
@@ -445,8 +446,9 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             Some(
                 forward_pass_runtime @ (LoadedRuntime::Embeddings(_)
                 | LoadedRuntime::Decisions(_)
-                | LoadedRuntime::Speech(_)),
-            ) => super::forward_pass_memory::forward_pass_engine_memory_telemetry(
+                | LoadedRuntime::Speech(_)
+                | LoadedRuntime::Transcription(_)),
+            ) => super::forward_pass_memory::forward_pass_engine_memory_telemetry::<Engines>(
                 forward_pass_runtime,
             )
             .map(|mlx_memory_telemetry| {

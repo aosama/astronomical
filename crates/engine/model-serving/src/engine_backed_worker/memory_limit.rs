@@ -302,6 +302,9 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             LoadedRuntime::Speech(speech_engine) => {
                 speech_engine.update_mlx_memory_limit(requested_ceiling_bytes)
             }
+            LoadedRuntime::Transcription(transcription_engine) => {
+                transcription_engine.update_mlx_memory_limit(requested_ceiling_bytes)
+            }
             LoadedRuntime::Autoregressive(_) | LoadedRuntime::Image(_) => {
                 Err(LiveMemoryLimitRefusal::Unsupported)
             }

@@ -8,6 +8,7 @@
 //! enforces; the worker there drives these engines through the seam.
 
 pub mod speech_engine;
+pub mod transcription_engine;
 
 #[cfg(feature = "direct-mlx")]
 pub mod speech_models;

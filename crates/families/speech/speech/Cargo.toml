@@ -30,6 +30,8 @@ direct-mlx = ["dep:runtime-integration", "dep:mlx-bridge", "dep:model-primitives
 [dependencies]
 # The speech request, failures and audio encoding every side shares.
 speech-contract = { path = "../../../contracts/speech-contract" }
+# The speech-to-text request, failures and WAV decoding every side shares.
+transcription-contract = { path = "../../../contracts/transcription-contract" }
 # The MLX memory telemetry each speech step reports.
 memory-policy = { path = "../../../foundation/memory-policy" }
 # The rest serve only the direct-MLX engines.

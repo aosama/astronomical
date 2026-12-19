@@ -1,0 +1,31 @@
+[package]
+name = "transcription-contract"
+description = "The speech-to-text contract shared by the worker, daemon and CLI: the transcription request and its model-independent checks, the failure reasons, and WAV audio decoding and resampling."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+# No graphics-processor dependency: the daemon and the CLI validate and decode
+# transcription requests without linking MLX, mirroring speech-contract.
+
+# The test lanes this package runs in. `cargo xtask lane-cargo` builds each
+# lane's command from these declarations (issue #2473, Step 6), so no alias
+# lists packages by hand; an empty list says the package is in no lane.
+[package.metadata.astronomical]
+test-lanes = ["integration", "integration-and-rest", "nextest"]
+
+[dependencies]
+serde.workspace = true
+# The shared 512-character failure-reason bound, so both audio directions cut
+# errors identically.
+speech-contract = { path = "../speech-contract" }
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

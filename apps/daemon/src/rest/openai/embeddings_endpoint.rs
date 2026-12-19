@@ -1,6 +1,8 @@
 //! OpenAI-compatible native embeddings with complete validation before shared queue admission.
 
-use crate::rest::worker_replacement_wait::lock_configuration_transition_for_generation;
+use crate::rest::worker_replacement_wait::{
+    await_admitted_start, lock_configuration_transition_for_generation,
+};
 use axum::{
     Json,
     extract::State,
@@ -18,7 +20,7 @@ use rest_contract::{
 };
 
 use crate::{
-    EmbeddingsExecutionError, EmbeddingsOutput, GenerationStartError,
+    EmbeddingsExecutionError, EmbeddingsOutput,
     application::{ApplicationState, allocate_chat_request_id},
     rest::request_rejections::{
         generation_start_error_response, invalid_request_response,
@@ -53,23 +55,16 @@ pub(crate) async fn create_embeddings(
     let response_encoding_format = request_parts.encoding_format;
     let embeddings_command =
         build_embeddings_command(request_identifier, &resolved_model_id, request_parts);
-    let (admission_sender, mut admission_receiver) = tokio::sync::oneshot::channel();
-    let mut embeddings_start_future = application_state
+    let (admission_sender, admission_receiver) = tokio::sync::oneshot::channel();
+    let embeddings_start_future = application_state
         .generation_executor
         .start_embeddings_generation_with_admission_signal(embeddings_command, admission_sender);
-    let embeddings_start_result = tokio::select! {
-        admission_result = &mut admission_receiver => {
-            drop(configuration_transition_guard);
-            match admission_result {
-                Ok(()) => embeddings_start_future.await,
-                Err(_) => Err(GenerationStartError::WorkerUnavailable),
-            }
-        }
-        embeddings_start_result = &mut embeddings_start_future => {
-            drop(configuration_transition_guard);
-            embeddings_start_result
-        }
-    };
+    let embeddings_start_result = await_admitted_start(
+        configuration_transition_guard,
+        admission_receiver,
+        embeddings_start_future,
+    )
+    .await;
     let embeddings_result_receiver = match embeddings_start_result {
         Ok(embeddings_result_receiver) => embeddings_result_receiver,
         Err(start_error) => return generation_start_error_response(start_error),

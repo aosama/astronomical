@@ -33,7 +33,8 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                     .await
             }
             single_shot_command @ (WorkerCommand::GenerateEmbeddings(_)
-            | WorkerCommand::GenerateDecisions(_)) => {
+            | WorkerCommand::GenerateDecisions(_)
+            | WorkerCommand::TranscribeAudio(_)) => {
                 self.start_single_shot_request(single_shot_command, event_writer)
                     .await?;
                 Ok(None)

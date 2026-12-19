@@ -7,7 +7,7 @@
 
 use super::output::finalized_memory_snapshot;
 use super::worker_engines::{LoadedRuntimeOf, WorkerEngines};
-use crate::SpeechEngine as _;
+use crate::{SpeechEngine as _, SpeechMemoryEngine as _};
 use std::time::Instant;
 
 use ipc_protocol::{
@@ -86,15 +86,14 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 reason: format!("speech engine initialization failed: {load_failure}"),
             }
         })?;
-        self.minimum_mlx_memory_ceiling_bytes = speech_engine.minimum_mlx_memory_ceiling_bytes();
-        event_writer
-            .send_event(&WorkerEvent::Ready {
-                capabilities: speech_model_capabilities(&speech_load_result),
-                model_id: speech_load_result.model_id,
-            })
-            .await?;
-        self.emit_mlx_memory_sample(MlxMemorySnapshotSource::ModelLoaded, event_writer)
-            .await
+        let minimum = speech_engine.minimum_mlx_memory_ceiling_bytes();
+        self.announce_ready_with_memory_sample(
+            speech_load_result.model_id.clone(),
+            speech_model_capabilities(&speech_load_result),
+            minimum,
+            event_writer,
+        )
+        .await
     }
 
     /// Accepts a speech command, or reports why it cannot be spoken.
@@ -323,6 +322,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             | Some(LoadedRuntime::Image(_))
             | Some(LoadedRuntime::Embeddings(_))
             | Some(LoadedRuntime::Decisions(_))
+            | Some(LoadedRuntime::Transcription(_))
             | None => None,
         }
     }

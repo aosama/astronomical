@@ -17,6 +17,7 @@ use ipc_protocol::{
     WorkerAutoregressiveModelConfiguration, WorkerDecisionModelConfiguration,
     WorkerEmbeddingModelConfiguration, WorkerImageGenerationModelConfiguration,
     WorkerModelConfiguration, WorkerSpeechModelConfiguration,
+    WorkerTranscriptionModelConfiguration,
 };
 use model_serving::decision_models::decision_engine_shell::{DecisionEngineShell, DecisionFamily};
 use model_serving::{
@@ -71,6 +72,13 @@ pub(super) enum FamilyRuntimeBuilder {
             &ModelFamilyFactory,
             PathBuf,
             WorkerSpeechModelConfiguration,
+        ) -> Result<ModelFamilyRuntime, String>,
+    ),
+    Transcription(
+        fn(
+            &ModelFamilyFactory,
+            PathBuf,
+            WorkerTranscriptionModelConfiguration,
         ) -> Result<ModelFamilyRuntime, String>,
     ),
 }
@@ -150,6 +158,14 @@ impl FamilyRuntimeBuilder {
                 model_family_factory,
                 model_directory_path,
                 speech_configuration,
+            ),
+            (
+                Self::Transcription(build),
+                WorkerModelConfiguration::Transcription(transcription_configuration),
+            ) => build(
+                model_family_factory,
+                model_directory_path,
+                transcription_configuration,
             ),
             _ => Err(FAMILY_MISMATCH_REASON.to_owned()),
         }
@@ -247,6 +263,24 @@ where
         model_family_factory.effective_mlx_memory_ceiling_bytes,
         model_family_factory.mlx_buffer_cache_limit_bytes,
     ))))
+}
+
+/// Builds an unloaded Whisper speech-recognition engine; MLX initialization
+/// happens inside `load()` on the worker runtime thread.
+fn build_transcription_runtime<Family>(
+    model_family_factory: &ModelFamilyFactory,
+    model_directory_path: PathBuf,
+    transcription_configuration: WorkerTranscriptionModelConfiguration,
+) -> Result<ModelFamilyRuntime, String> {
+    let _family_marker = std::marker::PhantomData::<Family>;
+    Ok(ModelFactoryRuntime::Transcription(Box::new(
+        model_serving::WhisperTranscriptionEngine::new(
+            transcription_configuration.model_id,
+            model_directory_path,
+            model_family_factory.effective_mlx_memory_ceiling_bytes,
+            model_family_factory.mlx_buffer_cache_limit_bytes,
+        ),
+    )))
 }
 
 #[cfg(test)]

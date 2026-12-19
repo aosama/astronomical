@@ -62,7 +62,41 @@ pub enum SpeechEngineStep {
     Completed,
 }
 
-pub trait SpeechEngine: 'static + LiveMemoryLimitEngine {
+/// Shared MLX ceiling floor and telemetry seam implemented by both text-to-speech
+/// and speech-to-text engines.
+pub trait SpeechMemoryEngine: 'static + LiveMemoryLimitEngine {
+    /// The smallest MLX memory ceiling this model can be served under.
+    fn minimum_mlx_memory_ceiling_bytes(&self) -> u64 {
+        1
+    }
+
+    /// The MLX observation taken after the last request ended and its memory
+    /// was returned, once; the worker's finalization event carries it.
+    fn take_post_cleanup_memory_telemetry(&mut self) -> Option<MlxMemoryTelemetry> {
+        None
+    }
+
+    /// An MLX observation taken now, for idle polls and per-segment events.
+    fn collect_mlx_memory_telemetry(&self) -> Option<MlxMemoryTelemetry> {
+        None
+    }
+}
+
+impl<Engine: SpeechMemoryEngine + ?Sized> SpeechMemoryEngine for Box<Engine> {
+    fn minimum_mlx_memory_ceiling_bytes(&self) -> u64 {
+        self.as_ref().minimum_mlx_memory_ceiling_bytes()
+    }
+
+    fn take_post_cleanup_memory_telemetry(&mut self) -> Option<MlxMemoryTelemetry> {
+        self.as_mut().take_post_cleanup_memory_telemetry()
+    }
+
+    fn collect_mlx_memory_telemetry(&self) -> Option<MlxMemoryTelemetry> {
+        self.as_ref().collect_mlx_memory_telemetry()
+    }
+}
+
+pub trait SpeechEngine: SpeechMemoryEngine {
     /// Loads the model; called once before any request.
     fn load(&mut self) -> Result<SpeechEngineLoadResult, SpeechFailure>;
 
@@ -81,22 +115,6 @@ pub trait SpeechEngine: 'static + LiveMemoryLimitEngine {
 
     /// Drops the request in progress, if any.
     fn cancel_speech(&mut self);
-
-    /// The smallest MLX memory ceiling this model can be served under.
-    fn minimum_mlx_memory_ceiling_bytes(&self) -> u64 {
-        1
-    }
-
-    /// The MLX observation taken after the last request ended and its
-    /// memory was returned, once; the worker's finalization event carries it.
-    fn take_post_cleanup_memory_telemetry(&mut self) -> Option<MlxMemoryTelemetry> {
-        None
-    }
-
-    /// An MLX observation taken now, for idle polls and per-segment events.
-    fn collect_mlx_memory_telemetry(&self) -> Option<MlxMemoryTelemetry> {
-        None
-    }
 }
 
 /// The speech slot of a worker whose model does not speak.
@@ -104,6 +122,7 @@ pub trait SpeechEngine: 'static + LiveMemoryLimitEngine {
 pub struct SpeechUnavailableEngine;
 
 impl LiveMemoryLimitEngine for SpeechUnavailableEngine {}
+impl SpeechMemoryEngine for SpeechUnavailableEngine {}
 
 impl SpeechEngine for SpeechUnavailableEngine {
     fn load(&mut self) -> Result<SpeechEngineLoadResult, SpeechFailure> {
@@ -150,18 +169,6 @@ impl SpeechEngine for Box<dyn SpeechEngine> {
 
     fn cancel_speech(&mut self) {
         self.as_mut().cancel_speech();
-    }
-
-    fn minimum_mlx_memory_ceiling_bytes(&self) -> u64 {
-        self.as_ref().minimum_mlx_memory_ceiling_bytes()
-    }
-
-    fn take_post_cleanup_memory_telemetry(&mut self) -> Option<MlxMemoryTelemetry> {
-        self.as_mut().take_post_cleanup_memory_telemetry()
-    }
-
-    fn collect_mlx_memory_telemetry(&self) -> Option<MlxMemoryTelemetry> {
-        self.as_ref().collect_mlx_memory_telemetry()
     }
 }
 

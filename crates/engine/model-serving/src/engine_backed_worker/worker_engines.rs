@@ -26,6 +26,7 @@ pub trait WorkerEngines: 'static {
     type EmbeddingsEngine: crate::EmbeddingEngine;
     type DecisionsEngine: crate::DecisionEngine;
     type TextToSpeechEngine: crate::SpeechEngine;
+    type SpeechToTextEngine: crate::TranscriptionEngine;
     /// Builds a runtime of any of the kinds above for a model swap.
     type Factory: ModelFactory<
             Self::Processor,
@@ -34,6 +35,7 @@ pub trait WorkerEngines: 'static {
             Self::EmbeddingsEngine,
             Self::DecisionsEngine,
             Self::TextToSpeechEngine,
+            Self::SpeechToTextEngine,
         > + Send
         + 'static;
 }
@@ -54,6 +56,7 @@ pub(crate) type LoadedRuntimeOf<Engines> = super::LoadedRuntime<
     <Engines as WorkerEngines>::EmbeddingsEngine,
     <Engines as WorkerEngines>::DecisionsEngine,
     <Engines as WorkerEngines>::TextToSpeechEngine,
+    <Engines as WorkerEngines>::SpeechToTextEngine,
 >;
 
 /// What the factory of these engines builds for a model swap.
@@ -64,17 +67,11 @@ pub(crate) type ModelFactoryRuntimeOf<Engines> = super::ModelFactoryRuntime<
     <Engines as WorkerEngines>::EmbeddingsEngine,
     <Engines as WorkerEngines>::DecisionsEngine,
     <Engines as WorkerEngines>::TextToSpeechEngine,
+    <Engines as WorkerEngines>::SpeechToTextEngine,
 >;
 
 /// A replacement runtime a model swap has loaded for these engines.
-pub(super) type LoadedReplacementOf<Engines> = super::model_swap::LoadedReplacement<
-    <Engines as WorkerEngines>::Processor,
-    <Engines as WorkerEngines>::Engine,
-    <Engines as WorkerEngines>::ImageEngine,
-    <Engines as WorkerEngines>::EmbeddingsEngine,
-    <Engines as WorkerEngines>::DecisionsEngine,
-    <Engines as WorkerEngines>::TextToSpeechEngine,
->;
+pub(super) type LoadedReplacementOf<Engines> = super::model_swap::LoadedReplacement<Engines>;
 
 /// The engines a worker hosts, named by type in the order `LoadedRuntime`
 /// and `ModelFactory` take them. Only a type: no value of it is ever made,
@@ -89,14 +86,23 @@ pub struct FactoryEngines<
     EmbeddingsEngine = crate::EmbeddingUnavailableEngine,
     DecisionsEngine = crate::DecisionUnavailableEngine,
     TextToSpeechEngine = crate::SpeechUnavailableEngine,
+    SpeechToTextEngine = crate::TranscriptionUnavailableEngine,
 >(
     PhantomData<(Processor, Engine, Factory)>,
     PhantomData<(ImageEngine, EmbeddingsEngine)>,
-    PhantomData<(DecisionsEngine, TextToSpeechEngine)>,
+    PhantomData<(DecisionsEngine, TextToSpeechEngine, SpeechToTextEngine)>,
 );
 
-impl<Processor, Engine, Factory, ImageEngine, EmbeddingsEngine, DecisionsEngine, TextToSpeechEngine>
-    WorkerEngines
+impl<
+    Processor,
+    Engine,
+    Factory,
+    ImageEngine,
+    EmbeddingsEngine,
+    DecisionsEngine,
+    TextToSpeechEngine,
+    SpeechToTextEngine,
+> WorkerEngines
     for FactoryEngines<
         Processor,
         Engine,
@@ -105,6 +111,7 @@ impl<Processor, Engine, Factory, ImageEngine, EmbeddingsEngine, DecisionsEngine,
         EmbeddingsEngine,
         DecisionsEngine,
         TextToSpeechEngine,
+        SpeechToTextEngine,
     >
 where
     Processor: ModelGenerationProcessor + Send + 'static,
@@ -116,12 +123,14 @@ where
             EmbeddingsEngine,
             DecisionsEngine,
             TextToSpeechEngine,
+            SpeechToTextEngine,
         > + Send
         + 'static,
     ImageEngine: ImageGenerationEngine + 'static,
     EmbeddingsEngine: crate::EmbeddingEngine + 'static,
     DecisionsEngine: crate::DecisionEngine + 'static,
     TextToSpeechEngine: crate::SpeechEngine + 'static,
+    SpeechToTextEngine: crate::TranscriptionEngine + 'static,
 {
     type Processor = Processor;
     type Engine = Engine;
@@ -129,6 +138,7 @@ where
     type EmbeddingsEngine = EmbeddingsEngine;
     type DecisionsEngine = DecisionsEngine;
     type TextToSpeechEngine = TextToSpeechEngine;
+    type SpeechToTextEngine = SpeechToTextEngine;
     type Factory = Factory;
 }
 

@@ -22,6 +22,7 @@ mod engine_backed_worker;
 // Speech lives in its own crates (issue #2340, #2473); the alias keeps each
 // `crate::speech_engine` path in this crate resolving.
 pub(crate) use ::speech::speech_engine;
+pub(crate) use ::speech::transcription_engine;
 
 // The engine core (the inference contract and its errors, MLX memory, the
 // astro_decoder_state_cache, the generation processor and structured
@@ -107,13 +108,21 @@ pub use kokoro::{KokoroSpeechEngine, KokoroSpeechFamily, KokoroSpeechTrace, Koko
 #[cfg(feature = "direct-mlx")]
 pub use phonon::{PhononSpeechEngine, PhononSpeechFamily};
 
+#[cfg(feature = "direct-mlx")]
+pub use whisper::{WhisperTranscriptionEngine, WhisperTranscriptionFamily};
+
 // The speech engine shell and its family trait, which the worker names to
 // build any speech family's engine by its family type.
 #[cfg(feature = "direct-mlx")]
 pub use ::speech::speech_models::speech_engine_shell::{SpeechEngineShell, SpeechFamily};
 
 pub use speech_engine::{
-    SpeechEngine, SpeechEngineLoadResult, SpeechEngineStep, SpeechUnavailableEngine, StartedSpeech,
+    SpeechEngine, SpeechEngineLoadResult, SpeechEngineStep, SpeechMemoryEngine,
+    SpeechUnavailableEngine, StartedSpeech,
+};
+pub use transcription_engine::{
+    TranscriptionEngine, TranscriptionEngineLoadResult, TranscriptionEngineOutput,
+    TranscriptionUnavailableEngine,
 };
 
 // Restored public surface: these items are the API the crate's own integration

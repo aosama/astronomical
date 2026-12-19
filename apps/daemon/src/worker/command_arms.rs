@@ -31,9 +31,7 @@ use crate::worker::idle_iteration::{
     drain_idle_work_before_waiting, idle_control_tick_conditions, run_idle_control_tick,
 };
 use crate::worker::image_request::{ImageAdmission, handle_generate_image_command};
-use crate::worker::loop_types::{
-    ActiveWorkerRequest, WorkerLoopCommand, WorkerLoopRuntime, WorkerLoopState,
-};
+use crate::worker::loop_types::{ActiveWorkerRequest, WorkerLoopCommand, WorkerLoopRuntime};
 use crate::worker::memory::limit_update_command::apply_mlx_memory_limit_update;
 use crate::worker::model_unload_request::handle_model_unload_command;
 use crate::worker::process::containment::{
@@ -69,6 +67,8 @@ pub(in crate::worker) struct WorkerLoopIterationInputs {
         Option<mpsc::Sender<Result<EmbeddingsOutput, EmbeddingsExecutionError>>>,
     pub decisions_result_sender: Option<DecisionsResultSender>,
     pub speech_result_sender: Option<crate::serving::speech_executor::SpeechResultSender>,
+    pub transcription_result_sender:
+        Option<crate::serving::transcription_executor::TranscriptionResultSender>,
     pub is_worker_running: bool,
     pub has_loaded_model: bool,
 }
@@ -101,12 +101,61 @@ pub(in crate::worker) fn prepare_worker_loop_iteration(
             .active_generation
             .as_ref()
             .and_then(ActiveWorkerRequest::speech_result_sender),
+        transcription_result_sender: runtime
+            .active_generation
+            .as_ref()
+            .and_then(ActiveWorkerRequest::transcription_result_sender),
         is_worker_running: runtime.worker_process.process_id().is_some(),
         has_loaded_model: runtime
             .health_snapshot
             .read()
             .ok()
             .is_some_and(|worker_health_snapshot| worker_health_snapshot.ready_model_id.is_some()),
+    }
+}
+
+/// Waits for whichever modality channel belongs to the currently active request
+/// to close (signalling HTTP client disconnect). Resolves only when an active
+/// request's receiver is dropped.
+async fn wait_for_active_request_disconnect(
+    active_request: &Option<ActiveWorkerRequest>,
+    iteration_inputs: &WorkerLoopIterationInputs,
+) {
+    match active_request {
+        Some(ActiveWorkerRequest::Chat(_)) => {
+            wait_for_stream_disconnect(iteration_inputs.chat_stream_event_sender.clone()).await;
+        }
+        Some(ActiveWorkerRequest::Image(_)) => {
+            crate::serving::worker_request_executor::wait_for_image_disconnect(
+                iteration_inputs.image_result_sender.clone(),
+            )
+            .await;
+        }
+        Some(ActiveWorkerRequest::Embeddings(_)) => {
+            crate::serving::embeddings_executor::wait_for_embeddings_disconnect(
+                iteration_inputs.embeddings_result_sender.clone(),
+            )
+            .await;
+        }
+        Some(ActiveWorkerRequest::Decisions(_)) => {
+            crate::serving::decisions_executor::wait_for_decisions_disconnect(
+                iteration_inputs.decisions_result_sender.clone(),
+            )
+            .await;
+        }
+        Some(ActiveWorkerRequest::Speech(_)) => {
+            crate::serving::speech_executor::wait_for_speech_disconnect(
+                iteration_inputs.speech_result_sender.clone(),
+            )
+            .await;
+        }
+        Some(ActiveWorkerRequest::Transcription(_)) => {
+            crate::serving::transcription_executor::wait_for_transcription_disconnect(
+                iteration_inputs.transcription_result_sender.clone(),
+            )
+            .await;
+        }
+        None => std::future::pending::<()>().await,
     }
 }
 
@@ -124,15 +173,9 @@ pub(in crate::worker) async fn run_worker_iteration(
     // Read before the select waits: the request's final event can arrive long
     // after this point, and the clock must restart when it does, not before.
     let was_serving_a_request = runtime.active_generation.is_some();
-    let WorkerLoopIterationInputs {
-        chat_stream_event_sender,
-        image_result_sender,
-        embeddings_result_sender,
-        decisions_result_sender,
-        speech_result_sender,
-        is_worker_running,
-        has_loaded_model,
-    } = prepare_worker_loop_iteration(runtime);
+    let iteration_inputs = prepare_worker_loop_iteration(runtime);
+    let is_worker_running = iteration_inputs.is_worker_running;
+    let has_loaded_model = iteration_inputs.has_loaded_model;
     observe_worker_for_contained_failure_relaunch(runtime, is_worker_running);
     let contained_failure_relaunch_deadline =
         runtime.contained_failure_relaunch.relaunch_deadline();
@@ -153,35 +196,24 @@ pub(in crate::worker) async fn run_worker_iteration(
         () = wait_for_deadline(runtime.model_load_deadline), if is_worker_running && !runtime.is_ready => {
             fail_model_load_deadline(runtime).await;
         }
-        () = wait_for_stream_disconnect(chat_stream_event_sender), if runtime.active_generation.is_some() => {
-            cancel_active_request(runtime).await;
-        }
-        () = crate::serving::worker_request_executor::wait_for_image_disconnect(image_result_sender),
-            if matches!(runtime.active_generation, Some(ActiveWorkerRequest::Image(_))) => {
-            cancel_active_request(runtime).await;
-        }
-        () = crate::serving::embeddings_executor::wait_for_embeddings_disconnect(embeddings_result_sender),
-            if matches!(runtime.active_generation, Some(ActiveWorkerRequest::Embeddings(_))) => {
-            cancel_active_request(runtime).await;
-        }
-        () = crate::serving::decisions_executor::wait_for_decisions_disconnect(decisions_result_sender),
-            if matches!(runtime.active_generation, Some(ActiveWorkerRequest::Decisions(_))) => {
+        () = wait_for_active_request_disconnect(&runtime.active_generation, &iteration_inputs),
+            if runtime.active_generation.is_some() => {
             cancel_active_request(runtime).await;
         }
         () = wait_for_single_shot_execution_deadline(&runtime.active_generation),
             if matches!(
                 runtime.active_generation,
-                Some(ActiveWorkerRequest::Embeddings(_) | ActiveWorkerRequest::Decisions(_))
+                Some(
+                    ActiveWorkerRequest::Embeddings(_)
+                        | ActiveWorkerRequest::Decisions(_)
+                        | ActiveWorkerRequest::Transcription(_)
+                )
             ) => {
             cancel_active_request(runtime).await;
         }
         () = wait_for_stepped_request_deadline(&runtime.active_generation),
             if matches!(runtime.active_generation, Some(ActiveWorkerRequest::Image(_) | ActiveWorkerRequest::Speech(_))) => {
             send_stepped_deadline_exceeded(&runtime.active_generation);
-            cancel_active_request(runtime).await;
-        }
-        () = crate::serving::speech_executor::wait_for_speech_disconnect(speech_result_sender),
-            if matches!(runtime.active_generation, Some(ActiveWorkerRequest::Speech(_))) => {
             cancel_active_request(runtime).await;
         }
         () = wait_for_deadline(contained_failure_relaunch_deadline),
@@ -251,7 +283,8 @@ pub(in crate::worker) async fn handle_worker_loop_command(
         }
         routed_command @ (WorkerLoopCommand::GenerateEmbeddings { .. }
         | WorkerLoopCommand::GenerateDecisions { .. }
-        | WorkerLoopCommand::GenerateSpeech { .. }) => {
+        | WorkerLoopCommand::GenerateSpeech { .. }
+        | WorkerLoopCommand::TranscribeAudio { .. }) => {
             admit_request_kind_generation_command(runtime, is_worker_running, routed_command).await;
             WorkerLoopFlow::Continue
         }
@@ -311,16 +344,7 @@ async fn admit_chat_generation_command(
         let _send_outcome = start_sender.send(Err(GenerationStartError::WorkerUnavailable));
         return;
     }
-    let mut worker_loop_state = WorkerLoopState {
-        worker_process: &mut runtime.worker_process,
-        health_snapshot: &runtime.health_snapshot,
-        is_ready: &mut runtime.is_ready,
-        model_load_deadline: &mut runtime.model_load_deadline,
-        active_request: &mut runtime.active_generation,
-        performance_log: &mut runtime.performance_log,
-        completion_log: &mut runtime.completion_log,
-        model_load_timeout: runtime.model_load_timeout,
-    };
+    let mut worker_loop_state = crate::worker::loop_types::worker_loop_state!(runtime);
     if let Err(control_error) = handle_generate_command(
         &mut worker_loop_state,
         active_generation_permit,
@@ -366,16 +390,7 @@ async fn admit_image_generation_command(
         let _send_outcome = start_sender.send(Err(GenerationStartError::WorkerUnavailable));
         return;
     }
-    let mut worker_loop_state = WorkerLoopState {
-        worker_process: &mut runtime.worker_process,
-        health_snapshot: &runtime.health_snapshot,
-        is_ready: &mut runtime.is_ready,
-        model_load_deadline: &mut runtime.model_load_deadline,
-        active_request: &mut runtime.active_generation,
-        performance_log: &mut runtime.performance_log,
-        completion_log: &mut runtime.completion_log,
-        model_load_timeout: runtime.model_load_timeout,
-    };
+    let mut worker_loop_state = crate::worker::loop_types::worker_loop_state!(runtime);
     if let Err(control_error) = handle_generate_image_command(
         &mut worker_loop_state,
         ImageAdmission {

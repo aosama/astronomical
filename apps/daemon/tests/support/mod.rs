@@ -11,7 +11,8 @@ use astronomical_daemon::{
     ChatGenerationExecutor, ChatGenerationStreamEvent, DecisionsExecutionError, DecisionsOutput,
     EmbeddingsExecutionError, EmbeddingsOutput, GenerationStartError,
     ImageGenerationExecutionError, ImageGenerationOutput, SpeechExecutionError, SpeechOutput,
-    WorkerActivity, WorkerHealthSnapshot, WorkerHealthStatus,
+    TranscriptionExecutionError, TranscriptionOutput, WorkerActivity, WorkerHealthSnapshot,
+    WorkerHealthStatus,
 };
 use image::{
     ExtendedColorType, ImageEncoder,
@@ -20,7 +21,8 @@ use image::{
 use ipc_protocol::{
     ChatGenerationCommand, ChatModelCapabilities, DecisionsCommand, EmbeddingsCommand,
     GeneratedImage, ImageGenerationCapabilities, ImageGenerationCommand,
-    ImageGenerationResultMetadata, SpeechCommand, SpeechResultMetadata, WorkerModelCapabilities,
+    ImageGenerationResultMetadata, SpeechCommand, SpeechResultMetadata, TranscriptionCommand,
+    WorkerModelCapabilities,
 };
 use tokio::sync::mpsc;
 
@@ -40,6 +42,8 @@ pub struct ScriptedExecutor {
     pub decisions_outcome: Result<DecisionsOutput, DecisionsExecutionError>,
     received_speech_commands: Arc<Mutex<Vec<SpeechCommand>>>,
     pub speech_outcome: Result<SpeechOutput, SpeechExecutionError>,
+    received_transcription_commands: Arc<Mutex<Vec<TranscriptionCommand>>>,
+    pub transcription_outcome: Result<TranscriptionOutput, TranscriptionExecutionError>,
     /// Test override: when true, the executor reports a busy worker so the
     /// config-reload endpoint returns HTTP 409.
     pub is_busy_override: bool,
@@ -115,7 +119,18 @@ impl ScriptedExecutor {
                     seed: 42,
                 },
             }),
+            received_transcription_commands: Arc::new(Mutex::new(Vec::new())),
+            transcription_outcome: Ok(TranscriptionOutput {
+                text: "Astronomical runs locally on your Mac.".to_owned(),
+                detected_language: Some("en".to_owned()),
+                duration_seconds: 2.5,
+                elapsed_millis: 45,
+            }),
         }
+    }
+
+    pub fn received_transcription_commands(&self) -> Arc<Mutex<Vec<TranscriptionCommand>>> {
+        Arc::clone(&self.received_transcription_commands)
     }
 
     pub fn received_speech_commands(&self) -> Arc<Mutex<Vec<SpeechCommand>>> {
@@ -211,6 +226,23 @@ impl ChatGenerationExecutor for ScriptedExecutor {
     }
 }
 
+async fn record_and_send_outcome<Command, Output, ExecutionError>(
+    command_log: &Mutex<Vec<Command>>,
+    command: Command,
+    outcome: Result<Output, ExecutionError>,
+) -> Result<mpsc::Receiver<Result<Output, ExecutionError>>, GenerationStartError> {
+    command_log
+        .lock()
+        .expect("the scripted command log should not be poisoned")
+        .push(command);
+    let (result_sender, result_receiver) = mpsc::channel(1);
+    result_sender
+        .send(outcome)
+        .await
+        .map_err(|_| GenerationStartError::WorkerUnavailable)?;
+    Ok(result_receiver)
+}
+
 impl astronomical_daemon::WorkerRequestExecutor for ScriptedExecutor {
     fn start_image_generation(
         &self,
@@ -228,18 +260,11 @@ impl astronomical_daemon::WorkerRequestExecutor for ScriptedExecutor {
                 + '_,
         >,
     > {
-        Box::pin(async move {
-            self.received_image_generation_commands
-                .lock()
-                .expect("the scripted image command log should not be poisoned")
-                .push(image_generation_command);
-            let (image_result_sender, image_result_receiver) = mpsc::channel(1);
-            image_result_sender
-                .send(self.image_generation_outcome.clone())
-                .await
-                .map_err(|_| GenerationStartError::WorkerUnavailable)?;
-            Ok(image_result_receiver)
-        })
+        Box::pin(record_and_send_outcome(
+            &self.received_image_generation_commands,
+            image_generation_command,
+            self.image_generation_outcome.clone(),
+        ))
     }
 
     fn start_embeddings_generation(
@@ -256,18 +281,11 @@ impl astronomical_daemon::WorkerRequestExecutor for ScriptedExecutor {
                 + '_,
         >,
     > {
-        Box::pin(async move {
-            self.received_embeddings_commands
-                .lock()
-                .expect("the scripted embeddings command log should not be poisoned")
-                .push(embeddings_command);
-            let (embeddings_result_sender, embeddings_result_receiver) = mpsc::channel(1);
-            embeddings_result_sender
-                .send(self.embeddings_outcome.clone())
-                .await
-                .map_err(|_| GenerationStartError::WorkerUnavailable)?;
-            Ok(embeddings_result_receiver)
-        })
+        Box::pin(record_and_send_outcome(
+            &self.received_embeddings_commands,
+            embeddings_command,
+            self.embeddings_outcome.clone(),
+        ))
     }
 
     fn start_decisions_generation(
@@ -284,18 +302,11 @@ impl astronomical_daemon::WorkerRequestExecutor for ScriptedExecutor {
                 + '_,
         >,
     > {
-        Box::pin(async move {
-            self.received_decisions_commands
-                .lock()
-                .expect("the scripted decisions command log should not be poisoned")
-                .push(decisions_command);
-            let (decisions_result_sender, decisions_result_receiver) = mpsc::channel(1);
-            decisions_result_sender
-                .send(self.decisions_outcome.clone())
-                .await
-                .map_err(|_| GenerationStartError::WorkerUnavailable)?;
-            Ok(decisions_result_receiver)
-        })
+        Box::pin(record_and_send_outcome(
+            &self.received_decisions_commands,
+            decisions_command,
+            self.decisions_outcome.clone(),
+        ))
     }
 
     fn start_speech_generation(
@@ -312,18 +323,32 @@ impl astronomical_daemon::WorkerRequestExecutor for ScriptedExecutor {
                 + '_,
         >,
     > {
-        Box::pin(async move {
-            self.received_speech_commands
-                .lock()
-                .expect("the scripted speech command log should not be poisoned")
-                .push(speech_command);
-            let (speech_result_sender, speech_result_receiver) = mpsc::channel(1);
-            speech_result_sender
-                .send(self.speech_outcome.clone())
-                .await
-                .map_err(|_| GenerationStartError::WorkerUnavailable)?;
-            Ok(speech_result_receiver)
-        })
+        Box::pin(record_and_send_outcome(
+            &self.received_speech_commands,
+            speech_command,
+            self.speech_outcome.clone(),
+        ))
+    }
+
+    fn start_transcription_generation(
+        &self,
+        transcription_command: TranscriptionCommand,
+    ) -> Pin<
+        Box<
+            dyn Future<
+                    Output = Result<
+                        mpsc::Receiver<Result<TranscriptionOutput, TranscriptionExecutionError>>,
+                        GenerationStartError,
+                    >,
+                > + Send
+                + '_,
+        >,
+    > {
+        Box::pin(record_and_send_outcome(
+            &self.received_transcription_commands,
+            transcription_command,
+            self.transcription_outcome.clone(),
+        ))
     }
 }
 

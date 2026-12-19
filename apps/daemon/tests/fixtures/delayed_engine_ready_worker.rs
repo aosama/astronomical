@@ -53,7 +53,8 @@ async fn answer_worker_command(
         WorkerCommand::GenerateEmbeddings(_)
         | WorkerCommand::GenerateDecisions(_)
         | WorkerCommand::TrainDecisionModel(_)
-        | WorkerCommand::GenerateSpeech(_) => {
+        | WorkerCommand::GenerateSpeech(_)
+        | WorkerCommand::TranscribeAudio(_) => {
             panic!(
                 "the chat-only fixture must not receive an embeddings, decision or speech request"
             )

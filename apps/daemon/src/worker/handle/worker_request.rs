@@ -3,7 +3,10 @@
 //! Queue ownership remains in `WorkerHandle` so chat, images, embeddings,
 //! decisions and speech share one bounded FIFO admission path.
 
-use ipc_protocol::{DecisionsCommand, EmbeddingsCommand, ImageGenerationCommand, SpeechCommand};
+use ipc_protocol::{
+    DecisionsCommand, EmbeddingsCommand, ImageGenerationCommand, SpeechCommand,
+    TranscriptionCommand,
+};
 use tokio::sync::oneshot;
 
 use crate::serving::GenerationOutcomeStartFuture;
@@ -11,7 +14,7 @@ use crate::serving::decisions_executor::DecisionsWork;
 use crate::{
     DecisionsExecutionError, DecisionsOutput, EmbeddingsExecutionError, EmbeddingsOutput,
     ImageGenerationExecutionError, ImageGenerationOutput, SpeechExecutionError, SpeechOutput,
-    WorkerHandle, WorkerRequestExecutor,
+    TranscriptionExecutionError, TranscriptionOutput, WorkerHandle, WorkerRequestExecutor,
 };
 
 impl WorkerRequestExecutor for WorkerHandle {
@@ -97,5 +100,23 @@ impl WorkerRequestExecutor for WorkerHandle {
         admission_sender: oneshot::Sender<()>,
     ) -> GenerationOutcomeStartFuture<'_, SpeechOutput, SpeechExecutionError> {
         self.start_speech_generation_with_queue_admission(speech_command, Some(admission_sender))
+    }
+
+    fn start_transcription_generation(
+        &self,
+        transcription_command: TranscriptionCommand,
+    ) -> GenerationOutcomeStartFuture<'_, TranscriptionOutput, TranscriptionExecutionError> {
+        self.start_transcription_generation_with_queue_admission(transcription_command, None)
+    }
+
+    fn start_transcription_generation_with_admission_signal(
+        &self,
+        transcription_command: TranscriptionCommand,
+        admission_sender: oneshot::Sender<()>,
+    ) -> GenerationOutcomeStartFuture<'_, TranscriptionOutput, TranscriptionExecutionError> {
+        self.start_transcription_generation_with_queue_admission(
+            transcription_command,
+            Some(admission_sender),
+        )
     }
 }

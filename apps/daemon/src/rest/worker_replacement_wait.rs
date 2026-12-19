@@ -41,6 +41,34 @@ impl WorkerStatusSource for ApplicationState {
     }
 }
 
+/// Waits for a generation start future while holding the configuration
+/// transition guard only until the request owns its place in the worker queue.
+pub(crate) async fn await_admitted_start<StartOutput>(
+    configuration_transition_guard: AsyncMutexGuard<'_, ()>,
+    mut admission_receiver: tokio::sync::oneshot::Receiver<()>,
+    mut start_future: std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<StartOutput, crate::GenerationStartError>>
+                + Send
+                + '_,
+        >,
+    >,
+) -> Result<StartOutput, crate::GenerationStartError> {
+    tokio::select! {
+        admission_result = &mut admission_receiver => {
+            drop(configuration_transition_guard);
+            match admission_result {
+                Ok(()) => start_future.await,
+                Err(_) => Err(crate::GenerationStartError::WorkerUnavailable),
+            }
+        }
+        start_result = &mut start_future => {
+            drop(configuration_transition_guard);
+            start_result
+        }
+    }
+}
+
 /// Takes the application's configuration-transition lock for a generation
 /// request, waiting first for a worker that is being replaced.
 pub(crate) async fn lock_configuration_transition_for_generation(

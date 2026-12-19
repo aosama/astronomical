@@ -29,6 +29,7 @@ flux2-klein-discovery = { path = "../../image/flux2-klein/discovery" }
 qwen-image-21-discovery = { path = "../../image/qwen-image-21/discovery" }
 kokoro-discovery = { path = "../../speech/kokoro/discovery" }
 phonon-discovery = { path = "../../speech/phonon/discovery" }
+whisper-discovery = { path = "../../speech/whisper/discovery" }
 kev-discovery = { path = "../../decision/kev/discovery" }
 clef-discovery = { path = "../../decision/clef/discovery" }
 laya-discovery = { path = "../../decision/laya/discovery" }

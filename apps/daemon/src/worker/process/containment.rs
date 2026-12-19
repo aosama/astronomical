@@ -565,7 +565,8 @@ pub(in crate::worker) fn fail_active_generation(
         Some(
             failed_helper_request @ (ActiveWorkerRequest::Embeddings(_)
             | ActiveWorkerRequest::Decisions(_)
-            | ActiveWorkerRequest::Speech(_)),
+            | ActiveWorkerRequest::Speech(_)
+            | ActiveWorkerRequest::Transcription(_)),
         ) => fail_active_helper_request(failed_helper_request),
         None => {}
     }
@@ -577,12 +578,12 @@ pub(in crate::worker) fn fail_active_generation(
 fn fail_active_helper_request(failed_request: ActiveWorkerRequest) {
     if let ActiveWorkerRequest::Embeddings(failed_embeddings) = &failed_request {
         let _send_outcome = failed_embeddings
-            .embeddings_result_sender
+            .result_sender
             .try_send(Err(crate::EmbeddingsExecutionError::WorkerUnavailable));
     }
     if let ActiveWorkerRequest::Decisions(failed_decisions) = &failed_request {
         let _send_outcome = failed_decisions
-            .decisions_result_sender
+            .result_sender
             .try_send(Err(crate::DecisionsExecutionError::WorkerUnavailable));
     }
     fail_active_speech_request(&failed_request);
@@ -593,6 +594,11 @@ fn fail_active_speech_request(failed_request: &ActiveWorkerRequest) {
         let _send_outcome = failed_speech
             .speech_result_sender
             .try_send(Err(crate::SpeechExecutionError::WorkerUnavailable));
+    }
+    if let ActiveWorkerRequest::Transcription(failed_transcription) = failed_request {
+        let _send_outcome = failed_transcription
+            .result_sender
+            .try_send(Err(crate::TranscriptionExecutionError::WorkerUnavailable));
     }
 }
 

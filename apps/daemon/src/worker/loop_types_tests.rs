@@ -88,7 +88,7 @@ fn active_embeddings_request(
         request_id: RequestId::new(3),
         terminal_received_at: None,
         execution_deadline: tokio::time::Instant::now(),
-        embeddings_result_sender,
+        result_sender: embeddings_result_sender,
         terminal_outcome: None,
     })
 }

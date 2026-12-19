@@ -1,6 +1,5 @@
 //! Serializes one synchronous decisions request and publishes its cleanup event.
 
-use super::output::finalized_memory_snapshot;
 use super::support::elapsed_millis_since;
 use super::worker_engines::WorkerEngines;
 use crate::DecisionEngine as _;
@@ -41,28 +40,29 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 )),
             },
         };
-        match decide_outcome {
-            Ok(engine_output) => {
-                event_writer
-                    .send_event(&WorkerEvent::DecisionsCompleted {
-                        request_id,
-                        question_outcomes: engine_output.question_outcomes,
-                        input_token_count: engine_output.input_token_count,
-                        elapsed_millis: engine_output.elapsed_millis,
-                    })
-                    .await?;
-            }
-            Err(failure_reason) => {
-                event_writer
-                    .send_event(&WorkerEvent::DecisionsFailed {
-                        request_id,
-                        reason: failure_reason,
-                    })
-                    .await?;
-            }
-        }
-        self.emit_decisions_finalization(request_id, elapsed_millis_since(started_at), event_writer)
-            .await
+        let terminal_event = match decide_outcome {
+            Ok(engine_output) => WorkerEvent::DecisionsCompleted {
+                request_id,
+                question_outcomes: engine_output.question_outcomes,
+                input_token_count: engine_output.input_token_count,
+                elapsed_millis: engine_output.elapsed_millis,
+            },
+            Err(failure_reason) => WorkerEvent::DecisionsFailed {
+                request_id,
+                reason: failure_reason,
+            },
+        };
+        let elapsed_millis = elapsed_millis_since(started_at);
+        self.finish_helper_request(
+            terminal_event,
+            |mlx_memory_snapshot| WorkerEvent::DecisionsFinalized {
+                request_id,
+                elapsed_millis,
+                mlx_memory_snapshot,
+            },
+            event_writer,
+        )
+        .await
     }
 
     /// Runs a request that answers in one forward pass and leaves nothing
@@ -84,7 +84,11 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 self.start_embeddings(embeddings_command, event_writer)
                     .await
             }
-            // The idle dispatch routes only those two commands here.
+            WorkerCommand::TranscribeAudio(transcription_command) => {
+                self.start_transcription(transcription_command, event_writer)
+                    .await
+            }
+            // The idle dispatch routes only single-shot commands here.
             _ => Ok(()),
         }
     }
@@ -98,40 +102,18 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     where
         WriteTransport: AsyncWrite + Unpin,
     {
-        event_writer
-            .send_event(&WorkerEvent::DecisionsFailed {
+        self.finish_helper_request(
+            WorkerEvent::DecisionsFailed {
                 request_id,
                 reason: DecisionFailure::EngineBusy,
-            })
-            .await?;
-        self.emit_decisions_finalization(request_id, 0, event_writer)
-            .await
-    }
-
-    pub(crate) async fn emit_decisions_finalization<WriteTransport>(
-        &mut self,
-        request_id: RequestId,
-        elapsed_millis: u64,
-        event_writer: &mut ProtocolWriter<WriteTransport>,
-    ) -> Result<(), WorkerRuntimeError>
-    where
-        WriteTransport: AsyncWrite + Unpin,
-    {
-        // The engine captured its post-cleanup observation during the decide
-        // call, so the finalization publishes what the status surfaces paint.
-        let post_cleanup_memory_telemetry = match self.loaded_runtime.as_mut() {
-            Some(LoadedRuntime::Decisions(decision_engine)) => {
-                decision_engine.take_post_cleanup_memory_telemetry()
-            }
-            _ => None,
-        };
-        event_writer
-            .send_event(&WorkerEvent::DecisionsFinalized {
+            },
+            |mlx_memory_snapshot| WorkerEvent::DecisionsFinalized {
                 request_id,
-                elapsed_millis,
-                mlx_memory_snapshot: finalized_memory_snapshot(post_cleanup_memory_telemetry),
-            })
-            .await?;
-        Ok(())
+                elapsed_millis: 0,
+                mlx_memory_snapshot,
+            },
+            event_writer,
+        )
+        .await
     }
 }

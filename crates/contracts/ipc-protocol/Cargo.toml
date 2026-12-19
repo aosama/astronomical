@@ -34,6 +34,8 @@ rest-contract = { path = "../rest-contract" }
 # The speech request, its failures and its voice-name rule, shared with the
 # worker and the daemon. Pure Rust, like the decision contract.
 speech-contract = { path = "../speech-contract" }
+# The speech-to-text request, failures and WAV decoding contract. Pure Rust.
+transcription-contract = { path = "../transcription-contract" }
 base64.workspace = true
 bytes.workspace = true
 crc32fast.workspace = true

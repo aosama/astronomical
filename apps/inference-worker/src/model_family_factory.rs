@@ -16,7 +16,8 @@ use model_serving::{
     ChatGenerationProcessor, DecisionEngine, EmbeddingEngine, EmbeddingFamilyConstruction,
     EngineBackedWorker, FamilyEngineSettings, ImageArtifactRefusal, ImageFamilyConstruction,
     ImageGenerationEngine, ModelFactory, ModelFactoryRuntime, ModelFamilyInferenceEngine,
-    RecordedTrainingEngine, SpeechEngine, image_engine_from_evidence, verified_image_artifact,
+    RecordedTrainingEngine, SpeechEngine, TranscriptionEngine, image_engine_from_evidence,
+    verified_image_artifact,
 };
 
 use crate::worker_startup::error::bound_public_model_load_failure_reason;
@@ -58,6 +59,7 @@ type ModelFamilyRuntime = ModelFactoryRuntime<
     Box<dyn EmbeddingEngine>,
     Box<dyn DecisionEngine>,
     Box<dyn SpeechEngine>,
+    Box<dyn TranscriptionEngine>,
 >;
 
 pub(crate) type InferenceWorker = EngineBackedWorker<
@@ -69,6 +71,7 @@ pub(crate) type InferenceWorker = EngineBackedWorker<
         Box<dyn EmbeddingEngine>,
         Box<dyn DecisionEngine>,
         Box<dyn SpeechEngine>,
+        Box<dyn TranscriptionEngine>,
     >,
 >;
 
@@ -157,6 +160,7 @@ impl
         Box<dyn EmbeddingEngine>,
         Box<dyn DecisionEngine>,
         Box<dyn SpeechEngine>,
+        Box<dyn TranscriptionEngine>,
     > for ModelFamilyFactory
 {
     async fn create(

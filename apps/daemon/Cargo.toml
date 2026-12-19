@@ -92,6 +92,7 @@ download-catalog = { path = "../../crates/tooling/download-catalog" }
 lowercase-hex = { path = "../../crates/foundation/lowercase-hex" }
 rest-contract = { path = "../../crates/contracts/rest-contract" }
 speech-contract = { path = "../../crates/contracts/speech-contract" }
+transcription-contract = { path = "../../crates/contracts/transcription-contract" }
 axum.workspace = true
 base64.workspace = true
 bytes.workspace = true

@@ -61,6 +61,12 @@ pub use qwen35_discovery::{
     context_window_tokens, discover_prism_hadamard_qwen35_model, discover_qwen3_5_model,
     required_shard_file_names,
 };
+pub use whisper_discovery::{
+    WHISPER_CONFIGURATION_FILE_NAME, WHISPER_FAMILY_DESCRIPTION,
+    WHISPER_GENERATION_CONFIG_FILE_NAME, WHISPER_MODEL_FAMILY, WHISPER_TOKENIZER_FILE_NAME,
+    WHISPER_WEIGHTS_FILE_NAME, discover_whisper_model, is_whisper_model_type,
+    whisper_transcription_capabilities,
+};
 
 use registered_model_families::REGISTERED_MODEL_FAMILIES;
 

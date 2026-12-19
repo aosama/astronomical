@@ -6,7 +6,9 @@
 //! headers, so a caller can reproduce it (the seed) and play bare samples
 //! (the sample rate) without a second request.
 
-use crate::rest::worker_replacement_wait::lock_configuration_transition_for_generation;
+use crate::rest::worker_replacement_wait::{
+    await_admitted_start, lock_configuration_transition_for_generation,
+};
 use axum::{
     Json,
     extract::State,
@@ -18,7 +20,7 @@ use rest_contract::{OpenAiSpeechRequest, OpenAiSpeechRequestParts};
 use speech_contract::{AudioFormat, SpeechFailure, wav_bytes_from_pcm16};
 
 use crate::{
-    GenerationStartError, SpeechExecutionError, SpeechOutput,
+    SpeechExecutionError, SpeechOutput,
     application::{ApplicationState, allocate_chat_request_id},
     rest::request_rejections::{
         generation_start_error_response, invalid_request_response,
@@ -51,25 +53,16 @@ pub(crate) async fn create_speech(
             Ok(prepared_command) => prepared_command,
             Err(rejection_response) => return rejection_response,
         };
-    let (admission_sender, mut admission_receiver) = tokio::sync::oneshot::channel();
-    let mut speech_start_future = application_state
+    let (admission_sender, admission_receiver) = tokio::sync::oneshot::channel();
+    let speech_start_future = application_state
         .generation_executor
         .start_speech_generation_with_admission_signal(speech_command, admission_sender);
-    // The configuration lock is held only until the request owns its place
-    // in the queue, so a reload cannot slip between resolution and admission.
-    let speech_start_result = tokio::select! {
-        admission_result = &mut admission_receiver => {
-            drop(configuration_transition_guard);
-            match admission_result {
-                Ok(()) => speech_start_future.await,
-                Err(_) => Err(GenerationStartError::WorkerUnavailable),
-            }
-        }
-        speech_start_result = &mut speech_start_future => {
-            drop(configuration_transition_guard);
-            speech_start_result
-        }
-    };
+    let speech_start_result = await_admitted_start(
+        configuration_transition_guard,
+        admission_receiver,
+        speech_start_future,
+    )
+    .await;
     let mut speech_result_receiver = match speech_start_result {
         Ok(speech_result_receiver) => speech_result_receiver,
         Err(start_error) => return generation_start_error_response(start_error),

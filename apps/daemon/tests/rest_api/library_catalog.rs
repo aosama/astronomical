@@ -72,6 +72,7 @@ fn capabilities_with(supported_capabilities: &[&str]) -> serde_json::Value {
         "supports_embeddings",
         "supports_decisions",
         "supports_speech",
+        "supports_transcription",
     ] {
         capabilities[capability_name] =
             serde_json::Value::Bool(supported_capabilities.contains(&capability_name));

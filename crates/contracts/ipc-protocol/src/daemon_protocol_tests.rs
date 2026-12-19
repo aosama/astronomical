@@ -159,6 +159,7 @@ fn model_listing_and_download_daemon_responses() -> Vec<DaemonResponse> {
                 supports_embeddings: false,
                 supports_decisions: false,
                 supports_speech: false,
+                supports_transcription: false,
                 supports_image_generation: false,
                 is_resident: true,
                 size_bytes: 1_750_000_000,
@@ -181,6 +182,7 @@ fn model_listing_and_download_daemon_responses() -> Vec<DaemonResponse> {
                 supports_embeddings: false,
                 supports_decisions: false,
                 supports_speech: false,
+                supports_transcription: false,
             }],
         },
         DaemonResponse::DownloadStarted {

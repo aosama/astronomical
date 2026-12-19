@@ -21,6 +21,8 @@ pub enum SettingsFreeModelKind {
     Decisions,
     /// Reads text aloud.
     Speech,
+    /// Transcribes spoken audio to text.
+    Transcription,
 }
 
 /// The effect of one `models` entry on the installed models.
@@ -137,6 +139,7 @@ fn settings_free_kind_of(model_capabilities: &ModelCapabilities) -> Option<Setti
         ModelCapabilities::Embeddings => Some(SettingsFreeModelKind::Embeddings),
         ModelCapabilities::Decisions => Some(SettingsFreeModelKind::Decisions),
         ModelCapabilities::Speech => Some(SettingsFreeModelKind::Speech),
+        ModelCapabilities::Transcription => Some(SettingsFreeModelKind::Transcription),
     })
 }
 

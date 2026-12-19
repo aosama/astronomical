@@ -107,6 +107,8 @@ impl SpeechEngine for ScriptedSpeechEngine {
     }
 }
 
+impl crate::SpeechMemoryEngine for ScriptedSpeechEngine {}
+
 impl LiveMemoryLimitEngine for ScriptedSpeechEngine {
     fn update_mlx_memory_limit(
         &mut self,

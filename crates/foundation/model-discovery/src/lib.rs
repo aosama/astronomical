@@ -37,8 +37,8 @@ mod model_identity_tests;
 pub mod speech_voices;
 
 pub use artifact_discovery::{
-    discover_marked_decision_model, discover_speech_model, provenance_or_config_revision,
-    try_discover_model, try_discover_model_with_id,
+    discover_marked_decision_model, discover_speech_model, discover_transcription_model,
+    provenance_or_config_revision, try_discover_model, try_discover_model_with_id,
 };
 pub use classified_artifacts::{
     ClassifiedModelArtifact, discover_classified_model_artifacts, requestable_model_id,
@@ -74,6 +74,16 @@ pub enum ModelCapabilities {
     Embeddings(EmbeddingModelCapabilities),
     Decisions(DecisionModelCapabilities),
     Speech(SpeechModelCapabilities),
+    Transcription(TranscriptionModelCapabilities),
+}
+
+/// What a speech-recognition (transcription) model offers before it is loaded.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TranscriptionModelCapabilities {
+    pub model_family: ModelFamily,
+    /// Whether the model supports multiple spoken languages (`lang_to_id` in
+    /// `generation_config.json` or multilingual Whisper token layout).
+    pub is_multilingual: bool,
 }
 
 /// What a speech model offers before it is loaded: discovery reads it from

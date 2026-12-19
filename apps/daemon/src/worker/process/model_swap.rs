@@ -440,7 +440,8 @@ fn helper_capabilities_match_runtime_configuration(
         capabilities.chat.is_none() && capabilities.image_generation.is_none();
     let offered_helper_surface_count = usize::from(capabilities.embeddings.is_some())
         + usize::from(capabilities.decisions.is_some())
-        + usize::from(capabilities.speech.is_some());
+        + usize::from(capabilities.speech.is_some())
+        + usize::from(capabilities.transcription.is_some());
     offers_only_helper_surfaces
         && offered_helper_surface_count == 1
         && helper_surface_matches(capabilities, expected_runtime_configuration)
@@ -461,6 +462,9 @@ fn helper_surface_matches(
             })
         }
         WorkerLoadedModelRuntimeConfiguration::Speech(_) => capabilities.speech.is_some(),
+        WorkerLoadedModelRuntimeConfiguration::Transcription(_) => {
+            capabilities.transcription.is_some()
+        }
         _ => false,
     }
 }

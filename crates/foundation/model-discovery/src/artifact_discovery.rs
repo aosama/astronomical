@@ -76,6 +76,30 @@ pub fn discover_speech_model(
     })
 }
 
+/// Projects a speech-recognition folder into the neutral discovery contract.
+pub fn discover_transcription_model(
+    model_directory: &Path,
+    model_id: &str,
+    transcription_capabilities: crate::TranscriptionModelCapabilities,
+    weights_file_name: &str,
+) -> Option<DiscoveredModel> {
+    let configuration_bytes = fs::read(model_directory.join("config.json")).ok()?;
+    let (provider_model_id, revision) =
+        provenance_or_config_revision(model_directory, &configuration_bytes);
+    Some(DiscoveredModel {
+        model_id: model_id.to_owned(),
+        provider_model_id,
+        model_family: transcription_capabilities.model_family,
+        revision,
+        model_directory: model_directory.to_path_buf(),
+        model_size_bytes: fs::metadata(model_directory.join(weights_file_name))
+            .ok()?
+            .len(),
+        capabilities: ModelCapabilities::Transcription(transcription_capabilities),
+        license: None,
+    })
+}
+
 /// Projects a decision-model folder its marker file identified (Kev, Clef)
 /// into the neutral discovery contract.
 pub fn discover_marked_decision_model(

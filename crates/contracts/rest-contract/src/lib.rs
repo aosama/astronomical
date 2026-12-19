@@ -36,6 +36,7 @@ mod openai_responses_stream;
 mod openai_responses_tools;
 mod openai_speech_request;
 mod openai_structured_outputs;
+mod openai_transcription_request;
 mod request_bounds;
 mod request_budget;
 mod structured_generation_fields;
@@ -94,10 +95,11 @@ pub use openai_image_generation_response::{
     OpenAiGeneratedImageParts, OpenAiImageGenerationResponse,
 };
 pub use openai_models_and_errors::{
-    AUDIO_OUTPUT_MODALITY, AUDIO_SPEECH_ENDPOINT_PATH, DECISION_OUTPUT_MODALITY,
-    OpenAiDecisionModelParts, OpenAiEmbeddingModelParts, OpenAiError, OpenAiErrorResponse,
-    OpenAiImageModelParts, OpenAiModel, OpenAiModelList, OpenAiModelParts,
-    OpenAiModelValidationError, OpenAiSpeechModelParts, SYSTEM_ONE_ENDPOINT_PATH,
+    AUDIO_OUTPUT_MODALITY, AUDIO_SPEECH_ENDPOINT_PATH, AUDIO_TRANSCRIPTIONS_ENDPOINT_PATH,
+    DECISION_OUTPUT_MODALITY, OpenAiDecisionModelParts, OpenAiEmbeddingModelParts, OpenAiError,
+    OpenAiErrorResponse, OpenAiImageModelParts, OpenAiModel, OpenAiModelList, OpenAiModelParts,
+    OpenAiModelValidationError, OpenAiSpeechModelParts, OpenAiTranscriptionModelParts,
+    SYSTEM_ONE_ENDPOINT_PATH,
 };
 pub use openai_response_format::{
     MAX_STRUCTURED_OUTPUT_SCHEMA_BYTES, OpenAiJsonSchemaSpec, OpenAiResponseFormat,
@@ -132,6 +134,10 @@ pub use openai_structured_outputs::{
     EnforcedStructuredGeneration, MAXIMUM_STRUCTURED_REGEX_PATTERN_BYTES, OpenAiStructuredOutputs,
     OpenAiStructuredOutputsValidationError, enforced_generation_from_extra_body,
     enforced_generation_from_json_schema, guided_grammar_to_enforced_generation,
+};
+pub use openai_transcription_request::{
+    OpenAiTranscriptionRequestError, OpenAiTranscriptionRequestParts, OpenAiTranscriptionResponse,
+    parse_openai_transcription_multipart,
 };
 pub use request_bounds::RequestBoundsError;
 pub use request_budget::{

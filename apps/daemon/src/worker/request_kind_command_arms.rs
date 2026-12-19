@@ -12,6 +12,7 @@ use crate::worker::embeddings_request::EmbeddingsRequestKind;
 use crate::worker::loop_types::{WorkerLoopCommand, WorkerLoopRuntime};
 use crate::worker::request_kind_admission::{RequestKindCommand, admit_request_kind_command};
 use crate::worker::speech_request::SpeechRequestKind;
+use crate::worker::transcription_request::TranscriptionRequestKind;
 
 /// Admits a decisions, embeddings or speech command through its own arm. Any
 /// other command is ignored there, as each arm ignores what it does not own.
@@ -26,6 +27,9 @@ pub(in crate::worker) async fn admit_request_kind_generation_command(
         }
         WorkerLoopCommand::GenerateSpeech { .. } => {
             admit_speech_command(runtime, is_worker_running, routed_command).await;
+        }
+        WorkerLoopCommand::TranscribeAudio { .. } => {
+            admit_transcription_command(runtime, is_worker_running, routed_command).await;
         }
         _ => admit_embeddings_command(runtime, is_worker_running, routed_command).await,
     }
@@ -98,4 +102,27 @@ async fn admit_speech_command(
         result_sender: speech_result_sender,
     };
     admit_request_kind_command(runtime, is_worker_running, speech_command).await;
+}
+
+async fn admit_transcription_command(
+    runtime: &mut WorkerLoopRuntime,
+    is_worker_running: bool,
+    routed_command: WorkerLoopCommand,
+) {
+    let WorkerLoopCommand::TranscribeAudio {
+        active_generation_permit,
+        transcription_command,
+        start_sender,
+        transcription_result_sender,
+    } = routed_command
+    else {
+        return;
+    };
+    let request_command = RequestKindCommand::<TranscriptionRequestKind> {
+        active_generation_permit,
+        work: transcription_command,
+        start_sender,
+        result_sender: transcription_result_sender,
+    };
+    admit_request_kind_command(runtime, is_worker_running, request_command).await;
 }

@@ -47,7 +47,7 @@ fn active_decisions_request_with_room(
         request_id: RequestId::new(ACTIVE_REQUEST_ID),
         terminal_received_at: None,
         execution_deadline: tokio::time::Instant::now(),
-        decisions_result_sender,
+        result_sender: decisions_result_sender,
         terminal_outcome: None,
     };
     (

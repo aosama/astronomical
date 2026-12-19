@@ -124,6 +124,7 @@ pub use serving::decisions_executor::{DecisionsExecutionError, DecisionsOutput};
 pub use serving::embeddings_executor::{EmbeddingsExecutionError, EmbeddingsOutput};
 pub use serving::serving_session_snapshot::{CompletedRequestWork, ServingSessionSnapshot};
 pub use serving::speech_executor::{SpeechExecutionError, SpeechOutput, SpeechTimeouts};
+pub use serving::transcription_executor::{TranscriptionExecutionError, TranscriptionOutput};
 pub use serving::worker_request_executor::{
     ImageGenerationExecutionError, ImageGenerationOutput, ImageGenerationTimeouts,
     WorkerRequestExecutor,
