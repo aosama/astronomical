@@ -1,6 +1,7 @@
 import { ChatMessage } from "./ChatMessage";
 import { ChatRole } from "./ChatRole";
 import { ChatMessageState } from "./ChatMessageState";
+import type { MessageAttachment } from "./MessageAttachment";
 import { ToolStep } from "./ToolStep";
 import { TurnSegmentKind } from "./TurnSegment";
 import { appendTurnText, appendTurnToolCall } from "./TurnTimeline";
@@ -20,23 +21,25 @@ export class ConversationLog {
   public messages: ChatMessage[] = [];
   public assistantMessageID: string | null = null;
 
-  public appendUserTurn(content: string): ChatMessage {
+  public appendUserTurn(content: string, attachments: MessageAttachment[] = []): ChatMessage {
     const userMessage = new ChatMessage({
       id: ConversationLog.newIdentifier(),
       role: ChatRole.USER,
       content,
+      attachments,
     });
     this.messages.push(userMessage);
     return userMessage;
   }
 
   /** Adds a message the user sent while an answer was still coming. */
-  public appendQueuedUserTurn(content: string): ChatMessage {
+  public appendQueuedUserTurn(content: string, attachments: MessageAttachment[] = []): ChatMessage {
     const queuedMessage = new ChatMessage({
       id: ConversationLog.newIdentifier(),
       role: ChatRole.USER,
       content,
       state: ChatMessageState.QUEUED,
+      attachments,
     });
     this.messages.push(queuedMessage);
     return queuedMessage;

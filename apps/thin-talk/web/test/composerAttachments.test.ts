@@ -1,0 +1,163 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  classifyAttachmentFile,
+  computeDownscaledDimensions,
+  MAX_ATTACHMENT_IMAGE_DIMENSION_PX,
+  prepareImageAttachment,
+  sanitizeAttachmentWorkFolderPath,
+} from "../src/ImageAttachmentScaler";
+import { waitFor } from "./support/dom";
+import { bootJourney, waitUntilReady } from "./support/journey";
+
+const TINY_PNG_BYTES = Uint8Array.from(
+  atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="),
+  (character) => character.charCodeAt(0),
+);
+
+function makeTestFile(name: string, type: string, content: Uint8Array | string): File {
+  return new File([content], name, { type });
+}
+
+test("should_classify_supported_and_unsupported_files_and_downscale_large_images", async () => {
+  // Positive: image and text/code files pass.
+  assert.deepEqual(classifyAttachmentFile({ name: "photo.png", type: "image/png", size: 2048 }), { ok: true, kind: "image" });
+  assert.deepEqual(classifyAttachmentFile({ name: "notes.md", type: "text/markdown", size: 512 }), { ok: true, kind: "file" });
+  assert.deepEqual(classifyAttachmentFile({ name: "script.py", type: "", size: 120 }), { ok: true, kind: "file" });
+
+  // Negative: unsupported binary types and oversized files are refused with a clear reason.
+  const zipCheck = classifyAttachmentFile({ name: "archive.zip", type: "application/zip", size: 1024 });
+  assert.equal(zipCheck.ok, false);
+  assert.match(zipCheck.ok ? "" : zipCheck.reason, /isn't a supported attachment type/);
+
+  const hugeImage = classifyAttachmentFile({ name: "raw.png", type: "image/png", size: 12 * 1024 * 1024 });
+  assert.equal(hugeImage.ok, false);
+  assert.match(hugeImage.ok ? "" : hugeImage.reason, /larger than 10 MB/);
+
+  const hugeText = classifyAttachmentFile({ name: "dump.log", type: "text/plain", size: 800 * 1024 });
+  assert.equal(hugeText.ok, false);
+  assert.match(hugeText.ok ? "" : hugeText.reason, /larger than 512 KB/);
+
+  // Edge: path traversal is stripped from work-folder attachment names.
+  assert.equal(sanitizeAttachmentWorkFolderPath("../../etc/passwd.txt"), "attachments/passwd.txt");
+
+  // Edge: large images are downscaled proportionally while small images stay unchanged.
+  assert.deepEqual(computeDownscaledDimensions(4000, 2000), {
+    width: MAX_ATTACHMENT_IMAGE_DIMENSION_PX,
+    height: Math.round(MAX_ATTACHMENT_IMAGE_DIMENSION_PX / 2),
+    wasScaled: true,
+  });
+  assert.deepEqual(computeDownscaledDimensions(800, 600), { width: 800, height: 600, wasScaled: false });
+
+  // Edge: prepareImageAttachment downscales via injected decoder when dimensions exceed the cap.
+  let drawnSize: { width: number; height: number; mimeType: string } | null = null;
+  const prepared = await prepareImageAttachment(makeTestFile("huge.png", "image/png", TINY_PNG_BYTES), async () => ({
+    width: 3136,
+    height: 1568,
+    drawToDataURL: (width, height, mimeType) => {
+      drawnSize = { width, height, mimeType };
+      return "data:image/jpeg;base64,AA==";
+    },
+  }));
+  assert.equal(prepared.kind, "image");
+  assert.deepEqual(drawnSize, { width: 1568, height: 784, mimeType: "image/jpeg" });
+  if (prepared.kind === "image") {
+    assert.equal(prepared.mimeType, "image/jpeg");
+    assert.equal(prepared.base64, "AA==");
+  }
+});
+
+test("should_refuse_image_on_text_only_model_switch_to_vision_send_image_url_and_reload", async () => {
+  const textModel = {
+    id: "text-only-model",
+    input_modalities: ["text"],
+    supported_endpoints: ["/v1/chat/completions"],
+    supports_tool_calls: true,
+  };
+  const visionModel = {
+    id: "vision-model",
+    input_modalities: ["text", "image"],
+    supported_endpoints: ["/v1/chat/completions"],
+    supports_tool_calls: true,
+  };
+  const journey = bootJourney(undefined, { models: [textModel, visionModel] });
+  await waitUntilReady();
+
+  // Negative: attaching an image while text-only model is selected is refused up front with a Switch button.
+  const fileInput = document.querySelector<HTMLInputElement>('[data-testid="composer-file-input"]')!;
+  const pngFile = makeTestFile("diagram.png", "image/png", TINY_PNG_BYTES);
+  Object.defineProperty(fileInput, "files", { value: [pngFile], configurable: true });
+  fileInput.dispatchEvent(new window.Event("change", { bubbles: true }));
+
+  await waitFor(() => document.querySelector('[data-testid="attachment-switch-vision"]') !== null, "vision switch button");
+  assert.equal(document.querySelectorAll('[data-testid="composer-attachment-chip"]').length, 0);
+  assert.match(document.querySelector('[data-testid="attachment-notice"]')?.textContent ?? "", /doesn't support images/);
+
+  // Positive: clicking Switch selects vision-model and automatically attaches the deferred image.
+  document.querySelector<HTMLButtonElement>('[data-testid="attachment-switch-vision"]')?.click();
+  await waitFor(() => document.querySelectorAll('[data-testid="composer-attachment-chip"]').length === 1, "image chip attached after switch");
+
+  // Send with attached image and verify the request body carries an inline image_url part.
+  const composerField = document.querySelector<HTMLTextAreaElement>("#composer-input")!;
+  composerField.value = "What is in this image?";
+  composerField.dispatchEvent(new window.Event("input", { bubbles: true }));
+  document.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')?.click();
+
+  await waitFor(() => document.querySelectorAll("#transcript article.message").length === 2, "turn with image finished");
+  const chatRequest = journey.daemon.requests.find((request) => request.url.endsWith("/v1/chat/completions"));
+  assert.ok(chatRequest?.body);
+  const decodedBody = JSON.parse(chatRequest.body) as { messages: Array<{ role: string; content: unknown }> };
+  const userMessageInRequest = decodedBody.messages.find((message) => message.role === "user");
+  assert.ok(Array.isArray(userMessageInRequest?.content), "vision request carries multipart content array");
+  const contentParts = userMessageInRequest.content as Array<{ type: string; image_url?: { url: string } }>;
+  assert.ok(contentParts.some((part) => part.type === "image_url" && part.image_url?.url.startsWith("data:image/png;base64,")));
+
+  // Transcript shows the attachment strip, and reloading the session preserves it.
+  assert.equal(document.querySelectorAll('[data-testid="attachment-strip"] img').length, 1);
+  bootJourney(journey, { models: [textModel, visionModel] });
+  await waitUntilReady();
+  await waitFor(() => document.querySelectorAll('[data-testid="attachment-strip"] img').length === 1, "reloaded image attachment");
+});
+
+test("should_write_non_image_files_to_work_folder_and_refuse_unsupported_files", async () => {
+  const journey = bootJourney();
+  await waitUntilReady();
+
+  // Negative: unsupported file via drop shows a clear refusal notice.
+  const mainPane = document.getElementById("main")!;
+  const unsupportedDrop = new window.Event("drop", { bubbles: true, cancelable: true }) as Event & {
+    dataTransfer: { files: File[]; types: string[] };
+  };
+  unsupportedDrop.dataTransfer = { files: [makeTestFile("app.dmg", "application/octet-stream", "bin")], types: ["Files"] };
+  mainPane.dispatchEvent(unsupportedDrop);
+  await waitFor(() => document.querySelector('[data-testid="attachment-notice"]')?.hidden === false, "unsupported notice");
+  assert.match(document.querySelector('[data-testid="attachment-notice"]')?.textContent ?? "", /isn't a supported attachment type/);
+
+  // Positive: pasting a text file attaches a removable chip, writes to work folder on send, and passes path context to the model.
+  const composerField = document.querySelector<HTMLTextAreaElement>("#composer-input")!;
+  const pasteEvent = new window.Event("paste", { bubbles: true, cancelable: true }) as Event & {
+    clipboardData: { files: File[] };
+  };
+  pasteEvent.clipboardData = {
+    files: [
+      makeTestFile("notes.md", "text/markdown", "# Sprint notes\nShip attachments."),
+      makeTestFile("notes.md", "text/markdown", "# Second notes"),
+    ],
+  };
+  composerField.dispatchEvent(pasteEvent);
+
+  await waitFor(() => document.querySelectorAll('[data-testid="composer-attachment-chip"]').length === 2, "two file chips attached");
+  composerField.value = "Summarize the notes";
+  composerField.dispatchEvent(new window.Event("input", { bubbles: true }));
+  document.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')?.click();
+
+  await waitFor(() => document.querySelectorAll("#transcript article.message").length === 2, "turn with file finished");
+  const writePaths = journey.host.receivedRequests
+    .filter((request) => request.op === "useWorkFolderTool" && (request.payload as Record<string, unknown>)?.["toolName"] === "write")
+    .map((request) => ((request.payload as Record<string, unknown>)["arguments"] as Record<string, unknown>)["path"]);
+  assert.deepEqual(writePaths, ["attachments/notes.md", "attachments/notes-2.md"]);
+  const chatRequest = journey.daemon.requests.find((request) => request.url.endsWith("/v1/chat/completions"));
+  assert.match(chatRequest?.body ?? "", /attachments\/notes\.md/);
+  assert.match(document.querySelector('[data-testid="attachment-strip"]')?.textContent ?? "", /notes\.md/);
+  assert.equal(document.querySelector('[data-testid="attachment-badge"]')?.textContent, "2 files");
+});

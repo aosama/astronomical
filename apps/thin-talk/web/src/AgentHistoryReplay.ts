@@ -4,7 +4,31 @@ import type { ImageForModel } from "./ConversationTool";
 import { ChatMessage } from "./ChatMessage";
 import { ChatRole } from "./ChatRole";
 import { emptyAssistantMessage } from "./DaemonModelDescription";
+import { formatFileAttachmentPromptContext } from "./MessageAttachment";
 import { ToolStep, ToolStepState, UNFINISHED_TOOL_CALL_RESULT } from "./ToolStep";
+
+/** Builds Pi user-message content combining typed text, work-folder file
+ * references, and any recalled attached images. */
+export function userMessageContentForModel(
+  userMessage: ChatMessage,
+  recalledImagesByName: ReadonlyMap<string, ImageForModel>,
+): string | (TextContent | ImageContent)[] {
+  const fileContext = formatFileAttachmentPromptContext(userMessage.attachments);
+  const fullText = [userMessage.content, fileContext].filter((part) => part.length > 0).join("\n\n");
+  const attachedImages: ImageContent[] = [];
+  for (const attachment of userMessage.attachments) {
+    if (attachment.kind === "image" && attachment.storedImageName !== null) {
+      const recalled = recalledImagesByName.get(attachment.storedImageName);
+      if (recalled !== undefined) {
+        attachedImages.push({ type: "image", data: recalled.base64, mimeType: recalled.mimeType });
+      }
+    }
+  }
+  if (attachedImages.length === 0) {
+    return fullText;
+  }
+  return fullText.length > 0 ? [{ type: "text", text: fullText }, ...attachedImages] : attachedImages;
+}
 
 /**
  * Turns the saved conversation back into Pi's transcript for the next turn.
@@ -27,7 +51,11 @@ export function agentHistory(
   const history: AgentMessage[] = [];
   for (const earlierMessage of earlierMessages) {
     if (earlierMessage.role === ChatRole.USER) {
-      history.push({ role: "user", content: earlierMessage.content, timestamp: Date.now() });
+      history.push({
+        role: "user",
+        content: userMessageContentForModel(earlierMessage, recalledImagesByName),
+        timestamp: Date.now(),
+      });
       continue;
     }
     if (replaysToolSteps && earlierMessage.toolSteps.length > 0) {

@@ -1,5 +1,6 @@
 import { ComposerState } from "./ComposerState";
 import { ComposerAction } from "./ComposerAction";
+import { ComposerAttachments } from "./ComposerAttachments";
 import { ModelPanelView } from "./ModelPanelView";
 
 /** Who the field's hint names while an answer streams, when Astro is hidden.
@@ -23,6 +24,7 @@ export class ComposerView {
   private readonly stopButton: HTMLButtonElement;
   private readonly retryButton: HTMLButtonElement;
   private readonly modelPanel: ModelPanelView;
+  private readonly attachments: ComposerAttachments | null;
   /** The hint shown in the empty field while no answer is streaming: the
    * markup's wording, or what setIdlePlaceholder asked for (Astro's). */
   private idlePlaceholder: string;
@@ -74,6 +76,18 @@ export class ComposerView {
     this.bannerMessage = init.bannerMessage;
     this.bannerNextAction = init.bannerNextAction;
     this.onAction = init.onAction;
+    const composerElement = init.field.closest<HTMLElement>("#composer");
+    this.attachments =
+      composerElement !== null
+        ? new ComposerAttachments({
+            composerElement,
+            field: init.field,
+            dropTarget: document.getElementById("main") ?? composerElement,
+            onChange: () => this.refreshControls(),
+            onSelectModel: (modelID) => this.onAction(new ComposerAction({ kind: "selectModel", detail: modelID })),
+            onOpenModelsPage: () => this.onAction(new ComposerAction({ kind: "openModelsPage" })),
+          })
+        : null;
 
     this.field.addEventListener("keydown", (event) => {
       if (
@@ -123,6 +137,7 @@ export class ComposerView {
       this.banner.hidden = true;
     }
     this.modelPanel.render(state);
+    this.attachments?.syncState(state);
     this.refreshControls();
   }
 
@@ -132,10 +147,17 @@ export class ComposerView {
 
   // MARK: - Send rules
 
-  /** A message can be sent while an answer is still coming; it is queued
-   * and answered next. */
+  /** A message can be sent while an answer is still coming (text-only queued);
+   * with attachments, it requires an idle ready turn and no vision-blocked image. */
   private canSend(): boolean {
-    return this.state.isReady && this.draft().length > 0;
+    if (!this.state.isReady) {
+      return false;
+    }
+    const hasAttachments = this.attachments?.hasAny === true;
+    if (hasAttachments) {
+      return !this.state.isStreaming && this.attachments?.hasBlockedImage !== true;
+    }
+    return this.draft().length > 0;
   }
 
   /** Changes what the empty field says when idle: Astro's home asks for "Ask
@@ -193,8 +215,9 @@ export class ComposerView {
       return;
     }
     const ask = this.draft();
+    const attachments = this.attachments?.takeAll() ?? [];
     this.field.value = "";
     this.refreshControls();
-    this.onAction(new ComposerAction({ kind: "send", detail: ask }));
+    this.onAction(new ComposerAction({ kind: "send", detail: ask, attachments }));
   }
 }

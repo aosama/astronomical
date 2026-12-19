@@ -23,6 +23,8 @@ import type { CanvasDocument } from "./documents/CanvasDocument";
 import type { DocumentStore } from "./documents/DocumentStore";
 import type { VoiceChoice } from "./speech/VoiceChoice";
 import { collectGeneratedImageNames } from "./ConversationBranches";
+import { persistPendingAttachments } from "./MessageAttachment";
+import type { MessageAttachment, PendingComposerAttachment } from "./MessageAttachment";
 
 /** Extra time before a stall is reported once tools finish: the next model
  * request may first reload the chat model, which an image tool swaps out, and
@@ -163,12 +165,22 @@ export class ChatController {
 
   // MARK: - Sending
 
-  /** Sends a message. While an answer is still coming, the message is
-   * queued instead: the running turn takes it when it can, and anything it
-   * did not take is sent as soon as the turn is over. */
-  public send(draft: string): void {
+  /** Sends a message (with optional image/file attachments). While an answer
+   * is still coming, plain text messages are queued instead; messages with
+   * attachments persist their files before starting the turn. */
+  public send(draft: string, pendingAttachments: readonly PendingComposerAttachment[] = []): void {
     const trimmed = draft.trim();
-    if (trimmed.length === 0 || !this.catalog.selectedModelID || this.loadPhase !== "ready") {
+    if ((trimmed.length === 0 && pendingAttachments.length === 0) || !this.catalog.selectedModelID || this.loadPhase !== "ready") {
+      return;
+    }
+    if (pendingAttachments.length > 0) {
+      if (this.isStreaming) {
+        return;
+      }
+      if (pendingAttachments.some((attachment) => attachment.kind === "image") && this.catalog.selectedModel()?.supportsVision !== true) {
+        return;
+      }
+      void this.persistAndSendWithAttachments(trimmed, pendingAttachments);
       return;
     }
     if (this.isStreaming) {
@@ -178,8 +190,32 @@ export class ChatController {
       this.publish();
       return;
     }
+    this.sendPersistedUserTurn(trimmed, []);
+  }
+
+  private async persistAndSendWithAttachments(
+    trimmed: string,
+    pendingAttachments: readonly PendingComposerAttachment[],
+  ): Promise<void> {
+    const conversationID = this.store.activeSessionID() ?? "";
+    try {
+      const persistedAttachments = await persistPendingAttachments(pendingAttachments, this.bridge, conversationID);
+      if (this.isStreaming || !this.catalog.selectedModelID || this.loadPhase !== "ready") {
+        return;
+      }
+      this.sendPersistedUserTurn(trimmed, persistedAttachments);
+    } catch (error) {
+      this.failure = new ChatFailure(
+        ChatFailureKind.UNKNOWN,
+        error instanceof Error ? error.message : "Could not save attachment.",
+      );
+      this.publish();
+    }
+  }
+
+  private sendPersistedUserTurn(trimmed: string, attachments: MessageAttachment[]): void {
     this.failure = null;
-    this.log.appendUserTurn(trimmed);
+    this.log.appendUserTurn(trimmed, attachments);
     this.beginStreaming();
   }
 

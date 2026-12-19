@@ -1,0 +1,186 @@
+/* Composer attachment chips, inline vision-switch notice, and drop overlay. */
+
+.composer__attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 12px 2px;
+}
+
+.composer__attachments[hidden] {
+  display: none;
+}
+
+.composer__attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 240px;
+  padding: 5px 8px 5px 6px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--fill);
+  color: var(--ink);
+  font-size: 14.5px;
+}
+
+.composer__attachment-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+}
+
+.composer__attachment-file-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.composer__attachment-file-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.composer__attachment-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer__attachment-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.composer__attachment-remove:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.composer__attachment-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 10px 0;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--fill);
+  color: var(--ink-2);
+  font-size: 14.5px;
+}
+
+.composer__attachment-notice[hidden] {
+  display: none;
+}
+
+.composer__attachment-notice-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.composer__attachment-notice-action {
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: var(--accent);
+  color: var(--accent-ink, #fff);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.composer__attachment-notice-action:hover {
+  filter: brightness(1.06);
+}
+
+.composer__attachment-notice-dismiss {
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.composer__attachment-notice-dismiss:hover {
+  color: var(--ink);
+}
+
+#main {
+  position: relative;
+}
+
+.composer__drop-overlay {
+  position: absolute;
+  inset: 14px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 20px;
+  border: 2px dashed var(--accent);
+  background: color-mix(in srgb, var(--ground) 86%, transparent);
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 500;
+  pointer-events: none;
+}
+
+.composer__drop-overlay[hidden] {
+  display: none;
+}
+
+.attachment-strip:has(.attachment-strip__item--file) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  padding-bottom: 12px;
+}
+
+.attachment-strip:has(.attachment-strip__item--file) .attachment-strip__item img {
+  width: 112px;
+  height: 112px;
+}
+
+.attachment-strip__item--file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  color: var(--ink);
+  font-size: 15px;
+  border: 1px solid var(--line);
+}
+
+.attachment-strip__item--file svg {
+  width: 16px;
+  height: 16px;
+  color: var(--ink-2);
+  flex-shrink: 0;
+}

@@ -90,6 +90,7 @@ export function buildChatSurfaceState(inputs: ChatSurfaceSnapshotInputs): ChatSu
       markdown: message.content,
       reasoning: message.reasoning,
       state,
+      attachments: message.attachments.map((attachment) => attachment.toTranscriptAttachment()),
       toolSteps: message.toolSteps,
       segments: message.segments,
       alternateCount,

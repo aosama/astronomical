@@ -335,9 +335,11 @@ export class Renderer {
       return "";
     }
     const items = attachments.map((attachment) => this.attachmentItemHtml(attachment)).join("");
+    const imageCount = attachments.filter((attachment) => this.trust.isAllowedImageSource(attachment.assetURL)).length;
+    const badgeUnit = imageCount === attachments.length ? "images" : imageCount === 0 ? "files" : "attachments";
     const badge =
       attachments.length > 1
-        ? `<span class="attachment-strip__badge" data-testid="attachment-badge">${attachments.length} images</span>`
+        ? `<span class="attachment-strip__badge" data-testid="attachment-badge">${attachments.length} ${badgeUnit}</span>`
         : "";
     return `<div class="attachment-strip" data-testid="attachment-strip">${items}${badge}</div>`;
   }
@@ -349,7 +351,12 @@ export class Renderer {
   private attachmentItemHtml(attachment: TranscriptAttachment): string {
     const label = this.trust.escapeHtml(attachment.label || "attachment");
     if (!this.trust.isAllowedImageSource(attachment.assetURL)) {
-      return `<span class="attachment-strip__item" title="${label}">${label}</span>`;
+      return (
+        `<span class="attachment-strip__item attachment-strip__item--file" title="${label}">` +
+        `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6zM14 3v5h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>` +
+        `<span>${label}</span>` +
+        `</span>`
+      );
     }
     return (
       `<span class="attachment-strip__item" title="${label}">` +

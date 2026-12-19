@@ -1,0 +1,398 @@
+import type { ChatModel } from "./ChatModel";
+import type { ComposerState } from "./ComposerState";
+import {
+  classifyAttachmentFile,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  prepareImageAttachment,
+  prepareTextFileAttachment,
+} from "./ImageAttachmentScaler";
+import type { PendingComposerAttachment } from "./MessageAttachment";
+
+const ICON_PAPERCLIP = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.4 11.1l-9.2 9.2a5.5 5.5 0 0 1-7.8-7.8l9.2-9.2a3.7 3.7 0 0 1 5.2 5.2l-9.2 9.2a1.8 1.8 0 0 1-2.6-2.6l8.5-8.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const ICON_FILE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6zM14 3v5h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+export interface ComposerAttachmentsHost {
+  readonly composerElement: HTMLElement;
+  readonly field: HTMLTextAreaElement;
+  readonly dropTarget: HTMLElement;
+  readonly onChange: () => void;
+  readonly onSelectModel: (modelID: string) => void;
+  readonly onOpenModelsPage: () => void;
+}
+
+/**
+ * Owns pending composer attachments: the paperclip button, drag-and-drop onto
+ * the chat window, clipboard image/file paste, removable chips above the input,
+ * and up-front vision-model checks with one-click switching.
+ */
+export class ComposerAttachments {
+  private readonly host: ComposerAttachmentsHost;
+  private readonly attachButton: HTMLButtonElement;
+  private readonly fileInput: HTMLInputElement;
+  private readonly chipsBar: HTMLElement;
+  private readonly noticeBar: HTMLElement;
+  private readonly dropOverlay: HTMLElement;
+  private pending: PendingComposerAttachment[] = [];
+  private deferredImageFiles: File[] = [];
+  private noticeMessage: string | null = null;
+  private noticeOfferVisionSwitch = false;
+  private latestState: ComposerState | null = null;
+  private dragDepth = 0;
+
+  public constructor(host: ComposerAttachmentsHost) {
+    this.host = host;
+    this.attachButton = this.mountAttachButton();
+    this.fileInput = this.mountFileInput();
+    this.noticeBar = this.mountNoticeBar();
+    this.chipsBar = this.mountChipsBar();
+    this.dropOverlay = this.mountDropOverlay();
+    this.wireEvents();
+  }
+
+  public get items(): readonly PendingComposerAttachment[] {
+    return this.pending;
+  }
+
+  public get hasAny(): boolean {
+    return this.pending.length > 0;
+  }
+
+  /** True when the user attached an image and then switched to a text-only model. */
+  public get hasBlockedImage(): boolean {
+    return this.pending.some((item) => item.kind === "image") && !this.selectedModelAcceptsImages();
+  }
+
+  public syncState(state: ComposerState): void {
+    this.latestState = state;
+    this.attachButton.disabled = !state.acceptsInput || state.isStreaming;
+    if (this.hasBlockedImage) {
+      this.showVisionNotice(this.selectedModelName());
+    } else if (this.noticeOfferVisionSwitch && this.selectedModelAcceptsImages()) {
+      const queuedImages = this.deferredImageFiles;
+      this.clearNotice();
+      if (queuedImages.length > 0) {
+        void this.addFiles(queuedImages);
+      }
+    }
+    this.renderNotice();
+  }
+
+  /** Takes and clears all pending attachments when the user sends a message. */
+  public takeAll(): PendingComposerAttachment[] {
+    const taken = this.pending;
+    this.pending = [];
+    this.clearNotice();
+    this.renderChips();
+    return taken;
+  }
+
+  /** Adds picked, dropped, or pasted files with type, size, and vision checks. */
+  public async addFiles(files: readonly File[]): Promise<void> {
+    if (files.length === 0) {
+      return;
+    }
+    this.clearNotice();
+    const blockedImages: File[] = [];
+    for (const file of files) {
+      if (this.pending.length >= MAX_ATTACHMENTS_PER_MESSAGE) {
+        this.noticeMessage = `You can attach up to ${MAX_ATTACHMENTS_PER_MESSAGE} items per message.`;
+        break;
+      }
+      const classification = classifyAttachmentFile(file);
+      if (!classification.ok) {
+        this.noticeMessage = classification.reason;
+        continue;
+      }
+      if (classification.kind === "image") {
+        if (!this.selectedModelAcceptsImages()) {
+          blockedImages.push(file);
+          continue;
+        }
+        try {
+          this.pending.push(await prepareImageAttachment(file));
+        } catch (error) {
+          this.noticeMessage = error instanceof Error ? error.message : `Could not attach “${file.name}”.`;
+        }
+      } else {
+        try {
+          const preparedFile = await prepareTextFileAttachment(file);
+          this.pending.push(this.deduplicateWorkFolderPath(preparedFile));
+        } catch {
+          this.noticeMessage = `Could not read “${file.name}”.`;
+        }
+      }
+    }
+    if (blockedImages.length > 0) {
+      this.deferredImageFiles = blockedImages;
+      this.showVisionNotice(this.selectedModelName());
+    }
+    this.renderChips();
+    this.renderNotice();
+    this.host.onChange();
+  }
+
+  private deduplicateWorkFolderPath(attachment: PendingComposerAttachment): PendingComposerAttachment {
+    if (attachment.kind !== "file") {
+      return attachment;
+    }
+    const usedPaths = new Set(
+      this.pending.filter((item) => item.kind === "file").map((item) => item.workFolderPath),
+    );
+    if (!usedPaths.has(attachment.workFolderPath)) {
+      return attachment;
+    }
+    const dotIndex = attachment.workFolderPath.lastIndexOf(".");
+    const base = dotIndex > "attachments/".length ? attachment.workFolderPath.slice(0, dotIndex) : attachment.workFolderPath;
+    const ext = dotIndex > "attachments/".length ? attachment.workFolderPath.slice(dotIndex) : "";
+    let suffix = 2;
+    while (usedPaths.has(`${base}-${suffix}${ext}`)) {
+      suffix += 1;
+    }
+    return { ...attachment, workFolderPath: `${base}-${suffix}${ext}` };
+  }
+
+  private selectedModelAcceptsImages(): boolean {
+    const state = this.latestState;
+    if (state === null || state.selectedModelID === null) {
+      return false;
+    }
+    return state.models.find((model) => model.id === state.selectedModelID)?.supportsVision === true;
+  }
+
+  private selectedModelName(): string {
+    return this.latestState?.selectedModelID ?? "This model";
+  }
+
+  private firstVisionModel(): ChatModel | null {
+    return this.latestState?.models.find((model) => model.supportsVision) ?? null;
+  }
+
+  private showVisionNotice(modelName: string): void {
+    this.noticeOfferVisionSwitch = true;
+    this.noticeMessage =
+      this.firstVisionModel() !== null
+        ? `${modelName} doesn't support images.`
+        : "None of your installed chat models support images yet.";
+  }
+
+  private clearNotice(): void {
+    this.noticeMessage = null;
+    this.noticeOfferVisionSwitch = false;
+    this.deferredImageFiles = [];
+  }
+
+  private mountAttachButton(): HTMLButtonElement {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.id = "composer-attach";
+    button.dataset.testid = "composer-attach";
+    button.className = "composer__icon composer__attach";
+    button.title = "Attach image or file";
+    button.setAttribute("aria-label", "Attach image or file");
+    button.innerHTML = ICON_PAPERCLIP;
+    const leftGroup = this.host.composerElement.querySelector(".composer__actions > .composer__group");
+    leftGroup?.prepend(button);
+    return button;
+  }
+
+  private mountFileInput(): HTMLInputElement {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.id = "composer-file-input";
+    input.dataset.testid = "composer-file-input";
+    input.multiple = true;
+    input.hidden = true;
+    this.host.composerElement.appendChild(input);
+    return input;
+  }
+
+  private mountNoticeBar(): HTMLElement {
+    const bar = document.createElement("div");
+    bar.id = "composer-attachment-notice";
+    bar.dataset.testid = "attachment-notice";
+    bar.className = "composer__attachment-notice";
+    bar.setAttribute("role", "status");
+    bar.hidden = true;
+    this.host.composerElement.insertBefore(bar, this.host.field);
+    return bar;
+  }
+
+  private mountChipsBar(): HTMLElement {
+    const bar = document.createElement("div");
+    bar.id = "composer-attachments";
+    bar.dataset.testid = "composer-attachments";
+    bar.className = "composer__attachments";
+    bar.hidden = true;
+    this.host.composerElement.insertBefore(bar, this.host.field);
+    return bar;
+  }
+
+  private mountDropOverlay(): HTMLElement {
+    const overlay = document.createElement("div");
+    overlay.className = "composer__drop-overlay";
+    overlay.dataset.testid = "composer-drop-overlay";
+    overlay.textContent = "Drop images or text files to attach";
+    overlay.hidden = true;
+    this.host.dropTarget.appendChild(overlay);
+    return overlay;
+  }
+
+  private wireEvents(): void {
+    this.attachButton.addEventListener("click", () => {
+      if (!this.attachButton.disabled) {
+        this.fileInput.value = "";
+        this.fileInput.click();
+      }
+    });
+    this.fileInput.addEventListener("change", () => {
+      const pickedFiles = this.fileInput.files ? [...this.fileInput.files] : [];
+      this.fileInput.value = "";
+      void this.addFiles(pickedFiles);
+    });
+    this.host.field.addEventListener("paste", (event) => {
+      if (this.attachButton.disabled) {
+        return;
+      }
+      const pastedFiles = event.clipboardData?.files ? [...event.clipboardData.files] : [];
+      if (pastedFiles.length === 0) {
+        return;
+      }
+      event.preventDefault();
+      void this.addFiles(pastedFiles);
+    });
+    this.wireDragAndDrop();
+  }
+
+  private wireDragAndDrop(): void {
+    const target = this.host.dropTarget;
+    target.addEventListener("dragenter", (event) => {
+      if (this.attachButton.disabled || !ComposerAttachments.hasDraggedFiles(event)) {
+        return;
+      }
+      event.preventDefault();
+      this.dragDepth += 1;
+      this.dropOverlay.hidden = false;
+    });
+    target.addEventListener("dragover", (event) => {
+      if (this.attachButton.disabled || !ComposerAttachments.hasDraggedFiles(event)) {
+        return;
+      }
+      event.preventDefault();
+      if (event.dataTransfer) {
+        event.dataTransfer.dropEffect = "copy";
+      }
+    });
+    target.addEventListener("dragleave", () => {
+      if (this.dragDepth > 0) {
+        this.dragDepth -= 1;
+      }
+      if (this.dragDepth === 0) {
+        this.dropOverlay.hidden = true;
+      }
+    });
+    target.addEventListener("drop", (event) => {
+      this.dragDepth = 0;
+      this.dropOverlay.hidden = true;
+      if (this.attachButton.disabled) {
+        return;
+      }
+      const droppedFiles = event.dataTransfer?.files ? [...event.dataTransfer.files] : [];
+      if (droppedFiles.length === 0) {
+        return;
+      }
+      event.preventDefault();
+      void this.addFiles(droppedFiles);
+    });
+  }
+
+  private static hasDraggedFiles(event: DragEvent): boolean {
+    const types = event.dataTransfer?.types;
+    return types != null && [...types].includes("Files");
+  }
+
+  private renderChips(): void {
+    this.chipsBar.textContent = "";
+    this.chipsBar.hidden = this.pending.length === 0;
+    for (const attachment of this.pending) {
+      const chip = document.createElement("div");
+      chip.className = `composer__attachment-chip composer__attachment-chip--${attachment.kind}`;
+      chip.dataset.testid = "composer-attachment-chip";
+      if (attachment.kind === "image") {
+        const thumb = document.createElement("img");
+        thumb.className = "composer__attachment-thumb";
+        thumb.src = attachment.previewDataURL;
+        thumb.alt = attachment.label;
+        chip.appendChild(thumb);
+      } else {
+        const icon = document.createElement("span");
+        icon.className = "composer__attachment-file-icon";
+        icon.innerHTML = ICON_FILE;
+        chip.appendChild(icon);
+      }
+      const label = document.createElement("span");
+      label.className = "composer__attachment-label";
+      label.textContent = attachment.label;
+      label.title = attachment.label;
+      const removeButton = document.createElement("button");
+      removeButton.type = "button";
+      removeButton.className = "composer__attachment-remove";
+      removeButton.dataset.testid = "attachment-remove";
+      removeButton.setAttribute("aria-label", `Remove ${attachment.label}`);
+      removeButton.textContent = "×";
+      removeButton.addEventListener("click", () => this.removeAttachment(attachment.id));
+      chip.append(label, removeButton);
+      this.chipsBar.appendChild(chip);
+    }
+  }
+
+  private removeAttachment(attachmentID: string): void {
+    this.pending = this.pending.filter((item) => item.id !== attachmentID);
+    if (!this.hasBlockedImage && this.noticeOfferVisionSwitch) {
+      this.clearNotice();
+    }
+    this.renderChips();
+    this.renderNotice();
+    this.host.onChange();
+  }
+
+  private renderNotice(): void {
+    this.noticeBar.textContent = "";
+    if (this.noticeMessage === null) {
+      this.noticeBar.hidden = true;
+      return;
+    }
+    this.noticeBar.hidden = false;
+    const textSpan = document.createElement("span");
+    textSpan.className = "composer__attachment-notice-text";
+    textSpan.textContent = this.noticeMessage;
+    this.noticeBar.appendChild(textSpan);
+
+    if (this.noticeOfferVisionSwitch) {
+      const visionModel = this.firstVisionModel();
+      const actionButton = document.createElement("button");
+      actionButton.type = "button";
+      actionButton.className = "composer__attachment-notice-action";
+      if (visionModel !== null) {
+        actionButton.dataset.testid = "attachment-switch-vision";
+        actionButton.textContent = `Switch to ${visionModel.id}`;
+        actionButton.addEventListener("click", () => this.host.onSelectModel(visionModel.id));
+      } else {
+        actionButton.dataset.testid = "attachment-open-models";
+        actionButton.textContent = "Get a vision model…";
+        actionButton.addEventListener("click", () => this.host.onOpenModelsPage());
+      }
+      this.noticeBar.appendChild(actionButton);
+    }
+
+    const dismissButton = document.createElement("button");
+    dismissButton.type = "button";
+    dismissButton.className = "composer__attachment-notice-dismiss";
+    dismissButton.setAttribute("aria-label", "Dismiss notice");
+    dismissButton.textContent = "×";
+    dismissButton.addEventListener("click", () => {
+      this.clearNotice();
+      this.renderNotice();
+    });
+    this.noticeBar.appendChild(dismissButton);
+  }
+}

@@ -3,6 +3,7 @@ import { ChatRole } from "./ChatRole";
 import { ChatMessageState } from "./ChatMessageState";
 import { ToolStep } from "./ToolStep";
 import { TurnSegment } from "./TurnSegment";
+import { MessageAttachment } from "./MessageAttachment";
 import { dominantSkill } from "./ConversationSkill";
 import { CanvasDocument } from "./documents/CanvasDocument";
 
@@ -14,8 +15,9 @@ import { CanvasDocument } from "./documents/CanvasDocument";
  * happened); earlier files have none and draw in the old order. Version 5 adds
  * optional `alternates` and `activeAlternateIndex` on regenerated or edited
  * messages; earlier files have none and load unchanged, and older builds still
- * read the active top-level `messages`. */
-export const SESSION_SCHEMA_VERSION = 5;
+ * read the active top-level `messages`. Version 6 adds optional `attachments`
+ * (images and work-folder files) on user messages. */
+export const SESSION_SCHEMA_VERSION = 6;
 
 /** Bounds nested alternate-branch recursion when reading a saved file so a
  * malformed or hostile document cannot exhaust the call stack. */
@@ -64,7 +66,11 @@ export class SessionDocument {
   public static persistableMessages(messages: readonly ChatMessage[]): ChatMessage[] {
     const persistable: ChatMessage[] = [];
     messages.forEach((message) => {
-      const hasContent = message.content.length > 0 || message.reasoning.length > 0 || message.toolSteps.length > 0;
+      const hasContent =
+        message.content.length > 0 ||
+        message.reasoning.length > 0 ||
+        message.toolSteps.length > 0 ||
+        message.attachments.length > 0;
       if (message.state === ChatMessageState.STREAMING) {
         if (!hasContent) {
           return;
@@ -80,6 +86,7 @@ export class SessionDocument {
             segments: message.segments,
             alternates: message.alternates,
             activeAlternateIndex: message.activeAlternateIndex,
+            attachments: message.attachments,
           }),
         );
         return;
@@ -138,6 +145,9 @@ export class SessionDocument {
         branch.map((branchMessage) => SessionDocument.messageToPlain(branchMessage, depth + 1)),
       );
       plainMessage["activeAlternateIndex"] = message.activeAlternateIndex;
+    }
+    if (message.attachments.length > 0) {
+      plainMessage["attachments"] = message.attachments.map((attachment) => attachment.toPlain());
     }
     return plainMessage;
   }
@@ -200,7 +210,30 @@ export class SessionDocument {
       record["activeAlternateIndex"],
       depth,
     );
-    return new ChatMessage({ id, role, content, reasoning, state, toolSteps, segments, alternates, activeAlternateIndex });
+    const attachments = SessionDocument.attachmentsFromPlain(record["attachments"]);
+    return new ChatMessage({
+      id,
+      role,
+      content,
+      reasoning,
+      state,
+      toolSteps,
+      segments,
+      alternates,
+      activeAlternateIndex,
+      attachments,
+    });
+  }
+
+  /** User attachments saved on a message; absent before version 6. Damaged
+   * entries are dropped individually so the rest of the chat still opens. */
+  private static attachmentsFromPlain(rawAttachments: unknown): MessageAttachment[] {
+    if (!Array.isArray(rawAttachments)) {
+      return [];
+    }
+    return rawAttachments
+      .map((rawAttachment) => MessageAttachment.fromPlain(rawAttachment))
+      .filter((attachment): attachment is MessageAttachment => attachment !== null);
   }
 
   /** Saved sibling branches rooted at one message; absent before version 5.
