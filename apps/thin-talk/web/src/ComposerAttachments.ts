@@ -6,6 +6,7 @@ import {
   prepareImageAttachment,
   prepareTextFileAttachment,
   readFileAsBase64,
+  sanitizeAttachmentWorkFolderPath,
 } from "./ImageAttachmentScaler";
 import { MAX_INLINE_ATTACHMENT_CHARACTERS } from "./MessageAttachment";
 import type { PendingComposerAttachment } from "./MessageAttachment";
@@ -122,7 +123,9 @@ export class ComposerAttachments {
       return false;
     }
     this.clearNotice();
-    this.pending.push(this.deduplicateWorkFolderPath(attachment));
+    const addedAttachment = this.deduplicateWorkFolderPath(attachment);
+    this.pending.push(addedAttachment);
+    this.warnIfLargeFileNeedsTools(addedAttachment);
     this.renderChips();
     this.renderNotice();
     this.host.onChange();
@@ -152,10 +155,14 @@ export class ComposerAttachments {
       } else if (classification.kind === "document") {
         const documentAttachment = await this.prepareDocumentAttachment(file);
         if (documentAttachment !== null) {
-          this.pending.push(documentAttachment);
+          const addedAttachment = this.deduplicateWorkFolderPath(documentAttachment);
+          this.pending.push(addedAttachment);
+          this.warnIfLargeFileNeedsTools(addedAttachment);
         }
       } else {
-        this.pending.push(this.deduplicateWorkFolderPath(await prepareTextFileAttachment(file)));
+        const textAttachment = this.deduplicateWorkFolderPath(await prepareTextFileAttachment(file));
+        this.pending.push(textAttachment);
+        this.warnIfLargeFileNeedsTools(textAttachment);
       }
     } catch (error) {
       this.noticeMessage = error instanceof Error && classification.kind === "image" ? error.message : `Could not read “${file.name}”.`;
@@ -178,15 +185,36 @@ export class ComposerAttachments {
       this.noticeMessage = extractionAnswer["reason"] ?? `“${file.name}” has no readable text.`;
       return null;
     }
+    // Small/medium documents travel completely inline without cluttering the
+    // work folder; longer documents also save their full extracted text as a
+    // .txt copy in the work folder so the model can read 100% of the document.
+    const exceedsInlineBudget = extractedText.length > MAX_INLINE_ATTACHMENT_CHARACTERS;
     return {
       id: crypto.randomUUID(),
       kind: "file",
       label: file.name,
-      workFolderPath: null,
-      textContent: extractedText.slice(0, MAX_INLINE_ATTACHMENT_CHARACTERS),
+      workFolderPath: exceedsInlineBudget ? sanitizeAttachmentWorkFolderPath(`${file.name}.txt`) : null,
+      textContent: extractedText,
       byteCount: file.size,
-      isTextTruncated: extractedText.length > MAX_INLINE_ATTACHMENT_CHARACTERS,
+      isTextTruncated: exceedsInlineBudget,
     };
+  }
+
+  /** Tells the person honestly when a long file won't fit in a single prompt
+   * and Tools are off or unavailable, so they know how to let Astro read all of it. */
+  private warnIfLargeFileNeedsTools(attachment: PendingComposerAttachment): void {
+    if (attachment.kind !== "file") {
+      return;
+    }
+    const isLongFile = attachment.isTextTruncated === true || attachment.textContent.length > MAX_INLINE_ATTACHMENT_CHARACTERS;
+    if (!isLongFile || this.latestState === null) {
+      return;
+    }
+    if (!this.latestState.toolsAvailable) {
+      this.noticeMessage = `“${attachment.label}” is too long for one message — choose a model with Tools so Astro can read all of it.`;
+    } else if (!this.latestState.toolsEnabled) {
+      this.noticeMessage = `“${attachment.label}” is too long for one message — turn Tools on in the model menu so Astro can read all of it.`;
+    }
   }
 
   private deduplicateWorkFolderPath(attachment: PendingComposerAttachment): PendingComposerAttachment {

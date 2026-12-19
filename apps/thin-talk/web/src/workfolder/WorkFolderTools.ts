@@ -8,6 +8,9 @@ import { workFolderToolOutput } from "./WorkFolderToolOutput";
 /** A tool that asks may wait for the person as long as they take, and a
  * command may then run for minutes; this bounds a call nobody answers. */
 const WORK_FOLDER_TOOL_TIMEOUT_MILLISECONDS = 20 * 60_000;
+/** Must exceed WorkFolderFileTools.maximumReturnedBytes (60 KB) plus
+ * continuation footer overhead so ToolLimits never strips the offset note. */
+const READ_TOOL_MAX_RESULT_CHARACTERS = 64 * 1024;
 
 /** What the model is told about one work folder tool. */
 interface WorkFolderToolDefinition {
@@ -32,7 +35,7 @@ const WORK_FOLDER_TOOL_DEFINITIONS: readonly WorkFolderToolDefinition[] = [
     name: "read",
     label: "Reading a file",
     description:
-      "Read a file inside the work folder (or one handed over via choose_file). Supports text files, images (jpg, png), PDF and Word documents (.docx, .doc, .rtf, .odt). PDF and Word documents come back as plain text: use this tool for them, never unzip them or install a library. Output is truncated to 2000 lines or 15KB; use offset/limit to continue.",
+      "Read a file inside the work folder (or one handed over via choose_file or attached by the user). Supports text files, images (jpg, png), PDF and Word documents (.docx, .doc, .rtf, .odt). PDF and Word documents come back as plain text: use this tool for them, never unzip them or install a library. Output is paged at 4000 lines or 60KB; whenever lines remain, keep calling read with the returned offset until you reach the final line before summarizing.",
     parameters: {
       type: "object",
       properties: {
@@ -149,6 +152,8 @@ const WORK_FOLDER_TOOL_DEFINITIONS: readonly WorkFolderToolDefinition[] = [
 
 /** The name that tells a turn it has the work folder tools. */
 export const COMMAND_TOOL_NAME = "bash";
+/** The name of the file-reading tool. */
+export const READ_FILE_TOOL_NAME = "read";
 
 /**
  * One work folder tool. It hands the model's arguments to the host and
@@ -162,6 +167,7 @@ class WorkFolderTool implements ConversationTool {
   public readonly description: string;
   public readonly parameters: ToolParametersSchema;
   public readonly timeoutMilliseconds = WORK_FOLDER_TOOL_TIMEOUT_MILLISECONDS;
+  public readonly maxResultCharacters: number | undefined;
   /** Every work folder tool runs on its own, never beside another: two
    * edits of one file in parallel each read the original and the later
    * write lost the earlier change, and any of them may ask on a sheet. */
@@ -174,6 +180,7 @@ class WorkFolderTool implements ConversationTool {
     this.label = definition.label;
     this.description = definition.description;
     this.parameters = definition.parameters;
+    this.maxResultCharacters = definition.name === READ_FILE_TOOL_NAME ? READ_TOOL_MAX_RESULT_CHARACTERS : undefined;
     this.bridge = bridge;
     this.imageDescriber = imageDescriber;
   }

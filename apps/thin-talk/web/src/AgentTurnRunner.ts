@@ -23,6 +23,7 @@ import { DaemonStreamFunction } from "./DaemonStreamFunction";
 import { type ConversationRole, type TurnSetup, roleFor } from "./roles/ConversationRole";
 import { MAXIMUM_TOOL_ROUNDS_PER_TURN, TOOL_ROUND_LIMIT_REASON } from "./ToolLimits";
 import { ToolStepTracker } from "./ToolStepTracker";
+import { READ_FILE_TOOL_NAME } from "./workfolder/WorkFolderTools";
 
 /** How long a turn may go without any streamed activity before the
  * conversation reports a stall. A turn that is still thinking emits reasoning
@@ -127,6 +128,7 @@ export class AgentTurnRunner implements ChatStreamer {
     if (request.signal.aborted) {
       return;
     }
+    const offersFileTools = offeredTools.some((offeredTool) => offeredTool.name === READ_FILE_TOOL_NAME);
     const agent = this.turnAgent(turnSetup, offeredTools, streamFunction, turnProgress, recalledImagesByName);
     const stopListening = agent.subscribe((event) => AgentTurnRunner.forwardEvent(event, request, turnProgress));
     this.activeTurn = { agent, progress: turnProgress };
@@ -136,7 +138,7 @@ export class AgentTurnRunner implements ChatStreamer {
     };
     request.signal.addEventListener("abort", stopTurn);
     try {
-      const promptContent = userMessageContentForModel(latestQuestion, recalledImagesByName);
+      const promptContent = userMessageContentForModel(latestQuestion, recalledImagesByName, offersFileTools);
       if (typeof promptContent === "string") {
         await agent.prompt(promptContent);
       } else {
@@ -214,12 +216,19 @@ export class AgentTurnRunner implements ChatStreamer {
     const systemPrompt = turnSetup.toolsSwitchApplies
       ? assembleSystemInstructions(baseSystemPrompt, request.globalInstructions ?? "", request.conversationInstructions ?? "")
       : baseSystemPrompt;
+    const offersFileTools = offeredTools.some((offeredTool) => offeredTool.name === READ_FILE_TOOL_NAME);
     return new Agent({
       initialState: {
         systemPrompt,
         model,
-        tools: offeredTools.map((offeredTool) => agentTool(offeredTool, { conversationID: request.conversationID, modelID: request.modelID })),
-        messages: agentHistory(request.messages.slice(0, -1), model, offeredTools.length > 0, recalledImagesByName),
+        tools: offeredTools.map((offeredTool) =>
+          agentTool(offeredTool, {
+            conversationID: request.conversationID,
+            modelID: request.modelID,
+            contextWindowTokens: request.contextWindowTokens,
+          }),
+        ),
+        messages: agentHistory(request.messages.slice(0, -1), model, offeredTools.length > 0, recalledImagesByName, offersFileTools),
       },
       streamFn: streamFunction.stream.bind(streamFunction),
       transformContext: AgentTurnRunner.contextTrimmer(request.contextWindowTokens),

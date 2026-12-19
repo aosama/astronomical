@@ -40,6 +40,8 @@ export interface ToolCallContext {
   readonly conversationID: string | null;
   /** The chat model answering the turn. */
   readonly modelID: string;
+  /** The selected model's context window in tokens, when the daemon reports it. */
+  readonly contextWindowTokens?: number | null;
 }
 
 /**
@@ -59,6 +61,10 @@ export interface ConversationTool {
   /** How long one call may run; the shared default applies when absent. A
    * tool that waits on the daemon (image generation) needs longer. */
   readonly timeoutMilliseconds?: number;
+  /** Maximum characters of text this tool's result may return before shared
+   * capping kicks in. Paginated reading tools (files, transcripts, web pages)
+   * set this above their own page size so continuation footers are never cut. */
+  readonly maxResultCharacters?: number;
   /** Set for a tool that asks the user something (an approval sheet, an open
    * panel). The loop then runs such calls one after another, never two
    * sheets at once. */

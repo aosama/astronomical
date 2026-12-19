@@ -49,6 +49,7 @@ test("should_offer_the_seven_tools_by_the_names_models_already_know_and_the_file
   assert.ok(tools.some((tool) => tool.name === COMMAND_TOOL_NAME));
   // Every one runs on its own, so two edits of one file cannot race.
   assert.equal(tools.every((tool) => tool.needsUserAttention === true), true);
+  assert.equal(tools.find((tool) => tool.name === "read")?.maxResultCharacters, 64 * 1024);
 });
 
 test("should_hand_the_models_arguments_to_the_host_and_return_its_text", async () => {
@@ -101,6 +102,7 @@ test("should_tell_astro_about_the_work_folder_only_when_the_turn_has_its_tools",
   assert.match(withWorkFolder, /has a work folder on this Mac.*read, write and edit files/s);
   assert.match(withWorkFolder, /strictly sandboxed.*choose_file.*read-only/s);
   assert.match(withWorkFolder, /Protected locations.*blocked by design/s);
+  assert.match(withWorkFolder, /INCOMPLETE.*keep calling read.*before summarizing/s);
   assert.doesNotMatch(astroInstructions(["get_current_time", "bash"]), /You cannot run code/);
   assert.match(astroInstructions(["get_current_time"]), /You cannot run code/);
   assert.doesNotMatch(astroInstructions([]), /Your only tools/);

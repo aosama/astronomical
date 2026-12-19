@@ -6,7 +6,8 @@ export type MessageAttachmentKind = "image" | "file";
 
 /** Largest share of one attached file's text placed directly in the prompt.
  * About 12k tokens: enough for a typical paper, report or chapter, while
- * leaving room in the context of the small local models people run. */
+ * leaving room in the context of the small local models people run. Larger
+ * files remain 100% readable via the `read` tool from their saved path. */
 export const MAX_INLINE_ATTACHMENT_CHARACTERS = 48_000;
 
 /** One unsent attachment waiting in the composer before the user clicks Send. */
@@ -25,19 +26,80 @@ export type PendingComposerAttachment =
       readonly kind: "file";
       readonly label: string;
       /** Where the full text is copied in the work folder, or null when the
-       * file is only read (a handed-over file or an extracted document). */
+       * file is already complete inline or readable via `handedOverPath`. */
       readonly workFolderPath: string | null;
+      /** Host-shortened path of a file handed over via the open panel (already
+       * authorized for read-only access in `WorkFolderStore`). */
+      readonly handedOverPath?: string | null;
       readonly textContent: string;
       readonly byteCount: number;
       /** True when `textContent` already holds only the start of the file. */
       readonly isTextTruncated?: boolean;
+      /** Line count present in `textContent` when truncated, so `read` resumes
+       * at `inlineLineCount + 1` without skipping or duplicating lines. */
+      readonly inlineLineCount?: number | null;
+      /** Total lines in the complete file when known. */
+      readonly totalLineCount?: number | null;
     };
+
+/** Line-aligned slice of a file's text for inline prompt embedding. */
+export interface InlineTextSlice {
+  readonly inlineText: string;
+  readonly inlineLineCount: number;
+  readonly totalLineCount: number;
+  readonly totalCharacterCount: number;
+  readonly isTruncated: boolean;
+}
+
+/** Slices `fullText` to fit within `maxCharacters`, snapping backward to a
+ * newline boundary when one exists so inline excerpts never cut mid-line and
+ * the next `read(offset=...)` line number is exact. */
+export function sliceInlineTextAtLineBoundary(
+  fullText: string,
+  maxCharacters: number = MAX_INLINE_ATTACHMENT_CHARACTERS,
+): InlineTextSlice {
+  const totalLineCount = countLines(fullText);
+  if (fullText.length <= maxCharacters) {
+    return {
+      inlineText: fullText,
+      inlineLineCount: totalLineCount,
+      totalLineCount,
+      totalCharacterCount: fullText.length,
+      isTruncated: false,
+    };
+  }
+  const candidate = fullText.slice(0, maxCharacters);
+  const lastNewlineIndex = candidate.lastIndexOf("\n");
+  const minimumBoundaryIndex = Math.floor(maxCharacters * 0.5);
+  const inlineText = lastNewlineIndex >= minimumBoundaryIndex ? candidate.slice(0, lastNewlineIndex) : candidate;
+  return {
+    inlineText,
+    inlineLineCount: countLines(inlineText),
+    totalLineCount,
+    totalCharacterCount: fullText.length,
+    isTruncated: true,
+  };
+}
+
+function countLines(text: string): number {
+  if (text.length === 0) {
+    return 0;
+  }
+  let lineCount = 1;
+  for (let charIndex = 0; charIndex < text.length; charIndex += 1) {
+    if (text.charCodeAt(charIndex) === 10) {
+      lineCount += 1;
+    }
+  }
+  return lineCount;
+}
 
 /**
  * One persisted user attachment saved on a ChatMessage.
  * Images point to a host-managed UUID file in GeneratedImageStore. Files carry
  * their text inline (so every model can answer about them without a tool
- * call) and, when the work folder could take a copy, its relative path too.
+ * call) and, for long files, a readable path (`workFolderPath` or
+ * `handedOverPath`) plus line counts so the model can read 100% of the file.
  */
 export class MessageAttachment {
   public readonly id: string;
@@ -46,8 +108,12 @@ export class MessageAttachment {
   public readonly storedImageName: string | null;
   public readonly mimeType: string | null;
   public readonly workFolderPath: string | null;
+  public readonly handedOverPath: string | null;
   public readonly inlineText: string | null;
   public readonly isInlineTextTruncated: boolean;
+  public readonly inlineLineCount: number | null;
+  public readonly totalLineCount: number | null;
+  public readonly totalCharacterCount: number | null;
 
   public constructor(init: {
     id: string;
@@ -56,8 +122,12 @@ export class MessageAttachment {
     storedImageName?: string | null;
     mimeType?: string | null;
     workFolderPath?: string | null;
+    handedOverPath?: string | null;
     inlineText?: string | null;
     isInlineTextTruncated?: boolean;
+    inlineLineCount?: number | null;
+    totalLineCount?: number | null;
+    totalCharacterCount?: number | null;
   }) {
     this.id = init.id;
     this.kind = init.kind;
@@ -65,8 +135,12 @@ export class MessageAttachment {
     this.storedImageName = init.storedImageName ?? null;
     this.mimeType = init.mimeType ?? null;
     this.workFolderPath = init.workFolderPath ?? null;
+    this.handedOverPath = init.handedOverPath ?? null;
     this.inlineText = init.inlineText ?? null;
     this.isInlineTextTruncated = init.isInlineTextTruncated === true;
+    this.inlineLineCount = positiveIntegerOrNull(init.inlineLineCount);
+    this.totalLineCount = positiveIntegerOrNull(init.totalLineCount);
+    this.totalCharacterCount = positiveIntegerOrNull(init.totalCharacterCount);
   }
 
   public toPlain(): Record<string, unknown> {
@@ -84,10 +158,22 @@ export class MessageAttachment {
     if (this.workFolderPath !== null) {
       plain["workFolderPath"] = this.workFolderPath;
     }
+    if (this.handedOverPath !== null) {
+      plain["handedOverPath"] = this.handedOverPath;
+    }
     if (this.inlineText !== null) {
       plain["inlineText"] = this.inlineText;
       if (this.isInlineTextTruncated) {
         plain["inlineTextTruncated"] = true;
+      }
+      if (this.inlineLineCount !== null) {
+        plain["inlineLineCount"] = this.inlineLineCount;
+      }
+      if (this.totalLineCount !== null) {
+        plain["totalLineCount"] = this.totalLineCount;
+      }
+      if (this.totalCharacterCount !== null) {
+        plain["totalCharacterCount"] = this.totalCharacterCount;
       }
     }
     return plain;
@@ -130,27 +216,42 @@ export class MessageAttachment {
    * work-folder path; one with neither could not be shown to a model. */
   private static fileFromPlain(id: string, label: string, record: Record<string, unknown>): MessageAttachment | null {
     const rawPath = typeof record["workFolderPath"] === "string" ? record["workFolderPath"] : "";
-    const isSafePath = rawPath.length > 0 && !rawPath.includes("..") && !rawPath.startsWith("/");
+    const isSafeWorkFolderPath = rawPath.length > 0 && !rawPath.includes("..") && !rawPath.startsWith("/");
+    const rawHandedOverPath = typeof record["handedOverPath"] === "string" ? record["handedOverPath"] : "";
+    const isSafeHandedOverPath = rawHandedOverPath.length > 0 && !rawHandedOverPath.includes("..") && !/[\r\n\0]/.test(rawHandedOverPath);
     const inlineText = typeof record["inlineText"] === "string" && record["inlineText"].length > 0 ? record["inlineText"] : null;
-    if (!isSafePath && inlineText === null) {
+    if (!isSafeWorkFolderPath && inlineText === null) {
       return null;
     }
     return new MessageAttachment({
       id,
       kind: "file",
       label,
-      workFolderPath: isSafePath ? rawPath : null,
+      workFolderPath: isSafeWorkFolderPath ? rawPath : null,
+      handedOverPath: isSafeHandedOverPath ? rawHandedOverPath : null,
       inlineText: inlineText === null ? null : inlineText.slice(0, MAX_INLINE_ATTACHMENT_CHARACTERS),
       isInlineTextTruncated: inlineText !== null && (record["inlineTextTruncated"] === true || inlineText.length > MAX_INLINE_ATTACHMENT_CHARACTERS),
+      inlineLineCount: positiveIntegerOrNull(record["inlineLineCount"]),
+      totalLineCount: positiveIntegerOrNull(record["totalLineCount"]),
+      totalCharacterCount: positiveIntegerOrNull(record["totalCharacterCount"]),
     });
   }
+}
+
+function positiveIntegerOrNull(candidate: unknown): number | null {
+  return typeof candidate === "number" && Number.isInteger(candidate) && candidate > 0 ? candidate : null;
 }
 
 /** Formats attached files for the model's prompt: each file's text inside a
  * named block, so the model answers from the words themselves instead of
  * having to decide to call a tool (which small models often refuse to do).
- * Files saved before inline text existed fall back to a work-folder reference. */
-export function formatFileAttachmentPromptContext(attachments: readonly MessageAttachment[]): string {
+ * For truncated files, gives the exact readable path, line progress, and
+ * continuation offset so the model reads 100% of the file before summarizing. */
+export function formatFileAttachmentPromptContext(
+  attachments: readonly MessageAttachment[],
+  options: { offersFileTools?: boolean } = {},
+): string {
+  const offersFileTools = options.offersFileTools !== false;
   const fileBlocks: string[] = [];
   const referenceOnlyPaths: string[] = [];
   for (const attachment of attachments) {
@@ -158,7 +259,7 @@ export function formatFileAttachmentPromptContext(attachments: readonly MessageA
       continue;
     }
     if (attachment.inlineText !== null) {
-      fileBlocks.push(inlineFileBlock(attachment));
+      fileBlocks.push(inlineFileBlock(attachment, offersFileTools));
     } else if (attachment.workFolderPath !== null) {
       referenceOnlyPaths.push(attachment.workFolderPath);
     }
@@ -170,14 +271,39 @@ export function formatFileAttachmentPromptContext(attachments: readonly MessageA
   return fileBlocks.join("\n\n");
 }
 
-function inlineFileBlock(attachment: MessageAttachment): string {
+function inlineFileBlock(attachment: MessageAttachment, offersFileTools: boolean): string {
   const safeName = attachment.label.replace(/["<>\n\r]/g, "_");
-  const truncationNote = attachment.isInlineTextTruncated
-    ? attachment.workFolderPath !== null
-      ? `\n[Only the beginning of this file is shown. The full file is at ${attachment.workFolderPath} in the work folder.]`
-      : "\n[Only the beginning of this file is shown.]"
-    : "";
+  const truncationNote = attachment.isInlineTextTruncated ? incompleteFileNotice(attachment, offersFileTools) : "";
   return `<attached_file name="${safeName}">\n${attachment.inlineText ?? ""}${truncationNote}\n</attached_file>`;
+}
+
+function incompleteFileNotice(attachment: MessageAttachment, offersFileTools: boolean): string {
+  const readablePath = attachment.workFolderPath ?? attachment.handedOverPath;
+  const shownLines = attachment.inlineLineCount;
+  const totalLines = attachment.totalLineCount;
+  const hasLineRange = shownLines !== null && totalLines !== null && totalLines > shownLines;
+  const progressPhrase = hasLineRange
+    ? `Only lines 1-${shownLines} of ${totalLines} (${Math.max(1, Math.min(99, Math.round((shownLines / totalLines) * 100)))}%) are shown above — ${totalLines - shownLines} lines remain unread.`
+    : "Only the beginning of this file is shown above; the rest of the file has not been read yet.";
+
+  if (offersFileTools && readablePath !== null) {
+    const nextOffset = hasLineRange ? shownLines + 1 : 1;
+    const endTarget = hasLineRange ? `line ${totalLines}` : "the end of the file";
+    return (
+      `\n\n[INCOMPLETE FILE: ${progressPhrase} The complete file is readable at "${readablePath}". ` +
+      `You MUST call read(path="${readablePath}", offset=${nextOffset}) and keep calling read with each returned offset until you reach ${endTarget} BEFORE summarizing, analyzing, or answering as if you read the whole file. Do NOT summarize only this excerpt.]`
+    );
+  }
+  if (!offersFileTools) {
+    return (
+      `\n\n[INCOMPLETE FILE: ${progressPhrase} File tools are currently turned off in this turn, so you cannot read the rest. ` +
+      `Be upfront that you only received this opening excerpt and ask the person to turn Tools on so you can read the complete file.]`
+    );
+  }
+  return (
+    `\n\n[INCOMPLETE FILE: ${progressPhrase} No full copy path is available for this attachment. ` +
+    `Be upfront that you only received this opening excerpt and do not claim to have read the whole file.]`
+  );
 }
 
 /** Persists unsent composer attachments: images into GeneratedImageStore, and
@@ -221,12 +347,20 @@ async function persistFileAttachment(
       .catch(() => ({}) as Record<string, string>);
     savedWorkFolderPath = writeAnswer["outcome"] === "done" ? attachment.workFolderPath : null;
   }
+  const sliced = sliceInlineTextAtLineBoundary(attachment.textContent, MAX_INLINE_ATTACHMENT_CHARACTERS);
+  const isTruncated = attachment.isTextTruncated === true || sliced.isTruncated;
+  const inlineLineCount = sliced.isTruncated ? sliced.inlineLineCount : (attachment.inlineLineCount ?? sliced.inlineLineCount);
+  const totalLineCount = attachment.totalLineCount ?? sliced.totalLineCount;
   return new MessageAttachment({
     id: attachment.id,
     kind: "file",
     label: attachment.label,
     workFolderPath: savedWorkFolderPath,
-    inlineText: attachment.textContent.slice(0, MAX_INLINE_ATTACHMENT_CHARACTERS),
-    isInlineTextTruncated: attachment.isTextTruncated === true || attachment.textContent.length > MAX_INLINE_ATTACHMENT_CHARACTERS,
+    handedOverPath: attachment.handedOverPath ?? null,
+    inlineText: sliced.inlineText,
+    isInlineTextTruncated: isTruncated,
+    inlineLineCount: isTruncated ? inlineLineCount : null,
+    totalLineCount: isTruncated ? totalLineCount : null,
+    totalCharacterCount: sliced.isTruncated ? sliced.totalCharacterCount : null,
   });
 }

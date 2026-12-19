@@ -83,3 +83,20 @@ test("should_use_a_tools_own_timeout_when_it_sets_one", async () => {
   const tooSlow: ConversationTool = { ...slowButAllowed, timeoutMilliseconds: 10 };
   await assert.rejects(executeWithinLimits(tooSlow, {}, new AbortController().signal), /took too long/);
 });
+
+test("should_respect_a_tools_own_result_character_limit_when_it_sets_one", async () => {
+  const longTranscript = `${"a".repeat(30_000)}\n[INCOMPLETE TRANSCRIPT: offset_characters=30000]`;
+  const transcriptTool: ConversationTool = {
+    ...scriptedTool(async () => longTranscript),
+    maxResultCharacters: 140_000,
+  };
+  const kept = await executeWithinLimits(transcriptTool, {}, new AbortController().signal);
+  assert.equal(kept.text, longTranscript, "a paginated tool's continuation footer is never stripped at 16 KB");
+
+  const tightTool: ConversationTool = {
+    ...scriptedTool(async () => "x".repeat(500)),
+    maxResultCharacters: 200,
+  };
+  const cut = await executeWithinLimits(tightTool, {}, new AbortController().signal);
+  assert.match(cut.text, /result cut: 300 more characters not shown/);
+});

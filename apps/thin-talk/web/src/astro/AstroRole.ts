@@ -2,7 +2,7 @@ import type { ChatStreamRequest } from "../ChatStreamer";
 import type { ToolCatalog } from "../ToolCatalog";
 import type { ConversationRole, TurnSetup } from "../roles/ConversationRole";
 import { RULES_FOR_USING_TOOLS, introduction } from "../roles/SharedInstructions";
-import { COMMAND_TOOL_NAME } from "../workfolder/WorkFolderTools";
+import { COMMAND_TOOL_NAME, READ_FILE_TOOL_NAME } from "../workfolder/WorkFolderTools";
 import { CREATE_DOCUMENT_TOOL_NAME, DELETE_DOCUMENT_TOOL_NAME, READ_DOCUMENT_TOOL_NAME } from "../documents/DocumentTools";
 import { INSPECT_CANVAS_TOOL_NAME, INSPECT_PRINT_PREVIEW_TOOL_NAME } from "../documents/DocumentInspectionTools";
 import { BROWSER_OPEN_TOOL_NAME } from "../browser/BrowserTools";
@@ -38,9 +38,13 @@ const DOCUMENT_INSPECTION_GUIDANCE =
 const SIDE_BROWSER_GUIDANCE =
   `You can open and navigate public http:// and https:// web pages visually in the side browser pane using ${BROWSER_OPEN_TOOL_NAME} and the other browser_* tools (the person can stop you from the browser bar at any time).`;
 
+/** Guidance appended whenever the conversation offers the file-reading tool. */
+const COMPLETE_FILE_READING_GUIDANCE =
+  `When an attached file or a ${READ_FILE_TOOL_NAME} result is marked INCOMPLETE (showing only part of its lines), you MUST keep calling ${READ_FILE_TOOL_NAME} with the given path and next offset until you reach the final line before summarizing, analyzing, or answering. Never summarize only an opening excerpt or claim you read parts you did not read.`;
+
 /** Guidance appended whenever the conversation offers the YouTube transcript tool. */
 const YOUTUBE_TRANSCRIPT_GUIDANCE =
-  `When asked to read, summarize, or analyze a YouTube video, call ${YOUTUBE_TRANSCRIPT_TOOL_NAME} directly instead of opening YouTube in the browser or calling fetch. If the transcript is truncated, call it again with offset_characters until you have read the whole transcript before summarizing.`;
+  `When asked to read, summarize, or analyze a YouTube video, call ${YOUTUBE_TRANSCRIPT_TOOL_NAME} directly instead of opening YouTube in the browser or calling fetch. Check the returned Status header: if Status is INCOMPLETE, you MUST keep calling ${YOUTUBE_TRANSCRIPT_TOOL_NAME} with the returned offset_characters until Status is COMPLETE (100% read) before summarizing or answering. Never summarize a partial transcript.`;
 
 /** What Astro is told, given the tools this turn offers. Kept short
  * because it is read again with every message. */
@@ -51,6 +55,9 @@ export function astroInstructions(offeredToolNames: readonly string[]): string {
   }
   const abilities = offeredToolNames.includes(COMMAND_TOOL_NAME) ? ABILITIES_WITH_A_WORK_FOLDER : ABILITIES_WITHOUT_A_WORK_FOLDER;
   const sections = [opening, abilities];
+  if (offeredToolNames.includes(READ_FILE_TOOL_NAME)) {
+    sections.push(COMPLETE_FILE_READING_GUIDANCE);
+  }
   if (offeredToolNames.includes(CREATE_DOCUMENT_TOOL_NAME)) {
     sections.push(DOCUMENT_CANVAS_GUIDANCE);
   }

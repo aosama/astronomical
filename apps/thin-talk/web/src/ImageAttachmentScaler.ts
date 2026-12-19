@@ -6,7 +6,7 @@ export const MAX_ATTACHMENT_IMAGE_DIMENSION_PX = 1568;
 /** Maximum raw input image size accepted from the picker, drop, or clipboard. */
 export const MAX_ATTACHMENT_IMAGE_BYTES = 10 * 1024 * 1024;
 /** Maximum size for a text/code file copied into the conversation work folder. */
-export const MAX_ATTACHMENT_TEXT_FILE_BYTES = 512 * 1024;
+export const MAX_ATTACHMENT_TEXT_FILE_BYTES = 10 * 1024 * 1024;
 /** Maximum size for a PDF or Word file whose words the host extracts; the
  * same ceiling the host's own reader keeps. */
 export const MAX_ATTACHMENT_DOCUMENT_BYTES = 20 * 1024 * 1024;
@@ -88,7 +88,7 @@ export function classifyAttachmentFile(file: { name: string; type: string; size:
     SUPPORTED_TEXT_EXTENSIONS.has(extension);
   if (isText) {
     if (file.size > MAX_ATTACHMENT_TEXT_FILE_BYTES) {
-      return { ok: false, reason: `“${file.name}” is larger than 512 KB.` };
+      return { ok: false, reason: `“${file.name}” is larger than 10 MB.` };
     }
     return { ok: true, kind: "file" };
   }

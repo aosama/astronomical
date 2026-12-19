@@ -20,7 +20,7 @@ test("should_page_through_the_hosts_read_and_strip_its_continue_notes", async ()
   const calls: ReadCall[] = [];
   const bridge = bridgeAnsweringReads(
     [
-      { outcome: "done", text: "Page one words\n\n[Showing lines 1-200 of 400. Use offset=201 to continue.]" },
+      { outcome: "done", text: "Page one words\n\n[Showing lines 1-200 of 400 (50%). 200 lines remain — call read with offset=201 to continue until line 400.]" },
       { outcome: "done", text: "Page two words" },
     ],
     calls,
@@ -28,7 +28,14 @@ test("should_page_through_the_hosts_read_and_strip_its_continue_notes", async ()
 
   const content = await readHandedOverFile(bridge, "conversation", "~/Downloads/paper.pdf");
 
-  assert.deepEqual(content, { kind: "text", fileName: "paper.pdf", text: "Page one words\nPage two words", isTruncated: false });
+  assert.deepEqual(content, {
+    kind: "text",
+    fileName: "paper.pdf",
+    text: "Page one words\nPage two words",
+    isTruncated: false,
+    inlineLineCount: 2,
+    totalLineCount: 400,
+  });
   assert.deepEqual(calls, [{ path: "~/Downloads/paper.pdf" }, { path: "~/Downloads/paper.pdf", offset: 201 }]);
 });
 
@@ -43,15 +50,23 @@ test("should_stop_at_the_inline_cap_and_mark_the_text_truncated", async () => {
   if (content.kind === "text") {
     assert.equal(content.text.length, MAX_INLINE_ATTACHMENT_CHARACTERS);
     assert.equal(content.isTruncated, true);
+    assert.equal(content.totalLineCount, 99);
   }
 
   // Edge: one enormous line is cut by the host; the note goes, the cut is reported.
   const longLine = await readHandedOverFile(
-    bridgeAnsweringReads([{ outcome: "done", text: "minified\n\n[Line 1 is longer than 15 KB; this is its beginning. Use bash to see the rest of it.]" }]),
+    bridgeAnsweringReads([{ outcome: "done", text: "minified\n\n[Line 1 is longer than 60 KB; this is its beginning. Use bash to see the rest of it.]" }]),
     "conversation",
     "~/bundle.js",
   );
-  assert.deepEqual(longLine, { kind: "text", fileName: "bundle.js", text: "minified", isTruncated: true });
+  assert.deepEqual(longLine, {
+    kind: "text",
+    fileName: "bundle.js",
+    text: "minified",
+    isTruncated: true,
+    inlineLineCount: 1,
+    totalLineCount: null,
+  });
 });
 
 test("should_return_a_picture_as_image_bytes_and_report_failures_and_empty_text", async () => {
