@@ -35,6 +35,8 @@ export type PendingComposerAttachment =
       readonly byteCount: number;
       /** True when `textContent` already holds only the start of the file. */
       readonly isTextTruncated?: boolean;
+      /** True when truncation cut mid-line so continuation reads resume on the cut line. */
+      readonly didCutMidLine?: boolean;
       /** Line count present in `textContent` when truncated, so `read` resumes
        * at `inlineLineCount + 1` without skipping or duplicating lines. */
       readonly inlineLineCount?: number | null;
@@ -49,6 +51,9 @@ export interface InlineTextSlice {
   readonly totalLineCount: number;
   readonly totalCharacterCount: number;
   readonly isTruncated: boolean;
+  /** True only when a long line forced cutting mid-line so continuation reads
+   * must resume at `inlineLineCount` rather than skipping to `inlineLineCount + 1`. */
+  readonly didCutMidLine?: boolean;
 }
 
 /** Slices `fullText` to fit within `maxCharacters`, snapping backward to a
@@ -71,22 +76,29 @@ export function sliceInlineTextAtLineBoundary(
   const candidate = fullText.slice(0, maxCharacters);
   const lastNewlineIndex = candidate.lastIndexOf("\n");
   const minimumBoundaryIndex = Math.floor(maxCharacters * 0.5);
-  const inlineText = lastNewlineIndex >= minimumBoundaryIndex ? candidate.slice(0, lastNewlineIndex) : candidate;
-  return {
+  const snappedToNewline = lastNewlineIndex >= minimumBoundaryIndex;
+  const inlineText = snappedToNewline ? candidate.slice(0, lastNewlineIndex) : candidate;
+  const baseSlice: InlineTextSlice = {
     inlineText,
     inlineLineCount: countLines(inlineText),
     totalLineCount,
     totalCharacterCount: fullText.length,
     isTruncated: true,
   };
+  return snappedToNewline ? baseSlice : { ...baseSlice, didCutMidLine: true };
 }
 
 function countLines(text: string): number {
   if (text.length === 0) {
     return 0;
   }
+  // Ignore a single trailing newline so `"a\nb\n"` counts as 2 lines rather than 3.
+  const endIndex = text.charCodeAt(text.length - 1) === 10 ? text.length - 1 : text.length;
+  if (endIndex === 0) {
+    return 1;
+  }
   let lineCount = 1;
-  for (let charIndex = 0; charIndex < text.length; charIndex += 1) {
+  for (let charIndex = 0; charIndex < endIndex; charIndex += 1) {
     if (text.charCodeAt(charIndex) === 10) {
       lineCount += 1;
     }
@@ -111,6 +123,7 @@ export class MessageAttachment {
   public readonly handedOverPath: string | null;
   public readonly inlineText: string | null;
   public readonly isInlineTextTruncated: boolean;
+  public readonly isInlineCutMidLine: boolean;
   public readonly inlineLineCount: number | null;
   public readonly totalLineCount: number | null;
   public readonly totalCharacterCount: number | null;
@@ -125,6 +138,7 @@ export class MessageAttachment {
     handedOverPath?: string | null;
     inlineText?: string | null;
     isInlineTextTruncated?: boolean;
+    isInlineCutMidLine?: boolean;
     inlineLineCount?: number | null;
     totalLineCount?: number | null;
     totalCharacterCount?: number | null;
@@ -138,6 +152,7 @@ export class MessageAttachment {
     this.handedOverPath = init.handedOverPath ?? null;
     this.inlineText = init.inlineText ?? null;
     this.isInlineTextTruncated = init.isInlineTextTruncated === true;
+    this.isInlineCutMidLine = init.isInlineCutMidLine === true;
     this.inlineLineCount = positiveIntegerOrNull(init.inlineLineCount);
     this.totalLineCount = positiveIntegerOrNull(init.totalLineCount);
     this.totalCharacterCount = positiveIntegerOrNull(init.totalCharacterCount);
@@ -165,6 +180,9 @@ export class MessageAttachment {
       plain["inlineText"] = this.inlineText;
       if (this.isInlineTextTruncated) {
         plain["inlineTextTruncated"] = true;
+        if (this.isInlineCutMidLine) {
+          plain["inlineCutMidLine"] = true;
+        }
       }
       if (this.inlineLineCount !== null) {
         plain["inlineLineCount"] = this.inlineLineCount;
@@ -231,6 +249,7 @@ export class MessageAttachment {
       handedOverPath: isSafeHandedOverPath ? rawHandedOverPath : null,
       inlineText: inlineText === null ? null : inlineText.slice(0, MAX_INLINE_ATTACHMENT_CHARACTERS),
       isInlineTextTruncated: inlineText !== null && (record["inlineTextTruncated"] === true || inlineText.length > MAX_INLINE_ATTACHMENT_CHARACTERS),
+      isInlineCutMidLine: record["inlineCutMidLine"] === true,
       inlineLineCount: positiveIntegerOrNull(record["inlineLineCount"]),
       totalLineCount: positiveIntegerOrNull(record["totalLineCount"]),
       totalCharacterCount: positiveIntegerOrNull(record["totalCharacterCount"]),
@@ -287,7 +306,7 @@ function incompleteFileNotice(attachment: MessageAttachment, offersFileTools: bo
     : "Only the beginning of this file is shown above; the rest of the file has not been read yet.";
 
   if (offersFileTools && readablePath !== null) {
-    const nextOffset = hasLineRange ? shownLines + 1 : 1;
+    const nextOffset = hasLineRange ? (attachment.isInlineCutMidLine ? shownLines : shownLines + 1) : 1;
     const endTarget = hasLineRange ? `line ${totalLines}` : "the end of the file";
     return (
       `\n\n[INCOMPLETE FILE: ${progressPhrase} The complete file is readable at "${readablePath}". ` +
@@ -316,23 +335,32 @@ export async function persistPendingAttachments(
   conversationID: string,
 ): Promise<MessageAttachment[]> {
   const persisted: MessageAttachment[] = [];
-  for (const attachment of pendingAttachments) {
-    if (attachment.kind === "image") {
-      const stored = await bridge.storeGeneratedImage(attachment.base64);
-      persisted.push(
-        new MessageAttachment({
-          id: attachment.id,
-          kind: "image",
-          label: attachment.label,
-          storedImageName: stored.imageName,
-          mimeType: attachment.mimeType,
-        }),
-      );
-    } else {
-      persisted.push(await persistFileAttachment(attachment, bridge, conversationID));
+  const storedImageNames: string[] = [];
+  try {
+    for (const attachment of pendingAttachments) {
+      if (attachment.kind === "image") {
+        const stored = await bridge.storeGeneratedImage(attachment.base64);
+        storedImageNames.push(stored.imageName);
+        persisted.push(
+          new MessageAttachment({
+            id: attachment.id,
+            kind: "image",
+            label: attachment.label,
+            storedImageName: stored.imageName,
+            mimeType: attachment.mimeType,
+          }),
+        );
+      } else {
+        persisted.push(await persistFileAttachment(attachment, bridge, conversationID));
+      }
     }
+    return persisted;
+  } catch (persistFailure) {
+    if (storedImageNames.length > 0) {
+      void bridge.deleteGeneratedImages(storedImageNames).catch(() => undefined);
+    }
+    throw persistFailure;
   }
-  return persisted;
 }
 
 async function persistFileAttachment(
@@ -359,6 +387,7 @@ async function persistFileAttachment(
     handedOverPath: attachment.handedOverPath ?? null,
     inlineText: sliced.inlineText,
     isInlineTextTruncated: isTruncated,
+    isInlineCutMidLine: sliced.didCutMidLine === true || attachment.didCutMidLine === true,
     inlineLineCount: isTruncated ? inlineLineCount : null,
     totalLineCount: isTruncated ? totalLineCount : null,
     totalCharacterCount: sliced.isTruncated ? sliced.totalCharacterCount : null,

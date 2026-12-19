@@ -56,6 +56,7 @@ export class HandedOverFileAttacher {
       textContent: content.text,
       byteCount: content.text.length,
       isTextTruncated: content.isTruncated,
+      didCutMidLine: content.didCutMidLine,
       inlineLineCount: content.inlineLineCount,
       totalLineCount: content.totalLineCount,
     });

@@ -54,13 +54,19 @@ export function displayedSegments(source: TimelineSource): TurnSegment[] {
   if (source.segments.length === 0) {
     return legacySegments(source).filter((segment) => !segment.isBlank);
   }
+  const knownToolCallIDs = new Set(source.toolSteps.map((toolStep) => toolStep.toolCallID));
+  const validSegments = source.segments.filter(
+    (segment) =>
+      segment.kind !== TurnSegmentKind.TOOL ||
+      (segment.toolCallID !== null && knownToolCallIDs.has(segment.toolCallID)),
+  );
   const namedToolCallIDs = new Set(
-    source.segments.filter((segment) => segment.kind === TurnSegmentKind.TOOL).map((segment) => segment.toolCallID),
+    validSegments.filter((segment) => segment.kind === TurnSegmentKind.TOOL).map((segment) => segment.toolCallID),
   );
   const unnamedToolSegments = source.toolSteps
     .filter((toolStep) => !namedToolCallIDs.has(toolStep.toolCallID))
     .map((toolStep) => TurnSegment.toolCall(toolStep.toolCallID));
-  return [...source.segments, ...unnamedToolSegments].filter((segment) => !segment.isBlank);
+  return [...validSegments, ...unnamedToolSegments].filter((segment) => !segment.isBlank);
 }
 
 function legacySegments(source: TimelineSource): TurnSegment[] {

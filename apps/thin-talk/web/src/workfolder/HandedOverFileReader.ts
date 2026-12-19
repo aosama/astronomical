@@ -18,6 +18,7 @@ export type HandedOverFileContent =
       readonly fileName: string;
       readonly text: string;
       readonly isTruncated: boolean;
+      readonly didCutMidLine?: boolean;
       readonly inlineLineCount: number;
       readonly totalLineCount: number | null;
     }
@@ -64,27 +65,32 @@ export async function readHandedOverFile(
     collectedPages.push(page.text);
     collectedCharacters += page.text.length;
     if (page.nextLineOffset === null || collectedCharacters >= MAX_INLINE_ATTACHMENT_CHARACTERS) {
-      return textContent(fileName, collectedPages, page.nextLineOffset !== null || page.isCutShort, knownTotalLines);
+      return textContent(fileName, collectedPages, page.nextLineOffset !== null || page.isCutShort, page.isCutShort, knownTotalLines);
     }
     nextLineOffset = page.nextLineOffset;
   }
-  return textContent(fileName, collectedPages, true, knownTotalLines);
+  return textContent(fileName, collectedPages, true, false, knownTotalLines);
 }
 
 function textContent(
   fileName: string,
   collectedPages: readonly string[],
   hasMoreText: boolean,
+  hostCutLongLine: boolean,
   knownTotalLines: number | null,
 ): HandedOverFileContent {
+  // The host returns each page as lines joined by "\n" (without an extra
+  // terminator), so joining pages with "\n" preserves empty first pages and
+  // intentional blank lines at page boundaries.
   const joinedText = collectedPages.join("\n");
   if (joinedText.trim().length === 0) {
     return { kind: "failed", fileName, reason: "it has no readable text" };
   }
   const sliced = sliceInlineTextAtLineBoundary(joinedText, MAX_INLINE_ATTACHMENT_CHARACTERS);
   const isTruncated = hasMoreText || sliced.isTruncated;
+  const didCutMidLine = hostCutLongLine || sliced.didCutMidLine === true;
   const totalLineCount = knownTotalLines ?? (hasMoreText ? null : sliced.totalLineCount);
-  return {
+  const baseResult: Extract<HandedOverFileContent, { kind: "text" }> = {
     kind: "text",
     fileName,
     text: sliced.inlineText,
@@ -92,6 +98,7 @@ function textContent(
     inlineLineCount: sliced.inlineLineCount,
     totalLineCount,
   };
+  return didCutMidLine ? { ...baseResult, didCutMidLine: true } : baseResult;
 }
 
 /** Removes the host's "read on from line N" note, which is for a model paging

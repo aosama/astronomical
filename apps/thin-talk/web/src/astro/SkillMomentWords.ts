@@ -80,6 +80,71 @@ const WORDS_BY_TOOL_NAME: Readonly<Record<string, Record<ToolStepState, string>>
     [ToolStepState.SUCCEEDED]: "Read YouTube transcript",
     [ToolStepState.FAILED]: "Couldn't read YouTube transcript",
   },
+  browser_open: {
+    [ToolStepState.RUNNING]: "Opening a page in the browser…",
+    [ToolStepState.SUCCEEDED]: "Opened a page in the browser",
+    [ToolStepState.FAILED]: "Couldn't open the page",
+  },
+  browser_read: {
+    [ToolStepState.RUNNING]: "Reading the browser page…",
+    [ToolStepState.SUCCEEDED]: "Read the browser page",
+    [ToolStepState.FAILED]: "Couldn't read the browser page",
+  },
+  browser_click: {
+    [ToolStepState.RUNNING]: "Clicking on the page…",
+    [ToolStepState.SUCCEEDED]: "Clicked on the page",
+    [ToolStepState.FAILED]: "Couldn't click on the page",
+  },
+  browser_type: {
+    [ToolStepState.RUNNING]: "Typing on the page…",
+    [ToolStepState.SUCCEEDED]: "Typed on the page",
+    [ToolStepState.FAILED]: "Couldn't type on the page",
+  },
+  browser_scroll: {
+    [ToolStepState.RUNNING]: "Scrolling the page…",
+    [ToolStepState.SUCCEEDED]: "Scrolled the page",
+    [ToolStepState.FAILED]: "Couldn't scroll the page",
+  },
+  browser_back: {
+    [ToolStepState.RUNNING]: "Going back in the browser…",
+    [ToolStepState.SUCCEEDED]: "Went back in the browser",
+    [ToolStepState.FAILED]: "Couldn't go back",
+  },
+  create_document: {
+    [ToolStepState.RUNNING]: "Creating a document…",
+    [ToolStepState.SUCCEEDED]: "Created a document",
+    [ToolStepState.FAILED]: "Couldn't create the document",
+  },
+  update_document: {
+    [ToolStepState.RUNNING]: "Updating the document…",
+    [ToolStepState.SUCCEEDED]: "Updated the document",
+    [ToolStepState.FAILED]: "Couldn't update the document",
+  },
+  read_document: {
+    [ToolStepState.RUNNING]: "Reading the document…",
+    [ToolStepState.SUCCEEDED]: "Read the document",
+    [ToolStepState.FAILED]: "Couldn't read the document",
+  },
+  list_documents: {
+    [ToolStepState.RUNNING]: "Listing documents…",
+    [ToolStepState.SUCCEEDED]: "Listed documents",
+    [ToolStepState.FAILED]: "Couldn't list documents",
+  },
+  delete_document: {
+    [ToolStepState.RUNNING]: "Removing a document…",
+    [ToolStepState.SUCCEEDED]: "Removed a document",
+    [ToolStepState.FAILED]: "Couldn't remove the document",
+  },
+  inspect_document_canvas: {
+    [ToolStepState.RUNNING]: "Inspecting the document canvas…",
+    [ToolStepState.SUCCEEDED]: "Inspected the document canvas",
+    [ToolStepState.FAILED]: "Couldn't inspect the document canvas",
+  },
+  inspect_document_print_preview: {
+    [ToolStepState.RUNNING]: "Inspecting print preview…",
+    [ToolStepState.SUCCEEDED]: "Inspected print preview",
+    [ToolStepState.FAILED]: "Couldn't inspect print preview",
+  },
 };
 
 const FALLBACK_OUTCOME: Record<ToolStepState, string> = {
@@ -89,7 +154,9 @@ const FALLBACK_OUTCOME: Record<ToolStepState, string> = {
 };
 
 export function skillMomentWords(toolName: string, toolLabel: string, state: ToolStepState): string {
-  const knownWords = WORDS_BY_TOOL_NAME[toolName];
+  const knownWords = Object.prototype.hasOwnProperty.call(WORDS_BY_TOOL_NAME, toolName)
+    ? WORDS_BY_TOOL_NAME[toolName]
+    : undefined;
   if (knownWords === undefined) {
     return `${toolLabel}: ${FALLBACK_OUTCOME[state]}`;
   }

@@ -34,6 +34,7 @@ const TURN_STALL_TIMEOUT_MILLISECONDS = 60_000;
 /** What one turn tracks while it runs. */
 interface TurnProgress {
   readonly toolSteps: ToolStepTracker;
+  readonly metricsTracker: TurnMetricsTracker;
   /** Set when a tool round finishes, so the next answer text starts a new
    * paragraph instead of running on from the text before the tools. */
   paragraphBreakPending: boolean;
@@ -62,6 +63,9 @@ function noGeneratedImages(): Promise<ImageForModel | null> {
 /** How many of a conversation's latest generated images a model that can see
  * is shown again on each turn. */
 const RECALLED_IMAGE_LIMIT = 2;
+/** Cap on earlier-turn user-attached images re-loaded over IPC per turn; images
+ * attached to the latest user message are always included in full. */
+const RECALLED_EARLIER_ATTACHED_IMAGE_LIMIT = 4;
 
 /**
  * Serves each assistant turn through Pi's agent loop: the model answers, may
@@ -117,6 +121,7 @@ export class AgentTurnRunner implements ChatStreamer {
     );
     const turnProgress: TurnProgress = {
       toolSteps: new ToolStepTracker((toolName) => turnSetup.toolCatalog.labelFor(toolName)),
+      metricsTracker,
       paragraphBreakPending: false,
       hasForwardedText: false,
       queuedMessageIDsByMessage: new Map(),
@@ -152,6 +157,7 @@ export class AgentTurnRunner implements ChatStreamer {
       request.signal.removeEventListener("abort", stopTurn);
       stopListening();
       turnLifetime.abort();
+      metricsTracker.endRound();
       const recordedMetrics = metricsTracker.snapshot();
       if (recordedMetrics !== null) {
         request.onMetrics?.(recordedMetrics);
@@ -247,17 +253,27 @@ export class AgentTurnRunner implements ChatStreamer {
     if (!request.modelAcceptsImages) {
       return recalledImagesByName;
     }
-    // Always load user-attached images on the current turn and recent user turns,
-    // even when Tools are off; generated tool-step images only replay when tools are offered.
-    const attachedImageNames = request.messages
+    // Always load every image attached to the latest user message, plus a
+    // bounded window of earlier user-attached images and generated images so
+    // long vision chats never reload unbounded image history over IPC.
+    const latestMessage = request.messages[request.messages.length - 1];
+    const earlierMessages = request.messages.slice(0, -1);
+    const latestAttachedImageNames =
+      latestMessage?.attachments.flatMap((attachment) =>
+        attachment.kind === "image" && attachment.storedImageName !== null ? [attachment.storedImageName] : [],
+      ) ?? [];
+    const earlierAttachedImageNames = earlierMessages
       .flatMap((earlierMessage) => earlierMessage.attachments)
-      .flatMap((attachment) => (attachment.kind === "image" && attachment.storedImageName !== null ? [attachment.storedImageName] : []));
+      .flatMap((attachment) => (attachment.kind === "image" && attachment.storedImageName !== null ? [attachment.storedImageName] : []))
+      .slice(-RECALLED_EARLIER_ATTACHED_IMAGE_LIMIT);
     const generatedImageNames = offersTools
       ? request.messages
           .flatMap((earlierMessage) => earlierMessage.toolSteps)
           .flatMap((toolStep) => (toolStep.generatedImageName != null ? [toolStep.generatedImageName] : []))
       : [];
-    const imageNamesToLoad = [...new Set([...attachedImageNames, ...generatedImageNames.slice(-RECALLED_IMAGE_LIMIT)])];
+    const imageNamesToLoad = [
+      ...new Set([...latestAttachedImageNames, ...earlierAttachedImageNames, ...generatedImageNames.slice(-RECALLED_IMAGE_LIMIT)]),
+    ];
     for (const imageName of imageNamesToLoad) {
       if (request.signal.aborted) {
         break;
@@ -329,6 +345,14 @@ export class AgentTurnRunner implements ChatStreamer {
       return;
     }
     turnProgress.queuedMessageIDsByMessage.delete(startedMessage);
+    // Flush the finishing answer's metrics before opening the steered answer so
+    // each assistant reply records only its own token counts and timing.
+    turnProgress.metricsTracker.endRound();
+    const finishedAnswerMetrics = turnProgress.metricsTracker.snapshot();
+    if (finishedAnswerMetrics !== null) {
+      request.onMetrics?.(finishedAnswerMetrics);
+    }
+    turnProgress.metricsTracker.reset();
     turnProgress.paragraphBreakPending = false;
     turnProgress.hasForwardedText = false;
     turnProgress.toolSteps.beginNextAnswer();

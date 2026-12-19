@@ -64,6 +64,7 @@ test("should_stop_at_the_inline_cap_and_mark_the_text_truncated", async () => {
     fileName: "bundle.js",
     text: "minified",
     isTruncated: true,
+    didCutMidLine: true,
     inlineLineCount: 1,
     totalLineCount: null,
   });
@@ -89,4 +90,18 @@ test("should_return_a_picture_as_image_bytes_and_report_failures_and_empty_text"
 
   assert.equal(fileNameOfPath("~/Downloads/2608.16157v1.pdf"), "2608.16157v1.pdf");
   assert.equal(fileNameOfPath("plain.txt"), "plain.txt");
+
+  // Edge: a blank line at the end of page 1 is preserved when joined with page 2.
+  const joined = await readHandedOverFile(
+    bridgeAnsweringReads([
+      { outcome: "done", text: "Line one\n\n\n[Showing lines 1-2 of 3 (67%). 1 lines remain — call read with offset=3 to continue until line 3.]" },
+      { outcome: "done", text: "Line three" },
+    ]),
+    "conversation",
+    "~/Downloads/notes.txt",
+  );
+  assert.equal(joined.kind, "text");
+  if (joined.kind === "text") {
+    assert.equal(joined.text, "Line one\n\nLine three");
+  }
 });

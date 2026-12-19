@@ -84,3 +84,14 @@ test("should_draw_a_tool_step_no_segment_names_at_the_end", () => {
     [TurnSegmentKind.TOOL, "", "call-2"],
   ]);
 });
+
+// Negative: a dangling tool-call segment whose tool step was dropped is filtered out.
+test("should_drop_dangling_tool_call_segments_without_a_matching_tool_step", () => {
+  const drawn = displayedSegments({
+    segments: [TurnSegment.toolCall("missing-call"), TurnSegment.text("Answer.")],
+    reasoning: "",
+    answerText: "Answer.",
+    toolSteps: [],
+  });
+  assert.deepEqual(described(drawn), [[TurnSegmentKind.TEXT, "Answer.", null]]);
+});

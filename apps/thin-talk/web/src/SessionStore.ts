@@ -22,7 +22,7 @@ export class SessionStore {
   private sessions: SessionSummary[] = [];
   private activeDocument: SessionDocument | null = null;
   private saveTimer: number | null = null;
-  private saveInFlight: Promise<void> = Promise.resolve();
+  private saveInFlight: Promise<void> | null = null;
   /** True when messages were staged since the last successful write. Saving
    * stamps the update time, and the sidebar is ordered by it, so a save with
    * nothing new would move a conversation to the top just for being viewed. */
@@ -147,41 +147,87 @@ export class SessionStore {
 
   /** Saves the active document immediately when it has changes: stamps the
    * update time, derives the title from the first user message when the
-   * session is still untitled, and refreshes the sidebar list. A conversation
-   * that was only opened and read is left untouched. */
+   * session is still untitled, and refreshes the sidebar list. Every store
+   * mutation (`saveNow`, `rename`, `setConversationFlags`, `delete`) shares one
+   * serialized queue so writes never overlap out of order or resurrect deleted
+   * conversations. */
   public async saveNow(): Promise<void> {
-    const document = this.activeDocument;
     if (this.saveTimer !== null) {
       window.clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
+    const document = this.activeDocument;
     if (!document || !this.hasUnsavedChanges) {
-      // Callers rely on any earlier write having finished when this returns,
-      // as it did when every call wrote: a switch must not race the last save.
-      await this.saveInFlight;
+      if (this.saveInFlight !== null) {
+        await this.saveInFlight;
+        // If the in-flight save failed and re-marked the active document dirty,
+        // retry once so callers like `open()` / `flushPendingSave()` never
+        // silently drop unsaved changes.
+        if (this.activeDocument !== null && this.hasUnsavedChanges) {
+          await this.saveNow();
+        }
+      }
       return;
     }
-    // Cleared before the write so changes staged while it is in flight mark
-    // the conversation again. A failed write marks it again only while it is
-    // still the open conversation; marking a newer one would write a chat
-    // that was never typed in.
+    // Cleared before queueing so changes staged while this write is in flight
+    // mark the conversation again.
     this.hasUnsavedChanges = false;
-    document.updatedAt = new Date().toISOString();
-    document.messages = SessionDocument.persistableMessages(document.messages);
-    if (document.title.length === 0) {
-      document.title = SessionDocument.titleFromFirstUserMessage(document.messages);
-    }
-    const write = this.bridge.save(document).then(
-      () => this.refreshList(),
-      (saveFailure: unknown) => {
+    await this.enqueueWrite(async () => {
+      document.updatedAt = new Date().toISOString();
+      document.messages = SessionDocument.persistableMessages(document.messages);
+      if (document.title.length === 0) {
+        document.title = SessionDocument.titleFromFirstUserMessage(document.messages);
+      }
+      // Snapshot inside the serialized queue so we observe confirmed post-rename
+      // and post-flag-update fields rather than stale or rolled-back state.
+      const snapshotToWrite = SessionStore.cloneDocumentForPersistence(document);
+      try {
+        await this.bridge.save(snapshotToWrite);
+      } catch (saveFailure) {
         if (this.activeDocument === document) {
           this.hasUnsavedChanges = true;
         }
         throw saveFailure;
-      },
+      }
+      await this.refreshList();
+    });
+  }
+
+  private enqueueWrite<T>(work: () => Promise<T>): Promise<T> {
+    const previousWrite = this.saveInFlight;
+    let trackedWrite: Promise<void> | null = null;
+    const runWork = async (): Promise<T> => {
+      try {
+        return await work();
+      } finally {
+        if (this.saveInFlight === trackedWrite) {
+          this.saveInFlight = null;
+        }
+      }
+    };
+    const write = previousWrite === null ? runWork() : previousWrite.then(runWork);
+    trackedWrite = write.then(
+      () => undefined,
+      () => undefined,
     );
-    this.saveInFlight = write.catch(() => undefined);
-    await write;
+    this.saveInFlight = trackedWrite;
+    return write;
+  }
+
+  private static cloneDocumentForPersistence(document: SessionDocument): SessionDocument {
+    return new SessionDocument({
+      id: document.id,
+      title: document.title,
+      createdAt: document.createdAt,
+      updatedAt: document.updatedAt,
+      messages: SessionDocument.persistableMessages(
+        document.messages.map((message) => SessionStore.cloneMessageForStaging(message)),
+      ),
+      documents: [...document.documents],
+      pinned: document.pinned,
+      archived: document.archived,
+      tuning: { ...document.tuning },
+    });
   }
 
   /** Writes staged changes, scheduled or not, and waits for any write in
@@ -191,68 +237,80 @@ export class SessionStore {
     await this.saveNow();
   }
 
-  /** Renames a saved conversation. The open conversation's title is updated in
-   * memory too, and its pending save lands first: either would otherwise
-   * write the old title back over the new one. The host keeps the update
-   * time, so a rename does not move the conversation in the sidebar. */
+  /** Renames a saved conversation. Serialized behind any pending save, and
+   * updates the open conversation's in-memory title only after the host write
+   * succeeds so a concurrent save can never persist a failed rename. */
   public async rename(id: string, title: string): Promise<void> {
-    const renamedDocument = this.activeDocument?.id === id ? this.activeDocument : null;
-    const previousTitle = renamedDocument?.title ?? null;
-    if (renamedDocument != null) {
+    if (this.activeDocument?.id === id) {
       await this.flushPendingSave().catch(() => undefined);
-      renamedDocument.title = title;
     }
-    try {
+    await this.enqueueWrite(async () => {
       await this.bridge.rename(id, title);
-    } catch (renameFailure) {
-      // The file kept its old name, so the open conversation must too, or
-      // its next save would quietly write the rename that just failed.
-      if (renamedDocument != null && previousTitle != null) {
-        renamedDocument.title = previousTitle;
+      if (this.activeDocument?.id === id) {
+        this.activeDocument.title = title;
       }
-      throw renameFailure;
-    }
-    await this.refreshList();
+      await this.refreshList();
+    });
   }
 
   /** Updates pin/archive flags directly in the stored conversation file
    * without bumping `updatedAt`, so organizing conversations preserves their
-   * chronological order. Archiving clears pinned; pinning clears archived. */
+   * chronological order. Applies flags to a cloned snapshot first and updates
+   * in-memory flags only after the write succeeds so failed writes never leak. */
   public async setConversationFlags(
     id: string,
     update: { pinned?: boolean; archived?: boolean },
   ): Promise<void> {
-    const activeMatch = this.activeDocument?.id === id ? this.activeDocument : null;
-    if (activeMatch !== null) {
+    if (this.activeDocument?.id === id) {
       await this.flushPendingSave().catch(() => undefined);
     }
-    const targetDocument = activeMatch ?? (await this.bridge.load(id));
-    if (targetDocument === null) {
+    await this.enqueueWrite(async () => {
+      const currentActive = this.activeDocument?.id === id ? this.activeDocument : null;
+      const targetDocument = currentActive ?? (await this.bridge.load(id));
+      if (targetDocument === null) {
+        await this.refreshList();
+        return;
+      }
+      let nextPinned = targetDocument.pinned;
+      let nextArchived = targetDocument.archived;
+      if (update.archived !== undefined) {
+        nextArchived = update.archived;
+        if (update.archived) {
+          nextPinned = false;
+        }
+      }
+      if (update.pinned !== undefined) {
+        nextPinned = update.pinned;
+        if (update.pinned) {
+          nextArchived = false;
+        }
+      }
+      const snapshotToWrite = SessionStore.cloneDocumentForPersistence(targetDocument);
+      snapshotToWrite.pinned = nextPinned;
+      snapshotToWrite.archived = nextArchived;
+      await this.bridge.save(snapshotToWrite);
+      targetDocument.pinned = nextPinned;
+      targetDocument.archived = nextArchived;
       await this.refreshList();
-      return;
-    }
-    if (update.archived !== undefined) {
-      targetDocument.archived = update.archived;
-      if (update.archived) {
-        targetDocument.pinned = false;
-      }
-    }
-    if (update.pinned !== undefined) {
-      targetDocument.pinned = update.pinned;
-      if (update.pinned) {
-        targetDocument.archived = false;
-      }
-    }
-    await this.bridge.save(targetDocument);
-    await this.refreshList();
+    });
   }
 
   public async delete(id: string): Promise<void> {
-    await this.bridge.delete(id);
     if (this.activeDocument?.id === id) {
-      this.activeDocument = null;
+      if (this.saveTimer !== null) {
+        window.clearTimeout(this.saveTimer);
+        this.saveTimer = null;
+      }
+      this.hasUnsavedChanges = false;
     }
-    await this.refreshList();
+    await this.enqueueWrite(async () => {
+      await this.bridge.delete(id);
+      if (this.activeDocument?.id === id) {
+        this.activeDocument = null;
+        this.hasUnsavedChanges = false;
+      }
+      await this.refreshList();
+    });
   }
 
   /** Deletes a conversation and cleans up any generated images referenced

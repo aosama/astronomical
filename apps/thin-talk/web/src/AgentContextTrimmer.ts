@@ -34,6 +34,9 @@ export function trimToContextBudget(transcript: readonly AgentMessage[], context
   if (firstTurnStart == null) {
     return [...transcript];
   }
+  if (Number.isNaN(contextWindowTokens) || contextWindowTokens === Infinity) {
+    return [...transcript];
+  }
   const budgetTokens = Math.floor(Math.max(0, contextWindowTokens) * CONTEXT_BUDGET_SHARE);
   const messageTokens = transcript.map((agentMessage) => estimatedTokens([agentMessage]));
   let keptTokens = messageTokens.reduce((tokenTotal, tokenCount) => tokenTotal + tokenCount, 0);
@@ -48,9 +51,10 @@ export function trimToContextBudget(transcript: readonly AgentMessage[], context
   return [...transcript.slice(0, firstTurnStart), ...transcript.slice(keptStart)];
 }
 
-/** A rough token count for messages, from the text the model reads: message
- * text, reasoning, tool-call arguments and tool results. Bookkeeping fields
- * (usage, timestamps, model names) never reach the model and are not counted. */
+/** A rough token count for messages, from the content actually sent to the
+ * model: message text, images, tool-call arguments, and tool results.
+ * Prior reasoning (`thinking`) blocks and bookkeeping fields are stripped by
+ * `DaemonStreamFunction` before sending and are therefore not counted. */
 export function estimatedTokens(agentMessages: readonly AgentMessage[]): number {
   let characterCount = 0;
   for (const agentMessage of agentMessages) {
@@ -76,8 +80,6 @@ function readableCharacterCount(agentMessage: AgentMessage): number {
   for (const contentBlock of content as Record<string, unknown>[]) {
     if (typeof contentBlock["text"] === "string") {
       characterCount += contentBlock["text"].length;
-    } else if (typeof contentBlock["thinking"] === "string") {
-      characterCount += contentBlock["thinking"].length;
     } else if (contentBlock["type"] === "image") {
       characterCount += ESTIMATED_TOKENS_PER_IMAGE * ESTIMATED_CHARACTERS_PER_TOKEN;
     } else if (contentBlock["type"] === "toolCall") {

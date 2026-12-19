@@ -48,6 +48,7 @@ export class ChatSurfaceState {
 export interface ChatSurfaceSnapshotInputs {
   readonly messages: readonly ChatMessage[];
   readonly isStreaming: boolean;
+  readonly isPersistingAttachments?: boolean;
   readonly assistantMessageID: string | null;
   readonly loadPhase: LoadPhase;
   readonly loadFailureMessage: string;
@@ -69,7 +70,8 @@ export interface ChatSurfaceSnapshotInputs {
 
 /** Projects the controller's live fields into one immutable surface snapshot. */
 export function buildChatSurfaceState(inputs: ChatSurfaceSnapshotInputs): ChatSurfaceState {
-  const canRunTurn = !inputs.isStreaming && inputs.loadPhase === "ready" && inputs.selectedModelID !== null;
+  const isBusy = inputs.isStreaming || inputs.isPersistingAttachments === true;
+  const canRunTurn = !isBusy && inputs.loadPhase === "ready" && inputs.selectedModelID !== null;
   const transcriptMessages = inputs.messages.map((message) => {
     const state =
       inputs.isStreaming && message.id === inputs.assistantMessageID ? ChatMessageState.STREAMING : message.state;
@@ -86,7 +88,7 @@ export function buildChatSurfaceState(inputs: ChatSurfaceSnapshotInputs): ChatSu
       alternateCount,
       activeAlternateIndex: alternateCount >= 2 ? message.activeAlternateIndex : 0,
       canEdit: canRunTurn && message.role === ChatRole.USER && state !== ChatMessageState.QUEUED,
-      canSwitchAlternates: !inputs.isStreaming && alternateCount >= 2,
+      canSwitchAlternates: !isBusy && alternateCount >= 2,
       createdAt: message.createdAt,
       metrics: message.metrics,
     });
@@ -111,7 +113,7 @@ export function buildChatSurfaceState(inputs: ChatSurfaceSnapshotInputs): ChatSu
   };
   const composer = new ComposerState({
     isStreaming: inputs.isStreaming,
-    acceptsInput: inputs.loadPhase !== "loading",
+    acceptsInput: inputs.loadPhase !== "loading" && inputs.isPersistingAttachments !== true,
     isReady: inputs.loadPhase === "ready",
     models: inputs.models,
     selectedModelID: inputs.selectedModelID,

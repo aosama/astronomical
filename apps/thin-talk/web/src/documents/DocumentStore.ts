@@ -44,7 +44,7 @@ export class DocumentStore {
   private activeDocumentID: string | null = null;
   private isOpen = false;
   private mode: DocumentPaneMode = "preview";
-  private hasUnflushedUserEdit = false;
+  private unflushedUserEditDocumentID: string | null = null;
   private readonly listeners = new Set<(snapshot: DocumentPaneSnapshot) => void>();
   private readonly onDocumentsChanged: ((documents: readonly CanvasDocument[], immediate: boolean) => void) | null;
   private readonly now: () => string;
@@ -90,7 +90,7 @@ export class DocumentStore {
     // focus until the user opens a document card or the pill.
     this.isOpen = false;
     this.mode = "preview";
-    this.hasUnflushedUserEdit = false;
+    this.unflushedUserEditDocumentID = null;
     this.publish();
   }
 
@@ -172,8 +172,9 @@ export class DocumentStore {
       return existingDocument;
     }
     // Bump version and snapshot the prior revision once per continuous unsaved
-    // edit burst so typing a sentence does not inflate version history.
-    const isNewBurst = !this.hasUnflushedUserEdit;
+    // edit burst on the same document so switching documents without blurring
+    // still preserves the newly edited document's pre-edit revision.
+    const isNewBurst = this.unflushedUserEditDocumentID !== documentID;
     const nextVersion = isNewBurst ? existingDocument.version + 1 : existingDocument.version;
     const nextRevisions = isNewBurst
       ? [...existingDocument.revisions, existingDocument.toRevision()].slice(-MAXIMUM_DOCUMENT_REVISIONS)
@@ -191,7 +192,7 @@ export class DocumentStore {
       revisions: nextRevisions,
     });
     this.documents[documentIndex] = updatedDocument;
-    this.hasUnflushedUserEdit = true;
+    this.unflushedUserEditDocumentID = documentID;
     this.notifyPersisted(false);
     this.publish();
     return updatedDocument;
@@ -207,6 +208,7 @@ export class DocumentStore {
     if (nextTitle === existingDocument.title) {
       return existingDocument;
     }
+    const nextRevisions = [...existingDocument.revisions, existingDocument.toRevision()].slice(-MAXIMUM_DOCUMENT_REVISIONS);
     const updatedDocument = new CanvasDocument({
       id: existingDocument.id,
       title: nextTitle,
@@ -217,7 +219,7 @@ export class DocumentStore {
       updatedAt: this.now(),
       version: existingDocument.version + 1,
       lastEditedBy: "user",
-      revisions: existingDocument.revisions,
+      revisions: nextRevisions,
     });
     this.documents[documentIndex] = updatedDocument;
     this.notifyPersisted(true);
@@ -273,7 +275,7 @@ export class DocumentStore {
         this.isOpen = false;
       }
     }
-    this.hasUnflushedUserEdit = false;
+    this.unflushedUserEditDocumentID = null;
     this.notifyPersisted(true);
     this.publish();
     return true;
@@ -288,7 +290,7 @@ export class DocumentStore {
     this.documents = [];
     this.activeDocumentID = null;
     this.isOpen = false;
-    this.hasUnflushedUserEdit = false;
+    this.unflushedUserEditDocumentID = null;
     this.notifyPersisted(true);
     this.publish();
     return removedCount;
@@ -341,8 +343,8 @@ export class DocumentStore {
 
   /** Flushes any debounced edit (e.g. on editor blur) without bumping the version. */
   public flushEdits(): void {
-    if (this.hasUnflushedUserEdit && this.documents.length > 0) {
-      this.hasUnflushedUserEdit = false;
+    if (this.unflushedUserEditDocumentID !== null && this.documents.length > 0) {
+      this.unflushedUserEditDocumentID = null;
       this.notifyPersisted(true);
     }
   }
@@ -371,7 +373,7 @@ export class DocumentStore {
     if (firstMatchIndex === -1) {
       throw new Error("old_text was not found in the document. Call read_document first to check the latest content.");
     }
-    const secondMatchIndex = existingContent.indexOf(targetText, firstMatchIndex + targetText.length);
+    const secondMatchIndex = existingContent.indexOf(targetText, firstMatchIndex + 1);
     if (secondMatchIndex !== -1) {
       throw new Error("old_text matched more than once in the document. Provide a longer, unique snippet.");
     }
@@ -380,7 +382,7 @@ export class DocumentStore {
 
   private notifyPersisted(immediate: boolean): void {
     if (immediate) {
-      this.hasUnflushedUserEdit = false;
+      this.unflushedUserEditDocumentID = null;
     }
     this.onDocumentsChanged?.([...this.documents], immediate);
   }

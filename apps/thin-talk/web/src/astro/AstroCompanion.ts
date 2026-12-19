@@ -36,6 +36,8 @@ export class AstroCompanion {
   private readonly settings: SettingsView;
   private readonly engineWatch: EngineWatch;
   private profile = AstroProfile.newcomer();
+  /** Serializes profile writes so rapid updates land on disk in order. */
+  private pendingProfileSave: Promise<void> | null = null;
   /** False until start() has read the saved profile; see openSettings. */
   private hasLoadedProfile = false;
   /** Settings was asked for before the profile was read, as when the menu
@@ -346,16 +348,29 @@ export class AstroCompanion {
   }
 
   /** Keeps a change and redraws every view from it at once, then answers
-   * whether it reached the disk. A failed save keeps the change on screen
-   * for this session; Settings says it was not kept and offers to retry. */
+   * whether it reached the disk. Writes start immediately when idle and chain
+   * behind any in-flight save so rapid changes never land out of order. */
   private async remember(profile: AstroProfile): Promise<boolean> {
     this.profile = profile;
     this.presentProfile();
-    try {
-      await this.bridge.saveAstroProfile(profile.toPlain());
-      return true;
-    } catch {
-      return false;
-    }
+    const plainProfile = profile.toPlain();
+    let trackedSave: Promise<void> | null = null;
+    const runSave = async (): Promise<boolean> => {
+      try {
+        await this.bridge.saveAstroProfile(plainProfile);
+        return true;
+      } catch {
+        return false;
+      } finally {
+        if (this.pendingProfileSave === trackedSave) {
+          this.pendingProfileSave = null;
+        }
+      }
+    };
+    const previousSave = this.pendingProfileSave;
+    const writePromise = previousSave === null ? runSave() : previousSave.then(runSave);
+    trackedSave = writePromise.then(() => undefined);
+    this.pendingProfileSave = trackedSave;
+    return writePromise;
   }
 }

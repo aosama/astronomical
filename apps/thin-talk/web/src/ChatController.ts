@@ -31,6 +31,7 @@ import {
 import type { ConversationTuning } from "./ConversationTuning";
 import { persistPendingAttachments } from "./MessageAttachment";
 import type { MessageAttachment, PendingComposerAttachment } from "./MessageAttachment";
+import { ChatSessionActions } from "./ChatSessionActions";
 
 /** Extra time before a stall is reported once tools finish: the next model
  * request may first reload the chat model, which an image tool swaps out, and
@@ -53,6 +54,7 @@ export class ChatController {
   private readonly streamer: ChatStreamer;
   private readonly bridge: SessionBridge;
   private readonly store: SessionStore;
+  private readonly sessionActions: ChatSessionActions;
   private readonly documentStore: DocumentStore | null;
   private readonly log = new ConversationLog();
   private readonly listeners = new Set<(state: ChatSurfaceState) => void>();
@@ -68,6 +70,10 @@ export class ChatController {
   private readonly startUpAttempts = new StartUpAttempts(() => this.runLoadAttempt());
   private failure: ChatFailure | null = null;
   private isStreaming = false;
+  private isPersistingAttachments = false;
+  /** Incremented whenever the active conversation changes so async attachment
+   * persistence never sends into a newly opened or reset conversation. */
+  private sessionGeneration = 0;
   private conversationTuning: ConversationTuning = { ...DEFAULT_CONVERSATION_TUNING };
   /** Tool calls of the current turn that have started and not yet finished. */
   private readonly runningToolCallIDs = new Set<string>();
@@ -96,6 +102,20 @@ export class ChatController {
       onChange: () => this.publish(),
     });
     this.store = init.store;
+    this.sessionActions = new ChatSessionActions({
+      store: init.store,
+      currentMessages: () => this.log.messages,
+      currentGeneration: () => this.sessionGeneration,
+      bumpGeneration: () => {
+        this.sessionGeneration += 1;
+        return this.sessionGeneration;
+      },
+      settleActiveStream: () => this.settleActiveStream(),
+      resetToFreshConversation: () => this.resetToFreshConversation(),
+      applyOpenedSession: (document) => this.applyOpenedSession(document),
+      surfacePersistenceFailure: (fallbackMessage, error) => this.surfacePersistenceFailure(fallbackMessage, error),
+      publish: () => this.publish(),
+    });
     this.documentStore = init.documentStore ?? null;
     this.watchdog = new StallWatchdog(this.streamer.stallTimeoutMilliseconds, () => this.handleStall());
   }
@@ -137,7 +157,7 @@ export class ChatController {
         : "not-worth-retrying";
     }
     try {
-      await this.restoreMostRecentSession();
+      await this.sessionActions.restoreMostRecentSession();
     } catch {
       this.resetToFreshConversation();
     }
@@ -148,20 +168,8 @@ export class ChatController {
     return "started";
   }
 
-  private async restoreMostRecentSession(): Promise<void> {
-    await this.store.refreshList();
-    const sessions = this.store.listSessions().filter((session) => !session.archived);
-    sessions.sort((first, second) => second.updatedAt.localeCompare(first.updatedAt));
-    const mostRecent = sessions[0];
-    const document = mostRecent ? await this.store.open(mostRecent.id) : null;
-    if (document) {
-      this.applyOpenedSession(document);
-    } else {
-      this.resetToFreshConversation();
-    }
-  }
-
   private resetToFreshConversation(): void {
+    this.sessionGeneration += 1;
     this.store.startNew();
     this.log.reset();
     this.conversationTuning = { ...DEFAULT_CONVERSATION_TUNING };
@@ -170,6 +178,7 @@ export class ChatController {
   }
 
   private applyOpenedSession(document: { messages: ChatController["log"]["messages"]; tuning: ConversationTuning; documents: readonly CanvasDocument[] }): void {
+    this.sessionGeneration += 1;
     this.log.reset();
     this.log.messages = document.messages;
     this.conversationTuning = { ...document.tuning };
@@ -181,48 +190,88 @@ export class ChatController {
 
   /** Sends a message (with optional image/file attachments). While an answer
    * is still coming, plain text messages are queued instead; messages with
-   * attachments persist their files before starting the turn. */
-  public send(draft: string, pendingAttachments: readonly PendingComposerAttachment[] = []): void {
+   * attachments persist their files before starting the turn. `onAccepted`
+   * runs only once the send has actually been accepted into the active session,
+   * so failed or superseded attachment sends never discard the draft. */
+  public send(
+    draft: string,
+    pendingAttachments: readonly PendingComposerAttachment[] = [],
+    onAccepted?: () => void,
+  ): boolean {
     const trimmed = draft.trim();
-    if ((trimmed.length === 0 && pendingAttachments.length === 0) || !this.catalog.selectedModelID || this.loadPhase !== "ready") {
-      return;
+    if (
+      this.isPersistingAttachments ||
+      (trimmed.length === 0 && pendingAttachments.length === 0) ||
+      !this.catalog.selectedModelID ||
+      this.loadPhase !== "ready"
+    ) {
+      return false;
     }
     if (pendingAttachments.length > 0) {
       if (this.isStreaming) {
-        return;
+        return false;
       }
       if (pendingAttachments.some((attachment) => attachment.kind === "image") && this.catalog.selectedModel()?.supportsVision !== true) {
-        return;
+        return false;
       }
-      void this.persistAndSendWithAttachments(trimmed, pendingAttachments);
-      return;
+      void this.persistAndSendWithAttachments(trimmed, pendingAttachments, onAccepted);
+      return true;
     }
     if (this.isStreaming) {
       const queuedMessage = this.log.appendQueuedUserTurn(trimmed);
       this.streamer.queueUserMessage(queuedMessage.id, trimmed);
+      onAccepted?.();
       this.autosave();
       this.publish();
-      return;
+      return true;
     }
+    onAccepted?.();
     this.sendPersistedUserTurn(trimmed, []);
+    return true;
   }
 
   private async persistAndSendWithAttachments(
     trimmed: string,
     pendingAttachments: readonly PendingComposerAttachment[],
+    onAccepted?: () => void,
   ): Promise<void> {
-    const conversationID = this.store.activeSessionID() ?? "";
+    const targetSessionID = this.store.activeSessionID();
+    const targetGeneration = this.sessionGeneration;
+    const requiresVision = pendingAttachments.some((attachment) => attachment.kind === "image");
+    this.isPersistingAttachments = true;
+    this.publish();
     try {
-      const persistedAttachments = await persistPendingAttachments(pendingAttachments, this.bridge, conversationID);
-      if (this.isStreaming || !this.catalog.selectedModelID || this.loadPhase !== "ready") {
+      const persistedAttachments = await persistPendingAttachments(pendingAttachments, this.bridge, targetSessionID ?? "");
+      const stillTargetsSameConversation =
+        this.sessionGeneration === targetGeneration &&
+        this.store.activeSessionID() === targetSessionID &&
+        !this.isStreaming &&
+        this.catalog.selectedModelID !== null &&
+        (!requiresVision || this.catalog.selectedModel()?.supportsVision === true) &&
+        this.loadPhase === "ready";
+      if (!stillTargetsSameConversation) {
+        const orphanedImageNames = persistedAttachments.flatMap((attachment) =>
+          attachment.kind === "image" && attachment.storedImageName !== null ? [attachment.storedImageName] : [],
+        );
+        if (orphanedImageNames.length > 0) {
+          void this.bridge.deleteGeneratedImages(orphanedImageNames).catch(() => undefined);
+        }
         return;
       }
+      this.isPersistingAttachments = false;
+      onAccepted?.();
       this.sendPersistedUserTurn(trimmed, persistedAttachments);
     } catch (error) {
-      this.failure = new ChatFailure(
-        ChatFailureKind.UNKNOWN,
-        error instanceof Error ? error.message : "Could not save attachment.",
-      );
+      if (this.sessionGeneration === targetGeneration) {
+        this.failure = new ChatFailure(
+          ChatFailureKind.UNKNOWN,
+          error instanceof Error ? error.message : "Could not save attachment.",
+        );
+      }
+    } finally {
+      if (this.isPersistingAttachments) {
+        this.isPersistingAttachments = false;
+      }
       this.publish();
     }
   }
@@ -235,7 +284,7 @@ export class ChatController {
 
   /** Retries after a failure, keeping the exact ask the user typed. */
   public retry(): void {
-    if (this.isStreaming || !this.catalog.selectedModelID || !this.log.lastUserTurn()) {
+    if (this.isStreaming || this.isPersistingAttachments || !this.catalog.selectedModelID || !this.log.lastUserTurn()) {
       return;
     }
     this.failure = null;
@@ -245,7 +294,7 @@ export class ChatController {
   /** Replaces a sent user message with edited text, archiving the previous
    * branch as an alternate and streaming a new answer from that point. */
   public editUserMessage(messageID: string, editedContent: string): void {
-    if (this.isStreaming || !this.catalog.selectedModelID || this.loadPhase !== "ready") {
+    if (this.isStreaming || this.isPersistingAttachments || !this.catalog.selectedModelID || this.loadPhase !== "ready") {
       return;
     }
     if (!this.log.beginEditUserTurn(messageID, editedContent)) {
@@ -257,7 +306,7 @@ export class ChatController {
 
   /** Switches a branched user or assistant message between saved alternates. */
   public switchAlternate(messageID: string, direction: -1 | 1): void {
-    if (this.isStreaming || !this.log.switchAlternate(messageID, direction)) {
+    if (this.isStreaming || this.isPersistingAttachments || !this.log.switchAlternate(messageID, direction)) {
       return;
     }
     this.failure = null;
@@ -316,9 +365,11 @@ export class ChatController {
   }
 
   public async chooseModelFromHost(modelID: string): Promise<void> {
-    this.preferencesStore.setModelID(modelID);
     if (!this.catalog.models.some((model) => model.id === modelID)) {
       await this.refreshChatModels();
+    }
+    if (!this.catalog.models.some((model) => model.id === modelID)) {
+      return;
     }
     this.catalog.selectModel(modelID);
   }
@@ -337,26 +388,11 @@ export class ChatController {
   // MARK: - Sessions
 
   public async newChat(): Promise<void> {
-    await this.settleActiveStream();
-    await this.store.saveNow().catch(() => undefined);
-    this.resetToFreshConversation();
-    this.publish();
+    await this.sessionActions.newChat();
   }
 
   public async openSession(id: string): Promise<void> {
-    if (id === this.store.activeSessionID()) {
-      return;
-    }
-    await this.settleActiveStream();
-    await this.store.saveNow().catch(() => undefined);
-    const document = await this.store.open(id);
-    if (!document) {
-      await this.store.refreshList().catch(() => undefined);
-      this.publish();
-      return;
-    }
-    this.applyOpenedSession(document);
-    this.publish();
+    await this.sessionActions.openSession(id);
   }
 
   public setSidebarWidth(widthPixels: number | null): void {
@@ -420,14 +456,7 @@ export class ChatController {
   /** Renames one conversation. A blank or unchanged title keeps the old one,
    * so an accidental Enter on an emptied field never leaves a nameless chat. */
   public async renameSession(id: string, requestedTitle: string): Promise<void> {
-    const newTitle = requestedTitle.trim();
-    const currentTitle = this.store.listSessions().find((session) => session.id === id)?.title;
-    if (newTitle.length === 0 || newTitle === currentTitle) {
-      this.publish();
-      return;
-    }
-    await this.store.rename(id, newTitle).catch(() => this.store.refreshList().catch(() => undefined));
-    this.publish();
+    await this.sessionActions.renameSession(id, requestedTitle);
   }
 
   public sessionSummary(id: string): { pinned: boolean; archived: boolean } | null {
@@ -436,35 +465,25 @@ export class ChatController {
   }
 
   public async setSessionPinned(id: string, pinned: boolean): Promise<void> {
-    await this.store.setConversationFlags(id, { pinned }).catch(() => this.store.refreshList().catch(() => undefined));
-    this.publish();
+    await this.sessionActions.setSessionPinned(id, pinned);
   }
 
   public async setSessionArchived(id: string, archived: boolean): Promise<void> {
-    const isArchivingActive = archived && id === this.store.activeSessionID();
-    if (isArchivingActive) {
-      await this.settleActiveStream();
-    }
-    await this.store.setConversationFlags(id, { archived }).catch(() => this.store.refreshList().catch(() => undefined));
-    if (isArchivingActive) {
-      this.resetToFreshConversation();
-    }
-    this.publish();
+    await this.sessionActions.setSessionArchived(id, archived);
   }
 
   /** Deletes one conversation; deleting the open one also clears the screen
    * and starts a fresh conversation, so later turns save to a new file. */
   public async deleteSession(id: string): Promise<void> {
-    const isDeletingActiveSession = id === this.store.activeSessionID();
-    if (isDeletingActiveSession) {
-      await this.settleActiveStream();
-      await this.store.flushPendingSave().catch(() => undefined);
+    await this.sessionActions.deleteSession(id);
+  }
+
+  private surfacePersistenceFailure(fallbackMessage: string, error: unknown): void {
+    if (this.failure !== null) {
+      return;
     }
-    await this.store.deleteWithImages(id, isDeletingActiveSession ? this.log.messages : null);
-    if (isDeletingActiveSession) {
-      this.resetToFreshConversation();
-    }
-    this.publish();
+    const detail = error instanceof Error && error.message.length > 0 ? error.message : fallbackMessage;
+    this.failure = new ChatFailure(ChatFailureKind.UNKNOWN, detail);
   }
 
   // MARK: - Streaming
@@ -572,7 +591,9 @@ export class ChatController {
       this.autosave();
       void this.store
         .saveNow()
-        .catch(() => undefined)
+        .catch((saveError: unknown) => {
+          this.surfacePersistenceFailure("Could not save conversation.", saveError);
+        })
         .then(() => this.publish());
       this.publish();
     }
@@ -652,6 +673,7 @@ export class ChatController {
     const state = buildChatSurfaceState({
       messages: this.log.messages,
       isStreaming: this.isStreaming,
+      isPersistingAttachments: this.isPersistingAttachments,
       assistantMessageID: this.log.assistantMessageID,
       loadPhase: this.loadPhase,
       loadFailureMessage: this.loadFailureMessage,

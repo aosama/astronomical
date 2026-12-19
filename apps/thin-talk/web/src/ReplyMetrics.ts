@@ -27,6 +27,9 @@ export interface ContextUsageSnapshot {
 
 export const CONTEXT_WARNING_RATIO = 0.8;
 export const CONTEXT_CRITICAL_RATIO = 0.95;
+/** Floor for decode duration before reporting tok/s, avoiding inflated rates
+ * on single-chunk or sub-millisecond rounds. */
+const MINIMUM_DECODE_DURATION_MILLISECONDS = 5;
 
 function roundTo(value: number, decimals: number): number {
   const factor = 10 ** decimals;
@@ -131,6 +134,19 @@ export class TurnMetricsTracker {
     this.clockMs = clockMs;
   }
 
+  /** Clears accumulated timing and token counts when a steered queued user
+   * message opens a fresh assistant answer inside the same agent loop. */
+  public reset(): void {
+    this.firstRequestStartMs = null;
+    this.firstOutputMs = null;
+    this.activeRoundFirstOutputMs = null;
+    this.activeReasoningStartMs = null;
+    this.accumulatedDecodeMs = 0;
+    this.accumulatedThoughtMs = 0;
+    this.accumulatedCompletionTokens = 0;
+    this.latestUsage = null;
+  }
+
   public startRound(): void {
     const now = this.clockMs();
     if (this.firstRequestStartMs === null) {
@@ -181,7 +197,7 @@ export class TurnMetricsTracker {
     const thoughtSeconds =
       this.accumulatedThoughtMs > 0 ? roundTo(Math.max(0.1, this.accumulatedThoughtMs / 1000), 2) : null;
     const tokensPerSecond =
-      this.accumulatedCompletionTokens > 0 && this.accumulatedDecodeMs > 0
+      this.accumulatedCompletionTokens > 0 && this.accumulatedDecodeMs >= MINIMUM_DECODE_DURATION_MILLISECONDS
         ? roundTo(this.accumulatedCompletionTokens / (this.accumulatedDecodeMs / 1000), 1)
         : null;
     return {

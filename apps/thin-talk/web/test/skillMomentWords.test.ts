@@ -17,6 +17,20 @@ const KNOWN_TOOLS = [
   "grep",
   "bash",
   "fetch",
+  "get_youtube_transcript",
+  "browser_open",
+  "browser_read",
+  "browser_click",
+  "browser_type",
+  "browser_scroll",
+  "browser_back",
+  "create_document",
+  "update_document",
+  "read_document",
+  "list_documents",
+  "delete_document",
+  "inspect_document_canvas",
+  "inspect_document_print_preview",
 ];
 
 test("should_say_a_command_that_broke_did_not_work", () => {
@@ -41,4 +55,5 @@ test("should_have_distinct_words_for_every_state_of_every_known_tool", () => {
 test("should_fall_back_to_the_tool_label_for_a_tool_without_words", () => {
   assert.equal(skillMomentWords("make_a_poem", "Make a poem", ToolStepState.RUNNING), "Make a poem: working…");
   assert.equal(skillMomentWords("", "Unnamed tool", ToolStepState.FAILED), "Unnamed tool: didn't work");
+  assert.equal(skillMomentWords("constructor", "Prototype tool", ToolStepState.SUCCEEDED), "Prototype tool: done");
 });
