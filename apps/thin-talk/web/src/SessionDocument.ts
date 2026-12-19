@@ -4,6 +4,7 @@ import { ChatMessageState } from "./ChatMessageState";
 import { ToolStep } from "./ToolStep";
 import { TurnSegment } from "./TurnSegment";
 import { MessageAttachment } from "./MessageAttachment";
+import { parseValidTimestamp } from "./MessageTimestamp";
 import { DEFAULT_CONVERSATION_TUNING, tuningFromPlain } from "./ConversationTuning";
 import type { ConversationTuning } from "./ConversationTuning";
 import { dominantSkill } from "./ConversationSkill";
@@ -100,6 +101,7 @@ export class SessionDocument {
             alternates: message.alternates,
             activeAlternateIndex: message.activeAlternateIndex,
             attachments: message.attachments,
+            createdAt: message.createdAt,
           }),
         );
         return;
@@ -167,6 +169,9 @@ export class SessionDocument {
     if (message.attachments.length > 0) {
       plainMessage["attachments"] = message.attachments.map((attachment) => attachment.toPlain());
     }
+    if (message.createdAt !== null) {
+      plainMessage["createdAt"] = message.createdAt;
+    }
     return plainMessage;
   }
 
@@ -232,6 +237,7 @@ export class SessionDocument {
       depth,
     );
     const attachments = SessionDocument.attachmentsFromPlain(record["attachments"]);
+    const createdAt = parseValidTimestamp(record["createdAt"]);
     return new ChatMessage({
       id,
       role,
@@ -243,6 +249,7 @@ export class SessionDocument {
       alternates,
       activeAlternateIndex,
       attachments,
+      createdAt,
     });
   }
 

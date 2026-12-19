@@ -27,6 +27,7 @@ export class ConversationLog {
       role: ChatRole.USER,
       content,
       attachments,
+      createdAt: new Date().toISOString(),
     });
     this.messages.push(userMessage);
     return userMessage;
@@ -40,6 +41,7 @@ export class ConversationLog {
       content,
       state: ChatMessageState.QUEUED,
       attachments,
+      createdAt: new Date().toISOString(),
     });
     this.messages.push(queuedMessage);
     return queuedMessage;
@@ -72,7 +74,12 @@ export class ConversationLog {
     const insertionIndex = this.indexAfterLastSettledMessage();
     const answerID = ConversationLog.newIdentifier();
     this.assistantMessageID = answerID;
-    this.messages.splice(insertionIndex, 0, queuedMessage, new ChatMessage({ id: answerID, role: ChatRole.ASSISTANT, content: "" }));
+    this.messages.splice(
+      insertionIndex,
+      0,
+      queuedMessage,
+      new ChatMessage({ id: answerID, role: ChatRole.ASSISTANT, content: "", createdAt: new Date().toISOString() }),
+    );
     return true;
   }
 
@@ -117,7 +124,7 @@ export class ConversationLog {
     this.messages.splice(
       this.indexAfterLastSettledMessage(),
       0,
-      new ChatMessage({ id: placeholderID, role: ChatRole.ASSISTANT, content: "" }),
+      new ChatMessage({ id: placeholderID, role: ChatRole.ASSISTANT, content: "", createdAt: new Date().toISOString() }),
     );
     return placeholderID;
   }
@@ -140,6 +147,7 @@ export class ConversationLog {
         content: "",
         alternates: prepared.branchState.alternates,
         activeAlternateIndex: prepared.branchState.activeAlternateIndex,
+        createdAt: new Date().toISOString(),
       }),
     ];
     return true;

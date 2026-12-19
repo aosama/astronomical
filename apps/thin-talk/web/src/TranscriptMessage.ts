@@ -30,6 +30,8 @@ export class TranscriptMessage {
   public readonly canEdit: boolean;
   /** True when alternate arrows are interactive (idle with 2+ branches). */
   public readonly canSwitchAlternates: boolean;
+  /** ISO 8601 creation timestamp, or null for messages saved before timestamps existed. */
+  public readonly createdAt: string | null;
 
   public constructor(init: {
     id: string;
@@ -45,6 +47,7 @@ export class TranscriptMessage {
     canRegenerate?: boolean;
     canEdit?: boolean;
     canSwitchAlternates?: boolean;
+    createdAt?: string | null;
   }) {
     this.id = init.id;
     this.role = init.role;
@@ -61,5 +64,6 @@ export class TranscriptMessage {
     this.canRegenerate = init.canRegenerate === true;
     this.canEdit = init.canEdit === true;
     this.canSwitchAlternates = init.canSwitchAlternates === true;
+    this.createdAt = init.createdAt ?? null;
   }
 }

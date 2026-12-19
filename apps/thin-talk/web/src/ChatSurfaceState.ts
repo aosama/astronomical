@@ -101,6 +101,7 @@ export function buildChatSurfaceState(inputs: ChatSurfaceSnapshotInputs): ChatSu
       canRegenerate: canRunTurn && isFinished && messageIndex === latestAssistantIndex && hasUserBeforeLatestAssistant,
       canEdit: canRunTurn && message.role === ChatRole.USER && state !== ChatMessageState.QUEUED,
       canSwitchAlternates: !inputs.isStreaming && alternateCount >= 2,
+      createdAt: message.createdAt,
     });
   });
   const transcript: TranscriptSnapshot = {

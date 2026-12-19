@@ -18,6 +18,7 @@ import { ClassicMessageChrome } from "./MessageChrome";
 import type { MessageChrome } from "./MessageChrome";
 import { AstroMessageChrome } from "./astro/AstroMessageChrome";
 import { hasSpeakableText } from "./speech/SpeakableText";
+import { formatMessageFullTimestamp, formatMessageTimestamp } from "./MessageTimestamp";
 
 /** The `data-action` of a code block's Copy button, read by the transcript. */
 export const COPY_CODE_ACTION = "copy-code";
@@ -392,7 +393,17 @@ export class Renderer {
       ? `<button type="button" class="message__action message__action--speak" data-testid="action-speak" data-action="${SPEAK_ANSWER_ACTION}" data-speak-phase="resting">Speak</button>`
       : "";
     const branchSwitcher = this.branchSwitcherHtml(message);
-    return `<div class="message__actions"><button type="button" class="message__action" data-testid="action-copy" data-action="copy">Copy</button>${editButton}${speakButton}${regenerateButton}${exportButton}${branchSwitcher}</div>`;
+    const timestampHtml = this.timestampHtml(message.createdAt);
+    return `<div class="message__actions"><button type="button" class="message__action" data-testid="action-copy" data-action="copy">Copy</button>${editButton}${speakButton}${regenerateButton}${exportButton}${branchSwitcher}${timestampHtml}</div>`;
+  }
+
+  private timestampHtml(createdAt: string | null): string {
+    const formatted = formatMessageTimestamp(createdAt);
+    if (formatted === null || createdAt === null) {
+      return "";
+    }
+    const full = formatMessageFullTimestamp(createdAt) ?? formatted;
+    return `<time class="message__timestamp" data-testid="message-timestamp" datetime="${this.trust.escapeHtml(createdAt)}" title="${this.trust.escapeHtml(full)}">${this.trust.escapeHtml(formatted)}</time>`;
   }
 
   private branchSwitcherHtml(message: TranscriptMessage): string {

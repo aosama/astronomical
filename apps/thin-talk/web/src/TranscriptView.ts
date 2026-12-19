@@ -241,6 +241,7 @@ export class TranscriptView {
       message.canRegenerate,
       message.canEdit,
       message.canSwitchAlternates,
+      message.createdAt,
     ]);
   }
 

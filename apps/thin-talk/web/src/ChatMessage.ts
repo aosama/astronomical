@@ -37,6 +37,9 @@ export class ChatMessage {
   /** Images and work-folder files attached to this user message. Empty for
    * assistant messages and plain text turns. */
   public attachments: MessageAttachment[];
+  /** ISO 8601 creation timestamp recorded when the message was created, or
+   * null for older saved messages that predated timestamps. */
+  public createdAt: string | null;
 
   public constructor(init: {
     id: string;
@@ -49,6 +52,7 @@ export class ChatMessage {
     alternates?: ChatMessage[][];
     activeAlternateIndex?: number;
     attachments?: MessageAttachment[];
+    createdAt?: string | null;
   }) {
     this.id = init.id;
     this.role = init.role;
@@ -63,5 +67,6 @@ export class ChatMessage {
     this.alternates = init.alternates != null ? init.alternates : [];
     this.activeAlternateIndex = init.activeAlternateIndex ?? 0;
     this.attachments = init.attachments != null ? init.attachments : [];
+    this.createdAt = init.createdAt ?? null;
   }
 }

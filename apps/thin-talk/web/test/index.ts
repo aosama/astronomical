@@ -61,6 +61,7 @@ import "./composerAttachments.test";
 import "./conversationTuning.test";
 import "./transcriptFind.test";
 import "./pinAndArchive.test";
+import "./timestampsAndDateGroups.test";
 import "./jumpToLatestButton.test";
 import "./attachmentTrust.test";
 import "./hostCommand.test";

@@ -122,6 +122,7 @@ export class SessionStore {
       alternates: message.alternates.map((branch) => branch.map((branchMessage) => SessionStore.cloneMessageForStaging(branchMessage))),
       activeAlternateIndex: message.activeAlternateIndex,
       attachments: [...message.attachments],
+      createdAt: message.createdAt,
     });
   }
 
