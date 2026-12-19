@@ -1,5 +1,5 @@
 import { ConversationSearch } from "./ConversationSearch";
-import { partitionSessionsForSidebar } from "./SidebarGrouping";
+import { groupSessionsByDate, partitionSessionsForSidebar } from "./SidebarGrouping";
 import type { SidebarSearchMatch, SidebarSearchState } from "./SidebarSearch";
 import { SessionSummary } from "./SessionSummary";
 
@@ -106,11 +106,12 @@ export class SidebarView {
     if (pinned.length > 0) {
       this.appendGroupHeader("Pinned", "sidebar-group-pinned");
       pinned.forEach((session) => this.appendSessionRow(session, state.activeSessionID));
-      if (regular.length > 0) {
-        this.appendGroupHeader("Recent", "sidebar-group-recent");
-      }
     }
-    regular.forEach((session) => this.appendSessionRow(session, state.activeSessionID));
+    const dateGroups = groupSessionsByDate(regular);
+    for (const dateGroup of dateGroups) {
+      this.appendGroupHeader(dateGroup.label, "sidebar-date-group", dateGroup.key);
+      dateGroup.sessions.forEach((session) => this.appendSessionRow(session, state.activeSessionID));
+    }
 
     if (archived.length > 0) {
       this.appendArchivedHeader(archived.length, showArchived);
@@ -122,11 +123,14 @@ export class SidebarView {
     this.isRendering = false;
   }
 
-  private appendGroupHeader(label: string, testID: string): void {
+  private appendGroupHeader(label: string, testID: string, groupKey?: string): void {
     const header = document.createElement("li");
     header.setAttribute("role", "presentation");
     header.className = "sidebar__group-header";
     header.dataset.testid = testID;
+    if (groupKey !== undefined) {
+      header.dataset.groupKey = groupKey;
+    }
     header.textContent = label;
     this.sessionList.appendChild(header);
   }

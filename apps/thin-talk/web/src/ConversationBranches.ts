@@ -21,6 +21,7 @@ export function cloneWithoutTopAlternates(message: ChatMessage): ChatMessage {
     toolSteps: message.toolSteps,
     segments: message.segments,
     attachments: message.attachments,
+    createdAt: message.createdAt,
   });
 }
 
@@ -37,6 +38,7 @@ function withBranchState(message: ChatMessage, branchState: BranchSlotState): Ch
     alternates: branchState.alternates,
     activeAlternateIndex: branchState.activeAlternateIndex,
     attachments: message.attachments,
+    createdAt: message.createdAt,
   });
 }
 
@@ -112,6 +114,7 @@ export function prepareEditUserBranch(
     state: ChatMessageState.COMPLETE,
     alternates: branchState.alternates,
     activeAlternateIndex: branchState.activeAlternateIndex,
+    createdAt: new Date().toISOString(),
   });
   return [...messages.slice(0, targetIndex), editedMessage];
 }
