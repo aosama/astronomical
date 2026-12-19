@@ -5,6 +5,7 @@ import { ChatMessage } from "../src/ChatMessage";
 import { ChatRole } from "../src/ChatRole";
 import { ChatMessageState } from "../src/ChatMessageState";
 import { TurnSegment, TurnSegmentKind } from "../src/TurnSegment";
+import { MessageAttachment } from "../src/MessageAttachment";
 
 test("should_decode_a_plain_host_document", () => {
   const document = SessionDocument.fromPlain({
@@ -199,7 +200,7 @@ test("should_round_trip_message_alternates_and_drop_damaged_alternate_branches",
     messages: [new ChatMessage({ id: "u1", role: ChatRole.USER, content: "Hi" }), activeReply],
   });
   const plain = doc.toPlain() as { schemaVersion: number; messages: Array<Record<string, unknown>> };
-  assert.equal(plain.schemaVersion, 5);
+  assert.equal(plain.schemaVersion, 6);
   assert.equal("alternates" in (plain.messages[0] ?? {}), false, "unbranched message omits alternates");
   const reloaded = SessionDocument.fromPlain(plain);
   assert.equal(reloaded.messages[1]?.alternates.length, 2);
@@ -220,4 +221,49 @@ test("should_round_trip_message_alternates_and_drop_damaged_alternate_branches",
   });
   assert.equal(damaged.messages[0]?.content, "Kept");
   assert.equal(damaged.messages[0]?.alternates.length, 0);
+});
+
+test("should_round_trip_user_attachments_and_drop_malformed_entries", () => {
+  const imageAttachment = new MessageAttachment({
+    id: "att-1",
+    kind: "image",
+    label: "photo.png",
+    storedImageName: "11111111-2222-3333-4444-555555555555.png",
+    mimeType: "image/png",
+  });
+  const fileAttachment = new MessageAttachment({
+    id: "att-2",
+    kind: "file",
+    label: "notes.md",
+    workFolderPath: "attachments/notes.md",
+  });
+  const doc = new SessionDocument({
+    id: "attach-1",
+    title: "Attachments",
+    createdAt: "2026-12-18T00:00:00Z",
+    updatedAt: "2026-12-18T00:00:00Z",
+    messages: [new ChatMessage({ id: "u1", role: ChatRole.USER, content: "", attachments: [imageAttachment, fileAttachment] })],
+  });
+  assert.equal(SessionDocument.persistableMessages(doc.messages).length, 1, "attachment-only user message is persisted");
+  const reloaded = SessionDocument.fromPlain(doc.toPlain());
+  assert.equal(reloaded.messages[0]?.attachments.length, 2);
+  assert.equal(reloaded.messages[0]?.attachments[0]?.storedImageName, "11111111-2222-3333-4444-555555555555.png");
+  assert.equal(reloaded.messages[0]?.attachments[1]?.workFolderPath, "attachments/notes.md");
+
+  // Negative: path traversal and non-UUID image names are rejected on reload.
+  const damaged = SessionDocument.fromPlain({
+    id: "attach-bad",
+    messages: [{
+      id: "u1",
+      role: "user",
+      content: "Check",
+      state: "complete",
+      attachments: [
+        { id: "bad-img", kind: "image", label: "x.png", storedImageName: "../secret.png" },
+        { id: "bad-file", kind: "file", label: "etc", workFolderPath: "../passwd" },
+        { id: "ok-file", kind: "file", label: "ok.txt", workFolderPath: "attachments/ok.txt" },
+      ],
+    }],
+  });
+  assert.deepEqual(damaged.messages[0]?.attachments.map((att) => att.id), ["ok-file"]);
 });

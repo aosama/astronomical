@@ -20,6 +20,7 @@ export function cloneWithoutTopAlternates(message: ChatMessage): ChatMessage {
     state: message.state,
     toolSteps: message.toolSteps,
     segments: message.segments,
+    attachments: message.attachments,
   });
 }
 
@@ -35,6 +36,7 @@ function withBranchState(message: ChatMessage, branchState: BranchSlotState): Ch
     segments: message.segments,
     alternates: branchState.alternates,
     activeAlternateIndex: branchState.activeAlternateIndex,
+    attachments: message.attachments,
   });
 }
 
@@ -187,6 +189,11 @@ export function collectGeneratedImageNames(messages: readonly ChatMessage[]): st
       for (const toolStep of message.toolSteps) {
         if (toolStep.generatedImageName != null) {
           imageNames.add(toolStep.generatedImageName);
+        }
+      }
+      for (const attachment of message.attachments) {
+        if (attachment.kind === "image" && attachment.storedImageName !== null) {
+          imageNames.add(attachment.storedImageName);
         }
       }
       for (const alternateBranch of message.alternates) {

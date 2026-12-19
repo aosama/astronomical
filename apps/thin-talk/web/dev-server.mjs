@@ -84,6 +84,13 @@ const chatModel = {
   supports_tool_calls: true,
 };
 
+const visionChatModel = {
+  id: "preview-vision-model",
+  input_modalities: ["text", "image"],
+  supported_endpoints: ["/v1/chat/completions"],
+  supports_tool_calls: true,
+};
+
 const PREVIEW_SAMPLE_DOCUMENT = {
   title: "Q1 Launch Plan",
   content: [
@@ -200,7 +207,18 @@ function streamChatCompletion(requestBody, response) {
   const turns = Array.isArray(requestBody?.messages) ? requestBody.messages : [];
   const lastTurn = turns[turns.length - 1];
   const lastUserTurn = [...turns].reverse().find((turn) => turn?.role === "user");
-  const userText = typeof lastUserTurn?.content === "string" ? lastUserTurn.content.trim() : "";
+  let userText = "";
+  let imageCount = 0;
+  if (typeof lastUserTurn?.content === "string") {
+    userText = lastUserTurn.content.trim();
+  } else if (Array.isArray(lastUserTurn?.content)) {
+    userText = lastUserTurn.content
+      .filter((part) => part?.type === "text" && typeof part.text === "string")
+      .map((part) => part.text.trim())
+      .join(" ")
+      .trim();
+    imageCount = lastUserTurn.content.filter((part) => part?.type === "image_url").length;
+  }
   response.writeHead(200, {
     "content-type": "text/event-stream",
     "cache-control": "no-store",
@@ -233,8 +251,9 @@ function streamChatCompletion(requestBody, response) {
     response.end();
     return;
   }
+  const attachmentSummary = imageCount > 0 ? ` (with ${imageCount} attached image${imageCount === 1 ? "" : "s"})` : "";
   const replyWords = (
-    `You asked: "${userText}". Here is the prologue's answer, streamed word by word: ` +
+    `You asked${attachmentSummary}: "${userText}". Here is the prologue's answer, streamed word by word: ` +
     "Two households, both alike in dignity, in fair Verona, where we lay our scene. " +
     "The stream you are watching arrived over server-sent events, one token at a time."
   ).split(/(?<=\s)/);
@@ -377,7 +396,7 @@ const server = http.createServer((request, response) => {
   }
   if (url.pathname === "/v1/models") {
     response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ data: [chatModel, ...previewImageModels, ...previewVoiceModels] }));
+    response.end(JSON.stringify({ data: [chatModel, visionChatModel, ...previewImageModels, ...previewVoiceModels] }));
     return;
   }
   if (url.pathname === "/v1/audio/speech" && request.method === "POST") {

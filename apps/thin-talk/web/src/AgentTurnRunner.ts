@@ -2,7 +2,7 @@ import type { ConversationTool, ImageForModel } from "./ConversationTool";
 import { Agent, type AgentEvent, type AgentMessage, type AgentTurnContext, type AgentTurnDecision, type BeforeToolCallResult } from "@earendil-works/pi-agent-core";
 import type { Message } from "@earendil-works/pi-ai";
 import { trimToContextBudget } from "./AgentContextTrimmer";
-import { agentHistory } from "./AgentHistoryReplay";
+import { agentHistory, userMessageContentForModel } from "./AgentHistoryReplay";
 import {
   agentTool,
   documentIDFromToolResult,
@@ -124,7 +124,12 @@ export class AgentTurnRunner implements ChatStreamer {
     };
     request.signal.addEventListener("abort", stopTurn);
     try {
-      await agent.prompt(latestQuestion.content);
+      const promptContent = userMessageContentForModel(latestQuestion, recalledImagesByName);
+      if (typeof promptContent === "string") {
+        await agent.prompt(promptContent);
+      } else {
+        await agent.prompt({ role: "user", content: promptContent, timestamp: Date.now() });
+      }
     } finally {
       // Messages the loop never took stay queued in the conversation, which
       // sends them itself once this turn is over.
@@ -210,15 +215,21 @@ export class AgentTurnRunner implements ChatStreamer {
    * image that cannot be read is left out rather than failing the turn. */
   private async recallGeneratedImages(request: ChatStreamRequest, offersTools: boolean): Promise<Map<string, ImageForModel>> {
     const recalledImagesByName = new Map<string, ImageForModel>();
-    // Images ride on replayed tool steps, which are replayed only when the
-    // turn offers tools; without them the images would be loaded for nothing.
-    if (!request.modelAcceptsImages || !offersTools) {
+    if (!request.modelAcceptsImages) {
       return recalledImagesByName;
     }
-    const generatedImageNames = request.messages
-      .flatMap((earlierMessage) => earlierMessage.toolSteps)
-      .flatMap((toolStep) => (toolStep.generatedImageName != null ? [toolStep.generatedImageName] : []));
-    for (const imageName of generatedImageNames.slice(-RECALLED_IMAGE_LIMIT)) {
+    // Always load user-attached images on the current turn and recent user turns,
+    // even when Tools are off; generated tool-step images only replay when tools are offered.
+    const attachedImageNames = request.messages
+      .flatMap((earlierMessage) => earlierMessage.attachments)
+      .flatMap((attachment) => (attachment.kind === "image" && attachment.storedImageName !== null ? [attachment.storedImageName] : []));
+    const generatedImageNames = offersTools
+      ? request.messages
+          .flatMap((earlierMessage) => earlierMessage.toolSteps)
+          .flatMap((toolStep) => (toolStep.generatedImageName != null ? [toolStep.generatedImageName] : []))
+      : [];
+    const imageNamesToLoad = [...new Set([...attachedImageNames, ...generatedImageNames.slice(-RECALLED_IMAGE_LIMIT)])];
+    for (const imageName of imageNamesToLoad) {
       if (request.signal.aborted) {
         break;
       }

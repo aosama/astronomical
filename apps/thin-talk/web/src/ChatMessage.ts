@@ -2,6 +2,7 @@ import { ChatRole } from "./ChatRole";
 import { ChatMessageState } from "./ChatMessageState";
 import { ToolStep } from "./ToolStep";
 import type { TurnSegment } from "./TurnSegment";
+import type { MessageAttachment } from "./MessageAttachment";
 
 /**
  * One message the user typed or the assistant produced. Storage stays simple
@@ -33,6 +34,9 @@ export class ChatMessage {
   public alternates: ChatMessage[][];
   /** Zero-based index into `alternates` of the currently active branch. */
   public activeAlternateIndex: number;
+  /** Images and work-folder files attached to this user message. Empty for
+   * assistant messages and plain text turns. */
+  public attachments: MessageAttachment[];
 
   public constructor(init: {
     id: string;
@@ -44,6 +48,7 @@ export class ChatMessage {
     segments?: TurnSegment[];
     alternates?: ChatMessage[][];
     activeAlternateIndex?: number;
+    attachments?: MessageAttachment[];
   }) {
     this.id = init.id;
     this.role = init.role;
@@ -57,5 +62,6 @@ export class ChatMessage {
     this.segments = init.segments != null ? init.segments : [];
     this.alternates = init.alternates != null ? init.alternates : [];
     this.activeAlternateIndex = init.activeAlternateIndex ?? 0;
+    this.attachments = init.attachments != null ? init.attachments : [];
   }
 }

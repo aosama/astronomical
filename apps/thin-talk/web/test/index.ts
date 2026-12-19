@@ -57,6 +57,7 @@ import "./voiceLabel.test";
 import "./settingsVoice.test";
 import "./transcriptRenderSkip.test";
 import "./regenerateAndEdit.test";
+import "./composerAttachments.test";
 import "./jumpToLatestButton.test";
 import "./attachmentTrust.test";
 import "./hostCommand.test";

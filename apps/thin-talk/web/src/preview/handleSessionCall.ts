@@ -33,6 +33,8 @@ export interface SessionStoreAdapter {
   saveAstroProfile(value: unknown): void;
 }
 
+const previewStoredImages = new Map<string, { base64: string; mimeType: string }>();
+
 function stringField(payload: unknown, key: string): string {
   if (typeof payload !== "object" || payload === null) {
     throw new SessionBridgeError(`payload for "${key}" must be an object`);
@@ -112,6 +114,20 @@ export function handleSessionCall(op: string, payload: unknown, adapter: Session
       return null;
     case SessionBridgeOp.CAPTURE_CANVAS_RECT:
       return null;
+    case SessionBridgeOp.STORE_GENERATED_IMAGE: {
+      const base64 = stringField(payload, "base64");
+      const imageName = `${crypto.randomUUID()}.png`;
+      previewStoredImages.set(imageName, { base64, mimeType: "image/png" });
+      return { imageName };
+    }
+    case SessionBridgeOp.LOAD_GENERATED_IMAGE: {
+      const imageName = stringField(payload, "imageName");
+      return previewStoredImages.get(imageName) ?? null;
+    }
+    case SessionBridgeOp.DELETE_GENERATED_IMAGES:
+      return null;
+    case SessionBridgeOp.USE_WORK_FOLDER_TOOL:
+      return { outcome: "ok", text: "Written to preview work folder." };
     default:
       throw new SessionBridgeError(`host does not know op "${op}"`);
   }
