@@ -31,7 +31,7 @@ export class ChatMessage {
   /** Sibling conversation branches rooted at this message's position: inactive
    * branches hold `[headMessage, ...tailMessages]` while the active slot holds
    * `[]` because the live conversation list IS the active branch. Empty when
-   * this message has never been regenerated or edited. */
+   * this message has never been edited into a branch. */
   public alternates: ChatMessage[][];
   /** Zero-based index into `alternates` of the currently active branch. */
   public activeAlternateIndex: number;

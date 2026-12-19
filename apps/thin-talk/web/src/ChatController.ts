@@ -242,19 +242,6 @@ export class ChatController {
     this.beginStreaming();
   }
 
-  /** Re-runs the latest assistant turn from the same question while keeping
-   * the previous answer as an alternate branch. */
-  public regenerate(): void {
-    if (this.isStreaming || !this.catalog.selectedModelID || this.loadPhase !== "ready") {
-      return;
-    }
-    if (!this.log.beginRegenerateLatestAnswer()) {
-      return;
-    }
-    this.failure = null;
-    this.startTurn();
-  }
-
   /** Replaces a sent user message with edited text, archiving the previous
    * branch as an alternate and streaming a new answer from that point. */
   public editUserMessage(messageID: string, editedContent: string): void {

@@ -26,7 +26,6 @@ public enum CanvasPageCommand: String, CaseIterable, Sendable {
   case speakLastAnswer
   case searchConversations
   case editLastMessage
-  case regenerateLastAnswer
 
   /// The script that delivers the command to the page's command router.
   ///

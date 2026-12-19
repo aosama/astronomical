@@ -238,7 +238,6 @@ export class TranscriptView {
       message.segments.map((segment) => [segment.kind, segment.text, segment.toolCallID]),
       message.alternateCount,
       message.activeAlternateIndex,
-      message.canRegenerate,
       message.canEdit,
       message.canSwitchAlternates,
       message.createdAt,

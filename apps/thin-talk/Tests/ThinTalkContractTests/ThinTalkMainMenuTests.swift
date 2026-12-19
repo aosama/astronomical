@@ -156,7 +156,6 @@ final class ThinTalkMainMenuTests: XCTestCase {
         "Stop Generating",
         "Copy Last Answer",
         "Speak Last Answer",
-        "Regenerate Last Answer",
         "Edit Last Message",
         "Search Conversations",
         "Focus Message Field",
@@ -167,14 +166,13 @@ final class ThinTalkMainMenuTests: XCTestCase {
     }
   }
 
-  func test_should_bind_keyboard_shortcuts_for_speak_regenerate_edit_and_search() throws {
+  func test_should_bind_keyboard_shortcuts_for_speak_edit_and_search() throws {
     let (mainMenu, actions) = menuBar(ThinTalkHostMenuActions(applicationName: "Astronomical"))
     let conversationMenu = try submenu(mainMenu, "Conversation")
     let upArrowKey = String(UnicodeScalar(NSUpArrowFunctionKey)!)
     let expectedItems: [(String, Selector, String, NSEvent.ModifierFlags)] = [
       ("Stop Generating", #selector(ThinTalkConversationActions.stopGenerating(_:)), ".", [.command]),
       ("Speak Last Answer", #selector(ThinTalkConversationActions.speakLastAnswer(_:)), "s", [.command, .option]),
-      ("Regenerate Last Answer", #selector(ThinTalkConversationActions.regenerateLastAnswer(_:)), "r", [.command]),
       ("Edit Last Message", #selector(ThinTalkConversationActions.editLastMessage(_:)), upArrowKey, [.command]),
       ("Search Conversations", #selector(ThinTalkConversationActions.searchConversations(_:)), "k", [.command]),
     ]
@@ -206,7 +204,6 @@ final class ThinTalkMainMenuTests: XCTestCase {
     let stopItem = try XCTUnwrap(conversationMenu.item(withTitle: "Stop Generating"))
     let copyItem = try XCTUnwrap(conversationMenu.item(withTitle: "Copy Last Answer"))
     let speakItem = try XCTUnwrap(conversationMenu.item(withTitle: "Speak Last Answer"))
-    let regenerateItem = try XCTUnwrap(conversationMenu.item(withTitle: "Regenerate Last Answer"))
     let editItem = try XCTUnwrap(conversationMenu.item(withTitle: "Edit Last Message"))
     let searchItem = try XCTUnwrap(conversationMenu.item(withTitle: "Search Conversations"))
     let deleteItem = try XCTUnwrap(conversationMenu.item(withTitle: "Delete Conversation…"))
@@ -217,32 +214,28 @@ final class ThinTalkMainMenuTests: XCTestCase {
     XCTAssertFalse(actions.validateMenuItem(stopItem))
     XCTAssertFalse(actions.validateMenuItem(copyItem))
     XCTAssertFalse(actions.validateMenuItem(speakItem))
-    XCTAssertFalse(actions.validateMenuItem(regenerateItem))
     XCTAssertFalse(actions.validateMenuItem(editItem))
     XCTAssertFalse(actions.validateMenuItem(deleteItem))
     XCTAssertFalse(actions.validateMenuItem(exportItem))
     XCTAssertTrue(actions.validateMenuItem(searchItem))
 
-    // Streaming: Stop enabled, Speak/Regenerate/Edit disabled.
+    // Streaming: Stop enabled, Speak/Edit disabled.
     commandController.updateAvailability(ConversationCommandAvailability(isStreaming: true, hasActiveConversation: true))
     XCTAssertTrue(actions.validateMenuItem(stopItem))
     XCTAssertFalse(actions.validateMenuItem(speakItem))
-    XCTAssertFalse(actions.validateMenuItem(regenerateItem))
     XCTAssertTrue(actions.validateMenuItem(exportItem))
 
-    // Settled reply: Stop disabled, Copy/Speak/Regenerate/Edit/Delete/Export enabled.
+    // Settled reply: Stop disabled, Copy/Speak/Edit/Delete/Export enabled.
     commandController.updateAvailability(
       ConversationCommandAvailability(
         isStreaming: false,
         hasLastAnswer: true,
         canSpeakLastAnswer: true,
-        canRegenerateLastAnswer: true,
         canEditLastMessage: true,
         hasActiveConversation: true))
     XCTAssertFalse(actions.validateMenuItem(stopItem))
     XCTAssertTrue(actions.validateMenuItem(copyItem))
     XCTAssertTrue(actions.validateMenuItem(speakItem))
-    XCTAssertTrue(actions.validateMenuItem(regenerateItem))
     XCTAssertTrue(actions.validateMenuItem(editItem))
     XCTAssertTrue(actions.validateMenuItem(deleteItem))
     XCTAssertTrue(actions.validateMenuItem(exportItem))

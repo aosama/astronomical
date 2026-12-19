@@ -8,7 +8,6 @@ import { TurnSegmentKind } from "./TurnSegment";
 import { appendTurnText, appendTurnToolCall } from "./TurnTimeline";
 import {
   prepareEditUserBranch,
-  prepareRegenerateBranch,
   restoreEmptyAlternateBranch,
   switchMessageBranch,
 } from "./ConversationBranches";
@@ -128,30 +127,6 @@ export class ConversationLog {
       new ChatMessage({ id: placeholderID, role: ChatRole.ASSISTANT, content: "", createdAt: new Date().toISOString() }),
     );
     return placeholderID;
-  }
-
-  /** Replaces the latest assistant turn with a fresh placeholder while keeping
-   * the previous answer reachable as an alternate. Returns false if no latest
-   * answer can be regenerated. */
-  public beginRegenerateLatestAnswer(): boolean {
-    const prepared = prepareRegenerateBranch(this.messages);
-    if (prepared === null) {
-      return false;
-    }
-    const placeholderID = ConversationLog.newIdentifier();
-    this.assistantMessageID = placeholderID;
-    this.messages = [
-      ...prepared.prefix,
-      new ChatMessage({
-        id: placeholderID,
-        role: ChatRole.ASSISTANT,
-        content: "",
-        alternates: prepared.branchState.alternates,
-        activeAlternateIndex: prepared.branchState.activeAlternateIndex,
-        createdAt: new Date().toISOString(),
-      }),
-    ];
-    return true;
   }
 
   /** Replaces one user message and everything after it with an edited user

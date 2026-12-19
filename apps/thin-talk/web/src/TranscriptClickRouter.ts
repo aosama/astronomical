@@ -6,7 +6,6 @@ import {
   EDIT_MESSAGE_ACTION,
   EXPORT_ANSWER_ACTION,
   OPEN_DOCUMENT_ACTION,
-  REGENERATE_ANSWER_ACTION,
   SAVE_IMAGE_ACTION,
   SPEAK_ANSWER_ACTION,
 } from "./Renderer";
@@ -72,8 +71,6 @@ function dispatchActionButton(actionButton: Element, handlers: TranscriptClickHa
     handlers.onAction(new TranscriptAction({ kind: "speakAnswer", messageID, detail: "" }));
   } else if (kind === STOP_SPEAK_ACTION) {
     handlers.onAction(new TranscriptAction({ kind: "stopSpeakAnswer", messageID: "", detail: "" }));
-  } else if (kind === REGENERATE_ANSWER_ACTION) {
-    handlers.onAction(new TranscriptAction({ kind: "regenerateAnswer", messageID, detail: "" }));
   } else if (kind === EDIT_MESSAGE_ACTION && messageID.length > 0) {
     handlers.onEditMessage(messageID);
   } else if (kind === BRANCH_PREV_ACTION || kind === BRANCH_NEXT_ACTION) {

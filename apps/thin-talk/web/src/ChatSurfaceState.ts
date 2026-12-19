@@ -70,23 +70,10 @@ export interface ChatSurfaceSnapshotInputs {
 /** Projects the controller's live fields into one immutable surface snapshot. */
 export function buildChatSurfaceState(inputs: ChatSurfaceSnapshotInputs): ChatSurfaceState {
   const canRunTurn = !inputs.isStreaming && inputs.loadPhase === "ready" && inputs.selectedModelID !== null;
-  let latestAssistantIndex = -1;
-  for (let messageIndex = inputs.messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
-    if (inputs.messages[messageIndex]?.role === ChatRole.ASSISTANT) {
-      latestAssistantIndex = messageIndex;
-      break;
-    }
-  }
-  const hasUserBeforeLatestAssistant =
-    latestAssistantIndex > 0 &&
-    inputs.messages
-      .slice(0, latestAssistantIndex)
-      .some((message) => message.role === ChatRole.USER && message.state === ChatMessageState.COMPLETE);
-  const transcriptMessages = inputs.messages.map((message, messageIndex) => {
+  const transcriptMessages = inputs.messages.map((message) => {
     const state =
       inputs.isStreaming && message.id === inputs.assistantMessageID ? ChatMessageState.STREAMING : message.state;
     const alternateCount = message.alternates.length >= 2 ? message.alternates.length : 1;
-    const isFinished = state === ChatMessageState.COMPLETE || state === ChatMessageState.STOPPED;
     return new TranscriptMessage({
       id: message.id,
       role: message.role,
@@ -98,7 +85,6 @@ export function buildChatSurfaceState(inputs: ChatSurfaceSnapshotInputs): ChatSu
       segments: message.segments,
       alternateCount,
       activeAlternateIndex: alternateCount >= 2 ? message.activeAlternateIndex : 0,
-      canRegenerate: canRunTurn && isFinished && messageIndex === latestAssistantIndex && hasUserBeforeLatestAssistant,
       canEdit: canRunTurn && message.role === ChatRole.USER && state !== ChatMessageState.QUEUED,
       canSwitchAlternates: !inputs.isStreaming && alternateCount >= 2,
       createdAt: message.createdAt,

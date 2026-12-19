@@ -33,8 +33,6 @@ export enum HostCommand {
   SEARCH_CONVERSATIONS = "searchConversations",
   /** Conversation ▸ Edit Last Message (⌘↑): opens inline editing on the latest user message. */
   EDIT_LAST_MESSAGE = "editLastMessage",
-  /** Conversation ▸ Regenerate Last Answer (⌘R): regenerates the latest assistant answer. */
-  REGENERATE_LAST_ANSWER = "regenerateLastAnswer",
   /** Carries `text`: a draft to put in the message field, replacing what is
    * there. A development host sends it so a question can be typed without
    * taking the keyboard; the person, or a test, still presses Send. */

@@ -298,11 +298,6 @@ export function bootChatClient(): AppShell {
         speech.stop();
         return;
       }
-      if (action.kind === "regenerateAnswer") {
-        speech.stop();
-        controller.regenerate();
-        return;
-      }
       if (action.kind === "editMessage") {
         speech.stop();
         controller.editUserMessage(action.messageID, action.detail);
@@ -611,7 +606,7 @@ export function bootChatClient(): AppShell {
   groundControlLink.conversationID = () => astro.groundControlConversationID;
   const askGroundControl = wireGroundControl(controller, astro, composerField);
   wireSidebarCorner(requireElement<HTMLElement>("#sidebar"), astro, host, openModelsPage, askGroundControl);
-  const { speakLatestAnswer, editLastUserMessage, regenerateLatestAnswer } = wireShortcutsAndDictation({
+  const { speakLatestAnswer, editLastUserMessage } = wireShortcutsAndDictation({
     appRoot: requireElement<HTMLElement>("#app"),
     composerElement: requireElement<HTMLElement>("#composer"),
     composerField,
@@ -642,7 +637,6 @@ export function bootChatClient(): AppShell {
       speakLastAnswer: speakLatestAnswer,
       searchConversations: () => sidebar.focusSearch(),
       editLastMessage: editLastUserMessage,
-      regenerateLastAnswer: regenerateLatestAnswer,
     }),
   ).install(window);
   refreshOnReturnToWindow(window, document, () => {

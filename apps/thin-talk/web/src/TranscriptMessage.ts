@@ -25,8 +25,6 @@ export class TranscriptMessage {
   public readonly alternateCount: number;
   /** Zero-based index of the currently shown branch. */
   public readonly activeAlternateIndex: number;
-  /** True when the Regenerate hover action should be offered on this message. */
-  public readonly canRegenerate: boolean;
   /** True when the inline Edit hover action should be offered on this message. */
   public readonly canEdit: boolean;
   /** True when alternate arrows are interactive (idle with 2+ branches). */
@@ -47,7 +45,6 @@ export class TranscriptMessage {
     segments?: readonly TurnSegment[];
     alternateCount?: number;
     activeAlternateIndex?: number;
-    canRegenerate?: boolean;
     canEdit?: boolean;
     canSwitchAlternates?: boolean;
     createdAt?: string | null;
@@ -65,7 +62,6 @@ export class TranscriptMessage {
     this.segments = init.segments != null ? init.segments : [];
     this.alternateCount = Math.max(1, init.alternateCount ?? 1);
     this.activeAlternateIndex = init.activeAlternateIndex ?? 0;
-    this.canRegenerate = init.canRegenerate === true;
     this.canEdit = init.canEdit === true;
     this.canSwitchAlternates = init.canSwitchAlternates === true;
     this.createdAt = init.createdAt ?? null;

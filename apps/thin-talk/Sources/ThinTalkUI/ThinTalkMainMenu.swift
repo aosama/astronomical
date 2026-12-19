@@ -140,10 +140,6 @@ public enum ThinTalkMainMenu {
       "Speak Last Answer", #selector(ThinTalkConversationActions.speakLastAnswer(_:)), "s", conversationActions)
     speakItem.keyEquivalentModifierMask = [.command, .option]
     conversationMenu.addItem(speakItem)
-    conversationMenu.addItem(
-      menuItem(
-        "Regenerate Last Answer", #selector(ThinTalkConversationActions.regenerateLastAnswer(_:)), "r",
-        conversationActions))
     // NSUpArrowFunctionKey binds ⌘↑; validateMenuItem disables this item while
     // the composer holds an unsent draft so ⌘↑ preserves macOS caret navigation.
     let upArrowKey = String(UnicodeScalar(NSUpArrowFunctionKey)!)
