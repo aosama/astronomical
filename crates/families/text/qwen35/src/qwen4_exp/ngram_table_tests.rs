@@ -178,9 +178,9 @@ fn should_deduplicate_repeated_rows_and_upload_coalesced_u32_and_bf16_tables() {
         .scale_extract_spans
         .as_deref()
         .map(|spans| extract_staging_spans(raw, spans, planned.scale_byte_count));
-    let scale_slice = extracted_scales.as_deref().unwrap_or(
-        &raw[planned.packed_byte_count..planned.packed_byte_count + planned.scale_byte_count],
-    );
+    let scale_slice = extracted_scales.as_deref().unwrap_or_else(|| {
+        &raw[planned.packed_byte_count..planned.packed_byte_count + planned.scale_byte_count]
+    });
 
     assert_eq!(planned.total_distinct_rows, 2);
     assert_eq!(planned.gathered_index_by_row, vec![1, 0, 1]);

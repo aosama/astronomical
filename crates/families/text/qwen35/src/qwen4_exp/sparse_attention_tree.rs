@@ -3,12 +3,14 @@
 //!
 //! Below the indexer token budget (`<= 2,048` tokens), every tree row attends
 //! through the shared exact tree attention path (`tree_attention`). Past the
-//! budget, each tree row scores all completed past blocks plus any 1–2 blocks
-//! completed along its own ancestor chain inside the tree, builds an exact
-//! sparse tree mask over `[past_keys, tree_keys]`, and runs one batched masked
-//! SDPA reading the shared `astro_decoder_state_cache` sequence once across all
-//! tree rows. Both `astro_decoder_state_cache` and `IndexerLayerState` stay
-//! committed only to the kept chain on `commit_tree_sparse_attention_rows`.
+//! budget, linear-chain trees take the in-place `sparse_block_sdpa` fast path
+//! when all rows are strictly past the sparse crossover, while branching and
+//! crossover-straddling trees score all completed past blocks plus any 1–2
+//! blocks completed along each row's ancestor chain, build an exact sparse tree
+//! mask over `[past_keys, tree_keys]`, and run one batched masked SDPA reading
+//! the shared `astro_decoder_state_cache` sequence once across all tree rows.
+//! Both `astro_decoder_state_cache` and `IndexerLayerState` stay committed only
+//! to the kept chain on `commit_tree_sparse_attention_rows`.
 
 use engine_core::speculative_decoding::tree_rows::TreeRows;
 use mlx_bridge::{MlxArray, MlxDtype};
@@ -31,9 +33,11 @@ use super::sparse_attention_tree_geometry::{
 
 /// Per-layer sparse-attention tensors retained between tree verification and commit.
 pub struct TreeSparseAttentionRows {
-    /// `[1, kv_heads, rows, head_dim]`
+    /// Storage-encoded rotated keys (`[1, kv_heads, rows, head_dim]` in plain
+    /// KV mode, or quantized storage representation when KV quantization is enabled).
     pub rotated_keys: MlxArray,
-    /// `[1, kv_heads, rows, head_dim]`
+    /// Storage-encoded transposed values (`[1, kv_heads, rows, head_dim]` in
+    /// plain KV mode, or quantized storage representation when KV quantization is enabled).
     pub transposed_values: MlxArray,
     /// `[1, rows, indexer_head_dim]` raw unrotated indexer keys for commit folding.
     pub raw_indexer_keys: MlxArray,

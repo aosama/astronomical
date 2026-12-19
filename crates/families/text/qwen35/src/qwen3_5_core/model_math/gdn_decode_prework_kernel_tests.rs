@@ -4,9 +4,11 @@
 //! by the direct-MLX numerics contract.
 
 use super::{
-    KEPT_STATE_ROW_COUNT, LANE_COUNT, PreworkShape, is_valid_input_column_count,
-    prework_launch_grid, prework_output_shapes, unpack_prework_outputs,
+    KEPT_STATE_ROW_COUNT, LANE_COUNT, MAX_FUSED_TOKEN_COUNT, PreworkShape,
+    is_gdn_decode_prework_eligible, is_valid_input_column_count, prework_launch_grid,
+    prework_output_shapes, unpack_prework_outputs,
 };
+use mlx_bridge::MlxDtype;
 use runtime_integration::MlxRuntimeError;
 
 const KEY_HEAD_COUNT: i32 = 16;
@@ -154,5 +156,39 @@ fn should_accept_aligned_trailing_columns_and_reject_narrow_or_unaligned_inputs(
         CONVOLUTION_DIMENSION - 4,
         CONVOLUTION_DIMENSION,
         true
+    ));
+}
+
+#[test]
+fn should_decline_decode_prework_eligibility_when_kernel_absent_or_parameters_out_of_bounds() {
+    assert!(!is_gdn_decode_prework_eligible(
+        None,
+        1,
+        MlxDtype::BFloat16,
+        HEAD_DIMENSION,
+    ));
+    assert!(!is_gdn_decode_prework_eligible(
+        None,
+        0,
+        MlxDtype::BFloat16,
+        HEAD_DIMENSION,
+    ));
+    assert!(!is_gdn_decode_prework_eligible(
+        None,
+        MAX_FUSED_TOKEN_COUNT + 1,
+        MlxDtype::BFloat16,
+        HEAD_DIMENSION,
+    ));
+    assert!(!is_gdn_decode_prework_eligible(
+        None,
+        1,
+        MlxDtype::Float16,
+        HEAD_DIMENSION,
+    ));
+    assert!(!is_gdn_decode_prework_eligible(
+        None,
+        1,
+        MlxDtype::BFloat16,
+        HEAD_DIMENSION / 2,
     ));
 }

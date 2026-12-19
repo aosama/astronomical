@@ -8,6 +8,9 @@ use super::{composed_qk_norm_rope, max_abs_diff, test_runtime};
 #[file_serial]
 #[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_match_composed_fused_qkv_norm_rope_gate_across_dtypes_and_tree_positions() {
+    if !mlx_bridge::metal_is_available().unwrap_or(false) {
+        return;
+    }
     let runtime = test_runtime();
     let rope_base = 10_000_000.0_f32;
     let rms_norm_epsilon = 1e-6_f32;
@@ -16,14 +19,63 @@ fn should_match_composed_fused_qkv_norm_rope_gate_across_dtypes_and_tree_positio
     let (query_heads, kv_heads, head_dim, rotary_dimension) = (16_i32, 2_i32, 256_i32, 64_i32);
     let q_width = query_heads * 2 * head_dim;
     let kv_width = kv_heads * head_dim;
-    let trailing_indexer_cols = 640_i32;
-    let total_cols = q_width + 2 * kv_width + trailing_indexer_cols;
 
-    for (token_count, io_dtype, rope_offset, use_tree_positions, tolerance) in [
-        (1_i32, MlxDtype::BFloat16, 4_096, false, 2.5e-2_f32),
-        (8_i32, MlxDtype::BFloat16, 0, true, 2.5e-2_f32),
-        (16_i32, MlxDtype::Float16, 65_536, false, 5e-3_f32),
+    for (
+        token_count,
+        io_dtype,
+        weight_dtype,
+        trailing_indexer_cols,
+        rope_offset,
+        use_tree_positions,
+        tolerance,
+    ) in [
+        (
+            1_i32,
+            MlxDtype::BFloat16,
+            MlxDtype::BFloat16,
+            640_i32,
+            4_096,
+            false,
+            2.5e-2_f32,
+        ),
+        (
+            4_i32,
+            MlxDtype::BFloat16,
+            MlxDtype::Float32,
+            0_i32,
+            2_048,
+            false,
+            2.5e-2_f32,
+        ),
+        (
+            8_i32,
+            MlxDtype::BFloat16,
+            MlxDtype::BFloat16,
+            640_i32,
+            0,
+            true,
+            2.5e-2_f32,
+        ),
+        (
+            16_i32,
+            MlxDtype::Float16,
+            MlxDtype::Float16,
+            640_i32,
+            65_536,
+            false,
+            5e-3_f32,
+        ),
+        (
+            2_i32,
+            MlxDtype::Float32,
+            MlxDtype::Float32,
+            0_i32,
+            128,
+            false,
+            1e-4_f32,
+        ),
     ] {
+        let total_cols = q_width + 2 * kv_width + trailing_indexer_cols;
         let key = runtime.random_key(3_190 + token_count as u64).expect("key");
         let combined = runtime
             .random_normal(&[1, token_count, total_cols], io_dtype, 0.0, 1.0, &key)
@@ -31,10 +83,10 @@ fn should_match_composed_fused_qkv_norm_rope_gate_across_dtypes_and_tree_positio
         let qn_key = runtime.random_key(3_191).expect("qn");
         let kn_key = runtime.random_key(3_192).expect("kn");
         let q_weight = runtime
-            .random_normal(&[head_dim], io_dtype, 1.0, 0.2, &qn_key)
+            .random_normal(&[head_dim], weight_dtype, 1.0, 0.2, &qn_key)
             .expect("qw");
         let k_weight = runtime
-            .random_normal(&[head_dim], io_dtype, 1.0, 0.2, &kn_key)
+            .random_normal(&[head_dim], weight_dtype, 1.0, 0.2, &kn_key)
             .expect("kw");
         let tree_positions = use_tree_positions.then(|| {
             runtime
@@ -225,6 +277,9 @@ fn should_reject_ineligible_fused_qkv_norm_rope_gate_inputs() {
 #[file_serial]
 #[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
 fn should_match_composed_gdn_rms_norm_gated_output_from_fused_across_multi_token_spans() {
+    if !mlx_bridge::metal_is_available().unwrap_or(false) {
+        return;
+    }
     let runtime = test_runtime();
     let rms_norm_epsilon = 1e-6_f32;
     let kernels = FusedNormRopeAndGateKernels::declare(&runtime, rms_norm_epsilon, 10_000_000.0)

@@ -373,12 +373,27 @@ mod ngram_row_memo_tests {
         ));
 
         let mut valid_memo = NgramRowMemo::with_set_count(sample_layout(), 4);
+        // Mismatched packed, scale, or bias lengths must all be rejected.
         valid_memo.insert_row(7, &[1, 2], &[3, 4], &[5, 6]);
-        assert!(!valid_memo.lookup_row_into(
-            7,
-            &mut packed_bytes,
-            &mut scale_bytes,
-            &mut bias_bytes
-        ));
+        valid_memo.insert_row(8, &[1; 8], &[3], &[5, 6]);
+        valid_memo.insert_row(9, &[1; 8], &[3, 4], &[5]);
+        for rejected_row_id in [7_u64, 8, 9] {
+            assert!(!valid_memo.lookup_row_into(
+                rejected_row_id,
+                &mut packed_bytes,
+                &mut scale_bytes,
+                &mut bias_bytes
+            ));
+        }
+
+        // Default capacity and clamping sanity check.
+        let default_memo = NgramRowMemo::with_default_capacity(sample_layout());
+        assert_eq!(default_memo.set_count, super::NGRAM_ROW_MEMO_SETS);
+        assert_eq!(
+            default_memo.payload_byte_count(),
+            super::NGRAM_ROW_MEMO_SETS
+                * super::NGRAM_ROW_MEMO_WAYS
+                * std::mem::size_of::<super::MemoTag>()
+        );
     }
 }

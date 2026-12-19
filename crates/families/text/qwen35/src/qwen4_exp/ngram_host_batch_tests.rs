@@ -154,3 +154,87 @@ fn should_split_narrow_coalesced_reads_at_max_merged_read_cap() {
     assert!(planned.scale_extract_spans.is_some());
     assert!(planned.bias_extract_spans.is_some());
 }
+
+#[test]
+fn should_keep_reads_uncoalesced_past_gap_or_row_width_threshold_and_handle_mixed_shards() {
+    let row_bytes = 8_usize;
+    let over_gap_row = (NARROW_TENSOR_COALESCE_GAP_BYTES / row_bytes) + 2;
+    let shard_single = NgramShard {
+        packed_rows: synthetic_descriptor(0, 100_000, 80),
+        scales: synthetic_descriptor(10_000_000, 100_000, 32),
+        biases: synthetic_descriptor(20_000_000, 100_000, 34),
+    };
+    let shard_mixed = NgramShard {
+        packed_rows: synthetic_descriptor(0, 100_000, 80),
+        scales: synthetic_descriptor(30_000_000, 100_000, 32),
+        biases: synthetic_descriptor(40_000_000, 100_000, 34),
+    };
+    // Exact 32 B/row coalesces within gap; 34 B/row exceeds 32 B limit and stays uncoalesced.
+    let single_requests = vec![(0_usize, 0_i32)];
+    let mixed_requests = vec![(1_usize, 0_i32), (2, 10), (3, over_gap_row as i32)];
+    let plans = vec![
+        TouchedShardPlan {
+            shard_index: 0,
+            shard_requests: &single_requests,
+            distinct_row_ids: vec![0],
+            selected_row_index_by_token: vec![0],
+        },
+        TouchedShardPlan {
+            shard_index: 1,
+            shard_requests: &mixed_requests,
+            distinct_row_ids: vec![0, 10, over_gap_row],
+            selected_row_index_by_token: vec![0, 1, 2],
+        },
+    ];
+    let planned = build_ngram_storage_batch_plan(&[shard_single, shard_mixed], &plans, 4);
+    let scale_spans = planned
+        .scale_extract_spans
+        .as_ref()
+        .expect("32 B/row scales across mixed shards should coalesce on shard 1");
+    assert_eq!(scale_spans.len(), 4);
+    assert!(
+        planned.bias_extract_spans.is_none(),
+        "34 B/row biases exceed narrow row threshold and must stay uncoalesced"
+    );
+}
+
+#[test]
+fn should_validate_uniform_row_layout_edges_and_map_storage_errors() {
+    use engine_core::async_storage_io::StorageIoError;
+
+    use super::{storage_error_to_execution_error, validated_uniform_row_layout};
+
+    let empty = validated_uniform_row_layout(&[]).expect("empty shards allowed");
+    assert_eq!(empty.total_bytes(), 0);
+
+    let shard_a = NgramShard {
+        packed_rows: synthetic_descriptor(0, 16, 80),
+        scales: synthetic_descriptor(1000, 16, 8),
+        biases: synthetic_descriptor(2000, 16, 8),
+    };
+    let mut mismatched_scales = shard_a.clone();
+    mismatched_scales.scales.layout.row_byte_count = 16;
+    assert!(validated_uniform_row_layout(&[shard_a.clone(), mismatched_scales]).is_err());
+
+    let mut mismatched_biases = shard_a.clone();
+    mismatched_biases.biases.layout.row_byte_count = 16;
+    assert!(validated_uniform_row_layout(&[shard_a, mismatched_biases]).is_err());
+
+    let read_err = storage_error_to_execution_error(StorageIoError::ReadFailed {
+        file_id: 0,
+        file_offset_bytes: 0,
+        byte_count: 8,
+        source: std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "eof"),
+    });
+    assert!(matches!(
+        read_err,
+        text_generation::execution_error::TextExecutionError::WeightSourceDescriptor { .. }
+    ));
+
+    let plan_err =
+        storage_error_to_execution_error(StorageIoError::IncompleteBatch { remaining_reads: 1 });
+    assert!(matches!(
+        plan_err,
+        text_generation::execution_error::TextExecutionError::InvalidInput { .. }
+    ));
+}

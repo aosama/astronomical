@@ -651,3 +651,16 @@ fn profile_drafter_forward(
     );
     drafter_milliseconds
 }
+
+#[test]
+fn should_break_argmax_ties_toward_lowest_index_and_handle_negatives() {
+    assert_eq!(argmax_index(&[1.0, 19.125, 19.125, 2.0]), 1);
+    assert_eq!(argmax_index(&[-5.0, -2.5, -2.5, -10.0]), 1);
+    assert_eq!(argmax_index(&[0.0]), 0);
+}
+
+#[test]
+#[should_panic(expected = "NaN")]
+fn should_reject_nan_logits_in_argmax_index() {
+    let _ = argmax_index(&[1.0, f32::NAN, 2.0]);
+}

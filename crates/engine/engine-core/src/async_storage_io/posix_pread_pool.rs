@@ -13,7 +13,6 @@
 
 use std::collections::VecDeque;
 use std::fs::File;
-use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -261,14 +260,17 @@ fn execute_batch_inline(
         }
         let destination_slice = &mut destination_bytes[read_request.destination_offset_bytes
             ..read_request.destination_offset_bytes + read_request.byte_count];
-        files[read_request.file_id.0]
-            .read_exact_at(destination_slice, read_request.file_offset_bytes)
-            .map_err(|source| StorageIoError::ReadFailed {
-                file_id: read_request.file_id.0,
-                file_offset_bytes: read_request.file_offset_bytes,
-                byte_count: read_request.byte_count,
-                source,
-            })?;
+        read_exact_at_offset(
+            &files[read_request.file_id.0],
+            destination_slice,
+            read_request.file_offset_bytes,
+        )
+        .map_err(|source| StorageIoError::ReadFailed {
+            file_id: read_request.file_id.0,
+            file_offset_bytes: read_request.file_offset_bytes,
+            byte_count: read_request.byte_count,
+            source,
+        })?;
     }
     Ok(CompletedStorageBatch::from_bytes(destination_bytes))
 }
@@ -362,7 +364,8 @@ fn execute_claimed_range(batch: &ActiveStorageBatch, claim_start: usize, claim_e
             continue;
         }
         let write_end = write_cursor + read_request.byte_count;
-        if let Err(source) = batch.files[read_request.file_id.0].read_exact_at(
+        if let Err(source) = read_exact_at_offset(
+            &batch.files[read_request.file_id.0],
             &mut claim_bytes[write_cursor..write_end],
             read_request.file_offset_bytes,
         ) {
@@ -404,6 +407,49 @@ fn await_batch_completion(batch: &ActiveStorageBatch) -> Result<(), StorageIoErr
         return Err(StorageIoError::IncompleteBatch { remaining_reads });
     }
     Ok(())
+}
+
+fn read_exact_at_offset(
+    file: &File,
+    destination_slice: &mut [u8],
+    file_offset_bytes: u64,
+) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileExt;
+        file.read_exact_at(destination_slice, file_offset_bytes)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt;
+        let mut remaining_slice = destination_slice;
+        let mut current_offset_bytes = file_offset_bytes;
+        while !remaining_slice.is_empty() {
+            match file.seek_read(remaining_slice, current_offset_bytes) {
+                Ok(0) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "failed to fill whole buffer from positional file read",
+                    ));
+                }
+                Ok(bytes_read) => {
+                    remaining_slice = &mut remaining_slice[bytes_read..];
+                    current_offset_bytes += bytes_read as u64;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (file, destination_slice, file_offset_bytes);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "positional file reads are unsupported on this platform",
+        ))
+    }
 }
 
 fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

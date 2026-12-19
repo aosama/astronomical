@@ -1,11 +1,11 @@
-//! Fused Qwen3.5 gated-delta decode prework kernel.
+//! Fused Qwen3.5 / Qwen4 gated-delta prework kernel (decode, verify, and
+//! 32-row tiled prefill).
 //!
-//! One Metal launch replaces the composed decode-side chain between the
-//! projections and the recurrence: the rolling convolution window, the
-//! depthwise conv1d, SiLU, the q/k/v split, the two ones-weight RMS
-//! normalizations, the two scalar scales, and the next rolling-state slice —
-//! roughly thirteen dispatches per gated-delta layer that are kernel-launch
-//! bound at one-token decode shapes.
+//! One Metal launch replaces the composed chain between the projections and
+//! the recurrence: the rolling convolution window, the depthwise conv1d, SiLU,
+//! the q/k/v split, the two ones-weight RMS normalizations, the two scalar
+//! scales, and the next rolling-state slice — roughly thirteen dispatches per
+//! gated-delta layer.
 //!
 //! The Metal source, with the numerics notes that tie it bit for bit to the
 //! composed production path, is
@@ -242,8 +242,8 @@ fn unpack_prework_outputs(
 }
 
 /// True when the composed path should hand this step to the fused kernel:
-/// launch-bound token counts, the verified activation dtype, and the exact
-/// head geometry the kernel's lane window serves.
+/// supported token span (`1..=MAX_FUSED_TOKEN_COUNT`), verified activation
+/// dtype, and exact head geometry the kernel's lane window serves.
 pub fn is_gdn_decode_prework_eligible(
     prework_kernel: Option<&MlxMetalKernel>,
     token_count: i32,

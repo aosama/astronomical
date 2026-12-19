@@ -58,8 +58,8 @@
         const auto v_src = row_base + (size_t)(Q_SECTION_COLS + K_SECTION_COLS + kv_head * uint(D));
         auto v_dst = transposed_values
             + ((size_t)kv_head * token_count + token_index) * uint(D);
-        for (uint d = lane; d < uint(D); d += 32u) {
-            v_dst[d] = v_src[d];
+        for (uint feature_index = lane; feature_index < uint(D); feature_index += 32u) {
+            v_dst[feature_index] = v_src[feature_index];
         }
         return;
     }
@@ -77,15 +77,15 @@
         const auto gate_src = src + uint(D);
         auto gate_dst = output_gate
             + ((size_t)token_index * uint(H_Q) + head_index) * uint(D);
-        for (uint d = lane; d < uint(D); d += 32u) {
-            gate_dst[d] = gate_src[d];
+        for (uint feature_index = lane; feature_index < uint(D); feature_index += 32u) {
+            gate_dst[feature_index] = gate_src[feature_index];
         }
     }
 
     float sum_sq = 0.0f;
-    for (uint d = lane; d < uint(D); d += 32u) {
-        const float v = float(src[d]);
-        sum_sq = fma(v, v, sum_sq);
+    for (uint feature_index = lane; feature_index < uint(D); feature_index += 32u) {
+        const float feature_value = float(src[feature_index]);
+        sum_sq = fma(feature_value, feature_value, sum_sq);
     }
     const float inv_rms = rsqrt(simd_sum(sum_sq) / float(D) + params[0]);
 
@@ -96,20 +96,21 @@
     const float log2_base = params[1];
 
     constexpr uint HALF_ROT = uint(ROT_DIM) / 2u;
-    for (uint i = lane; i < HALF_ROT; i += 32u) {
-        const float lo = (float(src[i]) * inv_rms) * float(norm_w[i]);
-        const float hi = (float(src[i + HALF_ROT]) * inv_rms) * float(norm_w[i + HALF_ROT]);
-        // Match MLX's rope.metal (`metal::exp2(-d * log2_base)` + `fast::cos`/`fast::sin`)
-        // so fused QK norm+RoPE agrees with MLX's `fast.rope` across all Apple GPU
-        // generations (M1..M5), including large positions (`pos >= 65536`).
-        const float d = float(i) / float(HALF_ROT);
-        const float inv_freq = metal::exp2(-d * log2_base);
+    for (uint pair_index = lane; pair_index < HALF_ROT; pair_index += 32u) {
+        const float lo = (float(src[pair_index]) * inv_rms) * float(norm_w[pair_index]);
+        const float hi = (float(src[pair_index + HALF_ROT]) * inv_rms)
+            * float(norm_w[pair_index + HALF_ROT]);
+        // Match MLX's rope.metal (`metal::exp2(-frequency_fraction * log2_base)` +
+        // `fast::cos`/`fast::sin`) so fused QK norm+RoPE agrees with MLX's `fast.rope`
+        // across all Apple GPU generations (M1..M5), including large positions (`pos >= 65536`).
+        const float frequency_fraction = float(pair_index) / float(HALF_ROT);
+        const float inv_freq = metal::exp2(-frequency_fraction * log2_base);
         const float angle = pos * inv_freq;
         const float cos_val = metal::fast::cos(angle);
         const float sin_val = metal::fast::sin(angle);
-        dst[i] = T(lo * cos_val - hi * sin_val);
-        dst[i + HALF_ROT] = T(lo * sin_val + hi * cos_val);
+        dst[pair_index] = T(lo * cos_val - hi * sin_val);
+        dst[pair_index + HALF_ROT] = T(lo * sin_val + hi * cos_val);
     }
-    for (uint d = uint(ROT_DIM) + lane; d < uint(D); d += 32u) {
-        dst[d] = T((float(src[d]) * inv_rms) * float(norm_w[d]));
+    for (uint feature_index = uint(ROT_DIM) + lane; feature_index < uint(D); feature_index += 32u) {
+        dst[feature_index] = T((float(src[feature_index]) * inv_rms) * float(norm_w[feature_index]));
     }
