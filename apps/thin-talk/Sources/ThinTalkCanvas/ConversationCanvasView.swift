@@ -130,6 +130,7 @@ public final class ConversationCanvasView: NSView {
       browserPaneController: browserPaneController,
       artifactSchemeHandler: artifactSchemeHandler,
       onWillOpenBrowserPane: { [weak self] in self?.runPageCommand(.closeDocumentPane) },
+      onCommandAvailabilityChanged: { [weak self] availability in self?.commandController?.updateAvailability(availability) },
       takeFolderForNextExport: { [weak self] in self?.takeFolderForNextExport() },
       onPageLoaded: { [weak self] in self?.pageDidLoad() }
     )
@@ -312,6 +313,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     BrowserToolHost(browserController: controller, onWillOpenBrowserPane: onWillOpenBrowserPane)
   }
   private let onWillOpenBrowserPane: () -> Void
+  let onCommandAvailabilityChanged: (ConversationCommandAvailability) -> Void
   /// Hands over, once, the folder a Development export-folder link named.
   private let takeFolderForNextExport: () -> URL?
   private let onPageLoaded: () -> Void
@@ -341,6 +343,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     browserPaneController: BrowserPaneController? = nil,
     artifactSchemeHandler: ArtifactSchemeHandler? = nil,
     onWillOpenBrowserPane: @escaping () -> Void = {},
+    onCommandAvailabilityChanged: @escaping (ConversationCommandAvailability) -> Void = { _ in },
     takeFolderForNextExport: @escaping () -> URL?,
     onPageLoaded: @escaping () -> Void
   ) {
@@ -354,6 +357,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     self.browserPaneController = browserPaneController
     self.artifactSchemeHandler = artifactSchemeHandler
     self.onWillOpenBrowserPane = onWillOpenBrowserPane
+    self.onCommandAvailabilityChanged = onCommandAvailabilityChanged
     self.takeFolderForNextExport = takeFolderForNextExport
     self.onPageLoaded = onPageLoaded
   }
@@ -372,6 +376,8 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
       handleSessionCall(envelope)
     case "action":
       handleAction(envelope)
+    case "commandAvailability":
+      handleCommandAvailability(envelope)
     case "error":
       let errorDetail: String
       if let storedDetail = envelope["detail"] as? String {
@@ -638,12 +644,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
     let script: String
     switch outcome {
     case .success(let payloadJSON):
-      let resolvedPayloadJSON: String
-      if let payloadJSON {
-        resolvedPayloadJSON = payloadJSON
-      } else {
-        resolvedPayloadJSON = "null"
-      }
+      let resolvedPayloadJSON = payloadJSON ?? "null"
       script = "window.__thintalkBridge.resolve(\(javaScriptString(callID)), \(resolvedPayloadJSON));"
     case .failure(let failure):
       script = "window.__thintalkBridge.reject(\(javaScriptString(callID)), \(javaScriptString(failure.message)));"

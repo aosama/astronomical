@@ -27,6 +27,12 @@ export class HostChannel {
     this.deliver({ kind: "action", action, messageId: messageID, detail });
   }
 
+  /** Reports which conversation commands are currently runnable so native menus
+   * disable inapplicable items cleanly. */
+  public postCommandAvailability(availability: unknown): void {
+    this.deliver({ kind: "commandAvailability", availability });
+  }
+
   /** Asks the host to restart the local engine. Sent only when the host's
    * configuration says it can (AppConfig.canRestartEngine). */
   public requestEngineRestart(): void {

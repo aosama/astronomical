@@ -27,6 +27,14 @@ export enum HostCommand {
   FIND_NEXT = "findNext",
   /** Edit ▸ Find Previous (⇧⌘G): moves to the previous match in the transcript. */
   FIND_PREVIOUS = "findPrevious",
+  /** Conversation ▸ Speak Last Answer (⌥⌘S): speaks or toggles the latest answer. */
+  SPEAK_LAST_ANSWER = "speakLastAnswer",
+  /** Conversation ▸ Search Conversations (⌘K): focuses the sidebar search box. */
+  SEARCH_CONVERSATIONS = "searchConversations",
+  /** Conversation ▸ Edit Last Message (⌘↑): opens inline editing on the latest user message. */
+  EDIT_LAST_MESSAGE = "editLastMessage",
+  /** Conversation ▸ Regenerate Last Answer (⌘R): regenerates the latest assistant answer. */
+  REGENERATE_LAST_ANSWER = "regenerateLastAnswer",
   /** Carries `text`: a draft to put in the message field, replacing what is
    * there. A development host sends it so a question can be typed without
    * taking the keyboard; the person, or a test, still presses Send. */

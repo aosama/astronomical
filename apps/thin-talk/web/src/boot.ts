@@ -40,6 +40,11 @@ import { WindowChrome } from "./WindowChrome";
 import { refreshOnReturnToWindow } from "./WindowReturnRefresh";
 import { HostCommandRouter } from "./HostCommandRouter";
 import { hostCommandHandlers } from "./HostCommandWiring";
+import { computeCommandAvailability, installConversationShortcuts } from "./ConversationShortcuts";
+import { hasSpeakableText } from "./speech/SpeakableText";
+import { ChatMessageState } from "./ChatMessageState";
+import { ChatRole } from "./ChatRole";
+import type { ChatSurfaceState } from "./ChatSurfaceState";
 import { AstroCompanion } from "./astro/AstroCompanion";
 import { AstroLibrary } from "./astro/AstroLibrary";
 import { applyAstroPresentation } from "./astro/AstroPresentation";
@@ -505,15 +510,31 @@ export function bootChatClient(): AppShell {
     () => transcript.jumpToLatest(),
   );
   let latestIsAwayFromBottom = false;
+  let lastPublishedState: ChatSurfaceState | null = null;
+  let lastReportedAvailability = "";
+  const syncCommandAvailability = (): void => {
+    if (lastPublishedState === null) {
+      return;
+    }
+    const availability = computeCommandAvailability(lastPublishedState, composerField.value.length === 0);
+    const availabilityJSON = JSON.stringify(availability);
+    if (availabilityJSON !== lastReportedAvailability) {
+      lastReportedAvailability = availabilityJSON;
+      host.postCommandAvailability(availability);
+    }
+  };
+  composerField.addEventListener("input", syncCommandAvailability);
   transcript.observeFollowState((isAway) => {
     latestIsAwayFromBottom = isAway;
     jumpToLatestButton.update(isAway, latestIsGenerating);
   });
   controller.subscribe((publishedState) => {
+    lastPublishedState = publishedState;
     latestIsGenerating = publishedState.composer.isStreaming;
     sidebarSearch.onSessionsPublished(publishedState.sessions);
     jumpToLatestButton.update(latestIsAwayFromBottom, latestIsGenerating);
     transcriptFindBar.onTranscriptUpdated(publishedState.activeSessionID);
+    syncCommandAvailability();
     speech.followConversation({
       isGenerating: latestIsGenerating,
       activeSessionID: publishedState.activeSessionID,
@@ -591,6 +612,46 @@ export function bootChatClient(): AppShell {
   groundControlLink.conversationID = () => astro.groundControlConversationID;
   const askGroundControl = wireGroundControl(controller, astro, composerField);
   wireSidebarCorner(requireElement<HTMLElement>("#sidebar"), astro, host, openModelsPage, askGroundControl);
+  const speakLatestAnswer = (): void => {
+    if (latestIsGenerating) {
+      return;
+    }
+    const messages = transcript.latestMessages();
+    for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
+      const candidate = messages[messageIndex];
+      if (candidate !== undefined && candidate.role === ChatRole.ASSISTANT) {
+        const isFinished =
+          candidate.state === ChatMessageState.COMPLETE || candidate.state === ChatMessageState.STOPPED;
+        if (isFinished && hasSpeakableText(candidate.markdown)) {
+          speech.press(candidate.id, candidate.markdown);
+        }
+        return;
+      }
+    }
+  };
+  const editLastUserMessage = (): void => {
+    if (!latestIsGenerating) {
+      transcript.beginEditingLastUserMessage();
+    }
+  };
+  const regenerateLatestAnswer = (): void => {
+    if (latestIsGenerating) {
+      return;
+    }
+    speech.stop();
+    controller.regenerate();
+  };
+  installConversationShortcuts(document, {
+    appRoot: requireElement<HTMLElement>("#app"),
+    isStreaming: () => latestIsGenerating,
+    hasOpenOverlayOrPopover: () =>
+      transcriptFindBar.openState ||
+      document.querySelector("#composer-tuning-panel:not([hidden]), #composer-reasoning-menu:not([hidden]), #context-usage-popover:not([hidden]), [data-testid='message-editor']") !== null,
+    stopGenerating: () => void controller.stop(),
+    speakLastAnswer: speakLatestAnswer,
+    regenerateLastAnswer: regenerateLatestAnswer,
+    editLastMessage: editLastUserMessage,
+  });
   new HostCommandRouter(
     hostCommandHandlers({
       controller,
@@ -605,6 +666,10 @@ export function bootChatClient(): AppShell {
       findInConversation: () => transcriptFindBar.open(),
       findNext: () => transcriptFindBar.stepNext(),
       findPrevious: () => transcriptFindBar.stepPrevious(),
+      speakLastAnswer: speakLatestAnswer,
+      searchConversations: () => sidebar.focusSearch(),
+      editLastMessage: editLastUserMessage,
+      regenerateLastAnswer: regenerateLatestAnswer,
     }),
   ).install(window);
   refreshOnReturnToWindow(window, document, () => {
