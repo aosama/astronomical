@@ -19,13 +19,11 @@ const HAND_OVER_BY_LAUNCHER_SKILL: Readonly<Record<string, { kind: "file" | "pic
  * sent until the person presses Send. Astro itself is not drawn here: the
  * field is where people type, and a figure beside it only crowded the words.
  *
- * The eye and paper buttons open the open panel at once, and the picked
- * file's place goes into the field after the starter words ("Summarise this
- * file: ~/Documents/essay.docx"), or after the words the person already
- * typed (AstroCompanion), so the person sees exactly what they handed
- * over and the model reads an ordinary message naming a file. They no longer
- * depend on the model choosing to open a picker. Draw fills the field with
- * its starter question (SkillCard.ts).
+ * The eye and paper buttons open the open panel at once; the picked file is
+ * read by the app and attached to the message (AstroCompanion), with starter
+ * words ("Summarise this file") in an empty field. Attaching works with any
+ * chat model, tools or not, so the buttons are always offered. Draw fills
+ * the field with its starter question (SkillCard.ts).
  */
 export class AstroComposerChrome {
   private readonly launchers: HTMLElement;
@@ -57,19 +55,6 @@ export class AstroComposerChrome {
     this.chooseFileToHandOver = init.chooseFileToHandOver;
     this.onHandedOverFile = init.onHandedOverFile;
     this.launchers.addEventListener("click", (clickEvent) => void this.launch(clickEvent));
-  }
-
-  /** The eye and paper buttons only make sense when the chosen chat model
-   * may use tools: a handed-over file is read by a tool, so without them the
-   * model could only say it cannot open files. The same rule decides whether
-   * a turn is offered the file tools (`ToolCatalog.toolsForTurn`). */
-  public showFileHandOver(canReadHandedOverFiles: boolean): void {
-    for (const launcherSkill of Object.keys(HAND_OVER_BY_LAUNCHER_SKILL)) {
-      const launcher = this.launchers.querySelector<HTMLElement>(`[data-skill="${launcherSkill}"]`);
-      if (launcher !== null) {
-        launcher.hidden = !canReadHandedOverFiles;
-      }
-    }
   }
 
   public show(): void {

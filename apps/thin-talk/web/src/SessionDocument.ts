@@ -21,8 +21,12 @@ import { CanvasDocument } from "./documents/CanvasDocument";
  * branched) messages; earlier files have none and load unchanged, and older builds still
  * read the active top-level `messages`. Version 6 adds optional `attachments`
  * (images and work-folder files) on user messages and optional per-conversation
- * tuning fields (`customInstructions`, `temperature`, `reasoningEffort`). */
-export const SESSION_SCHEMA_VERSION = 6;
+ * tuning fields (`customInstructions`, `temperature`, `reasoningEffort`).
+ * Version 7 adds optional `inlineText` and `inlineTextTruncated` on file
+ * attachments (the words a model is given), and lets a file attachment omit
+ * `workFolderPath`; version 6 files load unchanged, and a version 6 build
+ * keeps any file attachment that still has a work-folder path. */
+export const SESSION_SCHEMA_VERSION = 7;
 
 /** Bounds nested alternate-branch recursion when reading a saved file so a
  * malformed or hostile document cannot exhaust the call stack. */

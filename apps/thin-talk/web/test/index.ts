@@ -58,6 +58,8 @@ import "./settingsVoice.test";
 import "./transcriptRenderSkip.test";
 import "./editAndBranches.test";
 import "./composerAttachments.test";
+import "./messageAttachment.test";
+import "./handedOverFileReader.test";
 import "./conversationTuning.test";
 import "./transcriptFind.test";
 import "./pinAndArchive.test";

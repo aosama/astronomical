@@ -3,6 +3,7 @@ import { ComposerAction } from "./ComposerAction";
 import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerTuningControls } from "./ComposerTuningControls";
 import { ContextUsageRing } from "./ContextUsageRing";
+import type { PendingComposerAttachment } from "./MessageAttachment";
 import { ModelPanelView } from "./ModelPanelView";
 
 /** Who the field's hint names while an answer streams, when Astro is hidden.
@@ -63,6 +64,8 @@ export class ComposerView {
     bannerMessage: HTMLElement;
     bannerNextAction: HTMLElement;
     onAction: (action: ComposerAction) => void;
+    /** The host's PDF/Word text reader, so the paperclip accepts documents. */
+    extractDocumentText?: (fileName: string, base64: string) => Promise<Record<string, string>>;
   }) {
     this.field = init.field;
     this.idlePlaceholder = init.field.placeholder;
@@ -90,6 +93,7 @@ export class ComposerView {
             onChange: () => this.refreshControls(),
             onSelectModel: (modelID) => this.onAction(new ComposerAction({ kind: "selectModel", detail: modelID })),
             onOpenModelsPage: () => this.onAction(new ComposerAction({ kind: "openModelsPage" })),
+            ...(init.extractDocumentText !== undefined ? { extractDocumentText: init.extractDocumentText } : {}),
           })
         : null;
     this.tuningControls =
@@ -162,6 +166,21 @@ export class ComposerView {
 
   public draft(): string {
     return this.field.value.trim();
+  }
+
+  /** Attaches files (with the same type, size and vision checks as the paperclip). */
+  public attachFiles(files: readonly File[]): Promise<void> {
+    return this.attachments?.addFiles(files) ?? Promise.resolve();
+  }
+
+  /** Attaches a file whose text the host already read; false when it could not. */
+  public attachReadFile(attachment: PendingComposerAttachment): boolean {
+    return this.attachments?.addReadFile(attachment) ?? false;
+  }
+
+  /** Shows a status or problem line above the message field; null hides it. */
+  public showAttachmentNotice(message: string | null): void {
+    this.attachments?.showNotice(message);
   }
 
   // MARK: - Send rules
