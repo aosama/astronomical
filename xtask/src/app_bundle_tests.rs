@@ -145,6 +145,14 @@ fn should_name_the_productivity_category_in_every_main_app_plist_only() {
             !agent_plist_text.contains("LSApplicationCategoryType"),
             "{channel:?}"
         );
+        assert!(
+            application_plist_text.contains("<key>NSMicrophoneUsageDescription</key>"),
+            "{channel:?}"
+        );
+        assert!(
+            !agent_plist_text.contains("NSMicrophoneUsageDescription"),
+            "{channel:?}"
+        );
     }
 }
 

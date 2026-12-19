@@ -49,4 +49,10 @@ export enum SessionBridgeOp {
   RENDER_ARTIFACT = "renderArtifact",
   /** Downloads a YouTube video's public caption transcript natively. */
   GET_YOUTUBE_TRANSCRIPT = "getYouTubeTranscript",
+  /** Starts native macOS microphone recording (requesting permission on first use). */
+  START_DICTATION = "startDictation",
+  /** Stops native microphone recording and returns 16 kHz mono WAV bytes. */
+  STOP_DICTATION = "stopDictation",
+  /** Cancels an active microphone recording and discards captured samples. */
+  CANCEL_DICTATION = "cancelDictation",
 }

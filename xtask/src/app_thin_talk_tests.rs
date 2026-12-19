@@ -83,6 +83,7 @@ fn should_name_the_standalone_executable_identifier_and_icon_in_the_plist() {
         "<key>CFBundleExecutable</key><string>ThinTalk</string>",
         "<key>CFBundleIdentifier</key><string>dev.astronomical.thin-talk.development</string>",
         "<key>CFBundleIconFile</key><string>Astronomical.icns</string>",
+        "<key>NSMicrophoneUsageDescription</key><string>",
     ] {
         assert!(plist_text.contains(expected_entry), "{expected_entry}");
     }

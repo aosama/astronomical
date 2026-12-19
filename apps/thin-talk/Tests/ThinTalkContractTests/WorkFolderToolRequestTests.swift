@@ -90,7 +90,7 @@ final class WorkFolderToolRequestTests: XCTestCase {
 /// themselves need a person and are exercised live.
 @MainActor
 final class WorkFolderToolHostTests: XCTestCase {
-  private var directory: URL!
+  nonisolated(unsafe) private var directory: URL!
 
   override func setUpWithError() throws {
     directory = FileManager.default.temporaryDirectory.appendingPathComponent("tool-host-\(UUID().uuidString)", isDirectory: true)

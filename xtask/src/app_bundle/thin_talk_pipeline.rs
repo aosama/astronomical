@@ -28,7 +28,9 @@ use super::build_steps::{
 use super::bundle_assembly::{copy_file, copy_tree, create_directory, write_file};
 use super::channel_profile::{Channel, ChannelProfile};
 use super::command::DevOpenPlacement;
-use super::info_plist::escape_xml_text;
+use super::info_plist::{
+    MICROPHONE_USAGE_DESCRIPTION, MICROPHONE_USAGE_DESCRIPTION_KEY, escape_xml_text,
+};
 use super::rendered_icon_memo::rendered_channel_icon;
 use super::running_instance::quit_standalone_application;
 use super::step_reporter::StepReporter;
@@ -267,11 +269,14 @@ pub(crate) fn render_thin_talk_info_plist(channel_profile: &ChannelProfile) -> S
          \x20 <key>AstronomicalChannel</key><string>{channel_name}</string>\n\
          \x20 <key>AstronomicalDaemonPort</key><integer>{daemon_port}</integer>\n\
          \x20 <key>AstronomicalStateDirectoryName</key><string>{state_directory}</string>\n\
+         \x20 <key>{microphone_key}</key><string>{microphone_description}</string>\n\
          \x20 <key>CFBundlePackageType</key><string>APPL</string>\n\
          </dict>\n</plist>\n",
         bundle_name = escape_xml_text(THIN_TALK_BUNDLE_NAME),
         channel_name = channel_profile.channel.as_channel_name(),
         daemon_port = channel_profile.daemon_port,
         state_directory = escape_xml_text(state_directory_name),
+        microphone_key = MICROPHONE_USAGE_DESCRIPTION_KEY,
+        microphone_description = escape_xml_text(MICROPHONE_USAGE_DESCRIPTION),
     )
 }

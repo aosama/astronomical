@@ -1,0 +1,128 @@
+/* Composer microphone button, live recording pill, and dictation notice actions. */
+
+.composer__dictate {
+  flex: none;
+  transition: background-color 140ms ease-out, color 140ms ease-out, scale 120ms ease-out;
+}
+
+.composer__dictate:hover:not(:disabled) {
+  background: var(--active);
+  color: var(--ink);
+}
+
+.composer__dictate:active:not(:disabled) {
+  scale: 0.96;
+}
+
+.composer__dictate:focus-visible,
+.composer__dictate-cancel:focus-visible,
+.composer__dictation-secondary-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.composer__dictate svg {
+  width: 16px;
+  height: 16px;
+}
+
+.composer__dictate--recording,
+.composer__dictate--busy {
+  width: auto;
+  padding: 0 11px;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.composer__dictate--recording {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 38%, transparent);
+}
+
+.composer__dictate--recording:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 20%, var(--surface));
+  color: var(--danger);
+}
+
+.composer__dictate-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--danger);
+  flex: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .composer__dictate-dot {
+    animation: composer-dictate-pulse 1.2s ease-in-out infinite;
+  }
+
+  .composer__dictate-spinner {
+    animation: composer-dictate-spin 0.85s linear infinite;
+  }
+}
+
+@keyframes composer-dictate-pulse {
+  0%, 100% {
+    opacity: 1;
+    scale: 1;
+  }
+  50% {
+    opacity: 0.4;
+    scale: 0.86;
+  }
+}
+
+@keyframes composer-dictate-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.composer__dictate-cancel {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.composer__dictate-cancel:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.composer__dictate-cancel[hidden] {
+  display: none;
+}
+
+.composer__dictation-notice-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.composer__dictation-secondary-action {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.composer__dictation-secondary-action:hover {
+  background: var(--hover);
+}
