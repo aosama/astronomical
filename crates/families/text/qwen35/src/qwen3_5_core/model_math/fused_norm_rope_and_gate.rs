@@ -1,15 +1,24 @@
 //! Fused Metal dispatch wrappers for QK-Norm + head-first transpose + RoPE and
 //! GDN per-head RMSNorm + SiLU/Sigmoid output gating (#3177).
 
-use mlx_bridge::{
-    MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput, MlxMetalKernelTemplateArgument,
-};
+use mlx_bridge::{MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput};
 use model_primitives::metal_kernel_declaration::declare_metal_kernel;
+use model_primitives::metal_kernel_template::{dtype as dtype_arg, integer as int_arg};
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
 use crate::metal_kernels::{
-    ASTRO_FAMILY_QWEN35_QK_NORM_ROPE, ASTRO_FAMILY_QWEN35_RMS_NORM_GATED_OUTPUT,
+    ASTRO_FAMILY_QWEN35_FUSED_QKV_NORM_ROPE_GATE, ASTRO_FAMILY_QWEN35_QK_NORM_ROPE,
+    ASTRO_FAMILY_QWEN35_RMS_NORM_GATED_OUTPUT,
 };
+
+/// Outputs from one zero-copy fused QKV split + QK RMSNorm + RoPE + output-gate
+/// Metal launch over a contiguous `[q_and_gate; k; v; ...]` projection buffer.
+pub struct FusedQkvNormRopeGateOutput {
+    pub rotated_queries: MlxArray,
+    pub rotated_keys: MlxArray,
+    pub transposed_values: MlxArray,
+    pub output_gate: MlxArray,
+}
 
 /// Pre-declared fused Metal kernels and constant parameter buffers owned by
 /// `Qwen3_5ModelBase` so hot decoder layers never recreate Metal kernel
@@ -17,10 +26,11 @@ use crate::metal_kernels::{
 #[derive(Debug)]
 pub struct FusedNormRopeAndGateKernels {
     qk_norm_rope: MlxMetalKernel,
+    fused_qkv_norm_rope_gate: MlxMetalKernel,
     rms_norm_gated_output: MlxMetalKernel,
     qk_norm_rope_params: MlxArray,
     rms_norm_epsilon_param: MlxArray,
-    // Cached once at declaration so non-Metal callers degrade to `Ok(None)`
+    // Memoized once at declaration so non-Metal callers degrade to `Ok(None)`
     // without paying a per-layer FFI probe on the Apple Silicon hot path.
     is_metal_available: bool,
 }
@@ -38,6 +48,8 @@ impl FusedNormRopeAndGateKernels {
             });
         }
         let qk_norm_rope = declare_metal_kernel(&ASTRO_FAMILY_QWEN35_QK_NORM_ROPE, &[])?;
+        let fused_qkv_norm_rope_gate =
+            declare_metal_kernel(&ASTRO_FAMILY_QWEN35_FUSED_QKV_NORM_ROPE_GATE, &[])?;
         let rms_norm_gated_output =
             declare_metal_kernel(&ASTRO_FAMILY_QWEN35_RMS_NORM_GATED_OUTPUT, &[])?;
         let qk_norm_rope_params =
@@ -47,6 +59,7 @@ impl FusedNormRopeAndGateKernels {
         let is_metal_available = mlx_bridge::metal_is_available().unwrap_or(false);
         Ok(Self {
             qk_norm_rope,
+            fused_qkv_norm_rope_gate,
             rms_norm_gated_output,
             qk_norm_rope_params,
             rms_norm_epsilon_param,
@@ -117,6 +130,74 @@ impl FusedNormRopeAndGateKernels {
             output_gate,
             norm_weight,
             uses_sigmoid_gate,
+            0,
+        )
+    }
+
+    /// Zero-copy variant of [`Self::try_rms_norm_gated_output`] reading the
+    /// output gate directly from the contiguous fused `[qkv; z; b; a]` buffer
+    /// at `gate_column_offset`, eliminating MLX's strided-view copy so every
+    /// positive token count stays fused on GPU.
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_rms_norm_gated_output_from_fused(
+        &self,
+        runtime: &MlxRuntime,
+        recurrent_output: &MlxArray,
+        fused_linear_inputs: &MlxArray,
+        gate_column_offset: i32,
+        norm_weight: &MlxArray,
+        uses_sigmoid_gate: bool,
+    ) -> Result<Option<MlxArray>, MlxRuntimeError> {
+        if !self.is_metal_available || gate_column_offset <= 0 {
+            return Ok(None);
+        }
+        dispatch_fused_rms_norm_gated_output(
+            runtime,
+            &self.rms_norm_gated_output,
+            &self.rms_norm_epsilon_param,
+            recurrent_output,
+            fused_linear_inputs,
+            norm_weight,
+            uses_sigmoid_gate,
+            gate_column_offset,
+        )
+    }
+
+    /// Zero-copy fused QKV split + QK RMSNorm + head-first transpose + RoPE +
+    /// output-gate pack reading directly from a contiguous `[1, T, TOTAL_COLS]`
+    /// fused `[q_and_gate; k; v; ...]` projection output.
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_fused_qkv_norm_rope_gate(
+        &self,
+        runtime: &MlxRuntime,
+        combined_qkv: &MlxArray,
+        query_heads: i32,
+        kv_heads: i32,
+        head_dim: i32,
+        query_norm_weight: &MlxArray,
+        key_norm_weight: &MlxArray,
+        token_position_offsets: Option<&MlxArray>,
+        rotary_dimension: i32,
+        rope_offset_tokens: i32,
+        cast_back_to_input_dtype: bool,
+    ) -> Result<Option<FusedQkvNormRopeGateOutput>, MlxRuntimeError> {
+        if !self.is_metal_available {
+            return Ok(None);
+        }
+        dispatch_fused_qkv_norm_rope_gate(
+            runtime,
+            &self.fused_qkv_norm_rope_gate,
+            &self.qk_norm_rope_params,
+            combined_qkv,
+            query_heads,
+            kv_heads,
+            head_dim,
+            query_norm_weight,
+            key_norm_weight,
+            token_position_offsets,
+            rotary_dimension,
+            rope_offset_tokens,
+            cast_back_to_input_dtype,
         )
     }
 }
@@ -128,14 +209,31 @@ fn is_supported_half_or_float(dtype: MlxDtype) -> bool {
     )
 }
 
-fn dtype_arg(name: &'static str, dtype: MlxDtype) -> MlxMetalKernelTemplateArgument {
-    MlxMetalKernelTemplateArgument::Dtype { name, dtype }
+fn prepare_rope_positions(
+    runtime: &MlxRuntime,
+    token_count: i32,
+    token_position_offsets: Option<&MlxArray>,
+    rope_offset_tokens: i32,
+) -> Result<Option<(MlxArray, i32)>, MlxRuntimeError> {
+    match token_position_offsets {
+        Some(offsets) if offsets.shape() == [token_count] && offsets.dtype() == MlxDtype::Int32 => {
+            Ok(Some((offsets.retain()?, 1)))
+        }
+        Some(_) => Ok(None),
+        None => Ok(Some((
+            runtime.array_from_i32(&[rope_offset_tokens], &[1])?,
+            0,
+        ))),
+    }
 }
 
-fn int_arg(name: &'static str, value: i32) -> MlxMetalKernelTemplateArgument {
-    MlxMetalKernelTemplateArgument::Integer {
-        name,
-        integer_template_argument: value,
+fn short_kernel_return_error(
+    operation: &'static str,
+    description: &'static str,
+) -> MlxRuntimeError {
+    MlxRuntimeError::RuntimeOperation {
+        operation,
+        description: description.to_owned(),
     }
 }
 
@@ -144,6 +242,40 @@ struct QkNormRopeGeometry {
     query_heads: i32,
     kv_heads: i32,
     head_dim: i32,
+}
+
+fn qk_norm_rope_template_args(
+    io_dtype: MlxDtype,
+    weight_dtype: MlxDtype,
+    geometry: &QkNormRopeGeometry,
+    rotary_dimension: i32,
+    use_positions: i32,
+) -> [mlx_bridge::MlxMetalKernelTemplateArgument; 7] {
+    [
+        dtype_arg("T", io_dtype),
+        dtype_arg("TW", weight_dtype),
+        int_arg("H_Q", geometry.query_heads),
+        int_arg("H_KV", geometry.kv_heads),
+        int_arg("D", geometry.head_dim),
+        int_arg("ROT_DIM", rotary_dimension),
+        int_arg("USE_POSITIONS", use_positions),
+    ]
+}
+
+fn are_qk_norm_rope_heads_valid(
+    token_count: i32,
+    query_heads: i32,
+    kv_heads: i32,
+    head_dim: i32,
+    rotary_dimension: i32,
+) -> bool {
+    token_count > 0
+        && query_heads > 0
+        && kv_heads > 0
+        && head_dim > 0
+        && rotary_dimension > 0
+        && rotary_dimension <= head_dim
+        && rotary_dimension % 2 == 0
 }
 
 fn validate_qk_norm_rope_dims(
@@ -156,15 +288,15 @@ fn validate_qk_norm_rope_dims(
     }
     let (token_count, query_heads, head_dim) = (q_shape[1], q_shape[2], q_shape[3]);
     let kv_heads = k_shape[2];
-    let dims_valid = token_count > 0
-        && k_shape[1] == token_count
+    let dims_valid = k_shape[1] == token_count
         && k_shape[3] == head_dim
-        && query_heads > 0
-        && kv_heads > 0
-        && head_dim > 0
-        && rotary_dimension > 0
-        && rotary_dimension <= head_dim
-        && rotary_dimension % 2 == 0;
+        && are_qk_norm_rope_heads_valid(
+            token_count,
+            query_heads,
+            kv_heads,
+            head_dim,
+            rotary_dimension,
+        );
     dims_valid.then_some(QkNormRopeGeometry {
         token_count,
         query_heads,
@@ -234,14 +366,14 @@ fn dispatch_fused_qk_norm_rope(
     ) else {
         return Ok(None);
     };
-    let (positions_array, use_positions) = match token_position_offsets {
-        Some(offsets)
-            if offsets.shape() == [geometry.token_count] && offsets.dtype() == MlxDtype::Int32 =>
-        {
-            (offsets.retain()?, 1)
-        }
-        Some(_) => return Ok(None),
-        None => (runtime.array_from_i32(&[rope_offset_tokens], &[1])?, 0),
+    let Some((positions_array, use_positions)) = prepare_rope_positions(
+        runtime,
+        geometry.token_count,
+        token_position_offsets,
+        rope_offset_tokens,
+    )?
+    else {
+        return Ok(None);
     };
     let io_dtype = queries.dtype();
     let mut outputs = runtime.apply_metal_kernel(
@@ -280,38 +412,193 @@ fn dispatch_fused_qk_norm_rope(
             geometry.query_heads + geometry.kv_heads,
         ],
         [32, 1, 1],
-        &[
-            dtype_arg("T", io_dtype),
-            dtype_arg("TW", query_norm_weight.dtype()),
-            int_arg("H_Q", geometry.query_heads),
-            int_arg("H_KV", geometry.kv_heads),
-            int_arg("D", geometry.head_dim),
-            int_arg("ROT_DIM", rotary_dimension),
-            int_arg("USE_POSITIONS", use_positions),
-        ],
+        &qk_norm_rope_template_args(
+            io_dtype,
+            query_norm_weight.dtype(),
+            &geometry,
+            rotary_dimension,
+            use_positions,
+        ),
     )?;
     let rotated_keys = outputs.pop();
     let rotated_queries = outputs.pop();
     match (rotated_queries, rotated_keys) {
         (Some(rotated_queries), Some(rotated_keys)) => Ok(Some((rotated_queries, rotated_keys))),
-        _ => Ok(None),
+        _ => Err(short_kernel_return_error(
+            "fused QK-Norm+RoPE kernel",
+            "kernel returned fewer than two output arrays",
+        )),
     }
+}
+
+struct ValidatedFusedQkvGeometry {
+    geometry: QkNormRopeGeometry,
+    query_width: i32,
+    grid_head_blocks: i32,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_fused_qkv_norm_rope_gate_geometry(
+    combined_qkv: &MlxArray,
+    query_heads: i32,
+    kv_heads: i32,
+    head_dim: i32,
+    query_norm_weight: &MlxArray,
+    key_norm_weight: &MlxArray,
+    rotary_dimension: i32,
+    cast_back_to_input_dtype: bool,
+) -> Option<ValidatedFusedQkvGeometry> {
+    let combined_shape = combined_qkv.shape();
+    if combined_shape.len() != 3
+        || combined_shape[0] != 1
+        || !are_qk_norm_rope_heads_valid(
+            combined_shape[1],
+            query_heads,
+            kv_heads,
+            head_dim,
+            rotary_dimension,
+        )
+    {
+        return None;
+    }
+    let query_width = query_heads.checked_mul(head_dim)?;
+    let total_heads_in_combined = query_heads
+        .checked_mul(2)?
+        .checked_add(kv_heads.checked_mul(2)?)?;
+    let required_cols = total_heads_in_combined.checked_mul(head_dim)?;
+    let grid_head_blocks = query_heads.checked_add(kv_heads.checked_mul(2)?)?;
+    if combined_shape[2] < required_cols
+        || !validate_qk_norm_rope_dtypes(
+            combined_qkv,
+            combined_qkv,
+            query_norm_weight,
+            key_norm_weight,
+            head_dim,
+            cast_back_to_input_dtype,
+        )
+    {
+        return None;
+    }
+    Some(ValidatedFusedQkvGeometry {
+        geometry: QkNormRopeGeometry {
+            token_count: combined_shape[1],
+            query_heads,
+            kv_heads,
+            head_dim,
+        },
+        query_width,
+        grid_head_blocks,
+    })
+}
+
+fn fused_qkv_output_specs(
+    validated: &ValidatedFusedQkvGeometry,
+    io_dtype: MlxDtype,
+) -> [MlxMetalKernelOutput; 4] {
+    let g = &validated.geometry;
+    [
+        MlxMetalKernelOutput::new(vec![1, g.query_heads, g.token_count, g.head_dim], io_dtype),
+        MlxMetalKernelOutput::new(vec![1, g.kv_heads, g.token_count, g.head_dim], io_dtype),
+        MlxMetalKernelOutput::new(vec![1, g.kv_heads, g.token_count, g.head_dim], io_dtype),
+        MlxMetalKernelOutput::new(vec![1, g.token_count, validated.query_width], io_dtype),
+    ]
+}
+
+fn unpack_fused_qkv_outputs(
+    outputs: Vec<MlxArray>,
+) -> Result<Option<FusedQkvNormRopeGateOutput>, MlxRuntimeError> {
+    let mut output_iter = outputs.into_iter();
+    match (
+        output_iter.next(),
+        output_iter.next(),
+        output_iter.next(),
+        output_iter.next(),
+    ) {
+        (Some(rotated_queries), Some(rotated_keys), Some(transposed_values), Some(output_gate)) => {
+            Ok(Some(FusedQkvNormRopeGateOutput {
+                rotated_queries,
+                rotated_keys,
+                transposed_values,
+                output_gate,
+            }))
+        }
+        _ => Err(short_kernel_return_error(
+            "fused QKV split+Norm+RoPE+gate kernel",
+            "kernel returned fewer than four output arrays",
+        )),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_fused_qkv_norm_rope_gate(
+    runtime: &MlxRuntime,
+    kernel: &MlxMetalKernel,
+    params: &MlxArray,
+    combined_qkv: &MlxArray,
+    query_heads: i32,
+    kv_heads: i32,
+    head_dim: i32,
+    query_norm_weight: &MlxArray,
+    key_norm_weight: &MlxArray,
+    token_position_offsets: Option<&MlxArray>,
+    rotary_dimension: i32,
+    rope_offset_tokens: i32,
+    cast_back_to_input_dtype: bool,
+) -> Result<Option<FusedQkvNormRopeGateOutput>, MlxRuntimeError> {
+    let Some(validated) = validate_fused_qkv_norm_rope_gate_geometry(
+        combined_qkv,
+        query_heads,
+        kv_heads,
+        head_dim,
+        query_norm_weight,
+        key_norm_weight,
+        rotary_dimension,
+        cast_back_to_input_dtype,
+    ) else {
+        return Ok(None);
+    };
+    let geometry = &validated.geometry;
+    let Some((positions_array, use_positions)) = prepare_rope_positions(
+        runtime,
+        geometry.token_count,
+        token_position_offsets,
+        rope_offset_tokens,
+    )?
+    else {
+        return Ok(None);
+    };
+    let io_dtype = combined_qkv.dtype();
+    let outputs = runtime.apply_metal_kernel(
+        kernel,
+        &[
+            combined_qkv,
+            query_norm_weight,
+            key_norm_weight,
+            &positions_array,
+            params,
+        ],
+        &fused_qkv_output_specs(&validated, io_dtype),
+        [32, geometry.token_count, validated.grid_head_blocks],
+        [32, 1, 1],
+        &qk_norm_rope_template_args(
+            io_dtype,
+            query_norm_weight.dtype(),
+            geometry,
+            rotary_dimension,
+            use_positions,
+        ),
+    )?;
+    unpack_fused_qkv_outputs(outputs)
 }
 
 /// Largest token count where the fused GDN RMSNorm+output-gate Metal kernel
 /// beats MLX's composed `rms_norm` + compiled SwiGLU/sigmoid gate on strided
-/// `output_gate` views sliced from fused `in_proj_qkvz`.
-///
-/// 12-round interleaved `mlx-performance-profiler` verdicts on real strided
-/// slices (`27B H_V=48 D=128` SiLU and `Qwen4 H_V=32 D=128` Sigmoid):
-/// - `T = 1`: fused wins `-9.1%` to `-10.1%` wall / `-13.9%` to `-16.0%` GPU
-///   (11–12/12 rounds) because dispatch fusion dominates the tiny slice.
-/// - `T = 16..4096`: fused loses `+4.8%` to `+38.6%` wall / `+9.2%` to
-///   `+28.0%` GPU (0/12 rounds) because `apply_metal_kernel` forces a
-///   contiguous DRAM copy of the strided `output_gate` slice, whereas MLX's
-///   composed path reads the strided view in place.
+/// `output_gate` views sliced from fused `[in_proj_qkv; in_proj_z; in_proj_b; in_proj_a]`.
+/// When reading directly from contiguous `combined` (`gate_column_offset > 0`),
+/// no copy occurs and every token count stays fused.
 const FUSED_RMS_NORM_GATED_OUTPUT_MAXIMUM_TOKENS: i32 = 1;
 
+#[allow(clippy::too_many_arguments)]
 fn dispatch_fused_rms_norm_gated_output(
     runtime: &MlxRuntime,
     kernel: &MlxMetalKernel,
@@ -320,11 +607,10 @@ fn dispatch_fused_rms_norm_gated_output(
     output_gate: &MlxArray,
     norm_weight: &MlxArray,
     uses_sigmoid_gate: bool,
+    gate_column_offset: i32,
 ) -> Result<Option<MlxArray>, MlxRuntimeError> {
     let recurrent_output_shape = recurrent_output.shape();
-    if recurrent_output_shape.len() != 4
-        || recurrent_output_shape[0] != 1
-        || output_gate.shape() != recurrent_output_shape
+    if recurrent_output_shape.len() != 4 || recurrent_output_shape[0] != 1 || gate_column_offset < 0
     {
         return Ok(None);
     }
@@ -333,11 +619,28 @@ fn dispatch_fused_rms_norm_gated_output(
         recurrent_output_shape[2],
         recurrent_output_shape[3],
     );
+    if token_count <= 0 || value_heads <= 0 || head_dim <= 0 {
+        return Ok(None);
+    }
+    let Some(flattened_value_width) = value_heads.checked_mul(head_dim) else {
+        return Ok(None);
+    };
+    let gate_shape = output_gate.shape();
+    let gate_layout_ok = if gate_column_offset == 0 {
+        token_count <= FUSED_RMS_NORM_GATED_OUTPUT_MAXIMUM_TOKENS
+            && gate_shape == recurrent_output_shape
+    } else {
+        gate_column_offset
+            .checked_add(flattened_value_width)
+            .is_some_and(|gate_end| {
+                gate_shape.len() == 3
+                    && gate_shape[0] == 1
+                    && gate_shape[1] == token_count
+                    && gate_shape[2] >= gate_end
+            })
+    };
     let activation_dtype = recurrent_output.dtype();
-    if token_count <= 0
-        || token_count > FUSED_RMS_NORM_GATED_OUTPUT_MAXIMUM_TOKENS
-        || value_heads <= 0
-        || head_dim <= 0
+    if !gate_layout_ok
         || output_gate.dtype() != activation_dtype
         || norm_weight.dtype() != activation_dtype
         || !is_supported_half_or_float(activation_dtype)
@@ -349,7 +652,7 @@ fn dispatch_fused_rms_norm_gated_output(
         kernel,
         &[recurrent_output, output_gate, norm_weight, epsilon_param],
         &[MlxMetalKernelOutput::new(
-            vec![1, token_count, value_heads * head_dim],
+            vec![1, token_count, flattened_value_width],
             activation_dtype,
         )],
         [32, token_count, value_heads],
@@ -360,9 +663,15 @@ fn dispatch_fused_rms_norm_gated_output(
             int_arg("H_V", value_heads),
             int_arg("D", head_dim),
             int_arg("USE_SIGMOID", i32::from(uses_sigmoid_gate)),
+            int_arg("GATE_COL_OFFSET", gate_column_offset),
         ],
     )?;
-    Ok(outputs.pop())
+    outputs.pop().map(Some).ok_or_else(|| {
+        short_kernel_return_error(
+            "fused GDN RMSNorm+output-gate kernel",
+            "kernel returned no output array",
+        )
+    })
 }
 
 #[cfg(test)]

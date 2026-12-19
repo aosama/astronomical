@@ -602,4 +602,44 @@ fn should_return_none_for_valid_inputs_when_metal_is_unavailable() {
             .expect("gdn fallback without Metal")
             .is_none()
     );
+    let combined_qkv = runtime
+        .zeros(&[1, 1, (2 * 4 + 2 * 2) * 64], MlxDtype::BFloat16)
+        .expect("combined qkv");
+    assert!(
+        kernels
+            .try_fused_qkv_norm_rope_gate(
+                &runtime,
+                &combined_qkv,
+                4,
+                2,
+                64,
+                &q_weight,
+                &k_weight,
+                None,
+                64,
+                0,
+                true,
+            )
+            .expect("fused qkv fallback without Metal")
+            .is_none()
+    );
+    let combined_linear = runtime
+        .zeros(&[1, 1, 8 * 64], MlxDtype::BFloat16)
+        .expect("combined linear");
+    assert!(
+        kernels
+            .try_rms_norm_gated_output_from_fused(
+                &runtime,
+                &recurrent,
+                &combined_linear,
+                4 * 64,
+                &weight,
+                true,
+            )
+            .expect("fused gdn gate fallback without Metal")
+            .is_none()
+    );
 }
+
+#[path = "fused_norm_rope_and_gate_zero_copy_tests.rs"]
+mod zero_copy_tests;

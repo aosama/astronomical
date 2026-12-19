@@ -92,4 +92,34 @@ impl Qwen3_5TextModel {
                 .expert_storage_read_byte_count(),
         )
     }
+
+    /// True when no expert pager is attached or every planned expert layer is
+    /// currently held complete in `astro_expert_cache`.
+    pub(super) fn all_expert_layers_are_resident(&self) -> bool {
+        let Some(expert_pager) = self.expert_pager.as_ref() else {
+            return true;
+        };
+        expert_pager
+            .layer_plans()
+            .iter()
+            .enumerate()
+            .all(|(layer_index, plan)| {
+                matches!(
+                    self.expert_page_disposition(layer_index, plan.expert_capacity),
+                    super::expert_reuse::ExpertPageDisposition::FullHit
+                )
+            })
+    }
+
+    /// Synchronizes `NgramTable`'s `macos_file_cache` bypass policy with current
+    /// expert residency: bypass (`F_NOCACHE`) whenever any expert layer streams
+    /// from SSD under memory pressure, and allow `macos_file_cache` reuse when
+    /// every expert layer is resident.
+    pub(super) fn sync_ngram_macos_file_cache_policy(&self) -> bool {
+        let every_expert_layer_resident = self.all_expert_layers_are_resident();
+        if let Some(ngram_table) = self.ngram_table.as_ref() {
+            ngram_table.set_bypass_macos_file_cache(!every_expert_layer_resident);
+        }
+        every_expert_layer_resident
+    }
 }

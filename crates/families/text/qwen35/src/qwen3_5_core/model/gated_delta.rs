@@ -21,6 +21,31 @@ use text_generation::execution_error::TextExecutionError;
 #[cfg(test)]
 mod tests;
 
+/// Projected linear-attention inputs plus an optional contiguous fused
+/// `[qkv; z; b; a]` backing tensor and gate column offset so downstream Metal
+/// kernels read without materializing strided slice copies.
+pub(super) struct ProjectedLinearAttentionInputs {
+    pub(super) mixed_queries_keys_values: MlxArray,
+    pub(super) fused_combined_source: Option<(MlxArray, i32)>,
+    pub(super) output_gate: MlxArray,
+    pub(super) update_logits: MlxArray,
+    pub(super) decay_inputs: MlxArray,
+}
+
+impl ProjectedLinearAttentionInputs {
+    pub(super) fn fused_combined_array(&self) -> Option<&MlxArray> {
+        self.fused_combined_source
+            .as_ref()
+            .map(|(combined, _)| combined)
+    }
+
+    pub(super) fn fused_gate_source(&self) -> Option<(&MlxArray, i32)> {
+        self.fused_combined_source
+            .as_ref()
+            .map(|(combined, gate_column_offset)| (combined, *gate_column_offset))
+    }
+}
+
 impl Qwen3_5ModelBase {
     #[allow(clippy::too_many_arguments)]
     pub fn forward_linear_attention(
@@ -34,34 +59,29 @@ impl Qwen3_5ModelBase {
         boundary_checkpoint_collector: Option<&mut AstroSsdPromptCacheBoundaryCheckpointCollector>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<MlxArray, TextExecutionError> {
-        let (mixed_queries_keys_values, output_gate, update_logits, decay_inputs) = self
-            .project_linear_attention_inputs(
-                hidden_states,
-                linear_attention_weights,
-                token_count,
-                decoder_layer_index,
-                performance_attribution,
-            )?;
+        let projected = self.project_linear_attention_inputs_with_fused_source(
+            hidden_states,
+            linear_attention_weights,
+            token_count,
+            decoder_layer_index,
+            performance_attribution,
+        )?;
         let completed_prefill_chunk_tokens = boundary_checkpoint_collector
             .as_ref()
             .map(|collector| collector.completed_prefill_chunk_tokens().to_vec());
         let (queries, keys, values, boundary_convolution_states) = self.run_convolution_phase(
             convolution_state,
-            &mixed_queries_keys_values,
+            &projected.mixed_queries_keys_values,
+            projected.fused_combined_array(),
             token_count,
             linear_attention_weights,
             completed_prefill_chunk_tokens.as_deref(),
             performance_attribution,
         )?;
-        let update_rates = self.runtime.sigmoid(&update_logits)?;
-        // The compiled decay graph is shapeless and serves every token count:
-        // the historical one-token hand-composed branch paid seven kernel
-        // launches per layer per decode step for the same formula.
-        let decays = self.runtime.apply_compiled_gated_delta_decay(
-            &self.compiled_elementwise_graphs,
-            &linear_attention_weights.decay_rate_logarithm,
-            &decay_inputs,
-            &linear_attention_weights.decay_interval_bias,
+        let (update_rates, decays) = self.compute_linear_attention_rates_and_decays(
+            &projected.update_logits,
+            &projected.decay_inputs,
+            linear_attention_weights,
         )?;
         evaluate_linear_attention_section(
             &self.runtime,
@@ -74,7 +94,7 @@ impl Qwen3_5ModelBase {
         // Each dispatch entry owns its capability routing: a retained kernel
         // takes the fused Metal route; a demoted kernel falls back to the
         // ops-based public MLX route inside the dispatch, and the checkpoint
-        // fallback preserves the astro SSD prompt cache boundary snapshot positions.
+        // fallback preserves the `astro_ssd_prompt_cache` boundary snapshot positions.
         let (recurrent_output, next_recurrent_state, boundary_recurrent_states) = self
             .run_recurrence_phase(
                 boundary_checkpoint_collector.as_deref(),
@@ -103,9 +123,10 @@ impl Qwen3_5ModelBase {
             )?;
         }
         recurrent_state.set_next(next_recurrent_state);
-        let projected_output = self.gated_linear_attention_output(
+        let projected_output = self.gated_linear_attention_output_with_fused_source(
             &recurrent_output,
-            &output_gate,
+            &projected.output_gate,
+            projected.fused_gate_source(),
             token_count,
             linear_attention_weights,
         )?;
@@ -129,19 +150,50 @@ impl Qwen3_5ModelBase {
         token_count: i32,
         linear_attention_weights: &Qwen3_5LinearAttentionWeights,
     ) -> Result<MlxArray, TextExecutionError> {
+        self.gated_linear_attention_output_with_fused_source(
+            recurrent_output,
+            output_gate,
+            None,
+            token_count,
+            linear_attention_weights,
+        )
+    }
+
+    pub(super) fn gated_linear_attention_output_with_fused_source(
+        &self,
+        recurrent_output: &MlxArray,
+        output_gate: &MlxArray,
+        fused_gate_source: Option<(&MlxArray, i32)>,
+        token_count: i32,
+        linear_attention_weights: &Qwen3_5LinearAttentionWeights,
+    ) -> Result<MlxArray, TextExecutionError> {
         let rms_norm_epsilon = f32::from_bits(self.config.rms_norm_epsilon_bits());
         let gates_with_sigmoid = self.uses_sigmoid_linear_attention_output_gate();
-        if let Some(kernels) = self.fused_norm_rope_and_gate_kernels.as_ref()
-            && let Some(fused_gated) = kernels.try_rms_norm_gated_output(
-                &self.runtime,
-                recurrent_output,
-                output_gate,
-                &linear_attention_weights.normalization_weight,
-                gates_with_sigmoid,
-            )?
+        if self.attention_kernel() == super::differentiable_attention::Qwen3_5AttentionKernel::Fused
+            && let Some(kernels) = self.fused_norm_rope_and_gate_kernels.as_ref()
         {
-            return self
-                .quantized_linear(&fused_gated, &linear_attention_weights.output_projection);
+            let fused_gated = match fused_gate_source {
+                Some((combined, gate_column_offset)) => kernels
+                    .try_rms_norm_gated_output_from_fused(
+                        &self.runtime,
+                        recurrent_output,
+                        combined,
+                        gate_column_offset,
+                        &linear_attention_weights.normalization_weight,
+                        gates_with_sigmoid,
+                    )?,
+                None => kernels.try_rms_norm_gated_output(
+                    &self.runtime,
+                    recurrent_output,
+                    output_gate,
+                    &linear_attention_weights.normalization_weight,
+                    gates_with_sigmoid,
+                )?,
+            };
+            if let Some(fused_gated) = fused_gated {
+                return self
+                    .quantized_linear(&fused_gated, &linear_attention_weights.output_projection);
+            }
         }
         let linear_value_dimension = self.config.linear_value_dimension() as i32;
         let normalized_output = self.runtime.rms_norm(
@@ -192,21 +244,72 @@ impl Qwen3_5ModelBase {
         decoder_layer_index: usize,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), TextExecutionError> {
+        let projected = self.project_linear_attention_inputs_with_fused_source(
+            hidden_states,
+            linear_attention_weights,
+            token_count,
+            decoder_layer_index,
+            performance_attribution,
+        )?;
+        Ok((
+            projected.mixed_queries_keys_values,
+            projected.output_gate,
+            projected.update_logits,
+            projected.decay_inputs,
+        ))
+    }
+
+    /// Computes DeltaNet update rates and compiled per-step decay factors for
+    /// any token count (prefill, decode, or draft-tree verification).
+    pub(super) fn compute_linear_attention_rates_and_decays(
+        &self,
+        update_logits: &MlxArray,
+        decay_inputs: &MlxArray,
+        linear_attention_weights: &Qwen3_5LinearAttentionWeights,
+    ) -> Result<(MlxArray, MlxArray), TextExecutionError> {
+        let update_rates = self.runtime.sigmoid(update_logits)?;
+        // The compiled decay graph is shapeless and serves every token count:
+        // the historical one-token hand-composed branch paid seven kernel
+        // launches per layer per decode step for the same formula.
+        let decays = self.runtime.apply_compiled_gated_delta_decay(
+            &self.compiled_elementwise_graphs,
+            &linear_attention_weights.decay_rate_logarithm,
+            decay_inputs,
+            &linear_attention_weights.decay_interval_bias,
+        )?;
+        Ok((update_rates, decays))
+    }
+
+    pub(super) fn project_linear_attention_inputs_with_fused_source(
+        &self,
+        hidden_states: &MlxArray,
+        linear_attention_weights: &Qwen3_5LinearAttentionWeights,
+        token_count: i32,
+        decoder_layer_index: usize,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<ProjectedLinearAttentionInputs, TextExecutionError> {
         let linear_value_head_count = self.config.linear_value_head_count() as i32;
         let linear_head_dimension = self.config.linear_key_head_dimension() as i32;
-        let (mixed_queries_keys_values, output_gate, update_logits, decay_inputs) =
-            if let Some(fused) = &linear_attention_weights.fused_input_projections {
-                self.project_fused_linear_attention_inputs(hidden_states, fused)?
-            } else {
-                self.project_separate_linear_attention_inputs(
+        let mut projected = if let Some(fused) = &linear_attention_weights.fused_input_projections {
+            self.project_fused_linear_attention_inputs(hidden_states, fused)?
+        } else {
+            let (mixed_queries_keys_values, output_gate, update_logits, decay_inputs) = self
+                .project_separate_linear_attention_inputs(
                     hidden_states,
                     linear_attention_weights,
                     token_count,
                     decoder_layer_index,
-                )?
-            };
-        let output_gate = self.runtime.reshape(
-            &output_gate,
+                )?;
+            ProjectedLinearAttentionInputs {
+                mixed_queries_keys_values,
+                fused_combined_source: None,
+                output_gate,
+                update_logits,
+                decay_inputs,
+            }
+        };
+        projected.output_gate = self.runtime.reshape(
+            &projected.output_gate,
             &[
                 -1,
                 token_count,
@@ -219,39 +322,41 @@ impl Qwen3_5ModelBase {
             performance_attribution,
             PerformanceOperation::PrefillLinearAttentionProjectionsGraphicsProcessorCompletionWait,
             &[
-                &mixed_queries_keys_values,
-                &output_gate,
-                &update_logits,
-                &decay_inputs,
+                &projected.mixed_queries_keys_values,
+                &projected.output_gate,
+                &projected.update_logits,
+                &projected.decay_inputs,
             ],
             token_count,
         )?;
-        Ok((
-            mixed_queries_keys_values,
-            output_gate,
-            update_logits,
-            decay_inputs,
-        ))
+        Ok(projected)
     }
 
     fn project_fused_linear_attention_inputs(
         &self,
         hidden_states: &MlxArray,
         fused: &crate::qwen3_5_core::model_math::fused_projections::FusedLinearAttentionInputs,
-    ) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), TextExecutionError> {
+    ) -> Result<ProjectedLinearAttentionInputs, TextExecutionError> {
         let combined = self.quantized_linear(hidden_states, &fused.combined)?;
         let qkv_end = fused.qkv_width;
         let gate_end = qkv_end + fused.output_gate_width;
         let update_end = gate_end + fused.update_rate_width;
         let decay_end = update_end + fused.decay_interval_width;
-        let mixed_qkv = tensor_slicing::slice_last_dimension(&self.runtime, &combined, 0, qkv_end)?;
+        let mixed_queries_keys_values =
+            tensor_slicing::slice_last_dimension(&self.runtime, &combined, 0, qkv_end)?;
         let output_gate =
             tensor_slicing::slice_last_dimension(&self.runtime, &combined, qkv_end, gate_end)?;
         let update_logits =
             tensor_slicing::slice_last_dimension(&self.runtime, &combined, gate_end, update_end)?;
         let decay_inputs =
             tensor_slicing::slice_last_dimension(&self.runtime, &combined, update_end, decay_end)?;
-        Ok((mixed_qkv, output_gate, update_logits, decay_inputs))
+        Ok(ProjectedLinearAttentionInputs {
+            mixed_queries_keys_values,
+            fused_combined_source: Some((combined, qkv_end)),
+            output_gate,
+            update_logits,
+            decay_inputs,
+        })
     }
 
     fn project_separate_linear_attention_inputs(
@@ -322,6 +427,7 @@ impl Qwen3_5ModelBase {
         &self,
         convolution_state: &mut ConvolutionState,
         mixed_queries_keys_values: &MlxArray,
+        fused_combined_qkv_source: Option<&MlxArray>,
         token_count: i32,
         linear_attention_weights: &Qwen3_5LinearAttentionWeights,
         completed_prefill_chunk_tokens: Option<&[i32]>,
@@ -330,20 +436,37 @@ impl Qwen3_5ModelBase {
         let linear_key_head_count = self.config.linear_key_head_count() as i32;
         let linear_value_head_count = self.config.linear_value_head_count() as i32;
         let linear_head_dimension = self.config.linear_key_head_dimension() as i32;
-        let convolution_weight = normalize_linear_attention_convolution_weight(
-            &self.runtime,
-            &linear_attention_weights.convolution_weight,
-            mixed_queries_keys_values.shape()[2],
+        let convolution_kernel_dimension =
             i32::try_from(self.config.linear_convolution_kernel_dimension()).map_err(|_| {
                 TextExecutionError::InvalidInput {
                     description: "linear convolution kernel width exceeds the MLX shape range",
                 }
-            })?,
+            })?;
+        let convolution_weight = normalize_linear_attention_convolution_weight(
+            &self.runtime,
+            &linear_attention_weights.convolution_weight,
+            mixed_queries_keys_values.shape()[2],
+            convolution_kernel_dimension,
         )?;
+        // Only pass the contiguous fused `[qkv; z; b; a]` tensor directly when
+        // its trailing stride satisfies the kernel's 4-channel vector alignment
+        // (unquantized odd-head models may not pad trailing columns to 4).
+        let prework_qkv_source =
+            crate::qwen3_5_core::model_math::gdn_decode_prework_kernel::select_prework_qkv_source(
+                mixed_queries_keys_values,
+                fused_combined_qkv_source,
+            );
+        let prework_kernel = (convolution_kernel_dimension
+            == crate::qwen3_5_core::model_math::gdn_decode_prework_kernel::KEPT_STATE_ROW_COUNT
+                + 1)
+        .then_some(self.gdn_decode_prework_kernel.as_ref())
+        .flatten();
         match completed_prefill_chunk_tokens {
             Some(completed_prefill_chunk_tokens) => self.run_checkpointed_convolution_phase(
+                prework_kernel,
                 convolution_state,
                 mixed_queries_keys_values,
+                prework_qkv_source,
                 token_count,
                 &convolution_weight,
                 completed_prefill_chunk_tokens,
@@ -353,8 +476,10 @@ impl Qwen3_5ModelBase {
                 performance_attribution,
             ),
             None => self.run_uncheckpointed_convolution_phase(
+                prework_kernel,
                 convolution_state,
                 mixed_queries_keys_values,
+                prework_qkv_source,
                 token_count,
                 &convolution_weight,
                 linear_key_head_count,
@@ -368,8 +493,10 @@ impl Qwen3_5ModelBase {
     #[allow(clippy::too_many_arguments)]
     fn run_checkpointed_convolution_phase(
         &self,
+        prework_kernel: Option<&mlx_bridge::MlxMetalKernel>,
         convolution_state: &mut ConvolutionState,
         mixed_queries_keys_values: &MlxArray,
+        prework_qkv_source: &MlxArray,
         token_count: i32,
         convolution_weight: &MlxArray,
         completed_prefill_chunk_tokens: &[i32],
@@ -378,11 +505,8 @@ impl Qwen3_5ModelBase {
         linear_head_dimension: i32,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<(MlxArray, MlxArray, MlxArray, Vec<MlxArray>), TextExecutionError> {
-        // Capture the pre-update rolling window before boundary slicing so
-        // multi-row speculative verify still takes the single-launch fused
-        // prework kernel instead of ~13 composed conv/silu/split/norm ops.
         let prework_convolution_state = if is_gdn_decode_prework_eligible(
-            self.gdn_decode_prework_kernel.as_ref(),
+            prework_kernel,
             token_count,
             mixed_queries_keys_values.dtype(),
             linear_head_dimension,
@@ -404,7 +528,7 @@ impl Qwen3_5ModelBase {
             if let Some(convolution_state_array) = prework_convolution_state {
                 self.apply_fused_prework_convolution(
                     convolution_state,
-                    mixed_queries_keys_values,
+                    prework_qkv_source,
                     &convolution_state_array,
                     convolution_weight,
                     linear_key_head_count,
@@ -430,8 +554,10 @@ impl Qwen3_5ModelBase {
     #[allow(clippy::too_many_arguments)]
     fn run_uncheckpointed_convolution_phase(
         &self,
+        prework_kernel: Option<&mlx_bridge::MlxMetalKernel>,
         convolution_state: &mut ConvolutionState,
         mixed_queries_keys_values: &MlxArray,
+        prework_qkv_source: &MlxArray,
         token_count: i32,
         convolution_weight: &MlxArray,
         linear_key_head_count: i32,
@@ -440,7 +566,7 @@ impl Qwen3_5ModelBase {
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<(MlxArray, MlxArray, MlxArray, Vec<MlxArray>), TextExecutionError> {
         let (queries, keys, values) = if is_gdn_decode_prework_eligible(
-            self.gdn_decode_prework_kernel.as_ref(),
+            prework_kernel,
             token_count,
             mixed_queries_keys_values.dtype(),
             linear_head_dimension,
@@ -449,7 +575,7 @@ impl Qwen3_5ModelBase {
                 .current_or_zero(&self.runtime, mixed_queries_keys_values.dtype())?;
             self.apply_fused_prework_convolution(
                 convolution_state,
-                mixed_queries_keys_values,
+                prework_qkv_source,
                 &convolution_state_array,
                 convolution_weight,
                 linear_key_head_count,
@@ -556,127 +682,5 @@ impl Qwen3_5ModelBase {
             )?,
         };
         Ok((recurrent_output, next_recurrent_state, Vec::new()))
-    }
-
-    /// The composed prefill-path arithmetic the fused decode prework kernel
-    /// replaces at launch-bound shapes: depthwise conv1d, SiLU, q/k/v split,
-    /// both ones-weight RMS normalizations, and both scalar scales folded
-    /// into the norms' per-channel weights. The fused prework engagement
-    /// check and the bit-exactness contract in the direct-MLX numerics test
-    /// keep this the fallback that must stay identical, never a divergent
-    /// second formula.
-    pub(super) fn convolution_to_normalized_heads(
-        &self,
-        convolution_input: &MlxArray,
-        token_count: i32,
-        convolution_weight: &MlxArray,
-        performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<(MlxArray, MlxArray, MlxArray), TextExecutionError> {
-        let linear_convolution_dimension = self.config.linear_convolution_dimension() as i32;
-        let convolution_output = self.runtime.conv1d(
-            convolution_input,
-            convolution_weight,
-            1,
-            0,
-            1,
-            linear_convolution_dimension,
-        )?;
-        self.normalized_heads_from_convolution(
-            &convolution_output,
-            token_count,
-            performance_attribution,
-        )
-    }
-
-    /// Everything after the depthwise convolution: SiLU, the q/k/v split,
-    /// and both scaled RMS norms. A draft tree convolves each row's own
-    /// window and shares this tail, so its rows go through the same steps.
-    pub(super) fn normalized_heads_from_convolution(
-        &self,
-        convolution_output: &MlxArray,
-        token_count: i32,
-        performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<(MlxArray, MlxArray, MlxArray), TextExecutionError> {
-        let linear_key_head_count = self.config.linear_key_head_count() as i32;
-        let linear_value_head_count = self.config.linear_value_head_count() as i32;
-        let linear_head_dimension = self.config.linear_key_head_dimension() as i32;
-        let linear_key_dimension = self.config.linear_key_dimension() as i32;
-        let linear_convolution_dimension = self.config.linear_convolution_dimension() as i32;
-        let rms_norm_epsilon = f32::from_bits(self.config.rms_norm_epsilon_bits());
-        // The shapeless fused-silu compilation matches stock MLX `nn.silu`:
-        // one kernel reading the input once, instead of a sigmoid kernel plus
-        // a multiply kernel with roughly 2.5x the memory traffic.
-        let convolution_output = self
-            .runtime
-            .apply_compiled_silu(&self.compiled_elementwise_graphs, convolution_output)?;
-        evaluate_linear_attention_section(
-            &self.runtime,
-            performance_attribution,
-            PerformanceOperation::PrefillLinearAttentionConvolutionGraphicsProcessorCompletionWait,
-            &[&convolution_output],
-            token_count,
-        )?;
-        let queries = self.slice_and_reshape_convolution_heads(
-            &convolution_output,
-            0,
-            linear_key_dimension,
-            token_count,
-            linear_key_head_count,
-            linear_head_dimension,
-        )?;
-        let keys = self.slice_and_reshape_convolution_heads(
-            &convolution_output,
-            linear_key_dimension,
-            linear_key_dimension * 2,
-            token_count,
-            linear_key_head_count,
-            linear_head_dimension,
-        )?;
-        let values = self.slice_and_reshape_convolution_heads(
-            &convolution_output,
-            linear_key_dimension * 2,
-            linear_convolution_dimension,
-            token_count,
-            linear_value_head_count,
-            linear_head_dimension,
-        )?;
-        // Each scale folds into `fast_rms_norm`'s per-channel weight: one
-        // fused launch per tensor replaces the norm kernel plus the separate
-        // broadcast-multiply kernel and drops the normalized intermediate
-        // round-trip (issue #915 item 5). MLX's own reference computes
-        // `round(normalize(x)) * weight`, identical to the former norm-then-
-        // multiply pair; the direct-MLX numerics contract pins bit-for-bit
-        // parity before this dispatch engages.
-        let queries = self.runtime.rms_norm(
-            &queries,
-            &self.query_normalization_scale_weight,
-            rms_norm_epsilon,
-        )?;
-        let keys = self.runtime.rms_norm(
-            &keys,
-            &self.key_normalization_scale_weight,
-            rms_norm_epsilon,
-        )?;
-        Ok((queries, keys, values))
-    }
-
-    fn slice_and_reshape_convolution_heads(
-        &self,
-        convolution_output: &MlxArray,
-        start_channel: i32,
-        end_channel: i32,
-        token_count: i32,
-        head_count: i32,
-        head_dimension: i32,
-    ) -> Result<MlxArray, TextExecutionError> {
-        let sliced = tensor_slicing::slice_last_dimension(
-            &self.runtime,
-            convolution_output,
-            start_channel,
-            end_channel,
-        )?;
-        Ok(self
-            .runtime
-            .reshape(&sliced, &[-1, token_count, head_count, head_dimension])?)
     }
 }

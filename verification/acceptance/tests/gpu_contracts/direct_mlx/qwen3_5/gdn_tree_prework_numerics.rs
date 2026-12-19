@@ -38,6 +38,149 @@ const MAX_SUPPORTED_TREE_ROWS: i32 = 64;
 const RMS_NORM_EPSILON: f32 = 1e-6;
 const TEST_TIMEOUT: Duration = Duration::from_secs(115);
 
+fn trailing_column_fixture(
+    runtime: &MlxRuntime,
+    rng_state: &mut u64,
+    token_count: i32,
+) -> (MlxArray, MlxArray, MlxArray, MlxArray, MlxArray, MlxArray) {
+    let trailing_columns = 4_160_i32;
+    let state = swept_bf16(
+        runtime,
+        rng_state,
+        &[1, KEPT_STATE_ROW_COUNT, CONVOLUTION_DIMENSION],
+        2.0,
+    );
+    let weight = swept_bf16(
+        runtime,
+        rng_state,
+        &[CONVOLUTION_DIMENSION, CONVOLUTION_WINDOW, 1],
+        1.0,
+    );
+    let query_scale = scale_array(runtime, HEAD_DIMENSION as f32, MlxDtype::BFloat16);
+    let key_scale = scale_array(runtime, (HEAD_DIMENSION as f32).sqrt(), MlxDtype::BFloat16);
+    let fused = swept_bf16(
+        runtime,
+        rng_state,
+        &[1, token_count, CONVOLUTION_DIMENSION + trailing_columns],
+        2.5,
+    );
+    let sliced = runtime
+        .slice(
+            &fused,
+            &[0, 0, 0],
+            &[1, token_count, CONVOLUTION_DIMENSION],
+            &[1, 1, 1],
+        )
+        .expect("slice qkv prefix");
+    (fused, sliced, state, weight, query_scale, key_scale)
+}
+
+#[tokio::test]
+async fn should_match_sliced_decode_prework_bit_for_bit_with_fused_trailing_columns() {
+    timeout(TEST_TIMEOUT, async {
+        let (runtime, _graphs, decode_kernel) = prepare_runtime_and_kernel().await;
+        let mut rng_state: u64 = 0x5EED_C0DE_0042_0099;
+        // Exercise both single-row decode (`T = 1`) and 32-row tiled prefill (`T = 32`).
+        for token_count in [1_i32, 32_i32] {
+            let (fused_combined, sliced_qkv, state, weight, query_scale, key_scale) =
+                trailing_column_fixture(&runtime, &mut rng_state, token_count);
+            let from_fused = qwen3_5_gdn_decode_prework(
+                &runtime,
+                &decode_kernel,
+                KEY_HEAD_COUNT,
+                VALUE_HEAD_COUNT,
+                HEAD_DIMENSION,
+                &fused_combined,
+                &state,
+                &weight,
+                &query_scale,
+                &key_scale,
+            )
+            .expect("fused decode prework with trailing columns");
+            let from_sliced = qwen3_5_gdn_decode_prework(
+                &runtime,
+                &decode_kernel,
+                KEY_HEAD_COUNT,
+                VALUE_HEAD_COUNT,
+                HEAD_DIMENSION,
+                &sliced_qkv,
+                &state,
+                &weight,
+                &query_scale,
+                &key_scale,
+            )
+            .expect("sliced decode prework");
+            assert_bitwise_equal(&runtime, &from_fused.queries, &from_sliced.queries, "q");
+            assert_bitwise_equal(&runtime, &from_fused.keys, &from_sliced.keys, "k");
+            assert_bitwise_equal(&runtime, &from_fused.values, &from_sliced.values, "v");
+            assert_bitwise_equal(
+                &runtime,
+                &from_fused.next_convolution_state,
+                &from_sliced.next_convolution_state,
+                "next_state",
+            );
+        }
+    })
+    .await
+    .expect("trailing-column decode prework parity test timed out");
+}
+
+#[tokio::test]
+async fn should_match_sliced_tree_prework_bit_for_bit_with_fused_trailing_columns() {
+    timeout(TEST_TIMEOUT, async {
+        let (runtime, _graphs, _decode_kernel) = prepare_runtime_and_kernel().await;
+        let tree_kernel =
+            qwen3_5_gdn_tree_prework_kernel(RMS_NORM_EPSILON).expect("declare tree prework kernel");
+        let mut rng_state: u64 = 0x5EED_C0DE_0042_0100;
+        let (fused_tree, sliced_tree, state, weight, query_scale, key_scale) =
+            trailing_column_fixture(&runtime, &mut rng_state, 4);
+        let window_indices = build_window_sources(&[None, Some(0), Some(0), Some(1)]);
+        let windows = runtime
+            .array_from_i32(&window_indices, &[window_indices.len() as i32])
+            .expect("windows upload");
+        let run_tree = |input| {
+            qwen3_5_gdn_tree_prework(
+                &runtime,
+                &tree_kernel,
+                &GdnTreePreworkInputs {
+                    key_head_count: KEY_HEAD_COUNT,
+                    value_head_count: VALUE_HEAD_COUNT,
+                    head_dimension: HEAD_DIMENSION,
+                    mixed_queries_keys_values: input,
+                    convolution_state: &state,
+                    convolution_weight: &weight,
+                    convolution_windows: &windows,
+                    query_scale: &query_scale,
+                    key_scale: &key_scale,
+                },
+            )
+            .expect("tree prework")
+        };
+        let tree_from_fused = run_tree(&fused_tree);
+        let tree_from_sliced = run_tree(&sliced_tree);
+        assert_bitwise_equal(
+            &runtime,
+            &tree_from_fused.queries,
+            &tree_from_sliced.queries,
+            "tree q",
+        );
+        assert_bitwise_equal(
+            &runtime,
+            &tree_from_fused.keys,
+            &tree_from_sliced.keys,
+            "tree k",
+        );
+        assert_bitwise_equal(
+            &runtime,
+            &tree_from_fused.values,
+            &tree_from_sliced.values,
+            "tree v",
+        );
+    })
+    .await
+    .expect("trailing-column tree prework parity test timed out");
+}
+
 #[tokio::test]
 async fn should_match_composed_tree_prework_and_one_row_decode_bit_for_bit_at_one_four_and_eight_rows()
  {

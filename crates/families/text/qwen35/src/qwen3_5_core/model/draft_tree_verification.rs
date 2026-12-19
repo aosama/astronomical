@@ -191,6 +191,7 @@ pub trait DraftTreeTarget {
                 layer_index,
                 layer_model_state,
                 layer_rows,
+                kept_rows,
                 &kept_row_array,
                 verification.context_offset,
             )?;

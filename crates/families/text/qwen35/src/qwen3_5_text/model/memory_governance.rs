@@ -198,6 +198,7 @@ impl Qwen3_5Model {
         if released_expert_bytes > 0 {
             self.report_released_experts(capacity, released_expert_bytes);
         }
+        self.sync_ngram_macos_file_cache_policy();
         self.note_capacity_moment(capacity, released_expert_bytes);
     }
 

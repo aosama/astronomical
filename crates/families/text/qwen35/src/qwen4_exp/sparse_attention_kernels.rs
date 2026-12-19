@@ -5,10 +5,11 @@
 //! 1. `indexer_block_scores_direct`: reads bfloat16 `block_keys` directly
 //!    without materializing a float32 copy of the full block-key table or the
 //!    `[1, H_IDX, Q, B]` dot-product tensor.
-//! 2. `sparse_block_sdpa` + `sparse_block_sdpa_reduce`: 2-launch split-K
-//!    block-indexed GQA SDPA reading `key_slab` and `value_slab` in place via
-//!    `kept_blocks`, eliminating block sorting, per-query K/V gathers, and
-//!    intermediate `[Q, KV_HEADS, budget, D]` DRAM copies.
+//! 2. `sparse_block_sdpa` / `sparse_block_sdpa_paged` + `sparse_block_sdpa_reduce`:
+//!    2-launch split-K block-indexed GQA SDPA reading contiguous `key_slab`/
+//!    `value_slab` or paged pool slabs in place via `kept_blocks` /
+//!    `kept_physical_slots`, eliminating block sorting, per-query K/V gathers,
+//!    and intermediate `[Q, KV_HEADS, budget, D]` DRAM copies.
 
 use mlx_bridge::{MlxArray, MlxDtype, MlxMetalKernel, MlxMetalKernelOutput};
 use model_primitives::metal_kernel_declaration::declare_metal_kernel;
@@ -496,11 +497,15 @@ pub(super) fn split_k_partial_output_specs(
     ]
 }
 
+/// Thread grid for Launch 1 split-K sparse SDPA (contiguous and paged):
+/// with threadgroup `[SIMD_WIDTH, gqa_ratio, 1]`, threadgroup grid coordinates
+/// map to `(grid.x = query_index, grid.y = kv_head, grid.z = split_index)` so
+/// multi-row verification queries share L2/SLC on overlapping kept blocks.
 pub(super) fn split_k_grid(common: &CommonSdpaGeometry, split_k: i32) -> [i32; 3] {
     [
-        SIMD_WIDTH * split_k,
+        SIMD_WIDTH * common.query_count,
         common.gqa_ratio * common.kv_heads,
-        common.query_count,
+        split_k,
     ]
 }
 

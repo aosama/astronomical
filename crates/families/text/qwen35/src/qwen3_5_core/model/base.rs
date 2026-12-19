@@ -176,11 +176,9 @@ pub struct Qwen3_5ModelBase {
     /// table; `None` keeps the table resident. Only a dense model that
     /// streams from the SSD sets it (issue #1985).
     pub disk_embedding_rows: Option<super::disk_embedding_rows::Qwen3_5DiskEmbeddingRows>,
-    /// Flash-Next's n-gram table, read row by row from the SSD; absent for
-    /// Qwen 3.5.
     /// Flash-Next / Qwen4's SSD-backed n-gram table, shared via `Arc` so
     /// layer-major prefill can read Layer 1's rows on a background thread while
-    /// Layer 0 runs on the GPU.
+    /// Layer 0 runs on the GPU; absent for Qwen 3.5.
     pub ngram_table: Option<std::sync::Arc<crate::qwen4_exp::ngram_table::NgramTable>>,
     pub vision_model: Option<Qwen3_5VisionModel>,
     /// Single-source MLX RAM split for context, activations, streaming, and experts.

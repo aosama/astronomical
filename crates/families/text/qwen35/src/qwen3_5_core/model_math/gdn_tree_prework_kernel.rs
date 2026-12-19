@@ -194,6 +194,7 @@ fn validate_tree_prework_shapes(
         inputs.convolution_weight,
         inputs.query_scale,
         inputs.key_scale,
+        true,
     )?;
     let windows_shape = inputs.convolution_windows.shape();
     if windows_shape != [common.token_count * SUPPORTED_CONVOLUTION_WINDOW] {

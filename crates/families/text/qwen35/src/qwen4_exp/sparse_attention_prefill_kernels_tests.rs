@@ -573,3 +573,84 @@ fn should_return_none_from_nax_prefill_indexer_when_disabled_or_unsupported() {
             .is_none()
     );
 }
+
+#[test]
+#[file_serial]
+#[cfg_attr(not(target_os = "macos"), ignore = "needs the Metal GPU of macOS")]
+fn should_match_exact_topk_across_non_multiple_of_four_and_register_streaming_boundaries() {
+    if !mlx_bridge::metal_is_available().unwrap_or(false) {
+        return;
+    }
+    let runtime = test_runtime();
+    let kernels = SparseAttentionPrefillKernels::declare().expect("prefill kernels");
+
+    // Negative: invalid kept count or fewer blocks than kept must return Ok(None).
+    let tiny_scores = runtime
+        .array_from_f32(&[1.0, 2.0, 3.0], &[1, 1, 3])
+        .expect("tiny scores");
+    assert!(
+        kernels
+            .topk_block_indices(&runtime, &tiny_scores, 0)
+            .expect("zero kept")
+            .is_none()
+    );
+    assert!(
+        kernels
+            .topk_block_indices(&runtime, &tiny_scores, 4)
+            .expect("kept > blocks")
+            .is_none()
+    );
+
+    // Boundary: tiny non-multiple-of-4 (B=5), exact register-resident ceiling
+    // (B=16,384), and first streaming non-multiple-of-4 block count (B=16,385).
+    for (block_count, kept_count) in [
+        (5_usize, 4_i32),
+        (16_384_usize, 16_i32),
+        (16_385_usize, 16_i32),
+    ] {
+        let mut score_values: Vec<f32> = (0..block_count)
+            .map(|block_index| -10.0 + ((block_index * 7_919) % 1_009) as f32 * 1e-3)
+            .collect();
+        // Plant distinct strict winners including the final odd-tail index.
+        let mut planted: Vec<usize> = (0..kept_count as usize)
+            .map(|rank| {
+                if rank == 0 {
+                    block_count - 1
+                } else {
+                    (rank * 997) % (block_count - 1)
+                }
+            })
+            .collect();
+        planted.sort_unstable();
+        planted.dedup();
+        while planted.len() < kept_count as usize {
+            let candidate = planted.len();
+            if !planted.contains(&candidate) {
+                planted.push(candidate);
+            }
+        }
+        planted.sort_unstable();
+        for (rank, &winner_index) in planted.iter().enumerate() {
+            score_values[winner_index] = 100.0 + rank as f32;
+        }
+        let scores = runtime
+            .array_from_f32(&score_values, &[1, 1, block_count as i32])
+            .expect("scores");
+        let kept = kernels
+            .topk_block_indices(&runtime, &scores, kept_count)
+            .expect("topk runs")
+            .expect("topk accepted");
+        let kept_i32 = runtime.astype(&kept, MlxDtype::Int32).expect("i32");
+        runtime.evaluate_arrays(&[&kept_i32]).expect("eval");
+        let actual: Vec<usize> = kept_i32
+            .to_vec_i32()
+            .expect("vec")
+            .into_iter()
+            .map(|value| value as usize)
+            .collect();
+        assert_eq!(
+            actual, planted,
+            "B={block_count} KEPT={kept_count} mismatch"
+        );
+    }
+}

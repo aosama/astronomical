@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::fs::File;
 
 use engine_core::async_storage_io::{
-    StorageFileId, StorageIoError, StorageReadAlignment, StorageReadBatchPlan, StorageReadRequest,
-    open_independent_direct_read_file_bypassing_macos_file_cache,
+    PendingStorageBatch, StorageFileId, StorageIoError, StorageReadAlignment, StorageReadBatchPlan,
+    StorageReadRequest, open_independent_direct_read_file_bypassing_macos_file_cache,
 };
 use text_generation::execution_error::TextExecutionError;
 
@@ -16,31 +16,34 @@ use super::ngram_row_memo::{NgramRowByteLayout, NgramRowMemo, splitmix64_next};
 use super::ngram_table::{NgramShard, NgramTensorDescriptor, PreparedNgramHostBuffers};
 use super::ngram_table_geometry::NgramTableGeometry;
 
-/// Registers one independent `F_NOCACHE` open file description per unique
-/// `(dev, ino)` shard so n-gram reads bypass `macos_file_cache` without
-/// mutating the shared `struct fileglob` used by cached weight readers (#3175).
-pub(super) fn register_isolated_direct_read_file(
+/// Registers one `(direct_file, macos_file_cache_file)` pair per unique
+/// `(dev, ino)` shard so streamed/tight-memory workloads bypass
+/// `macos_file_cache` via `F_NOCACHE` while fully resident models can reuse
+/// `macos_file_cache` pages without duplicating descriptors across tensors in
+/// the same shard (#3175).
+pub(super) fn register_isolated_shard_file_pair(
     source_file: File,
-    registered_files: &mut Vec<File>,
+    direct_files: &mut Vec<File>,
+    macos_file_cache_files: &mut Vec<File>,
     file_id_by_identity: &mut HashMap<(u64, u64), StorageFileId>,
-) -> StorageFileId {
+) -> Result<StorageFileId, TextExecutionError> {
     #[cfg(unix)]
-    let identity = {
+    let file_identity = {
         use std::os::unix::fs::MetadataExt;
         source_file
             .metadata()
             .ok()
-            .map(|meta| (meta.dev(), meta.ino()))
+            .map(|file_metadata| (file_metadata.dev(), file_metadata.ino()))
     };
     #[cfg(not(unix))]
-    let identity: Option<(u64, u64)> = None;
+    let file_identity: Option<(u64, u64)> = None;
 
-    if let Some(key) = identity
-        && let Some(&existing_id) = file_id_by_identity.get(&key)
+    if let Some(identity_key) = file_identity
+        && let Some(&existing_id) = file_id_by_identity.get(&identity_key)
     {
-        return existing_id;
+        return Ok(existing_id);
     }
-    let registered_file = match open_independent_direct_read_file_bypassing_macos_file_cache(
+    let direct_file = match open_independent_direct_read_file_bypassing_macos_file_cache(
         &source_file,
     ) {
         Ok(independent_file) => independent_file,
@@ -49,15 +52,21 @@ pub(super) fn register_isolated_direct_read_file(
                 error = %error,
                 "failed to open isolated F_NOCACHE descriptor for n-gram shard; falling back to cloned descriptor"
             );
-            source_file
+            source_file.try_clone().map_err(|source| {
+                TextExecutionError::WeightSourceDescriptor {
+                    description: "failed to clone validated n-gram shard descriptor",
+                    source,
+                }
+            })?
         }
     };
-    let file_id = StorageFileId(registered_files.len());
-    registered_files.push(registered_file);
-    if let Some(key) = identity {
-        file_id_by_identity.insert(key, file_id);
+    let file_id = StorageFileId(direct_files.len());
+    direct_files.push(direct_file);
+    macos_file_cache_files.push(source_file);
+    if let Some(identity_key) = file_identity {
+        file_id_by_identity.insert(identity_key, file_id);
     }
-    file_id
+    Ok(file_id)
 }
 
 /// Validates that every n-gram shard shares identical `(packed, scale, bias)`
@@ -125,6 +134,101 @@ pub(super) struct TouchedShardPlan<'rows> {
     pub(super) selected_row_index_by_token: Vec<i32>,
 }
 
+/// Maximum inter-row byte gap merged into one `pread` for narrow metadata
+/// tensors (`scales` and `biases`, `<= 32` bytes/row). NVMe reads minimum
+/// 4–16 KiB flash pages anyway, so merging narrow rows within one 16 KiB
+/// window cuts cold `F_NOCACHE` IOPS ~12% with zero extra flash reads.
+const NARROW_TENSOR_MAX_ROW_BYTES: usize = 32;
+const NARROW_TENSOR_COALESCE_GAP_BYTES: usize = 16_384;
+const NARROW_TENSOR_MAX_MERGED_READ_BYTES: usize = 65_536;
+
+/// One contiguous slice inside the raw read staging buffer to extract when
+/// gap coalescing merged nearby narrow rows into a wider `pread`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct StagingSliceSpan {
+    pub(super) staging_offset_bytes: usize,
+    pub(super) byte_count: usize,
+}
+
+/// In-flight n-gram host read issued before Layer 0 and finished right before
+/// Layer 1 consumes the embeddings.
+#[derive(Debug)]
+pub struct PendingNgramHostRead {
+    pub(crate) token_count: i32,
+    pub(super) requested_row_count: usize,
+    pub(super) hit_distinct_count: usize,
+    pub(super) total_distinct_rows: usize,
+    pub(super) gathered_index_by_row: Vec<i32>,
+    pub(super) hit_packed_bytes: Vec<u8>,
+    pub(super) hit_scale_bytes: Vec<u8>,
+    pub(super) hit_bias_bytes: Vec<u8>,
+    pub(super) miss_packed_byte_count: usize,
+    pub(super) miss_scale_byte_count: usize,
+    pub(super) miss_bias_byte_count: usize,
+    pub(super) miss_bias_staging_offset: usize,
+    pub(super) scale_extract_spans: Option<Vec<StagingSliceSpan>>,
+    pub(super) bias_extract_spans: Option<Vec<StagingSliceSpan>>,
+    pub(super) miss_global_row_ids: Vec<u64>,
+    pub(super) row_layout: NgramRowByteLayout,
+    pub(super) pending_batch: Option<PendingStorageBatch>,
+}
+
+impl PendingNgramHostRead {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn from_partitioned(
+        token_count: i32,
+        requested_row_count: usize,
+        miss_distinct_rows: usize,
+        partitioned: PartitionedMemoLookup,
+        miss_byte_counts: (usize, usize, usize),
+        miss_bias_staging_offset: usize,
+        extract_spans: (Option<Vec<StagingSliceSpan>>, Option<Vec<StagingSliceSpan>>),
+        miss_global_row_ids: Vec<u64>,
+        row_layout: NgramRowByteLayout,
+        pending_batch: Option<PendingStorageBatch>,
+    ) -> Self {
+        Self {
+            token_count,
+            requested_row_count,
+            hit_distinct_count: partitioned.hit_distinct_count,
+            total_distinct_rows: partitioned.hit_distinct_count + miss_distinct_rows,
+            gathered_index_by_row: partitioned.gathered_index_by_row,
+            hit_packed_bytes: partitioned.hit_packed_bytes,
+            hit_scale_bytes: partitioned.hit_scale_bytes,
+            hit_bias_bytes: partitioned.hit_bias_bytes,
+            miss_packed_byte_count: miss_byte_counts.0,
+            miss_scale_byte_count: miss_byte_counts.1,
+            miss_bias_byte_count: miss_byte_counts.2,
+            miss_bias_staging_offset,
+            scale_extract_spans: extract_spans.0,
+            bias_extract_spans: extract_spans.1,
+            miss_global_row_ids,
+            row_layout,
+            pending_batch,
+        }
+    }
+
+    pub(super) fn into_prepared_buffers(
+        self,
+        override_slices: Option<(&[u8], &[u8], &[u8])>,
+    ) -> PreparedNgramHostBuffers {
+        let (packed, scales, biases) = override_slices.unwrap_or((
+            &self.hit_packed_bytes,
+            &self.hit_scale_bytes,
+            &self.hit_bias_bytes,
+        ));
+        prepared_buffers_from_slices(
+            self.token_count,
+            self.requested_row_count,
+            self.total_distinct_rows,
+            self.gathered_index_by_row,
+            packed,
+            scales,
+            biases,
+        )
+    }
+}
+
 pub(super) struct PlannedNgramStorageBatch {
     pub(super) batch_plan: StorageReadBatchPlan,
     pub(super) gathered_index_by_row: Vec<i32>,
@@ -132,6 +236,9 @@ pub(super) struct PlannedNgramStorageBatch {
     pub(super) packed_byte_count: usize,
     pub(super) scale_byte_count: usize,
     pub(super) bias_byte_count: usize,
+    pub(super) bias_staging_offset_bytes: usize,
+    pub(super) scale_extract_spans: Option<Vec<StagingSliceSpan>>,
+    pub(super) bias_extract_spans: Option<Vec<StagingSliceSpan>>,
 }
 
 pub(super) struct PartitionedMemoLookup {
@@ -151,11 +258,11 @@ pub(super) fn partition_memo_hits_and_misses(
     row_ids: &[u64],
 ) -> PartitionedMemoLookup {
     let mut gathered_index_by_row = vec![0_i32; row_ids.len()];
-    let mut hit_index_by_row_id: HashMap<u64, i32> = HashMap::new();
+    let mut hit_index_by_row_id: HashMap<u64, i32> = HashMap::with_capacity(row_ids.len() / 2);
     let (mut hit_packed_bytes, mut hit_scale_bytes, mut hit_bias_bytes) =
         (Vec::new(), Vec::new(), Vec::new());
-    let mut miss_positions = Vec::new();
-    let mut miss_row_ids = Vec::new();
+    let mut miss_positions = Vec::with_capacity(row_ids.len());
+    let mut miss_row_ids = Vec::with_capacity(row_ids.len());
     for (request_position, &row_id) in row_ids.iter().enumerate() {
         if let Some(&hit_index) = hit_index_by_row_id.get(&row_id) {
             gathered_index_by_row[request_position] = hit_index;
@@ -240,7 +347,9 @@ pub(super) fn shuffle_storage_reads_deterministically(reads: &mut [StorageReadRe
 }
 
 /// Plans all touched n-gram shard reads into one contiguous destination buffer
-/// laid out as `[packed_bytes | scale_bytes | bias_bytes]`.
+/// laid out as `[packed_bytes | scale_staging | bias_staging]`. Narrow
+/// `scales`/`biases` tensors (`<= 32` B/row) coalesce reads within 16 KiB so
+/// nearby rows share one NVMe page read and scatter-extract in memory.
 pub(super) fn build_ngram_storage_batch_plan(
     shards: &[NgramShard],
     plans: &[TouchedShardPlan<'_>],
@@ -249,9 +358,7 @@ pub(super) fn build_ngram_storage_batch_plan(
     let (packed_byte_count, scale_byte_count, bias_byte_count) =
         total_plan_byte_counts(shards, plans);
     let mut reads = Vec::with_capacity(plans.len() * 3);
-    let mut packed_cursor = 0_usize;
-    let mut scale_cursor = packed_byte_count;
-    let mut bias_cursor = packed_byte_count + scale_byte_count;
+    let mut staging_cursor = 0_usize;
     let mut gathered_index_by_row = vec![0_i32; requested_row_count];
     let mut total_distinct_rows = 0_usize;
 
@@ -260,19 +367,7 @@ pub(super) fn build_ngram_storage_batch_plan(
         append_tensor_read_requests(
             &shard.packed_rows,
             &plan.distinct_row_ids,
-            &mut packed_cursor,
-            &mut reads,
-        );
-        append_tensor_read_requests(
-            &shard.scales,
-            &plan.distinct_row_ids,
-            &mut scale_cursor,
-            &mut reads,
-        );
-        append_tensor_read_requests(
-            &shard.biases,
-            &plan.distinct_row_ids,
-            &mut bias_cursor,
+            &mut staging_cursor,
             &mut reads,
         );
         let shard_base = total_distinct_rows as i32;
@@ -286,9 +381,25 @@ pub(super) fn build_ngram_storage_batch_plan(
         total_distinct_rows += plan.distinct_row_ids.len();
     }
 
+    let scale_extract_spans = append_coalesced_narrow_tensor_group(
+        shards,
+        plans,
+        |shard| &shard.scales,
+        &mut staging_cursor,
+        &mut reads,
+    );
+    let bias_staging_offset_bytes = staging_cursor;
+    let bias_extract_spans = append_coalesced_narrow_tensor_group(
+        shards,
+        plans,
+        |shard| &shard.biases,
+        &mut staging_cursor,
+        &mut reads,
+    );
+
     PlannedNgramStorageBatch {
         batch_plan: StorageReadBatchPlan {
-            total_destination_bytes: packed_byte_count + scale_byte_count + bias_byte_count,
+            total_destination_bytes: staging_cursor,
             required_alignment: StorageReadAlignment::Any,
             reads,
         },
@@ -297,7 +408,162 @@ pub(super) fn build_ngram_storage_batch_plan(
         packed_byte_count,
         scale_byte_count,
         bias_byte_count,
+        bias_staging_offset_bytes,
+        scale_extract_spans,
+        bias_extract_spans,
     }
+}
+
+/// Extracts exact row bytes from a gap-coalesced staging buffer into a dense
+/// destination vector.
+pub(super) fn extract_staging_spans(
+    raw_staging_bytes: &[u8],
+    spans: &[StagingSliceSpan],
+    expected_byte_count: usize,
+) -> Vec<u8> {
+    let mut dense = Vec::with_capacity(expected_byte_count);
+    for span in spans {
+        let end = span.staging_offset_bytes + span.byte_count;
+        dense.extend_from_slice(&raw_staging_bytes[span.staging_offset_bytes..end]);
+    }
+    dense
+}
+
+fn append_coalesced_narrow_tensor_group(
+    shards: &[NgramShard],
+    plans: &[TouchedShardPlan<'_>],
+    select_descriptor: impl Fn(&NgramShard) -> &NgramTensorDescriptor,
+    staging_cursor: &mut usize,
+    reads: &mut Vec<StorageReadRequest>,
+) -> Option<Vec<StagingSliceSpan>> {
+    let mut spans = Vec::new();
+    let mut used_gap_coalescing = false;
+    for plan in plans {
+        let descriptor = select_descriptor(&shards[plan.shard_index]);
+        let merged = append_narrow_tensor_read_requests(
+            descriptor,
+            &plan.distinct_row_ids,
+            staging_cursor,
+            reads,
+            &mut spans,
+        );
+        used_gap_coalescing |= merged;
+    }
+    used_gap_coalescing.then_some(spans)
+}
+
+fn append_narrow_tensor_read_requests(
+    descriptor: &NgramTensorDescriptor,
+    distinct_row_ids: &[usize],
+    staging_cursor: &mut usize,
+    reads: &mut Vec<StorageReadRequest>,
+    spans: &mut Vec<StagingSliceSpan>,
+) -> bool {
+    let intervals = embedding_row_intervals(descriptor.layout, distinct_row_ids);
+    if descriptor.layout.row_byte_count > NARROW_TENSOR_MAX_ROW_BYTES || intervals.len() <= 1 {
+        append_uncoalesced_narrow_intervals(
+            descriptor.file_id,
+            &intervals,
+            staging_cursor,
+            reads,
+            spans,
+        );
+        return false;
+    }
+    let mut did_coalesce_any_reads = false;
+    let mut interval_index = 0_usize;
+    while interval_index < intervals.len() {
+        let (next_interval_index, did_coalesce_group) = coalesce_narrow_interval_group(
+            descriptor.file_id,
+            &intervals,
+            interval_index,
+            staging_cursor,
+            reads,
+            spans,
+        );
+        did_coalesce_any_reads |= did_coalesce_group;
+        interval_index = next_interval_index;
+    }
+    did_coalesce_any_reads
+}
+
+fn append_uncoalesced_narrow_intervals(
+    file_id: StorageFileId,
+    intervals: &[runtime_integration::BoundedReadInterval],
+    staging_cursor: &mut usize,
+    reads: &mut Vec<StorageReadRequest>,
+    spans: &mut Vec<StagingSliceSpan>,
+) {
+    for interval in intervals {
+        reads.push(StorageReadRequest {
+            file_id,
+            file_offset_bytes: interval.source_file_offset,
+            byte_count: interval.source_byte_count,
+            destination_offset_bytes: *staging_cursor,
+        });
+        spans.push(StagingSliceSpan {
+            staging_offset_bytes: *staging_cursor,
+            byte_count: interval.source_byte_count,
+        });
+        *staging_cursor += interval.source_byte_count;
+    }
+}
+
+fn coalesce_narrow_interval_group(
+    file_id: StorageFileId,
+    intervals: &[runtime_integration::BoundedReadInterval],
+    start_index: usize,
+    staging_cursor: &mut usize,
+    reads: &mut Vec<StorageReadRequest>,
+    spans: &mut Vec<StagingSliceSpan>,
+) -> (usize, bool) {
+    let group_start_file = intervals[start_index].source_file_offset;
+    let mut group_end_file = group_start_file + intervals[start_index].source_byte_count as u64;
+    let group_start_staging = *staging_cursor;
+    spans.push(StagingSliceSpan {
+        staging_offset_bytes: group_start_staging,
+        byte_count: intervals[start_index].source_byte_count,
+    });
+    let mut did_coalesce_group = false;
+    let mut candidate_index = start_index + 1;
+    while candidate_index < intervals.len() {
+        let candidate = &intervals[candidate_index];
+        let Some(gap_bytes) = candidate.source_file_offset.checked_sub(group_end_file) else {
+            break;
+        };
+        let Some(candidate_end) = candidate
+            .source_file_offset
+            .checked_add(candidate.source_byte_count as u64)
+        else {
+            break;
+        };
+        let Some(merged_bytes_u64) = candidate_end.checked_sub(group_start_file) else {
+            break;
+        };
+        if gap_bytes <= NARROW_TENSOR_COALESCE_GAP_BYTES as u64
+            && merged_bytes_u64 <= NARROW_TENSOR_MAX_MERGED_READ_BYTES as u64
+        {
+            let relative_offset = (candidate.source_file_offset - group_start_file) as usize;
+            spans.push(StagingSliceSpan {
+                staging_offset_bytes: group_start_staging + relative_offset,
+                byte_count: candidate.source_byte_count,
+            });
+            group_end_file = candidate_end;
+            did_coalesce_group = true;
+            candidate_index += 1;
+        } else {
+            break;
+        }
+    }
+    let group_bytes = (group_end_file - group_start_file) as usize;
+    reads.push(StorageReadRequest {
+        file_id,
+        file_offset_bytes: group_start_file,
+        byte_count: group_bytes,
+        destination_offset_bytes: group_start_staging,
+    });
+    *staging_cursor += group_bytes;
+    (candidate_index, did_coalesce_group)
 }
 
 fn total_plan_byte_counts(
@@ -364,47 +630,5 @@ pub(super) fn bytes_to_u32_words(raw_bytes: &[u8]) -> Vec<u32> {
 }
 
 #[cfg(test)]
-mod ngram_host_batch_tests {
-    use engine_core::async_storage_io::{StorageFileId, StorageReadRequest};
-
-    use super::shuffle_storage_reads_deterministically;
-
-    fn sample_requests(count: usize) -> Vec<StorageReadRequest> {
-        (0..count)
-            .map(|index| StorageReadRequest {
-                file_id: StorageFileId(index % 4),
-                file_offset_bytes: (index as u64) * 4096,
-                byte_count: 80,
-                destination_offset_bytes: index * 80,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn should_preserve_tiny_batches_and_deterministically_permute_larger_batches() {
-        for tiny_len in [0_usize, 1, 2] {
-            let original = sample_requests(tiny_len);
-            let mut shuffled = original.clone();
-            shuffle_storage_reads_deterministically(&mut shuffled);
-            assert_eq!(shuffled, original);
-        }
-
-        let original = sample_requests(16);
-        let mut first = original.clone();
-        let mut second = original.clone();
-        shuffle_storage_reads_deterministically(&mut first);
-        shuffle_storage_reads_deterministically(&mut second);
-        assert_eq!(first, second, "shuffle must be deterministic");
-        assert_ne!(first, original, "shuffle must permute non-trivial batches");
-        let mut sorted_offsets: Vec<u64> = first
-            .iter()
-            .map(|request| request.file_offset_bytes)
-            .collect();
-        sorted_offsets.sort_unstable();
-        let expected_offsets: Vec<u64> = original
-            .iter()
-            .map(|request| request.file_offset_bytes)
-            .collect();
-        assert_eq!(sorted_offsets, expected_offsets);
-    }
-}
+#[path = "ngram_host_batch_tests.rs"]
+mod ngram_host_batch_tests;

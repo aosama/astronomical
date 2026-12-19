@@ -224,11 +224,16 @@ impl Qwen3_5TextModel {
 
     /// Removes one retained expert layer, returning whether it existed.
     pub fn remove_retained_expert_layer(&self, layer_index: usize) -> bool {
-        self.astro_expert_cache
+        let removed = self
+            .astro_expert_cache
             .as_ref()
             .is_some_and(|astro_expert_cache| {
                 astro_expert_cache.borrow_mut().remove_layer(layer_index)
-            })
+            });
+        if removed {
+            self.sync_ngram_macos_file_cache_policy();
+        }
+        removed
     }
 
     /// Executes one prompt chunk, injecting visual embeddings at image_pad positions.

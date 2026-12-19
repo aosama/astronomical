@@ -3,15 +3,17 @@
 // (#3177).
 //
 // Replaces rms_norm + precise_swiglu / precise_sigmoid_gate + reshape with one
-// Metal launch per linear-attention layer on single-token decode (48 launches
-// saved per round on 27B; 30 launches saved per round on 35B-A3B). Each
+// Metal launch per linear-attention layer on single-token decode (`GATE_COL_OFFSET == 0`)
+// and across multi-token prefill/verify spans when reading directly from the
+// contiguous fused `[qkv; z; b; a]` buffer (`GATE_COL_OFFSET > 0`). Each
 // 32-lane simdgroup owns one (token, value_head) independently and rounds the
-// normalized value to `T` before float32 gating so single-token decode matches
-// multi-token composed `rms_norm` + precise gate precision.
+// normalized value to `T` before float32 gating so fused output matches
+// composed `rms_norm` + precise gate precision.
 //
 // Inputs:
 //   recurrent_output [1, T, H_V, D]   (dtype T)
-//   output_gate      [1, T, H_V, D]   (dtype T)
+//   output_gate      [1, T, H_V, D] when GATE_COL_OFFSET == 0, or contiguous
+//                    fused `[1, T, TOTAL_COLS]` when GATE_COL_OFFSET > 0
 //   norm_weight      [D]              (dtype TW)
 //   epsilon_param    [1]              (float)
 // Output:
@@ -27,9 +29,11 @@
 // @template H_V int
 // @template D int
 // @template USE_SIGMOID int
-// @compile-with T=bfloat16_t TW=bfloat16_t H_V=48 D=128 USE_SIGMOID=0
-// @compile-with T=bfloat16_t TW=float H_V=32 D=128 USE_SIGMOID=1
-// @compile-with T=float16_t TW=float16_t H_V=32 D=128 USE_SIGMOID=0
+// @template GATE_COL_OFFSET int
+// @compile-with T=bfloat16_t TW=bfloat16_t H_V=48 D=128 USE_SIGMOID=0 GATE_COL_OFFSET=0
+// @compile-with T=bfloat16_t TW=float H_V=32 D=128 USE_SIGMOID=1 GATE_COL_OFFSET=0
+// @compile-with T=bfloat16_t TW=bfloat16_t H_V=32 D=128 USE_SIGMOID=1 GATE_COL_OFFSET=8192
+// @compile-with T=float16_t TW=float16_t H_V=32 D=128 USE_SIGMOID=0 GATE_COL_OFFSET=0
 // @contract qwen35 qwen3_5_core::model_math::fused_norm_rope_and_gate::fused_norm_rope_and_gate_tests
 // @probe none, uses only standard Metal simd_sum and float32 exp
 
@@ -39,7 +43,10 @@
     const size_t base_offset = ((size_t)token_index * uint(H_V) + head_index) * uint(D);
 
     const auto x_ptr = recurrent_output + base_offset;
-    const auto g_ptr = output_gate + base_offset;
+    const size_t gate_offset = (GATE_COL_OFFSET == 0)
+        ? base_offset
+        : ((size_t)token_index * uint(output_gate_shape[2]) + uint(GATE_COL_OFFSET) + head_index * uint(D));
+    const auto g_ptr = output_gate + gate_offset;
     auto out_ptr = gated_output + base_offset;
 
     float sum_sq = 0.0f;

@@ -78,9 +78,10 @@ impl Qwen3_5Model {
             .discard_pending_layer_routes();
         self.discard_prefill_complete_layer_prefetch();
     }
-    /// Dispatches Qwen4 / Flash-Next's n-gram shard reads asynchronously before
-    /// Layer 0 builds or executes so Layer 1's NVMe I/O overlaps with Layer 0
-    /// on decode, speculative verification, and chunked prefill.
+    /// Synchronizes `NgramTable`'s `macos_file_cache` policy and dispatches
+    /// Qwen4 / Flash-Next's n-gram shard reads asynchronously before Layer 0
+    /// builds or executes so Layer 1's NVMe I/O overlaps with Layer 0 on
+    /// decode, speculative verification, and chunked prefill.
     fn issue_forward_ngram_prefetch(
         &self,
         token_count: i32,
@@ -89,10 +90,14 @@ impl Qwen3_5Model {
         let Some(architecture) = self.config.qwen4_exp_architecture() else {
             return;
         };
+        let Some(ngram_table) = self.ngram_table.as_ref() else {
+            return;
+        };
+        self.sync_ngram_macos_file_cache_policy();
         if architecture.ngram_layer_index == 0 {
             return;
         }
-        let Some(ngram_table) = self.ngram_table.as_ref() else {
+        let Ok(expected_token_count) = usize::try_from(token_count) else {
             return;
         };
         let Some(qwen4_state) = request_decoder_state
@@ -102,15 +107,19 @@ impl Qwen3_5Model {
         };
         qwen4_state.pending_ngram_read = None;
         if !qwen4_state.prefetched_ngram_buffers.is_empty()
-            || qwen4_state.forward_token_ids.len() != token_count as usize
+            || qwen4_state.forward_token_ids.len() != expected_token_count
         {
             return;
         }
         let row_ids = ngram_table
             .hash_tables()
             .row_ids(&qwen4_state.ngram_context, &qwen4_state.forward_token_ids);
-        if let Ok(pending_read) = ngram_table.issue_rows_on_host(&row_ids, token_count) {
-            qwen4_state.pending_ngram_read = Some(pending_read);
+        match ngram_table.issue_rows_on_host(&row_ids, token_count) {
+            Ok(pending_read) => qwen4_state.pending_ngram_read = Some(pending_read),
+            Err(prefetch_error) => tracing::warn!(
+                error = %prefetch_error,
+                "failed to issue asynchronous n-gram prefetch; Layer 1 will read synchronously"
+            ),
         }
     }
 

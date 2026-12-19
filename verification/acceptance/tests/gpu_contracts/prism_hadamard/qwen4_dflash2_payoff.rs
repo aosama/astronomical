@@ -322,34 +322,62 @@ fn compare_logit_vectors(
         .runtime()
         .evaluate_arrays(&[&candidate_f32, &reference_f32])
         .expect("evaluate logits");
-    let candidate_values = candidate_f32.to_vec_f32().expect("candidate values");
-    let reference_values = reference_f32.to_vec_f32().expect("reference values");
-    let max_diff = candidate_values
+    let candidate_logits_f32 = candidate_f32.to_vec_f32().expect("candidate values");
+    let reference_logits_f32 = reference_f32.to_vec_f32().expect("reference values");
+    assert!(
+        !candidate_logits_f32.is_empty(),
+        "candidate logits must not be empty"
+    );
+    assert_eq!(
+        candidate_logits_f32.len(),
+        reference_logits_f32.len(),
+        "candidate and reference logits must have matching lengths"
+    );
+    for (token_index, (&candidate_logit, &reference_logit)) in candidate_logits_f32
         .iter()
-        .zip(reference_values.iter())
+        .zip(reference_logits_f32.iter())
+        .enumerate()
+    {
+        assert!(
+            candidate_logit.is_finite() && reference_logit.is_finite(),
+            "non-finite logit at index {token_index}: candidate={candidate_logit}, reference={reference_logit}"
+        );
+    }
+    let max_diff = candidate_logits_f32
+        .iter()
+        .zip(reference_logits_f32.iter())
         .map(|(candidate_logit, reference_logit)| (candidate_logit - reference_logit).abs())
         .fold(0.0_f32, f32::max);
-    let mean_diff = candidate_values
+    let mean_diff = candidate_logits_f32
         .iter()
-        .zip(reference_values.iter())
+        .zip(reference_logits_f32.iter())
         .map(|(candidate_logit, reference_logit)| (candidate_logit - reference_logit).abs())
         .sum::<f32>()
-        / candidate_values.len().max(1) as f32;
+        / candidate_logits_f32.len() as f32;
     (
-        argmax_index(&candidate_values),
-        argmax_index(&reference_values),
+        argmax_index(&candidate_logits_f32),
+        argmax_index(&reference_logits_f32),
         mean_diff,
         max_diff,
     )
 }
 
 fn argmax_index(logits: &[f32]) -> usize {
+    assert!(!logits.is_empty(), "argmax_index requires non-empty logits");
+    assert!(
+        logits.iter().all(|logit| !logit.is_nan()),
+        "argmax_index received NaN logit"
+    );
+    // Match MLX/NumPy `argmax` tie-breaking (lowest index wins on exact ties)
+    // rather than `Iterator::max_by`'s default last-index tie-breaker, which
+    // flips when an 8-row `qmm_nax` vs 2-row `qmv` 1-ULP difference lands on
+    // an exact BF16 top-2 tie.
     logits
         .iter()
         .enumerate()
-        .max_by(|left, right| left.1.total_cmp(right.1))
+        .max_by(|left, right| left.1.total_cmp(right.1).then_with(|| right.0.cmp(&left.0)))
         .map(|(token_index, _)| token_index)
-        .unwrap_or(0)
+        .expect("non-empty logits must have a maximum")
 }
 
 fn build_branching_fixture_tree(row_count: usize) -> TreeRows {
@@ -622,4 +650,17 @@ fn profile_drafter_forward(
         comparison.candidate.kernel_launch_count,
     );
     drafter_milliseconds
+}
+
+#[test]
+fn should_break_argmax_ties_toward_lowest_index_and_handle_negatives() {
+    assert_eq!(argmax_index(&[1.0, 19.125, 19.125, 2.0]), 1);
+    assert_eq!(argmax_index(&[-5.0, -2.5, -2.5, -10.0]), 1);
+    assert_eq!(argmax_index(&[0.0]), 0);
+}
+
+#[test]
+#[should_panic(expected = "NaN")]
+fn should_reject_nan_logits_in_argmax_index() {
+    let _ = argmax_index(&[1.0, f32::NAN, 2.0]);
 }

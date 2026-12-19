@@ -66,6 +66,10 @@
     constexpr uint key_head_base = uint(HK);
     constexpr uint value_head_base = 2u * uint(HK);
     constexpr uint channels_vec4 = uint(C) / 4u;
+    // Allow callers with fused `[qkv; z; b; a]` projections to pass the
+    // contiguous `[1, S, TOTAL_COLS]` tensor directly without slicing a
+    // strided `mixed_qkv` view (avoids ~67 MB/layer hidden copies in prefill).
+    const uint input_row_vec4 = uint(mixed_queries_keys_values_shape[2]) / 4u;
     constexpr uint key_dim_vec4 = uint(DK) / 4u;
     constexpr uint value_dim_vec4 = uint(DV) / 4u;
 
@@ -116,17 +120,17 @@
     vec<T, 4> window_row_0 = (window_pos_0 < uint(NKEEP))
         ? state_vectors[(state_batch_base + size_t(window_pos_0)) * size_t(channels_vec4)
             + size_t(channel_vec4_offset)]
-        : mixed_vectors[(mixed_batch_base + size_t(window_pos_0 - uint(NKEEP))) * size_t(channels_vec4)
+        : mixed_vectors[(mixed_batch_base + size_t(window_pos_0 - uint(NKEEP))) * size_t(input_row_vec4)
             + size_t(channel_vec4_offset)];
     vec<T, 4> window_row_1 = (window_pos_1 < uint(NKEEP))
         ? state_vectors[(state_batch_base + size_t(window_pos_1)) * size_t(channels_vec4)
             + size_t(channel_vec4_offset)]
-        : mixed_vectors[(mixed_batch_base + size_t(window_pos_1 - uint(NKEEP))) * size_t(channels_vec4)
+        : mixed_vectors[(mixed_batch_base + size_t(window_pos_1 - uint(NKEEP))) * size_t(input_row_vec4)
             + size_t(channel_vec4_offset)];
     vec<T, 4> window_row_2 = (window_pos_2 < uint(NKEEP))
         ? state_vectors[(state_batch_base + size_t(window_pos_2)) * size_t(channels_vec4)
             + size_t(channel_vec4_offset)]
-        : mixed_vectors[(mixed_batch_base + size_t(window_pos_2 - uint(NKEEP))) * size_t(channels_vec4)
+        : mixed_vectors[(mixed_batch_base + size_t(window_pos_2 - uint(NKEEP))) * size_t(input_row_vec4)
             + size_t(channel_vec4_offset)];
 
     const T scale = is_query_head ? query_scale : key_scale;
@@ -134,7 +138,7 @@
 
     for (uint row = row_start; row < tile_end; ++row) {
         const vec<T, 4> window_row_3 =
-            mixed_vectors[(mixed_batch_base + size_t(row)) * size_t(channels_vec4)
+            mixed_vectors[(mixed_batch_base + size_t(row)) * size_t(input_row_vec4)
                 + size_t(channel_vec4_offset)];
         vec<T, 4> activated;
         float sum_of_squares = 0.0f;

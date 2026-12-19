@@ -6,9 +6,10 @@
 //! ceiling or the `astro_expert_cache`: a phrase lookup must not evict a
 //! routed expert. Each unique shard file is opened on its own independent
 //! file descriptor with `F_NOCACHE` so scattered reads bypass
-//! `macos_file_cache` without affecting cached weight readers sharing the same
-//! shard, while hot recurring rows are absorbed by the bounded lazy 8-way
-//! `NgramRowMemo`. Each forward issues deterministically shuffled positional
+//! `macos_file_cache` without affecting other weight readers sharing the same
+//! shard when streaming, while fully resident models can reuse
+//! `macos_file_cache` pages; hot recurring rows are absorbed by the bounded
+//! lazy 8-way `NgramRowMemo`. Each forward issues deterministically shuffled
 //! reads into one contiguous staging buffer (`[packed | scales | biases]`)
 //! through the shared persistent `PosixPreadPool`, overlapping Layer 1's
 //! n-gram I/O with Layer 0's execution on prefill, decode, and speculative
@@ -16,11 +17,10 @@
 
 use std::collections::HashMap;
 use std::fs::File;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use engine_core::async_storage_io::{
-    AsyncBlockReader, PendingStorageBatch, PosixPreadPool, StorageFileId,
-};
+use engine_core::async_storage_io::{AsyncBlockReader, PosixPreadPool, StorageFileId};
 use mlx_bridge::{MlxArray, MlxDtype};
 use runtime_integration::MlxRuntime;
 use text_generation::execution_error::TextExecutionError;
@@ -35,20 +35,21 @@ use crate::qwen3_5_core::model::embedding_row_reads::{
 use crate::qwen3_5_core::model_math::compressed_lexicon::CompressedLexicon;
 
 use super::ngram_hashing::NgramHashTables;
+pub use super::ngram_host_batch::PendingNgramHostRead;
 #[cfg(test)]
 use super::ngram_host_batch::bytes_to_u32_words;
 use super::ngram_host_batch::{
     TouchedShardPlan, build_ngram_storage_batch_plan, collect_ordered_miss_global_row_ids,
-    partition_memo_hits_and_misses, populate_memo_from_completed_misses,
-    prepared_buffers_from_slices, register_isolated_direct_read_file,
-    shuffle_storage_reads_deterministically, storage_error_to_execution_error,
-    validated_uniform_row_layout,
+    extract_staging_spans, partition_memo_hits_and_misses, populate_memo_from_completed_misses,
+    register_isolated_shard_file_pair, shuffle_storage_reads_deterministically,
+    storage_error_to_execution_error, validated_uniform_row_layout,
 };
 use super::ngram_row_memo::{NgramRowByteLayout, NgramRowMemo};
 use super::ngram_table_geometry::NgramTableGeometry;
 
-/// Static metadata for one shard tensor whose open `File` descriptor lives in
-/// `NgramTableShards::registered_files` at `file_id`.
+/// Static metadata for one shard tensor whose open `File` descriptors live in
+/// `NgramTableShards::direct_files` and `NgramTableShards::macos_file_cache_files`
+/// at `file_id`.
 #[derive(Clone, Debug)]
 pub(crate) struct NgramTensorDescriptor {
     pub(crate) file_id: StorageFileId,
@@ -66,12 +67,14 @@ pub(crate) struct NgramShard {
 }
 
 /// Every shard of the table, opened from the artifact before binding takes
-/// its sources. File descriptors are stored once in `registered_files` so
-/// `AsyncBlockReader` drives concurrent positional reads without duplicating
-/// OS descriptors.
+/// its sources. File descriptors are stored once per unique shard in
+/// `direct_files` and `macos_file_cache_files` so `AsyncBlockReader` drives
+/// concurrent positional reads without duplicating OS descriptors.
 #[derive(Debug)]
 pub struct NgramTableShards {
-    registered_files: Arc<Vec<File>>,
+    direct_files: Arc<Vec<File>>,
+    macos_file_cache_files: Arc<Vec<File>>,
+    bypass_macos_file_cache: AtomicBool,
     shards: Vec<NgramShard>,
     quantization_group_size: i32,
     quantization_bits: i32,
@@ -87,7 +90,8 @@ impl NgramTableShards {
             "language_model.model.layers.{}",
             architecture.ngram_layer_index
         );
-        let mut registered_files = Vec::with_capacity(geometry.shard_count());
+        let mut direct_files = Vec::with_capacity(geometry.shard_count());
+        let mut macos_file_cache_files = Vec::with_capacity(geometry.shard_count());
         let mut file_id_by_identity: HashMap<(u64, u64), StorageFileId> = HashMap::new();
         let mut shards = Vec::with_capacity(geometry.shard_count());
         for shard_index in 0..geometry.shard_count() {
@@ -96,21 +100,21 @@ impl NgramTableShards {
                 validated_artifact,
                 &module_name,
                 "weight",
-                &mut registered_files,
+                (&mut direct_files, &mut macos_file_cache_files),
                 &mut file_id_by_identity,
             )?;
             let scales = register_table(
                 validated_artifact,
                 &module_name,
                 "scales",
-                &mut registered_files,
+                (&mut direct_files, &mut macos_file_cache_files),
                 &mut file_id_by_identity,
             )?;
             let biases = register_table(
                 validated_artifact,
                 &module_name,
                 "biases",
-                &mut registered_files,
+                (&mut direct_files, &mut macos_file_cache_files),
                 &mut file_id_by_identity,
             )?;
             shards.push(NgramShard {
@@ -124,7 +128,9 @@ impl NgramTableShards {
             .config()
             .quantization_profile_for_module(&first_shard_name);
         Ok(Self {
-            registered_files: Arc::new(registered_files),
+            direct_files: Arc::new(direct_files),
+            macos_file_cache_files: Arc::new(macos_file_cache_files),
+            bypass_macos_file_cache: AtomicBool::new(true),
             shards,
             quantization_group_size: quantization.group_size as i32,
             quantization_bits: quantization.bits as i32,
@@ -136,35 +142,32 @@ fn register_table(
     validated_artifact: &ValidatedQwen3_5Artifact,
     module_name: &str,
     parameter_name: &str,
-    registered_files: &mut Vec<File>,
+    registered_files: (&mut Vec<File>, &mut Vec<File>),
     file_id_by_identity: &mut HashMap<(u64, u64), StorageFileId>,
 ) -> Result<NgramTensorDescriptor, TextExecutionError> {
     let tensor_name = format!("{module_name}.{parameter_name}");
     let disk_table = disk_row_table(validated_artifact, tensor_name.clone())?
         .ok_or(TextExecutionError::MissingTensor { tensor_name })?;
-    Ok(descriptor_from_disk_table(
-        disk_table,
-        registered_files,
-        file_id_by_identity,
-    ))
+    descriptor_from_disk_table(disk_table, registered_files, file_id_by_identity)
 }
 
 fn descriptor_from_disk_table(
     disk_table: DiskEmbeddingTable,
-    registered_files: &mut Vec<File>,
+    (direct_files, macos_file_cache_files): (&mut Vec<File>, &mut Vec<File>),
     file_id_by_identity: &mut HashMap<(u64, u64), StorageFileId>,
-) -> NgramTensorDescriptor {
-    let file_id = register_isolated_direct_read_file(
+) -> Result<NgramTensorDescriptor, TextExecutionError> {
+    let file_id = register_isolated_shard_file_pair(
         disk_table.shard_file,
-        registered_files,
+        direct_files,
+        macos_file_cache_files,
         file_id_by_identity,
-    );
-    NgramTensorDescriptor {
+    )?;
+    Ok(NgramTensorDescriptor {
         file_id,
         layout: disk_table.layout,
         stored_dtype: disk_table.stored_dtype,
         row_shape: disk_table.row_shape,
-    }
+    })
 }
 
 /// The table and the hash that addresses it.
@@ -194,25 +197,6 @@ pub struct PreparedNgramHostBuffers {
     pub(crate) bias_byte_count: usize,
 }
 
-/// In-flight n-gram host read issued before Layer 0 and finished right before
-/// Layer 1 consumes the embeddings.
-#[derive(Debug)]
-pub struct PendingNgramHostRead {
-    pub(crate) token_count: i32,
-    requested_row_count: usize,
-    total_distinct_rows: usize,
-    gathered_index_by_row: Vec<i32>,
-    hit_packed_bytes: Vec<u8>,
-    hit_scale_bytes: Vec<u8>,
-    hit_bias_bytes: Vec<u8>,
-    miss_packed_byte_count: usize,
-    miss_scale_byte_count: usize,
-    miss_bias_byte_count: usize,
-    miss_global_row_ids: Vec<u64>,
-    row_layout: NgramRowByteLayout,
-    pending_batch: Option<PendingStorageBatch>,
-}
-
 impl NgramTable {
     /// Joins the opened shards with the hash constants the checkpoint ships,
     /// refusing constants that address a different table than the shards.
@@ -239,6 +223,25 @@ impl NgramTable {
             read_pool: OnceLock::new(),
             row_memo: Mutex::new(NgramRowMemo::with_default_capacity(row_layout)),
         })
+    }
+
+    /// Switches between `F_NOCACHE` direct descriptors (for streamed/tight-memory
+    /// execution where `macos_file_cache` must stay clean) and standard
+    /// descriptors backed by `macos_file_cache` (for fully resident models where
+    /// `macos_file_cache` accelerates repeated prompts and adjacent flash-page
+    /// rows).
+    pub fn set_bypass_macos_file_cache(&self, should_bypass_macos_file_cache: bool) {
+        self.shards
+            .bypass_macos_file_cache
+            .store(should_bypass_macos_file_cache, Ordering::Release);
+    }
+
+    fn active_registered_files(&self) -> &Arc<Vec<File>> {
+        if self.shards.bypass_macos_file_cache.load(Ordering::Acquire) {
+            &self.shards.direct_files
+        } else {
+            &self.shards.macos_file_cache_files
+        }
     }
 
     /// Exact host heap bytes currently allocated by the lazy 8-way n-gram row memo.
@@ -282,6 +285,8 @@ impl NgramTable {
                 0,
                 partitioned,
                 (0, 0, 0),
+                0,
+                (None, None),
                 Vec::new(),
                 self.row_layout,
                 None,
@@ -316,7 +321,7 @@ impl NgramTable {
         }
         let pending_batch = self
             .read_pool()
-            .issue(&self.shards.registered_files, planned_batch.batch_plan)
+            .issue(self.active_registered_files(), planned_batch.batch_plan)
             .map_err(storage_error_to_execution_error)?;
         Ok(PendingNgramHostRead::from_partitioned(
             token_count,
@@ -327,6 +332,11 @@ impl NgramTable {
                 planned_batch.packed_byte_count,
                 planned_batch.scale_byte_count,
                 planned_batch.bias_byte_count,
+            ),
+            planned_batch.bias_staging_offset_bytes,
+            (
+                planned_batch.scale_extract_spans,
+                planned_batch.bias_extract_spans,
             ),
             miss_global_row_ids,
             self.row_layout,
@@ -349,13 +359,22 @@ impl NgramTable {
             .map_err(storage_error_to_execution_error)?;
         let raw_bytes = completed.as_slice();
         let scale_start = pending.miss_packed_byte_count;
-        let bias_start = scale_start + pending.miss_scale_byte_count;
-        let bias_end = bias_start + pending.miss_bias_byte_count;
-        let (miss_packed, miss_scales, miss_biases) = (
-            &raw_bytes[..scale_start],
-            &raw_bytes[scale_start..bias_start],
-            &raw_bytes[bias_start..bias_end],
-        );
+        let miss_packed = &raw_bytes[..scale_start];
+        let extracted_scales = pending
+            .scale_extract_spans
+            .as_deref()
+            .map(|spans| extract_staging_spans(raw_bytes, spans, pending.miss_scale_byte_count));
+        let extracted_biases = pending
+            .bias_extract_spans
+            .as_deref()
+            .map(|spans| extract_staging_spans(raw_bytes, spans, pending.miss_bias_byte_count));
+        let bias_start = pending.miss_bias_staging_offset;
+        let miss_scales = extracted_scales.as_deref().unwrap_or_else(|| {
+            &raw_bytes[scale_start..scale_start + pending.miss_scale_byte_count]
+        });
+        let miss_biases = extracted_biases
+            .as_deref()
+            .unwrap_or_else(|| &raw_bytes[bias_start..bias_start + pending.miss_bias_byte_count]);
         {
             let mut memo = self.lock_row_memo();
             populate_memo_from_completed_misses(
@@ -368,7 +387,7 @@ impl NgramTable {
             );
         }
         // Avoid allocating and copying ~800 KB on 100% cold prefill misses.
-        if pending.hit_packed_bytes.is_empty() {
+        if pending.hit_distinct_count == 0 {
             return Ok(pending.into_prepared_buffers(Some((
                 miss_packed,
                 miss_scales,
@@ -498,56 +517,6 @@ impl NgramTable {
     }
 }
 
-impl PendingNgramHostRead {
-    #[allow(clippy::too_many_arguments)]
-    fn from_partitioned(
-        token_count: i32,
-        requested_row_count: usize,
-        miss_distinct_rows: usize,
-        partitioned: super::ngram_host_batch::PartitionedMemoLookup,
-        miss_byte_counts: (usize, usize, usize),
-        miss_global_row_ids: Vec<u64>,
-        row_layout: NgramRowByteLayout,
-        pending_batch: Option<PendingStorageBatch>,
-    ) -> Self {
-        Self {
-            token_count,
-            requested_row_count,
-            total_distinct_rows: partitioned.hit_distinct_count + miss_distinct_rows,
-            gathered_index_by_row: partitioned.gathered_index_by_row,
-            hit_packed_bytes: partitioned.hit_packed_bytes,
-            hit_scale_bytes: partitioned.hit_scale_bytes,
-            hit_bias_bytes: partitioned.hit_bias_bytes,
-            miss_packed_byte_count: miss_byte_counts.0,
-            miss_scale_byte_count: miss_byte_counts.1,
-            miss_bias_byte_count: miss_byte_counts.2,
-            miss_global_row_ids,
-            row_layout,
-            pending_batch,
-        }
-    }
-
-    fn into_prepared_buffers(
-        self,
-        override_slices: Option<(&[u8], &[u8], &[u8])>,
-    ) -> PreparedNgramHostBuffers {
-        let (packed, scales, biases) = override_slices.unwrap_or((
-            &self.hit_packed_bytes,
-            &self.hit_scale_bytes,
-            &self.hit_bias_bytes,
-        ));
-        prepared_buffers_from_slices(
-            self.token_count,
-            self.requested_row_count,
-            self.total_distinct_rows,
-            self.gathered_index_by_row,
-            packed,
-            scales,
-            biases,
-        )
-    }
-}
-
 #[cfg(test)]
 fn upload_coalesced_table(
     runtime: &MlxRuntime,
@@ -622,8 +591,7 @@ pub fn open_ngram_table_shards(
         .transpose()
 }
 
-/// Joins the opened shards with the hash constants the bound n-gram layer
-/// carries.
+/// Joins the opened shards with the hash constants the bound n-gram layer carries.
 pub fn ngram_table_from_bound_weights(
     shards: Option<NgramTableShards>,
     config: &crate::qwen3_5_core::configuration::Qwen3_5Config,
@@ -650,18 +618,17 @@ pub fn ngram_table_from_bound_weights(
     NgramTable::new(shards, &architecture, hash_tables).map(Some)
 }
 
-/// A small int64 constant table read back to the host as unsigned values.
 fn host_values(constants: &MlxArray) -> Result<Vec<u64>, TextExecutionError> {
-    let mut hash_constants = Vec::new();
-    for constant in constants.to_vec_i64()? {
-        hash_constants.push(u64::try_from(constant).map_err(|_| {
-            TextExecutionError::InvalidTensor {
+    constants
+        .to_vec_i64()?
+        .into_iter()
+        .map(|constant| {
+            u64::try_from(constant).map_err(|_| TextExecutionError::InvalidTensor {
                 tensor_name: "ple.ple_embedding".to_owned(),
                 description: "an n-gram hash constant is negative",
-            }
-        })?);
-    }
-    Ok(hash_constants)
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
