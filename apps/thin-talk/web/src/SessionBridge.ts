@@ -266,10 +266,29 @@ export class SessionBridge {
   /** Shows the native right-click menu for one sidebar conversation and
    * returns what the user picked; a delete has already been confirmed. The
    * menu waits for a person, so it gets the user-choice timeout. */
-  public async showConversationMenu(conversationID: string): Promise<ConversationMenuChoice> {
-    const hostAnswer = await this.call(SessionBridgeOp.SHOW_CONVERSATION_MENU, { conversationID }, USER_CHOICE_TIMEOUT_MILLISECONDS);
+  public async showConversationMenu(
+    conversationID: string,
+    state?: { pinned?: boolean; archived?: boolean },
+  ): Promise<ConversationMenuChoice> {
+    const payload = {
+      conversationID,
+      ...(state?.pinned === true ? { pinned: true } : {}),
+      ...(state?.archived === true ? { archived: true } : {}),
+    };
+    const hostAnswer = await this.call(SessionBridgeOp.SHOW_CONVERSATION_MENU, payload, USER_CHOICE_TIMEOUT_MILLISECONDS);
     const menuChoice = typeof hostAnswer === "object" && hostAnswer !== null ? (hostAnswer as Record<string, unknown>)["choice"] : null;
-    return menuChoice === "rename" || menuChoice === "export" || menuChoice === "delete" ? menuChoice : "dismissed";
+    if (
+      menuChoice === "pin" ||
+      menuChoice === "unpin" ||
+      menuChoice === "archive" ||
+      menuChoice === "unarchive" ||
+      menuChoice === "rename" ||
+      menuChoice === "export" ||
+      menuChoice === "delete"
+    ) {
+      return menuChoice;
+    }
+    return "dismissed";
   }
 
   /** Hands an exported file to the host, which asks where to save it and,
@@ -453,7 +472,14 @@ export class SessionBridge {
         throw new SessionBridgeError("a session list entry is missing its id or timestamp");
       }
       const title = typeof record["title"] === "string" ? record["title"] : "";
-      return new SessionSummary({ id: record["id"], title, updatedAt: record["updatedAt"], skill: parseConversationSkill(record["skill"]) });
+      return new SessionSummary({
+        id: record["id"],
+        title,
+        updatedAt: record["updatedAt"],
+        skill: parseConversationSkill(record["skill"]),
+        pinned: record["pinned"] === true,
+        archived: record["archived"] === true,
+      });
     });
   }
 }

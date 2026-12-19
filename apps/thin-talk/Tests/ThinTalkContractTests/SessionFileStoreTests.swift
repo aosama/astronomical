@@ -160,4 +160,19 @@ final class SessionFileStoreTests: XCTestCase {
     XCTAssertEqual(try store.loadPreferences(), preferences, "saving Astro's profile must not touch chat preferences")
     XCTAssertEqual(try store.loadAstroProfile(), astroProfile)
   }
+
+  func test_should_read_pinned_and_archived_flags_and_default_missing_ones_to_false() throws {
+    let store = makeStore()
+    try store.save(id: "pinned", documentData: Data(#"{"id":"pinned","title":"Pinned","updatedAt":"2026-11-08T10:00:00Z","pinned":true,"messages":[]}"#.utf8))
+    try store.save(id: "archived", documentData: Data(#"{"id":"archived","title":"Archived","updatedAt":"2026-11-07T10:00:00Z","pinned":true,"archived":true,"messages":[]}"#.utf8))
+    try store.save(id: "legacy", documentData: Data(#"{"id":"legacy","title":"Legacy","updatedAt":"2026-11-06T10:00:00Z","messages":[]}"#.utf8))
+
+    let summaryByID = Dictionary(uniqueKeysWithValues: try store.list().map { ($0.id, $0) })
+    XCTAssertEqual(summaryByID["pinned"]?.pinned, true)
+    XCTAssertEqual(summaryByID["pinned"]?.archived, false)
+    XCTAssertEqual(summaryByID["archived"]?.pinned, false, "archived takes precedence over pinned")
+    XCTAssertEqual(summaryByID["archived"]?.archived, true)
+    XCTAssertEqual(summaryByID["legacy"]?.pinned, false)
+    XCTAssertEqual(summaryByID["legacy"]?.archived, false)
+  }
 }

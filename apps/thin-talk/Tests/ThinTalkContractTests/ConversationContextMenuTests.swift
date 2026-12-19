@@ -41,10 +41,24 @@ final class ConversationContextMenuTests: XCTestCase {
   }
 
   func test_should_send_each_choice_to_the_page_by_the_name_it_expects() {
+    XCTAssertEqual(ConversationMenuChoice.pin.rawValue, "pin")
+    XCTAssertEqual(ConversationMenuChoice.unpin.rawValue, "unpin")
+    XCTAssertEqual(ConversationMenuChoice.archive.rawValue, "archive")
+    XCTAssertEqual(ConversationMenuChoice.unarchive.rawValue, "unarchive")
     XCTAssertEqual(ConversationMenuChoice.rename.rawValue, "rename")
     XCTAssertEqual(ConversationMenuChoice.export.rawValue, "export")
     XCTAssertEqual(ConversationMenuChoice.delete.rawValue, "delete")
     XCTAssertEqual(ConversationMenuChoice.dismissed.rawValue, "dismissed")
+  }
+
+  func test_should_show_pin_or_unpin_and_archive_or_unarchive_matching_session_state() {
+    let contextMenu = ConversationContextMenu()
+    let regularTitles = contextMenu.makeMenu(pinned: false, archived: false).items.map(\.title)
+    XCTAssertEqual(regularTitles, ["Pin", "Rename…", "Export…", "Archive", "", "Delete…"])
+    let pinnedTitles = contextMenu.makeMenu(pinned: true, archived: false).items.map(\.title)
+    XCTAssertEqual(pinnedTitles, ["Unpin", "Rename…", "Export…", "Archive", "", "Delete…"])
+    let archivedTitles = contextMenu.makeMenu(pinned: false, archived: true).items.map(\.title)
+    XCTAssertEqual(archivedTitles, ["Rename…", "Export…", "Unarchive", "", "Delete…"])
   }
 
   func test_should_report_export_when_export_is_chosen() async {

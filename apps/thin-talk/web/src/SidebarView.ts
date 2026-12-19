@@ -1,8 +1,10 @@
 import { ConversationSearch } from "./ConversationSearch";
+import { partitionSessionsForSidebar } from "./SidebarGrouping";
 import type { SidebarSearchMatch, SidebarSearchState } from "./SidebarSearch";
 import { SessionSummary } from "./SessionSummary";
 
 const UNTITLED_SESSION_LABEL = "New chat";
+const PIN_ICON_SVG = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.8 2.2l4 4-1.4 1.4-1.1-.3-2.4 2.4.5 2.1-1.2 1.2-2.2-2.2-3.2 3.2-.8-.8 3.2-3.2L3 7.8l1.2-1.2 2.1.5 2.4-2.4-.3-1.1z" fill="currentColor"/></svg>`;
 
 /**
  * Sidebar layer: the new-chat button and the session list.
@@ -29,6 +31,7 @@ export class SidebarView {
   private isRendering = false;
   private latestState: { sessions: readonly SessionSummary[]; activeSessionID: string | null } = { sessions: [], activeSessionID: null };
   private searchState: SidebarSearchState | null = null;
+  private isArchivedExpanded = false;
 
   public constructor(init: {
     newChatButton: HTMLButtonElement;
@@ -54,6 +57,11 @@ export class SidebarView {
     });
     this.wireSearchInput();
     this.sessionList.addEventListener("click", (event) => {
+      if (event.target instanceof Element && event.target.closest(".sidebar__archived-toggle") !== null) {
+        this.isArchivedExpanded = !this.isArchivedExpanded;
+        this.render(this.latestState);
+        return;
+      }
       const sessionID = SidebarView.sessionIDAt(event.target);
       if (sessionID == null || sessionID === this.renamingSessionID) {
         return;
@@ -91,19 +99,71 @@ export class SidebarView {
     }
     this.isRendering = true;
     this.sessionList.textContent = "";
-    state.sessions.forEach((session) => {
-      const item = document.createElement("li");
-      item.setAttribute("role", "none");
-      item.className = "sidebar__session-row";
-      if (session.id === this.renamingSessionID && this.renameField != null) {
-        item.appendChild(this.renameField);
-      } else {
-        item.append(SidebarView.sessionButton(session, session.id === state.activeSessionID), SidebarView.moreButton(session));
+    const { pinned, regular, archived } = partitionSessionsForSidebar(state.sessions);
+    const showArchived =
+      this.isArchivedExpanded || archived.some((session) => session.id === state.activeSessionID);
+
+    if (pinned.length > 0) {
+      this.appendGroupHeader("Pinned", "sidebar-group-pinned");
+      pinned.forEach((session) => this.appendSessionRow(session, state.activeSessionID));
+      if (regular.length > 0) {
+        this.appendGroupHeader("Recent", "sidebar-group-recent");
       }
-      this.sessionList.appendChild(item);
-    });
+    }
+    regular.forEach((session) => this.appendSessionRow(session, state.activeSessionID));
+
+    if (archived.length > 0) {
+      this.appendArchivedHeader(archived.length, showArchived);
+      if (showArchived) {
+        archived.forEach((session) => this.appendSessionRow(session, state.activeSessionID));
+      }
+    }
     this.renameField?.focus();
     this.isRendering = false;
+  }
+
+  private appendGroupHeader(label: string, testID: string): void {
+    const header = document.createElement("li");
+    header.setAttribute("role", "presentation");
+    header.className = "sidebar__group-header";
+    header.dataset.testid = testID;
+    header.textContent = label;
+    this.sessionList.appendChild(header);
+  }
+
+  private appendArchivedHeader(count: number, isExpanded: boolean): void {
+    const header = document.createElement("li");
+    header.setAttribute("role", "presentation");
+    header.className = "sidebar__archived-header";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "sidebar__archived-toggle";
+    toggle.dataset.testid = "sidebar-archived-toggle";
+    toggle.setAttribute("aria-expanded", String(isExpanded));
+    const chevron = document.createElement("span");
+    chevron.className = "sidebar__archived-chevron";
+    chevron.setAttribute("aria-hidden", "true");
+    chevron.textContent = "▸";
+    const label = document.createElement("span");
+    label.textContent = "Archived";
+    const countBadge = document.createElement("span");
+    countBadge.className = "sidebar__archived-count";
+    countBadge.textContent = String(count);
+    toggle.append(chevron, label, countBadge);
+    header.appendChild(toggle);
+    this.sessionList.appendChild(header);
+  }
+
+  private appendSessionRow(session: SessionSummary, activeSessionID: string | null): void {
+    const item = document.createElement("li");
+    item.setAttribute("role", "none");
+    item.className = session.archived ? "sidebar__session-row sidebar__session-row--archived" : "sidebar__session-row";
+    if (session.id === this.renamingSessionID && this.renameField != null) {
+      item.appendChild(this.renameField);
+    } else {
+      item.append(SidebarView.sessionButton(session, session.id === activeSessionID), SidebarView.moreButton(session));
+    }
+    this.sessionList.appendChild(item);
   }
 
   /** Shows filtered conversation matches, or restores the full list for null. */
@@ -279,8 +339,8 @@ export class SidebarView {
     // which is what the rest of the page looks a conversation up by.
     moreButton.dataset.moreForSessionId = session.id;
     moreButton.textContent = "⋯";
-    moreButton.title = "Rename, export or delete";
-    moreButton.setAttribute("aria-label", `More for ${displayedTitle}: rename, export or delete`);
+    moreButton.title = "Pin, archive, rename, export or delete";
+    moreButton.setAttribute("aria-label", `More for ${displayedTitle}: pin, archive, rename, export or delete`);
     return moreButton;
   }
 
@@ -295,6 +355,13 @@ export class SidebarView {
     if (isActive) {
       button.classList.add("sidebar__session-item--active");
       button.setAttribute("aria-current", "true");
+    }
+    if (session.pinned && !session.archived) {
+      const pinIcon = document.createElement("span");
+      pinIcon.className = "sidebar__pin-icon";
+      pinIcon.setAttribute("aria-hidden", "true");
+      pinIcon.innerHTML = PIN_ICON_SVG;
+      button.appendChild(pinIcon);
     }
     const title = document.createElement("span");
     title.className = "sidebar__session-title";
@@ -318,10 +385,20 @@ export class SidebarView {
       button.classList.add("sidebar__session-item--active");
       button.setAttribute("aria-current", "true");
     }
+    const titleRow = document.createElement("span");
+    titleRow.className = "sidebar__search-title-row";
     const title = document.createElement("span");
     title.className = "sidebar__session-title";
     SidebarView.appendHighlightedText(title, displayedTitle, query);
-    button.appendChild(title);
+    titleRow.appendChild(title);
+    if (match.archived === true) {
+      const archivedBadge = document.createElement("span");
+      archivedBadge.className = "sidebar__search-badge";
+      archivedBadge.dataset.testid = "sidebar-search-archived-badge";
+      archivedBadge.textContent = "Archived";
+      titleRow.appendChild(archivedBadge);
+    }
+    button.appendChild(titleRow);
     if (match.snippet != null && match.snippet !== displayedTitle) {
       const snippet = document.createElement("span");
       snippet.className = "sidebar__session-snippet";

@@ -30,7 +30,15 @@ export class FakeSessionHost {
    * user picks (a "delete" counts as already confirmed). */
   /** Images the host can read back by name, as the app's image store would. */
   public readonly storedImagesByName = new Map<string, { base64: string; mimeType: string }>();
-  public conversationMenuChoice: "rename" | "export" | "delete" | "dismissed" = "dismissed";
+  public conversationMenuChoice:
+    | "pin"
+    | "unpin"
+    | "archive"
+    | "unarchive"
+    | "rename"
+    | "export"
+    | "delete"
+    | "dismissed" = "dismissed";
   /** How the fake save panel answers an export; "fails" is a write that
    * failed after the person chose where to save. */
   public exportSaveAnswer: { outcome: "saved"; fileName: string } | { outcome: "cancelled" } | "fails" = { outcome: "saved", fileName: "Exported.pdf" };
@@ -169,6 +177,8 @@ export class FakeSessionHost {
       title: file.title,
       updatedAt: file.updatedAt,
       ...(file.skill !== undefined ? { skill: file.skill } : {}),
+      ...(file["pinned"] === true && file["archived"] !== true ? { pinned: true } : {}),
+      ...(file["archived"] === true ? { archived: true } : {}),
     }));
     summaries.sort((first, second) => second.updatedAt.localeCompare(first.updatedAt));
     return summaries;
@@ -216,8 +226,20 @@ export class FakeSessionHost {
   }
 
   /** Seeds a session file directly, as if a previous run had written it. */
-  public seedSession(id: string, title: string, updatedAt: string, messages: unknown[]): void {
-    this.files.set(id, { title, updatedAt, messages });
+  public seedSession(
+    id: string,
+    title: string,
+    updatedAt: string,
+    messages: unknown[],
+    options?: { pinned?: boolean; archived?: boolean },
+  ): void {
+    this.files.set(id, {
+      title,
+      updatedAt,
+      messages,
+      ...(options?.pinned === true && options?.archived !== true ? { pinned: true } : {}),
+      ...(options?.archived === true ? { archived: true } : {}),
+    });
   }
 
   public seedPreferences(preferences: unknown): void {

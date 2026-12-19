@@ -60,6 +60,7 @@ import "./regenerateAndEdit.test";
 import "./composerAttachments.test";
 import "./conversationTuning.test";
 import "./transcriptFind.test";
+import "./pinAndArchive.test";
 import "./jumpToLatestButton.test";
 import "./attachmentTrust.test";
 import "./hostCommand.test";

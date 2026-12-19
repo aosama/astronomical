@@ -44,6 +44,8 @@ export class SessionDocument {
   public documents: CanvasDocument[];
   /** Per-conversation overrides (custom instructions, temperature, reasoning effort). */
   public tuning: ConversationTuning;
+  public pinned: boolean;
+  public archived: boolean;
 
   public constructor(init: {
     id: string;
@@ -53,6 +55,8 @@ export class SessionDocument {
     messages: ChatMessage[];
     documents?: CanvasDocument[];
     tuning?: ConversationTuning;
+    pinned?: boolean;
+    archived?: boolean;
     schemaVersion?: number;
   }) {
     const configuredSchemaVersion: number | undefined = init.schemaVersion;
@@ -65,6 +69,8 @@ export class SessionDocument {
     this.messages = init.messages;
     this.documents = init.documents != null ? [...init.documents] : [];
     this.tuning = init.tuning != null ? { ...init.tuning } : { ...DEFAULT_CONVERSATION_TUNING };
+    this.archived = init.archived === true;
+    this.pinned = this.archived ? false : init.pinned === true;
   }
 
   /** Prepares messages for writing: an empty streaming placeholder is dropped
@@ -133,6 +139,8 @@ export class SessionDocument {
       ...(this.tuning.customInstructions.length > 0 ? { customInstructions: this.tuning.customInstructions } : {}),
       ...(this.tuning.temperature !== null ? { temperature: this.tuning.temperature } : {}),
       ...(this.tuning.reasoningEffort !== null ? { reasoningEffort: this.tuning.reasoningEffort } : {}),
+      ...(this.pinned && !this.archived ? { pinned: true } : {}),
+      ...(this.archived ? { archived: true } : {}),
     };
   }
 
@@ -187,7 +195,9 @@ export class SessionDocument {
     const messages = rawMessages.map((rawMessage) => SessionDocument.messageFromPlain(rawMessage));
     const documents = SessionDocument.documentsFromPlain(record["documents"]);
     const tuning = tuningFromPlain(record);
-    return new SessionDocument({ id, title, createdAt, updatedAt, messages, documents, tuning });
+    const archived = record["archived"] === true;
+    const pinned = archived ? false : record["pinned"] === true;
+    return new SessionDocument({ id, title, createdAt, updatedAt, messages, documents, tuning, pinned, archived });
   }
 
   /** Canvas documents saved with the conversation; absent in v1/v2 files. A

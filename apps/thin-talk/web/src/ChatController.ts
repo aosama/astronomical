@@ -150,7 +150,7 @@ export class ChatController {
 
   private async restoreMostRecentSession(): Promise<void> {
     await this.store.refreshList();
-    const sessions = this.store.listSessions().slice();
+    const sessions = this.store.listSessions().filter((session) => !session.archived);
     sessions.sort((first, second) => second.updatedAt.localeCompare(first.updatedAt));
     const mostRecent = sessions[0];
     const document = mostRecent ? await this.store.open(mostRecent.id) : null;
@@ -373,15 +373,11 @@ export class ChatController {
   }
 
   public setSidebarWidth(widthPixels: number | null): void {
-    if (this.preferencesStore.setSidebarWidth(widthPixels)) {
-      this.publish();
-    }
+    if (this.preferencesStore.setSidebarWidth(widthPixels)) this.publish();
   }
 
   public setDocumentPaneWidth(widthPixels: number | null): void {
-    if (this.preferencesStore.setDocumentPaneWidth(widthPixels)) {
-      this.publish();
-    }
+    if (this.preferencesStore.setDocumentPaneWidth(widthPixels)) this.publish();
   }
 
   public saveDocuments(documents: readonly CanvasDocument[], immediate: boolean): void {
@@ -393,33 +389,11 @@ export class ChatController {
     this.store.scheduleSave();
   }
 
-  /** The choices of the last export that was saved, or null before the first. */
-  public get exportChoices(): ExportChoices | null {
-    return this.preferencesStore.current.exportChoices;
-  }
-
-  /** Keeps an export's choices so the sheet opens on them next time, in
-   * this launch and the next. */
-  public setExportChoices(exportChoices: ExportChoices): void {
-    this.preferencesStore.setExportChoices(exportChoices);
-  }
-
-  /** The voice Speak reads with, or null for the engine's default voice. */
-  public get voiceChoice(): VoiceChoice | null {
-    return this.preferencesStore.current.voiceChoice;
-  }
-
-  /** Keeps the voice Speak reads with, in this launch and the next; null goes
-   * back to the engine's default voice. */
-  public setVoiceChoice(voiceChoice: VoiceChoice | null): void {
-    this.preferencesStore.setVoiceChoice(voiceChoice);
-  }
-
-  /** Global custom instructions saved in Settings. */
-  public get globalInstructions(): string {
-    return this.preferencesStore.current.customInstructions;
-  }
-
+  public get exportChoices(): ExportChoices | null { return this.preferencesStore.current.exportChoices; }
+  public setExportChoices(exportChoices: ExportChoices): void { this.preferencesStore.setExportChoices(exportChoices); }
+  public get voiceChoice(): VoiceChoice | null { return this.preferencesStore.current.voiceChoice; }
+  public setVoiceChoice(voiceChoice: VoiceChoice | null): void { this.preferencesStore.setVoiceChoice(voiceChoice); }
+  public get globalInstructions(): string { return this.preferencesStore.current.customInstructions; }
   public setGlobalInstructions(instructions: string): void {
     if (this.preferencesStore.setCustomInstructions(instructions)) {
       this.publish();
@@ -466,6 +440,28 @@ export class ChatController {
       return;
     }
     await this.store.rename(id, newTitle).catch(() => this.store.refreshList().catch(() => undefined));
+    this.publish();
+  }
+
+  public sessionSummary(id: string): { pinned: boolean; archived: boolean } | null {
+    const found = this.store.listSessions().find((session) => session.id === id);
+    return found ? { pinned: found.pinned, archived: found.archived } : null;
+  }
+
+  public async setSessionPinned(id: string, pinned: boolean): Promise<void> {
+    await this.store.setConversationFlags(id, { pinned }).catch(() => this.store.refreshList().catch(() => undefined));
+    this.publish();
+  }
+
+  public async setSessionArchived(id: string, archived: boolean): Promise<void> {
+    const isArchivingActive = archived && id === this.store.activeSessionID();
+    if (isArchivingActive) {
+      await this.settleActiveStream();
+    }
+    await this.store.setConversationFlags(id, { archived }).catch(() => this.store.refreshList().catch(() => undefined));
+    if (isArchivingActive) {
+      this.resetToFreshConversation();
+    }
     this.publish();
   }
 

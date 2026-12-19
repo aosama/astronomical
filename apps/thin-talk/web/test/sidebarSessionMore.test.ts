@@ -34,7 +34,10 @@ function sidebarUnderTest(): SidebarUnderTest {
 test("should_give_every_conversation_a_more_button_that_names_it", () => {
   const { list } = sidebarUnderTest();
   const moreLabels = Array.from(list.querySelectorAll('[data-testid="session-more"]')).map((moreButton) => moreButton.getAttribute("aria-label"));
-  assert.deepEqual(moreLabels, ["More for Essay on Rome: rename, export or delete", "More for New chat: rename, export or delete"]);
+  assert.deepEqual(moreLabels, [
+    "More for Essay on Rome: pin, archive, rename, export or delete",
+    "More for New chat: pin, archive, rename, export or delete",
+  ]);
 });
 
 test("should_open_the_conversation_menu_from_the_more_button_without_selecting_the_row", () => {
