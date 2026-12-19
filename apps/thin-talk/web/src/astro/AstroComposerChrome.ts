@@ -1,12 +1,3 @@
-import { SkillCardKind, skillCard } from "./SkillCard";
-
-/** The launcher buttons' data-skill values and the card each one stands for. */
-const CARD_BY_LAUNCHER_SKILL: Readonly<Record<string, SkillCardKind>> = {
-  pictures: SkillCardKind.PICTURES,
-  look: SkillCardKind.LOOK,
-  read: SkillCardKind.READ,
-};
-
 /** The buttons that hand a file over: what the open panel accepts, and the
  * words put before the file's place in the message field. */
 const HAND_OVER_BY_LAUNCHER_SKILL: Readonly<Record<string, { kind: "file" | "picture"; words: string }>> = {
@@ -22,25 +13,16 @@ const HAND_OVER_BY_LAUNCHER_SKILL: Readonly<Record<string, { kind: "file" | "pic
  * The eye and paper buttons open the open panel at once; the picked file is
  * read by the app and attached to the message (AstroCompanion), with starter
  * words ("Summarise this file") in an empty field. Attaching works with any
- * chat model, tools or not, so the buttons are always offered. Draw fills
- * the field with its starter question (SkillCard.ts).
+ * chat model, tools or not, so the buttons are always offered.
  */
 export class AstroComposerChrome {
   private readonly launchers: HTMLElement;
-  private readonly onStarterPrompt: (prompt: string) => void;
-  private readonly hasImageModel: () => Promise<boolean>;
-  private readonly onNeedsImageModel: () => void;
   private readonly chooseFileToHandOver: (kind: "file" | "picture") => Promise<Record<string, string>>;
   private readonly onHandedOverFile: (starterWords: string, chosenPath: string) => void;
   private isShown = false;
 
   public constructor(init: {
     launchers: HTMLElement;
-    onStarterPrompt: (prompt: string) => void;
-    /** Whether an image model is installed, asked before Draw fills the field. */
-    hasImageModel: () => Promise<boolean>;
-    /** Draw was pressed with no image model: offer its download instead. */
-    onNeedsImageModel: () => void;
     /** Shows the host's open panel for the shown conversation and answers as
      * `SessionBridge.chooseFileToHandOver` does. */
     chooseFileToHandOver: (kind: "file" | "picture") => Promise<Record<string, string>>;
@@ -49,9 +31,6 @@ export class AstroComposerChrome {
     onHandedOverFile: (starterWords: string, chosenPath: string) => void;
   }) {
     this.launchers = init.launchers;
-    this.onStarterPrompt = init.onStarterPrompt;
-    this.hasImageModel = init.hasImageModel;
-    this.onNeedsImageModel = init.onNeedsImageModel;
     this.chooseFileToHandOver = init.chooseFileToHandOver;
     this.onHandedOverFile = init.onHandedOverFile;
     this.launchers.addEventListener("click", (clickEvent) => void this.launch(clickEvent));
@@ -67,27 +46,12 @@ export class AstroComposerChrome {
     this.launchers.hidden = true;
   }
 
-  /** A drawing request with no image model would only make the chat model
-   * say it cannot draw, so Draw offers the image model's download instead. */
   private async launch(clickEvent: Event): Promise<void> {
     const launcher = clickEvent.target instanceof Element ? clickEvent.target.closest<HTMLElement>("[data-skill]") : null;
     const launcherSkill = launcher !== null ? launcher.dataset.skill ?? "" : "";
     const handOver = HAND_OVER_BY_LAUNCHER_SKILL[launcherSkill];
     if (this.isShown && handOver !== undefined) {
       await this.handOverFile(handOver.kind, handOver.words);
-      return;
-    }
-    const cardKind = CARD_BY_LAUNCHER_SKILL[launcherSkill];
-    if (!this.isShown || cardKind === undefined) {
-      return;
-    }
-    if (cardKind === SkillCardKind.PICTURES && !(await this.hasImageModel())) {
-      this.onNeedsImageModel();
-      return;
-    }
-    const starterPrompt = skillCard(cardKind).starterPrompt;
-    if (starterPrompt !== null) {
-      this.onStarterPrompt(starterPrompt);
     }
   }
 

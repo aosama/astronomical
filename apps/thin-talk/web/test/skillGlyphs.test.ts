@@ -20,9 +20,12 @@ function launcherGlyphPath(skill: string): string {
 }
 
 test("should_draw_each_composer_launcher_with_its_skill_cards_glyph", () => {
-  for (const skill of [SkillCardKind.PICTURES, SkillCardKind.LOOK, SkillCardKind.READ]) {
+  for (const skill of [SkillCardKind.LOOK, SkillCardKind.READ]) {
     assert.equal(launcherGlyphPath(skill), SKILL_GLYPH_PATHS[skill], `${skill} must look the same in both places`);
   }
+  const indexPath = process.env["THINTALK_INDEX_HTML"];
+  assert.ok(indexPath, "THINTALK_INDEX_HTML must point at the real index.html");
+  assert.doesNotMatch(readFileSync(indexPath, "utf8"), /data-skill="pictures"/, "the composer does not render a Draw button");
 });
 
 test("should_draw_homes_folder_idea_with_the_work_folder_buttons_glyph", () => {

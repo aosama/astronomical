@@ -154,7 +154,7 @@ test("should_keep_the_skill_buttons_inside_the_message_field_with_a_name_each", 
   const launcherButtons = [...launcherGroup.querySelectorAll<HTMLButtonElement>("button[data-skill]")];
   // An icon alone has to be guessed, so each button names itself to a pointer
   // (title) and to assistive technology (aria-label).
-  assert.deepEqual(launcherButtons.map((launcherButton) => launcherButton.title), ["Look at a photo", "Read a file", "Draw"]);
+  assert.deepEqual(launcherButtons.map((launcherButton) => launcherButton.title), ["Look at a photo", "Read a file"]);
   for (const launcherButton of launcherButtons) {
     assert.equal(launcherButton.getAttribute("aria-label"), launcherButton.title);
   }
@@ -202,17 +202,12 @@ test("should_keep_classic_thin_talk_untouched_for_someone_who_hid_astro", async 
   assert.equal(document.getElementById("skill-launchers")?.hidden, true);
 });
 
-test("should_offer_the_image_model_in_a_new_chat_when_draw_is_pressed_without_one", async () => {
-  const imageModelCatalog = {
-    entries: [{ huggingface_id: "example-org/starter-image-4bit", role: "image_generation", get_started: true, approximate_size_bytes: 4_619_700_724, ready_on_this_mac: false }],
-  };
-  const { daemon } = bootJourney(undefined, { astroProfile: MET_ASTRO_PROFILE, libraryCatalog: imageModelCatalog });
+test("should_not_show_a_draw_skill_button_in_the_composer", async () => {
+  bootJourney(undefined, { astroProfile: MET_ASTRO_PROFILE });
   await waitUntilReady();
-  document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-pictures]")!.click();
-  await waitFor(() => document.querySelector("[data-testid=astro-home-get-image-model]") !== null, "the image model offer");
-  assert.equal(document.querySelector<HTMLTextAreaElement>("#composer-input")!.value, "", "no drawing request that would fail");
-  assert.equal(daemon.chatRequestBody(), null);
-  assert.deepEqual(daemon.requestedLibraryDownloads, [], "nothing downloads until the person agrees");
+  const launcherGroup = document.getElementById("skill-launchers")!;
+  assert.equal(launcherGroup.querySelector("[data-skill=pictures]") === null, true);
+  assert.equal(document.getElementById("composer-skill-pictures") === null, true);
 });
 
 function typeIntoMessageField(draftText: string): void {

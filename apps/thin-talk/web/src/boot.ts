@@ -579,7 +579,6 @@ export function bootChatClient(): AppShell {
     homeBelowComposer: requireElement<HTMLElement>("#astro-home-below"),
     composerField,
     skillLaunchers: requireElement<HTMLElement>("#skill-launchers"),
-    startNewChat: () => controller.newChat(),
     applyPresentation: (persona) => applyAstroPresentation({ appRoot: requireElement<HTMLElement>("#app"), transcript, composer, pictureModelGuidance }, persona),
     onModelInstalled: () => {
       void controller.refreshInstalledModels();

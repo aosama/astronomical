@@ -31,7 +31,6 @@ final class StableAccessibilityIdentifierContractTests: XCTestCase {
     "composer-model-menu",
     "sidebar-new-chat",
     "skill-launchers",
-    "composer-skill-pictures",
     "composer-skill-look",
     "composer-skill-read",
     "get-started",

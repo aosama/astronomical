@@ -88,12 +88,12 @@
                 <span class="composer__documents-label" data-testid="composer-documents-label">Document</span>
               </button>
               <!--
-                Astro's skill buttons. Each one only fills the message field with
-                a starter question (src/astro/AstroComposerChrome.ts); the person
-                still presses send. They sit inside the field as quiet icons, the
-                place a Mac app keeps its attach controls, so Send stays the one
-                coloured control; the title names each on hover. Shown while
-                Astro is shown.
+                Astro's skill buttons. The eye and paper icons open the file
+                picker to attach a photo or file (src/astro/AstroComposerChrome.ts);
+                the person still presses send. They sit inside the field as quiet
+                icons, the place a Mac app keeps its attach controls, so Send
+                stays the one coloured control; the title names each on hover.
+                Shown while Astro is shown.
               -->
               <div id="skill-launchers" class="skill-launchers" role="group" aria-label="Skills" data-testid="skill-launchers" hidden>
                 <button type="button" class="composer__icon skill-launcher" id="composer-skill-look" data-testid="composer-skill-look" data-skill="look" title="Look at a photo" aria-label="Look at a photo">
@@ -101,9 +101,6 @@
                 </button>
                 <button type="button" class="composer__icon skill-launcher" id="composer-skill-read" data-testid="composer-skill-read" data-skill="read" title="Read a file" aria-label="Read a file">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h5"/></svg>
-                </button>
-                <button type="button" class="composer__icon skill-launcher" id="composer-skill-pictures" data-testid="composer-skill-pictures" data-skill="pictures" title="Draw" aria-label="Draw">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4l-8.5 8.5M9.5 11.5l3 3M9.5 14.5C7 14.5 5 16 5 18.5V20h2.5c2.5 0 4-1.5 4-3.5"/></svg>
                 </button>
               </div>
             </div>
