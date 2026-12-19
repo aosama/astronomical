@@ -199,12 +199,12 @@ test("should_edit_user_message_inline_persist_branches_and_never_render_regenera
   // Command+Up in non-empty composer does NOT open inline editor.
   const composerField = document.querySelector<HTMLTextAreaElement>("#composer-input")!;
   composerField.value = "unsent draft";
-  composerField.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true, cancelable: true }));
+  composerField.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true, bubbles: true, cancelable: true }));
   assert.equal(document.querySelector('[data-testid="message-editor"]'), null);
 
   // Command+Up in empty composer opens editor on latest user message ("Follow-up question").
   composerField.value = "";
-  composerField.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true, cancelable: true }));
+  composerField.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true, bubbles: true, cancelable: true }));
   const editInput = document.querySelector<HTMLTextAreaElement>('[data-testid="message-edit-input"]');
   assert.ok(editInput, "inline editor opens on Command+Up");
   assert.equal(editInput.value, "Follow-up question");

@@ -68,7 +68,10 @@ export class SelectionSpeakMenu {
     this.stopButton.hidden = true;
 
     this.container.append(this.primaryButton, this.stopButton);
-    document.body.appendChild(this.container);
+    // Mount inside #app so modal overlays (Settings, Get Started, Export)
+    // apply `inert` to this floating toolbar along with the rest of the shell.
+    const mountHost = this.transcript.closest("#app") ?? document.body;
+    mountHost.appendChild(this.container);
 
     this.primaryButton.addEventListener("click", () => this.handlePrimaryClick());
     this.stopButton.addEventListener("click", () => this.onStopSelection());
@@ -157,13 +160,21 @@ export class SelectionSpeakMenu {
   };
 
   private readonly handleDocumentMouseDown = (event: MouseEvent): void => {
+    if (!this.container.isConnected) {
+      return;
+    }
     if (!this.container.hidden && !this.container.contains(event.target as Node) && this.activePhase === SpeakPhase.RESTING) {
       this.hide();
     }
   };
 
   private readonly handleDocumentKeyDown = (event: KeyboardEvent): void => {
+    if (event.defaultPrevented || !this.container.isConnected || this.container.closest("[inert]") !== null) {
+      return;
+    }
     if (event.key === "Escape" && !this.container.hidden && this.activePhase === SpeakPhase.RESTING) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
       this.hide();
     }
   };

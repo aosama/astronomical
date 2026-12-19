@@ -128,7 +128,7 @@ test("should_refuse_image_on_text_only_model_switch_to_vision_send_image_url_and
 
   await waitFor(() => document.querySelector('[data-testid="attachment-switch-vision"]') !== null, "vision switch button");
   assert.equal(document.querySelectorAll('[data-testid="composer-attachment-chip"]').length, 0);
-  assert.match(document.querySelector('[data-testid="attachment-notice"]')?.textContent ?? "", /doesn't support images/);
+  assert.match(document.querySelector('[data-testid="composer-attachment-notice"]')?.textContent ?? "", /doesn't support images/);
 
   // Positive: clicking Switch selects vision-model and automatically attaches the deferred image.
   document.querySelector<HTMLButtonElement>('[data-testid="attachment-switch-vision"]')?.click();
@@ -167,8 +167,8 @@ test("should_write_non_image_files_to_work_folder_and_refuse_unsupported_files",
   };
   unsupportedDrop.dataTransfer = { files: [makeTestFile("app.dmg", "application/octet-stream", "bin")], types: ["Files"] };
   mainPane.dispatchEvent(unsupportedDrop);
-  await waitFor(() => document.querySelector('[data-testid="attachment-notice"]')?.hidden === false, "unsupported notice");
-  assert.match(document.querySelector('[data-testid="attachment-notice"]')?.textContent ?? "", /isn't a supported attachment type/);
+  await waitFor(() => document.querySelector('[data-testid="composer-attachment-notice"]')?.hidden === false, "unsupported notice");
+  assert.match(document.querySelector('[data-testid="composer-attachment-notice"]')?.textContent ?? "", /isn't a supported attachment type/);
 
   // Positive: pasting a text file attaches a removable chip, writes to work folder on send, and passes path context to the model.
   const composerField = document.querySelector<HTMLTextAreaElement>("#composer-input")!;
@@ -214,7 +214,7 @@ test("should_attach_a_pdf_with_the_paperclip_by_extracting_its_words_and_explain
   journey.host.extractedDocumentAnswer = { outcome: "failed", reason: "“scan.pdf” has no readable text." };
   Object.defineProperty(fileInput, "files", { value: [makeTestFile("scan.pdf", "application/pdf", "%PDF-1.4")], configurable: true });
   fileInput.dispatchEvent(new window.Event("change", { bubbles: true }));
-  await waitFor(() => /has no readable text/.test(document.querySelector('[data-testid="attachment-notice"]')?.textContent ?? ""), "unreadable notice");
+  await waitFor(() => /has no readable text/.test(document.querySelector('[data-testid="composer-attachment-notice"]')?.textContent ?? ""), "unreadable notice");
   assert.equal(document.querySelectorAll('[data-testid="composer-attachment-chip"]').length, 0);
 
   // Positive: a text PDF becomes a chip, and its words (not its bytes) are sent.
@@ -286,7 +286,45 @@ test("should_warn_in_the_composer_when_a_long_file_is_attached_without_tools", a
 
   await waitFor(() => document.querySelectorAll('[data-testid="composer-attachment-chip"]').length === 1, "chip attached");
   assert.match(
-    document.querySelector('[data-testid="attachment-notice"]')?.textContent ?? "",
+    document.querySelector('[data-testid="composer-attachment-notice"]')?.textContent ?? "",
     /too long for one message — choose a model with Tools so Astro can read all of it/,
+  );
+});
+
+test("should_preserve_deferred_vision_notice_when_dropping_an_image_and_pdf_together", async () => {
+  const textModel = {
+    id: "text-only",
+    input_modalities: ["text"],
+    supports_tool_calls: true,
+    supported_endpoints: ["/v1/chat/completions"],
+  };
+  const visionModel = {
+    id: "vision-model",
+    input_modalities: ["text", "image"],
+    supports_tool_calls: true,
+    supported_endpoints: ["/v1/chat/completions"],
+  };
+  const journey = bootJourney(undefined, { models: [textModel, visionModel] });
+  journey.host.extractedDocumentAnswer = { outcome: "done", text: "Quarterly report summary." };
+  await waitUntilReady();
+
+  const mainPane = document.getElementById("main")!;
+  const mixedDrop = new window.Event("drop", { bubbles: true, cancelable: true }) as Event & {
+    dataTransfer: { files: File[]; types: string[] };
+  };
+  mixedDrop.dataTransfer = {
+    files: [
+      makeTestFile("photo.png", "image/png", TINY_PNG_BYTES),
+      makeTestFile("report.pdf", "application/pdf", "%PDF-1.7"),
+    ],
+    types: ["Files"],
+  };
+  mainPane.dispatchEvent(mixedDrop);
+
+  await waitFor(() => document.querySelectorAll('[data-testid="composer-attachment-chip"]').length === 1, "pdf chip attached");
+  await waitFor(() => document.querySelector('[data-testid="attachment-switch-vision"]') !== null, "vision switch notice preserved");
+  assert.match(
+    document.querySelector('[data-testid="composer-attachment-notice"]')?.textContent ?? "",
+    /doesn't support images/,
   );
 });

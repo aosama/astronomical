@@ -42,6 +42,7 @@ export class ComposerAttachments {
   private deferredImageFiles: File[] = [];
   private noticeMessage: string | null = null;
   private noticeOfferVisionSwitch = false;
+  private renderedNoticeSignature = "";
   private latestState: ComposerState | null = null;
   private dragDepth = 0;
 
@@ -177,9 +178,11 @@ export class ComposerAttachments {
       this.noticeMessage = `Reading “${file.name}” needs the Astronomical app.`;
       return null;
     }
-    this.showNotice(`Reading “${file.name}”…`);
+    const previousNoticeMessage = this.noticeMessage;
+    this.noticeMessage = `Reading “${file.name}”…`;
+    this.renderNotice();
     const extractionAnswer = await extractDocumentText(file.name, await readFileAsBase64(file));
-    this.clearNotice();
+    this.noticeMessage = previousNoticeMessage;
     const extractedText = extractionAnswer["text"] ?? "";
     if (extractionAnswer["outcome"] !== "done" || extractedText.trim().length === 0) {
       this.noticeMessage = extractionAnswer["reason"] ?? `“${file.name}” has no readable text.`;
@@ -295,7 +298,7 @@ export class ComposerAttachments {
   private mountNoticeBar(): HTMLElement {
     const bar = document.createElement("div");
     bar.id = "composer-attachment-notice";
-    bar.dataset.testid = "attachment-notice";
+    bar.dataset.testid = "composer-attachment-notice";
     bar.className = "composer__attachment-notice";
     bar.setAttribute("role", "status");
     bar.hidden = true;
@@ -442,6 +445,12 @@ export class ComposerAttachments {
   }
 
   private renderNotice(): void {
+    const visionModel = this.noticeOfferVisionSwitch ? this.firstVisionModel() : null;
+    const nextSignature = JSON.stringify([this.noticeMessage, this.noticeOfferVisionSwitch, visionModel?.id ?? null]);
+    if (nextSignature === this.renderedNoticeSignature) {
+      return;
+    }
+    this.renderedNoticeSignature = nextSignature;
     this.noticeBar.textContent = "";
     if (this.noticeMessage === null) {
       this.noticeBar.hidden = true;
@@ -454,7 +463,6 @@ export class ComposerAttachments {
     this.noticeBar.appendChild(textSpan);
 
     if (this.noticeOfferVisionSwitch) {
-      const visionModel = this.firstVisionModel();
       const actionButton = document.createElement("button");
       actionButton.type = "button";
       actionButton.className = "composer__attachment-notice-action";

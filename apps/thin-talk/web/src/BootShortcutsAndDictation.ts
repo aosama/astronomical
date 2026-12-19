@@ -30,6 +30,7 @@ export interface WiredShortcutsAndDictation {
   readonly dictation: ComposerDictationControl;
   readonly speakLatestAnswer: () => void;
   readonly editLastUserMessage: () => void;
+  readonly dispose: () => void;
 }
 
 /** Wires the composer microphone dictation control and global conversation shortcuts. */
@@ -79,14 +80,14 @@ export function wireShortcutsAndDictation(
     }
   };
 
-  installConversationShortcuts(document, {
+  const disposeConversationShortcuts = installConversationShortcuts(document, {
     appRoot: wiring.appRoot,
     isStreaming: wiring.isStreaming,
     hasOpenOverlayOrPopover: () =>
       dictation.isRecordingOrStarting ||
       wiring.transcriptFindBar.openState ||
       document.querySelector(
-        "#composer-tuning-panel:not([hidden]), #composer-reasoning-menu:not([hidden]), #context-usage-popover:not([hidden]), [data-testid='message-editor']",
+        "#composer-model-menu:not([hidden]), #composer-tuning-panel:not([hidden]), #composer-reasoning-menu:not([hidden]), #context-usage-popover:not([hidden]), .sidebar-corner__menu:not([hidden]), #selection-speak-menu:not([hidden]), #pick-bar:not([hidden]), [data-testid='message-editor']",
       ) !== null,
     stopGenerating: () => void wiring.controller.stop(),
     speakLastAnswer: speakLatestAnswer,
@@ -97,5 +98,9 @@ export function wireShortcutsAndDictation(
     dictation,
     speakLatestAnswer,
     editLastUserMessage,
+    dispose: () => {
+      disposeConversationShortcuts();
+      dictation.dispose();
+    },
   };
 }

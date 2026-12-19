@@ -108,4 +108,11 @@ test("should_route_host_commands_for_search_and_edit_and_report_command_availabi
   document.querySelector<HTMLTextAreaElement>('[data-testid="message-edit-input"]')?.dispatchEvent(
     new window.KeyboardEvent("keydown", { key: "Escape", cancelable: true }),
   );
+
+  // Negative: ⌘↑ inside empty #sidebar-search must not hijack search focus to edit a message.
+  const searchInput = document.getElementById("sidebar-search") as HTMLInputElement;
+  searchInput.value = "";
+  searchInput.focus();
+  searchInput.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowUp", metaKey: true, bubbles: true, cancelable: true }));
+  assert.equal(document.querySelector('[data-testid="message-editor"]'), null);
 });

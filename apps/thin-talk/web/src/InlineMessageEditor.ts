@@ -10,6 +10,7 @@ export class InlineMessageEditor {
   private activeMessageID: string | null = null;
   private activeArticle: HTMLElement | null = null;
   private activeEditorElement: HTMLElement | null = null;
+  private returnFocusTarget: HTMLElement | null = null;
   private readonly onCommit: (messageID: string, editedText: string) => void;
   private readonly onCancel: (messageID: string) => void;
 
@@ -41,6 +42,10 @@ export class InlineMessageEditor {
       return;
     }
     const editorBox = this.buildEditorElement(messageID, originalMarkdown);
+    const editButton = article.querySelector<HTMLElement>('[data-action="edit-message"]');
+    const activeElement = article.ownerDocument.activeElement;
+    this.returnFocusTarget =
+      editButton ?? (activeElement instanceof HTMLElement && activeElement !== article.ownerDocument.body ? activeElement : null);
     this.activeMessageID = messageID;
     this.activeArticle = article;
     this.activeEditorElement = editorBox;
@@ -57,9 +62,17 @@ export class InlineMessageEditor {
   /** Closes any active inline editor and notifies the transcript to re-sync. */
   public cancel(): void {
     const previousMessageID = this.activeMessageID;
+    const previousArticle = this.activeArticle;
+    const focusTarget = this.returnFocusTarget;
     this.teardown();
     if (previousMessageID !== null) {
       this.onCancel(previousMessageID);
+      const restoredEditButton = previousArticle?.querySelector<HTMLElement>('[data-action="edit-message"]') ?? null;
+      if (restoredEditButton !== null && restoredEditButton.isConnected) {
+        restoredEditButton.focus();
+      } else if (focusTarget !== null && focusTarget.isConnected) {
+        focusTarget.focus();
+      }
     }
   }
 
@@ -71,6 +84,7 @@ export class InlineMessageEditor {
     this.activeMessageID = null;
     this.activeArticle = null;
     this.activeEditorElement = null;
+    this.returnFocusTarget = null;
   }
 
   private buildEditorElement(messageID: string, originalMarkdown: string): HTMLElement {
@@ -118,10 +132,18 @@ export class InlineMessageEditor {
       }
       if (event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
         this.cancel();
       } else if (event.key === "Enter" && (!event.shiftKey || event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         commitIfChanged();
+      }
+    });
+    wrapper.addEventListener("keydown", (event) => {
+      if (!event.isComposing && event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        this.cancel();
       }
     });
     cancelButton.addEventListener("click", () => this.cancel());

@@ -1,4 +1,4 @@
-/* Alternate branch switcher (‹ 1 / 2 ›) and inline user-message editor. */
+/* Alternate branch switcher (‹ 1 / 2 ›), message footer metadata, and inline user-message editor. */
 
 .message__branches {
   display: inline-flex;
@@ -28,12 +28,19 @@
   font: inherit;
   font-size: 17px;
   line-height: 1;
-  cursor: pointer;
+  cursor: default;
 }
 
 .message__branch-btn:hover:not(:disabled) {
   background: var(--hover);
   color: var(--ink);
+}
+
+.message__branch-btn:focus-visible,
+.message__edit-btn:focus-visible,
+.message__edit-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .message__branch-btn:disabled {
@@ -75,7 +82,6 @@
   font-size: 17.5px;
   line-height: 1.5;
   resize: none;
-  outline: none;
 }
 
 .message__edit-input:focus {
@@ -97,7 +103,7 @@
   font: inherit;
   font-size: 15px;
   font-weight: 500;
-  cursor: pointer;
+  cursor: default;
 }
 
 .message__edit-btn:hover:not(:disabled) {
@@ -120,4 +126,35 @@
 .message__edit-btn:disabled {
   opacity: 0.42;
   cursor: default;
+}
+
+.message__footer-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  align-self: center;
+}
+
+.message__metrics,
+.message__timestamp {
+  font-size: 12.5px;
+  color: var(--ink-3, var(--ink-2));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.message__timestamp {
+  margin-left: auto;
+  align-self: center;
+}
+
+.message:hover .message__metrics,
+.message:focus-within .message__metrics,
+.message:hover .message__timestamp,
+.message:focus-within .message__timestamp {
+  opacity: 1;
 }

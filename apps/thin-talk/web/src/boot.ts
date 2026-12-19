@@ -233,12 +233,16 @@ function wireExport(
   });
 }
 
+const bootDisposersByWindow = new WeakMap<Window, () => void>();
+
 /**
  * Wires every client component to the page's elements and starts the shell.
  * Both the production entry (main.ts) and the test harness call this, so there
  * is exactly one wiring path and a test boot is the production boot.
  */
 export function bootChatClient(): AppShell {
+  bootDisposersByWindow.get(window)?.();
+  bootDisposersByWindow.delete(window);
   const config = AppConfig.fromWindow(window.__thintalkConfig);
   showApplicationTitle(config);
   const windowChrome = new WindowChrome(requireElement<HTMLElement>("#app"));
@@ -499,6 +503,7 @@ export function bootChatClient(): AppShell {
     surfaceElement,
     transcriptElement: requireElement<HTMLElement>("#transcript"),
     returnFocusTo: composerField,
+    flushTranscriptBeforeSearch: () => transcript.flushPendingRender(),
   });
   const jumpToLatestButton = new JumpToLatestButton(
     surfaceElement,
@@ -528,7 +533,6 @@ export function bootChatClient(): AppShell {
     latestIsGenerating = publishedState.composer.isStreaming;
     sidebarSearch.onSessionsPublished(publishedState.sessions);
     jumpToLatestButton.update(latestIsAwayFromBottom, latestIsGenerating);
-    transcriptFindBar.onTranscriptUpdated(publishedState.activeSessionID);
     syncCommandAvailability();
     speech.followConversation({
       isGenerating: latestIsGenerating,
@@ -553,6 +557,12 @@ export function bootChatClient(): AppShell {
   };
   const shell = new AppShell({ controller, transcript, composer, sidebar, host, sidebarResizer, documentPaneResizer });
   shell.start();
+  // Subscribe Find updates after AppShell.start() so `transcript.render()` has
+  // already queued the newly opened session's messages before Find flushes and
+  // rescans the transcript DOM.
+  controller.subscribe((publishedState) => {
+    transcriptFindBar.onTranscriptUpdated(publishedState.activeSessionID);
+  });
   let shownConversationID: string | null = null;
   const astroLibrary = new AstroLibrary(client);
   const astro = new AstroCompanion({
@@ -608,7 +618,7 @@ export function bootChatClient(): AppShell {
   groundControlLink.conversationID = () => astro.groundControlConversationID;
   const askGroundControl = wireGroundControl(controller, astro, composerField);
   wireSidebarCorner(requireElement<HTMLElement>("#sidebar"), astro, host, openModelsPage, askGroundControl);
-  const { speakLatestAnswer, editLastUserMessage } = wireShortcutsAndDictation({
+  const { speakLatestAnswer, editLastUserMessage, dispose: disposeShortcutsAndDictation } = wireShortcutsAndDictation({
     appRoot: requireElement<HTMLElement>("#app"),
     composerElement: requireElement<HTMLElement>("#composer"),
     composerField,
@@ -621,6 +631,14 @@ export function bootChatClient(): AppShell {
     speech,
     openModelsPage,
     isStreaming: () => latestIsGenerating,
+  });
+  bootDisposersByWindow.set(window, () => {
+    composer.dispose();
+    selectionSpeakMenu.dispose();
+    transcriptFindBar.dispose();
+    sidebarSearch.dispose();
+    disposeShortcutsAndDictation();
+    composerField.removeEventListener("input", syncCommandAvailability);
   });
   new HostCommandRouter(
     hostCommandHandlers({

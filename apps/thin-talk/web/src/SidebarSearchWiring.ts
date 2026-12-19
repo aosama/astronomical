@@ -38,7 +38,9 @@ function currentTranscriptSession(store: SessionStore, transcript: TranscriptVie
 }
 
 function sessionListSignature(sessions: readonly SessionSummary[]): string {
-  return sessions.map((session) => `${session.id}:${session.title}:${session.updatedAt}`).join("\n");
+  return sessions
+    .map((session) => `${session.id}:${session.title}:${session.updatedAt}:${session.pinned ? "1" : "0"}:${session.archived ? "1" : "0"}`)
+    .join("\n");
 }
 
 /** Wires SidebarSearch, ⌘K / Ctrl+K focus shortcut (respecting open overlays),
@@ -51,6 +53,7 @@ export function wireSidebarSearch(init: {
 }): {
   search: SidebarSearch;
   onSessionsPublished(sessions: readonly SessionSummary[]): void;
+  dispose(): void;
 } {
   const search = new SidebarSearch({
     listSessions: () => init.store.listSessions(),
@@ -58,7 +61,11 @@ export function wireSidebarSearch(init: {
     currentSession: () => currentTranscriptSession(init.store, init.transcript),
     onResults: (searchState) => init.sidebar.renderSearchResults(searchState),
   });
-  window.addEventListener("keydown", (event) => {
+  const sidebarElement = document.getElementById("sidebar");
+  const onWindowKeyDown = (event: KeyboardEvent): void => {
+    if (sidebarElement !== null && !sidebarElement.isConnected) {
+      return;
+    }
     if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || event.shiftKey || event.altKey) {
       return;
     }
@@ -67,7 +74,8 @@ export function wireSidebarSearch(init: {
     }
     event.preventDefault();
     init.sidebar.focusSearch();
-  });
+  };
+  window.addEventListener("keydown", onWindowKeyDown);
   let lastSignature = "";
   return {
     search,
@@ -77,6 +85,9 @@ export function wireSidebarSearch(init: {
         lastSignature = nextSignature;
         search.refresh();
       }
+    },
+    dispose: () => {
+      window.removeEventListener("keydown", onWindowKeyDown);
     },
   };
 }

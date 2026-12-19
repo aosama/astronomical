@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { SelectionSpeakMenu } from "../src/speech/SelectionSpeakMenu";
 import { SpeakPhase } from "../src/speech/SpeakPhase";
 import { SELECTION_SPEAK_MESSAGE_ID } from "../src/speech/SpeechController";
+import { installDom } from "./support/dom";
 
 function mockSelection(text: string, node: Node | null): () => void {
   const originalGetSelection = window.getSelection;
@@ -78,4 +79,19 @@ test("should_show_floating_pill_on_transcript_selection_without_blocking_context
     menu.dispose();
   }
   assert.equal(document.getElementById("selection-speak-menu"), null);
+});
+
+test("should_mount_selection_speak_menu_inside_app_root_so_modal_overlays_make_it_inert", () => {
+  installDom();
+  const appRoot = document.getElementById("app")!;
+  const transcript = document.getElementById("transcript")!;
+  const menu = new SelectionSpeakMenu({
+    transcript,
+    onSpeakSelection: () => undefined,
+    onToggleActiveSelection: () => undefined,
+    onStopSelection: () => undefined,
+  });
+  const menuElement = document.getElementById("selection-speak-menu");
+  assert.ok(menuElement !== null && appRoot.contains(menuElement), "selection speak menu mounts inside #app");
+  menu.dispose();
 });

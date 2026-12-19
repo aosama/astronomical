@@ -8,6 +8,8 @@
  * with highlight markup, and falls back to removable `<mark>` spans otherwise.
  */
 
+import { preferredScrollBehavior } from "./JumpToLatestButton";
+
 export const FIND_HIGHLIGHT_ALL = "thintalk-find";
 export const FIND_HIGHLIGHT_ACTIVE = "thintalk-find-active";
 
@@ -24,8 +26,9 @@ interface TextSegment {
   readonly endOffset: number;
 }
 
-const SEARCHABLE_SELECTOR = ".markdown-body, .reasoning__body, .tool-step__summary, .tool-step__body";
-const EXCLUDED_ANCESTOR_SELECTOR = "button, .code-block__copy, .message__actions, .message__branch-switcher, script, style";
+const SEARCHABLE_SELECTOR = ".markdown-body, .reasoning__body, details.tool-step > summary, .tool-step__summary, .tool-step__body";
+const EXCLUDED_ANCESTOR_SELECTOR =
+  "button, .code-block__tools, .code-block__label, .code-block__copy, .message__actions, .message__branches, script, style";
 const MARK_CLASS = "transcript-find-mark";
 const ACTIVE_MARK_CLASS = "transcript-find-mark--active";
 
@@ -180,10 +183,13 @@ function wrapRangeWithMarks(range: Range, isActive: boolean, matchIndex: number)
       }
       if (started && current.nodeType === 3) {
         const textNode = current as Text;
-        const start = current === range.startContainer ? range.startOffset : 0;
-        const end = current === range.endContainer ? range.endOffset : textNode.data.length;
-        if (end > start) {
-          textSlices.push({ node: textNode, start, end });
+        const parentElement = textNode.parentElement;
+        if (parentElement === null || parentElement.closest(EXCLUDED_ANCESTOR_SELECTOR) === null) {
+          const start = current === range.startContainer ? range.startOffset : 0;
+          const end = current === range.endContainer ? range.endOffset : textNode.data.length;
+          if (end > start) {
+            textSlices.push({ node: textNode, start, end });
+          }
         }
       }
       if (current === range.endContainer) {
@@ -273,6 +279,6 @@ export function revealFindMatch(match: FindMatch, activeElement: Element | null)
       ? (match.range.startContainer as Element)
       : match.range.startContainer.parentElement);
   if (scrollTarget !== null && typeof scrollTarget.scrollIntoView === "function") {
-    scrollTarget.scrollIntoView({ block: "center", behavior: "smooth" });
+    scrollTarget.scrollIntoView({ block: "center", behavior: preferredScrollBehavior() });
   }
 }

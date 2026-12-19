@@ -49,6 +49,10 @@ export class ComposerDictationControl {
   private readonly noticeText: HTMLElement;
   private readonly noticeActions: HTMLElement;
   private phase: DictationPhase = "idle";
+  private renderedButtonPhase: DictationPhase | null = null;
+  private recordingTimerSpan: HTMLSpanElement | null = null;
+  private recordingAttemptID = 0;
+  private isDisposed = false;
   private acceptsInput = true;
   private recordingStartedAtMs = 0;
   private isPointerHeld = false;
@@ -56,6 +60,7 @@ export class ComposerDictationControl {
   private timerInterval: ReturnType<typeof setInterval> | null = null;
   private briefNoticeTimer: ReturnType<typeof setTimeout> | null = null;
   private stopFollowingDownload: (() => void) | null = null;
+  private removeGlobalListeners: (() => void) | null = null;
   /** Retains a recorded WAV clip when no dictation model is installed yet, so
    * installing Whisper Base from the notice transcribes what was already said. */
   private deferredAudioBase64: string | null = null;
@@ -81,20 +86,33 @@ export class ComposerDictationControl {
     return this.phase === "starting" || this.phase === "recording";
   }
 
+  public dispose(): void {
+    this.isDisposed = true;
+    this.recordingAttemptID += 1;
+    this.stopTimer();
+    this.clearNoticeTimers();
+    this.stopFollowingDownload?.();
+    this.stopFollowingDownload = null;
+    this.deferredAudioBase64 = null;
+    this.removeGlobalListeners?.();
+    this.removeGlobalListeners = null;
+  }
+
   public syncAcceptsInput(acceptsInput: boolean): void {
     this.acceptsInput = acceptsInput;
     if (!acceptsInput && this.isRecordingOrStarting) {
-      void this.cancelRecording();
+      void this.cancelRecording(false);
       return;
     }
     this.renderButton();
   }
 
   /** Cancels an active recording without touching the composer draft. */
-  public async cancelRecording(): Promise<void> {
+  public async cancelRecording(shouldFocusField = true): Promise<void> {
     if (!this.isRecordingOrStarting) {
       return;
     }
+    this.recordingAttemptID += 1;
     this.isPointerHeld = false;
     this.stopTimer();
     this.phase = "idle";
@@ -104,13 +122,17 @@ export class ComposerDictationControl {
     } catch {
       // Host cleanup is best-effort.
     }
-    this.dependencies.field.focus();
+    if (shouldFocusField && !this.isDisposed && this.acceptsInput && this.dependencies.field.isConnected) {
+      this.dependencies.field.focus();
+    }
   }
 
   private async beginRecording(): Promise<void> {
-    if (this.phase !== "idle" || !this.acceptsInput) {
+    if (this.isDisposed || this.phase !== "idle" || !this.acceptsInput) {
       return;
     }
+    const attemptID = ++this.recordingAttemptID;
+    this.cancelDeferredDownload();
     this.clearNotice();
     this.dependencies.onBeforeRecord?.();
     this.phase = "starting";
@@ -120,6 +142,9 @@ export class ComposerDictationControl {
     try {
       startOutcome = await this.dependencies.startDictation();
     } catch (error) {
+      if (this.isDisposed || this.phase !== "starting" || this.recordingAttemptID !== attemptID) {
+        return;
+      }
       this.isPointerHeld = false;
       this.phase = "idle";
       this.renderButton();
@@ -129,7 +154,13 @@ export class ComposerDictationControl {
       return;
     }
 
-    if (this.phase !== "starting") {
+    const currentPhase = this.currentPhase;
+    if (this.isDisposed || currentPhase !== "starting" || this.recordingAttemptID !== attemptID) {
+      // Only stop host capture when idle or torn down so a stale Attempt 1
+      // resolving late never cancels an already-started Attempt 2.
+      if (startOutcome.outcome === "started" && (this.isDisposed || currentPhase === "idle")) {
+        void this.dependencies.cancelDictation().catch(() => undefined);
+      }
       return;
     }
     if (startOutcome.outcome === "permissionDenied") {
@@ -156,9 +187,10 @@ export class ComposerDictationControl {
   }
 
   private async stopAndTranscribe(): Promise<void> {
-    if (this.phase !== "recording") {
+    if (this.isDisposed || this.phase !== "recording") {
       return;
     }
+    const attemptID = this.recordingAttemptID;
     this.isPointerHeld = false;
     this.stopTimer();
     this.phase = "transcribing";
@@ -168,11 +200,18 @@ export class ComposerDictationControl {
     try {
       stopOutcome = await this.dependencies.stopDictation();
     } catch (error) {
+      if (this.isDisposed || this.recordingAttemptID !== attemptID) {
+        return;
+      }
       this.phase = "idle";
       this.renderButton();
       this.showDismissibleNotice(
         error instanceof Error ? error.message : "Could not finish recording audio.",
       );
+      return;
+    }
+
+    if (this.isDisposed || this.recordingAttemptID !== attemptID) {
       return;
     }
 
@@ -183,14 +222,20 @@ export class ComposerDictationControl {
       return;
     }
 
-    await this.transcribeRecordedAudio(stopOutcome.audioBase64);
+    await this.transcribeRecordedAudio(stopOutcome.audioBase64, attemptID);
   }
 
-  private async transcribeRecordedAudio(audioBase64: string): Promise<void> {
+  private async transcribeRecordedAudio(audioBase64: string, attemptID = this.recordingAttemptID): Promise<void> {
+    if (this.isDisposed || this.recordingAttemptID !== attemptID) {
+      return;
+    }
     this.phase = "transcribing";
     this.renderButton();
     try {
       const transcribedText = await this.dependencies.transcribeWavBase64(audioBase64);
+      if (this.isDisposed || this.recordingAttemptID !== attemptID) {
+        return;
+      }
       this.deferredAudioBase64 = null;
       this.phase = "idle";
       this.renderButton();
@@ -201,6 +246,9 @@ export class ComposerDictationControl {
       this.clearNotice();
       this.insertIntoDraft(transcribedText);
     } catch (error) {
+      if (this.isDisposed || this.recordingAttemptID !== attemptID) {
+        return;
+      }
       this.phase = "idle";
       this.renderButton();
       if (error instanceof TranscriptionFetchFailure && error.kind === "no_model") {
@@ -257,6 +305,7 @@ export class ComposerDictationControl {
         : "composer__attachment-notice-action";
     modelsButton.textContent = "Open Models";
     modelsButton.addEventListener("click", () => {
+      this.cancelDeferredDownload();
       this.clearNotice();
       this.dependencies.openModelsPage();
     });
@@ -306,6 +355,10 @@ export class ComposerDictationControl {
       const audioToTranscribe = this.deferredAudioBase64;
       this.deferredAudioBase64 = null;
       this.clearNotice();
+      if (this.phase !== "idle") {
+        // Never clobber an active recording or transcription session.
+        return;
+      }
       if (audioToTranscribe !== null) {
         void this.transcribeRecordedAudio(audioToTranscribe);
       } else {
@@ -357,6 +410,12 @@ export class ComposerDictationControl {
     }
   }
 
+  private cancelDeferredDownload(): void {
+    this.deferredAudioBase64 = null;
+    this.stopFollowingDownload?.();
+    this.stopFollowingDownload = null;
+  }
+
   private makeDismissButton(): HTMLButtonElement {
     const dismissButton = document.createElement("button");
     dismissButton.type = "button";
@@ -364,9 +423,7 @@ export class ComposerDictationControl {
     dismissButton.setAttribute("aria-label", "Dismiss dictation notice");
     dismissButton.textContent = "×";
     dismissButton.addEventListener("click", () => {
-      this.deferredAudioBase64 = null;
-      this.stopFollowingDownload?.();
-      this.stopFollowingDownload = null;
+      this.cancelDeferredDownload();
       this.clearNotice();
     });
     return dismissButton;
@@ -376,7 +433,7 @@ export class ComposerDictationControl {
     this.stopTimer();
     this.timerInterval = setInterval(() => {
       if (this.phase === "recording") {
-        this.renderButton();
+        this.updateElapsedTimerText();
       }
     }, 250);
   }
@@ -385,6 +442,19 @@ export class ComposerDictationControl {
     if (this.timerInterval !== null) {
       clearInterval(this.timerInterval);
       this.timerInterval = null;
+    }
+  }
+
+  private formattedElapsedTime(): string {
+    const elapsedSeconds = Math.max(0, Math.floor((this.now() - this.recordingStartedAtMs) / 1000));
+    const minutes = Math.floor(elapsedSeconds / 60);
+    const seconds = String(elapsedSeconds % 60).padStart(2, "0");
+    return `${minutes}:${seconds}`;
+  }
+
+  private updateElapsedTimerText(): void {
+    if (this.recordingTimerSpan !== null) {
+      this.recordingTimerSpan.textContent = this.formattedElapsedTime();
     }
   }
 
@@ -399,34 +469,46 @@ export class ComposerDictationControl {
     this.dictateButton.setAttribute("aria-pressed", isRecording ? "true" : "false");
 
     if (isRecording) {
-      const elapsedSeconds = Math.max(0, Math.floor((this.now() - this.recordingStartedAtMs) / 1000));
-      const minutes = Math.floor(elapsedSeconds / 60);
-      const seconds = String(elapsedSeconds % 60).padStart(2, "0");
       this.dictateButton.disabled = false;
       this.dictateButton.setAttribute("aria-label", "Stop dictation and transcribe");
       this.dictateButton.title = "Click to finish and transcribe";
-      this.dictateButton.innerHTML = `${ICON_STOP_DOT}<span class="composer__dictate-timer" data-testid="composer-dictate-timer">${minutes}:${seconds}</span>`;
+      if (this.renderedButtonPhase !== "recording" || this.recordingTimerSpan === null) {
+        this.dictateButton.innerHTML = `${ICON_STOP_DOT}<span class="composer__dictate-timer" data-testid="composer-dictate-timer"></span>`;
+        this.recordingTimerSpan = this.dictateButton.querySelector<HTMLSpanElement>(".composer__dictate-timer");
+        this.renderedButtonPhase = "recording";
+      }
+      this.updateElapsedTimerText();
       return;
     }
+    this.recordingTimerSpan = null;
     if (isStarting) {
       this.dictateButton.disabled = true;
       this.dictateButton.setAttribute("aria-label", "Starting microphone");
       this.dictateButton.title = "Starting microphone…";
-      this.dictateButton.innerHTML = ICON_MICROPHONE;
+      if (this.renderedButtonPhase !== "starting") {
+        this.dictateButton.innerHTML = ICON_MICROPHONE;
+        this.renderedButtonPhase = "starting";
+      }
       return;
     }
     if (isTranscribing) {
       this.dictateButton.disabled = true;
       this.dictateButton.setAttribute("aria-label", "Transcribing dictation");
       this.dictateButton.title = "Transcribing…";
-      this.dictateButton.innerHTML = `${ICON_SPINNER}<span class="composer__dictate-status">Transcribing…</span>`;
+      if (this.renderedButtonPhase !== "transcribing") {
+        this.dictateButton.innerHTML = `${ICON_SPINNER}<span class="composer__dictate-status">Transcribing…</span>`;
+        this.renderedButtonPhase = "transcribing";
+      }
       return;
     }
 
     this.dictateButton.disabled = !this.acceptsInput;
     this.dictateButton.setAttribute("aria-label", "Dictate message");
     this.dictateButton.title = "Dictate message (click or hold to talk)";
-    this.dictateButton.innerHTML = ICON_MICROPHONE;
+    if (this.renderedButtonPhase !== "idle") {
+      this.dictateButton.innerHTML = ICON_MICROPHONE;
+      this.renderedButtonPhase = "idle";
+    }
   }
 
   private wireEvents(): void {
@@ -466,17 +548,19 @@ export class ComposerDictationControl {
         void this.stopAndTranscribe();
       }
     };
-    window.addEventListener("pointerup", releaseHeldPointer);
-    window.addEventListener("pointercancel", () => {
+    const onPointerCancel = (): void => {
       this.isPointerHeld = false;
       clearClickSuppressionOnNextTask();
-    });
-    window.addEventListener("blur", () => {
+    };
+    const onWindowBlur = (): void => {
       // A macOS system permission dialog steals window focus; release the hold
       // latch so granting permission leaves recording open in toggle mode.
       this.isPointerHeld = false;
       clearClickSuppressionOnNextTask();
-    });
+    };
+    window.addEventListener("pointerup", releaseHeldPointer);
+    window.addEventListener("pointercancel", onPointerCancel);
+    window.addEventListener("blur", onWindowBlur);
 
     this.dictateButton.addEventListener("click", () => {
       if (this.suppressClickAfterPointerStart) {
@@ -494,17 +578,23 @@ export class ComposerDictationControl {
       void this.cancelRecording();
     });
 
-    document.addEventListener(
-      "keydown",
-      (event) => {
-        if (event.key === "Escape" && this.isRecordingOrStarting) {
-          event.preventDefault();
-          event.stopPropagation();
-          void this.cancelRecording();
-        }
-      },
-      true,
-    );
+    const onDocumentKeyDown = (event: KeyboardEvent): void => {
+      if (!this.dictateButton.isConnected) {
+        return;
+      }
+      if (event.key === "Escape" && this.isRecordingOrStarting) {
+        event.preventDefault();
+        event.stopPropagation();
+        void this.cancelRecording();
+      }
+    };
+    document.addEventListener("keydown", onDocumentKeyDown, true);
+    this.removeGlobalListeners = () => {
+      window.removeEventListener("pointerup", releaseHeldPointer);
+      window.removeEventListener("pointercancel", onPointerCancel);
+      window.removeEventListener("blur", onWindowBlur);
+      document.removeEventListener("keydown", onDocumentKeyDown, true);
+    };
   }
 
   private mountNoticeBar(): {

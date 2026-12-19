@@ -18,6 +18,8 @@ export interface TranscriptFindBarOptions {
   readonly transcriptElement: HTMLElement;
   readonly returnFocusTo?: HTMLElement | null;
   readonly highlightStrategy?: FindHighlightStrategy;
+  /** Flushes any pending rAF transcript render before scanning a newly opened session. */
+  readonly flushTranscriptBeforeSearch?: () => void;
 }
 
 /**
@@ -34,6 +36,7 @@ export class TranscriptFindBar {
   private readonly transcriptElement: HTMLElement;
   private readonly returnFocusTo: HTMLElement | null;
   private readonly highlightStrategy: FindHighlightStrategy;
+  private readonly flushTranscriptBeforeSearch: (() => void) | null;
   private readonly input: HTMLInputElement;
   private readonly countLabel: HTMLElement;
   private readonly prevButton: HTMLButtonElement;
@@ -44,12 +47,14 @@ export class TranscriptFindBar {
   private isOpen = false;
   private lastSessionID: string | null = null;
   private rescanTimer: number | null = null;
+  private removeKeyDownListener: (() => void) | null = null;
 
   public constructor(options: TranscriptFindBarOptions) {
     this.surfaceElement = options.surfaceElement;
     this.transcriptElement = options.transcriptElement;
     this.returnFocusTo = options.returnFocusTo ?? null;
     this.highlightStrategy = options.highlightStrategy ?? "auto";
+    this.flushTranscriptBeforeSearch = options.flushTranscriptBeforeSearch ?? null;
 
     this.element = document.createElement("div");
     this.element.id = "transcript-find-bar";
@@ -147,6 +152,12 @@ export class TranscriptFindBar {
     this.step(-1);
   }
 
+  public dispose(): void {
+    this.cancelPendingRescan();
+    this.removeKeyDownListener?.();
+    this.removeKeyDownListener = null;
+  }
+
   /** Called when the transcript updates (during streaming or session switches)
    * so match counts and highlights stay fresh without stealing scroll or focus. */
   public onTranscriptUpdated(activeSessionID: string | null): void {
@@ -158,6 +169,7 @@ export class TranscriptFindBar {
     if (sessionChanged) {
       this.cancelPendingRescan();
       this.activeIndex = -1;
+      this.flushTranscriptBeforeSearch?.();
       this.runSearch(false);
       return;
     }
@@ -279,8 +291,8 @@ export class TranscriptFindBar {
     this.nextButton.addEventListener("click", () => this.step(1));
     this.closeButton.addEventListener("click", () => this.close());
 
-    document.addEventListener("keydown", (event) => {
-      if (event.defaultPrevented || this.surfaceElement.closest("[inert]") !== null) {
+    const onDocumentKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || !this.surfaceElement.isConnected || this.surfaceElement.closest("[inert]") !== null) {
         return;
       }
       const loweredKey = event.key.toLowerCase();
@@ -298,6 +310,8 @@ export class TranscriptFindBar {
         event.preventDefault();
         this.close();
       }
-    });
+    };
+    document.addEventListener("keydown", onDocumentKeyDown);
+    this.removeKeyDownListener = () => document.removeEventListener("keydown", onDocumentKeyDown);
   }
 }
