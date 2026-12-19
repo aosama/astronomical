@@ -4,7 +4,7 @@
 //! and Slaney-normalized Mel filterbank once at load time. Computing the STFT
 //! as two matrix multiplies (`frames @ cos_basis` and `frames @ sin_basis`)
 //! gives exact float32 parity with PyTorch `torch.stft(..., n_fft=400)` with
-//! zero FFT library dependencies and runs in under a millisecond on MLX.
+//! zero FFT library dependencies.
 
 use std::f64::consts::PI;
 

@@ -139,7 +139,10 @@ fn transcription_response(
             .headers_mut()
             .insert(HeaderName::from_static(LANGUAGE_HEADER), header_value);
     }
-    if let Ok(duration_value) = HeaderValue::from_str(&format!("{:.3}", output.duration_seconds)) {
+    if output.duration_seconds.is_finite()
+        && let Ok(duration_value) =
+            HeaderValue::from_str(&format!("{:.3}", output.duration_seconds))
+    {
         response
             .headers_mut()
             .insert(HeaderName::from_static(DURATION_HEADER), duration_value);
@@ -170,7 +173,7 @@ fn model_resolution_rejection_response(
         TranscriptionModelResolutionError::NoTranscriptionModelInstalled => (
             StatusCode::NOT_FOUND,
             Json(OpenAiErrorResponse::invalid_request(
-                "no speech recognition model is installed; install a dictation model from Models",
+                "no speech recognition model is installed",
                 Some("model"),
                 Some("transcription_model_not_installed"),
             )),
@@ -221,10 +224,12 @@ fn transcription_execution_error_response(
                     reason = %reason,
                     "transcription failed in worker"
                 );
+                // Keep internal worker diagnostics in logs; return a generic safe
+                // HTTP 500 body matching the speech endpoint contract.
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(OpenAiErrorResponse::service_unavailable(
-                        reason,
+                        "the transcription request failed in the local worker",
                         Some("transcription_failed"),
                     )),
                 )

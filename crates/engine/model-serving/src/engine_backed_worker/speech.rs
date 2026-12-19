@@ -81,19 +81,16 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         let LoadedRuntime::Speech(speech_engine) = loaded_runtime else {
             return Ok(());
         };
-        let speech_load_result = speech_engine.load().map_err(|load_failure| {
-            WorkerRuntimeError::InferenceEngineInitializationFailed {
-                reason: format!("speech engine initialization failed: {load_failure}"),
-            }
-        })?;
-        let minimum = speech_engine.minimum_mlx_memory_ceiling_bytes();
-        self.announce_ready_with_memory_sample(
-            speech_load_result.model_id.clone(),
-            speech_model_capabilities(&speech_load_result),
-            minimum,
-            event_writer,
-        )
-        .await
+        let load_outcome = speech_engine.load().map(|speech_load_result| {
+            let minimum = speech_engine.minimum_mlx_memory_ceiling_bytes();
+            (
+                speech_load_result.model_id.clone(),
+                speech_model_capabilities(&speech_load_result),
+                minimum,
+            )
+        });
+        self.announce_helper_readiness("speech", load_outcome, event_writer)
+            .await
     }
 
     /// Accepts a speech command, or reports why it cannot be spoken.
@@ -232,33 +229,6 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             event_writer,
         )
         .await
-    }
-
-    /// Refuses a speech command that arrived while another request runs.
-    pub(crate) async fn refuse_speech_while_busy<WriteTransport>(
-        &mut self,
-        request_id: RequestId,
-        event_writer: &mut ProtocolWriter<WriteTransport>,
-    ) -> Result<(), WorkerRuntimeError>
-    where
-        WriteTransport: AsyncWrite + Unpin,
-    {
-        event_writer
-            .send_event(&WorkerEvent::SpeechFailed {
-                request_id,
-                reason: SpeechFailure::EngineBusy,
-            })
-            .await?;
-        // The busy request never touched the engine, so its finalization
-        // carries no observation of its own.
-        event_writer
-            .send_event(&WorkerEvent::SpeechFinalized {
-                request_id,
-                elapsed_millis: 0,
-                mlx_memory_snapshot: None,
-            })
-            .await?;
-        Ok(())
     }
 
     async fn emit_speech_failure_and_finalization<WriteTransport>(

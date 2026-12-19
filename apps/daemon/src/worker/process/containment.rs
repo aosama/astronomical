@@ -46,6 +46,8 @@ pub(in crate::worker) async fn cancel_active_generation(
             ActiveWorkerRequest::Image(_)
                 | ActiveWorkerRequest::Speech(_)
                 | ActiveWorkerRequest::Decisions(_)
+                | ActiveWorkerRequest::Embeddings(_)
+                | ActiveWorkerRequest::Transcription(_)
         ),
     )
     .await;
@@ -337,8 +339,8 @@ fn publish_observed_memory_facts(
     }
 }
 
-/// The request an image, speech or decisions event belongs to, or `None`
-/// for any other event.
+/// The request an image, speech, decisions, embeddings, or transcription event
+/// belongs to, or `None` for any other event.
 fn stepped_event_request_id(worker_event: &WorkerEvent) -> Option<RequestId> {
     match worker_event {
         WorkerEvent::DecisionTrainingProgress { request_id, .. }
@@ -346,6 +348,9 @@ fn stepped_event_request_id(worker_event: &WorkerEvent) -> Option<RequestId> {
         | WorkerEvent::DecisionsCompleted { request_id, .. }
         | WorkerEvent::DecisionsFailed { request_id, .. }
         | WorkerEvent::DecisionsFinalized { request_id, .. }
+        | WorkerEvent::EmbeddingsCompleted { request_id, .. }
+        | WorkerEvent::EmbeddingsFailed { request_id, .. }
+        | WorkerEvent::EmbeddingsFinalized { request_id, .. }
         | WorkerEvent::ImageGenerationProgress { request_id, .. }
         | WorkerEvent::ImageGenerationCompleted { request_id, .. }
         | WorkerEvent::ImageGenerationFailed { request_id, .. }
@@ -353,14 +358,17 @@ fn stepped_event_request_id(worker_event: &WorkerEvent) -> Option<RequestId> {
         | WorkerEvent::SpeechSegmentSpoken { request_id, .. }
         | WorkerEvent::SpeechCompleted { request_id, .. }
         | WorkerEvent::SpeechFailed { request_id, .. }
-        | WorkerEvent::SpeechFinalized { request_id, .. } => Some(*request_id),
+        | WorkerEvent::SpeechFinalized { request_id, .. }
+        | WorkerEvent::TranscriptionCompleted { request_id, .. }
+        | WorkerEvent::TranscriptionFailed { request_id, .. }
+        | WorkerEvent::TranscriptionFinalized { request_id, .. } => Some(*request_id),
         _ => None,
     }
 }
 
-/// A cancelled image, speech or decisions request's progress and outcome
-/// are drained; its finalization acknowledges the cancel, and its cleanup
-/// snapshot obeys the rules of its kind.
+/// A cancelled helper request's progress and outcome are drained; its
+/// finalization acknowledges the cancel, and its cleanup snapshot obeys the
+/// rules of its kind (image, speech, decisions, embeddings, or transcription).
 ///
 /// A decision training reports progress every couple of seconds, so a
 /// progress event is nearly always in flight when its caller leaves. Until
@@ -387,6 +395,14 @@ fn react_to_stepped_cancellation_event(
             Ok(CancellationEventReaction::Acknowledged)
         }
         WorkerEvent::DecisionsFinalized {
+            mlx_memory_snapshot,
+            ..
+        }
+        | WorkerEvent::EmbeddingsFinalized {
+            mlx_memory_snapshot,
+            ..
+        }
+        | WorkerEvent::TranscriptionFinalized {
             mlx_memory_snapshot,
             ..
         } => {
@@ -436,9 +452,9 @@ fn react_to_cancellation_event(
         HealthEventDispatch::Unhandled(unhandled_event) => *unhandled_event,
     };
     let reaction = if expects_stepped_finalization {
-        // An image, speech or decisions request reports progress and its
-        // outcome before the finalization that acknowledges the cancel; stray
-        // chat events with the same request ID must not acknowledge it early.
+        // An image, speech, decisions, embeddings, or transcription request
+        // emits its outcome before the finalization that acknowledges the
+        // cancel; stray chat events with the same request ID must not acknowledge it early.
         match worker_event {
             stepped_event if stepped_event_request_id(&stepped_event) == Some(request_id) => {
                 react_to_stepped_cancellation_event(health_snapshot, stepped_event)
@@ -572,9 +588,9 @@ pub(in crate::worker) fn fail_active_generation(
     }
 }
 
-/// Tells the caller of a failed embeddings, decisions or speech request that
-/// the worker is gone. Chat and image requests are answered by their own
-/// arms above, so they are left alone here.
+/// Tells the caller of a failed embeddings, decisions, speech, or
+/// transcription request that the worker is gone. Chat and image requests are
+/// answered by their own arms above, so they are left alone here.
 fn fail_active_helper_request(failed_request: ActiveWorkerRequest) {
     if let ActiveWorkerRequest::Embeddings(failed_embeddings) = &failed_request {
         let _send_outcome = failed_embeddings
@@ -586,10 +602,10 @@ fn fail_active_helper_request(failed_request: ActiveWorkerRequest) {
             .result_sender
             .try_send(Err(crate::DecisionsExecutionError::WorkerUnavailable));
     }
-    fail_active_speech_request(&failed_request);
+    fail_active_audio_request(&failed_request);
 }
 
-fn fail_active_speech_request(failed_request: &ActiveWorkerRequest) {
+fn fail_active_audio_request(failed_request: &ActiveWorkerRequest) {
     if let ActiveWorkerRequest::Speech(failed_speech) = failed_request {
         let _send_outcome = failed_speech
             .speech_result_sender

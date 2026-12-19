@@ -11,6 +11,36 @@ use super::support::{ModelFactoryRuntime, WorkerRuntimeError};
 use super::{EngineBackedWorker, LoadedRuntime};
 
 impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
+    /// Loads a speech or transcription engine at startup and announces readiness.
+    pub(super) async fn announce_helper_readiness<WriteTransport>(
+        &mut self,
+        modality_label: &str,
+        load_outcome: Result<
+            (String, ipc_protocol::WorkerModelCapabilities, u64),
+            impl std::fmt::Display,
+        >,
+        event_writer: &mut ipc_protocol::ProtocolWriter<WriteTransport>,
+    ) -> Result<(), WorkerRuntimeError>
+    where
+        WriteTransport: tokio::io::AsyncWrite + Unpin,
+    {
+        let (model_id, capabilities, minimum_mlx_memory_ceiling_bytes) =
+            load_outcome.map_err(|load_failure| {
+                WorkerRuntimeError::InferenceEngineInitializationFailed {
+                    reason: format!(
+                        "{modality_label} engine initialization failed: {load_failure}"
+                    ),
+                }
+            })?;
+        self.announce_ready_with_memory_sample(
+            model_id,
+            capabilities,
+            minimum_mlx_memory_ceiling_bytes,
+            event_writer,
+        )
+        .await
+    }
+
     /// Loads a speech replacement; `load_replacement_runtime` loads every
     /// kind other than the forward-pass ones itself.
     pub(super) fn load_speech_replacement(
@@ -25,10 +55,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             });
         };
         let speech_load_result = speech_engine.load().map_err(|load_failure| {
-            tracing::error!(model_id = ?model_configuration.model_id(), reason = ?load_failure, "speech engine load failed after swap creation");
-            WorkerRuntimeError::ModelSwapFailed {
-                model_load_failure_reason: load_failure.to_string(),
-            }
+            map_helper_swap_load_failure("speech", model_configuration, load_failure)
         })?;
         let minimum = speech_engine.minimum_mlx_memory_ceiling_bytes();
         verified_helper_replacement::<Engines>(
@@ -39,6 +66,22 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             model_configuration,
             "loaded speech model identity does not match the selected model",
         )
+    }
+}
+
+pub(super) fn map_helper_swap_load_failure(
+    modality_label: &str,
+    model_configuration: &WorkerModelConfiguration,
+    load_failure: impl std::fmt::Display + std::fmt::Debug,
+) -> WorkerRuntimeError {
+    tracing::error!(
+        modality = modality_label,
+        model_id = ?model_configuration.model_id(),
+        reason = ?load_failure,
+        "helper engine load failed after swap creation"
+    );
+    WorkerRuntimeError::ModelSwapFailed {
+        model_load_failure_reason: load_failure.to_string(),
     }
 }
 

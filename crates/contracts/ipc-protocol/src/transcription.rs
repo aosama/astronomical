@@ -21,21 +21,22 @@ pub struct TranscriptionCommand {
 }
 
 impl TranscriptionCommand {
-    /// Independently re-validates the request after it crosses the worker trust boundary.
-    pub fn validated_request(&self) -> Result<TranscriptionRequest, TranscriptionFailure> {
+    /// Independently re-validates the request after it crosses the worker trust
+    /// boundary, moving `audio_bytes` without cloning up to 20 MiB of audio.
+    pub fn into_validated_request(self) -> Result<TranscriptionRequest, TranscriptionFailure> {
         if self.model.trim().is_empty() {
             return Err(TranscriptionFailure::invalid_request(
                 "model id must not be empty",
             ));
         }
-        TranscriptionRequest::new(
-            self.audio_bytes.clone(),
-            self.language.clone(),
-            self.prompt.clone(),
+        TranscriptionRequest::new(self.audio_bytes, self.language, self.prompt).map_err(
+            |validation_error| TranscriptionFailure::invalid_request(validation_error.to_string()),
         )
-        .map_err(|validation_error| {
-            TranscriptionFailure::invalid_request(validation_error.to_string())
-        })
+    }
+
+    /// Borrowing variant for tests that inspect a command without consuming it.
+    pub fn validated_request(&self) -> Result<TranscriptionRequest, TranscriptionFailure> {
+        self.clone().into_validated_request()
     }
 }
 

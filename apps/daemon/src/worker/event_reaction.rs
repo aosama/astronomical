@@ -148,6 +148,23 @@ pub(in crate::worker) fn send_image_deadline_exceeded(
     }
 }
 
+/// Tells the caller of a transcription request that it ran past its deadline
+/// before cancellation drops its active slot, so the REST layer answers with
+/// HTTP 408 instead of 503 `worker_unavailable`.
+pub(in crate::worker) fn send_single_shot_deadline_exceeded(
+    active_generation: &Option<ActiveWorkerRequest>,
+) {
+    if let Some(ActiveWorkerRequest::Transcription(active_transcription)) =
+        active_generation.as_ref()
+    {
+        let _send_outcome = active_transcription.result_sender.try_send(Err(
+            crate::TranscriptionExecutionError::WorkerFailure(
+                transcription_contract::TranscriptionFailure::Cancelled,
+            ),
+        ));
+    }
+}
+
 /// Tells the caller of an image or speech request that ran past its bounds;
 /// the cancellation that follows frees the worker.
 pub(in crate::worker) fn send_stepped_deadline_exceeded(

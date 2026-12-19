@@ -265,21 +265,18 @@ where
     ))))
 }
 
-/// Builds an unloaded Whisper speech-recognition engine; MLX initialization
-/// happens inside `load()` on the worker runtime thread.
-fn build_transcription_runtime<Family>(
+/// Builds an unloaded transcription engine via the registered `Family` trait;
+/// MLX initialization happens inside `load()` on the worker runtime thread.
+fn build_transcription_runtime<Family: model_serving::TranscriptionFamily>(
     model_family_factory: &ModelFamilyFactory,
     model_directory_path: PathBuf,
     transcription_configuration: WorkerTranscriptionModelConfiguration,
 ) -> Result<ModelFamilyRuntime, String> {
-    let _family_marker = std::marker::PhantomData::<Family>;
-    Ok(ModelFactoryRuntime::Transcription(Box::new(
-        model_serving::WhisperTranscriptionEngine::new(
-            transcription_configuration.model_id,
-            model_directory_path,
-            model_family_factory.effective_mlx_memory_ceiling_bytes,
-            model_family_factory.mlx_buffer_cache_limit_bytes,
-        ),
+    Ok(ModelFactoryRuntime::Transcription(Family::build_engine(
+        transcription_configuration.model_id,
+        model_directory_path,
+        model_family_factory.effective_mlx_memory_ceiling_bytes,
+        model_family_factory.mlx_buffer_cache_limit_bytes,
     )))
 }
 

@@ -492,3 +492,89 @@ fn should_accept_health_publications_and_reject_unexpected_events_during_recover
         crate::WorkerControlError::WorkerProtocolViolation { .. }
     ));
 }
+
+#[test]
+fn should_drain_transcription_and_embeddings_events_during_cancellation_without_killing_worker() {
+    let finalized_sample = ipc_protocol::WorkerMlxMemorySnapshot {
+        source: ipc_protocol::MlxMemorySnapshotSource::Finalized,
+        active_memory_bytes: 256,
+        peak_memory_bytes: 512,
+        mlx_buffer_cache_bytes: 0,
+        expert_payload_bytes: 0,
+        model_core_payload_bytes: 256,
+        context_state_payload_bytes: 0,
+        memory_ceiling_utilization: None,
+        memory_ledger: None,
+    };
+    let health_snapshot = loading_health_snapshot();
+
+    // TranscriptionCompleted drains; TranscriptionFinalized acknowledges and publishes snapshot.
+    let mid_reaction = react_to_cancellation_event(
+        &health_snapshot,
+        WorkerEvent::TranscriptionCompleted {
+            request_id: RequestId::new(11),
+            text: "cancelled".to_owned(),
+            detected_language: Some("en".to_owned()),
+            duration_seconds: 1.0,
+            elapsed_millis: 40,
+        },
+        RequestId::new(11),
+        true,
+    )
+    .expect("in-flight TranscriptionCompleted must drain cleanly");
+    assert!(matches!(
+        mid_reaction,
+        CancellationEventReaction::KeepDraining
+    ));
+
+    let ack_reaction = react_to_cancellation_event(
+        &health_snapshot,
+        WorkerEvent::TranscriptionFinalized {
+            request_id: RequestId::new(11),
+            elapsed_millis: 40,
+            mlx_memory_snapshot: Some(finalized_sample),
+        },
+        RequestId::new(11),
+        true,
+    )
+    .expect("TranscriptionFinalized must acknowledge cancellation");
+    assert!(matches!(
+        ack_reaction,
+        CancellationEventReaction::Acknowledged
+    ));
+    assert_eq!(
+        health_snapshot
+            .read()
+            .expect("snapshot reads")
+            .latest_mlx_memory_snapshot,
+        Some(finalized_sample)
+    );
+
+    // Pre-existing Embeddings cancellation path also drains and acknowledges cleanly.
+    let emb_mid = react_to_cancellation_event(
+        &health_snapshot,
+        WorkerEvent::EmbeddingsCompleted {
+            request_id: RequestId::new(12),
+            embeddings: vec![vec![0.1, 0.2]],
+            input_token_counts: vec![2],
+            elapsed_millis: 10,
+        },
+        RequestId::new(12),
+        true,
+    )
+    .expect("in-flight EmbeddingsCompleted must drain cleanly");
+    assert!(matches!(emb_mid, CancellationEventReaction::KeepDraining));
+
+    let emb_ack = react_to_cancellation_event(
+        &health_snapshot,
+        WorkerEvent::EmbeddingsFinalized {
+            request_id: RequestId::new(12),
+            elapsed_millis: 10,
+            mlx_memory_snapshot: Some(finalized_sample),
+        },
+        RequestId::new(12),
+        true,
+    )
+    .expect("EmbeddingsFinalized must acknowledge cancellation");
+    assert!(matches!(emb_ack, CancellationEventReaction::Acknowledged));
+}

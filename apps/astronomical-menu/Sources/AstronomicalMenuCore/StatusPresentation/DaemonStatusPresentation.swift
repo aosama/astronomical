@@ -11,6 +11,7 @@ extension DaemonStatusDocument {
   var isActive: Bool {
     activity == "prompt_processing" || activity == "generation_preparation"
       || activity == "generating" || activity == "image_generation" || activity == "speaking"
+      || activity == "transcribing"
   }
 
   // Prompt-processing activity is published as soon as the request starts, before
@@ -54,6 +55,7 @@ extension DaemonStatusDocument {
     }
     if activity == "generation_preparation" { return "Preparing generation…" }
     if activity == "speaking" { return "Reading text aloud" }
+    if activity == "transcribing" { return "Transcribing audio" }
     if isRestoringAstroSsdPromptCache { return "Restoring prompt cache" }
     if isPreparingPrompt { return "Preparing prompt" }
     guard let progress else { return phaseTitle }
@@ -72,6 +74,7 @@ extension DaemonStatusDocument {
     case "prompt_processing" where isPreparingPrompt: return "Preparing prompt"
     case "prompt_processing": return "Prompt processing"
     case "speaking": return "Reading text aloud"
+    case "transcribing": return "Transcribing audio"
     case "image_generation":
       if let progress {
         return progress.imagePhaseTitle

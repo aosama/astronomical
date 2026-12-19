@@ -1,6 +1,7 @@
 //! The requests a worker serves across many loop turns, one step per turn:
-//! a chat generation, an image, or speech. Images and speech share how a
-//! command that arrives mid-request is answered, so that lives here once.
+//! chat generation, image generation, speech, transcription, and decision
+//! training. Helper modalities share how a command that arrives mid-request is
+//! answered, so that lives here once.
 
 use ipc_protocol::{
     ChatGenerationFailureReason, EmbeddingsFailureReason, ImageGenerationFailureReason,
@@ -10,16 +11,22 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::EngineBackedWorker;
 use super::speech::ActiveSpeechGeneration;
-use super::support::{ActiveWorkerRequest, WorkerRuntimeError};
+use super::support::{ActiveTimedRequest, ActiveWorkerRequest, WorkerRuntimeError};
 use super::worker_engines::WorkerEngines;
 use crate::model_generation_processor::ModelGenerationProcessor;
 
-/// What a command that arrived during an image or speech request asks of it.
+/// What a command that arrived during a stepped helper request asks of it.
 pub(crate) enum CommandDuringRequest {
     /// The command was answered; the request goes on.
     Continue,
     /// The caller cancelled this request.
     Cancel,
+}
+
+pub(super) enum SteppedTurnOutcome {
+    Continue,
+    Cancel,
+    Advance,
 }
 
 type ProcessorActiveRequest<Processor> =
@@ -54,6 +61,14 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 self.serve_active_speech_request(active_speech, command_reader, event_writer)
                     .await
             }
+            ActiveWorkerRequest::Transcription(active_transcription) => {
+                self.serve_active_transcription_request(
+                    active_transcription,
+                    command_reader,
+                    event_writer,
+                )
+                .await
+            }
             ActiveWorkerRequest::DecisionTraining(active_training) => {
                 self.serve_active_decision_training(active_training, command_reader, event_writer)
                     .await
@@ -61,7 +76,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         }
     }
 
-    /// Starts an image or a speech request from an idle worker.
+    /// Starts an image, speech, transcription, or decision-training request from an idle worker.
     pub(crate) async fn start_stepped_request<WriteTransport>(
         &mut self,
         stepped_command: WorkerCommand,
@@ -75,20 +90,42 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 .start_image_generation(generation_command, event_writer)
                 .await?
                 .map(ActiveWorkerRequest::Image)),
-            WorkerCommand::GenerateSpeech(speech_command) => Ok(self
-                .start_speech(speech_command, event_writer)
-                .await?
-                .map(ActiveWorkerRequest::Speech)),
+            audio_command @ (WorkerCommand::GenerateSpeech(_)
+            | WorkerCommand::TranscribeAudio(_)) => {
+                self.start_audio_stepped_request(audio_command, event_writer)
+                    .await
+            }
             WorkerCommand::TrainDecisionModel(training_command) => Ok(self
                 .start_decision_training(training_command, event_writer)
                 .await?
                 .map(ActiveWorkerRequest::DecisionTraining)),
-            // The idle dispatch routes only those commands here; anything
+            // The idle dispatch routes only stepped commands here; anything
             // else would vanish without an answer, so it stops the worker.
             _ => Err(WorkerRuntimeError::InferenceEngineGenerationFailed {
-                reason: "a command that is neither an image nor a speech request was routed as one"
+                reason: "a non-stepped command was routed to the stepped request handler"
                     .to_owned(),
             }),
+        }
+    }
+
+    async fn start_audio_stepped_request<WriteTransport>(
+        &mut self,
+        audio_command: WorkerCommand,
+        event_writer: &mut ProtocolWriter<WriteTransport>,
+    ) -> Result<Option<ProcessorActiveRequest<Engines::Processor>>, WorkerRuntimeError>
+    where
+        WriteTransport: AsyncWrite + Unpin,
+    {
+        match audio_command {
+            WorkerCommand::GenerateSpeech(speech_command) => Ok(self
+                .start_speech(speech_command, event_writer)
+                .await?
+                .map(ActiveWorkerRequest::Speech)),
+            WorkerCommand::TranscribeAudio(transcription_command) => Ok(self
+                .start_transcription(transcription_command, event_writer)
+                .await?
+                .map(ActiveWorkerRequest::Transcription)),
+            _ => Ok(None),
         }
     }
 
@@ -105,37 +142,96 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         ReadTransport: AsyncRead + Unpin,
         WriteTransport: AsyncWrite + Unpin,
     {
+        match self
+            .poll_stepped_turn(active_speech.request_id, command_reader, event_writer)
+            .await?
+        {
+            SteppedTurnOutcome::Continue => Ok(Some(ActiveWorkerRequest::Speech(active_speech))),
+            SteppedTurnOutcome::Cancel => {
+                self.cancel_speech(active_speech, event_writer).await?;
+                Ok(None)
+            }
+            SteppedTurnOutcome::Advance => Ok(self
+                .advance_speech(active_speech, event_writer)
+                .await?
+                .map(ActiveWorkerRequest::Speech)),
+        }
+    }
+
+    /// Transcribes one 30-second audio window per otherwise idle loop turn so
+    /// cancellation, memory-limit updates, and busy refusals are answered
+    /// between chunks instead of blocking on long multi-minute recordings.
+    async fn serve_active_transcription_request<ReadTransport, WriteTransport>(
+        &mut self,
+        active_transcription: ActiveTimedRequest,
+        command_reader: &mut ProtocolReader<ReadTransport>,
+        event_writer: &mut ProtocolWriter<WriteTransport>,
+    ) -> Result<Option<ProcessorActiveRequest<Engines::Processor>>, WorkerRuntimeError>
+    where
+        ReadTransport: AsyncRead + Unpin,
+        WriteTransport: AsyncWrite + Unpin,
+    {
+        match self
+            .poll_stepped_turn(
+                active_transcription.request_id,
+                command_reader,
+                event_writer,
+            )
+            .await?
+        {
+            SteppedTurnOutcome::Continue => Ok(Some(ActiveWorkerRequest::Transcription(
+                active_transcription,
+            ))),
+            SteppedTurnOutcome::Cancel => {
+                self.cancel_transcription(active_transcription, event_writer)
+                    .await?;
+                Ok(None)
+            }
+            SteppedTurnOutcome::Advance => Ok(self
+                .advance_transcription(active_transcription, event_writer)
+                .await?
+                .map(ActiveWorkerRequest::Transcription)),
+        }
+    }
+
+    pub(super) async fn poll_stepped_turn<ReadTransport, WriteTransport>(
+        &mut self,
+        active_request_id: RequestId,
+        command_reader: &mut ProtocolReader<ReadTransport>,
+        event_writer: &mut ProtocolWriter<WriteTransport>,
+    ) -> Result<SteppedTurnOutcome, WorkerRuntimeError>
+    where
+        ReadTransport: AsyncRead + Unpin,
+        WriteTransport: AsyncWrite + Unpin,
+    {
         tokio::select! {
             biased;
             next_command = command_reader.next_command() => {
                 let command_during_request = match next_command? {
                     Some(worker_command) => {
-                        self.answer_command_during_request(worker_command, active_speech.request_id, event_writer).await?
+                        self.answer_command_during_request(
+                            worker_command,
+                            active_request_id,
+                            event_writer,
+                        )
+                        .await?
                     }
-                    // The daemon closed the channel; nobody is left to hear the audio.
+                    // The daemon closed the channel; nobody is left to receive the result.
                     None => CommandDuringRequest::Cancel,
                 };
-                match command_during_request {
-                    CommandDuringRequest::Continue => Ok(Some(ActiveWorkerRequest::Speech(active_speech))),
-                    CommandDuringRequest::Cancel => {
-                        self.cancel_speech(active_speech, event_writer).await?;
-                        Ok(None)
-                    }
-                }
+                Ok(match command_during_request {
+                    CommandDuringRequest::Continue => SteppedTurnOutcome::Continue,
+                    CommandDuringRequest::Cancel => SteppedTurnOutcome::Cancel,
+                })
             }
-            () = tokio::task::yield_now() => {
-                Ok(self
-                    .advance_speech(active_speech, event_writer)
-                    .await?
-                    .map(ActiveWorkerRequest::Speech))
-            }
+            () = tokio::task::yield_now() => Ok(SteppedTurnOutcome::Advance),
         }
     }
 
-    /// Answers a command that arrived while an image, speech or training
-    /// request runs: another request is refused as busy, a memory limit is
-    /// taken at once by the loaded engine, and a cancel for this request is
-    /// handed back to the caller.
+    /// Answers a command that arrived while an image, speech, transcription, or
+    /// training request runs: another request is refused as busy, a memory
+    /// limit is taken at once by the loaded engine, and a cancel for this
+    /// request is handed back to the caller.
     pub(crate) async fn answer_command_during_request<WriteTransport>(
         &mut self,
         worker_command: WorkerCommand,
@@ -179,8 +275,8 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         Ok(CommandDuringRequest::Continue)
     }
 
-    /// Refuses an image, embeddings, decisions or speech request because
-    /// another request is running. Any other command needs no answer.
+    /// Refuses an image, embeddings, decisions, speech, or transcription
+    /// request because another request is running. Any other command needs no answer.
     pub(crate) async fn refuse_request_while_busy<WriteTransport>(
         &mut self,
         busy_command: WorkerCommand,
@@ -200,48 +296,95 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 .await
             }
             WorkerCommand::GenerateEmbeddings(embeddings_command) => {
-                refuse_embeddings_while_busy(embeddings_command.request_id, event_writer).await
+                send_busy_refusal_events(
+                    WorkerEvent::EmbeddingsFailed {
+                        request_id: embeddings_command.request_id,
+                        reason: EmbeddingsFailureReason::EngineBusy,
+                    },
+                    WorkerEvent::EmbeddingsFinalized {
+                        request_id: embeddings_command.request_id,
+                        elapsed_millis: 0,
+                        mlx_memory_snapshot: None,
+                    },
+                    event_writer,
+                )
+                .await
             }
             WorkerCommand::GenerateDecisions(decisions_command) => {
-                self.refuse_decisions_while_busy(decisions_command.request_id, event_writer)
+                refuse_decisions_command_while_busy(decisions_command.request_id, event_writer)
                     .await
             }
             WorkerCommand::TrainDecisionModel(training_command) => {
-                self.refuse_decisions_while_busy(training_command.request_id, event_writer)
-                    .await
+                refuse_decisions_command_while_busy(training_command.request_id, event_writer).await
             }
             WorkerCommand::GenerateSpeech(speech_command) => {
-                self.refuse_speech_while_busy(speech_command.request_id, event_writer)
-                    .await
+                send_busy_refusal_events(
+                    WorkerEvent::SpeechFailed {
+                        request_id: speech_command.request_id,
+                        reason: speech_contract::SpeechFailure::EngineBusy,
+                    },
+                    WorkerEvent::SpeechFinalized {
+                        request_id: speech_command.request_id,
+                        elapsed_millis: 0,
+                        mlx_memory_snapshot: None,
+                    },
+                    event_writer,
+                )
+                .await
             }
             WorkerCommand::TranscribeAudio(transcription_command) => {
-                self.refuse_transcription_while_busy(transcription_command.request_id, event_writer)
-                    .await
+                send_busy_refusal_events(
+                    WorkerEvent::TranscriptionFailed {
+                        request_id: transcription_command.request_id,
+                        reason: transcription_contract::TranscriptionFailure::EngineBusy,
+                    },
+                    WorkerEvent::TranscriptionFinalized {
+                        request_id: transcription_command.request_id,
+                        elapsed_millis: 0,
+                        mlx_memory_snapshot: None,
+                    },
+                    event_writer,
+                )
+                .await
             }
             _ => Ok(()),
         }
     }
 }
 
-async fn refuse_embeddings_while_busy<WriteTransport>(
+async fn refuse_decisions_command_while_busy<WriteTransport>(
     request_id: RequestId,
     event_writer: &mut ProtocolWriter<WriteTransport>,
 ) -> Result<(), WorkerRuntimeError>
 where
     WriteTransport: AsyncWrite + Unpin,
 {
-    event_writer
-        .send_event(&WorkerEvent::EmbeddingsFailed {
+    send_busy_refusal_events(
+        WorkerEvent::DecisionsFailed {
             request_id,
-            reason: EmbeddingsFailureReason::EngineBusy,
-        })
-        .await?;
-    event_writer
-        .send_event(&WorkerEvent::EmbeddingsFinalized {
+            reason: decision_contract::DecisionFailure::EngineBusy,
+        },
+        WorkerEvent::DecisionsFinalized {
             request_id,
             elapsed_millis: 0,
             mlx_memory_snapshot: None,
-        })
-        .await?;
+        },
+        event_writer,
+    )
+    .await
+}
+
+/// Sends a paired failure + finalization event for a busy helper refusal
+/// without touching or stealing telemetry from the active request's engine.
+async fn send_busy_refusal_events<WriteTransport>(
+    failed_event: WorkerEvent,
+    finalized_event: WorkerEvent,
+    event_writer: &mut ProtocolWriter<WriteTransport>,
+) -> Result<(), WorkerRuntimeError>
+where
+    WriteTransport: AsyncWrite + Unpin,
+{
+    event_writer.send_event(&failed_event).await?;
+    event_writer.send_event(&finalized_event).await?;
     Ok(())
 }

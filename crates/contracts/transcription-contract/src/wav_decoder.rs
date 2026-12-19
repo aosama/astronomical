@@ -15,9 +15,22 @@ const MINIMUM_FMT_CHUNK_BYTES: usize = 16;
 const WAV_FORMAT_PCM: u16 = 1;
 const WAV_FORMAT_IEEE_FLOAT: u16 = 3;
 const WAV_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
+const MINIMUM_EXTENSIBLE_FMT_CHUNK_BYTES: usize = 40;
+const MINIMUM_EXTENSIBLE_CB_SIZE: u16 = 22;
 const EXTENSIBLE_SUBFORMAT_OFFSET: usize = 24;
-/// Reject pathological sample rates so resampling cannot allocate unbounded memory.
+/// Standard Microsoft `KSDATAFORMAT_SUBTYPE_*` GUID tail (bytes 2..16 of the 16-byte GUID).
+const EXTENSIBLE_KSDATAFORMAT_GUID_TAIL: [u8; 14] = [
+    0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
+];
+/// Reject pathological sample rates so resampling cannot allocate unbounded
+/// memory when upsampling or downsampling.
+const MINIMUM_SAMPLE_RATE_HERTZ: u32 = 4_000;
 const MAXIMUM_SAMPLE_RATE_HERTZ: u32 = 384_000;
+/// Cap direct resampler output at 1 hour of 16 kHz audio (~230 MB f32) as a
+/// defense-in-depth guard against extreme upsampling ratios.
+const MAXIMUM_RESAMPLED_SAMPLES: usize = 16_000 * 3_600;
+const RESAMPLER_KERNEL_HALF_WIDTH: usize = 12;
+const RESAMPLER_KERNEL_LUT_STEPS: usize = 4_096;
 
 /// Mono floating-point audio decoded from a WAV container, before resampling.
 #[derive(Clone, Debug, PartialEq)]
@@ -50,6 +63,13 @@ pub enum WavDecodingError {
     InvalidAudioGeometry {
         channel_count: u16,
         sample_rate_hertz: u32,
+    },
+    #[error(
+        "WAV file has inconsistent block alignment ({block_align} bytes; expected {expected_block_align} bytes)"
+    )]
+    InvalidBlockAlign {
+        block_align: u16,
+        expected_block_align: u16,
     },
     #[error("WAV file contains no audio samples")]
     EmptyAudioData,
@@ -94,7 +114,7 @@ pub fn decode_wav_to_mono_f32(wav_bytes: &[u8]) -> Result<DecodedMonoAudio, WavD
     let mut parsed_format: Option<WavFormatHeader> = None;
     let mut data_payload: Option<&[u8]> = None;
     let mut cursor = RIFF_HEADER_BYTES;
-    while cursor + CHUNK_HEADER_BYTES <= wav_bytes.len() {
+    while wav_bytes.len().saturating_sub(cursor) >= CHUNK_HEADER_BYTES {
         let chunk_id = &wav_bytes[cursor..cursor + 4];
         let chunk_size = read_u32_le(wav_bytes, cursor + 4) as usize;
         let payload_start = cursor + CHUNK_HEADER_BYTES;
@@ -130,21 +150,18 @@ fn parse_format_chunk(chunk_payload: &[u8]) -> Result<WavFormatHeader, WavDecodi
     let raw_format_tag = read_u16_le(chunk_payload, 0);
     let channel_count = read_u16_le(chunk_payload, 2);
     let sample_rate_hertz = read_u32_le(chunk_payload, 4);
+    let block_align = read_u16_le(chunk_payload, 12);
     let bits_per_sample = read_u16_le(chunk_payload, 14);
-    if channel_count == 0 || sample_rate_hertz == 0 || sample_rate_hertz > MAXIMUM_SAMPLE_RATE_HERTZ
+    if channel_count == 0
+        || !(MINIMUM_SAMPLE_RATE_HERTZ..=MAXIMUM_SAMPLE_RATE_HERTZ).contains(&sample_rate_hertz)
     {
         return Err(WavDecodingError::InvalidAudioGeometry {
             channel_count,
             sample_rate_hertz,
         });
     }
-    let effective_format_tag = if raw_format_tag == WAV_FORMAT_EXTENSIBLE
-        && chunk_payload.len() >= EXTENSIBLE_SUBFORMAT_OFFSET + 2
-    {
-        read_u16_le(chunk_payload, EXTENSIBLE_SUBFORMAT_OFFSET)
-    } else {
-        raw_format_tag
-    };
+    let effective_format_tag =
+        resolve_effective_format_tag(chunk_payload, raw_format_tag, bits_per_sample)?;
     let sample_encoding = match (effective_format_tag, bits_per_sample) {
         (WAV_FORMAT_PCM, 8) => SampleEncoding::PcmU8,
         (WAV_FORMAT_PCM, 16) => SampleEncoding::PcmI16,
@@ -158,11 +175,52 @@ fn parse_format_chunk(chunk_payload: &[u8]) -> Result<WavFormatHeader, WavDecodi
             });
         }
     };
+    let expected_block_align = channel_count
+        .checked_mul(sample_encoding.bytes_per_sample() as u16)
+        .ok_or(WavDecodingError::InvalidAudioGeometry {
+            channel_count,
+            sample_rate_hertz,
+        })?;
+    if block_align != expected_block_align {
+        return Err(WavDecodingError::InvalidBlockAlign {
+            block_align,
+            expected_block_align,
+        });
+    }
     Ok(WavFormatHeader {
         sample_encoding,
         channel_count,
         sample_rate_hertz,
     })
+}
+
+fn resolve_effective_format_tag(
+    chunk_payload: &[u8],
+    raw_format_tag: u16,
+    bits_per_sample: u16,
+) -> Result<u16, WavDecodingError> {
+    if raw_format_tag != WAV_FORMAT_EXTENSIBLE {
+        return Ok(raw_format_tag);
+    }
+    if chunk_payload.len() < MINIMUM_EXTENSIBLE_FMT_CHUNK_BYTES {
+        return Err(WavDecodingError::TruncatedFormatChunk);
+    }
+    let extension_size = read_u16_le(chunk_payload, 16);
+    if extension_size < MINIMUM_EXTENSIBLE_CB_SIZE {
+        return Err(WavDecodingError::TruncatedFormatChunk);
+    }
+    // Verify the remaining 14 bytes of the 16-byte SubFormat GUID match the
+    // standard KSDATAFORMAT_SUBTYPE_* template so non-PCM/non-float custom
+    // GUIDs sharing the first two bytes are rejected.
+    let guid_tail =
+        &chunk_payload[EXTENSIBLE_SUBFORMAT_OFFSET + 2..MINIMUM_EXTENSIBLE_FMT_CHUNK_BYTES];
+    if guid_tail != EXTENSIBLE_KSDATAFORMAT_GUID_TAIL {
+        return Err(WavDecodingError::UnsupportedSampleFormat {
+            format_tag: raw_format_tag,
+            bits_per_sample,
+        });
+    }
+    Ok(read_u16_le(chunk_payload, EXTENSIBLE_SUBFORMAT_OFFSET))
 }
 
 fn decode_interleaved_to_mono(
@@ -210,79 +268,145 @@ fn decode_single_sample(sample_bytes: &[u8], encoding: SampleEncoding) -> f32 {
             (extended as f32) / 8_388_608.0
         }
         SampleEncoding::PcmI32 => {
-            let value = i32::from_le_bytes([
+            let raw_sample = i32::from_le_bytes([
                 sample_bytes[0],
                 sample_bytes[1],
                 sample_bytes[2],
                 sample_bytes[3],
             ]);
-            (value as f32) / 2_147_483_648.0
+            (raw_sample as f32) / 2_147_483_648.0
         }
         SampleEncoding::Float32 => {
-            let value = f32::from_le_bytes([
+            let raw_sample = f32::from_le_bytes([
                 sample_bytes[0],
                 sample_bytes[1],
                 sample_bytes[2],
                 sample_bytes[3],
             ]);
-            if value.is_finite() { value } else { 0.0 }
+            if raw_sample.is_finite() {
+                raw_sample
+            } else {
+                0.0
+            }
         }
     }
 }
 
-/// Resamples mono audio to Whisper's 16 kHz rate. Uses a Hann-windowed sinc
-/// filter when downsampling so high frequencies do not alias into speech bands.
+/// Resamples mono audio to Whisper's 16 kHz rate.
 #[must_use]
 pub fn resample_mono_to_16khz(samples: &[f32], source_sample_rate_hertz: u32) -> Vec<f32> {
-    if samples.is_empty() || source_sample_rate_hertz == 0 {
+    resample_mono_audio(
+        samples,
+        source_sample_rate_hertz,
+        WHISPER_TARGET_SAMPLE_RATE_HERTZ,
+    )
+}
+
+/// Resamples mono audio from `source_sample_rate_hertz` to
+/// `target_sample_rate_hertz` using a Hann-windowed sinc filter so high
+/// frequencies do not alias into lower speech bands when downsampling.
+#[must_use]
+pub fn resample_mono_audio(
+    samples: &[f32],
+    source_sample_rate_hertz: u32,
+    target_sample_rate_hertz: u32,
+) -> Vec<f32> {
+    if samples.is_empty() || source_sample_rate_hertz == 0 || target_sample_rate_hertz == 0 {
         return Vec::new();
     }
-    if source_sample_rate_hertz == WHISPER_TARGET_SAMPLE_RATE_HERTZ {
+    if source_sample_rate_hertz == target_sample_rate_hertz {
         return samples.to_vec();
     }
-    let rate_ratio =
-        f64::from(WHISPER_TARGET_SAMPLE_RATE_HERTZ) / f64::from(source_sample_rate_hertz);
-    let output_length = ((samples.len() as f64) * rate_ratio).round().max(1.0) as usize;
+    let kernel_lut = resampler_kernel_lut();
+    let rate_ratio = f64::from(target_sample_rate_hertz) / f64::from(source_sample_rate_hertz);
+    let output_length = (((samples.len() as f64) * rate_ratio).round().max(1.0) as usize)
+        .min(MAXIMUM_RESAMPLED_SAMPLES);
     let cutoff = rate_ratio.min(1.0);
-    // 12-tap half-width gives >50 dB stopband attenuation while running in <2 ms
-    // for a 30-second 48 kHz recording.
-    const KERNEL_HALF_WIDTH: i64 = 12;
-    let support_radius = (KERNEL_HALF_WIDTH as f64) / cutoff;
+    let support_radius = (RESAMPLER_KERNEL_HALF_WIDTH as f64) / cutoff;
+    let inverse_support_radius = 1.0 / support_radius;
     let mut resampled = Vec::with_capacity(output_length);
     for output_index in 0..output_length {
         let source_position = (output_index as f64) / rate_ratio;
-        let first_tap = (source_position - support_radius).ceil() as i64;
-        let last_tap = (source_position + support_radius).floor() as i64;
-        let mut weighted_sum = 0.0f64;
-        let mut weight_total = 0.0f64;
-        for tap_index in first_tap..=last_tap {
-            if tap_index < 0 || tap_index >= samples.len() as i64 {
-                continue;
-            }
-            let distance = source_position - (tap_index as f64);
-            let window_phase = distance / support_radius;
-            if window_phase.abs() >= 1.0 {
-                continue;
-            }
-            let hann = 0.5 * (1.0 + (std::f64::consts::PI * window_phase).cos());
-            let sinc_argument = std::f64::consts::PI * distance * cutoff;
+        let sample_value = evaluate_resampler_taps(
+            samples,
+            source_position,
+            support_radius,
+            inverse_support_radius,
+            kernel_lut,
+        );
+        resampled.push(sample_value.clamp(-1.0, 1.0));
+    }
+    resampled
+}
+
+/// Evaluates the Hann-windowed sinc convolution at `source_position` using the
+/// precomputed kernel LUT so resampling avoids millions of inner-loop `sin`/`cos`
+/// calls on multi-minute recordings.
+fn evaluate_resampler_taps(
+    samples: &[f32],
+    source_position: f64,
+    support_radius: f64,
+    inverse_support_radius: f64,
+    kernel_lut: &[f32; RESAMPLER_KERNEL_LUT_STEPS + 1],
+) -> f32 {
+    let first_tap = ((source_position - support_radius).ceil() as i64).max(0) as usize;
+    let last_tap =
+        ((source_position + support_radius).floor() as i64).min((samples.len() as i64) - 1);
+    if last_tap < first_tap as i64 {
+        return 0.0;
+    }
+    let lut_scale = RESAMPLER_KERNEL_LUT_STEPS as f64;
+    let mut weighted_sum = 0.0f64;
+    let mut weight_total = 0.0f64;
+    for (tap_index, &sample) in samples
+        .iter()
+        .enumerate()
+        .take((last_tap as usize) + 1)
+        .skip(first_tap)
+    {
+        let normalized_distance =
+            (source_position - (tap_index as f64)).abs() * inverse_support_radius;
+        if normalized_distance >= 1.0 {
+            continue;
+        }
+        let scaled_position = normalized_distance * lut_scale;
+        let lut_index = (scaled_position as usize).min(RESAMPLER_KERNEL_LUT_STEPS - 1);
+        let fraction = scaled_position - (lut_index as f64);
+        let lower_weight = f64::from(kernel_lut[lut_index]);
+        let upper_weight = f64::from(kernel_lut[lut_index + 1]);
+        let tap_weight = lower_weight + (upper_weight - lower_weight) * fraction;
+        weighted_sum += f64::from(sample) * tap_weight;
+        weight_total += tap_weight;
+    }
+    if weight_total > 0.0 {
+        (weighted_sum / weight_total) as f32
+    } else {
+        0.0
+    }
+}
+
+/// Precomputed symmetric Hann-windowed sinc kernel over `u in [0.0, 1.0]` where
+/// `u = |distance| / support_radius`. Because `distance * cutoff` simplifies to
+/// `u * RESAMPLER_KERNEL_HALF_WIDTH`, one table serves every sample-rate ratio.
+fn resampler_kernel_lut() -> &'static [f32; RESAMPLER_KERNEL_LUT_STEPS + 1] {
+    static KERNEL_LUT: std::sync::OnceLock<[f32; RESAMPLER_KERNEL_LUT_STEPS + 1]> =
+        std::sync::OnceLock::new();
+    KERNEL_LUT.get_or_init(|| {
+        let mut table = [0.0f32; RESAMPLER_KERNEL_LUT_STEPS + 1];
+        for (step_index, entry) in table.iter_mut().enumerate() {
+            let normalized_distance = (step_index as f64) / (RESAMPLER_KERNEL_LUT_STEPS as f64);
+            let hann = 0.5 * (1.0 + (std::f64::consts::PI * normalized_distance).cos());
+            let sinc_argument =
+                std::f64::consts::PI * normalized_distance * (RESAMPLER_KERNEL_HALF_WIDTH as f64);
             let sinc = if sinc_argument.abs() < 1e-12 {
                 1.0
             } else {
                 sinc_argument.sin() / sinc_argument
             };
-            let tap_weight = hann * sinc;
-            weighted_sum += f64::from(samples[tap_index as usize]) * tap_weight;
-            weight_total += tap_weight;
+            *entry = (hann * sinc) as f32;
         }
-        let sample_value = if weight_total > 0.0 {
-            (weighted_sum / weight_total) as f32
-        } else {
-            0.0
-        };
-        resampled.push(sample_value.clamp(-1.0, 1.0));
-    }
-    resampled
+        table
+    })
 }
 
 fn read_u16_le(bytes: &[u8], offset: usize) -> u16 {

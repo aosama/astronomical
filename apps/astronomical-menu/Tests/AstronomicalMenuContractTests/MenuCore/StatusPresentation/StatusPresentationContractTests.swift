@@ -299,6 +299,20 @@ final class StatusPresentationContractTests: XCTestCase {
     XCTAssertEqual(statusDocument.flightTitle, "Reading text aloud")
   }
 
+  func test_should_present_transcription_as_active_model_work() throws {
+    let statusDocument = try JSONDecoder().decode(
+      DaemonStatusDocument.self,
+      from: Data(
+        #"{"status":"ready","activity":"transcribing","ready_model_id":"fictional/whisper-model"}"#.utf8
+      )
+    )
+
+    XCTAssertTrue(statusDocument.isActive)
+    XCTAssertEqual(statusDocument.menuBarActivityTitle, "Transcribing…")
+    XCTAssertEqual(statusDocument.phaseTitle, "Transcribing audio")
+    XCTAssertEqual(statusDocument.flightTitle, "Transcribing audio")
+  }
+
   func test_should_keep_post_denoising_image_work_active_without_claiming_completion() throws {
     let statusDocument = try JSONDecoder().decode(
       DaemonStatusDocument.self,

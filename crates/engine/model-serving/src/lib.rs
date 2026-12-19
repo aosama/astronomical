@@ -102,7 +102,6 @@ pub use engine_backed_worker::{
 };
 
 #[cfg(feature = "direct-mlx")]
-#[cfg(feature = "direct-mlx")]
 pub use kokoro::{KokoroSpeechEngine, KokoroSpeechFamily, KokoroSpeechTrace, KokoroSpeechTracing};
 
 #[cfg(feature = "direct-mlx")]
@@ -122,7 +121,7 @@ pub use speech_engine::{
 };
 pub use transcription_engine::{
     TranscriptionEngine, TranscriptionEngineLoadResult, TranscriptionEngineOutput,
-    TranscriptionUnavailableEngine,
+    TranscriptionEngineStep, TranscriptionFamily, TranscriptionUnavailableEngine,
 };
 
 // Restored public surface: these items are the API the crate's own integration

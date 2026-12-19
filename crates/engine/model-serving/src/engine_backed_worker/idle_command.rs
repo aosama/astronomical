@@ -28,13 +28,13 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 }),
             stepped_command @ (WorkerCommand::GenerateImage(_)
             | WorkerCommand::GenerateSpeech(_)
+            | WorkerCommand::TranscribeAudio(_)
             | WorkerCommand::TrainDecisionModel(_)) => {
                 self.start_stepped_request(stepped_command, event_writer)
                     .await
             }
             single_shot_command @ (WorkerCommand::GenerateEmbeddings(_)
-            | WorkerCommand::GenerateDecisions(_)
-            | WorkerCommand::TranscribeAudio(_)) => {
+            | WorkerCommand::GenerateDecisions(_)) => {
                 self.start_single_shot_request(single_shot_command, event_writer)
                     .await?;
                 Ok(None)

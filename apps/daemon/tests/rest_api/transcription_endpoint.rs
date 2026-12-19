@@ -322,3 +322,67 @@ async fn should_map_worker_invalid_request_failure_to_bad_request() {
     let error_document = response_json(response).await;
     assert_eq!(error_document["error"]["code"], "invalid_request");
 }
+
+// Positive: `GET /v1/models` advertises a ready Whisper worker even when
+// `discovered_models` is empty (regression guard against `..` destructuring bug).
+#[tokio::test]
+async fn should_advertise_ready_transcription_worker_on_v1_models_without_discovered_models() {
+    let mut executor = ScriptedExecutor::ready(Vec::new());
+    executor.health_snapshot.ready_model_id = Some(WHISPER_BASE_ID.to_owned());
+    executor.health_snapshot.ready_model_capabilities =
+        Some(ipc_protocol::WorkerModelCapabilities::transcription(
+            ipc_protocol::WorkerTranscriptionCapabilities {
+                is_multilingual: true,
+            },
+        ));
+    let application =
+        astronomical_daemon::build_application_with_discovered_models(executor, Vec::new());
+
+    let response = application
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/v1/models")
+                .body(Body::empty())
+                .expect("models request should build"),
+        )
+        .await
+        .expect("application should answer");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let models_document = response_json(response).await;
+    assert_eq!(models_document["data"][0]["id"], WHISPER_BASE_ID);
+    assert_eq!(
+        models_document["data"][0]["supported_endpoints"],
+        serde_json::json!(["/v1/audio/transcriptions"])
+    );
+}
+
+// Negative: worker `FatalExecution` returns a generic safe HTTP 500 body and
+// never leaks raw internal paths or runtime diagnostics to the client.
+#[tokio::test]
+async fn should_return_generic_safe_error_on_worker_fatal_transcription_failure() {
+    let mut executor = ScriptedExecutor::ready(Vec::new());
+    executor.transcription_outcome = Err(TranscriptionExecutionError::WorkerFailure(
+        TranscriptionFailure::fatal_execution("/private/local/path/model.safetensors: EACCES"),
+    ));
+    let application = astronomical_daemon::build_application_with_discovered_models(
+        executor,
+        vec![transcription_model(WHISPER_BASE_ID)],
+    );
+    let request_body = build_multipart_body(&[], Some(&minimal_wav_bytes()));
+
+    let response = application
+        .oneshot(multipart_transcription_request(request_body))
+        .await
+        .expect("application should answer");
+
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let error_document = response_json(response).await;
+    assert_eq!(error_document["error"]["code"], "transcription_failed");
+    let message = error_document["error"]["message"]
+        .as_str()
+        .expect("error message should be text");
+    assert!(!message.contains("/private/local/path"));
+    assert!(!message.contains("EACCES"));
+}

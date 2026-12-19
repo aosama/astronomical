@@ -345,6 +345,25 @@ impl<Output, Failure, ExecutionError> ActiveSingleShotGeneration<Output, Failure
         >,
     ) -> Self {
         let execution_deadline = admitted_request.single_shot_execution_deadline();
+        Self::from_admitted_with_deadline(admitted_request, execution_deadline)
+    }
+
+    pub(in crate::worker) fn from_admitted_with_timeout(
+        admitted_request: crate::worker::request_kind_admission::AdmittedRequest<
+            Result<Output, ExecutionError>,
+        >,
+        execution_timeout: Duration,
+    ) -> Self {
+        let execution_deadline = admitted_request.execution_started_at + execution_timeout;
+        Self::from_admitted_with_deadline(admitted_request, execution_deadline)
+    }
+
+    fn from_admitted_with_deadline(
+        admitted_request: crate::worker::request_kind_admission::AdmittedRequest<
+            Result<Output, ExecutionError>,
+        >,
+        execution_deadline: Instant,
+    ) -> Self {
         Self {
             _active_generation_permit: admitted_request.active_generation_permit,
             request_id: admitted_request.request_id,
