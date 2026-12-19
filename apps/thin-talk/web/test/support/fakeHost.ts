@@ -47,8 +47,13 @@ export class FakeSessionHost {
   /** Every file the page asked the host to save, as it sent it. */
   public readonly receivedExports: Record<string, unknown>[] = [];
   /** The file the person picks in the handover panel, and what `read`
-   * finds there; null is a cancelled panel. */
-  public handedOverFile: { path: string; text: string } | null = null;
+   * finds there (text, or a picture's bytes); null is a cancelled panel. */
+  public handedOverFile: { path: string; text: string; imageBase64?: string; imageMimeType?: string } | null = null;
+  /** What `extractDocumentText` answers for an attached PDF or Word file. */
+  public extractedDocumentAnswer: Record<string, string> = { outcome: "done", text: "Extracted document words." };
+  /** The `outcome` the fake gives a work-folder `write`: a sandboxed build
+   * has no work folder and answers `unavailable`. */
+  public workFolderWriteOutcome = "unavailable";
 
   public constructor(
     private readonly resolveCall: (callId: string, payload: unknown) => void,
@@ -142,6 +147,8 @@ export class FakeSessionHost {
         return this.handedOverFile != null ? { outcome: "chosen", path: this.handedOverFile.path } : { outcome: "nothingChosen" };
       case "useWorkFolderTool":
         return this.useWorkFolderTool(payload);
+      case "extractDocumentText":
+        return this.extractedDocumentAnswer;
       case "saveExport":
         this.receivedExports.push(payload as Record<string, unknown>);
         if (this.exportSaveAnswer === "fails") {
@@ -175,7 +182,13 @@ export class FakeSessionHost {
     const toolUse = typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>) : {};
     const readPath = (toolUse["arguments"] as Record<string, unknown> | undefined)?.["path"];
     if (toolUse["toolName"] === "read" && this.handedOverFile != null && readPath === this.handedOverFile.path) {
+      if (this.handedOverFile.imageBase64 !== undefined) {
+        return { outcome: "done", text: "The picture is attached.", imageBase64: this.handedOverFile.imageBase64, imageMimeType: this.handedOverFile.imageMimeType ?? "image/png" };
+      }
       return { outcome: "done", text: this.handedOverFile.text };
+    }
+    if (toolUse["toolName"] === "write") {
+      return { outcome: this.workFolderWriteOutcome, reason: "the fake host keeps no work folder" };
     }
     return { outcome: "unavailable", reason: "the fake host runs only read of the handed-over file" };
   }

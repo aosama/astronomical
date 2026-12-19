@@ -67,6 +67,7 @@ import { DocumentPaneView } from "./documents/DocumentPaneView";
 import { DocumentPaneResizer } from "./documents/DocumentPaneResizer";
 import { browserTools } from "./browser/BrowserTools";
 import { YouTubeTranscriptTool } from "./browser/YouTubeTranscriptTool";
+import { HandedOverFileAttacher } from "./workfolder/HandedOverFileAttacher";
 
 function requireElement<T extends Element>(selector: string): T {
   const element = document.querySelector<T>(selector);
@@ -343,6 +344,7 @@ export function bootChatClient(): AppShell {
     banner: requireElement<HTMLElement>('[data-testid="composer-banner"]'),
     bannerMessage: requireElement<HTMLElement>('[data-testid="banner-message"]'),
     bannerNextAction: requireElement<HTMLElement>('[data-testid="banner-next-action"]'),
+    extractDocumentText: (fileName, base64) => bridge.extractDocumentText(fileName, base64),
     onAction: (action) => {
       switch (action.kind) {
         case "send":
@@ -585,6 +587,8 @@ export function bootChatClient(): AppShell {
     restartEngine: config.canRestartEngine ? () => host.requestEngineRestart() : null,
     openModelsPage,
     shownConversationID: () => shownConversationID,
+    attachHandedOverFile: (chosenPath) =>
+      new HandedOverFileAttacher({ bridge, target: composer, conversationID: () => shownConversationID }).attach(chosenPath),
   });
   wireProblemReports(controller, config, host, astro, requireElement<HTMLElement>("#failure-banner"));
   const workFolderControl = new WorkFolderControl(
@@ -595,7 +599,6 @@ export function bootChatClient(): AppShell {
   let wasStreaming = false;
   controller.subscribe((publishedState) => {
     shownConversationID = publishedState.activeSessionID;
-    astro.showFileHandOver(publishedState.composer.toolsAvailable && publishedState.composer.toolsEnabled);
     workFolderControl.showConversation(publishedState.activeSessionID);
     const isStreamingNow = publishedState.composer.isStreaming;
     if (wasStreaming && !isStreamingNow) {

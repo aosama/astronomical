@@ -74,20 +74,29 @@ test("should_show_the_models_own_name_on_the_model_control", async () => {
   assert.equal(document.querySelector<HTMLButtonElement>("[data-testid=composer-model]")?.title, "fake-chat-model");
 });
 
-test("should_open_the_panel_from_the_eye_button_and_put_the_photos_place_in_the_field_without_sending", async () => {
-  const { daemon, host } = bootJourney(undefined, { astroProfile: MET_ASTRO_PROFILE, models: [TOOL_CAPABLE_MODEL] });
-  host.handedOverFile = { path: "~/Pictures/cat.jpg", text: "" };
+const TINY_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const VISION_MODEL = { id: "vision-model", input_modalities: ["text", "image"], supported_endpoints: ["/v1/chat/completions"], supports_tool_calls: false };
+const TEXT_ONLY_MODEL = { id: "plain-model", input_modalities: ["text"], supported_endpoints: ["/v1/chat/completions"], supports_tool_calls: false };
+
+function attachmentChipLabels(): string[] {
+  return [...document.querySelectorAll('[data-testid="composer-attachment-chip"] .composer__attachment-label')].map((label) => label.textContent ?? "");
+}
+
+test("should_attach_a_photo_from_the_eye_button_and_add_starter_words_without_sending", async () => {
+  const { daemon, host } = bootJourney(undefined, { astroProfile: MET_ASTRO_PROFILE, models: [VISION_MODEL] });
+  host.handedOverFile = { path: "~/Pictures/cat.png", text: "", imageBase64: TINY_PNG_BASE64, imageMimeType: "image/png" };
   await waitUntilReady();
   assert.equal(document.getElementById("skill-launchers")?.hidden, false);
   document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-look]")!.click();
   const field = document.querySelector<HTMLTextAreaElement>("#composer-input")!;
-  await waitFor(() => field.value === "Describe this photo: ~/Pictures/cat.jpg", "the photo's place in the field");
+  await waitFor(() => attachmentChipLabels().join() === "cat.png", "the photo attached as a chip");
+  await waitFor(() => field.value === "Describe this photo", "starter words without a path");
   const handOverRequest = host.receivedRequests.find((request) => request.op === "chooseFileToHandOver");
   assert.equal((handOverRequest?.payload as { kind: string }).kind, "picture");
-  assert.equal(daemon.chatRequestBody(), null);
+  assert.equal(daemon.chatRequestBody(), null, "nothing is sent until the person presses Send");
 });
 
-test("should_hand_over_any_file_from_the_paper_button_and_leave_the_field_alone_when_cancelled", async () => {
+test("should_attach_a_files_words_from_the_paper_button_and_leave_everything_alone_when_cancelled", async () => {
   const { host } = bootJourney(undefined, { astroProfile: MET_ASTRO_PROFILE, models: [TOOL_CAPABLE_MODEL] });
   await waitUntilReady();
   const field = document.querySelector<HTMLTextAreaElement>("#composer-input")!;
@@ -95,32 +104,46 @@ test("should_hand_over_any_file_from_the_paper_button_and_leave_the_field_alone_
   await waitFor(() => host.receivedRequests.some((request) => request.op === "chooseFileToHandOver"), "the panel to be asked for");
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(field.value, "", "a cancelled panel leaves the field as it was");
-  host.handedOverFile = { path: "~/Documents/English/essay.docx", text: "" };
+  assert.deepEqual(attachmentChipLabels(), [], "a cancelled panel attaches nothing");
+
+  host.handedOverFile = { path: "~/Downloads/2608.16157v1.pdf", text: "Abstract. We measure expert streaming throughput." };
   document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-read]")!.click();
-  await waitFor(() => field.value === "Summarise this file: ~/Documents/English/essay.docx", "the file's place in the field");
+  await waitFor(() => attachmentChipLabels().join() === "2608.16157v1.pdf", "the file attached as a chip");
+  assert.equal(field.value, "Summarise this file", "starter words, never a path the model must open");
   const kinds = host.receivedRequests.filter((request) => request.op === "chooseFileToHandOver").map((request) => (request.payload as { kind: string }).kind);
   assert.deepEqual(kinds, ["file", "file"]);
 });
 
-test("should_add_only_the_files_place_after_words_the_person_already_typed", async () => {
-  const { host } = bootJourney(undefined, { astroProfile: MET_ASTRO_PROFILE, models: [TOOL_CAPABLE_MODEL] });
-  host.handedOverFile = { path: "~/Documents/English/essay.docx", text: "" };
+test("should_keep_typed_words_and_send_the_handed_over_files_text_to_a_model_without_tools", async () => {
+  const { daemon, host } = bootJourney(undefined, { astroProfile: MET_ASTRO_PROFILE, models: [TEXT_ONLY_MODEL] });
+  host.handedOverFile = { path: "~/Documents/English/essay.docx", text: "My summer holiday was spent at the observatory." };
   await waitUntilReady();
+  // Attaching no longer depends on the model calling a tool, so the buttons
+  // are offered for a model that has none.
+  assert.equal(document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-read]")?.hidden, false);
   const field = document.querySelector<HTMLTextAreaElement>("#composer-input")!;
-  field.value = "Fix the grammar in ";
+  field.value = "Fix the grammar in this";
   document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-read]")!.click();
-  await waitFor(() => field.value === "Fix the grammar in ~/Documents/English/essay.docx", "only the file's place after the typed words");
-  field.value = "   ";
-  document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-look]")!.click();
-  await waitFor(() => field.value === "Describe this photo: ~/Documents/English/essay.docx", "spaces alone count as an empty field");
+  await waitFor(() => attachmentChipLabels().join() === "essay.docx", "the file attached");
+  assert.equal(field.value, "Fix the grammar in this", "the person's own words stay as typed");
+
+  field.dispatchEvent(new window.Event("input", { bubbles: true }));
+  document.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!.click();
+  await waitFor(() => daemon.chatRequestBody() !== null, "the turn to be sent");
+  const requestText = JSON.stringify(daemon.chatRequestBody());
+  assert.match(requestText, /<attached_file name=\\"essay.docx\\">/);
+  assert.match(requestText, /My summer holiday was spent at the observatory\./);
+  assert.doesNotMatch(requestText, /~\/Documents/, "the model is never asked to open a path itself");
 });
 
-test("should_hide_the_eye_and_paper_buttons_for_a_model_that_cannot_use_tools_but_keep_draw", async () => {
-  bootJourney(undefined, { astroProfile: MET_ASTRO_PROFILE });
+test("should_tell_the_person_why_when_a_handed_over_file_cannot_be_read", async () => {
+  const { host } = bootJourney(undefined, { astroProfile: MET_ASTRO_PROFILE, models: [TOOL_CAPABLE_MODEL] });
+  host.handedOverFile = { path: "~/Documents/scan.pdf", text: "   " };
   await waitUntilReady();
-  assert.equal(document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-look]")?.hidden, true);
-  assert.equal(document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-read]")?.hidden, true);
-  assert.equal(document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-pictures]")?.hidden, false);
+  document.querySelector<HTMLButtonElement>("[data-testid=composer-skill-read]")!.click();
+  await waitFor(() => /Could not read “scan.pdf”: it has no readable text/.test(text('[data-testid="attachment-notice"]')), "the reason shown");
+  assert.deepEqual(attachmentChipLabels(), []);
+  assert.equal(document.querySelector<HTMLTextAreaElement>("#composer-input")!.value, "", "no starter words for a file that was not attached");
 });
 
 test("should_keep_the_skill_buttons_inside_the_message_field_with_a_name_each", async () => {

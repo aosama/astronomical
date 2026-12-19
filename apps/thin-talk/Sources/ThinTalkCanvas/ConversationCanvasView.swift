@@ -414,6 +414,10 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
       handleDictationCall(callID: callID, op: op)
       return
     }
+    if Self.documentTextCallOps.contains(op) {
+      handleDocumentTextCall(callID: callID, payloadObject: envelope["payload"] as? [String: Any])
+      return
+    }
     if Self.exportAndSnapshotOps.contains(op) {
       handleExportOrSnapshotCall(callID: callID, op: op, payloadObject: envelope["payload"] as? [String: Any])
       return

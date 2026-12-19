@@ -5,7 +5,9 @@ import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   prepareImageAttachment,
   prepareTextFileAttachment,
+  readFileAsBase64,
 } from "./ImageAttachmentScaler";
+import { MAX_INLINE_ATTACHMENT_CHARACTERS } from "./MessageAttachment";
 import type { PendingComposerAttachment } from "./MessageAttachment";
 
 const ICON_PAPERCLIP = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.4 11.1l-9.2 9.2a5.5 5.5 0 0 1-7.8-7.8l9.2-9.2a3.7 3.7 0 0 1 5.2 5.2l-9.2 9.2a1.8 1.8 0 0 1-2.6-2.6l8.5-8.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
@@ -18,6 +20,9 @@ export interface ComposerAttachmentsHost {
   readonly onChange: () => void;
   readonly onSelectModel: (modelID: string) => void;
   readonly onOpenModelsPage: () => void;
+  /** Turns a PDF or Word file's bytes into its words (the macOS host does
+   * this); absent where no host can, and such documents are then refused. */
+  readonly extractDocumentText?: (fileName: string, base64: string) => Promise<Record<string, string>>;
 }
 
 /**
@@ -98,29 +103,7 @@ export class ComposerAttachments {
         this.noticeMessage = `You can attach up to ${MAX_ATTACHMENTS_PER_MESSAGE} items per message.`;
         break;
       }
-      const classification = classifyAttachmentFile(file);
-      if (!classification.ok) {
-        this.noticeMessage = classification.reason;
-        continue;
-      }
-      if (classification.kind === "image") {
-        if (!this.selectedModelAcceptsImages()) {
-          blockedImages.push(file);
-          continue;
-        }
-        try {
-          this.pending.push(await prepareImageAttachment(file));
-        } catch (error) {
-          this.noticeMessage = error instanceof Error ? error.message : `Could not attach “${file.name}”.`;
-        }
-      } else {
-        try {
-          const preparedFile = await prepareTextFileAttachment(file);
-          this.pending.push(this.deduplicateWorkFolderPath(preparedFile));
-        } catch {
-          this.noticeMessage = `Could not read “${file.name}”.`;
-        }
-      }
+      await this.attachOneFile(file, blockedImages);
     }
     if (blockedImages.length > 0) {
       this.deferredImageFiles = blockedImages;
@@ -131,12 +114,87 @@ export class ComposerAttachments {
     this.host.onChange();
   }
 
+  /** Adds a file whose text the host already read (a file handed over in the
+   * open panel). Returns false when the message already holds the maximum. */
+  public addReadFile(attachment: PendingComposerAttachment): boolean {
+    if (this.pending.length >= MAX_ATTACHMENTS_PER_MESSAGE) {
+      this.showNotice(`You can attach up to ${MAX_ATTACHMENTS_PER_MESSAGE} items per message.`);
+      return false;
+    }
+    this.clearNotice();
+    this.pending.push(this.deduplicateWorkFolderPath(attachment));
+    this.renderChips();
+    this.renderNotice();
+    this.host.onChange();
+    return true;
+  }
+
+  /** Shows a plain status or problem line above the message field; null hides it. */
+  public showNotice(message: string | null): void {
+    this.clearNotice();
+    this.noticeMessage = message;
+    this.renderNotice();
+  }
+
+  private async attachOneFile(file: File, blockedImages: File[]): Promise<void> {
+    const classification = classifyAttachmentFile(file);
+    if (!classification.ok) {
+      this.noticeMessage = classification.reason;
+      return;
+    }
+    if (classification.kind === "image" && !this.selectedModelAcceptsImages()) {
+      blockedImages.push(file);
+      return;
+    }
+    try {
+      if (classification.kind === "image") {
+        this.pending.push(await prepareImageAttachment(file));
+      } else if (classification.kind === "document") {
+        const documentAttachment = await this.prepareDocumentAttachment(file);
+        if (documentAttachment !== null) {
+          this.pending.push(documentAttachment);
+        }
+      } else {
+        this.pending.push(this.deduplicateWorkFolderPath(await prepareTextFileAttachment(file)));
+      }
+    } catch (error) {
+      this.noticeMessage = error instanceof Error && classification.kind === "image" ? error.message : `Could not read “${file.name}”.`;
+    }
+  }
+
+  /** A PDF or Word file goes to the host for its words; the words, not the
+   * bytes, are what the model is given. */
+  private async prepareDocumentAttachment(file: File): Promise<PendingComposerAttachment | null> {
+    const extractDocumentText = this.host.extractDocumentText;
+    if (extractDocumentText === undefined) {
+      this.noticeMessage = `Reading “${file.name}” needs the Astronomical app.`;
+      return null;
+    }
+    this.showNotice(`Reading “${file.name}”…`);
+    const extractionAnswer = await extractDocumentText(file.name, await readFileAsBase64(file));
+    this.clearNotice();
+    const extractedText = extractionAnswer["text"] ?? "";
+    if (extractionAnswer["outcome"] !== "done" || extractedText.trim().length === 0) {
+      this.noticeMessage = extractionAnswer["reason"] ?? `“${file.name}” has no readable text.`;
+      return null;
+    }
+    return {
+      id: crypto.randomUUID(),
+      kind: "file",
+      label: file.name,
+      workFolderPath: null,
+      textContent: extractedText.slice(0, MAX_INLINE_ATTACHMENT_CHARACTERS),
+      byteCount: file.size,
+      isTextTruncated: extractedText.length > MAX_INLINE_ATTACHMENT_CHARACTERS,
+    };
+  }
+
   private deduplicateWorkFolderPath(attachment: PendingComposerAttachment): PendingComposerAttachment {
-    if (attachment.kind !== "file") {
+    if (attachment.kind !== "file" || attachment.workFolderPath === null) {
       return attachment;
     }
     const usedPaths = new Set(
-      this.pending.filter((item) => item.kind === "file").map((item) => item.workFolderPath),
+      this.pending.filter((item) => item.kind === "file" && item.workFolderPath !== null).map((item) => (item.kind === "file" ? item.workFolderPath : null)),
     );
     if (!usedPaths.has(attachment.workFolderPath)) {
       return attachment;
@@ -231,7 +289,7 @@ export class ComposerAttachments {
     const overlay = document.createElement("div");
     overlay.className = "composer__drop-overlay";
     overlay.dataset.testid = "composer-drop-overlay";
-    overlay.textContent = "Drop images or text files to attach";
+    overlay.textContent = "Drop images, documents or text files to attach";
     overlay.hidden = true;
     this.host.dropTarget.appendChild(overlay);
     return overlay;

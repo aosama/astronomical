@@ -44,6 +44,7 @@ export class AstroCompanion {
   private opensSettingsAfterLoad = false;
   private isHelperConversationShown = false;
   private readonly nameListeners: Array<(nickname: string) => void> = [];
+  private readonly attachHandedOverFile: ((chosenPath: string) => Promise<boolean>) | null;
 
   public constructor(init: {
     bridge: SessionBridge;
@@ -76,11 +77,15 @@ export class AstroCompanion {
     /** The conversation the window shows, which a file handed over by the
      * eye or paper button belongs to. */
     shownConversationID: () => string | null;
+    /** Reads a handed-over file and attaches it to the message being written;
+     * true when attached. Without it, the file's place is typed instead. */
+    attachHandedOverFile?: (chosenPath: string) => Promise<boolean>;
   }) {
     this.bridge = init.bridge;
     this.library = init.library;
     this.composerField = init.composerField;
     this.applyPresentation = init.applyPresentation;
+    this.attachHandedOverFile = init.attachHandedOverFile ?? null;
     this.engineWatch = new EngineWatch(init.library);
     this.composerChrome = new AstroComposerChrome({
       launchers: init.skillLaunchers,
@@ -88,7 +93,7 @@ export class AstroCompanion {
       hasImageModel: () => init.library.hasImageModel(),
       onNeedsImageModel: () => void this.offerImageModelInNewChat(init.startNewChat),
       chooseFileToHandOver: (kind) => init.bridge.chooseFileToHandOver(init.shownConversationID() ?? "", kind),
-      onHandedOverFile: (starterWords, chosenPath) => this.prepareHandedOverFile(starterWords, chosenPath),
+      onHandedOverFile: (starterWords, chosenPath) => void this.prepareHandedOverFile(starterWords, chosenPath),
     });
     this.getStarted = new GetStartedView({
       overlay: init.getStartedOverlay,
@@ -306,22 +311,28 @@ export class AstroCompanion {
     this.composerChrome.hide();
   }
 
-  /** Shows the eye and paper buttons only while the chosen chat model may
-   * use tools; see `AstroComposerChrome.showFileHandOver`. */
-  public showFileHandOver(canReadHandedOverFiles: boolean): void {
-    this.composerChrome.showFileHandOver(canReadHandedOverFiles);
-  }
-
   /** Puts a starter question in the message field the way typing would (the
    * input event lets the composer enable Send), after anything already typed
    * rather than over it, and leaves the caret at the end, ready to edit. */
-  /** Words the person already typed say what to do with the file ("Fix the
-   * grammar in"), so only its place is added after them; the starter words
-   * are for an empty field, where they would otherwise read as a second
-   * request ("Fix the grammar in Summarise this file: …"). */
-  private prepareHandedOverFile(starterWords: string, chosenPath: string): void {
+  /** The picked file is read and attached, so the model answers from its
+   * words rather than being handed a path it might refuse to open. Words the
+   * person already typed say what to do with it ("Fix the grammar in this"),
+   * so the starter words go only into an empty field. A host that cannot
+   * attach falls back to typing the file's place, as before. */
+  private async prepareHandedOverFile(starterWords: string, chosenPath: string): Promise<void> {
     const hasDraft = this.composerField.value.trim().length > 0;
-    this.prepareMessage(hasDraft ? chosenPath : `${starterWords}: ${chosenPath}`);
+    if (this.attachHandedOverFile === null) {
+      this.prepareMessage(hasDraft ? chosenPath : `${starterWords}: ${chosenPath}`);
+      return;
+    }
+    if (!(await this.attachHandedOverFile(chosenPath))) {
+      return;
+    }
+    if (hasDraft) {
+      this.composerField.focus();
+      return;
+    }
+    this.prepareMessage(starterWords);
   }
 
   private prepareMessage(prompt: string): void {

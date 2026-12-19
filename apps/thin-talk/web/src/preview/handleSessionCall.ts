@@ -180,7 +180,12 @@ export function handleSessionCall(op: string, payload: unknown, adapter: Session
     case SessionBridgeOp.DELETE_GENERATED_IMAGES:
       return null;
     case SessionBridgeOp.USE_WORK_FOLDER_TOOL:
-      return { outcome: "ok", text: "Written to preview work folder." };
+      // Reading the sample handed-over file answers like the macOS host, so
+      // the paper button's attach flow can be inspected in a browser.
+      if (stringField(payload, "toolName") === "read") {
+        return { outcome: "done", text: "My summer holiday was spent at the observatory, counting meteors until dawn." };
+      }
+      return { outcome: "done", text: "Written to preview work folder." };
     case SessionBridgeOp.START_DICTATION: {
       const mode = previewDictationQueryMode();
       if (mode === "denied") {
@@ -204,6 +209,10 @@ export function handleSessionCall(op: string, payload: unknown, adapter: Session
     }
     case SessionBridgeOp.CANCEL_DICTATION:
       return null;
+    case SessionBridgeOp.EXTRACT_DOCUMENT_TEXT:
+      // The browser preview has no macOS document readers; it answers with a
+      // short sample so the chip and the inline prompt can be inspected.
+      return { outcome: "done", text: `Preview text extracted from ${stringField(payload, "fileName")}.` };
     default:
       throw new SessionBridgeError(`host does not know op "${op}"`);
   }

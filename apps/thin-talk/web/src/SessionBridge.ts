@@ -436,6 +436,14 @@ export class SessionBridge {
     return this.call(SessionBridgeOp.CANCEL_DICTATION, null).then(() => undefined);
   }
 
+  /** Asks the host to read the words out of an attached PDF, Word, RTF or
+   * OpenDocument file. The answer is `done` with `text`, or `failed` with a
+   * `reason` written for the person. */
+  public async extractDocumentText(fileName: string, base64: string): Promise<Record<string, string>> {
+    const hostAnswer = await this.call(SessionBridgeOp.EXTRACT_DOCUMENT_TEXT, { fileName, base64 }, STORE_IMAGE_TIMEOUT_MILLISECONDS);
+    return SessionBridge.textFieldsOf(hostAnswer);
+  }
+
   /** A call that the turn's stop signal can end: it rejects at once on the
    * page and asks the host to cancel the same call. */
   private cancellableCall(op: SessionBridgeOp, payload: unknown, timeoutMilliseconds: number, signal: AbortSignal): Promise<unknown> {

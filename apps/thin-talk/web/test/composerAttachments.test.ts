@@ -185,8 +185,47 @@ test("should_write_non_image_files_to_work_folder_and_refuse_unsupported_files",
     .filter((request) => request.op === "useWorkFolderTool" && (request.payload as Record<string, unknown>)?.["toolName"] === "write")
     .map((request) => ((request.payload as Record<string, unknown>)["arguments"] as Record<string, unknown>)["path"]);
   assert.deepEqual(writePaths, ["attachments/notes.md", "attachments/notes-2.md"]);
+  // The fake host, like a sandboxed build, keeps no work folder: the copies
+  // are refused, yet the words still reach the model inline.
   const chatRequest = journey.daemon.requests.find((request) => request.url.endsWith("/v1/chat/completions"));
-  assert.match(chatRequest?.body ?? "", /attachments\/notes\.md/);
+  assert.match(chatRequest?.body ?? "", /<attached_file name=\\"notes.md\\">/);
+  assert.match(chatRequest?.body ?? "", /# Sprint notes/);
+  assert.match(chatRequest?.body ?? "", /# Second notes/);
+  assert.doesNotMatch(chatRequest?.body ?? "", /use the read tool/, "no reference to a copy that was never saved");
   assert.match(document.querySelector('[data-testid="attachment-strip"]')?.textContent ?? "", /notes\.md/);
   assert.equal(document.querySelector('[data-testid="attachment-badge"]')?.textContent, "2 files");
+});
+
+test("should_attach_a_pdf_with_the_paperclip_by_extracting_its_words_and_explain_an_unreadable_one", async () => {
+  const journey = bootJourney();
+  journey.host.workFolderWriteOutcome = "done";
+  await waitUntilReady();
+  const fileInput = document.querySelector<HTMLInputElement>('[data-testid="composer-file-input"]')!;
+
+  // Negative: a scanned PDF with no text layer is refused with the host's reason.
+  journey.host.extractedDocumentAnswer = { outcome: "failed", reason: "“scan.pdf” has no readable text." };
+  Object.defineProperty(fileInput, "files", { value: [makeTestFile("scan.pdf", "application/pdf", "%PDF-1.4")], configurable: true });
+  fileInput.dispatchEvent(new window.Event("change", { bubbles: true }));
+  await waitFor(() => /has no readable text/.test(document.querySelector('[data-testid="attachment-notice"]')?.textContent ?? ""), "unreadable notice");
+  assert.equal(document.querySelectorAll('[data-testid="composer-attachment-chip"]').length, 0);
+
+  // Positive: a text PDF becomes a chip, and its words (not its bytes) are sent.
+  journey.host.extractedDocumentAnswer = { outcome: "done", text: "Section 1. Mixture-of-experts layers stream cold experts from SSD." };
+  Object.defineProperty(fileInput, "files", { value: [makeTestFile("paper.pdf", "application/pdf", "%PDF-1.7 binary")], configurable: true });
+  fileInput.dispatchEvent(new window.Event("change", { bubbles: true }));
+  await waitFor(() => document.querySelectorAll('[data-testid="composer-attachment-chip"]').length === 1, "pdf chip attached");
+  const extractRequest = journey.host.receivedRequests.filter((request) => request.op === "extractDocumentText").pop();
+  assert.equal((extractRequest?.payload as Record<string, unknown>)["fileName"], "paper.pdf");
+  assert.equal((extractRequest?.payload as Record<string, unknown>)["base64"], btoa("%PDF-1.7 binary"));
+
+  const composerField = document.querySelector<HTMLTextAreaElement>("#composer-input")!;
+  composerField.value = "Summarise this";
+  composerField.dispatchEvent(new window.Event("input", { bubbles: true }));
+  document.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')?.click();
+  await waitFor(() => document.querySelectorAll("#transcript article.message").length === 2, "turn with pdf finished");
+  const chatRequest = journey.daemon.requests.find((request) => request.url.endsWith("/v1/chat/completions"));
+  assert.match(chatRequest?.body ?? "", /<attached_file name=\\"paper.pdf\\">/);
+  assert.match(chatRequest?.body ?? "", /stream cold experts from SSD/);
+  const writes = journey.host.receivedRequests.filter((request) => request.op === "useWorkFolderTool");
+  assert.equal(writes.length, 0, "an extracted document is never written over as plain text");
 });

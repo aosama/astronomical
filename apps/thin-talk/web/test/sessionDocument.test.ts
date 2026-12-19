@@ -200,7 +200,7 @@ test("should_round_trip_message_alternates_and_drop_damaged_alternate_branches",
     messages: [new ChatMessage({ id: "u1", role: ChatRole.USER, content: "Hi" }), activeReply],
   });
   const plain = doc.toPlain() as { schemaVersion: number; messages: Array<Record<string, unknown>> };
-  assert.equal(plain.schemaVersion, 6);
+  assert.equal(plain.schemaVersion, SESSION_SCHEMA_VERSION);
   assert.equal("alternates" in (plain.messages[0] ?? {}), false, "unbranched message omits alternates");
   const reloaded = SessionDocument.fromPlain(plain);
   assert.equal(reloaded.messages[1]?.alternates.length, 2);
