@@ -100,9 +100,7 @@ fn apply_multipart_field(
         "model" | "language" | "prompt" | "response_format" => {
             apply_text_metadata_field(parsed_fields, field_name, payload)
         }
-        "temperature" | "stream" => {
-            apply_decoding_option_field(parsed_fields, field_name, payload)
-        }
+        "temperature" | "stream" => apply_decoding_option_field(parsed_fields, field_name, payload),
         // Ignore non-conflicting OpenAI extension fields (e.g. timestamp_granularities).
         _ => Ok(()),
     }

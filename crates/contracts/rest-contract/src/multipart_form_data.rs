@@ -92,9 +92,7 @@ fn find_next_line_anchored_boundary(
 
 fn is_valid_boundary_terminator(body_bytes: &[u8], boundary_end: usize) -> bool {
     let remaining = &body_bytes[boundary_end..];
-    remaining.starts_with(b"\r\n")
-        || remaining.starts_with(b"\n")
-        || remaining.starts_with(b"--")
+    remaining.starts_with(b"\r\n") || remaining.starts_with(b"\n") || remaining.starts_with(b"--")
 }
 
 fn parse_single_part(part_bytes: &[u8]) -> Option<Option<(String, &[u8])>> {

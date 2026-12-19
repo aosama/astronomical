@@ -30,9 +30,7 @@ impl TranscriptionCommand {
             ));
         }
         TranscriptionRequest::new(self.audio_bytes, self.language, self.prompt).map_err(
-            |validation_error| {
-                TranscriptionFailure::invalid_request(validation_error.to_string())
-            },
+            |validation_error| TranscriptionFailure::invalid_request(validation_error.to_string()),
         )
     }
 

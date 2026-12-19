@@ -461,9 +461,7 @@ fn should_step_multi_chunk_transcription_and_cancel_cleanly_on_whisper_engine() 
     engine
         .start_transcription(&long_request)
         .expect("start multi-chunk transcription");
-    let first_step = engine
-        .advance_transcription()
-        .expect("advance first chunk");
+    let first_step = engine.advance_transcription().expect("advance first chunk");
     assert!(matches!(
         first_step,
         speech::transcription_engine::TranscriptionEngineStep::InProgress

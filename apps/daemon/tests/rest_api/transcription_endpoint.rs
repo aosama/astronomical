@@ -329,17 +329,14 @@ async fn should_map_worker_invalid_request_failure_to_bad_request() {
 async fn should_advertise_ready_transcription_worker_on_v1_models_without_discovered_models() {
     let mut executor = ScriptedExecutor::ready(Vec::new());
     executor.health_snapshot.ready_model_id = Some(WHISPER_BASE_ID.to_owned());
-    executor.health_snapshot.ready_model_capabilities = Some(
-        ipc_protocol::WorkerModelCapabilities::transcription(
+    executor.health_snapshot.ready_model_capabilities =
+        Some(ipc_protocol::WorkerModelCapabilities::transcription(
             ipc_protocol::WorkerTranscriptionCapabilities {
                 is_multilingual: true,
             },
-        ),
-    );
-    let application = astronomical_daemon::build_application_with_discovered_models(
-        executor,
-        Vec::new(),
-    );
+        ));
+    let application =
+        astronomical_daemon::build_application_with_discovered_models(executor, Vec::new());
 
     let response = application
         .oneshot(

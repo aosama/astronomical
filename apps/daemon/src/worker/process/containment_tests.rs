@@ -522,7 +522,10 @@ fn should_drain_transcription_and_embeddings_events_during_cancellation_without_
         true,
     )
     .expect("in-flight TranscriptionCompleted must drain cleanly");
-    assert!(matches!(mid_reaction, CancellationEventReaction::KeepDraining));
+    assert!(matches!(
+        mid_reaction,
+        CancellationEventReaction::KeepDraining
+    ));
 
     let ack_reaction = react_to_cancellation_event(
         &health_snapshot,
@@ -535,7 +538,10 @@ fn should_drain_transcription_and_embeddings_events_during_cancellation_without_
         true,
     )
     .expect("TranscriptionFinalized must acknowledge cancellation");
-    assert!(matches!(ack_reaction, CancellationEventReaction::Acknowledged));
+    assert!(matches!(
+        ack_reaction,
+        CancellationEventReaction::Acknowledged
+    ));
     assert_eq!(
         health_snapshot
             .read()

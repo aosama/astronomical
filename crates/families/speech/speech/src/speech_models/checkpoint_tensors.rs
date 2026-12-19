@@ -67,7 +67,8 @@ pub fn weights_file_bytes(weights_path: &Path) -> u64 {
 /// header because [`CheckpointTensors`] promotes FP16/BF16 tensors to Float32
 /// at load time. Falls back to file size if the header cannot be parsed.
 pub fn float32_resident_weight_bytes(weights_path: &Path) -> u64 {
-    parse_safetensors_float32_bytes(weights_path).unwrap_or_else(|| weights_file_bytes(weights_path))
+    parse_safetensors_float32_bytes(weights_path)
+        .unwrap_or_else(|| weights_file_bytes(weights_path))
 }
 
 fn parse_safetensors_float32_bytes(weights_path: &Path) -> Option<u64> {

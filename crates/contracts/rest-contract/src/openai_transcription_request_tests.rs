@@ -118,7 +118,9 @@ fn should_handle_lf_headers_with_crlf_binary_payload_and_quoted_semicolons() {
         "multipart/form-data; boundary=astro-bin",
         &body,
     )
-    .expect("LF headers with binary CRLF+boundary bytes and quoted semicolon filename should parse");
+    .expect(
+        "LF headers with binary CRLF+boundary bytes and quoted semicolon filename should parse",
+    );
     assert_eq!(parsed.request.audio_bytes, binary_wav);
 }
 
@@ -183,9 +185,8 @@ fn should_reject_duplicate_fields_nonzero_temperature_and_streaming() {
             ("stream", None, b"false"),
         ],
     );
-    assert!(parse_openai_transcription_multipart(
-        "multipart/form-data; boundary=b2",
-        &stream_false
-    )
-    .is_ok());
+    assert!(
+        parse_openai_transcription_multipart("multipart/form-data; boundary=b2", &stream_false)
+            .is_ok()
+    );
 }

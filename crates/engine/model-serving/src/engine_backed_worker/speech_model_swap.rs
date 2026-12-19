@@ -27,7 +27,9 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         let (model_id, capabilities, minimum_mlx_memory_ceiling_bytes) =
             load_outcome.map_err(|load_failure| {
                 WorkerRuntimeError::InferenceEngineInitializationFailed {
-                    reason: format!("{modality_label} engine initialization failed: {load_failure}"),
+                    reason: format!(
+                        "{modality_label} engine initialization failed: {load_failure}"
+                    ),
                 }
             })?;
         self.announce_ready_with_memory_sample(

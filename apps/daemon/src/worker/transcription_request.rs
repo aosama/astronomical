@@ -65,9 +65,11 @@ impl RequestKind for TranscriptionRequestKind {
         admitted_request: AdmittedRequest<Self::ResultMessage>,
         _request_bounds: (),
     ) -> ActiveWorkerRequest {
-        ActiveWorkerRequest::Transcription(ActiveTranscriptionGeneration::from_admitted_with_timeout(
-            admitted_request,
-            TRANSCRIPTION_EXECUTION_TIMEOUT,
-        ))
+        ActiveWorkerRequest::Transcription(
+            ActiveTranscriptionGeneration::from_admitted_with_timeout(
+                admitted_request,
+                TRANSCRIPTION_EXECUTION_TIMEOUT,
+            ),
+        )
     }
 }

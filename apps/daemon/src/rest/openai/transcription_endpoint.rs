@@ -140,7 +140,8 @@ fn transcription_response(
             .insert(HeaderName::from_static(LANGUAGE_HEADER), header_value);
     }
     if output.duration_seconds.is_finite()
-        && let Ok(duration_value) = HeaderValue::from_str(&format!("{:.3}", output.duration_seconds))
+        && let Ok(duration_value) =
+            HeaderValue::from_str(&format!("{:.3}", output.duration_seconds))
     {
         response
             .headers_mut()

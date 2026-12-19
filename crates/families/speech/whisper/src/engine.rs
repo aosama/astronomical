@@ -226,13 +226,14 @@ impl TranscriptionEngine for WhisperTranscriptionEngine {
         let mut active = loaded.active_transcription.take().ok_or_else(|| {
             TranscriptionFailure::fatal_execution("no active Whisper transcription to advance")
         })?;
-        let chunk_outcome = if let Some(chunk_range) = active.chunk_ranges.get(active.next_chunk_index) {
-            let range = chunk_range.clone();
-            active.next_chunk_index += 1;
-            transcribe_single_chunk(loaded, &mut active, range)
-        } else {
-            Ok(())
-        };
+        let chunk_outcome =
+            if let Some(chunk_range) = active.chunk_ranges.get(active.next_chunk_index) {
+                let range = chunk_range.clone();
+                active.next_chunk_index += 1;
+                transcribe_single_chunk(loaded, &mut active, range)
+            } else {
+                Ok(())
+            };
         if let Err(chunk_error) = chunk_outcome {
             loaded
                 .memory_account

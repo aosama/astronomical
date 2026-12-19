@@ -99,8 +99,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         };
         match start_outcome {
             Ok(()) => Ok(Some(ActiveTimedRequest::starting_at(
-                request_id,
-                started_at,
+                request_id, started_at,
             ))),
             Err(failure_reason) => {
                 self.emit_transcription_failure_and_finalization(

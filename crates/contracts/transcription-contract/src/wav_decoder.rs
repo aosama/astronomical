@@ -212,7 +212,8 @@ fn resolve_effective_format_tag(
     // Verify the remaining 14 bytes of the 16-byte SubFormat GUID match the
     // standard KSDATAFORMAT_SUBTYPE_* template so non-PCM/non-float custom
     // GUIDs sharing the first two bytes are rejected.
-    let guid_tail = &chunk_payload[EXTENSIBLE_SUBFORMAT_OFFSET + 2..MINIMUM_EXTENSIBLE_FMT_CHUNK_BYTES];
+    let guid_tail =
+        &chunk_payload[EXTENSIBLE_SUBFORMAT_OFFSET + 2..MINIMUM_EXTENSIBLE_FMT_CHUNK_BYTES];
     if guid_tail != EXTENSIBLE_KSDATAFORMAT_GUID_TAIL {
         return Err(WavDecodingError::UnsupportedSampleFormat {
             format_tag: raw_format_tag,
@@ -349,8 +350,8 @@ fn evaluate_resampler_taps(
     kernel_lut: &[f32; RESAMPLER_KERNEL_LUT_STEPS + 1],
 ) -> f32 {
     let first_tap = ((source_position - support_radius).ceil() as i64).max(0) as usize;
-    let last_tap = ((source_position + support_radius).floor() as i64)
-        .min((samples.len() as i64) - 1);
+    let last_tap =
+        ((source_position + support_radius).floor() as i64).min((samples.len() as i64) - 1);
     if last_tap < first_tap as i64 {
         return 0.0;
     }
@@ -363,7 +364,8 @@ fn evaluate_resampler_taps(
         .take((last_tap as usize) + 1)
         .skip(first_tap)
     {
-        let normalized_distance = (source_position - (tap_index as f64)).abs() * inverse_support_radius;
+        let normalized_distance =
+            (source_position - (tap_index as f64)).abs() * inverse_support_radius;
         if normalized_distance >= 1.0 {
             continue;
         }

@@ -49,8 +49,7 @@ pub struct WhisperConfiguration {
 
 impl WhisperConfiguration {
     pub fn load_from_directory(model_directory: &Path) -> Result<Self, SpeechModelError> {
-        let config_text =
-            read_portable_text_artifact(model_directory, WHISPER_CONFIG_FILE_NAME)?;
+        let config_text = read_portable_text_artifact(model_directory, WHISPER_CONFIG_FILE_NAME)?;
         let generation_path = model_directory.join(WHISPER_GENERATION_CONFIG_FILE_NAME);
         let generation_text = if generation_path.is_file() {
             Some(read_portable_text_artifact(
@@ -215,15 +214,13 @@ fn parse_special_tokens(
         .and_then(|tasks| tasks.get("transcribe"))
         .and_then(Value::as_u64)
         .and_then(|id| u32::try_from(id).ok())
-        .or_else(|| {
-            is_multilingual.then_some(if vocab_size >= 51_866 {
-                50_360
-            } else {
-                50_359
-            })
-        });
-    let (language_to_token_id, token_id_to_language) =
-        parse_language_table(generation, is_multilingual, vocab_size, decoder_start_token_id);
+        .or_else(|| is_multilingual.then_some(if vocab_size >= 51_866 { 50_360 } else { 50_359 }));
+    let (language_to_token_id, token_id_to_language) = parse_language_table(
+        generation,
+        is_multilingual,
+        vocab_size,
+        decoder_start_token_id,
+    );
     ParsedSpecialTokens {
         decoder_start_token_id,
         eos_token_id,

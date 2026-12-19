@@ -144,15 +144,16 @@ struct ScriptedTranscriptionFactory {
     created_engines: Mutex<usize>,
 }
 
-impl ModelFactory<
-    ScriptedChatProcessor,
-    ScriptedChatEngine,
-    ImageGenerationUnavailableEngine,
-    EmbeddingUnavailableEngine,
-    DecisionUnavailableEngine,
-    SpeechUnavailableEngine,
-    ScriptedTranscriptionEngine,
-> for ScriptedTranscriptionFactory
+impl
+    ModelFactory<
+        ScriptedChatProcessor,
+        ScriptedChatEngine,
+        ImageGenerationUnavailableEngine,
+        EmbeddingUnavailableEngine,
+        DecisionUnavailableEngine,
+        SpeechUnavailableEngine,
+        ScriptedTranscriptionEngine,
+    > for ScriptedTranscriptionFactory
 {
     async fn create(
         &self,

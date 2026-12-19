@@ -102,7 +102,8 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             // The idle dispatch routes only stepped commands here; anything
             // else would vanish without an answer, so it stops the worker.
             _ => Err(WorkerRuntimeError::InferenceEngineGenerationFailed {
-                reason: "a non-stepped command was routed to the stepped request handler".to_owned(),
+                reason: "a non-stepped command was routed to the stepped request handler"
+                    .to_owned(),
             }),
         }
     }
@@ -171,12 +172,16 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         WriteTransport: AsyncWrite + Unpin,
     {
         match self
-            .poll_stepped_turn(active_transcription.request_id, command_reader, event_writer)
+            .poll_stepped_turn(
+                active_transcription.request_id,
+                command_reader,
+                event_writer,
+            )
             .await?
         {
-            SteppedTurnOutcome::Continue => {
-                Ok(Some(ActiveWorkerRequest::Transcription(active_transcription)))
-            }
+            SteppedTurnOutcome::Continue => Ok(Some(ActiveWorkerRequest::Transcription(
+                active_transcription,
+            ))),
             SteppedTurnOutcome::Cancel => {
                 self.cancel_transcription(active_transcription, event_writer)
                     .await?;
