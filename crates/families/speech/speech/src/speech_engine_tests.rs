@@ -1,6 +1,6 @@
 use speech_contract::{SpeechFailure, SpeechRequest};
 
-use super::{SpeechEngine, SpeechUnavailableEngine};
+use super::{SpeechEngine, SpeechMemoryEngine as _, SpeechUnavailableEngine};
 
 fn romeo_request() -> SpeechRequest {
     SpeechRequest {

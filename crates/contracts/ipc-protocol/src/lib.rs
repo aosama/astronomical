@@ -54,6 +54,7 @@ mod protocol_writer;
 mod reply_memory_record;
 mod request_drafting_statistics;
 mod speech;
+mod transcription;
 mod worker_chunking_configuration;
 #[cfg(test)]
 mod worker_chunking_configuration_tests;
@@ -144,6 +145,7 @@ pub use request_drafting_statistics::RequestDraftingStatistics;
 pub use speech::{
     SpeechCommand, SpeechResultMetadata, SpokenAudioSegment, WorkerSpeechCapabilities,
 };
+pub use transcription::{TranscriptionCommand, WorkerTranscriptionCapabilities};
 pub use worker_chunking_configuration::{
     WorkerChunkingConfiguration, graph_submission_layer_interval,
 };
@@ -158,6 +160,7 @@ pub use worker_model_configuration::{
     WorkerEmbeddingModelConfiguration, WorkerImageGenerationModelConfiguration,
     WorkerLoadedAutoregressiveModelRuntimeConfiguration, WorkerLoadedModelRuntimeConfiguration,
     WorkerModelConfiguration, WorkerSpeechModelConfiguration,
+    WorkerTranscriptionModelConfiguration,
 };
 pub use worker_startup_configuration::{
     WorkerDecodeAstroExpertCachePolicy, WorkerLogLevel, WorkerRuntimeFeatureConfiguration,

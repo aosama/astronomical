@@ -39,6 +39,7 @@ pub(crate) enum LoadedRuntime<
     EmbeddingEngine,
     DecisionsEngine,
     TextToSpeechEngine,
+    SpeechToTextEngine = crate::TranscriptionUnavailableEngine,
 > {
     Autoregressive(LoadedModel<Processor, Engine>),
     Image(ImageEngine),
@@ -47,6 +48,7 @@ pub(crate) enum LoadedRuntime<
     /// Every speech family is one trait object, so the worker's bundle of
     /// engine types (`WorkerEngines`) names a single speech engine.
     Speech(TextToSpeechEngine),
+    Transcription(SpeechToTextEngine),
 }
 
 pub(crate) struct LoadedModel<Processor, Engine> {
@@ -79,6 +81,7 @@ mod stepped_request;
 mod support;
 mod token_count;
 mod trained_tensors_handover_writing;
+mod transcription;
 mod worker_engines;
 
 pub use support::{ModelFactory, ModelFactoryRuntime, WorkerRuntimeError};

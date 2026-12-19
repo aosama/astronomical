@@ -6,13 +6,7 @@ use super::WorkerHealthSnapshot;
 
 /// A model that serves nothing a capability gates.
 pub(super) fn no_capabilities() -> WorkerModelCapabilities {
-    WorkerModelCapabilities {
-        chat: None,
-        image_generation: None,
-        embeddings: None,
-        decisions: None,
-        speech: None,
-    }
+    WorkerModelCapabilities::default()
 }
 
 /// A snapshot whose worker is ready with one model loaded.

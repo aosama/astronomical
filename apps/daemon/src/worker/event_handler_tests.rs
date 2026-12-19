@@ -103,13 +103,7 @@ fn should_fold_a_standalone_memory_sample_peak_into_the_active_chat_request() {
 fn should_report_the_acknowledgement_violation_for_a_model_swap_outside_wait() {
     let model_swap_acknowledgement = WorkerEvent::ModelSwapped {
         model_id: String::from("qwen3.5"),
-        capabilities: WorkerModelCapabilities {
-            chat: None,
-            image_generation: None,
-            embeddings: None,
-            decisions: None,
-            speech: None,
-        },
+        capabilities: WorkerModelCapabilities::default(),
         expert_memory_mode: None,
         minimum_mlx_memory_ceiling_bytes: 0,
     };

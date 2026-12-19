@@ -13,7 +13,7 @@ mod wav_container;
 
 pub use audio_format::AudioFormat;
 pub use pcm16::pcm16_bytes;
-pub use speech_failure::SpeechFailure;
+pub use speech_failure::{SpeechFailure, bounded_failure_reason};
 pub use speech_request::{
     FASTEST_SPEED, MAXIMUM_SPEECH_INPUT_CHARACTERS, SLOWEST_SPEED, SpeechRequest,
 };

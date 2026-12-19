@@ -163,6 +163,7 @@ struct LibraryCatalogCapabilitiesResponse {
     supports_embeddings: bool,
     supports_decisions: bool,
     supports_speech: bool,
+    supports_transcription: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     context_window: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -218,6 +219,7 @@ impl LibraryCatalogEntryResponse {
                 supports_embeddings: capabilities.supports_embeddings,
                 supports_decisions: capabilities.supports_decisions,
                 supports_speech: capabilities.supports_speech,
+                supports_transcription: capabilities.supports_transcription,
                 context_window: capabilities.context_window,
                 max_output_tokens: capabilities.max_output_tokens,
             },

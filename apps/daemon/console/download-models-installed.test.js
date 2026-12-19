@@ -220,6 +220,10 @@ test("should_not_offer_the_thin_talk_handoff_for_an_image_embedding_decision_or_
         role: "speech", capabilities: { supports_speech: true }
     });
     assert.equal(speechModelLabels.visible.includes("Chat"), false);
+    const transcriptionModelLabels = installedActionLabelsFor({
+        role: "speech", capabilities: { supports_transcription: true }
+    });
+    assert.equal(transcriptionModelLabels.visible.includes("Chat"), false);
 });
 
 // A copy placed in a models folder by hand (or kept at another revision) is

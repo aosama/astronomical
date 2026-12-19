@@ -62,6 +62,7 @@ fn matching_autoregressive_capabilities() -> WorkerModelCapabilities {
         embeddings: None,
         decisions: None,
         speech: None,
+        transcription: None,
     }
 }
 
@@ -185,13 +186,7 @@ fn should_reject_a_model_swapped_event_without_the_expected_chat_capabilities() 
     let mut staged_model_swap = StagedModelSwapAcknowledgement::new();
     let expected_configuration = autoregressive_runtime_configuration(SAMPLE_MODEL_ID);
     let expected_swap = expected_model_swap(None, &expected_configuration);
-    let capabilities_without_chat = WorkerModelCapabilities {
-        chat: None,
-        image_generation: None,
-        embeddings: None,
-        decisions: None,
-        speech: None,
-    };
+    let capabilities_without_chat = WorkerModelCapabilities::default();
 
     let stage_outcome = stage_model_swap_acknowledgement(
         &mut staged_model_swap,

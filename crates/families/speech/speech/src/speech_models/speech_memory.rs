@@ -5,10 +5,11 @@
 //! (a Phonon voice's memoized state is the only thing kept, and it is a few
 //! megabytes), so it shares the decision engines' memory shape and report.
 
-use runtime_integration::MlxRuntime;
-
-use memory_policy::telemetry::MlxMemoryTelemetry;
+use memory_policy::live_memory_limit::LiveMemoryLimitRefusal;
+use memory_policy::telemetry::{MlxMemoryLimitAdjustment, MlxMemoryTelemetry};
 use model_primitives::forward_pass_memory::forward_pass_memory_telemetry;
+use model_primitives::live_memory_ceiling::move_engine_ceiling;
+use runtime_integration::MlxRuntime;
 
 pub struct SpeechMemoryAccount {
     effective_mlx_memory_ceiling_bytes: u64,
@@ -55,5 +56,38 @@ impl SpeechMemoryAccount {
 
     pub fn take_post_cleanup_memory_telemetry(&mut self) -> Option<MlxMemoryTelemetry> {
         self.post_cleanup_memory_telemetry.take()
+    }
+}
+
+/// Applies a live MLX memory ceiling update across a speech or transcription
+/// engine's settings, loaded runtime, and memory account.
+pub fn update_speech_engine_memory_limit(
+    loaded: Option<(&mut MlxRuntime, &mut SpeechMemoryAccount)>,
+    effective_mlx_memory_ceiling_bytes: &mut usize,
+    mlx_buffer_cache_limit_bytes: &mut usize,
+    requested_mlx_memory_ceiling_bytes: u64,
+) -> Result<MlxMemoryLimitAdjustment, LiveMemoryLimitRefusal> {
+    match loaded {
+        Some((runtime, memory_account)) => {
+            let applied_ceiling = move_engine_ceiling(
+                Some(runtime),
+                effective_mlx_memory_ceiling_bytes,
+                mlx_buffer_cache_limit_bytes,
+                requested_mlx_memory_ceiling_bytes,
+            )?;
+            memory_account
+                .set_effective_mlx_memory_ceiling_bytes(requested_mlx_memory_ceiling_bytes);
+            let telemetry = memory_account.observe(runtime);
+            Ok(applied_ceiling.into_adjustment(requested_mlx_memory_ceiling_bytes, telemetry))
+        }
+        None => {
+            let applied_ceiling = move_engine_ceiling(
+                None,
+                effective_mlx_memory_ceiling_bytes,
+                mlx_buffer_cache_limit_bytes,
+                requested_mlx_memory_ceiling_bytes,
+            )?;
+            Ok(applied_ceiling.into_adjustment(requested_mlx_memory_ceiling_bytes, None))
+        }
     }
 }

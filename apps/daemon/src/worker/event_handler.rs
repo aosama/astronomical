@@ -135,7 +135,10 @@ fn classify_worker_event(worker_event: &WorkerEvent) -> WorkerEventCategory {
         | WorkerEvent::DecisionsFinalized { .. }
         | WorkerEvent::EmbeddingsCompleted { .. }
         | WorkerEvent::EmbeddingsFailed { .. }
-        | WorkerEvent::EmbeddingsFinalized { .. } => WorkerEventCategory::SingleShot,
+        | WorkerEvent::EmbeddingsFinalized { .. }
+        | WorkerEvent::TranscriptionCompleted { .. }
+        | WorkerEvent::TranscriptionFailed { .. }
+        | WorkerEvent::TranscriptionFinalized { .. } => WorkerEventCategory::SingleShot,
     }
 }
 

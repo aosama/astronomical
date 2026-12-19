@@ -64,6 +64,9 @@ impl WorkerEvent {
             Self::SpeechCompleted => "speech_completed",
             Self::SpeechFailed => "speech_failed",
             Self::SpeechFinalized => "speech_finalized",
+            Self::TranscriptionCompleted => "transcription_completed",
+            Self::TranscriptionFailed => "transcription_failed",
+            Self::TranscriptionFinalized => "transcription_finalized",
             Self::Ready => "ready",
             Self::Output => "output",
             Self::PrefillProgress => "prefill_progress",
@@ -100,6 +103,9 @@ impl WorkerEvent {
             | Self::SpeechCompleted { request_id, .. }
             | Self::SpeechFailed { request_id, .. }
             | Self::SpeechFinalized { request_id, .. }
+            | Self::TranscriptionCompleted { request_id, .. }
+            | Self::TranscriptionFailed { request_id, .. }
+            | Self::TranscriptionFinalized { request_id, .. }
             | Self::Output { request_id, .. }
             | Self::PrefillProgress { request_id, .. }
             | Self::GenerationPreparationStarted { request_id, .. }

@@ -238,7 +238,8 @@ fn openai_model_from_discovered_model(
         }
         ModelCapabilities::Embeddings(_)
         | ModelCapabilities::Decisions(_)
-        | ModelCapabilities::Speech(_) => openai_model_from_discovered_helper_model(
+        | ModelCapabilities::Speech(_)
+        | ModelCapabilities::Transcription(_) => openai_model_from_discovered_helper_model(
             discovered_model,
             model_advertisement_created_at_unix_seconds,
         ),
@@ -297,6 +298,13 @@ fn discovered_decision_or_speech_model(
                 supports_speed: capabilities.supports_speed,
             }))
         }
+        ModelCapabilities::Transcription(_) => Some(Ok(OpenAiModel::from_transcription_parts(
+            rest_contract::OpenAiTranscriptionModelParts {
+                model_id: discovered_model.model_id.clone(),
+                created: model_advertisement_created_at_unix_seconds,
+                owned_by: ASTRONOMICAL_MODEL_OWNER.to_owned(),
+            },
+        ))),
         _ => None,
     }
 }

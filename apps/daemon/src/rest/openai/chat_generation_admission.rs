@@ -150,23 +150,16 @@ pub(crate) async fn start_chat_generation_after_admission(
     chat_generation_command: ipc_protocol::ChatGenerationCommand,
     configuration_transition_guard: AsyncMutexGuard<'_, ()>,
 ) -> Result<mpsc::Receiver<ChatGenerationStreamEvent>, GenerationStartError> {
-    let (admission_sender, mut admission_receiver) = tokio::sync::oneshot::channel();
-    let mut generation_start_future = application_state
+    let (admission_sender, admission_receiver) = tokio::sync::oneshot::channel();
+    let generation_start_future = application_state
         .generation_executor
         .start_chat_generation_with_admission_signal(chat_generation_command, admission_sender);
-    tokio::select! {
-        admission_result = &mut admission_receiver => {
-            drop(configuration_transition_guard);
-            match admission_result {
-                Ok(()) => generation_start_future.await,
-                Err(_) => Err(GenerationStartError::WorkerUnavailable),
-            }
-        }
-        generation_start_result = &mut generation_start_future => {
-            drop(configuration_transition_guard);
-            generation_start_result
-        }
-    }
+    crate::rest::worker_replacement_wait::await_admitted_start(
+        configuration_transition_guard,
+        admission_receiver,
+        generation_start_future,
+    )
+    .await
 }
 
 /// Reads the wall clock for the reply's timestamp, rejecting with

@@ -11,7 +11,7 @@ use speech_contract::{SpeechFailure, SpeechRequest};
 use super::{
     FamilyLoad, LoadedSpeech, PlannedSpeech, SpeechEngineShell, SpeechFamily, not_loaded_failure,
 };
-use crate::speech_engine::SpeechEngine;
+use crate::speech_engine::{SpeechEngine, SpeechMemoryEngine as _};
 use crate::speech_models::speech_request_slot::{SegmentSpeaker, SpokenSegment};
 
 struct UnloadableFamily;

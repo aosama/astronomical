@@ -226,6 +226,7 @@ fn entry_json_document(entry_report: &ModelConfigEntryReport) -> serde_json::Val
                 SettingsFreeModelKind::Embeddings => "embeddings",
                 SettingsFreeModelKind::Decisions => "decisions",
                 SettingsFreeModelKind::Speech => "speech",
+                SettingsFreeModelKind::Transcription => "transcription",
             },
         }),
         ModelConfigEntryOutcome::DifferentOrganisation {

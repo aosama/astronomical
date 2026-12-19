@@ -103,7 +103,7 @@ test-kev-whole-model-pass-memory = "run -p xtask -- test-run --without-workspace
 test-kev-whole-model-layer-recomputation = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter whole_model_layer_recomputation::should_train_a_text_over_the_pass_budget_to_the_same_weights_in_less_memory_on_kev"
 test-clef-whole-model-layer-recomputation = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter whole_model_layer_recomputation::should_train_a_text_over_the_pass_budget_to_the_same_weights_in_less_memory_on_clef"
 
-# Text to speech: engines, English text front end, serving, the speak verb.
+# Text to speech and speech to text: engines, front ends, serving, and CLI.
 test-speech = "test -p speech -p model-serving --features speech/direct-mlx,model-serving/direct-mlx --lib speech"
 test-english-speech-text = "test -p english-phonemes -p english-number-words -p speech-contract"
 test-kokoro-speech = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter kokoro_speech"
@@ -111,6 +111,8 @@ test-kokoro-reference-speech = "run -p xtask -- test-run --without-workspace-bin
 test-phonon-speech = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter phonon_speech"
 test-speech-serving = "test -p astronomical-daemon --lib --test rest_api_tests --test integration_tests speech"
 test-speak-cli = "test -p astronomical-cli speak"
+test-transcription = "test -p transcription-contract -p whisper-discovery -p whisper --features whisper/direct-mlx --lib"
+test-transcription-serving = "test -p astronomical-daemon --test rest_api_tests transcription_endpoint"
 
 # Qwen3.5-based decision models (Kev, Clef): backbone reads, engine, reference parity.
 test-qwen-decision-readout = "run -p xtask -- test-run --without-workspace-binaries --package astronomical-acceptance --features direct-mlx --test installed_model_contracts --ignored --filter qwen_decision_readout"

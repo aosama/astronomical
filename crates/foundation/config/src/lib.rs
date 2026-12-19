@@ -70,7 +70,7 @@ pub use model_discovery::{
     EmbeddingModelCapabilities, ImageDirectoryEvidence, ImageGenerationCapabilities,
     ModelCapabilities, ModelDiscoveryDiagnostic, ModelDiscoveryDiagnosticCode,
     ModelDiscoveryDirectoryScan, ModelDiscoveryReport, ModelFamily, ModelFamilyClassificationError,
-    ModelLicense, ReasoningEffort, requestable_model_id,
+    ModelLicense, ReasoningEffort, TranscriptionModelCapabilities, requestable_model_id,
 };
 pub use model_discovery::{ModelFamilyDescription, ModelKind};
 pub use model_discovery::{
@@ -86,14 +86,16 @@ pub use model_family_registry::{
     PHONON_CONFIGURATION_FILE_NAME, PHONON_DEFAULT_VOICE_FILE_NAME, PHONON_DEFAULT_VOICE_NAME,
     PHONON_MODEL_FAMILY, PHONON_TOKENIZER_FILE_NAME, PHONON_VOICES_DIRECTORY_NAME,
     PHONON_WEIGHTS_FILE_NAME, PRISM_HADAMARD_QWEN35_MODEL_FAMILY, QWEN_IMAGE_21_MODEL_FAMILY,
-    QWEN3_5_MODEL_FAMILY, QwenImage21DirectoryVerificationError,
-    classify_mflux_transformer_index_bytes, classify_model_directory,
+    QWEN3_5_MODEL_FAMILY, QwenImage21DirectoryVerificationError, WHISPER_CONFIGURATION_FILE_NAME,
+    WHISPER_GENERATION_CONFIG_FILE_NAME, WHISPER_MODEL_FAMILY, WHISPER_TOKENIZER_FILE_NAME,
+    WHISPER_WEIGHTS_FILE_NAME, classify_mflux_transformer_index_bytes, classify_model_directory,
     classify_pipeline_index_bytes, context_window_tokens, discover_classified_model_artifacts,
     discover_effective_models, discover_models, discover_models_excluding_ambiguous_identities,
     is_discoverable_model_folder, is_kokoro_configuration, is_phonon_configuration,
-    kokoro_speech_capabilities, model_family_named, model_family_of_model_type, model_kind_of,
-    phonon_speech_capabilities, required_shard_file_names, verify_flux2_klein_model_directory,
-    verify_qwen_image_21_model_directory,
+    is_whisper_model_type, kokoro_speech_capabilities, model_family_named,
+    model_family_of_model_type, model_kind_of, phonon_speech_capabilities,
+    required_shard_file_names, verify_flux2_klein_model_directory,
+    verify_qwen_image_21_model_directory, whisper_transcription_capabilities,
 };
 pub use resolved_model_config::{
     DEFAULT_MAXIMUM_OUTPUT_TOKENS, ResolvedModelConfig, default_maximum_output_tokens_for_context,

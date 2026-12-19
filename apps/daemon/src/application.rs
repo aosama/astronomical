@@ -107,6 +107,25 @@ impl ApplicationState {
             .any(|discovered_model| discovered_model.model_id == resolved_model_id);
         (is_ready_model || is_discovered_model).then(|| resolved_model_id.to_owned())
     }
+    pub(crate) fn base(generation_executor: Arc<dyn WorkerRequestExecutor>) -> Self {
+        Self {
+            completion_id_namespace: completion_id_namespace(),
+            next_chat_request_id: Arc::new(AtomicU64::new(1)),
+            generation_executor,
+            worker_control: None,
+            download_catalog: Arc::new(DownloadCatalog::empty()),
+            library_download_coordinator: None,
+            model_folder_trash: Arc::new(crate::library::model_folder_trash::MacTrashCommand::new()),
+            discovered_models: Vec::new(),
+            reloadable_config: None,
+            configured_config_snapshot: None,
+            configuration_validation_error: Arc::new(RwLock::new(None)),
+            runtime_config_resolver: None,
+            configuration_transition_lock: Arc::new(AsyncMutex::new(())),
+            shutdown_controller: None,
+            problem_report_desk: Arc::default(),
+        }
+    }
 }
 
 /// Builds the bounded HTTP API using the supplied generation executor.
@@ -119,25 +138,10 @@ pub fn build_application_with_discovered_models(
     generation_executor: impl WorkerRequestExecutor,
     discovered_models: Vec<DiscoveredModel>,
 ) -> Router {
-    let application_state = ApplicationState {
-        completion_id_namespace: completion_id_namespace(),
-        next_chat_request_id: Arc::new(AtomicU64::new(1)),
-        generation_executor: Arc::new(generation_executor),
-        worker_control: None,
-        download_catalog: Arc::new(DownloadCatalog::empty()),
-        library_download_coordinator: None,
-        model_folder_trash: Arc::new(crate::library::model_folder_trash::MacTrashCommand::new()),
+    application_router(ApplicationState {
         discovered_models,
-        reloadable_config: None,
-        configured_config_snapshot: None,
-        configuration_validation_error: Arc::new(RwLock::new(None)),
-        runtime_config_resolver: None,
-        configuration_transition_lock: Arc::new(AsyncMutex::new(())),
-        shutdown_controller: None,
-        problem_report_desk: Arc::default(),
-    };
-
-    application_router(application_state)
+        ..ApplicationState::base(Arc::new(generation_executor))
+    })
 }
 
 /// Builds the bounded HTTP API with an explicitly validated download catalog.
@@ -145,25 +149,10 @@ pub fn build_application_with_download_catalog(
     generation_executor: impl WorkerRequestExecutor,
     download_catalog: DownloadCatalog,
 ) -> Router {
-    let application_state = ApplicationState {
-        completion_id_namespace: completion_id_namespace(),
-        next_chat_request_id: Arc::new(AtomicU64::new(1)),
-        generation_executor: Arc::new(generation_executor),
-        worker_control: None,
+    application_router(ApplicationState {
         download_catalog: Arc::new(download_catalog),
-        library_download_coordinator: None,
-        model_folder_trash: Arc::new(crate::library::model_folder_trash::MacTrashCommand::new()),
-        discovered_models: Vec::new(),
-        reloadable_config: None,
-        configured_config_snapshot: None,
-        configuration_validation_error: Arc::new(RwLock::new(None)),
-        runtime_config_resolver: None,
-        configuration_transition_lock: Arc::new(AsyncMutex::new(())),
-        shutdown_controller: None,
-        problem_report_desk: Arc::default(),
-    };
-
-    application_router(application_state)
+        ..ApplicationState::base(Arc::new(generation_executor))
+    })
 }
 
 /// Builds the bounded HTTP API with an internal shutdown control endpoint.
@@ -173,25 +162,10 @@ pub fn build_application_with_shutdown(
     generation_executor: impl WorkerRequestExecutor,
     shutdown_controller: crate::shutdown_control::ShutdownController,
 ) -> Router {
-    let application_state = ApplicationState {
-        completion_id_namespace: completion_id_namespace(),
-        next_chat_request_id: Arc::new(AtomicU64::new(1)),
-        generation_executor: Arc::new(generation_executor),
-        worker_control: None,
-        download_catalog: Arc::new(DownloadCatalog::empty()),
-        library_download_coordinator: None,
-        model_folder_trash: Arc::new(crate::library::model_folder_trash::MacTrashCommand::new()),
-        discovered_models: Vec::new(),
-        reloadable_config: None,
-        configured_config_snapshot: None,
-        configuration_validation_error: Arc::new(RwLock::new(None)),
-        runtime_config_resolver: None,
-        configuration_transition_lock: Arc::new(AsyncMutex::new(())),
+    application_router(ApplicationState {
         shutdown_controller: Some(shutdown_controller),
-        problem_report_desk: Arc::default(),
-    };
-
-    application_router(application_state)
+        ..ApplicationState::base(Arc::new(generation_executor))
+    })
 }
 
 /// Builds the bounded HTTP API with config-reload support. The supplied
@@ -220,23 +194,12 @@ pub fn build_development_application_with_reload(
         .read()
         .ok()
         .map(|resolved| Arc::new(RwLock::new(resolved.clone())));
-    let problem_report_desk = Arc::default();
     let application_state = ApplicationState {
-        completion_id_namespace: completion_id_namespace(),
-        next_chat_request_id: Arc::new(AtomicU64::new(1)),
-        generation_executor: Arc::new(generation_executor),
-        worker_control: None,
-        download_catalog: Arc::new(DownloadCatalog::empty()),
-        library_download_coordinator: None,
-        model_folder_trash: Arc::new(crate::library::model_folder_trash::MacTrashCommand::new()),
         discovered_models: initial_models,
         reloadable_config: Some(reloadable_config),
         configured_config_snapshot,
-        configuration_validation_error: Arc::new(RwLock::new(None)),
         runtime_config_resolver: Some(runtime_config_resolver),
-        configuration_transition_lock: Arc::new(AsyncMutex::new(())),
-        shutdown_controller: None,
-        problem_report_desk,
+        ..ApplicationState::base(Arc::new(generation_executor))
     };
 
     application_router(application_state)
@@ -470,9 +433,15 @@ fn openai_generation_routes(router: Router<ApplicationState>) -> Router<Applicat
             .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
             .layer(axum::middleware::from_fn(enforce_request_body_budget)),
     );
-    router.route(
+    let router = router.route(
         rest_contract::AUDIO_SPEECH_ENDPOINT_PATH,
         post(crate::rest::openai::speech_endpoint::create_speech)
+            .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
+            .layer(axum::middleware::from_fn(enforce_request_body_budget)),
+    );
+    router.route(
+        rest_contract::AUDIO_TRANSCRIPTIONS_ENDPOINT_PATH,
+        post(crate::rest::openai::transcription_endpoint::create_transcription)
             .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
             .layer(axum::middleware::from_fn(enforce_request_body_budget)),
     )

@@ -19,6 +19,7 @@ pub enum ModelKind {
     Embedding,
     Decision,
     Speech,
+    Transcription,
 }
 
 /// One model family, named by its identifier: the spelling discovery,

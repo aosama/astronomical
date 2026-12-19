@@ -2,6 +2,7 @@ use decision_contract::decision_training_job::{DecisionTrainingOutcome, Decision
 use decision_contract::{DecisionFailure, QuestionOutcome};
 use serde::{Deserialize, Serialize};
 use speech_contract::SpeechFailure;
+use transcription_contract::TranscriptionFailure;
 
 use crate::expert_layer_seating::ExpertLayerSeatingCounts;
 use crate::worker_memory_ledger_snapshot::WorkerMemoryLedgerSnapshot;
@@ -10,8 +11,9 @@ use crate::{
     ChatGenerationOutput, DecisionTrainingCommand, DecisionsCommand, EmbeddingsCommand,
     EmbeddingsFailureReason, GeneratedImage, ImageGenerationCommand, ImageGenerationFailureReason,
     ImageGenerationPhase, ImageGenerationResultMetadata, SpeechCommand, SpeechResultMetadata,
-    SpokenAudioSegment, WorkerAstroSsdPromptCacheRequestDiagnostics, WorkerModelCapabilities,
-    WorkerModelConfiguration, WorkerRuntimeFeatureConfiguration, WorkerStartupConfiguration,
+    SpokenAudioSegment, TranscriptionCommand, WorkerAstroSsdPromptCacheRequestDiagnostics,
+    WorkerModelCapabilities, WorkerModelConfiguration, WorkerRuntimeFeatureConfiguration,
+    WorkerStartupConfiguration,
 };
 
 /// Maximum serialized payload accepted inside one length-delimited worker frame.
@@ -281,6 +283,8 @@ pub enum WorkerCommand {
     TrainDecisionModel(DecisionTrainingCommand),
     /// Starts one speech request, spoken a segment at a time.
     GenerateSpeech(SpeechCommand),
+    /// Starts one speech-to-text transcription request.
+    TranscribeAudio(TranscriptionCommand),
     /// Stops the active generation with this request identifier.
     Cancel { request_id: RequestId },
     /// Swaps the loaded model to a different model directory.
@@ -530,6 +534,25 @@ pub enum WorkerEvent {
         request_id: RequestId,
         reason: SpeechFailure,
     },
+    /// Delivers the transcribed text for a completed speech-to-text request.
+    TranscriptionCompleted {
+        request_id: RequestId,
+        text: String,
+        detected_language: Option<String>,
+        duration_seconds: f64,
+        elapsed_millis: u64,
+    },
+    /// Reports a request-scoped transcription failure that leaves the worker responsive.
+    TranscriptionFailed {
+        request_id: RequestId,
+        reason: TranscriptionFailure,
+    },
+    /// Confirms transcription request state was released after any outcome.
+    TranscriptionFinalized {
+        request_id: RequestId,
+        elapsed_millis: u64,
+        mlx_memory_snapshot: Option<WorkerMlxMemorySnapshot>,
+    },
     /// Confirms that speech request state has been released after any outcome.
     SpeechFinalized {
         request_id: RequestId,
@@ -641,11 +664,8 @@ pub enum WorkerEvent {
         /// Actionable model-load failure reason safe to return to the local API caller.
         model_load_failure_reason: String,
     },
-    /// Reports cumulative persistent astro SSD prompt cache observability counters and disk footprint.
-    ///
-    /// Emitted by the worker after the model finishes loading and after each
-    /// generation completes, so the daemon can expose astro SSD prompt cache health through
-    /// `GET /v1/ssd-prompt-cache/stats` without reading the astro SSD prompt cache directory itself.
+    /// Reports cumulative persistent astro SSD prompt cache observability counters and disk footprint
+    /// for `GET /v1/ssd-prompt-cache/stats`.
     AstroSsdPromptCacheStats {
         astro_ssd_prompt_cache_hits: u64,
         astro_ssd_prompt_cache_misses: u64,

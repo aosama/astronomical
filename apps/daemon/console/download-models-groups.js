@@ -56,7 +56,8 @@ const DOWNLOAD_MODELS_ABILITIES = [
     { text: "Makes pictures", isSupported: (catalogRow) => catalogRow.supportsImageGeneration },
     { text: "Text search", isSupported: (catalogRow) => catalogRow.supportsEmbeddings },
     { text: "Answers set questions", isSupported: (catalogRow) => catalogRow.supportsDecisions },
-    { text: "Reads text aloud", isSupported: (catalogRow) => catalogRow.supportsSpeech }
+    { text: "Reads text aloud", isSupported: (catalogRow) => catalogRow.supportsSpeech },
+    { text: "Transcribes speech", isSupported: (catalogRow) => catalogRow.supportsTranscription }
 ];
 // English prose averages about three words for every four tokens; the figure
 // is rounded hard because it is a feel for size, not a promise.
@@ -245,6 +246,7 @@ function downloadModelsFactualTags(catalogRow) {
         else tags.push("Text only");
         if (catalogRow.supportsToolCalls) tags.push("Tools");
     }
+    if (catalogRow.supportsTranscription) tags.push("Dictation");
     if (catalogRow.bundledDrafter === "dflash2") tags.push("DFlash2");
     else if (catalogRow.bundledDrafter === "dflash") tags.push("DFlash");
     else if (/\bmtp\b/i.test(catalogRow.modelId || "")) tags.push("MTP");

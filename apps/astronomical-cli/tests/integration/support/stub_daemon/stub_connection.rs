@@ -210,6 +210,7 @@ fn daemon_listed_model(installed_model: &StubInstalledModel) -> DaemonListedMode
         supports_embeddings: installed_model.supports_embeddings,
         supports_decisions: installed_model.supports_decisions,
         supports_speech: installed_model.supports_speech,
+        supports_transcription: false,
         supports_image_generation: installed_model.supports_image_generation,
         is_resident: installed_model.is_resident,
         size_bytes: 1_000_000_000,
@@ -259,6 +260,7 @@ fn daemon_catalog_entry(catalog_entry: StubCatalogEntry) -> DaemonCatalogEntry {
         supports_embeddings: catalog_entry.supports_embeddings,
         supports_decisions: catalog_entry.supports_decisions,
         supports_speech: catalog_entry.supports_speech,
+        supports_transcription: false,
     }
 }
 

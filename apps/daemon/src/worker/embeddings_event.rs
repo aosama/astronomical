@@ -26,28 +26,22 @@ pub(super) fn handle_worker_embeddings_event(
             elapsed_millis,
         } => {
             let active_embeddings = matching_active_embeddings(active_worker_request, request_id)?;
-            if active_embeddings.terminal_outcome.is_some()
-                || embeddings.len() != input_token_counts.len()
-                || embeddings.iter().any(Vec::is_empty)
+            if embeddings.len() != input_token_counts.len() || embeddings.iter().any(Vec::is_empty)
             {
                 return Err(protocol_violation("invalid completed embeddings result"));
             }
-            active_embeddings.terminal_outcome = Some(Ok(crate::EmbeddingsOutput {
-                embeddings,
-                input_token_counts,
-                elapsed_millis,
-            }));
-            active_embeddings.terminal_received_at = Some(tokio::time::Instant::now());
-            Ok(())
+            active_embeddings.record_terminal_outcome(
+                Ok(crate::EmbeddingsOutput {
+                    embeddings,
+                    input_token_counts,
+                    elapsed_millis,
+                }),
+                "invalid completed embeddings result",
+            )
         }
         WorkerEvent::EmbeddingsFailed { request_id, reason } => {
-            let active_embeddings = matching_active_embeddings(active_worker_request, request_id)?;
-            if active_embeddings.terminal_outcome.is_some() {
-                return Err(protocol_violation("duplicate embeddings terminal outcome"));
-            }
-            active_embeddings.terminal_outcome = Some(Err(reason));
-            active_embeddings.terminal_received_at = Some(tokio::time::Instant::now());
-            Ok(())
+            matching_active_embeddings(active_worker_request, request_id)?
+                .record_terminal_outcome(Err(reason), "duplicate embeddings terminal outcome")
         }
         WorkerEvent::EmbeddingsFinalized {
             request_id,
@@ -60,17 +54,25 @@ pub(super) fn handle_worker_embeddings_event(
                     "embeddings finalized before any terminal outcome",
                 ));
             };
-            let result_sender = active_embeddings.embeddings_result_sender.clone();
+            let result_sender = active_embeddings.result_sender.clone();
             *active_worker_request = None;
             let _send_outcome = result_sender
                 .try_send(terminal_outcome.map_err(crate::EmbeddingsExecutionError::WorkerFailure));
-            publish_activity(health_snapshot, crate::WorkerActivity::Idle);
-            clear_active_request_progress(health_snapshot);
-            publish_single_shot_finalized_memory_snapshot(health_snapshot, mlx_memory_snapshot)?;
-            Ok(())
+            complete_single_shot_request_health(health_snapshot, mlx_memory_snapshot)
         }
         _ => Ok(()),
     }
+}
+
+/// Resets worker activity/progress to idle and validates + publishes the
+/// post-cleanup MLX memory snapshot of a single-shot helper request.
+pub(super) fn complete_single_shot_request_health(
+    health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
+    mlx_memory_snapshot: Option<ipc_protocol::WorkerMlxMemorySnapshot>,
+) -> Result<(), WorkerControlError> {
+    publish_activity(health_snapshot, crate::WorkerActivity::Idle);
+    clear_active_request_progress(health_snapshot);
+    publish_single_shot_finalized_memory_snapshot(health_snapshot, mlx_memory_snapshot)
 }
 
 /// Publishes the cleanup observation an embedding or decision engine

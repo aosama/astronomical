@@ -37,11 +37,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             Some(LoadedRuntime::Image(image_engine)) => {
                 image_engine.start_generation(generation_command)
             }
-            Some(LoadedRuntime::Autoregressive(_))
-            | Some(LoadedRuntime::Embeddings(_))
-            | Some(LoadedRuntime::Decisions(_))
-            | Some(LoadedRuntime::Speech(_))
-            | None => Err(ImageGenerationFailureReason::ModelDoesNotSupportImageGeneration),
+            Some(_) | None => Err(ImageGenerationFailureReason::ModelDoesNotSupportImageGeneration),
         };
         match start_result {
             Ok(()) => Ok(Some(ActiveImageGeneration::new(
@@ -155,6 +151,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             | Some(LoadedRuntime::Embeddings(_))
             | Some(LoadedRuntime::Decisions(_))
             | Some(LoadedRuntime::Speech(_))
+            | Some(LoadedRuntime::Transcription(_))
             | None => Err(ImageGenerationFailureReason::FatalExecution {
                 reason: "the loaded image runtime was removed during generation".to_owned(),
             }),
@@ -170,6 +167,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             | Some(LoadedRuntime::Embeddings(_))
             | Some(LoadedRuntime::Decisions(_))
             | Some(LoadedRuntime::Speech(_))
+            | Some(LoadedRuntime::Transcription(_))
             | None => None,
         }?;
         Some(super::output::worker_memory_snapshot(
@@ -205,6 +203,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             | Some(LoadedRuntime::Embeddings(_))
             | Some(LoadedRuntime::Decisions(_))
             | Some(LoadedRuntime::Speech(_))
+            | Some(LoadedRuntime::Transcription(_))
             | None => Ok(()),
         };
         cancellation.map_err(|cleanup_failure| image_cleanup_error(request_id, cleanup_failure))?;
@@ -270,6 +269,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             | Some(LoadedRuntime::Embeddings(_))
             | Some(LoadedRuntime::Decisions(_))
             | Some(LoadedRuntime::Speech(_))
+            | Some(LoadedRuntime::Transcription(_))
             | None => None,
         };
         event_writer

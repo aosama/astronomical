@@ -39,7 +39,8 @@ async fn main() {
             WorkerCommand::GenerateEmbeddings(_)
             | WorkerCommand::GenerateDecisions(_)
             | WorkerCommand::TrainDecisionModel(_)
-            | WorkerCommand::GenerateSpeech(_) => continue,
+            | WorkerCommand::GenerateSpeech(_)
+            | WorkerCommand::TranscribeAudio(_) => continue,
             WorkerCommand::Cancel { request_id } => {
                 (request_id, ChatGenerationCompletionReason::Cancelled)
             }

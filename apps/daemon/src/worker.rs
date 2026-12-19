@@ -34,6 +34,8 @@ mod request_kind_command_arms;
 mod request_start;
 pub(crate) mod speech_event;
 pub(crate) mod speech_request;
+pub(crate) mod transcription_event;
+pub(crate) mod transcription_request;
 mod undelivered_training_result;
 
 pub(crate) mod command_arms;

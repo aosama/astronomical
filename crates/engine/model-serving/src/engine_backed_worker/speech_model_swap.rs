@@ -3,8 +3,8 @@
 //! voices it offers.
 
 use super::worker_engines::{LoadedReplacementOf, ModelFactoryRuntimeOf, WorkerEngines};
-use crate::SpeechEngine as _;
-use ipc_protocol::{WorkerEvent, WorkerModelConfiguration};
+use crate::{SpeechEngine as _, SpeechMemoryEngine as _};
+use ipc_protocol::WorkerModelConfiguration;
 
 use super::model_swap::LoadedReplacement;
 use super::support::{ModelFactoryRuntime, WorkerRuntimeError};
@@ -30,26 +30,36 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 model_load_failure_reason: load_failure.to_string(),
             }
         })?;
-        if speech_load_result.model_id != model_configuration.model_id() {
-            return Err(WorkerRuntimeError::ModelSwapFailed {
-                model_load_failure_reason:
-                    "loaded speech model identity does not match the selected model".to_owned(),
-            });
-        }
         let minimum = speech_engine.minimum_mlx_memory_ceiling_bytes();
-        let event = WorkerEvent::ModelSwapped {
-            model_id: speech_load_result.model_id.clone(),
-            capabilities: super::speech::speech_model_capabilities(&speech_load_result),
-            expert_memory_mode: None,
-            minimum_mlx_memory_ceiling_bytes: minimum,
-        };
-        Ok(LoadedReplacement {
-            replacement_runtime: LoadedRuntime::Speech(speech_engine),
-            model_swapped_event: event,
-            minimum_mlx_memory_ceiling_bytes: minimum,
-            runtime_configuration: model_configuration.runtime_configuration(),
-            engine_placement: None,
-            load_status_events: super::model_swap::LoadStatusEvents::default(),
-        })
+        verified_helper_replacement::<Engines>(
+            LoadedRuntime::Speech(speech_engine),
+            speech_load_result.model_id.clone(),
+            super::speech::speech_model_capabilities(&speech_load_result),
+            minimum,
+            model_configuration,
+            "loaded speech model identity does not match the selected model",
+        )
     }
+}
+
+pub(super) fn verified_helper_replacement<Engines: WorkerEngines>(
+    loaded_runtime: super::worker_engines::LoadedRuntimeOf<Engines>,
+    loaded_model_id: String,
+    capabilities: ipc_protocol::WorkerModelCapabilities,
+    minimum_mlx_memory_ceiling_bytes: u64,
+    model_configuration: &WorkerModelConfiguration,
+    mismatch_reason: &str,
+) -> Result<LoadedReplacementOf<Engines>, WorkerRuntimeError> {
+    if loaded_model_id != model_configuration.model_id() {
+        return Err(WorkerRuntimeError::ModelSwapFailed {
+            model_load_failure_reason: mismatch_reason.to_owned(),
+        });
+    }
+    Ok(LoadedReplacement::helper_model(
+        loaded_runtime,
+        loaded_model_id,
+        capabilities,
+        minimum_mlx_memory_ceiling_bytes,
+        model_configuration,
+    ))
 }

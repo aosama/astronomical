@@ -369,9 +369,12 @@ fn observe_sweep_worker_event(
         | WorkerEvent::SpeechSegmentSpoken { .. }
         | WorkerEvent::SpeechCompleted { .. }
         | WorkerEvent::SpeechFailed { .. }
-        | WorkerEvent::SpeechFinalized { .. } => {
+        | WorkerEvent::SpeechFinalized { .. }
+        | WorkerEvent::TranscriptionCompleted { .. }
+        | WorkerEvent::TranscriptionFailed { .. }
+        | WorkerEvent::TranscriptionFinalized { .. } => {
             panic!(
-                "an autoregressive model SSD streaming benchmark received an image, embeddings, decisions or speech event"
+                "an autoregressive model SSD streaming benchmark received an image, embeddings, decisions, speech or transcription event"
             )
         }
     }

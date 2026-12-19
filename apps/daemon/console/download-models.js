@@ -317,6 +317,7 @@ function downloadModelsCatalogRowFromEntry(catalogEntry) {
         supportsEmbeddings: capabilities.supports_embeddings === true,
         supportsDecisions: capabilities.supports_decisions === true,
         supportsSpeech: capabilities.supports_speech === true,
+        supportsTranscription: capabilities.supports_transcription === true,
         contextWindow: typeof capabilities.context_window === "number"
             ? capabilities.context_window
             : null,

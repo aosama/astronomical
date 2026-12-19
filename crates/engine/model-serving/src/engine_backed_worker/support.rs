@@ -19,6 +19,7 @@ pub enum ModelFactoryRuntime<
     EmbeddingEngine = crate::EmbeddingUnavailableEngine,
     DecisionsEngine = crate::DecisionUnavailableEngine,
     TextToSpeechEngine = crate::SpeechUnavailableEngine,
+    SpeechToTextEngine = crate::TranscriptionUnavailableEngine,
 > {
     Autoregressive {
         processor: Processor,
@@ -31,9 +32,18 @@ pub enum ModelFactoryRuntime<
     Embeddings(EmbeddingEngine),
     Decisions(DecisionsEngine),
     Speech(TextToSpeechEngine),
+    Transcription(SpeechToTextEngine),
 }
 
-impl<Processor, Engine, ImageEngine, EmbeddingsEngine, DecisionsEngine, TextToSpeechEngine>
+impl<
+    Processor,
+    Engine,
+    ImageEngine,
+    EmbeddingsEngine,
+    DecisionsEngine,
+    TextToSpeechEngine,
+    SpeechToTextEngine,
+>
     ModelFactoryRuntime<
         Processor,
         Engine,
@@ -41,6 +51,7 @@ impl<Processor, Engine, ImageEngine, EmbeddingsEngine, DecisionsEngine, TextToSp
         EmbeddingsEngine,
         DecisionsEngine,
         TextToSpeechEngine,
+        SpeechToTextEngine,
     >
 {
     #[must_use]
@@ -65,12 +76,14 @@ pub trait ModelFactory<
     EmbeddingsEngine = crate::EmbeddingUnavailableEngine,
     DecisionsEngine = crate::DecisionUnavailableEngine,
     TextToSpeechEngine = crate::SpeechUnavailableEngine,
+    SpeechToTextEngine = crate::TranscriptionUnavailableEngine,
 >: Send + Sync + 'static
 {
     /// Creates one unloaded runtime for the exact tagged model configuration.
     ///
     /// A failure reason is delivered to the local API caller, so it must be
     /// bounded and must not expose local filesystem paths or native errors.
+    #[allow(clippy::type_complexity)]
     fn create(
         &self,
         model_directory: &str,
@@ -84,6 +97,7 @@ pub trait ModelFactory<
                 EmbeddingsEngine,
                 DecisionsEngine,
                 TextToSpeechEngine,
+                SpeechToTextEngine,
             >,
             String,
         >,
@@ -117,7 +131,15 @@ pub trait ModelFactory<
     }
 }
 
-impl<Processor, Engine, ImageEngine, EmbeddingsEngine, DecisionsEngine, TextToSpeechEngine>
+impl<
+    Processor,
+    Engine,
+    ImageEngine,
+    EmbeddingsEngine,
+    DecisionsEngine,
+    TextToSpeechEngine,
+    SpeechToTextEngine,
+>
     ModelFactory<
         Processor,
         Engine,
@@ -125,6 +147,7 @@ impl<Processor, Engine, ImageEngine, EmbeddingsEngine, DecisionsEngine, TextToSp
         EmbeddingsEngine,
         DecisionsEngine,
         TextToSpeechEngine,
+        SpeechToTextEngine,
     > for ()
 {
     async fn create(
@@ -139,6 +162,7 @@ impl<Processor, Engine, ImageEngine, EmbeddingsEngine, DecisionsEngine, TextToSp
             EmbeddingsEngine,
             DecisionsEngine,
             TextToSpeechEngine,
+            SpeechToTextEngine,
         >,
         String,
     > {

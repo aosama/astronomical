@@ -57,15 +57,7 @@ impl RequestKind for DecisionsRequestKind {
         admitted_request: AdmittedRequest<Self::ResultMessage>,
         _request_bounds: (),
     ) -> ActiveWorkerRequest {
-        let execution_deadline = admitted_request.single_shot_execution_deadline();
-        ActiveWorkerRequest::Decisions(ActiveDecisionsGeneration {
-            _active_generation_permit: admitted_request.active_generation_permit,
-            request_id: admitted_request.request_id,
-            terminal_received_at: None,
-            execution_deadline,
-            decisions_result_sender: admitted_request.result_sender,
-            terminal_outcome: None,
-        })
+        ActiveWorkerRequest::Decisions(ActiveDecisionsGeneration::from_admitted(admitted_request))
     }
 }
 

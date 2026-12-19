@@ -626,6 +626,44 @@
                 "default-voice.safetensors"
             ],
             "upstream_license": "Apache-2.0"
+        },
+        {
+            "huggingface_id": "openai/whisper-base",
+            "revision": "e37978b90ca9030d5170a5c07aadb050351a65bb",
+            "family": "whisper",
+            "approximate_size_bytes": 292890192,
+            "approximate_memory_bytes": 1073741824,
+            "role": "speech",
+            "public": true,
+            "capabilities": {
+                "supports_transcription": true
+            },
+            "included_paths": [
+                "config.json",
+                "generation_config.json",
+                "model.safetensors",
+                "tokenizer.json"
+            ],
+            "upstream_license": "Apache-2.0"
+        },
+        {
+            "huggingface_id": "openai/whisper-large-v3-turbo",
+            "revision": "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
+            "family": "whisper",
+            "approximate_size_bytes": 1620540229,
+            "approximate_memory_bytes": 4294967296,
+            "role": "speech",
+            "public": true,
+            "capabilities": {
+                "supports_transcription": true
+            },
+            "included_paths": [
+                "config.json",
+                "generation_config.json",
+                "model.safetensors",
+                "tokenizer.json"
+            ],
+            "upstream_license": "MIT"
         }
     ]
 }

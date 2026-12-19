@@ -55,11 +55,8 @@ fn health_snapshot_advertising_images(
     Arc::new(RwLock::new(WorkerHealthSnapshot::ready_with_model(
         "image-model".to_owned(),
         WorkerModelCapabilities {
-            chat: None,
             image_generation,
-            embeddings: None,
-            decisions: None,
-            speech: None,
+            ..WorkerModelCapabilities::default()
         },
     )))
 }

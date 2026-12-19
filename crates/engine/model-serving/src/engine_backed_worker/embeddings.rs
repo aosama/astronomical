@@ -1,6 +1,5 @@
 //! Serializes one synchronous embeddings request and publishes its cleanup event.
 
-use super::output::finalized_memory_snapshot;
 use super::support::elapsed_millis_since;
 use super::worker_engines::WorkerEngines;
 use ipc_protocol::{
@@ -37,29 +36,27 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             Some(LoadedRuntime::Embeddings(embedding_engine)) => {
                 embedding_engine.embed(&embeddings_command)
             }
-            Some(LoadedRuntime::Autoregressive(_))
-            | Some(LoadedRuntime::Image(_))
-            | Some(LoadedRuntime::Decisions(_))
-            | Some(LoadedRuntime::Speech(_))
-            | None => Err(EmbeddingsFailureReason::FatalExecution {
+            Some(_) | None => Err(EmbeddingsFailureReason::FatalExecution {
                 reason: "the loaded model does not support embeddings".to_owned(),
             }),
         };
         match embed_outcome {
             Ok(engine_output) => {
-                event_writer
-                    .send_event(&WorkerEvent::EmbeddingsCompleted {
+                let finalized_elapsed_millis = engine_output
+                    .elapsed_millis
+                    .max(elapsed_millis_since(started_at));
+                self.finish_helper_request(
+                    WorkerEvent::EmbeddingsCompleted {
                         request_id,
                         embeddings: engine_output.embeddings,
                         input_token_counts: engine_output.input_token_counts,
                         elapsed_millis: engine_output.elapsed_millis,
-                    })
-                    .await?;
-                self.emit_embeddings_finalization(
-                    request_id,
-                    engine_output
-                        .elapsed_millis
-                        .max(elapsed_millis_since(started_at)),
+                    },
+                    |mlx_memory_snapshot| WorkerEvent::EmbeddingsFinalized {
+                        request_id,
+                        elapsed_millis: finalized_elapsed_millis,
+                        mlx_memory_snapshot,
+                    },
                     event_writer,
                 )
                 .await
@@ -86,42 +83,19 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     where
         WriteTransport: AsyncWrite + Unpin,
     {
-        event_writer
-            .send_event(&WorkerEvent::EmbeddingsFailed {
+        self.finish_helper_request(
+            WorkerEvent::EmbeddingsFailed {
                 request_id,
                 reason: bounded_embeddings_failure_reason(failure_reason),
-            })
-            .await?;
-        self.emit_embeddings_finalization(request_id, elapsed_millis, event_writer)
-            .await
-    }
-
-    async fn emit_embeddings_finalization<WriteTransport>(
-        &mut self,
-        request_id: RequestId,
-        elapsed_millis: u64,
-        event_writer: &mut ProtocolWriter<WriteTransport>,
-    ) -> Result<(), WorkerRuntimeError>
-    where
-        WriteTransport: AsyncWrite + Unpin,
-    {
-        // The engine captured its post-cleanup observation during the embed
-        // call, so the finalization publishes the same split the menu paints
-        // (issue #510).
-        let post_cleanup_memory_telemetry = match self.loaded_runtime.as_mut() {
-            Some(LoadedRuntime::Embeddings(embedding_engine)) => {
-                embedding_engine.take_post_cleanup_memory_telemetry()
-            }
-            _ => None,
-        };
-        event_writer
-            .send_event(&WorkerEvent::EmbeddingsFinalized {
+            },
+            |mlx_memory_snapshot| WorkerEvent::EmbeddingsFinalized {
                 request_id,
                 elapsed_millis,
-                mlx_memory_snapshot: finalized_memory_snapshot(post_cleanup_memory_telemetry),
-            })
-            .await?;
-        Ok(())
+                mlx_memory_snapshot,
+            },
+            event_writer,
+        )
+        .await
     }
 }
 

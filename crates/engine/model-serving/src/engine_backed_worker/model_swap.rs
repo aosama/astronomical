@@ -1,6 +1,8 @@
 //! Transactional typed runtime replacement for autoregressive and image models.
 
-use super::worker_engines::{LoadedReplacementOf, ModelFactoryRuntimeOf, WorkerEngines};
+use super::worker_engines::{
+    LoadedReplacementOf, LoadedRuntimeOf, ModelFactoryRuntimeOf, WorkerEngines,
+};
 use crate::DecisionEngine as _;
 use crate::EmbeddingEngine as _;
 use ipc_protocol::{
@@ -95,22 +97,8 @@ impl Drop for ModelSwapPhasePerformanceLog {
 /// One replacement runtime fully loaded: the runtime itself, the
 /// ModelSwapped event to publish, the ceiling it enforces, and the
 /// autoregressive facts the worker state records.
-pub(super) struct LoadedReplacement<
-    Processor: ModelGenerationProcessor + Send + 'static,
-    Engine: InferenceEngine + Send + 'static,
-    ImageEngine: ImageGenerationEngine,
-    EmbeddingsEngine: crate::EmbeddingEngine,
-    DecisionsEngine: crate::DecisionEngine,
-    TextToSpeechEngine: crate::SpeechEngine,
-> {
-    pub(super) replacement_runtime: LoadedRuntime<
-        Processor,
-        Engine,
-        ImageEngine,
-        EmbeddingsEngine,
-        DecisionsEngine,
-        TextToSpeechEngine,
-    >,
+pub(super) struct LoadedReplacement<Engines: WorkerEngines> {
+    pub(super) replacement_runtime: LoadedRuntimeOf<Engines>,
     pub(super) model_swapped_event: WorkerEvent,
     pub(super) minimum_mlx_memory_ceiling_bytes: u64,
     pub(super) runtime_configuration: ipc_protocol::WorkerLoadedModelRuntimeConfiguration,
@@ -118,6 +106,30 @@ pub(super) struct LoadedReplacement<
     /// The statuses a load announces last; empty for runtimes that report
     /// neither a Neural Engine nor a drafter.
     pub(super) load_status_events: LoadStatusEvents,
+}
+
+impl<Engines: WorkerEngines> LoadedReplacement<Engines> {
+    pub(super) fn helper_model(
+        replacement_runtime: LoadedRuntimeOf<Engines>,
+        model_id: String,
+        capabilities: WorkerModelCapabilities,
+        minimum_mlx_memory_ceiling_bytes: u64,
+        model_configuration: &WorkerModelConfiguration,
+    ) -> Self {
+        Self {
+            replacement_runtime,
+            model_swapped_event: WorkerEvent::ModelSwapped {
+                model_id,
+                capabilities,
+                expert_memory_mode: None,
+                minimum_mlx_memory_ceiling_bytes,
+            },
+            minimum_mlx_memory_ceiling_bytes,
+            runtime_configuration: model_configuration.runtime_configuration(),
+            engine_placement: None,
+            load_status_events: LoadStatusEvents::default(),
+        }
+    }
 }
 
 /// The events a model load announces after its configuration: what the
@@ -165,7 +177,8 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 )?
         };
 
-        if !factory_runtime_matches_configuration(&factory_runtime, &model_configuration) {
+        if !factory_runtime_matches_configuration::<Engines>(&factory_runtime, &model_configuration)
+        {
             return Err(WorkerRuntimeError::ModelSwapFailed {
                 model_load_failure_reason:
                     "model factory returned a runtime for the wrong modality".to_owned(),
@@ -252,7 +265,8 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             }
             single_shot_runtime @ (ModelFactoryRuntime::Embeddings(_)
             | ModelFactoryRuntime::Decisions(_)
-            | ModelFactoryRuntime::Speech(_)) => {
+            | ModelFactoryRuntime::Speech(_)
+            | ModelFactoryRuntime::Transcription(_)) => {
                 self.load_single_shot_replacement(single_shot_runtime, model_configuration)
                     .await
             }
@@ -260,7 +274,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     }
 
     /// Loads a replacement whose requests keep nothing between them: a
-    /// decision, embedding or speech engine.
+    /// decision, embedding, speech, or transcription engine.
     async fn load_single_shot_replacement(
         &self,
         single_shot_runtime: ModelFactoryRuntimeOf<Engines>,
@@ -273,6 +287,9 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             ModelFactoryRuntime::Embeddings(embedding_engine) => {
                 self.load_embedding_replacement(embedding_engine, model_configuration)
                     .await
+            }
+            transcription_runtime @ ModelFactoryRuntime::Transcription(_) => {
+                self.load_transcription_replacement(transcription_runtime, model_configuration)
             }
             other_runtime => self.load_speech_replacement(other_runtime, model_configuration),
         }
@@ -487,22 +504,8 @@ fn bounded_embedding_engine_load_failure(
         .collect()
 }
 
-pub(super) fn factory_runtime_matches_configuration<
-    Processor,
-    Engine,
-    ImageEngine,
-    EmbeddingsEngine,
-    DecisionsEngine,
-    TextToSpeechEngine,
->(
-    factory_runtime: &ModelFactoryRuntime<
-        Processor,
-        Engine,
-        ImageEngine,
-        EmbeddingsEngine,
-        DecisionsEngine,
-        TextToSpeechEngine,
-    >,
+pub(super) fn factory_runtime_matches_configuration<Engines: WorkerEngines>(
+    factory_runtime: &ModelFactoryRuntimeOf<Engines>,
     model_configuration: &WorkerModelConfiguration,
 ) -> bool {
     // Exhaustive on the runtime, so a new model kind cannot be forgotten
@@ -520,6 +523,8 @@ pub(super) fn factory_runtime_matches_configuration<
             matches!(model_configuration, WorkerModelConfiguration::Decisions(_)),
         ModelFactoryRuntime::Speech =>
             matches!(model_configuration, WorkerModelConfiguration::Speech(_)),
+        ModelFactoryRuntime::Transcription =>
+            matches!(model_configuration, WorkerModelConfiguration::Transcription(_)),
     })
 }
 

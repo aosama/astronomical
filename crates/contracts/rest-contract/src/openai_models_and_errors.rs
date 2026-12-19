@@ -525,6 +525,38 @@ impl OpenAiModel {
             anthropic_identity,
         })
     }
+
+    /// Builds one speech-recognition model: it transcribes audio into text
+    /// through `POST /v1/audio/transcriptions`.
+    pub fn from_transcription_parts(transcription_parts: OpenAiTranscriptionModelParts) -> Self {
+        let anthropic_identity = AnthropicModelIdentity::for_model(
+            &transcription_parts.model_id,
+            transcription_parts.created,
+        );
+        Self {
+            id: transcription_parts.model_id,
+            object_kind: "model",
+            created: transcription_parts.created,
+            owned_by: transcription_parts.owned_by,
+            context_window: None,
+            max_input_tokens: None,
+            max_output_tokens: None,
+            input_modalities: Some(vec![AUDIO_OUTPUT_MODALITY.to_owned()]),
+            output_modalities: Some(vec!["text".to_owned()]),
+            supports_streaming: Some(false),
+            supports_reasoning: Some(false),
+            reasoning_format: None,
+            reasoning_efforts: None,
+            default_reasoning_effort: None,
+            supports_tool_calls: Some(false),
+            tool_call_format: None,
+            supported_endpoints: Some(vec![AUDIO_TRANSCRIPTIONS_ENDPOINT_PATH.to_owned()]),
+            supports_structured_outputs: Some(false),
+            structured_output_enforcement: None,
+            speech: None,
+            anthropic_identity,
+        }
+    }
 }
 
 /// Validates that advertised native reasoning-effort levels are non-empty,
@@ -562,8 +594,18 @@ fn validate_reasoning_efforts(
 
 /// The path of the speech endpoint, in the OpenAI request shape.
 pub const AUDIO_SPEECH_ENDPOINT_PATH: &str = "/v1/audio/speech";
-/// What a speech model produces.
+/// The path of the speech-to-text endpoint, in the OpenAI request shape.
+pub const AUDIO_TRANSCRIPTIONS_ENDPOINT_PATH: &str = "/v1/audio/transcriptions";
+/// What a speech model produces (and a transcription model consumes).
 pub const AUDIO_OUTPUT_MODALITY: &str = "audio";
+
+/// Capability metadata for a speech-recognition model.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OpenAiTranscriptionModelParts {
+    pub model_id: String,
+    pub created: u64,
+    pub owned_by: String,
+}
 
 /// What a speech model offers, as `/v1/models` lists it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

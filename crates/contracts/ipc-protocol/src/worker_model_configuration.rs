@@ -70,6 +70,16 @@ pub struct WorkerSpeechModelConfiguration {
     pub artifact_revision: String,
 }
 
+/// Exact speech-recognition artifact identity required by the selected profile.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerTranscriptionModelConfiguration {
+    pub model_id: String,
+    /// The family's identifier, as discovery labels it (`whisper`).
+    pub model_family: String,
+    pub artifact_revision: String,
+}
+
 /// Exact image artifact identity required by the selected image profile.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -96,6 +106,7 @@ pub enum WorkerModelConfiguration {
     Embeddings(WorkerEmbeddingModelConfiguration),
     Decisions(WorkerDecisionModelConfiguration),
     Speech(WorkerSpeechModelConfiguration),
+    Transcription(WorkerTranscriptionModelConfiguration),
 }
 
 /// Path-free loaded-model policy acknowledged to the daemon and local status API.
@@ -112,23 +123,31 @@ pub enum WorkerLoadedModelRuntimeConfiguration {
     Embeddings(WorkerEmbeddingModelConfiguration),
     Decisions(WorkerDecisionModelConfiguration),
     Speech(WorkerSpeechModelConfiguration),
+    Transcription(WorkerTranscriptionModelConfiguration),
 }
 
-impl WorkerModelConfiguration {
-    /// Returns the canonical requestable model identity for either execution family.
-    #[must_use]
-    pub fn model_id(&self) -> &str {
+macro_rules! map_worker_model_configuration {
+    ($value:expr, $binding:ident => $body:expr) => {
         exhaustive_table!(
-            self,
-            configuration => &configuration.model_id,
+            $value,
+            $binding => $body,
             [
                 Self::Autoregressive,
                 Self::ImageGeneration,
                 Self::Embeddings,
                 Self::Decisions,
                 Self::Speech,
+                Self::Transcription,
             ]
         )
+    };
+}
+
+impl WorkerModelConfiguration {
+    /// Returns the canonical requestable model identity for either execution family.
+    #[must_use]
+    pub fn model_id(&self) -> &str {
+        map_worker_model_configuration!(self, configuration => &configuration.model_id)
     }
 
     /// Returns chat policy only when this model owns autoregressive execution.
@@ -139,7 +158,8 @@ impl WorkerModelConfiguration {
             Self::ImageGeneration(_)
             | Self::Embeddings(_)
             | Self::Decisions(_)
-            | Self::Speech(_) => None,
+            | Self::Speech(_)
+            | Self::Transcription(_) => None,
         }
     }
 
@@ -153,7 +173,8 @@ impl WorkerModelConfiguration {
             Self::ImageGeneration(_)
             | Self::Embeddings(_)
             | Self::Decisions(_)
-            | Self::Speech(_) => None,
+            | Self::Speech(_)
+            | Self::Transcription(_) => None,
         }
     }
 
@@ -167,23 +188,14 @@ impl WorkerModelConfiguration {
             Self::Embeddings(configuration) => Some(&configuration.model_family),
             Self::Decisions(configuration) => Some(&configuration.model_family),
             Self::Speech(configuration) => Some(&configuration.model_family),
+            Self::Transcription(configuration) => Some(&configuration.model_family),
         }
     }
 
     /// Removes local auxiliary paths while retaining the exact policy bound by the worker.
     #[must_use]
     pub fn runtime_configuration(&self) -> WorkerLoadedModelRuntimeConfiguration {
-        exhaustive_table!(
-            self,
-            configuration => configuration.into(),
-            [
-                Self::Autoregressive,
-                Self::ImageGeneration,
-                Self::Embeddings,
-                Self::Decisions,
-                Self::Speech,
-            ]
-        )
+        map_worker_model_configuration!(self, configuration => configuration.into())
     }
 }
 
@@ -226,21 +238,17 @@ impl From<&WorkerSpeechModelConfiguration> for WorkerLoadedModelRuntimeConfigura
     }
 }
 
+impl From<&WorkerTranscriptionModelConfiguration> for WorkerLoadedModelRuntimeConfiguration {
+    fn from(configuration: &WorkerTranscriptionModelConfiguration) -> Self {
+        Self::Transcription(configuration.clone())
+    }
+}
+
 impl WorkerLoadedModelRuntimeConfiguration {
     /// Returns the canonical requestable model identity for either execution family.
     #[must_use]
     pub fn model_id(&self) -> &str {
-        exhaustive_table!(
-            self,
-            configuration => &configuration.model_id,
-            [
-                Self::Autoregressive,
-                Self::ImageGeneration,
-                Self::Embeddings,
-                Self::Decisions,
-                Self::Speech,
-            ]
-        )
+        map_worker_model_configuration!(self, configuration => &configuration.model_id)
     }
 
     /// Returns chat runtime policy only when this model owns autoregressive execution.
@@ -253,7 +261,8 @@ impl WorkerLoadedModelRuntimeConfiguration {
             Self::ImageGeneration(_)
             | Self::Embeddings(_)
             | Self::Decisions(_)
-            | Self::Speech(_) => None,
+            | Self::Speech(_)
+            | Self::Transcription(_) => None,
         }
     }
 }

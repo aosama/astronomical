@@ -159,7 +159,8 @@ pub(crate) fn chat_capabilities(
         config::ModelCapabilities::ImageGeneration(_)
         | config::ModelCapabilities::Embeddings(_)
         | config::ModelCapabilities::Decisions(_)
-        | config::ModelCapabilities::Speech(_) => None,
+        | config::ModelCapabilities::Speech(_)
+        | config::ModelCapabilities::Transcription(_) => None,
     }
 }
 

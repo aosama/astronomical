@@ -124,7 +124,8 @@ fn update_model_capabilities(
         }
         ModelCapabilities::Embeddings(_)
         | ModelCapabilities::Decisions(_)
-        | ModelCapabilities::Speech(_) => {
+        | ModelCapabilities::Speech(_)
+        | ModelCapabilities::Transcription(_) => {
             update_helper_model_capabilities(generation_digest, model_capabilities);
         }
     }
@@ -145,6 +146,10 @@ fn update_helper_model_capabilities(
     if let ModelCapabilities::Decisions(capabilities) = model_capabilities {
         update_text(generation_digest, "decisions");
         update_number(generation_digest, capabilities.maximum_tokens_per_question);
+    }
+    if let ModelCapabilities::Transcription(capabilities) = model_capabilities {
+        update_text(generation_digest, "transcription");
+        update_boolean(generation_digest, capabilities.is_multilingual);
     }
     update_speech_model_capabilities(generation_digest, model_capabilities);
 }

@@ -214,6 +214,10 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 self.refuse_speech_while_busy(speech_command.request_id, event_writer)
                     .await
             }
+            WorkerCommand::TranscribeAudio(transcription_command) => {
+                self.refuse_transcription_while_busy(transcription_command.request_id, event_writer)
+                    .await
+            }
             _ => Ok(()),
         }
     }

@@ -3,7 +3,6 @@
 use std::sync::{Arc, RwLock, atomic::AtomicU64};
 
 use axum::Router;
-use tokio::sync::Mutex as AsyncMutex;
 
 use crate::{
     ResolvedRuntimeConfig, ResolvedRuntimeConfigResolver, WorkerHandle, WorkerRequestExecutor,
@@ -38,19 +37,16 @@ pub fn build_application_with_full_control_and_library_download(
     application_router(ApplicationState {
         completion_id_namespace: Arc::from("library-production"),
         next_chat_request_id,
-        generation_executor: Arc::new(worker_handle.clone()),
-        worker_control: Some(worker_handle),
+        worker_control: Some(worker_handle.clone()),
         download_catalog,
         library_download_coordinator: Some(library_download_coordinator),
-        model_folder_trash: Arc::new(MacTrashCommand::new()),
         discovered_models: initial_models,
         reloadable_config: Some(reloadable_config),
         configured_config_snapshot,
-        configuration_validation_error: Arc::new(RwLock::new(None)),
         runtime_config_resolver: Some(runtime_config_resolver),
-        configuration_transition_lock: Arc::new(AsyncMutex::new(())),
         shutdown_controller: Some(shutdown_controller),
         problem_report_desk,
+        ..ApplicationState::base(Arc::new(worker_handle))
     })
 }
 
@@ -88,19 +84,10 @@ pub fn build_application_with_library_download_and_trash(
     .unwrap_or_default();
     application_router(ApplicationState {
         completion_id_namespace: Arc::from("library-test"),
-        next_chat_request_id: Arc::new(AtomicU64::new(1)),
-        generation_executor: Arc::new(generation_executor),
-        worker_control: None,
         download_catalog,
         library_download_coordinator: Some(library_download_coordinator),
         model_folder_trash,
         discovered_models,
-        reloadable_config: None,
-        configured_config_snapshot: None,
-        configuration_validation_error: Arc::new(RwLock::new(None)),
-        runtime_config_resolver: None,
-        configuration_transition_lock: Arc::new(AsyncMutex::new(())),
-        shutdown_controller: None,
-        problem_report_desk: Arc::default(),
+        ..ApplicationState::base(Arc::new(generation_executor))
     })
 }

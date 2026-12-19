@@ -1,6 +1,8 @@
 //! OpenAI-compatible image generation with complete validation before shared queue admission.
 
-use crate::rest::worker_replacement_wait::lock_configuration_transition_for_generation;
+use crate::rest::worker_replacement_wait::{
+    await_admitted_start, lock_configuration_transition_for_generation,
+};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{
@@ -66,23 +68,16 @@ pub(crate) async fn create_image_generation(
         return transport_validation_error_response(transport_error);
     }
 
-    let (admission_sender, mut admission_receiver) = tokio::sync::oneshot::channel();
-    let mut generation_start_future = application_state
+    let (admission_sender, admission_receiver) = tokio::sync::oneshot::channel();
+    let generation_start_future = application_state
         .generation_executor
         .start_image_generation_with_admission_signal(image_generation_command, admission_sender);
-    let generation_start_result = tokio::select! {
-        admission_result = &mut admission_receiver => {
-            drop(configuration_transition_guard);
-            match admission_result {
-                Ok(()) => generation_start_future.await,
-                Err(_) => Err(GenerationStartError::WorkerUnavailable),
-            }
-        }
-        generation_start_result = &mut generation_start_future => {
-            drop(configuration_transition_guard);
-            generation_start_result
-        }
-    };
+    let generation_start_result = await_admitted_start(
+        configuration_transition_guard,
+        admission_receiver,
+        generation_start_future,
+    )
+    .await;
     let image_result_receiver = match generation_start_result {
         Ok(image_result_receiver) => image_result_receiver,
         Err(start_error) => return generation_start_error_response(start_error),

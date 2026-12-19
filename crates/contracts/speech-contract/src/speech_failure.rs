@@ -6,7 +6,6 @@ use thiserror::Error;
 /// The longest reason a failure carries; a longer one is cut, so an error
 /// from deep in a model cannot flood a response or a log line.
 const MAXIMUM_REASON_CHARACTERS: usize = 512;
-
 #[derive(Clone, Debug, Deserialize, Error, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpeechFailure {
@@ -28,18 +27,21 @@ pub enum SpeechFailure {
 impl SpeechFailure {
     pub fn invalid_request(reason: impl Into<String>) -> Self {
         Self::InvalidRequest {
-            reason: bounded_reason(reason.into()),
+            reason: bounded_failure_reason(reason.into()),
         }
     }
 
     pub fn fatal_execution(reason: impl Into<String>) -> Self {
         Self::FatalExecution {
-            reason: bounded_reason(reason.into()),
+            reason: bounded_failure_reason(reason.into()),
         }
     }
 }
 
-fn bounded_reason(reason: String) -> String {
+/// Cuts a failure reason to 512 characters. Shared with the speech-to-text
+/// contract so both audio directions bound their errors identically.
+#[must_use]
+pub fn bounded_failure_reason(reason: String) -> String {
     if reason.chars().count() <= MAXIMUM_REASON_CHARACTERS {
         return reason;
     }

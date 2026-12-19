@@ -50,6 +50,24 @@ pub(in crate::worker) struct WorkerLoopRuntime {
     pub idle_model_unload: crate::worker::idle_model_unload::IdleModelUnloadClock,
 }
 
+/// Projects the mutable worker-loop state slice out of a `WorkerLoopRuntime`
+/// with disjoint field borrows so sibling fields on `$runtime` remain usable.
+macro_rules! worker_loop_state {
+    ($runtime:expr) => {
+        $crate::worker::loop_types::WorkerLoopState {
+            worker_process: &mut $runtime.worker_process,
+            health_snapshot: &$runtime.health_snapshot,
+            is_ready: &mut $runtime.is_ready,
+            model_load_deadline: &mut $runtime.model_load_deadline,
+            active_request: &mut $runtime.active_generation,
+            performance_log: &mut $runtime.performance_log,
+            completion_log: &mut $runtime.completion_log,
+            model_load_timeout: $runtime.model_load_timeout,
+        }
+    };
+}
+pub(in crate::worker) use worker_loop_state;
+
 /// The work kind is defined beside the executor contract it belongs to; the
 /// worker loop carries it from admission to dispatch.
 pub(crate) use crate::serving::chat_generation_executor::ChatWork;
@@ -94,6 +112,13 @@ pub(crate) enum WorkerLoopCommand {
         start_sender: oneshot::Sender<Result<(), GenerationStartError>>,
         speech_result_sender: SpeechResultSender,
     },
+    TranscribeAudio {
+        active_generation_permit: OwnedSemaphorePermit,
+        transcription_command: ipc_protocol::TranscriptionCommand,
+        start_sender: oneshot::Sender<Result<(), GenerationStartError>>,
+        transcription_result_sender:
+            crate::serving::transcription_executor::TranscriptionResultSender,
+    },
     Shutdown {
         shutdown_sender: oneshot::Sender<Result<WorkerTerminationOutcome, WorkerControlError>>,
     },
@@ -130,6 +155,7 @@ pub(crate) enum ActiveWorkerRequest {
     Embeddings(ActiveEmbeddingsGeneration),
     Decisions(ActiveDecisionsGeneration),
     Speech(ActiveSpeechGeneration),
+    Transcription(ActiveTranscriptionGeneration),
 }
 
 impl ActiveWorkerRequest {
@@ -142,7 +168,8 @@ impl ActiveWorkerRequest {
                 Self::Image,
                 Self::Embeddings,
                 Self::Decisions,
-                Self::Speech
+                Self::Speech,
+                Self::Transcription
             ]
         )
     }
@@ -150,28 +177,32 @@ impl ActiveWorkerRequest {
     pub(crate) fn chat(&self) -> Option<&ActiveGeneration> {
         match self {
             Self::Chat(request) => Some(request),
-            Self::Image(_) | Self::Embeddings(_) | Self::Decisions(_) | Self::Speech(_) => None,
+            Self::Image(_)
+            | Self::Embeddings(_)
+            | Self::Decisions(_)
+            | Self::Speech(_)
+            | Self::Transcription(_) => None,
         }
     }
 
     pub(crate) fn chat_mut(&mut self) -> Option<&mut ActiveGeneration> {
         match self {
             Self::Chat(request) => Some(request),
-            Self::Image(_) | Self::Embeddings(_) | Self::Decisions(_) | Self::Speech(_) => None,
+            _ => None,
         }
     }
 
     pub(crate) fn image_mut(&mut self) -> Option<&mut ActiveImageGeneration> {
         match self {
             Self::Image(request) => Some(request),
-            Self::Chat(_) | Self::Embeddings(_) | Self::Decisions(_) | Self::Speech(_) => None,
+            _ => None,
         }
     }
 
     pub(crate) fn embeddings_mut(&mut self) -> Option<&mut ActiveEmbeddingsGeneration> {
         match self {
             Self::Embeddings(request) => Some(request),
-            Self::Chat(_) | Self::Image(_) | Self::Decisions(_) | Self::Speech(_) => None,
+            _ => None,
         }
     }
 
@@ -183,7 +214,7 @@ impl ActiveWorkerRequest {
     ) -> Option<mpsc::Sender<ChatGenerationStreamEvent>> {
         match self {
             Self::Chat(request) => Some(request.stream_event_sender.clone()),
-            Self::Image(_) | Self::Embeddings(_) | Self::Decisions(_) | Self::Speech(_) => None,
+            _ => None,
         }
     }
 
@@ -194,7 +225,7 @@ impl ActiveWorkerRequest {
     ) -> Option<mpsc::Sender<Result<ImageGenerationOutput, ImageGenerationExecutionError>>> {
         match self {
             Self::Image(request) => Some(request.image_result_sender.clone()),
-            Self::Chat(_) | Self::Embeddings(_) | Self::Decisions(_) | Self::Speech(_) => None,
+            _ => None,
         }
     }
 
@@ -204,8 +235,8 @@ impl ActiveWorkerRequest {
         &self,
     ) -> Option<mpsc::Sender<Result<EmbeddingsOutput, EmbeddingsExecutionError>>> {
         match self {
-            Self::Embeddings(request) => Some(request.embeddings_result_sender.clone()),
-            Self::Chat(_) | Self::Image(_) | Self::Decisions(_) | Self::Speech(_) => None,
+            Self::Embeddings(request) => Some(request.result_sender.clone()),
+            _ => None,
         }
     }
 }
@@ -214,7 +245,7 @@ impl ActiveWorkerRequest {
     pub(crate) fn decisions_mut(&mut self) -> Option<&mut ActiveDecisionsGeneration> {
         match self {
             Self::Decisions(request) => Some(request),
-            Self::Chat(_) | Self::Image(_) | Self::Embeddings(_) | Self::Speech(_) => None,
+            _ => None,
         }
     }
 
@@ -222,8 +253,8 @@ impl ActiveWorkerRequest {
     /// modality.
     pub(crate) fn decisions_result_sender(&self) -> Option<DecisionsResultSender> {
         match self {
-            Self::Decisions(request) => Some(request.decisions_result_sender.clone()),
-            Self::Chat(_) | Self::Image(_) | Self::Embeddings(_) | Self::Speech(_) => None,
+            Self::Decisions(request) => Some(request.result_sender.clone()),
+            _ => None,
         }
     }
 
@@ -233,7 +264,24 @@ impl ActiveWorkerRequest {
         match self {
             Self::Embeddings(request) => Some(request.execution_deadline),
             Self::Decisions(request) => Some(request.execution_deadline),
+            Self::Transcription(request) => Some(request.execution_deadline),
             Self::Chat(_) | Self::Image(_) | Self::Speech(_) => None,
+        }
+    }
+
+    pub(crate) fn transcription_mut(&mut self) -> Option<&mut ActiveTranscriptionGeneration> {
+        match self {
+            Self::Transcription(request) => Some(request),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn transcription_result_sender(
+        &self,
+    ) -> Option<crate::serving::transcription_executor::TranscriptionResultSender> {
+        match self {
+            Self::Transcription(request) => Some(request.result_sender.clone()),
+            _ => None,
         }
     }
 }
@@ -279,15 +327,61 @@ pub(crate) struct ActiveSpeechGeneration {
         Option<Result<crate::SpeechOutput, speech_contract::SpeechFailure>>,
 }
 
-pub(crate) struct ActiveDecisionsGeneration {
+/// Active daemon-side state shared by every single-shot helper request
+/// (embeddings, decisions, and transcription).
+pub(crate) struct ActiveSingleShotGeneration<Output, Failure, ExecutionError> {
     pub(crate) _active_generation_permit: OwnedSemaphorePermit,
     pub(crate) request_id: RequestId,
     pub(crate) terminal_received_at: Option<tokio::time::Instant>,
     pub(crate) execution_deadline: Instant,
-    pub(crate) decisions_result_sender: DecisionsResultSender,
-    pub(crate) terminal_outcome:
-        Option<Result<DecisionsOutput, decision_contract::DecisionFailure>>,
+    pub(crate) result_sender: mpsc::Sender<Result<Output, ExecutionError>>,
+    pub(crate) terminal_outcome: Option<Result<Output, Failure>>,
 }
+
+impl<Output, Failure, ExecutionError> ActiveSingleShotGeneration<Output, Failure, ExecutionError> {
+    pub(in crate::worker) fn from_admitted(
+        admitted_request: crate::worker::request_kind_admission::AdmittedRequest<
+            Result<Output, ExecutionError>,
+        >,
+    ) -> Self {
+        let execution_deadline = admitted_request.single_shot_execution_deadline();
+        Self {
+            _active_generation_permit: admitted_request.active_generation_permit,
+            request_id: admitted_request.request_id,
+            terminal_received_at: None,
+            execution_deadline,
+            result_sender: admitted_request.result_sender,
+            terminal_outcome: None,
+        }
+    }
+
+    pub(crate) fn record_terminal_outcome(
+        &mut self,
+        outcome: Result<Output, Failure>,
+        duplicate_message: &'static str,
+    ) -> Result<(), crate::WorkerControlError> {
+        if self.terminal_outcome.is_some() {
+            return Err(crate::worker::event_handler::protocol_violation(
+                duplicate_message,
+            ));
+        }
+        self.terminal_outcome = Some(outcome);
+        self.terminal_received_at = Some(tokio::time::Instant::now());
+        Ok(())
+    }
+}
+
+pub(crate) type ActiveDecisionsGeneration = ActiveSingleShotGeneration<
+    DecisionsOutput,
+    decision_contract::DecisionFailure,
+    crate::DecisionsExecutionError,
+>;
+
+pub(crate) type ActiveTranscriptionGeneration = ActiveSingleShotGeneration<
+    crate::TranscriptionOutput,
+    transcription_contract::TranscriptionFailure,
+    crate::TranscriptionExecutionError,
+>;
 
 pub(crate) struct ActiveImageGeneration {
     pub(crate) _active_generation_permit: OwnedSemaphorePermit,
@@ -311,15 +405,8 @@ pub(crate) struct ActiveImageGeneration {
         Option<Result<ImageGenerationOutput, ImageGenerationFailureReason>>,
 }
 
-pub(crate) struct ActiveEmbeddingsGeneration {
-    pub(crate) _active_generation_permit: OwnedSemaphorePermit,
-    pub(crate) request_id: RequestId,
-    pub(crate) terminal_received_at: Option<tokio::time::Instant>,
-    pub(crate) execution_deadline: Instant,
-    pub(crate) embeddings_result_sender:
-        mpsc::Sender<Result<EmbeddingsOutput, EmbeddingsExecutionError>>,
-    pub(crate) terminal_outcome: Option<Result<EmbeddingsOutput, EmbeddingsFailureReason>>,
-}
+pub(crate) type ActiveEmbeddingsGeneration =
+    ActiveSingleShotGeneration<EmbeddingsOutput, EmbeddingsFailureReason, EmbeddingsExecutionError>;
 
 pub(crate) struct ActiveGeneration {
     pub(crate) _active_generation_permit: OwnedSemaphorePermit,

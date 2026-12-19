@@ -12,13 +12,7 @@ use crate::{WorkerHealthSnapshot, WorkerHealthStatus};
 fn health_snapshot_with_ready_model(model_id: &str) -> Arc<RwLock<WorkerHealthSnapshot>> {
     Arc::new(RwLock::new(WorkerHealthSnapshot::ready_with_model(
         model_id.to_owned(),
-        WorkerModelCapabilities {
-            chat: None,
-            image_generation: None,
-            embeddings: None,
-            decisions: None,
-            speech: None,
-        },
+        WorkerModelCapabilities::default(),
     )))
 }
 

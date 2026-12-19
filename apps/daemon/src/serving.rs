@@ -12,6 +12,8 @@ pub(crate) mod skill_declaration;
 pub(crate) mod speech_executor;
 pub(crate) mod speech_service;
 pub(crate) mod structured_output;
+pub(crate) mod transcription_executor;
+pub(crate) mod transcription_service;
 pub(crate) mod worker_request_executor;
 
 pub(crate) use chat_generation_executor::ChatGenerationStartFuture;

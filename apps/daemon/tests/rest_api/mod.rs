@@ -25,3 +25,4 @@ mod scripted_chat_executor;
 mod speech_endpoint;
 mod stand_in_worker;
 mod system_one_endpoint;
+mod transcription_endpoint;

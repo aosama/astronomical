@@ -70,13 +70,7 @@ fn should_reject_dimensions_beyond_the_advertised_vector_width() {
 fn should_reject_a_model_without_embedding_capabilities() {
     let health_snapshot = Arc::new(RwLock::new(WorkerHealthSnapshot::ready_with_model(
         String::from("non-embedding-model"),
-        WorkerModelCapabilities {
-            chat: None,
-            image_generation: None,
-            embeddings: None,
-            decisions: None,
-            speech: None,
-        },
+        WorkerModelCapabilities::default(),
     )));
 
     let is_supported = embeddings_command_supported(&health_snapshot, None);

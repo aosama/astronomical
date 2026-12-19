@@ -11,8 +11,8 @@ use crate::{
     WorkerEmbeddingCapabilities,
 };
 
-/// What one loaded model can be asked: chat, images, embeddings, decisions or speech.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+/// What one loaded model can be asked: chat, images, embeddings, decisions, speech or transcription.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerModelCapabilities {
     pub chat: Option<ChatModelCapabilities>,
@@ -20,39 +20,40 @@ pub struct WorkerModelCapabilities {
     pub embeddings: Option<WorkerEmbeddingCapabilities>,
     pub decisions: Option<crate::WorkerDecisionCapabilities>,
     pub speech: Option<crate::WorkerSpeechCapabilities>,
+    #[serde(default)]
+    pub transcription: Option<crate::WorkerTranscriptionCapabilities>,
 }
 
 impl WorkerModelCapabilities {
     #[must_use]
     pub fn embeddings(embedding: WorkerEmbeddingCapabilities) -> Self {
         Self {
-            chat: None,
-            image_generation: None,
             embeddings: Some(embedding),
-            decisions: None,
-            speech: None,
+            ..Self::default()
         }
     }
 
     #[must_use]
     pub fn decisions(decisions: crate::WorkerDecisionCapabilities) -> Self {
         Self {
-            chat: None,
-            image_generation: None,
-            embeddings: None,
             decisions: Some(decisions),
-            speech: None,
+            ..Self::default()
         }
     }
 
     #[must_use]
     pub fn speech(speech: crate::WorkerSpeechCapabilities) -> Self {
         Self {
-            chat: None,
-            image_generation: None,
-            embeddings: None,
-            decisions: None,
             speech: Some(speech),
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn transcription(transcription: crate::WorkerTranscriptionCapabilities) -> Self {
+        Self {
+            transcription: Some(transcription),
+            ..Self::default()
         }
     }
 
@@ -64,6 +65,7 @@ impl WorkerModelCapabilities {
             embeddings: None,
             decisions: None,
             speech: None,
+            transcription: None,
         }
     }
 
@@ -78,6 +80,7 @@ impl WorkerModelCapabilities {
             embeddings: None,
             decisions: None,
             speech: None,
+            transcription: None,
         }
     }
 
@@ -105,6 +108,7 @@ impl WorkerModelCapabilities {
             && self.embeddings.is_none()
             && self.decisions.is_none()
             && self.speech.is_none()
+            && self.transcription.is_none()
     }
 
     /// Validates chat reasoning-effort metadata and the decisions surface.
@@ -139,6 +143,7 @@ impl From<ChatModelCapabilities> for WorkerModelCapabilities {
             embeddings: None,
             decisions: None,
             speech: None,
+            transcription: None,
         }
     }
 }

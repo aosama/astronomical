@@ -48,6 +48,9 @@ impl ResolvedModelPolicyCatalog {
                         Self::decisions_policy(discovered_model, decision_capabilities)
                     }
                     ModelCapabilities::Speech(_) => Self::speech_policy(discovered_model),
+                    ModelCapabilities::Transcription(_) => {
+                        Self::transcription_policy(discovered_model)
+                    }
                 };
                 Ok((discovered_model.model_id.clone(), runtime_model_policy))
             })
@@ -202,6 +205,29 @@ impl ResolvedModelPolicyCatalog {
                     model_family: discovered_model.model_family.as_str().to_owned(),
                     artifact_revision: discovered_model.revision.clone(),
                     maximum_tokens_per_question: decision_capabilities.maximum_tokens_per_question,
+                },
+            ),
+        }
+    }
+
+    fn transcription_policy(discovered_model: &DiscoveredModel) -> RuntimeModelPolicy {
+        RuntimeModelPolicy {
+            model_directory: discovered_model.model_directory.clone(),
+            generation_defaults: RuntimeModelGenerationDefaults {
+                maximum_output_tokens: 0,
+                configured_maximum_output_tokens: None,
+                temperature_thousandths: None,
+                top_p_thousandths: None,
+                repetition_penalty_thousandths: None,
+            },
+            configured_maximum_context_tokens: None,
+            default_maximum_context_tokens: 0,
+            configured_chunking_fields: Default::default(),
+            worker_model_configuration: WorkerModelConfiguration::Transcription(
+                ipc_protocol::WorkerTranscriptionModelConfiguration {
+                    model_id: discovered_model.model_id.clone(),
+                    model_family: discovered_model.model_family.as_str().to_owned(),
+                    artifact_revision: discovered_model.revision.clone(),
                 },
             ),
         }
