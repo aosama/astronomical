@@ -50,6 +50,20 @@ test("should_compute_reply_metrics_from_real_stream_timing_and_omit_missing_part
   assert.ok(thinkingMetrics);
   assert.equal(formatReplyMetrics(thinkingMetrics), "50 tok/s · first word 0.4 s · thought 6.0 s");
   assert.deepEqual(replyMetricsFromPlain(replyMetricsToPlain(thinkingMetrics)), thinkingMetrics);
+
+  // Edge: sub-millisecond decode rounds do not emit inflated tok/s spikes, and reset() clears for steered turns.
+  let subMsClock = 100;
+  const subMsTracker = new TurnMetricsTracker(() => subMsClock);
+  subMsTracker.startRound();
+  subMsClock = 101;
+  subMsTracker.noteTextDelta();
+  subMsClock = 102; // 1 ms decode (< 5 ms floor)
+  subMsTracker.noteUsage({ promptTokens: 10, completionTokens: 20, totalTokens: 30 });
+  subMsTracker.endRound();
+  assert.equal(subMsTracker.snapshot()?.tokensPerSecond, null);
+
+  subMsTracker.reset();
+  assert.equal(subMsTracker.snapshot(), null);
 });
 
 test("should_parse_sse_usage_chunks_and_classify_context_ring_thresholds", () => {

@@ -53,9 +53,10 @@ export class StallWatchdog {
     this.lastActivityAt = Date.now() + graceMilliseconds;
   }
 
-  /** Records stream activity, pushing the stall deadline out. */
+  /** Records stream activity, pushing the stall deadline out without
+   * shortening an active post-tool model-reload grace period. */
   public activity(): void {
-    this.lastActivityAt = Date.now();
+    this.lastActivityAt = Math.max(this.lastActivityAt, Date.now());
   }
 
   private poll(): void {

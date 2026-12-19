@@ -248,14 +248,20 @@ export class ComposerView {
     this.field.style.overflowY = this.field.scrollHeight > grownHeight ? "auto" : "hidden";
   }
 
+  /** Clears the draft and pending attachments once the controller has accepted
+   * the send into the active conversation. */
+  public clearDraftAndAttachments(): void {
+    this.field.value = "";
+    this.attachments?.takeAll();
+    this.refreshControls();
+  }
+
   private reportSend(): void {
     if (!this.canSend()) {
       return;
     }
     const ask = this.draft();
-    const attachments = this.attachments?.takeAll() ?? [];
-    this.field.value = "";
-    this.refreshControls();
+    const attachments = [...(this.attachments?.items ?? [])];
     this.onAction(new ComposerAction({ kind: "send", detail: ask, attachments }));
   }
 }

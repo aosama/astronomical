@@ -183,3 +183,32 @@ test("should_keep_the_work_folder_path_only_when_the_copy_was_saved_and_never_fa
   assert.equal(readOnly?.totalLineCount, 2500);
   assert.equal(readOnly?.inlineText?.length, MAX_INLINE_ATTACHMENT_CHARACTERS);
 });
+
+test("should_ignore_trailing_newline_in_line_counts_and_resume_mid_line_cuts_without_skipping", () => {
+  const withTrailingNewline = "line 1\nline 2\n";
+  const shortSlice = sliceInlineTextAtLineBoundary(withTrailingNewline, 100);
+  assert.equal(shortSlice.totalLineCount, 2);
+  assert.equal(shortSlice.inlineLineCount, 2);
+
+  // Short line 1 followed by an overlong line 2 forces a mid-line cut on line 2.
+  const midLineInput = `hdr\n${"z".repeat(80)}\nline 3`;
+  const midLineSlice = sliceInlineTextAtLineBoundary(midLineInput, 20);
+  assert.equal(midLineSlice.isTruncated, true);
+  assert.equal(midLineSlice.didCutMidLine, true);
+  assert.equal(midLineSlice.inlineLineCount, 2);
+  assert.equal(midLineSlice.totalLineCount, 3);
+
+  const attachment = new MessageAttachment({
+    id: "mid",
+    kind: "file",
+    label: "wide.txt",
+    workFolderPath: "attachments/wide.txt",
+    inlineText: midLineSlice.inlineText,
+    isInlineTextTruncated: true,
+    isInlineCutMidLine: true,
+    inlineLineCount: midLineSlice.inlineLineCount,
+    totalLineCount: midLineSlice.totalLineCount,
+  });
+  const prompt = formatFileAttachmentPromptContext([attachment], { offersFileTools: true });
+  assert.match(prompt, /offset=2\)/, "mid-line cut on line 2 must resume at offset=2 instead of skipping to line 3");
+});

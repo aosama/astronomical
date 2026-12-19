@@ -31,6 +31,19 @@ test("should_wait_for_first_words_only_while_the_newest_answer_has_shown_nothing
   assert.equal(isWaitingForFirstWords(stateWithNewest(ChatRole.ASSISTANT, ChatMessageState.COMPLETE)), false);
   assert.equal(isWaitingForFirstWords(stateWithNewest(ChatRole.USER, ChatMessageState.COMPLETE, "hello")), false);
   assert.equal(isWaitingForFirstWords({ transcript: { messages: [], notice: null } } as unknown as ChatSurfaceState), false);
+
+  // Edge: a queued user message trailing a still-loading assistant answer must not stop load detection.
+  const stateWithTrailingQueued = {
+    transcript: {
+      messages: [
+        new TranscriptMessage({ id: "q1", role: ChatRole.USER, markdown: "first", reasoning: "", state: ChatMessageState.COMPLETE }),
+        new TranscriptMessage({ id: "a1", role: ChatRole.ASSISTANT, markdown: "", reasoning: "", state: ChatMessageState.STREAMING }),
+        new TranscriptMessage({ id: "q2", role: ChatRole.USER, markdown: "follow up", reasoning: "", state: ChatMessageState.QUEUED }),
+      ],
+      notice: null,
+    },
+  } as unknown as ChatSurfaceState;
+  assert.equal(isWaitingForFirstWords(stateWithTrailingQueued), true);
 });
 
 async function settle(): Promise<void> {

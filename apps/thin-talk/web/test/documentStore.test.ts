@@ -57,6 +57,8 @@ test("should_reject_invalid_or_ambiguous_document_updates", () => {
   assert.throws(() => store.updateDocument({ documentID: created.id, oldText: "", newText: "x" }), /must not be empty/);
   assert.throws(() => store.updateDocument({ documentID: created.id, oldText: "absent", newText: "x" }), /not found/);
   assert.throws(() => store.updateDocument({ documentID: created.id, oldText: "repeat", newText: "x" }), /more than once/);
+  const overlapping = store.createDocument("Overlap", "aaa");
+  assert.throws(() => store.updateDocument({ documentID: overlapping.id, oldText: "aa", newText: "b" }), /more than once/);
 });
 
 test("should_debounce_user_edits_and_flush_only_when_dirty", () => {
@@ -106,7 +108,19 @@ test("should_handle_rename_negative_and_boundary_cases", () => {
   const renamedBlank = store.renameDocument(created.id, "   ");
   assert.equal(renamedBlank?.title, "Untitled document");
   assert.equal(renamedBlank?.version, 2);
+  assert.equal(renamedBlank?.revisions.length, 1);
+  assert.equal(renamedBlank?.revisions[0]?.title, "Original");
   assert.equal(saves.length, 1);
+
+  // Edge: editing Document B immediately after Document A without blurring must
+  // still snapshot Document B's pre-edit revision.
+  const firstDoc = store.createDocument("Doc A", "A v1");
+  const secondDoc = store.createDocument("Doc B", "B v1");
+  store.editDocumentByUser(firstDoc.id, "A v2");
+  const editedSecond = store.editDocumentByUser(secondDoc.id, "B v2");
+  assert.equal(editedSecond?.version, 2);
+  assert.equal(editedSecond?.revisions.length, 1);
+  assert.equal(editedSecond?.revisions[0]?.content, "B v1");
 });
 
 test("should_reset_state_on_session_load_without_triggering_save", () => {

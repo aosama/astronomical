@@ -352,7 +352,7 @@ export function bootChatClient(): AppShell {
           // being read scrolls away under the new question, taking its Stop
           // button out of sight.
           speech.stop();
-          controller.send(action.detail, action.attachments);
+          controller.send(action.detail, action.attachments, () => composer.clearDraftAndAttachments());
           return;
         case "stop":
           void controller.stop();

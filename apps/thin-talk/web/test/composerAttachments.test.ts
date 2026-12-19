@@ -94,6 +94,14 @@ test("should_classify_supported_and_unsupported_files_and_downscale_large_images
     assert.equal(preparedHeic.mimeType, "image/jpeg");
     assert.equal(preparedHeic.base64, "BB==");
   }
+
+  // Negative: corrupt PNG/JPEG decode errors are surfaced rather than silently swallowed.
+  await assert.rejects(
+    prepareImageAttachment(makeTestFile("corrupt.png", "image/png", TINY_PNG_BYTES), async () => {
+      throw new Error("image decode failed");
+    }),
+    /Could not decode “corrupt\.png”/,
+  );
 });
 
 test("should_refuse_image_on_text_only_model_switch_to_vision_send_image_url_and_reload", async () => {

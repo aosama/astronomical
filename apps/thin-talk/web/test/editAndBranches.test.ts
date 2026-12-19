@@ -15,6 +15,7 @@ import { ImageModelDirectory } from "../src/ImageModelDirectory";
 import { ImageModelSelection } from "../src/ImageModelSelection";
 import { SessionBridge } from "../src/SessionBridge";
 import { SessionStore } from "../src/SessionStore";
+import { MessageAttachment } from "../src/MessageAttachment";
 import { ToolStep, ToolStepState } from "../src/ToolStep";
 import { waitFor } from "./support/dom";
 import { bootJourney, sendUserMessage, waitUntilReady } from "./support/journey";
@@ -97,6 +98,24 @@ test("should_create_switch_and_restore_branches_for_edited_user_messages", () =>
   assert.ok(restored);
   assert.equal(restored[1]?.id, "a1");
   assert.equal(restored[1]?.alternates.length, 0);
+
+  // Positive: editing a user message preserves its attached files and images.
+  const attachment = new MessageAttachment({
+    id: "att-1",
+    kind: "file",
+    label: "notes.txt",
+    inlineText: "important notes",
+  });
+  const messageWithAttachment = new ChatMessage({
+    id: "u-att",
+    role: ChatRole.USER,
+    content: "Summarize this",
+    attachments: [attachment],
+  });
+  const editedWithAttachment = prepareEditUserBranch([messageWithAttachment], "u-att", "List key points", "u-att-v2");
+  assert.ok(editedWithAttachment);
+  assert.equal(editedWithAttachment[0]?.attachments.length, 1);
+  assert.equal(editedWithAttachment[0]?.attachments[0]?.label, "notes.txt");
 });
 
 test("should_refuse_edit_and_branch_switch_while_streaming", async () => {

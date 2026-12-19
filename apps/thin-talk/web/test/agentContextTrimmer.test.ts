@@ -85,3 +85,16 @@ test("should_count_an_image_as_a_fixed_block_of_tokens_not_by_its_base64_length"
   } as AgentMessage]);
   assert.equal(imageTokens, 2_000);
 });
+
+test("should_exclude_unsent_thinking_blocks_and_keep_transcript_on_nan_or_infinite_window", () => {
+  const thinkingAnswer = emptyAssistantMessage(MODEL);
+  thinkingAnswer.content = [
+    { type: "thinking", thinking: "t".repeat(40_000) },
+    { type: "text", text: "Short answer." },
+  ];
+  assert.equal(estimatedTokens([thinkingAnswer]), Math.ceil("Short answer.".length / 4));
+
+  const transcript = [INSTRUCTIONS, question("One"), thinkingAnswer, question("Two")];
+  assert.deepEqual(trimToContextBudget(transcript, Number.NaN), transcript);
+  assert.deepEqual(trimToContextBudget(transcript, Number.POSITIVE_INFINITY), transcript);
+});

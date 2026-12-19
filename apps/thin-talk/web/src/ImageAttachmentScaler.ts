@@ -137,6 +137,12 @@ export interface DecodedImageSource {
 /** Prepares an image file as a downscaled PNG or JPEG PendingComposerAttachment.
  * Accepts an optional `decodeImage` hook for deterministic unit testing without
  * requiring a browser image decoder. */
+class ImageDecoderUnavailableError extends Error {
+  public constructor() {
+    super("image decoder unavailable");
+  }
+}
+
 export async function prepareImageAttachment(
   file: File,
   decodeImage: (dataURL: string) => Promise<DecodedImageSource> = decodeBrowserImage,
@@ -154,9 +160,14 @@ export async function prepareImageAttachment(
       outputMime = scaled.wasScaled ? "image/jpeg" : preferredMime;
       outputDataURL = decoded.drawToDataURL(scaled.width, scaled.height, outputMime);
     }
-  } catch {
-    if (effectiveMime !== "image/png" && effectiveMime !== "image/jpeg") {
-      throw new Error(`Could not decode “${file.name}”.`);
+  } catch (decodeFailure) {
+    // Only skip browser image decoding in headless environments without `Image`
+    // (such as Node unit tests) and only for already-native PNG/JPEG bytes.
+    const canBypassInHeadlessHost =
+      decodeFailure instanceof ImageDecoderUnavailableError &&
+      (effectiveMime === "image/png" || effectiveMime === "image/jpeg");
+    if (!canBypassInHeadlessHost) {
+      throw new Error(`Could not decode “${file.name || "the image"}”.`);
     }
   }
   const base64 = stripDataURLPrefix(outputDataURL);
@@ -192,10 +203,10 @@ export async function readFileAsBase64(file: File): Promise<string> {
 
 function effectiveImageMimeType(file: { name: string; type: string }): string {
   const normalizedMime = file.type.toLowerCase().trim();
-  if (normalizedMime.length > 0) {
+  if (SUPPORTED_IMAGE_MIME_TYPES.has(normalizedMime)) {
     return normalizedMime;
   }
-  return IMAGE_MIME_BY_EXTENSION[fileExtension(file.name)] ?? "application/octet-stream";
+  return IMAGE_MIME_BY_EXTENSION[fileExtension(file.name)] ?? (normalizedMime.length > 0 ? normalizedMime : "application/octet-stream");
 }
 
 function fileExtension(fileName: string): string {
@@ -220,7 +231,7 @@ async function readFileAsDataURL(file: File, resolvedMimeType: string): Promise<
 
 function decodeBrowserImage(dataURL: string): Promise<DecodedImageSource> {
   if (typeof Image === "undefined") {
-    return Promise.reject(new Error("image decoder unavailable"));
+    return Promise.reject(new ImageDecoderUnavailableError());
   }
   return new Promise((resolve, reject) => {
     const image = new Image();
@@ -234,7 +245,13 @@ function decodeBrowserImage(dataURL: string): Promise<DecodedImageSource> {
           canvas.height = targetHeight;
           const context = canvas.getContext("2d");
           if (context === null) {
-            return dataURL;
+            throw new Error("2D canvas context unavailable for image transcoding");
+          }
+          if (mimeType === "image/jpeg") {
+            // Composite transparent PNGs onto white before JPEG encoding so
+            // alpha regions do not turn solid black.
+            context.fillStyle = "#ffffff";
+            context.fillRect(0, 0, targetWidth, targetHeight);
           }
           context.drawImage(image, 0, 0, targetWidth, targetHeight);
           return canvas.toDataURL(mimeType, mimeType === "image/jpeg" ? 0.88 : undefined);

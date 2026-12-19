@@ -58,6 +58,8 @@ test("should_hold_off_a_stall_for_the_grace_given_on_resume", async () => {
   watchdog.start();
   watchdog.pause();
   watchdog.resume(60_000);
+  // Activity during the reload grace period must not shorten the deadline.
+  watchdog.activity();
   await waitForNoStall();
   watchdog.stop();
   assert.equal(stallCount, 0);

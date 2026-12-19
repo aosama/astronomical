@@ -90,6 +90,7 @@ export function prepareEditUserBranch(
     state: ChatMessageState.COMPLETE,
     alternates: branchState.alternates,
     activeAlternateIndex: branchState.activeAlternateIndex,
+    attachments: [...targetMessage.attachments],
     createdAt: new Date().toISOString(),
   });
   return [...messages.slice(0, targetIndex), editedMessage];

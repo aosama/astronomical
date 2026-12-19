@@ -569,5 +569,129 @@ test("should_read_the_catalog_once_when_a_model_lands_in_a_window_whose_start_up
   // The start-up lists the image models without waiting for them; let that finish.
   await new Promise((resolve) => setTimeout(resolve, 32));
 
-  assert.equal(catalogReadCount(daemon) - readsBefore, 1);
+  assert.equal(catalogReadCount(daemon), readsBefore + 1);
+});
+
+test("should_not_persist_unknown_model_id_from_host_or_abandon_chat_on_failed_archive", async () => {
+  const { controller, host } = await bootController();
+  const prefsBefore = host.receivedRequests.filter((request) => request.op === "savePrefs").length;
+  await controller.chooseModelFromHost("does-not-exist");
+  const prefsAfter = host.receivedRequests.filter((request) => request.op === "savePrefs");
+  assert.equal(prefsAfter.length, prefsBefore, "unknown model ID must not overwrite saved preferences");
+
+  // Failed archive on the active session must keep the conversation open and surface a failure.
+  let latestState: { activeSessionID: string | null; failureMessage: string | null } = {
+    activeSessionID: null,
+    failureMessage: null,
+  };
+  controller.subscribe((state) => {
+    latestState = {
+      activeSessionID: state.activeSessionID,
+      failureMessage: state.composer.failure?.message ?? null,
+    };
+  });
+  const failingBridge = {
+    list: async () => [],
+    load: async () => null,
+    save: async () => {
+      throw new Error("disk read-only");
+    },
+    delete: async () => undefined,
+    rename: async () => undefined,
+    loadPrefs: async () => null,
+    savePrefs: async () => undefined,
+    storeGeneratedImage: async () => ({ imageName: FAKE_STORED_IMAGE_NAME }),
+    deleteGeneratedImages: async () => undefined,
+  } as unknown as SessionBridge;
+  const failingStore = new SessionStore(failingBridge);
+  const config = new AppConfig({ daemonBaseURL: DAEMON_BASE_URL, expectedChannel: "development", expectedStateDirectory: "~/.astronomical-dev" });
+  const client = new DaemonClient(config);
+  const failingController = new ChatController({
+    client,
+    streamer: new SlowToolStreamer(),
+    bridge: failingBridge,
+    store: failingStore,
+    imageModelDirectory: new ImageModelDirectory(client),
+    imageModelSelection: new ImageModelSelection(),
+  });
+  failingController.subscribe((state) => {
+    latestState = {
+      activeSessionID: state.activeSessionID,
+      failureMessage: state.composer.failure?.message ?? null,
+    };
+  });
+  await failingController.load();
+  const activeID = failingStore.activeSessionID()!;
+  await failingController.setSessionArchived(activeID, true);
+  assert.equal(failingStore.activeSessionID(), activeID, "failed archive must not reset active conversation");
+  assert.ok(latestState.failureMessage !== null, "failed archive must surface an error");
+});
+
+test("should_lock_attachment_send_and_clean_up_orphaned_images_when_session_switches", async () => {
+  installDom();
+  new FakeDaemon({
+    daemonBaseURL: DAEMON_BASE_URL,
+    channel: "development",
+    stateDirectory: "~/.astronomical-dev",
+    models: [{ ...defaultFakeModel(), input_modalities: ["text", "image"] }],
+  }).install();
+  let releaseImageStore!: (stored: { imageName: string }) => void;
+  const deletedImages: string[][] = [];
+  const bridge = {
+    list: async () => [],
+    load: async () => null,
+    save: async () => undefined,
+    delete: async () => undefined,
+    rename: async () => undefined,
+    loadPrefs: async () => null,
+    savePrefs: async () => undefined,
+    storeGeneratedImage: () =>
+      new Promise<{ imageName: string }>((resolve) => {
+        releaseImageStore = resolve;
+      }),
+    deleteGeneratedImages: async (names: readonly string[]) => {
+      deletedImages.push([...names]);
+    },
+  } as unknown as SessionBridge;
+  const config = new AppConfig({ daemonBaseURL: DAEMON_BASE_URL, expectedChannel: "development", expectedStateDirectory: "~/.astronomical-dev" });
+  const client = new DaemonClient(config);
+  let streamCalls = 0;
+  const streamer: ChatStreamer = {
+    stallTimeoutMilliseconds: 60_000,
+    queueUserMessage: () => false,
+    streamChat: async () => {
+      streamCalls += 1;
+    },
+  };
+  const controller = new ChatController({
+    client,
+    streamer,
+    bridge,
+    store: new SessionStore(bridge),
+    imageModelDirectory: new ImageModelDirectory(client),
+    imageModelSelection: new ImageModelSelection(),
+  });
+  await controller.load();
+
+  let acceptedCount = 0;
+  const imageAttachment = {
+    id: "img-1",
+    kind: "image" as const,
+    label: "photo.png",
+    mimeType: "image/png" as const,
+    base64: "AA==",
+    previewDataURL: "data:image/png;base64,AA==",
+    byteCount: 2,
+  };
+  assert.equal(controller.send("Look at this", [imageAttachment], () => { acceptedCount += 1; }), true);
+  // Second send while first attachment persistence is in flight is refused.
+  assert.equal(controller.send("Double send"), false);
+  // Switch to a new chat before persistence finishes.
+  await controller.newChat();
+  releaseImageStore({ imageName: FAKE_STORED_IMAGE_NAME });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.equal(acceptedCount, 0, "aborted attachment send must not clear draft");
+  assert.equal(streamCalls, 0, "aborted attachment send must not stream into the new chat");
+  assert.deepEqual(deletedImages, [[FAKE_STORED_IMAGE_NAME]], "orphaned stored image must be deleted");
 });

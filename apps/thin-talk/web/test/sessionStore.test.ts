@@ -171,3 +171,37 @@ test("should_keep_the_old_name_of_the_open_chat_when_renaming_fails", async () =
   const savedTitles = sentRequests.filter((request) => request.op === "save").map((request) => (request.payload as { title: string }).title);
   assert.deepEqual(savedTitles, ["Verona"]);
 });
+
+test("should_serialize_overlapping_saves_in_order_and_rollback_flags_on_save_failure", async () => {
+  const sentRequests: SessionBridgeRequest[] = [];
+  const store = heldBridge(sentRequests);
+  store.startNew();
+  store.stageMessages([new ChatMessage({ id: "m1", role: ChatRole.USER, content: "First snapshot" })]);
+  const firstSave = store.saveNow();
+
+  store.stageMessages([new ChatMessage({ id: "m1", role: ChatRole.USER, content: "Second snapshot" })]);
+  const secondSave = store.saveNow();
+  // While first save is in flight, second save must wait rather than overlapping.
+  assert.equal(savesIn(sentRequests), 1);
+
+  answerSave(sentRequests, 0);
+  await firstSave;
+  // Queued write chains after firstSave's refreshList microtask settles.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(savesIn(sentRequests), 2);
+  answerSave(sentRequests, 1);
+  await secondSave;
+
+  const activeID = store.activeSessionID()!;
+  const failingFlagSave = store.setConversationFlags(activeID, { pinned: true });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  answerSave(sentRequests, 2, "write failed");
+  await assert.rejects(failingFlagSave);
+  // In-memory pin flag must stay false so the next save does not persist pinned=true.
+  store.stageMessages([new ChatMessage({ id: "m1", role: ChatRole.USER, content: "After failed pin" })]);
+  const followUpSave = store.saveNow();
+  const payload = sentRequests.filter((request) => request.op === "save")[3]?.payload as { pinned?: boolean } | undefined;
+  assert.equal(payload?.pinned ?? false, false);
+  answerSave(sentRequests, 3);
+  await followUpSave;
+});
