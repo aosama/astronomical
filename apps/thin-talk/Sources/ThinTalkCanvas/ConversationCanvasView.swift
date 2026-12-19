@@ -150,6 +150,7 @@ public final class ConversationCanvasView: NSView {
 
     let webview = WKWebView(frame: bounds, configuration: configuration)
     webview.navigationDelegate = coordinator
+    webview.uiDelegate = coordinator
     webview.autoresizingMask = [.width, .height]
     // Trackpad pinch zooms the canvas; the View menu's Cmd +/-/0 commands carry
     // the keyboard half of the same behaviour.
