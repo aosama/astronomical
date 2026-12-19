@@ -39,6 +39,21 @@ public enum CanvasOpenPanelPresenter {
     return selectedURLs
   }
 
+  /// Async main-frame boundary guard used by `WKUIDelegate` so production
+  /// routes through the same frame gate as `resolveSelection`.
+  public static func presentSelection(
+    isMainFrame: Bool,
+    options: CanvasOpenPanelOptions,
+    hostWindow: NSWindow?,
+    completionHandler: @escaping @MainActor ([URL]?) -> Void
+  ) {
+    guard isMainFrame else {
+      completionHandler(nil)
+      return
+    }
+    presentNativePanel(options: options, hostWindow: hostWindow, completionHandler: completionHandler)
+  }
+
   /// Presents a native `NSOpenPanel` attached as a sheet on `hostWindow` when
   /// visible, falling back to an application-modal panel otherwise.
   public static func presentNativePanel(
@@ -71,15 +86,11 @@ extension CanvasCoordinator: WKUIDelegate {
     initiatedByFrame frame: WKFrameInfo,
     completionHandler: @escaping @MainActor ([URL]?) -> Void
   ) {
-    // Reject file-picker requests originating from sandboxed artifact subframes.
-    guard frame.isMainFrame else {
-      completionHandler(nil)
-      return
-    }
     let panelOptions = CanvasOpenPanelOptions(
       allowsMultipleSelection: parameters.allowsMultipleSelection,
       allowsDirectories: parameters.allowsDirectories)
-    CanvasOpenPanelPresenter.presentNativePanel(
+    CanvasOpenPanelPresenter.presentSelection(
+      isMainFrame: frame.isMainFrame,
       options: panelOptions,
       hostWindow: webView.window,
       completionHandler: completionHandler)

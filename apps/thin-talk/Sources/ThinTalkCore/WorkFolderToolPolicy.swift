@@ -1,24 +1,13 @@
 import Foundation
 
 /// One thing a model asked a work folder tool to do, reduced to what the
-/// approval rules judge: what it looks at or changes, the command, or the
+/// sandbox policy checks: what it looks at or changes, the command, or the
 /// page.
 public enum WorkFolderApprovalSubject: Equatable, Sendable {
   case look(WorkFolder.Location)
   case change(WorkFolder.Location)
   case runCommand(String)
   case openWebPage(URL)
-}
-
-/// Legacy approval reason enum retained for wording helpers.
-public enum WorkFolderApprovalReason: Equatable, Sendable {
-  case readProtectedPlace
-  case readOutsideTheFolder
-  case changeProtectedPlace
-  case changeOutsideTheFolder
-  case changeSelfRunningFile
-  case runCommand
-  case openWebPage
 }
 
 /// Enforces the hard sandbox boundary for work folder tool calls without
@@ -39,15 +28,10 @@ public enum WorkFolderToolPolicy {
     case deny(reason: String)
   }
 
-  /// No work folder call forces a blocking approval sheet.
-  public static func alwaysAsks(_ subject: WorkFolderApprovalSubject) -> Bool {
-    false
-  }
-
   /// Returns `.goAhead` if the tool call is inside the sandbox boundary, or
   /// `.deny(reason:)` with a clear message telling the model why it is blocked.
   public static func decision(
-    for subject: WorkFolderApprovalSubject, stoppedAsking: Bool = false, handedOverFilePaths: Set<String> = []
+    for subject: WorkFolderApprovalSubject, handedOverFilePaths: Set<String> = []
   ) -> Decision {
     switch subject {
     case .change(let location):

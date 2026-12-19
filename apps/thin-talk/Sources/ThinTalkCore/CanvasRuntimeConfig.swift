@@ -41,6 +41,10 @@ public struct CanvasRuntimeConfig: Equatable, Sendable, Encodable {
   /// lays an export out for so its preview breaks pages where the PDF will.
   /// Nil for a host that does not say; the page then assumes Letter.
   public let printedPaper: PrintedPaper?
+  /// Whether this host process runs inside the macOS App Sandbox. Passed
+  /// explicitly from the runtime boundary instead of reading environment
+  /// variables in multiple downstream hosts.
+  public let isSandboxed: Bool
 
   public init(
     daemonBaseURL: String,
@@ -48,7 +52,8 @@ public struct CanvasRuntimeConfig: Equatable, Sendable, Encodable {
     expectedStateDirectory: String,
     titlebarInset: Int? = nil,
     canRestartEngine: Bool = false,
-    printedPaper: PrintedPaper? = nil
+    printedPaper: PrintedPaper? = nil,
+    isSandboxed: Bool = CanvasRuntimeConfig.isCurrentProcessSandboxed()
   ) {
     self.daemonBaseURL = daemonBaseURL
     self.expectedChannel = expectedChannel
@@ -56,12 +61,13 @@ public struct CanvasRuntimeConfig: Equatable, Sendable, Encodable {
     self.titlebarInset = titlebarInset
     self.canRestartEngine = canRestartEngine
     self.printedPaper = printedPaper
+    self.isSandboxed = isSandboxed
   }
 
   /// Builds the configuration for one application identity.
   public init(
     applicationIdentity: ThinTalkApplicationIdentity, titlebarInset: Int? = nil, canRestartEngine: Bool = false,
-    printedPaper: PrintedPaper? = nil
+    printedPaper: PrintedPaper? = nil, isSandboxed: Bool = CanvasRuntimeConfig.isCurrentProcessSandboxed()
   ) {
     self.init(
       daemonBaseURL: "http://127.0.0.1:\(applicationIdentity.daemonPort)",
@@ -69,8 +75,14 @@ public struct CanvasRuntimeConfig: Equatable, Sendable, Encodable {
       expectedStateDirectory: applicationIdentity.expectedServerStateDirectory,
       titlebarInset: titlebarInset,
       canRestartEngine: canRestartEngine,
-      printedPaper: printedPaper
+      printedPaper: printedPaper,
+      isSandboxed: isSandboxed
     )
+  }
+
+  /// Single process-boundary probe for macOS App Sandbox container state.
+  public static func isCurrentProcessSandboxed() -> Bool {
+    ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
   }
 
   /// The document-start user script that installs the configuration. The page's

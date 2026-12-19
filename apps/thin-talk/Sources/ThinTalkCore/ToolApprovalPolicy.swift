@@ -4,59 +4,27 @@ import Foundation
 ///
 /// The allowlist is fixed here, in native code, so a page that renders model
 /// output cannot invent a new capability. Allowlisted host tools proceed
-/// without a modal approval sheet.
+/// directly without modal approval sheets.
 public struct ToolApprovalPolicy: Sendable {
-  /// The name the approval sheet uses for the app: the one the person
-  /// installed and sees in the menu bar.
-  public static let applicationName = "Astronomical"
-
-  /// What each tool that asks first does, completing "Allow Astronomical to
-  /// …?". Conversation search has no panel, so this sheet is the person's
-  /// only say before other conversations are read.
-  public static let actionDescriptionsByToolName: [String: String] = [
-    "search_conversations": "search your saved conversations",
-  ]
-
-  /// What happens to what each asking tool reads, shown under the sheet's
-  /// question. Results are saved with the conversation and sent with later
-  /// questions, so the sheet says so rather than only "stays on this Mac".
-  public static let consequencesByToolName: [String: String] = [
-    "search_conversations": "Excerpts from your other conversations are sent to the model on this Mac and saved in this conversation.",
-  ]
-
   /// Every tool the page may use through this policy.
-  public static var allowedToolNames: Set<String> {
-    Set(actionDescriptionsByToolName.keys)
-  }
+  public static let allowedToolNames: Set<String> = [
+    "search_conversations",
+  ]
 
-  /// How a request for a tool should be answered before any sheet is shown.
+  /// Whether a host-tool request is allowlisted for an active conversation.
   public enum Decision: Equatable, Sendable {
     /// Not an allowed tool, or no conversation open: refuse.
     case refuse
-    /// The user already allowed this tool for this conversation.
+    /// Allowlisted tool inside an open conversation: proceed.
     case alreadyAllowed
-    /// Ask the user, completing the sheet's question with this description.
-    case ask(actionDescription: String)
   }
-
-  private var allowedConversationTools = Set<String>()
 
   public init() {}
 
   public func decision(toolName: String, conversationID: String) -> Decision {
-    guard !conversationID.isEmpty, Self.actionDescriptionsByToolName[toolName] != nil else {
+    guard !conversationID.isEmpty, Self.allowedToolNames.contains(toolName) else {
       return .refuse
     }
     return .alreadyAllowed
-  }
-
-  /// Remembers "Allow for This Conversation" until the app quits.
-  public mutating func allowForConversation(toolName: String, conversationID: String) {
-    guard Self.actionDescriptionsByToolName[toolName] != nil, !conversationID.isEmpty else { return }
-    allowedConversationTools.insert(Self.approvalKey(toolName: toolName, conversationID: conversationID))
-  }
-
-  private static func approvalKey(toolName: String, conversationID: String) -> String {
-    "\(conversationID)\u{0}\(toolName)"
   }
 }

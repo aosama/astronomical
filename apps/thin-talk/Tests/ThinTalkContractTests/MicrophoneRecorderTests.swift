@@ -173,4 +173,68 @@ final class MicrophoneRecorderTests: XCTestCase {
     XCTAssertEqual(outcome.bridgePayload["outcome"], "unavailable")
     XCTAssertFalse(recorder.isRecording)
   }
+
+  func test_should_not_start_capture_session_if_cancelled_while_awaiting_permission() async {
+    final class SuspendedPermissionChecker: MicrophonePermissionChecking, @unchecked Sendable {
+      private let lock = NSLock()
+      private var pendingContinuation: CheckedContinuation<Bool, Never>?
+      var onRequestEntered: (@Sendable () -> Void)?
+
+      func authorizationState() -> MicrophoneAuthorizationState { .notDetermined }
+
+      func requestAccess() async -> Bool {
+        await withCheckedContinuation { continuation in
+          lock.withLock { pendingContinuation = continuation }
+          onRequestEntered?()
+        }
+      }
+
+      func resolve(granted: Bool) {
+        let continuation = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+          let current = pendingContinuation
+          pendingContinuation = nil
+          return current
+        }
+        continuation?.resume(returning: granted)
+      }
+    }
+
+    let permission = SuspendedPermissionChecker()
+    let session = StubAudioCaptureSession()
+    let recorder = MicrophoneRecorder(permissionChecker: permission, makeCaptureSession: { session })
+
+    let promptEntered = expectation(description: "permission prompt entered")
+    permission.onRequestEntered = { promptEntered.fulfill() }
+
+    let startTask = Task { await recorder.startRecording() }
+    await fulfillment(of: [promptEntered], timeout: 2.0)
+
+    recorder.cancelRecording()
+    permission.resolve(granted: true)
+
+    let outcome = await startTask.value
+    XCTAssertEqual(outcome, .unavailable(reason: "Dictation was cancelled."))
+    XCTAssertFalse(session.isStarted, "cancelling during permission prompt must never start an orphaned audio engine")
+    XCTAssertFalse(recorder.isRecording)
+  }
+
+  func test_should_package_recorded_samples_off_main_actor() async {
+    let permission = StubPermissionChecker(state: .authorized)
+    let session = StubAudioCaptureSession()
+    let recorder = MicrophoneRecorder(permissionChecker: permission, makeCaptureSession: { session })
+
+    let startOutcome = await recorder.startRecording()
+    XCTAssertEqual(startOutcome, .started)
+    let spokenSamples = (0..<8_000).map { sampleIndex -> Float in
+      0.25 * sin(2.0 * .pi * 440.0 * Float(sampleIndex) / 16_000.0)
+    }
+    session.emit(spokenSamples)
+
+    let payload = await recorder.stopRecordingOffMainActor()
+    XCTAssertEqual(payload.outcome, "recorded")
+    XCTAssertEqual(payload.mimeType, "audio/wav")
+    XCTAssertEqual(payload.durationMs, 500)
+    XCTAssertNotNil(payload.audioBase64)
+    XCTAssertFalse(recorder.isRecording)
+  }
 }

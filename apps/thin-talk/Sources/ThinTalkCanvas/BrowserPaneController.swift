@@ -41,6 +41,8 @@ public final class BrowserPaneController: NSObject {
   private let addressGuard: @Sendable (URL) -> String?
   private var pendingNavigation: CheckedContinuation<Void, Error>?
   private var navigationTimeoutTask: Task<Void, Never>?
+  private var navigationGeneration: UInt64 = 0
+  private var clearToBlankNavigation: WKNavigation?
   private var isClearingToBlank = false
 
   public init(
@@ -82,6 +84,7 @@ public final class BrowserPaneController: NSObject {
   /// Hides the pane, stops any active load/agent call, and wipes the ephemeral
   /// website data store so cookies and storage do not linger once closed.
   public func closeAndClear() {
+    navigationGeneration &+= 1
     onStopAgent?()
     cancelNavigation()
     model.isVisible = false
@@ -94,10 +97,17 @@ public final class BrowserPaneController: NSObject {
     model.canGoForward = false
     isClearingToBlank = true
     if let blankURL = URL(string: "about:blank") {
-      webView.load(URLRequest(url: blankURL))
+      clearToBlankNavigation = webView.load(URLRequest(url: blankURL))
+    } else {
+      clearToBlankNavigation = nil
+      isClearingToBlank = false
     }
     let store = webView.configuration.websiteDataStore
     store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+  }
+
+  nonisolated func validateAddress(_ url: URL) -> String? {
+    addressGuard(url)
   }
 
   public func currentURL() -> URL? {
@@ -150,6 +160,7 @@ public final class BrowserPaneController: NSObject {
   }
 
   public func cancelNavigation() {
+    navigationGeneration &+= 1
     if webView.isLoading {
       webView.stopLoading()
     }
@@ -158,8 +169,13 @@ public final class BrowserPaneController: NSObject {
   }
 
   public func open(url: URL) async throws {
-    let guardFn = addressGuard
-    let refusal = await Task.detached(priority: .userInitiated) { guardFn(url) }.value
+    navigationGeneration &+= 1
+    let expectedGeneration = navigationGeneration
+    let addressValidator = addressGuard
+    let refusal = await Task.detached(priority: .userInitiated) { addressValidator(url) }.value
+    guard navigationGeneration == expectedGeneration else {
+      throw BrowserPaneError.cancelled
+    }
     if let refusal {
       model.errorBanner = refusal
       throw BrowserPaneError.navigationBlocked(refusal)
@@ -168,16 +184,23 @@ public final class BrowserPaneController: NSObject {
     model.hasVisitedPage = true
     model.currentURLString = url.absoluteString
     isClearingToBlank = false
+    clearToBlankNavigation = nil
     try await performNavigation { [weak self] in
       self?.webView.load(URLRequest(url: url))
     }
   }
 
   public func navigateBack() async throws {
-    guard webView.canGoBack else {
+    guard model.hasVisitedPage,
+          webView.canGoBack,
+          let backURL = webView.backForwardList.backItem?.url,
+          backURL.absoluteString != "about:blank"
+    else {
       throw BrowserPaneError.navigationFailed("There is no previous page to go back to.")
     }
     model.errorBanner = nil
+    isClearingToBlank = false
+    clearToBlankNavigation = nil
     try await performNavigation { [weak self] in
       self?.webView.goBack()
     }
@@ -268,8 +291,12 @@ public final class BrowserPaneController: NSObject {
 
   private func settleBriefNavigationIfStarted() async {
     try? await Task.sleep(nanoseconds: Self.postActionSettleNanoseconds)
-    if webView.isLoading {
-      try? await performNavigation {}
+    guard webView.isLoading else { return }
+    try? await performNavigation { [weak self] in
+      // Re-check inside `performNavigation` so a load that completed right as
+      // the continuation was installed settles immediately instead of timing out.
+      guard let self, !self.webView.isLoading else { return }
+      self.resumePendingNavigation(with: .success(()))
     }
   }
 
@@ -318,14 +345,34 @@ public final class BrowserPaneController: NSObject {
 }
 
 extension BrowserPaneController: WKNavigationDelegate, WKUIDelegate {
-  public func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-    guard navigationAction.targetFrame?.isMainFrame == true else { return .allow }
-    guard let url = navigationAction.request.url else { return .cancel }
-    if url.absoluteString == "about:blank" {
-      return isClearingToBlank ? .allow : .cancel
+  public func navigationPolicy(for requestURL: URL?, isMainFrame: Bool) async -> WKNavigationActionPolicy {
+    guard let requestURL else {
+      if isMainFrame {
+        model.isLoading = false
+        resumePendingNavigation(with: .failure(BrowserPaneError.navigationBlocked("Navigation target URL was missing.")))
+      }
+      return .cancel
     }
-    let guardFn = addressGuard
-    let refusal = await Task.detached(priority: .userInitiated) { guardFn(url) }.value
+    if !isMainFrame {
+      if requestURL.absoluteString == "about:blank" || requestURL.absoluteString == "about:srcdoc" {
+        return .allow
+      }
+      // Enforce the same SSRF/private-network guard on subframes without
+      // clobbering the main frame's error banner or pending navigation.
+      let addressValidator = addressGuard
+      let refusal = await Task.detached(priority: .userInitiated) { addressValidator(requestURL) }.value
+      return refusal == nil ? .allow : .cancel
+    }
+    if requestURL.absoluteString == "about:blank" {
+      if isClearingToBlank {
+        return .allow
+      }
+      model.isLoading = false
+      resumePendingNavigation(with: .failure(BrowserPaneError.navigationBlocked("Blank page navigation is blocked.")))
+      return .cancel
+    }
+    let addressValidator = addressGuard
+    let refusal = await Task.detached(priority: .userInitiated) { addressValidator(requestURL) }.value
     if let refusal {
       model.errorBanner = refusal
       model.isLoading = false
@@ -333,6 +380,12 @@ extension BrowserPaneController: WKNavigationDelegate, WKUIDelegate {
       return .cancel
     }
     return .allow
+  }
+
+  public func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+    await navigationPolicy(
+      for: navigationAction.request.url,
+      isMainFrame: navigationAction.targetFrame?.isMainFrame == true)
   }
 
   public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -351,8 +404,9 @@ extension BrowserPaneController: WKNavigationDelegate, WKUIDelegate {
   }
 
   public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    if isClearingToBlank {
+    if isClearingToBlank, navigation === clearToBlankNavigation || clearToBlankNavigation == nil {
       isClearingToBlank = false
+      clearToBlankNavigation = nil
       return
     }
     syncMetadata()
@@ -361,10 +415,18 @@ extension BrowserPaneController: WKNavigationDelegate, WKUIDelegate {
   }
 
   public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    if navigation === clearToBlankNavigation {
+      isClearingToBlank = false
+      clearToBlankNavigation = nil
+    }
     handleNavigationFailure(error)
   }
 
   public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    if navigation === clearToBlankNavigation {
+      isClearingToBlank = false
+      clearToBlankNavigation = nil
+    }
     handleNavigationFailure(error)
   }
 
@@ -377,7 +439,9 @@ extension BrowserPaneController: WKNavigationDelegate, WKUIDelegate {
       return
     }
     if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 {
-      // Frame load interrupted by policy change (already reported in decidePolicyFor).
+      // Frame load interrupted by policy change; settle any lingering waiter so
+      // a cancelled main-frame navigation can never hang for 25 seconds.
+      resumePendingNavigation(with: .failure(BrowserPaneError.cancelled))
       return
     }
     model.errorBanner = error.localizedDescription

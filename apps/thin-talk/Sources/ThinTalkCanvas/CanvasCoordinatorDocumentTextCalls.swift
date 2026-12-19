@@ -13,6 +13,9 @@ public enum DocumentTextExtraction {
   /// Matches the largest text file `read` accepts; larger documents are
   /// almost always scans or media-heavy files whose text is a tiny fraction.
   public static let maximumDocumentBytes = 20 * 1024 * 1024
+  /// Base64 length ceiling enforced before decoding so a huge bridge payload
+  /// never allocates unbounded `Data` memory on the host process.
+  public static let maximumEncodedBase64Characters = ((maximumDocumentBytes + 2) / 3) * 4 + 4_096
 
   public enum Outcome: Equatable, Sendable {
     case text(String)
@@ -26,6 +29,17 @@ public enum DocumentTextExtraction {
         return ["outcome": "failed", "reason": reason]
       }
     }
+  }
+
+  public static func extract(fileName rawFileName: String, base64EncodedDocument: String) -> Outcome {
+    let fileName = safeFileName(rawFileName)
+    guard base64EncodedDocument.utf8.count <= maximumEncodedBase64Characters else {
+      return .failed(reason: "“\(fileName)” is larger than 20 MB.")
+    }
+    guard let documentBytes = Data(base64Encoded: base64EncodedDocument) else {
+      return .failed(reason: "The attached document could not be decoded.")
+    }
+    return extract(fileName: fileName, documentBytes: documentBytes)
   }
 
   public static func extract(fileName rawFileName: String, documentBytes: Data) -> Outcome {
@@ -57,20 +71,45 @@ public enum DocumentTextExtraction {
   }
 
   /// Keeps only the last path component and drops characters a file name
-  /// cannot hold, so a crafted name can never write outside the scratch folder.
+  /// cannot hold, preserving the file extension while staying well within
+  /// APFS's 255-byte filename ceiling even for multi-byte Unicode names.
   public static func safeFileName(_ rawFileName: String) -> String {
+    let maximumUTF8Bytes = 120
     let lastComponent = (rawFileName as NSString).lastPathComponent
     let cleaned = lastComponent
       .replacingOccurrences(of: "/", with: "_")
       .replacingOccurrences(of: ":", with: "_")
       .trimmingCharacters(in: .whitespacesAndNewlines)
     let withoutLeadingDots = String(cleaned.drop(while: { $0 == "." }))
-    return withoutLeadingDots.isEmpty ? "attachment" : String(withoutLeadingDots.prefix(120))
+    guard !withoutLeadingDots.isEmpty else { return "attachment" }
+    guard withoutLeadingDots.utf8.count > maximumUTF8Bytes else { return withoutLeadingDots }
+    let fileExtension = (withoutLeadingDots as NSString).pathExtension
+    let extensionSuffix = fileExtension.isEmpty ? "" : ".\(fileExtension)"
+    guard !extensionSuffix.isEmpty, extensionSuffix.utf8.count < maximumUTF8Bytes else {
+      return utf8Prefix(withoutLeadingDots, maxBytes: maximumUTF8Bytes)
+    }
+    let stem = (withoutLeadingDots as NSString).deletingPathExtension
+    let truncatedStem = utf8Prefix(stem, maxBytes: max(1, maximumUTF8Bytes - extensionSuffix.utf8.count))
+    return truncatedStem.isEmpty ? "attachment\(extensionSuffix)" : "\(truncatedStem)\(extensionSuffix)"
+  }
+
+  private static func utf8Prefix(_ text: String, maxBytes: Int) -> String {
+    var collected = ""
+    var usedBytes = 0
+    for character in text {
+      let characterBytes = character.utf8.count
+      if usedBytes + characterBytes > maxBytes {
+        break
+      }
+      collected.append(character)
+      usedBytes += characterBytes
+    }
+    return collected
   }
 }
 
-/// Routes the page's `extractDocumentText` call. Extraction can take a moment
-/// for a long PDF, so it runs off the main thread and settles when done.
+/// Routes the page's `extractDocumentText` call. Base64 decoding and document
+/// extraction can take a moment for a long PDF, so both run off `@MainActor`.
 extension CanvasCoordinator {
   static let documentTextCallOps: Set<String> = ["extractDocumentText"]
 
@@ -79,14 +118,9 @@ extension CanvasCoordinator {
     let encodedDocument = payloadObject?["base64"] as? String ?? ""
     Task { @MainActor [weak self] in
       guard let self else { return }
-      let outcome: DocumentTextExtraction.Outcome
-      if let documentBytes = Data(base64Encoded: encodedDocument) {
-        outcome = await Task.detached {
-          DocumentTextExtraction.extract(fileName: fileName, documentBytes: documentBytes)
-        }.value
-      } else {
-        outcome = .failed(reason: "The attached document could not be decoded.")
-      }
+      let outcome = await Task.detached(priority: .userInitiated) {
+        DocumentTextExtraction.extract(fileName: fileName, base64EncodedDocument: encodedDocument)
+      }.value
       let encodedAnswer = Result { try self.encodedJSONString(outcome.bridgeAnswer) }
         .mapError { SessionBridgeFailure(message: "extractDocumentText could not encode its answer: \($0)") }
       self.settleSessionCall(callID: callID, outcome: encodedAnswer.map { Optional($0) })

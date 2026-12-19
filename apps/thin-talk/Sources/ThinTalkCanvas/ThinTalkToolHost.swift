@@ -38,7 +38,7 @@ final class ThinTalkToolHost {
     switch approvalPolicy.decision(toolName: toolName, conversationID: conversationID) {
     case .refuse:
       return .unavailable(reason: "this tool is not available in this conversation")
-    case .alreadyAllowed, .ask:
+    case .alreadyAllowed:
       return .approved
     }
   }

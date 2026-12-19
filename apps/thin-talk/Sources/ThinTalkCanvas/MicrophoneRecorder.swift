@@ -197,7 +197,7 @@ final class AVAudioEngineCaptureSession: AudioCaptureSessionRunning {
       if let outputBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outputCapacity) {
         var didSupplyInput = false
         var conversionError: NSError?
-        _ = converter.convert(to: outputBuffer, error: &conversionError) { _, outStatus in
+        let conversionStatus = converter.convert(to: outputBuffer, error: &conversionError) { _, outStatus in
           if didSupplyInput {
             outStatus.pointee = .noDataNow
             return nil
@@ -206,7 +206,8 @@ final class AVAudioEngineCaptureSession: AudioCaptureSessionRunning {
           outStatus.pointee = .haveData
           return inputBuffer
         }
-        if conversionError == nil,
+        let succeeded = conversionError == nil && (conversionStatus == .haveData || conversionStatus == .inputRanDry)
+        if succeeded,
            outputBuffer.frameLength > 0,
            let channelPointer = outputBuffer.floatChannelData?[0]
         {
@@ -267,6 +268,10 @@ public final class MicrophoneRecorder {
   private let makeCaptureSession: () -> any AudioCaptureSessionRunning
   private var activeSession: (any AudioCaptureSessionRunning)?
   private var activeBuffer: LockedSampleBuffer?
+  /// Monotonic generation incremented on every start, stop, and cancel so a
+  /// cancellation during the async TCC permission prompt never starts an
+  /// orphaned audio engine after `requestAccess()` returns.
+  private var recordingAttemptID: UInt64 = 0
 
   public convenience init() {
     self.init(
@@ -286,13 +291,30 @@ public final class MicrophoneRecorder {
     activeSession != nil
   }
 
-  public func startRecording() async -> DictationStartOutcome {
+  /// Reserves a recording generation synchronously before spawning an async
+  /// start Task so a `cancelRecording()` arriving on the next tick aborts it.
+  public func beginStartAttempt() -> UInt64 {
     cancelRecording()
+    recordingAttemptID &+= 1
+    return recordingAttemptID
+  }
+
+  public func startRecording() async -> DictationStartOutcome {
+    await startRecording(attemptID: beginStartAttempt())
+  }
+
+  public func startRecording(attemptID currentAttemptID: UInt64) async -> DictationStartOutcome {
+    guard recordingAttemptID == currentAttemptID else {
+      return .unavailable(reason: "Dictation was cancelled.")
+    }
     switch permissionChecker.authorizationState() {
     case .authorized:
       break
     case .notDetermined:
       let granted = await permissionChecker.requestAccess()
+      guard recordingAttemptID == currentAttemptID else {
+        return .unavailable(reason: "Dictation was cancelled.")
+      }
       guard granted else { return .permissionDenied }
     case .denied, .restricted:
       return .permissionDenied
@@ -315,14 +337,40 @@ public final class MicrophoneRecorder {
   }
 
   public func stopRecording() -> DictationStopOutcome {
+    Self.packageRecordedSamples(stopAndDrainCapturedSamples())
+  }
+
+  /// Stops capture on `@MainActor`, then runs RMS filtering, 16-bit WAV
+  /// encoding, and base64 conversion off the main thread so multi-minute
+  /// recordings never hitch the UI.
+  public func stopRecordingOffMainActor() async -> DictationStopOutcome.BridgePayload {
+    let capturedSamples = stopAndDrainCapturedSamples()
+    return await Task.detached(priority: .userInitiated) {
+      Self.packageRecordedSamples(capturedSamples).bridgePayload
+    }.value
+  }
+
+  public func stopAndDrainCapturedSamples() -> [Float] {
+    recordingAttemptID &+= 1
     guard let session = activeSession, let buffer = activeBuffer else {
-      return .empty
+      return []
     }
     activeSession = nil
     activeBuffer = nil
     session.stop()
+    return buffer.drain()
+  }
 
-    let capturedSamples = buffer.drain()
+  public func cancelRecording() {
+    recordingAttemptID &+= 1
+    let session = activeSession
+    activeSession = nil
+    _ = activeBuffer?.drain()
+    activeBuffer = nil
+    session?.stop()
+  }
+
+  public nonisolated static func packageRecordedSamples(_ capturedSamples: [Float]) -> DictationStopOutcome {
     guard capturedSamples.count >= Self.minimumDurationSamples,
           Self.rmsEnergy(of: capturedSamples) >= Self.minimumSpokenRmsEnergy
     else {
@@ -331,14 +379,6 @@ public final class MicrophoneRecorder {
     let wavData = Self.encodeMono16BitPCMToWAV(samples: capturedSamples, sampleRate: Self.targetSampleRate)
     let durationMilliseconds = Int((Double(capturedSamples.count) * 1000.0 / Double(Self.targetSampleRate)).rounded())
     return .recorded(wavData: wavData, durationMilliseconds: durationMilliseconds)
-  }
-
-  public func cancelRecording() {
-    let session = activeSession
-    activeSession = nil
-    _ = activeBuffer?.drain()
-    activeBuffer = nil
-    session?.stop()
   }
 
   public nonisolated static func rmsEnergy(of monoSamples: [Float]) -> Float {

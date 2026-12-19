@@ -21,17 +21,21 @@ public final class WorkFolderStore: @unchecked Sendable {
     /// Files the person picked in the open panel for this conversation,
     /// oldest first, each as its path with links resolved. The pick is the
     /// person's permission for Astro to read that one file where it is;
-    /// changing it still asks as any file outside the work folder does.
+    /// changing it still stays blocked outside the work folder.
     public var handedOverFilePaths: [String]
+    /// Security-scoped bookmarks keyed by resolved file path so handed-over
+    /// files remain readable across relaunches in Mac App Store sandboxed builds.
+    public var handedOverFileBookmarks: [String: Data]
 
     public init(
       chosenFolderPath: String? = nil, commandsMayUseInternet: Bool = false, actsWithoutAsking: Bool = false,
-      handedOverFilePaths: [String] = []
+      handedOverFilePaths: [String] = [], handedOverFileBookmarks: [String: Data] = [:]
     ) {
       self.chosenFolderPath = chosenFolderPath
       self.commandsMayUseInternet = commandsMayUseInternet
       self.actsWithoutAsking = actsWithoutAsking
       self.handedOverFilePaths = handedOverFilePaths
+      self.handedOverFileBookmarks = handedOverFileBookmarks
     }
 
     /// Read field by field so a file written before a field existed still
@@ -42,6 +46,7 @@ public final class WorkFolderStore: @unchecked Sendable {
       commandsMayUseInternet = try fields.decodeIfPresent(Bool.self, forKey: .commandsMayUseInternet) ?? false
       actsWithoutAsking = try fields.decodeIfPresent(Bool.self, forKey: .actsWithoutAsking) ?? false
       handedOverFilePaths = try fields.decodeIfPresent([String].self, forKey: .handedOverFilePaths) ?? []
+      handedOverFileBookmarks = try fields.decodeIfPresent([String: Data].self, forKey: .handedOverFileBookmarks) ?? [:]
     }
   }
 
@@ -85,18 +90,54 @@ public final class WorkFolderStore: @unchecked Sendable {
     try JSONEncoder().encode(settingsByConversation).write(to: settingsFileURL, options: .atomic)
   }
 
-  /// Remembers a file the person picked for this conversation. Picking a
-  /// file already handed over makes it the newest, so the cap forgets the
-  /// files picked longest ago.
-  public func handOver(resolvedFilePath: String, to conversationID: String) throws {
+  /// Remembers a file the person picked for this conversation, along with an
+  /// optional read-only security-scoped bookmark for sandboxed relaunches.
+  /// Picking a file already handed over makes it the newest, so the cap forgets
+  /// the files picked longest ago.
+  public func handOver(resolvedFilePath: String, securityScopedBookmark: Data? = nil, to conversationID: String) throws {
     try update(conversationID) { setting in
       setting.handedOverFilePaths.removeAll { $0 == resolvedFilePath }
       setting.handedOverFilePaths.append(resolvedFilePath)
+      if let securityScopedBookmark {
+        setting.handedOverFileBookmarks[resolvedFilePath] = securityScopedBookmark
+      }
       let excessCount = setting.handedOverFilePaths.count - Self.maximumHandedOverFiles
       if excessCount > 0 {
+        let evictedPaths = setting.handedOverFilePaths.prefix(excessCount)
+        for evictedPath in evictedPaths {
+          setting.handedOverFileBookmarks.removeValue(forKey: evictedPath)
+        }
         setting.handedOverFilePaths.removeFirst(excessCount)
       }
     }
+  }
+
+  /// Resolves a stored security-scoped bookmark for `resolvedFilePath`, if one
+  /// was saved for this conversation, refreshing stale bookmarks when possible.
+  public func securityScopedURL(for resolvedFilePath: String, in conversationID: String) -> URL? {
+    guard let bookmarkData = setting(for: conversationID).handedOverFileBookmarks[resolvedFilePath] else {
+      return nil
+    }
+    var isStale = false
+    guard let resolvedURL = try? URL(
+      resolvingBookmarkData: bookmarkData,
+      options: [.withSecurityScope, .withoutUI],
+      relativeTo: nil,
+      bookmarkDataIsStale: &isStale)
+    else {
+      return nil
+    }
+    if isStale,
+       let refreshedBookmark = try? resolvedURL.bookmarkData(
+         options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+         includingResourceValuesForKeys: nil,
+         relativeTo: nil)
+    {
+      try? update(conversationID) { setting in
+        setting.handedOverFileBookmarks[resolvedFilePath] = refreshedBookmark
+      }
+    }
+    return resolvedURL
   }
 
   /// The folder the conversation works in. A conversation never given a
@@ -106,7 +147,11 @@ public final class WorkFolderStore: @unchecked Sendable {
   /// Finder. A chosen folder that has since been moved or deleted is not
   /// recreated: the caller is told it is missing.
   public func workFolder(for conversationID: String, now: Date = Date()) throws -> WorkFolder {
-    if let chosenFolderPath = setting(for: conversationID).chosenFolderPath {
+    lock.lock()
+    defer { lock.unlock() }
+    var settingsByConversation = storedSettings()
+    var conversationSetting = settingsByConversation[conversationID] ?? Setting()
+    if let chosenFolderPath = conversationSetting.chosenFolderPath {
       var isDirectory: ObjCBool = false
       guard fileManager.fileExists(atPath: chosenFolderPath, isDirectory: &isDirectory), isDirectory.boolValue else {
         throw WorkFolderToolError(
@@ -114,24 +159,34 @@ public final class WorkFolderStore: @unchecked Sendable {
       }
       return WorkFolder(rootURL: URL(fileURLWithPath: chosenFolderPath, isDirectory: true))
     }
-    let newFolder = try makeNewFolder(named: Self.newFolderName(at: now))
-    try update(conversationID) { $0.chosenFolderPath = newFolder.path }
+    let newFolder = try makeNewFolderUnlocked(named: Self.newFolderName(at: now))
+    conversationSetting.chosenFolderPath = newFolder.path
+    settingsByConversation[conversationID] = conversationSetting
+    try persistSettingsUnlocked(settingsByConversation)
     return WorkFolder(rootURL: newFolder)
+  }
+
+  private func persistSettingsUnlocked(_ settingsByConversation: [String: Setting]) throws {
+    try fileManager.createDirectory(at: settingsFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try JSONEncoder().encode(settingsByConversation).write(to: settingsFileURL, options: .atomic)
   }
 
   /// A new folder that does not take over an existing one: a second
   /// conversation started in the same minute gets "… 2".
-  private func makeNewFolder(named baseName: String) throws -> URL {
+  private func makeNewFolderUnlocked(named baseName: String) throws -> URL {
     try fileManager.createDirectory(at: newFoldersDirectory, withIntermediateDirectories: true)
     var candidateName = baseName
     var attempt = 1
-    while fileManager.fileExists(atPath: newFoldersDirectory.appendingPathComponent(candidateName).path) {
-      attempt += 1
-      candidateName = "\(baseName) \(attempt)"
+    while true {
+      let candidateFolder = newFoldersDirectory.appendingPathComponent(candidateName, isDirectory: true)
+      do {
+        try fileManager.createDirectory(at: candidateFolder, withIntermediateDirectories: false)
+        return candidateFolder
+      } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == CocoaError.fileWriteFileExists.rawValue {
+        attempt += 1
+        candidateName = "\(baseName) \(attempt)"
+      }
     }
-    let newFolder = newFoldersDirectory.appendingPathComponent(candidateName, isDirectory: true)
-    try fileManager.createDirectory(at: newFolder, withIntermediateDirectories: false)
-    return newFolder
   }
 
   /// Named by date and time so the folders sort in the order the work was

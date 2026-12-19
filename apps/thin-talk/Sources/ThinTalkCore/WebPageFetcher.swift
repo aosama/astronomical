@@ -15,32 +15,28 @@ public struct WebPageFetcher: Sendable {
   private let session: URLSession
 
   /// No cookies or stored state: a page is read as a stranger would see it.
-  public init(session: URLSession = URLSession(configuration: .ephemeral)) {
+  public init(session: URLSession = BoundedHTTPDataLoader.sharedEphemeralSession) {
     self.session = session
   }
 
   public func readableText(ofPageAt pageURL: URL) async throws -> String {
-    if let reasonNotToOpen = WebPageAddressGuard.reasonNotToOpen(pageURL) {
-      throw WorkFolderToolError(reasonNotToOpen)
-    }
     var pageRequest = URLRequest(url: pageURL)
     pageRequest.timeoutInterval = Self.timeoutSeconds
-    let redirectGuard = WebPageRedirectGuard()
-    let (byteStream, response) = try await session.bytes(for: pageRequest, delegate: redirectGuard)
-    if let redirectRefusal = redirectGuard.refusal {
-      throw WorkFolderToolError(redirectRefusal)
+    let loadedResponse: BoundedHTTPDataLoader.Response
+    do {
+      loadedResponse = try await BoundedHTTPDataLoader.load(
+        request: pageRequest,
+        using: session,
+        maximumBytes: Self.maximumPageBytes)
+    } catch let loaderFailure as BoundedHTTPDataLoader.Failure {
+      throw WorkFolderToolError(loaderFailure.message)
     }
-    let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+    let statusCode = loadedResponse.httpResponse.statusCode
     guard (200..<300).contains(statusCode) else {
       throw WorkFolderToolError("The page answered with status \(statusCode), so there is nothing to read.")
     }
-    var pageData = Data()
-    for try await pageByte in byteStream {
-      pageData.append(pageByte)
-      if pageData.count >= Self.maximumPageBytes { break }
-    }
-    let contentType = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
-    return try Self.readableText(of: pageData, contentType: contentType)
+    let contentType = loadedResponse.httpResponse.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+    return try Self.readableText(of: loadedResponse.data, contentType: contentType)
   }
 
   /// What a model reads of what the page sent.

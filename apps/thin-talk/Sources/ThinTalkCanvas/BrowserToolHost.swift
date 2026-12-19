@@ -6,11 +6,14 @@ import ThinTalkCore
 /// the person can stop the running call from the browser toolbar at any time).
 @MainActor
 final class BrowserToolHost {
+  private static let maximumStoppedCallIDs = 256
+
   private let browserController: BrowserPaneController
   private let onWillOpenBrowserPane: () -> Void
   private var lastQueuedUse: Task<Void, Never>?
   private var activeCallID: String?
   private var stoppedCallIDs = Set<String>()
+  private var stoppedCallOrder: [String] = []
 
   init(
     browserController: BrowserPaneController,
@@ -24,24 +27,46 @@ final class BrowserToolHost {
   }
 
   func perform(toolName: String, arguments: [String: Any], conversationID: String, callID: String) async -> [String: String] {
-    let previousUse = lastQueuedUse
-    var outcome: [String: String] = ["outcome": "cancelled"]
-    let queuedUse = Task { @MainActor [weak self] in
-      await previousUse?.value
-      guard let self else { return }
-      outcome = await self.runOne(toolName: toolName, arguments: arguments, conversationID: conversationID, callID: callID)
+    // Parse arguments synchronously on `@MainActor` so non-Sendable `[String: Any]`
+    // never crosses into the queued `Task`.
+    let parsedRequest: BrowserToolRequest
+    do {
+      parsedRequest = try BrowserToolRequest(toolName: toolName, arguments: arguments)
+    } catch {
+      return ["outcome": "done", "ranUnsuccessfully": "true", "text": error.localizedDescription]
     }
-    lastQueuedUse = queuedUse
-    await queuedUse.value
-    stoppedCallIDs.remove(callID)
+    let previousUse = lastQueuedUse
+    let queuedUse = Task { @MainActor [weak self] () -> [String: String] in
+      await previousUse?.value
+      guard let self else { return ["outcome": "cancelled"] }
+      return await self.runOne(request: parsedRequest, toolName: toolName, conversationID: conversationID, callID: callID)
+    }
+    lastQueuedUse = Task { _ = await queuedUse.value }
+    let outcome = await queuedUse.value
+    removeStoppedCallID(callID)
     return outcome
   }
 
   func stopWork(callID: String) {
-    stoppedCallIDs.insert(callID)
+    recordStoppedCallID(callID)
     if activeCallID == callID {
       browserController.cancelNavigation()
     }
+  }
+
+  private func recordStoppedCallID(_ callID: String) {
+    if stoppedCallIDs.insert(callID).inserted {
+      stoppedCallOrder.append(callID)
+      while stoppedCallOrder.count > Self.maximumStoppedCallIDs {
+        let evictedCallID = stoppedCallOrder.removeFirst()
+        stoppedCallIDs.remove(evictedCallID)
+      }
+    }
+  }
+
+  private func removeStoppedCallID(_ callID: String) {
+    guard stoppedCallIDs.remove(callID) != nil else { return }
+    stoppedCallOrder.removeAll { $0 == callID }
   }
 
   func stopCurrentCall() {
@@ -52,14 +77,13 @@ final class BrowserToolHost {
     stopWork(callID: currentID)
   }
 
-  private func runOne(toolName: String, arguments: [String: Any], conversationID: String, callID: String) async -> [String: String] {
+  private func runOne(
+    request: BrowserToolRequest,
+    toolName: String,
+    conversationID: String,
+    callID: String
+  ) async -> [String: String] {
     guard !isStopped(callID: callID) else { return ["outcome": "cancelled"] }
-    let request: BrowserToolRequest
-    do {
-      request = try BrowserToolRequest(toolName: toolName, arguments: arguments)
-    } catch {
-      return ["outcome": "done", "ranUnsuccessfully": "true", "text": error.localizedDescription]
-    }
     guard let targetOrigin = await resolveAndGuardOrigin(for: request) else {
       return ["outcome": "done", "ranUnsuccessfully": "true", "text": "No web page is open yet. Call browser_open first."]
     }
@@ -81,7 +105,8 @@ final class BrowserToolHost {
 
   private func resolveAndGuardOrigin(for request: BrowserToolRequest) async -> OriginResolution? {
     if case .open(let url) = request {
-      let refusal = await Task.detached(priority: .userInitiated) { WebPageAddressGuard.reasonNotToOpen(url) }.value
+      let controller = browserController
+      let refusal = await Task.detached(priority: .userInitiated) { controller.validateAddress(url) }.value
       if let refusal {
         return .blocked(reason: refusal)
       }

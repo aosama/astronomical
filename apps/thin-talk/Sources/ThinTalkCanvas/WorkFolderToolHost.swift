@@ -17,10 +17,10 @@ final class WorkFolderToolHost {
   /// other app sees: tools there would work on files the person never finds.
   private let canReachThePersonsFiles: Bool
   private let windowProvider: () -> NSWindow?
-  private let fileTools = WorkFolderFileTools(documentText: { DocumentTextReader.text(of: $0) })
-  /// Built once, off the main thread, because finding the person's search
-  /// path starts a login shell.
-  private let commandRunner: Task<CommandRunner, Never>
+  private let fileTools: WorkFolderFileTools
+  /// Built lazily on the first `.runCommand` so sandboxed builds and
+  /// non-command sessions never spawn a login shell at startup.
+  private var commandRunnerTask: Task<CommandRunner, Never>?
   private var commandStopsByCallID: [String: CommandStop] = [:]
   /// Each web page being fetched, so a stop ends its download.
   private var pageFetchesByCallID: [String: Task<String, Error>] = [:]
@@ -29,8 +29,7 @@ final class WorkFolderToolHost {
   init(
     store: WorkFolderStore,
     homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
-    // macOS sets this for every sandboxed process and for no other.
-    canReachThePersonsFiles: Bool = ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] == nil,
+    canReachThePersonsFiles: Bool = !CanvasRuntimeConfig.isCurrentProcessSandboxed(),
     approvalSheets: ApprovalSheets = ApprovalSheets(),
     windowProvider: @escaping () -> NSWindow?
   ) {
@@ -39,7 +38,21 @@ final class WorkFolderToolHost {
     self.homeDirectory = homeDirectory
     self.canReachThePersonsFiles = canReachThePersonsFiles
     self.windowProvider = windowProvider
-    commandRunner = Task.detached { CommandRunner(homeDirectory: homeDirectory, searchPath: CommandRunner.loginShellSearchPath()) }
+    self.fileTools = WorkFolderFileTools(
+      homeDirectory: homeDirectory,
+      documentText: { DocumentTextReader.text(of: $0) })
+  }
+
+  private func resolveCommandRunner() async -> CommandRunner {
+    if let existingRunnerTask = commandRunnerTask {
+      return await existingRunnerTask.value
+    }
+    let runnerHomeDirectory = homeDirectory
+    let createdRunnerTask = Task.detached {
+      CommandRunner(homeDirectory: runnerHomeDirectory, searchPath: CommandRunner.loginShellSearchPath())
+    }
+    commandRunnerTask = createdRunnerTask
+    return await createdRunnerTask.value
   }
 
   /// Ends the named call's command or web page fetch, if it has one. Any active
@@ -47,6 +60,16 @@ final class WorkFolderToolHost {
   func stopWork(callID: String) {
     commandStopsByCallID[callID]?.request()
     pageFetchesByCallID[callID]?.cancel()
+  }
+
+  /// Stops every active command and web page fetch owned by this window.
+  func stopAllWork() {
+    for activeStop in commandStopsByCallID.values {
+      activeStop.request()
+    }
+    for activeFetch in pageFetchesByCallID.values {
+      activeFetch.cancel()
+    }
   }
 
   // MARK: - The folder
@@ -67,7 +90,7 @@ final class WorkFolderToolHost {
     let chooseItem = folderMenu.addItem(withTitle: "Work in a Folder…", action: nil, keyEquivalent: "")
     let revealItem = folderMenu.addItem(withTitle: "Show Work Folder in Finder", action: nil, keyEquivalent: "")
     folderMenu.addItem(.separator())
-    let internetItem = folderMenu.addItem(withTitle: WorkFolderSheetWording.internetCheckboxTitle, action: nil, keyEquivalent: "")
+    let internetItem = folderMenu.addItem(withTitle: Self.internetCheckboxTitle, action: nil, keyEquivalent: "")
     internetItem.state = store.setting(for: conversationID).commandsMayUseInternet ? .on : .off
     let pickedItem = MenuChoice.pick(from: folderMenu, in: view)
     if pickedItem === internetItem {
@@ -139,8 +162,15 @@ final class WorkFolderToolHost {
       return ["outcome": approvalSheets.wasStopped(callID: callID) ? "cancelled" : "nothingChosen"]
     }
     let resolvedPath = WorkFolder.resolvedPath(of: pickedURL)
+    let securityScopedBookmark = try? pickedURL.bookmarkData(
+      options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+      includingResourceValuesForKeys: nil,
+      relativeTo: nil)
     do {
-      try store.handOver(resolvedFilePath: resolvedPath, to: conversationID)
+      try store.handOver(
+        resolvedFilePath: resolvedPath,
+        securityScopedBookmark: securityScopedBookmark,
+        to: conversationID)
     } catch {
       return ["outcome": "failed", "reason": "the choice could not be remembered: \(error.localizedDescription)"]
     }
@@ -187,11 +217,31 @@ final class WorkFolderToolHost {
   ) async -> [String: String] {
     let unreachable = ["outcome": "unavailable", "reason": "this version of Astronomical can read only a file the person picks through choose_file"]
     guard toolName == "read" else { return unreachable }
+    let conversationSetting = store.setting(for: conversationID)
+    let handedOverFilePaths = Set(conversationSetting.handedOverFilePaths)
+    // Pre-open matching security-scoped bookmark before resolving symlinks so
+    // macOS App Sandbox allows `fileExists` / symlink resolution after relaunch.
+    let rawRequestedPath = arguments["path"] as? String
+    let preOpenedScopedURL = rawRequestedPath.flatMap { requestedPath -> URL? in
+      let normalizedCandidate = WorkFolder(rootURL: homeDirectory).location(of: requestedPath, homeDirectory: homeDirectory).fileURL.path
+      if let matchingURL = store.securityScopedURL(for: normalizedCandidate, in: conversationID) {
+        return matchingURL
+      }
+      return nil
+    }
+    let didPreOpenScope = preOpenedScopedURL?.startAccessingSecurityScopedResource() ?? false
+    defer {
+      if didPreOpenScope {
+        preOpenedScopedURL?.stopAccessingSecurityScopedResource()
+      }
+    }
     do {
       let placeResolver = WorkFolder(rootURL: homeDirectory)
       let request = try WorkFolderToolRequest(toolName: toolName, arguments: arguments, workFolder: placeResolver, homeDirectory: homeDirectory)
-      let handedOverFilePaths = store.setting(for: conversationID).handedOverFilePaths
-      guard case .look(let location) = request.approvalSubject, handedOverFilePaths.contains(location.fileURL.path) else {
+      guard case .look(let location) = request.approvalSubject,
+            !location.isProtected,
+            handedOverFilePaths.contains(location.fileURL.path)
+      else {
         return unreachable
       }
       return try await carryOut(request, in: placeResolver, conversationID: conversationID, callID: callID)
@@ -210,7 +260,7 @@ final class WorkFolderToolHost {
       let stop = CommandStop()
       commandStopsByCallID[callID] = stop
       defer { commandStopsByCallID[callID] = nil }
-      let runner = await commandRunner.value
+      let runner = await resolveCommandRunner()
       let conversationSetting = store.setting(for: conversationID)
       let allowsInternet = conversationSetting.commandsMayUseInternet
       let handedOverFilePaths = Set(conversationSetting.handedOverFilePaths)
@@ -235,6 +285,21 @@ final class WorkFolderToolHost {
       return ["outcome": "done", "text": try await pageFetch.value]
     case .read, .write, .edit, .list, .search:
       let fileTools = fileTools
+      let scopedFileURL: URL?
+      if case .read(let location, _, _) = request,
+         let candidateScopedURL = store.securityScopedURL(for: location.fileURL.path, in: conversationID),
+         WorkFolder.resolvedPath(of: candidateScopedURL) == location.fileURL.path
+      {
+        scopedFileURL = candidateScopedURL
+      } else {
+        scopedFileURL = nil
+      }
+      let didStartScopedAccess = scopedFileURL?.startAccessingSecurityScopedResource() ?? false
+      defer {
+        if didStartScopedAccess {
+          scopedFileURL?.stopAccessingSecurityScopedResource()
+        }
+      }
       switch try await Task.detached(operation: { try fileTools.carryOut(request) }).value {
       case .text(let resultText):
         return ["outcome": "done", "text": resultText]
@@ -245,6 +310,8 @@ final class WorkFolderToolHost {
       }
     }
   }
+
+  private static let internetCheckboxTitle = "Let commands in this conversation use the internet"
 
 }
 
