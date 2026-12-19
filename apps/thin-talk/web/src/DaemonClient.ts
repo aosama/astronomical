@@ -123,6 +123,8 @@ export class DaemonClient {
             inputModalities: entry.inputModalities,
             supportsToolCalls: entry.supportsToolCalls,
             contextWindowTokens: entry.contextWindowTokens,
+            reasoningEfforts: entry.reasoningEfforts,
+            defaultReasoningEffort: entry.defaultReasoningEffort,
           }),
       );
   }

@@ -11,6 +11,7 @@ import type { ImageModel } from "./ImageModel";
 import type { ModelDescription } from "./ModelDescription";
 import { loadNoticeAsksForAction, loadNoticeText } from "./LoadNotice";
 import type { LoadPhase } from "./LoadNotice";
+import type { ConversationTuning } from "./ConversationTuning";
 
 /**
  * The complete surface state one controller refresh publishes: the transcript
@@ -62,6 +63,8 @@ export interface ChatSurfaceSnapshotInputs {
   readonly activeSessionID: string | null;
   readonly sidebarWidthPixels: number | null;
   readonly documentPaneWidthPixels: number | null;
+  readonly conversationTuning?: ConversationTuning;
+  readonly hasGlobalInstructions?: boolean;
 }
 
 /** Projects the controller's live fields into one immutable surface snapshot. */
@@ -116,6 +119,8 @@ export function buildChatSurfaceState(inputs: ChatSurfaceSnapshotInputs): ChatSu
     imageModels: inputs.imageModels,
     selectedImageModelID: inputs.selectedImageModelID,
     modelDescriptions: inputs.modelDescriptions,
+    conversationTuning: inputs.conversationTuning,
+    hasGlobalInstructions: inputs.hasGlobalInstructions,
     failure: inputs.failure
       ? {
           message: inputs.failure.headline,

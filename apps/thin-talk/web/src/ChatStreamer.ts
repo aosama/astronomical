@@ -18,6 +18,14 @@ export interface ChatStreamRequest {
   /** The chosen model's context window in tokens; long conversations are
    * trimmed to fit it. Null when the daemon does not say. */
   contextWindowTokens: number | null;
+  /** Selected reasoning effort for models that advertise effort levels, or null. */
+  reasoningEffort?: string | null;
+  /** Per-conversation temperature override, or null for the model's default. */
+  temperature?: number | null;
+  /** Global custom instructions saved in Settings. */
+  globalInstructions?: string;
+  /** Per-conversation custom instructions (takes precedence over global). */
+  conversationInstructions?: string;
   onText: (delta: string) => void;
   onReasoning: (delta: string) => void;
   /** Called when a tool call starts and again when it finishes, with the

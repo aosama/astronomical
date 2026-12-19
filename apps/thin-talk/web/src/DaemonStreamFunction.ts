@@ -26,6 +26,7 @@ export class DaemonStreamFunction {
   private readonly client: DaemonClient;
   private readonly turnLifetimeSignal: AbortSignal;
   private readonly temperature: number | null;
+  private readonly reasoningEffort: string | null;
   private readonly onActivity: (() => void) | undefined;
   private failure: ChatFailure | null = null;
 
@@ -37,10 +38,12 @@ export class DaemonStreamFunction {
     turnLifetimeSignal: AbortSignal,
     temperature: number | null = null,
     onActivity?: () => void,
+    reasoningEffort: string | null = null,
   ) {
     this.client = client;
     this.turnLifetimeSignal = turnLifetimeSignal;
     this.temperature = temperature;
+    this.reasoningEffort = reasoningEffort;
     this.onActivity = onActivity;
   }
 
@@ -79,6 +82,9 @@ export class DaemonStreamFunction {
       }
       if (this.temperature !== null) {
         requestBody.temperature = this.temperature;
+      }
+      if (this.reasoningEffort !== null) {
+        requestBody.reasoning_effort = this.reasoningEffort;
       }
       await this.client.streamChatCompletion(requestBody, requestSignal, (chunk) => assembler.apply(chunk), this.onActivity);
       if (requestSignal.aborted) {

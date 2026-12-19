@@ -10,7 +10,7 @@ export const FAKE_STORED_IMAGE_NAME = "0f3c2a51-7d7e-4c55-9e1a-2b8d4f6a9c10.png"
  * exercises the real bridge, store, and controller against a faithful double.
  */
 export class FakeSessionHost {
-  private readonly files = new Map<string, { title: string; updatedAt: string; messages: unknown[]; skill?: string }>();
+  private readonly files = new Map<string, Record<string, unknown> & { title: string; updatedAt: string; messages: unknown[]; skill?: string }>();
   private preferences: unknown = null;
   /** Astro's saved profile, or null before the first save, like astro-profile.json. */
   public astroProfile: unknown = null;
@@ -179,7 +179,7 @@ export class FakeSessionHost {
     if (!file) {
       return null;
     }
-    return { id, title: file.title, updatedAt: file.updatedAt, messages: file.messages };
+    return { ...file, id };
   }
 
   private save(payload: unknown): void {
@@ -189,6 +189,7 @@ export class FakeSessionHost {
     const record = payload as Record<string, unknown>;
     const id = this.stringField(payload, "id");
     this.files.set(id, {
+      ...record,
       title: typeof record["title"] === "string" ? record["title"] : "",
       updatedAt: typeof record["updatedAt"] === "string" ? record["updatedAt"] : "",
       messages: Array.isArray(record["messages"]) ? record["messages"] : [],

@@ -11,6 +11,9 @@ export interface SessionStoreRecord {
   documents?: unknown[];
   /** The chat's main skill as the page saved it, passed back in the list. */
   skill?: string;
+  customInstructions?: string;
+  temperature?: number;
+  reasoningEffort?: string;
 }
 
 /**
@@ -58,6 +61,9 @@ function normalizeSave(payload: unknown): SessionStoreRecord {
     messages: Array.isArray(record["messages"]) ? record["messages"] : [],
     ...(Array.isArray(record["documents"]) ? { documents: record["documents"] } : {}),
     ...(typeof record["skill"] === "string" ? { skill: record["skill"] } : {}),
+    ...(typeof record["customInstructions"] === "string" ? { customInstructions: record["customInstructions"] } : {}),
+    ...(typeof record["temperature"] === "number" ? { temperature: record["temperature"] } : {}),
+    ...(typeof record["reasoningEffort"] === "string" ? { reasoningEffort: record["reasoningEffort"] } : {}),
   };
 }
 

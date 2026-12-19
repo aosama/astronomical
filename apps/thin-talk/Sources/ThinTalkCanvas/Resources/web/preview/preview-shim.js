@@ -9,6 +9,7 @@
   };
 
   // src/preview/handleSessionCall.ts
+  var previewStoredImages = /* @__PURE__ */ new Map();
   function stringField(payload, key) {
     if (typeof payload !== "object" || payload === null) {
       throw new SessionBridgeError(`payload for "${key}" must be an object`);
@@ -30,7 +31,10 @@
       updatedAt: typeof record["updatedAt"] === "string" ? record["updatedAt"] : "",
       messages: Array.isArray(record["messages"]) ? record["messages"] : [],
       ...Array.isArray(record["documents"]) ? { documents: record["documents"] } : {},
-      ...typeof record["skill"] === "string" ? { skill: record["skill"] } : {}
+      ...typeof record["skill"] === "string" ? { skill: record["skill"] } : {},
+      ...typeof record["customInstructions"] === "string" ? { customInstructions: record["customInstructions"] } : {},
+      ...typeof record["temperature"] === "number" ? { temperature: record["temperature"] } : {},
+      ...typeof record["reasoningEffort"] === "string" ? { reasoningEffort: record["reasoningEffort"] } : {}
     };
   }
   function handleSessionCall(op, payload, adapter) {
@@ -77,6 +81,20 @@
         return null;
       case "captureCanvasRect" /* CAPTURE_CANVAS_RECT */:
         return null;
+      case "storeGeneratedImage" /* STORE_GENERATED_IMAGE */: {
+        const base64 = stringField(payload, "base64");
+        const imageName = `${crypto.randomUUID()}.png`;
+        previewStoredImages.set(imageName, { base64, mimeType: "image/png" });
+        return { imageName };
+      }
+      case "loadGeneratedImage" /* LOAD_GENERATED_IMAGE */: {
+        const imageName = stringField(payload, "imageName");
+        return previewStoredImages.get(imageName) ?? null;
+      }
+      case "deleteGeneratedImages" /* DELETE_GENERATED_IMAGES */:
+        return null;
+      case "useWorkFolderTool" /* USE_WORK_FOLDER_TOOL */:
+        return { outcome: "ok", text: "Written to preview work folder." };
       default:
         throw new SessionBridgeError(`host does not know op "${op}"`);
     }
