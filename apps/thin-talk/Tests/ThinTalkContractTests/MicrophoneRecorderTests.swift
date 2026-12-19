@@ -1,5 +1,6 @@
 import Foundation
 import ThinTalkCanvas
+import ThinTalkCore
 import XCTest
 
 private final class StubPermissionChecker: MicrophonePermissionChecking, @unchecked Sendable {
@@ -92,7 +93,7 @@ final class MicrophoneRecorderTests: XCTestCase {
   }
 
   func test_should_encode_valid_44_byte_riff_wav_header_and_clamped_16bit_pcm_samples() {
-    let wav = MicrophoneRecorder.encodeMono16BitPCMToWAV(samples: [-1.5, 0.0, 1.5, .nan], sampleRate: 16_000)
+    let wav = AudioPCMPackaging.encodeMono16BitPCMToWAV(samples: [-1.5, 0.0, 1.5, .nan], sampleRate: 16_000)
     XCTAssertEqual(wav.count, 44 + 8)
     XCTAssertEqual(String(decoding: wav[0..<4], as: UTF8.self), "RIFF")
     XCTAssertEqual(String(decoding: wav[8..<12], as: UTF8.self), "WAVE")

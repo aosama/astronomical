@@ -15,9 +15,7 @@ extension CanvasCoordinator {
       let content = payloadObject?["content"] as? String ?? ""
       let kind = payloadObject?["kind"] as? String ?? "html"
       let artifactURL = artifactSchemeHandler?.register(content: content, kind: kind) ?? ""
-      let encoded = Result { try self.encodedJSONString(["url": artifactURL]) }
-        .mapError { SessionBridgeFailure(message: "renderArtifact could not encode its answer: \($0)") }
-      settleSessionCall(callID: callID, outcome: encoded.map { Optional($0) })
+      settleEncodableCall(["url": artifactURL], callID: callID, failurePrefix: "renderArtifact could not encode its answer")
       return
     }
     if op == "setBrowserPaneOpen" {
@@ -40,9 +38,7 @@ extension CanvasCoordinator {
     Task { @MainActor [weak self] in
       guard let self else { return }
       let answer = await browserToolHost.perform(toolName: toolName, arguments: arguments, conversationID: conversationID, callID: callID)
-      let encodedAnswer = Result { try self.encodedJSONString(answer) }
-        .mapError { SessionBridgeFailure(message: "\(op) could not encode its answer: \($0)") }
-      self.settleSessionCall(callID: callID, outcome: encodedAnswer.map { Optional($0) })
+      self.settleEncodableCall(answer, callID: callID, failurePrefix: "\(op) could not encode its answer")
     }
   }
 
@@ -52,9 +48,10 @@ extension CanvasCoordinator {
     do {
       request = try YouTubeTranscriptRequest(arguments: arguments)
     } catch {
-      let encoded = Result { try self.encodedJSONString(["outcome": "done", "ranUnsuccessfully": "true", "text": error.localizedDescription]) }
-        .mapError { SessionBridgeFailure(message: "getYouTubeTranscript could not encode its answer: \($0)") }
-      settleSessionCall(callID: callID, outcome: encoded.map { Optional($0) })
+      settleEncodableCall(
+        ["outcome": "done", "ranUnsuccessfully": "true", "text": error.localizedDescription],
+        callID: callID,
+        failurePrefix: "getYouTubeTranscript could not encode its answer")
       return
     }
     Task { @MainActor [weak self] in
@@ -68,9 +65,7 @@ extension CanvasCoordinator {
           return ["outcome": "done", "ranUnsuccessfully": "true", "text": error.localizedDescription]
         }
       }.value
-      let encoded = Result { try self.encodedJSONString(answer) }
-        .mapError { SessionBridgeFailure(message: "getYouTubeTranscript could not encode its answer: \($0)") }
-      self.settleSessionCall(callID: callID, outcome: encoded.map { Optional($0) })
+      self.settleEncodableCall(answer, callID: callID, failurePrefix: "getYouTubeTranscript could not encode its answer")
     }
   }
 }

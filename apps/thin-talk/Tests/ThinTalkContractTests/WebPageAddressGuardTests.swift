@@ -47,26 +47,31 @@ final class WebPageAddressGuardTests: XCTestCase {
     XCTAssertTrue(WebPageAddressGuard.isPublic([8, 8, 8, 8]))
   }
 
-  func test_should_refuse_a_redirect_into_the_local_network_and_say_why() async {
-    let redirectGuard = WebPageRedirectGuard()
-    let session = URLSession(configuration: .ephemeral)
-    let task = session.dataTask(with: URL(string: "https://8.8.8.8/")!)
-    let redirectResponse = HTTPURLResponse(url: URL(string: "https://8.8.8.8/")!, statusCode: 302, httpVersion: nil, headerFields: nil)!
-    let followed = await redirectGuard.urlSession(
-      session, task: task, willPerformHTTPRedirection: redirectResponse, newRequest: URLRequest(url: URL(string: "http://169.254.169.254/")!))
-    XCTAssertNil(followed)
-    XCTAssertTrue(redirectGuard.refusal?.contains("169.254.169.254") ?? false, redirectGuard.refusal ?? "nil")
-  }
+  func test_should_refuse_a_redirect_into_the_local_network_and_allow_a_public_redirect() async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [RedirectStubURLProtocol.self]
+    let session = URLSession(configuration: configuration)
+    defer { session.invalidateAndCancel() }
 
-  func test_should_follow_a_redirect_to_another_public_address() async {
-    let redirectGuard = WebPageRedirectGuard()
-    let session = URLSession(configuration: .ephemeral)
-    let task = session.dataTask(with: URL(string: "https://8.8.8.8/")!)
-    let redirectResponse = HTTPURLResponse(url: URL(string: "https://8.8.8.8/")!, statusCode: 301, httpVersion: nil, headerFields: nil)!
-    let onwardRequest = URLRequest(url: URL(string: "https://1.1.1.1/")!)
-    let followed = await redirectGuard.urlSession(session, task: task, willPerformHTTPRedirection: redirectResponse, newRequest: onwardRequest)
-    XCTAssertEqual(followed?.url, onwardRequest.url)
-    XCTAssertNil(redirectGuard.refusal)
+    // Negative: a public page redirecting to link-local metadata must be refused.
+    do {
+      _ = try await BoundedHTTPDataLoader.load(
+        request: URLRequest(url: URL(string: "https://1.1.1.1/redirect-to-local")!),
+        using: session,
+        maximumBytes: 4_096)
+      XCTFail("redirect into link-local address must be refused")
+    } catch let failure as BoundedHTTPDataLoader.Failure {
+      XCTAssertTrue(failure.isRedirectRefusal, "expected redirect refusal, got: \(failure.message)")
+      XCTAssertTrue(failure.message.contains("169.254.169.254"), failure.message)
+    }
+
+    // Positive: a public page redirecting to another public address succeeds.
+    let response = try await BoundedHTTPDataLoader.load(
+      request: URLRequest(url: URL(string: "https://1.1.1.1/redirect-to-public")!),
+      using: session,
+      maximumBytes: 4_096)
+    XCTAssertEqual(response.httpResponse.statusCode, 200)
+    XCTAssertEqual(String(decoding: response.data, as: UTF8.self), "public-target-ok")
   }
 
   func test_should_refuse_before_any_request_when_fetching_a_local_page() async {
@@ -77,4 +82,35 @@ final class WebPageAddressGuardTests: XCTestCase {
       XCTAssertTrue("\(error)".contains("public internet"), "\(error)")
     }
   }
+}
+
+private final class RedirectStubURLProtocol: URLProtocol, @unchecked Sendable {
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+  override func startLoading() {
+    guard let url = request.url, let client else { return }
+    if url.path == "/redirect-to-local", let target = URL(string: "http://169.254.169.254/latest/meta-data/") {
+      let response = HTTPURLResponse(
+        url: url, statusCode: 302, httpVersion: "HTTP/1.1",
+        headerFields: ["Location": target.absoluteString])!
+      client.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: response)
+      return
+    }
+    if url.path == "/redirect-to-public", let target = URL(string: "https://8.8.8.8/final") {
+      let response = HTTPURLResponse(
+        url: url, statusCode: 302, httpVersion: "HTTP/1.1",
+        headerFields: ["Location": target.absoluteString])!
+      client.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: response)
+      return
+    }
+    let response = HTTPURLResponse(
+      url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+      headerFields: ["Content-Type": "text/plain"])!
+    client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client.urlProtocol(self, didLoad: Data("public-target-ok".utf8))
+    client.urlProtocolDidFinishLoading(self)
+  }
+
+  override func stopLoading() {}
 }

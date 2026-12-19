@@ -14,17 +14,13 @@ extension CanvasCoordinator {
       Task { @MainActor [weak self] in
         guard let self else { return }
         let startOutcome = await self.microphoneRecorder.startRecording(attemptID: attemptID)
-        let encoded = Result { try self.encodedJSONString(startOutcome.bridgePayload) }
-          .mapError { SessionBridgeFailure(message: "startDictation could not encode its outcome: \($0)") }
-        self.settleSessionCall(callID: callID, outcome: encoded.map { Optional($0) })
+        self.settleEncodableCall(startOutcome.bridgePayload, callID: callID, failurePrefix: "startDictation could not encode its outcome")
       }
     case "stopDictation":
       Task { @MainActor [weak self] in
         guard let self else { return }
         let stopPayload = await self.microphoneRecorder.stopRecordingOffMainActor()
-        let encoded = Result { try self.encodedJSONString(stopPayload) }
-          .mapError { SessionBridgeFailure(message: "stopDictation could not encode its outcome: \($0)") }
-        self.settleSessionCall(callID: callID, outcome: encoded.map { Optional($0) })
+        self.settleEncodableCall(stopPayload, callID: callID, failurePrefix: "stopDictation could not encode its outcome")
       }
     case "cancelDictation":
       microphoneRecorder.cancelRecording()

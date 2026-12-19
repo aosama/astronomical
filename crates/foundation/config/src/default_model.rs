@@ -47,6 +47,10 @@ pub const BUILTIN_DEFAULT_DECISION_MODEL_ID: &str = "laya-MLX-8bit";
 /// stays available with `--model phonon-31m-en`.
 pub const BUILTIN_DEFAULT_SPEECH_MODEL_ID: &str = "Kokoro-82M-bf16";
 
+/// The speech-to-text transcription model used when a request names none and
+/// multiple transcription models are installed.
+pub const BUILTIN_DEFAULT_TRANSCRIPTION_MODEL_ID: &str = "whisper-base";
+
 /// Rejects ids that cannot resolve to a catalog entry or discovered model.
 fn validate_default_model_id(model_id: &str) -> Result<(), AstronomicalConfigError> {
     if model_id.is_empty() || model_id.trim() != model_id {

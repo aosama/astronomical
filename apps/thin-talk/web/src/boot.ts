@@ -5,11 +5,7 @@ import { AppConfig } from "./AppConfig";
 import { HostChannel } from "./HostChannel";
 import { SessionBridge } from "./SessionBridge";
 import { SessionStore } from "./SessionStore";
-import { AgentTurnRunner } from "./AgentTurnRunner";
-import { CurrentTimeTool } from "./CurrentTimeTool";
-import { GenerateImageTool } from "./GenerateImageTool";
-import { SearchConversationsTool } from "./SearchConversationsTool";
-import { ToolCatalog } from "./ToolCatalog";
+import { buildAgentTurnRunner } from "./BootAgentTools";
 import { DaemonClient } from "./DaemonClient";
 import { TrustBoundary } from "./TrustBoundary";
 import { MathPipeline } from "./MathPipeline";
@@ -27,14 +23,6 @@ import { ChatController } from "./ChatController";
 import { AppShell } from "./AppShell";
 import { reportActionsFor, wireGroundControl, wireProblemReports, wireSidebarCorner } from "./BootChromeWiring";
 import { WorkFolderControl } from "./workfolder/WorkFolderControl";
-import { ImageDescriber } from "./workfolder/ImageDescriber";
-import { workFolderTools } from "./workfolder/WorkFolderTools";
-import { AstronomicalGuideClient } from "./groundcontrol/AstronomicalGuideClient";
-import { CheckAstronomicalTool } from "./groundcontrol/CheckAstronomicalTool";
-import { CodingToolConnectionTool } from "./groundcontrol/CodingToolConnectionTool";
-import { GroundControl } from "./groundcontrol/GroundControl";
-import { AstroRole } from "./astro/AstroRole";
-import { ReadGuideTool } from "./groundcontrol/ReadGuideTool";
 import { ProblemReportClient } from "./ProblemReportClient";
 import { WindowChrome } from "./WindowChrome";
 import { refreshOnReturnToWindow } from "./WindowReturnRefresh";
@@ -61,12 +49,8 @@ import type { SpeechState } from "./speech/SpeechState";
 import { DocumentStore } from "./documents/DocumentStore";
 import type { CanvasDocument } from "./documents/CanvasDocument";
 import { speakableDocumentText } from "./documents/DocumentSpeakButton";
-import { documentTools } from "./documents/DocumentTools";
-import { documentInspectionTools } from "./documents/DocumentInspectionTools";
 import { DocumentPaneView } from "./documents/DocumentPaneView";
 import { DocumentPaneResizer } from "./documents/DocumentPaneResizer";
-import { browserTools } from "./browser/BrowserTools";
-import { YouTubeTranscriptTool } from "./browser/YouTubeTranscriptTool";
 import { HandedOverFileAttacher } from "./workfolder/HandedOverFileAttacher";
 
 function requireElement<T extends Element>(selector: string): T {
@@ -423,52 +407,27 @@ export function bootChatClient(): AppShell {
   // Which conversation is Ground Control's is kept with the profile, which
   // is read after the controller exists, so the helper asks at each turn.
   const groundControlLink: { conversationID: () => string } = { conversationID: () => "" };
-  const groundControlGuide = new AstronomicalGuideClient({ daemonBaseURL: config.daemonBaseURL });
-  const connectCodingTool = new CodingToolConnectionTool(bridge);
-  const checkAstronomical = new CheckAstronomicalTool({
-    daemonBaseURL: config.daemonBaseURL,
-    readCodingToolStatuses: () => connectCodingTool.statusOfEveryTool(AbortSignal.timeout(10_000)),
-  });
-  const groundControl = new GroundControl({
-    guide: groundControlGuide,
-    toolCatalog: new ToolCatalog([new ReadGuideTool(groundControlGuide), checkAstronomical, connectCodingTool]),
-    isHelperConversation: (conversationID) => conversationID === groundControlLink.conversationID(),
-    installedChatModels: () => client.fetchModels(),
-  });
   let persistDocuments: (documents: readonly CanvasDocument[], immediate: boolean) => void = () => undefined;
   const documentStore = new DocumentStore({
     onDocumentsChanged: (documents, immediate) => persistDocuments(documents, immediate),
   });
-  const imageDescriber = new ImageDescriber(client);
   let readSavedPaperPreset: () => ExportPaperPreset | undefined = () => undefined;
   let buildDocumentPrintRequest: (targetDocument: CanvasDocument, paperSize: ExportPaperPreset | undefined) => Promise<ExportSaveRequest> = () =>
     Promise.reject(new Error("Print preview is not ready yet."));
   const controller = new ChatController({
     client,
-    streamer: new AgentTurnRunner(
+    streamer: buildAgentTurnRunner({
+      config,
       client,
-      // Ground Control answers only its own conversation; Astro, last,
-      // answers every other.
-      [groundControl, new AstroRole(new ToolCatalog([
-        new CurrentTimeTool(),
-        new GenerateImageTool(client, bridge, imageModelDirectory, imageModelSelection, pictureModelGuidance),
-        new SearchConversationsTool(bridge),
-        ...documentTools(documentStore),
-        ...documentInspectionTools({
-          documentStore,
-          imageDescriber,
-          defaultPaper: () => config.printedPaper,
-          savedPaperPreset: () => readSavedPaperPreset(),
-          buildDocumentPrintRequest: (targetDocument, paperSize) => buildDocumentPrintRequest(targetDocument, paperSize),
-          renderPdfPreview: (previewRequest, page) => bridge.renderExportPreview(previewRequest, page),
-          captureCanvasRect: (rect) => bridge.captureCanvasRect(rect),
-        }),
-        ...browserTools(bridge),
-        new YouTubeTranscriptTool(bridge),
-        ...workFolderTools(bridge, imageDescriber),
-      ]))],
-      (imageName) => bridge.loadGeneratedImage(imageName),
-    ),
+      bridge,
+      imageModelDirectory,
+      imageModelSelection,
+      pictureModelGuidance,
+      documentStore,
+      groundControlConversationID: () => groundControlLink.conversationID(),
+      readSavedPaperPreset: () => readSavedPaperPreset(),
+      buildDocumentPrintRequest: (targetDocument, paperSize) => buildDocumentPrintRequest(targetDocument, paperSize),
+    }),
     bridge,
     store,
     imageModelDirectory,

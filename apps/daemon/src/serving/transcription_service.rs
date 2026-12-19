@@ -1,16 +1,12 @@
 //! Model resolution and worker-command assembly for `POST /v1/audio/transcriptions`.
 
-use config::{DiscoveredModel, ModelCapabilities};
+use config::{BUILTIN_DEFAULT_TRANSCRIPTION_MODEL_ID, DiscoveredModel, ModelCapabilities};
 use ipc_protocol::{RequestId, TranscriptionCommand};
 use transcription_contract::TranscriptionRequest;
 
 use crate::serving::helper_model_resolution::{
     HelperModelKind, HelperModelResolutionError, resolve_helper_model,
 };
-
-/// Default speech-recognition model chosen when callers omit `model` and
-/// multiple transcription models are installed.
-pub(crate) const BUILTIN_DEFAULT_TRANSCRIPTION_MODEL_ID: &str = "whisper-base";
 
 const TRANSCRIPTION_MODEL_KIND: HelperModelKind = HelperModelKind {
     is_of_kind: is_transcription_model,

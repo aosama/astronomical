@@ -2856,7 +2856,6 @@ name = "speech"
 version = "0.2.165"
 dependencies = [
  "config",
- "english-phonemes",
  "memory-policy",
  "mlx-bridge",
  "model-primitives",

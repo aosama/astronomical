@@ -6,14 +6,11 @@ import {
   DEFAULT_DICTATION_MODEL_LABEL,
   TranscriptionFetchFailure,
 } from "./TranscriptionClient";
+import { createMicrophoneIcon, createSpinnerIcon } from "../ui/Icons";
 
 /** Hold threshold (after recording actually begins) that turns release into push-to-talk stop. */
 export const HOLD_TO_TALK_THRESHOLD_MS = 350;
 const BRIEF_EMPTY_NOTICE_MS = 3_500;
-
-const ICON_MICROPHONE = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-const ICON_STOP_DOT = `<span class="composer__dictate-dot" aria-hidden="true"></span>`;
-const ICON_SPINNER = `<svg class="composer__dictate-spinner" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="22 12" stroke-linecap="round"/></svg>`;
 
 export type DictationPhase = "idle" | "starting" | "recording" | "transcribing";
 
@@ -473,8 +470,14 @@ export class ComposerDictationControl {
       this.dictateButton.setAttribute("aria-label", "Stop dictation and transcribe");
       this.dictateButton.title = "Click to finish and transcribe";
       if (this.renderedButtonPhase !== "recording" || this.recordingTimerSpan === null) {
-        this.dictateButton.innerHTML = `${ICON_STOP_DOT}<span class="composer__dictate-timer" data-testid="composer-dictate-timer"></span>`;
-        this.recordingTimerSpan = this.dictateButton.querySelector<HTMLSpanElement>(".composer__dictate-timer");
+        const stopDot = document.createElement("span");
+        stopDot.className = "composer__dictate-dot";
+        stopDot.setAttribute("aria-hidden", "true");
+        const timerSpan = document.createElement("span");
+        timerSpan.className = "composer__dictate-timer";
+        timerSpan.dataset.testid = "composer-dictate-timer";
+        this.dictateButton.replaceChildren(stopDot, timerSpan);
+        this.recordingTimerSpan = timerSpan;
         this.renderedButtonPhase = "recording";
       }
       this.updateElapsedTimerText();
@@ -486,7 +489,7 @@ export class ComposerDictationControl {
       this.dictateButton.setAttribute("aria-label", "Starting microphone");
       this.dictateButton.title = "Starting microphone…";
       if (this.renderedButtonPhase !== "starting") {
-        this.dictateButton.innerHTML = ICON_MICROPHONE;
+        this.dictateButton.replaceChildren(createMicrophoneIcon());
         this.renderedButtonPhase = "starting";
       }
       return;
@@ -496,7 +499,10 @@ export class ComposerDictationControl {
       this.dictateButton.setAttribute("aria-label", "Transcribing dictation");
       this.dictateButton.title = "Transcribing…";
       if (this.renderedButtonPhase !== "transcribing") {
-        this.dictateButton.innerHTML = `${ICON_SPINNER}<span class="composer__dictate-status">Transcribing…</span>`;
+        const statusSpan = document.createElement("span");
+        statusSpan.className = "composer__dictate-status";
+        statusSpan.textContent = "Transcribing…";
+        this.dictateButton.replaceChildren(createSpinnerIcon("composer__dictate-spinner"), statusSpan);
         this.renderedButtonPhase = "transcribing";
       }
       return;
@@ -506,7 +512,7 @@ export class ComposerDictationControl {
     this.dictateButton.setAttribute("aria-label", "Dictate message");
     this.dictateButton.title = "Dictate message (click or hold to talk)";
     if (this.renderedButtonPhase !== "idle") {
-      this.dictateButton.innerHTML = ICON_MICROPHONE;
+      this.dictateButton.replaceChildren(createMicrophoneIcon());
       this.renderedButtonPhase = "idle";
     }
   }

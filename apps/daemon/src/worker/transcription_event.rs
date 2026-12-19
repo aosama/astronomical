@@ -5,9 +5,9 @@ use std::sync::{Arc, RwLock};
 
 use ipc_protocol::WorkerEvent;
 
-use crate::worker::embeddings_event::complete_single_shot_request_health;
 use crate::worker::event_handler::protocol_violation;
 use crate::worker::loop_types::ActiveWorkerRequest;
+use crate::worker::single_shot_event::complete_single_shot_request_health;
 use crate::{WorkerControlError, WorkerHealthSnapshot};
 
 pub(super) fn handle_worker_transcription_event(

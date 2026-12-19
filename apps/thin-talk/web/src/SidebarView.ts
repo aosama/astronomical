@@ -2,9 +2,9 @@ import { ConversationSearch } from "./ConversationSearch";
 import { groupSessionsByDate, partitionSessionsForSidebar } from "./SidebarGrouping";
 import type { SidebarSearchMatch, SidebarSearchState } from "./SidebarSearch";
 import { SessionSummary } from "./SessionSummary";
+import { createPinIcon } from "./ui/Icons";
 
 const UNTITLED_SESSION_LABEL = "New chat";
-const PIN_ICON_SVG = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.8 2.2l4 4-1.4 1.4-1.1-.3-2.4 2.4.5 2.1-1.2 1.2-2.2-2.2-3.2 3.2-.8-.8 3.2-3.2L3 7.8l1.2-1.2 2.1.5 2.4-2.4-.3-1.1z" fill="currentColor"/></svg>`;
 
 /**
  * Sidebar layer: the new-chat button and the session list.
@@ -384,7 +384,7 @@ export class SidebarView {
       const pinIcon = document.createElement("span");
       pinIcon.className = "sidebar__pin-icon";
       pinIcon.setAttribute("aria-hidden", "true");
-      pinIcon.innerHTML = PIN_ICON_SVG;
+      pinIcon.appendChild(createPinIcon());
       button.appendChild(pinIcon);
     }
     const title = document.createElement("span");

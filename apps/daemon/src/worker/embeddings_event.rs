@@ -2,15 +2,12 @@
 
 use std::sync::{Arc, RwLock};
 
-use ipc_protocol::{MlxMemorySnapshotSource, WorkerEvent};
+use ipc_protocol::WorkerEvent;
 
 use crate::{
-    WorkerControlError, WorkerHealthSnapshot,
-    worker::event_handler::protocol_violation,
-    worker::health::{
-        clear_active_request_progress, publish_activity, publish_latest_mlx_memory_snapshot,
-    },
+    WorkerControlError, WorkerHealthSnapshot, worker::event_handler::protocol_violation,
     worker::loop_types::ActiveWorkerRequest,
+    worker::single_shot_event::complete_single_shot_request_health,
 };
 
 pub(super) fn handle_worker_embeddings_event(
@@ -62,55 +59,6 @@ pub(super) fn handle_worker_embeddings_event(
         }
         _ => Ok(()),
     }
-}
-
-/// Resets worker activity/progress to idle and validates + publishes the
-/// post-cleanup MLX memory snapshot of a single-shot helper request.
-pub(super) fn complete_single_shot_request_health(
-    health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
-    mlx_memory_snapshot: Option<ipc_protocol::WorkerMlxMemorySnapshot>,
-) -> Result<(), WorkerControlError> {
-    publish_activity(health_snapshot, crate::WorkerActivity::Idle);
-    clear_active_request_progress(health_snapshot);
-    publish_single_shot_finalized_memory_snapshot(health_snapshot, mlx_memory_snapshot)
-}
-
-/// Publishes the cleanup observation an embedding, decision, or transcription
-/// engine captured, so the status the menu paints carries the same
-/// unused-headroom split the journeys assert (issue #510). None of these
-/// helper engines owns experts or context state, so any nonzero owner there is
-/// a protocol violation.
-pub(super) fn publish_single_shot_finalized_memory_snapshot(
-    health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
-    mlx_memory_snapshot: Option<ipc_protocol::WorkerMlxMemorySnapshot>,
-) -> Result<(), WorkerControlError> {
-    let Some(mlx_memory_snapshot) = mlx_memory_snapshot else {
-        return Ok(());
-    };
-    let attributed_memory_bytes = mlx_memory_snapshot
-        .expert_payload_bytes
-        .saturating_add(mlx_memory_snapshot.model_core_payload_bytes)
-        .saturating_add(mlx_memory_snapshot.context_state_payload_bytes);
-    let effective_ceiling_bytes = health_snapshot
-        .read()
-        .ok()
-        .map(|snapshot| snapshot.mlx_memory_ceiling_bytes)
-        .unwrap_or(0);
-    if mlx_memory_snapshot.source != MlxMemorySnapshotSource::Finalized
-        || mlx_memory_snapshot.mlx_buffer_cache_bytes != 0
-        || mlx_memory_snapshot.active_memory_bytes > mlx_memory_snapshot.peak_memory_bytes
-        || attributed_memory_bytes > mlx_memory_snapshot.active_memory_bytes
-        || mlx_memory_snapshot.expert_payload_bytes != 0
-        || mlx_memory_snapshot.context_state_payload_bytes != 0
-        || (effective_ceiling_bytes > 0
-            && mlx_memory_snapshot.active_memory_bytes > effective_ceiling_bytes)
-    {
-        return Err(protocol_violation(
-            "invalid single-shot finalization MLX memory snapshot",
-        ));
-    }
-    publish_latest_mlx_memory_snapshot(health_snapshot, mlx_memory_snapshot);
-    Ok(())
 }
 
 fn matching_active_embeddings(

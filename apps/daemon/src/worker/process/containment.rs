@@ -406,7 +406,7 @@ fn react_to_stepped_cancellation_event(
             mlx_memory_snapshot,
             ..
         } => {
-            crate::worker::embeddings_event::publish_single_shot_finalized_memory_snapshot(
+            crate::worker::single_shot_event::publish_single_shot_finalized_memory_snapshot(
                 health_snapshot,
                 mlx_memory_snapshot,
             )?;
