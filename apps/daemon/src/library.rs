@@ -11,6 +11,7 @@ pub(crate) mod model_discovery_refresh;
 pub(crate) mod model_folder_busy;
 pub(crate) mod model_folder_trash;
 pub(crate) mod model_folder_watch;
+pub(crate) mod neural_engine_prewarm;
 mod removal_endpoint;
 mod reveal_endpoint;
 

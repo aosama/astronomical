@@ -14,6 +14,11 @@ const TOOL_CALL_OPEN_TAG: &str = "<tool_call>";
 const TOOL_CALL_CLOSE_TAG: &str = "</tool_call>";
 const BARE_FUNCTION_OPEN_TAG: &str = "<function=";
 const BARE_FUNCTION_CLOSE_TAG: &str = "</function>";
+/// Maximum incomplete byte-fallback tokens buffered before falling back to a
+/// full-history decode. Four tokens cover every valid 4-byte UTF-8 scalar
+/// value without deferring invalid byte sequences indefinitely.
+const MAX_PENDING_UTF8_TOKENS: usize = 4;
+const REPLACEMENT_CHARACTER: char = '\u{FFFD}';
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum ReplyChannel {
@@ -28,10 +33,16 @@ enum ReplyChannel {
 
 /// Incremental UTF-8 safe decoder that separates `<think>...</think>` reasoning
 /// spans, `<tool_call>...</tool_call>` function calls, and visible assistant text.
+///
+/// Decodes only the small `pending_token_ids` window on the fast path so
+/// streaming stays linear in reply length, and falls back to full-prefix decode
+/// with char-boundary-safe diffing only when multi-byte UTF-8 spans tokens or
+/// terminates incomplete.
 #[derive(Default)]
 pub struct BonsaiAneReplyReader {
     generated_token_ids: Vec<u32>,
-    emitted_byte_offset: usize,
+    pending_token_ids: Vec<u32>,
+    emitted_text: String,
     channel: ReplyChannel,
     pub(crate) pending_tag_buffer: String,
     declared_tools: DeclaredToolSchemas,
@@ -57,20 +68,57 @@ impl BonsaiAneReplyReader {
         token_id: u32,
     ) -> Result<Vec<ChatGenerationOutput>, BonsaiAneChatError> {
         self.generated_token_ids.push(token_id);
-        let decoded = tokenizer
-            .decode(&self.generated_token_ids, false)
+        self.pending_token_ids.push(token_id);
+        // `skip_special_tokens = false` preserves `<think>` and `<tool_call>`
+        // delimiters so the channel state machine sees them verbatim.
+        let candidate_text = tokenizer
+            .decode(&self.pending_token_ids, false)
             .map_err(|failure| BonsaiAneChatError::Decode(failure.to_string()))?;
-        if decoded.len() <= self.emitted_byte_offset || decoded.ends_with('\u{FFFD}') {
-            return Ok(Vec::new());
+        if !candidate_text.ends_with(REPLACEMENT_CHARACTER) {
+            self.emitted_text.push_str(&candidate_text);
+            self.pending_token_ids.clear();
+            if candidate_text.is_empty() {
+                return Ok(Vec::new());
+            }
+            self.pending_tag_buffer.push_str(&candidate_text);
+            return Ok(self.drain_complete_outputs(false));
         }
-        let delta = &decoded[self.emitted_byte_offset..];
-        self.emitted_byte_offset = decoded.len();
-        self.pending_tag_buffer.push_str(delta);
-        Ok(self.drain_complete_outputs(false))
+        if self.pending_token_ids.len() >= MAX_PENDING_UTF8_TOKENS {
+            self.flush_pending_via_full_decode(tokenizer)?;
+            return Ok(self.drain_complete_outputs(false));
+        }
+        Ok(Vec::new())
     }
 
+    pub(crate) fn finish_with_tokenizer(
+        &mut self,
+        tokenizer: &Tokenizer,
+    ) -> Result<Vec<ChatGenerationOutput>, BonsaiAneChatError> {
+        if !self.pending_token_ids.is_empty() {
+            self.flush_pending_via_full_decode(tokenizer)?;
+        }
+        Ok(self.drain_complete_outputs(true))
+    }
+
+    #[cfg(test)]
     pub(crate) fn finish(&mut self) -> Vec<ChatGenerationOutput> {
         self.drain_complete_outputs(true)
+    }
+
+    fn flush_pending_via_full_decode(
+        &mut self,
+        tokenizer: &Tokenizer,
+    ) -> Result<(), BonsaiAneChatError> {
+        let full_decoded_text = tokenizer
+            .decode(&self.generated_token_ids, false)
+            .map_err(|failure| BonsaiAneChatError::Decode(failure.to_string()))?;
+        let delta = safe_decoded_suffix(&self.emitted_text, &full_decoded_text);
+        if !delta.is_empty() {
+            self.pending_tag_buffer.push_str(delta);
+        }
+        self.emitted_text = full_decoded_text;
+        self.pending_token_ids.clear();
+        Ok(())
     }
 
     pub(crate) fn drain_complete_outputs(&mut self, flush_all: bool) -> Vec<ChatGenerationOutput> {
@@ -265,3 +313,30 @@ fn longest_tag_prefix_suffix(buffer: &str, tag: &str) -> usize {
     }
     0
 }
+
+/// Returns the newly appended suffix of `full_decoded_text` relative to
+/// `emitted_text` without ever slicing inside a multi-byte UTF-8 codepoint.
+fn safe_decoded_suffix<'decoded>(
+    emitted_text: &str,
+    full_decoded_text: &'decoded str,
+) -> &'decoded str {
+    if let Some(suffix) = full_decoded_text.strip_prefix(emitted_text) {
+        return suffix;
+    }
+    // If a byte-fallback sequence resolves or rewrites an earlier replacement
+    // character, `emitted_text.len()` may no longer fall on a UTF-8 boundary of
+    // `full_decoded_text`. Advancing by matching scalar values guarantees a
+    // valid char boundary in both strings.
+    let mut shared_prefix_bytes = 0_usize;
+    for (emitted_char, full_char) in emitted_text.chars().zip(full_decoded_text.chars()) {
+        if emitted_char != full_char {
+            break;
+        }
+        shared_prefix_bytes += full_char.len_utf8();
+    }
+    &full_decoded_text[shared_prefix_bytes..]
+}
+
+#[cfg(test)]
+#[path = "reply_reader_tests.rs"]
+pub(crate) mod tests;

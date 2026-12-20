@@ -67,6 +67,7 @@ use crate::worker::health::publish_health;
 use crate::worker::idle_model_unload::IdleModelUnloadClock;
 use crate::worker::loop_types::{WorkerLoopCommand, WorkerLoopRuntime};
 use crate::worker::process::failure_relaunch::ContainedFailureRelaunch;
+use crate::worker::process::load_deadline::ModelLoadBudget;
 use crate::{
     CompletionAttributionLog, GenerationPerformanceLog, ImageGenerationTimeouts,
     RuntimeModelPolicy, WorkerHealthSnapshot, WorkerHealthStatus, WorkerProcess,
@@ -96,11 +97,14 @@ pub(crate) async fn run_worker(
         &health_snapshot,
         WorkerHealthSnapshot::unavailable(WorkerHealthStatus::Loading),
     );
+    let startup_started_at = Instant::now();
+    let startup_model_load_budget = ModelLoadBudget::start(startup_started_at, model_load_timeout);
     let mut runtime = WorkerLoopRuntime {
         worker_process,
         health_snapshot,
         is_ready: false,
-        model_load_deadline: Some(Instant::now() + model_load_timeout),
+        model_load_deadline: Some(startup_model_load_budget.next_deadline()),
+        startup_model_load_budget: Some(startup_model_load_budget),
         active_generation: None,
         performance_log,
         completion_log,

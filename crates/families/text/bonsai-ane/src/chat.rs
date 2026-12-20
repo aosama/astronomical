@@ -269,7 +269,11 @@ impl ModelGenerationProcessor for BonsaiAneGenerationProcessor {
         &self,
         request_output: &mut BonsaiAneReplyReader,
     ) -> Result<Vec<ChatGenerationOutput>, ModelGenerationOutputError> {
-        Ok(request_output.finish())
+        request_output
+            .finish_with_tokenizer(&self.tokenizer)
+            .map_err(|failure| ModelGenerationOutputError::Fatal {
+                reason: failure.to_string(),
+            })
     }
 }
 

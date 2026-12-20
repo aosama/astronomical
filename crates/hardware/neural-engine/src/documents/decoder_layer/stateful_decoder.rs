@@ -186,6 +186,13 @@ pub struct StatefulChunkOptions {
     /// without it, splitting a graph across partitions while `rec_state` is
     /// live fails Core ML plan construction with error `-14`.
     pub publish_recurrence_output_for_multi_token: bool,
+    /// Uses the batched `±1` matmul Hadamard rotation at every width, including
+    /// `token_count == 1` (`reply_1`), instead of unrolling the 9-stage
+    /// Walsh-Hadamard butterfly. Cuts `reply_1` MIL op count roughly in half,
+    /// which measured ~8–9 s faster cold `ANECompilerService` specialization
+    /// (~11–14% total) at a permanent −18.5% decode penalty (`44.8 -> 36.6
+    /// tok/s`), so production bundles keep this `false` (butterfly).
+    pub use_matmul_hadamard: bool,
 }
 
 impl Default for StatefulChunkOptions {
@@ -193,6 +200,7 @@ impl Default for StatefulChunkOptions {
         Self {
             use_convolution_projections: false,
             publish_recurrence_output_for_multi_token: true,
+            use_matmul_hadamard: false,
         }
     }
 }
@@ -232,6 +240,9 @@ pub fn stateful_multifunction_chunk(
         if options.use_convolution_projections {
             graph.use_convolution_projections();
         }
+        if options.use_matmul_hadamard {
+            graph.use_matmul_hadamard();
+        }
         let function_layer_shape = DecoderLayerShape {
             token_count: spec.token_count,
             ..base_layer_shape
@@ -254,6 +265,9 @@ pub fn stateful_chunk_graph(
     let mut graph = MilGraph::new();
     if options.use_convolution_projections {
         graph.use_convolution_projections();
+    }
+    if options.use_matmul_hadamard {
+        graph.use_matmul_hadamard();
     }
     write_stateful_chunk_graph(&mut graph, layer_shape, layers, options)?;
     Ok(graph)

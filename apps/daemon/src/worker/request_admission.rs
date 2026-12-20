@@ -12,10 +12,10 @@ use std::sync::{Arc, RwLock};
 
 use ipc_protocol::{ProtocolError, RequestId};
 use tokio::sync::mpsc;
-use tokio::time::{Instant, timeout};
+use tokio::time::Instant;
 
 use crate::worker::loop_types::{ActiveWorkerRequest, WorkerLoopState};
-use crate::worker::process::model_swap::{ModelSwapWaitOutcome, wait_for_model_swap};
+use crate::worker::process::model_swap::{ModelSwapWaitOutcome, wait_for_model_swap_within_budget};
 use crate::worker::process::startup_runtime::wait_for_startup_runtime_configuration;
 use crate::{
     CompletionAttributionLog, GenerationPerformanceLog, GenerationStartError, RuntimeModelPolicy,
@@ -156,13 +156,10 @@ async fn swap_to_requested_model<ResultMessage>(
         completion_log: &mut *admission_context.completion_log,
         model_load_timeout,
     };
-    let mut swap_wait = Box::pin(timeout(
-        model_load_timeout,
-        wait_for_model_swap(
-            &mut swap_loop_state,
-            expected_configuration_generation.as_deref(),
-            &expected_model_runtime_configuration,
-        ),
+    let mut swap_wait = Box::pin(wait_for_model_swap_within_budget(
+        &mut swap_loop_state,
+        expected_configuration_generation.as_deref(),
+        &expected_model_runtime_configuration,
     ));
     // A client that leaves mid-swap does not abandon the swap: the worker
     // is already loading, so the load is seen through and only then dropped.
@@ -171,12 +168,6 @@ async fn swap_to_requested_model<ResultMessage>(
         () = result_sender.closed() => ((&mut swap_wait).await, true),
     };
     drop(swap_wait);
-    let swap_outcome = match swap_outcome {
-        Ok(swap_outcome) => swap_outcome,
-        Err(_elapsed) => Err(WorkerControlError::ModelLoadTimeout {
-            model_load_timeout_millis: model_load_timeout.as_millis(),
-        }),
-    };
     match swap_outcome {
         Ok(ModelSwapWaitOutcome::Loaded) if client_disconnected_during_swap => {
             Some(RequestAdmissionOutcome::ClientDisconnected)

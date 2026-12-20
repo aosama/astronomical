@@ -226,4 +226,4 @@ fn snap_ceil(scaled_pixels: f64, alignment: u32) -> u32 {
 
 #[cfg(test)]
 #[path = "vision_tests.rs"]
-mod tests;
+pub(crate) mod tests;

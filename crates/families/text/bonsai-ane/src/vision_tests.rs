@@ -3,7 +3,7 @@ use image::{Rgb, RgbImage};
 
 use super::{BonsaiAneImagePreprocessor, BonsaiAneVisionError};
 
-fn sample_vision_manifest() -> BonsaiAneVisionManifest {
+pub(crate) fn sample_vision_manifest() -> BonsaiAneVisionManifest {
     BonsaiAneVisionManifest {
         vision_tower_file: "vision_tower.mlmodelc".to_owned(),
         pos_embed_file: "vision_pos_embed.bin".to_owned(),

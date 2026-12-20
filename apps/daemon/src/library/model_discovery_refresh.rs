@@ -18,6 +18,10 @@ pub struct LibraryModelDiscoveryRefresh {
     reloadable_config: Arc<RwLock<ResolvedRuntimeConfig>>,
     worker_handle: WorkerHandle,
     runtime_handle: tokio::runtime::Handle,
+    /// Optional wakeup signaled whenever the live discovered model list changes
+    /// (for example after a download completes or a new folder appears), so
+    /// background Neural Engine pre-specialization picks up newly added models.
+    models_changed_notify: Option<Arc<tokio::sync::Notify>>,
     /// Held from discovery to publication by every refresh. A download's
     /// refresh and the folder watch's rescan can otherwise interleave, and a
     /// rescan that discovered before a download published would then list
@@ -38,8 +42,17 @@ impl LibraryModelDiscoveryRefresh {
             reloadable_config,
             worker_handle,
             runtime_handle: tokio::runtime::Handle::current(),
+            models_changed_notify: None,
             refresh_in_progress: std::sync::Mutex::new(()),
         }
+    }
+
+    /// Attaches a notification woken whenever live discovery publishes a
+    /// refreshed model list.
+    #[must_use]
+    pub fn with_models_changed_notify(mut self, notify: Arc<tokio::sync::Notify>) -> Self {
+        self.models_changed_notify = Some(notify);
+        self
     }
 }
 
@@ -205,6 +218,10 @@ impl LibraryModelDiscoveryRefresh {
         live_config.discovered_models = candidate_config.discovered_models;
         live_config.model_policy_catalog = candidate_config.model_policy_catalog;
         live_config.unmatched_model_config_ids = candidate_config.unmatched_model_config_ids;
+        drop(live_config);
+        if let Some(notify) = &self.models_changed_notify {
+            notify.notify_one();
+        }
         Ok(())
     }
 }

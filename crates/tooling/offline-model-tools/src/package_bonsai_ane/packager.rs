@@ -28,7 +28,7 @@ use super::layer_encoder::{
 };
 use super::vision_encoder::{package_vision_tower, verify_vision_placement};
 
-const USAGE: &str = "usage: cargo xtask package-bonsai-ane --source DIRECTORY --output DIRECTORY [--context-slots N] [--layers-per-chunk N] [--widths 128,1] [--lut-bits 8|6|4] [--verify-placement]";
+const USAGE: &str = "usage: cargo xtask package-bonsai-ane --source DIRECTORY --output DIRECTORY [--context-slots N] [--layers-per-chunk N] [--widths 128,1] [--lut-bits 8|6|4] [--matmul-hadamard] [--verify-placement]";
 const DEFAULT_CONTEXT_SLOTS: usize = 8192;
 const DEFAULT_LAYERS_PER_CHUNK: usize = 12;
 const DEFAULT_FUNCTION_WIDTHS: [usize; 3] = [128, 32, 1];
@@ -55,6 +55,7 @@ pub(crate) struct PackageBonsaiAneInvocation {
     pub(crate) layers_per_chunk: usize,
     pub(crate) function_widths: Vec<usize>,
     pub(crate) lut_bits: LookupTableBits,
+    pub(crate) use_matmul_hadamard: bool,
     pub(crate) verify_placement: bool,
 }
 
@@ -65,6 +66,7 @@ struct ParsedInvocationBuilder {
     layers_per_chunk: usize,
     function_widths: Vec<usize>,
     lut_bits: LookupTableBits,
+    use_matmul_hadamard: bool,
     verify_placement: bool,
 }
 
@@ -77,6 +79,7 @@ impl ParsedInvocationBuilder {
             layers_per_chunk: DEFAULT_LAYERS_PER_CHUNK,
             function_widths: DEFAULT_FUNCTION_WIDTHS.to_vec(),
             lut_bits: LookupTableBits::Bits8,
+            use_matmul_hadamard: false,
             verify_placement: false,
         }
     }
@@ -88,6 +91,7 @@ impl ParsedInvocationBuilder {
     ) -> Result<(), String> {
         match flag {
             "--verify-placement" => self.verify_placement = true,
+            "--matmul-hadamard" => self.use_matmul_hadamard = true,
             "--source" => self.source_directory = Some(PathBuf::from(next_value(arg_iter, flag)?)),
             "--output" => self.output_directory = Some(PathBuf::from(next_value(arg_iter, flag)?)),
             other => self.apply_tuning_flag(other, arg_iter)?,
@@ -133,6 +137,7 @@ impl ParsedInvocationBuilder {
             layers_per_chunk: self.layers_per_chunk,
             function_widths: self.function_widths,
             lut_bits: self.lut_bits,
+            use_matmul_hadamard: self.use_matmul_hadamard,
             verify_placement: self.verify_placement,
         })
     }
@@ -387,6 +392,7 @@ fn package_all_chunks(
                     model_config,
                     invocation.context_slots,
                     &invocation.function_widths,
+                    invocation.use_matmul_hadamard,
                     &encoded_layers,
                     &chunk_stem,
                     staging_directory,

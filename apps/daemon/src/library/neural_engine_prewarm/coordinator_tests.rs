@@ -1,0 +1,389 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use config::DiscoveredModel;
+use ipc_protocol::ModelLoadInFlight;
+use tempfile::TempDir;
+use tokio::sync::{Notify, watch};
+
+use super::{
+    NeuralEnginePrewarmError, NeuralEnginePrewarmRunner, PrewarmFuture, run_prewarm_coordinator,
+    should_defer_for_active_model, wait_for_shutdown,
+};
+use crate::library::neural_engine_prewarm::stamp_store::{
+    NeuralEnginePrewarmStamp, NeuralEnginePrewarmStampStore, canonical_path_key,
+    compute_manifest_sha256,
+};
+use crate::{
+    ResolvedRuntimeConfig, ResolvedRuntimeConfigResolver, WorkerActivity, WorkerHandle,
+    WorkerHealthSnapshot,
+};
+
+struct RecordingRunner {
+    invocations: Mutex<Vec<PathBuf>>,
+    fail_once_for: Mutex<Option<PathBuf>>,
+    completion_notify: Notify,
+}
+
+impl RecordingRunner {
+    fn new() -> Self {
+        Self {
+            invocations: Mutex::new(Vec::new()),
+            fail_once_for: Mutex::new(None),
+            completion_notify: Notify::new(),
+        }
+    }
+
+    fn failing_for(model_directory: PathBuf) -> Self {
+        Self {
+            invocations: Mutex::new(Vec::new()),
+            fail_once_for: Mutex::new(Some(model_directory)),
+            completion_notify: Notify::new(),
+        }
+    }
+
+    fn invocation_count(&self) -> usize {
+        self.invocations.lock().expect("lock").len()
+    }
+
+    async fn wait_for_invocations(&self, expected_count: usize) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while self.invocation_count() < expected_count {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("expected prewarm invocations should complete in time");
+    }
+}
+
+impl NeuralEnginePrewarmRunner for RecordingRunner {
+    fn prewarm_model(
+        &self,
+        _worker_executable_path: PathBuf,
+        model_directory: PathBuf,
+        _shutdown_receiver: watch::Receiver<bool>,
+    ) -> PrewarmFuture {
+        self.invocations
+            .lock()
+            .expect("lock")
+            .push(model_directory.clone());
+        let should_fail = self
+            .fail_once_for
+            .lock()
+            .expect("lock")
+            .as_ref()
+            .is_some_and(|path| path == &model_directory);
+        self.completion_notify.notify_waiters();
+        Box::pin(async move {
+            if should_fail {
+                Err(NeuralEnginePrewarmError::SubprocessFailed {
+                    exit_status: "exit status: 1".to_owned(),
+                    stderr_tail: "simulated compile error".to_owned(),
+                })
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
+fn write_manifest(model_dir: &Path, body: &str) {
+    fs::create_dir_all(model_dir).expect("model dir should create");
+    fs::write(
+        model_dir.join(config::BONSAI_ANE_MANIFEST_FILE_NAME),
+        body.as_bytes(),
+    )
+    .expect("manifest should write");
+}
+
+fn discovered_bonsai_ane(model_id: &str, model_dir: &Path) -> DiscoveredModel {
+    let mut model = crate::library::discovered_model_test_support::discovered_chat_model(
+        model_id,
+        None,
+        "local",
+        &model_dir.to_string_lossy(),
+    );
+    model.model_family = config::BONSAI_ANE_MODEL_FAMILY;
+    model
+}
+
+const TEST_WORKER_PATH: &str =
+    "/Applications/Astronomical.app/Contents/MacOS/astronomical-inference-worker";
+
+fn resolved_config_with_models(
+    home_dir: &Path,
+    models: Vec<DiscoveredModel>,
+) -> Arc<RwLock<ResolvedRuntimeConfig>> {
+    let mut base = ResolvedRuntimeConfigResolver::for_development_home_directory(
+        home_dir.to_path_buf(),
+        PathBuf::from(TEST_WORKER_PATH),
+    )
+    .load()
+    .expect("default test runtime config should resolve");
+    base.discovered_models = models;
+    Arc::new(RwLock::new(base))
+}
+
+fn expected_stamp_for(
+    model_dir: &Path,
+    os_build_version: &str,
+    completed_at_unix_millis: u64,
+) -> NeuralEnginePrewarmStamp {
+    NeuralEnginePrewarmStamp {
+        os_build_version: os_build_version.to_owned(),
+        manifest_sha256: compute_manifest_sha256(model_dir).expect("manifest sha256"),
+        worker_executable_path: canonical_path_key(Path::new(TEST_WORKER_PATH)),
+        completed_at_unix_millis,
+    }
+}
+
+struct SpawnedPrewarmHarness {
+    _temp: TempDir,
+    reloadable_config: Arc<RwLock<ResolvedRuntimeConfig>>,
+    stamp_store: NeuralEnginePrewarmStampStore,
+    wakeup_notify: Arc<Notify>,
+    shutdown_tx: watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl SpawnedPrewarmHarness {
+    fn start(
+        temp: TempDir,
+        models: Vec<DiscoveredModel>,
+        os_build_version: &str,
+        runner: Arc<dyn NeuralEnginePrewarmRunner>,
+        preseed_stamp: Option<(&Path, NeuralEnginePrewarmStamp)>,
+    ) -> Self {
+        let state_dir = temp.path().join("state");
+        let reloadable_config = resolved_config_with_models(temp.path(), models);
+        let stamp_store = NeuralEnginePrewarmStampStore::in_state_directory(&state_dir);
+        if let Some((model_dir, stamp)) = preseed_stamp {
+            stamp_store
+                .record_completed(canonical_path_key(model_dir), stamp)
+                .expect("preseed stamp should persist");
+        }
+        let wakeup_notify = Arc::new(Notify::new());
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let task = tokio::spawn(run_prewarm_coordinator(
+            Arc::clone(&reloadable_config),
+            WorkerHandle::unavailable(),
+            stamp_store.clone(),
+            os_build_version.to_owned(),
+            Arc::clone(&wakeup_notify),
+            shutdown_rx,
+            runner,
+            Duration::from_millis(10),
+        ));
+        Self {
+            _temp: temp,
+            reloadable_config,
+            stamp_store,
+            wakeup_notify,
+            shutdown_tx,
+            task,
+        }
+    }
+
+    async fn shutdown(self) -> TempDir {
+        self.shutdown_tx.send(true).expect("shutdown send");
+        self.task.await.expect("coordinator should stop cleanly");
+        self._temp
+    }
+}
+
+#[tokio::test]
+async fn should_prewarm_on_startup_skip_when_stamped_and_pick_up_newly_downloaded_model() {
+    let temp = TempDir::new().expect("temp dir should create");
+    let first_model_dir = temp.path().join("bonsai-a");
+    let second_model_dir = temp.path().join("bonsai-b");
+    write_manifest(&first_model_dir, r#"{"format_version":1,"v":1}"#);
+    let runner = Arc::new(RecordingRunner::new());
+    let harness = SpawnedPrewarmHarness::start(
+        temp,
+        vec![discovered_bonsai_ane("bonsai-a", &first_model_dir)],
+        "26B131",
+        Arc::clone(&runner) as Arc<dyn NeuralEnginePrewarmRunner>,
+        None,
+    );
+
+    runner.wait_for_invocations(1).await;
+    // Waking again without changes must not re-run the stamped model.
+    harness.wakeup_notify.notify_one();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(runner.invocation_count(), 1);
+
+    // Simulating a newly downloaded bonsai_ane model triggers background prewarm.
+    write_manifest(&second_model_dir, r#"{"format_version":1,"v":2}"#);
+    {
+        let mut config_guard = harness.reloadable_config.write().expect("lock");
+        config_guard
+            .discovered_models
+            .push(discovered_bonsai_ane("bonsai-b", &second_model_dir));
+    }
+    harness.wakeup_notify.notify_one();
+    runner.wait_for_invocations(2).await;
+
+    let stamp_store = harness.stamp_store.clone();
+    let _temp = harness.shutdown().await;
+    assert!(stamp_store.is_stamped_current(
+        &canonical_path_key(&first_model_dir),
+        &expected_stamp_for(&first_model_dir, "26B131", 0),
+    ));
+}
+
+#[tokio::test]
+async fn should_re_prewarm_installed_models_after_macos_os_update() {
+    let temp = TempDir::new().expect("temp dir should create");
+    let first_model_dir = temp.path().join("bonsai-a");
+    let second_model_dir = temp.path().join("bonsai-b");
+    write_manifest(&first_model_dir, r#"{"format_version":1,"v":1}"#);
+    write_manifest(&second_model_dir, r#"{"format_version":1,"v":2}"#);
+    let old_os_stamp = expected_stamp_for(&first_model_dir, "26B131", 1_700_000_000_000);
+    let runner_after_os_update = Arc::new(RecordingRunner::new());
+    let harness = SpawnedPrewarmHarness::start(
+        temp,
+        vec![
+            discovered_bonsai_ane("bonsai-a", &first_model_dir),
+            discovered_bonsai_ane("bonsai-b", &second_model_dir),
+        ],
+        "26C10",
+        Arc::clone(&runner_after_os_update) as Arc<dyn NeuralEnginePrewarmRunner>,
+        Some((&first_model_dir, old_os_stamp)),
+    );
+
+    runner_after_os_update.wait_for_invocations(2).await;
+    harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn should_not_spin_in_a_retry_loop_when_a_model_prewarm_fails() {
+    let temp = TempDir::new().expect("temp dir should create");
+    let broken_model_dir = temp.path().join("bonsai-broken");
+    write_manifest(&broken_model_dir, r#"{"format_version":1}"#);
+    let runner = Arc::new(RecordingRunner::failing_for(broken_model_dir.clone()));
+    let harness = SpawnedPrewarmHarness::start(
+        temp,
+        vec![discovered_bonsai_ane("bonsai-broken", &broken_model_dir)],
+        "26B131",
+        Arc::clone(&runner) as Arc<dyn NeuralEnginePrewarmRunner>,
+        None,
+    );
+
+    runner.wait_for_invocations(1).await;
+    // Additional wakeups must not retry the same failed manifest in this session.
+    harness.wakeup_notify.notify_one();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(runner.invocation_count(), 1);
+    harness.shutdown().await;
+}
+
+#[test]
+fn should_defer_only_when_the_same_model_is_actively_loading_or_serving() {
+    let mut snapshot = WorkerHealthSnapshot::ready_without_model(0);
+    snapshot.ready_model_id = Some("bonsai-a".to_owned());
+    // Idle loaded model does not block prewarming its remaining lazy buckets.
+    assert!(!should_defer_for_active_model(&snapshot, "bonsai-a"));
+
+    // Active generation on the same model defers prewarm; another model does not.
+    snapshot.activity = WorkerActivity::Generating;
+    assert!(should_defer_for_active_model(&snapshot, "bonsai-a"));
+    assert!(!should_defer_for_active_model(&snapshot, "bonsai-b"));
+
+    // Loading the same model defers prewarm even while idle.
+    snapshot.activity = WorkerActivity::Idle;
+    snapshot.model_load_in_flight = Some(ModelLoadInFlight::for_model("bonsai-b"));
+    assert!(should_defer_for_active_model(&snapshot, "bonsai-b"));
+    assert!(!should_defer_for_active_model(&snapshot, "bonsai-a"));
+}
+
+struct ShutdownCancellingRunner {
+    started: Arc<Notify>,
+}
+
+impl NeuralEnginePrewarmRunner for ShutdownCancellingRunner {
+    fn prewarm_model(
+        &self,
+        _worker_executable_path: PathBuf,
+        _model_directory: PathBuf,
+        mut shutdown_receiver: watch::Receiver<bool>,
+    ) -> PrewarmFuture {
+        let started = Arc::clone(&self.started);
+        Box::pin(async move {
+            started.notify_one();
+            wait_for_shutdown(&mut shutdown_receiver).await;
+            Err(NeuralEnginePrewarmError::ShutdownRequested)
+        })
+    }
+}
+
+#[tokio::test]
+async fn should_stop_cleanly_without_recording_stamp_when_shutdown_cancels_prewarm() {
+    let temp = TempDir::new().expect("temp dir should create");
+    let model_dir = temp.path().join("bonsai-cancelled");
+    write_manifest(&model_dir, r#"{"format_version":1}"#);
+    let started = Arc::new(Notify::new());
+    let runner = Arc::new(ShutdownCancellingRunner {
+        started: Arc::clone(&started),
+    });
+    let harness = SpawnedPrewarmHarness::start(
+        temp,
+        vec![discovered_bonsai_ane("bonsai-cancelled", &model_dir)],
+        "26B131",
+        runner as Arc<dyn NeuralEnginePrewarmRunner>,
+        None,
+    );
+
+    started.notified().await;
+    // Spurious `false` updates must not trigger shutdown cancellation.
+    harness.shutdown_tx.send(false).expect("false send");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!harness.task.is_finished());
+
+    let stamp_store = harness.stamp_store.clone();
+    let _temp = harness.shutdown().await;
+    assert!(!stamp_store.is_stamped_current(
+        &canonical_path_key(&model_dir),
+        &expected_stamp_for(&model_dir, "26B131", 0),
+    ));
+}
+
+#[tokio::test]
+async fn should_skip_candidate_missing_manifest_and_prewarm_valid_sibling() {
+    let temp = TempDir::new().expect("temp dir should create");
+    let missing_manifest_dir = temp.path().join("bonsai-missing");
+    fs::create_dir_all(&missing_manifest_dir).expect("missing manifest dir should create");
+    let valid_model_dir = temp.path().join("bonsai-valid");
+    write_manifest(&valid_model_dir, r#"{"format_version":1}"#);
+    let runner = Arc::new(RecordingRunner::new());
+    let harness = SpawnedPrewarmHarness::start(
+        temp,
+        vec![
+            discovered_bonsai_ane("bonsai-missing", &missing_manifest_dir),
+            discovered_bonsai_ane("bonsai-valid", &valid_model_dir),
+        ],
+        "26B131",
+        Arc::clone(&runner) as Arc<dyn NeuralEnginePrewarmRunner>,
+        None,
+    );
+
+    runner.wait_for_invocations(1).await;
+    harness.shutdown().await;
+    assert_eq!(
+        *runner.invocations.lock().expect("lock"),
+        vec![valid_model_dir]
+    );
+}
+
+#[tokio::test]
+async fn should_return_immediately_from_wait_for_shutdown_when_already_signaled() {
+    let (_shutdown_tx, mut shutdown_rx) = watch::channel(true);
+    tokio::time::timeout(
+        Duration::from_millis(50),
+        wait_for_shutdown(&mut shutdown_rx),
+    )
+    .await
+    .expect("already-signaled shutdown must resolve immediately");
+}

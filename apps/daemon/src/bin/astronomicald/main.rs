@@ -202,6 +202,7 @@ struct DaemonServices {
     internal_shutdown_receiver: tokio::sync::watch::Receiver<bool>,
     download_catalog: Arc<DownloadCatalog>,
     library_download_coordinator: Arc<LibraryDownloadCoordinator>,
+    neural_engine_prewarm_wakeup: Arc<tokio::sync::Notify>,
 }
 
 /// Inputs for building the shared daemon services; owned fields are consumed.
@@ -239,6 +240,7 @@ async fn run_daemon(
         internal_shutdown_receiver,
         download_catalog,
         library_download_coordinator,
+        neural_engine_prewarm_wakeup,
     } = assemble_daemon_services(DaemonServiceAssembly {
         instance_paths: &instance_paths,
         user_config: &user_config,
@@ -268,6 +270,7 @@ async fn run_daemon(
     )
     .await
     .map_err(DaemonError::StartDaemonIpc)?;
+    let prewarm_shutdown_receiver = shutdown_controller.subscribe();
     let application = build_application_with_full_control_and_library_download(
         worker_handle.clone(),
         next_chat_request_id,
@@ -278,7 +281,13 @@ async fn run_daemon(
         library_download_coordinator,
     );
 
-    spawn_background_upkeep_tasks(&reloadable_config, &instance_paths);
+    spawn_background_upkeep_tasks(
+        &reloadable_config,
+        &worker_handle,
+        &instance_paths,
+        neural_engine_prewarm_wakeup,
+        prewarm_shutdown_receiver,
+    );
 
     // Listening starts before the address is printed, so a stop sent the
     // moment that line appears is still an orderly exit.
@@ -298,13 +307,25 @@ async fn run_daemon(
 /// Starts the work that runs beside serving and ends with the process.
 fn spawn_background_upkeep_tasks(
     reloadable_config: &Arc<RwLock<ResolvedRuntimeConfig>>,
+    worker_handle: &WorkerHandle,
     instance_paths: &AstronomicalInstancePaths,
+    neural_engine_prewarm_wakeup: Arc<tokio::sync::Notify>,
+    prewarm_shutdown_receiver: tokio::sync::watch::Receiver<bool>,
 ) {
     // The look for a newer skill runs beside serving and ends with the process.
     tokio::spawn(astronomical_daemon::keep_skill_current(
         Arc::clone(reloadable_config),
         instance_paths.skill_directory(),
         ApplicationBuildIdentity::current().version,
+    ));
+    tokio::spawn(astronomical_daemon::keep_neural_engine_models_prewarmed(
+        astronomical_daemon::NeuralEnginePrewarmTarget {
+            reloadable_config: Arc::clone(reloadable_config),
+            worker_handle: worker_handle.clone(),
+            state_directory: instance_paths.state_directory().to_path_buf(),
+            wakeup_notify: neural_engine_prewarm_wakeup,
+            shutdown_receiver: prewarm_shutdown_receiver,
+        },
     ));
 }
 
@@ -439,11 +460,15 @@ async fn assemble_daemon_services(
         astronomical_daemon::ReqwestHubTransport::production()
             .map_err(DaemonError::BuildHubTransport)?,
     );
-    let discovery_refresh = Arc::new(LibraryModelDiscoveryRefresh::new(
-        runtime_config_resolver.clone(),
-        Arc::clone(&reloadable_config),
-        worker_handle.clone(),
-    ));
+    let neural_engine_prewarm_wakeup = Arc::new(tokio::sync::Notify::new());
+    let discovery_refresh = Arc::new(
+        LibraryModelDiscoveryRefresh::new(
+            runtime_config_resolver.clone(),
+            Arc::clone(&reloadable_config),
+            worker_handle.clone(),
+        )
+        .with_models_changed_notify(Arc::clone(&neural_engine_prewarm_wakeup)),
+    );
     // The download coordinator is built once and is not rebuilt on config
     // reload, so the override only takes effect on the next application start.
     let models_download_directory = user_config
@@ -485,6 +510,7 @@ async fn assemble_daemon_services(
         internal_shutdown_receiver,
         download_catalog,
         library_download_coordinator,
+        neural_engine_prewarm_wakeup,
     })
 }
 

@@ -73,6 +73,9 @@ pub use instance_lock::{AstronomicalInstanceLock, AstronomicalInstanceLockError}
 pub use ipc::service::{DaemonIpcGenerationContext, DaemonIpcService, start_daemon_ipc_service};
 pub use library::model_discovery_refresh::{LibraryModelDiscoveryRefresh, ModelLibraryChange};
 pub use library::model_folder_watch::{ModelFolderWatch, spawn_model_folder_watch};
+pub use library::neural_engine_prewarm::{
+    NeuralEnginePrewarmTarget, keep_neural_engine_models_prewarmed,
+};
 pub use library::{
     DiskCapacityQuery, DownloadCatalog, DownloadCatalogEntry, DownloadCatalogError,
     DownloadCatalogFamily, DownloadCatalogRole, DownloadDiskCapacityCheck, DownloadDiskPreflight,

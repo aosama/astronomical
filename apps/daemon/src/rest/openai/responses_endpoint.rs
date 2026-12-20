@@ -322,21 +322,8 @@ async fn create_non_streaming_response(
         request_configuration,
     );
     while let Some(stream_event) = stream_event_receiver.recv().await {
-        if let ChatGenerationStreamEvent::Failed {
-            reason:
-                ipc_protocol::ChatGenerationFailureReason::ContextLengthExceeded {
-                    actual_total_context_tokens,
-                    maximum_context_tokens,
-                },
-        } = &stream_event
-        {
-            return invalid_request_response(
-                format!(
-                    "requested context uses {actual_total_context_tokens} tokens, exceeding the {maximum_context_tokens}-token model context window"
-                ),
-                Some("input"),
-                "context_length_exceeded",
-            );
+        if let Some(rejection_response) = failed_responses_error_response(&stream_event) {
+            return rejection_response;
         }
         if let ChatGenerationStreamEvent::Completed {
             prompt_token_count,
@@ -423,6 +410,36 @@ fn serialize_stream_event(
     let serialized_payload =
         serde_json::to_string(&response_stream_event).map_err(axum::Error::new)?;
     Ok(Event::default().event(event_type).data(serialized_payload))
+}
+
+/// Maps client-caused worker chat failures to HTTP 400 Responses errors;
+/// engine and runtime failures return `None` so the collector surfaces them as
+/// service-unavailable failures.
+fn failed_responses_error_response(stream_event: &ChatGenerationStreamEvent) -> Option<Response> {
+    let ChatGenerationStreamEvent::Failed { reason } = stream_event else {
+        return None;
+    };
+    match reason {
+        ipc_protocol::ChatGenerationFailureReason::ContextLengthExceeded {
+            actual_total_context_tokens,
+            maximum_context_tokens,
+        } => Some(invalid_request_response(
+            format!(
+                "requested context uses {actual_total_context_tokens} tokens, exceeding the {maximum_context_tokens}-token model context window"
+            ),
+            Some("input"),
+            "context_length_exceeded",
+        )),
+        ipc_protocol::ChatGenerationFailureReason::InvalidRequest { .. } => {
+            let wording = super::chat_failure_wording::chat_failure_wording(reason);
+            Some(invalid_request_response(
+                wording.message,
+                None,
+                wording.code,
+            ))
+        }
+        _ => None,
+    }
 }
 
 fn invalid_request_response(

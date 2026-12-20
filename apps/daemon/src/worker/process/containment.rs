@@ -5,7 +5,7 @@ use ipc_protocol::{
     ExpertMemoryMode, RequestId, WorkerEvent, WorkerExpertResidencySnapshot,
     WorkerMlxMemorySnapshot, WorkerRuntimeFeatureConfiguration,
 };
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::serving::chat_generation_executor;
 use crate::worker::event_handler::{
@@ -18,6 +18,7 @@ use crate::worker::health::{
     publish_model_load_in_flight,
 };
 use crate::worker::loop_types::ActiveWorkerRequest;
+use crate::worker::process::load_deadline::ModelLoadBudget;
 use crate::{
     ChatGenerationStreamErrorCode, ChatGenerationStreamEvent, WorkerActivity, WorkerControlError,
     WorkerHealthSnapshot, WorkerHealthStatus, WorkerProcess, WorkerTerminationOutcome,
@@ -117,26 +118,15 @@ async fn relaunch_and_acknowledge_worker(
     let expected_configuration_generation = worker_process
         .expected_configuration_generation()
         .map(str::to_owned);
-    // Two failure layers: the outer wait fails when the acknowledgement
-    // deadline elapses; the inner Result is the read outcome itself.
-    let acknowledgement_wait_outcome = timeout(
-        recovery_acknowledgement_timeout,
-        read_recovery_acknowledgement(
-            worker_process,
-            health_snapshot,
-            expected_configuration_generation.as_deref(),
-        ),
+    let mut model_load_budget =
+        ModelLoadBudget::start(Instant::now(), recovery_acknowledgement_timeout);
+    let (readiness_event, runtime_configuration) = read_recovery_acknowledgement(
+        worker_process,
+        health_snapshot,
+        expected_configuration_generation.as_deref(),
+        &mut model_load_budget,
     )
-    .await;
-    let acknowledgement_read_outcome = match acknowledgement_wait_outcome {
-        Ok(read_outcome) => read_outcome,
-        Err(_deadline_elapsed) => {
-            return Err(WorkerControlError::CandidateAcknowledgementTimeout {
-                acknowledgement_timeout_millis: recovery_acknowledgement_timeout.as_millis(),
-            });
-        }
-    };
-    let (readiness_event, runtime_configuration) = acknowledgement_read_outcome?;
+    .await?;
     publish_recovery_acknowledgement(health_snapshot, readiness_event, runtime_configuration)
 }
 
@@ -146,12 +136,30 @@ async fn relaunch_and_acknowledge_worker(
 async fn next_event_publishing_load_progress(
     worker_process: &mut WorkerProcess,
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
+    model_load_budget: &mut ModelLoadBudget,
 ) -> Result<Option<WorkerEvent>, WorkerControlError> {
     loop {
-        match worker_process.next_event().await? {
+        let next_event_result = timeout_at(
+            model_load_budget.next_deadline(),
+            worker_process.next_event(),
+        )
+        .await;
+        let worker_event = match next_event_result {
+            Ok(read_outcome) => read_outcome?,
+            Err(_deadline_elapsed) => {
+                return Err(WorkerControlError::CandidateAcknowledgementTimeout {
+                    acknowledgement_timeout_millis: model_load_budget.effective_timeout_millis(),
+                });
+            }
+        };
+        match worker_event {
             Some(WorkerEvent::ModelLoadInFlight {
                 model_load_in_flight,
-            }) => publish_model_load_in_flight(health_snapshot, Some(model_load_in_flight)),
+            }) => {
+                model_load_budget
+                    .observe_model_load_in_flight(Instant::now(), &model_load_in_flight);
+                publish_model_load_in_flight(health_snapshot, Some(model_load_in_flight));
+            }
             other_event => return Ok(other_event),
         }
     }
@@ -161,13 +169,15 @@ async fn read_recovery_acknowledgement(
     worker_process: &mut WorkerProcess,
     health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
     expected_configuration_generation: Option<&str>,
+    model_load_budget: &mut ModelLoadBudget,
 ) -> Result<(WorkerEvent, Option<WorkerRuntimeFeatureConfiguration>), WorkerControlError> {
     let mut readiness_event = None;
     let mut runtime_configuration = None;
     loop {
-        let worker_event = next_event_publishing_load_progress(worker_process, health_snapshot)
-            .await?
-            .ok_or(WorkerControlError::WorkerEventStreamClosed)?;
+        let worker_event =
+            next_event_publishing_load_progress(worker_process, health_snapshot, model_load_budget)
+                .await?
+                .ok_or(WorkerControlError::WorkerEventStreamClosed)?;
         match worker_event {
             event @ (WorkerEvent::Idle { .. } | WorkerEvent::Ready { .. }) => {
                 if readiness_event.replace(event).is_some() {

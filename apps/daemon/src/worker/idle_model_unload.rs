@@ -349,6 +349,7 @@ pub(in crate::worker) async fn unload_loaded_model(
         Ok(()) => {
             runtime.is_ready = true;
             runtime.model_load_deadline = None;
+            runtime.startup_model_load_budget = None;
             tracing::info!(?unload_cause, "model unloaded; an empty worker is ready");
             true
         }

@@ -8,7 +8,7 @@ use std::{
 };
 
 use ipc_protocol::{WorkerEvent, WorkerRuntimeFeatureConfiguration, WorkerStartupConfiguration};
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, timeout_at};
 
 use crate::{
     CompletionAttributionLog, GenerationPerformanceLog, RuntimeModelPolicy, WorkerControlError,
@@ -16,6 +16,7 @@ use crate::{
     worker::event_handler::{handle_worker_event, is_health_publication_event},
     worker::health::publish_health,
     worker::loop_types::ActiveWorkerRequest,
+    worker::process::load_deadline::ModelLoadBudget,
 };
 
 const MAXIMUM_DEFERRED_CANDIDATE_PROCESS_EVENTS: usize = 64;
@@ -138,39 +139,29 @@ impl WorkerReplacement {
         )
         .await?;
         let acknowledgement_started_at = Instant::now();
-        let candidate_acknowledgement = match timeout(
-            self.acknowledgement_timeout,
-            read_candidate_acknowledgement(
-                &mut candidate_worker_process,
-                &self.expected_configuration_generation,
-                &self.candidate_model_policy_catalog,
-            ),
+        let mut model_load_budget =
+            ModelLoadBudget::start(acknowledgement_started_at, self.acknowledgement_timeout);
+        let candidate_acknowledgement = match read_candidate_acknowledgement(
+            &mut candidate_worker_process,
+            &self.expected_configuration_generation,
+            &self.candidate_model_policy_catalog,
+            &mut model_load_budget,
         )
         .await
         {
-            Ok(Ok(candidate_acknowledgement)) => candidate_acknowledgement,
-            Ok(Err(candidate_error)) => {
+            Ok(candidate_acknowledgement) => candidate_acknowledgement,
+            Err(candidate_error) => {
+                let is_timeout = matches!(
+                    candidate_error,
+                    WorkerControlError::CandidateAcknowledgementTimeout { .. }
+                );
                 let contained_error =
                     reject_candidate(candidate_worker_process, candidate_error).await;
                 tracing::warn!(
                     replacement_elapsed_millis = replacement_started_at.elapsed().as_millis(),
                     error = %contained_error,
+                    is_timeout,
                     "transactional worker replacement rejected candidate acknowledgement"
-                );
-                return Err(contained_error);
-            }
-            Err(_) => {
-                let contained_error = reject_candidate(
-                    candidate_worker_process,
-                    WorkerControlError::CandidateAcknowledgementTimeout {
-                        acknowledgement_timeout_millis: self.acknowledgement_timeout.as_millis(),
-                    },
-                )
-                .await;
-                tracing::warn!(
-                    replacement_elapsed_millis = replacement_started_at.elapsed().as_millis(),
-                    error = %contained_error,
-                    "transactional worker replacement timed out"
                 );
                 return Err(contained_error);
             }
@@ -341,15 +332,14 @@ async fn read_candidate_acknowledgement(
     candidate_worker_process: &mut WorkerProcess,
     expected_configuration_generation: &str,
     candidate_model_policy_catalog: &HashMap<String, RuntimeModelPolicy>,
+    model_load_budget: &mut ModelLoadBudget,
 ) -> Result<CandidateAcknowledgement, WorkerControlError> {
     let mut readiness_event = None;
     let mut runtime_feature_configuration = None;
     let mut deferred_process_events = Vec::new();
     loop {
-        let candidate_event = candidate_worker_process
-            .next_event_without_load_progress()
-            .await?
-            .ok_or(WorkerControlError::WorkerEventStreamClosed)?;
+        let candidate_event =
+            next_candidate_event_within_budget(candidate_worker_process, model_load_budget).await?;
         match candidate_event {
             event @ (WorkerEvent::Idle { .. } | WorkerEvent::Ready { .. }) => {
                 if readiness_event.replace(event).is_some() {
@@ -395,11 +385,43 @@ async fn read_candidate_acknowledgement(
     }
 }
 
+/// Reads the next non-progress candidate event before the budget expires,
+/// extending the budget on `ModelLoadInFlight` without publishing or deferring
+/// candidate load progress onto the live worker's health snapshot.
+async fn next_candidate_event_within_budget(
+    candidate_worker_process: &mut WorkerProcess,
+    model_load_budget: &mut ModelLoadBudget,
+) -> Result<WorkerEvent, WorkerControlError> {
+    loop {
+        let next_event_result = timeout_at(
+            model_load_budget.next_deadline(),
+            candidate_worker_process.next_event(),
+        )
+        .await;
+        let worker_event = match next_event_result {
+            Ok(read_outcome) => read_outcome?.ok_or(WorkerControlError::WorkerEventStreamClosed)?,
+            Err(_deadline_elapsed) => {
+                return Err(WorkerControlError::CandidateAcknowledgementTimeout {
+                    acknowledgement_timeout_millis: model_load_budget.effective_timeout_millis(),
+                });
+            }
+        };
+        if let WorkerEvent::ModelLoadInFlight {
+            model_load_in_flight,
+        } = &worker_event
+        {
+            model_load_budget.observe_model_load_in_flight(Instant::now(), model_load_in_flight);
+            continue;
+        }
+        return Ok(worker_event);
+    }
+}
+
 fn defer_or_reject_candidate_event(
     candidate_event: WorkerEvent,
     deferred_process_events: &mut Vec<WorkerEvent>,
 ) -> Result<(), WorkerControlError> {
-    // Defense in depth: `next_event_without_load_progress` already drops
+    // Defense in depth: `next_candidate_event_within_budget` already drops
     // `ModelLoadInFlight`, and it must never be replayed after `Ready` where
     // it would clear loaded-model metadata and leave a stale loading banner.
     if matches!(candidate_event, WorkerEvent::ModelLoadInFlight { .. }) {
