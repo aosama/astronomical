@@ -6,7 +6,6 @@ use super::build_steps::{npm_install_is_current, swift_product_build_command};
 use super::bundle_assembly::{BundleInputs, missing_inputs};
 use super::bundle_check::daemon_version_matches;
 use super::channel_profile::{Channel, ChannelProfile, SandboxPolicy};
-use super::code_signing::{SigningRequest, signing_plan};
 use super::command::{AppCommand, DevOpenPlacement, PlistSubject, parse_app_command};
 use super::dev_pipeline::DevPipelinePaths;
 use super::info_plist::{escape_xml_text, render_agent_info_plist, render_info_plist};
@@ -295,55 +294,6 @@ fn should_place_the_metallib_inside_the_versioned_native_store_entry() {
             "/home-fixture/Library/Caches/Astronomical/native-builds/v3/entries/feedface/share/mlx/mlx.metallib"
         )
     );
-}
-
-#[test]
-fn should_sign_sparkle_first_and_the_bundle_last() {
-    let development_profile = ChannelProfile::for_channel(Channel::Development);
-    let signing_invocations = signing_plan(&SigningRequest {
-        bundle_path: Path::new("/fixture/Dev.app"),
-        channel_profile: &development_profile,
-        signing_identity: None,
-        repository_root: Path::new("/repository"),
-    })
-    .expect("an ad-hoc Development plan is valid");
-
-    assert_eq!(signing_invocations.len(), 12);
-    assert!(
-        signing_invocations[0]
-            .code_object_path
-            .ends_with("Sparkle.framework/Versions/B/Autoupdate")
-    );
-    assert!(
-        signing_invocations[4]
-            .code_object_path
-            .ends_with("Frameworks/Sparkle.framework")
-    );
-    // A seal covers what is beneath it: the agent's executable, then the
-    // agent's bundle, both before the main bundle that contains them.
-    assert!(signing_invocations[5].code_object_path.ends_with(
-        "Contents/Library/LoginItems/Astronomical Development Agent.app/Contents/MacOS/astronomical-menu"
-    ));
-    assert!(
-        signing_invocations[6]
-            .code_object_path
-            .ends_with("Contents/Library/LoginItems/Astronomical Development Agent.app")
-    );
-    assert!(
-        signing_invocations[7]
-            .code_object_path
-            .ends_with("Contents/MacOS/astronomical-app")
-    );
-    assert_eq!(
-        signing_invocations[11].code_object_path,
-        PathBuf::from("/fixture/Dev.app")
-    );
-    for signing_invocation in &signing_invocations {
-        assert_eq!(
-            signing_invocation.codesign_arguments,
-            vec!["--force", "--sign", "-", "--preserve-metadata=entitlements"]
-        );
-    }
 }
 
 #[test]

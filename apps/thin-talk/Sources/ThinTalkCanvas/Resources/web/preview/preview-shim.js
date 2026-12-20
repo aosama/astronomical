@@ -164,6 +164,8 @@
       }
       case "cancelDictation" /* CANCEL_DICTATION */:
         return null;
+      case "openMicrophoneSettings" /* OPEN_MICROPHONE_SETTINGS */:
+        return null;
       case "extractDocumentText" /* EXTRACT_DOCUMENT_TEXT */:
         return { outcome: "done", text: `Preview text extracted from ${stringField(payload, "fileName")}.` };
       default:

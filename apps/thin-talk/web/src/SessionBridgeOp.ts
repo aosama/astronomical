@@ -55,6 +55,8 @@ export enum SessionBridgeOp {
   STOP_DICTATION = "stopDictation",
   /** Cancels an active microphone recording and discards captured samples. */
   CANCEL_DICTATION = "cancelDictation",
+  /** Opens macOS System Settings directly at Privacy & Security -> Microphone. */
+  OPEN_MICROPHONE_SETTINGS = "openMicrophoneSettings",
   /** Turns the bytes of an attached PDF, Word, RTF or OpenDocument file into
    * plain text with macOS's own document readers. */
   EXTRACT_DOCUMENT_TEXT = "extractDocumentText",

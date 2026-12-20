@@ -1,9 +1,22 @@
+import AppKit
 import Foundation
 
 /// Routes composer microphone dictation session calls (`startDictation`,
-/// `stopDictation`, `cancelDictation`) to the window's `MicrophoneRecorder`.
+/// `stopDictation`, `cancelDictation`, `openMicrophoneSettings`) to the
+/// window's `MicrophoneRecorder` and macOS Privacy settings.
 extension CanvasCoordinator {
-  static let dictationCallOps: Set<String> = ["startDictation", "stopDictation", "cancelDictation"]
+  static let dictationCallOps: Set<String> = [
+    "startDictation",
+    "stopDictation",
+    "cancelDictation",
+    "openMicrophoneSettings",
+  ]
+
+  /// Deep link to System Settings -> Privacy & Security -> Microphone. Hardcoded
+  /// in the host so the web view never chooses arbitrary URL schemes.
+  static let microphonePrivacySettingsURL = URL(
+    string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+  )!
 
   func handleDictationCall(callID: String, op: String) {
     switch op {
@@ -24,6 +37,9 @@ extension CanvasCoordinator {
       }
     case "cancelDictation":
       microphoneRecorder.cancelRecording()
+      settleSessionCall(callID: callID, outcome: .success("null"))
+    case "openMicrophoneSettings":
+      NSWorkspace.shared.open(Self.microphonePrivacySettingsURL)
       settleSessionCall(callID: callID, outcome: .success("null"))
     default:
       settleSessionCall(callID: callID, outcome: .failure(.init(message: "unknown dictation op: \(op)")))

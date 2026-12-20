@@ -268,3 +268,66 @@ fn should_refuse_an_unsandboxed_bundle_that_names_a_group() {
         );
     }
 }
+
+#[test]
+fn should_sign_sparkle_first_and_the_bundle_last() {
+    let development_profile = ChannelProfile::for_channel(Channel::Development);
+    let signing_invocations = signing_plan(&SigningRequest {
+        bundle_path: Path::new("/fixture/Dev.app"),
+        channel_profile: &development_profile,
+        signing_identity: None,
+        repository_root: Path::new("/repository"),
+    })
+    .expect("an ad-hoc Development plan is valid");
+
+    assert_eq!(signing_invocations.len(), 12);
+    assert!(
+        signing_invocations[0]
+            .code_object_path
+            .ends_with("Sparkle.framework/Versions/B/Autoupdate")
+    );
+    assert!(
+        signing_invocations[4]
+            .code_object_path
+            .ends_with("Frameworks/Sparkle.framework")
+    );
+    // A seal covers what is beneath it: the agent's executable, then the
+    // agent's bundle, both before the main bundle that contains them.
+    assert!(signing_invocations[5].code_object_path.ends_with(
+        "Contents/Library/LoginItems/Astronomical Development Agent.app/Contents/MacOS/astronomical-menu"
+    ));
+    assert!(
+        signing_invocations[6]
+            .code_object_path
+            .ends_with("Contents/Library/LoginItems/Astronomical Development Agent.app")
+    );
+    assert!(
+        signing_invocations[7]
+            .code_object_path
+            .ends_with("Contents/MacOS/astronomical-app")
+    );
+    assert_eq!(
+        signing_invocations[11].code_object_path,
+        Path::new("/fixture/Dev.app")
+    );
+    let direct_entitlements_path =
+        "/repository/scripts/internal/entitlements/direct-application.entitlements";
+    for signing_invocation in &signing_invocations {
+        let is_main_chat_app = signing_invocation
+            .code_object_path
+            .ends_with("Contents/MacOS/astronomical-app")
+            || signing_invocation.code_object_path == Path::new("/fixture/Dev.app");
+        let expected_arguments = if is_main_chat_app {
+            vec![
+                "--force",
+                "--sign",
+                "-",
+                "--entitlements",
+                direct_entitlements_path,
+            ]
+        } else {
+            vec!["--force", "--sign", "-", "--preserve-metadata=entitlements"]
+        };
+        assert_eq!(signing_invocation.codesign_arguments, expected_arguments);
+    }
+}

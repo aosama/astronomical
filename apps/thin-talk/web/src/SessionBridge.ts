@@ -436,6 +436,11 @@ export class SessionBridge {
     return this.call(SessionBridgeOp.CANCEL_DICTATION, null).then(() => undefined);
   }
 
+  /** Opens macOS System Settings directly to Privacy & Security -> Microphone. */
+  public openMicrophoneSettings(): Promise<void> {
+    return this.call(SessionBridgeOp.OPEN_MICROPHONE_SETTINGS, null).then(() => undefined);
+  }
+
   /** Asks the host to read the words out of an attached PDF, Word, RTF or
    * OpenDocument file. The answer is `done` with `text`, or `failed` with a
    * `reason` written for the person. */

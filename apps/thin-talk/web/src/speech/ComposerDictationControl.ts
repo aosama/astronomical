@@ -26,6 +26,7 @@ export interface ComposerDictationDependencies {
     onProgress: (progress: ModelDownloadProgress) => void,
   ) => () => void;
   readonly openModelsPage: () => void;
+  readonly openMicrophoneSettings?: () => void;
   readonly onBeforeRecord?: () => void;
   readonly now?: () => number;
 }
@@ -164,9 +165,7 @@ export class ComposerDictationControl {
       this.isPointerHeld = false;
       this.phase = "idle";
       this.renderButton();
-      this.showDismissibleNotice(
-        "Microphone access is turned off. Allow Astronomical in System Settings → Privacy & Security → Microphone, then try again.",
-      );
+      this.showPermissionDeniedNotice();
       return;
     }
     if (startOutcome.outcome === "unavailable") {
@@ -274,6 +273,28 @@ export class ComposerDictationControl {
     field.focus();
     field.setSelectionRange(nextCaret, nextCaret);
     field.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  private showPermissionDeniedNotice(): void {
+    this.clearNoticeTimers();
+    this.noticeText.textContent = "Microphone access is turned off for Astronomical.";
+    this.noticeActions.replaceChildren();
+
+    if (this.dependencies.openMicrophoneSettings !== undefined) {
+      const openSettingsButton = document.createElement("button");
+      openSettingsButton.type = "button";
+      openSettingsButton.id = "composer-dictation-open-settings";
+      openSettingsButton.dataset.testid = "composer-dictation-open-settings";
+      openSettingsButton.className = "composer__attachment-notice-action";
+      openSettingsButton.textContent = "Open Microphone Settings";
+      openSettingsButton.addEventListener("click", () => {
+        this.dependencies.openMicrophoneSettings?.();
+      });
+      this.noticeActions.appendChild(openSettingsButton);
+    }
+
+    this.noticeActions.appendChild(this.makeDismissButton());
+    this.noticeBar.hidden = false;
   }
 
   private showMissingModelNotice(): void {
