@@ -4,6 +4,7 @@
 //! arithmetic is light: the rotary cosines and sines of the tokens' positions,
 //! the embedding lookup, and picking the next token.
 
+pub mod context_tier_plan;
 pub mod decoder_stack;
 pub mod layer_program_run;
 pub mod layer_run_state;
@@ -11,6 +12,7 @@ pub mod locked_surface_sampling;
 pub mod packed_ternary_lexicon;
 pub mod run_error;
 pub mod stacked_layer_run;
+pub mod stateful_chunk_wiring;
 pub mod stateful_decoder_stack;
 #[cfg(test)]
 mod tiny_layer_programs;

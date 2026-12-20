@@ -16,7 +16,12 @@ fn should_parse_defaults_and_optional_flags_for_package_bonsai_ane() {
     .unwrap();
     assert_eq!(parsed.source_directory, PathBuf::from("src_dir"));
     assert_eq!(parsed.output_directory, PathBuf::from("out_dir"));
-    assert_eq!(parsed.context_slots, 8192);
+    assert_eq!(parsed.context_slots, 131_072);
+    assert_eq!(parsed.bank_slots, 8_192);
+    assert_eq!(
+        parsed.context_tiers,
+        vec![8_192, 16_384, 32_768, 65_536, 131_072]
+    );
     assert_eq!(parsed.layers_per_chunk, 12);
     assert_eq!(parsed.function_widths, vec![128, 32, 1]);
     assert_eq!(parsed.lut_bits, LookupTableBits::Bits8);
@@ -41,15 +46,32 @@ fn should_parse_defaults_and_optional_flags_for_package_bonsai_ane() {
     ]))
     .unwrap();
     assert_eq!(custom.context_slots, 4096);
+    assert_eq!(custom.bank_slots, 4096);
+    assert_eq!(custom.context_tiers, vec![4096]);
     assert_eq!(custom.layers_per_chunk, 6);
     assert_eq!(custom.function_widths, vec![128, 1]);
     assert_eq!(custom.lut_bits, LookupTableBits::Bits6);
     assert!(custom.use_matmul_hadamard);
     assert!(custom.verify_placement);
+
+    let explicit_tiers = PackageBonsaiAneInvocation::parse(&strings(&[
+        "--source",
+        "src_dir",
+        "--output",
+        "out_dir",
+        "--context-slots",
+        "65536",
+        "--bank-slots",
+        "8192",
+        "--context-tiers",
+        "8192,32768,65536",
+    ]))
+    .unwrap();
+    assert_eq!(explicit_tiers.context_tiers, vec![8_192, 32_768, 65_536]);
 }
 
 #[test]
-fn should_reject_missing_directories_unaligned_context_and_bad_lut_bits() {
+fn should_reject_missing_directories_unaligned_context_bad_tiers_and_bad_lut_bits() {
     assert!(PackageBonsaiAneInvocation::parse(&strings(&["--source", "src_dir"])).is_err());
     assert!(
         PackageBonsaiAneInvocation::parse(&strings(&[
@@ -65,6 +87,32 @@ fn should_reject_missing_directories_unaligned_context_and_bad_lut_bits() {
             "out_dir",
             "--context-slots",
             "4095",
+        ]))
+        .is_err()
+    );
+    assert!(
+        PackageBonsaiAneInvocation::parse(&strings(&[
+            "--source",
+            "src_dir",
+            "--output",
+            "out_dir",
+            "--context-slots",
+            "32768",
+            "--bank-slots",
+            "32768",
+        ]))
+        .is_err()
+    );
+    assert!(
+        PackageBonsaiAneInvocation::parse(&strings(&[
+            "--source",
+            "src_dir",
+            "--output",
+            "out_dir",
+            "--context-slots",
+            "32768",
+            "--context-tiers",
+            "8192,16384",
         ]))
         .is_err()
     );

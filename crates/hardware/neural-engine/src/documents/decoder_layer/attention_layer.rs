@@ -163,6 +163,7 @@ fn attention_mixer_inputs(
             &names.context_values,
             &names.context_mask,
         )?,
+        banked_context: None,
     })
 }
 

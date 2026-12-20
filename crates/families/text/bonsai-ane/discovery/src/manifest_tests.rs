@@ -1,6 +1,7 @@
 use super::{
     BONSAI_ANE_ARCHITECTURE, BONSAI_ANE_FORMAT_VERSION, BonsaiAneChunkEntry, BonsaiAneLayerKind,
     BonsaiAneManifest, BonsaiAneManifestError, function_name_for_width,
+    function_name_for_width_and_tier,
 };
 
 pub(crate) fn sample_manifest() -> BonsaiAneManifest {
@@ -13,6 +14,8 @@ pub(crate) fn sample_manifest() -> BonsaiAneManifest {
         vocabulary_size: 248_320,
         lexicon_slice_count: 16,
         context_slots: 8192,
+        bank_slots: None,
+        context_tiers: Vec::new(),
         rms_norm_epsilon: 1e-6,
         rotation_block_size: 128,
         rotary_pair_count: 32,
@@ -105,5 +108,47 @@ fn should_validate_optional_vision_manifest_fields() {
     assert!(matches!(
         with_vision.validate(),
         Err(BonsaiAneManifestError::UnsafeFileName { .. })
+    ));
+}
+
+#[test]
+fn should_validate_and_name_tiered_long_context_manifest_fields() {
+    let mut tiered = sample_manifest();
+    tiered.context_slots = 131_072;
+    tiered.bank_slots = Some(8_192);
+    tiered.context_tiers = vec![8_192, 16_384, 32_768, 65_536, 131_072];
+    assert!(tiered.validate().is_ok());
+    assert_eq!(tiered.effective_bank_slots(), 8_192);
+    assert_eq!(tiered.archive_banks_for_tier(8_192), 0);
+    assert_eq!(tiered.archive_banks_for_tier(65_536), 7);
+    assert_eq!(tiered.archive_banks_for_tier(131_072), 15);
+    assert_eq!(function_name_for_width_and_tier(1, 8_192, 8_192), "reply_1");
+    assert_eq!(
+        function_name_for_width_and_tier(128, 8_192, 8_192),
+        "prompt_128"
+    );
+    assert_eq!(
+        function_name_for_width_and_tier(1, 131_072, 8_192),
+        "reply_1_ctx131072"
+    );
+    assert_eq!(
+        function_name_for_width_and_tier(128, 65_536, 8_192),
+        "prompt_128_ctx65536"
+    );
+
+    // Reject oversized bank_slots (> 16,384 ANE axis limit) and mismatched last tier.
+    let mut oversized_bank = tiered.clone();
+    oversized_bank.bank_slots = Some(32_768);
+    oversized_bank.context_tiers = vec![32_768, 131_072];
+    assert!(matches!(
+        oversized_bank.validate(),
+        Err(BonsaiAneManifestError::InvalidField { .. })
+    ));
+
+    let mut mismatched_max = tiered;
+    mismatched_max.context_slots = 65_536;
+    assert!(matches!(
+        mismatched_max.validate(),
+        Err(BonsaiAneManifestError::InvalidField { .. })
     ));
 }

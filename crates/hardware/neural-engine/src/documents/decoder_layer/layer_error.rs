@@ -81,6 +81,10 @@ pub enum DecoderLayerError {
         key_value_head_count: usize,
     },
     #[error(
+        "banked attention declared {archive_bank_count} archive banks without an archive bank mask"
+    )]
+    MissingArchiveBankMask { archive_bank_count: usize },
+    #[error(
         "the {weight_name} lookup tables cover {covered_inputs} inputs to {output_channels:?} \
          outputs, where the layer has {expected_inputs} inputs and {expected_outputs} outputs"
     )]

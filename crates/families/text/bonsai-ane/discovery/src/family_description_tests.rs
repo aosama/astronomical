@@ -48,3 +48,23 @@ fn should_ignore_incomplete_or_unmarked_directory() {
     fs::remove_dir_all(incomplete_dir.path().join("chunk_00.mlmodelc")).unwrap();
     assert!(discover_bonsai_ane_model(incomplete_dir.path(), "incomplete").is_none());
 }
+
+#[test]
+fn should_discover_128k_tiered_bonsai_ane_bundle_capabilities() {
+    let directory = tempfile::tempdir().unwrap();
+    write_bundle_fixture(directory.path());
+    let mut manifest = sample_manifest_for_tests();
+    manifest.context_slots = 131_072;
+    manifest.bank_slots = Some(8_192);
+    manifest.context_tiers = vec![8_192, 16_384, 32_768, 65_536, 131_072];
+    manifest.write_to_directory(directory.path()).unwrap();
+
+    let discovered = discover_bonsai_ane_model(directory.path(), "bonsai-ane-128k").unwrap();
+    assert!(matches!(
+        discovered.capabilities,
+        model_discovery::ModelCapabilities::Chat(ref chat)
+            if chat.context_window == 131_072
+                && chat.max_input_tokens == 131_071
+                && chat.max_output_tokens == 32_768
+    ));
+}

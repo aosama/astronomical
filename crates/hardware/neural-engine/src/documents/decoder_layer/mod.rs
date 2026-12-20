@@ -7,6 +7,7 @@ pub mod accurate_activations;
 pub mod attention_context_slots;
 pub mod attention_layer;
 pub mod attention_mixer;
+pub mod banked_attention;
 pub mod causal_attention;
 pub mod decoder_mlp;
 pub mod deltanet_layer;
@@ -20,6 +21,7 @@ pub mod root_mean_square_norm;
 pub mod rotary_position;
 pub mod stacked_decoder;
 pub mod stateful_decoder;
+pub mod stateful_decoder_interface;
 pub mod ternary_projection;
 #[cfg(test)]
 pub(crate) mod test_layer_weights;

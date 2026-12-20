@@ -2,6 +2,7 @@
 //! builds a standalone pre-compiled pure Apple Neural Engine bundle from a
 //! Prism Ternary-Bonsai-2-2B safetensors checkpoint.
 
+mod arguments;
 mod checkpoint_reader;
 mod layer_encoder;
 mod packager;

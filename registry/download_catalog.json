@@ -376,10 +376,10 @@
         },
         {
             "huggingface_id": "ahmedihamdy/Ternary-Bonsai-2-2B-ANE",
-            "revision": "60e059a7390119de76af15a07966f4dca7aca3d7",
+            "revision": "b30dcbef95311e6ed8d0283e89c81b4bd1647597",
             "family": "bonsai_ane",
-            "approximate_size_bytes": 2785537245,
-            "approximate_memory_bytes": 3133304588,
+            "approximate_size_bytes": 2809537362,
+            "approximate_memory_bytes": 3157303478,
             "role": "chat",
             "public": true,
             "experimental": true,
@@ -387,7 +387,7 @@
                 "supports_reasoning": true,
                 "supports_vision": true,
                 "supports_tool_calls": true,
-                "context_window": 8192
+                "context_window": 131072
             },
             "included_paths": [
                 "LICENSE",

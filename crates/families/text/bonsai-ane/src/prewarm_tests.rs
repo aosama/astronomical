@@ -116,6 +116,45 @@ fn should_deduplicate_and_prioritize_unsorted_function_widths() {
 }
 
 #[test]
+fn should_schedule_long_context_tiers_after_base_tier_and_vision() {
+    let mut manifest = sample_manifest(true);
+    manifest.context_slots = 32_768;
+    manifest.bank_slots = Some(8_192);
+    manifest.context_tiers = vec![8_192, 16_384, 32_768];
+    manifest.function_widths = vec![128, 1];
+
+    let tasks = collect_prewarm_program_tasks(Path::new("/bundle"), &manifest)
+        .expect("tiered manifest should plan cleanly");
+
+    // 1 head + 4 base 8K + 3 vision + 4 16K + 4 32K = 16 programs.
+    assert_eq!(tasks.len(), 16);
+    assert!(matches!(tasks[0], PrewarmProgramTask::OutputHead { .. }));
+    assert!(matches!(tasks[5], PrewarmProgramTask::VisionBucket(_)));
+    assert!(matches!(tasks[7], PrewarmProgramTask::VisionBucket(_)));
+
+    let long_context_functions: Vec<&str> = tasks[8..]
+        .iter()
+        .map(|task| match task {
+            PrewarmProgramTask::DecoderBucket(spec) => spec.function_name.as_str(),
+            other => panic!("expected long-context decoder bucket, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        long_context_functions,
+        vec![
+            "reply_1_ctx16384",
+            "reply_1_ctx16384",
+            "prompt_128_ctx16384",
+            "prompt_128_ctx16384",
+            "reply_1_ctx32768",
+            "reply_1_ctx32768",
+            "prompt_128_ctx32768",
+            "prompt_128_ctx32768",
+        ]
+    );
+}
+
+#[test]
 fn should_fail_cleanly_when_prewarm_bundle_directory_is_missing() {
     let outcome = prewarm_bonsai_ane_bundle(Path::new("/nonexistent/bonsai-ane-bundle"));
     assert!(outcome.is_err());

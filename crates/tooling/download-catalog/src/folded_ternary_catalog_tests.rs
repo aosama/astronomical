@@ -76,8 +76,8 @@ fn should_offer_only_the_shipped_bonsai_packs() {
 }
 
 /// The pre-compiled pure-ANE Ternary Bonsai 2 2B bundle ships as an
-/// experimental chat model with an 8,192-token context window and selects its
-/// `.mlmodelc` directories, packed lexicon, and manifest.
+/// experimental chat model with a 131,072-token (128K) context window and
+/// selects its `.mlmodelc` directories, packed lexicon, and manifest.
 #[test]
 fn should_offer_the_experimental_pure_ane_bonsai_2b_bundle() {
     let download_catalog =
@@ -91,7 +91,7 @@ fn should_offer_the_experimental_pure_ane_bonsai_2b_bundle() {
     assert!(ane_entry.capabilities().supports_reasoning);
     assert!(ane_entry.capabilities().supports_vision);
     assert!(ane_entry.capabilities().supports_tool_calls);
-    assert_eq!(ane_entry.capabilities().context_window, Some(8192));
+    assert_eq!(ane_entry.capabilities().context_window, Some(131_072));
     let selection = ane_entry.download_path_selection();
     for required in [
         "astronomical-ane-model.json",

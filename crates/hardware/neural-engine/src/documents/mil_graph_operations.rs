@@ -158,6 +158,18 @@ impl MilGraph {
         ))
     }
 
+    /// `log(max(x, epsilon))` — MIL's natural logarithm requires an fp16
+    /// `epsilon` parameter for numerical safety.
+    pub fn log(&mut self, x: &GraphValue, epsilon: f32) -> Result<GraphValue, MilGraphError> {
+        let epsilon_value = self.fp16_scalar(epsilon);
+        Ok(self.emit(
+            "log",
+            &[("x", x.name()), ("epsilon", epsilon_value.name())],
+            x.data_type(),
+            x.dimensions().to_vec(),
+        ))
+    }
+
     /// `1 / sqrt(x + epsilon)`. The epsilon is an fp16 constant like `x`, so the
     /// model's 1e-6 is stored as a subnormal and anything below about 6e-8 as 0;
     /// both still keep a zero row finite as long as `x` itself is not exactly 0.

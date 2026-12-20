@@ -24,6 +24,7 @@
 
 use super::attention_layer::{ROTARY_COSINES_NAME, ROTARY_SINES_NAME};
 use super::attention_mixer::{AttentionMixerInputs, attention_mixer};
+use super::banked_attention::{ArchiveKvBank, BankedAttentionContext, OnlineMergeMode};
 use super::causal_attention::{AttentionContext, CONTEXT_MASK_NAME};
 use super::deltanet_mixer::{DeltaNetMixerState, deltanet_mixer};
 use super::feature_names::layer_feature_name;
@@ -33,148 +34,22 @@ use super::layer_interface::{
 };
 use super::layer_shape::{AttentionMixerShape, DecoderLayerShape, DeltaNetMixerShape};
 use super::stacked_decoder::{StackedAttentionLayer, StackedDecoderLayer, StackedDeltaNetLayer};
+use super::stateful_decoder_interface::aligned_convolution_state_shape;
+pub use super::stateful_decoder_interface::{
+    ARCHIVE_BANK_MASK_NAME, ARCHIVE_KEY_VALUE_STATE_PREFIX, ArchiveKvStateSlot,
+    CONVOLUTION_STATE_PREFIX, DecoderLayerKind, KEY_VALUE_STATE_PREFIX,
+    MAX_ANE_FUNCTION_STATE_COUNT, RECURRENT_STATE_PREFIX, SLOT_START_NAME, STATE_SYNC_OUTPUT_NAME,
+    StatefulChunkInterfaceOptions, archive_kv_bank_location, archive_kv_pair_state_name,
+    archive_kv_state_name, archive_kv_state_slots, stateful_chunk_function_interface,
+    stateful_chunk_function_interface_with_options, stateful_chunk_state_count,
+};
 use crate::documents::mil_graph::{GraphStateHandle, GraphValue, MilGraph};
 use crate::documents::mil_graph_operations::BinaryOperation;
 use crate::documents::mil_multi_function::{MilMultiFunctionProgram, MultiFunctionInterfaces};
 use crate::documents::package_layout::MlProgramPackageContents;
-use crate::graph_interface::{GraphFeature, GraphInt32Input, GraphInterface, GraphState};
-
-/// Whether a decoder layer inside a stateful chunk is DeltaNet or Attention.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DecoderLayerKind {
-    DeltaNet,
-    Attention,
-}
-
-/// Reconstructs the exact [`GraphInterface`] declared by one function of a
-/// stateful decoder chunk without needing to rebuild its MIL operations. Used
-/// when loading pre-compiled `.mlmodelc` chunks from disk.
-pub fn stateful_chunk_function_interface(
-    layer_shape: DecoderLayerShape,
-    deltanet_shape: DeltaNetMixerShape,
-    attention_shape: AttentionMixerShape,
-    layer_kinds: &[DecoderLayerKind],
-    publish_recurrence_output_for_multi_token: bool,
-) -> Result<GraphInterface, DecoderLayerError> {
-    if layer_kinds.is_empty() {
-        return Err(DecoderLayerError::EmptyDecoderStack);
-    }
-    let mut inputs = vec![GraphFeature::new(
-        super::layer_interface::HIDDEN_STATES_NAME,
-        layer_shape.hidden_channels,
-        layer_shape.token_count,
-    )?];
-    let mut int32_inputs = Vec::new();
-    if layer_kinds.contains(&DecoderLayerKind::Attention) {
-        append_attention_interface_inputs(
-            &mut inputs,
-            &mut int32_inputs,
-            layer_shape.token_count,
-            attention_shape,
-        )?;
-    }
-    let (states, mut outputs) = collect_layer_states_and_outputs(
-        layer_shape,
-        deltanet_shape,
-        attention_shape,
-        layer_kinds,
-        publish_recurrence_output_for_multi_token,
-    )?;
-    outputs.push(GraphFeature::new(
-        LAYER_OUTPUTS_NAME,
-        layer_shape.hidden_channels,
-        layer_shape.token_count,
-    )?);
-    outputs.push(GraphFeature::new(STATE_SYNC_OUTPUT_NAME, 1, 1)?);
-    Ok(GraphInterface::with_int32_inputs_and_states(
-        inputs,
-        int32_inputs,
-        states,
-        outputs,
-    )?)
-}
-
-fn append_attention_interface_inputs(
-    inputs: &mut Vec<GraphFeature>,
-    int32_inputs: &mut Vec<GraphInt32Input>,
-    token_count: usize,
-    attention_shape: AttentionMixerShape,
-) -> Result<(), DecoderLayerError> {
-    inputs.push(GraphFeature::new(
-        ROTARY_COSINES_NAME,
-        attention_shape.rotary_pair_count(),
-        token_count,
-    )?);
-    inputs.push(GraphFeature::new(
-        ROTARY_SINES_NAME,
-        attention_shape.rotary_pair_count(),
-        token_count,
-    )?);
-    inputs.push(GraphFeature::new(
-        CONTEXT_MASK_NAME,
-        attention_shape.context_token_count,
-        1,
-    )?);
-    int32_inputs.push(GraphInt32Input::new(SLOT_START_NAME, 1)?);
-    Ok(())
-}
-
-fn collect_layer_states_and_outputs(
-    layer_shape: DecoderLayerShape,
-    deltanet_shape: DeltaNetMixerShape,
-    attention_shape: AttentionMixerShape,
-    layer_kinds: &[DecoderLayerKind],
-    publish_recurrence_output_for_multi_token: bool,
-) -> Result<(Vec<GraphState>, Vec<GraphFeature>), DecoderLayerError> {
-    let mut states = Vec::with_capacity(layer_kinds.len() * 2);
-    let mut outputs = Vec::with_capacity(layer_kinds.len() + 2);
-    let (conv_channels_aligned, conv_width_aligned) =
-        aligned_convolution_state_shape(deltanet_shape);
-    for (layer_index, kind) in layer_kinds.iter().enumerate() {
-        match kind {
-            DecoderLayerKind::DeltaNet => {
-                states.push(GraphState::new(
-                    &layer_feature_name(CONVOLUTION_STATE_PREFIX, layer_index),
-                    conv_channels_aligned,
-                    conv_width_aligned,
-                )?);
-                states.push(GraphState::new(
-                    &layer_feature_name(RECURRENT_STATE_PREFIX, layer_index),
-                    deltanet_shape.heads.value_channels(),
-                    deltanet_shape.heads.key_dimension,
-                )?);
-                if publish_recurrence_output_for_multi_token && layer_shape.token_count > 1 {
-                    outputs.push(GraphFeature::new(
-                        &layer_feature_name("recurrence_out", layer_index),
-                        deltanet_shape.heads.value_channels(),
-                        layer_shape.token_count,
-                    )?);
-                }
-            }
-            DecoderLayerKind::Attention => {
-                // Slot-major `[1, context_slots, 1, 2 * kv_channels]` keeps every
-                // slot on its own 64-byte-aligned row so axis-1 `slice_update`
-                // updates any arbitrary slot 0..context_slots natively on ANE.
-                states.push(GraphState::new(
-                    &layer_feature_name(KEY_VALUE_STATE_PREFIX, layer_index),
-                    attention_shape.context_token_count,
-                    attention_shape.key_value_channels() * 2,
-                )?);
-            }
-        }
-    }
-    Ok((states, outputs))
-}
-
-pub const SLOT_START_NAME: &str = "slot_start";
-pub const STATE_SYNC_OUTPUT_NAME: &str = "state_sync";
-pub const CONVOLUTION_STATE_PREFIX: &str = "conv_state";
-pub const RECURRENT_STATE_PREFIX: &str = "rec_state";
-pub const KEY_VALUE_STATE_PREFIX: &str = "kv_state";
+use crate::graph_interface::{GraphFeature, GraphInt32Input, GraphState};
 
 const CHANNEL_AXIS: usize = 1;
-/// Minimum last-dimension fp16 count for 64-byte ANE IOSurface alignment.
-const ALIGNED_STATE_WIDTH: usize = 32;
 
 /// Knobs for building stateful decoder chunks, used to compare projection
 /// operators and recurrence placement on real hardware.
@@ -193,6 +68,17 @@ pub struct StatefulChunkOptions {
     /// (~11–14% total) at a permanent −18.5% decode penalty (`44.8 -> 36.6
     /// tok/s`), so production bundles keep this `false` (butterfly).
     pub use_matmul_hadamard: bool,
+    /// Number of read-only full archive KV banks (`kv_archive_<L>_b<k>`) read
+    /// by each attention layer in addition to `kv_state_<L>` (the active bank).
+    /// Total context capacity is `(1 + archive_bank_count) * context_token_count`.
+    pub archive_bank_count: usize,
+    /// Total archive bank states declared on the function interface (`>= archive_bank_count`).
+    /// Setting this larger than `archive_bank_count` lets a short-context tier
+    /// share the same `MLState` schema without reading unused archive banks.
+    pub declared_archive_bank_count: usize,
+    /// Forces online FlashAttention merge mode even when `archive_bank_count == 0`.
+    /// When `archive_bank_count > 0` and this is `None`, defaults to `LogSumExp`.
+    pub online_merge_mode: Option<OnlineMergeMode>,
 }
 
 impl Default for StatefulChunkOptions {
@@ -201,6 +87,9 @@ impl Default for StatefulChunkOptions {
             use_convolution_projections: false,
             publish_recurrence_output_for_multi_token: true,
             use_matmul_hadamard: false,
+            archive_bank_count: 0,
+            declared_archive_bank_count: 0,
+            online_merge_mode: None,
         }
     }
 }
@@ -218,7 +107,47 @@ struct SharedAttentionInputs {
     rotary_cosines: GraphValue,
     rotary_sines: GraphValue,
     context_mask: GraphValue,
+    archive_bank_mask: Option<GraphValue>,
     slot_start: GraphValue,
+}
+
+/// One function width and options to emit inside a multifunction decoder chunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChunkFunctionWithOptions<'name> {
+    pub name: &'name str,
+    pub token_count: usize,
+    pub options: StatefulChunkOptions,
+}
+
+/// Builds a multifunction Core ML package where each function can specify its
+/// own [`StatefulChunkOptions`] (for example context-tiered `ctx8k` and
+/// `ctx64k` functions sharing one deduplicated `weights/weight.bin`).
+pub fn stateful_multifunction_chunk_with_options(
+    base_layer_shape: DecoderLayerShape,
+    function_specs: &[ChunkFunctionWithOptions<'_>],
+    default_function_name: &str,
+    layers: &[StackedDecoderLayer<'_>],
+) -> Result<(MultiFunctionInterfaces, MlProgramPackageContents), DecoderLayerError> {
+    if layers.is_empty() {
+        return Err(DecoderLayerError::EmptyDecoderStack);
+    }
+    let mut multi_program = MilMultiFunctionProgram::new();
+    for spec in function_specs {
+        let mut graph = multi_program.start_function();
+        if spec.options.use_convolution_projections {
+            graph.use_convolution_projections();
+        }
+        if spec.options.use_matmul_hadamard {
+            graph.use_matmul_hadamard();
+        }
+        let function_layer_shape = DecoderLayerShape {
+            token_count: spec.token_count,
+            ..base_layer_shape
+        };
+        write_stateful_chunk_graph(&mut graph, function_layer_shape, layers, spec.options)?;
+        multi_program.commit_function(spec.name, graph)?;
+    }
+    Ok(multi_program.finish(default_function_name)?)
 }
 
 /// Builds a multifunction Core ML package for `layers` across every width in
@@ -231,26 +160,20 @@ pub fn stateful_multifunction_chunk(
     layers: &[StackedDecoderLayer<'_>],
     options: StatefulChunkOptions,
 ) -> Result<(MultiFunctionInterfaces, MlProgramPackageContents), DecoderLayerError> {
-    if layers.is_empty() {
-        return Err(DecoderLayerError::EmptyDecoderStack);
-    }
-    let mut multi_program = MilMultiFunctionProgram::new();
-    for spec in function_specs {
-        let mut graph = multi_program.start_function();
-        if options.use_convolution_projections {
-            graph.use_convolution_projections();
-        }
-        if options.use_matmul_hadamard {
-            graph.use_matmul_hadamard();
-        }
-        let function_layer_shape = DecoderLayerShape {
+    let per_function_specs: Vec<ChunkFunctionWithOptions<'_>> = function_specs
+        .iter()
+        .map(|spec| ChunkFunctionWithOptions {
+            name: spec.name,
             token_count: spec.token_count,
-            ..base_layer_shape
-        };
-        write_stateful_chunk_graph(&mut graph, function_layer_shape, layers, options)?;
-        multi_program.commit_function(spec.name, graph)?;
-    }
-    Ok(multi_program.finish(default_function_name)?)
+            options,
+        })
+        .collect();
+    stateful_multifunction_chunk_with_options(
+        base_layer_shape,
+        &per_function_specs,
+        default_function_name,
+        layers,
+    )
 }
 
 /// Builds a single-function stateful graph for `layers` at `layer_shape`.
@@ -280,7 +203,8 @@ fn write_stateful_chunk_graph(
     options: StatefulChunkOptions,
 ) -> Result<(), DecoderLayerError> {
     let mut hidden_states = declare_hidden_states(graph, layer_shape)?;
-    let shared_attention = declare_shared_attention_inputs(graph, layer_shape, layers)?;
+    let shared_attention =
+        declare_shared_attention_inputs(graph, layer_shape, layers, options.archive_bank_count)?;
     let mut state_anchors = Vec::with_capacity(layers.len() * 2);
     for (layer_index, layer) in layers.iter().enumerate() {
         hidden_states = match layer {
@@ -303,6 +227,7 @@ fn write_stateful_chunk_graph(
                 shared_attention
                     .as_ref()
                     .expect("shared attention inputs exist whenever an attention layer is present"),
+                options,
             )?,
         };
     }
@@ -345,6 +270,7 @@ fn declare_shared_attention_inputs(
     graph: &mut MilGraph,
     layer_shape: DecoderLayerShape,
     layers: &[StackedDecoderLayer<'_>],
+    archive_bank_count: usize,
 ) -> Result<Option<SharedAttentionInputs>, DecoderLayerError> {
     let mut first_attention_shape: Option<AttentionMixerShape> = None;
     for layer in layers {
@@ -371,25 +297,23 @@ fn declare_shared_attention_inputs(
         mixer_shape.context_token_count,
         1,
     )?);
+    let archive_bank_mask = if archive_bank_count > 0 {
+        Some(graph.input(GraphFeature::new(
+            ARCHIVE_BANK_MASK_NAME,
+            archive_bank_count,
+            1,
+        )?))
+    } else {
+        None
+    };
     let slot_start = graph.int32_input(GraphInt32Input::new(SLOT_START_NAME, 1)?);
     Ok(Some(SharedAttentionInputs {
         rotary_cosines,
         rotary_sines,
         context_mask,
+        archive_bank_mask,
         slot_start,
     }))
-}
-
-fn aligned_convolution_state_shape(mixer_shape: DeltaNetMixerShape) -> (usize, usize) {
-    let element_count = mixer_shape.convolution_channels() * mixer_shape.convolution_window_width();
-    if element_count.is_multiple_of(ALIGNED_STATE_WIDTH) {
-        (element_count / ALIGNED_STATE_WIDTH, ALIGNED_STATE_WIDTH)
-    } else {
-        (
-            mixer_shape.convolution_channels(),
-            mixer_shape.convolution_window_width(),
-        )
-    }
 }
 
 fn effective_deltanet_mixer_shape(
@@ -499,6 +423,106 @@ fn write_stateful_deltanet_layer(
     Ok(after_mixer.layer_outputs)
 }
 
+fn unpack_slot_major_kv(
+    graph: &mut MilGraph,
+    packed_kv: &GraphValue,
+    slot_count: usize,
+    kv_heads: usize,
+    head_dim: usize,
+) -> Result<(GraphValue, GraphValue), DecoderLayerError> {
+    let unpacked_kv = graph.reshape(packed_kv, &[slot_count, kv_heads * 2, head_dim])?;
+    let head_major_kv = graph.transpose(&unpacked_kv, &[1, 0, 2])?;
+    let keys = graph.slice_axis(&head_major_kv, 0, 0, kv_heads)?;
+    let values = graph.slice_axis(&head_major_kv, 0, kv_heads, kv_heads)?;
+    Ok((keys, values))
+}
+
+fn declare_archive_kv_banks(
+    graph: &mut MilGraph,
+    layer_index: usize,
+    mixer_shape: AttentionMixerShape,
+    options: StatefulChunkOptions,
+) -> Result<Vec<ArchiveKvBank>, DecoderLayerError> {
+    let slot_count = mixer_shape.context_token_count;
+    let packed_kv_width = mixer_shape.key_value_channels() * 2;
+    let kv_heads = mixer_shape.key_value_head_count;
+    let head_dim = mixer_shape.head_dimension;
+    let declared_archives = options
+        .declared_archive_bank_count
+        .max(options.archive_bank_count);
+    let mut archive_banks = Vec::with_capacity(options.archive_bank_count);
+    for state_slot in archive_kv_state_slots(layer_index, declared_archives, slot_count) {
+        let archive_state = graph.state(GraphState::new(
+            &state_slot.state_name,
+            slot_count * state_slot.bank_count,
+            packed_kv_width,
+        )?);
+        if state_slot.first_bank_index >= options.archive_bank_count {
+            continue;
+        }
+        let archive_packed = graph.read_state(&archive_state);
+        for sub_index in 0..state_slot.bank_count {
+            if state_slot.first_bank_index + sub_index >= options.archive_bank_count {
+                break;
+            }
+            let bank_rows = if state_slot.bank_count == 1 {
+                archive_packed.clone()
+            } else {
+                graph.slice_axis(
+                    &archive_packed,
+                    CHANNEL_AXIS,
+                    sub_index * slot_count,
+                    slot_count,
+                )?
+            };
+            let (keys, values) =
+                unpack_slot_major_kv(graph, &bank_rows, slot_count, kv_heads, head_dim)?;
+            archive_banks.push(ArchiveKvBank { keys, values });
+        }
+    }
+    Ok(archive_banks)
+}
+
+fn build_attention_mixer_inputs(
+    shared: &SharedAttentionInputs,
+    existing_keys: GraphValue,
+    existing_values: GraphValue,
+    archive_banks: Vec<ArchiveKvBank>,
+    options: StatefulChunkOptions,
+) -> AttentionMixerInputs {
+    let use_banked = options.archive_bank_count > 0 || options.online_merge_mode.is_some();
+    if use_banked {
+        AttentionMixerInputs {
+            rotary_cosines: shared.rotary_cosines.clone(),
+            rotary_sines: shared.rotary_sines.clone(),
+            context: None,
+            banked_context: Some(BankedAttentionContext {
+                active_keys: existing_keys,
+                active_values: existing_values,
+                active_mask: shared.context_mask.clone(),
+                archive_banks,
+                archive_bank_mask: shared.archive_bank_mask.clone(),
+                merge_mode: options
+                    .online_merge_mode
+                    .unwrap_or(OnlineMergeMode::LogSumExp),
+            }),
+        }
+    } else {
+        AttentionMixerInputs {
+            rotary_cosines: shared.rotary_cosines.clone(),
+            rotary_sines: shared.rotary_sines.clone(),
+            context: Some(AttentionContext {
+                keys: existing_keys,
+                values: existing_values,
+                mask: shared.context_mask.clone(),
+                keys_and_values_are_slot_major: true,
+            }),
+            banked_context: None,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn write_stateful_attention_layer(
     graph: &mut MilGraph,
     hidden_states: &GraphValue,
@@ -507,6 +531,7 @@ fn write_stateful_attention_layer(
     layer_shape: DecoderLayerShape,
     attention: &StackedAttentionLayer<'_>,
     shared: &SharedAttentionInputs,
+    options: StatefulChunkOptions,
 ) -> Result<GraphValue, DecoderLayerError> {
     let normalized = normalized_hidden_states(
         graph,
@@ -516,32 +541,31 @@ fn write_stateful_attention_layer(
     )?;
     let mixer_shape = attention.mixer_shape;
     let kv_channels = mixer_shape.key_value_channels();
-    let kv_heads = mixer_shape.key_value_head_count;
-    let head_dim = mixer_shape.head_dimension;
     let slot_count = mixer_shape.context_token_count;
-    // Slot-major `[1, context_slots, 1, 2 * kv_channels]` keeps every token
-    // slot on a 64-byte-aligned row so axis-1 `slice_update` updates any slot
-    // 0..context_slots in place on ANE without masked full-buffer rewrites.
+    // Slot-major `[1, bank_slots, 1, 2 * kv_channels]` keeps every token slot
+    // on a 64-byte-aligned row so axis-1 `slice_update` updates any slot
+    // 0..bank_slots in place on ANE without masked full-buffer rewrites.
     let kv_state = graph.state(GraphState::new(
         &layer_feature_name(KEY_VALUE_STATE_PREFIX, layer_index),
         slot_count,
         kv_channels * 2,
     )?);
     let existing_kv = graph.read_state(&kv_state);
-    let unpacked_kv = graph.reshape(&existing_kv, &[slot_count, kv_heads * 2, head_dim])?;
-    let head_major_kv = graph.transpose(&unpacked_kv, &[1, 0, 2])?;
-    let existing_keys = graph.slice_axis(&head_major_kv, 0, 0, kv_heads)?;
-    let existing_values = graph.slice_axis(&head_major_kv, 0, kv_heads, kv_heads)?;
-    let mixer_inputs = AttentionMixerInputs {
-        rotary_cosines: shared.rotary_cosines.clone(),
-        rotary_sines: shared.rotary_sines.clone(),
-        context: Some(AttentionContext {
-            keys: existing_keys,
-            values: existing_values,
-            mask: shared.context_mask.clone(),
-            keys_and_values_are_slot_major: true,
-        }),
-    };
+    let (existing_keys, existing_values) = unpack_slot_major_kv(
+        graph,
+        &existing_kv,
+        slot_count,
+        mixer_shape.key_value_head_count,
+        mixer_shape.head_dimension,
+    )?;
+    let archive_banks = declare_archive_kv_banks(graph, layer_index, mixer_shape, options)?;
+    let mixer_inputs = build_attention_mixer_inputs(
+        shared,
+        existing_keys,
+        existing_values,
+        archive_banks,
+        options,
+    );
     let mixer_outputs = attention_mixer(
         graph,
         &normalized,

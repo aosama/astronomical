@@ -79,10 +79,12 @@ pub fn discover_bonsai_ane_model(
 fn bonsai_ane_capabilities(context_window: u32, supports_vision: bool) -> ModelCapabilities {
     let max_input_tokens = context_window.saturating_sub(1);
     // Reserve a quarter of the fixed ANE context window for default replies
-    // (2,048 of 8,192 tokens), matching Qwen3.5's 1:3 ratio so callers that
-    // omit max_tokens (like Thin Talk and `astronomical respond`) still leave
-    // 6,144 tokens for the prompt instead of overflowing context_window.
-    let max_output_tokens = (context_window / 4).max(1).min(max_input_tokens);
+    // (capped to u16::MAX so IPC/request output limits stay representable),
+    // leaving three quarters for prompts when callers omit max_tokens.
+    let max_output_tokens = (context_window / 4)
+        .max(1)
+        .min(max_input_tokens)
+        .min(u32::from(u16::MAX));
     ModelCapabilities::Chat(ChatModelCapabilities {
         context_window,
         max_input_tokens,

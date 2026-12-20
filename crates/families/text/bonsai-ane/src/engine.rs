@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use bonsai_ane_discovery::bundle_size_bytes;
+use engine_core::ExpertResidencyTelemetry;
 use engine_core::inference_engine::{
     EngineGenerationStart, EngineLoadResult, GeneratedToken, GenerationFinalization,
     InferenceEngineError, LoadProgressReporter, MlxInferenceExecution,
@@ -18,7 +19,7 @@ use engine_core::memory::telemetry::MlxMemoryLimitAdjustment;
 use engine_core::mlx_inference_engine::MlxInferenceEngine;
 use ipc_protocol::{
     ExpertMemoryMode, NeuralEngineChunkPlacement, NeuralEngineChunkReport,
-    NeuralEnginePrefillStatus, RequestId, WorkerPromptWorkReuse,
+    NeuralEnginePrefillStatus, RequestId, WorkerDenseLayerResidency, WorkerPromptWorkReuse,
 };
 use neural_engine::decoder_run::locked_surface_sampling::SamplingParameters;
 use neural_engine::decoder_run::stateful_decoder_stack::{
@@ -104,7 +105,7 @@ impl BonsaiAneInferenceExecution {
             });
         }
         let remaining = active.prompt_tokens.len() - active.prompt_cursor;
-        let step_len = largest_step_len(loaded.stack.supported_widths(), remaining);
+        let step_len = loaded.stack.next_prefill_step_width(remaining);
         let is_final_prompt_chunk = active.prompt_cursor + step_len == active.prompt_tokens.len();
         let prompt_slice =
             &active.prompt_tokens[active.prompt_cursor..active.prompt_cursor + step_len];
@@ -230,7 +231,7 @@ impl BonsaiAneInferenceExecution {
         };
         let generation_finalization = if is_terminal {
             self.active_request = None;
-            Some(Box::new(GenerationFinalization::default()))
+            Some(Box::new(self.generation_finalization()))
         } else {
             None
         };
@@ -260,6 +261,29 @@ impl BonsaiAneInferenceExecution {
             });
         }
         Ok(active)
+    }
+
+    /// Reports dense layer residency so Observatory never labels this dense
+    /// pure-ANE model as serving sparse MoE experts from RAM.
+    fn dense_residency_telemetry(&self) -> ExpertResidencyTelemetry {
+        let dense_layers = self
+            .loaded
+            .as_ref()
+            .and_then(|loaded| u32::try_from(loaded.manifest.total_layer_count()).ok())
+            .filter(|&decoder_layer_count| decoder_layer_count > 0)
+            .map(|decoder_layer_count| WorkerDenseLayerResidency {
+                decoder_layer_count,
+                kept_layer_count: decoder_layer_count,
+                streamed_layer_payload_bytes: 0,
+            });
+        ExpertResidencyTelemetry {
+            dense_layers,
+            ..ExpertResidencyTelemetry::default()
+        }
+    }
+
+    fn generation_finalization(&self) -> GenerationFinalization {
+        GenerationFinalization::new(None, None, Some(self.dense_residency_telemetry()))
     }
 }
 
@@ -313,6 +337,15 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
         let loaded = self.loaded_mut()?;
         loaded.stack.restart().map_err(run_error_to_fatal)?;
         prepare_cold_buckets_in_parallel(loaded, &inference_request, Some(progress))?;
+        let target_context_tokens = inference_request
+            .input_token_ids()
+            .len()
+            .saturating_add(1)
+            .min(loaded.stack.context_slots());
+        loaded
+            .stack
+            .prepare_for_target_context(target_context_tokens)
+            .map_err(run_error_to_fatal)?;
         let visual_embeddings_fp16 = encode_request_images(loaded, &inference_request)?;
         let image_pad_token_id = inference_request.image_pad_token_id();
         let (sampling, seed) = sampling_from_strategy(inference_request.sampling_strategy());
@@ -398,7 +431,7 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
                 let _ = loaded.stack.restart();
             }
         }
-        Ok(GenerationFinalization::default())
+        Ok(self.generation_finalization())
     }
 
     fn update_mlx_memory_limit(
@@ -411,7 +444,8 @@ impl MlxInferenceExecution for BonsaiAneInferenceExecution {
             1,
             ExpertMemoryMode::Resident,
             None,
-        ))
+        )
+        .with_expert_residency_telemetry(self.dense_residency_telemetry()))
     }
 }
 
@@ -426,13 +460,12 @@ fn prepare_cold_buckets_in_parallel(
     inference_request: &TextInferenceRequest,
     progress: Option<&LoadProgressReporter>,
 ) -> Result<(), InferenceEngineError> {
-    let needed_widths = required_multi_token_widths(
-        loaded.stack.supported_widths(),
-        inference_request.input_token_ids().len(),
-    );
+    let needed_tier_buckets = loaded
+        .stack
+        .required_buckets_for_prompt(inference_request.input_token_ids().len());
     let pending_decoder_buckets = loaded
         .stack
-        .unloaded_bucket_specs_for_widths(&needed_widths)
+        .unloaded_bucket_specs_for_tier_widths(&needed_tier_buckets)
         .map_err(run_error_to_fatal)?;
     let pending_vision_buckets = collect_pending_vision_buckets(loaded, inference_request)?;
     let total_pending_units =
@@ -571,27 +604,6 @@ fn join_vision_bucket_handles<'scope>(
     Ok(loaded_vision)
 }
 
-/// Returns the deduplicated multi-token widths (`> 1`) that greedy prefill
-/// decomposition will step through for `prompt_len` tokens.
-pub(crate) fn required_multi_token_widths(
-    widths_descending: &[usize],
-    prompt_len: usize,
-) -> Vec<usize> {
-    let mut remaining = prompt_len;
-    let mut required = Vec::new();
-    while remaining > 1 {
-        let step_len = largest_step_len(widths_descending, remaining);
-        if step_len <= 1 {
-            break;
-        }
-        if !required.contains(&step_len) {
-            required.push(step_len);
-        }
-        remaining -= step_len;
-    }
-    required
-}
-
 fn encode_request_images(
     loaded: &mut LoadedBonsaiAneModel,
     inference_request: &TextInferenceRequest,
@@ -644,15 +656,6 @@ fn default_time_seed() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(1, |elapsed| elapsed.as_nanos() as u64)
-}
-
-fn largest_step_len(widths_descending: &[usize], remaining: usize) -> usize {
-    for &width in widths_descending {
-        if width <= remaining {
-            return width;
-        }
-    }
-    1
 }
 
 fn run_error_to_fatal(

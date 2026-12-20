@@ -19,7 +19,22 @@ function formatEstimatedSavedTime(savedMilliseconds) {
     return `about ${Math.floor(totalMinutes / MINUTES_PER_HOUR)} h ${totalMinutes % MINUTES_PER_HOUR} min`;
 }
 
+// A pure-ANE model runs 100% of every chunk on the Apple Neural Engine with no GPU path,
+// so it never alternates chunks to measure a speedup ratio against the GPU alone.
+function isPureNeuralEngineModel(prefill) {
+    return Boolean(
+        prefill
+        && prefill.state === "active"
+        && prefill.chunk_token_count > 0
+        && prefill.neural_engine_tokens_per_chunk >= prefill.chunk_token_count
+        && !prefill.measured_speed_percent
+    );
+}
+
 function neuralEngineSpeedTile(prefill) {
+    if (isPureNeuralEngineModel(prefill)) {
+        return { value: "Pure ANE", detail: "100% Neural Engine, 0% GPU" };
+    }
     if (!prefill.measured_speed_percent) {
         return { value: "Measuring", detail: "finishes after a few long prompts" };
     }
@@ -29,9 +44,14 @@ function neuralEngineSpeedTile(prefill) {
     };
 }
 
-function neuralEngineWorkTile(totals) {
+function neuralEngineWorkTile(prefill, totals) {
     const promptTokenCount = totals.prompt_token_count || 0;
-    if (promptTokenCount === 0) { return { value: "—", detail: "only long prompts use it" }; }
+    if (promptTokenCount === 0) {
+        const emptyDetail = isPureNeuralEngineModel(prefill)
+            ? "every prompt runs on Neural Engine"
+            : "only long prompts use it";
+        return { value: "—", detail: emptyDetail };
+    }
     const neuralEngineTokenCount = totals.neural_engine_token_count || 0;
     return {
         value: `${Math.round((neuralEngineTokenCount / promptTokenCount) * 100)}%`,
@@ -40,6 +60,9 @@ function neuralEngineWorkTile(totals) {
 }
 
 function neuralEngineSavedTile(prefill, totals) {
+    if (isPureNeuralEngineModel(prefill)) {
+        return { value: "0% GPU", detail: "GPU memory and compute stay free" };
+    }
     const savedMilliseconds = totals.estimated_saved_ms || 0;
     if (!prefill.measured_speed_percent && savedMilliseconds === 0) {
         return { value: "—", detail: "known once speed is measured" };
@@ -52,6 +75,10 @@ function neuralEngineSavedTile(prefill, totals) {
 
 function neuralEngineActiveNote(statusDocument, prefill, totals) {
     const memoryGigabytes = Math.ceil((prefill.measured_memory_bytes || 0) / BYTES_PER_GIGABYTE);
+    if (isPureNeuralEngineModel(prefill)) {
+        return `Using about ${memoryGigabytes} GB of memory on the Apple Neural Engine. `
+            + "The GPU stays completely free.";
+    }
     if (statusDocument.progress && totals.last_chunk_placement === "gpu_memory_tight") {
         const ceilingGigabytes = Math.round((statusDocument.mlx_memory_ceiling_bytes || 0) / BYTES_PER_GIGABYTE);
         return `This long prompt moved to the GPU because the programs' ${memoryGigabytes} GB wouldn't fit under `
@@ -91,7 +118,7 @@ function neuralEnginePanelContent(statusDocument) {
         isVisible: true,
         tiles: {
             speed: neuralEngineSpeedTile(prefill),
-            work: neuralEngineWorkTile(totals),
+            work: neuralEngineWorkTile(prefill, totals),
             saved: neuralEngineSavedTile(prefill, totals),
         },
         note: neuralEngineActiveNote(statusDocument, prefill, totals),
@@ -104,6 +131,7 @@ function neuralEnginePhaseSuffix(statusDocument) {
     const prefill = statusDocument.neural_engine_prefill;
     if (!prefill || prefill.state === "off") { return ""; }
     if (prefill.state !== "active") { return " · GPU"; }
+    if (isPureNeuralEngineModel(prefill)) { return " · Neural Engine"; }
     if (!prefill.measured_speed_percent) { return " · comparing engines"; }
     const totals = (statusDocument.serving_session && statusDocument.serving_session.neural_engine) || {};
     switch (totals.last_chunk_placement) {

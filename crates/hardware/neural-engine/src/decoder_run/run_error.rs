@@ -34,6 +34,20 @@ pub enum DecoderRunError {
     },
     #[error("stateful decoder chunks must include a single-token (width 1) function")]
     MissingSingleTokenFunction,
+    #[error("invalid context tier layout: {reason}")]
+    InvalidContextTierLayout { reason: &'static str },
+    #[error("chunk has no bucket for context tier {tier_slots} and token width {token_count}")]
+    MissingTierBucket {
+        tier_slots: usize,
+        token_count: usize,
+    },
+    #[error(
+        "bucket install received {actual_programs} compiled programs for a stack of {expected_chunks} chunks"
+    )]
+    BucketInstallChunkCountMismatch {
+        expected_chunks: usize,
+        actual_programs: usize,
+    },
     #[error("the program has no {feature_name} output")]
     MissingOutput { feature_name: &'static str },
     #[error("the program has no feature {feature_name}")]

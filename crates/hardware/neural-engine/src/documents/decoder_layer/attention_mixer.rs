@@ -12,7 +12,10 @@
 //! form of `accurate_activations`.
 
 use super::accurate_activations::accurate_sigmoid;
-use super::causal_attention::{AttentionContext, AttentionOperands, attended_values};
+use super::banked_attention::BankedAttentionContext;
+use super::causal_attention::{
+    AttentionContext, AttentionOperands, attended_values, attended_values_banked,
+};
 use super::hadamard_rotation::hadamard_rotated;
 use super::layer_error::{DecoderLayerError, expect_length};
 use super::layer_shape::{AttentionMixerShape, DecoderLayerShape};
@@ -50,8 +53,10 @@ pub struct AttentionMixerInputs {
     /// `[1, rotary pairs, 1, tokens]`, for the program's own tokens' positions.
     pub rotary_cosines: GraphValue,
     pub rotary_sines: GraphValue,
-    /// The earlier tokens, for a program with context slots.
+    /// The earlier tokens, for a program with single-buffer context slots.
     pub context: Option<AttentionContext>,
+    /// Multi-bank online FlashAttention context (takes precedence over `context`).
+    pub banked_context: Option<BankedAttentionContext>,
 }
 
 /// The mixer's contribution, and its tokens' keys and values for the context
@@ -111,16 +116,15 @@ pub(crate) fn attention_mixer(
         inputs,
         layer_shape.rms_norm_epsilon,
     )?;
-    let attended = attended_values(
-        graph,
-        AttentionOperands {
-            queries: &queries,
-            keys: &keys,
-            values: &projections.values,
-        },
-        inputs.context.as_ref(),
-        mixer_shape,
-    )?;
+    let operands = AttentionOperands {
+        queries: &queries,
+        keys: &keys,
+        values: &projections.values,
+    };
+    let attended = match &inputs.banked_context {
+        Some(banked) => attended_values_banked(graph, operands, banked, mixer_shape)?,
+        None => attended_values(graph, operands, inputs.context.as_ref(), mixer_shape)?,
+    };
     let gated = gated_attention(graph, &attended, &projections.output_gate)?;
     let rotated_gated = hadamard_rotated(
         graph,

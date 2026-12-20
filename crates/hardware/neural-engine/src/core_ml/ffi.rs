@@ -127,6 +127,16 @@ unsafe extern "C" {
         width: i32,
     ) -> i32;
 
+    pub fn astronomical_core_ml_state_copy_rows(
+        source_state: *const NativeCoreMlState,
+        source_name: *const c_char,
+        source_row_offset: i32,
+        destination_state: *mut NativeCoreMlState,
+        destination_name: *const c_char,
+        destination_row_offset: i32,
+        row_count: i32,
+    ) -> i32;
+
     pub fn astronomical_core_ml_state_release(state: *mut NativeCoreMlState);
 
     pub fn astronomical_core_ml_graph_predict_with_state(
