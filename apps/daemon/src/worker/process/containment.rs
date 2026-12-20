@@ -383,10 +383,6 @@ fn react_to_stepped_cancellation_event(
         WorkerEvent::ImageGenerationFinalized {
             mlx_memory_snapshot,
             ..
-        }
-        | WorkerEvent::SpeechFinalized {
-            mlx_memory_snapshot,
-            ..
         } => {
             crate::worker::image_event::publish_image_finalized_memory_snapshot(
                 health_snapshot,
@@ -399,6 +395,10 @@ fn react_to_stepped_cancellation_event(
             ..
         }
         | WorkerEvent::EmbeddingsFinalized {
+            mlx_memory_snapshot,
+            ..
+        }
+        | WorkerEvent::SpeechFinalized {
             mlx_memory_snapshot,
             ..
         }

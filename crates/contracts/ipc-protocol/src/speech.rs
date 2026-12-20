@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 use speech_contract::{SpeechFailure, SpeechRequest};
 
-use crate::{RequestId, WorkerModelCapabilitiesValidationError};
+use crate::{RequestId, WorkerCoresidentModel, WorkerModelCapabilitiesValidationError};
 
 /// One speech request sent to the local inference worker.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -25,6 +25,10 @@ pub struct SpeechCommand {
     /// Always present: the daemon picks one when the caller names none, and
     /// reports it, so every result can be reproduced.
     pub seed: u64,
+    /// Optional co-resident helper specification allowing the worker to serve
+    /// speech beside an active chat model without evicting the chat model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coresident_model: Option<WorkerCoresidentModel>,
 }
 
 impl SpeechCommand {

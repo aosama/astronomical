@@ -70,5 +70,6 @@ pub(crate) fn build_transcription_command(
         audio_bytes: transcription_request.audio_bytes,
         language: transcription_request.language,
         prompt: transcription_request.prompt,
+        coresident_model: None,
     }
 }

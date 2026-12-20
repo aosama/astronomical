@@ -578,3 +578,44 @@ fn should_drain_transcription_and_embeddings_events_during_cancellation_without_
     .expect("EmbeddingsFinalized must acknowledge cancellation");
     assert!(matches!(emb_ack, CancellationEventReaction::Acknowledged));
 }
+
+#[test]
+fn should_preserve_existing_memory_snapshot_when_cancelled_coresident_speech_finalizes_without_snapshot()
+ {
+    let existing_chat_sample = ipc_protocol::WorkerMlxMemorySnapshot {
+        source: ipc_protocol::MlxMemorySnapshotSource::Finalized,
+        active_memory_bytes: 512,
+        peak_memory_bytes: 1024,
+        mlx_buffer_cache_bytes: 0,
+        expert_payload_bytes: 0,
+        model_core_payload_bytes: 512,
+        context_state_payload_bytes: 0,
+        memory_ceiling_utilization: None,
+        memory_ledger: None,
+    };
+    let health_snapshot = loading_health_snapshot();
+    health_snapshot
+        .write()
+        .expect("snapshot writes")
+        .latest_mlx_memory_snapshot = Some(existing_chat_sample);
+
+    let ack = react_to_cancellation_event(
+        &health_snapshot,
+        WorkerEvent::SpeechFinalized {
+            request_id: RequestId::new(19),
+            elapsed_millis: 15,
+            mlx_memory_snapshot: None,
+        },
+        RequestId::new(19),
+        true,
+    )
+    .expect("co-resident SpeechFinalized without snapshot must acknowledge cancellation");
+    assert!(matches!(ack, CancellationEventReaction::Acknowledged));
+    assert_eq!(
+        health_snapshot
+            .read()
+            .expect("snapshot reads")
+            .latest_mlx_memory_snapshot,
+        Some(existing_chat_sample)
+    );
+}

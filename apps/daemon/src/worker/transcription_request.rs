@@ -6,9 +6,13 @@ use std::time::Duration;
 
 use ipc_protocol::{RequestId, TranscriptionCommand};
 
+use crate::worker::coresident_audio_admission::{
+    CoresidentAudioModality, try_select_coresident_audio_model,
+};
 use crate::worker::loop_types::{
     ActiveTranscriptionGeneration, ActiveWorkerRequest, WorkerLoopRuntime,
 };
+use crate::worker::request_admission::RequestAdmissionContext;
 use crate::worker::request_kind_admission::{AdmittedRequest, RequestKind};
 use crate::{
     TranscriptionExecutionError, TranscriptionOutput, WorkerActivity, WorkerControlError,
@@ -27,6 +31,8 @@ impl RequestKind for TranscriptionRequestKind {
     type RequestBounds = ();
     const COMMAND_NAME: &'static str = "TranscribeAudio";
     const STARTED_ACTIVITY: WorkerActivity = WorkerActivity::Transcribing;
+    const CORESIDENT_MODALITY: Option<CoresidentAudioModality> =
+        Some(CoresidentAudioModality::Transcription);
 
     fn requested_model(transcription_command: &TranscriptionCommand) -> &str {
         &transcription_command.model
@@ -37,6 +43,18 @@ impl RequestKind for TranscriptionRequestKind {
     }
 
     fn request_bounds(_transcription_command: &TranscriptionCommand, _runtime: &WorkerLoopRuntime) {
+    }
+
+    fn try_admit_coresident(
+        transcription_command: &mut TranscriptionCommand,
+        admission_context: &mut RequestAdmissionContext<'_>,
+    ) -> bool {
+        transcription_command.coresident_model = try_select_coresident_audio_model(
+            &transcription_command.model,
+            CoresidentAudioModality::Transcription,
+            admission_context,
+        );
+        transcription_command.coresident_model.is_some()
     }
 
     fn resident_model_accepts(

@@ -58,29 +58,41 @@ pub(super) struct RequestAdmissionContext<'loop_state> {
     pub(super) completion_log: &'loop_state mut CompletionAttributionLog,
     pub(super) model_policy_catalog: &'loop_state Arc<HashMap<String, RuntimeModelPolicy>>,
     pub(super) model_load_timeout: std::time::Duration,
+    pub(super) coresident_audio_tracker:
+        &'loop_state mut crate::worker::coresident_audio_admission::CoresidentAudioAdmissionTracker,
+}
+
+impl RequestAdmissionContext<'_> {
+    /// Waits for any pending startup runtime configuration to settle before
+    /// inspecting health or admitting a request.
+    pub(super) async fn wait_for_startup_runtime_configuration(
+        &mut self,
+    ) -> Result<(), WorkerControlError> {
+        wait_for_startup_runtime_configuration(
+            self.worker_process,
+            self.health_snapshot,
+            self.is_ready,
+            self.model_load_deadline,
+            self.active_request,
+            self.performance_log,
+            self.completion_log,
+            self.model_load_timeout,
+        )
+        .await
+    }
 }
 
 /// Makes `requested_model` the resident model, swapping when it is not.
 ///
-/// Returns `None` when the model is resident and the client is still
-/// connected, so the caller can go on to dispatch; otherwise the outcome
-/// that ends admission.
+/// Assumes [`RequestAdmissionContext::wait_for_startup_runtime_configuration`]
+/// has already settled. Returns `None` when the model is resident and the
+/// client is still connected, so the caller can go on to dispatch; otherwise
+/// the outcome that ends admission.
 pub(super) async fn make_requested_model_resident<ResultMessage>(
     admission_context: &mut RequestAdmissionContext<'_>,
     requested_model: &str,
     result_sender: &mpsc::Sender<ResultMessage>,
 ) -> Result<Option<RequestAdmissionOutcome>, WorkerControlError> {
-    wait_for_startup_runtime_configuration(
-        admission_context.worker_process,
-        admission_context.health_snapshot,
-        admission_context.is_ready,
-        admission_context.model_load_deadline,
-        admission_context.active_request,
-        admission_context.performance_log,
-        admission_context.completion_log,
-        admission_context.model_load_timeout,
-    )
-    .await?;
     let loaded_model_id = admission_context
         .health_snapshot
         .read()

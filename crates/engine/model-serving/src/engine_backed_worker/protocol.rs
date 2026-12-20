@@ -458,7 +458,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             next_command = command_reader.next_command() => {
                 let command_during_request = match next_command? {
                     Some(worker_command) => {
-                        self.answer_command_during_request(worker_command, current_generation.request_id, event_writer).await?
+                        self.answer_command_during_request(worker_command, current_generation.request_id, false, event_writer).await?
                     }
                     None => CommandDuringRequest::Cancel,
                 };

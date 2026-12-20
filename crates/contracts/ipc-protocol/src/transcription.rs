@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use transcription_contract::{TranscriptionFailure, TranscriptionRequest};
 
-use crate::RequestId;
+use crate::{RequestId, WorkerCoresidentModel};
 
 /// One speech-to-text request sent to the local inference worker.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -18,6 +18,10 @@ pub struct TranscriptionCommand {
     pub language: Option<String>,
     /// Optional prompt hint for terminology.
     pub prompt: Option<String>,
+    /// Optional co-resident helper specification allowing the worker to serve
+    /// transcription beside an active chat model without evicting the chat model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coresident_model: Option<WorkerCoresidentModel>,
 }
 
 impl TranscriptionCommand {

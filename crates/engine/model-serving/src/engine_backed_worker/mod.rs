@@ -30,6 +30,12 @@ pub struct EngineBackedWorker<Engines: worker_engines::WorkerEngines> {
     /// Opt-out, VM-pressure-aware idle keep-alive for Apple Silicon AGX clocks
     /// and resident pages between interactive replies.
     pub(crate) agx_residency_keep_alive: agx_residency_keep_alive::AgxResidencyKeepAliveState,
+    /// Optional lightweight speech (TTS) and transcription (STT) helpers kept
+    /// co-resident beside an active autoregressive chat model.
+    pub(crate) coresident_audio_helpers: coresident_audio_helpers::CoresidentAudioHelpers<
+        Engines::TextToSpeechEngine,
+        Engines::SpeechToTextEngine,
+    >,
 }
 
 pub(crate) enum LoadedRuntime<
@@ -58,6 +64,7 @@ pub(crate) struct LoadedModel<Processor, Engine> {
 
 mod agx_residency_keep_alive;
 mod construction;
+mod coresident_audio_helpers;
 mod decision_training;
 mod decisions;
 mod embeddings;

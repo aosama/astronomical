@@ -103,6 +103,7 @@ fn speech_command(model_id: &str, request_id: u64, speed: f32) -> SpeechCommand 
         voice_name: None,
         speed,
         seed: 7,
+        coresident_model: None,
     }
 }
 

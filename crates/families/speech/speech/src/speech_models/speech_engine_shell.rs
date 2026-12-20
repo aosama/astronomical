@@ -134,9 +134,10 @@ where
             family_load.speech_capabilities,
             family_load.model_sample_rate_hertz,
         )?;
-        let memory_account = self.settings.memory_account(weights_file_bytes(
-            &model_directory.join(Family::WEIGHTS_FILE_NAME),
-        ));
+        let memory_account = self.settings.memory_account(
+            &runtime,
+            weights_file_bytes(&model_directory.join(Family::WEIGHTS_FILE_NAME)),
+        );
         self.loaded = Some(LoadedSpeech {
             model_directory,
             runtime,

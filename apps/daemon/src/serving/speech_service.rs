@@ -150,6 +150,7 @@ pub(crate) fn build_speech_command(
         seed: speech_asked
             .seed
             .unwrap_or_else(|| generated_seed(request_identifier)),
+        coresident_model: None,
     }
 }
 

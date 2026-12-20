@@ -80,6 +80,15 @@ pub struct WorkerTranscriptionModelConfiguration {
     pub artifact_revision: String,
 }
 
+/// Directory and typed configuration for loading a lightweight speech or
+/// transcription helper co-resident beside an active chat model.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkerCoresidentModel {
+    pub model_directory: String,
+    pub model_configuration: WorkerModelConfiguration,
+}
+
 /// Exact image artifact identity required by the selected image profile.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]

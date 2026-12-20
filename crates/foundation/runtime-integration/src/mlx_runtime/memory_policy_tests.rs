@@ -30,7 +30,8 @@ mod live_runtime_admission {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::mlx_runtime::memory_policy::{
-        ProcessMemoryPolicy, admit_runtime_memory_limits, release_runtime_from,
+        ProcessMemoryPolicy, admit_or_adopt_active_runtime_memory_limits,
+        admit_runtime_memory_limits, release_runtime_from,
     };
     use crate::{MlxMemoryLimits, MlxRuntimeError};
 
@@ -136,5 +137,96 @@ mod live_runtime_admission {
         );
         admit_runtime_memory_limits(&process_policy, limits(32), accept_native_install)
             .expect("after the last release new limits install");
+    }
+
+    #[test]
+    fn should_adopt_active_limits_for_coresident_helper_without_reapplying() {
+        let active_limits = MlxMemoryLimits::new(24 << 30, 2 << 30).expect("valid active limits");
+        let process_policy = policy(Some(active_limits), 1);
+
+        let adopted_first = admit_or_adopt_active_runtime_memory_limits(
+            &process_policy,
+            limits(32),
+            refuse_native_install,
+        )
+        .expect(
+            "first coresident helper should adopt active limits without touching native controls",
+        );
+        let adopted_second = admit_or_adopt_active_runtime_memory_limits(
+            &process_policy,
+            limits(16),
+            refuse_native_install,
+        )
+        .expect("second coresident helper should also adopt active limits");
+
+        assert_eq!(adopted_first, active_limits);
+        assert_eq!(adopted_second, active_limits);
+        assert_eq!(
+            *process_policy.lock().unwrap(),
+            ProcessMemoryPolicy {
+                installed_limits: Some(active_limits),
+                live_runtime_count: 3,
+            }
+        );
+
+        // Releasing all three live runtimes returns count to zero so a fresh
+        // standalone runtime can later install new limits.
+        release_runtime_from(&process_policy);
+        release_runtime_from(&process_policy);
+        release_runtime_from(&process_policy);
+        let reinstalled = admit_or_adopt_active_runtime_memory_limits(
+            &process_policy,
+            limits(64),
+            accept_native_install,
+        )
+        .expect("after all runtimes drop, fallback limits should install");
+        assert_eq!(reinstalled, limits(64));
+    }
+
+    #[test]
+    fn should_install_fallback_limits_when_policy_is_unconfigured_or_idle() {
+        let unconfigured_policy = policy(None, 0);
+        let first_limits = admit_or_adopt_active_runtime_memory_limits(
+            &unconfigured_policy,
+            limits(16),
+            accept_native_install,
+        )
+        .expect("fresh unconfigured policy should install fallback limits");
+        assert_eq!(first_limits, limits(16));
+
+        let idle_policy = policy(Some(limits(8)), 0);
+        let installed_limits = admit_or_adopt_active_runtime_memory_limits(
+            &idle_policy,
+            limits(32),
+            accept_native_install,
+        )
+        .expect("standalone helper should install its own fallback limits");
+
+        assert_eq!(installed_limits, limits(32));
+        assert_eq!(
+            *idle_policy.lock().unwrap(),
+            ProcessMemoryPolicy {
+                installed_limits: Some(limits(32)),
+                live_runtime_count: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn should_leave_policy_unchanged_when_standalone_fallback_install_fails() {
+        let process_policy = policy(None, 0);
+
+        assert!(
+            admit_or_adopt_active_runtime_memory_limits(
+                &process_policy,
+                limits(16),
+                refuse_native_install,
+            )
+            .is_err()
+        );
+        assert_eq!(
+            *process_policy.lock().unwrap(),
+            ProcessMemoryPolicy::UNCONFIGURED
+        );
     }
 }

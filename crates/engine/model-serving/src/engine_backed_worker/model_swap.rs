@@ -185,8 +185,10 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             });
         }
         // Creation and modality validation preserve the prior runtime on a rejected selection.
-        // Once validated, release it before load so large model payloads never overlap.
+        // Once validated, release it and any co-resident audio helpers before load so large
+        // model payloads never overlap.
         self.agx_residency_keep_alive.clear();
+        self.coresident_audio_helpers.clear();
         drop(self.loaded_runtime.take());
         let LoadedReplacement {
             replacement_runtime,

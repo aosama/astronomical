@@ -1,7 +1,10 @@
 use speech_contract::SpeechFailure;
 
 use super::{SpeechCommand, SpokenAudioSegment, WorkerSpeechCapabilities};
-use crate::{RequestId, WorkerModelCapabilitiesValidationError};
+use crate::{
+    RequestId, WorkerCoresidentModel, WorkerModelCapabilitiesValidationError,
+    WorkerModelConfiguration, WorkerSpeechModelConfiguration,
+};
 
 fn romeo_command() -> SpeechCommand {
     SpeechCommand {
@@ -11,6 +14,7 @@ fn romeo_command() -> SpeechCommand {
         voice_name: Some("af_heart".to_owned()),
         speed: 1.0,
         seed: 42,
+        coresident_model: None,
     }
 }
 
@@ -97,4 +101,33 @@ fn should_refuse_an_advertisement_no_request_could_use() {
         voiceless.validate(),
         Err(WorkerModelCapabilitiesValidationError::MissingSpeechVoice)
     );
+}
+
+#[test]
+fn should_round_trip_speech_command_with_and_without_coresident_model() {
+    let standalone = romeo_command();
+    let standalone_json =
+        serde_json::to_string(&standalone).expect("standalone speech command serializes");
+    assert!(
+        !standalone_json.contains("coresident_model"),
+        "None coresident_model should be omitted on the wire"
+    );
+    let standalone_decoded: SpeechCommand =
+        serde_json::from_str(&standalone_json).expect("missing coresident_model defaults to None");
+    assert_eq!(standalone_decoded, standalone);
+
+    let mut command = romeo_command();
+    command.coresident_model = Some(WorkerCoresidentModel {
+        model_directory: "fixtures/kokoro".to_owned(),
+        model_configuration: WorkerModelConfiguration::Speech(WorkerSpeechModelConfiguration {
+            model_id: "Kokoro-82M-bf16".to_owned(),
+            model_family: "kokoro".to_owned(),
+            artifact_revision: "rev-1".to_owned(),
+        }),
+    });
+
+    let encoded = serde_json::to_string(&command).expect("coresident speech command serializes");
+    let decoded: SpeechCommand =
+        serde_json::from_str(&encoded).expect("coresident speech command deserializes");
+    assert_eq!(decoded, command);
 }

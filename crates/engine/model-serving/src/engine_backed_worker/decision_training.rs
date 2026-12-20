@@ -184,7 +184,12 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         WriteTransport: AsyncWrite + Unpin,
     {
         match self
-            .poll_stepped_turn(active_training.request_id, command_reader, event_writer)
+            .poll_stepped_turn(
+                active_training.request_id,
+                false,
+                command_reader,
+                event_writer,
+            )
             .await?
         {
             SteppedTurnOutcome::Continue => {

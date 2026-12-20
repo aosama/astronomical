@@ -48,6 +48,8 @@ pub(in crate::worker) struct WorkerLoopRuntime {
     pub speech_timeouts: crate::SpeechTimeouts,
     pub contained_failure_relaunch: ContainedFailureRelaunch,
     pub idle_model_unload: crate::worker::idle_model_unload::IdleModelUnloadClock,
+    pub coresident_audio_tracker:
+        crate::worker::coresident_audio_admission::CoresidentAudioAdmissionTracker,
 }
 
 /// Projects the mutable worker-loop state slice out of a `WorkerLoopRuntime`
