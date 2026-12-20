@@ -220,8 +220,13 @@ export class AgentTurnRunner implements ChatStreamer {
     };
     const baseSystemPrompt = turnSetup.instructions(offeredTools.map((offeredTool) => offeredTool.name));
     const systemPrompt = turnSetup.toolsSwitchApplies
-      ? assembleSystemInstructions(baseSystemPrompt, request.globalInstructions ?? "", request.conversationInstructions ?? "")
-      : baseSystemPrompt;
+      ? assembleSystemInstructions(
+          baseSystemPrompt,
+          request.globalInstructions ?? "",
+          request.conversationInstructions ?? "",
+          request.turnInstructions ?? "",
+        )
+      : assembleSystemInstructions(baseSystemPrompt, "", "", request.turnInstructions ?? "");
     const offersFileTools = offeredTools.some((offeredTool) => offeredTool.name === READ_FILE_TOOL_NAME);
     return new Agent({
       initialState: {

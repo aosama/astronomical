@@ -1,5 +1,11 @@
 import { SessionBridgeOp } from "../SessionBridgeOp";
 import { SessionBridgeError } from "../SessionBridgeError";
+import {
+  commitPreviewVoiceUtterance,
+  setPreviewVoiceMuted,
+  startPreviewVoiceSession,
+  stopPreviewVoiceSession,
+} from "./previewVoiceSession";
 
 /** A session record as stored by the adapter (the persisted shape). */
 export interface SessionStoreRecord {
@@ -211,6 +217,19 @@ export function handleSessionCall(op: string, payload: unknown, adapter: Session
       return null;
     case SessionBridgeOp.OPEN_MICROPHONE_SETTINGS:
       return null;
+    case SessionBridgeOp.VOICE_SESSION_START:
+      return startPreviewVoiceSession();
+    case SessionBridgeOp.VOICE_SESSION_STOP:
+      stopPreviewVoiceSession();
+      return null;
+    case SessionBridgeOp.VOICE_SESSION_SET_MUTED:
+      setPreviewVoiceMuted(booleanField(payload, "muted"));
+      return null;
+    case SessionBridgeOp.VOICE_SESSION_SET_ASSISTANT_SPEAKING:
+      return null;
+    case SessionBridgeOp.VOICE_SESSION_COMMIT_UTTERANCE:
+      commitPreviewVoiceUtterance(makePreviewDictationWavBase64());
+      return null;
     case SessionBridgeOp.EXTRACT_DOCUMENT_TEXT:
       // The browser preview has no macOS document readers; it answers with a
       // short sample so the chip and the inline prompt can be inspected.
@@ -218,4 +237,11 @@ export function handleSessionCall(op: string, payload: unknown, adapter: Session
     default:
       throw new SessionBridgeError(`host does not know op "${op}"`);
   }
+}
+
+function booleanField(payload: unknown, key: string): boolean {
+  if (typeof payload !== "object" || payload === null) {
+    return false;
+  }
+  return (payload as Record<string, unknown>)[key] === true;
 }

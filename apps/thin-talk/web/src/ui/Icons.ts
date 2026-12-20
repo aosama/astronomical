@@ -103,3 +103,29 @@ export function createPinIcon(): SVGSVGElement {
     { tag: "path", attrs: { d: "M9.8 2.2l4 4-1.4 1.4-1.1-.3-2.4 2.4.5 2.1-1.2 1.2-2.2-2.2-3.2 3.2-.8-.8 3.2-3.2L3 7.8l1.2-1.2 2.1.5 2.4-2.4-.3-1.1z", fill: "currentColor" } },
   ]);
 }
+
+/** Multi-bar waveform glyph distinguishing live Voice Mode from single-clip Dictation. */
+export function createVoiceWaveformIcon(): SVGSVGElement {
+  return createSvgIcon("0 0 24 24", [
+    strokePath("M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4", "2", false),
+  ]);
+}
+
+export function createMicMutedIcon(): SVGSVGElement {
+  return createSvgIcon("0 0 24 24", [
+    { tag: "rect", attrs: { x: "9", y: "3", width: "6", height: "11", rx: "3", fill: "none", stroke: "currentColor", "stroke-width": "1.8" } },
+    strokePath("M5.5 11a6.5 6.5 0 0 0 10.6 5M12 17.5V21M8.5 21h7M4 4l16 16", "1.8"),
+  ]);
+}
+
+export function createSendNowIcon(): SVGSVGElement {
+  return createSvgIcon("0 0 16 16", [
+    strokePath("M3 13L13 3M13 3H6M13 3v7", "1.7"),
+  ]);
+}
+
+export function createEndVoiceIcon(): SVGSVGElement {
+  return createSvgIcon("0 0 16 16", [
+    { tag: "rect", attrs: { x: "3.5", y: "3.5", width: "9", height: "9", rx: "2", fill: "currentColor" } },
+  ]);
+}

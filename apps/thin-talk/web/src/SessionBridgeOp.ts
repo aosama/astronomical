@@ -57,6 +57,16 @@ export enum SessionBridgeOp {
   CANCEL_DICTATION = "cancelDictation",
   /** Opens macOS System Settings directly at Privacy & Security -> Microphone. */
   OPEN_MICROPHONE_SETTINGS = "openMicrophoneSettings",
+  /** Starts continuous hands-free Speech-to-Speech voice capture with AEC & VAD. */
+  VOICE_SESSION_START = "voiceSessionStart",
+  /** Stops continuous Speech-to-Speech voice capture. */
+  VOICE_SESSION_STOP = "voiceSessionStop",
+  /** Toggles microphone mute on the active voice session. */
+  VOICE_SESSION_SET_MUTED = "voiceSessionSetMuted",
+  /** Informs native VAD whether assistant TTS audio is currently playing (for barge-in). */
+  VOICE_SESSION_SET_ASSISTANT_SPEAKING = "voiceSessionSetAssistantSpeaking",
+  /** Immediately flushes the in-progress utterance (`Send now`) without waiting for silence. */
+  VOICE_SESSION_COMMIT_UTTERANCE = "voiceSessionCommitUtterance",
   /** Turns the bytes of an attached PDF, Word, RTF or OpenDocument file into
    * plain text with macOS's own document readers. */
   EXTRACT_DOCUMENT_TEXT = "extractDocumentText",

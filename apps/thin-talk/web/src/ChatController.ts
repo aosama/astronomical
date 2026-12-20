@@ -29,9 +29,11 @@ import {
   sanitizeTemperature,
 } from "./ConversationTuning";
 import type { ConversationTuning } from "./ConversationTuning";
-import { persistPendingAttachments } from "./MessageAttachment";
 import type { MessageAttachment, PendingComposerAttachment } from "./MessageAttachment";
+import { persistAndSendPendingAttachments } from "./ChatAttachmentSend";
 import { ChatSessionActions } from "./ChatSessionActions";
+import { VoiceTurnHookState } from "./speech/VoiceTurnGuidance";
+import type { VoiceTurnCallbacks } from "./speech/VoiceTurnGuidance";
 
 /** Extra time before a stall is reported once tools finish: the next model
  * request may first reload the chat model, which an image tool swaps out, and
@@ -77,6 +79,8 @@ export class ChatController {
   private conversationTuning: ConversationTuning = { ...DEFAULT_CONVERSATION_TUNING };
   /** Tool calls of the current turn that have started and not yet finished. */
   private readonly runningToolCallIDs = new Set<string>();
+  /** Turn-scoped voice stream callbacks; never armed by typed sends. */
+  private readonly voiceTurnHook = new VoiceTurnHookState();
 
   /** `imageModelSelection` is shared with the image tool: choosing here is what
    * the next picture is drawn with, and the tool's fresh list of installed
@@ -230,50 +234,53 @@ export class ChatController {
     return true;
   }
 
+  /** Sends a spoken Voice Mode turn with turn-scoped guidance and live
+   * assistant text callbacks. Typed `send()` turns never inherit these hooks. */
+  public sendVoiceTurn(spokenText: string, callbacks: VoiceTurnCallbacks): boolean {
+    const trimmed = spokenText.trim();
+    if (
+      this.isPersistingAttachments ||
+      this.isStreaming ||
+      trimmed.length === 0 ||
+      !this.catalog.selectedModelID ||
+      this.loadPhase !== "ready"
+    ) {
+      return false;
+    }
+    this.voiceTurnHook.armForNextTurn(callbacks);
+    this.sendPersistedUserTurn(trimmed, []);
+    return true;
+  }
+
   private async persistAndSendWithAttachments(
     trimmed: string,
     pendingAttachments: readonly PendingComposerAttachment[],
     onAccepted?: () => void,
   ): Promise<void> {
-    const targetSessionID = this.store.activeSessionID();
-    const targetGeneration = this.sessionGeneration;
-    const requiresVision = pendingAttachments.some((attachment) => attachment.kind === "image");
-    this.isPersistingAttachments = true;
-    this.publish();
-    try {
-      const persistedAttachments = await persistPendingAttachments(pendingAttachments, this.bridge, targetSessionID ?? "");
-      const stillTargetsSameConversation =
-        this.sessionGeneration === targetGeneration &&
-        this.store.activeSessionID() === targetSessionID &&
-        !this.isStreaming &&
-        this.catalog.selectedModelID !== null &&
-        (!requiresVision || this.catalog.selectedModel()?.supportsVision === true) &&
-        this.loadPhase === "ready";
-      if (!stillTargetsSameConversation) {
-        const orphanedImageNames = persistedAttachments.flatMap((attachment) =>
-          attachment.kind === "image" && attachment.storedImageName !== null ? [attachment.storedImageName] : [],
-        );
-        if (orphanedImageNames.length > 0) {
-          void this.bridge.deleteGeneratedImages(orphanedImageNames).catch(() => undefined);
-        }
-        return;
-      }
-      this.isPersistingAttachments = false;
-      onAccepted?.();
-      this.sendPersistedUserTurn(trimmed, persistedAttachments);
-    } catch (error) {
-      if (this.sessionGeneration === targetGeneration) {
-        this.failure = new ChatFailure(
-          ChatFailureKind.UNKNOWN,
-          error instanceof Error ? error.message : "Could not save attachment.",
-        );
-      }
-    } finally {
-      if (this.isPersistingAttachments) {
-        this.isPersistingAttachments = false;
-      }
-      this.publish();
-    }
+    await persistAndSendPendingAttachments(
+      {
+        bridge: this.bridge,
+        activeSessionID: () => this.store.activeSessionID(),
+        currentGeneration: () => this.sessionGeneration,
+        canAcceptPersistedSend: (requiresVision) => this.canAcceptPersistedAttachmentSend(requiresVision),
+        setPersisting: (persisting) => { this.isPersistingAttachments = persisting; },
+        setFailure: (failure) => { this.failure = failure; },
+        sendPersistedTurn: (text, attachments) => this.sendPersistedUserTurn(text, attachments),
+        publish: () => this.publish(),
+      },
+      trimmed,
+      pendingAttachments,
+      onAccepted,
+    );
+  }
+
+  private canAcceptPersistedAttachmentSend(requiresVision: boolean): boolean {
+    return (
+      !this.isStreaming &&
+      this.catalog.selectedModelID !== null &&
+      (!requiresVision || this.catalog.selectedModel()?.supportsVision === true) &&
+      this.loadPhase === "ready"
+    );
   }
 
   private sendPersistedUserTurn(trimmed: string, attachments: MessageAttachment[]): void {
@@ -354,54 +361,34 @@ export class ChatController {
     return true;
   }
 
-  public async refreshImageModels(): Promise<void> {
-    await this.catalog.refreshImageModels();
-  }
+  public async refreshImageModels(): Promise<void> { await this.catalog.refreshImageModels(); }
 
   // MARK: - Preferences
 
-  public selectModel(modelID: string): void {
-    this.catalog.selectModel(modelID);
-  }
+  public selectModel(modelID: string): void { this.catalog.selectModel(modelID); }
 
   public async chooseModelFromHost(modelID: string): Promise<void> {
     if (!this.catalog.models.some((model) => model.id === modelID)) {
       await this.refreshChatModels();
     }
-    if (!this.catalog.models.some((model) => model.id === modelID)) {
-      return;
+    if (this.catalog.models.some((model) => model.id === modelID)) {
+      this.catalog.selectModel(modelID);
     }
-    this.catalog.selectModel(modelID);
   }
 
-  public selectImageModel(imageModelID: string): void {
-    this.catalog.selectImageModel(imageModelID);
-  }
+  public selectImageModel(imageModelID: string): void { this.catalog.selectImageModel(imageModelID); }
 
   /** Turns tool use on or off for future turns. */
   public setToolsEnabled(toolsEnabled: boolean): void {
-    if (this.preferencesStore.setToolsEnabled(toolsEnabled)) {
-      this.publish();
-    }
+    if (this.preferencesStore.setToolsEnabled(toolsEnabled)) this.publish();
   }
 
   // MARK: - Sessions
 
-  public async newChat(): Promise<void> {
-    await this.sessionActions.newChat();
-  }
-
-  public async openSession(id: string): Promise<void> {
-    await this.sessionActions.openSession(id);
-  }
-
-  public setSidebarWidth(widthPixels: number | null): void {
-    if (this.preferencesStore.setSidebarWidth(widthPixels)) this.publish();
-  }
-
-  public setDocumentPaneWidth(widthPixels: number | null): void {
-    if (this.preferencesStore.setDocumentPaneWidth(widthPixels)) this.publish();
-  }
+  public async newChat(): Promise<void> { await this.sessionActions.newChat(); }
+  public async openSession(id: string): Promise<void> { await this.sessionActions.openSession(id); }
+  public setSidebarWidth(widthPixels: number | null): void { if (this.preferencesStore.setSidebarWidth(widthPixels)) this.publish(); }
+  public setDocumentPaneWidth(widthPixels: number | null): void { if (this.preferencesStore.setDocumentPaneWidth(widthPixels)) this.publish(); }
 
   public saveDocuments(documents: readonly CanvasDocument[], immediate: boolean): void {
     this.store.stageDocuments(documents);
@@ -455,28 +442,19 @@ export class ChatController {
 
   /** Renames one conversation. A blank or unchanged title keeps the old one,
    * so an accidental Enter on an emptied field never leaves a nameless chat. */
-  public async renameSession(id: string, requestedTitle: string): Promise<void> {
-    await this.sessionActions.renameSession(id, requestedTitle);
-  }
+  public async renameSession(id: string, requestedTitle: string): Promise<void> { await this.sessionActions.renameSession(id, requestedTitle); }
 
   public sessionSummary(id: string): { pinned: boolean; archived: boolean } | null {
     const found = this.store.listSessions().find((session) => session.id === id);
     return found ? { pinned: found.pinned, archived: found.archived } : null;
   }
 
-  public async setSessionPinned(id: string, pinned: boolean): Promise<void> {
-    await this.sessionActions.setSessionPinned(id, pinned);
-  }
-
-  public async setSessionArchived(id: string, archived: boolean): Promise<void> {
-    await this.sessionActions.setSessionArchived(id, archived);
-  }
+  public async setSessionPinned(id: string, pinned: boolean): Promise<void> { await this.sessionActions.setSessionPinned(id, pinned); }
+  public async setSessionArchived(id: string, archived: boolean): Promise<void> { await this.sessionActions.setSessionArchived(id, archived); }
 
   /** Deletes one conversation; deleting the open one also clears the screen
    * and starts a fresh conversation, so later turns save to a new file. */
-  public async deleteSession(id: string): Promise<void> {
-    await this.sessionActions.deleteSession(id);
-  }
+  public async deleteSession(id: string): Promise<void> { await this.sessionActions.deleteSession(id); }
 
   private surfacePersistenceFailure(fallbackMessage: string, error: unknown): void {
     if (this.failure !== null) {
@@ -541,6 +519,7 @@ export class ChatController {
     streamAbort: AbortController,
     modelID: string,
   ): Promise<void> {
+    const activeVoiceTurn = this.voiceTurnHook.activatePending();
     try {
       const activeModel = this.catalog.selectedModel();
       await this.streamer.streamChat({
@@ -555,7 +534,11 @@ export class ChatController {
         temperature: this.conversationTuning.temperature,
         globalInstructions: this.preferencesStore.current.customInstructions,
         conversationInstructions: this.conversationTuning.customInstructions,
-        onText: (delta) => this.ingestDelta(delta, (text) => this.log.applyTextDelta(text)),
+        turnInstructions: activeVoiceTurn?.turnInstructions,
+        onText: (delta) => {
+          this.ingestDelta(delta, (text) => this.log.applyTextDelta(text));
+          this.voiceTurnHook.forwardAssistantText(delta);
+        },
         onReasoning: (delta) => this.ingestDelta(delta, (text) => this.log.applyReasoningDelta(text)),
         onToolStep: (toolStep) => this.ingestToolStep(toolStep),
         onQueuedMessageAnswered: (queuedMessageID) => this.ingestQueuedMessageAnswer(queuedMessageID),
@@ -587,6 +570,7 @@ export class ChatController {
       this.log.assistantMessageID = null;
       this.activeStreamAbort = null;
       this.activeStreamPromise = null;
+      this.voiceTurnHook.settleActive(turnEndedNormally);
       this.continueWithQueuedMessages(turnEndedNormally);
       this.autosave();
       void this.store
@@ -603,6 +587,7 @@ export class ChatController {
    * finished and a new one opens under that message. */
   private ingestQueuedMessageAnswer(queuedMessageID: string): void {
     this.watchdog.activity();
+    this.voiceTurnHook.settleActive(true);
     // The runner only reports ids it was handed for messages still queued,
     // so this always opens a new answer.
     this.log.beginAnsweringQueuedTurn(queuedMessageID);

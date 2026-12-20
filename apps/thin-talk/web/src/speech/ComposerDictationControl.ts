@@ -27,7 +27,7 @@ export interface ComposerDictationDependencies {
   ) => () => void;
   readonly openModelsPage: () => void;
   readonly openMicrophoneSettings?: () => void;
-  readonly onBeforeRecord?: () => void;
+  readonly onBeforeRecord?: () => void | Promise<void>;
   readonly now?: () => number;
 }
 
@@ -132,9 +132,17 @@ export class ComposerDictationControl {
     const attemptID = ++this.recordingAttemptID;
     this.cancelDeferredDownload();
     this.clearNotice();
-    this.dependencies.onBeforeRecord?.();
     this.phase = "starting";
     this.renderButton();
+    // Only await when the callback returns a promise so synchronous callers
+    // preserve immediate mic acquisition without an extra microtask delay.
+    const beforeRecordPromise = this.dependencies.onBeforeRecord?.();
+    if (beforeRecordPromise !== undefined) {
+      await beforeRecordPromise.catch(() => undefined);
+      if (this.isDisposed || this.phase !== "starting" || this.recordingAttemptID !== attemptID) {
+        return;
+      }
+    }
 
     let startOutcome: DictationStartResult;
     try {

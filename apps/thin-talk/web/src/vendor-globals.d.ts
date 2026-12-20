@@ -1,9 +1,9 @@
 /**
  * Ambient declarations for the surfaces this page touches that no npm package
  * types: the vendored KaTeX and mermaid globals, the WKWebView message-handler
- * bridge, the host-injected config, and the session-call resolver the Swift
- * host invokes, and the export feature the separately loaded export script
- * registers.
+ * bridge, the host-injected config, the session-call resolver and live voice
+ * event hook the Swift host invokes, and the export feature the separately
+ * loaded export script registers.
  */
 import type { ExportFeature } from "./export/ExportEnvironment";
 
@@ -73,6 +73,12 @@ declare global {
     katex?: KatexGlobal;
     mermaid?: MermaidGlobal;
     __thintalkBridge?: ThintalkBridgeGlobal;
+    /** Push channel invoked by Swift (`CanvasCoordinator.pushVoiceEventToWeb`)
+     * to deliver live VAD/audio events to `SessionBridge`. */
+    __thintalkVoiceEvents?: (event: unknown) => void;
+    /** Preview-only test hook registered by `previewVoiceSession.ts` to inject
+     * synthetic voice events while running under `dev-server.mjs`. */
+    __thintalkPreviewEmitVoiceEvent?: (event: unknown) => void;
     __thintalkConfig?: ThintalkConfigGlobal;
     __thintalk?: ThintalkTestEntry;
     __thintalkCommands?: ThintalkCommandEntry;
