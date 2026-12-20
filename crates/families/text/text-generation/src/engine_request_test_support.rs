@@ -58,6 +58,8 @@ pub fn test_engine_request<RequestExtension>(
         outgrown_attention_slab_reclaim: Default::default(),
         generation_preparation_announced: false,
         structured_generation: None,
+        turn_checkpoints: Default::default(),
+        pinned_prefix_token_offsets: Vec::new(),
         engine_extension,
     }
 }

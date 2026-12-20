@@ -17,6 +17,9 @@ use crate::{AstroSsdPromptCacheBlockKey, AstroSsdPromptCacheModelContract};
 /// receives this one coherent view instead of repeating the same long
 /// parameter list of contract reference, prompt slice, policy switches, and
 /// injected existence checks.
+pub(super) type CandidatePartialTailTokenCountsFn<'lookup> =
+    &'lookup dyn Fn(Option<[u8; 32]>, u32, usize) -> Vec<usize>;
+
 pub(super) struct AstroSsdPromptCachePrefixLookupInputs<
     'lookup,
     KvBlockExists,
@@ -30,6 +33,8 @@ pub(super) struct AstroSsdPromptCachePrefixLookupInputs<
     pub(super) block_causal_inputs: Option<&'lookup [AstroSsdPromptCacheBlockCausalInput]>,
     pub(super) allow_exact_block_boundary_restore: bool,
     pub(super) probe_partial_tail_blocks: bool,
+    pub(super) candidate_partial_tail_token_counts:
+        Option<CandidatePartialTailTokenCountsFn<'lookup>>,
     pub(super) astro_ssd_prompt_cache_kv_block_exists: KvBlockExists,
     pub(super) astro_ssd_prompt_cache_recurrent_snapshot_exists: RecurrentSnapshotExists,
 }
@@ -58,6 +63,93 @@ pub(super) fn complete_and_maximum_restorable_block_counts(
     (complete_prompt_block_count, maximum_restorable_block_count)
 }
 
+/// Probes a root partial tail block (slot 0, no parent) when no complete
+/// block matched, returning the restored lookup result if one hits.
+pub(super) fn probe_root_partial_tail_lookup_result<KvBlockExists, RecurrentSnapshotExists>(
+    lookup_inputs: &AstroSsdPromptCachePrefixLookupInputs<
+        '_,
+        KvBlockExists,
+        RecurrentSnapshotExists,
+    >,
+    mut lookup_diagnostics: AstroSsdPromptCacheLookupDiagnostics,
+) -> Result<AstroSsdPromptCachePrefixLookupResult, AstroSsdPromptCacheLookupDiagnostics>
+where
+    KvBlockExists: Fn(&[u8; 32]) -> bool,
+    RecurrentSnapshotExists: Fn(&[u8; 32]) -> bool,
+{
+    if !lookup_inputs.probe_partial_tail_blocks {
+        return Err(lookup_diagnostics);
+    }
+    let Some(restored_partial_tail_block_key) =
+        probe_tail_with_lookup_inputs(lookup_inputs, &[], false)
+    else {
+        return Err(lookup_diagnostics);
+    };
+    let restored_token_count = restored_partial_tail_block_key.token_count();
+    lookup_diagnostics.record_restored_partial_tail_block_token_count(restored_token_count);
+    Ok(AstroSsdPromptCachePrefixLookupResult {
+        restored_token_count,
+        remaining_tokens: lookup_inputs.prompt_tokens[restored_token_count..].to_vec(),
+        last_restored_astro_ssd_prompt_cache_block_key: None,
+        restored_partial_tail_block_key: Some(restored_partial_tail_block_key),
+        lookup_diagnostics,
+    })
+}
+
+fn probe_tail_with_lookup_inputs<KvBlockExists, RecurrentSnapshotExists>(
+    lookup_inputs: &AstroSsdPromptCachePrefixLookupInputs<
+        '_,
+        KvBlockExists,
+        RecurrentSnapshotExists,
+    >,
+    matched_astro_ssd_prompt_cache_block_keys: &[AstroSsdPromptCacheBlockKey],
+    newest_snapshot_is_chain_tip: bool,
+) -> Option<AstroSsdPromptCacheBlockKey>
+where
+    KvBlockExists: Fn(&[u8; 32]) -> bool,
+    RecurrentSnapshotExists: Fn(&[u8; 32]) -> bool,
+{
+    let block_token_count = lookup_inputs
+        .astro_ssd_prompt_cache_model_contract
+        .block_token_count();
+    let tail_start_tokens = matched_astro_ssd_prompt_cache_block_keys.len() * block_token_count;
+    let remaining_tokens = lookup_inputs
+        .prompt_tokens
+        .len()
+        .checked_sub(tail_start_tokens)?;
+    let retained_suffix = usize::from(!lookup_inputs.allow_exact_block_boundary_restore);
+    let max_tail_tokens = remaining_tokens
+        .saturating_sub(retained_suffix)
+        .min(block_token_count.saturating_sub(1));
+    if max_tail_tokens == 0 {
+        return None;
+    }
+    let parent_block_hash = matched_astro_ssd_prompt_cache_block_keys
+        .last()
+        .map(AstroSsdPromptCacheBlockKey::block_hash);
+    let tail_block_index = u32::try_from(matched_astro_ssd_prompt_cache_block_keys.len()).ok()?;
+    let indexed_candidates =
+        lookup_inputs
+            .candidate_partial_tail_token_counts
+            .map(|candidate_lookup| {
+                candidate_lookup(parent_block_hash, tail_block_index, max_tail_tokens)
+            });
+    if indexed_candidates.as_ref().is_some_and(Vec::is_empty) {
+        return None;
+    }
+    partial_tail_probe::probe_restorable_partial_tail_block_with_candidates(
+        lookup_inputs.astro_ssd_prompt_cache_model_contract,
+        lookup_inputs.prompt_tokens,
+        matched_astro_ssd_prompt_cache_block_keys,
+        newest_snapshot_is_chain_tip,
+        lookup_inputs.allow_exact_block_boundary_restore,
+        lookup_inputs.block_causal_inputs,
+        indexed_candidates.as_deref(),
+        &lookup_inputs.astro_ssd_prompt_cache_kv_block_exists,
+        &lookup_inputs.astro_ssd_prompt_cache_recurrent_snapshot_exists,
+    )
+}
+
 /// Produces the lookup outcome for a prompt too short for one restorable
 /// block: a root partial tail when the probe finds one, otherwise a plain
 /// astro SSD prompt cache miss.
@@ -67,45 +159,21 @@ pub(super) fn prompt_too_short_lookup_result<KvBlockExists, RecurrentSnapshotExi
         KvBlockExists,
         RecurrentSnapshotExists,
     >,
-    mut lookup_diagnostics: AstroSsdPromptCacheLookupDiagnostics,
+    lookup_diagnostics: AstroSsdPromptCacheLookupDiagnostics,
 ) -> AstroSsdPromptCachePrefixLookupResult
 where
     KvBlockExists: Fn(&[u8; 32]) -> bool,
     RecurrentSnapshotExists: Fn(&[u8; 32]) -> bool,
 {
-    let astro_ssd_prompt_cache_model_contract = lookup_inputs.astro_ssd_prompt_cache_model_contract;
-    let prompt_tokens = lookup_inputs.prompt_tokens;
-    let block_causal_inputs = lookup_inputs.block_causal_inputs;
-    let allow_exact_block_boundary_restore = lookup_inputs.allow_exact_block_boundary_restore;
-    let probe_partial_tail_blocks = lookup_inputs.probe_partial_tail_blocks;
-    if probe_partial_tail_blocks
-        && let Some(restored_partial_tail_block_key) =
-            partial_tail_probe::probe_restorable_partial_tail_block(
-                astro_ssd_prompt_cache_model_contract,
-                prompt_tokens,
-                &[],
-                false,
-                allow_exact_block_boundary_restore,
-                block_causal_inputs,
-                &lookup_inputs.astro_ssd_prompt_cache_kv_block_exists,
-                &lookup_inputs.astro_ssd_prompt_cache_recurrent_snapshot_exists,
-            )
-    {
-        // A prompt shorter than one complete block can still reuse a root
-        // tail published by a previous turn with the same short prefix.
-        let restored_token_count = restored_partial_tail_block_key.token_count();
-        lookup_diagnostics.record_restored_partial_tail_block_token_count(restored_token_count);
-        return AstroSsdPromptCachePrefixLookupResult {
-            restored_token_count,
-            remaining_tokens: prompt_tokens[restored_token_count..].to_vec(),
-            last_restored_astro_ssd_prompt_cache_block_key: None,
-            restored_partial_tail_block_key: Some(restored_partial_tail_block_key),
-            lookup_diagnostics,
-        };
+    match probe_root_partial_tail_lookup_result(lookup_inputs, lookup_diagnostics) {
+        Ok(root_tail_result) => root_tail_result,
+        Err(mut miss_diagnostics) => {
+            miss_diagnostics.record_miss_reason(
+                AstroSsdPromptCacheMissReason::PromptTooShortForAstroSsdPromptCache,
+            );
+            astro_ssd_prompt_cache_miss_lookup_result(lookup_inputs.prompt_tokens, miss_diagnostics)
+        }
     }
-    lookup_diagnostics
-        .record_miss_reason(AstroSsdPromptCacheMissReason::PromptTooShortForAstroSsdPromptCache);
-    astro_ssd_prompt_cache_miss_lookup_result(prompt_tokens, lookup_diagnostics)
 }
 
 /// Walks the complete prompt blocks in chain order and returns every block
@@ -271,15 +339,10 @@ where
     // turn published that suffix as a tail, restore it on top of the
     // complete-block chain so only the suffix not restored from the `astro_ssd_prompt_cache` is prefilled.
     let restored_partial_tail_block_key = if lookup_inputs.probe_partial_tail_blocks {
-        partial_tail_probe::probe_restorable_partial_tail_block(
-            astro_ssd_prompt_cache_model_contract,
-            prompt_tokens,
+        probe_tail_with_lookup_inputs(
+            lookup_inputs,
             matched_astro_ssd_prompt_cache_block_keys,
             recurrent_snapshot_block_index + 1 == matched_astro_ssd_prompt_cache_block_keys.len(),
-            lookup_inputs.allow_exact_block_boundary_restore,
-            lookup_inputs.block_causal_inputs,
-            &lookup_inputs.astro_ssd_prompt_cache_kv_block_exists,
-            &lookup_inputs.astro_ssd_prompt_cache_recurrent_snapshot_exists,
         )
     } else {
         None

@@ -142,6 +142,7 @@ async fn stream_answer(
             is_thinking_budget_effort_fallback: false,
             reasoning_effort: None,
             preserve_thinking: true,
+            pinned_prefix_breakpoints: Vec::new(),
         },
         schema_json,
     };

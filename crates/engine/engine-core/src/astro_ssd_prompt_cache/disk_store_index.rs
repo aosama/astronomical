@@ -15,6 +15,12 @@ pub struct TrackedAstroSsdPromptCacheFile {
     pub file_size_bytes: u64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct IndexedPartialTail {
+    block_hash: [u8; 32],
+    token_count: usize,
+}
+
 #[derive(Clone, Debug)]
 pub struct TrackedAstroSsdPromptCacheBlock {
     // One entry represents the directory as a topology unit. State files remain
@@ -23,6 +29,10 @@ pub struct TrackedAstroSsdPromptCacheBlock {
     pub block_directory_path: PathBuf,
     pub block_index: u32,
     pub parent_block_hash: Option<[u8; 32]>,
+    pub token_count: u32,
+    pub is_partial_tail: bool,
+    pub lineage_anchor_digest: Option<[u8; 16]>,
+    pub is_pinned: bool,
     pub sequence_state_file: Option<TrackedAstroSsdPromptCacheFile>,
     pub boundary_state_file: Option<TrackedAstroSsdPromptCacheFile>,
 }
@@ -30,6 +40,7 @@ pub struct TrackedAstroSsdPromptCacheBlock {
 #[derive(Default)]
 pub struct AstroSsdPromptCacheDiskStoreIndex {
     blocks: HashMap<[u8; 32], TrackedAstroSsdPromptCacheBlock>,
+    partial_tails_by_parent: HashMap<(Option<[u8; 32]>, u32), Vec<IndexedPartialTail>>,
     visual_embeddings: HashMap<[u8; 32], TrackedAstroSsdPromptCacheFile>,
 }
 
@@ -61,7 +72,52 @@ impl AstroSsdPromptCacheDiskStoreIndex {
         block_hash: [u8; 32],
         tracked_block: TrackedAstroSsdPromptCacheBlock,
     ) {
+        if let Some(previous_block) = self.blocks.remove(&block_hash) {
+            remove_partial_tail_index_entry(
+                &mut self.partial_tails_by_parent,
+                block_hash,
+                &previous_block,
+            );
+        }
+        insert_partial_tail_index_entry(
+            &mut self.partial_tails_by_parent,
+            block_hash,
+            &tracked_block,
+        );
         self.blocks.insert(block_hash, tracked_block);
+    }
+
+    pub fn set_block_pinned(&mut self, block_hash: &[u8; 32], is_pinned: bool) {
+        if let Some(tracked_block) = self.blocks.get_mut(block_hash) {
+            tracked_block.is_pinned = is_pinned;
+        }
+    }
+
+    /// Returns distinct indexed partial-tail token counts `<= max_tail_tokens`
+    /// under `(parent_block_hash, block_index)`, ordered longest-first.
+    #[must_use]
+    pub fn candidate_partial_tail_token_counts(
+        &self,
+        parent_block_hash: Option<[u8; 32]>,
+        block_index: u32,
+        max_tail_tokens: usize,
+    ) -> Vec<usize> {
+        let Some(indexed_tails) = self
+            .partial_tails_by_parent
+            .get(&(parent_block_hash, block_index))
+        else {
+            return Vec::new();
+        };
+        let mut distinct_token_counts = Vec::with_capacity(indexed_tails.len());
+        for indexed_tail in indexed_tails {
+            if indexed_tail.token_count == 0 || indexed_tail.token_count > max_tail_tokens {
+                continue;
+            }
+            if distinct_token_counts.last() != Some(&indexed_tail.token_count) {
+                distinct_token_counts.push(indexed_tail.token_count);
+            }
+        }
+        distinct_token_counts
     }
 
     pub fn tracked_blocks(&self) -> Vec<([u8; 32], TrackedAstroSsdPromptCacheBlock)> {
@@ -75,7 +131,13 @@ impl AstroSsdPromptCacheDiskStoreIndex {
         &mut self,
         block_hash: &[u8; 32],
     ) -> Option<TrackedAstroSsdPromptCacheBlock> {
-        self.blocks.remove(block_hash)
+        let removed_block = self.blocks.remove(block_hash)?;
+        remove_partial_tail_index_entry(
+            &mut self.partial_tails_by_parent,
+            *block_hash,
+            &removed_block,
+        );
+        Some(removed_block)
     }
 
     pub fn protected_ancestry_directory_paths(
@@ -194,9 +256,90 @@ impl AstroSsdPromptCacheDiskStoreIndex {
     pub(super) fn remove_blocks_by_directory_paths(&mut self, removed_directory_paths: &[PathBuf]) {
         // Remove complete topology entries only for subtree-directory eviction;
         // deleting one retained state file uses `remove_files_by_path` instead.
-        self.blocks.retain(|_, tracked_block| {
-            !removed_directory_paths.contains(&tracked_block.block_directory_path)
-        });
+        struct RemovedBlockEntry {
+            block_hash: [u8; 32],
+            parent_block_hash: Option<[u8; 32]>,
+            block_index: u32,
+            is_partial_tail: bool,
+        }
+        let removed_block_entries: Vec<RemovedBlockEntry> = self
+            .blocks
+            .iter()
+            .filter(|(_, tracked_block)| {
+                removed_directory_paths.contains(&tracked_block.block_directory_path)
+            })
+            .map(|(block_hash, tracked_block)| RemovedBlockEntry {
+                block_hash: *block_hash,
+                parent_block_hash: tracked_block.parent_block_hash,
+                block_index: tracked_block.block_index,
+                is_partial_tail: tracked_block.is_partial_tail,
+            })
+            .collect();
+        for removed_entry in removed_block_entries {
+            self.blocks.remove(&removed_entry.block_hash);
+            if removed_entry.is_partial_tail {
+                remove_partial_tail_key(
+                    &mut self.partial_tails_by_parent,
+                    removed_entry.parent_block_hash,
+                    removed_entry.block_index,
+                    removed_entry.block_hash,
+                );
+            }
+        }
+    }
+}
+
+fn insert_partial_tail_index_entry(
+    partial_tails_by_parent: &mut HashMap<(Option<[u8; 32]>, u32), Vec<IndexedPartialTail>>,
+    block_hash: [u8; 32],
+    tracked_block: &TrackedAstroSsdPromptCacheBlock,
+) {
+    if !tracked_block.is_partial_tail {
+        return;
+    }
+    let parent_slot = (tracked_block.parent_block_hash, tracked_block.block_index);
+    let indexed_tails = partial_tails_by_parent.entry(parent_slot).or_default();
+    indexed_tails.push(IndexedPartialTail {
+        block_hash,
+        token_count: tracked_block.token_count as usize,
+    });
+    indexed_tails.sort_by(|left_tail, right_tail| {
+        right_tail
+            .token_count
+            .cmp(&left_tail.token_count)
+            .then_with(|| left_tail.block_hash.cmp(&right_tail.block_hash))
+    });
+}
+
+fn remove_partial_tail_index_entry(
+    partial_tails_by_parent: &mut HashMap<(Option<[u8; 32]>, u32), Vec<IndexedPartialTail>>,
+    block_hash: [u8; 32],
+    tracked_block: &TrackedAstroSsdPromptCacheBlock,
+) {
+    if !tracked_block.is_partial_tail {
+        return;
+    }
+    remove_partial_tail_key(
+        partial_tails_by_parent,
+        tracked_block.parent_block_hash,
+        tracked_block.block_index,
+        block_hash,
+    );
+}
+
+fn remove_partial_tail_key(
+    partial_tails_by_parent: &mut HashMap<(Option<[u8; 32]>, u32), Vec<IndexedPartialTail>>,
+    parent_block_hash: Option<[u8; 32]>,
+    block_index: u32,
+    block_hash: [u8; 32],
+) {
+    let parent_slot = (parent_block_hash, block_index);
+    let Some(indexed_tails) = partial_tails_by_parent.get_mut(&parent_slot) else {
+        return;
+    };
+    indexed_tails.retain(|indexed_tail| indexed_tail.block_hash != block_hash);
+    if indexed_tails.is_empty() {
+        partial_tails_by_parent.remove(&parent_slot);
     }
 }
 

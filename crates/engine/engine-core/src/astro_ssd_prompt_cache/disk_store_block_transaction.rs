@@ -24,68 +24,49 @@ use super::block_manifest::{
 use super::disk_store::AstroSsdPromptCacheDiskStore;
 use super::disk_store_error::AstroSsdPromptCacheDiskStoreError;
 use super::disk_store_file::{
-    AstroSsdPromptCacheFileKind, StagedAstroSsdPromptCacheStateFile, read_file_size_bytes,
+    StagedAstroSsdPromptCacheStateFile, read_file_size_bytes,
     remove_astro_ssd_prompt_cache_owned_directory_or_confirm_absent,
-    remove_astro_ssd_prompt_cache_owned_file_or_confirm_absent,
     save_direct_safetensors_file_with_name, synchronize_directory,
 };
 use super::disk_store_index::{TrackedAstroSsdPromptCacheBlock, TrackedAstroSsdPromptCacheFile};
 use super::host_state_tensor::AstroSsdPromptCacheHostTensors;
-use super::retention_policy;
+
+/// Borrowed inputs shared across one block publication transaction.
+pub(super) struct BlockPublicationPayload<'a> {
+    pub(super) block_key: &'a AstroSsdPromptCacheBlockKey,
+    pub(super) parent_block_key: Option<&'a AstroSsdPromptCacheBlockKey>,
+    pub(super) sequence_state_tensors: &'a AstroSsdPromptCacheHostTensors,
+    pub(super) boundary_state_tensors: &'a AstroSsdPromptCacheHostTensors,
+    pub(super) is_pinned: bool,
+}
 
 impl AstroSsdPromptCacheDiskStore {
     pub(super) fn publish_new_block_transaction(
         &self,
-        block_key: &AstroSsdPromptCacheBlockKey,
-        parent_block_key: Option<&AstroSsdPromptCacheBlockKey>,
-        sequence_state_tensors: &AstroSsdPromptCacheHostTensors,
-        boundary_state_tensors: &AstroSsdPromptCacheHostTensors,
+        payload: BlockPublicationPayload<'_>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<(), AstroSsdPromptCacheDiskStoreError> {
         // The final name is deterministic, but staging must be unique so a
         // crashed writer cannot be mistaken for a committed block on restart.
-        let block_directory_name = lowercase_hex::encode_lowercase_hex(&block_key.block_hash());
+        let block_directory_name =
+            lowercase_hex::encode_lowercase_hex(&payload.block_key.block_hash());
         let final_block_directory = self.blocks_directory.join(&block_directory_name);
         let staging_block_directory =
             unique_staging_block_directory(&self.blocks_directory, &block_directory_name);
 
         let staged_files = self.stage_and_admit_block(
-            block_key,
-            parent_block_key,
-            sequence_state_tensors,
-            boundary_state_tensors,
+            &payload,
             performance_attribution,
             &staging_block_directory,
             &final_block_directory,
         )?;
-        // Quota projection may subtract this boundary because it becomes
-        // redundant after commit. The file is not physically removed until the
-        // child rename and parent-directory synchronization have succeeded.
-        let parent_boundary_reclaim = self
-            .parent_boundary_reclaim_after_commit(parent_block_key, staged_files.total_size_bytes);
         self.commit_and_publish_block(
-            block_key,
-            parent_block_key,
+            &payload,
             &staging_block_directory,
             &final_block_directory,
             staged_files,
             performance_attribution,
         )?;
-        if let Some(parent_boundary_reclaim) = parent_boundary_reclaim {
-            performance_attribution.measure_operation(
-                PerformanceOperation::AstroSsdPromptCacheRetentionCleanup,
-                |_performance_attribution| {
-                    remove_astro_ssd_prompt_cache_owned_file_or_confirm_absent(
-                        &parent_boundary_reclaim.file_path,
-                    )?;
-                    synchronize_directory(&parent_boundary_reclaim.block_directory_path)
-                },
-            )?;
-            self.lock_tracked_files().remove_file(
-                AstroSsdPromptCacheFileKind::BoundaryStateSnapshot,
-                &parent_boundary_reclaim.block_hash,
-            );
-        }
         self.refresh_global_astro_ssd_prompt_cache_accounting()?;
         Ok(())
     }
@@ -98,23 +79,16 @@ impl AstroSsdPromptCacheDiskStore {
     /// process-local publication lock cannot race itself, so presence means
     /// the disk topology changed outside this transaction). Every failure
     /// removes the staging directory before propagating.
-    #[allow(clippy::too_many_arguments)]
     fn stage_and_admit_block(
         &self,
-        block_key: &AstroSsdPromptCacheBlockKey,
-        parent_block_key: Option<&AstroSsdPromptCacheBlockKey>,
-        sequence_state_tensors: &AstroSsdPromptCacheHostTensors,
-        boundary_state_tensors: &AstroSsdPromptCacheHostTensors,
+        payload: &BlockPublicationPayload<'_>,
         performance_attribution: &mut PerformanceAttribution,
         staging_block_directory: &Path,
         final_block_directory: &Path,
     ) -> Result<StagedBlockFiles, AstroSsdPromptCacheDiskStoreError> {
         create_staging_directory(staging_block_directory)?;
         let staged_files = match self.stage_complete_block(
-            block_key,
-            parent_block_key,
-            sequence_state_tensors,
-            boundary_state_tensors,
+            payload,
             performance_attribution,
             staging_block_directory,
         ) {
@@ -134,22 +108,19 @@ impl AstroSsdPromptCacheDiskStore {
             .map_err(|sync_error| {
                 cleanup_staging_after_error(staging_block_directory, sync_error)
             })?;
-        let parent_boundary_reclaim = self
-            .parent_boundary_reclaim_after_commit(parent_block_key, staged_files.total_size_bytes);
         let mut protected_block_directory_paths =
-            self.protected_ancestry_for_commit(parent_block_key);
+            self.protected_ancestry_for_commit(payload.parent_block_key);
         protected_block_directory_paths.push(final_block_directory.to_path_buf());
         performance_attribution
             .measure_operation(
                 PerformanceOperation::AstroSsdPromptCacheGlobalQuotaEviction,
                 |_performance_attribution| {
+                    // Boundary thinning now happens in Tier 2 of global quota
+                    // eviction with geometric spacing, avoiding eager parent
+                    // unlink right after child rename.
                     self.enforce_global_astro_ssd_prompt_cache_quota_for_commit(
                         staged_files.total_size_bytes,
-                        parent_boundary_reclaim
-                            .as_ref()
-                            .map_or(0, |parent_boundary_reclaim| {
-                                parent_boundary_reclaim.file_size_bytes
-                            }),
+                        0,
                         &protected_block_directory_paths,
                         Some(staging_block_directory),
                     )
@@ -164,7 +135,7 @@ impl AstroSsdPromptCacheDiskStore {
             )?;
             return Err(
                 AstroSsdPromptCacheDiskStoreError::ExistingBlockTopologyMismatch {
-                    block_hash: block_key.block_hash(),
+                    block_hash: payload.block_key.block_hash(),
                 },
             );
         }
@@ -176,11 +147,9 @@ impl AstroSsdPromptCacheDiskStore {
     /// the blocks-directory synchronization, then index publication — which
     /// strictly follows durable filesystem publication so a lookup can never
     /// observe an indexed staging transaction.
-    #[allow(clippy::too_many_arguments)]
     fn commit_and_publish_block(
         &self,
-        block_key: &AstroSsdPromptCacheBlockKey,
-        parent_block_key: Option<&AstroSsdPromptCacheBlockKey>,
+        payload: &BlockPublicationPayload<'_>,
         staging_block_directory: &Path,
         final_block_directory: &Path,
         staged_files: StagedBlockFiles,
@@ -207,24 +176,22 @@ impl AstroSsdPromptCacheDiskStore {
             |_performance_attribution| synchronize_directory(&self.blocks_directory),
         )?;
         self.track_committed_block(
-            block_key,
-            parent_block_key,
+            payload.block_key,
+            payload.parent_block_key,
+            payload.is_pinned,
             final_block_directory,
             staged_files,
         );
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn stage_complete_block(
         &self,
-        block_key: &AstroSsdPromptCacheBlockKey,
-        parent_block_key: Option<&AstroSsdPromptCacheBlockKey>,
-        sequence_state_tensors: &AstroSsdPromptCacheHostTensors,
-        boundary_state_tensors: &AstroSsdPromptCacheHostTensors,
+        payload: &BlockPublicationPayload<'_>,
         performance_attribution: &mut PerformanceAttribution,
         staging_block_directory: &Path,
     ) -> Result<StagedBlockFiles, AstroSsdPromptCacheDiskStoreError> {
+        let block_token_count = payload.block_key.token_count();
         // State-kind presence comes from the immutable model contract. Empty
         // placeholder files are forbidden because they would make a block look
         // complete while carrying no restorable model state.
@@ -232,15 +199,15 @@ impl AstroSsdPromptCacheDiskStore {
             let staged_sequence_state = save_direct_safetensors_file_with_name(
                 staging_block_directory,
                 SEQUENCE_STATE_FILE_NAME,
-                sequence_state_tensors,
-                block_key.token_count(),
+                payload.sequence_state_tensors,
+                block_token_count,
                 &self.model_contract,
                 performance_attribution,
             )?;
             validate_staged_file_size(
                 &staged_sequence_state,
                 self.model_contract
-                    .sequence_state_file_bytes_for_block_token_count(block_key.token_count())?,
+                    .sequence_state_file_bytes_for_block_token_count(block_token_count)?,
             )?;
             Some(staged_sequence_state)
         } else {
@@ -250,22 +217,27 @@ impl AstroSsdPromptCacheDiskStore {
             let staged_boundary_state = save_direct_safetensors_file_with_name(
                 staging_block_directory,
                 BOUNDARY_STATE_FILE_NAME,
-                boundary_state_tensors,
-                block_key.token_count(),
+                payload.boundary_state_tensors,
+                block_token_count,
                 &self.model_contract,
                 performance_attribution,
             )?;
             validate_staged_file_size(
                 &staged_boundary_state,
                 self.model_contract
-                    .boundary_state_file_bytes_for_block_token_count(block_key.token_count())?,
+                    .boundary_state_file_bytes_for_block_token_count(block_token_count)?,
             )?;
             Some(staged_boundary_state)
         } else {
             None
         };
-        AstroSsdPromptCacheBlockManifest::new(block_key, parent_block_key, &self.model_contract)
-            .write_to_staging_directory(staging_block_directory)?;
+        AstroSsdPromptCacheBlockManifest::new_with_pin(
+            payload.block_key,
+            payload.parent_block_key,
+            &self.model_contract,
+            payload.is_pinned,
+        )
+        .write_to_staging_directory(staging_block_directory)?;
         let manifest_file_size_bytes =
             read_file_size_bytes(&staging_block_directory.join(BLOCK_MANIFEST_FILE_NAME))?;
         if manifest_file_size_bytes > self.model_contract.maximum_block_manifest_file_bytes() {
@@ -308,6 +280,7 @@ impl AstroSsdPromptCacheDiskStore {
         &self,
         block_key: &AstroSsdPromptCacheBlockKey,
         parent_block_key: Option<&AstroSsdPromptCacheBlockKey>,
+        is_pinned: bool,
         final_block_directory: &Path,
         staged_files: StagedBlockFiles,
     ) {
@@ -317,6 +290,10 @@ impl AstroSsdPromptCacheDiskStore {
                 block_directory_path: final_block_directory.to_path_buf(),
                 block_index: block_key.block_index(),
                 parent_block_hash: parent_block_key.map(AstroSsdPromptCacheBlockKey::block_hash),
+                token_count: u32::try_from(block_key.token_count()).unwrap_or(u32::MAX),
+                is_partial_tail: block_key.is_partial_tail(),
+                lineage_anchor_digest: Some(block_key.lineage_anchor_digest()),
+                is_pinned,
                 sequence_state_file: staged_files.sequence_state_file.map(|staged_file| {
                     TrackedAstroSsdPromptCacheFile {
                         file_path: final_block_directory.join(SEQUENCE_STATE_FILE_NAME),
@@ -342,47 +319,12 @@ impl AstroSsdPromptCacheDiskStore {
                 .protected_ancestry_directory_paths(parent_block_key.block_hash())
         })
     }
-
-    fn parent_boundary_reclaim_after_commit(
-        &self,
-        parent_block_key: Option<&AstroSsdPromptCacheBlockKey>,
-        child_size_bytes: u64,
-    ) -> Option<ParentBoundaryReclaim> {
-        if !self.model_contract.has_sequence_state() || !self.model_contract.has_boundary_state() {
-            return None;
-        }
-        let parent_block_key = parent_block_key?;
-        if retention_policy::astro_ssd_prompt_cache_boundary_is_common_prefix_checkpoint(
-            parent_block_key.block_index(),
-            self.model_contract.common_prefix_checkpoint_stride_blocks(),
-        ) || self.total_size_bytes().saturating_add(child_size_bytes)
-            <= self.global_astro_ssd_prompt_cache_maximum_size_bytes
-        {
-            return None;
-        }
-        let tracked_files = self.lock_tracked_files();
-        let parent_block = tracked_files.block(&parent_block_key.block_hash())?;
-        let parent_boundary_file = parent_block.boundary_state_file.as_ref()?;
-        Some(ParentBoundaryReclaim {
-            block_hash: parent_block_key.block_hash(),
-            block_directory_path: parent_block.block_directory_path.clone(),
-            file_path: parent_boundary_file.file_path.clone(),
-            file_size_bytes: parent_boundary_file.file_size_bytes,
-        })
-    }
 }
 
 struct StagedBlockFiles {
     sequence_state_file: Option<StagedAstroSsdPromptCacheStateFile>,
     boundary_state_file: Option<StagedAstroSsdPromptCacheStateFile>,
     total_size_bytes: u64,
-}
-
-struct ParentBoundaryReclaim {
-    block_hash: [u8; 32],
-    block_directory_path: PathBuf,
-    file_path: PathBuf,
-    file_size_bytes: u64,
 }
 
 pub(super) fn create_staging_directory(

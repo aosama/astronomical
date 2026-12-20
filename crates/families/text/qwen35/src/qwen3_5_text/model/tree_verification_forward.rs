@@ -304,9 +304,12 @@ pub(super) fn build_target_token_choice_arrays(
     retain_raw_logits_for_constraints: bool,
 ) -> Result<EvaluatedTargetTokenChoices, TextExecutionError> {
     if retain_raw_logits_for_constraints {
-        return Ok(EvaluatedTargetTokenChoices::RawLogits {
-            per_row_logits: per_row_logits.retain()?,
-        });
+        let per_row_logits = if per_row_logits.dtype() == MlxDtype::Float32 {
+            per_row_logits.retain()?
+        } else {
+            runtime.astype(per_row_logits, MlxDtype::Float32)?
+        };
+        return Ok(EvaluatedTargetTokenChoices::RawLogits { per_row_logits });
     }
     match target_token_choice {
         VerificationTokenChoice::HighestLogit => {

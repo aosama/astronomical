@@ -69,37 +69,31 @@ pub(super) fn attend_block_to_context(
         configuration.attention_head_count,
         block_position,
     )?;
-    let (context_keys, context_values, block_keys, block_values) = project_key_value_heads(
+    let attended_rows = update_attended_key_value_rows(
         &head_shaper,
         layer,
+        context_state,
         &new_context_rows,
         block_rows,
         context_position,
     )?;
-    let attended_rows = context_state.attended_rows(
-        runtime,
-        (&context_keys, &context_values),
-        (&block_keys, &block_values),
-    )?;
-    let mask = memoized_additive_mask(
-        runtime,
-        mask_memo,
-        AttentionMaskKey {
-            kept_row_count: attended_rows.kept_row_count,
-            block_row_count,
-            sliding_window: context_state.retained_row_limit().map(|limit| limit + 1),
-            block_is_causal,
-            trained_block_row_count: configuration.block_size,
-            dtype: queries.dtype(),
-        },
-    )?;
+    let mask_key = AttentionMaskKey {
+        kept_row_count: attended_rows.kept_row_count,
+        block_row_count,
+        sliding_window: context_state.retained_row_limit().map(|limit| limit + 1),
+        block_is_causal,
+        trained_block_row_count: configuration.block_size,
+        dtype: queries.dtype(),
+    };
     let scale = (configuration.head_dimension as f32).powf(-0.5);
-    let attended = runtime.masked_scaled_dot_product_attention(
+    let attended = attend_with_minimal_mask(
+        runtime,
         &queries,
         &attended_rows.keys,
         &attended_rows.values,
         scale,
-        &mask,
+        mask_key,
+        mask_memo,
     )?;
     project_attended_heads(runtime, layer, configuration, &attended, block_row_count)
 }
@@ -138,25 +132,32 @@ fn project_attended_heads(
     layer.output_projection.forward(runtime, &merged_heads)
 }
 
-/// Projects both context and block K/V heads in one fused matmul + one norm +
-/// one RoPE when `key_value_projection` is fused (block rows immediately follow
-/// `new_context_rows` at `context_position + new_context_rows.shape()[1]`),
-/// falling back to separate projections on unfused test fixtures.
-fn project_key_value_heads(
+/// Projects context and block K/V heads and updates `context_state` in a single
+/// slab write when `key_value_projection` is fused, avoiding 4 split slices and
+/// a redundant pair of full-slab `SliceUpdate` copies per layer.
+fn update_attended_key_value_rows(
     head_shaper: &HeadShaper<'_>,
     layer: &DrafterLayerWeights,
+    context_state: &mut DrafterLayerContextState,
     new_context_rows: &MlxArray,
     block_rows: &MlxArray,
     context_position: i32,
-) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), MlxRuntimeError> {
+) -> Result<super::drafter_context_state::AttendedRows, MlxRuntimeError> {
     if let Some(key_value_projection) = layer.key_value_projection.as_ref() {
-        return project_fused_key_value_heads(
+        let context_count = new_context_rows.shape()[1];
+        let (combined_keys, combined_values) = project_fused_combined_key_value_heads(
             head_shaper,
             key_value_projection,
             &layer.key_head_normalization,
             new_context_rows,
             block_rows,
             context_position,
+        )?;
+        return context_state.attended_rows_from_combined(
+            head_shaper.runtime,
+            &combined_keys,
+            &combined_values,
+            context_count,
         );
     }
     let block_position = context_position + new_context_rows.shape()[1];
@@ -177,17 +178,21 @@ fn project_key_value_heads(
         context_position,
     )?;
     let context_values = head_shaper.value_heads(&layer.value_projection, new_context_rows)?;
-    Ok((context_keys, context_values, block_keys, block_values))
+    context_state.attended_rows(
+        head_shaper.runtime,
+        (&context_keys, &context_values),
+        (&block_keys, &block_values),
+    )
 }
 
-fn project_fused_key_value_heads(
+fn project_fused_combined_key_value_heads(
     head_shaper: &HeadShaper<'_>,
     key_value_projection: &DrafterLinear,
     key_head_normalization: &MlxArray,
     new_context_rows: &MlxArray,
     block_rows: &MlxArray,
     context_position: i32,
-) -> Result<(MlxArray, MlxArray, MlxArray, MlxArray), MlxRuntimeError> {
+) -> Result<(MlxArray, MlxArray), MlxRuntimeError> {
     let runtime = head_shaper.runtime;
     let configuration = head_shaper.configuration;
     let context_count = new_context_rows.shape()[1];
@@ -220,21 +225,34 @@ fn project_fused_key_value_heads(
         context_position,
     )?;
     let head_values = shape_value_heads(runtime, configuration, &raw_values, total_count)?;
-    let (context_keys, block_keys) = split_context_and_block_heads(
-        runtime,
-        configuration,
-        &rotated_keys,
-        context_count,
-        total_count,
-    )?;
-    let (context_values, block_values) = split_context_and_block_heads(
-        runtime,
-        configuration,
-        &head_values,
-        context_count,
-        total_count,
-    )?;
-    Ok((context_keys, context_values, block_keys, block_values))
+    Ok((rotated_keys, head_values))
+}
+
+/// Uses MLX's mask-free unmasked or causal SDPA fast paths whenever every
+/// context row falls inside the sliding window and the block fits within the
+/// trained block size, skipping all 16 mask-construction ops and mask loads.
+fn attend_with_minimal_mask(
+    runtime: &MlxRuntime,
+    queries: &MlxArray,
+    keys: &MlxArray,
+    values: &MlxArray,
+    scale: f32,
+    key: AttentionMaskKey,
+    mask_memo: &mut RoundAttentionMaskMemo,
+) -> Result<MlxArray, MlxRuntimeError> {
+    let all_context_within_window = key
+        .sliding_window
+        .is_none_or(|window| key.kept_row_count + key.block_row_count <= window);
+    let no_trained_boundary_clip = key.block_row_count <= key.trained_block_row_count;
+    if all_context_within_window && no_trained_boundary_clip {
+        return if key.block_is_causal {
+            Ok(runtime.causal_scaled_dot_product_attention(queries, keys, values, scale)?)
+        } else {
+            Ok(runtime.scaled_dot_product_attention(queries, keys, values, scale)?)
+        };
+    }
+    let mask = memoized_additive_mask(runtime, mask_memo, key)?;
+    Ok(runtime.masked_scaled_dot_product_attention(queries, keys, values, scale, &mask)?)
 }
 
 fn normalize_and_rotate_keys(
@@ -283,30 +301,6 @@ fn shape_value_heads(
         ],
     )?;
     Ok(runtime.transpose_axes(&reshaped, &[0, 2, 1, 3])?)
-}
-
-fn split_context_and_block_heads(
-    runtime: &MlxRuntime,
-    configuration: &DFlashDrafterConfiguration,
-    head_tensor: &MlxArray,
-    context_count: i32,
-    total_count: i32,
-) -> Result<(MlxArray, MlxArray), MlxRuntimeError> {
-    let heads = configuration.key_value_head_count;
-    let head_dimension = configuration.head_dimension;
-    let context_part = runtime.slice(
-        head_tensor,
-        &[0, 0, 0, 0],
-        &[1, heads, context_count, head_dimension],
-        &[1, 1, 1, 1],
-    )?;
-    let block_part = runtime.slice(
-        head_tensor,
-        &[0, 0, context_count, 0],
-        &[1, heads, total_count, head_dimension],
-        &[1, 1, 1, 1],
-    )?;
-    Ok((context_part, block_part))
 }
 
 fn memoized_additive_mask(

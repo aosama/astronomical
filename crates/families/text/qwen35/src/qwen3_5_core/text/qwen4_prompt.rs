@@ -8,7 +8,10 @@
 
 use std::collections::HashMap;
 
-use ipc_protocol::{ChatAssistantToolCall, ChatMessage, ChatToolDefinition, ReasoningEffort};
+use ipc_protocol::{
+    ChatAssistantToolCall, ChatMessage, ChatPinnedPrefixBreakpoint, ChatToolDefinition,
+    ReasoningEffort,
+};
 use serde_json::Value;
 
 use super::prompt::{Qwen3_5PromptError, render_parameter_value, render_tool_definition};
@@ -47,6 +50,14 @@ pub struct Qwen4PromptSegment {
     pub allow_special: bool,
 }
 
+/// Segment-encoded Qwen4 prompt plus segment-count indices corresponding to
+/// caller-requested pinned prefix breakpoints.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Qwen4PromptWithBreakpoints {
+    pub segments: Vec<Qwen4PromptSegment>,
+    pub segment_end_breakpoints: Vec<usize>,
+}
+
 /// Native Qwen4 segment-based chat encoder (`encoding_qwen4.py`).
 #[derive(Debug)]
 pub struct Qwen4PromptEncoder;
@@ -70,6 +81,7 @@ impl Qwen4PromptEncoder {
 
     /// Encodes chat history, tools, images, and generation prefix into ordered
     /// `(text, allow_special)` segments.
+    #[cfg(test)]
     pub fn encode_segments(
         messages: &[ChatMessage],
         tools: &[ChatToolDefinition],
@@ -78,55 +90,81 @@ impl Qwen4PromptEncoder {
         preserve_thinking: bool,
         image_token_counts_per_user_message: &[Vec<usize>],
     ) -> Result<Vec<Qwen4PromptSegment>, Qwen3_5PromptError> {
+        Self::encode_segments_with_breakpoints(
+            messages,
+            tools,
+            enable_thinking,
+            requested_effort,
+            preserve_thinking,
+            image_token_counts_per_user_message,
+            &[],
+        )
+        .map(|encoded| encoded.segments)
+    }
+
+    /// Encodes chat history into ordered segments and records the exact segment
+    /// counts where requested `pinned_prefix_breakpoints` end so tokenization
+    /// resolves token offsets with zero extra BPE passes.
+    pub fn encode_segments_with_breakpoints(
+        messages: &[ChatMessage],
+        tools: &[ChatToolDefinition],
+        enable_thinking: bool,
+        requested_effort: Option<ReasoningEffort>,
+        preserve_thinking: bool,
+        image_token_counts_per_user_message: &[Vec<usize>],
+        pinned_prefix_breakpoints: &[ChatPinnedPrefixBreakpoint],
+    ) -> Result<Qwen4PromptWithBreakpoints, Qwen3_5PromptError> {
         if messages.is_empty() {
             return Err(Qwen3_5PromptError::MissingMessages);
         }
         let effective_effort = Self::resolve_reasoning_effort(enable_thinking, requested_effort);
-        let ordered_messages = reorder_tool_results(messages);
+        let ordered_messages = reorder_tool_results_with_source_indices(messages);
         let last_user_message_index = ordered_messages
             .iter()
-            .rposition(|message| matches!(message, ChatMessage::User { .. }));
+            .rposition(|(_, message)| matches!(message, ChatMessage::User { .. }));
+        let pin_tools_preamble =
+            pinned_prefix_breakpoints.contains(&ChatPinnedPrefixBreakpoint::ToolsPreamble);
+        let has_leading_system = matches!(
+            ordered_messages.first(),
+            Some((_, ChatMessage::System { .. }))
+        );
         let mut segments = Vec::new();
+        let mut segment_end_breakpoints = Vec::new();
         append_effort_and_tools_system_turn(&mut segments, effective_effort, tools)?;
+        if pin_tools_preamble && !has_leading_system {
+            segment_end_breakpoints.push(segments.len());
+        }
         let mut user_message_image_index = 0_usize;
-        for (message_index, message) in ordered_messages.iter().enumerate() {
-            match message {
-                ChatMessage::System { content } => {
-                    append_system_turn(&mut segments, content);
-                }
-                ChatMessage::User { content, .. } => {
-                    let image_token_counts = image_token_counts_per_user_message
-                        .get(user_message_image_index)
-                        .map(Vec::as_slice)
-                        .unwrap_or(&[]);
-                    user_message_image_index += 1;
-                    append_user_turn(&mut segments, content, image_token_counts);
-                }
-                ChatMessage::Assistant {
-                    content,
-                    reasoning_content,
-                    tool_calls,
-                } => {
-                    let rendered_reasoning = effective_assistant_reasoning(
-                        reasoning_content.as_deref(),
-                        preserve_thinking,
-                        message_index,
-                        last_user_message_index,
-                    );
-                    append_assistant_turn(
-                        &mut segments,
-                        content.as_deref().unwrap_or_default(),
-                        rendered_reasoning,
-                        tool_calls,
-                    )?;
-                }
-                ChatMessage::Tool { content, .. } => {
-                    append_tool_turn(&mut segments, content);
-                }
+        for (ordered_index, (source_index, message)) in ordered_messages.iter().enumerate() {
+            append_qwen4_message_turn(
+                &mut segments,
+                message,
+                image_token_counts_per_user_message,
+                &mut user_message_image_index,
+                preserve_thinking,
+                ordered_index,
+                last_user_message_index,
+            )?;
+            let is_leading_system_breakpoint =
+                pin_tools_preamble && has_leading_system && ordered_index == 0;
+            let is_message_breakpoint = pinned_prefix_breakpoints.iter().any(|breakpoint| {
+                matches!(
+                    breakpoint,
+                    ChatPinnedPrefixBreakpoint::MessageEnd { message_index }
+                        if usize::from(*message_index) == *source_index
+                )
+            });
+            if is_leading_system_breakpoint || is_message_breakpoint {
+                segment_end_breakpoints.push(segments.len());
             }
         }
         append_generation_prefix(&mut segments, effective_effort);
-        Ok(segments)
+        segment_end_breakpoints.sort_unstable();
+        segment_end_breakpoints.dedup();
+        Ok(Qwen4PromptWithBreakpoints {
+            segments,
+            segment_end_breakpoints,
+        })
     }
 
     /// Renders server-generated tool-call feedback as a native Qwen4 `tool`
@@ -144,6 +182,52 @@ impl Qwen4PromptEncoder {
         append_generation_prefix(&mut segments, effective_effort);
         segments
     }
+}
+
+fn append_qwen4_message_turn(
+    segments: &mut Vec<Qwen4PromptSegment>,
+    message: &ChatMessage,
+    image_token_counts_per_user_message: &[Vec<usize>],
+    user_message_image_index: &mut usize,
+    preserve_thinking: bool,
+    ordered_index: usize,
+    last_user_message_index: Option<usize>,
+) -> Result<(), Qwen3_5PromptError> {
+    match message {
+        ChatMessage::System { content } => {
+            append_system_turn(segments, content);
+        }
+        ChatMessage::User { content, .. } => {
+            let image_token_counts = image_token_counts_per_user_message
+                .get(*user_message_image_index)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            *user_message_image_index += 1;
+            append_user_turn(segments, content, image_token_counts);
+        }
+        ChatMessage::Assistant {
+            content,
+            reasoning_content,
+            tool_calls,
+        } => {
+            let rendered_reasoning = effective_assistant_reasoning(
+                reasoning_content.as_deref(),
+                preserve_thinking,
+                ordered_index,
+                last_user_message_index,
+            );
+            append_assistant_turn(
+                segments,
+                content.as_deref().unwrap_or_default(),
+                rendered_reasoning,
+                tool_calls,
+            )?;
+        }
+        ChatMessage::Tool { content, .. } => {
+            append_tool_turn(segments, content);
+        }
+    }
+    Ok(())
 }
 
 /// Resolves historical assistant reasoning per `encoding_qwen4.py`:
@@ -300,9 +384,11 @@ fn append_generation_prefix(
 }
 
 /// Reorders each consecutive run of `tool` messages to match the preceding
-/// assistant turn's `tool_calls` order by `tool_call_id`. Leaves any run with
-/// an unmatched call ID in its original order (mirroring `encoding_qwen4.py`).
-fn reorder_tool_results(messages: &[ChatMessage]) -> Vec<&ChatMessage> {
+/// assistant turn's `tool_calls` order by `tool_call_id`, retaining each
+/// message's original index in `messages` so breakpoint hints stay aligned.
+fn reorder_tool_results_with_source_indices(
+    messages: &[ChatMessage],
+) -> Vec<(usize, &ChatMessage)> {
     let mut ordered_messages = Vec::with_capacity(messages.len());
     let mut call_position_by_id: HashMap<&str, usize> = HashMap::new();
     let mut message_index = 0_usize;
@@ -315,7 +401,7 @@ fn reorder_tool_results(messages: &[ChatMessage]) -> Vec<&ChatMessage> {
                         .entry(tool_call.id.as_str())
                         .or_insert(position);
                 }
-                ordered_messages.push(&messages[message_index]);
+                ordered_messages.push((message_index, &messages[message_index]));
                 message_index += 1;
             }
             ChatMessage::Tool { .. } => {
@@ -327,12 +413,13 @@ fn reorder_tool_results(messages: &[ChatMessage]) -> Vec<&ChatMessage> {
                 }
                 append_reordered_tool_run(
                     &mut ordered_messages,
+                    run_start,
                     &messages[run_start..message_index],
                     &call_position_by_id,
                 );
             }
             other_message => {
-                ordered_messages.push(other_message);
+                ordered_messages.push((message_index, other_message));
                 message_index += 1;
             }
         }
@@ -341,7 +428,8 @@ fn reorder_tool_results(messages: &[ChatMessage]) -> Vec<&ChatMessage> {
 }
 
 fn append_reordered_tool_run<'messages>(
-    ordered_messages: &mut Vec<&'messages ChatMessage>,
+    ordered_messages: &mut Vec<(usize, &'messages ChatMessage)>,
+    run_start: usize,
     tool_run: &'messages [ChatMessage],
     call_position_by_id: &HashMap<&str, usize>,
 ) {
@@ -351,16 +439,26 @@ fn append_reordered_tool_run<'messages>(
             return;
         };
         let Some(&call_position) = call_position_by_id.get(tool_call_id.as_str()) else {
-            ordered_messages.extend(tool_run.iter());
+            ordered_messages.extend(
+                tool_run
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, message)| (run_start + offset, message)),
+            );
             return;
         };
-        keyed_messages.push((call_position, original_offset, tool_message));
+        keyed_messages.push((
+            call_position,
+            original_offset,
+            run_start + original_offset,
+            tool_message,
+        ));
     }
-    keyed_messages.sort_unstable_by_key(|(call_position, original_offset, _)| {
+    keyed_messages.sort_unstable_by_key(|(call_position, original_offset, _, _)| {
         (*call_position, *original_offset)
     });
-    for (_, _, tool_message) in keyed_messages {
-        ordered_messages.push(tool_message);
+    for (_, _, source_index, tool_message) in keyed_messages {
+        ordered_messages.push((source_index, tool_message));
     }
 }
 

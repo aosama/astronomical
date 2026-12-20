@@ -64,17 +64,10 @@ fn should_not_budget_more_nodes_than_the_drafter_block_can_propose() {
 }
 
 #[test]
-fn should_change_only_budget_and_linear_branching_for_a_mixture_of_experts_target() {
+fn should_select_linear_causal_chain_profile_for_a_mixture_of_experts_target() {
     let options = draft_tree_options_for_target(shape(1, 6, 8));
-    let default_options = DraftTreeOptions::default();
+    assert_eq!(options, DraftTreeOptions::linear_causal_chain(7));
     assert_eq!(options.node_budget, 7);
     assert_eq!(options.children_per_node, 1);
-    assert_eq!(
-        DraftTreeOptions {
-            node_budget: default_options.node_budget,
-            children_per_node: default_options.children_per_node,
-            ..options
-        },
-        default_options
-    );
+    assert!(options.is_linear_chain());
 }

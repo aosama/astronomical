@@ -62,8 +62,16 @@ macro_rules! text_shared_inference_execution_methods {
             &mut self,
             model_id: Option<String>,
         ) -> Result<Option<::ipc_protocol::WorkerEvent>, $crate::generation_loop::inference_execution_bridge::contract_types::InferenceEngineError> {
-            $crate::generation_loop::execution_core::TextExecutionCoreOwner::execution_core(self)
-                .clear_astro_ssd_prompt_cache(model_id.as_deref())
+            let execution_core =
+                $crate::generation_loop::execution_core::TextExecutionCoreOwner::execution_core_mut(self);
+            let cleared_event = execution_core.clear_astro_ssd_prompt_cache(model_id.as_deref())?;
+            if let Some(model) = execution_core.model.as_ref()
+                && execution_core.retained_live_turn_session.is_none()
+            {
+                let _ = $crate::model::TextServingModel::runtime(model)
+                    .synchronize_gpu_stream_and_clear_mlx_buffer_cache();
+            }
+            Ok(cleared_event)
         }
 
         fn collect_mlx_memory_telemetry(

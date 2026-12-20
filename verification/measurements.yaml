@@ -345,3 +345,10 @@ measurements:
     test: "direct_mlx"
     filter: "should_profile_one_dflash2_drafter_pass_kernel_by_kernel"
     case_budget_seconds: 180
+  - name: multi-turn-agent-prefix-latency
+    description: "Multi-turn agent prefix reuse latency across 5,000-token strip-thinking, 7,950-to-8,300 block-crossing, and 3,200-token pinned Q&A under resident and constrained streaming limits, with mlx-performance-profiler verdict (#3094). Needs --configuration."
+    test: "performance_measurement"
+    filter: "should_measure_multi_turn_agent_prefix_latency"
+    features: ["direct-mlx", "performance-measurement"]
+    case_budget_seconds: 900
+    builds_workspace_binaries: false

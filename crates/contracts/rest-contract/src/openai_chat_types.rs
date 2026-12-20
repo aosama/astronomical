@@ -2,6 +2,7 @@ use crate::json_nesting_depth::json_nesting_depth;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::cache_control::has_ephemeral_cache_control;
 use crate::image_input;
 use crate::{
     DecodedImageInput, MAX_TOOL_SCHEMA_NESTING_DEPTH, OpenAiChatCompletionValidationError,
@@ -17,9 +18,17 @@ use crate::{
 #[serde(tag = "role", rename_all = "lowercase")]
 pub enum OpenAiChatMessage {
     /// An initial system instruction.
-    System { content: OpenAiMessageContent },
+    System {
+        content: OpenAiMessageContent,
+        #[serde(default)]
+        cache_control: Option<Value>,
+    },
     /// A user message.
-    User { content: OpenAiMessageContent },
+    User {
+        content: OpenAiMessageContent,
+        #[serde(default)]
+        cache_control: Option<Value>,
+    },
     /// A prior assistant response, possibly containing tool calls.
     Assistant {
         #[serde(default)]
@@ -33,21 +42,57 @@ pub enum OpenAiChatMessage {
         /// history is preserved.
         #[serde(default)]
         refusal: Option<String>,
+        #[serde(default)]
+        cache_control: Option<Value>,
     },
     /// A result returned by one prior assistant tool call.
     Tool {
         content: OpenAiMessageContent,
         tool_call_id: String,
+        #[serde(default)]
+        cache_control: Option<Value>,
     },
 }
 
 impl OpenAiChatMessage {
+    /// Returns whether this message or any content part requests an ephemeral
+    /// prefix breakpoint.
+    pub(crate) fn has_ephemeral_cache_control(&self) -> bool {
+        match self {
+            Self::System {
+                content,
+                cache_control,
+            }
+            | Self::User {
+                content,
+                cache_control,
+            }
+            | Self::Tool {
+                content,
+                cache_control,
+                ..
+            } => {
+                has_ephemeral_cache_control(cache_control) || content.has_ephemeral_cache_control()
+            }
+            Self::Assistant {
+                content,
+                cache_control,
+                ..
+            } => {
+                has_ephemeral_cache_control(cache_control)
+                    || content
+                        .as_ref()
+                        .is_some_and(OpenAiMessageContent::has_ephemeral_cache_control)
+            }
+        }
+    }
+
     /// Counts the image parts this message carries.
     ///
     /// Multipart user messages and tool results carry image parts; the count
     /// feeds the request-level portable image-count budget.
     pub(crate) fn image_url_part_count(&self) -> usize {
-        let (Self::User { content } | Self::Tool { content, .. }) = self else {
+        let (Self::User { content, .. } | Self::Tool { content, .. }) = self else {
             return 0;
         };
         match content {
@@ -61,12 +106,13 @@ impl OpenAiChatMessage {
 
     pub(crate) fn validate(&self) -> Result<(), OpenAiChatCompletionValidationError> {
         match self {
-            Self::System { content } | Self::User { content } => content.validate(),
+            Self::System { content, .. } | Self::User { content, .. } => content.validate(),
             Self::Assistant {
                 content,
                 reasoning_content,
                 tool_calls,
                 refusal,
+                ..
             } => {
                 if content.is_none()
                     && reasoning_content.is_none()
@@ -86,6 +132,7 @@ impl OpenAiChatMessage {
             Self::Tool {
                 content,
                 tool_call_id,
+                ..
             } => {
                 validate_non_empty_string("tool_call_id", tool_call_id)?;
                 content.validate()
@@ -98,10 +145,10 @@ impl OpenAiChatMessage {
     ) -> Result<OpenAiChatMessageParts, OpenAiChatCompletionValidationError> {
         self.validate()?;
         match self {
-            Self::System { content } => Ok(OpenAiChatMessageParts::System {
+            Self::System { content, .. } => Ok(OpenAiChatMessageParts::System {
                 content: content.into_text()?,
             }),
-            Self::User { content } => {
+            Self::User { content, .. } => {
                 let (text_content, images) = content.into_text_and_images()?;
                 Ok(OpenAiChatMessageParts::User {
                     content: text_content,
@@ -113,6 +160,7 @@ impl OpenAiChatMessage {
                 reasoning_content,
                 tool_calls,
                 refusal,
+                ..
             } => Ok(OpenAiChatMessageParts::Assistant {
                 // A replayed upstream refusal with no visible content becomes the message
                 // content so the harness keeps the full conversation fidelity (#772).
@@ -129,6 +177,7 @@ impl OpenAiChatMessage {
             Self::Tool {
                 content,
                 tool_call_id,
+                ..
             } => {
                 let (text_content, images) = content.into_text_and_images()?;
                 Ok(OpenAiChatMessageParts::Tool {
@@ -187,6 +236,15 @@ pub enum OpenAiMessageContent {
 }
 
 impl OpenAiMessageContent {
+    fn has_ephemeral_cache_control(&self) -> bool {
+        match self {
+            Self::Text(_) => false,
+            Self::Parts(content_parts) => content_parts
+                .iter()
+                .any(OpenAiContentPart::has_ephemeral_cache_control),
+        }
+    }
+
     fn validate(&self) -> Result<(), OpenAiChatCompletionValidationError> {
         match self {
             Self::Text(_content) => Ok(()),
@@ -209,9 +267,9 @@ impl OpenAiMessageContent {
                 String::new(),
                 |mut combined_content, content_part| {
                     match content_part {
-                        OpenAiContentPart::Text { text } => combined_content.push_str(&text),
+                        OpenAiContentPart::Text { text, .. } => combined_content.push_str(&text),
                         // A replayed refusal fragment is assistant text for history fidelity.
-                        OpenAiContentPart::Refusal { refusal } => {
+                        OpenAiContentPart::Refusal { refusal, .. } => {
                             combined_content.push_str(&refusal)
                         }
                         _ => {}
@@ -235,9 +293,11 @@ impl OpenAiMessageContent {
                 let mut decoded_images = Vec::new();
                 for content_part in content_parts {
                     match content_part {
-                        OpenAiContentPart::Text { text } => combined_text.push_str(&text),
-                        OpenAiContentPart::Refusal { refusal } => combined_text.push_str(&refusal),
-                        OpenAiContentPart::ImageUrl { image_url } => {
+                        OpenAiContentPart::Text { text, .. } => combined_text.push_str(&text),
+                        OpenAiContentPart::Refusal { refusal, .. } => {
+                            combined_text.push_str(&refusal)
+                        }
+                        OpenAiContentPart::ImageUrl { image_url, .. } => {
                             decoded_images.push(image_input::decode_image_url(&image_url.url)?);
                         }
                         OpenAiContentPart::InputAudio { .. }
@@ -259,11 +319,23 @@ impl OpenAiMessageContent {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum OpenAiContentPart {
     /// A text fragment.
-    Text { text: String },
+    Text {
+        text: String,
+        #[serde(default)]
+        cache_control: Option<Value>,
+    },
     /// An image input encoded as a `data:image/...;base64,...` URI.
-    ImageUrl { image_url: OpenAiImageUrl },
+    ImageUrl {
+        image_url: OpenAiImageUrl,
+        #[serde(default)]
+        cache_control: Option<Value>,
+    },
     /// An OpenAI safety-refusal fragment; folded into the message text on replay.
-    Refusal { refusal: String },
+    Refusal {
+        refusal: String,
+        #[serde(default)]
+        cache_control: Option<Value>,
+    },
     /// An audio input, intentionally unsupported by the initial endpoint.
     InputAudio { input_audio: Value },
     /// A video input, intentionally unsupported by the initial endpoint.
@@ -278,11 +350,22 @@ pub struct OpenAiImageUrl {
 }
 
 impl OpenAiContentPart {
+    fn has_ephemeral_cache_control(&self) -> bool {
+        match self {
+            Self::Text { cache_control, .. }
+            | Self::ImageUrl { cache_control, .. }
+            | Self::Refusal { cache_control, .. } => has_ephemeral_cache_control(cache_control),
+            Self::InputAudio { .. } | Self::VideoUrl { .. } => false,
+        }
+    }
+
     fn validate(&self) -> Result<(), OpenAiChatCompletionValidationError> {
         match self {
-            Self::Text { text: _ } => Ok(()),
-            Self::Refusal { refusal: _ } => Ok(()),
-            Self::ImageUrl { image_url } => image_input::validate_image_url_scheme(&image_url.url),
+            Self::Text { .. } => Ok(()),
+            Self::Refusal { .. } => Ok(()),
+            Self::ImageUrl { image_url, .. } => {
+                image_input::validate_image_url_scheme(&image_url.url)
+            }
             Self::InputAudio { .. } => Err(
                 OpenAiChatCompletionValidationError::UnsupportedContentPart {
                     content_part_type: "input_audio",
@@ -304,12 +387,21 @@ pub struct OpenAiToolDefinition {
     #[serde(rename = "type")]
     tool_type: OpenAiToolType,
     function: OpenAiFunctionDefinition,
+    #[serde(default)]
+    cache_control: Option<Value>,
 }
 
 impl OpenAiToolDefinition {
     /// Returns the declared function name.
     pub fn name(&self) -> &str {
         &self.function.name
+    }
+
+    /// Returns whether this tool or its nested function definition requests
+    /// an ephemeral prefix breakpoint (#3309).
+    pub(crate) fn has_ephemeral_cache_control(&self) -> bool {
+        has_ephemeral_cache_control(&self.cache_control)
+            || has_ephemeral_cache_control(&self.function.cache_control)
     }
 
     pub(crate) fn validate(&self) -> Result<usize, OpenAiChatCompletionValidationError> {
@@ -394,6 +486,8 @@ pub struct OpenAiFunctionDefinition {
     parameters: Option<Value>,
     #[serde(default)]
     strict: Option<bool>,
+    #[serde(default)]
+    cache_control: Option<Value>,
 }
 
 /// A selected automatic tool mode or one named forced function.

@@ -9,8 +9,8 @@ use super::{CommitQuotaDemand, GlobalQuotaTotals, eviction_candidate_was_already
 use crate::astro_ssd_prompt_cache::disk_store_error::AstroSsdPromptCacheDiskStoreError;
 use crate::astro_ssd_prompt_cache::disk_store_global_quota_candidate::{
     GlobalAstroSsdPromptCacheBlockSubtree, GlobalAstroSsdPromptCacheEvictionCandidate,
-    GlobalAstroSsdPromptCacheFile, GlobalAstroSsdPromptCacheStaleDirectory,
-    GlobalAstroSsdPromptCacheStandaloneFileClassification,
+    GlobalAstroSsdPromptCacheEvictionTier, GlobalAstroSsdPromptCacheFile,
+    GlobalAstroSsdPromptCacheStaleDirectory, GlobalAstroSsdPromptCacheStandaloneFileClassification,
 };
 
 const ROOT_DIRECTORY: &str = "/astro_ssd_prompt_cache_root";
@@ -22,8 +22,11 @@ fn committed_block_subtree(
     GlobalAstroSsdPromptCacheEvictionCandidate::BlockSubtree(
         GlobalAstroSsdPromptCacheBlockSubtree {
             root_block_directory_path: PathBuf::from(root_block_directory),
+            root_block_index: 0,
             file_size_bytes,
             modified_at: SystemTime::UNIX_EPOCH,
+            tier: GlobalAstroSsdPromptCacheEvictionTier::Tier3UnsharedBlockSubtree,
+            tier_sub_rank: 0,
             block_directory_paths: vec![PathBuf::from(root_block_directory)],
             tracked_file_paths: Vec::new(),
         },
@@ -151,8 +154,11 @@ fn should_keep_a_candidate_when_any_member_directory_was_already_removed() {
     let overlapping_subtree = GlobalAstroSsdPromptCacheEvictionCandidate::BlockSubtree(
         GlobalAstroSsdPromptCacheBlockSubtree {
             root_block_directory_path: PathBuf::from("/blocks/root"),
+            root_block_index: 0,
             file_size_bytes: 10,
             modified_at: SystemTime::UNIX_EPOCH,
+            tier: GlobalAstroSsdPromptCacheEvictionTier::Tier3UnsharedBlockSubtree,
+            tier_sub_rank: 0,
             block_directory_paths: vec![
                 PathBuf::from("/blocks/root"),
                 PathBuf::from("/blocks/child"),

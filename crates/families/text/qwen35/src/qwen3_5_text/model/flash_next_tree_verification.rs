@@ -25,10 +25,15 @@ use crate::{AstroDecoderStateCacheState, PerformanceAttribution, RequestDecoderS
 
 use super::streaming_model::Qwen3_5TextModel;
 
-/// Layers built between asynchronous Metal starts on fully resident Flash-Next
-/// trees so CPU graph construction and Layer 1's NVMe n-gram reads overlap GPU
-/// execution (`gpu_idle` drops from ~2.3 ms to ~0.5 ms).
-const FLASH_NEXT_TREE_LAYERS_PER_ASYNC_START: usize = 4;
+/// Async Metal kick layers on fully resident Flash-Next trees:
+/// - Layer 0 kicks immediately before Layer 1 materializes lanes for the PLE
+///   n-gram addition, overlapping Layer 0 GPU execution with Layer 1's NVMe
+///   n-gram host read at zero extra HC-fusion cost (Layer 1 already breaks
+///   lane write-back fusion).
+/// - Layer 4 queues ~3 ms of GPU work so CPU graph construction for Layers
+///   5..39 completes before the GPU drains, without breaking 8 more fused HC
+///   `write_back + read_lanes` kernels mid-pass.
+const FLASH_NEXT_TREE_ASYNC_START_LAYERS: [usize; 2] = [0, 4];
 
 enum FlashNextTreeLayerRows {
     Linear(TreeLayerRows),
@@ -299,7 +304,7 @@ impl Qwen3_5TextModel {
             every_expert_layer_resident,
         )?;
         let per_row_logits =
-            self.lane_mixed_vocabulary_logits_for_every_row(&layers_output.lanes)?;
+            self.lane_mixed_native_vocabulary_logits_for_every_row(&layers_output.lanes)?;
         let hidden_state_taps = collect_flash_next_tree_taps(layers_output.tap_slots)?;
         Ok(VerifiedFlashNextTreePass {
             per_row_logits,
@@ -352,7 +357,7 @@ impl Qwen3_5TextModel {
             }
             let is_async_boundary = should_start_layers_asynchronously
                 && layer_index + 1 < layer_count
-                && (layer_index + 1) % FLASH_NEXT_TREE_LAYERS_PER_ASYNC_START == 0;
+                && FLASH_NEXT_TREE_ASYNC_START_LAYERS.contains(&layer_index);
             if layer_index + 1 == layer_count || is_async_boundary {
                 let materialized =
                     FlashNextLaneState::PendingWriteBack(deferred).into_materialized(self)?;

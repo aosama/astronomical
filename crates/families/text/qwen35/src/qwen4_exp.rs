@@ -65,3 +65,5 @@ pub mod sparse_attention_tree;
 mod sparse_attention_tree_geometry;
 #[cfg(feature = "direct-mlx")]
 pub mod sparse_kv_offload;
+#[cfg(feature = "direct-mlx")]
+pub mod turn_checkpoint;

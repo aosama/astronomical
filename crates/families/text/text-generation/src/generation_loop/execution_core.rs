@@ -62,6 +62,7 @@ pub struct TextExecutionCore<Model, RequestExtension, Artifact> {
     pub astro_ssd_prompt_cache_counters: AstroSsdPromptCacheCounters,
     pub astro_ssd_prompt_cache_model_contract: Option<AstroSsdPromptCacheModelContract>,
     pub persistent_visual_embedding_model_contract: Option<PersistentVisualEmbeddingModelContract>,
+    pub retained_live_turn_session: Option<crate::decoder_state::RetainedLiveTurnSession>,
 }
 
 /// An engine that keeps a [`TextExecutionCore`], so code shared by both
@@ -204,6 +205,7 @@ impl<Model, RequestExtension, Artifact: TextServingArtifact>
             astro_ssd_prompt_cache_counters: AstroSsdPromptCacheCounters::default(),
             astro_ssd_prompt_cache_model_contract: None,
             persistent_visual_embedding_model_contract: None,
+            retained_live_turn_session: None,
         }
     }
 
@@ -269,11 +271,16 @@ impl<Model, RequestExtension, Artifact: TextServingArtifact>
     }
 
     /// Clears this model's blocks, or every model's, from the
-    /// `astro_ssd_prompt_cache`; `None` when none is open.
+    /// `astro_ssd_prompt_cache`; `None` when none is open. Drops any retained
+    /// live turn session targeting the cleared namespace.
     pub fn clear_astro_ssd_prompt_cache(
-        &self,
+        &mut self,
         model_id: Option<&str>,
     ) -> Result<Option<WorkerEvent>, InferenceEngineError> {
+        let should_drop_retained = model_id.is_none() || model_id == self.model_id.as_deref();
+        if should_drop_retained {
+            self.retained_live_turn_session = None;
+        }
         let Some(astro_ssd_prompt_cache) = self.astro_ssd_prompt_cache.as_ref() else {
             return Ok(None);
         };

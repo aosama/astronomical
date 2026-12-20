@@ -198,6 +198,23 @@ impl Qwen3_5EngineState {
         model.end_decode_astro_expert_cache_forward();
         let final_prompt_logits = final_prompt_logits_result.map_err(InferenceEngineError::from)?;
         active_request.advance_position(1)?;
+        active_request
+            .turn_checkpoints
+            .committed_token_ids
+            .push(final_prompt_token_id);
+        if self
+            .core
+            .chunking
+            .experimental_in_memory_prefix_adoption_enabled
+            && active_request.can_use_astro_ssd_prompt_cache
+            && active_request.turn_checkpoints.committed_token_ids.len()
+                == active_request.input_token_ids.len()
+            && let Ok(Some(checkpoint)) = active_request
+                .request_decoder_state
+                .capture_turn_checkpoint(active_request.input_token_ids.len())
+        {
+            active_request.turn_checkpoints.prompt_end_checkpoint = Some(checkpoint);
+        }
         let first_generated_token =
             active_request.build_generated_token(model, &final_prompt_logits)?;
         // Issue #536/#542: first decode token route history.
@@ -296,6 +313,13 @@ impl Qwen3_5EngineState {
             self.hand_taps_of_a_timing_plain_token_to_the_drafter(active_request);
             let next_logits = next_logits_result.map_err(InferenceEngineError::from)?;
             active_request.advance_position(1)?;
+            active_request.record_committed_tokens_and_maybe_capture_thinking_end(
+                &[current_generated_token_id],
+                self.core.think_end_token_id,
+                self.core
+                    .chunking
+                    .experimental_in_memory_prefix_adoption_enabled,
+            );
             let next_generated_token = active_request.build_generated_token(model, &next_logits)?;
             // Issue #536/#542: decode route history after sampling. Route
             // arrays were extra roots of the logits wait.

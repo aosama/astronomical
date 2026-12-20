@@ -119,7 +119,7 @@ impl Qwen3_5SpeculativeDraftRuntime {
         else {
             return Ok(Qwen3_5DraftRuntimeLoadOutcome::KernelsUnavailable);
         };
-        let drafter_weights =
+        let mut drafter_weights =
             load_drafter_weights(model, &drafter_directory, &drafter_configuration)?;
         let target_config = model.draft_tree_model_base().config();
         let tree_shape = DraftTreeTargetShape {
@@ -131,6 +131,11 @@ impl Qwen3_5SpeculativeDraftRuntime {
             drafter_block_size: u32::try_from(drafter_configuration.block_size).unwrap_or(0),
         };
         let tree_options = draft_tree_options_for_target(tree_shape);
+        if tree_options.is_linear_chain() {
+            drafter_weights
+                .move_selector_codebooks_to_host(model.draft_tree_model_base().runtime())
+                .map_err(Qwen3_5SpeculativeDraftLoadingError::Runtime)?;
+        }
         tracing::info!(
             drafter_directory = %drafter_directory.display(),
             drafter_generation = ?drafter_configuration.generation,

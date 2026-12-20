@@ -53,13 +53,14 @@ impl Qwen3_5EngineState {
                     .model_contract_ref()
                     .block_token_count()
             });
-        super::layer_major_span_plan::layer_major_span_plan(
+        super::layer_major_span_plan::layer_major_span_plan_with_pinned_prefixes(
             prefill_start,
             prefill_end_exclusive,
             self.core
                 .prompt_processing_chunk_sizer
                 .maximum_prompt_processing_chunk_size_tokens(),
             capture_block_token_count,
+            &active_request.pinned_prefix_token_offsets,
         )
         .map(|whole_stretch_plan| {
             self.one_span_while_neural_engine_programs_are_attached(

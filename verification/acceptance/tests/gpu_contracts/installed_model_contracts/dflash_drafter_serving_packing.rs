@@ -219,6 +219,7 @@ fn push_codebook_arrays(
         } => {
             push_quantized_parts(arrays, codebook_name, packed_weight, scales, biases);
         }
+        SelectorCodebook::HostQuantized8Bit(_) => {}
     }
 }
 

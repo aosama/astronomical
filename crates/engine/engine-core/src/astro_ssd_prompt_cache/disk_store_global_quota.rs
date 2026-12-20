@@ -4,7 +4,7 @@
 //! always removed first; committed blocks are removed only as complete subtrees;
 //! and directories belonging to the active publication ancestry are protected.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,14 +13,15 @@ use super::disk_store::AstroSsdPromptCacheDiskStore;
 use super::disk_store_error::AstroSsdPromptCacheDiskStoreError;
 use super::disk_store_file::{
     AstroSsdPromptCacheFileKind, remove_astro_ssd_prompt_cache_owned_directory_or_confirm_absent,
-    remove_astro_ssd_prompt_cache_owned_file_or_confirm_absent,
+    remove_astro_ssd_prompt_cache_owned_file_or_confirm_absent, synchronize_directory,
 };
 use super::disk_store_global_quota_candidate::{
     GlobalAstroSsdPromptCacheCleanupClassification, GlobalAstroSsdPromptCacheEvictionCandidate,
 };
 use super::disk_store_global_quota_demand::{CommitQuotaDemand, GlobalQuotaTotals};
 use super::disk_store_global_quota_scan::{
-    directory_file_size_and_paths, scan_global_astro_ssd_prompt_cache_quota,
+    BlockStrandNode, directory_file_size_and_paths, scan_global_astro_ssd_prompt_cache_quota,
+    scan_global_astro_ssd_prompt_cache_quota_with_protected,
 };
 use super::startup_cleanup_evidence::AstroSsdPromptCacheStartupCleanupEvidence;
 
@@ -182,6 +183,15 @@ fn verify_real_directory(
     Ok(())
 }
 
+struct QuotaEvictionLoopState {
+    removed_eviction_paths: HashSet<PathBuf>,
+    removed_boundary_bytes_by_block_dir: HashMap<PathBuf, u64>,
+    global_quota_totals: GlobalQuotaTotals,
+    block_strand_nodes_by_directory: HashMap<PathBuf, BlockStrandNode>,
+    startup_cleanup_evidence: AstroSsdPromptCacheStartupCleanupEvidence,
+    should_record_startup_cleanup: bool,
+}
+
 impl AstroSsdPromptCacheDiskStore {
     pub(super) fn remove_unconditionally_reclaimable_startup_artifacts(
         &self,
@@ -337,9 +347,10 @@ impl AstroSsdPromptCacheDiskStore {
     ) -> Result<(), AstroSsdPromptCacheDiskStoreError> {
         // Exclude the current staging directory because `additional_committed_size_bytes`
         // already accounts for it. Counting both would charge the transaction twice.
-        let global_quota_scan = scan_global_astro_ssd_prompt_cache_quota(
+        let global_quota_scan = scan_global_astro_ssd_prompt_cache_quota_with_protected(
             &self.global_astro_ssd_prompt_cache_root_directory,
             excluded_directory,
+            protected_block_directory_paths,
         )?;
         let commit_quota_demand = CommitQuotaDemand {
             additional_committed_size_bytes,
@@ -349,63 +360,210 @@ impl AstroSsdPromptCacheDiskStore {
             global_astro_ssd_prompt_cache_root_directory: &self
                 .global_astro_ssd_prompt_cache_root_directory,
         };
-        let mut global_quota_totals = GlobalQuotaTotals {
+        let global_quota_totals = GlobalQuotaTotals {
             total_size_bytes: global_quota_scan.total_size_bytes,
             visual_embedding_total_size_bytes: global_quota_scan.visual_embedding_total_size_bytes,
         };
         self.store_global_quota_totals(global_quota_totals);
-        let mut removed_eviction_paths = HashSet::<PathBuf>::new();
-        let mut startup_cleanup_evidence = AstroSsdPromptCacheStartupCleanupEvidence::default();
+        let mut eviction_state = QuotaEvictionLoopState {
+            removed_eviction_paths: HashSet::new(),
+            removed_boundary_bytes_by_block_dir: HashMap::new(),
+            global_quota_totals,
+            block_strand_nodes_by_directory: global_quota_scan.block_strand_nodes_by_directory,
+            startup_cleanup_evidence: AstroSsdPromptCacheStartupCleanupEvidence::default(),
+            should_record_startup_cleanup,
+        };
         for eviction_candidate in global_quota_scan.eviction_candidates_oldest_written_first {
-            if commit_quota_demand.keeps_eviction_candidate(
-                &eviction_candidate,
-                &removed_eviction_paths,
-                global_quota_totals.total_size_bytes,
-            )? {
-                continue;
-            }
-            remove_global_astro_ssd_prompt_cache_eviction_candidate(&eviction_candidate)?;
-            if should_record_startup_cleanup {
-                record_removed_startup_candidate(
-                    &mut startup_cleanup_evidence,
-                    eviction_candidate
-                        .unconditional_cleanup_classification()
-                        .unwrap_or(GlobalAstroSsdPromptCacheCleanupClassification::QuotaEviction),
-                    &eviction_candidate,
-                );
-            }
-            self.forget_removed_eviction_candidate(
-                &eviction_candidate,
-                &mut removed_eviction_paths,
-                &mut global_quota_totals,
-            );
+            self.process_one_eviction_candidate(
+                eviction_candidate,
+                &commit_quota_demand,
+                &mut eviction_state,
+            )?;
         }
-        commit_quota_demand.ensure_satisfied_at(global_quota_totals.total_size_bytes)?;
+        commit_quota_demand
+            .ensure_satisfied_at(eviction_state.global_quota_totals.total_size_bytes)?;
         if should_record_startup_cleanup {
-            self.record_startup_cleanup_evidence(startup_cleanup_evidence);
+            self.record_startup_cleanup_evidence(eviction_state.startup_cleanup_evidence);
         }
         Ok(())
     }
 
+    fn process_one_eviction_candidate(
+        &self,
+        eviction_candidate: GlobalAstroSsdPromptCacheEvictionCandidate,
+        commit_quota_demand: &CommitQuotaDemand<'_>,
+        eviction_state: &mut QuotaEvictionLoopState,
+    ) -> Result<(), AstroSsdPromptCacheDiskStoreError> {
+        if commit_quota_demand.keeps_eviction_candidate(
+            &eviction_candidate,
+            &eviction_state.removed_eviction_paths,
+            eviction_state.global_quota_totals.total_size_bytes,
+        )? {
+            return Ok(());
+        }
+        remove_global_astro_ssd_prompt_cache_eviction_candidate(&eviction_candidate)?;
+        if eviction_state.should_record_startup_cleanup {
+            let classification = eviction_candidate
+                .unconditional_cleanup_classification()
+                .unwrap_or(GlobalAstroSsdPromptCacheCleanupClassification::QuotaEviction);
+            record_removed_startup_candidate(
+                &mut eviction_state.startup_cleanup_evidence,
+                classification,
+                &eviction_candidate,
+            );
+        }
+        self.reconcile_removed_eviction_candidate(
+            &eviction_candidate,
+            commit_quota_demand.protected_block_directory_paths,
+            &mut eviction_state.removed_eviction_paths,
+            &mut eviction_state.removed_boundary_bytes_by_block_dir,
+            &mut eviction_state.global_quota_totals,
+            &mut eviction_state.block_strand_nodes_by_directory,
+        )
+    }
+
+    fn reconcile_removed_eviction_candidate(
+        &self,
+        removed_candidate: &GlobalAstroSsdPromptCacheEvictionCandidate,
+        protected_block_directory_paths: &[PathBuf],
+        removed_eviction_paths: &mut HashSet<PathBuf>,
+        removed_boundary_bytes_by_block_dir: &mut HashMap<PathBuf, u64>,
+        global_quota_totals: &mut GlobalQuotaTotals,
+        block_strand_nodes_by_directory: &mut HashMap<PathBuf, BlockStrandNode>,
+    ) -> Result<(), AstroSsdPromptCacheDiskStoreError> {
+        self.forget_removed_eviction_candidate(
+            removed_candidate,
+            removed_eviction_paths,
+            removed_boundary_bytes_by_block_dir,
+            global_quota_totals,
+            block_strand_nodes_by_directory,
+        );
+        self.prune_stranded_boundaryless_ancestors(
+            removed_candidate.block_directory_paths(),
+            protected_block_directory_paths,
+            removed_eviction_paths,
+            global_quota_totals,
+            block_strand_nodes_by_directory,
+        )
+    }
+
     /// Drops a removed candidate's files and blocks from the tracked index,
-    /// takes its bytes out of the running totals, remembers its paths so
-    /// overlapping candidates are skipped, and publishes the new totals.
+    /// takes its bytes out of the running totals (avoiding double-counting
+    /// interior boundary files already removed in Tier 2), remembers its paths
+    /// so overlapping candidates are skipped, and publishes the new totals.
     fn forget_removed_eviction_candidate(
         &self,
         removed_candidate: &GlobalAstroSsdPromptCacheEvictionCandidate,
         removed_eviction_paths: &mut HashSet<PathBuf>,
+        removed_boundary_bytes_by_block_dir: &mut HashMap<PathBuf, u64>,
         global_quota_totals: &mut GlobalQuotaTotals,
+        block_strand_nodes_by_directory: &mut HashMap<PathBuf, BlockStrandNode>,
     ) {
         self.lock_tracked_files()
             .remove_files_by_path(removed_candidate.tracked_file_paths());
         self.lock_tracked_files()
             .remove_blocks_by_directory_paths(removed_candidate.block_directory_paths());
-        global_quota_totals.subtract_candidate(removed_candidate);
+        if let GlobalAstroSsdPromptCacheEvictionCandidate::InteriorBoundaryFile(boundary_file) =
+            removed_candidate
+        {
+            *removed_boundary_bytes_by_block_dir
+                .entry(boundary_file.block_directory_path.clone())
+                .or_insert(0) += boundary_file.file_size_bytes;
+            if let Some(strand_node) =
+                block_strand_nodes_by_directory.get_mut(&boundary_file.block_directory_path)
+            {
+                strand_node.requires_child_for_boundary = true;
+                strand_node.remaining_size_bytes = strand_node
+                    .remaining_size_bytes
+                    .saturating_sub(boundary_file.file_size_bytes);
+            }
+            global_quota_totals.total_size_bytes = global_quota_totals
+                .total_size_bytes
+                .saturating_sub(boundary_file.file_size_bytes);
+        } else {
+            let already_subtracted_boundary_bytes: u64 = removed_candidate
+                .block_directory_paths()
+                .iter()
+                .filter_map(|directory_path| {
+                    removed_boundary_bytes_by_block_dir.remove(directory_path)
+                })
+                .sum();
+            let incremental_bytes = removed_candidate
+                .file_size_bytes()
+                .saturating_sub(already_subtracted_boundary_bytes);
+            global_quota_totals.total_size_bytes = global_quota_totals
+                .total_size_bytes
+                .saturating_sub(incremental_bytes);
+            global_quota_totals.visual_embedding_total_size_bytes = global_quota_totals
+                .visual_embedding_total_size_bytes
+                .saturating_sub(removed_candidate.visual_embedding_size_bytes());
+        }
         removed_eviction_paths.insert(removed_candidate.tie_breaker_path().to_path_buf());
         for removed_block_directory_path in removed_candidate.block_directory_paths() {
             removed_eviction_paths.insert(removed_block_directory_path.clone());
+            if let Some(removed_node) =
+                block_strand_nodes_by_directory.remove(removed_block_directory_path)
+                && let Some(parent_dir) = removed_node.parent_directory_path
+                && let Some(parent_node) = block_strand_nodes_by_directory.get_mut(&parent_dir)
+            {
+                parent_node
+                    .surviving_child_directories
+                    .remove(removed_block_directory_path);
+            }
         }
         self.store_global_quota_totals(*global_quota_totals);
+    }
+
+    /// Removes any hybrid parent whose final child was just evicted while the
+    /// parent had no `boundary.safetensors`, preventing stranded unrestorable
+    /// leaves even after multi-child forks drain across multiple steps (#3308).
+    fn prune_stranded_boundaryless_ancestors(
+        &self,
+        removed_block_directory_paths: &[PathBuf],
+        protected_block_directory_paths: &[PathBuf],
+        removed_eviction_paths: &mut HashSet<PathBuf>,
+        global_quota_totals: &mut GlobalQuotaTotals,
+        block_strand_nodes_by_directory: &mut HashMap<PathBuf, BlockStrandNode>,
+    ) -> Result<(), AstroSsdPromptCacheDiskStoreError> {
+        let mut candidate_parent_dirs: Vec<PathBuf> = block_strand_nodes_by_directory
+            .iter()
+            .filter_map(|(directory_path, strand_node)| {
+                (strand_node.requires_child_for_boundary
+                    && strand_node.surviving_child_directories.is_empty()
+                    && !removed_block_directory_paths.contains(directory_path)
+                    && !protected_block_directory_paths.contains(directory_path))
+                .then_some(directory_path.clone())
+            })
+            .collect();
+        while let Some(stranded_dir) = candidate_parent_dirs.pop() {
+            let Some(stranded_node) = block_strand_nodes_by_directory.remove(&stranded_dir) else {
+                continue;
+            };
+            remove_astro_ssd_prompt_cache_owned_directory_or_confirm_absent(&stranded_dir)?;
+            self.lock_tracked_files()
+                .remove_files_by_path(&stranded_node.tracked_file_paths);
+            self.lock_tracked_files()
+                .remove_blocks_by_directory_paths(std::slice::from_ref(&stranded_dir));
+            removed_eviction_paths.insert(stranded_dir.clone());
+            global_quota_totals.total_size_bytes = global_quota_totals
+                .total_size_bytes
+                .saturating_sub(stranded_node.remaining_size_bytes);
+            if let Some(parent_dir) = stranded_node.parent_directory_path
+                && let Some(parent_node) = block_strand_nodes_by_directory.get_mut(&parent_dir)
+            {
+                parent_node
+                    .surviving_child_directories
+                    .remove(&stranded_dir);
+                if parent_node.requires_child_for_boundary
+                    && parent_node.surviving_child_directories.is_empty()
+                    && !protected_block_directory_paths.contains(&parent_dir)
+                {
+                    candidate_parent_dirs.push(parent_dir);
+                }
+            }
+            self.store_global_quota_totals(*global_quota_totals);
+        }
+        Ok(())
     }
 
     fn store_global_quota_totals(&self, global_quota_totals: GlobalQuotaTotals) {
@@ -457,6 +615,12 @@ fn remove_global_astro_ssd_prompt_cache_eviction_candidate(
         ) => remove_astro_ssd_prompt_cache_owned_directory_or_confirm_absent(
             &global_astro_ssd_prompt_cache_stale_directory.directory_path,
         ),
+        GlobalAstroSsdPromptCacheEvictionCandidate::InteriorBoundaryFile(boundary_file) => {
+            remove_astro_ssd_prompt_cache_owned_file_or_confirm_absent(
+                &boundary_file.boundary_file_path,
+            )?;
+            synchronize_directory(&boundary_file.block_directory_path)
+        }
         GlobalAstroSsdPromptCacheEvictionCandidate::BlockSubtree(
             global_astro_ssd_prompt_cache_block_subtree,
         ) => {

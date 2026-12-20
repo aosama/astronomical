@@ -29,19 +29,22 @@ const DENSE_CANDIDATE_VERIFY_WIDTHS: [usize; 3] = [1, 8, 16];
 const STREAMED_MOE_MARGINAL_BYTES_PER_ROW: u64 = 64 * 1024 * 1024;
 
 /// Conservative activation and `astro_decoder_state_cache` workspace allowance
-/// per extra verify row on resident models (16 MiB).
-const RESIDENT_MARGINAL_BYTES_PER_ROW: u64 = 16 * 1024 * 1024;
+/// per extra verify row on resident models (12 MiB; measured peak added
+/// `mlx_working_buffers` on resident Qwen4-35B-A3B is 7.65 MiB/extra-row at
+/// `T = 6` and 9.08 MiB/extra-row at `T = 8`, preserving >30% headroom).
+const RESIDENT_MARGINAL_BYTES_PER_ROW: u64 = 12 * 1024 * 1024;
 
 /// Ensures `model.reply_measurement.draft_policy` is initialized for `model`'s
 /// architecture and residency profile, syncing any recorded `T = 1` baseline.
 pub(super) fn ensure_model_draft_policy(model: &Qwen3_5Model) {
+    let profile = target_cost_profile_for_model(model);
     let mut policy_slot = model.reply_measurement.draft_policy.borrow_mut();
     let policy = policy_slot.get_or_insert_with(|| {
-        let profile = target_cost_profile_for_model(model);
         let max_verify_rows = max_verify_rows_for_model(model);
         DraftPolicy::new(profile, max_verify_rows)
     });
-    if !policy.has_baseline_seed()
+    policy.update_profile_if_changed(profile);
+    if !policy.has_direct_plain_baseline()
         && let Some(plain_ms) = model
             .reply_measurement
             .draft_round_costs

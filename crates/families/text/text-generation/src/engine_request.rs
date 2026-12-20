@@ -70,6 +70,12 @@ pub struct TextEngineRequest<RequestExtension> {
     /// Ensures the worker observes generation preparation before blocking handoff work.
     pub generation_preparation_announced: bool,
     pub structured_generation: Option<crate::structured_generation::StructuredTokenConstraint>,
+    /// Committed token history, durable complete block keys, and live turn
+    /// checkpoints for in-place multi-turn rewind.
+    pub turn_checkpoints: crate::decoder_state::RequestTurnCheckpoints,
+    /// Sorted, deduplicated token offsets where the caller requested pinned
+    /// `astro_ssd_prompt_cache` checkpoints.
+    pub pinned_prefix_token_offsets: Vec<usize>,
     /// State only the owning engine reads.
     pub engine_extension: RequestExtension,
 }
@@ -169,6 +175,36 @@ impl<RequestExtension> TextEngineRequest<RequestExtension> {
         );
         self.random_state = sampling_random_state;
         generated_token_outcome
+    }
+
+    /// Records tokens forwarded and kept in `request_decoder_state` and
+    /// captures `thinking_end_checkpoint` when `think_end_token_id` is the
+    /// final committed token of this batch (so recurrent state matches it).
+    pub fn record_committed_tokens_and_maybe_capture_thinking_end(
+        &mut self,
+        newly_committed_token_ids: &[u32],
+        think_end_token_id: u32,
+        should_capture_checkpoints: bool,
+    ) {
+        self.turn_checkpoints
+            .committed_token_ids
+            .extend_from_slice(newly_committed_token_ids);
+        debug_assert_eq!(
+            self.turn_checkpoints.committed_token_ids.len(),
+            self.next_position_tokens as usize
+        );
+        if should_capture_checkpoints
+            && self.turn_checkpoints.thinking_end_checkpoint.is_none()
+            && self.turn_checkpoints.committed_token_ids.last() == Some(&think_end_token_id)
+        {
+            let committed_len = self.turn_checkpoints.committed_token_ids.len();
+            if let Ok(Some(checkpoint)) = self
+                .request_decoder_state
+                .capture_turn_checkpoint(committed_len)
+            {
+                self.turn_checkpoints.thinking_end_checkpoint = Some(checkpoint);
+            }
+        }
     }
 
     pub fn advance_position(

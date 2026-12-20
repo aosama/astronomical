@@ -15,6 +15,7 @@ pub struct GenerationSessionPosition {
     pub next_position_tokens: u32,
     pub restored_target_work_token_count: u64,
     pub last_restored_astro_ssd_prompt_cache_block_key: Option<AstroSsdPromptCacheBlockKey>,
+    pub restored_complete_block_keys: Vec<AstroSsdPromptCacheBlockKey>,
     pub astro_ssd_prompt_cache_diagnostics: Option<WorkerAstroSsdPromptCacheRequestDiagnostics>,
 }
 
@@ -36,6 +37,7 @@ pub fn derive_generation_session_position(
             next_position_tokens: 0,
             restored_target_work_token_count: 0,
             last_restored_astro_ssd_prompt_cache_block_key: None,
+            restored_complete_block_keys: Vec::new(),
             astro_ssd_prompt_cache_diagnostics: None,
         };
     };
@@ -49,6 +51,7 @@ pub fn derive_generation_session_position(
         ),
         last_restored_astro_ssd_prompt_cache_block_key: restore_outcome
             .last_restored_astro_ssd_prompt_cache_block_key,
+        restored_complete_block_keys: restore_outcome.restored_complete_block_keys,
         astro_ssd_prompt_cache_diagnostics: Some(
             restore_outcome.astro_ssd_prompt_cache_diagnostics,
         ),

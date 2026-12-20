@@ -332,16 +332,6 @@ fn should_reject_a_tool_result_without_a_prior_assistant_tool_call() {
 
 #[test]
 fn should_validate_thinking_settings_invariants_across_the_ipc_boundary() {
-    let command_with_settings = |settings: ChatGenerationSettings| ChatGenerationCommand {
-        request_id: RequestId::new(64),
-        model: "astronomical/fake-mixture-of-experts".to_owned(),
-        messages: user_messages(),
-        tools: Vec::new(),
-        tool_choice: ChatToolChoice::None,
-        settings,
-        structured_generation: None,
-    };
-
     assert_eq!(
         command_with_settings(ChatGenerationSettings {
             thinking_budget: Some(16_384),
@@ -408,4 +398,64 @@ fn should_validate_thinking_settings_invariants_across_the_ipc_boundary() {
             Err(ChatGenerationValidationError::InvalidEffortFallbackThinkingBudget)
         );
     }
+}
+
+fn command_with_settings(settings: ChatGenerationSettings) -> ChatGenerationCommand {
+    ChatGenerationCommand {
+        request_id: RequestId::new(64),
+        model: "astronomical/fake-mixture-of-experts".to_owned(),
+        messages: user_messages(),
+        tools: Vec::new(),
+        tool_choice: ChatToolChoice::None,
+        settings,
+        structured_generation: None,
+    }
+}
+
+#[test]
+fn should_validate_pinned_prefix_breakpoints_count_and_bounds() {
+    let valid_command = command_with_settings(ChatGenerationSettings {
+        pinned_prefix_breakpoints: vec![
+            crate::ChatPinnedPrefixBreakpoint::ToolsPreamble,
+            crate::ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 0 },
+        ],
+        ..standard_settings()
+    });
+    assert_eq!(valid_command.validate(), Ok(()));
+
+    let too_many_command = command_with_settings(ChatGenerationSettings {
+        pinned_prefix_breakpoints: vec![
+            crate::ChatPinnedPrefixBreakpoint::ToolsPreamble,
+            crate::ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 0 },
+            crate::ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 0 },
+            crate::ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 0 },
+            crate::ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 0 },
+        ],
+        ..standard_settings()
+    });
+    assert_eq!(
+        too_many_command.validate(),
+        Err(
+            ChatGenerationValidationError::TooManyPinnedPrefixBreakpoints {
+                actual_breakpoint_count: 5,
+                maximum_breakpoint_count: crate::MAX_PINNED_PREFIX_BREAKPOINTS,
+            }
+        )
+    );
+
+    let out_of_range_command = command_with_settings(ChatGenerationSettings {
+        pinned_prefix_breakpoints: vec![crate::ChatPinnedPrefixBreakpoint::MessageEnd {
+            message_index: 99,
+        }],
+        ..standard_settings()
+    });
+    assert_eq!(
+        out_of_range_command.validate(),
+        Err(
+            ChatGenerationValidationError::PinnedPrefixBreakpointOutOfRange {
+                message_index: 99,
+                message_count: 1,
+            }
+        )
+    );
 }

@@ -67,6 +67,12 @@ pub fn new_engine_request<RequestExtension>(
         PerformanceCounter::AstroSsdPromptCacheRestoredTokenCount,
         u64::from(session_position.astro_ssd_prompt_cache_restored_token_count),
     );
+    let restored_prefix_len = session_position.prefill_cursor.min(prompt_token_ids.len());
+    let turn_checkpoints = crate::decoder_state::RequestTurnCheckpoints {
+        committed_token_ids: prompt_token_ids[..restored_prefix_len].to_vec(),
+        durable_complete_block_keys: session_position.restored_complete_block_keys.clone(),
+        ..Default::default()
+    };
     TextEngineRequest {
         request_decoder_state,
         generated_token_count: 0,
@@ -105,6 +111,8 @@ pub fn new_engine_request<RequestExtension>(
         outgrown_attention_slab_reclaim: Default::default(),
         generation_preparation_announced: false,
         structured_generation: inference_request.take_structured_generation(),
+        turn_checkpoints,
+        pinned_prefix_token_offsets: inference_request.pinned_prefix_token_offsets().to_vec(),
         engine_extension,
     }
 }

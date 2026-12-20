@@ -32,9 +32,25 @@ pub trait TextRequestEndHooks: TextFinalizationHooks {
         active_request: &mut TextEngineRequest<Self::RequestExtension>,
     ) -> Self::ReplyRecord;
 
+    /// Optionally retains `active_request`'s live `astro_decoder_state_cache`
+    /// for in-place rewind on the next turn, returning the retained payload
+    /// byte count handed to the memory governor (`0` when not retained).
+    fn maybe_retain_live_turn_session(
+        &mut self,
+        _active_request: &mut TextEngineRequest<Self::RequestExtension>,
+        _outcome: PerformanceAttributionOutcome,
+    ) -> u64 {
+        0
+    }
+
     /// Ends governed work once the request is dropped, before its memory is
     /// released.
-    fn end_governed_request_before_memory_release(&mut self, _request_id: RequestId) {}
+    fn end_governed_request_before_memory_release(
+        &mut self,
+        _request_id: RequestId,
+        _retained_context_bytes: u64,
+    ) {
+    }
 
     /// Ends governed work after the request's memory is released.
     fn end_governed_request_after_memory_release(&mut self) {}
@@ -62,10 +78,12 @@ pub fn finalize_generation_request<Engine: TextRequestEndHooks>(
         PerformanceAttribution::disabled(),
     );
     let reply_record = engine.take_reply_record(&mut active_request);
+    let retained_context_bytes =
+        engine.maybe_retain_live_turn_session(&mut active_request, outcome);
     // Drop pending tokens and decoder state before sampling post-request
     // memory, so memory that is only logically dead is not counted as held.
     drop(active_request);
-    engine.end_governed_request_before_memory_release(request_id);
+    engine.end_governed_request_before_memory_release(request_id, retained_context_bytes);
     // `release_request_memory` synchronizes the model stream before clearing
     // allocator storage, so one-token-ahead decode cannot race reclamation.
     let mlx_memory_snapshot = performance_attribution.measure_operation(

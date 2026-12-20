@@ -134,8 +134,23 @@ impl Qwen3_5ModelBase {
         let dilation = architecture.ngram_size as i32;
         let window_length = (architecture.ngram_convolution_kernel_size as i32 - 1) * dilation;
         let kept_normalized =
-            self.runtime
-                .take_axis(&ngram_rows.normalized_gated_values, kept_row_indices, 1)?;
+            if crate::qwen3_5_core::model::tree_layer_attention::is_contiguous_row_prefix(kept_rows)
+            {
+                let kept_count = i32::try_from(kept_rows.len()).map_err(|_| {
+                    TextExecutionError::InvalidInput {
+                        description: "kept row count exceeds the MLX int32 range",
+                    }
+                })?;
+                self.runtime.slice(
+                    &ngram_rows.normalized_gated_values,
+                    &[0, 0, 0],
+                    &[1, kept_count, lane_width],
+                    &[1, 1, 1],
+                )?
+            } else {
+                self.runtime
+                    .take_axis(&ngram_rows.normalized_gated_values, kept_row_indices, 1)?
+            };
         let (_, next_window) = self.slide_ngram_convolution_window(
             request_state.ngram_convolution_window.take(),
             &kept_normalized,

@@ -1,7 +1,9 @@
 #[cfg(test)]
 mod tests;
 
-use ipc_protocol::{ChatAssistantToolCall, ChatMessage, ChatToolDefinition};
+use ipc_protocol::{
+    ChatAssistantToolCall, ChatMessage, ChatPinnedPrefixBreakpoint, ChatToolDefinition,
+};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -80,11 +82,33 @@ impl Qwen3_5PromptRenderer {
         enable_thinking: bool,
         image_token_counts_per_user_message: &[Vec<usize>],
     ) -> Result<Qwen3_5RenderedPrompt, Qwen3_5PromptError> {
+        Self::render_with_control_span_and_breakpoints(
+            messages,
+            tools,
+            enable_thinking,
+            image_token_counts_per_user_message,
+            &[],
+        )
+        .map(|(rendered_prompt, _byte_breakpoints)| rendered_prompt)
+    }
+
+    /// Renders the prompt and records byte offsets corresponding to requested
+    /// `pinned_prefix_breakpoints` right after each `<|im_end|>\n` boundary.
+    pub fn render_with_control_span_and_breakpoints(
+        messages: &[ChatMessage],
+        tools: &[ChatToolDefinition],
+        enable_thinking: bool,
+        image_token_counts_per_user_message: &[Vec<usize>],
+        pinned_prefix_breakpoints: &[ChatPinnedPrefixBreakpoint],
+    ) -> Result<(Qwen3_5RenderedPrompt, Vec<usize>), Qwen3_5PromptError> {
         if messages.is_empty() {
             return Err(Qwen3_5PromptError::MissingMessages);
         }
 
         let mut rendered_prompt = String::new();
+        let mut byte_breakpoints = Vec::new();
+        let pin_tools_preamble =
+            pinned_prefix_breakpoints.contains(&ChatPinnedPrefixBreakpoint::ToolsPreamble);
         let has_initial_system_message =
             matches!(messages.first(), Some(ChatMessage::System { .. }));
         if tools.is_empty() {
@@ -94,54 +118,29 @@ impl Qwen3_5PromptRenderer {
         } else {
             render_tool_system_preamble(&mut rendered_prompt, messages.first(), tools)?;
         }
+        if pin_tools_preamble && (!tools.is_empty() || has_initial_system_message) {
+            byte_breakpoints.push(rendered_prompt.len());
+        }
         let mut user_message_image_index = 0usize;
         for (message_index, message) in messages.iter().enumerate() {
-            match message {
-                ChatMessage::System { .. } if message_index == 0 && has_initial_system_message => {}
-                ChatMessage::System { .. } => {
-                    return Err(Qwen3_5PromptError::SystemMessageMustBeFirst);
-                }
-                ChatMessage::User { content, .. } => {
-                    rendered_prompt.push_str(IM_START);
-                    rendered_prompt.push_str("user\n");
-                    let image_token_counts = image_token_counts_per_user_message
-                        .get(user_message_image_index)
-                        .map(|counts| counts.as_slice())
-                        .unwrap_or(&[]);
-                    user_message_image_index += 1;
-                    for per_image_token_count in image_token_counts {
-                        rendered_prompt.push_str(VISION_START);
-                        for _ in 0..*per_image_token_count {
-                            rendered_prompt.push_str(IMAGE_PAD);
-                        }
-                        rendered_prompt.push_str(VISION_END);
-                    }
-                    template_safe_content::append_template_safe_content(
-                        &mut rendered_prompt,
-                        content.trim(),
-                    );
-                    rendered_prompt.push_str(IM_END);
-                    rendered_prompt.push('\n');
-                }
-                ChatMessage::Assistant {
-                    content,
-                    reasoning_content,
-                    tool_calls,
-                } => render_assistant_message(
-                    &mut rendered_prompt,
-                    content.as_deref().unwrap_or_default(),
-                    reasoning_content.as_deref().unwrap_or_default(),
-                    tool_calls,
-                )?,
-                ChatMessage::Tool {
-                    tool_call_id: _,
-                    content,
-                } => render_tool_response(
-                    &mut rendered_prompt,
-                    messages,
-                    message_index,
-                    content.trim(),
-                ),
+            render_qwen3_5_message(
+                &mut rendered_prompt,
+                messages,
+                message_index,
+                message,
+                has_initial_system_message,
+                image_token_counts_per_user_message,
+                &mut user_message_image_index,
+            )?;
+            let is_message_breakpoint = pinned_prefix_breakpoints.iter().any(|breakpoint| {
+                matches!(
+                    breakpoint,
+                    ChatPinnedPrefixBreakpoint::MessageEnd { message_index: target_index }
+                        if usize::from(*target_index) == message_index
+                )
+            });
+            if is_message_breakpoint && rendered_prompt.ends_with('\n') {
+                byte_breakpoints.push(rendered_prompt.len());
             }
         }
 
@@ -156,7 +155,9 @@ impl Qwen3_5PromptRenderer {
             rendered_prompt.push_str(THINK_END);
             rendered_prompt.push_str("\n\n");
         }
-        Ok(Qwen3_5RenderedPrompt { rendered_prompt })
+        byte_breakpoints.sort_unstable();
+        byte_breakpoints.dedup();
+        Ok((Qwen3_5RenderedPrompt { rendered_prompt }, byte_breakpoints))
     }
 
     /// Renders server-generated feedback after a malformed model tool call, then reopens assistant generation.
@@ -207,6 +208,57 @@ impl Qwen3_5RenderedPrompt {
     fn into_string(self) -> String {
         self.rendered_prompt
     }
+}
+
+fn render_qwen3_5_message(
+    rendered_prompt: &mut String,
+    messages: &[ChatMessage],
+    message_index: usize,
+    message: &ChatMessage,
+    has_initial_system_message: bool,
+    image_token_counts_per_user_message: &[Vec<usize>],
+    user_message_image_index: &mut usize,
+) -> Result<(), Qwen3_5PromptError> {
+    match message {
+        ChatMessage::System { .. } if message_index == 0 && has_initial_system_message => {}
+        ChatMessage::System { .. } => {
+            return Err(Qwen3_5PromptError::SystemMessageMustBeFirst);
+        }
+        ChatMessage::User { content, .. } => {
+            rendered_prompt.push_str(IM_START);
+            rendered_prompt.push_str("user\n");
+            let image_token_counts = image_token_counts_per_user_message
+                .get(*user_message_image_index)
+                .map(|counts| counts.as_slice())
+                .unwrap_or(&[]);
+            *user_message_image_index += 1;
+            for per_image_token_count in image_token_counts {
+                rendered_prompt.push_str(VISION_START);
+                for _ in 0..*per_image_token_count {
+                    rendered_prompt.push_str(IMAGE_PAD);
+                }
+                rendered_prompt.push_str(VISION_END);
+            }
+            template_safe_content::append_template_safe_content(rendered_prompt, content.trim());
+            rendered_prompt.push_str(IM_END);
+            rendered_prompt.push('\n');
+        }
+        ChatMessage::Assistant {
+            content,
+            reasoning_content,
+            tool_calls,
+        } => render_assistant_message(
+            rendered_prompt,
+            content.as_deref().unwrap_or_default(),
+            reasoning_content.as_deref().unwrap_or_default(),
+            tool_calls,
+        )?,
+        ChatMessage::Tool {
+            tool_call_id: _,
+            content,
+        } => render_tool_response(rendered_prompt, messages, message_index, content.trim()),
+    }
+    Ok(())
 }
 
 fn render_tool_system_preamble(

@@ -10,6 +10,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::cache_control::has_ephemeral_cache_control;
 use crate::image_input::decode_base64_image_payload;
 use crate::request_budget::{MAX_IMAGE_PARTS_PER_REQUEST, MAX_INLINE_MEDIA_BYTES};
 use crate::{
@@ -22,6 +23,8 @@ use crate::{
 pub struct AnthropicInputMessage {
     role: String,
     content: AnthropicMessageContent,
+    #[serde(default)]
+    cache_control: Option<Value>,
 }
 
 /// A turn's content: the plain-string shorthand or an ordered block list.
@@ -47,6 +50,8 @@ pub struct AnthropicSystemBlock {
     block_type: String,
     #[serde(default)]
     text: String,
+    #[serde(default)]
+    cache_control: Option<Value>,
 }
 
 /// One content block inside a user or assistant turn.
@@ -55,14 +60,20 @@ pub struct AnthropicSystemBlock {
 pub enum AnthropicInputContentBlock {
     Text {
         text: String,
+        #[serde(default)]
+        cache_control: Option<Value>,
     },
     Image {
         source: AnthropicImageSource,
+        #[serde(default)]
+        cache_control: Option<Value>,
     },
     ToolUse {
         id: String,
         name: String,
         input: Value,
+        #[serde(default)]
+        cache_control: Option<Value>,
     },
     ToolResult {
         tool_use_id: String,
@@ -70,16 +81,25 @@ pub enum AnthropicInputContentBlock {
         content: Option<AnthropicMessageContent>,
         #[serde(default)]
         is_error: Option<bool>,
+        #[serde(default)]
+        cache_control: Option<Value>,
     },
     Thinking {
         thinking: String,
+        #[serde(default)]
+        cache_control: Option<Value>,
     },
     /// Claude Code announces deferred tools mid-conversation with system-role
     /// `tool_addition` blocks.
     ToolAddition {
         tool: AnthropicToolAddition,
+        #[serde(default)]
+        cache_control: Option<Value>,
     },
-    RedactedThinking {},
+    RedactedThinking {
+        #[serde(default)]
+        cache_control: Option<Value>,
+    },
     /// Documents, server-tool results, search results, and future block types.
     #[serde(other)]
     Unsupported,
@@ -163,6 +183,16 @@ pub(crate) struct AnthropicImageBudget {
 }
 
 impl AnthropicSystemPrompt {
+    /// Returns whether any system block requests an ephemeral prefix breakpoint.
+    pub(crate) fn has_ephemeral_cache_control(&self) -> bool {
+        match self {
+            Self::Text(_) => false,
+            Self::Blocks(system_blocks) => system_blocks
+                .iter()
+                .any(|system_block| has_ephemeral_cache_control(&system_block.cache_control)),
+        }
+    }
+
     /// Joins system blocks with a blank line, the separator Anthropic clients
     /// assume between system sections that Anthropic's `cache_control` caches independently.
     pub(crate) fn into_text(self) -> Result<String, AnthropicMessagesValidationError> {
@@ -185,12 +215,24 @@ impl AnthropicSystemPrompt {
 }
 
 impl AnthropicInputMessage {
+    /// Returns whether this message or any of its content blocks (including
+    /// nested `tool_result` blocks) requests an ephemeral prefix breakpoint.
+    pub(crate) fn has_ephemeral_cache_control(&self) -> bool {
+        has_ephemeral_cache_control(&self.cache_control)
+            || content_has_ephemeral_cache_control(&self.content)
+    }
+
     pub(crate) fn into_parts(
         self,
         image_budget: &mut AnthropicImageBudget,
     ) -> Result<AnthropicMessageParts, AnthropicMessagesValidationError> {
         let content_blocks = match self.content {
-            AnthropicMessageContent::Text(text) => vec![AnthropicInputContentBlock::Text { text }],
+            AnthropicMessageContent::Text(text) => {
+                vec![AnthropicInputContentBlock::Text {
+                    text,
+                    cache_control: None,
+                }]
+            }
             AnthropicMessageContent::Blocks(content_blocks) => content_blocks,
         };
         if content_blocks.is_empty() {
@@ -213,8 +255,8 @@ fn system_message_parts(
     let mut added_tools = Vec::new();
     for content_block in content_blocks {
         match content_block {
-            AnthropicInputContentBlock::Text { text } => system_texts.push(text),
-            AnthropicInputContentBlock::ToolAddition { tool } => {
+            AnthropicInputContentBlock::Text { text, .. } => system_texts.push(text),
+            AnthropicInputContentBlock::ToolAddition { tool, .. } => {
                 admit_tool_addition(tool, &mut referenced_tool_names, &mut added_tools)?;
             }
             _ => {
@@ -263,14 +305,15 @@ fn user_message_parts(
     let mut segments = Vec::with_capacity(content_blocks.len());
     for content_block in content_blocks {
         let segment = match content_block {
-            AnthropicInputContentBlock::Text { text } => AnthropicUserSegmentParts::Text(text),
-            AnthropicInputContentBlock::Image { source } => {
+            AnthropicInputContentBlock::Text { text, .. } => AnthropicUserSegmentParts::Text(text),
+            AnthropicInputContentBlock::Image { source, .. } => {
                 AnthropicUserSegmentParts::Image(image_budget.admit(source)?)
             }
             AnthropicInputContentBlock::ToolResult {
                 tool_use_id,
                 content,
                 is_error,
+                ..
             } => tool_result_segment(tool_use_id, content, is_error, image_budget)?,
             _ => {
                 return Err(AnthropicMessagesValidationError::UnsupportedContentBlock {
@@ -297,8 +340,8 @@ fn tool_result_segment(
         Some(AnthropicMessageContent::Blocks(result_blocks)) => {
             for result_block in result_blocks {
                 match result_block {
-                    AnthropicInputContentBlock::Text { text } => result_texts.push(text),
-                    AnthropicInputContentBlock::Image { source } => {
+                    AnthropicInputContentBlock::Text { text, .. } => result_texts.push(text),
+                    AnthropicInputContentBlock::Image { source, .. } => {
                         images.push(image_budget.admit(source)?);
                     }
                     _ => {
@@ -326,11 +369,16 @@ fn assistant_message_parts(
     let mut tool_uses = Vec::new();
     for content_block in content_blocks {
         match content_block {
-            AnthropicInputContentBlock::Text { text: block_text } => text.push_str(&block_text),
+            AnthropicInputContentBlock::Text {
+                text: block_text, ..
+            } => text.push_str(&block_text),
             AnthropicInputContentBlock::Thinking {
                 thinking: block_thinking,
+                ..
             } => thinking.push_str(&block_thinking),
-            AnthropicInputContentBlock::ToolUse { id, name, input } => {
+            AnthropicInputContentBlock::ToolUse {
+                id, name, input, ..
+            } => {
                 let Ok(input_json) = serde_json::to_string(&input) else {
                     return Err(AnthropicMessagesValidationError::UnserializableToolInput);
                 };
@@ -340,7 +388,7 @@ fn assistant_message_parts(
                     input_json,
                 });
             }
-            AnthropicInputContentBlock::RedactedThinking {} => {
+            AnthropicInputContentBlock::RedactedThinking { .. } => {
                 return Err(AnthropicMessagesValidationError::UnsupportedReasoningReplay);
             }
             _ => {
@@ -355,6 +403,39 @@ fn assistant_message_parts(
         thinking,
         tool_uses,
     })
+}
+
+fn content_has_ephemeral_cache_control(content: &AnthropicMessageContent) -> bool {
+    match content {
+        AnthropicMessageContent::Text(_) => false,
+        AnthropicMessageContent::Blocks(content_blocks) => {
+            content_blocks.iter().any(block_has_ephemeral_cache_control)
+        }
+    }
+}
+
+fn block_has_ephemeral_cache_control(content_block: &AnthropicInputContentBlock) -> bool {
+    match content_block {
+        AnthropicInputContentBlock::Text { cache_control, .. }
+        | AnthropicInputContentBlock::Image { cache_control, .. }
+        | AnthropicInputContentBlock::ToolUse { cache_control, .. }
+        | AnthropicInputContentBlock::Thinking { cache_control, .. }
+        | AnthropicInputContentBlock::ToolAddition { cache_control, .. }
+        | AnthropicInputContentBlock::RedactedThinking { cache_control } => {
+            has_ephemeral_cache_control(cache_control)
+        }
+        AnthropicInputContentBlock::ToolResult {
+            content,
+            cache_control,
+            ..
+        } => {
+            has_ephemeral_cache_control(cache_control)
+                || content
+                    .as_ref()
+                    .is_some_and(content_has_ephemeral_cache_control)
+        }
+        AnthropicInputContentBlock::Unsupported => false,
+    }
 }
 
 impl AnthropicImageBudget {

@@ -28,14 +28,18 @@ use super::model_contract::AstroSsdPromptCacheModelContract;
 // parameters resist a parameter struct — mixed ownership (references, slices,
 // impl Fn) would trade one long signature for a construction site that is just
 // as long.
+/// Probes for a restorable partial tail block, optionally restricting checks
+/// to parent-indexed candidate token counts (longest-first) to avoid
+/// brute-force SHA-256 hashing across every length up to a full block.
 #[allow(clippy::too_many_arguments)]
-pub fn probe_restorable_partial_tail_block(
+pub(super) fn probe_restorable_partial_tail_block_with_candidates(
     astro_ssd_prompt_cache_model_contract: &AstroSsdPromptCacheModelContract,
     prompt_tokens: &[u32],
     restored_complete_block_keys: &[AstroSsdPromptCacheBlockKey],
     newest_snapshot_is_chain_tip: bool,
     allow_exact_block_boundary_restore: bool,
     block_causal_inputs: Option<&[AstroSsdPromptCacheBlockCausalInput]>,
+    candidate_tail_token_counts: Option<&[usize]>,
     astro_ssd_prompt_cache_kv_block_exists: impl Fn(&[u8; 32]) -> bool,
     astro_ssd_prompt_cache_recurrent_snapshot_exists: impl Fn(&[u8; 32]) -> bool,
 ) -> Option<AstroSsdPromptCacheBlockKey> {
@@ -65,17 +69,13 @@ pub fn probe_restorable_partial_tail_block(
     if maximum_tail_token_count == 0 {
         return None;
     }
-    if !restored_complete_block_keys.is_empty() {
-        // A tail is restorable only when the newest recurrent snapshot sits on
-        // the chain tip: otherwise the restored state cannot reach the tail's
-        // parent. And when the suffix not restored from the `astro_ssd_prompt_cache` still contains complete blocks,
-        // the final partial segment chains from a block this lookup did not
-        // reach, so no tail under the matched tip can exist.
-        if tail_token_count >= astro_ssd_prompt_cache_block_token_count
-            || !newest_snapshot_is_chain_tip
-        {
-            return None;
-        }
+    // A tail under a complete block is restorable only when the newest
+    // boundary snapshot sits on the matched chain tip. Crossing into the next
+    // complete block no longer suppresses tail probing because a previous turn
+    // may have published a partial tail sharing this prompt's prefix before
+    // the conversation crossed the block boundary.
+    if !restored_complete_block_keys.is_empty() && !newest_snapshot_is_chain_tip {
+        return None;
     }
     let tail_block_slot_index = restored_complete_block_keys.len();
     let empty_block_causal_input = AstroSsdPromptCacheBlockCausalInput::empty();
@@ -84,29 +84,36 @@ pub fn probe_restorable_partial_tail_block(
         Some(block_causal_inputs) => block_causal_inputs.get(tail_block_slot_index)?,
     };
     let parent_astro_ssd_prompt_cache_block_key = restored_complete_block_keys.last();
-    for tail_candidate_token_count in (1..=maximum_tail_token_count).rev() {
-        let tail_tokens =
-            &prompt_tokens[tail_start_tokens..tail_start_tokens + tail_candidate_token_count];
-        let tail_block_key = match parent_astro_ssd_prompt_cache_block_key {
-            None => AstroSsdPromptCacheBlockKey::for_root_block_with_causal_input(
-                astro_ssd_prompt_cache_model_contract,
-                tail_tokens,
-                tail_block_causal_input,
-            ),
-            Some(parent_astro_ssd_prompt_cache_block_key) => {
-                parent_astro_ssd_prompt_cache_block_key
-                    .for_child_block_with_causal_input(tail_tokens, tail_block_causal_input)
+    let probe_candidate =
+        |tail_candidate_token_count: usize| -> Option<AstroSsdPromptCacheBlockKey> {
+            if tail_candidate_token_count == 0
+                || tail_candidate_token_count > maximum_tail_token_count
+            {
+                return None;
             }
+            let tail_tokens =
+                &prompt_tokens[tail_start_tokens..tail_start_tokens + tail_candidate_token_count];
+            let tail_block_key = match parent_astro_ssd_prompt_cache_block_key {
+                None => AstroSsdPromptCacheBlockKey::for_root_block_with_causal_input(
+                    astro_ssd_prompt_cache_model_contract,
+                    tail_tokens,
+                    tail_block_causal_input,
+                ),
+                Some(parent_astro_ssd_prompt_cache_block_key) => {
+                    parent_astro_ssd_prompt_cache_block_key
+                        .for_child_block_with_causal_input(tail_tokens, tail_block_causal_input)
+                }
+            }
+            .ok()?;
+            let tail_block_hash = tail_block_key.block_hash();
+            (astro_ssd_prompt_cache_kv_block_exists(&tail_block_hash)
+                && astro_ssd_prompt_cache_recurrent_snapshot_exists(&tail_block_hash))
+            .then_some(tail_block_key)
         };
-        let Ok(tail_block_key) = tail_block_key else {
-            continue;
-        };
-        let tail_block_hash = tail_block_key.block_hash();
-        if astro_ssd_prompt_cache_kv_block_exists(&tail_block_hash)
-            && astro_ssd_prompt_cache_recurrent_snapshot_exists(&tail_block_hash)
-        {
-            return Some(tail_block_key);
-        }
+    match candidate_tail_token_counts {
+        Some(candidates) => candidates.iter().copied().find_map(probe_candidate),
+        None => (1..=maximum_tail_token_count)
+            .rev()
+            .find_map(probe_candidate),
     }
-    None
 }

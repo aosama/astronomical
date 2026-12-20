@@ -92,6 +92,7 @@ pub(crate) fn translate_openai_responses_request_parts(
                 .reasoning_effort
                 .map(crate::rest::reasoning_effort::translate_reasoning_effort),
             preserve_thinking: request_parts.preserve_thinking,
+            pinned_prefix_breakpoints: Vec::new(),
         },
         structured_generation: None,
     };

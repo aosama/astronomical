@@ -169,3 +169,55 @@ fn should_report_conflicting_structured_constraints_in_the_same_words() {
     );
     assert_eq!(responses_error.to_string(), chat_error.to_string());
 }
+
+#[test]
+fn should_accept_cache_control_on_openai_tools_functions_messages_and_content_parts() {
+    let request_document = json!({
+        "model": MODEL_ID,
+        "tools": [
+            {
+                "type": "function",
+                "cache_control": {"type": "ephemeral"},
+                "function": {
+                    "name": "read_file",
+                    "description": "Reads a file",
+                    "parameters": {"type": "object"},
+                    "cache_control": {"type": "ephemeral", "ttl": "5m"}
+                }
+            }
+        ],
+        "messages": [
+            {"role": "system", "content": "Shared instructions."},
+            {
+                "role": "user",
+                "cache_control": {"type": "ephemeral"},
+                "content": "First turn"
+            },
+            {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "Ok", "cache_control": null}]
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Second turn", "cache_control": {"type": "ephemeral", "ttl": "1h"}}
+                ]
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Ignored", "cache_control": {"type": "persistent"}}
+                ]
+            }
+        ],
+        "cache_control": {"type": "ephemeral"}
+    });
+    let request: OpenAiChatCompletionRequest = serde_json::from_value(request_document)
+        .expect("OpenAI cache_control request should parse");
+    let parts = request
+        .into_parts()
+        .expect("OpenAI cache_control request should validate");
+
+    assert!(parts.pin_tools_prefix);
+    assert_eq!(parts.pinned_message_indices, vec![1, 3]);
+}

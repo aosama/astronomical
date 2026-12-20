@@ -430,3 +430,43 @@ fn expected_current_opencode_tool_result_command() -> ChatGenerationCommand {
         structured_generation: None,
     }
 }
+
+#[test]
+fn should_translate_openai_cache_control_hints_into_pinned_prefix_breakpoints() {
+    use crate::translate_openai_chat_completion_request;
+    use serde_json::json;
+
+    let request: OpenAiChatCompletionRequest = serde_json::from_value(json!({
+        "model": "local-model",
+        "tools": [{
+            "type": "function",
+            "function": {
+                "name": "search_repo",
+                "parameters": {"type": "object"},
+                "cache_control": {"type": "ephemeral"}
+            }
+        }],
+        "messages": [
+            {"role": "system", "content": "Rules."},
+            {"role": "user", "content": "u0", "cache_control": {"type": "ephemeral"}},
+            {"role": "assistant", "content": "a0", "cache_control": {"type": "ephemeral"}},
+            {"role": "user", "content": "u1", "cache_control": {"type": "ephemeral"}},
+            {"role": "assistant", "content": "a1", "cache_control": {"type": "ephemeral"}},
+            {"role": "user", "content": "u2", "cache_control": {"type": "ephemeral"}}
+        ]
+    }))
+    .expect("OpenAI request with cache_control should parse");
+
+    let command = translate_openai_chat_completion_request(RequestId::new(42), request)
+        .expect("OpenAI request with cache_control should translate");
+
+    assert_eq!(
+        command.settings.pinned_prefix_breakpoints,
+        vec![
+            ipc_protocol::ChatPinnedPrefixBreakpoint::ToolsPreamble,
+            ipc_protocol::ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 3 },
+            ipc_protocol::ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 4 },
+            ipc_protocol::ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 5 },
+        ]
+    );
+}

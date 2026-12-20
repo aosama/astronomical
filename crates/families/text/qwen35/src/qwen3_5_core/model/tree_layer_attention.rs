@@ -553,6 +553,7 @@ impl Qwen3_5ModelBase {
                         description: "a tree commit needs `enable_draft_tree_verification` first",
                     })?,
                 linear_rows,
+                kept_row_positions,
                 kept_rows,
                 (convolution, recurrent),
             ),
@@ -632,6 +633,7 @@ fn commit_linear_attention(
     runtime: &MlxRuntime,
     replay_kernel: &MlxMetalKernel,
     linear_rows: TreeLayerRows,
+    kept_row_positions: &[usize],
     kept_rows: &MlxArray,
     (convolution_state, recurrent_state): (&mut ConvolutionState, &mut GatedDeltaRecurrentState),
 ) -> Result<(), TextExecutionError> {
@@ -649,11 +651,21 @@ fn commit_linear_attention(
         });
     };
     let kept_count = kept_rows.shape()[0];
-    convolution_state.update(
-        runtime,
-        &runtime.take_axis(&mixed_queries_keys_values, kept_rows, 1)?,
-        kept_count,
-    )?;
+    // For contiguous linear prefixes (`0..k`, 100% of Qwen 4 / MoE rounds), a
+    // zero-copy slice avoids a `take_axis` gather kernel launch on each of the
+    // 30 DeltaNet layers.
+    let kept_convolution_inputs = if is_contiguous_row_prefix(kept_row_positions) {
+        let channel_count = mixed_queries_keys_values.shape()[2];
+        runtime.slice(
+            &mixed_queries_keys_values,
+            &[0, 0, 0],
+            &[1, kept_count, channel_count],
+            &[1, 1, 1],
+        )?
+    } else {
+        runtime.take_axis(&mixed_queries_keys_values, kept_rows, 1)?
+    };
+    convolution_state.update(runtime, &kept_convolution_inputs, kept_count)?;
     let starting_state = recurrent_state.current_or_zero(runtime)?;
     recurrent_state.set_next(qwen3_5_gated_delta_replay(
         runtime,

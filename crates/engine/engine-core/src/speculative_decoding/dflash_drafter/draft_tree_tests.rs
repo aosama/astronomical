@@ -297,3 +297,37 @@ fn should_compute_conditional_step_confidences_and_sanitize_non_finite_reaches()
     assert!((confidences[1] - 0.5).abs() < 1e-6);
     assert_eq!(confidences[2], 0.0);
 }
+
+#[test]
+fn should_distinguish_dense_branching_and_linear_causal_chain_profiles() {
+    let dense = DraftTreeOptions::dense_branching_tree();
+    assert_eq!(dense, DraftTreeOptions::default());
+    assert!(!dense.is_linear_chain());
+    assert_eq!(dense.children_per_node, 16);
+    assert_eq!(dense.edge_weight, 0.6);
+    assert_eq!(dense.noise_weight, 0.7);
+    assert_eq!(dense.score_temperature, 1.5);
+
+    let linear = DraftTreeOptions::linear_causal_chain(7);
+    assert!(linear.is_linear_chain());
+    assert_eq!(linear.node_budget, 7);
+    assert_eq!(linear.children_per_node, 1);
+    assert_eq!(linear.edge_weight, 1.0);
+    assert_eq!(linear.noise_weight, 1.0);
+    assert_eq!(linear.score_temperature, 1.0);
+
+    let converted = DraftTreeOptions {
+        sampling_temperature: 0.7,
+        ..dense
+    }
+    .as_linear_causal_chain();
+    assert!(converted.is_linear_chain());
+    assert_eq!(converted.node_budget, 15);
+    assert_eq!(converted.sampling_temperature, 0.7);
+    assert_eq!(converted.edge_weight, 1.0);
+
+    // Boundary: zero budget still identifies as a linear chain.
+    let zero_budget = DraftTreeOptions::linear_causal_chain(0);
+    assert!(zero_budget.is_linear_chain());
+    assert_eq!(zero_budget.node_budget, 0);
+}

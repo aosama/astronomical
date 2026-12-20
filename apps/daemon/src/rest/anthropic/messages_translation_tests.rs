@@ -309,3 +309,33 @@ fn should_translate_adaptive_effort_as_fallback_and_explicit_budget_as_non_fallb
     assert!(!explicit_command.settings.is_thinking_budget_effort_fallback);
     assert!(explicit_command.settings.preserve_thinking);
 }
+
+#[test]
+fn should_translate_and_cap_cache_control_breakpoints_keeping_preamble_and_latest() {
+    let command = translate_anthropic_messages_request_parts(
+        RequestId::new(10),
+        request_parts_of(json!({
+            "model": "local-model",
+            "max_tokens": 64,
+            "system": [{"type": "text", "text": "Rules.", "cache_control": {"type": "ephemeral"}}],
+            "messages": [
+                {"role": "user", "content": "u0", "cache_control": {"type": "ephemeral"}},
+                {"role": "assistant", "content": "a0", "cache_control": {"type": "ephemeral"}},
+                {"role": "user", "content": "u1", "cache_control": {"type": "ephemeral"}},
+                {"role": "assistant", "content": "a1", "cache_control": {"type": "ephemeral"}},
+                {"role": "user", "content": "u2", "cache_control": {"type": "ephemeral"}}
+            ]
+        })),
+    )
+    .expect("cache_control request should translate");
+
+    assert_eq!(
+        command.settings.pinned_prefix_breakpoints,
+        vec![
+            ipc_protocol::ChatPinnedPrefixBreakpoint::ToolsPreamble,
+            ipc_protocol::ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 3 },
+            ipc_protocol::ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 4 },
+            ipc_protocol::ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 5 },
+        ]
+    );
+}

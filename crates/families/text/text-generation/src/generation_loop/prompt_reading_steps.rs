@@ -127,7 +127,47 @@ pub fn publish_and_advance_durable_prefill_state<Engine: TextAstroSsdPromptCache
     }
     active_request.advance_position(read_stretch.token_count())?;
     active_request.prefill_cursor = read_stretch.prefill_end;
+    active_request
+        .turn_checkpoints
+        .committed_token_ids
+        .extend_from_slice(
+            &active_request.input_token_ids[read_stretch.prefill_start..read_stretch.prefill_end],
+        );
+    capture_prefill_turn_checkpoints(
+        active_request,
+        read_stretch.prefill_end,
+        execution_core
+            .chunking
+            .experimental_in_memory_prefix_adoption_enabled,
+    );
     Ok(())
+}
+
+fn capture_prefill_turn_checkpoints<RequestExtension>(
+    active_request: &mut TextEngineRequest<RequestExtension>,
+    prefill_end: usize,
+    should_capture_checkpoints: bool,
+) {
+    if !should_capture_checkpoints || !active_request.can_use_astro_ssd_prompt_cache {
+        return;
+    }
+    let prompt_len = active_request.input_token_ids.len();
+    if prefill_end > 0 && prefill_end == prompt_len.saturating_sub(1) {
+        if let Ok(Some(checkpoint)) = active_request
+            .request_decoder_state
+            .capture_turn_checkpoint(prefill_end)
+        {
+            active_request
+                .turn_checkpoints
+                .prompt_pre_terminal_checkpoint = Some(checkpoint);
+        }
+    } else if prefill_end == prompt_len
+        && let Ok(Some(checkpoint)) = active_request
+            .request_decoder_state
+            .capture_turn_checkpoint(prefill_end)
+    {
+        active_request.turn_checkpoints.prompt_end_checkpoint = Some(checkpoint);
+    }
 }
 
 /// A save the `astro_ssd_prompt_cache` refused, which the capture reports as

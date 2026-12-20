@@ -201,3 +201,33 @@ fn should_stop_one_token_short_of_a_terminal_misaligned_prompt() {
     );
     assert!(span.attempted_prefill_chunk_token_count < 9);
 }
+
+#[test]
+fn should_clamp_next_unaligned_pinned_prefix_including_exact_chunk_end_and_skip_aligned() {
+    use super::next_unaligned_pinned_prefix_capture_end;
+
+    assert_eq!(
+        next_unaligned_pinned_prefix_capture_end(0, 4_096, 4_096, &[1_500, 2_048]),
+        Some(1_500)
+    );
+    // An unaligned offset equal to `max_end` must still be returned so the
+    // layer-major group stops and captures that pinned partial tail.
+    assert_eq!(
+        next_unaligned_pinned_prefix_capture_end(0, 2_048, 4_096, &[2_048]),
+        Some(2_048)
+    );
+    // Block-aligned offsets, offsets at/before `prefill_start`, and zero block
+    // sizes are all skipped.
+    assert_eq!(
+        next_unaligned_pinned_prefix_capture_end(0, 8_192, 4_096, &[0, 4_096, 8_192]),
+        None
+    );
+    assert_eq!(
+        next_unaligned_pinned_prefix_capture_end(500, 2_048, 4_096, &[500, 250]),
+        None
+    );
+    assert_eq!(
+        next_unaligned_pinned_prefix_capture_end(0, 2_048, 0, &[512]),
+        None
+    );
+}

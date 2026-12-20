@@ -92,3 +92,64 @@ pub(super) fn clamp_model_top_k(configured_model_top_k: i32) -> u16 {
         _ => 20,
     }
 }
+
+/// Filters resolved breakpoint offsets strictly inside `1..prompt_token_count`,
+/// sorts ascending, and removes duplicates.
+pub(super) fn normalize_pinned_prefix_token_offsets(
+    mut pinned_offsets: Vec<usize>,
+    prompt_token_count: usize,
+) -> Vec<usize> {
+    pinned_offsets.retain(|offset| *offset > 0 && *offset < prompt_token_count);
+    pinned_offsets.sort_unstable();
+    pinned_offsets.dedup();
+    pinned_offsets
+}
+
+/// Assembles a `TextInferenceRequest` from chat command settings, model sampler
+/// defaults, thinking configuration, and normalized pinned-prefix breakpoints.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_text_inference_request(
+    chat_generation_command: &ChatGenerationCommand,
+    model_sampler_config: &super::sampler_config::Qwen3_5SamplerConfig,
+    image_pad_token_id: u32,
+    enable_thinking: bool,
+    effective_thinking_allowance: Option<u16>,
+    forced_thinking_transition_token_ids: Vec<u32>,
+    natural_reasoning_end_token_ids: Vec<u32>,
+    input_token_ids: Vec<u32>,
+    pinned_prefix_token_offsets: Vec<usize>,
+) -> text_generation::TextInferenceRequest {
+    let model_top_k = clamp_model_top_k(model_sampler_config.model_top_k);
+    text_generation::TextInferenceRequest::new_sampling_with_top_k(
+        chat_generation_command.request_id,
+        input_token_ids,
+        chat_generation_command.settings.max_output_tokens,
+        chat_generation_command
+            .settings
+            .temperature_thousandths
+            .unwrap_or(model_sampler_config.temperature_thousandths),
+        model_top_k,
+        chat_generation_command
+            .settings
+            .top_p_thousandths
+            .unwrap_or(model_sampler_config.top_p_thousandths),
+        chat_generation_command.settings.seed,
+    )
+    .with_image_pad_token_id(image_pad_token_id)
+    // The config layer fills this request omission before it ever reaches
+    // the worker, so the artifact-authored value here is the last default
+    // in the ladder: request > config > artifact > neutral 1.0.
+    .with_repetition_penalty_thousandths(
+        chat_generation_command
+            .settings
+            .repetition_penalty_thousandths
+            .unwrap_or(model_sampler_config.repetition_penalty_thousandths),
+    )
+    .with_thinking_configuration(
+        enable_thinking,
+        effective_thinking_allowance,
+        forced_thinking_transition_token_ids,
+        natural_reasoning_end_token_ids,
+    )
+    .with_pinned_prefix_token_offsets(pinned_prefix_token_offsets)
+}

@@ -44,10 +44,11 @@
 // @template NSG int
 // @template RPS int
 // @compile-with T=bfloat16_t K=2048 NI=512 NS=512 TOPK=8 M=3 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=8 GS_S=128 FAST_S=1 BITS_G=8 GS_G=64 FAST_G=1 NSG=2 RPS=2
-// @compile-with T=bfloat16_t K=2048 NI=512 NS=512 TOPK=8 M=4 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=8 GS_S=128 FAST_S=1 BITS_G=8 GS_G=64 FAST_G=1 NSG=2 RPS=2
-// @compile-with T=bfloat16_t K=2048 NI=512 NS=512 TOPK=8 M=6 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=8 GS_S=128 FAST_S=1 BITS_G=8 GS_G=64 FAST_G=1 NSG=2 RPS=2
-// @compile-with T=bfloat16_t K=2048 NI=512 NS=512 TOPK=8 M=8 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=8 GS_S=128 FAST_S=1 BITS_G=8 GS_G=64 FAST_G=1 NSG=2 RPS=2
+// @compile-with T=bfloat16_t K=2048 NI=512 NS=512 TOPK=8 M=4 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=8 GS_S=128 FAST_S=1 BITS_G=8 GS_G=64 FAST_G=1 NSG=2 RPS=4
+// @compile-with T=bfloat16_t K=2048 NI=512 NS=512 TOPK=8 M=6 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=8 GS_S=128 FAST_S=1 BITS_G=8 GS_G=64 FAST_G=1 NSG=2 RPS=4
+// @compile-with T=bfloat16_t K=2048 NI=512 NS=512 TOPK=8 M=8 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=8 GS_S=128 FAST_S=1 BITS_G=8 GS_G=64 FAST_G=1 NSG=2 RPS=4
 // @compile-with T=bfloat16_t K=2560 NI=640 NS=640 TOPK=10 M=1 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=4 GS_S=64 FAST_S=1 BITS_G=4 GS_G=64 FAST_G=1 NSG=2 RPS=2
+// @compile-with T=bfloat16_t K=2560 NI=640 NS=640 TOPK=10 M=4 BITS_R=4 GS_R=64 FAST_R=1 BITS_S=4 GS_S=64 FAST_S=1 BITS_G=4 GS_G=64 FAST_G=1 NSG=2 RPS=4
 // @contract direct_mlx::fused_moe_decode
 // @probe none, the model compares it with the composed steps when it loads (enable_fused_moe_decode)
 

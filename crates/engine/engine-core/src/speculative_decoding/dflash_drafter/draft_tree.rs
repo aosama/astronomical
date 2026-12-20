@@ -73,16 +73,72 @@ pub struct DraftTreeOptions {
     pub sampling_temperature: f64,
 }
 
-impl Default for DraftTreeOptions {
-    fn default() -> Self {
+/// Default selector parameters for dense branching trees (`children = 16`).
+pub const DENSE_BRANCHING_TREE_SCORE_TEMPERATURE: f64 = 1.5;
+pub const DENSE_BRANCHING_TREE_EDGE_WEIGHT: f64 = 0.6;
+pub const DENSE_BRANCHING_TREE_NOISE_WEIGHT: f64 = 0.7;
+
+/// Selector parameters for linear causal chains (`children = 1`), matching
+/// TensorFold's linear-chain DFlash2 selector (`edge = 1.0`,
+/// `noise_weight = 1.0`) with unflattened slot probabilities
+/// (`score_temperature = 1.0`) so `DraftPolicy` reliability bins see calibrated
+/// step confidences instead of `tau = 1.5`-compressed probabilities.
+pub const LINEAR_CAUSAL_CHAIN_SCORE_TEMPERATURE: f64 = 1.0;
+pub const LINEAR_CAUSAL_CHAIN_EDGE_WEIGHT: f64 = 1.0;
+pub const LINEAR_CAUSAL_CHAIN_NOISE_WEIGHT: f64 = 1.0;
+
+impl DraftTreeOptions {
+    /// Branching-tree selector settings for dense targets where extra sibling
+    /// rows share one weight read (`children_per_node = 16`).
+    #[must_use]
+    pub const fn dense_branching_tree() -> Self {
         Self {
             node_budget: 15,
             children_per_node: 16,
-            score_temperature: 1.5,
-            edge_weight: 0.6,
-            noise_weight: 0.7,
+            score_temperature: DENSE_BRANCHING_TREE_SCORE_TEMPERATURE,
+            edge_weight: DENSE_BRANCHING_TREE_EDGE_WEIGHT,
+            noise_weight: DENSE_BRANCHING_TREE_NOISE_WEIGHT,
             sampling_temperature: 1.0,
         }
+    }
+
+    /// Linear causal-chain selector settings for MoE and Qwen 4 targets where
+    /// every slot commits to a single continuation (`children_per_node = 1`).
+    /// Full edge and keyed-noise weights align the single greedy/sampled chain
+    /// with the target's parent-conditioned and keyed-Gumbel choices without
+    /// sibling hedging.
+    #[must_use]
+    pub const fn linear_causal_chain(node_budget: usize) -> Self {
+        Self {
+            node_budget,
+            children_per_node: 1,
+            score_temperature: LINEAR_CAUSAL_CHAIN_SCORE_TEMPERATURE,
+            edge_weight: LINEAR_CAUSAL_CHAIN_EDGE_WEIGHT,
+            noise_weight: LINEAR_CAUSAL_CHAIN_NOISE_WEIGHT,
+            sampling_temperature: 1.0,
+        }
+    }
+
+    /// Converts these options to the linear causal-chain search profile while
+    /// preserving the current `node_budget` and `sampling_temperature`.
+    #[must_use]
+    pub const fn as_linear_causal_chain(self) -> Self {
+        Self {
+            sampling_temperature: self.sampling_temperature,
+            ..Self::linear_causal_chain(self.node_budget)
+        }
+    }
+
+    /// Returns `true` when tree expansion produces a single linear causal chain.
+    #[must_use]
+    pub const fn is_linear_chain(&self) -> bool {
+        self.children_per_node <= 1
+    }
+}
+
+impl Default for DraftTreeOptions {
+    fn default() -> Self {
+        Self::dense_branching_tree()
     }
 }
 

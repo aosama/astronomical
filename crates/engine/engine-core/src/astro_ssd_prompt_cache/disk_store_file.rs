@@ -28,6 +28,37 @@ pub enum AstroSsdPromptCacheFileKind {
     VisualEmbedding,
 }
 
+/// Reads every direct entry of `directory_path` together with its `FileType`,
+/// returning typed store errors on directory-read or metadata failure.
+pub(super) fn read_directory_entries_with_types(
+    directory_path: &Path,
+) -> Result<Vec<(PathBuf, fs::FileType)>, AstroSsdPromptCacheDiskStoreError> {
+    let directory_entries = fs::read_dir(directory_path).map_err(|source| {
+        AstroSsdPromptCacheDiskStoreError::ReadAstroSsdPromptCacheDirectory {
+            astro_ssd_prompt_cache_directory: directory_path.to_path_buf(),
+            source,
+        }
+    })?;
+    let mut entries_with_types = Vec::new();
+    for directory_entry_result in directory_entries {
+        let directory_entry = directory_entry_result.map_err(|source| {
+            AstroSsdPromptCacheDiskStoreError::ReadAstroSsdPromptCacheDirectory {
+                astro_ssd_prompt_cache_directory: directory_path.to_path_buf(),
+                source,
+            }
+        })?;
+        let entry_path = directory_entry.path();
+        let entry_file_type = directory_entry.file_type().map_err(|source| {
+            AstroSsdPromptCacheDiskStoreError::ReadBlockMetadata {
+                block_file_path: entry_path.clone(),
+                source,
+            }
+        })?;
+        entries_with_types.push((entry_path, entry_file_type));
+    }
+    Ok(entries_with_types)
+}
+
 pub(super) fn save_direct_safetensors_file_with_name(
     directory: &Path,
     file_name: &str,

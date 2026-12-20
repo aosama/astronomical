@@ -242,3 +242,67 @@ fn should_strip_prior_turn_reasoning_when_preserve_thinking_is_false_while_keepi
     .expect("no-user history encodes");
     assert!(flatten_segments(&no_user_segments).contains("Keep without user boundary."));
 }
+
+#[test]
+fn should_record_qwen4_pinned_prefix_segment_breakpoints_across_reordered_tool_results() {
+    use ipc_protocol::ChatPinnedPrefixBreakpoint;
+
+    let messages = vec![
+        ChatMessage::System {
+            content: "System rules.".to_owned(),
+        },
+        ChatMessage::Assistant {
+            content: None,
+            reasoning_content: None,
+            tool_calls: vec![
+                ChatAssistantToolCall {
+                    id: "call_first".to_owned(),
+                    function: ChatAssistantToolFunction {
+                        name: "first_tool".to_owned(),
+                        arguments_json: "{}".to_owned(),
+                    },
+                },
+                ChatAssistantToolCall {
+                    id: "call_second".to_owned(),
+                    function: ChatAssistantToolFunction {
+                        name: "second_tool".to_owned(),
+                        arguments_json: "{}".to_owned(),
+                    },
+                },
+            ],
+        },
+        // Delivered out of order relative to `tool_calls`: `call_second` is
+        // source index 2, so after reordering it sits after `call_first`.
+        ChatMessage::Tool {
+            tool_call_id: "call_second".to_owned(),
+            content: "second output".to_owned(),
+        },
+        ChatMessage::Tool {
+            tool_call_id: "call_first".to_owned(),
+            content: "first output".to_owned(),
+        },
+    ];
+    let encoded = Qwen4PromptEncoder::encode_segments_with_breakpoints(
+        &messages,
+        &[],
+        true,
+        Some(ReasoningEffort::High),
+        true,
+        &[],
+        &[
+            ChatPinnedPrefixBreakpoint::ToolsPreamble,
+            ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 2 },
+        ],
+    )
+    .expect("reordered tool results with breakpoints should encode");
+
+    assert_eq!(encoded.segment_end_breakpoints.len(), 2);
+    let preamble_text = flatten_segments(&encoded.segments[..encoded.segment_end_breakpoints[0]]);
+    assert!(preamble_text.contains("System rules."));
+    assert!(!preamble_text.contains("first output"));
+
+    let reordered_tool_prefix =
+        flatten_segments(&encoded.segments[..encoded.segment_end_breakpoints[1]]);
+    assert!(reordered_tool_prefix.contains("first output"));
+    assert!(reordered_tool_prefix.contains("second output"));
+}

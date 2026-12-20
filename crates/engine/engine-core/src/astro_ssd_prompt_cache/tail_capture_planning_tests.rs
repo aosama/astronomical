@@ -173,6 +173,29 @@ fn should_reject_an_empty_tail_token_span() {
     ));
 }
 
+#[test]
+fn should_allow_interior_partial_tail_capture_only_for_pinned_breakpoints() {
+    use super::prompt_tail_capture_span_for_position;
+
+    assert_eq!(
+        prompt_tail_capture_span_for_position(true, 10, FIXTURE_BLOCK_TOKEN_COUNT, 6, false),
+        None
+    );
+    let pinned_span =
+        prompt_tail_capture_span_for_position(true, 10, FIXTURE_BLOCK_TOKEN_COUNT, 6, true)
+            .expect("pinned interior unaligned breakpoint should capture");
+    assert_eq!(pinned_span.tail_capture_end, 6);
+    assert_eq!(pinned_span.tail_block_start, 4);
+    assert_eq!(pinned_span.tail_block_index, 1);
+
+    // Block-aligned pinned offsets capture through the full-block path, not as
+    // partial tails.
+    assert_eq!(
+        prompt_tail_capture_span_for_position(true, 10, FIXTURE_BLOCK_TOKEN_COUNT, 4, true),
+        None
+    );
+}
+
 fn synthetic_tail_capture_contract() -> AstroSsdPromptCacheModelContract {
     // One append-only attention layer with four-token growth derives a
     // four-token block, so fixture tails stay small and readable.

@@ -21,6 +21,11 @@ use std::collections::HashMap;
 use mlx_bridge::MlxArray;
 use runtime_integration::{MlxRuntime, MlxRuntimeError};
 
+/// Opaque per-family snapshot captured at a live multi-turn checkpoint.
+pub trait FamilyTurnCheckpoint: Any {
+    fn as_any(&self) -> &dyn Any;
+}
+
 /// One family's extra per-request state.
 pub trait FamilyDecoderState: Any {
     /// Bytes the state holds, counted with the request's decoder state.
@@ -72,6 +77,24 @@ pub trait FamilyDecoderState: Any {
         _boundary_tensors: &HashMap<String, MlxArray>,
     ) -> Result<(), MlxRuntimeError> {
         Ok(())
+    }
+
+    /// Captures a lightweight handle-retained checkpoint for in-place
+    /// multi-turn rewind, or `Ok(None)` when the family state cannot be
+    /// rewound safely (for example, SSD-offloaded sparse KV).
+    fn capture_turn_checkpoint(
+        &self,
+    ) -> Result<Option<Box<dyn FamilyTurnCheckpoint>>, MlxRuntimeError> {
+        Ok(None)
+    }
+
+    /// Rewinds this family state in place to a checkpoint captured earlier.
+    /// Returns `Ok(false)` when the checkpoint cannot be applied.
+    fn restore_turn_checkpoint(
+        &mut self,
+        _checkpoint: &dyn FamilyTurnCheckpoint,
+    ) -> Result<bool, MlxRuntimeError> {
+        Ok(false)
     }
 
     fn as_any(&self) -> &dyn Any;

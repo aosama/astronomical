@@ -237,6 +237,18 @@ impl Qwen3_5EngineState {
         let decided_token_ids =
             run_target_step(model, active_request, &mut drafting, last_chosen_token_id)?;
         active_request.advance_position(decided_token_ids.len())?;
+        let mut forwarded_tokens = Vec::with_capacity(decided_token_ids.len());
+        if !decided_token_ids.is_empty() {
+            forwarded_tokens.push(last_chosen_token_id);
+            forwarded_tokens.extend_from_slice(&decided_token_ids[..decided_token_ids.len() - 1]);
+        }
+        active_request.record_committed_tokens_and_maybe_capture_thinking_end(
+            &forwarded_tokens,
+            self.core.think_end_token_id,
+            self.core
+                .chunking
+                .experimental_in_memory_prefix_adoption_enabled,
+        );
         drafting.emission_queue.extend(decided_token_ids);
         active_request.engine_extension.mtp_reply_drafting = Some(drafting);
         self.measure_round_and_emit(

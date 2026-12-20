@@ -79,9 +79,10 @@ pub use astro_ssd_prompt_cache_diagnostics::{
 pub use chat_generation::{
     ChatAssistantToolCall, ChatAssistantToolFunction, ChatGenerationCommand,
     ChatGenerationCompletionReason, ChatGenerationFailureReason, ChatGenerationOutput,
-    ChatGenerationSettings, ChatImageInput, ChatMessage, ChatModelCapabilities, ChatToolChoice,
-    ChatToolDefinition, MAXIMUM_CHAT_SCHEMA_JSON_BYTES, OUT_OF_GRAPHICS_MEMORY_ADVICE,
-    ReasoningEffort, StructuredGenerationConstraint, structured_regex_dfa_pattern,
+    ChatGenerationSettings, ChatImageInput, ChatMessage, ChatModelCapabilities,
+    ChatPinnedPrefixBreakpoint, ChatToolChoice, ChatToolDefinition, MAX_PINNED_PREFIX_BREAKPOINTS,
+    MAXIMUM_CHAT_SCHEMA_JSON_BYTES, OUT_OF_GRAPHICS_MEMORY_ADVICE, ReasoningEffort,
+    StructuredGenerationConstraint, structured_regex_dfa_pattern,
 };
 pub use chat_generation_validation::ChatGenerationValidationError;
 pub use custom_metal_kernel_report::{

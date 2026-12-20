@@ -40,6 +40,8 @@ pub struct AnthropicCountTokensRequest {
     output_config: Option<AnthropicOutputConfiguration>,
     #[serde(default)]
     context_management: Option<Value>,
+    #[serde(default)]
+    cache_control: Option<Value>,
     #[serde(flatten)]
     unknown_fields: BTreeMap<String, Value>,
 }
@@ -71,6 +73,7 @@ impl AnthropicCountTokensRequest {
                 tool_choice: self.tool_choice,
                 thinking: self.thinking,
                 output_config: self.output_config,
+                cache_control: self.cache_control,
             },
             COUNT_ONLY_OUTPUT_TOKENS,
             None,
