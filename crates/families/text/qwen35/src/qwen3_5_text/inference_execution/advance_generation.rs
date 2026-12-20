@@ -202,10 +202,7 @@ impl Qwen3_5EngineState {
             .turn_checkpoints
             .committed_token_ids
             .push(final_prompt_token_id);
-        if self
-            .core
-            .chunking
-            .experimental_in_memory_prefix_adoption_enabled
+        if self.should_capture_live_turn_checkpoints()
             && active_request.can_use_astro_ssd_prompt_cache
             && active_request.turn_checkpoints.committed_token_ids.len()
                 == active_request.input_token_ids.len()
@@ -316,9 +313,7 @@ impl Qwen3_5EngineState {
             active_request.record_committed_tokens_and_maybe_capture_thinking_end(
                 &[current_generated_token_id],
                 self.core.think_end_token_id,
-                self.core
-                    .chunking
-                    .experimental_in_memory_prefix_adoption_enabled,
+                self.should_capture_live_turn_checkpoints(),
             );
             let next_generated_token = active_request.build_generated_token(model, &next_logits)?;
             // Issue #536/#542: decode route history after sampling. Route
@@ -347,6 +342,14 @@ impl Qwen3_5EngineState {
                 .unwrap_or(u64::MAX),
             );
         Ok((next_generated_token, completed_forward_memory))
+    }
+
+    pub(super) fn should_capture_live_turn_checkpoints(&self) -> bool {
+        self.core.astro_ssd_prompt_cache.is_some()
+            && self
+                .core
+                .chunking
+                .experimental_in_memory_prefix_adoption_enabled
     }
 }
 

@@ -110,10 +110,11 @@ impl Qwen3_5EngineState {
         &mut self,
         inference_request: &TextInferenceRequest,
     ) {
-        let should_drop_retained = !self
-            .core
-            .chunking
-            .experimental_in_memory_prefix_adoption_enabled
+        let should_drop_retained = self.core.astro_ssd_prompt_cache.is_none()
+            || !self
+                .core
+                .chunking
+                .experimental_in_memory_prefix_adoption_enabled
             || inference_request.has_visual_embeddings()
             || inference_request.has_processed_visual_images();
         if should_drop_retained

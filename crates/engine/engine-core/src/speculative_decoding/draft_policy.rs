@@ -124,10 +124,12 @@ impl DraftPolicy {
         }
     }
 
-    /// Re-initializes the relative cost curve when residency changes (for
-    /// example when `decode_expert_memory_handoff` transitions a MoE model
-    /// from streamed paging to fully resident decode), keeping calibrated
-    /// reliability bins and baseline latency intact.
+    /// Re-initializes the latency model when residency changes (for example
+    /// when `decode_expert_memory_handoff` transitions a MoE model between
+    /// streamed paging and fully resident decode). Both the relative curve
+    /// `b(T)` and the `T = 1` baseline scale `s` reset so a streamed baseline
+    /// never divides into resident verify timings and crushes `b(T)`, while
+    /// calibrated reliability bins remain intact.
     pub fn update_profile_if_changed(&mut self, profile: DraftTargetCostProfile) {
         if self.profile == profile {
             return;
@@ -137,6 +139,10 @@ impl DraftPolicy {
         self.prior_relative_cost_by_rows = prior_relative;
         self.relative_cost_by_rows = prior_relative;
         self.observed_widths = [false; MAXIMUM_POLICY_VERIFY_ROWS + 1];
+        self.global_scale_ms = DEFAULT_UNSEEDED_STEP_MS;
+        self.has_baseline_seed = false;
+        self.has_direct_plain_baseline = false;
+        self.smoothed_neural_rate_tok_per_ms = None;
         self.default_neural_tokens_per_base_step = default_neural_tokens_for_profile(profile);
     }
 
@@ -431,7 +437,26 @@ impl DraftPolicy {
             self.relative_cost_by_rows[verify_row_count] = updated_relative;
             self.observed_widths[verify_row_count] = true;
             self.reconcile_other_widths(verify_row_count, prior_relative, updated_relative);
+            self.enforce_non_decreasing_relative_costs(verify_row_count);
         }
+    }
+
+    /// Guarantees `b(w1) <= b(w2)` for `w1 < w2` anchored around
+    /// `anchored_width`, so a single noisy `T = 1` scale drift can never make
+    /// a wider verify bucket appear cheaper than a narrower one.
+    fn enforce_non_decreasing_relative_costs(&mut self, anchored_width: usize) {
+        let anchor_cost = self.relative_cost_by_rows[anchored_width];
+        for width in (2..anchored_width).rev() {
+            if self.relative_cost_by_rows[width] > self.relative_cost_by_rows[width + 1] {
+                self.relative_cost_by_rows[width] = self.relative_cost_by_rows[width + 1];
+            }
+        }
+        for width in (anchored_width + 1)..=MAXIMUM_POLICY_VERIFY_ROWS {
+            if self.relative_cost_by_rows[width] < self.relative_cost_by_rows[width - 1] {
+                self.relative_cost_by_rows[width] = self.relative_cost_by_rows[width - 1];
+            }
+        }
+        self.relative_cost_by_rows[anchored_width] = anchor_cost;
     }
 
     fn reconcile_other_widths(

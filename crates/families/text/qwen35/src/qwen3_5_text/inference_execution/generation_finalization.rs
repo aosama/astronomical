@@ -308,6 +308,7 @@ impl request_end::TextRequestEndHooks for Qwen3_5EngineState {
         outcome: PerformanceAttributionOutcome,
     ) -> u64 {
         let can_retain = matches!(outcome, PerformanceAttributionOutcome::Success)
+            && self.core.astro_ssd_prompt_cache.is_some()
             && self
                 .core
                 .chunking

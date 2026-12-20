@@ -52,7 +52,11 @@ impl TextAstroSsdPromptCacheRestoreHooks for Qwen3_5EngineState {
         ) {
             Ok(selection) => selection,
             Err(not_adopted_outcome) => {
-                self.reclaim_after_dropping_retained_session();
+                // Drop the retained session BEFORE settling the governor so its
+                // buffers return to `mlx_buffer_cache` for immediate reuse by
+                // prefill rather than flushing `mlx_buffer_cache` cold.
+                drop(retained_session);
+                self.settle_dropped_retained_session_context();
                 return Ok(LivePrefixAdoption::NotAdopted(Some(not_adopted_outcome)));
             }
         };
@@ -61,7 +65,8 @@ impl TextAstroSsdPromptCacheRestoreHooks for Qwen3_5EngineState {
             .restore_turn_checkpoint(&retained_session.checkpoints[checkpoint_index].1)
             .unwrap_or(false);
         if !rewind_succeeded {
-            self.reclaim_after_dropping_retained_session();
+            drop(retained_session);
+            self.settle_dropped_retained_session_context();
             return Ok(LivePrefixAdoption::NotAdopted(Some(
                 WorkerInMemoryPrefixAdoptionOutcome::ChainMismatch,
             )));
@@ -120,6 +125,12 @@ impl Qwen3_5EngineState {
     fn release_retained_live_turn_session(&mut self) {
         if self.core.retained_live_turn_session.take().is_some() {
             self.reclaim_after_dropping_retained_session();
+        }
+    }
+
+    fn settle_dropped_retained_session_context(&self) {
+        if let Some(model) = self.core.model.as_ref() {
+            model.govern_settle_context_bytes(0);
         }
     }
 

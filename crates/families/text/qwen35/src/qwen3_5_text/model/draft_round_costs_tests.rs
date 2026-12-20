@@ -99,3 +99,18 @@ fn should_not_lock_out_rounds_after_single_warmup_plain_token_or_single_count() 
         "a single warmup 16-round count must not lock out the next reply"
     );
 }
+
+#[test]
+fn should_clear_all_timing_and_lockout_state_on_reset() {
+    let costs = costs_breaking_even_at_four_tokens();
+    costs.record_tokens_a_round(2.5);
+    costs.record_tokens_a_round(1.9);
+    assert!(!costs.should_a_reply_try_rounds());
+
+    costs.reset();
+
+    assert_eq!(costs.plain_token_milliseconds(), None);
+    assert_eq!(costs.round_milliseconds(), None);
+    assert_eq!(costs.break_even_tokens_a_round(), None);
+    assert!(costs.should_a_reply_try_rounds());
+}

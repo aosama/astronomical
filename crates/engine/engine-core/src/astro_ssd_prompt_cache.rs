@@ -37,6 +37,7 @@ pub mod disk_store_global_quota_candidate;
 mod disk_store_global_quota_demand;
 #[cfg(feature = "direct-mlx")]
 pub mod disk_store_global_quota_scan;
+#[cfg(feature = "direct-mlx")]
 mod disk_store_global_quota_topology;
 #[cfg(feature = "direct-mlx")]
 pub mod disk_store_index;
