@@ -140,6 +140,19 @@ impl DraftRoundCosts {
         self.plain_token_seconds.get().map(seconds_as_milliseconds)
     }
 
+    /// Clears all smoothed timing and acceptance history after a live MLX
+    /// memory-ceiling change, because moving between memory limits alters
+    /// `astro_expert_cache` residency and therefore both plain-token and
+    /// speculative-round latency.
+    pub fn reset(&self) {
+        self.plain_token_seconds.set(None);
+        self.plain_token_sample_count.set(0);
+        self.round_seconds.set(None);
+        self.most_tokens_a_round.set(None);
+        self.tokens_a_round_sample_count.set(0);
+        self.replies_since_rounds_were_tried.set(0);
+    }
+
     /// How many reply tokens a round must decide to cost what plain tokens
     /// cost; `None` until both a plain token and a round were timed.
     pub fn break_even_tokens_a_round(&self) -> Option<f64> {

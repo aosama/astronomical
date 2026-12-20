@@ -25,15 +25,7 @@ use crate::{AstroDecoderStateCacheState, PerformanceAttribution, RequestDecoderS
 
 use super::streaming_model::Qwen3_5TextModel;
 
-/// Async Metal kick layers on fully resident Flash-Next trees:
-/// - Layer 0 kicks immediately before Layer 1 materializes lanes for the PLE
-///   n-gram addition, overlapping Layer 0 GPU execution with Layer 1's NVMe
-///   n-gram host read at zero extra HC-fusion cost (Layer 1 already breaks
-///   lane write-back fusion).
-/// - Layer 4 queues ~3 ms of GPU work so CPU graph construction for Layers
-///   5..39 completes before the GPU drains, without breaking 8 more fused HC
-///   `write_back + read_lanes` kernels mid-pass.
-const FLASH_NEXT_TREE_ASYNC_START_LAYERS: [usize; 2] = [0, 4];
+const FLASH_NEXT_TREE_LAYERS_PER_ASYNC_START: usize = 4;
 
 enum FlashNextTreeLayerRows {
     Linear(TreeLayerRows),
@@ -357,7 +349,7 @@ impl Qwen3_5TextModel {
             }
             let is_async_boundary = should_start_layers_asynchronously
                 && layer_index + 1 < layer_count
-                && FLASH_NEXT_TREE_ASYNC_START_LAYERS.contains(&layer_index);
+                && (layer_index + 1).is_multiple_of(FLASH_NEXT_TREE_LAYERS_PER_ASYNC_START);
             if layer_index + 1 == layer_count || is_async_boundary {
                 let materialized =
                     FlashNextLaneState::PendingWriteBack(deferred).into_materialized(self)?;

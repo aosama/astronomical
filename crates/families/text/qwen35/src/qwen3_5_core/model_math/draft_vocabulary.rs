@@ -258,83 +258,39 @@ fn gather_from_bound(
     )))
 }
 
-const DRAFT_HEAD_REGISTER_ORDER_BITS: i32 = 4;
-const DRAFT_HEAD_REGISTER_ORDER_GROUP_SIZE: i32 = 64;
-
 fn convert_narrowed_projection_to_register_order(
     runtime: &MlxRuntime,
     kernels: &RowBatchedMatmulKernels,
     projection: &mut Qwen3_5DenseProjection,
 ) -> Result<(), MlxRuntimeError> {
-    let Some(bound_weights) = projection.bound() else {
+    // Only convert heads that are already 4-bit group-64. Requantizing a wider
+    // 6-bit or 8-bit `lm_head` (such as Qwen 4 oQ4e's 6-bit head) down to 4-bit
+    // saved ~0.1 ms/round while degrading drafter logit ranking and dropping
+    // acceptance by ~0.7 tokens/round on 5,000-token code prompts.
+    let Some(Qwen3_5AffineWeights::Quantized {
+        packed_weight,
+        quantization_scales,
+        quantization_biases,
+        quantization_bits,
+        quantization_group_size,
+    }) = projection.bound()
+    else {
         return Ok(());
     };
-    let converted = match bound_weights {
-        Qwen3_5AffineWeights::Quantized {
-            packed_weight,
-            quantization_scales,
-            quantization_biases,
-            quantization_bits: DRAFT_HEAD_REGISTER_ORDER_BITS,
-            quantization_group_size: DRAFT_HEAD_REGISTER_ORDER_GROUP_SIZE,
-        } => RegisterOrderedWeight::convert(
+    if *quantization_bits == 4
+        && *quantization_group_size == 64
+        && let Ok(converted) = RegisterOrderedWeight::convert(
             runtime,
             kernels,
             packed_weight,
             quantization_scales,
             quantization_biases,
         )
-        .ok(),
-        // Requantize wider (>4-bit) or unquantized narrowed draft heads (such
-        // as Qwen 4's 6-bit or Tiel's 8-bit lm_head) to 4-bit group-64 register
-        // order. Only the drafter reads `draft_vocabulary`; the target's full
-        // `language_model_head_weights` stays untouched so target exactness is
-        // preserved while shrinking drafter head memory and bandwidth.
-        Qwen3_5AffineWeights::Quantized {
-            packed_weight,
-            quantization_scales,
-            quantization_biases,
-            quantization_bits,
-            quantization_group_size,
-        } if *quantization_bits > DRAFT_HEAD_REGISTER_ORDER_BITS => {
-            let dequantized = runtime.dequantize_affine(
-                packed_weight,
-                quantization_scales,
-                quantization_biases,
-                *quantization_group_size,
-                *quantization_bits,
-            )?;
-            requantize_narrowed_weight_to_register_order(runtime, kernels, &dequantized)?
-        }
-        Qwen3_5AffineWeights::Unquantized { weight } => {
-            requantize_narrowed_weight_to_register_order(runtime, kernels, weight)?
-        }
-        Qwen3_5AffineWeights::Quantized { .. } | Qwen3_5AffineWeights::Jangtq2Codebook { .. } => {
-            None
-        }
-    };
-    if let Some(converted) = converted {
+    {
         runtime.evaluate_arrays(&[&converted.codes, &converted.scale_bias_words])?;
         projection.storage = Qwen3_5ProjectionStorage::RegisterOrdered(converted);
     }
     Ok(())
-}
-
-fn requantize_narrowed_weight_to_register_order(
-    runtime: &MlxRuntime,
-    kernels: &RowBatchedMatmulKernels,
-    weight: &MlxArray,
-) -> Result<Option<RegisterOrderedWeight>, MlxRuntimeError> {
-    let weight_bf16 = if weight.dtype() == mlx_bridge::MlxDtype::BFloat16 {
-        weight.retain()?
-    } else {
-        runtime.astype(weight, mlx_bridge::MlxDtype::BFloat16)?
-    };
-    let (packed_weight, scales, biases) = runtime.quantize_affine(
-        &weight_bf16,
-        DRAFT_HEAD_REGISTER_ORDER_GROUP_SIZE,
-        DRAFT_HEAD_REGISTER_ORDER_BITS,
-    )?;
-    Ok(RegisterOrderedWeight::convert(runtime, kernels, &packed_weight, &scales, &biases).ok())
 }
 
 fn restoration_failure(

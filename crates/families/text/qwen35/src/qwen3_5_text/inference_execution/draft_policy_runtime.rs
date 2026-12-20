@@ -44,7 +44,12 @@ pub(super) fn ensure_model_draft_policy(model: &Qwen3_5Model) {
         DraftPolicy::new(profile, max_verify_rows)
     });
     policy.update_profile_if_changed(profile);
-    if !policy.has_direct_plain_baseline()
+    // Only seed `global_scale_ms` before the policy has anchored from its
+    // first round. Overwriting an already-anchored scale with a single noisy
+    // `draft_round_payoff` T=1 sample (which includes cold PLE reads / exiting
+    // drafting) inflates `s` above steady-state `T=1`, crushing `b(6)`/`b(8)`
+    // below `b(4)` and locking resident MoE onto `T=8` at temperature 0.7.
+    if !policy.has_baseline_seed()
         && let Some(plain_ms) = model
             .reply_measurement
             .draft_round_costs

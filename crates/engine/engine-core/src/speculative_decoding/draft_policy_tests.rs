@@ -228,10 +228,44 @@ fn should_resist_single_cold_compile_spike_and_reset_curve_on_profile_change() {
     let decision = policy.select_chain_verify_rows(&[1, 4, 6, 8], &high_confidences, u64::MAX, 0);
     assert_eq!(decision.verify_row_count, 8);
 
-    // Switching from streamed to resident resets the relative curve immediately.
+    // Switching from streamed to resident resets both the relative curve and
+    // the stale streamed T=1 baseline so streamed latency never crushes
+    // resident b(T).
     let mut streamed_policy = DraftPolicy::new(DraftTargetCostProfile::SparseMoeStreamed, 8);
-    streamed_policy.seed_baseline_step_ms(14.5);
+    streamed_policy.seed_baseline_step_ms(28.0);
     let streamed_eight_cost = streamed_policy.cost_ms(8);
     streamed_policy.update_profile_if_changed(DraftTargetCostProfile::SparseMoeResident);
+    assert!(!streamed_policy.has_baseline_seed());
+    assert!(!streamed_policy.has_direct_plain_baseline());
     assert!(streamed_policy.cost_ms(8) < streamed_eight_cost);
+}
+
+#[test]
+fn should_keep_relative_width_costs_non_decreasing_under_inflated_baseline() {
+    let mut policy = DraftPolicy::new(DraftTargetCostProfile::SparseMoeResident, 8);
+    policy.seed_baseline_step_ms(14.2);
+    // Anchor T=4 at its real latency (~22.6 ms -> b(4) ~ 1.59).
+    for _ in 0..10 {
+        policy.observe_latency(4, 22.6);
+    }
+    // Simulate a noisy slow T=1 step pulling `global_scale_ms` up, followed by
+    // fast T=6 observations. Monotonicity must keep `cost(4) <= cost(6) <= cost(8)`.
+    for _ in 0..5 {
+        policy.observe_latency(1, 18.0);
+    }
+    for _ in 0..15 {
+        policy.observe_latency(6, 27.5);
+    }
+    assert!(
+        policy.cost_ms(4) <= policy.cost_ms(6),
+        "T=6 must never appear cheaper than T=4: cost(4)={}, cost(6)={}",
+        policy.cost_ms(4),
+        policy.cost_ms(6)
+    );
+    assert!(
+        policy.cost_ms(6) <= policy.cost_ms(8),
+        "T=8 must never appear cheaper than T=6: cost(6)={}, cost(8)={}",
+        policy.cost_ms(6),
+        policy.cost_ms(8)
+    );
 }

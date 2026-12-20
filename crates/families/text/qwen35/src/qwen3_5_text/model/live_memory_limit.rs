@@ -102,6 +102,13 @@ impl Qwen3_5Model {
             current_mlx_memory_ceiling_bytes,
             requested_mlx_memory_ceiling_bytes,
         );
+        // Changing the live MLX memory ceiling alters how many experts remain
+        // resident in `astro_expert_cache`, which shifts both `T = 1` plain
+        // decode latency and multi-row verify cost. Resetting both trackers
+        // prevents the previous ceiling's timings from poisoning `DraftPolicy`
+        // or locking out rounds under the new ceiling.
+        self.reply_measurement.draft_round_costs.reset();
+        self.reply_measurement.draft_policy.borrow_mut().take();
         Ok((
             minimum_mlx_memory_ceiling_bytes,
             requested_mlx_memory_limits,

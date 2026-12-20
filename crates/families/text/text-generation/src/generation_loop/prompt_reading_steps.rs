@@ -136,9 +136,10 @@ pub fn publish_and_advance_durable_prefill_state<Engine: TextAstroSsdPromptCache
     capture_prefill_turn_checkpoints(
         active_request,
         read_stretch.prefill_end,
-        execution_core
-            .chunking
-            .experimental_in_memory_prefix_adoption_enabled,
+        execution_core.astro_ssd_prompt_cache.is_some()
+            && execution_core
+                .chunking
+                .experimental_in_memory_prefix_adoption_enabled,
     );
     Ok(())
 }

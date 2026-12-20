@@ -461,9 +461,11 @@ impl Qwen3_5EngineState {
         active_request.record_committed_tokens_and_maybe_capture_thinking_end(
             forwarded_tokens,
             self.core.think_end_token_id,
-            self.core
-                .chunking
-                .experimental_in_memory_prefix_adoption_enabled,
+            self.core.astro_ssd_prompt_cache.is_some()
+                && self
+                    .core
+                    .chunking
+                    .experimental_in_memory_prefix_adoption_enabled,
         );
         drafting
             .emission_queue

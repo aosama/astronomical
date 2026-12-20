@@ -130,12 +130,12 @@ pub(super) fn prior_relative_cost_curve(
         DraftTargetCostProfile::SparseMoeResident => {
             // Measured total round cost (draft + verify + keep) relative to T=1
             // plain decode on resident Qwen4-35B-A3B via `qwen4-dflash2-payoff`
-            // (`14.4 ms` at T=1 -> `23.2 ms` at T=4 -> `27.9 ms` at T=6 ->
-            // `31.8 ms` at T=8; `T=8 / T=6` ratio is `1.14x`, not `1.23x`).
-            let measured_low: [f64; 9] = [1.0, 1.0, 1.20, 1.38, 1.56, 1.73, 1.90, 2.04, 2.18];
+            // (`14.24 ms` at T=1 -> `22.63 ms` at T=4 -> `27.72 ms` at T=6 ->
+            // `32.08 ms` at T=8: `b(4)=1.59`, `b(6)=1.95`, `b(8)=2.25`).
+            let measured_low: [f64; 9] = [1.0, 1.0, 1.21, 1.40, 1.59, 1.77, 1.95, 2.10, 2.25];
             relative[..9].copy_from_slice(&measured_low);
             for (rows, entry) in relative.iter_mut().enumerate().skip(9) {
-                *entry = 2.18 + 0.14 * (rows - 8) as f64;
+                *entry = 2.25 + 0.15 * (rows - 8) as f64;
             }
         }
         DraftTargetCostProfile::SparseMoeStreamed => {
