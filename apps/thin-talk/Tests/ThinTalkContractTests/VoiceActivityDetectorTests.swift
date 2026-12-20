@@ -17,7 +17,7 @@ final class VoiceActivityDetectorTests: XCTestCase {
     XCTAssertEqual(idleEvents.count, 1)
     XCTAssertFalse(detector.isCapturingUtterance)
 
-    // 400 ms of clear speech triggers onset (200 ms confirmation) and keeps capturing.
+    // 400 ms of clear speech triggers onset (150 ms confirmation) and keeps capturing.
     let spokenSamples = sineSamples(count: 6_400, amplitude: 0.12)
     let speechEvents = detector.ingest(spokenSamples)
     XCTAssertTrue(speechEvents.contains(.speechStarted))
@@ -27,21 +27,21 @@ final class VoiceActivityDetectorTests: XCTestCase {
     let trailingSilence = [Float](repeating: 0.0, count: 11_200)
     let commitEvents = detector.ingest(trailingSilence)
     XCTAssertFalse(detector.isCapturingUtterance)
-    let committed = commitEvents.compactMap { event -> [Float]? in
+    let committedUtterances = commitEvents.compactMap { event -> [Float]? in
       guard case .utteranceCommitted(let samples) = event else { return nil }
       return samples
     }
-    XCTAssertEqual(committed.count, 1)
-    let committedSamples = committed[0]
-    // 4,800-sample pre-roll window (including 3,200 onset sub-frames) + remaining
-    // 3,200 spoken samples + 11,200 trailing silence = 19,200 samples total.
-    XCTAssertEqual(committedSamples.count, 19_200)
+    XCTAssertEqual(committedUtterances.count, 1)
+    let committedSamples = committedUtterances[0]
+    // 4,800-sample pre-roll window (including 2,560 onset sub-frames) + remaining
+    // 3,840 spoken samples + 11,200 trailing silence = 19,840 samples total.
+    XCTAssertEqual(committedSamples.count, 19_840)
     XCTAssertEqual(committedSamples[0], 0.001, accuracy: 0.0001)
   }
 
   func test_should_discard_brief_clicks_and_quiet_hum_without_committing() {
     var detector = VoiceActivityDetector()
-    // 60 ms loud click (< 200 ms onset confirmation) followed by silence.
+    // 60 ms loud click (< 150 ms onset confirmation) followed by silence.
     let clickEvents = detector.ingest(sineSamples(count: 960, amplitude: 0.25))
     XCTAssertFalse(clickEvents.contains(.speechStarted))
     XCTAssertFalse(detector.isCapturingUtterance)
@@ -74,8 +74,8 @@ final class VoiceActivityDetectorTests: XCTestCase {
     var detector = VoiceActivityDetector()
     detector.setAssistantSpeaking(true)
 
-    // Moderate residual speaker bleed (RMS ~0.028: above normal 0.022, below barge-in 0.042).
-    let bleedEvents = detector.ingest(sineSamples(count: 6_400, amplitude: 0.04))
+    // Moderate residual speaker bleed (RMS ~0.021: above normal 0.0095, below barge-in 0.035).
+    let bleedEvents = detector.ingest(sineSamples(count: 6_400, amplitude: 0.03))
     XCTAssertFalse(bleedEvents.contains(.bargeInDetected))
     XCTAssertFalse(bleedEvents.contains(.speechStarted))
     XCTAssertTrue(detector.isAssistantSpeaking)
@@ -108,9 +108,9 @@ final class VoiceActivityDetectorTests: XCTestCase {
     _ = detector.ingest(sineSamples(count: 4_800, amplitude: 0.15))
     XCTAssertTrue(detector.isCapturingUtterance)
 
-    let flushed = detector.commitCurrentUtterance()
-    XCTAssertNotNil(flushed)
-    XCTAssertGreaterThanOrEqual(flushed?.count ?? 0, AudioPCMPackaging.minimumDurationSamples)
+    let flushedSamples = detector.commitCurrentUtterance()
+    XCTAssertNotNil(flushedSamples)
+    XCTAssertGreaterThanOrEqual(flushedSamples?.count ?? 0, AudioPCMPackaging.minimumDurationSamples)
     XCTAssertFalse(detector.isCapturingUtterance)
     XCTAssertNil(detector.commitCurrentUtterance())
   }
@@ -125,12 +125,12 @@ final class VoiceActivityDetectorTests: XCTestCase {
 
     let continuousSpeech = sineSamples(count: 8_000, amplitude: 0.12)
     let events = detector.ingest(continuousSpeech)
-    let committed = events.compactMap { event -> [Float]? in
+    let committedUtterances = events.compactMap { event -> [Float]? in
       guard case .utteranceCommitted(let samples) = event else { return nil }
       return samples
     }
-    XCTAssertEqual(committed.count, 1)
-    XCTAssertEqual(committed[0].count, 8_000)
+    XCTAssertEqual(committedUtterances.count, 1)
+    XCTAssertEqual(committedUtterances[0].count, 8_000)
     XCTAssertFalse(detector.isCapturingUtterance)
   }
 
@@ -139,22 +139,23 @@ final class VoiceActivityDetectorTests: XCTestCase {
     let baselineNoiseFloor = detector.noiseFloorRms
     detector.setAssistantSpeaking(true)
 
-    // 4 seconds of sustained post-AEC speaker bleed (~0.028 RMS: above normal 0.022, below barge-in 0.042).
+    // 4 seconds of sustained post-AEC speaker bleed (~0.021 RMS: above normal 0.0095, below barge-in 0.035).
     for _ in 0..<20 {
-      _ = detector.ingest(sineSamples(count: 3_200, amplitude: 0.04))
+      _ = detector.ingest(sineSamples(count: 3_200, amplitude: 0.03))
     }
     XCTAssertEqual(detector.noiseFloorRms, baselineNoiseFloor, accuracy: 0.00001)
 
-    // Assistant finishes speaking: 300 ms of decaying room reverb (~0.028 RMS) must NOT re-trigger self-echo.
+    // Assistant finishes speaking: 300 ms of decaying room reverb (~0.021 RMS) must NOT re-trigger self-echo.
     detector.setAssistantSpeaking(false)
-    let reverbTailEvents = detector.ingest(sineSamples(count: 4_800, amplitude: 0.04))
+    let reverbTailEvents = detector.ingest(sineSamples(count: 4_800, amplitude: 0.03))
     XCTAssertFalse(reverbTailEvents.contains(.speechStarted))
     XCTAssertFalse(detector.isCapturingUtterance)
     XCTAssertEqual(detector.noiseFloorRms, baselineNoiseFloor, accuracy: 0.00001)
 
-    // Remaining 50 ms of tail guard drains on quiet air, then user speaks normally (RMS ~0.035) and triggers cleanly.
+    // 100 ms of quiet air drains the remaining 50 ms (800 samples) of the 350 ms tail guard,
+    // after which soft casual speech (RMS ~0.014) triggers cleanly.
     _ = detector.ingest([Float](repeating: 0.0, count: 1_600))
-    let replyEvents = detector.ingest(sineSamples(count: 4_800, amplitude: 0.05))
+    let replyEvents = detector.ingest(sineSamples(count: 4_800, amplitude: 0.02))
     XCTAssertTrue(replyEvents.contains(.speechStarted))
     XCTAssertTrue(detector.isCapturingUtterance)
   }
@@ -172,8 +173,8 @@ final class VoiceActivityDetectorTests: XCTestCase {
     detector.setMuted(true)
     _ = detector.ingest(sineSamples(count: 4_800, amplitude: 0.2))
     detector.setMuted(false)
-    let afterUnmute = detector.ingest(sineSamples(count: 4_800, amplitude: 0.12))
-    XCTAssertTrue(afterUnmute.contains(.speechStarted))
+    let eventsAfterUnmute = detector.ingest(sineSamples(count: 4_800, amplitude: 0.12))
+    XCTAssertTrue(eventsAfterUnmute.contains(.speechStarted))
 
     // Too-short active capture returns nil on manual commit and resets cleanly.
     var shortDetector = VoiceActivityDetector(
@@ -229,9 +230,36 @@ final class VoiceActivityDetectorTests: XCTestCase {
     // 3,200 samples >= bargeIn threshold drains the tail guard while staying below 4,000 barge-in confirmation.
     let tailSpikeEvents = tailDetector.ingest(sineSamples(count: 3_200, amplitude: 0.08))
     XCTAssertFalse(tailSpikeEvents.contains(.speechStarted))
-    // Next 320-sample sub-frame at mild 0.025 RMS speech floor must start from 0 pending samples, not 3,200.
+    // Next 320-sample sub-frame at mild ~0.028 RMS must start from 0 pending samples, not 3,200.
     let postGuardDecayEvents = tailDetector.ingest(sineSamples(count: 320, amplitude: 0.04))
     XCTAssertFalse(postGuardDecayEvents.contains(.speechStarted))
     XCTAssertFalse(tailDetector.isCapturingUtterance)
+  }
+
+  func test_should_capture_soft_single_word_hello_and_reject_sub_threshold_murmur_under_default_configuration() throws {
+    // Negative: sustained 500 ms sub-threshold breath (~0.0085 RMS < 0.0095 floor) stays idle.
+    var murmurDetector = VoiceActivityDetector()
+    let murmurEvents = murmurDetector.ingest(sineSamples(count: 8_000, amplitude: 0.012))
+    XCTAssertFalse(murmurEvents.contains(.speechStarted))
+    XCTAssertFalse(murmurDetector.isCapturingUtterance)
+
+    // Positive + Boundary: in a quiet room, 50 ms breathy "h" aspirate (~0.004 RMS), 7 sub-frames
+    // (2,240 samples) of soft ~0.0113 RMS vowel stays unconfirmed, 8th sub-frame (2,560 >= 2,400)
+    // confirms onset, 100 ms soft ~0.007 RMS trailing vowel holds continuation hysteresis, and 700 ms silence commits.
+    var helloDetector = VoiceActivityDetector()
+    _ = helloDetector.ingest([Float](repeating: 0.004, count: 800))
+    let sevenSubFrames = helloDetector.ingest(sineSamples(count: 2_240, amplitude: 0.016))
+    XCTAssertFalse(sevenSubFrames.contains(.speechStarted))
+    let eighthSubFrame = helloDetector.ingest(sineSamples(count: 320, amplitude: 0.016))
+    XCTAssertTrue(eighthSubFrame.contains(.speechStarted))
+    _ = helloDetector.ingest(sineSamples(count: 1_600, amplitude: 0.010))
+    let commitEvents = helloDetector.ingest([Float](repeating: 0.0, count: 11_200))
+    let committedUtterances = commitEvents.compactMap { event -> [Float]? in
+      guard case .utteranceCommitted(let samples) = event else { return nil }
+      return samples
+    }
+    XCTAssertEqual(committedUtterances.count, 1)
+    let firstCommitted = try XCTUnwrap(committedUtterances.first)
+    XCTAssertEqual(firstCommitted[0], 0.004, accuracy: 0.0001)
   }
 }
