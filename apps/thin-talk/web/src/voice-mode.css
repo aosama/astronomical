@@ -1,0 +1,283 @@
+/*
+ * Voice Mode composer trigger button and compact live voice conversation bar.
+ *
+ * Designed for both Daylight (light) and Dark appearances using tokens.css
+ * variables only. Waveform bar animation uses compositor-only `transform` and
+ * `opacity` and stays calm under `prefers-reduced-motion: reduce`.
+ */
+
+.composer__voice-mode {
+  flex: none;
+  transition: background-color 140ms ease-out, color 140ms ease-out, transform 120ms ease-out;
+}
+
+.composer__voice-mode:hover:not(:disabled) {
+  background: var(--active);
+  color: var(--ink);
+}
+
+.composer__voice-mode:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.composer__voice-mode svg {
+  width: 17px;
+  height: 17px;
+}
+
+.composer__voice-mode--active {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.composer__voice-mode--active:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, var(--ink));
+  color: var(--accent-ink);
+}
+
+.composer__voice-mode:focus-visible,
+.voice-bar__btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Compact live toolbar mounted inside `#composer` above the text area. */
+.voice-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 10px 10px 4px;
+  padding: 8px 10px 8px 12px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  color: var(--ink);
+}
+
+.voice-bar[hidden] {
+  display: none;
+}
+
+.voice-bar[data-phase="muted"] {
+  background: var(--sunk);
+  border-color: var(--line-strong);
+}
+
+.voice-bar__identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.voice-bar__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  flex: none;
+}
+
+.voice-bar[data-phase="muted"] .voice-bar__dot {
+  background: var(--ink-3);
+}
+
+.voice-bar[data-phase="transcribing"] .voice-bar__dot,
+.voice-bar[data-phase="thinking"] .voice-bar__dot {
+  background: var(--warning);
+}
+
+.voice-bar__waveform {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  flex: none;
+}
+
+.voice-bar__bar {
+  width: 3px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--accent-text);
+  transform-origin: center center;
+  transform: scaleY(0.32);
+  opacity: 0.45;
+}
+
+.voice-bar[data-phase="muted"] .voice-bar__bar {
+  background: var(--ink-3);
+  transform: scaleY(0.2);
+  opacity: 0.35;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .voice-bar__bar {
+    transform: scaleY(var(--bar-scale, 0.22));
+    opacity: var(--bar-opacity, 0.45);
+    transition: transform 80ms ease-out, opacity 80ms ease-out;
+  }
+
+  .voice-bar[data-phase="listening"] .voice-bar__dot,
+  .voice-bar[data-phase="speaking"] .voice-bar__dot {
+    animation: voice-bar-dot-pulse 1.5s ease-in-out infinite;
+  }
+
+  .voice-bar[data-phase="thinking"] .voice-bar__bar,
+  .voice-bar[data-phase="transcribing"] .voice-bar__bar {
+    animation: voice-bar-thinking-wave 1.1s ease-in-out infinite;
+  }
+
+  .voice-bar[data-phase="thinking"] .voice-bar__bar:nth-child(2n),
+  .voice-bar[data-phase="transcribing"] .voice-bar__bar:nth-child(2n) {
+    animation-delay: 0.18s;
+  }
+
+  .voice-bar[data-phase="thinking"] .voice-bar__bar:nth-child(3n),
+  .voice-bar[data-phase="transcribing"] .voice-bar__bar:nth-child(3n) {
+    animation-delay: 0.34s;
+  }
+
+  .voice-bar[data-phase="speaking"] .voice-bar__bar {
+    animation: voice-bar-speaking-wave 0.72s ease-in-out infinite alternate;
+  }
+
+  .voice-bar[data-phase="speaking"] .voice-bar__bar:nth-child(2n) {
+    animation-delay: 0.12s;
+  }
+
+  .voice-bar[data-phase="speaking"] .voice-bar__bar:nth-child(3n) {
+    animation-delay: 0.24s;
+  }
+}
+
+@keyframes voice-bar-dot-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.84);
+  }
+}
+
+@keyframes voice-bar-thinking-wave {
+  0%, 100% {
+    transform: scaleY(0.26);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scaleY(0.72);
+    opacity: 0.9;
+  }
+}
+
+@keyframes voice-bar-speaking-wave {
+  0% {
+    transform: scaleY(0.32);
+    opacity: 0.65;
+  }
+  100% {
+    transform: scaleY(0.95);
+    opacity: 1;
+  }
+}
+
+.voice-bar__status {
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.voice-bar__controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.voice-bar__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  min-width: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: default;
+  white-space: nowrap;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
+}
+
+.voice-bar__btn svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.voice-bar__btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.voice-bar__btn:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--ink-3);
+}
+
+.voice-bar__btn:disabled {
+  opacity: 0.48;
+}
+
+.voice-bar__btn[hidden] {
+  display: none;
+}
+
+.voice-bar__btn--muted {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 42%, transparent);
+  color: var(--danger);
+}
+
+.voice-bar__btn--muted:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 18%, var(--surface));
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.voice-bar__btn--send {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--accent-ink);
+}
+
+.voice-bar__btn--send:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, var(--ink));
+  border-color: transparent;
+  color: var(--accent-ink);
+}
+
+.voice-bar__btn--end {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
+  color: var(--danger);
+}
+
+.voice-bar__btn--end:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
+}

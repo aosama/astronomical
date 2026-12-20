@@ -27,6 +27,8 @@ export interface ChatStreamRequest {
   globalInstructions?: string;
   /** Per-conversation custom instructions (takes precedence over global). */
   conversationInstructions?: string;
+  /** Turn-scoped instructions applied only to this turn (e.g. live Voice Mode guidance). */
+  turnInstructions?: string;
   onText: (delta: string) => void;
   onReasoning: (delta: string) => void;
   /** Called when a tool call starts and again when it finishes, with the

@@ -8,6 +8,76 @@
     }
   };
 
+  // src/preview/previewVoiceSession.ts
+  var previewVoiceTimer = null;
+  var previewVoiceActive = false;
+  var previewVoiceMuted = false;
+  var previewVoiceTick = 0;
+  function previewVoiceQueryMode() {
+    if (typeof window === "undefined") {
+      return null;
+    }
+    try {
+      return new URLSearchParams(window.location.search).get("voice");
+    } catch {
+      return null;
+    }
+  }
+  function emitPreviewVoiceEvent(event) {
+    if (typeof window !== "undefined") {
+      window.__thintalkVoiceEvents?.(event);
+    }
+  }
+  function startPreviewVoiceSession() {
+    stopPreviewVoiceSession();
+    const voicePreviewMode = previewVoiceQueryMode();
+    if (voicePreviewMode === "denied") {
+      return { outcome: "permissionDenied" };
+    }
+    if (voicePreviewMode === "unavailable") {
+      return { outcome: "unavailable", reason: "No microphone or audio input device is connected." };
+    }
+    previewVoiceActive = true;
+    if (typeof window !== "undefined") {
+      window.__thintalkPreviewEmitVoiceEvent = (event) => emitPreviewVoiceEvent(event);
+      previewVoiceTimer = setInterval(() => {
+        previewVoiceTick += 1;
+        const syntheticLevel = previewVoiceMuted ? 0 : 0.22 + 0.34 * Math.abs(Math.sin(previewVoiceTick * 0.45));
+        emitPreviewVoiceEvent({ type: "level", level: Number(syntheticLevel.toFixed(3)) });
+      }, 90);
+    }
+    return { outcome: "started" };
+  }
+  function stopPreviewVoiceSession() {
+    if (previewVoiceTimer !== null) {
+      clearInterval(previewVoiceTimer);
+      previewVoiceTimer = null;
+    }
+    previewVoiceActive = false;
+    previewVoiceMuted = false;
+    previewVoiceTick = 0;
+    if (typeof window !== "undefined") {
+      delete window.__thintalkPreviewEmitVoiceEvent;
+    }
+  }
+  function setPreviewVoiceMuted(muted) {
+    previewVoiceMuted = muted;
+    if (previewVoiceActive && muted) {
+      emitPreviewVoiceEvent({ type: "level", level: 0 });
+    }
+  }
+  function commitPreviewVoiceUtterance(wavBase64) {
+    if (!previewVoiceActive || previewVoiceMuted) {
+      return;
+    }
+    emitPreviewVoiceEvent({
+      type: "utterance",
+      audioBase64: wavBase64,
+      mimeType: "audio/wav",
+      durationMilliseconds: 900
+    });
+  }
+
   // src/preview/handleSessionCall.ts
   var previewStoredImages = /* @__PURE__ */ new Map();
   function makePreviewDictationWavBase64() {
@@ -166,11 +236,30 @@
         return null;
       case "openMicrophoneSettings" /* OPEN_MICROPHONE_SETTINGS */:
         return null;
+      case "voiceSessionStart" /* VOICE_SESSION_START */:
+        return startPreviewVoiceSession();
+      case "voiceSessionStop" /* VOICE_SESSION_STOP */:
+        stopPreviewVoiceSession();
+        return null;
+      case "voiceSessionSetMuted" /* VOICE_SESSION_SET_MUTED */:
+        setPreviewVoiceMuted(booleanField(payload, "muted"));
+        return null;
+      case "voiceSessionSetAssistantSpeaking" /* VOICE_SESSION_SET_ASSISTANT_SPEAKING */:
+        return null;
+      case "voiceSessionCommitUtterance" /* VOICE_SESSION_COMMIT_UTTERANCE */:
+        commitPreviewVoiceUtterance(makePreviewDictationWavBase64());
+        return null;
       case "extractDocumentText" /* EXTRACT_DOCUMENT_TEXT */:
         return { outcome: "done", text: `Preview text extracted from ${stringField(payload, "fileName")}.` };
       default:
         throw new SessionBridgeError(`host does not know op "${op}"`);
     }
+  }
+  function booleanField(payload, key) {
+    if (typeof payload !== "object" || payload === null) {
+      return false;
+    }
+    return payload[key] === true;
   }
 
   // src/preview/previewShim.ts

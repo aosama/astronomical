@@ -1,4 +1,5 @@
 import type { AstroLibrary } from "./astro/AstroLibrary";
+import { wireVoiceMode } from "./BootVoiceMode";
 import type { ChatController } from "./ChatController";
 import { ChatMessageState } from "./ChatMessageState";
 import { ChatRole } from "./ChatRole";
@@ -6,8 +7,10 @@ import { installConversationShortcuts } from "./ConversationShortcuts";
 import type { SessionBridge } from "./SessionBridge";
 import { ComposerDictationControl } from "./speech/ComposerDictationControl";
 import { hasSpeakableText } from "./speech/SpeakableText";
+import type { SpeechClient } from "./speech/SpeechClient";
 import type { SpeechController } from "./speech/SpeechController";
 import { TranscriptionClient } from "./speech/TranscriptionClient";
+import type { VoiceConversationController } from "./speech/VoiceConversationController";
 import type { TranscriptFindBar } from "./TranscriptFindBar";
 import type { TranscriptView } from "./TranscriptView";
 
@@ -22,22 +25,25 @@ export interface ShortcutsAndDictationWiring {
   readonly transcript: TranscriptView;
   readonly transcriptFindBar: TranscriptFindBar;
   readonly speech: SpeechController;
+  readonly speechClient: SpeechClient;
   readonly openModelsPage: () => void;
   readonly isStreaming: () => boolean;
 }
 
 export interface WiredShortcutsAndDictation {
   readonly dictation: ComposerDictationControl;
+  readonly voiceMode: VoiceConversationController;
   readonly speakLatestAnswer: () => void;
   readonly editLastUserMessage: () => void;
   readonly dispose: () => void;
 }
 
-/** Wires the composer microphone dictation control and global conversation shortcuts. */
+/** Wires composer dictation, Voice Mode, and global conversation shortcuts. */
 export function wireShortcutsAndDictation(
   wiring: ShortcutsAndDictationWiring,
 ): WiredShortcutsAndDictation {
   const transcriptionClient = new TranscriptionClient(wiring.daemonBaseURL);
+  let voiceConversationController: VoiceConversationController | null = null;
   const dictation = new ComposerDictationControl({
     composerElement: wiring.composerElement,
     field: wiring.composerField,
@@ -51,11 +57,30 @@ export function wireShortcutsAndDictation(
     followDownload: (huggingfaceID, onProgress) =>
       wiring.astroLibrary.followDownload(huggingfaceID, onProgress),
     openModelsPage: wiring.openModelsPage,
-    onBeforeRecord: () => wiring.speech.stop(),
+    onBeforeRecord: async () => {
+      wiring.speech.stop();
+      await voiceConversationController?.stop();
+    },
   });
 
-  wiring.controller.subscribe((publishedState) => {
+  const voiceMode = wireVoiceMode({
+    composerElement: wiring.composerElement,
+    composerField: wiring.composerField,
+    bridge: wiring.bridge,
+    astroLibrary: wiring.astroLibrary,
+    controller: wiring.controller,
+    speech: wiring.speech,
+    speechClient: wiring.speechClient,
+    transcriptionClient,
+    dictation,
+    openModelsPage: wiring.openModelsPage,
+  });
+  voiceConversationController = voiceMode;
+
+  const unsubscribeController = wiring.controller.subscribe((publishedState) => {
     dictation.syncAcceptsInput(publishedState.composer.acceptsInput);
+    voiceMode.syncCanStart(publishedState.composer.isReady && publishedState.composer.acceptsInput);
+    voiceMode.syncActiveSessionID(publishedState.activeSessionID);
   });
 
   const speakLatestAnswer = (): void => {
@@ -88,6 +113,7 @@ export function wireShortcutsAndDictation(
     isStreaming: wiring.isStreaming,
     hasOpenOverlayOrPopover: () =>
       dictation.isRecordingOrStarting ||
+      voiceMode.isActive ||
       wiring.transcriptFindBar.openState ||
       document.querySelector(
         "#composer-model-menu:not([hidden]), #composer-tuning-panel:not([hidden]), #composer-reasoning-menu:not([hidden]), #context-usage-popover:not([hidden]), .sidebar-corner__menu:not([hidden]), #selection-speak-menu:not([hidden]), #pick-bar:not([hidden]), [data-testid='message-editor']",
@@ -99,10 +125,13 @@ export function wireShortcutsAndDictation(
 
   return {
     dictation,
+    voiceMode,
     speakLatestAnswer,
     editLastUserMessage,
     dispose: () => {
+      unsubscribeController();
       disposeConversationShortcuts();
+      voiceMode.dispose();
       dictation.dispose();
     },
   };

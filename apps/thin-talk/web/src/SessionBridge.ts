@@ -59,6 +59,18 @@ export type DictationStopResult =
     }
   | { readonly outcome: "empty" };
 
+export type VoiceSessionEvent =
+  | { readonly type: "level"; readonly level: number }
+  | { readonly type: "speechStarted" }
+  | { readonly type: "bargeIn" }
+  | {
+      readonly type: "utterance";
+      readonly audioBase64: string;
+      readonly mimeType: string;
+      readonly durationMilliseconds: number;
+    }
+  | { readonly type: "ended"; readonly reason: string };
+
 /**
  * The typed client side of the session file bridge. Every durable read and write
  * goes through here as a promise: the page posts a `sessionCall` to the host and
@@ -71,6 +83,7 @@ export class SessionBridge {
   /** How long an ordinary call waits for the host before it is given up. */
   private readonly callTimeoutMilliseconds: number;
   private readonly pendingCalls = new Map<string, PendingSessionCall>();
+  private readonly voiceEventListeners = new Set<(event: VoiceSessionEvent) => void>();
   private nextCallNumber = 0;
   private readonly pageInstanceTag = Math.random().toString(36).slice(2, 10);
 
@@ -80,6 +93,15 @@ export class SessionBridge {
     window.__thintalkBridge = {
       resolve: (callId: string, payload: unknown) => this.resolveCall(callId, payload),
       reject: (callId: string, message: string) => this.rejectCall(callId, message),
+    };
+    window.__thintalkVoiceEvents = (rawEvent: unknown) => this.dispatchVoiceEvent(rawEvent);
+  }
+
+  /** Subscribes to live host-pushed Voice Mode events (`level`, `speechStarted`, `bargeIn`, `utterance`, `ended`). */
+  public subscribeVoiceEvents(listener: (event: VoiceSessionEvent) => void): () => void {
+    this.voiceEventListeners.add(listener);
+    return () => {
+      this.voiceEventListeners.delete(listener);
     };
   }
 
@@ -439,6 +461,90 @@ export class SessionBridge {
   /** Opens macOS System Settings directly to Privacy & Security -> Microphone. */
   public openMicrophoneSettings(): Promise<void> {
     return this.call(SessionBridgeOp.OPEN_MICROPHONE_SETTINGS, null).then(() => undefined);
+  }
+
+  /** Starts continuous hands-free Voice Mode capture (requesting mic permission on first use). */
+  public async voiceSessionStart(): Promise<DictationStartResult> {
+    const hostAnswer = await this.call(SessionBridgeOp.VOICE_SESSION_START, null, USER_CHOICE_TIMEOUT_MILLISECONDS);
+    const startReplyFields = SessionBridge.textFieldsOf(hostAnswer);
+    if (startReplyFields["outcome"] === "started") {
+      return { outcome: "started" };
+    }
+    if (startReplyFields["outcome"] === "permissionDenied") {
+      return { outcome: "permissionDenied" };
+    }
+    const unavailableReason =
+      typeof startReplyFields["reason"] === "string" && startReplyFields["reason"].length > 0
+        ? startReplyFields["reason"]
+        : "Could not start voice conversation.";
+    return { outcome: "unavailable", reason: unavailableReason };
+  }
+
+  /** Stops the active continuous Voice Mode session. */
+  public voiceSessionStop(): Promise<void> {
+    return this.call(SessionBridgeOp.VOICE_SESSION_STOP, null).then(() => undefined);
+  }
+
+  /** Sets mute state on the active Voice Mode microphone session. */
+  public voiceSessionSetMuted(muted: boolean): Promise<void> {
+    return this.call(SessionBridgeOp.VOICE_SESSION_SET_MUTED, { muted }).then(() => undefined);
+  }
+
+  /** Tells native VAD whether assistant TTS audio is playing so barge-in thresholds activate. */
+  public voiceSessionSetAssistantSpeaking(speaking: boolean): Promise<void> {
+    return this.call(SessionBridgeOp.VOICE_SESSION_SET_ASSISTANT_SPEAKING, { speaking }).then(() => undefined);
+  }
+
+  /** Immediately flushes the in-progress spoken utterance (`Send now`). */
+  public voiceSessionCommitUtterance(): Promise<void> {
+    return this.call(SessionBridgeOp.VOICE_SESSION_COMMIT_UTTERANCE, null).then(() => undefined);
+  }
+
+  private dispatchVoiceEvent(rawEvent: unknown): void {
+    const parsedEvent = SessionBridge.parseVoiceEvent(rawEvent);
+    if (parsedEvent === null) {
+      return;
+    }
+    for (const listener of this.voiceEventListeners) {
+      listener(parsedEvent);
+    }
+  }
+
+  private static parseVoiceEvent(rawEvent: unknown): VoiceSessionEvent | null {
+    if (typeof rawEvent !== "object" || rawEvent === null) {
+      return null;
+    }
+    const voiceEventRecord = rawEvent as Record<string, unknown>;
+    switch (voiceEventRecord["type"]) {
+      case "level":
+        return typeof voiceEventRecord["level"] === "number" && Number.isFinite(voiceEventRecord["level"])
+          ? { type: "level", level: Math.max(0, Math.min(1, voiceEventRecord["level"])) }
+          : null;
+      case "speechStarted":
+        return { type: "speechStarted" };
+      case "bargeIn":
+        return { type: "bargeIn" };
+      case "utterance":
+        if (typeof voiceEventRecord["audioBase64"] !== "string" || voiceEventRecord["audioBase64"].length === 0) {
+          return null;
+        }
+        return {
+          type: "utterance",
+          audioBase64: voiceEventRecord["audioBase64"],
+          mimeType: typeof voiceEventRecord["mimeType"] === "string" ? voiceEventRecord["mimeType"] : "audio/wav",
+          durationMilliseconds:
+            typeof voiceEventRecord["durationMilliseconds"] === "number"
+              ? voiceEventRecord["durationMilliseconds"]
+              : 0,
+        };
+      case "ended":
+        return {
+          type: "ended",
+          reason: typeof voiceEventRecord["reason"] === "string" ? voiceEventRecord["reason"] : "ended",
+        };
+      default:
+        return null;
+    }
   }
 
   /** Asks the host to read the words out of an attached PDF, Word, RTF or

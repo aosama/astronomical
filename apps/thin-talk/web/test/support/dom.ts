@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Window } from "happy-dom";
 
+let activeDomWindow: Window | null = null;
+
 /**
  * Boots a happy-dom window carrying the real index.html body (its script tags
  * are inert through innerHTML) and installs the globals the client reads at
@@ -9,12 +11,19 @@ import { Window } from "happy-dom";
  * config. Returns the window so tests can drive it.
  */
 export function installDom(): Window {
+  if (activeDomWindow !== null) {
+    // Release timers and detached DOM trees from the prior test's happy-dom
+    // window so the 1,000+ test suite stays well below the 1 GB heap cap.
+    void activeDomWindow.happyDOM.close().catch(() => undefined);
+    activeDomWindow = null;
+  }
   const indexPath = process.env["THINTALK_INDEX_HTML"];
   if (!indexPath) {
     throw new Error("THINTALK_INDEX_HTML must point at the real index.html");
   }
   const html = readFileSync(indexPath, "utf8");
   const domWindow = new Window({ url: "http://localhost/" });
+  activeDomWindow = domWindow;
   const bodyStart = html.indexOf("<body");
   const bodyEnd = html.lastIndexOf("</body>");
   if (bodyStart < 0 || bodyEnd < 0) {

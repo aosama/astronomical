@@ -68,17 +68,19 @@ export function resolveReasoningEffort(
   return selectedModel?.defaultReasoningEffort ?? efforts[0] ?? null;
 }
 
-/** Combines the role's base system prompt with optional global and
- * per-conversation custom instructions, giving per-conversation instructions
- * precedence when both are present. */
+/** Combines the role's base system prompt with optional global,
+ * per-conversation, and ephemeral turn-scoped (e.g. Voice Mode) instructions,
+ * giving per-conversation instructions precedence over global ones. */
 export function assembleSystemInstructions(
   baseInstructions: string,
   globalInstructions: string,
   conversationInstructions: string,
+  turnInstructions = "",
 ): string {
   const trimmedGlobal = sanitizeCustomInstructions(globalInstructions);
   const trimmedConversation = sanitizeCustomInstructions(conversationInstructions);
-  if (trimmedGlobal.length === 0 && trimmedConversation.length === 0) {
+  const trimmedTurn = sanitizeCustomInstructions(turnInstructions);
+  if (trimmedGlobal.length === 0 && trimmedConversation.length === 0 && trimmedTurn.length === 0) {
     return baseInstructions;
   }
   const sections: string[] = [baseInstructions];
@@ -91,6 +93,9 @@ export function assembleSystemInstructions(
         ? "Instructions for this conversation (these take precedence over the global instructions above):"
         : "Instructions for this conversation:";
     sections.push(`${precedenceNote}\n${trimmedConversation}`);
+  }
+  if (trimmedTurn.length > 0) {
+    sections.push(`Voice conversation turn guidance:\n${trimmedTurn}`);
   }
   return sections.join("\n\n");
 }

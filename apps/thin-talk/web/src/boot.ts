@@ -263,6 +263,7 @@ export function bootChatClient(): AppShell {
   const diagrams = new DiagramPipeline();
   const renderer = new Renderer({ trust, math, diagrams });
 
+  let stopActiveVoiceMode: () => void = () => undefined;
   const transcript = new TranscriptView({
     transcript: requireElement<HTMLElement>("#transcript"),
     emptyState: requireElement<HTMLElement>("#empty-state"),
@@ -289,6 +290,7 @@ export function bootChatClient(): AppShell {
       }
       if (action.kind === "editMessage") {
         speech.stop();
+        stopActiveVoiceMode();
         controller.editUserMessage(action.messageID, action.detail);
         return;
       }
@@ -340,6 +342,7 @@ export function bootChatClient(): AppShell {
           // being read scrolls away under the new question, taking its Stop
           // button out of sight.
           speech.stop();
+          stopActiveVoiceMode();
           controller.send(action.detail, action.attachments, () => composer.clearDraftAndAttachments());
           return;
         case "stop":
@@ -577,7 +580,7 @@ export function bootChatClient(): AppShell {
   groundControlLink.conversationID = () => astro.groundControlConversationID;
   const askGroundControl = wireGroundControl(controller, astro, composerField);
   wireSidebarCorner(requireElement<HTMLElement>("#sidebar"), astro, host, openModelsPage, askGroundControl);
-  const { speakLatestAnswer, editLastUserMessage, dispose: disposeShortcutsAndDictation } = wireShortcutsAndDictation({
+  const { voiceMode, speakLatestAnswer, editLastUserMessage, dispose: disposeShortcutsAndDictation } = wireShortcutsAndDictation({
     appRoot: requireElement<HTMLElement>("#app"),
     composerElement: requireElement<HTMLElement>("#composer"),
     composerField,
@@ -588,9 +591,13 @@ export function bootChatClient(): AppShell {
     transcript,
     transcriptFindBar,
     speech,
+    speechClient,
     openModelsPage,
     isStreaming: () => latestIsGenerating,
   });
+  stopActiveVoiceMode = () => {
+    void voiceMode.stop();
+  };
   bootDisposersByWindow.set(window, () => {
     composer.dispose();
     selectionSpeakMenu.dispose();
