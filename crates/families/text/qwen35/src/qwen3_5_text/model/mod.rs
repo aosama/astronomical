@@ -59,6 +59,7 @@ pub mod layer_probe_shape;
 #[cfg(feature = "direct-mlx")]
 pub mod layer_submission;
 pub mod memory_governance;
+mod memory_governance_helpers;
 mod mlx_buffer_cache_bound;
 mod model_memory_shape;
 pub mod mtp_drafting;

@@ -52,6 +52,8 @@ pub struct OpenAiChatCompletionRequest {
     stream: bool,
     #[serde(default)]
     stream_options: Option<OpenAiStreamOptions>,
+    #[serde(default)]
+    cache_control: Option<Value>,
     /// Declared before `unknown_fields`, so their spellings are taken first
     /// and never reach the catch-all map.
     #[serde(flatten)]
@@ -151,6 +153,20 @@ impl OpenAiChatCompletionRequest {
         let structured_output = self.structured_generation.response_format_output()?;
         let enforced_structured_generation = self.structured_generation.enforced_generation()?;
         let thinking_controls = self.thinking_controls.resolve()?;
+        let pin_tools_prefix = self
+            .tools
+            .iter()
+            .any(OpenAiToolDefinition::has_ephemeral_cache_control);
+        let pinned_message_indices = self
+            .messages
+            .iter()
+            .enumerate()
+            .filter_map(|(message_index, chat_message)| {
+                chat_message
+                    .has_ephemeral_cache_control()
+                    .then_some(message_index)
+            })
+            .collect();
         // Inline media accumulates across every user and tool message so the
         // portable media budget is per request, not per message. Each image was already
         // size-checked individually during decode; this accumulation rejects a
@@ -196,6 +212,8 @@ impl OpenAiChatCompletionRequest {
             includes_usage_in_stream,
             structured_output,
             enforced_structured_generation,
+            pin_tools_prefix,
+            pinned_message_indices,
         })
     }
 
@@ -318,6 +336,11 @@ pub struct OpenAiChatCompletionRequestParts {
     pub structured_output: Option<OpenAiStructuredOutput>,
     /// Extra-body constraint that must be token-masked or the request fails.
     pub enforced_structured_generation: Option<EnforcedStructuredGeneration>,
+    /// Whether any declared tool definition carried an ephemeral `cache_control` hint.
+    pub pin_tools_prefix: bool,
+    /// Indices of chat messages carrying an ephemeral `cache_control` hint on
+    /// the message or any content part inside it.
+    pub pinned_message_indices: Vec<usize>,
 }
 
 /// A request rejected before worker admission by the public OpenAI contract.

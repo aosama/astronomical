@@ -20,9 +20,9 @@ use super::state_stack_layout::{
 /// KV tensor and recurrent state for one request; the engine threads a
 /// `&mut RequestDecoderStateStack` through every forward pass.
 pub struct RequestDecoderStateStack {
-    layers: Vec<AstroDecoderStateCacheState>,
+    pub(super) layers: Vec<AstroDecoderStateCacheState>,
     /// A family's extra per-request state, installed by its first forward.
-    family_state: Option<Box<dyn FamilyDecoderState>>,
+    pub(super) family_state: Option<Box<dyn FamilyDecoderState>>,
 }
 
 /// Retained checkpoint of a request's complete decoder-state stack.

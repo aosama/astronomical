@@ -84,6 +84,7 @@ impl Qwen3_5EngineState {
         // request's expert storage reads (issue #1533).
         model.begin_request_expert_storage_read_observation();
         let astro_decoder_state_cache_layout = model.astro_decoder_state_cache_layout().clone();
+        self.release_incompatible_retained_turn_session(&inference_request);
         // No request is refused for memory (issue #1902): the governor sets
         // the prompt's stored state aside and the kept weights give back
         // what that displaces.
@@ -100,9 +101,30 @@ impl Qwen3_5EngineState {
         if admitted_generation_start.is_err()
             && let Some(model) = self.core.model.as_ref()
         {
-            model.govern_request_end(request_id.value());
+            model.govern_request_end(request_id.value(), 0);
         }
         admitted_generation_start
+    }
+
+    fn release_incompatible_retained_turn_session(
+        &mut self,
+        inference_request: &TextInferenceRequest,
+    ) {
+        let should_drop_retained = !self
+            .core
+            .chunking
+            .experimental_in_memory_prefix_adoption_enabled
+            || inference_request.has_visual_embeddings()
+            || inference_request.has_processed_visual_images();
+        if should_drop_retained
+            && self.core.retained_live_turn_session.take().is_some()
+            && let Some(model) = self.core.model.as_ref()
+        {
+            let _ = model
+                .runtime()
+                .synchronize_gpu_stream_and_clear_mlx_buffer_cache();
+            model.govern_settle_context_bytes(0);
+        }
     }
 
     /// Tells the memory governor a request starts reading its prompt, in

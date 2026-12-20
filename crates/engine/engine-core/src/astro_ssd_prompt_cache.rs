@@ -37,10 +37,13 @@ pub mod disk_store_global_quota_candidate;
 mod disk_store_global_quota_demand;
 #[cfg(feature = "direct-mlx")]
 pub mod disk_store_global_quota_scan;
+mod disk_store_global_quota_topology;
 #[cfg(feature = "direct-mlx")]
 pub mod disk_store_index;
 #[cfg(feature = "direct-mlx")]
 mod disk_store_missing_boundary_transaction;
+#[cfg(all(test, feature = "direct-mlx"))]
+mod disk_store_retention_quota_tests;
 #[cfg(feature = "direct-mlx")]
 mod disk_store_retention_reconciliation;
 #[cfg(feature = "direct-mlx")]
@@ -51,6 +54,8 @@ mod disk_store_visual_embeddings;
 mod disk_store_write;
 #[cfg(test)]
 mod frozen_ornith_test_support;
+#[cfg(feature = "direct-mlx")]
+pub mod geometric_eviction;
 #[cfg(feature = "direct-mlx")]
 pub mod host_safetensors_writer;
 #[cfg(feature = "direct-mlx")]
@@ -75,8 +80,6 @@ pub mod restore_support;
 mod restore_support_tests;
 #[cfg(all(test, feature = "direct-mlx"))]
 mod restore_support_tests_support;
-#[cfg(feature = "direct-mlx")]
-mod retention_policy;
 #[cfg(feature = "direct-mlx")]
 mod startup_cleanup_evidence;
 #[cfg(test)]
@@ -119,7 +122,7 @@ pub use prefill_boundary::{
     astro_ssd_prompt_cache_boundary_clamped_prefill_chunk_end,
     astro_ssd_prompt_cache_boundary_completed_prefill_chunk_tokens,
     astro_ssd_prompt_cache_clamped_prefill_chunk_end,
-    astro_ssd_prompt_cache_partial_tail_capture_end,
+    astro_ssd_prompt_cache_partial_tail_capture_end, next_unaligned_pinned_prefix_capture_end,
 };
 pub use prefix_lookup::{
     AstroSsdPromptCacheLookupDiagnostics, AstroSsdPromptCacheMissReason,

@@ -80,6 +80,10 @@ pub(super) fn maximum_block_manifest_file_bytes(
         "storage_contract_fingerprint": "0".repeat(64),
         "has_sequence_state": true,
         "has_boundary_state": true,
+        "token_count": u32::MAX,
+        "lineage_anchor_hash": "0".repeat(32),
+        "is_partial_tail": false,
+        "is_pinned": false,
     });
     serde_json::to_vec(&manifest)
         .map(|manifest_bytes| u64::try_from(manifest_bytes.len()).unwrap_or(u64::MAX))

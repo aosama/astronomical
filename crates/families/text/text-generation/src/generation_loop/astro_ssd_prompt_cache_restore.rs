@@ -45,6 +45,7 @@ pub struct AstroSsdPromptCacheRestoreOutcome {
     pub astro_ssd_prompt_cache_restored_token_count: u32,
     pub restored_token_count: usize,
     pub last_restored_astro_ssd_prompt_cache_block_key: Option<AstroSsdPromptCacheBlockKey>,
+    pub restored_complete_block_keys: Vec<AstroSsdPromptCacheBlockKey>,
     pub astro_ssd_prompt_cache_diagnostics: WorkerAstroSsdPromptCacheRequestDiagnostics,
 }
 
@@ -224,10 +225,17 @@ fn look_up_restorable_prefix(
     performance_attribution.measure_operation(
         PerformanceOperation::AstroSsdPromptCachePrefixLookup,
         |_performance_attribution| {
-            AstroSsdPromptCachePrefixLookup::for_prompt_with_partial_tail_block_recovery(
+            AstroSsdPromptCachePrefixLookup::for_prompt_with_indexed_partial_tail_recovery(
                 &astro_ssd_prompt_cache.model_contract,
                 restore_request.prompt_token_ids,
                 restore_request.block_causal_inputs,
+                |parent_block_hash, block_index, max_tail_tokens| {
+                    astro_ssd_prompt_cache.candidate_partial_tail_token_counts(
+                        parent_block_hash,
+                        block_index,
+                        max_tail_tokens,
+                    )
+                },
                 |block_hash| astro_ssd_prompt_cache.has_kv_block(block_hash),
                 |block_hash| astro_ssd_prompt_cache.has_recurrent_snapshot(block_hash),
             )
@@ -267,6 +275,13 @@ fn restore_prefix_found_in_store<Engine: TextAstroSsdPromptCacheRestoreHooks>(
         complete_block_count,
         restored_partial_tail_block_key,
     };
+    let restored_complete_block_keys = prefix_enumeration
+        .restored_astro_ssd_prompt_cache_block_keys[..complete_block_count.min(
+        prefix_enumeration
+            .restored_astro_ssd_prompt_cache_block_keys
+            .len(),
+    )]
+        .to_vec();
     let last_restored_astro_ssd_prompt_cache_block_key = load_and_reconstruct_restored_prefix(
         engine,
         astro_ssd_prompt_cache,
@@ -284,6 +299,7 @@ fn restore_prefix_found_in_store<Engine: TextAstroSsdPromptCacheRestoreHooks>(
             target_expert_payload_bytes_reclaimed_before_restore,
             astro_ssd_prompt_cache_diagnostics,
             last_restored_astro_ssd_prompt_cache_block_key,
+            restored_complete_block_keys,
         },
     )
 }
@@ -303,6 +319,7 @@ struct RestoreHit<'a> {
     target_expert_payload_bytes_reclaimed_before_restore: u64,
     astro_ssd_prompt_cache_diagnostics: WorkerAstroSsdPromptCacheRequestDiagnostics,
     last_restored_astro_ssd_prompt_cache_block_key: Option<AstroSsdPromptCacheBlockKey>,
+    restored_complete_block_keys: Vec<AstroSsdPromptCacheBlockKey>,
 }
 
 /// Loads the enumerated prefix, reconstructs the concatenated full-attention
@@ -391,6 +408,7 @@ fn cold_restore_miss_outcome<Engine: TextExecutionCoreOwner>(
         astro_ssd_prompt_cache_restored_token_count: 0,
         restored_token_count: 0,
         last_restored_astro_ssd_prompt_cache_block_key: None,
+        restored_complete_block_keys: Vec::new(),
         astro_ssd_prompt_cache_diagnostics,
     }
 }
@@ -410,6 +428,7 @@ fn finalize_restored_prefix_hit<Engine: TextAstroSsdPromptCacheRestoreHooks>(
         target_expert_payload_bytes_reclaimed_before_restore,
         mut astro_ssd_prompt_cache_diagnostics,
         last_restored_astro_ssd_prompt_cache_block_key,
+        restored_complete_block_keys,
     } = restore_hit;
     if restored_span.restored_token_count > restore_request.total_context_tokens {
         return Err(fatal_engine_error(
@@ -445,6 +464,7 @@ fn finalize_restored_prefix_hit<Engine: TextAstroSsdPromptCacheRestoreHooks>(
         astro_ssd_prompt_cache_restored_token_count,
         restored_token_count: restored_span.restored_token_count,
         last_restored_astro_ssd_prompt_cache_block_key,
+        restored_complete_block_keys,
         astro_ssd_prompt_cache_diagnostics,
     })
 }

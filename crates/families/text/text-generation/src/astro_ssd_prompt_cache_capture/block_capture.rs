@@ -94,6 +94,10 @@ pub fn capture_astro_ssd_prompt_cache_blocks<CaptureEngine: TextAstroSsdPromptCa
         let parent_block_key = active_request
             .last_restored_astro_ssd_prompt_cache_block_key
             .clone();
+        let is_pinned = active_request
+            .pinned_prefix_token_offsets
+            .iter()
+            .any(|offset| *offset >= block_end);
         let save_outcome = publish_block_with_reclamation_retry(
             capture_engine,
             model,
@@ -103,6 +107,7 @@ pub fn capture_astro_ssd_prompt_cache_blocks<CaptureEngine: TextAstroSsdPromptCa
             parent_block_key.as_ref(),
             &kv_block_tensors,
             &boundary_checkpoint.recurrent_snapshot_tensors,
+            is_pinned,
         );
         apply_publication_outcome(
             active_request,
@@ -212,8 +217,9 @@ pub(super) fn publish_block_with_reclamation_retry<
     parent_block_key: Option<&AstroSsdPromptCacheBlockKey>,
     kv_block_tensors: &HashMap<String, MlxArray>,
     recurrent_snapshot_tensors: &HashMap<String, MlxArray>,
+    is_pinned: bool,
 ) -> Result<AstroSsdPromptCachePublicationOutcome, PromptBlockPublicationFailure> {
-    if astro_ssd_prompt_cache.holds_complete_block(&block_key.block_hash()) {
+    if astro_ssd_prompt_cache.holds_complete_block_with_pin(&block_key.block_hash(), is_pinned) {
         return Ok(AstroSsdPromptCachePublicationOutcome::AlreadyPublished);
     }
     let host_block = copy_block_to_host_with_reclamation_retry(
@@ -228,6 +234,7 @@ pub(super) fn publish_block_with_reclamation_retry<
         parent_block_key: parent_block_key.cloned(),
         sequence_state_tensors: host_block.sequence_state_tensors,
         boundary_state_tensors: host_block.boundary_state_tensors,
+        is_pinned,
     };
     hand_block_to_writer(
         capture_engine
@@ -342,11 +349,12 @@ fn publish_on_this_thread<RequestExtension>(
         PerformanceAttribution::disabled(),
     );
     let publication_outcome = astro_ssd_prompt_cache
-        .publish_host_block_with_performance_attribution(
+        .publish_host_block_with_pin_and_performance_attribution(
             &publication_job.block_key,
             publication_job.parent_block_key.as_ref(),
             &publication_job.sequence_state_tensors,
             &publication_job.boundary_state_tensors,
+            publication_job.is_pinned,
             &mut request_performance_attribution,
         );
     active_request.performance_attribution = request_performance_attribution;
@@ -467,6 +475,18 @@ fn apply_publication_outcome<RequestExtension>(
             // (a queued block is written before any reader looks), so the next
             // block may use this key as its parent. Diagnostics count blocks
             // handed to the writer, not blocks the store already held.
+            let expected_block_index = astro_ssd_prompt_cache_block_key.block_index() as usize;
+            if active_request
+                .turn_checkpoints
+                .durable_complete_block_keys
+                .len()
+                == expected_block_index
+            {
+                active_request
+                    .turn_checkpoints
+                    .durable_complete_block_keys
+                    .push(astro_ssd_prompt_cache_block_key.clone());
+            }
             active_request.last_restored_astro_ssd_prompt_cache_block_key =
                 Some(astro_ssd_prompt_cache_block_key);
             Ok(())

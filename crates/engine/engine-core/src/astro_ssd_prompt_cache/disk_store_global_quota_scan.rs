@@ -10,13 +10,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use super::block_manifest::AstroSsdPromptCacheBlockManifest;
+use super::block_manifest::{AstroSsdPromptCacheBlockManifest, BOUNDARY_STATE_FILE_NAME};
 use super::disk_store_error::AstroSsdPromptCacheDiskStoreError;
 use super::disk_store_file;
 use super::disk_store_global_quota_candidate::{
-    GlobalAstroSsdPromptCacheBlockSubtree, GlobalAstroSsdPromptCacheEvictionCandidate,
-    GlobalAstroSsdPromptCacheFile, GlobalAstroSsdPromptCacheStaleDirectory,
-    GlobalAstroSsdPromptCacheStandaloneFileClassification,
+    GlobalAstroSsdPromptCacheEvictionCandidate, GlobalAstroSsdPromptCacheFile,
+    GlobalAstroSsdPromptCacheStaleDirectory, GlobalAstroSsdPromptCacheStandaloneFileClassification,
+};
+use super::disk_store_global_quota_topology::{
+    build_interior_boundary_candidates, build_single_block_subtree_candidate,
+    collect_primary_unpinned_partial_tail_identities,
+    would_strand_single_child_boundaryless_parent,
 };
 
 pub(super) struct GlobalAstroSsdPromptCacheQuotaScan {
@@ -24,32 +28,61 @@ pub(super) struct GlobalAstroSsdPromptCacheQuotaScan {
         Vec<GlobalAstroSsdPromptCacheEvictionCandidate>,
     pub(super) total_size_bytes: u64,
     pub(super) visual_embedding_total_size_bytes: u64,
+    pub(super) block_strand_nodes_by_directory: HashMap<PathBuf, BlockStrandNode>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct BlockStrandNode {
+    pub(super) parent_directory_path: Option<PathBuf>,
+    pub(super) surviving_child_directories: HashSet<PathBuf>,
+    pub(super) requires_child_for_boundary: bool,
+    pub(super) remaining_size_bytes: u64,
+    pub(super) tracked_file_paths: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-struct GlobalAstroSsdPromptCacheBlockIdentity {
+pub(super) struct GlobalAstroSsdPromptCacheBlockIdentity {
     // A hash alone is not globally unique: separate model/revision directories
     // can contain the same token hash, and the same directory can retain stale
     // files from another tensor layout. All three fields are required before a
     // manifest parent edge may connect two blocks.
-    blocks_directory_path: PathBuf,
-    storage_contract_fingerprint: String,
-    block_hash: [u8; 32],
+    pub(super) blocks_directory_path: PathBuf,
+    pub(super) storage_contract_fingerprint: String,
+    pub(super) block_hash: [u8; 32],
 }
 
 #[derive(Debug)]
-struct GlobalAstroSsdPromptCacheBlockDirectory {
-    identity: GlobalAstroSsdPromptCacheBlockIdentity,
-    parent_block_hash: Option<[u8; 32]>,
-    block_directory_path: PathBuf,
-    file_size_bytes: u64,
-    modified_at: SystemTime,
-    tracked_file_paths: Vec<PathBuf>,
+pub(super) struct GlobalAstroSsdPromptCacheBlockDirectory {
+    pub(super) identity: GlobalAstroSsdPromptCacheBlockIdentity,
+    pub(super) topology: ManifestTopologyFields,
+    pub(super) boundary_file_path: Option<PathBuf>,
+    pub(super) boundary_file_size_bytes: u64,
+    pub(super) block_directory_path: PathBuf,
+    pub(super) file_size_bytes: u64,
+    pub(super) modified_at: SystemTime,
+    pub(super) tracked_file_paths: Vec<PathBuf>,
 }
+
+pub(super) type BlockDirectoryMap =
+    HashMap<GlobalAstroSsdPromptCacheBlockIdentity, GlobalAstroSsdPromptCacheBlockDirectory>;
+pub(super) type ChildrenByParentMap =
+    HashMap<GlobalAstroSsdPromptCacheBlockIdentity, Vec<GlobalAstroSsdPromptCacheBlockIdentity>>;
 
 pub(super) fn scan_global_astro_ssd_prompt_cache_quota(
     global_astro_ssd_prompt_cache_root_directory: &Path,
     excluded_directory: Option<&Path>,
+) -> Result<GlobalAstroSsdPromptCacheQuotaScan, AstroSsdPromptCacheDiskStoreError> {
+    scan_global_astro_ssd_prompt_cache_quota_with_protected(
+        global_astro_ssd_prompt_cache_root_directory,
+        excluded_directory,
+        &[],
+    )
+}
+
+pub(super) fn scan_global_astro_ssd_prompt_cache_quota_with_protected(
+    global_astro_ssd_prompt_cache_root_directory: &Path,
+    excluded_directory: Option<&Path>,
+    protected_block_directory_paths: &[PathBuf],
 ) -> Result<GlobalAstroSsdPromptCacheQuotaScan, AstroSsdPromptCacheDiskStoreError> {
     let mut standalone_files = Vec::new();
     let mut stale_directories = Vec::new();
@@ -101,17 +134,25 @@ pub(super) fn scan_global_astro_ssd_prompt_cache_quota(
                 .map(GlobalAstroSsdPromptCacheEvictionCandidate::StaleDirectory),
         )
         .collect::<Vec<_>>();
-    eviction_candidates.extend(build_block_subtree_candidates(block_directories)?);
-    // Stale transaction artifacts sort before durable content regardless of
-    // age. Within each class, oldest-write-first gives predictable LRU-like
-    // pressure relief without maintaining another persistent access database.
+    let (block_eviction_candidates, block_strand_nodes_by_directory) =
+        build_block_eviction_candidates(block_directories, protected_block_directory_paths)?;
+    eviction_candidates.extend(block_eviction_candidates);
+    // Strict tier priority first (stale -> unpinned partial tails -> interior
+    // geometric boundaries -> unshared subtrees -> shared/pinned subtrees).
+    // Within each tier, oldest-write-first provides deterministic LRU-like relief.
     eviction_candidates.sort_by(|left_candidate, right_candidate| {
-        (!left_candidate.is_unconditionally_removable())
-            .cmp(&(!right_candidate.is_unconditionally_removable()))
+        left_candidate
+            .tier_sort_key()
+            .cmp(&right_candidate.tier_sort_key())
             .then_with(|| {
                 left_candidate
                     .modified_at()
                     .cmp(&right_candidate.modified_at())
+            })
+            .then_with(|| {
+                left_candidate
+                    .reverse_root_block_index()
+                    .cmp(&right_candidate.reverse_root_block_index())
             })
             .then_with(|| {
                 left_candidate
@@ -124,6 +165,7 @@ pub(super) fn scan_global_astro_ssd_prompt_cache_quota(
         eviction_candidates_oldest_written_first: eviction_candidates,
         total_size_bytes,
         visual_embedding_total_size_bytes,
+        block_strand_nodes_by_directory,
     })
 }
 
@@ -139,29 +181,12 @@ fn scan_global_astro_ssd_prompt_cache_entries(
         if excluded_directory.is_some_and(|directory| pending_directory == directory) {
             continue;
         }
-        let directory_entries = fs::read_dir(&pending_directory).map_err(|source| {
-            AstroSsdPromptCacheDiskStoreError::ReadAstroSsdPromptCacheDirectory {
-                astro_ssd_prompt_cache_directory: pending_directory.clone(),
-                source,
-            }
-        })?;
-        for directory_entry_result in directory_entries {
-            let directory_entry = directory_entry_result.map_err(|source| {
-                AstroSsdPromptCacheDiskStoreError::ReadAstroSsdPromptCacheDirectory {
-                    astro_ssd_prompt_cache_directory: pending_directory.clone(),
-                    source,
-                }
-            })?;
-            let entry_path = directory_entry.path();
+        for (entry_path, entry_file_type) in
+            disk_store_file::read_directory_entries_with_types(&pending_directory)?
+        {
             if excluded_directory.is_some_and(|directory| entry_path == directory) {
                 continue;
             }
-            let entry_file_type = directory_entry.file_type().map_err(|source| {
-                AstroSsdPromptCacheDiskStoreError::ReadBlockMetadata {
-                    block_file_path: entry_path.clone(),
-                    source,
-                }
-            })?;
             if entry_file_type.is_dir() {
                 // A valid block directory is a leaf for this traversal: its
                 // contents are counted together by `scan_block_directory`.
@@ -230,21 +255,27 @@ fn scan_standalone_file(
     })
 }
 
-fn scan_stale_directory(
+fn read_directory_modified_at(
     directory_path: &Path,
-) -> Result<GlobalAstroSsdPromptCacheStaleDirectory, AstroSsdPromptCacheDiskStoreError> {
+) -> Result<SystemTime, AstroSsdPromptCacheDiskStoreError> {
     let directory_metadata = fs::symlink_metadata(directory_path).map_err(|source| {
         AstroSsdPromptCacheDiskStoreError::ReadBlockMetadata {
             block_file_path: directory_path.to_path_buf(),
             source,
         }
     })?;
-    let modified_at = directory_metadata.modified().map_err(|source| {
+    directory_metadata.modified().map_err(|source| {
         AstroSsdPromptCacheDiskStoreError::ReadBlockMetadata {
             block_file_path: directory_path.to_path_buf(),
             source,
         }
-    })?;
+    })
+}
+
+fn scan_stale_directory(
+    directory_path: &Path,
+) -> Result<GlobalAstroSsdPromptCacheStaleDirectory, AstroSsdPromptCacheDiskStoreError> {
+    let modified_at = read_directory_modified_at(directory_path)?;
     let (file_size_bytes, tracked_file_paths) = directory_file_size_and_paths(directory_path)?;
     Ok(GlobalAstroSsdPromptCacheStaleDirectory {
         directory_path: directory_path.to_path_buf(),
@@ -269,33 +300,15 @@ fn scan_block_directory(
     else {
         return Ok(None);
     };
-    let directory_metadata = fs::symlink_metadata(directory_path).map_err(|source| {
-        AstroSsdPromptCacheDiskStoreError::ReadBlockMetadata {
-            block_file_path: directory_path.to_path_buf(),
-            source,
-        }
-    })?;
-    let modified_at = directory_metadata.modified().map_err(|source| {
-        AstroSsdPromptCacheDiskStoreError::ReadBlockMetadata {
-            block_file_path: directory_path.to_path_buf(),
-            source,
-        }
-    })?;
+    let modified_at = read_directory_modified_at(directory_path)?;
     // Global quota scans every model and revision, so it cannot validate a
     // foreign manifest against the active model contract. It reads only the
     // topology fields needed for safe grouping. Invalid manifests receive a
     // path-unique synthetic fingerprint, preventing accidental ancestry joins.
-    let block_manifest =
-        AstroSsdPromptCacheBlockManifest::read_unvalidated_from_block_directory(directory_path)
-            .ok()
-            .filter(|block_manifest| block_manifest.block_hash().ok() == Some(block_hash));
-    let parent_block_hash = block_manifest
-        .as_ref()
-        .and_then(AstroSsdPromptCacheBlockManifest::parent_block_hash);
-    let storage_contract_fingerprint = block_manifest.map_or_else(
-        || format!("invalid-manifest:{}", directory_path.display()),
-        |block_manifest| block_manifest.storage_contract_fingerprint().to_owned(),
-    );
+    let (storage_contract_fingerprint, topology) =
+        read_unvalidated_manifest_topology(directory_path, block_hash);
+    let (boundary_file_path, boundary_file_size_bytes) =
+        read_boundary_file_metadata(directory_path);
     let (file_size_bytes, tracked_file_paths) = directory_file_size_and_paths(directory_path)?;
     Ok(Some(GlobalAstroSsdPromptCacheBlockDirectory {
         identity: GlobalAstroSsdPromptCacheBlockIdentity {
@@ -303,7 +316,9 @@ fn scan_block_directory(
             storage_contract_fingerprint,
             block_hash,
         },
-        parent_block_hash,
+        topology,
+        boundary_file_path,
+        boundary_file_size_bytes,
         block_directory_path: directory_path.to_path_buf(),
         file_size_bytes,
         modified_at,
@@ -311,104 +326,186 @@ fn scan_block_directory(
     }))
 }
 
-fn build_block_subtree_candidates(
+#[derive(Debug)]
+pub(super) struct ManifestTopologyFields {
+    pub(super) block_index: u32,
+    pub(super) parent_block_hash: Option<[u8; 32]>,
+    pub(super) has_sequence_state: bool,
+    pub(super) has_boundary_state: bool,
+    pub(super) token_count: u32,
+    pub(super) is_partial_tail: bool,
+    pub(super) lineage_anchor_digest: Option<[u8; 16]>,
+    pub(super) is_pinned: bool,
+}
+
+fn read_unvalidated_manifest_topology(
+    directory_path: &Path,
+    block_hash: [u8; 32],
+) -> (String, ManifestTopologyFields) {
+    let block_manifest =
+        AstroSsdPromptCacheBlockManifest::read_unvalidated_from_block_directory(directory_path)
+            .ok()
+            .filter(|manifest| manifest.block_hash().ok() == Some(block_hash));
+    let Some(block_manifest) = block_manifest else {
+        return (
+            format!("invalid-manifest:{}", directory_path.display()),
+            ManifestTopologyFields {
+                block_index: 0,
+                parent_block_hash: None,
+                has_sequence_state: false,
+                has_boundary_state: false,
+                token_count: 0,
+                is_partial_tail: false,
+                lineage_anchor_digest: None,
+                is_pinned: false,
+            },
+        );
+    };
+    (
+        block_manifest.storage_contract_fingerprint().to_owned(),
+        ManifestTopologyFields {
+            block_index: block_manifest.block_index(),
+            parent_block_hash: block_manifest.parent_block_hash(),
+            has_sequence_state: block_manifest.has_sequence_state(),
+            has_boundary_state: block_manifest.has_boundary_state(),
+            token_count: block_manifest.token_count().unwrap_or(0),
+            is_partial_tail: block_manifest.is_partial_tail(),
+            lineage_anchor_digest: block_manifest.lineage_anchor_digest(),
+            is_pinned: block_manifest.is_pinned(),
+        },
+    )
+}
+
+fn read_boundary_file_metadata(directory_path: &Path) -> (Option<PathBuf>, u64) {
+    let boundary_candidate_path = directory_path.join(BOUNDARY_STATE_FILE_NAME);
+    match fs::symlink_metadata(&boundary_candidate_path) {
+        Ok(metadata) if metadata.is_file() => (Some(boundary_candidate_path), metadata.len()),
+        _ => (None, 0),
+    }
+}
+
+fn build_block_eviction_candidates(
     block_directories: Vec<GlobalAstroSsdPromptCacheBlockDirectory>,
-) -> Result<Vec<GlobalAstroSsdPromptCacheEvictionCandidate>, AstroSsdPromptCacheDiskStoreError> {
+    protected_block_directory_paths: &[PathBuf],
+) -> Result<
+    (
+        Vec<GlobalAstroSsdPromptCacheEvictionCandidate>,
+        HashMap<PathBuf, BlockStrandNode>,
+    ),
+    AstroSsdPromptCacheDiskStoreError,
+> {
     let block_directory_by_identity = block_directories
         .into_iter()
         .map(|block_directory| (block_directory.identity.clone(), block_directory))
         .collect::<HashMap<_, _>>();
+    let children_by_parent_identity = build_children_by_parent_map(&block_directory_by_identity);
+    let block_strand_nodes_by_directory =
+        build_block_strand_nodes(&block_directory_by_identity, &children_by_parent_identity);
+    let mut eviction_candidates = build_interior_boundary_candidates(
+        &block_directory_by_identity,
+        protected_block_directory_paths,
+    );
+    let primary_partial_tail_identities = collect_primary_unpinned_partial_tail_identities(
+        &block_directory_by_identity,
+        &children_by_parent_identity,
+    );
+    for (block_identity, root_block_directory) in &block_directory_by_identity {
+        if would_strand_single_child_boundaryless_parent(
+            block_identity,
+            root_block_directory,
+            &block_directory_by_identity,
+            &children_by_parent_identity,
+        ) {
+            continue;
+        }
+        let subtree_candidate = build_single_block_subtree_candidate(
+            block_identity,
+            root_block_directory,
+            &block_directory_by_identity,
+            &children_by_parent_identity,
+            &primary_partial_tail_identities,
+        )?;
+        eviction_candidates.push(GlobalAstroSsdPromptCacheEvictionCandidate::BlockSubtree(
+            subtree_candidate,
+        ));
+    }
+    Ok((eviction_candidates, block_strand_nodes_by_directory))
+}
+
+fn build_children_by_parent_map(
+    block_directory_by_identity: &BlockDirectoryMap,
+) -> ChildrenByParentMap {
     // Build parent -> children edges only inside one blocks directory and one
     // storage fingerprint. This is the core guard against cross-model eviction.
-    let mut children_by_parent_identity =
-        HashMap::<GlobalAstroSsdPromptCacheBlockIdentity, Vec<_>>::new();
+    let mut children_by_parent_identity = ChildrenByParentMap::new();
     for block_directory in block_directory_by_identity.values() {
-        let Some(parent_block_hash) = block_directory.parent_block_hash else {
+        let Some(parent_block_hash) = block_directory.topology.parent_block_hash else {
             continue;
         };
-        let parent_identity = GlobalAstroSsdPromptCacheBlockIdentity {
-            blocks_directory_path: block_directory.identity.blocks_directory_path.clone(),
-            storage_contract_fingerprint: block_directory
-                .identity
-                .storage_contract_fingerprint
-                .clone(),
-            block_hash: parent_block_hash,
-        };
+        let parent_identity = parent_identity_of(block_directory, parent_block_hash);
         children_by_parent_identity
             .entry(parent_identity)
             .or_default()
             .push(block_directory.identity.clone());
     }
-    let mut eviction_candidates = Vec::new();
-    // Every block can be a candidate root. Overlapping candidates are expected;
-    // the deletion owner records removed paths and skips later overlaps.
-    for block_identity in block_directory_by_identity.keys() {
-        let mut subtree_block_identities = Vec::new();
-        collect_subtree_block_identities(
-            block_identity,
-            &children_by_parent_identity,
-            &mut subtree_block_identities,
-        );
-        let mut subtree_file_size_bytes = 0_u64;
-        let mut subtree_block_directory_paths = Vec::new();
-        let mut subtree_tracked_file_paths = Vec::new();
-        for subtree_block_identity in subtree_block_identities {
-            let Some(subtree_block_directory) =
-                block_directory_by_identity.get(&subtree_block_identity)
-            else {
-                continue;
-            };
-            subtree_file_size_bytes = subtree_file_size_bytes
-                .checked_add(subtree_block_directory.file_size_bytes)
-                .ok_or_else(|| {
-                    AstroSsdPromptCacheDiskStoreError::GlobalAstroSsdPromptCacheSizeOverflow {
-                        global_astro_ssd_prompt_cache_root_directory: subtree_block_directory
-                            .identity
-                            .blocks_directory_path
-                            .clone(),
-                    }
-                })?;
-            subtree_block_directory_paths
-                .push(subtree_block_directory.block_directory_path.clone());
-            subtree_tracked_file_paths.extend(subtree_block_directory.tracked_file_paths.clone());
-        }
-        let Some(root_block_directory) = block_directory_by_identity.get(block_identity) else {
-            continue;
-        };
-        eviction_candidates.push(GlobalAstroSsdPromptCacheEvictionCandidate::BlockSubtree(
-            GlobalAstroSsdPromptCacheBlockSubtree {
-                root_block_directory_path: root_block_directory.block_directory_path.clone(),
-                file_size_bytes: subtree_file_size_bytes,
-                modified_at: root_block_directory.modified_at,
-                block_directory_paths: subtree_block_directory_paths,
-                tracked_file_paths: subtree_tracked_file_paths,
-            },
-        ));
-    }
-    Ok(eviction_candidates)
+    children_by_parent_identity
 }
 
-fn collect_subtree_block_identities(
-    root_block_identity: &GlobalAstroSsdPromptCacheBlockIdentity,
-    children_by_parent_identity: &HashMap<
-        GlobalAstroSsdPromptCacheBlockIdentity,
-        Vec<GlobalAstroSsdPromptCacheBlockIdentity>,
-    >,
-    subtree_block_identities: &mut Vec<GlobalAstroSsdPromptCacheBlockIdentity>,
-) {
-    // Use an explicit stack and visited set. Corrupt manifests can form cycles,
-    // and quota recovery must terminate rather than recurse forever or overflow.
-    let mut pending_block_identities = vec![root_block_identity.clone()];
-    let mut visited_block_identities = HashSet::new();
-    while let Some(block_identity) = pending_block_identities.pop() {
-        if !visited_block_identities.insert(block_identity.clone()) {
-            continue;
-        }
-        subtree_block_identities.push(block_identity.clone());
-        if let Some(child_block_identities) = children_by_parent_identity.get(&block_identity) {
-            pending_block_identities.extend(child_block_identities.iter().cloned());
-        }
+pub(super) fn parent_identity_of(
+    block_directory: &GlobalAstroSsdPromptCacheBlockDirectory,
+    parent_block_hash: [u8; 32],
+) -> GlobalAstroSsdPromptCacheBlockIdentity {
+    GlobalAstroSsdPromptCacheBlockIdentity {
+        blocks_directory_path: block_directory.identity.blocks_directory_path.clone(),
+        storage_contract_fingerprint: block_directory
+            .identity
+            .storage_contract_fingerprint
+            .clone(),
+        block_hash: parent_block_hash,
     }
+}
+
+fn build_block_strand_nodes(
+    block_directory_by_identity: &BlockDirectoryMap,
+    children_by_parent_identity: &ChildrenByParentMap,
+) -> HashMap<PathBuf, BlockStrandNode> {
+    block_directory_by_identity
+        .iter()
+        .map(|(block_identity, block_directory)| {
+            let parent_directory_path =
+                block_directory
+                    .topology
+                    .parent_block_hash
+                    .and_then(|parent_hash| {
+                        block_directory_by_identity
+                            .get(&parent_identity_of(block_directory, parent_hash))
+                            .map(|parent_dir| parent_dir.block_directory_path.clone())
+                    });
+            let surviving_child_directories = children_by_parent_identity
+                .get(block_identity)
+                .into_iter()
+                .flatten()
+                .filter_map(|child_identity| {
+                    block_directory_by_identity
+                        .get(child_identity)
+                        .map(|child_dir| child_dir.block_directory_path.clone())
+                })
+                .collect();
+            let requires_child_for_boundary = block_directory.topology.has_sequence_state
+                && block_directory.topology.has_boundary_state
+                && block_directory.boundary_file_path.is_none();
+            (
+                block_directory.block_directory_path.clone(),
+                BlockStrandNode {
+                    parent_directory_path,
+                    surviving_child_directories,
+                    requires_child_for_boundary,
+                    remaining_size_bytes: block_directory.file_size_bytes,
+                    tracked_file_paths: block_directory.tracked_file_paths.clone(),
+                },
+            )
+        })
+        .collect()
 }
 
 pub(super) fn directory_file_size_and_paths(
@@ -418,26 +515,9 @@ pub(super) fn directory_file_size_and_paths(
     let mut total_size_bytes = 0_u64;
     let mut tracked_file_paths = Vec::new();
     while let Some(pending_directory) = pending_directories.pop() {
-        let directory_entries = fs::read_dir(&pending_directory).map_err(|source| {
-            AstroSsdPromptCacheDiskStoreError::ReadAstroSsdPromptCacheDirectory {
-                astro_ssd_prompt_cache_directory: pending_directory.clone(),
-                source,
-            }
-        })?;
-        for directory_entry_result in directory_entries {
-            let directory_entry = directory_entry_result.map_err(|source| {
-                AstroSsdPromptCacheDiskStoreError::ReadAstroSsdPromptCacheDirectory {
-                    astro_ssd_prompt_cache_directory: pending_directory.clone(),
-                    source,
-                }
-            })?;
-            let entry_path = directory_entry.path();
-            let entry_file_type = directory_entry.file_type().map_err(|source| {
-                AstroSsdPromptCacheDiskStoreError::ReadBlockMetadata {
-                    block_file_path: entry_path.clone(),
-                    source,
-                }
-            })?;
+        for (entry_path, entry_file_type) in
+            disk_store_file::read_directory_entries_with_types(&pending_directory)?
+        {
             if entry_file_type.is_dir() {
                 pending_directories.push(entry_path);
                 continue;

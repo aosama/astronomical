@@ -260,3 +260,46 @@ fn should_render_history_tool_calls_with_malformed_arguments_instead_of_failing(
         "malformed arguments must render best-effort instead of being dropped"
     );
 }
+
+#[test]
+fn should_record_qwen3_5_pinned_prefix_byte_breakpoints_for_preamble_and_messages() {
+    use ipc_protocol::ChatPinnedPrefixBreakpoint;
+
+    let messages = vec![
+        ChatMessage::System {
+            content: "System rules.".to_owned(),
+        },
+        ChatMessage::User {
+            content: "First question.".to_owned(),
+            images: Vec::new(),
+        },
+        ChatMessage::Assistant {
+            content: Some("First answer.".to_owned()),
+            reasoning_content: None,
+            tool_calls: Vec::new(),
+        },
+    ];
+    let (rendered, byte_breakpoints) =
+        Qwen3_5PromptRenderer::render_with_control_span_and_breakpoints(
+            &messages,
+            &[],
+            false,
+            &[],
+            &[
+                ChatPinnedPrefixBreakpoint::ToolsPreamble,
+                ChatPinnedPrefixBreakpoint::MessageEnd { message_index: 1 },
+            ],
+        )
+        .expect("Qwen3.5 prompt with breakpoints should render");
+
+    assert_eq!(byte_breakpoints.len(), 2);
+    let preamble = &rendered.as_str()[..byte_breakpoints[0]];
+    assert!(preamble.contains("System rules."));
+    assert!(preamble.ends_with("<|im_end|>\n"));
+    assert!(!preamble.contains("First question."));
+
+    let through_user = &rendered.as_str()[..byte_breakpoints[1]];
+    assert!(through_user.contains("First question."));
+    assert!(through_user.ends_with("<|im_end|>\n"));
+    assert!(!through_user.contains("First answer."));
+}

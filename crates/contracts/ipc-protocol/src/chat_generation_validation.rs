@@ -4,8 +4,8 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::{
-    ChatGenerationCommand, ChatGenerationSettings, ChatMessage, ChatToolChoice, ChatToolDefinition,
-    ReasoningEffort,
+    ChatGenerationCommand, ChatGenerationSettings, ChatMessage, ChatPinnedPrefixBreakpoint,
+    ChatToolChoice, ChatToolDefinition, MAX_PINNED_PREFIX_BREAKPOINTS, ReasoningEffort,
 };
 
 const MAX_CHAT_TOOL_SCHEMA_NESTING_DEPTH: usize = 32;
@@ -23,6 +23,7 @@ impl ChatGenerationCommand {
             return Err(ChatGenerationValidationError::EmptyMessages);
         }
         validate_generation_settings(&self.settings)?;
+        validate_pinned_prefix_breakpoints(&self.settings, self.messages.len())?;
         let declared_tool_names = self.validate_tools()?;
         self.validate_messages()?;
         match &self.tool_choice {
@@ -201,6 +202,47 @@ pub enum ChatGenerationValidationError {
         "is_thinking_budget_effort_fallback requires a positive thinking_budget and an active reasoning_effort"
     )]
     InvalidEffortFallbackThinkingBudget,
+    #[error(
+        "pinned_prefix_breakpoints count is {actual_breakpoint_count}, exceeding the {maximum_breakpoint_count}-breakpoint limit"
+    )]
+    TooManyPinnedPrefixBreakpoints {
+        actual_breakpoint_count: usize,
+        maximum_breakpoint_count: usize,
+    },
+    #[error(
+        "pinned prefix breakpoint message_index {message_index} is out of range for {message_count} messages"
+    )]
+    PinnedPrefixBreakpointOutOfRange {
+        message_index: u16,
+        message_count: usize,
+    },
+}
+
+fn validate_pinned_prefix_breakpoints(
+    generation_settings: &ChatGenerationSettings,
+    message_count: usize,
+) -> Result<(), ChatGenerationValidationError> {
+    if generation_settings.pinned_prefix_breakpoints.len() > MAX_PINNED_PREFIX_BREAKPOINTS {
+        return Err(
+            ChatGenerationValidationError::TooManyPinnedPrefixBreakpoints {
+                actual_breakpoint_count: generation_settings.pinned_prefix_breakpoints.len(),
+                maximum_breakpoint_count: MAX_PINNED_PREFIX_BREAKPOINTS,
+            },
+        );
+    }
+    for breakpoint in &generation_settings.pinned_prefix_breakpoints {
+        if let ChatPinnedPrefixBreakpoint::MessageEnd { message_index } = breakpoint
+            && usize::from(*message_index) >= message_count
+        {
+            return Err(
+                ChatGenerationValidationError::PinnedPrefixBreakpointOutOfRange {
+                    message_index: *message_index,
+                    message_count,
+                },
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Validates output token limits, sampling bounds, and thinking-control invariants.

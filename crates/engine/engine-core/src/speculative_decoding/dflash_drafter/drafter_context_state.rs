@@ -91,18 +91,39 @@ impl DrafterLayerContextState {
     ) -> Result<AttendedRows, MlxRuntimeError> {
         let (context_keys, context_values) = context_rows;
         let (block_keys, block_values) = block_rows;
-        self.next_context_position += context_keys.shape()[2];
+        let context_row_count = context_keys.shape()[2];
+        if context_row_count == 0 {
+            return self.attended_rows_from_combined(runtime, block_keys, block_values, 0);
+        }
+        let combined_keys = runtime.concatenate_axis(&[context_keys, block_keys], 2)?;
+        let combined_values = runtime.concatenate_axis(&[context_values, block_values], 2)?;
+        self.attended_rows_from_combined(
+            runtime,
+            &combined_keys,
+            &combined_values,
+            context_row_count,
+        )
+    }
+
+    /// Writes pre-concatenated `[context_rows | block_rows]` into the slab in a
+    /// single `update_and_fetch` pass, then rewinds the slab offset so only
+    /// `context_row_count` rows are kept for future rounds. Halves KV slab
+    /// `SliceUpdate` copies on fused-KV drafters (5 layers x 2 instead of 4).
+    pub fn attended_rows_from_combined(
+        &mut self,
+        runtime: &MlxRuntime,
+        combined_keys: &MlxArray,
+        combined_values: &MlxArray,
+        context_row_count: i32,
+    ) -> Result<AttendedRows, MlxRuntimeError> {
+        self.next_context_position += context_row_count;
         self.cut_back_to_the_window(runtime)?;
         let kept_before = self.slab.offset_tokens();
-        if context_keys.shape()[2] > 0 {
-            self.slab
-                .update_and_fetch(runtime, context_keys, context_values, kept_before)?;
-        }
-        let kept_row_count = self.slab.offset_tokens();
         let (keys, values) =
             self.slab
-                .update_and_fetch(runtime, block_keys, block_values, kept_row_count)?;
-        // The block's rows are overwritten by the next round's context.
+                .update_and_fetch(runtime, combined_keys, combined_values, kept_before)?;
+        let kept_row_count = kept_before + context_row_count;
+        // The trailing block rows are transient and overwritten by the next round's context.
         self.slab.truncate_to_offset(kept_row_count)?;
         let first_shown_row = match self.retained_row_limit {
             Some(row_limit) => (kept_row_count - row_limit).max(0),

@@ -11,6 +11,8 @@
 //! cargo xtask test-run --package astronomical-acceptance --test engine_astro_ssd_prompt_cache --features direct-mlx --release --configuration PATH --filter <full_test_name> --exact --ignored
 //! ```
 
+#[cfg(feature = "direct-mlx")]
+mod agent_checkpoint_journeys;
 mod astro_ssd_prompt_cache_disabled;
 #[cfg(feature = "direct-mlx")]
 mod astro_ssd_prompt_cache_interaction_matrix;
@@ -18,6 +20,8 @@ mod astro_ssd_prompt_cache_interaction_matrix;
 mod astro_ssd_prompt_cache_miss_memory;
 #[cfg(feature = "direct-mlx")]
 mod astro_ssd_prompt_cache_restore_peak;
+#[cfg(feature = "direct-mlx")]
+mod block_crossing_parity;
 mod engine_astro_ssd_prompt_cache;
 mod large_prefill_prompt;
 mod partial_tail_reuse;

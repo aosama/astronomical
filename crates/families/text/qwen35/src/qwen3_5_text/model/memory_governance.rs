@@ -504,9 +504,45 @@ impl Qwen3_5Model {
         }
     }
 
-    /// The request is over. A redo left unsettled gives its room back; the
-    /// engine keeps no stored state between requests.
-    pub fn govern_request_end(&self, request_id: u64) {
+    /// Whether retaining `retained_context_bytes` of idle live decoder state
+    /// leaves enough room under the active ceiling without starving expert
+    /// streaming. When the model is sparse, we check against the measured idle
+    /// kept-weight room (so retaining context never drops below the streaming
+    /// floor); resident models check directly against the governor ceiling.
+    #[must_use]
+    pub fn can_retain_idle_context_bytes(&self, retained_context_bytes: u64) -> bool {
+        if retained_context_bytes == 0 {
+            return false;
+        }
+        let memory_governor = self.governed_memory.governor.borrow();
+        let Some(memory_governor) = memory_governor.as_ref() else {
+            return false;
+        };
+        // Evaluated before `finish_request` transitions the ledger back to
+        // `LedgerPhase::Idle`, so query hypothetical idle accounts directly.
+        let idle_accounts =
+            memory_governor.accounts_while(LedgerPhase::Idle, retained_context_bytes);
+        if idle_accounts.shortfall_bytes > 0 {
+            return false;
+        }
+        if self.astro_expert_cache.is_some() {
+            let zero_context_room = memory_governor
+                .accounts_while(LedgerPhase::Idle, 0)
+                .kept_weight_capacity_bytes;
+            return retained_context_bytes <= zero_context_room / 2;
+        }
+        let reading_accounts = memory_governor.accounts_while(
+            LedgerPhase::ReadingPrompt {
+                span_token_count: 1,
+            },
+            retained_context_bytes,
+        );
+        reading_accounts.shortfall_bytes == 0
+    }
+
+    /// The request is over. A redo left unsettled gives its room back; any
+    /// retained live turn session context stays accounted in the ledger.
+    pub fn govern_request_end(&self, request_id: u64, retained_context_bytes: u64) {
         let abandoned_redo_attempt = self
             .governed_memory
             .pending_redo_attempt
@@ -526,6 +562,7 @@ impl Qwen3_5Model {
             if let Some(ledger_reading) = memory_governor.latest_reading() {
                 tracing::info!(
                     request_id,
+                    retained_context_bytes,
                     observed_step_count = ledger_reading.observed_step_count,
                     largest_unaccounted_bytes = ledger_reading.largest_unaccounted_bytes,
                     largest_overcounted_bytes = ledger_reading.largest_overcounted_bytes,
@@ -536,7 +573,7 @@ impl Qwen3_5Model {
                     "the memory governor closed one request"
                 );
             }
-            memory_governor.finish_request(0)
+            memory_governor.finish_request(retained_context_bytes)
         };
         self.apply_kept_weight_capacity(capacity);
     }
@@ -630,55 +667,9 @@ impl Qwen3_5Model {
     }
 }
 
-/// The larger of two measurements of the same thing, either of which may
-/// not exist yet.
-const fn larger_of_what_was_measured(
-    first_measurement_bytes: Option<u64>,
-    second_measurement_bytes: Option<u64>,
-) -> Option<u64> {
-    match (first_measurement_bytes, second_measurement_bytes) {
-        (Some(first_bytes), Some(second_bytes)) => Some(if first_bytes > second_bytes {
-            first_bytes
-        } else {
-            second_bytes
-        }),
-        (Some(only_bytes), None) | (None, Some(only_bytes)) => Some(only_bytes),
-        (None, None) => None,
-    }
-}
-
-/// Maps the engine's phase onto the ledger's. Generation preparation runs
-/// between the two and is not a forward the governor measures.
-fn ledger_phase_for(memory_phase: MemoryPhase, forward_token_count: usize) -> Option<LedgerPhase> {
-    match memory_phase {
-        MemoryPhase::Prefill => Some(LedgerPhase::ReadingPrompt {
-            span_token_count: u32::try_from(forward_token_count).unwrap_or(u32::MAX),
-        }),
-        MemoryPhase::Decode => Some(LedgerPhase::WritingReply),
-        MemoryPhase::GenerationPreparation | MemoryPhase::Idle => None,
-    }
-}
-
-fn log_ledger_reading(ledger_phase: LedgerPhase, ledger_reading: &LedgerReading) {
-    tracing::debug!(
-        ?ledger_phase,
-        limit_bytes = ledger_reading.accounts.limit_bytes,
-        context_bytes = ledger_reading.accounts.context_bytes,
-        mlx_working_buffer_bytes = ledger_reading.accounts.mlx_working_buffer_bytes,
-        stream_slot_bytes = ledger_reading.accounts.stream_slot_bytes,
-        margin_bytes = ledger_reading.accounts.margin_bytes,
-        kept_weight_capacity_bytes = ledger_reading.accounts.kept_weight_capacity_bytes,
-        held_kept_weight_bytes = ledger_reading.held_memory.kept_weight_bytes,
-        held_context_bytes = ledger_reading.held_memory.context_bytes,
-        expected_active_bytes = ledger_reading.reconciliation.expected_active_bytes,
-        actual_active_bytes = ledger_reading.reconciliation.actual_active_bytes,
-        unaccounted_bytes = ledger_reading.reconciliation.unaccounted_bytes,
-        overcounted_bytes = ledger_reading.reconciliation.overcounted_bytes,
-        kept_over_capacity_bytes = ledger_reading.reconciliation.kept_over_capacity_bytes,
-        step_peak_beyond_held_bytes = ledger_reading.step_peak_beyond_held_bytes,
-        "the memory governor measured one forward"
-    );
-}
+use super::memory_governance_helpers::{
+    larger_of_what_was_measured, ledger_phase_for, log_ledger_reading,
+};
 
 #[cfg(test)]
 #[path = "memory_governance_tests.rs"]

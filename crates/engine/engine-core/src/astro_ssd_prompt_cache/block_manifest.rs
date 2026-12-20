@@ -34,13 +34,36 @@ pub struct AstroSsdPromptCacheBlockManifest {
     storage_contract_fingerprint: String,
     has_sequence_state: bool,
     has_boundary_state: bool,
+    #[serde(default)]
+    token_count: Option<u32>,
+    #[serde(default)]
+    lineage_anchor_hash: Option<String>,
+    #[serde(default)]
+    is_partial_tail: bool,
+    #[serde(default)]
+    is_pinned: bool,
 }
 
 impl AstroSsdPromptCacheBlockManifest {
+    #[cfg(test)]
     pub fn new(
         astro_ssd_prompt_cache_block_key: &AstroSsdPromptCacheBlockKey,
         parent_astro_ssd_prompt_cache_block_key: Option<&AstroSsdPromptCacheBlockKey>,
         astro_ssd_prompt_cache_model_contract: &AstroSsdPromptCacheModelContract,
+    ) -> Self {
+        Self::new_with_pin(
+            astro_ssd_prompt_cache_block_key,
+            parent_astro_ssd_prompt_cache_block_key,
+            astro_ssd_prompt_cache_model_contract,
+            false,
+        )
+    }
+
+    pub fn new_with_pin(
+        astro_ssd_prompt_cache_block_key: &AstroSsdPromptCacheBlockKey,
+        parent_astro_ssd_prompt_cache_block_key: Option<&AstroSsdPromptCacheBlockKey>,
+        astro_ssd_prompt_cache_model_contract: &AstroSsdPromptCacheModelContract,
+        is_pinned: bool,
     ) -> Self {
         Self {
             format_version: ASTRO_SSD_PROMPT_CACHE_FORMAT_VERSION.to_owned(),
@@ -55,7 +78,19 @@ impl AstroSsdPromptCacheBlockManifest {
                 .storage_contract_fingerprint_hex(),
             has_sequence_state: astro_ssd_prompt_cache_model_contract.has_sequence_state(),
             has_boundary_state: astro_ssd_prompt_cache_model_contract.has_boundary_state(),
+            token_count: u32::try_from(astro_ssd_prompt_cache_block_key.token_count()).ok(),
+            lineage_anchor_hash: Some(lowercase_hex::encode_lowercase_hex(
+                &astro_ssd_prompt_cache_block_key.lineage_anchor_digest(),
+            )),
+            is_partial_tail: astro_ssd_prompt_cache_block_key.is_partial_tail(),
+            is_pinned,
         }
+    }
+
+    #[must_use]
+    pub const fn with_pinned(mut self, is_pinned: bool) -> Self {
+        self.is_pinned = is_pinned;
+        self
     }
 
     pub fn read_from_block_directory(
@@ -144,6 +179,15 @@ impl AstroSsdPromptCacheBlockManifest {
         Ok(manifest_file_path)
     }
 
+    pub fn write_atomically_to_block_directory(
+        &self,
+        block_directory: &Path,
+    ) -> Result<PathBuf, AstroSsdPromptCacheDiskStoreError> {
+        let manifest_file_path = self.write_to_staging_directory(block_directory)?;
+        disk_store_file::synchronize_directory(block_directory)?;
+        Ok(manifest_file_path)
+    }
+
     pub fn block_hash(&self) -> Result<[u8; 32], AstroSsdPromptCacheDiskStoreError> {
         parse_block_hash_hex(&self.block_hash).ok_or_else(|| {
             AstroSsdPromptCacheDiskStoreError::InvalidBlockManifest {
@@ -173,6 +217,24 @@ impl AstroSsdPromptCacheBlockManifest {
 
     pub fn storage_contract_fingerprint(&self) -> &str {
         &self.storage_contract_fingerprint
+    }
+
+    pub const fn token_count(&self) -> Option<u32> {
+        self.token_count
+    }
+
+    pub fn lineage_anchor_digest(&self) -> Option<[u8; 16]> {
+        self.lineage_anchor_hash
+            .as_deref()
+            .and_then(parse_lineage_anchor_hex)
+    }
+
+    pub const fn is_partial_tail(&self) -> bool {
+        self.is_partial_tail
+    }
+
+    pub const fn is_pinned(&self) -> bool {
+        self.is_pinned
     }
 
     fn validate(
@@ -216,6 +278,37 @@ impl AstroSsdPromptCacheBlockManifest {
                 "block ancestry contains an invalid hash",
             ));
         }
+        self.validate_optional_tail_and_lineage(
+            manifest_file_path,
+            astro_ssd_prompt_cache_model_contract.block_token_count(),
+        )
+    }
+
+    fn validate_optional_tail_and_lineage(
+        &self,
+        manifest_file_path: &Path,
+        contract_block_token_count: usize,
+    ) -> Result<(), AstroSsdPromptCacheDiskStoreError> {
+        if let Some(token_count) = self.token_count
+            && (token_count == 0 || token_count as usize > contract_block_token_count)
+        {
+            return Err(invalid_manifest(
+                manifest_file_path,
+                "block token count is outside the active model contract range",
+            ));
+        }
+        if self
+            .lineage_anchor_hash
+            .as_deref()
+            .is_some_and(|lineage_anchor_hex| {
+                parse_lineage_anchor_hex(lineage_anchor_hex).is_none()
+            })
+        {
+            return Err(invalid_manifest(
+                manifest_file_path,
+                "block lineage anchor hash is not a 16-byte lowercase hexadecimal value",
+            ));
+        }
         Ok(())
     }
 }
@@ -234,4 +327,8 @@ fn parse_block_hash_hex(block_hash_hex: &str) -> Option<[u8; 32]> {
     // The writer emits a canonical 64-character lowercase representation; a
     // manifest holding anything else is corrupt and its block is discarded.
     lowercase_hex::decode_lowercase_hex::<32>(block_hash_hex)
+}
+
+fn parse_lineage_anchor_hex(lineage_anchor_hex: &str) -> Option<[u8; 16]> {
+    lowercase_hex::decode_lowercase_hex::<16>(lineage_anchor_hex)
 }

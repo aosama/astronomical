@@ -44,3 +44,33 @@ pub fn synthetic_attention_model_contract(
     )
     .expect("the synthetic storage contract should resolve")
 }
+
+#[cfg(feature = "direct-mlx")]
+pub(crate) fn fixture_sequence_tensors_for_contract(
+    model_contract: &AstroSsdPromptCacheModelContract,
+    token_count: usize,
+) -> crate::astro_ssd_prompt_cache::host_state_tensor::AstroSsdPromptCacheHostTensors {
+    use crate::astro_ssd_prompt_cache::host_state_tensor::{
+        AstroSsdPromptCacheHostTensor, AstroSsdPromptCacheHostTensorElements,
+        AstroSsdPromptCacheHostTensors,
+    };
+
+    let mut sequence_tensors = AstroSsdPromptCacheHostTensors::new();
+    for layout in model_contract
+        .astro_decoder_state_cache_layout()
+        .sequence_tensor_layouts()
+    {
+        sequence_tensors.insert(
+            layout.persistent_tensor_name(),
+            AstroSsdPromptCacheHostTensor {
+                safetensors_dtype_name: "F16",
+                shape: vec![1, token_count, 2],
+                elements: AstroSsdPromptCacheHostTensorElements::SixteenBit(vec![
+                    0x3C00;
+                    token_count * 2
+                ]),
+            },
+        );
+    }
+    sequence_tensors
+}

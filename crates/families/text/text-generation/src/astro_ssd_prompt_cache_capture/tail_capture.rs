@@ -9,7 +9,7 @@
 
 use engine_core::astro_ssd_prompt_cache::tail_capture_planning::{
     PromptTailCaptureSpan, TailBlockCausalInputResolution, build_tail_block_key,
-    prompt_tail_capture_span, resolve_tail_block_causal_input,
+    prompt_tail_capture_span_for_position, resolve_tail_block_causal_input,
 };
 use std::collections::HashMap;
 
@@ -33,6 +33,7 @@ struct TailBlockPublicationInputs<'a> {
     parent_block_key: Option<&'a AstroSsdPromptCacheBlockKey>,
     kv_block_tensors: &'a HashMap<String, MlxArray>,
     recurrent_snapshot_tensors: &'a HashMap<String, MlxArray>,
+    is_pinned: bool,
 }
 
 /// Extracts the tail span's full-attention KV tensors under one
@@ -107,11 +108,16 @@ pub fn capture_astro_ssd_prompt_cache_partial_tail_block<
     active_request: &mut TextEngineRequest<CaptureEngine::RequestExtension>,
     prefill_end: usize,
 ) {
-    let Some(tail_capture_span) = prompt_tail_capture_span(
+    let is_pinned_breakpoint = active_request
+        .pinned_prefix_token_offsets
+        .binary_search(&prefill_end)
+        .is_ok();
+    let Some(tail_capture_span) = prompt_tail_capture_span_for_position(
         active_request.can_use_astro_ssd_prompt_cache,
         active_request.input_token_ids.len(),
         astro_ssd_prompt_cache.model_contract.block_token_count(),
         prefill_end,
+        is_pinned_breakpoint,
     ) else {
         return;
     };
@@ -172,6 +178,7 @@ pub fn capture_astro_ssd_prompt_cache_partial_tail_block<
             parent_block_key: parent_block_key.as_ref(),
             kv_block_tensors: &kv_block_tensors,
             recurrent_snapshot_tensors: &recurrent_snapshot_tensors,
+            is_pinned: is_pinned_breakpoint,
         },
     );
 }
@@ -195,6 +202,7 @@ fn publish_captured_tail_block<CaptureEngine: TextAstroSsdPromptCacheCapture>(
         tail_block_publication_inputs.parent_block_key,
         tail_block_publication_inputs.kv_block_tensors,
         tail_block_publication_inputs.recurrent_snapshot_tensors,
+        tail_block_publication_inputs.is_pinned,
     ) {
         Ok(publication_outcome) => {
             if publication_outcome == AstroSsdPromptCachePublicationOutcome::Published

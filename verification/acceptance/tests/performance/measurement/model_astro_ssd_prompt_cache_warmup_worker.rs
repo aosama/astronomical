@@ -426,6 +426,7 @@ fn warmup_generation_command(
             reasoning_effort: None,
             is_thinking_budget_effort_fallback: false,
             preserve_thinking: true,
+            pinned_prefix_breakpoints: Vec::new(),
         },
         structured_generation: None,
     }

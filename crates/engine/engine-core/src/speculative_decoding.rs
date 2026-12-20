@@ -9,6 +9,7 @@
 pub mod context_copy;
 pub mod dflash_drafter;
 pub mod draft_policy;
+mod draft_policy_priors;
 pub mod drafter_discovery;
 pub mod keyed_sampling;
 pub mod numeric_progression;

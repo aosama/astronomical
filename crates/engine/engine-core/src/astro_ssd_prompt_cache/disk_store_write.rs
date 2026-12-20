@@ -42,6 +42,10 @@ fn tracked_state_file_still_exists(tracked_file: Option<&TrackedAstroSsdPromptCa
     }
 }
 
+/// Maximum unpinned partial-tail blocks retained per `(parent, block_index, lineage_anchor_digest)`
+/// so both the current turn's tail (`Turn T`) and its immediate backup (`Turn T - 1`) survive.
+pub const MAX_UNPINNED_PARTIAL_TAILS_PER_LINEAGE: usize = 2;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AstroSsdPromptCachePublicationOutcome {
     /// This call durably committed missing state.
@@ -104,6 +108,28 @@ impl AstroSsdPromptCacheDiskStore {
         boundary_state_tensors: &AstroSsdPromptCacheHostTensors,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<AstroSsdPromptCachePublicationOutcome, AstroSsdPromptCacheDiskStoreError> {
+        self.publish_host_block_with_pin_and_performance_attribution(
+            block_key,
+            parent_block_key,
+            sequence_state_tensors,
+            boundary_state_tensors,
+            false,
+            performance_attribution,
+        )
+    }
+
+    /// Publishes a block from host copies with an explicit pin marker.
+    /// Re-publishing an existing unpinned block with `is_pinned = true`
+    /// upgrades its manifest atomically.
+    pub fn publish_host_block_with_pin_and_performance_attribution(
+        &self,
+        block_key: &AstroSsdPromptCacheBlockKey,
+        parent_block_key: Option<&AstroSsdPromptCacheBlockKey>,
+        sequence_state_tensors: &AstroSsdPromptCacheHostTensors,
+        boundary_state_tensors: &AstroSsdPromptCacheHostTensors,
+        is_pinned: bool,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<AstroSsdPromptCachePublicationOutcome, AstroSsdPromptCacheDiskStoreError> {
         // Serialize scan/quota/rename/index mutations inside this process. The
         // lock does not weaken disk validation: files can still be modified by
         // another process or by the user, so existing content is revalidated.
@@ -122,19 +148,23 @@ impl AstroSsdPromptCacheDiskStore {
                 parent_block_key,
                 &existing_block,
                 boundary_state_tensors,
+                is_pinned,
                 performance_attribution,
             );
         }
 
         self.require_published_parent(block_key, parent_block_key)?;
         self.publish_new_block_transaction(
-            block_key,
-            parent_block_key,
-            sequence_state_tensors,
-            boundary_state_tensors,
+            super::disk_store_block_transaction::BlockPublicationPayload {
+                block_key,
+                parent_block_key,
+                sequence_state_tensors,
+                boundary_state_tensors,
+                is_pinned,
+            },
             performance_attribution,
         )?;
-        self.supersede_shorter_partial_tail_siblings(
+        self.supersede_partial_tail_siblings_for_lineage(
             block_key,
             parent_block_key,
             performance_attribution,
@@ -150,10 +180,25 @@ impl AstroSsdPromptCacheDiskStore {
     /// block still queued is simply queued again and found complete by the writer.
     #[must_use]
     pub fn holds_complete_block(&self, block_hash: &[u8; 32]) -> bool {
+        self.holds_complete_block_with_pin(block_hash, false)
+    }
+
+    /// Like [`Self::holds_complete_block`], except that when `required_pinned`
+    /// is `true` an existing unpinned block reports `false` so re-publication
+    /// upgrades its manifest pin bit on disk.
+    #[must_use]
+    pub fn holds_complete_block_with_pin(
+        &self,
+        block_hash: &[u8; 32],
+        required_pinned: bool,
+    ) -> bool {
         let _write_operation_guard = self.lock_write_operations();
         let Ok(Some(tracked_block)) = self.indexed_block_still_on_disk(block_hash) else {
             return false;
         };
+        if required_pinned && !tracked_block.is_pinned {
+            return false;
+        }
         if existing_block_completeness(
             self.model_contract.has_sequence_state(),
             self.model_contract.has_boundary_state(),
@@ -219,6 +264,7 @@ impl AstroSsdPromptCacheDiskStore {
         parent_block_key: Option<&AstroSsdPromptCacheBlockKey>,
         existing_block: &TrackedAstroSsdPromptCacheBlock,
         boundary_state_tensors: &AstroSsdPromptCacheHostTensors,
+        is_pinned: bool,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<AstroSsdPromptCachePublicationOutcome, AstroSsdPromptCacheDiskStoreError> {
         let block_hash = block_key.block_hash();
@@ -232,6 +278,26 @@ impl AstroSsdPromptCacheDiskStore {
                 AstroSsdPromptCacheDiskStoreError::ExistingBlockTopologyMismatch { block_hash },
             );
         }
+        let did_upgrade_pin =
+            self.maybe_upgrade_existing_block_pin(block_hash, existing_block, is_pinned)?;
+        self.apply_existing_block_completeness(
+            block_key,
+            existing_block,
+            boundary_state_tensors,
+            did_upgrade_pin,
+            performance_attribution,
+        )
+    }
+
+    fn apply_existing_block_completeness(
+        &self,
+        block_key: &AstroSsdPromptCacheBlockKey,
+        existing_block: &TrackedAstroSsdPromptCacheBlock,
+        boundary_state_tensors: &AstroSsdPromptCacheHostTensors,
+        did_upgrade_pin: bool,
+        performance_attribution: &mut PerformanceAttribution,
+    ) -> Result<AstroSsdPromptCachePublicationOutcome, AstroSsdPromptCacheDiskStoreError> {
+        let block_hash = block_key.block_hash();
         // Idempotency is granted only after manifest and present state files
         // pass full validation. Hash equality alone cannot prove topology.
         match existing_block_completeness(
@@ -239,9 +305,7 @@ impl AstroSsdPromptCacheDiskStore {
             self.model_contract.has_boundary_state(),
             existing_block,
         ) {
-            ExistingBlockCompleteness::Complete => {
-                Ok(AstroSsdPromptCachePublicationOutcome::AlreadyPublished)
-            }
+            ExistingBlockCompleteness::Complete => Ok(existing_complete_outcome(did_upgrade_pin)),
             ExistingBlockCompleteness::SequenceStateMissing => {
                 Err(AstroSsdPromptCacheDiskStoreError::ExistingBlockTopologyMismatch { block_hash })
             }
@@ -257,6 +321,28 @@ impl AstroSsdPromptCacheDiskStore {
                 Ok(AstroSsdPromptCachePublicationOutcome::Published)
             }
         }
+    }
+
+    fn maybe_upgrade_existing_block_pin(
+        &self,
+        block_hash: [u8; 32],
+        existing_block: &TrackedAstroSsdPromptCacheBlock,
+        is_pinned: bool,
+    ) -> Result<bool, AstroSsdPromptCacheDiskStoreError> {
+        if !is_pinned || existing_block.is_pinned {
+            return Ok(false);
+        }
+        let upgraded_manifest = AstroSsdPromptCacheBlockManifest::read_from_block_directory(
+            &existing_block.block_directory_path,
+            &self.model_contract,
+        )?
+        .with_pinned(true);
+        upgraded_manifest
+            .write_atomically_to_block_directory(&existing_block.block_directory_path)?;
+        self.lock_tracked_files()
+            .set_block_pinned(&block_hash, true);
+        self.refresh_global_astro_ssd_prompt_cache_accounting()?;
+        Ok(true)
     }
 
     fn require_published_parent(
@@ -279,47 +365,31 @@ impl AstroSsdPromptCacheDiskStore {
         Ok(())
     }
 
-    /// Removes strictly shorter tail siblings sharing the new tail's chain
-    /// position. Prompts grow monotonically within a conversation, so once a
-    /// longer tail is durable at a chain position, every shorter tail written
-    /// earlier by that same conversation can never be probed again. Siblings
-    /// with equal or larger sequence files stay: equal-length tails serve
-    /// divergent conversations that share the parent prefix, and longer tails
-    /// remain the growth path of their own conversations. Full blocks are never
-    /// touched because their sequence files hold more tokens than any tail.
-    fn supersede_shorter_partial_tail_siblings(
+    /// Keeps up to `MAX_UNPINNED_PARTIAL_TAILS_PER_LINEAGE` (2) unpinned
+    /// partial tails per `(block_index, parent_block_hash, lineage_anchor_digest)`
+    /// so both `Turn T` and its `Turn T - 1` backup survive within a lineage
+    /// while disjoint branches never evict one another. When a complete block
+    /// commits, unpinned partial tails from that same lineage are subsumed and
+    /// removed. Pinned blocks (`is_pinned == true`) are never superseded.
+    fn supersede_partial_tail_siblings_for_lineage(
         &self,
         block_key: &AstroSsdPromptCacheBlockKey,
         parent_block_key: Option<&AstroSsdPromptCacheBlockKey>,
         performance_attribution: &mut PerformanceAttribution,
     ) -> Result<(), AstroSsdPromptCacheDiskStoreError> {
-        if !self.model_contract.has_sequence_state()
-            || block_key.token_count() >= self.model_contract.block_token_count()
-        {
+        if !self.model_contract.has_sequence_state() {
             return Ok(());
         }
-        // Sequence-state file bytes grow strictly with token count, so a
-        // smaller file proves a strictly shorter tail.
-        let new_tail_sequence_file_size_bytes = self
-            .model_contract
-            .sequence_state_file_bytes_for_block_token_count(block_key.token_count())?;
         let parent_block_hash = parent_block_key.map(AstroSsdPromptCacheBlockKey::block_hash);
-        let superseded_sibling_directory_paths: Vec<PathBuf> = self
-            .lock_tracked_files()
-            .tracked_blocks()
-            .into_iter()
-            .filter(|(sibling_block_hash, tracked_sibling)| {
-                *sibling_block_hash != block_key.block_hash()
-                    && tracked_sibling.block_index == block_key.block_index()
-                    && tracked_sibling.parent_block_hash == parent_block_hash
-                    && tracked_sibling.sequence_state_file.as_ref().is_some_and(
-                        |sequence_state_file| {
-                            sequence_state_file.file_size_bytes < new_tail_sequence_file_size_bytes
-                        },
-                    )
-            })
-            .map(|(_, tracked_sibling)| tracked_sibling.block_directory_path)
-            .collect();
+        let lineage_anchor_digest = block_key.lineage_anchor_digest();
+        let tracked_blocks = self.lock_tracked_files().tracked_blocks();
+        let superseded_sibling_directory_paths = select_superseded_partial_tail_directories(
+            &tracked_blocks,
+            block_key.block_index(),
+            parent_block_hash,
+            lineage_anchor_digest,
+            block_key.is_partial_tail(),
+        );
         if superseded_sibling_directory_paths.is_empty() {
             return Ok(());
         }
@@ -404,6 +474,55 @@ fn existing_block_completeness(
     } else {
         ExistingBlockCompleteness::BoundaryStateMissing
     }
+}
+
+fn existing_complete_outcome(did_upgrade_pin: bool) -> AstroSsdPromptCachePublicationOutcome {
+    if did_upgrade_pin {
+        AstroSsdPromptCachePublicationOutcome::Published
+    } else {
+        AstroSsdPromptCachePublicationOutcome::AlreadyPublished
+    }
+}
+
+fn select_superseded_partial_tail_directories(
+    tracked_blocks: &[([u8; 32], TrackedAstroSsdPromptCacheBlock)],
+    block_index: u32,
+    parent_block_hash: Option<[u8; 32]>,
+    lineage_anchor_digest: [u8; 16],
+    new_block_is_partial_tail: bool,
+) -> Vec<PathBuf> {
+    let mut matching_unpinned_tails: Vec<([u8; 32], u32, &PathBuf)> = tracked_blocks
+        .iter()
+        .filter_map(|(sibling_hash, tracked_sibling)| {
+            let matches_lineage = tracked_sibling.is_partial_tail
+                && !tracked_sibling.is_pinned
+                && tracked_sibling.block_index == block_index
+                && tracked_sibling.parent_block_hash == parent_block_hash
+                && tracked_sibling.lineage_anchor_digest == Some(lineage_anchor_digest);
+            matches_lineage.then_some((
+                *sibling_hash,
+                tracked_sibling.token_count,
+                &tracked_sibling.block_directory_path,
+            ))
+        })
+        .collect();
+    if !new_block_is_partial_tail {
+        return matching_unpinned_tails
+            .into_iter()
+            .map(|(_, _, directory_path)| directory_path.clone())
+            .collect();
+    }
+    matching_unpinned_tails.sort_by(|left_tail, right_tail| {
+        right_tail
+            .1
+            .cmp(&left_tail.1)
+            .then_with(|| left_tail.0.cmp(&right_tail.0))
+    });
+    matching_unpinned_tails
+        .into_iter()
+        .skip(MAX_UNPINNED_PARTIAL_TAILS_PER_LINEAGE)
+        .map(|(_, _, directory_path)| directory_path.clone())
+        .collect()
 }
 
 fn existing_block_matches_requested_topology(

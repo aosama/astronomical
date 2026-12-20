@@ -209,6 +209,20 @@ impl AstroSsdPromptCacheDiskStore {
         )
     }
 
+    /// Returns distinct indexed partial-tail token counts `<= max_tail_tokens`
+    /// under `(parent_block_hash, block_index)`, ordered longest-first.
+    #[must_use]
+    pub fn candidate_partial_tail_token_counts(
+        &self,
+        parent_block_hash: Option<[u8; 32]>,
+        block_index: u32,
+        max_tail_tokens: usize,
+    ) -> Vec<usize> {
+        self.wait_for_queued_publications();
+        self.lock_tracked_files()
+            .candidate_partial_tail_token_counts(parent_block_hash, block_index, max_tail_tokens)
+    }
+
     pub fn has_visual_embedding(&self, visual_embedding_hash: &[u8; 32]) -> bool {
         self.tracked_file_still_exists(
             AstroSsdPromptCacheFileKind::VisualEmbedding,

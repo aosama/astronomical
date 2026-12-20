@@ -19,6 +19,8 @@ pub mod reply_token_mlx_buffer_cache_reclaim;
 mod reply_token_mlx_buffer_cache_reclaim_tests;
 #[cfg(feature = "direct-mlx")]
 pub mod request_state;
+#[cfg(feature = "direct-mlx")]
+pub mod retained_live_session;
 // The role names carry no MLX type, and a family's layout builder needs them
 // in every build.
 pub mod tensor_roles;
@@ -31,6 +33,11 @@ pub use astro_ssd_prompt_cache_boundary_checkpoint::{
 pub use persistent_state_bridge::AstroSsdPromptCacheStateBridgeError;
 #[cfg(feature = "direct-mlx")]
 pub use request_state::{
-    RequestDecoderStateStack, RequestDecoderStateStackAllocationCheckpoint,
-    RequestDecoderStateStackCheckpoint,
+    RecurrentLayerBoundarySnapshot, RequestDecoderStateStack,
+    RequestDecoderStateStackAllocationCheckpoint, RequestDecoderStateStackCheckpoint,
+    RequestDecoderStateTurnCheckpoint,
+};
+#[cfg(feature = "direct-mlx")]
+pub use retained_live_session::{
+    LiveTurnCheckpointKind, RequestTurnCheckpoints, RetainedLiveTurnSession,
 };

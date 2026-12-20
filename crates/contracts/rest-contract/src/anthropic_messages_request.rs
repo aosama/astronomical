@@ -16,6 +16,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::anthropic_messages_content::AnthropicImageBudget;
+use crate::cache_control::has_ephemeral_cache_control;
 use crate::json_nesting_depth::json_nesting_depth;
 use crate::tool_name_rule::is_valid_function_name;
 use crate::{
@@ -56,6 +57,8 @@ pub struct AnthropicMessagesRequest {
     tool_choice: Option<AnthropicToolChoice>,
     #[serde(default)]
     thinking: Option<AnthropicThinkingConfiguration>,
+    #[serde(default)]
+    cache_control: Option<Value>,
     #[serde(flatten)]
     unknown_fields: BTreeMap<String, Value>,
 }
@@ -72,6 +75,8 @@ pub struct AnthropicToolDefinition {
     description: Option<String>,
     #[serde(default)]
     input_schema: Option<Value>,
+    #[serde(default)]
+    cache_control: Option<Value>,
 }
 
 /// The tool-selection object.
@@ -130,6 +135,15 @@ pub struct AnthropicMessagesRequestParts {
     /// The model still thinks and the tokens still count in usage; only the
     /// thinking text is withheld from the response.
     pub is_thinking_display_omitted: bool,
+    /// Whether any system block carried an ephemeral `cache_control` hint.
+    pub pin_system_prefix: bool,
+    /// Whether any declared tool definition carried an ephemeral `cache_control` hint.
+    pub pin_tools_prefix: bool,
+    /// Whether top-level `cache_control` requested automatic pinning of the last prefix.
+    pub pin_last_prefix: bool,
+    /// Indices of input messages carrying an ephemeral `cache_control` hint on
+    /// the message or any content block inside it.
+    pub pinned_message_indices: Vec<usize>,
 }
 
 /// One validated custom tool.
@@ -169,6 +183,7 @@ impl AnthropicMessagesRequest {
                 tool_choice: self.tool_choice,
                 thinking: self.thinking,
                 output_config: self.output_config,
+                cache_control: self.cache_control,
             },
             self.max_tokens,
             self.temperature,
@@ -188,6 +203,7 @@ pub(crate) struct AnthropicConversationInputs {
     pub(crate) tool_choice: Option<AnthropicToolChoice>,
     pub(crate) thinking: Option<AnthropicThinkingConfiguration>,
     pub(crate) output_config: Option<AnthropicOutputConfiguration>,
+    pub(crate) cache_control: Option<Value>,
 }
 
 /// Validates and assembles the shared conversation, tool, and thinking parts
@@ -206,6 +222,25 @@ pub(crate) fn assemble_anthropic_messages_parts(
         )?;
     let is_thinking_display_omitted = resolve_thinking_display(conversation.thinking.as_ref())?;
     let tool_choice = resolve_tool_choice(conversation.tool_choice.as_ref())?;
+    let pin_system_prefix = conversation
+        .system
+        .as_ref()
+        .is_some_and(AnthropicSystemPrompt::has_ephemeral_cache_control);
+    let pin_tools_prefix = conversation
+        .tools
+        .iter()
+        .any(|tool_definition| has_ephemeral_cache_control(&tool_definition.cache_control));
+    let pin_last_prefix = has_ephemeral_cache_control(&conversation.cache_control);
+    let pinned_message_indices = conversation
+        .messages
+        .iter()
+        .enumerate()
+        .filter_map(|(message_index, input_message)| {
+            input_message
+                .has_ephemeral_cache_control()
+                .then_some(message_index)
+        })
+        .collect();
     let system = conversation
         .system
         .map(AnthropicSystemPrompt::into_text)
@@ -227,6 +262,10 @@ pub(crate) fn assemble_anthropic_messages_parts(
         is_thinking_budget_effort_fallback,
         reasoning_effort,
         is_thinking_display_omitted,
+        pin_system_prefix,
+        pin_tools_prefix,
+        pin_last_prefix,
+        pinned_message_indices,
     })
 }
 

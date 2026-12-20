@@ -417,12 +417,25 @@ impl Qwen3_5Tokenizer {
         &self,
         segments: &[Qwen4PromptSegment],
     ) -> Result<Vec<u32>, Qwen3_5TokenizerError> {
+        self.encode_qwen4_segments_with_breakpoints(segments, &[])
+            .map(|(token_ids, _offsets)| token_ids)
+    }
+
+    fn encode_qwen4_segments_with_breakpoints(
+        &self,
+        segments: &[Qwen4PromptSegment],
+        segment_end_breakpoints: &[usize],
+    ) -> Result<(Vec<u32>, Vec<usize>), Qwen3_5TokenizerError> {
         let mut token_ids = Vec::new();
-        for segment in segments {
+        let mut pinned_token_offsets = Vec::new();
+        for (segment_index, segment) in segments.iter().enumerate() {
             let segment_token_ids = self.encode_segment(&segment.text, segment.allow_special)?;
             token_ids.extend(segment_token_ids);
+            if segment_end_breakpoints.contains(&(segment_index + 1)) {
+                pinned_token_offsets.push(token_ids.len());
+            }
         }
-        Ok(token_ids)
+        Ok((token_ids, pinned_token_offsets))
     }
 
     /// Creates one bounded request-local monotonic UTF-8 decoder.
@@ -482,6 +495,7 @@ impl Qwen3_5Tokenizer {
             enable_thinking,
             effective_thinking_allowance,
             tokenized_chat_prompt.input_token_ids,
+            tokenized_chat_prompt.pinned_prefix_token_offsets,
         );
         if let Some(structured_generation) = &chat_generation_command.structured_generation {
             inference_request = self.attach_structured_generation_constraint(
@@ -521,7 +535,7 @@ impl Qwen3_5Tokenizer {
                 )
             },
         )?;
-        let input_token_ids = self.render_and_tokenize_chat_prompt(
+        let (input_token_ids, pinned_prefix_token_offsets) = self.render_and_tokenize_chat_prompt(
             chat_generation_command,
             enable_thinking,
             &prepared_chat_images.image_token_counts_per_user_message,
@@ -533,9 +547,14 @@ impl Qwen3_5Tokenizer {
             self.maximum_position_count as usize,
             self.advertised_context_window as usize,
         )?;
+        let pinned_prefix_token_offsets = normalize_pinned_prefix_token_offsets(
+            pinned_prefix_token_offsets,
+            input_token_ids.len(),
+        );
         Ok(TokenizedChatPrompt {
             prepared_chat_images,
             input_token_ids,
+            pinned_prefix_token_offsets,
         })
     }
 
@@ -545,18 +564,20 @@ impl Qwen3_5Tokenizer {
         enable_thinking: bool,
         image_token_counts_per_user_message: &[Vec<usize>],
         performance_attribution: &mut PerformanceAttribution,
-    ) -> Result<Vec<u32>, Qwen3_5TokenizerError> {
+    ) -> Result<(Vec<u32>, Vec<usize>), Qwen3_5TokenizerError> {
+        let breakpoints = &chat_generation_command.settings.pinned_prefix_breakpoints;
         match self.prompt_dialect {
             PromptDialect::Qwen3_5 => {
-                let rendered_prompt = performance_attribution
+                let (rendered_prompt, byte_breakpoints) = performance_attribution
                     .measure_operation(
                         PerformanceOperation::PromptRendering,
                         |_performance_attribution| {
-                            Qwen3_5PromptRenderer::render_with_control_span(
+                            Qwen3_5PromptRenderer::render_with_control_span_and_breakpoints(
                                 &chat_generation_command.messages,
                                 &chat_generation_command.tools,
                                 enable_thinking,
                                 image_token_counts_per_user_message,
+                                breakpoints,
                             )
                         },
                     )
@@ -564,31 +585,47 @@ impl Qwen3_5Tokenizer {
                 performance_attribution.measure_operation(
                     PerformanceOperation::PromptTokenization,
                     |_performance_attribution| {
-                        self.tokenizer
+                        let input_token_ids = self
+                            .tokenizer
                             .encode(rendered_prompt.as_str(), true)
-                            .map_err(|source| Qwen3_5TokenizerError::EncodePrompt { source })
+                            .map_err(|source| Qwen3_5TokenizerError::EncodePrompt { source })?;
+                        let mut pinned_offsets = Vec::with_capacity(byte_breakpoints.len());
+                        for byte_offset in byte_breakpoints {
+                            let prefix_tokens = self
+                                .tokenizer
+                                .encode(&rendered_prompt.as_str()[..byte_offset], true)
+                                .map_err(|source| Qwen3_5TokenizerError::EncodePrompt { source })?;
+                            pinned_offsets.push(prefix_tokens.len());
+                        }
+                        Ok((input_token_ids, pinned_offsets))
                     },
                 )
             }
             PromptDialect::Qwen4 => {
-                let prompt_segments = performance_attribution
+                let encoded_prompt = performance_attribution
                     .measure_operation(
                         PerformanceOperation::PromptRendering,
                         |_performance_attribution| {
-                            Qwen4PromptEncoder::encode_segments(
+                            Qwen4PromptEncoder::encode_segments_with_breakpoints(
                                 &chat_generation_command.messages,
                                 &chat_generation_command.tools,
                                 enable_thinking,
                                 chat_generation_command.settings.reasoning_effort,
                                 chat_generation_command.settings.preserve_thinking,
                                 image_token_counts_per_user_message,
+                                breakpoints,
                             )
                         },
                     )
                     .map_err(Qwen3_5TokenizerError::RenderPrompt)?;
                 performance_attribution.measure_operation(
                     PerformanceOperation::PromptTokenization,
-                    |_performance_attribution| self.encode_qwen4_segments(&prompt_segments),
+                    |_performance_attribution| {
+                        self.encode_qwen4_segments_with_breakpoints(
+                            &encoded_prompt.segments,
+                            &encoded_prompt.segment_end_breakpoints,
+                        )
+                    },
                 )
             }
         }
@@ -602,38 +639,18 @@ impl Qwen3_5Tokenizer {
         enable_thinking: bool,
         effective_thinking_allowance: Option<u16>,
         input_token_ids: Vec<u32>,
+        pinned_prefix_token_offsets: Vec<usize>,
     ) -> TextInferenceRequest {
-        let model_top_k = clamp_model_top_k(self.model_sampler_config.model_top_k);
-        TextInferenceRequest::new_sampling_with_top_k(
-            chat_generation_command.request_id,
-            input_token_ids,
-            chat_generation_command.settings.max_output_tokens,
-            chat_generation_command
-                .settings
-                .temperature_thousandths
-                .unwrap_or(self.model_sampler_config.temperature_thousandths),
-            model_top_k,
-            chat_generation_command
-                .settings
-                .top_p_thousandths
-                .unwrap_or(self.model_sampler_config.top_p_thousandths),
-            chat_generation_command.settings.seed,
-        )
-        .with_image_pad_token_id(self.image_pad_token_id())
-        // The config layer fills this request omission before it ever reaches
-        // the worker, so the artifact-authored value here is the last default
-        // in the ladder: request > config > artifact > neutral 1.0.
-        .with_repetition_penalty_thousandths(
-            chat_generation_command
-                .settings
-                .repetition_penalty_thousandths
-                .unwrap_or(self.model_sampler_config.repetition_penalty_thousandths),
-        )
-        .with_thinking_configuration(
+        build_text_inference_request(
+            chat_generation_command,
+            &self.model_sampler_config,
+            self.image_pad_token_id(),
             enable_thinking,
             effective_thinking_allowance,
             self.forced_thinking_transition_token_ids.clone(),
             self.natural_reasoning_end_token_ids.clone(),
+            input_token_ids,
+            pinned_prefix_token_offsets,
         )
     }
 
@@ -661,12 +678,13 @@ impl Qwen3_5Tokenizer {
 }
 
 use super::tokenizer_request_validation::{
-    clamp_model_top_k, reject_mismatched_model_id,
-    validate_thinking_budget_against_output_reservation,
+    build_text_inference_request, normalize_pinned_prefix_token_offsets,
+    reject_mismatched_model_id, validate_thinking_budget_against_output_reservation,
 };
 
 /// The tokenized form of one rendered chat prompt plus its preprocessed images.
 struct TokenizedChatPrompt {
     prepared_chat_images: super::chat_images::PreparedChatImages,
     input_token_ids: Vec<u32>,
+    pinned_prefix_token_offsets: Vec<usize>,
 }

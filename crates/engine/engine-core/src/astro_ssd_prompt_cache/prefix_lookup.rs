@@ -9,9 +9,10 @@
 //! boundary.
 
 use super::prefix_lookup_steps::{
-    AstroSsdPromptCachePrefixLookupInputs, boundary_snapshot_miss_reason,
-    complete_and_maximum_restorable_block_counts, matched_sequence_state_block_keys,
-    newest_restorable_boundary_entry, prompt_too_short_lookup_result,
+    AstroSsdPromptCachePrefixLookupInputs, CandidatePartialTailTokenCountsFn,
+    boundary_snapshot_miss_reason, complete_and_maximum_restorable_block_counts,
+    matched_sequence_state_block_keys, newest_restorable_boundary_entry,
+    probe_root_partial_tail_lookup_result, prompt_too_short_lookup_result,
     restored_prefix_lookup_result,
 };
 use crate::astro_ssd_prompt_cache::block_causal_input::AstroSsdPromptCacheBlockCausalInput;
@@ -340,19 +341,42 @@ impl AstroSsdPromptCachePrefixLookup {
         astro_ssd_prompt_cache_kv_block_exists: impl Fn(&[u8; 32]) -> bool,
         astro_ssd_prompt_cache_recurrent_snapshot_exists: impl Fn(&[u8; 32]) -> bool,
     ) -> AstroSsdPromptCachePrefixLookupResult {
-        // An empty causal-input slice means "no model-owned causal input" for
-        // the existing constructors; preserve that meaning here too.
+        Self::for_prompt_with_policy_and_tail_index(
+            astro_ssd_prompt_cache_model_contract,
+            prompt_tokens,
+            (!block_causal_inputs.is_empty()).then_some(block_causal_inputs),
+            false,
+            true,
+            None,
+            astro_ssd_prompt_cache_kv_block_exists,
+            astro_ssd_prompt_cache_recurrent_snapshot_exists,
+        )
+    }
+
+    /// Computes the longest restorable prefix using parent-indexed partial-tail
+    /// token counts so tail probing checks only stored candidates instead of
+    /// hashing every length up to `block_token_count - 1`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn for_prompt_with_indexed_partial_tail_recovery(
+        astro_ssd_prompt_cache_model_contract: &AstroSsdPromptCacheModelContract,
+        prompt_tokens: &[u32],
+        block_causal_inputs: &[AstroSsdPromptCacheBlockCausalInput],
+        candidate_partial_tail_token_counts: impl Fn(Option<[u8; 32]>, u32, usize) -> Vec<usize>,
+        astro_ssd_prompt_cache_kv_block_exists: impl Fn(&[u8; 32]) -> bool,
+        astro_ssd_prompt_cache_recurrent_snapshot_exists: impl Fn(&[u8; 32]) -> bool,
+    ) -> AstroSsdPromptCachePrefixLookupResult {
         let block_causal_inputs = if block_causal_inputs.is_empty() {
             None
         } else {
             Some(block_causal_inputs)
         };
-        Self::for_prompt_with_block_causal_inputs_and_boundary_policy(
+        Self::for_prompt_with_policy_and_tail_index(
             astro_ssd_prompt_cache_model_contract,
             prompt_tokens,
             block_causal_inputs,
             false,
             true,
+            Some(&candidate_partial_tail_token_counts),
             astro_ssd_prompt_cache_kv_block_exists,
             astro_ssd_prompt_cache_recurrent_snapshot_exists,
         )
@@ -367,6 +391,33 @@ impl AstroSsdPromptCachePrefixLookup {
         block_causal_inputs: Option<&[AstroSsdPromptCacheBlockCausalInput]>,
         allow_exact_block_boundary_restore: bool,
         probe_partial_tail_blocks: bool,
+        astro_ssd_prompt_cache_kv_block_exists: KvBlockExists,
+        astro_ssd_prompt_cache_recurrent_snapshot_exists: RecurrentSnapshotExists,
+    ) -> AstroSsdPromptCachePrefixLookupResult
+    where
+        KvBlockExists: Fn(&[u8; 32]) -> bool,
+        RecurrentSnapshotExists: Fn(&[u8; 32]) -> bool,
+    {
+        Self::for_prompt_with_policy_and_tail_index(
+            astro_ssd_prompt_cache_model_contract,
+            prompt_tokens,
+            block_causal_inputs,
+            allow_exact_block_boundary_restore,
+            probe_partial_tail_blocks,
+            None,
+            astro_ssd_prompt_cache_kv_block_exists,
+            astro_ssd_prompt_cache_recurrent_snapshot_exists,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn for_prompt_with_policy_and_tail_index<KvBlockExists, RecurrentSnapshotExists>(
+        astro_ssd_prompt_cache_model_contract: &AstroSsdPromptCacheModelContract,
+        prompt_tokens: &[u32],
+        block_causal_inputs: Option<&[AstroSsdPromptCacheBlockCausalInput]>,
+        allow_exact_block_boundary_restore: bool,
+        probe_partial_tail_blocks: bool,
+        candidate_partial_tail_token_counts: Option<CandidatePartialTailTokenCountsFn<'_>>,
         astro_ssd_prompt_cache_kv_block_exists: KvBlockExists,
         astro_ssd_prompt_cache_recurrent_snapshot_exists: RecurrentSnapshotExists,
     ) -> AstroSsdPromptCachePrefixLookupResult
@@ -390,6 +441,7 @@ impl AstroSsdPromptCachePrefixLookup {
             block_causal_inputs,
             allow_exact_block_boundary_restore,
             probe_partial_tail_blocks,
+            candidate_partial_tail_token_counts,
             astro_ssd_prompt_cache_kv_block_exists,
             astro_ssd_prompt_cache_recurrent_snapshot_exists,
         };
@@ -414,6 +466,16 @@ impl AstroSsdPromptCachePrefixLookup {
         let Some((recurrent_snapshot_block_index, restored_astro_ssd_prompt_cache_block_key)) =
             newest_recurrent_snapshot_entry
         else {
+            // When no complete block matched yet (e.g. turn 1 ended below block
+            // 0 and turn 2 crossed block 0), still probe root partial tails.
+            if matched_astro_ssd_prompt_cache_block_keys.is_empty() {
+                lookup_diagnostics =
+                    match probe_root_partial_tail_lookup_result(&lookup_inputs, lookup_diagnostics)
+                    {
+                        Ok(root_tail_result) => return root_tail_result,
+                        Err(miss_diagnostics) => miss_diagnostics,
+                    };
+            }
             let miss_reason = boundary_snapshot_miss_reason(
                 astro_ssd_prompt_cache_model_contract.has_sequence_state(),
                 lookup_diagnostics.first_missing_sequence_state_block_index(),

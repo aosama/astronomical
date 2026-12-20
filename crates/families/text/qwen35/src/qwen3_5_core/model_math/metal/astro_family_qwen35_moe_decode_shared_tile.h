@@ -26,16 +26,42 @@ inline void astro_qmv_step_multi_m(
         const bool is_a = row < NA;
         const int r = is_a ? row : row - NA;
         const device uint8_t* wl = (is_a ? wa : wb) + r * in_vec_size_w;
-        uint8_t w_reg[W_BYTES];
-        #pragma unroll
-        for (int bi = 0; bi < W_BYTES; ++bi) {
-            w_reg[bi] = wl[bi];
-        }
         const float s = float((is_a ? sa : sb)[r * in_vec_size_g]);
         const float b = float((is_a ? ba : bb)[r * in_vec_size_g]);
-        #pragma unroll
-        for (int m = 0; m < RM; ++m) {
-            result[m][row] += astro_qdot_cached_bytes<BITS>(w_reg, x_thread[m], s, b, x_sum[m], count);
+        if constexpr (BITS == 4) {
+            // Vectorized 32-bit weight loads (2 loads for 8 bytes instead of 8
+            // byte loads + shift/OR) preserving exact astro_qdot_n<4> rounding.
+            constexpr int W_WORDS = W_BYTES / 4;
+            const device uint32_t* w32 = (const device uint32_t*)wl;
+            uint32_t words[W_WORDS];
+            #pragma unroll
+            for (int wi = 0; wi < W_WORDS; ++wi) {
+                words[wi] = w32[wi];
+            }
+            const int pairs = count / 4;
+            #pragma unroll
+            for (int m = 0; m < RM; ++m) {
+                const thread float* xt = x_thread[m];
+                float accum = 0.0f;
+                for (int i = 0; i < pairs; ++i) {
+                    const uint16_t p = uint16_t((words[i >> 1] >> ((i & 1) * 16)) & 0xFFFFu);
+                    accum += xt[4 * i] * (p & 0x000f)
+                        + xt[4 * i + 1] * (p & 0x00f0)
+                        + xt[4 * i + 2] * (p & 0x0f00)
+                        + xt[4 * i + 3] * (p & 0xf000);
+                }
+                result[m][row] += s * accum + x_sum[m] * b;
+            }
+        } else {
+            uint8_t w_reg[W_BYTES];
+            #pragma unroll
+            for (int bi = 0; bi < W_BYTES; ++bi) {
+                w_reg[bi] = wl[bi];
+            }
+            #pragma unroll
+            for (int m = 0; m < RM; ++m) {
+                result[m][row] += astro_qdot_cached_bytes<BITS>(w_reg, x_thread[m], s, b, x_sum[m], count);
+            }
         }
     }
 }

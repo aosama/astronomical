@@ -71,6 +71,7 @@ fn publication_job(
         parent_block_key: parent_block_key.cloned(),
         sequence_state_tensors: block_tensors(&store.model_contract),
         boundary_state_tensors: AstroSsdPromptCacheHostTensors::new(),
+        is_pinned: false,
     }
 }
 

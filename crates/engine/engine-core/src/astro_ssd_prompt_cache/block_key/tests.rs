@@ -112,6 +112,70 @@ fn should_keep_text_only_identity_when_the_causal_input_is_empty() {
     assert_eq!(ordinary_block_key, explicit_empty_block_key);
 }
 
+#[test]
+fn should_share_lineage_anchor_digest_across_monotonically_growing_tails_sharing_first_32_tokens() {
+    let astro_ssd_prompt_cache_model_contract = synthetic_model_contract("model", "revision", 64);
+    let shorter_tail_tokens: Vec<u32> = (1..=40).collect();
+    let longer_tail_tokens: Vec<u32> = (1..=56).collect();
+
+    let shorter_tail_key = AstroSsdPromptCacheBlockKey::for_root_block(
+        &astro_ssd_prompt_cache_model_contract,
+        &shorter_tail_tokens,
+    )
+    .expect("the shorter tail should hash");
+    let longer_tail_key = AstroSsdPromptCacheBlockKey::for_root_block(
+        &astro_ssd_prompt_cache_model_contract,
+        &longer_tail_tokens,
+    )
+    .expect("the longer tail should hash");
+
+    assert_ne!(shorter_tail_key.block_hash(), longer_tail_key.block_hash());
+    assert_eq!(
+        shorter_tail_key.lineage_anchor_digest(),
+        longer_tail_key.lineage_anchor_digest()
+    );
+    assert!(shorter_tail_key.is_partial_tail());
+    assert!(longer_tail_key.is_partial_tail());
+}
+
+#[test]
+fn should_separate_lineage_anchor_digest_when_first_32_tokens_or_parent_differ() {
+    let astro_ssd_prompt_cache_model_contract = synthetic_model_contract("model", "revision", 64);
+    let first_branch_tokens: Vec<u32> = (1..=40).collect();
+    let mut second_branch_tokens = first_branch_tokens.clone();
+    second_branch_tokens[10] = 999;
+
+    let first_root_tail = AstroSsdPromptCacheBlockKey::for_root_block(
+        &astro_ssd_prompt_cache_model_contract,
+        &first_branch_tokens,
+    )
+    .expect("first root tail should hash");
+    let second_root_tail = AstroSsdPromptCacheBlockKey::for_root_block(
+        &astro_ssd_prompt_cache_model_contract,
+        &second_branch_tokens,
+    )
+    .expect("second root tail should hash");
+    assert_ne!(
+        first_root_tail.lineage_anchor_digest(),
+        second_root_tail.lineage_anchor_digest()
+    );
+
+    let full_block_tokens: Vec<u32> = (100..164).collect();
+    let parent_block_key = AstroSsdPromptCacheBlockKey::for_root_block(
+        &astro_ssd_prompt_cache_model_contract,
+        &full_block_tokens,
+    )
+    .expect("parent full block should hash");
+    assert!(!parent_block_key.is_partial_tail());
+    let child_tail = parent_block_key
+        .for_child_block(&first_branch_tokens)
+        .expect("child tail should hash");
+    assert_ne!(
+        first_root_tail.lineage_anchor_digest(),
+        child_tail.lineage_anchor_digest()
+    );
+}
+
 fn synthetic_model_contract(
     model_id: &str,
     model_revision: &str,

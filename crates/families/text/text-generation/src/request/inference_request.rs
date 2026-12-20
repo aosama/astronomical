@@ -24,6 +24,7 @@ pub struct TextInferenceRequest {
     thinking_budget: Option<u16>,
     forced_thinking_transition_token_ids: Vec<u32>,
     natural_reasoning_end_token_ids: Vec<u32>,
+    pinned_prefix_token_offsets: Vec<usize>,
     performance_attribution: PerformanceAttribution,
     #[cfg_attr(not(feature = "direct-mlx"), allow(dead_code))]
     structured_generation: Option<crate::structured_generation::StructuredTokenConstraint>,
@@ -105,6 +106,7 @@ impl TextInferenceRequest {
             thinking_budget: None,
             forced_thinking_transition_token_ids: Vec::new(),
             natural_reasoning_end_token_ids: Vec::new(),
+            pinned_prefix_token_offsets: Vec::new(),
             performance_attribution: PerformanceAttribution::disabled(),
             structured_generation: None,
         }
@@ -212,6 +214,24 @@ impl TextInferenceRequest {
         &self,
     ) -> Option<&crate::structured_generation::StructuredTokenConstraint> {
         self.structured_generation.as_ref()
+    }
+
+    /// Attaches sorted, deduplicated token offsets where the caller requested
+    /// pinned `astro_ssd_prompt_cache` checkpoints.
+    #[must_use]
+    pub fn with_pinned_prefix_token_offsets(
+        mut self,
+        pinned_prefix_token_offsets: Vec<usize>,
+    ) -> Self {
+        self.pinned_prefix_token_offsets = pinned_prefix_token_offsets;
+        self
+    }
+
+    /// Returns token offsets where the caller requested pinned
+    /// `astro_ssd_prompt_cache` checkpoints.
+    #[must_use]
+    pub fn pinned_prefix_token_offsets(&self) -> &[usize] {
+        &self.pinned_prefix_token_offsets
     }
 
     /// Attaches the request-local critical-path performance accumulator.

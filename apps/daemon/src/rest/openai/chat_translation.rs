@@ -1,7 +1,7 @@
 use ipc_protocol::{
     ChatAssistantToolCall, ChatAssistantToolFunction, ChatGenerationCommand,
     ChatGenerationSettings, ChatGenerationValidationError, ChatImageInput, ChatMessage,
-    ChatToolChoice, ChatToolDefinition, RequestId,
+    ChatPinnedPrefixBreakpoint, ChatToolChoice, ChatToolDefinition, RequestId,
 };
 use rest_contract::{
     OpenAiChatCompletionRequest, OpenAiChatCompletionRequestParts,
@@ -50,6 +50,8 @@ pub(crate) fn translate_openai_chat_completion_request_parts(
         includes_usage_in_stream: _,
         structured_output,
         enforced_structured_generation,
+        pin_tools_prefix,
+        pinned_message_indices,
     } = request_parts;
     let maximum_output_tokens = u16::try_from(maximum_output_tokens).map_err(|_| {
         OpenAiChatTranslationError::OutputTokenCountTooLarge {
@@ -60,10 +62,16 @@ pub(crate) fn translate_openai_chat_completion_request_parts(
         .map(u16::try_from)
         .transpose()
         .map_err(|_| OpenAiChatTranslationError::ThinkingBudgetTooLarge)?;
+    let (translated_messages, pinned_prefix_breakpoints) = resolve_messages_and_breakpoints(
+        messages,
+        !tools.is_empty(),
+        pin_tools_prefix,
+        &pinned_message_indices,
+    );
     let chat_generation_command = ChatGenerationCommand {
         request_id,
         model,
-        messages: translate_messages(messages),
+        messages: translated_messages,
         tools: translate_tools(tools),
         tool_choice: translate_tool_choice(tool_choice)?,
         settings: ChatGenerationSettings {
@@ -78,6 +86,7 @@ pub(crate) fn translate_openai_chat_completion_request_parts(
             is_thinking_budget_effort_fallback,
             reasoning_effort: reasoning_effort.map(translate_reasoning_effort),
             preserve_thinking,
+            pinned_prefix_breakpoints,
         },
         structured_generation: None,
     };
@@ -89,10 +98,38 @@ pub(crate) fn translate_openai_chat_completion_request_parts(
     .map_err(OpenAiChatTranslationError::IpcValidation)
 }
 
-fn translate_messages(messages: Vec<OpenAiChatMessageParts>) -> Vec<ChatMessage> {
+fn resolve_messages_and_breakpoints(
+    messages: Vec<OpenAiChatMessageParts>,
+    has_tools: bool,
+    pin_tools_prefix: bool,
+    pinned_message_indices: &[usize],
+) -> (Vec<ChatMessage>, Vec<ChatPinnedPrefixBreakpoint>) {
+    let has_preamble = has_tools
+        || matches!(
+            messages.first(),
+            Some(OpenAiChatMessageParts::System { .. })
+        );
+    let (translated_messages, mut pinned_prefix_breakpoints) =
+        translate_messages_with_breakpoints(messages, pinned_message_indices);
+    if pin_tools_prefix && has_preamble {
+        pinned_prefix_breakpoints.push(ChatPinnedPrefixBreakpoint::ToolsPreamble);
+    }
+    (
+        translated_messages,
+        crate::rest::anthropic::messages_translation::normalize_pinned_prefix_breakpoints(
+            pinned_prefix_breakpoints,
+        ),
+    )
+}
+
+fn translate_messages_with_breakpoints(
+    messages: Vec<OpenAiChatMessageParts>,
+    pinned_message_indices: &[usize],
+) -> (Vec<ChatMessage>, Vec<ChatPinnedPrefixBreakpoint>) {
     let mut translated_chat_messages = Vec::with_capacity(messages.len());
     let mut pending_tool_result_images = PendingToolResultImages::default();
-    for openai_chat_message in messages {
+    let mut pinned_prefix_breakpoints = Vec::new();
+    for (source_message_index, openai_chat_message) in messages.into_iter().enumerate() {
         pending_tool_result_images.end_run_before(
             openai_chat_message.is_tool_result(),
             &mut translated_chat_messages,
@@ -149,9 +186,15 @@ fn translate_messages(messages: Vec<OpenAiChatMessageParts>) -> Vec<ChatMessage>
                 });
             }
         }
+        if pinned_message_indices.contains(&source_message_index) {
+            crate::rest::anthropic::messages_translation::record_last_message_breakpoint(
+                &translated_chat_messages,
+                &mut pinned_prefix_breakpoints,
+            );
+        }
     }
     pending_tool_result_images.flush_into(&mut translated_chat_messages);
-    translated_chat_messages
+    (translated_chat_messages, pinned_prefix_breakpoints)
 }
 
 fn append_chronological_system_update(

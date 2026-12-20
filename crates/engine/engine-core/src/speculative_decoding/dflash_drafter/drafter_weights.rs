@@ -524,6 +524,20 @@ impl DFlashDrafterWeights {
         self.read_tensors_served_as_stored(runtime)
     }
 
+    /// Moves quantized candidate-selector codebooks into host memory for
+    /// linear-chain targets (`children_per_node == 1`), releasing their MLX
+    /// GPU active buffers (~135 MiB on 248K vocabularies) so `astro_expert_cache`
+    /// keeps more experts and draft rounds skip the GPU `K x K` bilinear kernel.
+    pub fn move_selector_codebooks_to_host(
+        &mut self,
+        runtime: &MlxRuntime,
+    ) -> Result<(), MlxRuntimeError> {
+        if let Some(candidate_selector) = self.candidate_selector.as_mut() {
+            candidate_selector.move_codebooks_to_host(runtime)?;
+        }
+        Ok(())
+    }
+
     /// Reads into memory every tensor served as the checkpoint stores it:
     /// the selector's codebooks, the normalizations and the convolutions'
     /// base kernels.
@@ -637,47 +651,5 @@ impl DrafterLayerWeights {
             convolutions.quantize_kernel_projections(runtime, use_register_order)?;
         }
         Ok(())
-    }
-}
-
-impl CandidateSelectorWeights {
-    /// Quantizes the hidden projection; the codebooks stay as bound.
-    fn quantize_projection(
-        &mut self,
-        runtime: &MlxRuntime,
-        use_register_order: bool,
-    ) -> Result<(), MlxRuntimeError> {
-        self.hidden_projection
-            .quantize_in_place(runtime, use_register_order)
-    }
-
-    /// Quantizes both the hidden projection and large selector codebooks (8-bit
-    /// group-64 affine packing) for serving.
-    fn prepare_for_serving(
-        &mut self,
-        runtime: &MlxRuntime,
-        use_register_order: bool,
-    ) -> Result<(), MlxRuntimeError> {
-        self.quantize_projection(runtime, use_register_order)?;
-        self.predecessor_codebook
-            .quantize_to_8bit_in_place(runtime)?;
-        self.successor_codebook.quantize_to_8bit_in_place(runtime)
-    }
-}
-
-impl LayerConvolutionWeights {
-    /// Quantizes both convolutions' kernel predictions; the fixed kernels
-    /// stay as the checkpoint holds them.
-    fn quantize_kernel_projections(
-        &mut self,
-        runtime: &MlxRuntime,
-        use_register_order: bool,
-    ) -> Result<(), MlxRuntimeError> {
-        self.attention
-            .kernel_projection
-            .quantize_in_place(runtime, use_register_order)?;
-        self.mlp
-            .kernel_projection
-            .quantize_in_place(runtime, use_register_order)
     }
 }

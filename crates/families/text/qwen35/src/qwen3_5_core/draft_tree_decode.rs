@@ -15,6 +15,7 @@
 pub mod draft_model_status_report;
 pub mod draft_round_target;
 pub mod draft_tree_round;
+mod draft_tree_round_selection;
 pub mod draft_tree_size;
 mod drafter_target_rows;
 pub mod engine_draft_runtime;

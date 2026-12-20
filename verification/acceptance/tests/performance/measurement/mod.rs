@@ -1,4 +1,7 @@
 #[cfg(feature = "performance-measurement")]
+mod agent_prefix_latency;
+mod agent_prefix_latency_support;
+#[cfg(feature = "performance-measurement")]
 mod draft_output_head_rows_verdict;
 #[cfg(feature = "performance-measurement")]
 mod grouped_dynamic_convolution_verdict;

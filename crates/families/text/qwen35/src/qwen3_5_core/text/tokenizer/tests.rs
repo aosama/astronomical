@@ -1,3 +1,4 @@
+use super::super::tokenizer_request_validation::clamp_model_top_k;
 use super::super::validate_context_token_count;
 use crate::qwen3_5_core::frozen_config_test_support::*;
 use ipc_protocol::{

@@ -456,6 +456,15 @@ impl Qwen3_5EngineState {
         drafting.context_copy.extend_committed(decided_token_ids);
         drafting.session.note_committed_tokens(decided_token_ids);
         active_request.advance_position(decided_token_ids.len())?;
+        let forwarded_tokens =
+            &round_outcome.emitted_token_ids[..round_outcome.emitted_token_ids.len() - 1];
+        active_request.record_committed_tokens_and_maybe_capture_thinking_end(
+            forwarded_tokens,
+            self.core.think_end_token_id,
+            self.core
+                .chunking
+                .experimental_in_memory_prefix_adoption_enabled,
+        );
         drafting
             .emission_queue
             .extend(decided_token_ids.iter().copied());

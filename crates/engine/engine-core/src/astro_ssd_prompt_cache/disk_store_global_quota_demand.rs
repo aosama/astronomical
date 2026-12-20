@@ -25,6 +25,7 @@ pub(super) struct GlobalQuotaTotals {
 impl GlobalQuotaTotals {
     /// Takes a removed candidate's bytes out of both totals, stopping at zero
     /// so a stale scan can never make a total wrap around.
+    #[cfg(test)]
     pub(super) fn subtract_candidate(
         &mut self,
         removed_candidate: &GlobalAstroSsdPromptCacheEvictionCandidate,

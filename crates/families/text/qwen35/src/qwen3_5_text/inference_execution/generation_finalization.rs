@@ -56,14 +56,14 @@ impl generation_finalization_steps::TextFinalizationHooks for Qwen3_5EngineState
 }
 
 impl Qwen3_5EngineState {
-    /// Closes the request with the memory governor: its stored state is
-    /// gone, and the astro expert cache may keep what the idle model has room for.
-    fn govern_request_end_at_finalization(&self, request_id: u64) {
+    /// Closes the request with the memory governor: any unretained stored state
+    /// is gone, and retained live turn context remains accounted in the ledger.
+    fn govern_request_end_at_finalization(&self, request_id: u64, retained_context_bytes: u64) {
         if let Some(model) = self.core.model.as_ref() {
             // A request that ends while a prompt is being read one layer at
             // a time leaves that prompt's pages in hand and routes pending.
             model.discard_expert_state_of_an_unfinished_prompt();
-            model.govern_request_end(request_id);
+            model.govern_request_end(request_id, retained_context_bytes);
         }
     }
 
@@ -302,8 +302,70 @@ impl request_end::TextRequestEndHooks for Qwen3_5EngineState {
     /// request's start gives the astro expert cache its capacity for that
     /// prompt, and the astro expert cache gives back only what no longer
     /// fits.
-    fn end_governed_request_before_memory_release(&mut self, request_id: RequestId) {
-        self.govern_request_end_at_finalization(request_id.value());
+    fn maybe_retain_live_turn_session(
+        &mut self,
+        active_request: &mut Qwen3_5EngineRequest,
+        outcome: PerformanceAttributionOutcome,
+    ) -> u64 {
+        let can_retain = matches!(outcome, PerformanceAttributionOutcome::Success)
+            && self
+                .core
+                .chunking
+                .experimental_in_memory_prefix_adoption_enabled
+            && active_request.can_use_astro_ssd_prompt_cache
+            && !active_request.has_visual_inputs
+            && active_request.next_position_tokens > 0
+            && active_request.turn_checkpoints.committed_token_ids.len()
+                == active_request.next_position_tokens as usize;
+        if !can_retain {
+            self.core.retained_live_turn_session = None;
+            return 0;
+        }
+        let retained_payload_bytes = active_request.request_decoder_state.payload_byte_count();
+        let Some(model) = self.core.model.as_ref() else {
+            self.core.retained_live_turn_session = None;
+            return 0;
+        };
+        if !model.can_retain_idle_context_bytes(retained_payload_bytes) {
+            self.core.retained_live_turn_session = None;
+            return 0;
+        }
+        let committed_len = active_request.turn_checkpoints.committed_token_ids.len();
+        let Ok(Some(decode_end_checkpoint)) = active_request
+            .request_decoder_state
+            .capture_turn_checkpoint(committed_len)
+        else {
+            self.core.retained_live_turn_session = None;
+            return 0;
+        };
+        let decoder_state = std::mem::replace(
+            &mut active_request.request_decoder_state,
+            text_generation::decoder_state::RequestDecoderStateStack::empty_placeholder(),
+        );
+        let turn_checkpoints = std::mem::take(&mut active_request.turn_checkpoints);
+        let (committed_token_ids, durable_complete_block_keys, checkpoints) =
+            turn_checkpoints.into_retained_checkpoints(decode_end_checkpoint);
+        let committed_block_causal_inputs = active_request
+            .astro_ssd_prompt_cache_block_causal_inputs
+            .clone();
+        self.core.retained_live_turn_session =
+            Some(text_generation::decoder_state::RetainedLiveTurnSession {
+                decoder_state,
+                committed_token_ids,
+                committed_block_causal_inputs,
+                durable_complete_block_keys,
+                checkpoints,
+                retained_payload_bytes,
+            });
+        retained_payload_bytes
+    }
+
+    fn end_governed_request_before_memory_release(
+        &mut self,
+        request_id: RequestId,
+        retained_context_bytes: u64,
+    ) {
+        self.govern_request_end_at_finalization(request_id.value(), retained_context_bytes);
         self.keep_dense_layers_again_at_finalization(request_id.value());
         if let Some(model) = self.core.model.as_ref() {
             let astro_expert_cache_statistics = model.astro_expert_cache_statistics();

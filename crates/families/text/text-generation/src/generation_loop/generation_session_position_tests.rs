@@ -33,6 +33,7 @@ fn restore_outcome(
         astro_ssd_prompt_cache_restored_token_count,
         restored_token_count,
         last_restored_astro_ssd_prompt_cache_block_key: None,
+        restored_complete_block_keys: Vec::new(),
         astro_ssd_prompt_cache_diagnostics: zeroed_request_diagnostics(),
     }
 }

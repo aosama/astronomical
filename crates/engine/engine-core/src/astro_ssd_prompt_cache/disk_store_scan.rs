@@ -20,7 +20,6 @@ use super::disk_store_index::{
     TrackedAstroSsdPromptCacheFile,
 };
 use super::model_contract::AstroSsdPromptCacheModelContract;
-use super::retention_policy;
 use super::startup_cleanup_evidence::AstroSsdPromptCacheStartupCleanupEvidence;
 
 pub fn scan_current_format_directory<HeaderValidator>(
@@ -33,26 +32,9 @@ pub fn scan_current_format_directory<HeaderValidator>(
 where
     HeaderValidator: Fn(&std::fs::File, &Path) -> bool,
 {
-    let directory_entries = std::fs::read_dir(directory).map_err(|source| {
-        AstroSsdPromptCacheDiskStoreError::ReadAstroSsdPromptCacheDirectory {
-            astro_ssd_prompt_cache_directory: directory.to_path_buf(),
-            source,
-        }
-    })?;
-    for directory_entry_result in directory_entries {
-        let directory_entry = directory_entry_result.map_err(|source| {
-            AstroSsdPromptCacheDiskStoreError::ReadAstroSsdPromptCacheDirectory {
-                astro_ssd_prompt_cache_directory: directory.to_path_buf(),
-                source,
-            }
-        })?;
-        let entry_path = directory_entry.path();
-        let entry_file_type = directory_entry.file_type().map_err(|source| {
-            AstroSsdPromptCacheDiskStoreError::ReadBlockMetadata {
-                block_file_path: entry_path.clone(),
-                source,
-            }
-        })?;
+    for (entry_path, entry_file_type) in
+        super::disk_store_file::read_directory_entries_with_types(directory)?
+    {
         if entry_path
             .extension()
             .is_some_and(|extension| extension == "tmp")
@@ -156,34 +138,14 @@ pub fn scan_current_format_block_directories(
 fn list_block_directories(
     blocks_directory: &Path,
 ) -> Result<Vec<PathBuf>, AstroSsdPromptCacheDiskStoreError> {
-    let mut block_directory_paths = Vec::new();
-    for directory_entry_result in std::fs::read_dir(blocks_directory)
-        .map_err(|source| read_blocks_directory_error(blocks_directory, source))?
-    {
-        let directory_entry = directory_entry_result
-            .map_err(|source| read_blocks_directory_error(blocks_directory, source))?;
-        let entry_path = directory_entry.path();
-        let entry_file_type = directory_entry.file_type().map_err(|source| {
-            AstroSsdPromptCacheDiskStoreError::ReadBlockMetadata {
-                block_file_path: entry_path.clone(),
-                source,
-            }
-        })?;
-        if entry_file_type.is_dir() {
-            block_directory_paths.push(entry_path);
-        }
-    }
-    Ok(block_directory_paths)
-}
-
-fn read_blocks_directory_error(
-    blocks_directory: &Path,
-    source: std::io::Error,
-) -> AstroSsdPromptCacheDiskStoreError {
-    AstroSsdPromptCacheDiskStoreError::ReadAstroSsdPromptCacheDirectory {
-        astro_ssd_prompt_cache_directory: blocks_directory.to_path_buf(),
-        source,
-    }
+    Ok(
+        super::disk_store_file::read_directory_entries_with_types(blocks_directory)?
+            .into_iter()
+            .filter_map(|(entry_path, entry_file_type)| {
+                entry_file_type.is_dir().then_some(entry_path)
+            })
+            .collect(),
+    )
 }
 
 /// What phase one decides about one block directory on its own.
@@ -232,27 +194,65 @@ fn classify_block_directory(
     // Missing or invalid state remains `None` until topology reconciliation.
     // That later phase can distinguish a legal compacted parent boundary from
     // an incomplete leaf or a block missing required sequence state.
-    let (sequence_state_file, boundary_state_file) = validated_state_files_for_manifest(
+    let validated_state_files = validated_state_files_for_manifest(
         block_directory_path,
         &block_manifest,
         astro_ssd_prompt_cache_model_contract,
     )?;
+    let Some(resolved_token_count) = resolve_scanned_block_token_count(
+        block_manifest.token_count(),
+        validated_state_files.sequence_header_token_count,
+        astro_ssd_prompt_cache_model_contract.block_token_count(),
+    ) else {
+        return Ok(corrupt_verdict);
+    };
+    let is_partial_tail = block_manifest.is_partial_tail()
+        || (resolved_token_count as usize)
+            < astro_ssd_prompt_cache_model_contract.block_token_count();
     Ok(BlockDirectoryVerdict::Candidate {
         block_hash,
         block_candidate: BlockDirectoryCandidate {
             block_directory_path: block_directory_path.to_path_buf(),
             block_index: block_manifest.block_index(),
             parent_block_hash: block_manifest.parent_block_hash(),
-            sequence_state_file,
-            boundary_state_file,
+            token_count: resolved_token_count,
+            is_partial_tail,
+            lineage_anchor_digest: block_manifest.lineage_anchor_digest(),
+            is_pinned: block_manifest.is_pinned(),
+            sequence_state_file: validated_state_files.sequence_state_file,
+            boundary_state_file: validated_state_files.boundary_state_file,
         },
     })
+}
+
+fn resolve_scanned_block_token_count(
+    manifest_token_count: Option<u32>,
+    sequence_header_token_count: Option<usize>,
+    contract_block_token_count: usize,
+) -> Option<u32> {
+    if let (Some(manifest_count), Some(header_count)) =
+        (manifest_token_count, sequence_header_token_count)
+        && manifest_count as usize != header_count
+    {
+        return None;
+    }
+    if let Some(manifest_count) = manifest_token_count {
+        return Some(manifest_count);
+    }
+    if let Some(header_count) = sequence_header_token_count {
+        return u32::try_from(header_count).ok();
+    }
+    u32::try_from(contract_block_token_count).ok()
 }
 
 struct BlockDirectoryCandidate {
     block_directory_path: PathBuf,
     block_index: u32,
     parent_block_hash: Option<[u8; 32]>,
+    token_count: u32,
+    is_partial_tail: bool,
+    lineage_anchor_digest: Option<[u8; 16]>,
+    is_pinned: bool,
     sequence_state_file: Option<TrackedAstroSsdPromptCacheFile>,
     boundary_state_file: Option<TrackedAstroSsdPromptCacheFile>,
 }
@@ -294,25 +294,29 @@ fn discard_block_directory(
 /// topology reconciliation, which can distinguish a legal compacted parent
 /// boundary from an incomplete leaf or a block missing required sequence
 /// state.
+struct ValidatedBlockStateFiles {
+    sequence_state_file: Option<TrackedAstroSsdPromptCacheFile>,
+    sequence_header_token_count: Option<usize>,
+    boundary_state_file: Option<TrackedAstroSsdPromptCacheFile>,
+}
+
 fn validated_state_files_for_manifest(
     block_directory_path: &Path,
     block_manifest: &AstroSsdPromptCacheBlockManifest,
     astro_ssd_prompt_cache_model_contract: &AstroSsdPromptCacheModelContract,
-) -> Result<
-    (
-        Option<TrackedAstroSsdPromptCacheFile>,
-        Option<TrackedAstroSsdPromptCacheFile>,
-    ),
-    AstroSsdPromptCacheDiskStoreError,
-> {
-    let sequence_state_file = if block_manifest.has_sequence_state() {
-        validate_block_state_file(
+) -> Result<ValidatedBlockStateFiles, AstroSsdPromptCacheDiskStoreError> {
+    let (sequence_state_file, sequence_header_token_count) = if block_manifest.has_sequence_state()
+    {
+        match validate_block_state_file(
             &block_directory_path.join(SEQUENCE_STATE_FILE_NAME),
             AstroSsdPromptCacheFileKind::SequenceStateBlock,
             astro_ssd_prompt_cache_model_contract,
-        )?
+        )? {
+            Some((tracked_file, header_token_count)) => (Some(tracked_file), header_token_count),
+            None => (None, None),
+        }
     } else {
-        None
+        (None, None)
     };
     let boundary_state_file = if block_manifest.has_boundary_state() {
         validate_block_state_file(
@@ -320,17 +324,25 @@ fn validated_state_files_for_manifest(
             AstroSsdPromptCacheFileKind::BoundaryStateSnapshot,
             astro_ssd_prompt_cache_model_contract,
         )?
+        .map(|(tracked_file, _header_token_count)| tracked_file)
     } else {
         None
     };
-    Ok((sequence_state_file, boundary_state_file))
+    Ok(ValidatedBlockStateFiles {
+        sequence_state_file,
+        sequence_header_token_count,
+        boundary_state_file,
+    })
 }
 
 fn validate_block_state_file(
     state_file_path: &Path,
     file_kind: AstroSsdPromptCacheFileKind,
     astro_ssd_prompt_cache_model_contract: &AstroSsdPromptCacheModelContract,
-) -> Result<Option<TrackedAstroSsdPromptCacheFile>, AstroSsdPromptCacheDiskStoreError> {
+) -> Result<
+    Option<(TrackedAstroSsdPromptCacheFile, Option<usize>)>,
+    AstroSsdPromptCacheDiskStoreError,
+> {
     let state_file_size_bytes = match std::fs::symlink_metadata(state_file_path) {
         Ok(file_metadata) if file_metadata.is_file() => file_metadata.len(),
         Ok(_) => return Ok(None),
@@ -350,20 +362,21 @@ fn validate_block_state_file(
             source,
         }
     })?;
-    if validate_current_file_header(
+    let Ok(header_token_count) = validate_current_file_header(
         file_kind,
         &state_file,
         state_file_path,
         astro_ssd_prompt_cache_model_contract,
-    )
-    .is_err()
-    {
+    ) else {
         return Ok(None);
-    }
-    Ok(Some(TrackedAstroSsdPromptCacheFile {
-        file_path: state_file_path.to_path_buf(),
-        file_size_bytes: state_file_size_bytes,
-    }))
+    };
+    Ok(Some((
+        TrackedAstroSsdPromptCacheFile {
+            file_path: state_file_path.to_path_buf(),
+            file_size_bytes: state_file_size_bytes,
+        },
+        header_token_count,
+    )))
 }
 
 fn reconcile_block_topology(
@@ -449,6 +462,10 @@ fn reconcile_block_topology(
                 block_directory_path: block_candidate.block_directory_path,
                 block_index: block_candidate.block_index,
                 parent_block_hash: block_candidate.parent_block_hash,
+                token_count: block_candidate.token_count,
+                is_partial_tail: block_candidate.is_partial_tail,
+                lineage_anchor_digest: block_candidate.lineage_anchor_digest,
+                is_pinned: block_candidate.is_pinned,
                 sequence_state_file: block_candidate.sequence_state_file,
                 boundary_state_file: block_candidate.boundary_state_file,
             },
@@ -495,14 +512,13 @@ fn block_candidate_has_valid_boundary_topology(
         return true;
     }
     // Only hybrid state can reconstruct a compacted parent's boundary from a
-    // later boundary plus the complete sequence chain. Boundary-only models must
-    // retain a snapshot at every indexed block.
+    // later boundary plus the complete sequence chain. Under geometric
+    // thinning, any non-root, unpinned hybrid block with a surviving child may
+    // omit its boundary snapshot; roots, pinned blocks, and leaves must keep it.
     astro_ssd_prompt_cache_model_contract.has_sequence_state()
+        && block_candidate.block_index > 0
+        && !block_candidate.is_pinned
         && block_hashes_with_children.contains(&block_hash)
-        && !retention_policy::astro_ssd_prompt_cache_boundary_is_common_prefix_checkpoint(
-            block_candidate.block_index,
-            astro_ssd_prompt_cache_model_contract.common_prefix_checkpoint_stride_blocks(),
-        )
 }
 
 fn remove_invalid_block_candidates(
@@ -545,26 +561,9 @@ fn astro_ssd_prompt_cache_owned_directory_byte_count(
     let mut pending_directories = vec![directory_path.to_path_buf()];
     let mut total_byte_count = 0_u64;
     while let Some(pending_directory) = pending_directories.pop() {
-        let directory_entries = std::fs::read_dir(&pending_directory).map_err(|source| {
-            AstroSsdPromptCacheDiskStoreError::ReadAstroSsdPromptCacheDirectory {
-                astro_ssd_prompt_cache_directory: pending_directory.clone(),
-                source,
-            }
-        })?;
-        for directory_entry_result in directory_entries {
-            let directory_entry = directory_entry_result.map_err(|source| {
-                AstroSsdPromptCacheDiskStoreError::ReadAstroSsdPromptCacheDirectory {
-                    astro_ssd_prompt_cache_directory: pending_directory.clone(),
-                    source,
-                }
-            })?;
-            let entry_path = directory_entry.path();
-            let entry_file_type = directory_entry.file_type().map_err(|source| {
-                AstroSsdPromptCacheDiskStoreError::ReadBlockMetadata {
-                    block_file_path: entry_path.clone(),
-                    source,
-                }
-            })?;
+        for (entry_path, entry_file_type) in
+            super::disk_store_file::read_directory_entries_with_types(&pending_directory)?
+        {
             if entry_file_type.is_dir() {
                 pending_directories.push(entry_path);
             } else {

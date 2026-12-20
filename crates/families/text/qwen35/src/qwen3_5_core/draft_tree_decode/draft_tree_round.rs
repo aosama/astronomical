@@ -18,23 +18,23 @@ use text_generation::execution_error::TextExecutionError;
 
 use super::draft_round_target::{DraftRoundTarget, RoundTree};
 use engine_core::speculative_decoding::dflash_drafter::{
-    DFlashDraftTarget, DraftLattice, DraftTreeOptions, DrafterContextStates,
-    DynamicContextShortlist, KeyedNoise, RenewalRewardCostModel, SlotCandidates,
-    StaticShortlistLookup, best_first_draft_tree, draft_lattice, draft_lattice_from_candidates,
-    drafted_hidden_rows, head_only_draft_lattice, head_only_draft_lattice_from_candidates,
-    served_longest_block_row_count, tree_block_row_count,
+    DFlashDraftTarget, DrafterContextStates, DynamicContextShortlist, RenewalRewardCostModel,
+    StaticShortlistLookup, drafted_hidden_rows, served_longest_block_row_count,
+    tree_block_row_count,
 };
 use engine_core::speculative_decoding::draft_policy::DraftPolicy;
-use engine_core::speculative_decoding::keyed_sampling::RequestKeyedNoise;
 use engine_core::speculative_decoding::tree_rows::{KeptChain, TreeRows};
 use std::sync::Arc;
 use text_generation::decoder_state::request_state::RequestDecoderStateStack;
 
+use super::draft_tree_round_selection::{
+    draft_block_lattice, select_host_linear_chain_rows, select_tree_rows_from_lattice,
+};
 use super::engine_draft_runtime::Qwen3_5SpeculativeDraftRuntime;
 use super::sequential_constrained_verification::{
     SequentialLogitConstraints, matched_path_step_confidences, resolve_verified_kept_chain,
 };
-use super::shortlist_candidates::{DynamicShortlistDeviceMemo, score_shortlist_candidates};
+use super::shortlist_candidates::DynamicShortlistDeviceMemo;
 use super::speculation_session_admission::VerificationTokenChoice;
 
 /// One request's drafting state: the drafter's kept context, the target
@@ -46,9 +46,9 @@ pub struct DraftSession {
     /// last ran, starting at `first_pending_position`.
     pending_tap_rows: Option<MlxArray>,
     first_pending_position: i32,
-    keyed_seed: u64,
-    dynamic_shortlist: Option<DynamicContextShortlist>,
-    dynamic_shortlist_device_memo: DynamicShortlistDeviceMemo,
+    pub(super) keyed_seed: u64,
+    pub(super) dynamic_shortlist: Option<DynamicContextShortlist>,
+    pub(super) dynamic_shortlist_device_memo: DynamicShortlistDeviceMemo,
 }
 
 impl DraftSession {
@@ -421,18 +421,35 @@ fn commit_kept_round_chain<Target: DraftRoundTarget>(
     round_commit: Target::RoundCommit,
     anchor_position: i32,
 ) -> Result<(Vec<u32>, usize), TextExecutionError> {
-    let mut kept_row_ids = Vec::with_capacity(kept.rows.len());
     let mut emitted_token_ids = Vec::with_capacity(kept.rows.len() + 1);
     for &kept_row in &kept.rows {
-        kept_row_ids.push(kept_row as i32);
         emitted_token_ids.push(tree_rows.token_ids[kept_row]);
     }
     emitted_token_ids.push(kept.next_token_id);
     let runtime = model.draft_tree_model_base().runtime();
-    let kept_row_array = runtime.array_from_i32(&kept_row_ids, &[kept_row_ids.len() as i32])?;
+    let is_contiguous_prefix =
+        crate::qwen3_5_core::model::tree_layer_attention::is_contiguous_row_prefix(&kept.rows);
     let mut kept_taps = Vec::with_capacity(hidden_state_taps.len());
-    for layer_tap in hidden_state_taps {
-        kept_taps.push(runtime.take_axis(layer_tap, &kept_row_array, 1)?);
+    if is_contiguous_prefix {
+        let kept_count =
+            i32::try_from(kept.rows.len()).map_err(|_| TextExecutionError::InvalidInput {
+                description: "kept row count exceeds the MLX int32 range",
+            })?;
+        for layer_tap in hidden_state_taps {
+            let hidden_width = layer_tap.shape()[2];
+            kept_taps.push(runtime.slice(
+                layer_tap,
+                &[0, 0, 0],
+                &[1, kept_count, hidden_width],
+                &[1, 1, 1],
+            )?);
+        }
+    } else {
+        let kept_row_ids: Vec<i32> = kept.rows.iter().map(|&row| row as i32).collect();
+        let kept_row_array = runtime.array_from_i32(&kept_row_ids, &[kept_row_ids.len() as i32])?;
+        for layer_tap in hidden_state_taps {
+            kept_taps.push(runtime.take_axis(layer_tap, &kept_row_array, 1)?);
+        }
     }
     draft_session.append_tap_rows(
         model,
@@ -468,7 +485,7 @@ fn resolve_round_tree_rows<Target: DraftRoundTarget>(
     )
 }
 
-fn prune_tree_if_requested(
+pub(super) fn prune_tree_if_requested(
     tree: &mut engine_core::speculative_decoding::dflash_drafter::DraftTree,
     round_request: &DraftTreeRoundRequest,
 ) {
@@ -517,7 +534,7 @@ fn drafted_tree_rows<Target: DraftRoundTarget>(
     });
     let mut tree_options = draft_runtime.tree_options;
     if requires_linear_chain {
-        tree_options.children_per_node = 1;
+        tree_options = tree_options.as_linear_causal_chain();
     }
     if let Some(dense_block_rows) = round_request
         .policy_input
@@ -544,6 +561,23 @@ fn drafted_tree_rows<Target: DraftRoundTarget>(
         &block,
         &pending_tap_rows,
     )?;
+    if tree_options.is_linear_chain()
+        && let Some(selector_weights) = draft_runtime
+            .drafter_weights
+            .candidate_selector
+            .as_ref()
+            .filter(|selector| selector.uses_host_codebooks())
+    {
+        return select_host_linear_chain_rows(
+            model,
+            draft_runtime,
+            draft_session,
+            selector_weights,
+            &hidden_rows,
+            round_request,
+            tree_options,
+        );
+    }
     let lattice = draft_block_lattice(
         model,
         draft_runtime,
@@ -557,132 +591,4 @@ fn drafted_tree_rows<Target: DraftRoundTarget>(
         tree_options,
         draft_session.keyed_seed,
     ))
-}
-
-fn draft_block_lattice<Target: DraftRoundTarget>(
-    model: &Target,
-    draft_runtime: &Qwen3_5SpeculativeDraftRuntime,
-    draft_session: &mut DraftSession,
-    hidden_rows: &MlxArray,
-    bonus_token_id: u32,
-) -> Result<DraftLattice, TextExecutionError> {
-    let model_base = model.draft_tree_model_base();
-    let runtime = model_base.runtime();
-    let configuration = &draft_runtime.drafter_configuration;
-    if let Some(draft_vocabulary) = model_base
-        .optional_accelerators
-        .draft_vocabulary
-        .as_deref()
-        .filter(|draft_vocabulary| draft_vocabulary.is_serving)
-    {
-        let candidates = score_shortlist_candidates(
-            model_base,
-            draft_vocabulary,
-            draft_session.dynamic_shortlist.as_ref(),
-            &mut draft_session.dynamic_shortlist_device_memo,
-            hidden_rows,
-            configuration.lattice_candidate_count(),
-        )?;
-        return drafted_lattice_from_candidates(
-            model,
-            draft_runtime,
-            hidden_rows,
-            candidates,
-            bonus_token_id,
-        );
-    }
-    let target: &dyn DFlashDraftTarget = model_base;
-    let draft_logits = target.head_logits(runtime, hidden_rows)?;
-    drafted_lattice(
-        model,
-        draft_runtime,
-        hidden_rows,
-        &draft_logits,
-        bonus_token_id,
-    )
-}
-
-fn select_tree_rows_from_lattice(
-    lattice: &DraftLattice,
-    round_request: &DraftTreeRoundRequest,
-    tree_options: DraftTreeOptions,
-    keyed_seed: u64,
-) -> (TreeRows, Vec<f32>) {
-    let keyed_noise = RequestKeyedNoise { seed: keyed_seed };
-    let (noise, sampling_temperature): (Option<&dyn KeyedNoise>, f64) =
-        match round_request.target_token_choice {
-            VerificationTokenChoice::HighestLogit => (None, 1.0),
-            VerificationTokenChoice::TopKTopP {
-                temperature_thousandths,
-                ..
-            } => (
-                Some(&keyed_noise),
-                f64::from(temperature_thousandths) / 1_000.0,
-            ),
-        };
-    let mut tree = best_first_draft_tree(
-        lattice,
-        u64::from(round_request.context_length_tokens),
-        &DraftTreeOptions {
-            sampling_temperature,
-            ..tree_options
-        },
-        noise,
-    );
-    prune_tree_if_requested(&mut tree, round_request);
-    if tree_options.children_per_node > 1 {
-        tree.collapse_to_linear_chain_if_nearly_single_path();
-    }
-    let step_confidences = tree.conditional_step_confidences();
-    (
-        TreeRows::from_draft_tree(round_request.bonus_token_id, &tree),
-        step_confidences,
-    )
-}
-
-/// The block's candidate lattice from pre-selected shortlist `candidates`.
-fn drafted_lattice_from_candidates<Target: DraftRoundTarget>(
-    model: &Target,
-    draft_runtime: &Qwen3_5SpeculativeDraftRuntime,
-    hidden_rows: &MlxArray,
-    candidates: SlotCandidates,
-    bonus_token_id: u32,
-) -> Result<DraftLattice, TextExecutionError> {
-    let runtime = model.draft_tree_model_base().runtime();
-    let lattice = match &draft_runtime.drafter_weights.candidate_selector {
-        Some(selector_weights) => draft_lattice_from_candidates(
-            runtime,
-            selector_weights,
-            hidden_rows,
-            candidates,
-            bonus_token_id,
-        )?,
-        None => head_only_draft_lattice_from_candidates(runtime, candidates)?,
-    };
-    Ok(lattice)
-}
-
-/// The block's candidate lattice: scored by DFlash2's candidate selector,
-/// or by the target head alone for a DFlash drafter, which has none.
-fn drafted_lattice<Target: DraftRoundTarget>(
-    model: &Target,
-    draft_runtime: &Qwen3_5SpeculativeDraftRuntime,
-    hidden_rows: &MlxArray,
-    draft_logits: &MlxArray,
-    bonus_token_id: u32,
-) -> Result<DraftLattice, TextExecutionError> {
-    let runtime = model.draft_tree_model_base().runtime();
-    let configuration = &draft_runtime.drafter_configuration;
-    let lattice = match &draft_runtime.drafter_weights.candidate_selector {
-        Some(selector_weights) => draft_lattice(
-            runtime,
-            selector_weights,
-            configuration,
-            hidden_rows,
-            draft_logits,
-            bonus_token_id,
-        )?,
-        None => head_only_draft_lattice(runtime, configuration, draft_logits)?,
-    };
-    Ok(lattice)
 }

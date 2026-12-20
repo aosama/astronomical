@@ -42,6 +42,7 @@ pub struct AstroSsdPromptCachePublicationJob {
     pub parent_block_key: Option<AstroSsdPromptCacheBlockKey>,
     pub sequence_state_tensors: AstroSsdPromptCacheHostTensors,
     pub boundary_state_tensors: AstroSsdPromptCacheHostTensors,
+    pub is_pinned: bool,
 }
 
 impl AstroSsdPromptCachePublicationJob {
@@ -160,11 +161,12 @@ fn publish_queued_block(
 ) {
     let mut performance_attribution = PerformanceAttribution::disabled();
     if let Err(publication_error) = astro_ssd_prompt_cache
-        .publish_host_block_with_performance_attribution(
+        .publish_host_block_with_pin_and_performance_attribution(
             &publication_job.block_key,
             publication_job.parent_block_key.as_ref(),
             &publication_job.sequence_state_tensors,
             &publication_job.boundary_state_tensors,
+            publication_job.is_pinned,
             &mut performance_attribution,
         )
     {

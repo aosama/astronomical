@@ -21,6 +21,21 @@ pub struct ConvolutionStateCheckpoint {
     state: Option<MlxArray>,
 }
 
+impl ConvolutionStateCheckpoint {
+    /// Returns whether this checkpoint holds an initialized rolling buffer.
+    #[must_use]
+    pub const fn is_present(&self) -> bool {
+        self.state.is_some()
+    }
+
+    /// Clones this checkpoint by retaining the underlying MLX array handle.
+    pub fn retain(&self) -> Result<Self, MlxRuntimeError> {
+        Ok(Self {
+            state: self.state.as_ref().map(MlxArray::retain).transpose()?,
+        })
+    }
+}
+
 /// One convolution update with exact rolling-state views at requested boundaries.
 pub struct ConvolutionStateBoundaryCheckpointUpdate {
     pub convolution_input: MlxArray,

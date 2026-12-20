@@ -35,30 +35,45 @@ pub fn prompt_tail_capture_span(
     astro_ssd_prompt_cache_block_token_count: usize,
     prefill_end: usize,
 ) -> Option<PromptTailCaptureSpan> {
-    if !can_use_astro_ssd_prompt_cache {
+    prompt_tail_capture_span_for_position(
+        can_use_astro_ssd_prompt_cache,
+        prompt_token_count,
+        astro_ssd_prompt_cache_block_token_count,
+        prefill_end,
+        false,
+    )
+}
+
+/// Like [`prompt_tail_capture_span`], and additionally accepts an interior
+/// unaligned `prefill_end` when the caller explicitly marked that offset as a
+/// pinned `cache_control` breakpoint.
+pub fn prompt_tail_capture_span_for_position(
+    can_use_astro_ssd_prompt_cache: bool,
+    prompt_token_count: usize,
+    astro_ssd_prompt_cache_block_token_count: usize,
+    prefill_end: usize,
+    is_pinned_breakpoint: bool,
+) -> Option<PromptTailCaptureSpan> {
+    if !can_use_astro_ssd_prompt_cache || astro_ssd_prompt_cache_block_token_count == 0 {
         return None;
     }
-    // The generation-start lookup never consumes the final prompt token —
-    // the terminal forward needs it to produce the first logits — so a tail
-    // saved through that token could never be probed again. Capture stops
-    // one token short, matching the partial-tail probe's retained-suffix
-    // rule; the prefill clamp guarantees the chunk ending exactly here
-    // carries the complete tail span in decoder state.
     let tail_capture_end = crate::astro_ssd_prompt_cache_partial_tail_capture_end(
         prompt_token_count,
         astro_ssd_prompt_cache_block_token_count,
     );
-    if prefill_end != tail_capture_end {
+    let is_interior_pinned_boundary =
+        is_pinned_breakpoint && prefill_end > 0 && prefill_end < prompt_token_count;
+    if prefill_end != tail_capture_end && !is_interior_pinned_boundary {
         return None;
     }
-    let tail_token_count = tail_capture_end % astro_ssd_prompt_cache_block_token_count;
+    let tail_token_count = prefill_end % astro_ssd_prompt_cache_block_token_count;
     if tail_token_count == 0 {
         return None;
     }
-    let tail_block_index = tail_capture_end / astro_ssd_prompt_cache_block_token_count;
+    let tail_block_index = prefill_end / astro_ssd_prompt_cache_block_token_count;
     let tail_block_start = tail_block_index * astro_ssd_prompt_cache_block_token_count;
     Some(PromptTailCaptureSpan {
-        tail_capture_end,
+        tail_capture_end: prefill_end,
         tail_block_start,
         tail_block_index,
         astro_ssd_prompt_cache_block_token_count,

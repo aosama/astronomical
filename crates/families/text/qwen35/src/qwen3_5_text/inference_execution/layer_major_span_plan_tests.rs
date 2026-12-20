@@ -210,3 +210,39 @@ fn should_read_the_rest_of_a_prompt_in_later_groups_of_one_span() {
 
     assert_eq!(group_ends, vec![4096, 8192, 10_000]);
 }
+
+#[test]
+fn should_stop_group_early_at_unaligned_pinned_prefix_and_skip_aligned_offsets() {
+    use super::layer_major_span_plan_with_pinned_prefixes;
+
+    // Interior unaligned breakpoint stops the group so cold prefill persists a
+    // pinned partial tail at token 1,024.
+    let interior_plan = layer_major_span_plan_with_pinned_prefixes(
+        0,
+        4_350,
+        CHUNK_TOKENS,
+        Some(BLOCK_TOKENS),
+        &[1_024],
+    )
+    .expect("interior pinned offset should produce a plan");
+    assert_eq!(interior_plan.group_end_token, 1_024);
+    assert_eq!(interior_plan.spans, vec![span(0, 1_024, Vec::new(), false)]);
+
+    // Unaligned breakpoint equal to the chunk end also stops the group.
+    let exact_chunk_plan =
+        layer_major_span_plan_with_pinned_prefixes(0, 6_000, 1_024, Some(4_096), &[1_024])
+            .expect("exact chunk-end pinned offset should produce a plan");
+    assert_eq!(exact_chunk_plan.group_end_token, 1_024);
+
+    // Block-aligned breakpoint needs no early stop because full blocks already
+    // capture automatically.
+    let aligned_plan = layer_major_span_plan_with_pinned_prefixes(
+        0,
+        4_350,
+        CHUNK_TOKENS,
+        Some(BLOCK_TOKENS),
+        &[BLOCK_TOKENS],
+    )
+    .expect("aligned pinned offset should produce the normal plan");
+    assert_eq!(aligned_plan.group_end_token, 4_349);
+}

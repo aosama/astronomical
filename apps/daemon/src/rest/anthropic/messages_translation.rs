@@ -5,7 +5,8 @@
 use ipc_protocol::{
     ChatAssistantToolCall, ChatAssistantToolFunction, ChatGenerationCommand,
     ChatGenerationSettings, ChatGenerationValidationError, ChatImageInput, ChatMessage,
-    ChatToolChoice, ChatToolDefinition, RequestId,
+    ChatPinnedPrefixBreakpoint, ChatToolChoice, ChatToolDefinition, MAX_PINNED_PREFIX_BREAKPOINTS,
+    RequestId,
 };
 use rest_contract::{
     AnthropicMessageParts, AnthropicMessagesRequestParts, AnthropicToolChoiceParts,
@@ -24,15 +25,16 @@ pub(crate) fn translate_anthropic_messages_request_parts(
     request_id: RequestId,
     request_parts: AnthropicMessagesRequestParts,
 ) -> Result<ChatGenerationCommand, AnthropicMessagesTranslationError> {
-    let mut chat_messages = Vec::new();
-    if let Some(system_text) = request_parts.system {
-        chat_messages.push(ChatMessage::System {
-            content: system_text,
-        });
-    }
-    for message_parts in request_parts.messages {
-        append_chat_messages(message_parts, &mut chat_messages);
-    }
+    let has_tools = !request_parts.tools.is_empty();
+    let (chat_messages, pinned_prefix_breakpoints) = translate_messages_and_breakpoints(
+        request_parts.system,
+        request_parts.messages,
+        has_tools,
+        request_parts.pin_system_prefix,
+        request_parts.pin_tools_prefix,
+        request_parts.pin_last_prefix,
+        &request_parts.pinned_message_indices,
+    );
     let mut tools = Vec::with_capacity(request_parts.tools.len());
     for tool_definition in request_parts.tools {
         tools.push(chat_tool_definition(tool_definition)?);
@@ -53,6 +55,7 @@ pub(crate) fn translate_anthropic_messages_request_parts(
             request_parts.thinking_budget,
             request_parts.is_thinking_budget_effort_fallback,
             request_parts.reasoning_effort,
+            pinned_prefix_breakpoints,
         )?,
         structured_generation: None,
     };
@@ -62,6 +65,53 @@ pub(crate) fn translate_anthropic_messages_request_parts(
     Ok(chat_generation_command)
 }
 
+fn translate_messages_and_breakpoints(
+    system: Option<String>,
+    messages: Vec<AnthropicMessageParts>,
+    has_tools: bool,
+    pin_system_prefix: bool,
+    pin_tools_prefix: bool,
+    pin_last_prefix: bool,
+    pinned_message_indices: &[usize],
+) -> (Vec<ChatMessage>, Vec<ChatPinnedPrefixBreakpoint>) {
+    let mut chat_messages = Vec::new();
+    let mut pinned_prefix_breakpoints = Vec::new();
+    if let Some(system_text) = system {
+        chat_messages.push(ChatMessage::System {
+            content: system_text,
+        });
+    }
+    let has_preamble =
+        has_tools || matches!(chat_messages.first(), Some(ChatMessage::System { .. }));
+    if (pin_system_prefix || pin_tools_prefix) && has_preamble {
+        pinned_prefix_breakpoints.push(ChatPinnedPrefixBreakpoint::ToolsPreamble);
+    }
+    for (source_message_index, message_parts) in messages.into_iter().enumerate() {
+        append_chat_messages(message_parts, &mut chat_messages);
+        if pinned_message_indices.contains(&source_message_index) {
+            record_last_message_breakpoint(&chat_messages, &mut pinned_prefix_breakpoints);
+        }
+    }
+    if pin_last_prefix {
+        record_last_message_breakpoint(&chat_messages, &mut pinned_prefix_breakpoints);
+    }
+    (
+        chat_messages,
+        normalize_pinned_prefix_breakpoints(pinned_prefix_breakpoints),
+    )
+}
+
+pub(crate) fn record_last_message_breakpoint(
+    chat_messages: &[ChatMessage],
+    pinned_prefix_breakpoints: &mut Vec<ChatPinnedPrefixBreakpoint>,
+) {
+    if let Some(last_chat_message_index) = chat_messages.len().checked_sub(1)
+        && let Ok(message_index) = u16::try_from(last_chat_message_index)
+    {
+        pinned_prefix_breakpoints.push(ChatPinnedPrefixBreakpoint::MessageEnd { message_index });
+    }
+}
+
 fn generation_settings(
     maximum_output_tokens: u32,
     temperature: Option<f32>,
@@ -69,6 +119,7 @@ fn generation_settings(
     thinking_budget: Option<u32>,
     is_thinking_budget_effort_fallback: bool,
     reasoning_effort: Option<rest_contract::ThinkingEffort>,
+    pinned_prefix_breakpoints: Vec<ChatPinnedPrefixBreakpoint>,
 ) -> Result<ChatGenerationSettings, AnthropicMessagesTranslationError> {
     let Ok(max_output_tokens) = u16::try_from(maximum_output_tokens) else {
         return Err(
@@ -97,7 +148,35 @@ fn generation_settings(
         reasoning_effort: reasoning_effort
             .map(crate::rest::reasoning_effort::translate_reasoning_effort),
         preserve_thinking: true,
+        pinned_prefix_breakpoints,
     })
+}
+
+/// Deduplicates, sorts, and caps breakpoints at [`MAX_PINNED_PREFIX_BREAKPOINTS`],
+/// preserving `ToolsPreamble` and the most recent message breakpoints when a
+/// client attaches more than four hints.
+pub(crate) fn normalize_pinned_prefix_breakpoints(
+    mut breakpoints: Vec<ChatPinnedPrefixBreakpoint>,
+) -> Vec<ChatPinnedPrefixBreakpoint> {
+    breakpoints.sort();
+    breakpoints.dedup();
+    if breakpoints.len() <= MAX_PINNED_PREFIX_BREAKPOINTS {
+        return breakpoints;
+    }
+    let has_tools_preamble = matches!(
+        breakpoints.first(),
+        Some(ChatPinnedPrefixBreakpoint::ToolsPreamble)
+    );
+    let mut capped = Vec::with_capacity(MAX_PINNED_PREFIX_BREAKPOINTS);
+    let tail_capacity = if has_tools_preamble {
+        capped.push(ChatPinnedPrefixBreakpoint::ToolsPreamble);
+        MAX_PINNED_PREFIX_BREAKPOINTS - 1
+    } else {
+        MAX_PINNED_PREFIX_BREAKPOINTS
+    };
+    let start_index = breakpoints.len().saturating_sub(tail_capacity);
+    capped.extend_from_slice(&breakpoints[start_index..]);
+    capped
 }
 
 /// Rounds a contract-validated 0..=1 sampling value to thousandths. Anthropic

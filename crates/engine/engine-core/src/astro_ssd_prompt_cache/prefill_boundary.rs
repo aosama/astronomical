@@ -183,6 +183,31 @@ pub fn resolve_prompt_prefill_chunk_span(
     })
 }
 
+/// Returns the smallest unaligned pinned prefix breakpoint inside
+/// `(prefill_start, max_end]` so cold prefill can stop and persist a pinned
+/// partial tail at an explicit `cache_control` offset. Block-aligned offsets
+/// are skipped because full blocks already capture automatically.
+#[must_use]
+pub fn next_unaligned_pinned_prefix_capture_end(
+    prefill_start: usize,
+    max_end: usize,
+    astro_ssd_prompt_cache_block_token_count: usize,
+    pinned_prefix_token_offsets: &[usize],
+) -> Option<usize> {
+    if max_end <= prefill_start || astro_ssd_prompt_cache_block_token_count == 0 {
+        return None;
+    }
+    pinned_prefix_token_offsets
+        .iter()
+        .copied()
+        .filter(|offset| {
+            *offset > prefill_start
+                && *offset <= max_end
+                && !offset.is_multiple_of(astro_ssd_prompt_cache_block_token_count)
+        })
+        .min()
+}
+
 /// One resolved prompt-prefill chunk: its inclusive start, its (possibly
 /// clamped at an `astro_ssd_prompt_cache` boundary) exclusive end, and the token count the engines log and
 /// admit against.

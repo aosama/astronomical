@@ -10,7 +10,8 @@ use crate::qwen3_5_core::model_math::feed_forward_weights::Qwen3_5MoEFeedForward
 
 use super::fused_moe_decode::{
     AffineOperand, FUSED_MOE_MAX_WINDOW_ROWS, FusedMoeDispatchPlan, FusedMoeSingleExpertViews,
-    GATE_UP_BLOCK_ROWS, GATE_UP_ROWS_PER_SIMDGROUP, GATE_UP_SIMDGROUPS, SingleExpertProjectionView,
+    GATE_UP_BLOCK_ROWS, GATE_UP_MULTI_ROW_ROWS_PER_SIMDGROUP, GATE_UP_ROWS_PER_SIMDGROUP,
+    GATE_UP_SIMDGROUPS, SingleExpertProjectionView,
 };
 
 const SUPPORTED_AFFINE_BITS: [i32; 5] = [3, 4, 5, 6, 8];
@@ -392,18 +393,37 @@ pub(super) fn shared_expert_row_tile(row_count: i32) -> i32 {
     }
 }
 
+/// Four output rows per simdgroup on wide multi-row verify (`M >= 8`) halves
+/// `gate_up` threadgroups (8,456 -> 4,236 on Qwen 4 at `M = 8`) and halves
+/// activation reloads (`-0.32 ms` GPU measured on `qwen4-dflash2-payoff`).
+/// Narrower widths (`M <= 7`) stay at two rows per simdgroup because halving
+/// their smaller grid (`M = 4` / `M = 6`) regressed occupancy by `+0.16..+0.33 ms`.
+fn gate_up_rows_per_simdgroup(plan: &FusedMoeDispatchPlan<'_>) -> i32 {
+    let multi_row_block = GATE_UP_SIMDGROUPS * GATE_UP_MULTI_ROW_ROWS_PER_SIMDGROUP;
+    if plan.row_count >= 8
+        && plan.routed_intermediate_width % multi_row_block == 0
+        && plan.shared_intermediate_width % multi_row_block == 0
+    {
+        GATE_UP_MULTI_ROW_ROWS_PER_SIMDGROUP
+    } else {
+        GATE_UP_ROWS_PER_SIMDGROUP
+    }
+}
+
 pub(super) fn gate_up_total_threadgroups(plan: &FusedMoeDispatchPlan<'_>) -> i32 {
-    let shared_blocks_one_row = plan.shared_intermediate_width / GATE_UP_BLOCK_ROWS;
+    let block_rows = GATE_UP_SIMDGROUPS * gate_up_rows_per_simdgroup(plan);
+    let shared_blocks_one_row = plan.shared_intermediate_width / block_rows;
     let shared_row_tile = shared_expert_row_tile(plan.row_count);
     let shared_threadgroups = (plan.row_count / shared_row_tile) * shared_blocks_one_row;
     let routed_threadgroups =
-        plan.row_count * plan.top_k * (plan.routed_intermediate_width / GATE_UP_BLOCK_ROWS);
+        plan.row_count * plan.top_k * (plan.routed_intermediate_width / block_rows);
     plan.row_count + shared_threadgroups + routed_threadgroups
 }
 
 pub(super) fn gate_up_common_template(
     plan: &FusedMoeDispatchPlan<'_>,
 ) -> Vec<MlxMetalKernelTemplateArgument> {
+    let rows_per_simdgroup = gate_up_rows_per_simdgroup(plan);
     vec![
         dtype_arg("T", plan.activation_dtype),
         int_arg("K", plan.hidden_width),
@@ -421,7 +441,7 @@ pub(super) fn gate_up_common_template(
         int_arg("GS_G", plan.shared_output_gate.group_size),
         int_arg("FAST_G", i32::from(plan.shared_output_gate.is_fast)),
         int_arg("NSG", GATE_UP_SIMDGROUPS),
-        int_arg("RPS", GATE_UP_ROWS_PER_SIMDGROUP),
+        int_arg("RPS", rows_per_simdgroup),
     ]
 }
 

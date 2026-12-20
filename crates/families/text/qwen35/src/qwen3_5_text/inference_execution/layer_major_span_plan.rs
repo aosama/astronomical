@@ -12,7 +12,8 @@
 use crate::qwen3_5_text::model::layer_major_prefill::LayerMajorSpan;
 use engine_core::astro_ssd_prompt_cache::{
     astro_ssd_prompt_cache_boundary_completed_prefill_chunk_tokens,
-    astro_ssd_prompt_cache_partial_tail_capture_end, resolve_prompt_prefill_chunk_span,
+    astro_ssd_prompt_cache_partial_tail_capture_end, next_unaligned_pinned_prefix_capture_end,
+    resolve_prompt_prefill_chunk_span,
 };
 
 /// The spans one layer-major prefill runs and the cursor it advances to.
@@ -65,6 +66,25 @@ pub fn layer_major_span_plan(
     chunk_token_count: usize,
     capture_block_token_count: Option<usize>,
 ) -> Option<LayerMajorSpanPlan> {
+    layer_major_span_plan_with_pinned_prefixes(
+        prefill_cursor,
+        prompt_token_count,
+        chunk_token_count,
+        capture_block_token_count,
+        &[],
+    )
+}
+
+/// Like [`layer_major_span_plan`], and stops the group early at the first
+/// unaligned caller-pinned `cache_control` offset so cold prefill persists a
+/// pinned partial tail right there.
+pub fn layer_major_span_plan_with_pinned_prefixes(
+    prefill_cursor: usize,
+    prompt_token_count: usize,
+    chunk_token_count: usize,
+    capture_block_token_count: Option<usize>,
+    pinned_prefix_token_offsets: &[usize],
+) -> Option<LayerMajorSpanPlan> {
     // A zero block holds no boundary; the astro SSD prompt cache contract never makes one,
     // and the boundary arithmetic divides by it.
     let capture_block_token_count =
@@ -84,6 +104,18 @@ pub fn layer_major_span_plan(
         capture_block_token_count.is_some(),
         capture_block_token_count.unwrap_or(0),
     ) {
+        let clamped_pinned_end = capture_block_token_count.and_then(|block_token_count| {
+            next_unaligned_pinned_prefix_capture_end(
+                span_start,
+                resolved_span.requested_prefill_chunk_end,
+                block_token_count,
+                pinned_prefix_token_offsets,
+            )
+        });
+        if let Some(pinned_end) = clamped_pinned_end {
+            span_ends.push(pinned_end);
+            break;
+        }
         span_start = resolved_span.requested_prefill_chunk_end;
         span_ends.push(span_start);
         if span_start == prompt_token_count || Some(span_start) == tail_capture_end {

@@ -361,6 +361,22 @@ impl FamilyDecoderState for Qwen4ExpRequestState {
         persistence::absorb_boundary_tensors(self, runtime, boundary_tensors)
     }
 
+    fn capture_turn_checkpoint(
+        &self,
+    ) -> Result<
+        Option<Box<dyn text_generation::decoder_state::family_decoder_state::FamilyTurnCheckpoint>>,
+        MlxRuntimeError,
+    > {
+        super::turn_checkpoint::capture_qwen4_exp_turn_checkpoint(self)
+    }
+
+    fn restore_turn_checkpoint(
+        &mut self,
+        checkpoint: &dyn text_generation::decoder_state::family_decoder_state::FamilyTurnCheckpoint,
+    ) -> Result<bool, MlxRuntimeError> {
+        super::turn_checkpoint::restore_qwen4_exp_turn_checkpoint(self, checkpoint)
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }

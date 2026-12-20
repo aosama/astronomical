@@ -114,6 +114,7 @@ fn should_round_trip_non_default_thinking_settings_and_default_legacy_settings_j
         is_thinking_budget_effort_fallback: true,
         reasoning_effort: Some(ReasoningEffort::Xhigh),
         preserve_thinking: false,
+        pinned_prefix_breakpoints: Vec::new(),
     };
     let serialized_settings = serde_json::to_string(&non_default_settings)
         .expect("non-default settings should serialize");

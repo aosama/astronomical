@@ -8,6 +8,24 @@ use crate::RequestId;
 /// `astronomical schema object` verb emits and far below the IPC frame cap.
 pub const MAXIMUM_CHAT_SCHEMA_JSON_BYTES: usize = 65_536;
 
+/// Maximum number of explicit `astro_ssd_prompt_cache` pinning breakpoints
+/// carried on one chat-generation command. Matches Anthropic's four-breakpoint
+/// ceiling so agent loops cannot request unbounded pinned prefixes.
+pub const MAX_PINNED_PREFIX_BREAKPOINTS: usize = 4;
+
+/// A structural boundary inside a chat request that the caller asked to pin in
+/// the `astro_ssd_prompt_cache`. The daemon has no tokenizer, so it emits
+/// structural indices and the worker resolves exact token offsets while
+/// rendering the prompt.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ChatPinnedPrefixBreakpoint {
+    /// End of the initial system prompt and declared tools preamble.
+    ToolsPreamble,
+    /// End of the message at `message_index` in `command.messages`.
+    MessageEnd { message_index: u16 },
+}
+
 /// One bounded structured chat-generation command for the local inference worker.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -176,6 +194,9 @@ pub struct ChatGenerationSettings {
     /// Qwen4's `preserve_thinking`).
     #[serde(default = "default_preserve_thinking", skip_serializing_if = "is_true")]
     pub preserve_thinking: bool,
+    /// Caller-requested `astro_ssd_prompt_cache` prefix-pinning breakpoints.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_prefix_breakpoints: Vec<ChatPinnedPrefixBreakpoint>,
 }
 
 impl ChatGenerationSettings {
@@ -193,6 +214,7 @@ impl ChatGenerationSettings {
             is_thinking_budget_effort_fallback: false,
             reasoning_effort: None,
             preserve_thinking: true,
+            pinned_prefix_breakpoints: Vec::new(),
         }
     }
 }

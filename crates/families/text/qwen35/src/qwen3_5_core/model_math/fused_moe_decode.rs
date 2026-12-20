@@ -48,6 +48,7 @@ pub const FUSED_MOE_MAX_WINDOW_ROWS: i32 = 16;
 /// at M=3 on Qwen4-35B measured via `qwen4-mtp-payoff`, issue #3092).
 const FOLDED_TOPK_MAX_ROWS: i32 = 2;
 pub(super) const GATE_UP_ROWS_PER_SIMDGROUP: i32 = 2;
+pub(super) const GATE_UP_MULTI_ROW_ROWS_PER_SIMDGROUP: i32 = 4;
 pub(super) const GATE_UP_SIMDGROUPS: i32 = 2;
 pub(super) const GATE_UP_BLOCK_ROWS: i32 = GATE_UP_ROWS_PER_SIMDGROUP * GATE_UP_SIMDGROUPS;
 const ROUTER_GEMV_SIMDGROUPS: i32 = 4;
@@ -509,7 +510,7 @@ impl FusedMoeDecodeKernels {
     }
 }
 
-fn gate_up_kernel_inputs<'a>(
+pub(super) fn gate_up_kernel_inputs<'a>(
     hidden_states: &'a MlxArray,
     routing_input: &'a MlxArray,
     plan: &FusedMoeDispatchPlan<'a>,

@@ -15,6 +15,7 @@ mod anthropic_messages_content;
 mod anthropic_messages_request;
 mod anthropic_messages_response;
 mod anthropic_model_listing;
+mod cache_control;
 mod image_input;
 mod json_nesting_depth;
 mod multipart_form_data;

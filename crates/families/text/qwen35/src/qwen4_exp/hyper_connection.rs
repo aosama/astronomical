@@ -416,9 +416,11 @@ impl Qwen3_5ModelBase {
             .astype(&logits, mlx_bridge::MlxDtype::Float32)?)
     }
 
-    /// Float32 logits for every row of `lanes`, `[1, rows, vocabulary]`: what
-    /// verifying a drafted block compares each draft against.
-    pub fn lane_mixed_vocabulary_logits_for_every_row(
+    /// Native-dtype logits (`[1, rows, vocabulary]`, typically BF16) for every
+    /// row of `lanes`. Used by unconstrained draft-tree verification so
+    /// `argmax_axis` and `sampling_distribution_rows` read BF16 directly
+    /// without widening `[1, T, 248320]` (`7.58 MiB` at `T = 8`) to Float32.
+    pub fn lane_mixed_native_vocabulary_logits_for_every_row(
         &self,
         lanes: &MlxArray,
     ) -> Result<MlxArray, TextExecutionError> {
@@ -436,7 +438,17 @@ impl Qwen3_5ModelBase {
             lane_mixer,
             &architecture,
         )?;
-        let logits = self.quantized_linear(&mixed, &self.weights.language_model_head_weights)?;
+        self.quantized_linear(&mixed, &self.weights.language_model_head_weights)
+    }
+
+    /// Float32 logits for every row of `lanes`, `[1, rows, vocabulary]`: what
+    /// verifying a drafted block compares each draft against when raw float32
+    /// logits are explicitly required.
+    pub fn lane_mixed_vocabulary_logits_for_every_row(
+        &self,
+        lanes: &MlxArray,
+    ) -> Result<MlxArray, TextExecutionError> {
+        let logits = self.lane_mixed_native_vocabulary_logits_for_every_row(lanes)?;
         Ok(self
             .runtime
             .astype(&logits, mlx_bridge::MlxDtype::Float32)?)

@@ -177,3 +177,61 @@ fn should_arbitrate_context_copy_using_calibrated_match_buckets_and_margin() {
     assert!(policy.context_copy_bucket_acceptance(32) < 0.25);
     assert!(!policy.should_prefer_context_copy(32, 12, neural_rate));
 }
+
+#[test]
+fn should_preserve_relative_ratio_to_unobserved_wider_widths_preventing_starvation() {
+    let mut policy = DraftPolicy::new(DraftTargetCostProfile::SparseMoeResident, 8);
+    // Warmup seeded T=1 slightly slow (`18.0 ms`), while actual T=6 runs in `27.5 ms`.
+    policy.seed_baseline_step_ms(18.0);
+    let initial_ratio = policy.cost_ms(8) / policy.cost_ms(6);
+    for _ in 0..25 {
+        policy.observe_latency(6, 27.5);
+    }
+    let ratio_after_six_observations = policy.cost_ms(8) / policy.cost_ms(6);
+    assert!(
+        (ratio_after_six_observations - initial_ratio).abs() < 1e-6,
+        "unobserved T=8 must keep its prior ratio to T=6 instead of forming a starvation cliff: before={initial_ratio}, after={ratio_after_six_observations}"
+    );
+
+    // High-confidence 7-step chain must still select T=8 rather than getting stuck at T=6.
+    let high_confidences = [0.92f32; 7];
+    let decision = policy.select_chain_verify_rows(&[1, 4, 6, 8], &high_confidences, u64::MAX, 0);
+    assert_eq!(decision.verify_row_count, 8);
+
+    // Once T=8 itself is observed as truly expensive, T=8 tracks its own measured
+    // cost independently and stays expensive after one T=6 observation.
+    for _ in 0..40 {
+        policy.observe_latency(8, 48.0);
+    }
+    let observed_eight_cost = policy.cost_ms(8);
+    assert!(observed_eight_cost > 35.0);
+    policy.observe_latency(6, 27.5);
+    let eight_cost_after_six = policy.cost_ms(8);
+    assert!(
+        (eight_cost_after_six - observed_eight_cost).abs() < 1.0,
+        "already-observed T=8 must remain anchored to its own latency instead of collapsing on one T=6 observation"
+    );
+}
+
+#[test]
+fn should_resist_single_cold_compile_spike_and_reset_curve_on_profile_change() {
+    let mut policy = DraftPolicy::new(DraftTargetCostProfile::SparseMoeResident, 8);
+    policy.seed_baseline_step_ms(14.5);
+    let initial_eight_cost = policy.cost_ms(8);
+    // Simulate a single 150 ms Metal shader compilation spike on T=8.
+    policy.observe_latency(8, 150.0);
+    assert!(
+        policy.cost_ms(8) < initial_eight_cost * 1.15,
+        "a single cold compile spike must be winsorized instead of poisoning T=8"
+    );
+    let high_confidences = [0.92f32; 7];
+    let decision = policy.select_chain_verify_rows(&[1, 4, 6, 8], &high_confidences, u64::MAX, 0);
+    assert_eq!(decision.verify_row_count, 8);
+
+    // Switching from streamed to resident resets the relative curve immediately.
+    let mut streamed_policy = DraftPolicy::new(DraftTargetCostProfile::SparseMoeStreamed, 8);
+    streamed_policy.seed_baseline_step_ms(14.5);
+    let streamed_eight_cost = streamed_policy.cost_ms(8);
+    streamed_policy.update_profile_if_changed(DraftTargetCostProfile::SparseMoeResident);
+    assert!(streamed_policy.cost_ms(8) < streamed_eight_cost);
+}

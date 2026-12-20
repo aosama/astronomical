@@ -56,15 +56,15 @@ pub fn query_heads_per_key_value_head(query_head_count: u32, key_value_head_coun
 /// The tree options a target drafts with.
 #[must_use]
 pub fn draft_tree_options_for_target(shape: DraftTreeTargetShape) -> DraftTreeOptions {
-    let default_options = DraftTreeOptions::default();
     if shape.expert_count == 0 {
-        return default_options;
+        return DraftTreeOptions::dense_branching_tree();
     }
-    DraftTreeOptions {
-        node_budget: mixture_of_experts_node_budget(shape),
-        children_per_node: MIXTURE_OF_EXPERTS_CHILDREN_PER_NODE,
-        ..default_options
-    }
+    let options = DraftTreeOptions::linear_causal_chain(mixture_of_experts_node_budget(shape));
+    debug_assert_eq!(
+        options.children_per_node,
+        MIXTURE_OF_EXPERTS_CHILDREN_PER_NODE
+    );
+    options
 }
 
 /// Linear causal-chain node budget for sparse mixture-of-experts targets: up to

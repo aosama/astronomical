@@ -23,6 +23,21 @@ pub struct GatedDeltaRecurrentStateCheckpoint {
     state: Option<MlxArray>,
 }
 
+impl GatedDeltaRecurrentStateCheckpoint {
+    /// Returns whether this checkpoint holds an initialized recurrent state.
+    #[must_use]
+    pub const fn is_present(&self) -> bool {
+        self.state.is_some()
+    }
+
+    /// Clones this checkpoint by retaining the underlying MLX array handle.
+    pub fn retain(&self) -> Result<Self, MlxRuntimeError> {
+        Ok(Self {
+            state: self.state.as_ref().map(MlxArray::retain).transpose()?,
+        })
+    }
+}
+
 impl GatedDeltaRecurrentState {
     /// Creates empty recurrent state without allocating MLX arrays.
     ///

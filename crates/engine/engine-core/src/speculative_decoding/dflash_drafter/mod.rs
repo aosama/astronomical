@@ -33,11 +33,15 @@ pub mod drafter_linear;
 pub mod drafter_serving_packing;
 #[cfg(feature = "direct-mlx")]
 pub mod drafter_weights;
+#[cfg(feature = "direct-mlx")]
+mod drafter_weights_prepare;
 pub mod dynamic_context_shortlist;
 #[cfg(feature = "direct-mlx")]
 pub mod grouped_dynamic_convolution;
 #[cfg(feature = "direct-mlx")]
 pub mod head_only_draft_lattice;
+#[cfg(feature = "direct-mlx")]
+pub mod host_linear_chain_selector;
 #[cfg(feature = "direct-mlx")]
 pub mod selector_codebook;
 
@@ -89,3 +93,5 @@ pub use dynamic_context_shortlist::{
 pub use head_only_draft_lattice::{
     head_only_draft_lattice, head_only_draft_lattice_from_candidates,
 };
+#[cfg(feature = "direct-mlx")]
+pub use host_linear_chain_selector::select_host_linear_chain_from_candidates;
