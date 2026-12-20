@@ -4,44 +4,37 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>Astronomical</title>
         <item>
-            <title>0.2.166</title>
-            <pubDate>Sat, 19 Dec 2026 17:41:59 -0500</pubDate>
-            <sparkle:version>2993</sparkle:version>
-            <sparkle:shortVersionString>0.2.166</sparkle:shortVersionString>
+            <title>0.2.167</title>
+            <pubDate>Sat, 19 Dec 2026 20:10:22 -0500</pubDate>
+            <sparkle:version>2999</sparkle:version>
+            <sparkle:shortVersionString>0.2.167</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <description sparkle:format="markdown"><![CDATA[## Speed
 
-How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.166).
+How fast each measured model runs, against the previous release, is in the table on the [release page](https://github.com/aosama/astronomical/releases/tag/v0.2.167).
 
 ## What's New
 
-### Engine, Inference & Speech-to-Text
+### Dictation & macOS Permissions
 
-- **Faster Qwen4 prefill and decode** (#3279): Eliminated strided-view copies across fused full-attention and Gated DeltaNet Metal kernels, added a contiguous-prefix KV commit fast path, unrolled full-block sparse SDPA and 4-wide top-k index emit, widened `NgramRowMemo`, and isolated direct (`F_NOCACHE`) vs. `macos_file_cache`-backed n-gram descriptors across residency transitions.
-- **Direct-MLX Whisper speech-to-text & `/v1/audio/transcriptions`** (#3255, #3273): Added a native direct-MLX Whisper transcription engine, WAV decoding, OpenAI-compatible `POST /v1/audio/transcriptions`, and catalog support for `openai/whisper-base` and `openai/whisper-large-v3-turbo`.
-- **Astronomical skill v12** (#3281): Documented local audio transcription via `/v1/audio/transcriptions` in the shipped `astronomical` skill.
+- **Fixed microphone permission prompt on Stable builds** (#3291): Signed `Astronomical.app` with the `com.apple.security.device.audio-input` Hardened Runtime entitlement so macOS shows the system microphone permission dialog on first dictation press and registers **Astronomical** in **System Settings → Privacy & Security → Microphone**.
+- **One-click Open Microphone Settings button** (#3291): When microphone access is turned off, the composer dictation notice now displays an **Open Microphone Settings** button that jumps straight to **System Settings → Privacy & Security → Microphone**.
 
-### Thin Talk & macOS App
+### Release Tooling & Documentation
 
-- **On-device microphone dictation** (#3256): Speak directly into the Thin Talk composer using private local Whisper transcription.
-- **Reliable file attachments & complete reading** (#3248, #3260, #3262, #3266): Wired the native macOS file picker in the composer, added vision guards and persistent attachments, delivered attached/handed-over files as text, and ensured models read complete attached files and YouTube transcripts rather than partial excerpts.
-- **Ordered conversation timeline & richer controls** (#3241–#3247, #3249–#3254, #3258, #3264):
-  - Reasoning blocks, assistant text, and tool calls now render in exact chronological turn order.
-  - Speak controls now include voice and speed selection, pause/progress playback, and reading selected text or canvas documents aloud.
-  - Added sidebar search, pinned and archived conversation groups, date grouping, hover timestamps, find-in-conversation (`⌘F`), Jump to latest, hover reply speed metrics, composer context-usage ring, reasoning-effort selector, custom instructions, per-chat temperature, keyboard shortcuts, and live macOS menu validation.
-  - Removed the unused Regenerate action and Draw composer button.
-- **Stability & code-review hardening** (#3274–#3277): Remediated Swift host memory/concurrency/sandbox defects, web core races and data-integrity issues, UI popover/accessibility/listener bugs, and cross-layer duplication.
+- **Sequenced Discord announcements after live feed activation** (#3286): Release announcements now post only after GitHub Pages serves the new signed `appcast.xml` and download buttons are verified live.
+- **Refreshed repository README** (#3288) with daylight Studio and Observatory screenshots and measured Qwen 4 throughput highlights.
 
 ## Compatibility
 
 - Requires macOS 14.0 or newer on Apple Silicon (`arm64`).
-- No configuration schema changes since `v0.2.165`. Existing configuration, installed models, conversations, `astro_ssd_prompt_cache`, and Launch at Login state are preserved.
+- No configuration schema changes since `v0.2.166`. Existing configuration, installed models, conversations, `astro_ssd_prompt_cache`, and Launch at Login state are preserved.
 ]]></description>
-            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.166/Astronomical-0.2.166-macOS-arm64.dmg" length="31701473" type="application/octet-stream" sparkle:edSignature="wf0Uum32HT6bEcpT7MEinjqGZwvBP3Zj8z00M1dne9AUWN/dlAJ6owzmDCM0zc1AQS1Y7kvA97Z5gYQhYWovCQ=="></enclosure>
+            <enclosure url="https://github.com/aosama/astronomical/releases/download/v0.2.167/Astronomical-0.2.167-macOS-arm64.dmg" length="31703748" type="application/octet-stream" sparkle:edSignature="PMfyC+5BcWmkoGc8HqKMI8PYauVzg+DYLLuDl/VIuGcLKt97fuHKTnEGnvlg476dh9997r+AoLmCbnaeGonQBw=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: INe60y/3ua5qjkU6Zuz9lE5wEMrW5ckbOJd461G9wP46stCAzM55JMNZ6/ZoBkgwnKbVhVygxe2M+u+VD2h/DQ==
-length: 3977
+edSignature: kNx7entrCshYoMUbKgol+ypcJG9lvPm8w9sStLzvE1FNqgauPVtdru5fSHxOeBASehUfL2DUyFexT8qs7gZUCQ==
+length: 2693
 -->
