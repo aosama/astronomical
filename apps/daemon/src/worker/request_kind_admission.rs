@@ -1,16 +1,15 @@
 //! Admits one request of a kind that needs no admission of its own
-//! (decisions, embeddings, speech) through the shared model-swap and
-//! active-request owner.
+//! (decisions, embeddings, speech, transcription) through the shared
+//! model-swap and active-request owner.
 //!
 //! Every such request takes the same steps: refuse while the worker is
-//! unavailable or busy, let a pending memory-limit change settle, make the
-//! requested model resident, check the resident model can answer this kind,
-//! dispatch, then own the active-request slot, or contain the worker when
-//! admission fails. A kind supplies only what differs, through
-//! [`RequestKind`]: its checks, its dispatch, and the active-request entry
-//! that bounds it while it runs. Decisions, embeddings and speech each carried
-//! their own copy of these steps before; a new kind of request, such as a
-//! transcription or reranking endpoint, writes none of them.
+//! unavailable or busy, let a pending memory-limit change settle, optionally
+//! admit as a co-resident helper beside a resident chat model (speech and
+//! transcription) or else make the requested model resident and check the
+//! resident model can answer this kind, dispatch, then own the active-request
+//! slot, or contain the worker when admission fails. A kind supplies only what
+//! differs, through [`RequestKind`]: its checks, its dispatch, and the
+//! active-request entry that bounds it while it runs.
 //!
 //! Chat and images keep their own admission, because each records what this
 //! path does not: chat its prompt-processing progress, an image its queue
@@ -24,6 +23,7 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot};
 use tokio::time::Instant;
 
 use crate::worker::command_arms::reject_unavailable_worker;
+use crate::worker::coresident_audio_admission::CoresidentAudioModality;
 use crate::worker::health::{clear_active_request_progress, publish_activity};
 use crate::worker::loop_types::{ActiveWorkerRequest, WorkerLoopRuntime};
 use crate::worker::process::containment::{cancel_active_generation, contain_worker_failure};
@@ -57,6 +57,16 @@ pub(in crate::worker) trait RequestKind {
 
     fn request_bounds(work: &Self::Work, runtime: &WorkerLoopRuntime) -> Self::RequestBounds;
 
+    /// Optionally prepares `work` to run via a co-resident helper beside the
+    /// currently resident primary model, skipping a primary model swap and
+    /// primary capability gate when admitted.
+    fn try_admit_coresident(
+        _work: &mut Self::Work,
+        _admission_context: &mut RequestAdmissionContext<'_>,
+    ) -> bool {
+        false
+    }
+
     /// Whether the resident model advertises a surface that can run `work`.
     fn resident_model_accepts(
         health_snapshot: &Arc<RwLock<WorkerHealthSnapshot>>,
@@ -74,6 +84,10 @@ pub(in crate::worker) trait RequestKind {
         admitted_request: AdmittedRequest<Self::ResultMessage>,
         request_bounds: Self::RequestBounds,
     ) -> ActiveWorkerRequest;
+
+    /// Co-resident audio modality managed by `CoresidentAudioAdmissionTracker`,
+    /// or `None` for request kinds without co-resident slots.
+    const CORESIDENT_MODALITY: Option<CoresidentAudioModality> = None;
 }
 
 /// One command of a request kind as the worker loop routes it.
@@ -178,13 +192,12 @@ fn refuse_while_unavailable_or_busy<Kind: RequestKind>(
     Some(start_sender)
 }
 
-/// Runs the pre-execution admission pipeline: model residency through the
-/// shared steps, then the kind's capability gate and the worker dispatch.
-/// Failures come back as outcomes so the caller answers the client and
-/// contains the worker.
+/// Runs the pre-execution admission pipeline: settle startup runtime config,
+/// admit co-resident beside chat when eligible or swap to the requested model
+/// and run the kind's capability gate, then dispatch to the worker.
 async fn admit_request_work<Kind: RequestKind>(
     runtime: &mut WorkerLoopRuntime,
-    work: Kind::Work,
+    mut work: Kind::Work,
     result_sender: &mpsc::Sender<Kind::ResultMessage>,
 ) -> Result<RequestAdmissionOutcome, WorkerControlError> {
     let mut admission_context = RequestAdmissionContext {
@@ -197,29 +210,116 @@ async fn admit_request_work<Kind: RequestKind>(
         completion_log: &mut runtime.completion_log,
         model_policy_catalog: &runtime.model_policy_catalog,
         model_load_timeout: runtime.model_load_timeout,
+        coresident_audio_tracker: &mut runtime.coresident_audio_tracker,
     };
-    if let Some(admission_ending_outcome) = make_requested_model_resident(
+    admission_context
+        .wait_for_startup_runtime_configuration()
+        .await?;
+    let previous_slot = snapshot_coresident_slot::<Kind>(&admission_context);
+    let runs_coresident = Kind::try_admit_coresident(&mut work, &mut admission_context);
+    if let Some(early_outcome) = prepare_admitted_slot::<Kind>(
         &mut admission_context,
-        Kind::requested_model(&work),
+        &work,
         result_sender,
+        runs_coresident,
+        &previous_slot,
     )
     .await?
     {
-        return Ok(admission_ending_outcome);
-    }
-    if !Kind::resident_model_accepts(admission_context.health_snapshot, &work) {
-        return Ok(RequestAdmissionOutcome::StartRejected(
-            GenerationStartError::WorkerUnavailable,
-        ));
+        return Ok(early_outcome);
     }
     let request_id = Kind::request_id(&work);
     let execution_started_at = Instant::now();
     let dispatch_result = Kind::dispatch(admission_context.worker_process, work).await;
-    Ok(classify_dispatch_result(
-        request_id,
-        execution_started_at,
-        dispatch_result,
-    ))
+    let outcome = classify_dispatch_result(request_id, execution_started_at, dispatch_result);
+    restore_coresident_slot_if_unstarted::<Kind>(
+        &mut admission_context,
+        runs_coresident,
+        &outcome,
+        previous_slot,
+    );
+    Ok(outcome)
+}
+
+fn snapshot_coresident_slot<Kind: RequestKind>(
+    admission_context: &RequestAdmissionContext<'_>,
+) -> Option<crate::worker::coresident_audio_admission::AdmittedCoresidentSlot> {
+    Kind::CORESIDENT_MODALITY.and_then(|modality| {
+        admission_context
+            .coresident_audio_tracker
+            .snapshot_slot(modality)
+    })
+}
+
+async fn prepare_admitted_slot<Kind: RequestKind>(
+    admission_context: &mut RequestAdmissionContext<'_>,
+    work: &Kind::Work,
+    result_sender: &mpsc::Sender<Kind::ResultMessage>,
+    runs_coresident: bool,
+    previous_slot: &Option<crate::worker::coresident_audio_admission::AdmittedCoresidentSlot>,
+) -> Result<Option<RequestAdmissionOutcome>, WorkerControlError> {
+    if runs_coresident {
+        return Ok(check_coresident_client_connected::<Kind>(
+            admission_context,
+            result_sender,
+            previous_slot,
+        ));
+    }
+    ensure_primary_model_ready::<Kind>(admission_context, work, result_sender).await
+}
+
+fn check_coresident_client_connected<Kind: RequestKind>(
+    admission_context: &mut RequestAdmissionContext<'_>,
+    result_sender: &mpsc::Sender<Kind::ResultMessage>,
+    previous_slot: &Option<crate::worker::coresident_audio_admission::AdmittedCoresidentSlot>,
+) -> Option<RequestAdmissionOutcome> {
+    if !result_sender.is_closed() {
+        return None;
+    }
+    if let Some(modality) = Kind::CORESIDENT_MODALITY {
+        admission_context
+            .coresident_audio_tracker
+            .restore_slot(modality, previous_slot.clone());
+    }
+    Some(RequestAdmissionOutcome::ClientDisconnected)
+}
+
+async fn ensure_primary_model_ready<Kind: RequestKind>(
+    admission_context: &mut RequestAdmissionContext<'_>,
+    work: &Kind::Work,
+    result_sender: &mpsc::Sender<Kind::ResultMessage>,
+) -> Result<Option<RequestAdmissionOutcome>, WorkerControlError> {
+    if let Some(admission_ending_outcome) = make_requested_model_resident(
+        admission_context,
+        Kind::requested_model(work),
+        result_sender,
+    )
+    .await?
+    {
+        return Ok(Some(admission_ending_outcome));
+    }
+    if !Kind::resident_model_accepts(admission_context.health_snapshot, work) {
+        return Ok(Some(RequestAdmissionOutcome::StartRejected(
+            GenerationStartError::WorkerUnavailable,
+        )));
+    }
+    Ok(None)
+}
+
+fn restore_coresident_slot_if_unstarted<Kind: RequestKind>(
+    admission_context: &mut RequestAdmissionContext<'_>,
+    runs_coresident: bool,
+    outcome: &RequestAdmissionOutcome,
+    previous_slot: Option<crate::worker::coresident_audio_admission::AdmittedCoresidentSlot>,
+) {
+    if runs_coresident
+        && !matches!(outcome, RequestAdmissionOutcome::Started { .. })
+        && let Some(modality) = Kind::CORESIDENT_MODALITY
+    {
+        admission_context
+            .coresident_audio_tracker
+            .restore_slot(modality, previous_slot);
+    }
 }
 
 /// Takes the active-request slot, confirms the start, and cancels the
@@ -242,6 +342,11 @@ async fn start_admitted_request<Kind: RequestKind>(
             &mut runtime.is_ready,
         )
         .await;
+        if let Some(modality) = Kind::CORESIDENT_MODALITY {
+            runtime
+                .coresident_audio_tracker
+                .clear_loading_slot(modality);
+        }
     }
 }
 

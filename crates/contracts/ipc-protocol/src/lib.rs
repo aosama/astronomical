@@ -156,11 +156,11 @@ pub use worker_model_capabilities::{
     WorkerModelCapabilities, WorkerModelCapabilitiesValidationError,
 };
 pub use worker_model_configuration::{
-    WorkerAutoregressiveModelConfiguration, WorkerDecisionModelConfiguration,
-    WorkerEmbeddingModelConfiguration, WorkerImageGenerationModelConfiguration,
-    WorkerLoadedAutoregressiveModelRuntimeConfiguration, WorkerLoadedModelRuntimeConfiguration,
-    WorkerModelConfiguration, WorkerSpeechModelConfiguration,
-    WorkerTranscriptionModelConfiguration,
+    WorkerAutoregressiveModelConfiguration, WorkerCoresidentModel,
+    WorkerDecisionModelConfiguration, WorkerEmbeddingModelConfiguration,
+    WorkerImageGenerationModelConfiguration, WorkerLoadedAutoregressiveModelRuntimeConfiguration,
+    WorkerLoadedModelRuntimeConfiguration, WorkerModelConfiguration,
+    WorkerSpeechModelConfiguration, WorkerTranscriptionModelConfiguration,
 };
 pub use worker_startup_configuration::{
     WorkerDecodeAstroExpertCachePolicy, WorkerLogLevel, WorkerRuntimeFeatureConfiguration,

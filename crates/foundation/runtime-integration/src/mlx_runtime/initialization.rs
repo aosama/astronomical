@@ -38,6 +38,17 @@ use mlx_bridge::MlxBindingsContext;
 use super::metallib;
 use super::{MlxRuntime, cuda_runtime_settings, float32_matrix_precision, memory_policy};
 
+/// Controls how [`MlxRuntime`] reconciles its requested limits with an
+/// already-live runtime in the same worker process.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LimitAdmissionMode {
+    /// Require exact equality with any live runtime's installed limits.
+    RequireExactMatch,
+    /// Adopt the active limits already held by a live primary runtime; install
+    /// the caller's fallback limits only when no runtime is live.
+    AdoptActiveWhenLive,
+}
+
 impl MlxRuntime {
     /// Installs the non-terminating error handler before any fallible MLX call
     /// and applies the fixed allocator policy once for the worker process.
@@ -49,16 +60,44 @@ impl MlxRuntime {
     /// is already active in this process), or when the bindings context
     /// cannot be created.
     pub fn initialize(memory_limits: MlxMemoryLimits) -> Result<Self, MlxRuntimeError> {
+        Self::initialize_with_limit_admission(memory_limits, LimitAdmissionMode::RequireExactMatch)
+    }
+
+    /// Initializes a runtime that adopts the active process memory limits when
+    /// another runtime is already live, or installs `fallback_memory_limits`
+    /// when standalone.
+    ///
+    /// Co-resident speech and transcription helpers use this so loading beside
+    /// an active chat model preserves the chat model's tuned ceiling and
+    /// `mlx_buffer_cache` bound instead of failing on limit mismatch.
+    ///
+    /// Callers using this path rely on the worker dropping all co-resident
+    /// helpers before calling [`Self::update_memory_limits`] on the primary
+    /// runtime, so a co-resident helper never holds stale retained limits.
+    pub fn initialize_or_adopt_active_limits(
+        fallback_memory_limits: MlxMemoryLimits,
+    ) -> Result<Self, MlxRuntimeError> {
+        Self::initialize_with_limit_admission(
+            fallback_memory_limits,
+            LimitAdmissionMode::AdoptActiveWhenLive,
+        )
+    }
+
+    fn initialize_with_limit_admission(
+        memory_limits: MlxMemoryLimits,
+        limit_admission_mode: LimitAdmissionMode,
+    ) -> Result<Self, MlxRuntimeError> {
         mlx_bridge::install_non_terminating_error_handler();
         #[cfg(target_os = "macos")]
         let metallib_path = metallib::configured_metallib_path()?;
         #[cfg(target_os = "macos")]
         metallib::configure_metallib_path(&metallib_path)?;
-        configure_process_settings(memory_limits)?;
+        let effective_memory_limits =
+            configure_process_settings(memory_limits, limit_admission_mode)?;
         let context = create_bindings_context_for_admitted_limits()?;
         Ok(Self {
             context,
-            memory_limits,
+            memory_limits: effective_memory_limits,
             #[cfg(target_os = "macos")]
             metallib_path,
         })
@@ -73,13 +112,14 @@ impl MlxRuntime {
         self.context.version()
     }
 
-    /// Returns the memory policy applied during initialization, as
-    /// requested. On a CUDA build MLX holds these limits capped at the GPU's
-    /// memory; [`MlxRuntime::configured_memory_limit_bytes`](super::memory_policy::MlxRuntime::configured_memory_limit_bytes)
+    /// Returns the memory policy active for this runtime — as requested for a
+    /// standalone runtime, or as adopted from the live primary runtime when
+    /// initialized via [`Self::initialize_or_adopt_active_limits`]. On a CUDA
+    /// build MLX holds these limits capped at the GPU's memory;
+    /// [`MlxRuntime::configured_memory_limit_bytes`](super::memory_policy::MlxRuntime::configured_memory_limit_bytes)
     /// reports what MLX holds (issue #2706).
     ///
-    /// This is the policy *this instance* was built with; live updates go
-    /// through [`MlxRuntime::update_memory_limits`](super::memory_policy::MlxRuntime::update_memory_limits),
+    /// Live updates go through [`MlxRuntime::update_memory_limits`](super::memory_policy::MlxRuntime::update_memory_limits),
     /// which keeps this value current after a successful swap.
     #[must_use]
     pub const fn memory_limits(&self) -> MlxMemoryLimits {
@@ -98,10 +138,21 @@ impl MlxRuntime {
 /// float32 products kept in float32, MLX's CUDA run-time settings (nothing
 /// without the CUDA backend), then this runtime's memory limits, admitted
 /// and counted.
-fn configure_process_settings(memory_limits: MlxMemoryLimits) -> Result<(), MlxRuntimeError> {
+fn configure_process_settings(
+    memory_limits: MlxMemoryLimits,
+    limit_admission_mode: LimitAdmissionMode,
+) -> Result<MlxMemoryLimits, MlxRuntimeError> {
     float32_matrix_precision::forbid_tf32_for_float32_products()?;
     cuda_runtime_settings::configure_cuda_runtime_settings()?;
-    memory_policy::configure_runtime_memory_limits(memory_limits)
+    match limit_admission_mode {
+        LimitAdmissionMode::AdoptActiveWhenLive => {
+            memory_policy::configure_or_adopt_active_runtime_memory_limits(memory_limits)
+        }
+        LimitAdmissionMode::RequireExactMatch => {
+            memory_policy::configure_runtime_memory_limits(memory_limits)?;
+            Ok(memory_limits)
+        }
+    }
 }
 
 /// Creates the bindings context after the memory limits were admitted and

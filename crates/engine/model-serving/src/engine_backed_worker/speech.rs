@@ -21,6 +21,26 @@ use super::support::WorkerRuntimeError;
 use super::{EngineBackedWorker, LoadedRuntime, output};
 use crate::{SpeechEngineLoadResult, SpeechEngineStep, StartedSpeech};
 
+#[derive(Clone, Copy)]
+enum AudioSlot {
+    Primary,
+    Coresident,
+}
+
+impl AudioSlot {
+    fn from_coresident(is_coresident: bool) -> Self {
+        if is_coresident {
+            Self::Coresident
+        } else {
+            Self::Primary
+        }
+    }
+
+    fn is_coresident(self) -> bool {
+        matches!(self, Self::Coresident)
+    }
+}
+
 /// The speech request a worker is speaking, and what its result will say.
 pub(crate) struct ActiveSpeechGeneration {
     pub(crate) request_id: RequestId,
@@ -30,10 +50,16 @@ pub(crate) struct ActiveSpeechGeneration {
     sample_count: u64,
     spoken_segment_count: u32,
     cut_short_segment_count: u32,
+    slot: AudioSlot,
 }
 
 impl ActiveSpeechGeneration {
-    fn new(request_id: RequestId, seed: u64, started_speech: StartedSpeech) -> Self {
+    fn new(
+        request_id: RequestId,
+        seed: u64,
+        started_speech: StartedSpeech,
+        slot: AudioSlot,
+    ) -> Self {
         Self {
             request_id,
             started_at: Instant::now(),
@@ -42,7 +68,12 @@ impl ActiveSpeechGeneration {
             sample_count: 0,
             spoken_segment_count: 0,
             cut_short_segment_count: 0,
+            slot,
         }
+    }
+
+    pub(crate) fn uses_coresident_helper(&self) -> bool {
+        self.slot.is_coresident()
     }
 
     pub(crate) fn elapsed_millis(&self) -> u64 {
@@ -106,31 +137,62 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         WriteTransport: AsyncWrite + Unpin,
     {
         let request_id = speech_command.request_id;
-        let start_result = match speech_command.validated_request() {
-            Err(validation_failure) => Err(validation_failure),
-            Ok(speech_request) => match self.loaded_speech_engine() {
-                Some(speech_engine) => speech_engine.start_speech(speech_request),
-                None => Err(SpeechFailure::fatal_execution(
-                    "the loaded model does not speak",
-                )),
-            },
-        };
+        let coresident_model = speech_command.coresident_model.as_ref();
+        if coresident_model.is_some() && !self.has_autoregressive_primary_runtime() {
+            self.emit_speech_failure_and_finalization(
+                request_id,
+                SpeechFailure::invalid_request(
+                    "co-resident speech requires an active autoregressive primary model",
+                ),
+                0,
+                AudioSlot::Coresident,
+                event_writer,
+            )
+            .await?;
+            return Ok(None);
+        }
+        let slot = AudioSlot::from_coresident(coresident_model.is_some());
+        let start_result = self
+            .begin_speech_request(&speech_command, coresident_model)
+            .await;
         match start_result {
             Ok(started_speech) => Ok(Some(ActiveSpeechGeneration::new(
                 request_id,
                 speech_command.seed,
                 started_speech,
+                slot,
             ))),
             Err(start_failure) => {
                 self.emit_speech_failure_and_finalization(
                     request_id,
                     start_failure,
                     0,
+                    slot,
                     event_writer,
                 )
                 .await?;
                 Ok(None)
             }
+        }
+    }
+
+    async fn begin_speech_request(
+        &mut self,
+        speech_command: &SpeechCommand,
+        coresident_model: Option<&ipc_protocol::WorkerCoresidentModel>,
+    ) -> Result<StartedSpeech, SpeechFailure> {
+        let speech_request = speech_command.validated_request()?;
+        if let Some(coresident_model) = coresident_model {
+            let speech_engine = self
+                .ensure_coresident_speech_engine(&speech_command.model, coresident_model)
+                .await?;
+            return speech_engine.start_speech(speech_request);
+        }
+        match self.primary_speech_engine() {
+            Some(speech_engine) => speech_engine.start_speech(speech_request),
+            None => Err(SpeechFailure::fatal_execution(
+                "the loaded model does not speak",
+            )),
         }
     }
 
@@ -143,7 +205,8 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     where
         WriteTransport: AsyncWrite + Unpin,
     {
-        let speech_step = match self.loaded_speech_engine() {
+        let speech_slot = active_speech.slot;
+        let speech_step = match self.speech_engine_for_slot(speech_slot) {
             Some(speech_engine) => speech_engine.advance_speech(),
             None => Err(SpeechFailure::fatal_execution(
                 "the loaded speech engine was removed while it was speaking",
@@ -166,7 +229,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                     total_segments: saturating_u32(total_segments),
                     was_cut_short,
                     elapsed_millis: active_speech.elapsed_millis(),
-                    mlx_memory_snapshot: self.speech_memory_snapshot(),
+                    mlx_memory_snapshot: self.speech_memory_snapshot(speech_slot),
                 };
                 event_writer.send_event(&segment_event).await?;
                 Ok(Some(active_speech))
@@ -180,6 +243,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                     active_speech.request_id,
                     segment_failure,
                     active_speech.elapsed_millis(),
+                    speech_slot,
                     event_writer,
                 )
                 .await?;
@@ -205,6 +269,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         self.emit_speech_finalization(
             active_speech.request_id,
             active_speech.elapsed_millis(),
+            active_speech.slot,
             event_writer,
         )
         .await
@@ -219,13 +284,15 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     where
         WriteTransport: AsyncWrite + Unpin,
     {
-        if let Some(speech_engine) = self.loaded_speech_engine() {
+        let speech_slot = active_speech.slot;
+        if let Some(speech_engine) = self.speech_engine_for_slot(speech_slot) {
             speech_engine.cancel_speech();
         }
         self.emit_speech_failure_and_finalization(
             active_speech.request_id,
             SpeechFailure::Cancelled,
             active_speech.elapsed_millis(),
+            speech_slot,
             event_writer,
         )
         .await
@@ -236,6 +303,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         request_id: RequestId,
         speech_failure: SpeechFailure,
         elapsed_millis: u64,
+        speech_slot: AudioSlot,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<(), WorkerRuntimeError>
     where
@@ -247,7 +315,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 reason: speech_failure,
             })
             .await?;
-        self.emit_speech_finalization(request_id, elapsed_millis, event_writer)
+        self.emit_speech_finalization(request_id, elapsed_millis, speech_slot, event_writer)
             .await
     }
 
@@ -255,6 +323,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         &mut self,
         request_id: RequestId,
         elapsed_millis: u64,
+        speech_slot: AudioSlot,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<(), WorkerRuntimeError>
     where
@@ -262,22 +331,34 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     {
         // The engine observed MLX after it returned the request's memory, so
         // the finalization publishes the state the next request starts from.
+        // Co-resident helpers drain their own observation without publishing it,
+        // preserving the resident chat model's memory ledger in Observatory.
         let post_cleanup_memory_telemetry = self
-            .loaded_speech_engine()
+            .speech_engine_for_slot(speech_slot)
             .and_then(|speech_engine| speech_engine.take_post_cleanup_memory_telemetry());
+        let mlx_memory_snapshot = match speech_slot {
+            AudioSlot::Coresident => None,
+            AudioSlot::Primary => finalized_memory_snapshot(post_cleanup_memory_telemetry),
+        };
         event_writer
             .send_event(&WorkerEvent::SpeechFinalized {
                 request_id,
                 elapsed_millis,
-                mlx_memory_snapshot: finalized_memory_snapshot(post_cleanup_memory_telemetry),
+                mlx_memory_snapshot,
             })
             .await?;
         Ok(())
     }
 
-    fn speech_memory_snapshot(&mut self) -> Option<ipc_protocol::WorkerMlxMemorySnapshot> {
+    fn speech_memory_snapshot(
+        &mut self,
+        speech_slot: AudioSlot,
+    ) -> Option<ipc_protocol::WorkerMlxMemorySnapshot> {
+        if speech_slot.is_coresident() {
+            return None;
+        }
         let mlx_memory_telemetry = self
-            .loaded_speech_engine()?
+            .primary_speech_engine()?
             .collect_mlx_memory_telemetry()?;
         Some(output::worker_memory_snapshot(
             MlxMemorySnapshotSource::SpeechSegment,
@@ -285,7 +366,17 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         ))
     }
 
-    fn loaded_speech_engine(&mut self) -> Option<&mut Engines::TextToSpeechEngine> {
+    fn speech_engine_for_slot(
+        &mut self,
+        speech_slot: AudioSlot,
+    ) -> Option<&mut Engines::TextToSpeechEngine> {
+        match speech_slot {
+            AudioSlot::Coresident => self.coresident_audio_helpers.speech_engine_mut(),
+            AudioSlot::Primary => self.primary_speech_engine(),
+        }
+    }
+
+    fn primary_speech_engine(&mut self) -> Option<&mut Engines::TextToSpeechEngine> {
         match self.loaded_runtime.as_mut() {
             Some(LoadedRuntime::Speech(speech_engine)) => Some(speech_engine),
             Some(LoadedRuntime::Autoregressive(_))

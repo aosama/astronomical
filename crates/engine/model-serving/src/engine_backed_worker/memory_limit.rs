@@ -57,33 +57,54 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 .await;
         }
         let Some(loaded_runtime) = self.loaded_runtime.as_mut() else {
-            return match self
-                .plan_factory_memory_limit_adoption(live_limit_plan, configuration_generation)
-            {
-                FactoryMemoryLimitOutcome::FactoryUnavailable => {
-                    self.emit_mlx_memory_limit_rejection(
-                        requested_mlx_memory_ceiling_bytes,
-                        "model factory is unavailable",
-                        event_writer,
-                    )
-                    .await
-                }
-                FactoryMemoryLimitOutcome::LimitAdopted(mlx_memory_limit_changed_event) => {
-                    event_writer
-                        .send_event(&mlx_memory_limit_changed_event)
-                        .await?;
-                    Ok(())
-                }
-            };
+            return self
+                .adopt_factory_only_mlx_memory_limit(
+                    requested_mlx_memory_ceiling_bytes,
+                    live_limit_plan,
+                    configuration_generation,
+                    event_writer,
+                )
+                .await;
         };
+        // Drop idle co-resident helpers when the ceiling is at or above the
+        // known floor so guaranteed below-floor rejections keep helpers warm,
+        // while still clearing on any accepted outcome below in case the
+        // recorded floor was stale from an earlier rejection.
+        if effective_requested_mlx_memory_ceiling_bytes >= self.minimum_mlx_memory_ceiling_bytes {
+            self.coresident_audio_helpers.clear();
+        }
         let memory_limit_adjustment = Self::adjust_loaded_runtime_mlx_memory_limit(
             loaded_runtime,
             effective_requested_mlx_memory_ceiling_bytes,
             self.minimum_mlx_memory_ceiling_bytes,
         )
         .await;
+        self.apply_loaded_runtime_memory_limit_outcome(
+            requested_mlx_memory_ceiling_bytes,
+            configuration_generation,
+            live_limit_plan,
+            memory_limit_adjustment,
+            event_writer,
+        )
+        .await
+    }
+
+    async fn apply_loaded_runtime_memory_limit_outcome<WriteTransport>(
+        &mut self,
+        requested_mlx_memory_ceiling_bytes: u64,
+        configuration_generation: String,
+        live_limit_plan: LiveMemoryLimitPlan,
+        memory_limit_adjustment: Result<MlxMemoryLimitAdjustment, InferenceEngineError>,
+        event_writer: &mut ProtocolWriter<WriteTransport>,
+    ) -> Result<(), WorkerRuntimeError>
+    where
+        WriteTransport: AsyncWrite + Unpin,
+    {
         match memory_limit_adjustment {
             Ok(mlx_memory_limit_adjustment) => {
+                // Ensure no co-resident helper survives with stale limits even
+                // if the primary accepted a move below a previously higher floor.
+                self.coresident_audio_helpers.clear();
                 let mlx_memory_limit_changed_event = self.adopt_runtime_memory_limit_adjustment(
                     mlx_memory_limit_adjustment,
                     configuration_generation,
@@ -118,6 +139,34 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                 .await
             }
             Err(engine_error) => Err(support::engine_generation_error(engine_error)),
+        }
+    }
+
+    async fn adopt_factory_only_mlx_memory_limit<WriteTransport>(
+        &mut self,
+        requested_mlx_memory_ceiling_bytes: u64,
+        live_limit_plan: LiveMemoryLimitPlan,
+        configuration_generation: String,
+        event_writer: &mut ProtocolWriter<WriteTransport>,
+    ) -> Result<(), WorkerRuntimeError>
+    where
+        WriteTransport: AsyncWrite + Unpin,
+    {
+        match self.plan_factory_memory_limit_adoption(live_limit_plan, configuration_generation) {
+            FactoryMemoryLimitOutcome::FactoryUnavailable => {
+                self.emit_mlx_memory_limit_rejection(
+                    requested_mlx_memory_ceiling_bytes,
+                    "model factory is unavailable",
+                    event_writer,
+                )
+                .await
+            }
+            FactoryMemoryLimitOutcome::LimitAdopted(mlx_memory_limit_changed_event) => {
+                event_writer
+                    .send_event(&mlx_memory_limit_changed_event)
+                    .await?;
+                Ok(())
+            }
         }
     }
 
@@ -398,7 +447,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         }
     }
 
-    async fn emit_mlx_memory_limit_rejection<WriteTransport>(
+    pub(super) async fn emit_mlx_memory_limit_rejection<WriteTransport>(
         &self,
         requested_mlx_memory_ceiling_bytes: u64,
         reason: &str,

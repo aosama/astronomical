@@ -31,6 +31,8 @@ where
             has_request_run_since_settling: false,
             agx_residency_keep_alive:
                 super::agx_residency_keep_alive::AgxResidencyKeepAliveState::default(),
+            coresident_audio_helpers:
+                super::coresident_audio_helpers::CoresidentAudioHelpers::empty(),
         }
     }
 }
@@ -68,6 +70,8 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             has_request_run_since_settling: false,
             agx_residency_keep_alive:
                 super::agx_residency_keep_alive::AgxResidencyKeepAliveState::default(),
+            coresident_audio_helpers:
+                super::coresident_audio_helpers::CoresidentAudioHelpers::empty(),
         }
     }
 

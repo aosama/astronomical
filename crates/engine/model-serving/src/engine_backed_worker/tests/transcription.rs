@@ -182,6 +182,7 @@ fn sample_transcription_command(request_id: u64, prompt: Option<&str>) -> Worker
         audio_bytes: b"RIFF1234".to_vec(),
         language: Some("en".to_owned()),
         prompt: prompt.map(str::to_owned),
+        coresident_model: None,
     })
 }
 

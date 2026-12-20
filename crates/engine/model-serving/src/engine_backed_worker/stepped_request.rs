@@ -11,7 +11,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::EngineBackedWorker;
 use super::speech::ActiveSpeechGeneration;
-use super::support::{ActiveTimedRequest, ActiveWorkerRequest, WorkerRuntimeError};
+use super::support::{ActiveWorkerRequest, WorkerRuntimeError};
+use super::transcription::ActiveTranscriptionRequest;
 use super::worker_engines::WorkerEngines;
 use crate::model_generation_processor::ModelGenerationProcessor;
 
@@ -143,7 +144,12 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
         WriteTransport: AsyncWrite + Unpin,
     {
         match self
-            .poll_stepped_turn(active_speech.request_id, command_reader, event_writer)
+            .poll_stepped_turn(
+                active_speech.request_id,
+                active_speech.uses_coresident_helper(),
+                command_reader,
+                event_writer,
+            )
             .await?
         {
             SteppedTurnOutcome::Continue => Ok(Some(ActiveWorkerRequest::Speech(active_speech))),
@@ -163,7 +169,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     /// between chunks instead of blocking on long multi-minute recordings.
     async fn serve_active_transcription_request<ReadTransport, WriteTransport>(
         &mut self,
-        active_transcription: ActiveTimedRequest,
+        active_transcription: ActiveTranscriptionRequest,
         command_reader: &mut ProtocolReader<ReadTransport>,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<Option<ProcessorActiveRequest<Engines::Processor>>, WorkerRuntimeError>
@@ -173,7 +179,8 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     {
         match self
             .poll_stepped_turn(
-                active_transcription.request_id,
+                active_transcription.request_id(),
+                active_transcription.uses_coresident_helper(),
                 command_reader,
                 event_writer,
             )
@@ -197,6 +204,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
     pub(super) async fn poll_stepped_turn<ReadTransport, WriteTransport>(
         &mut self,
         active_request_id: RequestId,
+        is_coresident_helper: bool,
         command_reader: &mut ProtocolReader<ReadTransport>,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<SteppedTurnOutcome, WorkerRuntimeError>
@@ -212,6 +220,7 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
                         self.answer_command_during_request(
                             worker_command,
                             active_request_id,
+                            is_coresident_helper,
                             event_writer,
                         )
                         .await?
@@ -230,12 +239,13 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
 
     /// Answers a command that arrived while an image, speech, transcription, or
     /// training request runs: another request is refused as busy, a memory
-    /// limit is taken at once by the loaded engine, and a cancel for this
-    /// request is handed back to the caller.
+    /// limit is taken at once by the loaded engine (unless a co-resident helper
+    /// is actively stepping), and a cancel for this request is handed back.
     pub(crate) async fn answer_command_during_request<WriteTransport>(
         &mut self,
         worker_command: WorkerCommand,
         active_request_id: RequestId,
+        is_coresident_helper: bool,
         event_writer: &mut ProtocolWriter<WriteTransport>,
     ) -> Result<CommandDuringRequest, WorkerRuntimeError>
     where
@@ -256,13 +266,17 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             }
             // Taken between two steps of the request (issue #2681); the
             // engine refuses a ceiling below what the request holds.
+            // While a co-resident audio helper is actively stepping beside an
+            // autoregressive chat model, refuse live ceiling moves so the
+            // active helper is never dropped mid-request.
             WorkerCommand::UpdateMlxMemoryLimit {
                 effective_mlx_memory_ceiling_bytes,
                 configuration_generation,
             } => {
-                self.update_mlx_memory_limit(
+                self.answer_memory_limit_during_request(
                     effective_mlx_memory_ceiling_bytes,
                     configuration_generation,
+                    is_coresident_helper,
                     event_writer,
                 )
                 .await?;
@@ -273,6 +287,33 @@ impl<Engines: WorkerEngines> EngineBackedWorker<Engines> {
             }
         }
         Ok(CommandDuringRequest::Continue)
+    }
+
+    async fn answer_memory_limit_during_request<WriteTransport>(
+        &mut self,
+        effective_mlx_memory_ceiling_bytes: u64,
+        configuration_generation: String,
+        is_coresident_helper: bool,
+        event_writer: &mut ProtocolWriter<WriteTransport>,
+    ) -> Result<(), WorkerRuntimeError>
+    where
+        WriteTransport: AsyncWrite + Unpin,
+    {
+        if is_coresident_helper {
+            return self
+                .emit_mlx_memory_limit_rejection(
+                    effective_mlx_memory_ceiling_bytes,
+                    "the limit can't change while a co-resident audio request is running; try again when it ends",
+                    event_writer,
+                )
+                .await;
+        }
+        self.update_mlx_memory_limit(
+            effective_mlx_memory_ceiling_bytes,
+            configuration_generation,
+            event_writer,
+        )
+        .await
     }
 
     /// Refuses an image, embeddings, decisions, speech, or transcription

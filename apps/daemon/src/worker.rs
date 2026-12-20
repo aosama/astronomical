@@ -13,6 +13,7 @@ pub(crate) mod process;
 pub(crate) mod astro_ssd_prompt_cache_clear;
 mod chat_event_handler;
 pub(crate) mod control_error;
+mod coresident_audio_admission;
 pub(crate) mod decisions_event;
 pub(crate) mod decisions_request;
 pub(crate) mod embeddings_event;
@@ -118,6 +119,8 @@ pub(crate) async fn run_worker(
             idle_clock_last_activity_millis,
             Instant::now(),
         ),
+        coresident_audio_tracker:
+            coresident_audio_admission::CoresidentAudioAdmissionTracker::default(),
     };
     let mut idle_control_interval = interval(Duration::from_secs(1));
     idle_control_interval.set_missed_tick_behavior(MissedTickBehavior::Skip);

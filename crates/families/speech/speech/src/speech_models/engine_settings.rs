@@ -18,14 +18,16 @@ pub struct SpeechEngineSettings {
 }
 
 impl SpeechEngineSettings {
-    /// The engine's own MLX runtime under the granted limits.
+    /// Initializes the speech MLX runtime, adopting the active process limits
+    /// when loaded co-resident beside an active chat model or installing the
+    /// granted limits when standalone.
     pub fn initialize_runtime(&self) -> Result<MlxRuntime, SpeechFailure> {
         let memory_limits = MlxMemoryLimits::new(
             self.effective_mlx_memory_ceiling_bytes,
             self.mlx_buffer_cache_limit_bytes,
         )
         .map_err(|limits_error| SpeechFailure::fatal_execution(limits_error.to_string()))?;
-        MlxRuntime::initialize(memory_limits)
+        MlxRuntime::initialize_or_adopt_active_limits(memory_limits)
             .map_err(|runtime_error| SpeechFailure::fatal_execution(runtime_error.to_string()))
     }
 
@@ -56,9 +58,13 @@ impl SpeechEngineSettings {
         })
     }
 
-    pub fn memory_account(&self, resident_weight_bytes: u64) -> SpeechMemoryAccount {
+    pub fn memory_account(
+        &self,
+        runtime: &MlxRuntime,
+        resident_weight_bytes: u64,
+    ) -> SpeechMemoryAccount {
         SpeechMemoryAccount::new(
-            self.effective_mlx_memory_ceiling_bytes as u64,
+            runtime.memory_limits().active_memory_limit_bytes() as u64,
             resident_weight_bytes,
         )
     }

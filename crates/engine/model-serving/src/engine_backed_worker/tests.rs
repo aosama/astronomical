@@ -1,5 +1,7 @@
 mod admission;
 mod chat;
+mod coresident_audio_helpers;
+mod coresident_audio_helpers_support;
 mod daemon_side;
 mod decision_training;
 mod decisions;

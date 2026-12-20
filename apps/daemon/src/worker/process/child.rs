@@ -1,6 +1,7 @@
 use std::{
     path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -65,6 +66,12 @@ impl WorkerTerminationOutcome {
 const WORKER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 const WORKER_COMMAND_WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 
+static NEXT_CORESIDENT_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+fn allocate_coresident_epoch() -> u64 {
+    NEXT_CORESIDENT_EPOCH.fetch_add(1, Ordering::Relaxed)
+}
+
 /// One local inference child process and its bounded stdio connection.
 pub struct WorkerProcess {
     command_writer: Option<ProtocolWriter<ChildStdin>>,
@@ -78,6 +85,7 @@ pub struct WorkerProcess {
     worker_stderr_tail: WorkerStderrTail,
     worker_started_at: Instant,
     worker_process: Child,
+    coresident_epoch: u64,
 }
 
 impl WorkerProcess {
@@ -196,6 +204,7 @@ impl WorkerProcess {
             worker_stderr_tail,
             worker_started_at,
             worker_process,
+            coresident_epoch: allocate_coresident_epoch(),
         };
         if let Some(worker_startup_configuration) = worker_startup_configuration {
             launched_worker
@@ -350,12 +359,20 @@ impl WorkerProcess {
             .await
     }
 
+    /// Returns the monotonic epoch that invalidates daemon-tracked
+    /// co-resident audio helper state across worker launches, swaps, and
+    /// live memory-limit updates.
+    pub(crate) fn coresident_epoch(&self) -> u64 {
+        self.coresident_epoch
+    }
+
     /// Requests one live MLX memory-ceiling update from an idle worker.
     pub async fn update_mlx_memory_limit(
         &mut self,
         effective_mlx_memory_ceiling_bytes: u64,
         configuration_generation: String,
     ) -> Result<(), WorkerControlError> {
+        self.coresident_epoch = allocate_coresident_epoch();
         self.send_command_with_timeout(&WorkerCommand::UpdateMlxMemoryLimit {
             effective_mlx_memory_ceiling_bytes,
             configuration_generation,
@@ -379,6 +396,7 @@ impl WorkerProcess {
         model_directory: String,
         model_configuration: ipc_protocol::WorkerModelConfiguration,
     ) -> Result<(), WorkerControlError> {
+        self.coresident_epoch = allocate_coresident_epoch();
         self.send_command_with_timeout(&WorkerCommand::SwapModel {
             model_directory,
             model_configuration,

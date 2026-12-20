@@ -138,7 +138,7 @@ impl TranscriptionEngine for WhisperTranscriptionEngine {
             self.mlx_buffer_cache_limit_bytes,
         )
         .map_err(|error| TranscriptionFailure::fatal_execution(error.to_string()))?;
-        let runtime = MlxRuntime::initialize(memory_limits)
+        let runtime = MlxRuntime::initialize_or_adopt_active_limits(memory_limits)
             .map_err(|error| TranscriptionFailure::fatal_execution(error.to_string()))?;
         let config = WhisperConfiguration::load_from_directory(&self.model_directory)
             .map_err(map_model_error)?;
@@ -161,7 +161,7 @@ impl TranscriptionEngine for WhisperTranscriptionEngine {
         })?;
         let resident_bytes = float32_resident_weight_bytes(&weights_path);
         let memory_account = SpeechMemoryAccount::new(
-            self.effective_mlx_memory_ceiling_bytes as u64,
+            runtime.memory_limits().active_memory_limit_bytes() as u64,
             resident_bytes,
         );
         let is_multilingual = config.is_multilingual;

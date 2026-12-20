@@ -192,6 +192,7 @@ fn speech_command(request_number: u64, text: &str) -> WorkerCommand {
         voice_name: None,
         speed: 1.0,
         seed: 42,
+        coresident_model: None,
     })
 }
 

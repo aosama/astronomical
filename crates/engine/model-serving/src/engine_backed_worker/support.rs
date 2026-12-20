@@ -174,7 +174,7 @@ pub(crate) enum ActiveWorkerRequest<RequestOutput> {
     Autoregressive(Box<ActiveEngineGeneration<RequestOutput>>),
     Image(ActiveImageGeneration),
     Speech(super::speech::ActiveSpeechGeneration),
-    Transcription(ActiveTimedRequest),
+    Transcription(super::transcription::ActiveTranscriptionRequest),
     DecisionTraining(ActiveTimedRequest),
 }
 

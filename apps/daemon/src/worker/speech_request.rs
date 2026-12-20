@@ -16,7 +16,11 @@ use ipc_protocol::{RequestId, SpeechCommand};
 use speech_contract::SLOWEST_SPEED;
 
 use crate::serving::speech_executor::{SpeechExecutionError, SpeechOutput};
+use crate::worker::coresident_audio_admission::{
+    CoresidentAudioModality, try_select_coresident_audio_model,
+};
 use crate::worker::loop_types::{ActiveSpeechGeneration, ActiveWorkerRequest, WorkerLoopRuntime};
+use crate::worker::request_admission::RequestAdmissionContext;
 use crate::worker::request_kind_admission::{AdmittedRequest, RequestKind};
 use crate::{
     SpeechTimeouts, WorkerActivity, WorkerControlError, WorkerHealthSnapshot, WorkerProcess,
@@ -36,6 +40,8 @@ impl RequestKind for SpeechRequestKind {
     type RequestBounds = SpeechBounds;
     const COMMAND_NAME: &'static str = "GenerateSpeech";
     const STARTED_ACTIVITY: WorkerActivity = WorkerActivity::Speaking;
+    const CORESIDENT_MODALITY: Option<CoresidentAudioModality> =
+        Some(CoresidentAudioModality::Speech);
 
     fn requested_model(speech_command: &SpeechCommand) -> &str {
         &speech_command.model
@@ -50,6 +56,18 @@ impl RequestKind for SpeechRequestKind {
             speech_timeouts: runtime.speech_timeouts,
             maximum_audio_bytes: maximum_audio_bytes_for(speech_command.speed),
         }
+    }
+
+    fn try_admit_coresident(
+        speech_command: &mut SpeechCommand,
+        admission_context: &mut RequestAdmissionContext<'_>,
+    ) -> bool {
+        speech_command.coresident_model = try_select_coresident_audio_model(
+            &speech_command.model,
+            CoresidentAudioModality::Speech,
+            admission_context,
+        );
+        speech_command.coresident_model.is_some()
     }
 
     fn resident_model_accepts(

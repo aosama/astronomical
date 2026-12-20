@@ -256,8 +256,22 @@ pub(super) fn configure_runtime_memory_limits(
     )
 }
 
+/// Adopts the process's active limits when another runtime is already live
+/// (for lightweight co-resident audio helpers beside a chat model), or installs
+/// `fallback_memory_limits` when this runtime is the first live one.
+pub(super) fn configure_or_adopt_active_runtime_memory_limits(
+    fallback_memory_limits: MlxMemoryLimits,
+) -> Result<MlxMemoryLimits, MlxRuntimeError> {
+    admit_or_adopt_active_runtime_memory_limits(
+        &PROCESS_MEMORY_POLICY,
+        fallback_memory_limits,
+        apply_native_memory_limits,
+    )
+}
+
 /// Releases one live runtime's hold on the process policy. Paired with every
-/// successful [`configure_runtime_memory_limits`], including when the
+/// successful [`configure_runtime_memory_limits`] or
+/// [`configure_or_adopt_active_runtime_memory_limits`], including when the
 /// runtime's construction fails after the limits were admitted.
 pub(super) fn release_runtime_memory_limits() {
     release_runtime_from(&PROCESS_MEMORY_POLICY);
@@ -288,6 +302,27 @@ pub(super) fn admit_runtime_memory_limits(
     }
     process_policy.live_runtime_count += 1;
     Ok(())
+}
+
+/// Adopts whichever limits an already-live primary runtime installed so a
+/// co-resident helper never overwrites or conflicts with a live chat
+/// model's active ceiling or `mlx_buffer_cache` bound.
+pub(super) fn admit_or_adopt_active_runtime_memory_limits(
+    process_policy: &Mutex<ProcessMemoryPolicy>,
+    fallback_memory_limits: MlxMemoryLimits,
+    apply_native_limits: fn(MlxMemoryLimits) -> Result<(), MlxRuntimeError>,
+) -> Result<MlxMemoryLimits, MlxRuntimeError> {
+    let mut process_policy = error_classification::lock_unpoisoned(process_policy);
+    let effective_limits = match process_policy.installed_limits {
+        Some(existing_limits) if process_policy.live_runtime_count > 0 => existing_limits,
+        _ => {
+            apply_native_limits(fallback_memory_limits)?;
+            process_policy.installed_limits = Some(fallback_memory_limits);
+            fallback_memory_limits
+        }
+    };
+    process_policy.live_runtime_count += 1;
+    Ok(effective_limits)
 }
 
 /// The release rule behind [`release_runtime_memory_limits`]; saturates so a

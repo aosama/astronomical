@@ -44,6 +44,9 @@ pub(in crate::worker) async fn react_to_worker_event_outcome(
 ) {
     match worker_event_outcome {
         Ok(Some(worker_event)) => {
+            runtime
+                .coresident_audio_tracker
+                .note_worker_event(&worker_event);
             if let Err(event_handling_error) = handle_worker_event(
                 worker_event,
                 &runtime.health_snapshot,
