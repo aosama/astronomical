@@ -6,7 +6,8 @@ public enum VoiceActivityEvent: Equatable, Sendable {
   case levelChanged(Float)
   /// Sustained human speech onset confirmed; capture is now buffering an utterance.
   case speechStarted
-  /// Confirmed speech onset arrived while the assistant was speaking; callers should
+  /// Confirmed speech onset arrived while an assistant turn was active
+  /// (transcribing, reasoning/thinking, or speaking TTS); callers should
   /// immediately abort active TTS and LLM output while keeping the new utterance live.
   case bargeInDetected
   /// Complete utterance meeting minimum spoken duration and RMS thresholds.
@@ -32,21 +33,25 @@ public struct VoiceActivityConfiguration: Equatable, Sendable {
   public let bargeInMinimumSpeechRms: Float
   public let bargeInNoiseFloorMultiplier: Float
 
+  /// Defaults pair a 300 ms pre-roll with a 150 ms / `0.0095` RMS (~-40.4 dBFS)
+  /// onset floor so soft single-word greetings like `"hello"` (~160–220 ms voiced
+  /// vowel energy after an unvoiced aspirate under `AUVoiceIO` with AGC off) are
+  /// captured reliably while `< 100 ms` clicks and steady fan hum are rejected.
   public init(
     sampleRate: Int = Int(AudioPCMPackaging.targetSampleRate),
     subFrameSamples: Int = 320,
     preRollSamples: Int = 4_800,
-    normalOnsetConfirmationSamples: Int = 3_200,
+    normalOnsetConfirmationSamples: Int = 2_400,
     bargeInOnsetConfirmationSamples: Int = 4_000,
     postSpeechTailGuardSamples: Int = 5_600,
     trailingSilenceCommitSamples: Int = 11_200,
     maximumUtteranceSamples: Int = 960_000,
-    initialNoiseFloorRms: Float = 0.008,
+    initialNoiseFloorRms: Float = 0.0025,
     minimumNoiseFloorRms: Float = 0.0005,
     maximumNoiseFloorRms: Float = 0.035,
-    normalMinimumSpeechRms: Float = 0.022,
+    normalMinimumSpeechRms: Float = 0.0095,
     normalNoiseFloorMultiplier: Float = 3.0,
-    bargeInMinimumSpeechRms: Float = 0.042,
+    bargeInMinimumSpeechRms: Float = 0.035,
     bargeInNoiseFloorMultiplier: Float = 4.5
   ) {
     self.sampleRate = max(1, sampleRate)
@@ -100,14 +105,14 @@ private struct PreRollRingBuffer: Sendable {
   mutating func drainOrdered() -> [Float] {
     guard storedCount > 0 else { return [] }
     let capacity = ringSamples.count
-    let ordered: [Float]
+    let orderedSamples: [Float]
     if storedCount < capacity {
-      ordered = Array(ringSamples[0..<storedCount])
+      orderedSamples = Array(ringSamples[0..<storedCount])
     } else {
-      ordered = Array(ringSamples[writeCursor..<capacity]) + Array(ringSamples[0..<writeCursor])
+      orderedSamples = Array(ringSamples[writeCursor..<capacity]) + Array(ringSamples[0..<writeCursor])
     }
     clear()
-    return ordered
+    return orderedSamples
   }
 
   mutating func clear() {
@@ -118,7 +123,8 @@ private struct PreRollRingBuffer: Sendable {
 
 /// Pure, deterministic 16 kHz mono Voice Activity Detector with adaptive noise
 /// floor tracking, 300 ms pre-roll lookback, hysteresis continuation, trailing
-/// silence commit, and elevated barge-in confirmation while assistant audio plays.
+/// silence commit, and elevated barge-in confirmation across active assistant
+/// turn phases (transcribing, reasoning, and TTS playback).
 public struct VoiceActivityDetector: Sendable {
   private static let levelNormalizationCeilingRms: Float = 0.12
   private static let noiseFloorRetentionWeight: Float = 0.97
@@ -138,6 +144,10 @@ public struct VoiceActivityDetector: Sendable {
   private var trailingSilenceSamples = 0
   private var postSpeechTailRemainingSamples = 0
 
+  /// Defaults pair a 300 ms pre-roll with a 150 ms / `0.0095` RMS (~-40.4 dBFS)
+  /// onset floor so soft single-word greetings like `"hello"` (~160–220 ms voiced
+  /// vowel energy after an unvoiced aspirate under `AUVoiceIO` with AGC off) are
+  /// captured reliably while `< 100 ms` clicks and steady fan hum are rejected.
   public init(configuration: VoiceActivityConfiguration = VoiceActivityConfiguration()) {
     self.configuration = configuration
     self.noiseFloorRms = Self.clamp(
@@ -159,9 +169,9 @@ public struct VoiceActivityDetector: Sendable {
   }
 
   /// Switches between normal listening and elevated barge-in confirmation
-  /// thresholds while assistant TTS playback is audible, arming a brief
-  /// post-playback acoustic decay guard when TTS finishes so room reverb from
-  /// the last spoken syllable cannot re-trigger a self-echo turn.
+  /// thresholds across active assistant turn phases (transcribing, reasoning,
+  /// and audible TTS playback), arming a brief post-turn acoustic decay guard
+  /// when returning to idle listening so room reverb cannot re-trigger self-echo.
   public mutating func setAssistantSpeaking(_ isSpeaking: Bool) {
     guard isAssistantSpeaking != isSpeaking else { return }
     let wasSpeaking = isAssistantSpeaking
@@ -203,7 +213,7 @@ public struct VoiceActivityDetector: Sendable {
       if subFrameRms > peakSubFrameRms {
         peakSubFrameRms = subFrameRms
       }
-      processSubFrame(subFrame, rms: subFrameRms, events: &emittedEvents)
+      processSubFrame(subFrame, subFrameRms: subFrameRms, events: &emittedEvents)
       sliceStart = sliceEnd
     }
 
@@ -214,19 +224,19 @@ public struct VoiceActivityDetector: Sendable {
 
   private mutating func processSubFrame(
     _ subFrame: ArraySlice<Float>,
-    rms: Float,
+    subFrameRms: Float,
     events: inout [VoiceActivityEvent]
   ) {
     if isCapturingUtterance {
-      ingestActiveUtteranceSubFrame(subFrame, rms: rms, events: &events)
+      ingestActiveUtteranceSubFrame(subFrame, subFrameRms: subFrameRms, events: &events)
     } else {
-      ingestIdleSubFrame(subFrame, rms: rms, events: &events)
+      ingestIdleSubFrame(subFrame, subFrameRms: subFrameRms, events: &events)
     }
   }
 
   private mutating func ingestIdleSubFrame(
     _ subFrame: ArraySlice<Float>,
-    rms: Float,
+    subFrameRms: Float,
     events: inout [VoiceActivityEvent]
   ) {
     let isInPostSpeechTail = !isAssistantSpeaking && postSpeechTailRemainingSamples > 0
@@ -236,12 +246,12 @@ public struct VoiceActivityDetector: Sendable {
     preRollBuffer.append(subFrame)
     let shouldUseElevatedThreshold = isAssistantSpeaking || isInPostSpeechTail
     let onsetThreshold = activeOnsetThresholdRms(isElevated: shouldUseElevatedThreshold)
-    if rms >= onsetThreshold {
+    if subFrameRms >= onsetThreshold {
       pendingOnsetSamples += subFrame.count
-      let requiredOnset = shouldUseElevatedThreshold
+      let requiredOnsetSamples = shouldUseElevatedThreshold
         ? configuration.bargeInOnsetConfirmationSamples
         : configuration.normalOnsetConfirmationSamples
-      if pendingOnsetSamples >= requiredOnset {
+      if pendingOnsetSamples >= requiredOnsetSamples {
         beginCapturingUtterance(events: &events)
         return
       }
@@ -252,11 +262,11 @@ public struct VoiceActivityDetector: Sendable {
       }
     } else {
       pendingOnsetSamples = 0
-      // Freeze ambient noise-floor adaptation while assistant TTS plays (and
-      // across the room-reverb decay tail right after TTS ends) so residual
+      // Freeze ambient noise-floor adaptation while an assistant turn is active
+      // (and across the room-reverb decay tail right after TTS ends) so residual
       // post-AEC speaker bleed never inflates the onset threshold.
       if !shouldUseElevatedThreshold {
-        updateNoiseFloor(withQuietFrameRms: rms)
+        updateNoiseFloor(withQuietFrameRms: subFrameRms)
       }
     }
   }
@@ -276,14 +286,14 @@ public struct VoiceActivityDetector: Sendable {
 
   private mutating func ingestActiveUtteranceSubFrame(
     _ subFrame: ArraySlice<Float>,
-    rms: Float,
+    subFrameRms: Float,
     events: inout [VoiceActivityEvent]
   ) {
     utteranceSamples.append(contentsOf: subFrame)
     let continuationThreshold = max(
       configuration.normalMinimumSpeechRms * Self.continuationThresholdRatio,
       noiseFloorRms * Self.continuationNoiseMultiplier)
-    if rms >= continuationThreshold {
+    if subFrameRms >= continuationThreshold {
       trailingSilenceSamples = 0
     } else {
       trailingSilenceSamples += subFrame.count

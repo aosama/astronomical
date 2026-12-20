@@ -34,8 +34,8 @@ interface FakeAudioController {
 
 function makeFakeAudioContext(autoFinish = false): FakeAudioController {
   const startedSources: SpeechAudioSource[] = [];
-  let stopped = 0;
-  let resumed = 0;
+  let stoppedSourceCount = 0;
+  let resumeCallCount = 0;
   let state = "suspended";
 
   const context: SpeechAudioContext = {
@@ -45,7 +45,7 @@ function makeFakeAudioContext(autoFinish = false): FakeAudioController {
     },
     destination: {},
     async resume() {
-      resumed += 1;
+      resumeCallCount += 1;
       state = "running";
     },
     async suspend() {
@@ -70,7 +70,7 @@ function makeFakeAudioContext(autoFinish = false): FakeAudioController {
           }
         },
         stop() {
-          stopped += 1;
+          stoppedSourceCount += 1;
         },
       };
       return source;
@@ -80,8 +80,8 @@ function makeFakeAudioContext(autoFinish = false): FakeAudioController {
   return {
     context,
     startedSources,
-    stoppedCount: () => stopped,
-    resumeCount: () => resumed,
+    stoppedCount: () => stoppedSourceCount,
+    resumeCount: () => resumeCallCount,
     finishAllPlaying: () => {
       for (const source of [...startedSources]) {
         const callback = source.onended;
@@ -318,6 +318,11 @@ test("should_run_full_voice_loop_from_utterance_through_stt_llm_with_voice_guida
   await waitFor(() => fixture.sentTurns.length === 1, "voice turn sent");
   assert.equal(fixture.controller.currentPhase, "thinking");
   assert.equal(fixture.statusBadge.textContent, "Thinking…");
+  assert.equal(
+    fixture.speakingCalls.at(-1),
+    true,
+    "barge-in threshold protects active Thinking phase while reasoning models think",
+  );
   assert.equal(fixture.sentTurns[0]!.spokenText, "Tell me a quick fact.");
   assert.equal(fixture.sentTurns[0]!.callbacks.turnInstructions, VOICE_TURN_GUIDANCE);
 
@@ -435,6 +440,7 @@ test("should_ignore_empty_transcription_and_return_to_listening_without_sending_
   await waitFor(() => fixture.controller.currentPhase === "listening", "returned to listening");
   assert.equal(fixture.sentTurns.length, 0);
   assert.equal(fixture.noticeBar.hidden, true);
+  assert.deepEqual(fixture.speakingCalls, [true, false]);
   fixture.controller.dispose();
 });
 
@@ -530,11 +536,11 @@ test("should_keep_typed_send_turns_free_of_voice_turn_guidance", () => {
   assert.match(voiceInstructions, /live Voice Mode/);
 
   const hook = new VoiceTurnHookState();
-  const received: string[] = [];
+  const receivedTextDeltas: string[] = [];
   let settledCount = 0;
   hook.armForNextTurn({
     turnInstructions: VOICE_TURN_GUIDANCE,
-    onAssistantTextDelta: (delta) => received.push(delta),
+    onAssistantTextDelta: (delta) => receivedTextDeltas.push(delta),
     onTurnSettled: () => {
       settledCount += 1;
     },
@@ -547,6 +553,59 @@ test("should_keep_typed_send_turns_free_of_voice_turn_guidance", () => {
   const nextTyped = hook.activatePending();
   assert.equal(nextTyped, null);
   hook.forwardAssistantText("Typed turn text");
-  assert.deepEqual(received, ["Hello"]);
+  assert.deepEqual(receivedTextDeltas, ["Hello"]);
   assert.equal(settledCount, 1);
+});
+
+test("should_hold_barge_in_guard_without_false_dip_on_interrupting_utterance_and_revert_speaking_to_thinking_on_mid_stream_tts_error", async () => {
+  let callIndex = 0;
+  const fixture = makeVoiceFixture({
+    autoFinishAudio: false,
+    speechHandler: async () => {
+      callIndex += 1;
+      if (callIndex === 2) {
+        throw new Error("synthesis failed mid-stream");
+      }
+      return new ArrayBuffer(16);
+    },
+  });
+
+  fixture.triggerButton.click();
+  await waitFor(() => fixture.controller.currentPhase === "listening", "listening");
+
+  fixture.emitVoiceEvent({
+    type: "utterance",
+    audioBase64: btoa("RIFF"),
+    mimeType: "audio/wav",
+    durationMilliseconds: 600,
+  });
+  await waitFor(() => fixture.sentTurns.length === 1, "turn 1 sent");
+  fixture.sentTurns[0]!.callbacks.onAssistantTextDelta(
+    "Sentence one starts playback while the reasoning model is still generating. ",
+  );
+  await waitFor(() => fixture.controller.currentPhase === "speaking", "turn 1 speaking");
+
+  // Interrupting utterance during "speaking" must keep the host guard true without a false -> true dip.
+  fixture.emitVoiceEvent({
+    type: "utterance",
+    audioBase64: btoa("RIFF"),
+    mimeType: "audio/wav",
+    durationMilliseconds: 600,
+  });
+  await waitFor(() => fixture.sentTurns.length === 2, "turn 2 sent");
+  assert.deepEqual(fixture.speakingCalls, [true]);
+
+  // Turn 2 Sentence 1 fails TTS mid-stream (callIndex === 2) before onTurnSettled: phase stays "thinking" and guard stays armed.
+  fixture.sentTurns[1]!.callbacks.onAssistantTextDelta(
+    "Second turn sentence fails synthesis while LLM stream is still active. ",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.equal(fixture.controller.currentPhase, "thinking");
+  assert.deepEqual(fixture.speakingCalls, [true]);
+
+  // Turn settlement releases the barge-in guard cleanly back to [true, false].
+  fixture.sentTurns[1]!.callbacks.onTurnSettled(false);
+  assert.equal(fixture.controller.currentPhase, "listening");
+  assert.deepEqual(fixture.speakingCalls, [true, false]);
+  fixture.controller.dispose();
 });

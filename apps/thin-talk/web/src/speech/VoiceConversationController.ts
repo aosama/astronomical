@@ -61,9 +61,10 @@ export class VoiceConversationController {
   private isDisposed = false;
   private sessionGeneration = 0;
   private activeTurnID = 0;
-  private lastNotifiedAssistantSpeaking = false;
+  private isHostBargeInGuardArmed = false;
+  private isAssistantStreamInFlight = false;
   private trackedSessionID: string | null = null;
-  private transcriptionAbort: AbortController | null = null;
+  private activeTranscriptionAbort: AbortController | null = null;
 
   public constructor(dependencies: VoiceConversationControllerDependencies) {
     this.dependencies = dependencies;
@@ -131,14 +132,17 @@ export class VoiceConversationController {
     this.isDisposed = true;
     this.sessionGeneration += 1;
     this.activeTurnID += 1;
+    this.isAssistantStreamInFlight = false;
     this.cancelActiveTurnAudioAndTranscription(true);
     this.notices.dispose();
     this.unsubscribeVoiceEvents();
     this.removeKeyListener();
     if (this.phase !== "idle") {
       this.phase = "idle";
-      this.notifyHostAssistantSpeaking(false);
+      this.syncHostBargeInGuard();
       void this.dependencies.voiceSessionStop().catch(() => undefined);
+    } else {
+      this.syncHostBargeInGuard();
     }
     this.bar.dispose();
   }
@@ -168,6 +172,8 @@ export class VoiceConversationController {
     this.notices.cancelDownloadFollow();
     this.notices.clear();
     this.isMuted = false;
+    this.isHostBargeInGuardArmed = false;
+    this.isAssistantStreamInFlight = false;
     this.phase = "starting";
     this.render();
 
@@ -201,16 +207,16 @@ export class VoiceConversationController {
       this.phase === "thinking" || this.phase === "speaking" || this.phase === "transcribing";
     const stopGeneration = ++this.sessionGeneration;
     this.activeTurnID += 1;
+    this.isAssistantStreamInFlight = false;
     this.bar.restoreFocusIfInsideToolbar();
+    this.phase = "idle";
     this.cancelActiveTurnAudioAndTranscription(true);
     this.isMuted = false;
-    this.phase = "idle";
     this.render();
 
     if (hadActiveChatTurn) {
       void this.dependencies.stopChatStream().catch(() => undefined);
     }
-    this.notifyHostAssistantSpeaking(false);
     try {
       await this.dependencies.voiceSessionStop();
     } catch {
@@ -395,25 +401,27 @@ export class VoiceConversationController {
       return;
     }
     this.activeTurnID += 1;
-    this.cancelActiveTurnAudioAndTranscription();
-    this.notifyHostAssistantSpeaking(false);
-    void this.dependencies.stopChatStream().catch(() => undefined);
+    this.isAssistantStreamInFlight = false;
     this.phase = this.isMuted ? "muted" : "listening";
+    this.cancelActiveTurnAudioAndTranscription();
+    void this.dependencies.stopChatStream().catch(() => undefined);
     this.render();
   }
 
   private async runVoiceTurn(audioBase64: string, generation: number): Promise<void> {
     const turnID = ++this.activeTurnID;
     const interruptsRunningTurn = this.phase === "thinking" || this.phase === "speaking";
+    this.isAssistantStreamInFlight = false;
+    // Enter "transcribing" before interrupting prior audio so handleSpeakingChanged(false)
+    // never drops the host barge-in guard or clears native preRollBuffer mid-handoff.
+    this.phase = "transcribing";
     this.cancelActiveTurnAudioAndTranscription();
-    this.notifyHostAssistantSpeaking(false);
     if (interruptsRunningTurn) {
       // Stop any in-flight LLM stream immediately so an empty or failed
       // interrupting transcription never leaves a silent orphaned stream running.
       void this.dependencies.stopChatStream().catch(() => undefined);
     }
     this.notices.clear();
-    this.phase = "transcribing";
     this.render();
 
     const transcribedText = await this.transcribeUtterance(audioBase64, generation, turnID);
@@ -434,7 +442,7 @@ export class VoiceConversationController {
     turnID: number,
   ): Promise<string | null> {
     const abortController = new AbortController();
-    this.transcriptionAbort = abortController;
+    this.activeTranscriptionAbort = abortController;
     try {
       const rawTranscript = await this.dependencies.transcribeWavBase64(
         audioBase64,
@@ -462,8 +470,8 @@ export class VoiceConversationController {
       this.returnToIdleListening();
       return null;
     } finally {
-      if (this.transcriptionAbort === abortController) {
-        this.transcriptionAbort = null;
+      if (this.activeTranscriptionAbort === abortController) {
+        this.activeTranscriptionAbort = null;
       }
     }
   }
@@ -479,6 +487,7 @@ export class VoiceConversationController {
       return;
     }
     this.phase = "thinking";
+    this.isAssistantStreamInFlight = true;
     this.render();
     this.speaker.beginTurn();
 
@@ -494,6 +503,7 @@ export class VoiceConversationController {
       },
     });
     if (!accepted) {
+      this.isAssistantStreamInFlight = false;
       this.speaker.interrupt();
       this.returnToIdleListening();
     }
@@ -507,12 +517,13 @@ export class VoiceConversationController {
     if (this.isStaleTurn(generation, turnID)) {
       return;
     }
+    this.isAssistantStreamInFlight = false;
     if (!completedNormally) {
       this.speaker.interrupt();
       this.returnToIdleListening();
       return;
     }
-    void this.speaker.finishTurn().then(() => {
+    void this.speaker.finishTurn().finally(() => {
       if (!this.isStaleTurn(generation, turnID)) {
         this.returnToIdleListening();
       }
@@ -520,22 +531,31 @@ export class VoiceConversationController {
   }
 
   private handleSpeakingChanged(isSpeaking: boolean): void {
-    this.notifyHostAssistantSpeaking(isSpeaking);
-    if (!this.isActive) {
+    if (this.isDisposed || !this.isActive) {
       return;
     }
     if (isSpeaking && (this.phase === "thinking" || this.phase === "speaking")) {
       this.phase = "speaking";
       this.render();
+      return;
+    }
+    if (!isSpeaking && this.phase === "speaking" && this.isAssistantStreamInFlight) {
+      this.phase = "thinking";
+      this.render();
     }
   }
 
-  private notifyHostAssistantSpeaking(isSpeaking: boolean): void {
-    if (this.lastNotifiedAssistantSpeaking === isSpeaking) {
+  /** Drives the native VAD's elevated barge-in threshold from `this.phase`
+   * alone so Transcribing, Thinking, and Speaking are protected uniformly. */
+  private syncHostBargeInGuard(): void {
+    const shouldArmGuard =
+      !this.isDisposed &&
+      (this.phase === "transcribing" || this.phase === "thinking" || this.phase === "speaking");
+    if (this.isHostBargeInGuardArmed === shouldArmGuard) {
       return;
     }
-    this.lastNotifiedAssistantSpeaking = isSpeaking;
-    void this.dependencies.voiceSessionSetAssistantSpeaking(isSpeaking).catch(() => undefined);
+    this.isHostBargeInGuardArmed = shouldArmGuard;
+    void this.dependencies.voiceSessionSetAssistantSpeaking(shouldArmGuard).catch(() => undefined);
   }
 
   private handleSpeakerUnavailable(reason: "no_voice" | "failed", message: string): void {
@@ -555,8 +575,8 @@ export class VoiceConversationController {
   }
 
   private cancelActiveTurnAudioAndTranscription(shouldSuspendAudioContext = false): void {
-    this.transcriptionAbort?.abort();
-    this.transcriptionAbort = null;
+    this.activeTranscriptionAbort?.abort();
+    this.activeTranscriptionAbort = null;
     if (shouldSuspendAudioContext) {
       this.speaker.stopSession();
     } else {
@@ -574,7 +594,9 @@ export class VoiceConversationController {
   }
 
   private returnToIdleListening(): void {
+    this.isAssistantStreamInFlight = false;
     if (!this.isActive) {
+      this.syncHostBargeInGuard();
       return;
     }
     this.phase = this.isMuted ? "muted" : "listening";
@@ -582,6 +604,7 @@ export class VoiceConversationController {
   }
 
   private render(): void {
+    this.syncHostBargeInGuard();
     this.bar.render({
       phase: this.phase,
       isMuted: this.isMuted,
