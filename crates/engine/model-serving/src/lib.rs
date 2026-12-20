@@ -49,6 +49,7 @@ pub use ::model_primitives::*;
 // engines, Prism Hadamard, speculative decoding, expert paging, the kernel
 // capability probes and the astro_ssd_prompt_cache. Its public surface,
 // modules included, is re-exported whole.
+pub use ::bonsai_ane::{BonsaiAneLoadError, BonsaiAnePrewarmSummary, prewarm_bonsai_ane_bundle};
 pub use ::qwen35::*;
 
 // The chat construction contract lives here, above every family, so

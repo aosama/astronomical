@@ -9,6 +9,7 @@
 
 use std::time::Duration;
 
+use ipc_protocol::ModelLoadStage;
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard};
 use tokio::time::Instant;
 
@@ -18,10 +19,16 @@ use crate::application::ApplicationState;
 /// Longest a request waits for a transitioning worker before it is refused.
 ///
 /// A replacement closes the old worker and then loads the model under the
-/// worker's 60-second load timeout, after which the status leaves `Loading`
-/// or `Unloading` either way. The extra quarter covers closing the old worker,
-/// so a request that is refused here was refused because the load itself failed.
+/// worker's 60-second base load timeout, after which the status leaves
+/// `Loading` or `Unloading` either way. The extra quarter covers closing the
+/// old worker, so a request that is refused here was refused because the load
+/// itself failed.
 const WORKER_TRANSITION_WAIT_LIMIT: Duration = Duration::from_secs(75);
+
+/// Longest a request waits when the transitioning worker is actively compiling
+/// Core ML / Apple Neural Engine programs (5-minute worker ANE load cap plus
+/// 15 seconds for replacement shutdown).
+const NEURAL_ENGINE_COMPILE_WAIT_LIMIT: Duration = Duration::from_secs(315);
 
 /// How often a waiting request looks at the worker again.
 ///
@@ -33,11 +40,25 @@ const WORKER_TRANSITION_RECHECK_INTERVAL: Duration = Duration::from_millis(100);
 trait WorkerStatusSource {
     /// The worker's availability as the worker loop last published it.
     fn worker_status(&self) -> WorkerHealthStatus;
+
+    /// Whether the transitioning worker is currently compiling Neural Engine
+    /// programs and therefore permitted the extended compile wait limit.
+    fn is_compiling_neural_engine(&self) -> bool {
+        false
+    }
 }
 
 impl WorkerStatusSource for ApplicationState {
     fn worker_status(&self) -> WorkerHealthStatus {
         self.generation_executor.worker_health_snapshot().status
+    }
+
+    fn is_compiling_neural_engine(&self) -> bool {
+        self.generation_executor
+            .worker_health_snapshot()
+            .model_load_in_flight
+            .as_ref()
+            .is_some_and(|load| load.stage == Some(ModelLoadStage::CompilingNeuralEngine))
     }
 }
 
@@ -94,11 +115,20 @@ async fn lock_configuration_transition_once_worker_stops_transitioning<'transiti
     worker_status_source: &impl WorkerStatusSource,
     configuration_transition_lock: &'transition AsyncMutex<()>,
 ) -> AsyncMutexGuard<'transition, ()> {
-    let wait_deadline = Instant::now() + WORKER_TRANSITION_WAIT_LIMIT;
+    let wait_started_at = Instant::now();
+    let mut saw_neural_engine_compile = false;
     loop {
         let configuration_transition_guard = configuration_transition_lock.lock().await;
+        if worker_status_source.is_compiling_neural_engine() {
+            saw_neural_engine_compile = true;
+        }
+        let effective_wait_limit = if saw_neural_engine_compile {
+            NEURAL_ENGINE_COMPILE_WAIT_LIMIT
+        } else {
+            WORKER_TRANSITION_WAIT_LIMIT
+        };
         let is_worker_transitioning = worker_status_source.worker_status().is_transitioning();
-        if !is_worker_transitioning || Instant::now() >= wait_deadline {
+        if !is_worker_transitioning || wait_started_at.elapsed() >= effective_wait_limit {
             return configuration_transition_guard;
         }
         drop(configuration_transition_guard);

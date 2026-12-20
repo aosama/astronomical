@@ -459,3 +459,21 @@ Packaged with `cargo xtask package-bonsai-ane --context-slots 8192 --layers-per-
 | Reply decode (temp 0.7, end-to-end incl. sampling) | 32.7 tok/s (30.6 ms/tok); 33.8 tok/s read-alone | 45.0 tok/s (22.24 ms/tok) | +38% end-to-end |
 | Prompt-end logit cosine vs GPU | 0.999935 | 0.999985 | Closer to GPU |
 | Greedy top-1 agreement vs GPU | — | 33 / 33 (100%) | Exact match |
+
+### 4. Cold ANE specialization vs. chunk depth and Hadamard rotation
+
+Swept chunk depth (`2 × 12L`, `4 × 6L`, `6 × 4L`) and `reply_1` Hadamard rotation (`butterfly` vs. `--matmul-hadamard`) on full 24-layer + vision bundles (2.58–2.62 GB) with cold `coreml_model_cache`, measured by `should_benchmark_packaged_bonsai_ane_bundle_against_gpu`:
+
+| Packaging variant | Bundle size | Cold `load` (`reply_1` + head, parallel) | Cold `warmup` (`prompt_128` + `prompt_32`, serial) | Cold total | 5,004-tok prefill | Decode tok/s | GPU logit cosine / top-1 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `2 × 12L` butterfly (default) | 2.58 GB | 30.38 s | 54.77 s | 85.15 s | 1,860 tok/s | 44.7–45.0 tok/s | 0.999986 / 33/33 |
+| `4 × 6L` butterfly | 2.60 GB | 26.53 s | 53.14 s | 79.67 s | 1,816 tok/s | 43.7–44.6 tok/s | 0.999986 / 33/33 |
+| `6 × 4L` butterfly | 2.62 GB | 26.45 s | 52.68 s | 79.13 s | 1,837 tok/s | 43.3–43.6 tok/s | 0.999986 / 33/33 |
+| `2 × 12L` matmul Hadamard | 2.58 GB | 22.32 s | 53.08 s | 75.40 s | 1,826 tok/s | 36.5–36.8 tok/s | 0.999985 / 33/33 |
+| `4 × 6L` matmul Hadamard | 2.60 GB | 21.40 s | 51.45 s | 72.85 s | 1,784 tok/s | 36.4–36.9 tok/s | 0.999985 / 33/33 |
+
+Takeaways:
+
+- `ANECompilerService` specialization time scales near-linearly with total model layer volume rather than super-linearly with chunk depth: splitting into 4 or 6 chunks trims total cold compile by only 6–7% while adding chunk-dispatch overhead (`-1.5%` to `-3%` decode tok/s).
+- Replacing the `reply_1` Walsh–Hadamard butterfly with batched matmul saves ~8–9 s one-time cold compile (~11–14% total) at a permanent `-18.5%` decode penalty (`44.8` -> `36.6 tok/s`).
+- Keep `2 × 12L` butterfly as the shipping packaging default and eliminate user-facing cold-compile wait via automatic background pre-specialization after model download and macOS OS updates.

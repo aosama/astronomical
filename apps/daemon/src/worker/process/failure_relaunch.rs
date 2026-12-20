@@ -137,6 +137,7 @@ pub(in crate::worker) async fn relaunch_contained_worker(runtime: &mut WorkerLoo
         Ok(()) => {
             runtime.is_ready = true;
             runtime.model_load_deadline = None;
+            runtime.startup_model_load_budget = None;
             tracing::info!(
                 worker_process_id = ?runtime.worker_process.process_id(),
                 "replacement worker ready after failure containment"

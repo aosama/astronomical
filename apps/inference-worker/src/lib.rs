@@ -16,5 +16,6 @@
 
 #[doc(hidden)]
 pub mod model_family_factory;
+pub mod worker_arguments;
 pub mod worker_process_runtime;
 pub mod worker_startup;

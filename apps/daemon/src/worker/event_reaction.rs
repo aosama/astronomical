@@ -11,6 +11,7 @@ use tokio::time::Instant;
 use crate::worker::event_handler::handle_worker_event;
 use crate::worker::loop_types::{ActiveWorkerRequest, WorkerLoopRuntime};
 use crate::worker::process::containment::{cancel_active_generation, contain_worker_failure};
+use crate::worker::process::load_deadline::ModelLoadBudget;
 use crate::{ImageGenerationExecutionError, WorkerControlError};
 
 /// How the worker loop reacts to a worker-process event that failed to handle.
@@ -44,18 +45,12 @@ pub(in crate::worker) async fn react_to_worker_event_outcome(
 ) {
     match worker_event_outcome {
         Ok(Some(worker_event)) => {
+            extend_startup_model_load_deadline_if_applicable(runtime, &worker_event);
             runtime
                 .coresident_audio_tracker
                 .note_worker_event(&worker_event);
-            if let Err(event_handling_error) = handle_worker_event(
-                worker_event,
-                &runtime.health_snapshot,
-                &mut runtime.is_ready,
-                &mut runtime.model_load_deadline,
-                &mut runtime.active_generation,
-                &mut runtime.performance_log,
-                &mut runtime.completion_log,
-            ) {
+            let event_outcome = dispatch_worker_event_for_runtime(runtime, worker_event);
+            if let Err(event_handling_error) = event_outcome {
                 if worker_event_reaction_to_failure(&event_handling_error)
                     == WorkerEventReaction::CancelActiveGeneration
                 {
@@ -119,23 +114,76 @@ pub(in crate::worker) async fn cancel_active_request(runtime: &mut WorkerLoopRun
     .await;
 }
 
+/// Dispatches one worker event through `handle_worker_event` and drops the
+/// startup load budget once the worker becomes ready.
+fn dispatch_worker_event_for_runtime(
+    runtime: &mut WorkerLoopRuntime,
+    worker_event: ipc_protocol::WorkerEvent,
+) -> Result<(), WorkerControlError> {
+    handle_worker_event(
+        worker_event,
+        &runtime.health_snapshot,
+        &mut runtime.is_ready,
+        &mut runtime.model_load_deadline,
+        &mut runtime.active_generation,
+        &mut runtime.performance_log,
+        &mut runtime.completion_log,
+    )?;
+    if runtime.is_ready {
+        runtime.startup_model_load_budget = None;
+    }
+    Ok(())
+}
+
+/// Advances the startup model-load deadline when the initial worker reports
+/// genuine load progress (such as `CompilingNeuralEngine` or completed units).
+fn extend_startup_model_load_deadline_if_applicable(
+    runtime: &mut WorkerLoopRuntime,
+    worker_event: &ipc_protocol::WorkerEvent,
+) {
+    if runtime.is_ready {
+        return;
+    }
+    let ipc_protocol::WorkerEvent::ModelLoadInFlight {
+        model_load_in_flight,
+    } = worker_event
+    else {
+        return;
+    };
+    let observed_at = Instant::now();
+    let startup_budget = runtime
+        .startup_model_load_budget
+        .get_or_insert_with(|| ModelLoadBudget::start(observed_at, runtime.model_load_timeout));
+    startup_budget.observe_model_load_in_flight(observed_at, model_load_in_flight);
+    runtime.model_load_deadline = Some(startup_budget.next_deadline());
+}
+
 /// Contains a model-load timeout and resets the deadline for the next attempt.
 /// Mirrors the inlined `wait_for_deadline(model_load_deadline)` branch,
 /// including the reset-only-while-running rule.
 pub(in crate::worker) async fn fail_model_load_deadline(runtime: &mut WorkerLoopRuntime) {
+    let model_load_timeout_millis = runtime
+        .startup_model_load_budget
+        .map_or(runtime.model_load_timeout.as_millis(), |budget| {
+            budget.effective_timeout_millis()
+        });
     contain_worker_failure(
         &mut runtime.worker_process,
         &runtime.health_snapshot,
         &mut runtime.active_generation,
         WorkerControlError::ModelLoadTimeout {
-            model_load_timeout_millis: runtime.model_load_timeout.as_millis(),
+            model_load_timeout_millis,
         },
     )
     .await;
-    runtime.model_load_deadline = runtime
-        .worker_process
-        .process_id()
-        .map(|_| Instant::now() + runtime.model_load_timeout);
+    if runtime.worker_process.process_id().is_some() {
+        let next_budget = ModelLoadBudget::start(Instant::now(), runtime.model_load_timeout);
+        runtime.model_load_deadline = Some(next_budget.next_deadline());
+        runtime.startup_model_load_budget = Some(next_budget);
+    } else {
+        runtime.model_load_deadline = None;
+        runtime.startup_model_load_budget = None;
+    }
 }
 
 /// Sends `DeadlineExceeded` to the active image request's result channel, if

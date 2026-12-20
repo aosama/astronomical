@@ -16,6 +16,7 @@ use tokio::time::Instant;
 use crate::serving::decisions_executor::DecisionsResultSender;
 use crate::serving::speech_executor::SpeechResultSender;
 use crate::worker::process::failure_relaunch::ContainedFailureRelaunch;
+use crate::worker::process::load_deadline::ModelLoadBudget;
 use crate::{
     AstroSsdPromptCacheClearOutcome, ChatGenerationStreamEvent, CompletedToolCall,
     CompletionAttributionLog, DecisionsOutput, EmbeddingsExecutionError, EmbeddingsOutput,
@@ -35,6 +36,9 @@ pub(in crate::worker) struct WorkerLoopRuntime {
     pub health_snapshot: Arc<RwLock<WorkerHealthSnapshot>>,
     pub is_ready: bool,
     pub model_load_deadline: Option<Instant>,
+    /// Tracks progress-driven extensions of `model_load_deadline` while the
+    /// worker is still completing its initial startup load.
+    pub startup_model_load_budget: Option<ModelLoadBudget>,
     pub active_generation: Option<ActiveWorkerRequest>,
     pub performance_log: GenerationPerformanceLog,
     pub completion_log: CompletionAttributionLog,

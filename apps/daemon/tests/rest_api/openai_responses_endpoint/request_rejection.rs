@@ -120,28 +120,48 @@ async fn should_canonicalize_a_provider_prefixed_model_for_an_idle_worker() {
     assert_error_code(http_response, "server_capacity").await;
 }
 
-#[tokio::test]
-async fn should_return_context_length_exceeded_for_a_non_streaming_response() {
+async fn post_failed_non_streaming_response(
+    reason: ChatGenerationFailureReason,
+) -> (StatusCode, serde_json::Value) {
     let application = build_application(ScriptedChatExecutor::new(vec![
-        ChatGenerationStreamEvent::Failed {
-            reason: ChatGenerationFailureReason::ContextLengthExceeded {
-                actual_total_context_tokens: 262_145,
-                maximum_context_tokens: 262_144,
-            },
-        },
+        ChatGenerationStreamEvent::Failed { reason },
     ]));
-
     let http_response = post_response(application, false).await;
-
-    assert_eq!(http_response.status(), StatusCode::BAD_REQUEST);
+    let status = http_response.status();
     let response_body = to_bytes(http_response.into_body(), 16 * 1024)
         .await
-        .expect("the context error body should be readable");
+        .expect("the error body should be readable");
     let response_document: serde_json::Value =
-        serde_json::from_slice(&response_body).expect("the context error should be JSON");
+        serde_json::from_slice(&response_body).expect("the error body should be JSON");
+    (status, response_document)
+}
+
+#[tokio::test]
+async fn should_return_context_length_exceeded_for_a_non_streaming_response() {
+    let (status, response_document) =
+        post_failed_non_streaming_response(ChatGenerationFailureReason::ContextLengthExceeded {
+            actual_total_context_tokens: 262_145,
+            maximum_context_tokens: 262_144,
+        })
+        .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         response_document["error"]["code"],
         "context_length_exceeded"
     );
     assert_eq!(response_document["error"]["param"], "input");
+}
+
+#[tokio::test]
+async fn should_return_bad_request_for_a_worker_invalid_request_on_non_streaming_response() {
+    let (status, response_document) =
+        post_failed_non_streaming_response(ChatGenerationFailureReason::InvalidRequest {
+            reason: "failed to preprocess attached image: aspect ratio exceeds limit".to_owned(),
+        })
+        .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(response_document["error"]["type"], "invalid_request_error");
+    assert_eq!(response_document["error"]["code"], "chat_invalid_request");
 }

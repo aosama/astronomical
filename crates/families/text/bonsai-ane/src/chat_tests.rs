@@ -36,15 +36,7 @@ fn should_split_reasoning_and_visible_text_across_partial_tags() {
     }
     outputs.extend(reader.finish());
 
-    let mut reasoning = String::new();
-    let mut visible = String::new();
-    for output in outputs {
-        match output {
-            ChatGenerationOutput::Reasoning { text } => reasoning.push_str(&text),
-            ChatGenerationOutput::Text { text } => visible.push_str(&text),
-            ChatGenerationOutput::ToolCall { .. } => panic!("unexpected tool call"),
-        }
-    }
+    let (reasoning, visible) = crate::reply_reader::tests::collect_outputs(outputs);
     assert_eq!(reasoning, "plan step 1");
     assert_eq!(visible, "Final answer");
 }

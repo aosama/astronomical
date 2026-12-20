@@ -1,0 +1,491 @@
+//! Background upkeep loop that pre-specializes installed `bonsai_ane` bundles
+//! via the same `astronomical-inference-worker` binary after download
+//! publication, folder discovery, and macOS OS updates.
+
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::process::Stdio;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use thiserror::Error;
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
+use tokio::sync::{Notify, watch};
+
+use super::os_build::current_macos_build_version;
+use super::stamp_store::{
+    NeuralEnginePrewarmStamp, NeuralEnginePrewarmStampStore, canonical_path_key,
+    compute_manifest_sha256,
+};
+use crate::{
+    ChatGenerationExecutor, ResolvedRuntimeConfig, WorkerActivity, WorkerHandle,
+    WorkerHealthSnapshot,
+};
+
+/// Must stay identical to `PREWARM_NEURAL_ENGINE_FLAG` in
+/// `apps/inference-worker/src/worker_arguments.rs`.
+const PREWARM_NEURAL_ENGINE_FLAG: &str = "--prewarm-neural-engine";
+/// Generous ceiling for a cold full-bundle (decoder + vision) specialization
+/// on slower Apple Silicon Macs before a wedged helper is terminated.
+const PREWARM_SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(600);
+/// Wait interval before retrying a model that was actively loading or serving
+/// when the background pass inspected it.
+const ACTIVE_MODEL_DEFER_INTERVAL: Duration = Duration::from_secs(5);
+const MAX_CAPTURED_STDERR_BYTES: usize = 4_096;
+
+/// Live dependencies for the background Neural Engine pre-specialization loop.
+pub struct NeuralEnginePrewarmTarget {
+    pub reloadable_config: Arc<RwLock<ResolvedRuntimeConfig>>,
+    pub worker_handle: WorkerHandle,
+    pub state_directory: PathBuf,
+    pub wakeup_notify: Arc<Notify>,
+    pub shutdown_receiver: watch::Receiver<bool>,
+}
+
+#[derive(Debug, Error)]
+pub(super) enum NeuralEnginePrewarmError {
+    #[error("background Neural Engine prewarm cancelled by daemon shutdown")]
+    ShutdownRequested,
+    #[error("failed to launch inference worker for Neural Engine prewarm: {0}")]
+    LaunchFailed(std::io::Error),
+    #[error("Neural Engine prewarm timed out after {timeout_seconds}s")]
+    TimedOut { timeout_seconds: u64 },
+    #[error("Neural Engine prewarm exited with status {exit_status}: {stderr_tail}")]
+    SubprocessFailed {
+        exit_status: String,
+        stderr_tail: String,
+    },
+}
+
+type PrewarmFuture =
+    Pin<Box<dyn Future<Output = Result<(), NeuralEnginePrewarmError>> + Send + 'static>>;
+
+pub(super) trait NeuralEnginePrewarmRunner: Send + Sync {
+    fn prewarm_model(
+        &self,
+        worker_executable_path: PathBuf,
+        model_directory: PathBuf,
+        shutdown_receiver: watch::Receiver<bool>,
+    ) -> PrewarmFuture;
+}
+
+/// Runs `astronomical-inference-worker --prewarm-neural-engine <model_dir>`
+/// using the exact worker executable path so macOS resolves the same app
+/// bundle identifier and shares `coreml_model_cache` with live serving.
+struct WorkerBinaryPrewarmRunner;
+
+impl NeuralEnginePrewarmRunner for WorkerBinaryPrewarmRunner {
+    fn prewarm_model(
+        &self,
+        worker_executable_path: PathBuf,
+        model_directory: PathBuf,
+        shutdown_receiver: watch::Receiver<bool>,
+    ) -> PrewarmFuture {
+        Box::pin(run_worker_prewarm_subprocess(
+            worker_executable_path,
+            model_directory,
+            shutdown_receiver,
+            PREWARM_SUBPROCESS_TIMEOUT,
+        ))
+    }
+}
+
+/// Runs beside serving until daemon shutdown, keeping every installed
+/// `bonsai_ane` model pre-specialized for the current macOS build version.
+pub async fn keep_neural_engine_models_prewarmed(target: NeuralEnginePrewarmTarget) {
+    let Some(os_build_version) = current_macos_build_version() else {
+        tracing::debug!("skipping background Neural Engine pre-specialization on non-macOS host");
+        return;
+    };
+    let stamp_store = NeuralEnginePrewarmStampStore::in_state_directory(&target.state_directory);
+    run_prewarm_coordinator(
+        target.reloadable_config,
+        target.worker_handle,
+        stamp_store,
+        os_build_version,
+        target.wakeup_notify,
+        target.shutdown_receiver,
+        Arc::new(WorkerBinaryPrewarmRunner),
+        ACTIVE_MODEL_DEFER_INTERVAL,
+    )
+    .await;
+}
+
+#[derive(Clone, Debug)]
+struct DiscoveredAneCandidate {
+    model_id: String,
+    model_directory: PathBuf,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn run_prewarm_coordinator(
+    reloadable_config: Arc<RwLock<ResolvedRuntimeConfig>>,
+    worker_handle: WorkerHandle,
+    stamp_store: NeuralEnginePrewarmStampStore,
+    os_build_version: String,
+    wakeup_notify: Arc<Notify>,
+    mut shutdown_receiver: watch::Receiver<bool>,
+    runner: Arc<dyn NeuralEnginePrewarmRunner>,
+    defer_interval: Duration,
+) {
+    let mut failed_attempts: BTreeSet<(String, String)> = BTreeSet::new();
+    loop {
+        if *shutdown_receiver.borrow() {
+            return;
+        }
+        let deferred_any = run_single_prewarm_pass(
+            &reloadable_config,
+            &worker_handle,
+            &stamp_store,
+            &os_build_version,
+            &mut shutdown_receiver,
+            &runner,
+            &mut failed_attempts,
+        )
+        .await;
+        if *shutdown_receiver.borrow() {
+            return;
+        }
+        if !wait_for_next_pass(
+            &wakeup_notify,
+            &mut shutdown_receiver,
+            deferred_any,
+            defer_interval,
+        )
+        .await
+        {
+            return;
+        }
+    }
+}
+
+struct PrewarmPassContext<'pass> {
+    worker_executable_path: &'pass Path,
+    worker_executable_identity: &'pass str,
+    worker_handle: &'pass WorkerHandle,
+    stamp_store: &'pass NeuralEnginePrewarmStampStore,
+    os_build_version: &'pass str,
+    runner: &'pass Arc<dyn NeuralEnginePrewarmRunner>,
+    failed_attempts: &'pass mut BTreeSet<(String, String)>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CandidatePrewarmStatus {
+    Handled,
+    Deferred,
+    ShutdownRequested,
+}
+
+async fn run_single_prewarm_pass(
+    reloadable_config: &Arc<RwLock<ResolvedRuntimeConfig>>,
+    worker_handle: &WorkerHandle,
+    stamp_store: &NeuralEnginePrewarmStampStore,
+    os_build_version: &str,
+    shutdown_receiver: &mut watch::Receiver<bool>,
+    runner: &Arc<dyn NeuralEnginePrewarmRunner>,
+    failed_attempts: &mut BTreeSet<(String, String)>,
+) -> bool {
+    let Some((worker_executable_path, candidates)) = snapshot_ane_candidates(reloadable_config)
+    else {
+        return false;
+    };
+    prune_removed_stamps(stamp_store, &candidates);
+    let worker_executable_identity = canonical_path_key(&worker_executable_path);
+    let mut pass_context = PrewarmPassContext {
+        worker_executable_path: &worker_executable_path,
+        worker_executable_identity: &worker_executable_identity,
+        worker_handle,
+        stamp_store,
+        os_build_version,
+        runner,
+        failed_attempts,
+    };
+    let mut deferred_any = false;
+    for candidate in candidates {
+        if *shutdown_receiver.borrow() {
+            return false;
+        }
+        match prewarm_candidate_if_needed(&mut pass_context, &candidate, shutdown_receiver).await {
+            CandidatePrewarmStatus::Handled => {}
+            CandidatePrewarmStatus::Deferred => deferred_any = true,
+            CandidatePrewarmStatus::ShutdownRequested => return false,
+        }
+    }
+    deferred_any
+}
+
+async fn prewarm_candidate_if_needed(
+    pass_context: &mut PrewarmPassContext<'_>,
+    candidate: &DiscoveredAneCandidate,
+    shutdown_receiver: &watch::Receiver<bool>,
+) -> CandidatePrewarmStatus {
+    let model_key = canonical_path_key(&candidate.model_directory);
+    let Ok(manifest_sha256) = compute_manifest_sha256(&candidate.model_directory) else {
+        return CandidatePrewarmStatus::Handled;
+    };
+    let expected_stamp = NeuralEnginePrewarmStamp {
+        os_build_version: pass_context.os_build_version.to_owned(),
+        manifest_sha256: manifest_sha256.clone(),
+        worker_executable_path: pass_context.worker_executable_identity.to_owned(),
+        completed_at_unix_millis: 0,
+    };
+    if pass_context
+        .stamp_store
+        .is_stamped_current(&model_key, &expected_stamp)
+        || pass_context
+            .failed_attempts
+            .contains(&(model_key.clone(), manifest_sha256.clone()))
+    {
+        return CandidatePrewarmStatus::Handled;
+    }
+    let health_snapshot = pass_context.worker_handle.worker_health_snapshot();
+    if should_defer_for_active_model(&health_snapshot, &candidate.model_id) {
+        return CandidatePrewarmStatus::Deferred;
+    }
+    let started_at = Instant::now();
+    tracing::info!(
+        model_id = %candidate.model_id,
+        os_build_version = pass_context.os_build_version,
+        "starting background Neural Engine pre-specialization"
+    );
+    let prewarm_outcome = pass_context
+        .runner
+        .prewarm_model(
+            pass_context.worker_executable_path.to_path_buf(),
+            candidate.model_directory.clone(),
+            shutdown_receiver.clone(),
+        )
+        .await;
+    record_prewarm_outcome(
+        pass_context,
+        candidate,
+        model_key,
+        expected_stamp,
+        started_at,
+        prewarm_outcome,
+    )
+}
+
+fn record_prewarm_outcome(
+    pass_context: &mut PrewarmPassContext<'_>,
+    candidate: &DiscoveredAneCandidate,
+    model_key: String,
+    expected_stamp: NeuralEnginePrewarmStamp,
+    started_at: Instant,
+    prewarm_outcome: Result<(), NeuralEnginePrewarmError>,
+) -> CandidatePrewarmStatus {
+    match prewarm_outcome {
+        Ok(()) => {
+            let completed_stamp = NeuralEnginePrewarmStamp {
+                completed_at_unix_millis: current_unix_millis(),
+                ..expected_stamp
+            };
+            if let Err(stamp_error) = pass_context
+                .stamp_store
+                .record_completed(model_key, completed_stamp)
+            {
+                tracing::warn!(
+                    model_id = %candidate.model_id,
+                    error = %stamp_error,
+                    "could not persist Neural Engine prewarm stamp"
+                );
+            }
+            tracing::info!(
+                model_id = %candidate.model_id,
+                os_build_version = pass_context.os_build_version,
+                elapsed_millis = started_at.elapsed().as_millis(),
+                "completed background Neural Engine pre-specialization"
+            );
+            CandidatePrewarmStatus::Handled
+        }
+        Err(NeuralEnginePrewarmError::ShutdownRequested) => {
+            CandidatePrewarmStatus::ShutdownRequested
+        }
+        Err(prewarm_error) => {
+            pass_context
+                .failed_attempts
+                .insert((model_key, expected_stamp.manifest_sha256));
+            tracing::warn!(
+                model_id = %candidate.model_id,
+                error = %prewarm_error,
+                "background Neural Engine pre-specialization failed; will retry after next update"
+            );
+            CandidatePrewarmStatus::Handled
+        }
+    }
+}
+
+async fn wait_for_next_pass(
+    wakeup_notify: &Notify,
+    shutdown_receiver: &mut watch::Receiver<bool>,
+    deferred_any: bool,
+    defer_interval: Duration,
+) -> bool {
+    if deferred_any {
+        tokio::select! {
+            () = wakeup_notify.notified() => true,
+            () = tokio::time::sleep(defer_interval) => true,
+            changed = shutdown_receiver.changed() => changed.is_ok() && !*shutdown_receiver.borrow(),
+        }
+    } else {
+        tokio::select! {
+            () = wakeup_notify.notified() => true,
+            changed = shutdown_receiver.changed() => changed.is_ok() && !*shutdown_receiver.borrow(),
+        }
+    }
+}
+
+fn snapshot_ane_candidates(
+    reloadable_config: &Arc<RwLock<ResolvedRuntimeConfig>>,
+) -> Option<(PathBuf, Vec<DiscoveredAneCandidate>)> {
+    let config_guard = reloadable_config.read().ok()?;
+    let worker_executable_path = config_guard.worker_executable_path.clone();
+    let candidates = config_guard
+        .discovered_models
+        .iter()
+        .filter(|model| model.model_family == config::BONSAI_ANE_MODEL_FAMILY)
+        .map(|model| DiscoveredAneCandidate {
+            model_id: model.model_id.clone(),
+            model_directory: model.model_directory.clone(),
+        })
+        .collect();
+    Some((worker_executable_path, candidates))
+}
+
+fn prune_removed_stamps(
+    stamp_store: &NeuralEnginePrewarmStampStore,
+    candidates: &[DiscoveredAneCandidate],
+) {
+    let live_keys: BTreeSet<String> = candidates
+        .iter()
+        .map(|candidate| canonical_path_key(&candidate.model_directory))
+        .collect();
+    if let Err(prune_error) = stamp_store.prune_missing_models(&live_keys) {
+        tracing::warn!(
+            error = %prune_error,
+            "could not prune stale Neural Engine prewarm stamps"
+        );
+    }
+}
+
+/// Defers background prewarm while the live serving worker is already loading
+/// or actively serving `model_id`, avoiding duplicate concurrent compilation of
+/// the same `.mlmodelc` bundle.
+pub(super) fn should_defer_for_active_model(
+    health_snapshot: &WorkerHealthSnapshot,
+    model_id: &str,
+) -> bool {
+    let is_loading_same_model = health_snapshot
+        .model_load_in_flight
+        .as_ref()
+        .and_then(|load| load.model_id.as_deref())
+        == Some(model_id);
+    let is_serving_same_model = health_snapshot.ready_model_id.as_deref() == Some(model_id)
+        && health_snapshot.activity != WorkerActivity::Idle;
+    is_loading_same_model || is_serving_same_model
+}
+
+async fn run_worker_prewarm_subprocess(
+    worker_executable_path: PathBuf,
+    model_directory: PathBuf,
+    mut shutdown_receiver: watch::Receiver<bool>,
+    subprocess_timeout: Duration,
+) -> Result<(), NeuralEnginePrewarmError> {
+    if *shutdown_receiver.borrow() {
+        return Err(NeuralEnginePrewarmError::ShutdownRequested);
+    }
+    let mut child = Command::new(&worker_executable_path)
+        .arg(PREWARM_NEURAL_ENGINE_FLAG)
+        .arg(&model_directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(NeuralEnginePrewarmError::LaunchFailed)?;
+    // Drain stderr concurrently so verbose framework logs can never fill the
+    // OS pipe buffer and deadlock `child.wait()`.
+    let stderr_drain_task = child
+        .stderr
+        .take()
+        .map(|stderr_pipe| tokio::spawn(drain_bounded_stderr(stderr_pipe)));
+    let deadline = tokio::time::sleep(subprocess_timeout);
+    tokio::pin!(deadline);
+
+    let exit_status = tokio::select! {
+        wait_outcome = child.wait() => {
+            wait_outcome.map_err(NeuralEnginePrewarmError::LaunchFailed)?
+        }
+        () = &mut deadline => {
+            terminate_prewarm_child(&mut child).await;
+            return Err(NeuralEnginePrewarmError::TimedOut {
+                timeout_seconds: subprocess_timeout.as_secs(),
+            });
+        }
+        () = wait_for_shutdown(&mut shutdown_receiver) => {
+            terminate_prewarm_child(&mut child).await;
+            return Err(NeuralEnginePrewarmError::ShutdownRequested);
+        }
+    };
+    if exit_status.success() {
+        return Ok(());
+    }
+    let stderr_tail = match stderr_drain_task {
+        Some(task) => task.await.unwrap_or_default(),
+        None => String::new(),
+    };
+    Err(NeuralEnginePrewarmError::SubprocessFailed {
+        exit_status: exit_status.to_string(),
+        stderr_tail,
+    })
+}
+
+/// Resolves once `shutdown_receiver` observes `true` or the sender closes,
+/// ignoring spurious `false` updates and honoring an already-set `true` flag.
+pub(super) async fn wait_for_shutdown(shutdown_receiver: &mut watch::Receiver<bool>) {
+    while !*shutdown_receiver.borrow() {
+        if shutdown_receiver.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn terminate_prewarm_child(child: &mut tokio::process::Child) {
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
+/// Drains a child's stderr pipe to EOF while retaining at most
+/// `MAX_CAPTURED_STDERR_BYTES` bytes for failure diagnostics.
+async fn drain_bounded_stderr(mut stderr_pipe: tokio::process::ChildStderr) -> String {
+    let mut captured_bytes = Vec::new();
+    let mut read_chunk = [0_u8; 1_024];
+    loop {
+        match stderr_pipe.read(&mut read_chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(bytes_read) => {
+                let remaining_capacity =
+                    MAX_CAPTURED_STDERR_BYTES.saturating_sub(captured_bytes.len());
+                if remaining_capacity > 0 {
+                    captured_bytes
+                        .extend_from_slice(&read_chunk[..bytes_read.min(remaining_capacity)]);
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&captured_bytes).trim().to_owned()
+}
+
+fn current_unix_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+#[path = "coordinator_tests.rs"]
+mod tests;

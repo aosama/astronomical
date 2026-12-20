@@ -191,7 +191,7 @@ async fn should_include_cached_tokens_in_non_streaming_usage_when_nonzero() {
 }
 
 #[tokio::test]
-async fn should_return_a_service_unavailable_error_body_for_a_failed_non_streaming_chat() {
+async fn should_return_a_bad_request_error_body_for_an_invalid_non_streaming_chat() {
     let application = build_application(ScriptedChatExecutor::ready(
         MODEL_ID,
         vec![ChatGenerationStreamEvent::Failed {
@@ -203,9 +203,10 @@ async fn should_return_a_service_unavailable_error_body_for_a_failed_non_streami
 
     let (status, _content_type, response_body) = post_non_streaming_chat(application).await;
 
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let response_document: serde_json::Value =
-        serde_json::from_str(&response_body).expect("the failed-chat body should be JSON");
+        serde_json::from_str(&response_body).expect("the invalid-request body should be JSON");
+    assert_eq!(response_document["error"]["type"], "invalid_request_error");
     assert_eq!(response_document["error"]["code"], "chat_invalid_request");
     assert_eq!(
         response_document["error"]["message"],

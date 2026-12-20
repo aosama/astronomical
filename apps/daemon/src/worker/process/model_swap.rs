@@ -4,11 +4,12 @@ use ipc_protocol::{
     WorkerEvent, WorkerLoadedModelRuntimeConfiguration, WorkerRuntimeFeatureConfiguration,
 };
 
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout_at};
 
 use crate::worker::event_handler;
 use crate::worker::health;
 use crate::worker::loop_types::WorkerLoopState;
+use crate::worker::process::load_deadline::ModelLoadBudget;
 use crate::{WorkerControlError, WorkerHealthSnapshot};
 
 /// Result of waiting for a worker model-swap acknowledgement.
@@ -46,29 +47,34 @@ enum ModelSwapEventReaction {
     SwapFailed(ModelSwapWaitOutcome),
 }
 
-/// Drains worker events until the model swap succeeds or is rejected.
+/// Waits for the worker to finish the swap inside a progress-aware load budget.
 ///
 /// Process-scoped telemetry and configuration events may have been queued
 /// before `SwapModel`. They remain valid while the swap acknowledgement is
-/// pending and must update daemon health rather than terminate the worker.
-pub(in crate::worker) async fn wait_for_model_swap(
+/// pending and update daemon health rather than terminate the worker. Genuine
+/// `ModelLoadInFlight` progress (including `CompilingNeuralEngine`) extends the
+/// stall deadline up to the budget's hard wall-clock cap.
+pub(in crate::worker) async fn wait_for_model_swap_within_budget(
     worker_loop_state: &mut WorkerLoopState<'_>,
     expected_configuration_generation: Option<&str>,
     expected_model_runtime_configuration: &WorkerLoadedModelRuntimeConfiguration,
 ) -> Result<ModelSwapWaitOutcome, WorkerControlError> {
-    // The swap wait never applies the load budget itself (callers wrap it in
-    // their own timeout), so the state's timeout field stays untouched here.
     let expected_model_swap = ExpectedModelSwap {
         configuration_generation: expected_configuration_generation,
         model_runtime_configuration: expected_model_runtime_configuration,
     };
     let mut staged_model_swap = StagedModelSwapAcknowledgement::new();
+    let mut model_load_budget =
+        ModelLoadBudget::start(Instant::now(), worker_loop_state.model_load_timeout);
     loop {
-        let worker_event = match await_next_worker_event(worker_loop_state).await {
-            Ok(Some(worker_event)) => worker_event,
-            Ok(None) => return Err(WorkerControlError::WorkerEventStreamClosed),
-            Err(worker_event_error) => return Err(worker_event_error),
-        };
+        let worker_event =
+            await_next_worker_event_within_budget(worker_loop_state, &model_load_budget).await?;
+        if let WorkerEvent::ModelLoadInFlight {
+            model_load_in_flight,
+        } = &worker_event
+        {
+            model_load_budget.observe_model_load_in_flight(Instant::now(), model_load_in_flight);
+        }
         let worker_event_reaction = react_to_worker_event_while_awaiting_model_swap(
             worker_loop_state,
             &mut staged_model_swap,
@@ -88,44 +94,24 @@ pub(in crate::worker) async fn wait_for_model_swap(
     }
 }
 
-/// Waits for the worker to finish the swap inside the load budget.
-pub(in crate::worker) async fn wait_for_model_swap_within_budget(
+/// Polls the next worker event before the load budget's current deadline.
+async fn await_next_worker_event_within_budget(
     worker_loop_state: &mut WorkerLoopState<'_>,
-    expected_configuration_generation: Option<&str>,
-    expected_model_runtime_configuration: &WorkerLoadedModelRuntimeConfiguration,
-) -> Result<ModelSwapWaitOutcome, WorkerControlError> {
-    let model_load_budget = worker_loop_state.model_load_timeout;
-    let timed_swap_wait = timeout(
-        model_load_budget,
-        wait_for_model_swap(
-            &mut WorkerLoopState {
-                worker_process: &mut *worker_loop_state.worker_process,
-                health_snapshot: worker_loop_state.health_snapshot,
-                is_ready: &mut *worker_loop_state.is_ready,
-                model_load_deadline: &mut *worker_loop_state.model_load_deadline,
-                active_request: &mut *worker_loop_state.active_request,
-                performance_log: &mut *worker_loop_state.performance_log,
-                completion_log: &mut *worker_loop_state.completion_log,
-                model_load_timeout: worker_loop_state.model_load_timeout,
-            },
-            expected_configuration_generation,
-            expected_model_runtime_configuration,
-        ),
+    model_load_budget: &ModelLoadBudget,
+) -> Result<WorkerEvent, WorkerControlError> {
+    let timed_event = timeout_at(
+        model_load_budget.next_deadline(),
+        worker_loop_state.worker_process.next_event(),
     )
     .await;
-    match timed_swap_wait {
-        Ok(model_swap_outcome) => model_swap_outcome,
+    match timed_event {
+        Ok(Ok(Some(worker_event))) => Ok(worker_event),
+        Ok(Ok(None)) => Err(WorkerControlError::WorkerEventStreamClosed),
+        Ok(Err(worker_event_error)) => Err(worker_event_error),
         Err(_elapsed) => Err(WorkerControlError::ModelLoadTimeout {
-            model_load_timeout_millis: model_load_budget.as_millis(),
+            model_load_timeout_millis: model_load_budget.effective_timeout_millis(),
         }),
     }
-}
-
-/// Polls the next worker event; `None` means the event stream closed.
-async fn await_next_worker_event(
-    worker_loop_state: &mut WorkerLoopState<'_>,
-) -> Result<Option<WorkerEvent>, WorkerControlError> {
-    worker_loop_state.worker_process.next_event().await
 }
 
 /// Classifies one drained worker event against the pending swap: stage the

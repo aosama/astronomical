@@ -211,15 +211,7 @@ fn open_vision_encoder(
     bundle_directory: &Path,
     vision: &BonsaiAneVisionManifest,
 ) -> Result<VisionEncoderRunner, BonsaiAneLoadError> {
-    let shape = VisionTowerShape::new(
-        vision.patch_input_channels(),
-        vision.hidden_channels,
-        vision.head_count,
-        vision.intermediate_channels,
-        vision.spatial_merge_size,
-        vision.output_channels,
-        vision.layer_norm_epsilon,
-    );
+    let shape = vision_tower_shape_from_manifest(vision);
     Ok(VisionEncoderRunner::open(
         bundle_directory.join(&vision.vision_tower_file),
         &bundle_directory.join(&vision.pos_embed_file),
@@ -254,7 +246,7 @@ fn build_lazy_bucket(
     Ok(StatefulChunkBucket::lazy(token_count, spec))
 }
 
-fn build_bucket_spec(
+pub(crate) fn build_bucket_spec(
     bundle_directory: &Path,
     manifest: &BonsaiAneManifest,
     chunk_entry: &BonsaiAneChunkEntry,
@@ -280,17 +272,37 @@ fn build_bucket_spec(
     })
 }
 
+pub(crate) fn output_head_interface_from_manifest(
+    manifest: &BonsaiAneManifest,
+) -> Result<neural_engine::graph_interface::GraphInterface, BonsaiAneLoadError> {
+    Ok(vocabulary_head_interface(
+        manifest.hidden_channels,
+        1,
+        manifest.vocabulary_size,
+        manifest.lexicon_slice_count,
+    )?)
+}
+
+pub(crate) fn vision_tower_shape_from_manifest(
+    vision: &BonsaiAneVisionManifest,
+) -> VisionTowerShape {
+    VisionTowerShape::new(
+        vision.patch_input_channels(),
+        vision.hidden_channels,
+        vision.head_count,
+        vision.intermediate_channels,
+        vision.spatial_merge_size,
+        vision.output_channels,
+        vision.layer_norm_epsilon,
+    )
+}
+
 fn load_output_head(
     bundle_directory: &Path,
     manifest: &BonsaiAneManifest,
 ) -> Result<CoreMlGraphProgram, BonsaiAneLoadError> {
     let head_path = bundle_directory.join(&manifest.output_head_file);
-    let interface = vocabulary_head_interface(
-        manifest.hidden_channels,
-        1,
-        manifest.vocabulary_size,
-        manifest.lexicon_slice_count,
-    )?;
+    let interface = output_head_interface_from_manifest(manifest)?;
     Ok(CoreMlGraphProgram::load(
         &head_path,
         interface,

@@ -268,10 +268,12 @@ pub(crate) fn decoder_layer_shape(
 
 /// Builds a multifunction stateful `.mlpackage` for one chunk of decoder layers
 /// and compiles it directly into `compiled_output_path` (`.mlmodelc`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_stateful_chunk(
     model_config: &SourceModelConfig,
     context_slots: usize,
     function_widths: &[usize],
+    use_matmul_hadamard: bool,
     encoded_layers: &[EncodedLayer],
     chunk_stem: &str,
     staging_directory: &Path,
@@ -292,12 +294,16 @@ pub(crate) fn compile_stateful_chunk(
         });
     }
     let base_layer_shape = decoder_layer_shape(model_config, 1);
+    let chunk_options = StatefulChunkOptions {
+        use_matmul_hadamard,
+        ..StatefulChunkOptions::default()
+    };
     let (_, contents) = stateful_multifunction_chunk(
         base_layer_shape,
         &specs,
         "reply_1",
         &stacked_layers,
-        StatefulChunkOptions::default(),
+        chunk_options,
     )
     .map_err(|error| format!("failed to build MIL chunk {chunk_stem}: {error}"))?;
     let package_path = write_named_ml_package(staging_directory, chunk_stem, &contents)

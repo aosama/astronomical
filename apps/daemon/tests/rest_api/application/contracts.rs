@@ -134,6 +134,7 @@ async fn should_emit_meaningful_openai_errors_for_each_stream_failure() {
                     maximum_context_tokens: 262_144,
                 },
             },
+            "invalid_request_error",
             "context_length_exceeded",
             "requested context uses 262145 tokens, exceeding the 262144-token model context window",
         ),
@@ -143,6 +144,7 @@ async fn should_emit_meaningful_openai_errors_for_each_stream_failure() {
                     reason: "rendered prompt exceeds the 262144-byte worker limit".to_owned(),
                 },
             },
+            "invalid_request_error",
             "chat_invalid_request",
             "the local worker rejected the chat request: rendered prompt exceeds the 262144-byte worker limit",
         ),
@@ -150,6 +152,7 @@ async fn should_emit_meaningful_openai_errors_for_each_stream_failure() {
             ChatGenerationStreamEvent::Failed {
                 reason: ChatGenerationFailureReason::EngineBusy,
             },
+            "server_error",
             "chat_engine_busy",
             "the local inference engine is already processing another request",
         ),
@@ -157,6 +160,7 @@ async fn should_emit_meaningful_openai_errors_for_each_stream_failure() {
             ChatGenerationStreamEvent::Failed {
                 reason: ChatGenerationFailureReason::MalformedModelOutput,
             },
+            "server_error",
             "chat_malformed_model_output",
             "the model produced malformed structured output",
         ),
@@ -166,6 +170,7 @@ async fn should_emit_meaningful_openai_errors_for_each_stream_failure() {
                     reason: "GPU allocation exceeded the platform buffer limit while evaluating the model; reduce the prompt size or configured prefill chunk size".to_owned(),
                 },
             },
+            "server_error",
             "chat_worker_unavailable",
             "the local worker stopped after a fatal model execution error: GPU allocation exceeded the platform buffer limit while evaluating the model; reduce the prompt size or configured prefill chunk size",
         ),
@@ -173,6 +178,7 @@ async fn should_emit_meaningful_openai_errors_for_each_stream_failure() {
             ChatGenerationStreamEvent::Failed {
                 reason: ChatGenerationFailureReason::OutOfGraphicsMemory,
             },
+            "server_error",
             "chat_out_of_memory",
             "this Mac ran out of graphics memory while running the model; close other apps that use a lot of memory, or use a smaller model",
         ),
@@ -180,15 +186,17 @@ async fn should_emit_meaningful_openai_errors_for_each_stream_failure() {
             ChatGenerationStreamEvent::Error(
                 astronomical_daemon::ChatGenerationStreamErrorCode::WorkerUnavailable,
             ),
+            "server_error",
             "chat_worker_unavailable",
             "the local worker became unavailable while processing the chat request",
         ),
     ];
 
-    for (stream_failure, expected_code, expected_message) in failure_cases {
+    for (stream_failure, expected_type, expected_code, expected_message) in failure_cases {
         let application = build_application(ScriptedExecutor::ready(vec![stream_failure]));
         let response_body = support::post_chat(application).await;
 
+        assert!(response_body.contains(&format!(r#""type":"{expected_type}""#)));
         assert!(response_body.contains(&format!(r#""code":"{expected_code}""#)));
         assert!(response_body.contains(&format!(r#""message":"{expected_message}""#)));
         assert!(!response_body.contains("[DONE]"));

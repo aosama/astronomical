@@ -20,6 +20,7 @@ fn should_parse_defaults_and_optional_flags_for_package_bonsai_ane() {
     assert_eq!(parsed.layers_per_chunk, 12);
     assert_eq!(parsed.function_widths, vec![128, 32, 1]);
     assert_eq!(parsed.lut_bits, LookupTableBits::Bits8);
+    assert!(!parsed.use_matmul_hadamard);
     assert!(!parsed.verify_placement);
 
     let custom = PackageBonsaiAneInvocation::parse(&strings(&[
@@ -35,6 +36,7 @@ fn should_parse_defaults_and_optional_flags_for_package_bonsai_ane() {
         "1,128,128",
         "--lut-bits",
         "6",
+        "--matmul-hadamard",
         "--verify-placement",
     ]))
     .unwrap();
@@ -42,6 +44,7 @@ fn should_parse_defaults_and_optional_flags_for_package_bonsai_ane() {
     assert_eq!(custom.layers_per_chunk, 6);
     assert_eq!(custom.function_widths, vec![128, 1]);
     assert_eq!(custom.lut_bits, LookupTableBits::Bits6);
+    assert!(custom.use_matmul_hadamard);
     assert!(custom.verify_placement);
 }
 

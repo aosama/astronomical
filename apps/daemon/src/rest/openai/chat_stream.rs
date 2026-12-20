@@ -7,7 +7,7 @@ use rest_contract::{
 };
 use serde::Serialize;
 
-use super::chat_failure_wording::chat_failure_wording;
+use super::chat_completion::failed_chat_error_response;
 use crate::{ChatGenerationStreamErrorCode, ChatGenerationStreamEvent};
 
 /// Encodes bounded daemon chat events into OpenAI-compatible SSE chunks.
@@ -111,8 +111,9 @@ impl OpenAiChatStreamEncoder {
                 reason,
             ),
             ChatGenerationStreamEvent::Failed { reason } => {
-                let wording = chat_failure_wording(&reason);
-                self.error_event(wording.message, wording.code)
+                let (_status_code, error_response) = failed_chat_error_response(&reason);
+                self.serialized_event("error", error_response)
+                    .map(|event| VecDeque::from([event]))
             }
             ChatGenerationStreamEvent::Error(error_code) => match error_code {
                 ChatGenerationStreamErrorCode::WorkerUnavailable => self.error_event(

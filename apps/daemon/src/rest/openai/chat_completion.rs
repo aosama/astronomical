@@ -14,22 +14,32 @@ use tokio::sync::mpsc;
 use super::chat_failure_wording::chat_failure_wording;
 use crate::{ChatGenerationStreamErrorCode, ChatGenerationStreamEvent};
 
-/// Frames a worker failure as a non-streaming error body. A context overflow
-/// is the caller's to fix, so it alone is an invalid request naming the
-/// `messages` parameter; every other failure is the engine's.
-fn failed_chat_error_response(failure_reason: &ChatGenerationFailureReason) -> OpenAiErrorResponse {
+/// Frames a worker failure as an OpenAI error body paired with the HTTP status
+/// for non-streaming callers. Context overflows and worker-rejected request
+/// validation failures belong to the caller (HTTP 400 `invalid_request_error`);
+/// engine and runtime failures stay HTTP 503 `server_error`.
+pub(super) fn failed_chat_error_response(
+    failure_reason: &ChatGenerationFailureReason,
+) -> (StatusCode, OpenAiErrorResponse) {
     let wording = chat_failure_wording(failure_reason);
-    if matches!(
-        failure_reason,
-        ChatGenerationFailureReason::ContextLengthExceeded { .. }
-    ) {
-        return OpenAiErrorResponse::invalid_request(
-            wording.message,
-            Some("messages"),
-            Some(wording.code),
-        );
+    match failure_reason {
+        ChatGenerationFailureReason::ContextLengthExceeded { .. } => (
+            StatusCode::BAD_REQUEST,
+            OpenAiErrorResponse::invalid_request(
+                wording.message,
+                Some("messages"),
+                Some(wording.code),
+            ),
+        ),
+        ChatGenerationFailureReason::InvalidRequest { .. } => (
+            StatusCode::BAD_REQUEST,
+            OpenAiErrorResponse::invalid_request(wording.message, None, Some(wording.code)),
+        ),
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            OpenAiErrorResponse::service_unavailable(wording.message, Some(wording.code)),
+        ),
     }
-    OpenAiErrorResponse::service_unavailable(wording.message, Some(wording.code))
 }
 
 pub(crate) async fn create_non_streaming_chat_completion(
@@ -81,30 +91,11 @@ pub(crate) async fn create_non_streaming_chat_completion(
                     }
                 };
             }
-            ChatGenerationStreamEvent::Failed {
-                reason:
-                    ChatGenerationFailureReason::ContextLengthExceeded {
-                        actual_total_context_tokens,
-                        maximum_context_tokens,
-                    },
-            } => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(OpenAiErrorResponse::invalid_request(
-                        format!(
-                            "requested context uses {actual_total_context_tokens} tokens, exceeding the {maximum_context_tokens}-token model context window"
-                        ),
-                        Some("messages"),
-                        Some("context_length_exceeded"),
-                    )),
-                )
-                    .into_response();
-            }
             stream_event_before_completion => {
-                if let Some(error_response) =
+                if let Some((status_code, error_response)) =
                     chat_completion_collector.ingest_event(stream_event_before_completion)
                 {
-                    return (StatusCode::SERVICE_UNAVAILABLE, Json(error_response)).into_response();
+                    return (status_code, Json(error_response)).into_response();
                 }
             }
         }
@@ -182,7 +173,7 @@ impl OpenAiChatCompletionCollector {
     pub(crate) fn ingest_event(
         &mut self,
         stream_event: ChatGenerationStreamEvent,
-    ) -> Option<OpenAiErrorResponse> {
+    ) -> Option<(StatusCode, OpenAiErrorResponse)> {
         match stream_event {
             ChatGenerationStreamEvent::ReasoningFragment(reasoning) => {
                 if self.reasoning_excluded {
@@ -221,12 +212,13 @@ impl OpenAiChatCompletionCollector {
                 Some(failed_chat_error_response(&reason))
             }
             ChatGenerationStreamEvent::Error(error_code) => match error_code {
-                ChatGenerationStreamErrorCode::WorkerUnavailable => {
-                    Some(OpenAiErrorResponse::service_unavailable(
+                ChatGenerationStreamErrorCode::WorkerUnavailable => Some((
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    OpenAiErrorResponse::service_unavailable(
                         "the local worker became unavailable while processing the chat request",
                         Some("chat_worker_unavailable"),
-                    ))
-                }
+                    ),
+                )),
             },
         }
     }
