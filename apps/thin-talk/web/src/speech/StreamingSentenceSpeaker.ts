@@ -39,7 +39,8 @@ export class StreamingSentenceSpeaker {
   private turnSeed = 1;
   private isSpeaking = false;
   private isAudioUnavailable = false;
-  private useDefaultVoiceForTurn = false;
+  private shouldKeepAudioContextAlive = false;
+  private shouldUseDefaultVoiceForTurn = false;
   private resolvedFallbackVoiceModelID: string | null = null;
   private markdownBuffer = "";
   private pendingOpeningFragment = "";
@@ -62,12 +63,17 @@ export class StreamingSentenceSpeaker {
   }
 
   /** Unlocks WebKit's `AudioContext` synchronously inside the user gesture
-   * that starts Voice Mode so later streamed turns can play without prompting. */
+   * that starts Voice Mode and keeps it warm across hands-free turns so later
+   * replies never re-suspend or lose gesture activation. */
   public wakeFromUserGesture(): boolean {
     try {
-      this.audioOutput.wake(this.makeAudioCallbacks(this.turnGeneration));
+      this.shouldKeepAudioContextAlive = true;
+      this.audioOutput.wake(this.makeAudioCallbacks(this.turnGeneration), {
+        keepContextRunning: true,
+      });
       return true;
     } catch {
+      this.shouldKeepAudioContextAlive = false;
       return false;
     }
   }
@@ -83,14 +89,16 @@ export class StreamingSentenceSpeaker {
     this.pendingSentences = [];
     this.hasQueuedAnySpeech = false;
     this.isAudioUnavailable = false;
-    this.useDefaultVoiceForTurn = false;
+    this.shouldUseDefaultVoiceForTurn = false;
     this.isTurnFinished = false;
     this.isFetchingQueue = false;
     this.turnSeed = Math.max(1, Math.floor(Math.random() * 1_000_000));
     this.resolveTurnWaiters();
     this.notifySpeaking(false);
     try {
-      this.audioOutput.wake(this.makeAudioCallbacks(this.turnGeneration));
+      this.audioOutput.wake(this.makeAudioCallbacks(this.turnGeneration), {
+        keepContextRunning: this.shouldKeepAudioContextAlive,
+      });
     } catch {
       // Mark the turn finished immediately so `pushMarkdownDelta` does not
       // enqueue undecodable bytes onto a null AudioContext and deadlock `finishTurn`.
@@ -133,7 +141,7 @@ export class StreamingSentenceSpeaker {
   }
 
   /** Immediately aborts in-flight TTS HTTP fetches and silences scheduled audio
-   * for barge-in, Mute/End, or session teardown. */
+   * for barge-in while keeping an active Voice Mode `AudioContext` running. */
   public interrupt(): void {
     this.turnGeneration += 1;
     this.activeFetchAbort?.abort();
@@ -144,45 +152,55 @@ export class StreamingSentenceSpeaker {
     this.hasQueuedAnySpeech = false;
     this.isTurnFinished = true;
     this.isFetchingQueue = false;
-    this.audioOutput.silence();
+    this.audioOutput.silence({ keepContextRunning: this.shouldKeepAudioContextAlive });
     this.notifySpeaking(false);
     this.resolveTurnWaiters();
   }
 
-  private enqueueSpeakableUnits(rawMarkdownUnits: readonly string[], flushOpening: boolean): void {
+  /** Ends the Voice Mode speaker session and suspends WebKit's `AudioContext`
+   * so macOS speaker hardware is released immediately on `End` or teardown. */
+  public stopSession(): void {
+    this.shouldKeepAudioContextAlive = false;
+    this.interrupt();
+  }
+
+  private enqueueSpeakableUnits(
+    rawMarkdownUnits: readonly string[],
+    shouldFlushOpening: boolean,
+  ): void {
     for (const rawUnit of rawMarkdownUnits) {
       const speakableUnit = speakableTextOf(rawUnit);
       if (speakableUnit.length === 0) {
         continue;
       }
-      this.enqueueCleanedText(speakableUnit, flushOpening);
+      this.enqueueCleanedText(speakableUnit, shouldFlushOpening);
     }
-    if (flushOpening && this.pendingOpeningFragment.length > 0) {
+    if (shouldFlushOpening && this.pendingOpeningFragment.length > 0) {
       this.pushChunkedPieces(this.pendingOpeningFragment);
       this.pendingOpeningFragment = "";
     }
   }
 
-  private enqueueCleanedText(speakableUnit: string, flushOpening: boolean): void {
+  private enqueueCleanedText(speakableUnit: string, shouldFlushOpening: boolean): void {
     const isFirstPiecePending =
       !this.hasQueuedAnySpeech && this.pendingSentences.length === 0 && !this.isFetchingQueue;
-    if (isFirstPiecePending && !flushOpening) {
-      const combined =
+    if (isFirstPiecePending && !shouldFlushOpening) {
+      const combinedOpeningSpeech =
         this.pendingOpeningFragment.length > 0
           ? `${this.pendingOpeningFragment} ${speakableUnit}`
           : speakableUnit;
-      if (combined.length < MINIMUM_OPENING_SPEECH_CHARS) {
-        this.pendingOpeningFragment = combined;
+      if (combinedOpeningSpeech.length < MINIMUM_OPENING_SPEECH_CHARS) {
+        this.pendingOpeningFragment = combinedOpeningSpeech;
         return;
       }
       this.pendingOpeningFragment = "";
-      this.pushChunkedPieces(combined);
+      this.pushChunkedPieces(combinedOpeningSpeech);
       return;
     }
     if (this.pendingOpeningFragment.length > 0) {
-      const merged = `${this.pendingOpeningFragment} ${speakableUnit}`;
+      const mergedOpeningSpeech = `${this.pendingOpeningFragment} ${speakableUnit}`;
       this.pendingOpeningFragment = "";
-      this.pushChunkedPieces(merged);
+      this.pushChunkedPieces(mergedOpeningSpeech);
       return;
     }
     this.pushChunkedPieces(speakableUnit);
@@ -239,7 +257,7 @@ export class StreamingSentenceSpeaker {
   private async fetchSentenceAudio(sentence: string, generation: number): Promise<ArrayBuffer | null> {
     const abortController = new AbortController();
     this.activeFetchAbort = abortController;
-    const voiceChoice = this.useDefaultVoiceForTurn ? null : this.dependencies.getVoiceChoice();
+    const voiceChoice = this.shouldUseDefaultVoiceForTurn ? null : this.dependencies.getVoiceChoice();
     const requestModel = voiceChoice?.voiceModelID ?? this.resolvedFallbackVoiceModelID;
     try {
       return await this.dependencies.speechClient.fetchSpokenPiece({
@@ -274,7 +292,7 @@ export class StreamingSentenceSpeaker {
     ) {
       // Stick to the daemon default for the remainder of this turn so later
       // sentences do not pay a repeated refusal round-trip.
-      this.useDefaultVoiceForTurn = true;
+      this.shouldUseDefaultVoiceForTurn = true;
       return this.retryWithModel(sentence, this.resolvedFallbackVoiceModelID, signal, generation);
     }
     if (
@@ -351,7 +369,7 @@ export class StreamingSentenceSpeaker {
     this.pendingOpeningFragment = "";
     this.pendingSentences = [];
     this.hasQueuedAnySpeech = false;
-    this.audioOutput.silence();
+    this.audioOutput.silence({ keepContextRunning: this.shouldKeepAudioContextAlive });
     this.notifySpeaking(false);
     this.resolveTurnWaiters();
     if (error instanceof SpeechFetchFailure && error.kind === SpeechFetchFailureKind.NO_VOICE) {

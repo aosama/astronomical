@@ -21,8 +21,9 @@ extension CanvasCoordinator {
   func handleDictationCall(callID: String, op: String) {
     switch op {
     case "startDictation":
-      // Stop any active continuous Voice Mode session before grabbing the mic.
-      voiceConversationSession.stopSession(notifyReason: "dictationStarted")
+      // Stop any active continuous Voice Mode session silently before grabbing
+      // the mic so intentional switches to Dictation never flash an error banner.
+      voiceConversationSession.stopSession(notification: .silentEnd)
       // Reserve the attempt synchronously so a `cancelDictation` arriving
       // before this Task starts still wins the race.
       let attemptID = microphoneRecorder.beginStartAttempt()

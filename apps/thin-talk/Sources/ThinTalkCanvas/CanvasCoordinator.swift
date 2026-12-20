@@ -109,7 +109,7 @@ final class CanvasCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDel
   /// without instantiating hosts that were never used.
   func cancelTransientActivity() {
     microphoneRecorder.cancelRecording()
-    voiceConversationSession.stopSession(notifyReason: "cancelled")
+    voiceConversationSession.stopSession(notification: .silentEnd)
     createdBrowserToolHost?.stopCurrentCall()
     createdWorkFolderToolHost?.stopAllWork()
     approvalSheets.stopAll()

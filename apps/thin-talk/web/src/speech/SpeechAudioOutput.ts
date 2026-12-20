@@ -90,9 +90,11 @@ export class SpeechAudioOutput {
   private isDecoding = false;
   private isPaused = false;
   private hasAllPieces = false;
+  private keepContextRunning = false;
   // Counts silences: a decode that began before one must not schedule after it.
   private playbackGeneration = 0;
-  private isRunning: Promise<boolean> = Promise.resolve(false);
+  private isContextResumeInFlight = false;
+  private contextRunningPromise: Promise<boolean> = Promise.resolve(false);
   private callbacks: SpeechAudioCallbacks = { onFirstSound: noop, onFinished: noop, onFailed: noop };
 
   public constructor(createContext: () => SpeechAudioContext) {
@@ -100,14 +102,30 @@ export class SpeechAudioOutput {
   }
 
   /** Starts a new reply: forgets anything queued and wakes the output. Call
-   * from the click itself; throws when no audio context can be made. */
-  public wake(callbacks: SpeechAudioCallbacks): void {
-    this.silence();
+   * from the click itself (or pass `keepContextRunning: true` across turns of
+   * an already-unlocked Voice Mode session); throws when no audio context can be made. */
+  public wake(callbacks: SpeechAudioCallbacks, options?: { keepContextRunning?: boolean }): void {
+    const shouldKeepContextRunning = options?.keepContextRunning === true;
+    this.silence({ keepContextRunning: shouldKeepContextRunning && this.audioContext !== null });
+    this.keepContextRunning = shouldKeepContextRunning;
     this.callbacks = callbacks;
     if (this.audioContext === null) {
       this.audioContext = this.createContext();
     }
-    this.isRunning = SpeechAudioOutput.startRunning(this.audioContext);
+    if (shouldKeepContextRunning && this.audioContext.state === "running") {
+      this.contextRunningPromise = Promise.resolve(true);
+      return;
+    }
+    if (shouldKeepContextRunning && this.isContextResumeInFlight) {
+      return;
+    }
+    this.isContextResumeInFlight = true;
+    this.contextRunningPromise = SpeechAudioOutput.startRunning(this.audioContext).then(
+      (didResume) => {
+        this.isContextResumeInFlight = false;
+        return didResume;
+      },
+    );
   }
 
   /** Queues one piece's WAV bytes behind the ones before it. */
@@ -152,8 +170,11 @@ export class SpeechAudioOutput {
     this.finishIfDrained();
   }
 
-  /** Stops the sound at once and lets the output sleep. */
-  public silence(): void {
+  /** Stops the sound at once and lets the output sleep unless an active Voice
+   * Mode session asks to keep the unlocked `AudioContext` warm across turns. */
+  public silence(options?: { keepContextRunning?: boolean }): void {
+    const shouldKeepContextRunning = options?.keepContextRunning === true;
+    this.keepContextRunning = shouldKeepContextRunning;
     this.playbackGeneration += 1;
     this.waitingPieces = [];
     this.scheduledPieceIndexes = [];
@@ -167,7 +188,8 @@ export class SpeechAudioOutput {
     }
     this.scheduledSources.clear();
     this.scheduledEndTime = 0;
-    if (this.audioContext !== null) {
+    if (this.audioContext !== null && !shouldKeepContextRunning) {
+      this.isContextResumeInFlight = false;
       // Suspended whatever the state reads: a resume still pending when Stop
       // is pressed would otherwise leave a silent context running, and a
       // running context keeps holding the speaker.
@@ -199,7 +221,7 @@ export class SpeechAudioOutput {
     }
     const scheduledGeneration = this.playbackGeneration;
     this.isDecoding = true;
-    const canMakeSound = await this.isRunning;
+    const canMakeSound = await this.contextRunningPromise;
     if (scheduledGeneration !== this.playbackGeneration) {
       // Silenced while waiting: this call is stale, and the pieces now
       // waiting belong to a later reading it must not take from.
@@ -269,7 +291,7 @@ export class SpeechAudioOutput {
       return;
     }
     const onFinished = this.callbacks.onFinished;
-    this.silence();
+    this.silence({ keepContextRunning: this.keepContextRunning });
     onFinished();
   }
 }

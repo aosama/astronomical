@@ -68,7 +68,9 @@ public enum AudioPCMPackaging {
     return .recorded(wavData: wavData, durationMilliseconds: durationMilliseconds)
   }
 
-  public static func rmsEnergy(of monoSamples: [Float]) -> Float {
+  public static func rmsEnergy<Samples: RandomAccessCollection>(
+    of monoSamples: Samples
+  ) -> Float where Samples.Element == Float {
     guard !monoSamples.isEmpty else { return 0 }
     var squaredAmplitudeSum: Double = 0
     for sample in monoSamples where sample.isFinite {

@@ -13,6 +13,8 @@ import type { VoiceTurnCallbacks } from "./VoiceTurnGuidance";
 
 const BLOCKING_MODAL_SELECTOR =
   "#app [inert], #settings:not([hidden]), #export-sheet:not([hidden]), #get-started:not([hidden]), #transcript-find-bar:not([hidden])";
+const ACTIVE_SPEECH_LEVEL_THRESHOLD = 0.14;
+const SPEECH_ONSET_INITIAL_METER_LEVEL = 0.45;
 
 export interface VoiceConversationControllerDependencies {
   readonly composerElement: HTMLElement;
@@ -129,7 +131,7 @@ export class VoiceConversationController {
     this.isDisposed = true;
     this.sessionGeneration += 1;
     this.activeTurnID += 1;
-    this.cancelActiveTurnAudioAndTranscription();
+    this.cancelActiveTurnAudioAndTranscription(true);
     this.notices.dispose();
     this.unsubscribeVoiceEvents();
     this.removeKeyListener();
@@ -200,7 +202,7 @@ export class VoiceConversationController {
     const stopGeneration = ++this.sessionGeneration;
     this.activeTurnID += 1;
     this.bar.restoreFocusIfInsideToolbar();
-    this.cancelActiveTurnAudioAndTranscription();
+    this.cancelActiveTurnAudioAndTranscription(true);
     this.isMuted = false;
     this.phase = "idle";
     this.render();
@@ -276,6 +278,7 @@ export class VoiceConversationController {
   }
 
   private handleReadinessFailure(readiness: "missing_stt" | "missing_tts" | "unreachable"): void {
+    this.speaker.stopSession();
     this.phase = "idle";
     this.render();
     if (readiness === "missing_stt") {
@@ -297,6 +300,7 @@ export class VoiceConversationController {
       if (this.isStaleStartAttempt(generation)) {
         return;
       }
+      this.speaker.stopSession();
       this.phase = "idle";
       this.render();
       this.notices.showDismissible(
@@ -314,12 +318,14 @@ export class VoiceConversationController {
       return;
     }
     if (startOutcome.outcome === "permissionDenied") {
+      this.speaker.stopSession();
       this.phase = "idle";
       this.render();
       this.notices.showPermissionDenied();
       return;
     }
     if (startOutcome.outcome === "unavailable") {
+      this.speaker.stopSession();
       this.phase = "idle";
       this.render();
       this.notices.showDismissible(startOutcome.reason);
@@ -365,12 +371,12 @@ export class VoiceConversationController {
     switch (event.type) {
       case "level":
         if (this.phase === "listening") {
-          this.bar.setAudioLevel(event.level, event.level >= 0.14);
+          this.bar.setAudioLevel(event.level, event.level >= ACTIVE_SPEECH_LEVEL_THRESHOLD);
         }
         return;
       case "speechStarted":
         if (this.phase === "listening") {
-          this.bar.setAudioLevel(0.45, true);
+          this.bar.setAudioLevel(SPEECH_ONSET_INITIAL_METER_LEVEL, true);
         }
         return;
       case "bargeIn":
@@ -548,10 +554,14 @@ export class VoiceConversationController {
     this.notices.showBrief(message);
   }
 
-  private cancelActiveTurnAudioAndTranscription(): void {
+  private cancelActiveTurnAudioAndTranscription(shouldSuspendAudioContext = false): void {
     this.transcriptionAbort?.abort();
     this.transcriptionAbort = null;
-    this.speaker.interrupt();
+    if (shouldSuspendAudioContext) {
+      this.speaker.stopSession();
+    } else {
+      this.speaker.interrupt();
+    }
   }
 
   private isStaleTurn(generation: number, turnID: number): boolean {

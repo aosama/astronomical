@@ -410,8 +410,8 @@ test("should_parse_valid_voice_events_and_ignore_malformed_ones_and_default_empt
     }
   }, 1_000);
 
-  const startResult = await bridge.voiceSessionStart();
-  assert.deepEqual(startResult, {
+  const startOutcome = await bridge.voiceSessionStart();
+  assert.deepEqual(startOutcome, {
     outcome: "unavailable",
     reason: "Could not start voice conversation.",
   });
@@ -545,4 +545,147 @@ test("should_forward_voice_turn_guidance_only_on_send_voice_turn_and_never_on_ty
   await waitFor(() => capturedRequests.length === 2, "typed turn streamed");
   assert.equal(capturedRequests[1]?.turnInstructions, undefined);
   assert.deepEqual(forwardedDeltas, ["Spoken reply."]);
+});
+
+function makeKeepAliveVoiceRig() {
+  installDom();
+  const composerElement = document.querySelector<HTMLElement>("#composer")!;
+  const composerField = document.querySelector<HTMLTextAreaElement>("#composer-input")!;
+  const listeners = new Set<(event: VoiceSessionEvent) => void>();
+  const sentTurns: Array<{
+    callbacks: {
+      onAssistantTextDelta: (markdownDelta: string) => void;
+      onTurnSettled: (completedNormally: boolean) => void;
+    };
+  }> = [];
+  let resumeCount = 0;
+  let suspendCount = 0;
+  let contextState = "suspended";
+  let shouldFailNextSpeechFetch = false;
+  const activeSources: SpeechAudioSource[] = [];
+  const audioContext: SpeechAudioContext = {
+    currentTime: 0,
+    get state() {
+      return contextState;
+    },
+    destination: {},
+    async resume() {
+      resumeCount += 1;
+      contextState = "running";
+    },
+    async suspend() {
+      suspendCount += 1;
+      contextState = "suspended";
+    },
+    async decodeAudioData(): Promise<SpeechAudioBuffer> {
+      return { duration: 0.2 };
+    },
+    createBufferSource(): SpeechAudioSource {
+      const source: SpeechAudioSource = {
+        buffer: null,
+        onended: null,
+        connect: () => ({}),
+        start() {
+          activeSources.push(source);
+        },
+        stop() {
+          return;
+        },
+      };
+      return source;
+    },
+  };
+  const controller = new VoiceConversationController({
+    composerElement,
+    composerField,
+    speechClient: {
+      async fetchSpokenPiece(): Promise<ArrayBuffer> {
+        if (shouldFailNextSpeechFetch) {
+          shouldFailNextSpeechFetch = false;
+          throw new SpeechFetchFailure(SpeechFetchFailureKind.FAILED, "transient engine error");
+        }
+        return new ArrayBuffer(16);
+      },
+      listVoiceModels: async () => [],
+    } as unknown as SpeechClient,
+    getVoiceChoice: () => null,
+    hasInstalledTranscriptionModel: async () => true,
+    hasInstalledVoiceModel: async () => true,
+    transcribeWavBase64: async () => "Hello there",
+    voiceSessionStart: async () => ({ outcome: "started" }),
+    voiceSessionStop: async () => undefined,
+    voiceSessionSetMuted: async () => undefined,
+    voiceSessionSetAssistantSpeaking: async () => undefined,
+    voiceSessionCommitUtterance: async () => undefined,
+    subscribeVoiceEvents: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    sendVoiceTurn: (_spokenText, callbacks) => {
+      sentTurns.push({ callbacks });
+      return true;
+    },
+    stopChatStream: async () => undefined,
+    openModelsPage: () => undefined,
+    createAudioContext: () => audioContext,
+  });
+  return {
+    controller,
+    sentTurns,
+    activeSources,
+    emit: (event: VoiceSessionEvent) => listeners.forEach((listener) => listener(event)),
+    failNextSpeechFetch: () => {
+      shouldFailNextSpeechFetch = true;
+    },
+    getResumeCount: () => resumeCount,
+    getSuspendCount: () => suspendCount,
+  };
+}
+
+test("should_keep_audio_context_running_across_turns_barge_in_and_transient_tts_error_then_suspend_on_silent_end", async () => {
+  const rig = makeKeepAliveVoiceRig();
+  document.querySelector<HTMLButtonElement>("#composer-voice-mode")!.click();
+  await waitFor(() => rig.controller.currentPhase === "listening", "listening");
+  assert.equal(rig.getResumeCount(), 1);
+  assert.equal(rig.getSuspendCount(), 0);
+
+  // Turn 1 hits a transient TTS error: unlocked AudioContext must remain running for Turn 2.
+  rig.failNextSpeechFetch();
+  rig.emit({ type: "utterance", audioBase64: btoa("RIFF"), mimeType: "audio/wav", durationMilliseconds: 500 });
+  await waitFor(() => rig.sentTurns.length === 1, "turn 1 sent");
+  rig.sentTurns[0]!.callbacks.onAssistantTextDelta(
+    "First turn reply fails synthesis transiently without losing WebKit audio activation. ",
+  );
+  rig.sentTurns[0]!.callbacks.onTurnSettled(true);
+  await waitFor(() => rig.controller.currentPhase === "listening", "listening after turn 1 failure");
+  assert.equal(rig.getSuspendCount(), 0, "transient TTS error must not suspend active Voice Mode AudioContext");
+
+  // Turn 2 plays hands-free without a new user gesture, then Turn 3 barges in without suspending.
+  rig.emit({ type: "utterance", audioBase64: btoa("RIFF"), mimeType: "audio/wav", durationMilliseconds: 500 });
+  await waitFor(() => rig.sentTurns.length === 2, "turn 2 sent");
+  rig.sentTurns[1]!.callbacks.onAssistantTextDelta(
+    "Hello! How can I help you with your local project today? ",
+  );
+  await waitFor(() => rig.controller.currentPhase === "speaking", "turn 2 speaking");
+  rig.sentTurns[1]!.callbacks.onTurnSettled(true);
+  for (const source of rig.activeSources.splice(0)) {
+    source.onended?.();
+  }
+  await waitFor(() => rig.controller.currentPhase === "listening", "back to listening after turn 2");
+  assert.equal(rig.getResumeCount(), 1);
+  assert.equal(rig.getSuspendCount(), 0);
+
+  rig.emit({ type: "utterance", audioBase64: btoa("RIFF"), mimeType: "audio/wav", durationMilliseconds: 500 });
+  await waitFor(() => rig.sentTurns.length === 3, "turn 3 sent");
+  rig.sentTurns[2]!.callbacks.onAssistantTextDelta("Third reply gets interrupted mid-sentence by barge-in. ");
+  await waitFor(() => rig.controller.currentPhase === "speaking", "turn 3 speaking");
+  rig.emit({ type: "bargeIn" });
+  assert.equal(rig.getSuspendCount(), 0);
+
+  // Silent host stop (e.g. switching to Dictation or closing window) suspends AudioContext with no notice banner.
+  rig.emit({ type: "ended", reason: "" });
+  await waitFor(() => rig.controller.currentPhase === "idle", "stopped silently");
+  assert.equal(rig.getSuspendCount(), 1);
+  assert.equal(document.querySelector<HTMLElement>("#voice-mode-notice")!.hidden, true);
+  rig.controller.dispose();
 });

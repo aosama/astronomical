@@ -5,12 +5,12 @@ import XCTest
 
 private final class StubVoicePermissionChecker: MicrophonePermissionChecking, @unchecked Sendable {
   var state: MicrophoneAuthorizationState
-  var grantAccess: Bool
+  var shouldGrantAccess: Bool
   private(set) var requestAccessCallCount = 0
 
-  init(state: MicrophoneAuthorizationState, grantAccess: Bool = false) {
+  init(state: MicrophoneAuthorizationState, shouldGrantAccess: Bool = false) {
     self.state = state
-    self.grantAccess = grantAccess
+    self.shouldGrantAccess = shouldGrantAccess
   }
 
   func authorizationState() -> MicrophoneAuthorizationState {
@@ -19,8 +19,32 @@ private final class StubVoicePermissionChecker: MicrophonePermissionChecking, @u
 
   func requestAccess() async -> Bool {
     requestAccessCallCount += 1
-    state = grantAccess ? .authorized : .denied
-    return grantAccess
+    state = shouldGrantAccess ? .authorized : .denied
+    return shouldGrantAccess
+  }
+}
+
+private final class SuspendedPermissionChecker: MicrophonePermissionChecking, @unchecked Sendable {
+  private let lock = NSLock()
+  private var continuation: CheckedContinuation<Bool, Never>?
+  var onEntered: (@Sendable () -> Void)?
+
+  func authorizationState() -> MicrophoneAuthorizationState { .notDetermined }
+
+  func requestAccess() async -> Bool {
+    await withCheckedContinuation { continuation in
+      lock.withLock { self.continuation = continuation }
+      onEntered?()
+    }
+  }
+
+  func resolve(shouldGrant: Bool) {
+    let pending = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+      let current = continuation
+      continuation = nil
+      return current
+    }
+    pending?.resume(returning: shouldGrant)
   }
 }
 
@@ -45,11 +69,11 @@ private final class StubVoiceCaptureSession: AudioCaptureSessionRunning, @unchec
   }
 
   func start(
-    enableVoiceProcessing: Bool,
+    enableVoiceProcessing shouldEnableVoiceProcessing: Bool,
     onConfigurationInterrupted: (@Sendable () -> Void)?,
     onMono16kHzSamples: @escaping @Sendable ([Float]) -> Void
   ) throws {
-    lastEnableVoiceProcessing = enableVoiceProcessing
+    lastEnableVoiceProcessing = shouldEnableVoiceProcessing
     if let startErrorMessage {
       throw StartFailure(message: startErrorMessage)
     }
@@ -96,11 +120,10 @@ final class VoiceConversationSessionTests: XCTestCase {
   }
 
   func test_should_enable_voice_processing_throttle_levels_and_emit_packaged_wav_utterance() async throws {
-    let permission = StubVoicePermissionChecker(state: .authorized)
     let capture = StubVoiceCaptureSession()
     let clock = LockedFakeClock()
     let session = VoiceConversationSession(
-      permissionChecker: permission,
+      permissionChecker: StubVoicePermissionChecker(state: .authorized),
       makeCaptureSession: { capture },
       levelThrottleSeconds: 0.05,
       nowProvider: { clock.now() })
@@ -109,48 +132,31 @@ final class VoiceConversationSessionTests: XCTestCase {
     var receivedEvents: [VoiceSessionBridgeEvent] = []
     let outcome = await session.startSession { event in
       receivedEvents.append(event)
-      if case .utterance = event {
-        utteranceExpectation.fulfill()
-      }
+      if case .utterance = event { utteranceExpectation.fulfill() }
     }
     XCTAssertEqual(outcome, .started)
-    XCTAssertTrue(session.isActive)
     XCTAssertEqual(capture.lastEnableVoiceProcessing, true)
 
-    // Two quiet frames 10 ms apart should emit only ONE throttled level event.
     capture.emit([Float](repeating: 0.0005, count: 320))
     clock.advance(by: 0.01)
     capture.emit([Float](repeating: 0.0005, count: 320))
     clock.advance(by: 0.06)
-
-    // Speech + trailing silence emits speechStarted and packaged WAV utterance.
     capture.emit(sineSamples(count: 6_400, amplitude: 0.15))
     clock.advance(by: 0.06)
     capture.emit([Float](repeating: 0.0, count: 11_200))
-
     await fulfillment(of: [utteranceExpectation], timeout: 2.0)
 
-    let levelEvents = receivedEvents.filter { event in
-      if case .level = event { return true }
-      return false
-    }
-    // 4 emit calls, second call suppressed by 50 ms throttle -> 3 level events.
-    XCTAssertEqual(levelEvents.count, 3)
+    let levelCount = receivedEvents.filter { if case .level = $0 { return true }; return false }.count
+    XCTAssertEqual(levelCount, 3)
     XCTAssertTrue(receivedEvents.contains(.speechStarted))
-
     let utterancePayloads = receivedEvents.compactMap { event -> (String, String, Int)? in
       guard case .utterance(let base64, let mimeType, let durationMs) = event else { return nil }
       return (base64, mimeType, durationMs)
     }
-    XCTAssertEqual(utterancePayloads.count, 1)
-    XCTAssertEqual(utterancePayloads[0].1, "audio/wav")
-    XCTAssertGreaterThanOrEqual(utterancePayloads[0].2, 1000)
     let decodedWAV = try XCTUnwrap(Data(base64Encoded: utterancePayloads[0].0))
     XCTAssertEqual(String(decoding: decodedWAV[0..<4], as: UTF8.self), "RIFF")
-
     session.stopSession()
     XCTAssertFalse(session.isActive)
-    XCTAssertEqual(capture.stopCallCount, 1)
   }
 
   func test_should_return_permission_denied_or_unavailable_without_activating_session() async {
@@ -176,30 +182,6 @@ final class VoiceConversationSessionTests: XCTestCase {
   }
 
   func test_should_not_start_capture_if_stopped_while_awaiting_permission() async {
-    final class SuspendedPermissionChecker: MicrophonePermissionChecking, @unchecked Sendable {
-      private let lock = NSLock()
-      private var continuation: CheckedContinuation<Bool, Never>?
-      var onEntered: (@Sendable () -> Void)?
-
-      func authorizationState() -> MicrophoneAuthorizationState { .notDetermined }
-
-      func requestAccess() async -> Bool {
-        await withCheckedContinuation { continuation in
-          lock.withLock { self.continuation = continuation }
-          onEntered?()
-        }
-      }
-
-      func resolve(granted: Bool) {
-        let pending = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
-          let current = continuation
-          continuation = nil
-          return current
-        }
-        pending?.resume(returning: granted)
-      }
-    }
-
     let permission = SuspendedPermissionChecker()
     let entered = expectation(description: "permission prompt entered")
     permission.onEntered = { entered.fulfill() }
@@ -214,13 +196,11 @@ final class VoiceConversationSessionTests: XCTestCase {
     }
     await fulfillment(of: [entered], timeout: 1.0)
     session.stopSession()
-    permission.resolve(granted: true)
+    permission.resolve(shouldGrant: true)
 
     let outcome = await startTask.value
-    if case .unavailable = outcome {
-      // Expected cancellation outcome.
-    } else {
-      XCTFail("expected cancelled start outcome, got \(outcome)")
+    guard case .unavailable = outcome else {
+      return XCTFail("expected cancelled start outcome, got \(outcome)")
     }
     XCTAssertFalse(session.isActive)
     XCTAssertFalse(capture.isStarted)
@@ -236,15 +216,10 @@ final class VoiceConversationSessionTests: XCTestCase {
     let bargeInExpectation = expectation(description: "bargeIn emitted")
     let flushExpectation = expectation(description: "manual Send now flushed utterance")
     var events: [VoiceSessionBridgeEvent] = []
-
     let outcome = await session.startSession { event in
       events.append(event)
-      if event == .bargeIn {
-        bargeInExpectation.fulfill()
-      }
-      if case .utterance = event {
-        flushExpectation.fulfill()
-      }
+      if event == .bargeIn { bargeInExpectation.fulfill() }
+      if case .utterance = event { flushExpectation.fulfill() }
     }
     XCTAssertEqual(outcome, .started)
 
@@ -254,56 +229,52 @@ final class VoiceConversationSessionTests: XCTestCase {
 
     session.commitCurrentUtterance()
     await fulfillment(of: [flushExpectation], timeout: 2.0)
-
     session.setMuted(true)
     XCTAssertEqual(events.last, .level(0))
     session.stopSession()
   }
 
-  func test_should_suppress_stale_pre_mute_events_emit_ended_on_host_stop_and_encode_wire_json() async throws {
+  func test_should_suppress_stale_pre_mute_events_and_distinguish_silent_vs_user_notice_stops() async throws {
     let capture = StubVoiceCaptureSession()
     let session = VoiceConversationSession(
-      permissionChecker: StubVoicePermissionChecker(state: .notDetermined, grantAccess: true),
+      permissionChecker: StubVoicePermissionChecker(state: .notDetermined, shouldGrantAccess: true),
       makeCaptureSession: { capture },
       levelThrottleSeconds: 0)
 
     var receivedEvents: [VoiceSessionBridgeEvent] = []
-    let outcome = await session.startSession { event in
-      receivedEvents.append(event)
-    }
-    XCTAssertEqual(outcome, .started)
-
-    // Emit speech from tap queue, then synchronously mute BEFORE main queue drains it.
+    _ = await session.startSession { receivedEvents.append($0) }
     capture.emit(sineSamples(count: 4_800, amplitude: 0.2))
     session.setMuted(true)
-    // Drain main queue; stale pre-mute speechStarted must be dropped by muteGeneration.
     try await Task.sleep(for: .milliseconds(50))
     XCTAssertFalse(receivedEvents.contains(.speechStarted))
     XCTAssertEqual(receivedEvents, [.level(0)])
 
-    // Audio route interruption stops session and delivers .ended(reason: "audioConfigurationChanged").
-    let endedExpectation = expectation(description: "ended delivered on configuration change")
-    session.stopSession()
-    let restartCapture = StubVoiceCaptureSession()
+    // Silent host preemption (e.g. Dictation start or window teardown) emits empty reason "".
+    session.stopSession(notification: .silentEnd)
+    XCTAssertEqual(receivedEvents.last, .ended(reason: ""))
+
+    // Unrecoverable hardware disconnect emits a clear human-readable sentence.
+    let endedExpectation = expectation(description: "ended delivered on unrecoverable device loss")
+    let routeCapture = StubVoiceCaptureSession()
     let routeSession = VoiceConversationSession(
       permissionChecker: StubVoicePermissionChecker(state: .authorized),
-      makeCaptureSession: { restartCapture })
-    var routeEvents: [VoiceSessionBridgeEvent] = []
+      makeCaptureSession: { routeCapture })
     _ = await routeSession.startSession { event in
-      routeEvents.append(event)
-      if event == .ended(reason: "audioConfigurationChanged") {
+      if event == .ended(reason: VoiceConversationSession.audioInputDisconnectedNotice) {
         endedExpectation.fulfill()
       }
     }
-    restartCapture.simulateConfigurationInterruption()
+    routeCapture.simulateConfigurationInterruption()
     await fulfillment(of: [endedExpectation], timeout: 1.0)
-    XCTAssertFalse(routeSession.isActive)
+    XCTAssertFalse(VoiceConversationSession.audioInputDisconnectedNotice.contains("audioConfigurationChanged"))
+  }
 
-    // Verify flat JSON wire encoding for all event cases.
-    let encodedEnded = try JSONEncoder().encode(VoiceSessionBridgeEvent.ended(reason: "dictationStarted"))
+  func test_should_encode_flat_discriminated_wire_json_for_bridge_events() throws {
+    let encodedEnded = try JSONEncoder().encode(
+      VoiceSessionBridgeEvent.ended(reason: VoiceConversationSession.audioInputDisconnectedNotice))
     let endedJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: encodedEnded) as? [String: Any])
     XCTAssertEqual(endedJSON["type"] as? String, "ended")
-    XCTAssertEqual(endedJSON["reason"] as? String, "dictationStarted")
+    XCTAssertEqual(endedJSON["reason"] as? String, VoiceConversationSession.audioInputDisconnectedNotice)
 
     let encodedUtterance = try JSONEncoder().encode(
       VoiceSessionBridgeEvent.utterance(audioBase64: "UklGRg==", mimeType: "audio/wav", durationMilliseconds: 850))

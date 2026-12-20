@@ -17,7 +17,7 @@ final class VoiceActivityDetectorTests: XCTestCase {
     XCTAssertEqual(idleEvents.count, 1)
     XCTAssertFalse(detector.isCapturingUtterance)
 
-    // 400 ms of clear speech triggers onset (150 ms confirmation) and keeps capturing.
+    // 400 ms of clear speech triggers onset (200 ms confirmation) and keeps capturing.
     let spokenSamples = sineSamples(count: 6_400, amplitude: 0.12)
     let speechEvents = detector.ingest(spokenSamples)
     XCTAssertTrue(speechEvents.contains(.speechStarted))
@@ -33,15 +33,15 @@ final class VoiceActivityDetectorTests: XCTestCase {
     }
     XCTAssertEqual(committed.count, 1)
     let committedSamples = committed[0]
-    // 4,800-sample pre-roll window (including 2,560 onset sub-frames) + remaining
-    // 3,840 spoken samples + 11,200 trailing silence = 19,840 samples total.
-    XCTAssertEqual(committedSamples.count, 19_840)
+    // 4,800-sample pre-roll window (including 3,200 onset sub-frames) + remaining
+    // 3,200 spoken samples + 11,200 trailing silence = 19,200 samples total.
+    XCTAssertEqual(committedSamples.count, 19_200)
     XCTAssertEqual(committedSamples[0], 0.001, accuracy: 0.0001)
   }
 
   func test_should_discard_brief_clicks_and_quiet_hum_without_committing() {
     var detector = VoiceActivityDetector()
-    // 60 ms loud click (< 150 ms onset confirmation) followed by silence.
+    // 60 ms loud click (< 200 ms onset confirmation) followed by silence.
     let clickEvents = detector.ingest(sineSamples(count: 960, amplitude: 0.25))
     XCTAssertFalse(clickEvents.contains(.speechStarted))
     XCTAssertFalse(detector.isCapturingUtterance)
@@ -74,13 +74,13 @@ final class VoiceActivityDetectorTests: XCTestCase {
     var detector = VoiceActivityDetector()
     detector.setAssistantSpeaking(true)
 
-    // Moderate residual speaker bleed (RMS ~0.007: above normal 0.004, below barge-in 0.012).
-    let bleedEvents = detector.ingest(sineSamples(count: 6_400, amplitude: 0.01))
+    // Moderate residual speaker bleed (RMS ~0.028: above normal 0.022, below barge-in 0.042).
+    let bleedEvents = detector.ingest(sineSamples(count: 6_400, amplitude: 0.04))
     XCTAssertFalse(bleedEvents.contains(.bargeInDetected))
     XCTAssertFalse(bleedEvents.contains(.speechStarted))
     XCTAssertTrue(detector.isAssistantSpeaking)
 
-    // Sustained human interruption (RMS ~0.07 for 350 ms >= 200 ms barge-in confirmation).
+    // Sustained human interruption (RMS ~0.071 for 350 ms >= 250 ms barge-in confirmation).
     let interruptEvents = detector.ingest(sineSamples(count: 5_600, amplitude: 0.1))
     let bargeInIndex = interruptEvents.firstIndex(of: .bargeInDetected)
     let speechStartedIndex = interruptEvents.firstIndex(of: .speechStarted)
@@ -134,20 +134,27 @@ final class VoiceActivityDetectorTests: XCTestCase {
     XCTAssertFalse(detector.isCapturingUtterance)
   }
 
-  func test_should_freeze_noise_floor_during_prolonged_assistant_bleed_and_detect_normal_reply_immediately() {
+  func test_should_freeze_noise_floor_reject_post_speech_reverb_tail_and_detect_normal_reply_after_tail() {
     var detector = VoiceActivityDetector()
     let baselineNoiseFloor = detector.noiseFloorRms
     detector.setAssistantSpeaking(true)
 
-    // 4 seconds of sustained post-AEC speaker bleed (~0.007 RMS, below barge-in 0.012).
+    // 4 seconds of sustained post-AEC speaker bleed (~0.028 RMS: above normal 0.022, below barge-in 0.042).
     for _ in 0..<20 {
-      _ = detector.ingest(sineSamples(count: 3_200, amplitude: 0.01))
+      _ = detector.ingest(sineSamples(count: 3_200, amplitude: 0.04))
     }
     XCTAssertEqual(detector.noiseFloorRms, baselineNoiseFloor, accuracy: 0.00001)
 
-    // Assistant stops speaking; user immediately speaks softly (RMS ~0.014).
+    // Assistant finishes speaking: 300 ms of decaying room reverb (~0.028 RMS) must NOT re-trigger self-echo.
     detector.setAssistantSpeaking(false)
-    let replyEvents = detector.ingest(sineSamples(count: 4_800, amplitude: 0.02))
+    let reverbTailEvents = detector.ingest(sineSamples(count: 4_800, amplitude: 0.04))
+    XCTAssertFalse(reverbTailEvents.contains(.speechStarted))
+    XCTAssertFalse(detector.isCapturingUtterance)
+    XCTAssertEqual(detector.noiseFloorRms, baselineNoiseFloor, accuracy: 0.00001)
+
+    // Remaining 50 ms of tail guard drains on quiet air, then user speaks normally (RMS ~0.035) and triggers cleanly.
+    _ = detector.ingest([Float](repeating: 0.0, count: 1_600))
+    let replyEvents = detector.ingest(sineSamples(count: 4_800, amplitude: 0.05))
     XCTAssertTrue(replyEvents.contains(.speechStarted))
     XCTAssertTrue(detector.isCapturingUtterance)
   }
@@ -177,5 +184,54 @@ final class VoiceActivityDetectorTests: XCTestCase {
     XCTAssertTrue(shortDetector.isCapturingUtterance)
     XCTAssertNil(shortDetector.commitCurrentUtterance())
     XCTAssertFalse(shortDetector.isCapturingUtterance)
+  }
+
+  func test_should_adapt_to_elevated_ambient_room_floor_without_false_onset_and_commit_spoken_greeting() {
+    let higherAmbientConfig = VoiceActivityConfiguration(initialNoiseFloorRms: 0.015)
+    var detector = VoiceActivityDetector(configuration: higherAmbientConfig)
+
+    // 1 second of steady 0.018 RMS ambient fan noise stays below 0.045 onset threshold and adapts floor up.
+    let ambientEvents = detector.ingest(sineSamples(count: 16_000, amplitude: 0.025))
+    XCTAssertFalse(ambientEvents.contains(.speechStarted))
+    XCTAssertFalse(detector.isCapturingUtterance)
+    XCTAssertGreaterThan(detector.noiseFloorRms, 0.015)
+
+    // Spoken "Hello" (~0.10 RMS for 400 ms) followed by 700 ms back at 0.018 RMS ambient floor commits cleanly.
+    let greetingEvents = detector.ingest(sineSamples(count: 6_400, amplitude: 0.14))
+    XCTAssertTrue(greetingEvents.contains(.speechStarted))
+    let hangoverEvents = detector.ingest(sineSamples(count: 11_200, amplitude: 0.025))
+    let committedCount = hangoverEvents.filter { event in
+      if case .utteranceCommitted = event { return true }
+      return false
+    }.count
+    XCTAssertEqual(committedCount, 1)
+    XCTAssertFalse(detector.isCapturingUtterance)
+  }
+
+  func test_should_enforce_exact_onset_boundary_zero_preroll_and_clear_unconfirmed_tail_spike_at_guard_expiry() {
+    var boundaryDetector = VoiceActivityDetector(
+      configuration: VoiceActivityConfiguration(preRollSamples: 0, normalOnsetConfirmationSamples: 3_200))
+    // 3,199 samples (1 sample short of 3,200 confirmation) must not start utterance capture.
+    _ = boundaryDetector.ingest([Float](repeating: 0.08, count: 3_199))
+    XCTAssertFalse(boundaryDetector.isCapturingUtterance)
+    let crossedEvents = boundaryDetector.ingest([0.08])
+    XCTAssertTrue(crossedEvents.contains(.speechStarted))
+
+    // Unconfirmed barge-in spike during the last sub-frames of postSpeechTailGuardSamples
+    // must reset when the tail guard reaches 0 so 1 quiet decay sub-frame cannot trigger self-echo.
+    var tailDetector = VoiceActivityDetector(
+      configuration: VoiceActivityConfiguration(
+        normalOnsetConfirmationSamples: 3_200,
+        bargeInOnsetConfirmationSamples: 4_000,
+        postSpeechTailGuardSamples: 3_200))
+    tailDetector.setAssistantSpeaking(true)
+    tailDetector.setAssistantSpeaking(false)
+    // 3,200 samples >= bargeIn threshold drains the tail guard while staying below 4,000 barge-in confirmation.
+    let tailSpikeEvents = tailDetector.ingest(sineSamples(count: 3_200, amplitude: 0.08))
+    XCTAssertFalse(tailSpikeEvents.contains(.speechStarted))
+    // Next 320-sample sub-frame at mild 0.025 RMS speech floor must start from 0 pending samples, not 3,200.
+    let postGuardDecayEvents = tailDetector.ingest(sineSamples(count: 320, amplitude: 0.04))
+    XCTAssertFalse(postGuardDecayEvents.contains(.speechStarted))
+    XCTAssertFalse(tailDetector.isCapturingUtterance)
   }
 }
